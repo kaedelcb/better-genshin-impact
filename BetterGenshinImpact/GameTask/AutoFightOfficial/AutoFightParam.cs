@@ -8,7 +8,7 @@ namespace BetterGenshinImpact.GameTask.AutoFightOfficial;
 
 
 
-public class AutoFightParam : BaseTaskParam<AutoFightTask>
+public class AutoFightParam : BaseTaskParam
 {
     public class FightFinishDetectConfig
     {
@@ -28,7 +28,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
         public int GoDistance = 500;
     }
 
-    public AutoFightParam(string path, AutoFightOfficialConfig autoFightConfig) : base(null, null)
+    public AutoFightParam(string path, AutoFightOfficialConfig autoFightConfig) : base(null)
     {
         CombatStrategyPath = path;
         ApplyConfig(autoFightConfig);
@@ -70,7 +70,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
     /// </summary>
     public bool ExpBasedPickupEnabled { get; set; } = false;
 
-    public AutoFightParam(string? strategyName = null) : base(null, null)
+    public AutoFightParam(string? strategyName = null) : base(null)
     {
         SetCombatStrategyPath(strategyName);
         SetDefault();

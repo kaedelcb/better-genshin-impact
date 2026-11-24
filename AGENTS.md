@@ -26,6 +26,8 @@
 
 ## Code Review Rules
 
+- 多语言分两类，不要混用：UI 文案使用 XAML `{i18n:T 简体原文}` 或代码 `I18nService`，翻译放在 `User/I18n/{lang}.json`；游戏识别文本使用 `GameTextService.Instance.Get(GameTextKeys.Xxx.Yyy)`，文本放在 `GameTask/I18n/{lang}.json`，key 使用英文语义标识 `<模块>.<名称>`，新增 key 同时登记到 `GameTextKeys` 和 `zh-Hans.json`。不要再新增 `.resx` / `IStringLocalizer`。
+
 ## 开工与技术边界
 
 - 取代码采用“源码及版本管理的默认资源默认包含、历史材料明确排除”；新增目录不能靠 git add --sparse 掩盖未检出。开发写入前、分支或 HEAD 改变后及提交前，按 [分支外预检入口](E:/CodexData/home/skills/bgi-source-intake/SKILL.md) 检查；纯问答不运行。现有用户文件与第三方输入不得覆盖。

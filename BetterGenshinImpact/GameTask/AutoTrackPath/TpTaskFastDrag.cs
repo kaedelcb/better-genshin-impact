@@ -22,13 +22,13 @@ using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.QuickTeleport.Assets;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Extensions;
-using Microsoft.Extensions.Localization;
+using BetterGenshinImpact.GameTask.I18n;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -56,9 +56,24 @@ public class TpTaskFastDrag
     private readonly BlessingOfTheWelkinMoonTask _blessingOfTheWelkinMoonTask = new();
 
     private readonly CancellationToken ct;
-    private readonly CultureInfo cultureInfo;
-    private readonly IStringLocalizer stringLocalizer;
+    private readonly string gameLanguage;
     private readonly double _screenHeight;
+
+    /// <summary>
+    /// 地区中文名（传送点数据中的 country、尘歌壶等）→ 游戏文本 key
+    /// </summary>
+    private static readonly FrozenDictionary<string, string> AreaNameGameTextKeys = new Dictionary<string, string>
+    {
+        ["蒙德"] = GameTextKeys.Map.Area.Mondstadt,
+        ["璃月"] = GameTextKeys.Map.Area.Liyue,
+        ["稻妻"] = GameTextKeys.Map.Area.Inazuma,
+        ["须弥"] = GameTextKeys.Map.Area.Sumeru,
+        ["枫丹"] = GameTextKeys.Map.Area.Fontaine,
+        ["纳塔"] = GameTextKeys.Map.Area.Natlan,
+        ["挪德卡莱"] = GameTextKeys.Map.Area.NodKrai,
+        ["至冬"] = GameTextKeys.Map.Area.Snezhnaya,
+        ["尘歌壶"] = GameTextKeys.Map.Area.SereniteaPot,
+    }.ToFrozenDictionary();
 
     /// <summary>
     /// MapZoomDistanceForce > 0 时的额外延时系数。
@@ -170,8 +185,7 @@ public class TpTaskFastDrag
         _assets = TpTaskFastDragAssets.Get(_captureRect.Width, _captureRect.Height);
         _switchAreaRegionAssets = SwitchAreaRegionAssets.Get(_captureRect.Width, _captureRect.Height);
         TpTaskParam param = new TpTaskParam();
-        this.cultureInfo = param.GameCultureInfo;
-        this.stringLocalizer = param.StringLocalizer;
+        this.gameLanguage = param.GameCultureInfo.Name;
         // 初始化全局参数
         var gameHandle = TaskContext.Instance().GameHandle;
         var gameScreen = Screen.FromHandle(gameHandle);
@@ -3000,6 +3014,16 @@ public class TpTaskFastDrag
         return _switchAreaRegionAssets.MatchInAllCells(ra, areaName);
     }
 
+    /// <summary>
+    /// 地区中文名对应的游戏内显示文本。未登记的地区（如层岩巨渊等子地图）按原文匹配，与改造前行为一致。
+    /// </summary>
+    private string GetAreaGameText(string areaName)
+    {
+        return AreaNameGameTextKeys.TryGetValue(areaName, out var key)
+            ? GameTextService.Instance.Get(key, gameLanguage)
+            : areaName;
+    }
+
     internal async Task SwitchArea(string areaName)
     {
         GameCaptureRegion.GameRegionClick((rect, scale) => (rect.Width - 80 * scale, rect.Height - 62 * scale));
@@ -3087,7 +3111,7 @@ public class TpTaskFastDrag
                     },
                 });
 
-                string minCountryLocalized = this.stringLocalizer.WithCultureGet(this.cultureInfo, areaName);
+                string minCountryLocalized = GetAreaGameText(areaName);
                 matchRect = list.OrderByDescending(r => r.Y).FirstOrDefault(r => r.Text.Contains(minCountryLocalized));
                 // 诊断：记录 OCR 实际候选——区分"菜单未弹出/格子未渲染（候选为空或是地图文字）"与"地区名被误读"
                 TaskControl.Logger.LogDebug("[诊断-切换区域] 区域={Area} 第{Pass}遍 OCR候选=[{Candidates}] 目标本地化={Localized} 命中={Hit}",
