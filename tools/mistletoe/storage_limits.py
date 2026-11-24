@@ -124,12 +124,19 @@ class Session:
                 self.ledger=dict(version=1,domain=str(self.control),entries=[])
             validate_ledger(self.control,self.ledger)
             import storage_reclaim
+            before=encode(self.ledger)
             storage_reclaim.recover_outputs(self.root, self.control, self.ledger)
             storage_reclaim.pending(self.root, self.control)
+            storage_reclaim.recover_nuget_caches(self.root, self.control, self.ledger)
+            storage_reclaim.recover_release_builds(self.root, self.control, self.ledger)
+            # Reclamation is useful even when the next requested operation still
+            # cannot fit. Persist its evidence before the budget decision.
+            if encode(self.ledger)!=before:
+                self.save()
             self.old_roots=[p for e in self.ledger['entries'] for p in e['roots']]
             self.baseline=size(self.old_roots)
             require(len(self.ledger['entries'])<4096,'storage ledger entry limit reached; audited maintenance required')
-            require(self.baseline+self.limit<=self.policy['retained_bytes'], 'storage retained+reserved budget exceeded')
+            self.check_retained_budget(self.limit)
             self.entry=dict(id=self.id,purpose=self.purpose,state='reserved',reserved_bytes=self.limit,
                             roots=[],cleanup_eligible=False)
             marker=self.control/'reservations'/(self.id+'.json')
@@ -162,6 +169,13 @@ class Session:
         if str(p) not in self.roots:
             self.roots.append(str(p)); self.entry['roots']=self.roots[:]; self.save()
 
+    def check_retained_budget(self, required):
+        require(self.baseline+required<=self.policy['retained_bytes'],
+                'storage retained+reserved budget exceeded: '
+                f'retained={self.baseline} bytes, requested={required} bytes, '
+                f'limit={self.policy["retained_bytes"]} bytes, '
+                f'available={max(0,self.policy["retained_bytes"]-self.baseline)} bytes')
+
     def _grow_limit(self, required):
         """Expand an under-sized reservation only within the authoritative limits.
 
@@ -174,8 +188,7 @@ class Session:
         require(type(required) is int and required >= 0, 'invalid storage reservation bytes')
         ceiling = self.policy['operation_bytes']
         require(required <= ceiling, 'storage operation budget exceeded')
-        require(self.baseline + required <= self.policy['retained_bytes'],
-                'storage retained+reserved budget exceeded')
+        self.check_retained_budget(required)
         locations=[Path(p) for p in self.roots] or [self.root]
         volumes=set()
         for p in locations:
@@ -297,6 +310,12 @@ class Session:
                     except (OSError, Blocked) as failure:
                         self.entry['cleanup_pending_reason']=str(failure)
                     self.save()
+                    if self.entry['purpose']=='prepared-local-feed-verification':
+                        storage_reclaim.recover_nuget_caches(self.root, self.control, {'entries':[self.entry]})
+                        self.save()
+                    elif self.entry['purpose']=='local-release-package':
+                        storage_reclaim.recover_release_builds(self.root, self.control, {'entries':[self.entry]})
+                        self.save()
             finally:
                 ACTIVE.reset(self.token); self.lock.__exit__(kind,error,tb)
 
@@ -394,17 +413,44 @@ if __name__=='__main__':
     commands.add_argument('--prune-scratch')
     commands.add_argument('--reclaim-output', action='append')
     commands.add_argument('--reclaim-pending', action='store_true')
+    commands.add_argument('--status', action='store_true')
     p.add_argument('--reason', default='')
     a=p.parse_args()
-    if a.prune_scratch:
+    if a.status:
+        guard=Session(a.root,'status')
+        ledger_path=guard.control/'ledger.json'
+        entries=load(ledger_path)['entries'] if ledger_path.exists() else []
+        retained=size([p for e in entries for p in e['roots']])
+        print(json.dumps(dict(policy=guard.policy, retained_bytes=retained,
+            available_bytes=max(0,guard.policy['retained_bytes']-retained),
+            disk_free_bytes=shutil.disk_usage(guard.root).free, entries=len(entries),
+            writer_lock=(guard.control/'writer.lock').exists(),
+            recovery_required=(guard.control/'recovery-required.json').exists(),
+            inflight=(guard.control/'inflight.json').exists()),indent=2))
+    elif a.prune_scratch:
         prune_scratch(a.root,a.prune_scratch)
     else:
         import storage_reclaim
         root=Path(a.root).resolve(); control=control_dir(root)
         with lock(control):
-            validate_ledger(control, load(control/'ledger.json'))
+            ledger=load(control/'ledger.json')
+            validate_ledger(control, ledger)
             if a.reclaim_pending:
+                roots=[p for e in ledger['entries'] for p in e['roots']]
+                baseline=size(roots)
+                previous=encode(ledger)
+                storage_reclaim.recover_outputs(root,control,ledger)
                 storage_reclaim.pending(root,control)
+                storage_reclaim.recover_nuget_caches(root,control,ledger)
+                storage_reclaim.recover_release_builds(root,control,ledger)
+                if encode(ledger)!=previous:
+                    tmp=control/(uuid.uuid4().hex+'.maintenance.tmp')
+                    with tmp.open('xb') as stream:
+                        stream.write(encode(ledger)); stream.flush(); os.fsync(stream.fileno())
+                    os.replace(tmp,control/'ledger.json')
+                remaining=size(roots)
+                print(json.dumps(dict(before_bytes=baseline,after_bytes=remaining,
+                    reclaimed_bytes=baseline-remaining)))
             else:
                 plan=storage_reclaim.prepare(root,control,a.reclaim_output,a.reason)
                 result=storage_reclaim.apply(control,plan)

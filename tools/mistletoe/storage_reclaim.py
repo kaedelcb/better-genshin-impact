@@ -8,7 +8,23 @@ import ctypes
 import subprocess
 import time
 import uuid
+import zipfile
 from review_support import require, encode
+
+# Only explicit MSBuild output manifests may authorize these intermediate files.
+INTERMEDIATE_SUFFIXES = {'.cache', '.baml', '.g.cs', '.g.i.cs', '.xml', '.editorconfig'}
+
+
+def generated_suffix(path):
+    return path.suffix.lower() in RESOURCE_SUFFIXES or any(
+        path.name.lower().endswith(suffix) for suffix in INTERMEDIATE_SUFFIXES)
+
+
+def stream_digest(stream):
+    h = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        h.update(chunk)
+    return h.hexdigest()
 
 BINARY_SUFFIXES = {'.dll', '.pdb', '.exe'}
 RESOURCE_SUFFIXES = {'.resources', '.onnx', '.png', '.webp', '.zip', '.dylib',
@@ -50,7 +66,7 @@ def unlink_readonly_alias(path):
         k.CloseHandle(handle)
 
 
-def output_path(root, path):
+def output_path(root, path, *, release_snapshot=None):
     import storage_limits as storage
     root = Path(root).resolve()
     require('..' not in Path(path).parts, 'cleanup path traversal forbidden')
@@ -62,6 +78,10 @@ def output_path(root, path):
                    and relative[2] in {'bin', 'obj'})
     require(build_output or test_output, 'cleanup requires isolated Build or Test bin/obj output')
     parts = relative[1:]
+    if release_snapshot is not None:
+        require(path.is_relative_to(release_snapshot) and path.name.lower() in {'bin','obj'},
+                'release cleanup requires specific generated bin/obj')
+        parts = path.relative_to(release_snapshot).parts
     require(not any(p.lower() in PROTECTED for p in parts),
             'cleanup requires a specific generated output, not a task or protected directory')
     return path
@@ -124,17 +144,19 @@ def generated_resources(output, files):
         for line in lines:
             p = Path(line.strip())
             if (p.is_absolute() and '..' not in p.parts and p.is_relative_to(output)
-                    and p.suffix.lower() in RESOURCE_SUFFIXES
-                    and any(part.lower() in {'bin', 'obj'} for part in p.parts)):
+                    and any(part.lower() in {'bin', 'obj'} for part in p.parts[:-1])
+                    and (p.suffix.lower() in RESOURCE_SUFFIXES | BINARY_SUFFIXES or
+                         (generated_suffix(p) and 'obj' in [part.lower() for part in p.parts[:-1]]))):
                 result[os.path.normcase(str(p))] = str(manifest)
     return result
 
 
-def prepare(root, control, paths, reason):
+def prepare(root, control, paths, reason, *, release=None):
     """Freeze exact generated binary identities before removing anything. No directory deletion."""
     import storage_limits as storage
     require(bool(reason.strip()), 'cleanup reason required')
-    outputs = [output_path(root, p) for p in paths]
+    snapshot, snapshot_index = release[1:] if release else (None, set())
+    outputs = [output_path(root, p, release_snapshot=snapshot) for p in paths]
     indexed = tracked(root)
     records = {}
     output_files = {output: list(storage.files_under(output)) for output in outputs}
@@ -153,19 +175,197 @@ def prepare(root, control, paths, reason):
         generated = generated_resources(output, manifests)
         manifest_hashes = {p: digest(Path(p)) for p in set(generated.values())}
         for p, st in files:
-            if ((p.suffix.lower() not in BINARY_SUFFIXES and os.path.normcase(str(p)) not in generated)
+            key = os.path.normcase(str(p))
+            if ((p.suffix.lower() not in BINARY_SUFFIXES and key not in generated)
+                    or (release and (key not in generated or key in snapshot_index))
                     or any(part.lower() in PROTECTED for part in p.relative_to(output).parts)
-                    or os.path.normcase(str(p)) in indexed):
+                    or key in indexed):
                 continue
             records[str(p)] = dict(path=str(p), size=st.st_size, sha256=digest(p),
                                    device=st.st_dev, inode=st.st_ino, status='pending')
-            if p.suffix.lower() not in BINARY_SUFFIXES:
-                records[str(p)]['generated_by'] = generated[os.path.normcase(str(p))]
+            if release or p.suffix.lower() not in BINARY_SUFFIXES:
+                records[str(p)]['generated_by'] = generated[key]
                 records[str(p)]['generated_by_sha256'] = manifest_hashes[records[str(p)]['generated_by']]
     value = dict(id=uuid.uuid4().hex, root=str(Path(root).resolve()), reason=reason,
                  created_ns=time.time_ns(), outputs=[str(p) for p in outputs],
                  files=list(records.values()), state='pending', unlinked_bytes=0,
                  released_unique_bytes=0)
+    if release:
+        value.update(kind='release-build',entry_id=release[0])
+    save(control, value)
+    return value
+
+
+def terminal_release_scope(root, entry):
+    """Keep the source snapshot, but recognize manifest-bound compiler output."""
+    import storage_limits as storage
+    if (entry.get('purpose') != 'local-release-package'
+            or entry.get('state') not in {'retained','failed'} or unresolved_recovery(entry)):
+        return None
+    out=Path(root)/'Build'/'validation-runs'/entry['id']/'artifacts'
+    if entry.get('temporary_outputs') != [str(out)]:
+        return None
+    snapshot=storage.regular_tree(out/'input-snapshot')
+    if not snapshot.is_dir():
+        return None
+    requests=list(storage.regular_tree(out.parent/'records').glob('*-process-request.json'))
+    commits=set()
+    for request in requests:
+        try:
+            data=json.loads(storage.regular_tree(request).read_text(encoding='utf-8'))
+            proof=request.with_name(request.name.replace('-process-request.json','-tree-terminal.json'))
+            terminal=json.loads(storage.regular_tree(proof).read_text(encoding='utf-8'))
+            if (not data.get('job') or terminal.get('job')!=data['job']
+                    or type(terminal.get('active_processes')) is not int or terminal['active_processes']!=0):
+                return None
+            argv=data['argv']
+            if argv[:2] in (['dotnet','publish'],['dotnet','build']) and Path(data['cwd'])==snapshot:
+                revisions=[a.split('=',1)[1] for a in argv if a.startswith('-p:SourceRevisionId=')]
+                if len(revisions)!=1 or len(revisions[0])!=40 or not all(c in '0123456789abcdef' for c in revisions[0]):
+                    return None
+                commits.add(revisions[0])
+        except (OSError, ValueError, KeyError, TypeError, storage.Blocked):
+            return None
+    if len(commits)!=1:
+        return None
+    result=subprocess.run(['git','-C',str(root),'ls-tree','-r','-z','--name-only',commits.pop()],capture_output=True)
+    if result.returncode:
+        return None
+    snapshot_index={os.path.normcase(str(snapshot/os.fsdecode(p))) for p in result.stdout.split(b'\0') if p}
+    # Also exclude currently tracked source names, even in case of uncommitted builds.
+    source_index=tracked(root)
+    snapshot_index.update(os.path.normcase(str(snapshot/Path(p).relative_to(root))) for p in source_index)
+    return snapshot,snapshot_index
+
+
+def prepare_release_build(root, control, entry):
+    import storage_limits as storage
+    verified=terminal_release_scope(root,entry)
+    if verified is None:
+        return None
+    snapshot,_=verified
+    outputs=set()
+    for manifest, _ in storage.files_under(snapshot):
+        if not manifest.name.endswith('.FileListAbsolute.txt'):
+            continue
+        relative=manifest.relative_to(snapshot)
+        if any(part.lower() in PROTECTED for part in relative.parts):
+            continue
+        obj=next((p for p in manifest.parents if p.name.lower()=='obj' and p.is_relative_to(snapshot)),None)
+        if obj is None:
+            continue
+        outputs.add(obj)
+        if (obj.parent/'bin').is_dir():
+            outputs.add(obj.parent/'bin')
+    if not outputs:
+        return None
+    return prepare(root,control,sorted(outputs),'terminal release compiler output '+entry['id'],
+                   release=(entry['id'],*verified))
+
+
+def terminal_restore_feed(root, entry):
+    """Recognize only the isolated offline-restore verification protocol.
+
+    A directory called packages is not by itself a disposable cache. Require
+    the original local feed and a matching zero-process proof for every job.
+    """
+    import storage_limits as storage
+    if (entry.get('purpose') != 'prepared-local-feed-verification'
+            or entry.get('state') not in {'retained', 'failed'}
+            or unresolved_recovery(entry)):
+        return None
+    out = Path(root)/'Build'/'validation-runs'/entry['id']/'artifacts'
+    if entry.get('temporary_outputs') != [str(out)]:
+        return None
+    records = out.parent/'records'
+    requests = list(storage.regular_tree(records).glob('*-process-request.json'))
+    if not requests:
+        return None
+    feeds = set()
+    for request in requests:
+        try:
+            data = json.loads(storage.regular_tree(request).read_text(encoding='utf-8'))
+            proof = request.with_name(request.name.replace('-process-request.json', '-tree-terminal.json'))
+            terminal = json.loads(storage.regular_tree(proof).read_text(encoding='utf-8'))
+            argv = data['argv']
+            if (not data.get('job') or terminal.get('job') != data['job']
+                    or type(terminal.get('active_processes')) is not int
+                    or terminal['active_processes'] != 0 or argv[:2] != ['dotnet', 'restore']
+                    or not Path(data['cwd']).is_relative_to(out/'source')):
+                return None
+            sources = [a.split('=', 1)[1] for a in argv if a.startswith('-p:RestoreSources=')]
+            if len(sources) != 1 or not Path(sources[0]).is_absolute():
+                return None
+            feeds.add(storage.regular_tree(sources[0]))
+        except (OSError, ValueError, KeyError, TypeError, storage.Blocked):
+            return None
+    if len(feeds) != 1:
+        return None
+    feed = feeds.pop()
+    return (out/'packages', feed) if feed.is_dir() else None
+
+
+def prepare_nuget_cache(root, control, entry):
+    """Freeze only bytes reproducible from the original, independent feed.
+
+    Metadata and unmatched files remain, including modified package payloads.
+    Never read or extract a zip path as a filesystem destination.
+    """
+    import storage_limits as storage
+    verified = terminal_restore_feed(root, entry)
+    if not verified:
+        return None
+    cache, feed = verified
+    cache = output_path(root, cache)
+    if not cache.is_dir():
+        return None
+    files = list(storage.files_under(cache))
+    if any(p.name.lower() in {'receipt.json', 'snapshot.json', 'request.json'} for p, _ in files):
+        return None
+    indexed = tracked(root)
+    packages = {}
+    for p, st in files:
+        parts = p.relative_to(cache).parts
+        if len(parts) >= 3:
+            packages.setdefault(parts[:2], []).append((p, st))
+    records = []
+    for (name, version), members in packages.items():
+        folder = cache/name/version
+        archive = folder/(name+'.'+version+'.nupkg')
+        original = storage.regular_tree(feed/archive.name)
+        if not archive.is_file() or not original.is_file():
+            continue
+        if original.is_relative_to(cache) or original.stat().st_ino == archive.stat().st_ino and original.stat().st_dev == archive.stat().st_dev:
+            continue
+        archive_hash = digest(original)
+        if digest(archive) != archive_hash:
+            continue
+        with zipfile.ZipFile(original) as package:
+            names = {}
+            for member in package.infolist():
+                key = member.filename.casefold()
+                names[key] = member if key not in names else None
+            for p, st in members:
+                relative = p.relative_to(folder)
+                if (os.path.normcase(str(p)) in indexed or
+                        any(part.lower() in PROTECTED for part in p.relative_to(cache).parts)):
+                    continue
+                file_hash = digest(p)
+                if p != archive:
+                    member = names.get(relative.as_posix().casefold())
+                    if member is None or member.is_dir() or member.file_size != st.st_size:
+                        continue
+                    with package.open(member) as stream:
+                        if stream_digest(stream) != file_hash:
+                            continue
+                records.append(dict(path=str(p), size=st.st_size, sha256=file_hash,
+                    device=st.st_dev, inode=st.st_ino, status='pending',
+                    cache_archive=str(original), cache_archive_sha256=archive_hash))
+    value = dict(id=uuid.uuid4().hex, root=str(Path(root).resolve()),
+                 reason='terminal offline NuGet restore cache '+entry['id'],
+                 created_ns=time.time_ns(), outputs=[str(cache)], kind='nuget-cache',
+                 entry_id=entry['id'], files=records, state='pending',
+                 unlinked_bytes=0, released_unique_bytes=0)
     save(control, value)
     return value
 
@@ -175,8 +375,28 @@ def apply(control, value):
     root = Path(value['root'])
     require(storage.control_dir(root) == control, 'cleanup domain mismatch')
     indexed = tracked(root)
-    outputs = [output_path(root, p) for p in value['outputs']]
+    snapshot, snapshot_index = None, set()
+    if value.get('kind')=='release-build':
+        ledger=json.loads((control/'ledger.json').read_text(encoding='utf-8'))
+        entry=next((e for e in ledger['entries'] if e['id']==value.get('entry_id')), {})
+        verified=terminal_release_scope(root,entry)
+        if verified is None:
+            value['blocked_reason']='release ownership or terminal proof unavailable'
+            save(control,value)
+            return value
+        snapshot,snapshot_index=verified
+    outputs = [output_path(root, p, release_snapshot=snapshot) for p in value['outputs']]
     checked_manifests = {}
+    cache_feed = None
+    if value.get('kind') == 'nuget-cache':
+        ledger = json.loads((control/'ledger.json').read_text(encoding='utf-8'))
+        entry = next((e for e in ledger['entries'] if e['id'] == value.get('entry_id')), {})
+        verified = terminal_restore_feed(root, entry)
+        if verified is None or outputs != [verified[0]]:
+            value['blocked_reason'] = 'cache ownership, source or terminal proof unavailable'
+            save(control, value)
+            return value
+        cache_feed = verified[1]
     if any(p.name.lower() in {'receipt.json', 'snapshot.json', 'request.json'}
            for output in outputs for p, _ in storage.files_under(output)):
         value['blocked_reason']='output now contains a receipt or published input'
@@ -188,11 +408,27 @@ def apply(control, value):
         require('..' not in Path(record['path']).parts, 'cleanup path traversal forbidden')
         p = storage.regular_tree(Path(record['path']))
         require(any(p.is_relative_to(o) for o in outputs)
-                and (p.suffix.lower() in BINARY_SUFFIXES or
-                     (p.suffix.lower() in RESOURCE_SUFFIXES and record.get('generated_by'))),
+                and (cache_feed is not None or p.suffix.lower() in BINARY_SUFFIXES or
+                     (generated_suffix(p) and record.get('generated_by'))),
                 'cleanup manifest path outside approved output')
-        require(not any(part.lower() in PROTECTED for part in p.relative_to(root).parts),
+        require(not any(part.lower() in PROTECTED for part in p.relative_to(snapshot or root).parts),
                 'protected cleanup path')
+        if snapshot is not None:
+            require(record.get('generated_by'), 'release output requires generation manifest')
+            if os.path.normcase(str(p)) in snapshot_index:
+                record['status']='changed-kept'
+                continue
+        if cache_feed is not None:
+            relative = p.relative_to(outputs[0]).parts
+            require(len(relative) >= 3, 'cache file outside package version')
+            archive = storage.regular_tree(Path(record['cache_archive']))
+            require(archive == cache_feed/(relative[0]+'.'+relative[1]+'.nupkg'),
+                    'cache archive outside verified source')
+            if str(archive) not in checked_manifests:
+                checked_manifests[str(archive)] = digest(archive) if archive.is_file() else None
+            if checked_manifests[str(archive)] != record.get('cache_archive_sha256'):
+                record['status'] = 'changed-kept'
+                continue
         if record.get('generated_by'):
             manifest = storage.regular_tree(Path(record['generated_by']))
             same_test_obj = (p.is_relative_to(root/'Test') and len(p.relative_to(root).parts)>=4
@@ -279,6 +515,40 @@ def unresolved_recovery(entry):
             except (OSError, ValueError, KeyError, TypeError, storage.Blocked):
                 return True
     return False
+
+
+def recover_nuget_caches(root, control, ledger):
+    """Only the known offline verification protocol is eligible for discovery."""
+    import storage_limits as storage
+    for entry in ledger['entries']:
+        if (entry.get('purpose') != 'prepared-local-feed-verification'
+                or entry.get('cache_reclamation_id')):
+            continue
+        try:
+            plan = prepare_nuget_cache(root, control, entry)
+            if plan is not None:
+                apply(control, plan)
+                entry['cache_reclamation_id'] = plan['id']
+                entry['cache_released_unique_bytes'] = plan['released_unique_bytes']
+                entry.pop('cache_cleanup_pending_reason', None)
+        except (OSError, ValueError, zipfile.BadZipFile, storage.Blocked) as error:
+            entry['cache_cleanup_pending_reason'] = str(error)
+
+
+def recover_release_builds(root, control, ledger):
+    import storage_limits as storage
+    for entry in ledger['entries']:
+        if entry.get('purpose')!='local-release-package' or entry.get('release_reclamation_id'):
+            continue
+        try:
+            plan=prepare_release_build(root,control,entry)
+            if plan is not None:
+                apply(control,plan)
+                entry['release_reclamation_id']=plan['id']
+                entry['release_released_unique_bytes']=plan['released_unique_bytes']
+                entry.pop('release_cleanup_pending_reason',None)
+        except (OSError, ValueError, storage.Blocked) as error:
+            entry['release_cleanup_pending_reason']=str(error)
 
 
 def recover_outputs(root, control, ledger):

@@ -148,6 +148,112 @@ class ReclamationTests(unittest.TestCase):
         self.assertEqual((out/'app.deps.json').read_bytes(),b'')
         self.assertTrue((out/'runtimes/linux/native/unknown.so').exists())
 
+    def test_manifest_only_generated_intermediates(self):
+        with s.Session(self.root,'intermediate') as guard:
+            out=guard.temporary_output()
+            for name in ('obj/app/generated.g.cs','obj/app/generated.baml',
+                         'obj/app/unknown.cs','obj/app/proof.json','bin/app/doc.xml'):
+                guard.write(out/name,b'content')
+            manifest='\n'.join(str(out/name) for name in
+                ('obj/app/generated.g.cs','obj/app/generated.baml',
+                 'obj/app/proof.json','bin/app/doc.xml'))
+            guard.write(out/'obj/app/app.FileListAbsolute.txt',manifest.encode())
+        self.assertFalse((out/'obj/app/generated.g.cs').exists())
+        self.assertFalse((out/'obj/app/generated.baml').exists())
+        for name in ('obj/app/unknown.cs','obj/app/proof.json','bin/app/doc.xml'):
+            self.assertTrue((out/name).exists())
+
+    def make_offline_cache(self, terminal=True, interrupted=True):
+        import zipfile
+        from contextlib import nullcontext
+        (self.root/'_workflow/storage-policy.json').write_bytes(encode(
+            dict(operation_bytes=1024*1024,retained_bytes=4*1024*1024,min_free_bytes=1)))
+        feed=self.root/'feed'; feed.mkdir()
+        original=feed/'sample.1.0.nupkg'
+        with zipfile.ZipFile(original,'w') as zip:
+            zip.writestr('lib/resource.xml',b'original')
+            zip.writestr('lib/modified.xml',b'original')
+            zip.writestr('data/save.xml',b'original')
+        with (patch.object(reclaim,'recover_nuget_caches') if interrupted else nullcontext()), \
+                s.Session(self.root,'prepared-local-feed-verification') as guard:
+            out=guard.temporary_output(); cache=out/'packages/sample/1.0'
+            guard.write(cache/'sample.1.0.nupkg',original.read_bytes())
+            guard.write(cache/'lib/resource.xml',b'original')
+            guard.write(cache/'lib/modified.xml',b'changed')
+            guard.write(cache/'data/save.xml',b'original')
+            guard.write(cache/'.nupkg.metadata',b'metadata')
+            records=out.parent/'records'
+            guard.write(records/'0-process-request.json',encode({'job':'job',
+                'argv':['dotnet','restore','project.csproj',f'-p:RestoreSources={feed}'],
+                'cwd':str(out/'source')}))
+            guard.write(records/'0-tree-terminal.json',encode({'job':'job',
+                'active_processes':0 if terminal else 1}))
+        return cache, original, guard
+
+    def test_offline_cache_reclaimed_before_next_reservation(self):
+        cache, original, guard=self.make_offline_cache()
+        with s.Session(self.root,'next'): pass
+        self.assertFalse((cache/'sample.1.0.nupkg').exists())
+        self.assertFalse((cache/'lib/resource.xml').exists())
+        self.assertEqual((cache/'lib/modified.xml').read_bytes(),b'changed')
+        self.assertTrue((cache/'data/save.xml').exists())
+        self.assertTrue((cache/'.nupkg.metadata').exists())
+        self.assertTrue(original.exists())
+        entry=load(guard.control/'ledger.json')['entries'][0]
+        self.assertGreater(entry['cache_released_unique_bytes'],0)
+        self.assertEqual(entry['state'],'retained')
+
+    def test_cache_reclaimed_on_normal_close(self):
+        cache, original, guard=self.make_offline_cache(interrupted=False)
+        self.assertFalse((cache/'sample.1.0.nupkg').exists())
+        self.assertFalse((cache/'lib/resource.xml').exists())
+        self.assertTrue(original.exists())
+
+    def test_cache_without_terminal_proof_is_preserved(self):
+        cache, original, guard=self.make_offline_cache(terminal=False)
+        with s.Session(self.root,'next'): pass
+        self.assertTrue((cache/'sample.1.0.nupkg').exists())
+        self.assertTrue((cache/'lib/resource.xml').exists())
+
+    def test_cache_changed_source_before_apply_is_preserved(self):
+        cache, original, guard=self.make_offline_cache()
+        with lock(guard.control):
+            entry=load(guard.control/'ledger.json')['entries'][0]
+            plan=reclaim.prepare_nuget_cache(self.root,guard.control,entry)
+            original.write_bytes(b'changed')
+            reclaim.apply(guard.control,plan)
+        self.assertTrue((cache/'sample.1.0.nupkg').exists())
+        self.assertTrue((cache/'lib/resource.xml').exists())
+
+    def test_release_snapshot_keeps_source_and_only_reclaims_manifest_outputs(self):
+        (self.root/'project/bin').mkdir(parents=True)
+        (self.root/'project/bin/tracked.dll').write_bytes(b'tracked')
+        subprocess.run(['git','-C',str(self.root),'add','project/bin/tracked.dll'],check=True)
+        subprocess.run(['git','-C',str(self.root),'-c','user.name=fixture','-c','user.email=fixture@example.invalid',
+                        'commit','-qm','fixture'],check=True)
+        commit=subprocess.check_output(['git','-C',str(self.root),'rev-parse','HEAD'],text=True).strip()
+        (self.root/'_workflow/storage-policy.json').write_bytes(encode(
+            dict(operation_bytes=1024*1024,retained_bytes=4*1024*1024,min_free_bytes=1)))
+        with s.Session(self.root,'local-release-package') as guard:
+            out=guard.temporary_output(); snapshot=out/'input-snapshot'; p=snapshot/'project'
+            for name in ('bin/generated.dll','bin/tracked.dll','bin/unknown.dll',
+                         'bin/User/save.dll','obj/generated.g.cs','source.cs'):
+                guard.write(p/name,b'content')
+            manifest='\n'.join(str(p/name) for name in
+                ('bin/generated.dll','bin/tracked.dll','bin/User/save.dll','obj/generated.g.cs'))
+            guard.write(p/'obj/project.FileListAbsolute.txt',manifest.encode())
+            records=out.parent/'records'
+            guard.write(records/'0-process-request.json',encode({'job':'job',
+                'argv':['dotnet','publish','project.csproj',f'-p:SourceRevisionId={commit}'],
+                'cwd':str(snapshot)}))
+            guard.write(records/'0-tree-terminal.json',encode({'job':'job','active_processes':0}))
+        self.assertFalse((p/'bin/generated.dll').exists())
+        self.assertFalse((p/'obj/generated.g.cs').exists())
+        for name in ('bin/tracked.dll','bin/unknown.dll','bin/User/save.dll','source.cs'):
+            self.assertTrue((p/name).exists(),name)
+        self.assertTrue((p/'obj/project.FileListAbsolute.txt').exists())
+        self.assertTrue(load(guard.control/'ledger.json')['entries'][-1]['release_reclamation_id'])
+
     def test_root_and_user_rejected(self):
         for p in (self.root,self.root/'Build',self.root/'Build/task',self.root/'Build/task/User',
                   self.root/'Build/task/artifacts/../../../outside'):

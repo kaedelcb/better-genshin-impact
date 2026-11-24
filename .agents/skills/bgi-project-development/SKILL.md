@@ -33,6 +33,6 @@ description: 为 BetterGI 茶包版开发、跨端排障和接力定位当前源
 ## 保护与报告
 
 - 保护真实 User、第三方 JS、.kiro、其他写者、未提交数据和历史失败；构建先核部署条件，必要时用当前已存在的 DeployToBgiTools=false。
-- 新材料经共享存储 Session，按实际规模预约；不复制整树、不绕预算、不清失败证据。不因工具机械限制另开工具工程或冻结无关产品工作。
+- 新材料经共享存储 Session，按实际规模预约；不复制整树、不绕预算、不清失败证据。隔离构建/测试使用 `tools/mistletoe/validate_command.py` 的 `{artifacts}`，默认复用既有 NuGet 缓存，收尾自动回收。遇存储阻断先用 `storage_limits.py --root . --status` 区分额度、活跃写者及恢复标记；在共享锁许可时用 `--reclaim-pending` 补做已登记回收，重测后再继续。禁止抢锁或将存储限额上调作为默认处理；确无可回收空间才报告具体占用和缺口。见[自动回收说明](../../../Docs/design/mistletoe-storage-reclamation.md)。
 - 构建、测试、实机和最终交付分别说明。文档/技能维护只核内容、引用、格式和改动范围。
 - 只有有证据的新项目经验才按 references/memory-curation.md 的适用范围整理；全局 memory 仅在用户明确要求时更新。

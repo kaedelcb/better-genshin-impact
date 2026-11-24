@@ -29,4 +29,12 @@ python -B tools/mistletoe/storage_limits.py --root . --reclaim-pending
 
 没有后台任务、轮询服务或扩容弹窗。容量不足时先处理已登记的回收项；仍不足则报告真实不足，不能悄悄提高上限或删除未登记的用户资料。
 
+## 日常自动回收与存储阻断排查（2026-12-01）
+
+- 普通隔离构建/测试继续使用 `validate_command.py`，默认复用 NuGet 自己的现有依赖缓存，不为每次验证复制整份包库。MSBuild 生成清单明确登记的 obj 中间文件（如 `.g.cs`、`.baml`、`.cache`）也纳入回收；未登记源码、日志、JSON、TRX、User/data 保留。
+- 已登记的 `prepared-local-feed-verification` 独占离线 NuGet 缓存，在结束或下一次 Session 预约前核每个 restore Job 的零进程终态和明确的本地包源。仅当缓存归档与原包源的独立归档字节一致时，逐文件核归档成员内容并回收相同副本；原包源、修改过的文件、元数据及保护路径保留。没有匹配源或终态证据时不删除，不将该规则泛化到其他 `packages` 或共享 NuGet 目录。
+- 回收记录和原失败状态保留，下一次预约前持共享锁处理已批准的回收计划，再按现存文件计量。回收结果在预约失败时也持久化。不以历史预约总量作为占用。
+- `python -B tools/mistletoe/storage_limits.py --root . --status` 只读报告实际受管字节、额度、磁盘余量和写者/恢复标记；活跃写者存在时是瞬时读数，不代表可独占容量。`--reclaim-pending` 在共享锁内补做已知终态产物与上述离线缓存的回收并报告净减少量。活跃写者不能抢锁，待其正常结束再处理；恢复状态未知不执行删除。真正的额度异常会报告实际占用、请求量、上限和剩余量。
+- 发布源码快照可能包括未提交修改，现有发布脚本只在其输入仍可验证时删除；历史快照不能仅凭已完成或存在 Git 提交就整目录回收。对已登记的 `local-release-package`，要求每个 Job 的零进程终态、明确的构建源码提交及其 Git 文件列表；只回收快照内具体 bin/obj 目录由 MSBuild 清单明确证明的生成文件，并排除原提交及当前索引中的文件、保护路径、未登记文件和收据绑定输出。保留原始源码、日志、最终发布包及其他证据。
+
 2026-11-01 补齐：不再遗漏 MSBuild 生成清单中的资源副本和旧测试配置输出。只读硬链接删除标志参考 [Microsoft 文件处置说明](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex)，本机测试确认保留链接的内容及属性不变。
