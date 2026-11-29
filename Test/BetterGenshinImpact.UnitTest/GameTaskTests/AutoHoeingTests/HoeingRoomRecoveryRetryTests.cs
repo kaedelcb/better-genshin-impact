@@ -83,6 +83,50 @@ public sealed class HoeingRoomRecoveryRetryTests
     }
 
     [Fact]
+    public async Task TransportRecoveryWaitsForTheGamePartyBeforeRejoiningOriginalRoom()
+    {
+        await using var client = await JoinedClient();
+        client.CurrentRoomPlayerCount = 4;
+        await using var monitor = new WorldStateMonitor(client, "original-uid");
+        client.WorldStateMonitor = monitor;
+        var unexpectedRoleObserved = Signal();
+        var missingMemberObserved = Signal();
+        var matchingParty = Signal();
+        monitor._testObserveRestoredWorld = () =>
+        {
+            if (matchingParty.Task.IsCompleted)
+                return new() { IsInMultiGame = true, IsHost = false, PlayerCount = 4 };
+            if (unexpectedRoleObserved.TrySetResult(true))
+                return new() { IsInMultiGame = true, IsHost = true, PlayerCount = 4 };
+            missingMemberObserved.TrySetResult(true);
+            return new() { IsInMultiGame = true, IsHost = false, PlayerCount = 3 };
+        };
+        var epoch = client.CurrentRoomEpoch;
+        var rejoined = Signal();
+        client.GetOrCreateGatewayForTest()._testInvokeOverride = (_, request, _) =>
+        {
+            if (request.Name == GatewayProtocol.Names.RoomJoin)
+            {
+                Assert.True(matchingParty.Task.IsCompleted);
+                Assert.Equal("original-room", request.RoomCode);
+                rejoined.TrySetResult(true);
+            }
+            return Task.FromResult(Response(request, new { success = true }));
+        };
+
+        await client.OnReconnecting(null);
+        var recovery = client.OnReconnected("new-connection");
+        await missingMemberObserved.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(rejoined.Task.IsCompleted);
+        Assert.False(client.IsInRoom);
+        matchingParty.TrySetResult(true);
+        await recovery.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(rejoined.Task.IsCompletedSuccessfully);
+        Assert.Equal(epoch, client.CurrentRoomEpoch);
+        Assert.True(client.IsInRoom);
+    }
+
+    [Fact]
     public async Task DuplicateOccupancyCannotRenewTheTotalRecoveryBudget()
     {
         await using var client = await JoinedClient();

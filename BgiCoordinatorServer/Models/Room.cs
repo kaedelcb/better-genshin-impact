@@ -40,7 +40,14 @@ public class Room
     internal bool HasStandbyRoomExecutorInGrace => HostWorld != null
         && RouteExecutors.Any(p => GracePendingMembers.ContainsKey(p.ConnectionId));
 
-    internal bool BlocksRecoverySensitiveAdvance => IsHostReconnecting || HasStandbyRoomExecutorInGrace;
+    internal static readonly TimeSpan ActiveHoeingReconnectGrace = TimeSpan.FromSeconds(60);
+    internal bool UsesActiveHoeingReconnectGrace => IsStarted && HostWorld == null;
+    // 清退与 Offline 广播之间也不能让剩余成员通过旧房间的同步点。
+    internal bool RouteExecutorRecoveryExpired { get; set; }
+    internal bool HasRegularRoomReconnectInProgress => IsHostReconnecting
+        || (UsesActiveHoeingReconnectGrace && GracePendingMembers.Count > 0);
+    internal bool BlocksRegularRoomAdvance => HasRegularRoomReconnectInProgress || RouteExecutorRecoveryExpired;
+    internal bool BlocksRecoverySensitiveAdvance => BlocksRegularRoomAdvance || HasStandbyRoomExecutorInGrace;
 
     internal bool AllowsRouteReport(string connectionId, string? claimedUid = null) => HostWorld is null
         || HasActiveRouteExecution && !GracePendingMembers.ContainsKey(connectionId)

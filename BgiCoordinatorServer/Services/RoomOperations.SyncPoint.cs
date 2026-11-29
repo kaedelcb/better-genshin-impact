@@ -264,7 +264,7 @@ public sealed partial class RoomOperations
                             && (room.HostWorld != null || DateTime.UtcNow - p.LastHeartbeat < TimeSpan.FromMinutes(2)))
                 .Select(p => p.CurrentProgress)
                 .ToList();
-            releaseLaggingCaller = !room.IsHostReconnecting
+            releaseLaggingCaller = !room.BlocksRegularRoomAdvance
                 && LaggingMemberReleaseDecisions.ShouldReleaseLaggingCaller(syncProgress, others);
         }
         if (SyncReplayDecisions.ShouldReplayAllArrived(alreadyBroadcasted))
@@ -478,7 +478,7 @@ public sealed partial class RoomOperations
     /// </summary>
     internal bool ShouldBroadcastAllArrived(Room room, string syncId, HashSet<string> arrivals, long syncProgress)
     {
-        if (!room.HasActiveRouteExecution || room.IsHostReconnecting) return false;
+        if (!room.HasActiveRouteExecution || room.BlocksRegularRoomAdvance) return false;
         var onlinePlayers = room.RouteExecutors
             .Where(p => (room.HostWorld != null || DateTime.UtcNow - p.LastHeartbeat < TimeSpan.FromMinutes(2)))
             .ToList();
@@ -546,7 +546,7 @@ public sealed partial class RoomOperations
     /// </summary>
     private static bool ShouldBroadcastAllArrived(Room room, HashSet<string> arrivals, long syncProgress)
     {
-        if (!room.HasActiveRouteExecution || room.IsHostReconnecting) return false;
+        if (!room.HasActiveRouteExecution || room.BlocksRegularRoomAdvance) return false;
         var onlinePlayers = room.RouteExecutors
             .Where(p => room.HostWorld != null || DateTime.UtcNow - p.LastHeartbeat < TimeSpan.FromMinutes(2))
             .ToList();
@@ -577,7 +577,7 @@ public sealed partial class RoomOperations
     /// </summary>
     private static bool AllOnlineMembersReportedStatic(Room room, HashSet<string> reported)
     {
-        if (!room.HasActiveRouteExecution || room.IsHostReconnecting) return false;
+        if (!room.HasActiveRouteExecution || room.BlocksRegularRoomAdvance) return false;
         var onlinePlayers = room.RouteExecutors
             .Where(p => (room.HostWorld != null || DateTime.UtcNow - p.LastHeartbeat < TimeSpan.FromMinutes(2)))
             .Where(p => room.HostWorld != null || !room.GracePendingMembers.ContainsKey(p.ConnectionId))

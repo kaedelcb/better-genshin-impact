@@ -809,13 +809,15 @@ public partial class CoordinatorClient : IAsyncDisposable
         ex is WebSocketException or IOException or HttpRequestException or OperationCanceledException
         || ex.GetType() == typeof(InvalidOperationException) && !IsConnected;
 
-    private async Task RestoreRoomAsync(RoomSession session, CancellationToken ct, long? expectedTransportGeneration = null)
+    private async Task RestoreRoomAsync(RoomSession session, CancellationToken ct, long? expectedTransportGeneration = null,
+        bool confirmGameWorld = false)
     {
         long generation;
         lock (_roomLock) generation = expectedTransportGeneration ?? session.TransportGeneration;
         var helloConfirmed = false;
         var waitingForOldConnection = false;
         var transportFailureLogged = false;
+        var waitingForGameWorld = false;
         while (IsCurrentTransport(session, generation))
         {
             ct.ThrowIfCancellationRequested();
@@ -830,6 +832,18 @@ public partial class CoordinatorClient : IAsyncDisposable
                     if (!IsCurrentTransport(session, generation)) return;
                     helloConfirmed = true;
                 }
+                // 保留服务端断线占位，直到游戏画面也确认恢复了联机队伍。
+                if (confirmGameWorld && _worldStateMonitor is { } monitor && !monitor.CanRestoreRegularWorld(session.IsRoomOwner))
+                {
+                    if (!waitingForGameWorld)
+                    {
+                        waitingForGameWorld = true;
+                        _logger.LogInformation("[联机] 网关已连通，等待游戏内联机队伍恢复后再认领原房间");
+                    }
+                    await Task.Delay(_testWaitRetryIntervalMs ?? 1000, ct);
+                    continue;
+                }
+                if (!IsCurrentTransport(session, generation)) return;
                 // 单次 RPC 有独立上限，占位重试始终消耗调用方的同一份恢复总预算。
                 using var join = CreateRpcBudget(ct);
                 response = await _gateway!.InvokeCommandAsync(GatewayProtocol.Names.RoomJoin, new
@@ -916,7 +930,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 // 再次断线会取代旧传输回调；它既不能放行新连接，也不能结束仍可恢复的房间。
                 lock (_roomLock)
                     if (!IsCurrentTransport(session, generation) || IsConnected && _isInRoom && !_isReconnecting) return;
-                await RestoreRoomAsync(session, budget.Token, generation);
+                await RestoreRoomAsync(session, budget.Token, generation, confirmGameWorld: true);
             }
             finally { _recoveryGate.Release(); }
             if (IsCurrentTransport(session, generation) && IsInRoom)
@@ -992,7 +1006,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                             // 主动 Start 不投递 Reconnected；由这个入口采用新连接身份后继续 Hello/Join。
                             session.TransportId = CurrentTransportId;
                         }
-                        await RestoreRoomAsync(session, budget.Token, generation);
+                        await RestoreRoomAsync(session, budget.Token, generation, confirmGameWorld: true);
                         return;
                     }
                     catch (MultiplayerSessionFailedException) { throw; }

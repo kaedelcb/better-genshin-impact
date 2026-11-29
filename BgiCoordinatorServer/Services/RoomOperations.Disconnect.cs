@@ -33,18 +33,18 @@ public sealed partial class RoomOperations
             else if (wasHost)
             {
                 // 保留原房间及同步状态，不把房主当作可豁免的掉线成员。
-                _logger.LogInformation("[OnDisconnectedAsync] 房主 {ConnId} 进入宽限期(30s)，保留房间 {Code}",
+                _logger.LogInformation("[OnDisconnectedAsync] 房主 {ConnId} 进入宽限期，保留房间 {Code}",
                     ctx.ConnectionId, disconnectedRoomCode);
             }
             else
             {
                 // === 成员断线：进宽限期，不删人、不广播 PlayerListUpdated 缩水 ===
-                _logger.LogInformation("[OnDisconnectedAsync] 成员 {ConnId} 进入宽限期(30s)，房间 {Code} 人数保持 {N}",
+                _logger.LogInformation("[OnDisconnectedAsync] 成员 {ConnId} 进入宽限期，房间 {Code} 人数保持 {N}",
                     ctx.ConnectionId, disconnectedRoomCode, disconnectedRoom.Players.Count);
 
                 // SignalR 会自动从 Group 移除断线连接，room.Players 不删
 
-                // 重新评估所有未完成的同步点（断线的人不应阻塞同步点）
+                // 重新评估未完成的同步点。已开锄的普通房间会保留在途等待。
                 List<string> satisfiedSyncIds;
                 lock (disconnectedRoom)
                 {

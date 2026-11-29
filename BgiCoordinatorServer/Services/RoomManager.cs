@@ -213,6 +213,8 @@ public partial class RoomManager
                     && !string.IsNullOrEmpty(playerName) && p.PlayerName == playerName)));
             if (graceMember != null)
             {
+                if (room.GracePendingMembers[graceMember.ConnectionId] <= DateTime.UtcNow)
+                    return (false, "成员重连宽限期已结束");
                 // 已协商过会话的房主要走绑定校验，不能通过普通加入入口绕过。
                 if (graceMember.ConnectionId == room.HostConnectionId && room.StandbyNegotiation != null)
                     return (false, "host_world_session_mismatch");
@@ -408,8 +410,8 @@ public partial class RoomManager
             }
 
             arrivals.Add(connectionId);
-            // 房主恢复期间保留到达回执，但暂不产生新的同步放行。
-            if (room.IsHostReconnecting) return false;
+            // 恢复期间保留到达回执，等成员回到原房间后再产生新的同步放行。
+            if (room.BlocksRegularRoomAdvance) return false;
 
             // 如果指定了预期人数，使用指定人数判断
             if (expectedCount > 0 && room.HostWorld == null)
@@ -486,7 +488,7 @@ public partial class RoomManager
             }
 
             doneSet.Add(connectionId);
-            if (room.IsHostReconnecting) return false;
+            if (room.BlocksRegularRoomAdvance) return false;
 
             // multiplayer-shared-fight-end-quorum-sync: 开关关闭维持现状全员语义（零回归）
             if (!(room.HostConfig?.SharedFightEndQuorumEnabled ?? false))
@@ -534,7 +536,7 @@ public partial class RoomManager
             var required = enabled
                 ? RequiredDoneCount(participantCount, room.HostConfig?.SharedFightEndQuorumRatio ?? 0.5)
                 : room.HostWorld?.Snapshot.ExecutorUids.Count ?? participantCount;
-            var terminal = alreadyBroadcast || (!room.IsHostReconnecting && (enabled
+            var terminal = alreadyBroadcast || (!room.BlocksRegularRoomAdvance && (enabled
                 ? SharedFightEndQuorumDecisions.IsQuorumReached(doneCount, participantCount,
                     room.HostConfig?.SharedFightEndQuorumRatio ?? 0.5)
                 : doneCount > 0 && AllRouteExecutorsReported(room, doneSet ?? [])));
@@ -987,7 +989,8 @@ public partial class RoomManager
             else
             {
                 // 重复断线回调不能延长原宽限期。
-                room.GracePendingMembers.TryAdd(connectionId, utcNow + memberGrace);
+                var grace = room.UsesActiveHoeingReconnectGrace ? Room.ActiveHoeingReconnectGrace : memberGrace;
+                room.GracePendingMembers.TryAdd(connectionId, utcNow + grace);
             }
         }
         if (closedRoom) NotifyRoomLogEnded(room);
@@ -1179,13 +1182,13 @@ public partial class RoomManager
     {
         var results = new List<RoomExpirySnapshot>();
         var now = utcNow ?? DateTime.UtcNow;
-        var cutoff = now - timeout;
         foreach (var (code, room) in _rooms)
         {
             var ended = false;
             lock (room)
             {
                 if (!_rooms.TryGetValue(code, out var current) || !ReferenceEquals(current, room)) continue;
+                var cutoff = now - (room.UsesActiveHoeingReconnectGrace ? Room.ActiveHoeingReconnectGrace : timeout);
                 var expired = room.Players.Where(p =>
                     room.GracePendingMembers.TryGetValue(p.ConnectionId, out var deadline)
                         ? now >= deadline : p.LastHeartbeat < cutoff).ToArray();
@@ -1200,6 +1203,8 @@ public partial class RoomManager
                 }
                 else
                 {
+                    if (room.UsesActiveHoeingReconnectGrace)
+                        room.RouteExecutorRecoveryExpired = true;
                     if (room.IsStarted && expired.Any(p => !p.StandbyOnly)) room.HostWorld?.Abort("executor_disconnected");
                     foreach (var player in expired)
                     {

@@ -115,7 +115,41 @@ public class WorldStateMonitor : IAsyncDisposable
     // === 视觉失明检测（锄地必须全员）===
     private bool _visualMismatchInProgress;   // 是否正处于"视觉<协调器"持续观察中
     private DateTime _visualMismatchStart;    // 首次观察到不一致的时刻（墙钟起点）
-    private const double VisualMismatchExitWindowSeconds = 30; // 持续观察墙钟窗口（秒）
+    // 与服务端已开锄普通房间的断线宽限一致。纯视觉缺员也使用这个窗口。
+    private const int ActiveHoeingReconnectGraceSeconds = 60;
+    private long _firstConnectedWorldLoss;
+    private bool UsesActiveHoeingReconnectGrace => !_soloDebugMode && !_client.IsHostWorldOnlyRoom
+        && !IsPartyPhase && !_isRoundSwitching && _client.CurrentRoomPlayerCount > 1;
+
+    internal Func<MultiGameStatus?>? _testObserveRestoredWorld;
+
+    internal bool CanRestoreRegularWorld(bool isRoomOwner)
+    {
+        if (!UsesActiveHoeingReconnectGrace) return true;
+
+        var expectedCount = _client.CurrentRoomPlayerCount;
+        var observationVersion = VisualObservationVersion;
+        try
+        {
+            var status = _testObserveRestoredWorld is { } observe ? observe() : ObserveRestoredWorld();
+            return observationVersion == VisualObservationVersion && status is { IsInMultiGame: true }
+                && status.IsHost == isRoomOwner && status.PlayerCount == expectedCount;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "[WorldStateMonitor] 暂未确认游戏内队伍，保留断线等待");
+            return false;
+        }
+    }
+
+    private static MultiGameStatus? ObserveRestoredWorld()
+    {
+        using var image = CaptureGameImageNoRetry(TaskContext.Instance().Runtime?.Capture);
+        if (image == null) return null;
+        using var content = new CaptureContent(image, 0, 0);
+        return PartyAvatarSideIndexHelper.DetectedMultiGameStatus(
+            content.CaptureRectArea, applyAuthoritativeCrossValidation: false);
+    }
 
     // === 轮次切换抑制（需求 7）===
     private volatile bool _isRoundSwitching;
@@ -328,7 +362,8 @@ public class WorldStateMonitor : IAsyncDisposable
         _consecutiveHeartbeatFailures++;
 
         var elapsed = (DateTime.UtcNow - _firstHeartbeatFailureTime).TotalSeconds;
-        if (elapsed >= HeartbeatFailureExitWindowSeconds
+        var failureWindow = UsesActiveHoeingReconnectGrace ? ActiveHoeingReconnectGraceSeconds : HeartbeatFailureExitWindowSeconds;
+        if (elapsed >= failureWindow
             && _consecutiveHeartbeatFailures >= HeartbeatFailureMinCount)
         {
             _logger.LogError("[WorldStateMonitor] 心跳连续失败持续 {Sec:F0}s（{Count} 次），触发退出",
@@ -478,7 +513,7 @@ public class WorldStateMonitor : IAsyncDisposable
                     }
 
                     // === 视觉失明检测（锄地必须全员）===
-                    // 视觉真实人数（P 模板）< 协调器花名册人数且持续墙钟 30s → 判定有人退世界/掉线
+                    // 视觉人数持续低于协调器花名册直至恢复窗口结束 → 判定有人退世界。
                     // 未被协调器感知（CurrentRoomPlayerCount 只跟踪房间花名册，不跟踪"是否在世界"）。
                     // 真实墙钟 + 最小帧数防抖，免疫战斗中瞬间漏识别（复用 EC-03 免疫批量爆发模式）。
                     int visualCount;
@@ -506,7 +541,7 @@ public class WorldStateMonitor : IAsyncDisposable
                         var mismatchElapsed = (DateTime.UtcNow - _visualMismatchStart).TotalSeconds;
                         if (HoeingGuardDecisions.ShouldTriggerVisualMismatchExit(
                                 PeerDropGuardEnabled, inSuppressedWindow,
-                                visualCount, coordCount, mismatchElapsed, VisualMismatchExitWindowSeconds))
+                                visualCount, coordCount, mismatchElapsed, ActiveHoeingReconnectGraceSeconds))
                         {
                             _visualMismatchInProgress = false;
                             _logger.LogError(
@@ -651,7 +686,7 @@ public class WorldStateMonitor : IAsyncDisposable
         }
 
         // 4. 信号融合：检查 SignalR 连接状态（需求 1.2）
-        var isConnected = _client.IsConnected;
+        var isConnected = _client.IsConnected && !_client.IsReconnecting;
 
         if (isConnected)
         {
@@ -668,8 +703,9 @@ public class WorldStateMonitor : IAsyncDisposable
             await TryRunVisualActionAsync(visualObservationVersion, async () =>
             {
                 // IsInMultiGame=false + SignalR 正常 → 可能是瞬态干扰，也可能是被踢出
-                _connectedButNotInGame++;
-                _isInRecoveryWindow = false; // 不进入恢复窗口（OQ-4：保持不变）
+                if (_connectedButNotInGame++ == 0)
+                    _firstConnectedWorldLoss = System.Diagnostics.Stopwatch.GetTimestamp();
+                _isInRecoveryWindow = false; // 连接仍活跃，仅观察游戏内状态。
 
                 // 回主页自愈：计数命中 {3,5,7} 时先尝试回到主界面（决策器纯函数，design §Components 1）。
                 // 第 3/5 次给一次自愈机会；第 7 次为退出前最后一次自愈。
@@ -684,10 +720,10 @@ public class WorldStateMonitor : IAsyncDisposable
 
                 if (ReturnMainUiRecoveryDecisions.ShouldConfirmExit(_connectedButNotInGame))
                 {
-                    // 连续达到阈值 → 判定为被踢出（需求 1.3 / 1.5）。
-                    // count==7 时此处紧跟在上面的回主页之后执行：先回主页后退出。
-                    _logger.LogError("[WorldStateMonitor] 连续 {Count} 次 IsInMultiGame=false 且 SignalR 正常，判定为被踢出",
-                        _connectedButNotInGame);
+                    var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_firstConnectedWorldLoss).TotalSeconds;
+                    if (UsesActiveHoeingReconnectGrace && elapsed < ActiveHoeingReconnectGraceSeconds) return;
+                    _logger.LogError("[WorldStateMonitor] 连续 {Count} 次 IsInMultiGame=false 且 SignalR 正常（{Elapsed:F0}s），判定已退出世界",
+                        _connectedButNotInGame, elapsed);
                     await ConfirmExitAsync("被踢出联机世界（SignalR正常但截图连续失败）");
                 }
                 else if (!ReturnMainUiRecoveryDecisions.ShouldAttemptReturnMainUi(_connectedButNotInGame))
@@ -703,13 +739,14 @@ public class WorldStateMonitor : IAsyncDisposable
         // 5. IsInMultiGame=false + SignalR 断开 → 进入/继续恢复窗口（需求 1.4, 3.1）
         _connectedButNotInGame = 0;
 
+        var recoveryWindowSeconds = UsesActiveHoeingReconnectGrace ? ActiveHoeingReconnectGraceSeconds : RecoveryWindowSeconds;
         if (!_isInRecoveryWindow)
         {
             _isInRecoveryWindow = true;
             _recoveryWindowStart = DateTime.UtcNow;
             _recoveryWindowAbsoluteStart = DateTime.UtcNow;
-            _logger.LogWarning("[WorldStateMonitor] 进入恢复窗口（IsInMultiGame=false + SignalR断开），持续 {Sec}s",
-                RecoveryWindowSeconds);
+            _logger.LogWarning("[WorldStateMonitor] 进入恢复窗口（暂未确认游戏世界与联机房间），持续 {Sec}s",
+                recoveryWindowSeconds);
             return;
         }
 
@@ -740,10 +777,10 @@ public class WorldStateMonitor : IAsyncDisposable
         }
 
         var elapsed = (DateTime.UtcNow - _recoveryWindowStart).TotalSeconds;
-        if (elapsed >= RecoveryWindowSeconds)
+        if (elapsed >= recoveryWindowSeconds)
         {
             _logger.LogError("[WorldStateMonitor] 恢复窗口超时（{Elapsed:F0}s），确认退出", elapsed);
-            await TryRunVisualActionAsync(visualObservationVersion, () => ConfirmExitAsync("恢复窗口超时（截图失败+SignalR断开持续30秒）"));
+            await TryRunVisualActionAsync(visualObservationVersion, () => ConfirmExitAsync("恢复窗口超时，游戏世界与联机房间未恢复"));
         }
     }
 

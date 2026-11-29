@@ -863,7 +863,10 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
         var events = Enumerable.Range(0, 4).Select(_ => new ConcurrentQueue<string>()).ToArray();
         var arrivals = Enumerable.Range(0, 4)
             .Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        var recoveredArrivals = Enumerable.Range(0, 4)
+            .Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
         const string syncId = "isolated-route_strict_2";
+        const string recoverySyncId = "isolated-route_recovery_3";
         string? roomCode = null;
         try
         {
@@ -886,20 +889,31 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
             await Task.WhenAll(arrivals.Select(a => a.Task)).WaitAsync(TimeSpan.FromSeconds(10));
             Assert.All(events, seen => Assert.Contains(syncId, seen));
 
+            foreach (var index in new[] { 0, 2, 3 })
+                await SendAsync(connections[index], Protocol.Names.SyncWaitForAllPlayers,
+                    new { syncId = recoverySyncId, syncProgress = 2L }, roomCode);
             var oldConnection = connections[1].ConnectionId!;
+            var disconnectedAt = DateTime.UtcNow;
             await connections[1].DisposeAsync();
+            var beforeReconnect = server.Manager.GetRoom(roomCode)!;
             await WaitUntilAsync(() =>
             {
-                var room = server.Manager.GetRoom(roomCode)!;
-                lock (room) return Task.FromResult(room.GracePendingMembers.ContainsKey(oldConnection));
+                lock (beforeReconnect) return Task.FromResult(beforeReconnect.GracePendingMembers.ContainsKey(oldConnection));
             });
-            // 心跳已老，但宽限仍有效：走真实清退入口也不能提前踢人。
-            var beforeReconnect = server.Manager.GetRoom(roomCode)!;
+            // 推进服务端扫描时钟，验证 45 秒无心跳的已开锄成员仍占原房间席位。
             lock (beforeReconnect)
-                beforeReconnect.Players.Single(p => p.ConnectionId == oldConnection).LastHeartbeat = DateTime.UtcNow.AddSeconds(-35);
-            typeof(RoomManager).GetMethod("RemoveDeadPlayers", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(server.Manager, [TimeSpan.FromSeconds(30), DateTime.UtcNow]);
-            Assert.Equal(4, beforeReconnect.Players.Count);
+                foreach (var player in beforeReconnect.Players.Where(p => p.ConnectionId != oldConnection))
+                    player.LastHeartbeat = disconnectedAt.AddSeconds(45);
+            await server.ScanExpiredPlayersAsync(disconnectedAt.AddSeconds(45));
+            lock (beforeReconnect)
+            {
+                Assert.Equal(4, beforeReconnect.Players.Count);
+                Assert.True(beforeReconnect.GracePendingMembers[oldConnection] >= disconnectedAt.AddSeconds(60));
+                Assert.DoesNotContain(recoverySyncId, beforeReconnect.BroadcastedSyncIds);
+            }
+            await SendAsync(connections[0], Protocol.Names.SyncReportArrival,
+                new { syncPointId = recoverySyncId, expectedCount = 3 }, roomCode);
+            lock (beforeReconnect) Assert.DoesNotContain(recoverySyncId, beforeReconnect.BroadcastedSyncIds);
 
             connections[1] = await NewGameConnectionAsync(1);
             Assert.True((await SendAsync(connections[1], Protocol.Names.RoomJoin,
@@ -913,8 +927,33 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
                 Assert.Contains(restored.Players, p => p.ConnectionId == connections[1].ConnectionId);
                 Assert.False(restored.GracePendingMembers.ContainsKey(oldConnection));
             }
+            Assert.All(recoveredArrivals, arrived => Assert.False(arrived.Task.IsCompleted));
+            await SendAsync(connections[1], Protocol.Names.SyncWaitForAllPlayers,
+                new { syncId = recoverySyncId, syncProgress = 2L }, roomCode);
+            await Task.WhenAll(recoveredArrivals.Select(a => a.Task)).WaitAsync(TimeSpan.FromSeconds(10));
             await SendAsync(connections[1], Protocol.Names.SessionHeartbeat, null, roomCode);
             Assert.Equal(roomCode, server.Manager.GetRoomByConnectionId(connections[1].ConnectionId!).RoomCode);
+
+            var stalledConnection = connections[2].ConnectionId!;
+            var stalledAt = DateTime.UtcNow;
+            var removedMember = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var offline = connections[0].On<Envelope>("evt", envelope =>
+            {
+                if (envelope.Payload?["status"]?.GetValue<string>() == "Offline"
+                    && envelope.Payload?["playerUid"]?.GetValue<string>() == "member-2") removedMember.TrySetResult();
+            });
+            lock (restored)
+                foreach (var player in restored.Players)
+                    player.LastHeartbeat = player.ConnectionId == stalledConnection ? stalledAt : stalledAt.AddSeconds(61);
+            await server.ScanExpiredPlayersAsync(stalledAt.AddSeconds(45));
+            lock (restored) Assert.Equal(4, restored.Players.Count);
+            await server.ScanExpiredPlayersAsync(stalledAt.AddSeconds(61));
+            await removedMember.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            lock (restored) Assert.DoesNotContain(restored.Players, p => p.ConnectionId == stalledConnection);
+            const string expiredSyncId = "isolated-route_expired_4";
+            await SendAsync(connections[0], Protocol.Names.SyncReportArrival,
+                new { syncPointId = expiredSyncId, expectedCount = 1 }, roomCode);
+            lock (restored) Assert.DoesNotContain(expiredSyncId, restored.BroadcastedSyncIds);
         }
         finally
         {
@@ -934,6 +973,7 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
                 if (id is null) return;
                 events[index].Enqueue(id);
                 if (id == syncId) arrivals[index].TrySetResult();
+                if (id == recoverySyncId) recoveredArrivals[index].TrySetResult();
             });
             await connection.StartAsync().WaitAsync(TimeSpan.FromSeconds(10));
             await SendAsync(connection, Protocol.Names.SessionHello,
@@ -1220,6 +1260,13 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
         public RoomManager Manager => application.Services.GetRequiredService<RoomManager>();
         public RoomOperations Operations => application.Services.GetRequiredService<RoomOperations>();
         public BrowserGatewayTrace? BrowserTrace => trace;
+
+        public async Task ScanExpiredPlayersAsync(DateTime utcNow)
+        {
+            using var monitor = ActivatorUtilities.CreateInstance<HeartbeatMonitor>(application.Services);
+            await (Task)typeof(HeartbeatMonitor).GetMethod("ScanExpiredPlayersAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(monitor, [utcNow])!;
+        }
 
         public static async Task<Server> StartAsync(string? staticWebRoot = null)
         {

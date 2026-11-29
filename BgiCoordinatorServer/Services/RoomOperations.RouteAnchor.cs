@@ -375,7 +375,7 @@ public sealed partial class RoomOperations
             anchor.LastActivityUtc[uid] = nowUtc;
             anchor.StateChangedAtUtc = nowUtc;
 
-            var decision = room.IsHostReconnecting ? RouteAnchorReleaseDecision.Wait : RouteAnchorDecisions.DecideRelease(
+            var decision = room.BlocksRegularRoomAdvance ? RouteAnchorReleaseDecision.Wait : RouteAnchorDecisions.DecideRelease(
                 anchor.Phase, anchor.Participants, anchor.MemberStates,
                 allowMissingPolicy: false, nowUtc, anchor.AbsoluteDeadlineUtc);
 
@@ -490,7 +490,7 @@ public sealed partial class RoomOperations
             var anchor = room.ActiveRouteAnchor;
             if (anchor == null) return;
             if (anchor.Phase is RouteAnchorPhase.Released or RouteAnchorPhase.Stopped) return;
-            if (room.IsHostReconnecting)
+            if (room.HasRegularRoomReconnectInProgress)
             {
                 ArmRouteAnchorEvaluateTimerLocked(room, roomCode);
                 return;
