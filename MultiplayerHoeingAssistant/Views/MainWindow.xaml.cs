@@ -14,6 +14,11 @@ namespace MultiplayerHoeingAssistant.Views;
 
 public partial class MainWindow : Window
 {
+    private static readonly DependencyPropertyKey UiScalePropertyKey = DependencyProperty.RegisterReadOnly(
+        nameof(UiScale), typeof(AssistantUiScale), typeof(MainWindow), new PropertyMetadata(null));
+    public static readonly DependencyProperty UiScaleProperty = UiScalePropertyKey.DependencyProperty;
+    public AssistantUiScale UiScale => (AssistantUiScale)GetValue(UiScaleProperty);
+
     public MainViewModel ViewModel { get; }
     private LocalBrowserBridge? _localBrowserBridge;
     private string? _localBrowserServerUrl;
@@ -489,6 +494,8 @@ public partial class MainWindow : Window
         Pet = new PetViewModel(viewModel, Dodoco, new PetSettingsService(), ShowToForeground, Dodoco.LogTail);
         DataContext = ViewModel;
         InitializeComponent();
+        SetValue(UiScalePropertyKey, new AssistantUiScale(this, (FrameworkElement)Content,
+            new AssistantUiScaleStore(AssistantDataDirectory.Root)));
         AssistantRoomSelector.AddHandler(Keyboard.KeyDownEvent, new KeyEventHandler(AssistantRoomSelectorKeyDown), handledEventsToo: true);
         AssistantRoomPopup.CustomPopupPlacementCallback = PlaceAssistantRoomPopup;
         _roomCodeCopyHintTimer.Tick += (_, _) =>

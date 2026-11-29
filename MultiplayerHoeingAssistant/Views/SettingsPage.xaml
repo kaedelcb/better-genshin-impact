@@ -273,6 +273,30 @@
                         Command="{Binding CloseSettingsCommand}"/>
             </Grid>
 
+            <!-- ========== 卡片：界面缩放（本机偏好） ========== -->
+            <Border Style="{DynamicResource QuestCard}" Margin="0,0,0,16"
+                    DataContext="{Binding UiScale, RelativeSource={RelativeSource AncestorType=Window}}">
+                <StackPanel>
+                    <TextBlock Text="界面缩放" FontSize="15" FontWeight="Medium" Foreground="{DynamicResource White}"/>
+                    <TextBlock Text="仅调整助手主窗口。关闭时跟随 Windows；开启后使用下方比例，不与系统缩放叠加。"
+                               Style="{StaticResource PetSettingHelp}"/>
+                    <CheckBox x:Name="CustomUiScaleBox" Content="自定义助手缩放" IsChecked="{Binding Enabled, Mode=TwoWay}"
+                              Style="{DynamicResource GuildCheckBox}" Margin="0,10,0,0"/>
+                    <StackPanel Margin="0,8,0,0" Visibility="{Binding Enabled, Converter={StaticResource BoolToVis}}">
+                        <WrapPanel>
+                            <Label Content="缩放比例" Target="{Binding ElementName=UiScalePercentBox}"
+                                   Padding="0,0,8,0" VerticalAlignment="Center" Foreground="{DynamicResource White}"/>
+                            <ComboBox x:Name="UiScalePercentBox" Width="100" AutomationProperties.Name="助手缩放比例"
+                                      ItemsSource="{Binding PercentChoices}" SelectedValuePath="Percent"
+                                      SelectedValue="{Binding Percent, Mode=TwoWay}"
+                                      Style="{StaticResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"/>
+                        </WrapPanel>
+                        <TextBlock Text="{Binding LimitNotice}" Style="{StaticResource PetSettingHelp}"/>
+                    </StackPanel>
+                    <TextBlock Text="{Binding SaveError}" Style="{StaticResource PetSettingHelp}"/>
+                </StackPanel>
+            </Border>
+
             <!-- ========== 卡片：本机与控制房间 ========== -->
             <Border Style="{DynamicResource QuestCard}" Margin="0,0,0,16">
                 <Grid>
