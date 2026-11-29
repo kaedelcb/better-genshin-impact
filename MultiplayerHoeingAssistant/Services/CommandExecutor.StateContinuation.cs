@@ -124,7 +124,8 @@ public partial class CommandExecutor
         {
             if (batch.PolicySubmitPayload is null)
             {
-                start = await DescribeCompletionStartAsync(policy, ext, epoch, cancellationToken).ConfigureAwait(false);
+                start = await DescribeCompletionStartAsync(policy, ext, epoch, cancellationToken,
+                    resolveSavedHoeingBeginning: true).ConfigureAwait(false);
                 batch.PolicySubmitPayload = FreezeCompletionStart(start);
             }
             start = ReadFrozenCompletionStart(batch.PolicySubmitPayload!);

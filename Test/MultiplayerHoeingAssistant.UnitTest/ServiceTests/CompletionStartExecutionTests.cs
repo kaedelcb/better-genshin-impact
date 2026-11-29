@@ -55,6 +55,27 @@ public sealed class CompletionStartExecutionTests
     }
 
     [Fact]
+    public void HoeingBeginningUsesCurrentGroupRevisionAndFirstEnabledIndex()
+    {
+        var start = CommandExecutor.ResolveCompletionStart(Policy(mode: "beginning"), Description("r2"),
+            resolveSavedHoeingBeginning: true);
+        Assert.Equal(4, start.Index);
+        Assert.Equal("r2", start.Revision);
+    }
+
+    [Theory]
+    [InlineData("node", "r1")]
+    [InlineData("beginning", "")]
+    public void HoeingStillRejectsStalePinnedNodesAndUnconfirmedBeginnings(string mode, string savedRevision)
+    {
+        var policy = Policy(mode: mode);
+        policy.SpecifiedConfigRevision = savedRevision;
+        var failure = Assert.Throws<CommandExecutor.CompletionStartException>(() =>
+            CommandExecutor.ResolveCompletionStart(policy, Description("r2"), resolveSavedHoeingBeginning: true));
+        Assert.Equal("configuration_revision_mismatch", failure.Code);
+    }
+
+    [Fact]
     public void DuplicateTaskNamesDoNotChangeSelectedStableId()
     {
         var policy = Policy("onedragon"); policy.SpecifiedStartTaskId = "stable-c";
@@ -106,6 +127,53 @@ public sealed class CompletionStartExecutionTests
         }, "self", policy ?? Policy("workflow")) { ExecutionEpoch = epoch ?? Epoch, StateContinuationEnabled = true };
         batch.MarkLocalSuccess(epoch ?? Epoch);
         return batch;
+    }
+
+    [Theory]
+    [InlineData(0L, true)]
+    [InlineData(1L, false)]
+    public async Task StaleSavedDragonBeginningSubmitsCurrentStartOnlyWithOriginalStopFence(long stopVersion, bool starts)
+    {
+        await using var pipe = new BgiInstancePipeDouble { StateContinuationForTest = true };
+        var previousPipe = BgiExternalClient.PipeNameOverrideForTest;
+        BgiExternalClient.PipeNameOverrideForTest = pipe.PipeName;
+        pipe.Start();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            using var client = new BgiExternalClient();
+            Assert.Equal(BgiExternalLinkState.Ready, await client.StartAsync().WaitAsync(stop.Token));
+            var epoch = client.ServerEpoch!;
+            pipe.BodyForTest = (operation, _) => operation == "ext.config.describe"
+                ? (true, null, null, new
+                {
+                    bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
+                    configRevision = "r2", tasks = Description("r2").GetProperty("tasks"),
+                }) : null;
+            var batch = Batch(Policy("onedragon", "beginning"), epoch);
+            batch.PolicyTicketReleased = true;
+            batch.StateContinuationStopVersion = stopVersion;
+            var executor = new CommandExecutor(null!, "unused", () => client);
+
+            if (!starts)
+            {
+                await Assert.ThrowsAsync<BgiStateContinuationStoppedException>(() =>
+                    executor.StartRetainedCompletionActionAsync(batch, stop.Token));
+                Assert.Equal(0, pipe.CountOf("ext.task.start"));
+                return;
+            }
+
+            var result = await executor.StartRetainedCompletionActionAsync(batch, stop.Token);
+            Assert.Equal("success", result.Status);
+            var request = Assert.Single(pipe.Received, entry => entry.Operation == "ext.task.start").Data!.Value;
+            Assert.Equal("后续任务", request.GetProperty("configName").GetString());
+            Assert.Equal("stable-b", request.GetProperty("startFromTaskId").GetString());
+            Assert.Equal("r2", request.GetProperty("expectedConfigRevision").GetString());
+            Assert.Equal(batch.PolicyRequestKey, request.GetProperty("idempotencyKey").GetString());
+            Assert.Equal(stopVersion, request.GetProperty("expectedStopVersion").GetInt64());
+            Assert.Equal("r1", batch.Policy!.SpecifiedConfigRevision);
+        }
+        finally { BgiExternalClient.PipeNameOverrideForTest = previousPipe; }
     }
 
     // The real SDK and CommandExecutor classify the configuration-plane reply before any start.

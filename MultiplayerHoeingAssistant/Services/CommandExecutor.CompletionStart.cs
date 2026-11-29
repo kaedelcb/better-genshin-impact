@@ -11,7 +11,8 @@ public partial class CommandExecutor
 
     // Resolve stable identities against the execution endpoint's current, revision-bound directory.
     // Zero/null is deliberately reserved for legacy default semantics (which may use a saved cursor).
-    internal static CompletionStart ResolveCompletionStart(TaskConflictPolicySettings policy, JsonElement description)
+    internal static CompletionStart ResolveCompletionStart(TaskConflictPolicySettings policy, JsonElement description,
+        bool resolveSavedHoeingBeginning = false)
     {
         var name = policy.SpecifiedTaskName?.Trim() ?? "";
         if (policy.SpecifiedTaskType is not ("group" or "onedragon") || name.Length == 0)
@@ -24,8 +25,11 @@ public partial class CommandExecutor
             || !description.TryGetProperty("tasks", out var tasks) || tasks.ValueKind != JsonValueKind.Array)
             throw new CompletionStartException("state_unavailable", "配置目录或修订尚未确认");
         var revision = revisionValue.GetString()!;
-        if (mode != "default" && string.IsNullOrWhiteSpace(policy.SpecifiedConfigRevision)
-            || !string.IsNullOrWhiteSpace(policy.SpecifiedConfigRevision) && policy.SpecifiedConfigRevision != revision)
+        var savedRevision = policy.SpecifiedConfigRevision;
+        // A saved "from beginning" binding has no pinned node. Resolve the first enabled
+        // task once against the live directory, then submit with that exact revision.
+        var canResolveSavedBeginning = resolveSavedHoeingBeginning && mode == "beginning";
+        if (string.IsNullOrWhiteSpace(savedRevision) ? mode != "default" : savedRevision != revision && !canResolveSavedBeginning)
             throw new CompletionStartException("configuration_revision_mismatch", "指定配置修订已改变，请重新选择起点");
         var entries = tasks.EnumerateArray().ToArray();
         static bool Enabled(JsonElement entry) => entry.TryGetProperty("enabled", out var value) && value.ValueKind == JsonValueKind.True;
@@ -49,7 +53,7 @@ public partial class CommandExecutor
     }
 
     private async Task<CompletionStart> DescribeCompletionStartAsync(TaskConflictPolicySettings policy,
-        BgiExternalClient ext, BgiEpoch epoch, CancellationToken ct)
+        BgiExternalClient ext, BgiEpoch epoch, CancellationToken ct, bool resolveSavedHoeingBeginning = false)
     {
         if (policy.SpecifiedTaskType is not ("group" or "onedragon"))
             throw new CompletionStartException("invalid_request", "此入口只接受配置组或一条龙");
@@ -72,7 +76,7 @@ public partial class CommandExecutor
         if (!TryParseEpoch(described.Data, out var pid, out var ticks) || pid != epoch.ProcessId || ticks != epoch.StartTicksUtc)
             throw new CompletionStartException("stale_epoch", "配置目录不属于本批原 BGI");
         using var document = JsonDocument.Parse(described.Data);
-        return ResolveCompletionStart(policy, document.RootElement);
+        return ResolveCompletionStart(policy, document.RootElement, resolveSavedHoeingBeginning);
     }
 
     internal static CompletionStart ReadFrozenCompletionStart(IReadOnlyDictionary<string, object?> frozen)
