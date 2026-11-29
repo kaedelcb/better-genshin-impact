@@ -1,6 +1,10 @@
+using System.Reflection;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoHoeing;
+using BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer;
 using BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer.Rerun;
 using BetterGenshinImpact.GameTask.AutoHoeing.Services;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Handler;
 using BetterGenshinImpact.Shared.CooperativeRerun;
 
@@ -99,6 +103,48 @@ public class CooperativeExecutionTests
             release.Set();
             await observation;
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FightRevivalHandoffOnlyRecoversAfterConfirmedObservation(bool revivalConfirmed)
+    {
+        await using var client = new CoordinatorClient();
+        await using var coordinator = new MultiplayerCoordinator(client, new SyncPointResolver(), new AutoHoeingConfig());
+        var executor = new PathExecutor(CancellationToken.None) { MultiplayerCoordinator = coordinator };
+        var point = new PathExecutor.FightRevivalPoint(0, 2, "s0:f0");
+        var pointField = typeof(PathExecutor).GetField("_fightRevivalPoint", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var signalField = typeof(PathExecutor).GetField("_multiplayerRevivalDetected", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        pointField.SetValue(executor, point);
+        var checkedFrame = false;
+        executor.SettleFightRevivalAsync = (checkFrame, completeHandoff, _) =>
+        {
+            checkedFrame = checkFrame;
+            Assert.Same(point, executor.CurrentFightRevivalPoint);
+            // 模拟检测器已在原战斗点完成上报、置位；不调用截图或键鼠。
+            if (revivalConfirmed) signalField.SetValue(executor, 1);
+            completeHandoff!();
+            return Task.CompletedTask;
+        };
+
+        if (revivalConfirmed)
+        {
+            // 已在神像时不重复传送，但仍按原战斗点进入复苏重试。
+            var exception = await Assert.ThrowsAnyAsync<RetryException>(
+                () => executor.FinishFightRevivalHandoffAsync(checkFrame: false, alreadyAtStatue: true));
+            Assert.Equal("FightRevivalRetryException", exception.GetType().Name);
+            Assert.False(checkedFrame);
+        }
+        else
+        {
+            // 正常收尾仍查最后一帧，但不执行神像传送，也不重试。
+            await executor.FinishFightRevivalHandoffAsync(checkFrame: true);
+            Assert.True(checkedFrame);
+        }
+
+        Assert.Null(executor.CurrentFightRevivalPoint);
+        Assert.Equal(0, signalField.GetValue(executor));
     }
 
     [Theory]

@@ -2035,11 +2035,8 @@ public partial class PathExecutor
                     if (_fightRevivalPoint != null && !SkipRouteRequested)
                     {
                         await CheckMultiplayerBoundaryAsync();
-                        await SettleFightRevivalAsync!(true, null, ct);
-                        await RecoverFightRevivalAsync();
-                        // 轮末 NormalDone 会关闭死亡标记，必须在离开原段之前完成交接。
-                        Logger.LogInformation("[联机] 路段结束前离开战斗现场，复苏检测保持到神像传送完成");
-                        await TpStatueOfTheSeven(requireLoadingScreen: true, forceStatue: true, confirmArrival: true, waitForRevival: false);
+                        // 在推进路段或上报 NormalDone 前结清原战斗点的复苏；没有复苏就正常离场。
+                        await FinishFightRevivalHandoffAsync(checkFrame: true);
                     }
 
                     // ============================================================================
@@ -2413,17 +2410,26 @@ public partial class PathExecutor
     private bool HasNoPendingMovementRevival()
         => _fightRevivalPoint != null ? _multiplayerRevivalDetected == 0 : !TryConsumeRevivalSignal();
 
-    private async Task FinishFightRevivalHandoffAsync(bool checkFrame, bool alreadyAtStatue = false)
+    internal async Task FinishFightRevivalHandoffAsync(bool checkFrame, bool alreadyAtStatue = false)
     {
         if (_fightRevivalPoint == null) return;
-        await SettleFightRevivalAsync!(checkFrame, () => _fightRevivalPoint = null, ct);
-        await RecoverFightRevivalAsync(alreadyAtStatue, fromFightPoint: true);
+        var confirmedRevival = false;
+        await SettleFightRevivalAsync!(checkFrame, () =>
+        {
+            // 只消费本次交接收到的信号。确有复苏时，沿用原战斗点直到恢复传送完成。
+            confirmedRevival = TryConsumeRevivalSignal();
+            if (!confirmedRevival || alreadyAtStatue) _fightRevivalPoint = null;
+        }, ct);
+        if (confirmedRevival)
+            await HandleConfirmedRevivalAsync(alreadyAtStatue, fromFightPoint: true);
     }
 
-    private async Task RecoverFightRevivalAsync(bool alreadyAtStatue = false, bool fromFightPoint = false)
+    private Task RecoverFightRevivalAsync() => TryConsumeRevivalSignal()
+        ? HandleConfirmedRevivalAsync(alreadyAtStatue: false, fromFightPoint: _fightRevivalPoint != null)
+        : Task.CompletedTask;
+
+    private async Task HandleConfirmedRevivalAsync(bool alreadyAtStatue, bool fromFightPoint)
     {
-        if (!TryConsumeRevivalSignal()) return;
-        fromFightPoint |= _fightRevivalPoint != null;
         if (!alreadyAtStatue)
         {
             Logger.LogWarning("[联机] 战斗点触发复苏，前往七天神像回血");
@@ -3213,7 +3219,7 @@ public partial class PathExecutor
     }
     
     private async Task TpStatueOfTheSeven(bool switchOnly = false, bool requireLoadingScreen = false,
-        bool forceStatue = false, bool confirmArrival = false, bool waitForRevival = true)
+        bool forceStatue = false, bool confirmArrival = false)
     {
         // return-to-point-suspend-during-revival-teleport spec：
         // 进入神像传送即置位标志，使两条"战斗中回点"后台循环 return 终止本场回点循环，
@@ -3224,7 +3230,7 @@ public partial class PathExecutor
         AutoFightTask.IsTeleportingToStatue = true;
         try
         {
-            await TpStatueOfTheSevenCore(switchOnly, requireLoadingScreen, forceStatue, confirmArrival, waitForRevival);
+            await TpStatueOfTheSevenCore(switchOnly, requireLoadingScreen, forceStatue, confirmArrival);
         }
         finally
         {
@@ -3233,7 +3239,7 @@ public partial class PathExecutor
     }
 
     private async Task TpStatueOfTheSevenCore(bool switchOnly, bool requireLoadingScreen, bool forceStatue,
-        bool confirmArrival, bool waitForRevival)
+        bool confirmArrival)
     {
         // 线路重试模式 v2（hoeing-multiplayer-route-retry-mode §0）：forceStatue=true 时跳过"嗑药分级恢复"
         // （原逻辑第 1 次只嗑小道具就 return，走不到下方传送神像）→ 直接传送神像满血，保证"全员回神像重跑"落地。
@@ -3242,7 +3248,7 @@ public partial class PathExecutor
         // 点复苏后角色被强制复活动画锁定约 5~10 秒，期间按 M 开不了大地图。
         // 判据：能成功打开大地图 = 已可控。轮询按 M 试开图，成功即 ESC 关掉（让下方正常流程重新干净开图），
         // 封顶 12 秒超时也继续（不卡死，由后续 CheckInBigMapUi 重试兜底）。仅 forceStatue（retry-mode 复苏）路径生效。
-        if (forceStatue && waitForRevival)
+        if (forceStatue)
         {
             var __waitStart = DateTime.UtcNow;
             const int __maxWaitMs = 12000;
