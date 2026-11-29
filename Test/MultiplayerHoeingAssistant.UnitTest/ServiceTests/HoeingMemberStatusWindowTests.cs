@@ -2,8 +2,10 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MultiplayerHoeingAssistant.Models;
@@ -112,6 +114,12 @@ public sealed class HoeingMemberStatusWindowTests
                         await VerifyReleasedStatusUpdatesAsync(window, vm);
 
                         SaveWindow(window, Path.Combine(AssistantDataDirectory.Root, "hoeing-member-status-window.png"));
+                        window.UiScale.Percent = 200;
+                        window.UiScale.Enabled = true;
+                        await LayoutAsync(window);
+                        VerifyMemberTextOutsideShadow(window, vm);
+                        SaveWindow(window, Path.Combine(AssistantDataDirectory.Root, "hoeing-member-status-200.png"));
+                        await VerifyScaleCardAsync(window);
                         Assert.Null(vm.SignalR);
                     }
                     catch (Exception error) { done.TrySetException(error); }
@@ -152,6 +160,56 @@ public sealed class HoeingMemberStatusWindowTests
         await done.Task.WaitAsync(TimeSpan.FromSeconds(60));
         Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "隔离窗口 Dispatcher 尚未退出。");
         Assert.True(File.Exists(Path.Combine(AssistantDataDirectory.Root, "hoeing-member-status-window.png")));
+    }
+
+    private static void VerifyMemberTextOutsideShadow(MainWindow window, MainViewModel vm)
+    {
+        var member = Assert.Single(vm.DisplayedMembers.Take(1));
+        var name = BoundText(window, member, nameof(MemberViewModel.PlayerName));
+        Assert.True(name.IsVisible);
+        for (DependencyObject? visual = name; visual != null; visual = VisualTreeHelper.GetParent(visual))
+        {
+            if (visual is UIElement element) Assert.Null(element.Effect);
+            if (visual is ContentControl card && ReferenceEquals(card.Style, window.FindResource("MemberQuestCard")))
+            {
+                var shadow = Assert.Single(VisualChildren<Border>(card).Where(x => x.Effect is DropShadowEffect));
+                Assert.Empty(VisualChildren<TextBlock>(shadow));
+                Assert.False(shadow.IsHitTestVisible);
+                return;
+            }
+        }
+        Assert.Fail("成员名称没有出现在生产成员卡片模板的前景层。");
+    }
+
+    private static async Task VerifyScaleCardAsync(MainWindow window)
+    {
+        window.ViewModel.CurrentPage = AppPage.Settings;
+        await LayoutAsync(window);
+        var page = Assert.Single(VisualChildren<SettingsPage>(window));
+        var card = Assert.IsType<Expander>(page.FindName("UiScaleExpander"));
+        var toggle = Assert.IsType<CheckBox>(page.FindName("CustomUiScaleBox"));
+        var header = Assert.IsType<ToggleButton>(card.Template.FindName("HeaderSite", card));
+        Assert.True(header.Focusable);
+        Assert.False(card.IsExpanded);
+        Assert.False(toggle.IsVisible);
+        Assert.Contains(VisualChildren<TextBlock>(header), x => x.IsVisible && x.Text == window.UiScale.Summary);
+        SaveWindow(window, Path.Combine(AssistantDataDirectory.Root, "assistant-scale-card-collapsed.png"));
+
+        header.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+        await LayoutAsync(window);
+        Assert.True(card.IsExpanded);
+        Assert.True(toggle.IsVisible);
+        Assert.True(toggle.IsChecked);
+        SaveWindow(window, Path.Combine(AssistantDataDirectory.Root, "assistant-scale-card-expanded.png"));
+
+        toggle.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+        await LayoutAsync(window);
+        header.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+        await LayoutAsync(window);
+        Assert.False(card.IsExpanded);
+        Assert.False(toggle.IsVisible);
+        Assert.Contains(VisualChildren<TextBlock>(header), x => x.IsVisible && x.Text == "跟随 Windows");
+        Assert.Equal(200, window.UiScale.Percent);
     }
 
     private static async Task VerifyCompletionHintAsync(MainWindow window, MemberViewModel preparing,
@@ -283,6 +341,20 @@ public sealed class HoeingMemberStatusWindowTests
     private static async Task VerifyReleasedStatusUpdatesAsync(MainWindow window, MainViewModel vm)
     {
         await using var client = new SignalRClient();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var config = (AssistConfig)typeof(MainViewModel).GetField("_config", flags)!.GetValue(vm)!;
+        // 全量成员包在连接正式接管之前也会到达；用匹配当前房间的待接管客户端，不建立真实连接。
+        client.ControlContext = (string)typeof(MainViewModel).GetMethod("CurrentControlContext", flags)!.Invoke(vm, null)!;
+        typeof(SignalRClient).GetField("_roomCode", flags)!.SetValue(client, vm.RoomCode);
+        typeof(SignalRClient).GetField("_serverUrl", flags)!.SetValue(client, config.ServerUrl);
+        var pendingClient = typeof(MainViewModel).GetField("_pendingControlClient", flags)!;
+        pendingClient.SetValue(vm, client);
+        try { await VerifyReleasedStatusPacketsAsync(window, vm, client); }
+        finally { pendingClient.SetValue(vm, null); }
+    }
+
+    private static async Task VerifyReleasedStatusPacketsAsync(MainWindow window, MainViewModel vm, SignalRClient client)
+    {
         typeof(MainViewModel).GetMethod("WireSignalRClient", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, [client]);
         var receive = (Action<ControlRoomPlayersUpdate>)typeof(SignalRClient)
             .GetField("OnPlayersUpdated", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(client)!;

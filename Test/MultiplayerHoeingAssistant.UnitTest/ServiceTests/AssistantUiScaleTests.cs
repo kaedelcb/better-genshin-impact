@@ -37,6 +37,25 @@ public sealed class AssistantUiScaleTests
             new Size(980, 720), new Size(workWidth, workHeight)), precision: 8);
     }
 
+    [Fact]
+    public void SwitchingBetweenOversizedPresetsUpdatesTheRequestEvenWhenTheLayoutCannotGrow()
+    {
+        var minimum = new Size(980, 720);
+        var workArea = new Size(1920, 1040);
+        var at225 = AssistantUiScale.CalculateLayoutScale(225, 1, minimum, workArea) * 100;
+        var at250 = AssistantUiScale.CalculateLayoutScale(250, 1, minimum, workArea) * 100;
+        Assert.Equal(at225, at250);
+
+        var first = AssistantUiScale.DescribeScale(true, 225, at225);
+        var second = AssistantUiScale.DescribeScale(true, 250, at250);
+        Assert.Equal(first.Summary, second.Summary);
+        Assert.Contains($"{at225:0.#}%", second.Summary);
+        Assert.Contains("225%", first.LimitNotice);
+        Assert.Contains("250%", second.LimitNotice);
+        Assert.Equal(("自定义 125%", null), AssistantUiScale.DescribeScale(true, 125, 125));
+        Assert.Equal(("跟随 Windows", null), AssistantUiScale.DescribeScale(false, 250, 100));
+    }
+
     // Exercise a real WPF layout: scale must visibly resize controls, not just save the preference.
     [Fact]
     public async Task LayoutUpdatesImmediatelyAndTheLastChoiceSurvivesTurningItOff()

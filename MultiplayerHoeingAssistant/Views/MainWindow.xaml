@@ -66,6 +66,24 @@
             <Setter Property="SnapsToDevicePixels" Value="True"/>
         </Style>
 
+        <!-- 阴影只合成背景；前景独立绘制，避免界面放大时一起缩放阴影效果的文字位图。 -->
+        <Style x:Key="MemberQuestCard" TargetType="ContentControl">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContentControl">
+                        <Grid>
+                            <Border Style="{StaticResource QuestCard}" Padding="0" IsHitTestVisible="False"/>
+                            <Border Style="{StaticResource QuestCard}" Background="Transparent"
+                                    BorderBrush="{x:Null}" Effect="{x:Null}">
+                                <ContentPresenter/>
+                            </Border>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- 区块小标题 -->
         <Style x:Key="SectionTitle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="12"/>
@@ -1399,7 +1417,7 @@
                             <ItemsControl x:Name="DisplayedMembersControl" ItemsSource="{Binding DisplayedMembers}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Style="{StaticResource QuestCard}">
+                                        <ContentControl Style="{StaticResource MemberQuestCard}">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="3"/>
@@ -1811,7 +1829,7 @@
 
                                                     </StackPanel>
                                                 </Grid>
-                                            </Border>
+                                            </ContentControl>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                     <ItemsControl.ItemsPanel>

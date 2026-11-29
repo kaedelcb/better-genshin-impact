@@ -23,6 +23,7 @@ public sealed class AssistantUiScale : ViewModelBase
     private bool _customWindowSized;
     private bool _ready;
     private bool _refreshQueued;
+    private string _summary;
     private string? _limitNotice;
     private string? _saveError;
     private AssistantUiScalePreference _preference;
@@ -33,6 +34,7 @@ public sealed class AssistantUiScale : ViewModelBase
         _content = content;
         _store = store;
         _preference = store.Load();
+        _summary = DescribeScale(Enabled, Percent, Percent).Summary;
         _designMinimum = new Size(window.MinWidth, window.MinHeight);
         _baseSize = new Size(window.Width, window.Height);
         _window.SourceInitialized += (_, _) =>
@@ -69,6 +71,7 @@ public sealed class AssistantUiScale : ViewModelBase
     {
         public override string ToString() => $"{Percent}%";
     }
+    public string Summary { get => _summary; private set => SetProperty(ref _summary, value); }
     public string? LimitNotice { get => _limitNotice; private set => SetProperty(ref _limitNotice, value); }
     public string? SaveError { get => _saveError; private set => SetProperty(ref _saveError, value); }
 
@@ -107,6 +110,13 @@ public sealed class AssistantUiScale : ViewModelBase
         => Math.Min(percent / 100.0 / dpiScale,
             WorkAreaRatio * Math.Min(workArea.Width / minimum.Width, workArea.Height / minimum.Height));
 
+    internal static (string Summary, string? LimitNotice) DescribeScale(bool enabled, int requested, double actual)
+    {
+        if (!enabled) return ("跟随 Windows", null);
+        if (actual >= requested - 0.1) return ($"自定义 {requested}%", null);
+        return ($"上限约 {actual:0.#}%", $"所选 {requested}% 超出当前屏幕可用空间，实际显示约 {actual:0.#}%。更高档位不会继续放大。");
+    }
+
     private void Refresh()
     {
         if (!_ready || (!Enabled && !_customWindowSized)) return;
@@ -115,9 +125,10 @@ public sealed class AssistantUiScale : ViewModelBase
         var dpiScale = HwndSource.FromHwnd(hwnd)?.CompositionTarget?.TransformToDevice.M11
             ?? VisualTreeHelper.GetDpi(_window).DpiScaleX;
         var scale = Enabled ? CalculateLayoutScale(Percent, dpiScale, _designMinimum, work.Size) : 1;
-        var effectivePercent = scale * dpiScale * 100;
-        LimitNotice = Enabled && effectivePercent < Percent - 0.1
-            ? $"为让界面放得下，当前显示为约 {effectivePercent:0.#}%。" : null;
+        // 两个档位可能得到相同的布局比例；仍须先更新所选档位的提示，再跳过重复布局。
+        var feedback = DescribeScale(Enabled, Percent, scale * dpiScale * 100);
+        Summary = feedback.Summary;
+        LimitNotice = feedback.LimitNotice;
         if (Enabled == _customWindowSized && work.Size == _lastWorkArea && Math.Abs(scale - _layoutScale) < 0.0001)
             return;
 
