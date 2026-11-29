@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.ViewModels;
@@ -57,6 +58,55 @@ public class RemoteConfigEditingTests
         command.SenderUid = "peer";
         command.Cmd = "start_group";
         Assert.False(MainViewModel.CanHandleLocalConfigRequest(config, "room", command));
+    }
+
+    [Fact]
+    public void RoomNamesDiscovery_AllowsOnlySameRoomExecutorWhileWritesRequireOneTarget()
+    {
+        var config = new AssistConfig { PlayerUid = "target", ClientInstanceId = "executor", TeamUids = ["peer"] };
+        var command = Request(AssistantRoomPickerPipe.RoomNamesCommand);
+        command.Target = ["peer", "target"];
+        Assert.True(MainViewModel.CanHandleLocalConfigRequest(config, "room", command));
+        Assert.False(MainViewModel.CanHandleLocalConfigRequest(config, "other-room", command));
+        config.ObserverMode = true;
+        Assert.False(MainViewModel.CanHandleLocalConfigRequest(config, "room", command));
+        config.ObserverMode = false;
+        config.StandaloneMode = true;
+        Assert.False(MainViewModel.CanHandleLocalConfigRequest(config, "room", command));
+        config.StandaloneMode = false;
+        command.SenderUid = "stranger";
+        Assert.False(MainViewModel.CanHandleLocalConfigRequest(config, "room", command));
+        command.SenderUid = "peer";
+        command.Cmd = "remote_config.push";
+        Assert.False(MainViewModel.CanHandleLocalConfigRequest(config, "room", command));
+    }
+
+    [Fact]
+    public async Task RoomPickerPipe_RoundTripsOnlyExecutorNamesAndUserScope()
+    {
+        var name = "bgi-room-picker-test-" + Guid.NewGuid().ToString("N");
+        var expectedScope = new string('A', 64);
+        using var pipe = AssistantRoomPickerPipe.CreateServer(name);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var serve = AssistantRoomPickerPipe.ServeAsync(pipe, (scope, _) => Task.FromResult(
+            scope == expectedScope ? new AssistantRoomPickerPipe.Reply(["执行端档案"], "executor")
+                : new([], Error: "无法确定执行端")), cts.Token);
+        try
+        {
+            var mismatch = await AssistantRoomPickerPipe.ReadAsync(name, new string('B', 64));
+            Assert.Empty(mismatch.Names);
+            Assert.NotNull(mismatch.Error);
+            var reply = await AssistantRoomPickerPipe.ReadAsync(name, expectedScope);
+            Assert.Equal(["执行端档案"], reply.Names);
+            Assert.Equal("executor", reply.SourceId);
+            Assert.Null(reply.Error);
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            try { await serve; }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        }
     }
 
     [Fact]

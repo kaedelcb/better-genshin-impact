@@ -2053,12 +2053,22 @@ public partial class ScriptControlViewModel : ViewModel
     private async Task ShowAssistantRoomSettingsDialogAsync(ScriptGroupProject item)
     {
         var explicitRoot = Environment.GetEnvironmentVariable("NEXUSBGI_DATA_ROOT");
-        var rooms = await Task.Run(() => SwitchAssistantRoomTask.ReadSavedRoomNames(explicitRoot,
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)));
+        var roamingAppData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var choices = await SwitchAssistantRoomTask.ReadRoomChoicesAsync(explicitRoot, roamingAppData, Global.UserRoot);
         var currentRoom = SwitchAssistantRoomTask.ReadTargetRoomName(item.SoloTaskSettingsObject);
-        var (dialog, selector) = AssistantRoomTaskSettingsDialog.Create(rooms, currentRoom, Application.Current.MainWindow, item.Name);
+        var (dialog, selector) = AssistantRoomTaskSettingsDialog.Create(choices.Names, currentRoom,
+            Application.Current.MainWindow, item.Name, choices.Error, fromExecutor: choices.SourceId is not null);
         if (await dialog.ShowDialogAsync() != MessageBoxResult.Primary || selector.SelectedItem is not AssistantRoomTaskSettingsDialog.RoomChoice selectedRoom)
             return;
+
+        // 对话框打开期间执行端可能退出或档案改名；保存前重新确认，不沿用旧下拉列表。
+        var confirmed = await SwitchAssistantRoomTask.ReadRoomChoicesAsync(explicitRoot, roamingAppData, Global.UserRoot);
+        if (confirmed.Error is not null || confirmed.SourceId != choices.SourceId
+            || (selectedRoom.RoomName is { } name && !confirmed.Names.Contains(name, StringComparer.OrdinalIgnoreCase)))
+        {
+            Toast.Warning(confirmed.Error ?? "执行端或房间档案已变化，请重新打开设置后选择。");
+            return;
+        }
 
         var group = ScriptGroups.FirstOrDefault(candidate => candidate.Projects.Contains(item));
         if (group is null)

@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Models;
 
 namespace MultiplayerHoeingAssistant.Services;
@@ -143,7 +144,8 @@ internal sealed class LocalConfigEditChannel : IDisposable
     }
 
     internal static async Task<IReadOnlyList<Endpoint>> FindAllAsync(RemoteCommand probe, string secret,
-        string expectedProbeReply = "remote_config.probe_result", string channel = "config", string? serverUrl = null)
+        string expectedProbeReply = "remote_config.probe_result", string channel = "config", string? serverUrl = null,
+        CancellationToken cancellationToken = default)
     {
         var address = serverUrl ?? DefaultServerUrl;
         if (!RoomServerAddress.TryNormalize(address, out _)) return [];
@@ -153,7 +155,7 @@ internal sealed class LocalConfigEditChannel : IDisposable
         // Center endpoints use their PID only as an address hint; SendAsync verifies the
         // connected pipe server's actual PID and the HMAC/target instance before use.
         Endpoint[] candidates;
-        if (channel is "center" or "browser")
+        if (channel is "center" or "browser" || channel == "config" && probe.Cmd == AssistantRoomPickerPipe.RoomNamesCommand)
         {
             try
             {
@@ -195,7 +197,8 @@ internal sealed class LocalConfigEditChannel : IDisposable
             try
             {
                 var candidate = endpoint with { ServerUrl = address };
-                var reply = await SendAsync(candidate, probe, secret, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                var reply = await SendAsync(candidate, probe, secret, TimeSpan.FromSeconds(2),
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
                 if (reply?.Cmd != expectedProbeReply) return null;
                 if (channel != "center") return candidate;
                 var json = RemoteCenterProtocol.PayloadOf(reply);
@@ -230,8 +233,10 @@ internal sealed class LocalConfigEditChannel : IDisposable
         limit.CancelAfter(timeout ?? TimeSpan.FromSeconds(12));
         if (endpoint.StartTicks == 0)
         {
-            var prefix = endpoint.PipeName.StartsWith("BetterGI.Assistant.browser-p", StringComparison.Ordinal)
-                ? "BetterGI.Assistant.browser-p" : "BetterGI.Assistant.center-p";
+            var prefix = command.Cmd == AssistantRoomPickerPipe.RoomNamesCommand
+                ? "BetterGI.Assistant.config-p"
+                : endpoint.PipeName.StartsWith("BetterGI.Assistant.browser-p", StringComparison.Ordinal)
+                    ? "BetterGI.Assistant.browser-p" : "BetterGI.Assistant.center-p";
             if (!endpoint.PipeName.StartsWith(prefix, StringComparison.Ordinal)
                 || !int.TryParse(endpoint.PipeName[prefix.Length..], out var pipePid)
                 || pipePid != endpoint.ProcessId)
@@ -262,7 +267,10 @@ internal sealed class LocalConfigEditChannel : IDisposable
         var envelope = new Envelope(json, Convert.ToBase64String(Sign(key, nonce, json)));
         await WriteFrameAsync(pipe, JsonSerializer.SerializeToUtf8Bytes(envelope), limit.Token).ConfigureAwait(false);
         var reply = JsonSerializer.Deserialize<RemoteCommand>(await ReadFrameAsync(pipe, limit.Token).ConfigureAwait(false));
-        if (reply != null && (reply.CommandId != command.CommandId || reply.SenderUid != command.Target.Single()))
+        if (reply is not null && (reply.CommandId != command.CommandId
+            || (command.Cmd == AssistantRoomPickerPipe.RoomNamesCommand
+                ? reply.RoomCode != command.RoomCode || !command.Target.Contains(reply.SenderUid) || string.IsNullOrEmpty(reply.TargetInstanceId)
+                : reply.SenderUid != command.Target.Single())))
             throw new InvalidDataException("本地配置回复与请求不匹配");
         return reply;
     }

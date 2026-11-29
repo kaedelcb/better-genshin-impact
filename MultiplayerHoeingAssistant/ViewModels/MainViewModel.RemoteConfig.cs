@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Windows;
+using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.Views;
@@ -41,7 +42,7 @@ public partial class MainViewModel
 
         if (cmd.Cmd == "remote_config.pull") return await HandleRemoteConfigPullAsync(cmd);
         if (cmd.Cmd == "remote_config.push") return await HandleRemoteConfigPushAsync(cmd);
-        if (cmd.Cmd is not ("remote_config.probe" or "remote_config.list")) return null;
+        if (cmd.Cmd is not ("remote_config.probe" or "remote_config.list" or AssistantRoomPickerPipe.RoomNamesCommand)) return null;
 
         var reply = new RemoteCommand
         {
@@ -57,15 +58,30 @@ public partial class MainViewModel
             reply.Params["configGroups"] = JsonSerializer.Serialize(ParseConfigListData(
                 JsonSerializer.Deserialize<JsonElement>(response.Data)).ConfigGroups);
         }
+        else if (cmd.Cmd == AssistantRoomPickerPipe.RoomNamesCommand)
+        {
+            // 编辑器即使与执行端在同一控制房间，也不能拿另一套 BGI 的档案写入本配置组。
+            var userRoot = TryResolveBgiUserConfigRoot(_config!.BgiPath);
+            if (userRoot is null || GetRemoteParam(cmd.Params, "bgiUserScope") != AssistantRoomPickerPipe.PathScope(userRoot))
+                return null;
+            reply.RoomCode = RoomCode;
+            reply.TargetInstanceId = _config!.ClientInstanceId;
+            reply.Params["roomNames"] = JsonSerializer.Serialize(AssistantRoomPickerPipe.SelectNames(
+                _config.RoomProfiles.Select(p => p is null ? null : new AssistantRoomPickerPipe.Room(p.Id, p.Name, p.RoomCode))));
+        }
         return reply;
     }
 
     internal static bool CanHandleLocalConfigRequest(AssistConfig? config, string room, RemoteCommand cmd) =>
         config is { ObserverMode: false } && !string.IsNullOrEmpty(room) && cmd.RoomCode == room
-        && !string.IsNullOrEmpty(config.PlayerUid) && cmd.Target is { Count: 1 } && cmd.Target[0] == config.PlayerUid
-        && !string.IsNullOrEmpty(cmd.SenderUid)
+        && !string.IsNullOrEmpty(config.PlayerUid) && !string.IsNullOrEmpty(cmd.SenderUid)
         && (cmd.SenderUid == config.PlayerUid || config.TeamUids.Contains(cmd.SenderUid))
-        && cmd.Cmd is "remote_config.probe" or "remote_config.list" or "remote_config.pull" or "remote_config.push";
+        && (cmd.Cmd == AssistantRoomPickerPipe.RoomNamesCommand
+            ? !config.StandaloneMode && !string.IsNullOrEmpty(config.ClientInstanceId)
+                && cmd.Target is { Count: > 0 and <= RoomBookTransfer.MaxProfiles + 1 }
+                && cmd.Target.Contains(config.PlayerUid)
+            : cmd.Target is { Count: 1 } && cmd.Target[0] == config.PlayerUid
+                && cmd.Cmd is "remote_config.probe" or "remote_config.list" or "remote_config.pull" or "remote_config.push");
 
     // 配置请求只能落到目标助手所属会话。写入发出后遇到异常不改走另一条 BGI 通道重试。
     private async Task<IpcResponse?> SendConfigBgiIpcAsync(string operation, string? payload)

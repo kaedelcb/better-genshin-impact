@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Mistletoe.Shared;
 
 namespace BetterGenshinImpact.GameTask.AutoOnline;
 
@@ -32,33 +32,36 @@ public sealed class SwitchAssistantRoomTask : ISoloTask
         })?.Trim();
     }
 
-    private sealed record AssistantRoomIndex(List<SavedRoom?>? RoomProfiles);
-    private sealed record SavedRoom(string? Id, string? Name, string? RoomCode);
+    private sealed record AssistantRoomIndex(bool ObserverMode, List<AssistantRoomPickerPipe.Room?>? RoomProfiles);
     private static readonly JsonSerializerOptions RoomIndexJsonOptions = new() { PropertyNameCaseInsensitive = true };
 
-    internal static IReadOnlyList<string> ReadSavedRoomNames(string? explicitRoot, string roamingAppData)
+    internal static async Task<AssistantRoomPickerPipe.Reply> ReadRoomChoicesAsync(string? explicitRoot, string roamingAppData,
+        string bgiUserRoot, Func<string, string, Task<AssistantRoomPickerPipe.Reply>>? requestExecutor = null)
+    {
+        var root = string.IsNullOrEmpty(explicitRoot) ? Path.Combine(roamingAppData, "NexusBGI") : explicitRoot;
+        var config = await Task.Run(() => ReadRoomIndex(root)).ConfigureAwait(false);
+        if (config?.ObserverMode != true)
+            return new(AssistantRoomPickerPipe.SelectNames(config?.RoomProfiles ?? []));
+
+        // 监控端的房间档案绝不能作为执行档案。旧助手或执行端不可用时禁止保存此选择。
+        var remote = await (requestExecutor ?? AssistantRoomPickerPipe.ReadAsync)(AssistantRoomPickerPipe.PipeName(root),
+            AssistantRoomPickerPipe.PathScope(bgiUserRoot)).ConfigureAwait(false);
+        return remote.Error is null && string.IsNullOrWhiteSpace(remote.SourceId)
+            ? new([], Error: AssistantRoomPickerPipe.Unavailable) : remote;
+    }
+
+    private static AssistantRoomIndex? ReadRoomIndex(string root)
     {
         try
         {
-            var root = string.IsNullOrEmpty(explicitRoot) ? Path.Combine(roamingAppData, "NexusBGI") : explicitRoot;
-            if (!Path.IsPathFullyQualified(root)) return [];
+            if (!Path.IsPathFullyQualified(root)) return null;
             using var file = File.Open(Path.Combine(root, "assistant-config.json"), FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite | FileShare.Delete);
-            var profiles = JsonSerializer.Deserialize<AssistantRoomIndex>(file, RoomIndexJsonOptions)?.RoomProfiles;
-            if (profiles is null) return [];
-            // 与助手按名称查找时的大小写规则一致。重名不能自动选中其中一间。
-            return profiles.OfType<SavedRoom>()
-                .Where(room => !string.IsNullOrWhiteSpace(room.Name))
-                .GroupBy(room => room.Name!, StringComparer.OrdinalIgnoreCase)
-                .Where(group => group.Count() == 1)
-                .Select(group => group.First())
-                .Where(room => room.Name == room.Name!.Trim() && !string.IsNullOrWhiteSpace(room.Id)
-                    && room.RoomCode is { Length: 6 } code && code.All(char.IsAsciiLetterOrDigit))
-                .Select(room => room.Name!).ToArray();
+            return JsonSerializer.Deserialize<AssistantRoomIndex>(file, RoomIndexJsonOptions);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
-            return [];
+            return null;
         }
     }
 

@@ -369,6 +369,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         ApplyModeRuntime(_config.ObserverMode);
         StartBgiUpdateCoordinationWatcher();
         StartLocalConfigChannel();
+        StartRoomPickerPipe();
         StartLocalCenterChannel();
 
         // [离线优先] 本地状态采集循环先于服务器连接启动：采集是本机 IPC 事实源，不依赖 SignalR
@@ -4913,6 +4914,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         }
         try
         {
+        _roomPickerStop?.Cancel();
         _localConfigChannel?.Dispose();
         _localCenterChannel?.Dispose();
         _localConfigChannel = null;

@@ -103,6 +103,7 @@
     <Compile Include="..\BgiCoordinatorServer\Models\DesktopControlContracts.cs" Link="Models\DesktopControlContracts.cs" />
     <Compile Include="..\Mistletoe.Shared\ContinuousCliCommandRelay.cs" Link="Services\Shared\ContinuousCliCommandRelay.cs" />
     <Compile Include="..\Mistletoe.Shared\CoordinatedStopSignal.cs" Link="Services\Shared\CoordinatedStopSignal.cs" />
+    <Compile Include="..\Mistletoe.Shared\AssistantRoomPickerPipe.cs" Link="Services\Shared\AssistantRoomPickerPipe.cs" />
     <Compile Include="..\BetterGenshinImpact\Service\ExternalInterface\TerminalEffectJournal.cs" Link="Services\TaskCenter\TerminalEffectJournal.cs" />
     <Compile Include="..\Test\OneDragonMigration\Core\MigrationModels.cs" Link="Services\TaskCenter\Migration\MigrationModels.cs" />
     <Compile Include="..\Test\OneDragonMigration\Core\OneDragonMigrationEngine.cs" Link="Services\TaskCenter\Migration\OneDragonMigrationEngine.cs" />
