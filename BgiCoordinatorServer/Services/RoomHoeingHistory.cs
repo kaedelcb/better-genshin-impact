@@ -55,6 +55,18 @@ public sealed class RoomHoeingHistory(string root)
         }
     }
 
+    internal Dictionary<string, string> ReadLatestMemberNames(string code)
+    {
+        if (RoomLogStore.NormalizeCode(code) != code) return new(StringComparer.Ordinal);
+        lock (_gate)
+        {
+            var names = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var member in Load(code).Runs.Values.OrderByDescending(saved => saved.Run.ObservedAtUtc).SelectMany(saved => saved.Run.Members))
+                if (member.Name != member.Uid && ControlRoomAuth.IsRecordedMemberName(member.Name)) names.TryAdd(member.Uid, member.Name);
+            return names;
+        }
+    }
+
     public IReadOnlyList<string> GetTodayRoomCodes(DateTime utcNow) =>
         GetRoomCodes(RoomLogArchive.GetDate(Utc(utcNow)), utcNow);
 

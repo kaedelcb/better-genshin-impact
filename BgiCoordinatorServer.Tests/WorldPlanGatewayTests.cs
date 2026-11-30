@@ -75,6 +75,21 @@ public sealed class WorldPlanGatewayTests
     }
 
     [Fact]
+    public async Task AHostBlockedAfterPlanningCannotCreateTheTargetWorldRoom()
+    {
+        var (h, old, admissions) = await Start();
+        var plan = await Commit(h, admissions, 0, 0, 2, 5);
+        Assert.Equal("Committed", plan.Stage);
+        await Release(h, admissions);
+        h.Ops.SetControlRoomUidBlocked("C", true);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            h.Ops.CreateWorldPlanTargetAsync(C("C"), admissions[2].PlanId, admissions[2].Ticket));
+        Assert.Equal(ControlRoomAuth.BlockedUidReason, error.Message);
+        Assert.Empty(h.RoomManager.GetAllRoomsWithCodes());
+        Assert.Null(h.RoomManager.GetRoom(old));
+    }
+
+    [Fact]
     public async Task FourMembersSkipAB_KeepAllParticipants_AndTargetCReusesOriginalConfig()
     {
         var (h, old, a) = await Start();
@@ -320,7 +335,8 @@ public sealed class WorldPlanGatewayTests
         var h = new GatewayTestHarness();
         var (code, _) = await h.Ops.CreateRoomAsync(C("A"), "A", playerUid: "A", expectedPlayerCount: 2, reportedVersion: Version);
         await h.Ops.SetRoomConfigAsync(C("A"), new RoomConfig { MultiWorldEnabled = true });
-        Assert.True((await h.Ops.JoinRoomAsync(C("B"), code, "B", uid, reportedVersion: Version)).Success);
+        // Existing legacy room state still exercises the fallback. New admission requires a UID.
+        Assert.True(h.RoomManager.JoinRoom(code, "B", "B", "B", uid, Version).Success);
         Assert.Equal("Legacy", (await h.Ops.BeginWorldPlanAsync(C("A"))).Snapshot.Stage);
         Assert.Equal("Legacy", (await h.Ops.AcquireWorldPlanAsync(C("B")))!.Snapshot.Stage);
     }
@@ -840,7 +856,8 @@ public sealed class WorldPlanGatewayTests
         var h = new GatewayTestHarness();
         var (code, _) = await h.Ops.CreateRoomAsync(C("A"), "A", playerUid: "A", expectedPlayerCount: 4, reportedVersion: Version);
         await h.Ops.SetRoomConfigAsync(C("A"), new RoomConfig { MultiWorldEnabled = true });
-        Assert.True((await h.Ops.JoinRoomAsync(C("B"), code, "B", uid, Version)).Success);
+        // Exercise the frozen-roster fallback on legacy state without reopening anonymous admission.
+        Assert.True(h.RoomManager.JoinRoom(code, "B", "B", "B", uid, Version).Success);
         var plan = await h.Ops.BeginWorldPlanAsync(C("A"), forceLegacy: true, freezeCurrentParty: true);
         Assert.Equal("Legacy", plan.Snapshot.Stage);
         Assert.False(plan.Snapshot.CurrentPartyFrozen);

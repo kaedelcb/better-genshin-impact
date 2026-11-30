@@ -3,7 +3,13 @@
 const api = '/api/admin/room-management';
 const byId = id => document.getElementById(id);
 const dialog = byId('actionDialog');
-let query = '', page = 1, pages = 1, requestSequence = 0;
+let filters = {}, page = 1, pages = 1, requestSequence = 0;
+const expandedRooms = new Set();
+
+function readFilters() {
+  return Object.fromEntries(Object.entries({ q: byId('roomSearch').value.trim(), status: byId('roomStatus').value,
+    owner: byId('roomOwner').value, sort: byId('roomSort').value, pageSize: byId('pageSize').value }).filter(([, value]) => value));
+}
 let pendingAction = null, submitting = false;
 
 async function request(path, options = {}) {
@@ -49,16 +55,54 @@ function actionButton(container, text, onClick, { danger = false, disabled = fal
   container.append(button);
 }
 
+function textNode(tag, value, className) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  element.textContent = value;
+  return element;
+}
+
 function renderRoom(room) {
   const row = document.createElement('tr');
   const code = room.roomCode;
-  cell(row, code);
-  cell(row, room.creatorUid || '未记录');
-  cell(row, room.memberCount);
-  cell(row, room.busy ? '使用中' : '空闲');
+  const roomCell = cell(row, '');
+  roomCell.append(textNode('strong', code, 'room-code'));
+  if (room.note) roomCell.append(textNode('small', room.note, 'muted room-note'));
+  const creatorCell = cell(row, '');
+  if (room.creatorUid) {
+    creatorCell.append(textNode('div', room.creatorName || '昵称未记录'), textNode('small', `UID ${room.creatorUid}`, 'muted'),
+      textNode('small', room.ownerBound ? '已绑定' : '待绑定', 'muted owner-state'));
+  } else {
+    creatorCell.append(textNode('span', '创建者未记录', 'muted'));
+  }
+  const membersCell = cell(row, '');
+  if (room.members?.length) {
+    const details = document.createElement('details');
+    details.className = 'room-members';
+    details.open = expandedRooms.has(code);
+    const firstNamed = room.members.find(member => member.name);
+    details.append(textNode('summary', firstNamed ? `${firstNamed.name} · ${room.members.length} 人` : `${room.members.length} 位登记成员`));
+    const list = document.createElement('ul');
+    for (const member of room.members) {
+      const item = document.createElement('li');
+      item.append(textNode('span', member.name || '昵称未记录'), textNode('small', `UID ${member.uid}`, 'muted'));
+      list.append(item);
+    }
+    details.append(list);
+    details.addEventListener('toggle', () => details.open ? expandedRooms.add(code) : expandedRooms.delete(code));
+    membersCell.append(details);
+  } else {
+    membersCell.append(textNode('span', '名单未记录', 'muted'));
+  }
+  cell(row, '').append(textNode('span', room.busy ? '使用中' : '空闲', `room-status ${room.busy ? 'busy' : 'idle'}`));
+  const menu = document.createElement('details');
+  menu.className = 'room-action-menu';
+  const label = textNode('summary', '管理');
+  label.setAttribute('aria-label', `管理房间 ${code}`);
   const actions = document.createElement('div');
   actions.className = 'management-row-actions';
-  cell(row, '').append(actions);
+  menu.append(label, actions);
+  cell(row, '').append(menu);
   if (room.creatorUid) {
     actionButton(actions, room.ownerBound ? '更换房主凭证' : '绑定房主', () => confirmAction({
       title: `绑定房间 ${code}`,
@@ -83,8 +127,9 @@ async function loadRooms() {
   byId('roomsEmpty').hidden = true;
   byId('previousPage').disabled = byId('nextPage').disabled = true;
   byId('roomCount').textContent = '正在读取房间…';
+  byId('pageStatus').textContent = '';
   try {
-    const data = await request('/rooms?' + new URLSearchParams({ q: query, page }));
+    const data = await request('/rooms?' + new URLSearchParams({ ...filters, page }));
     if (sequence !== requestSequence) return;
     page = data.page;
     pages = data.pages;
@@ -92,7 +137,8 @@ async function loadRooms() {
     byId('roomsEmpty').hidden = data.rooms.length !== 0;
     byId('previousPage').disabled = page <= 1;
     byId('nextPage').disabled = page >= pages;
-    byId('roomCount').textContent = `共 ${data.total} 个登记 · 第 ${page} / ${pages} 页`;
+    byId('roomCount').textContent = `匹配 ${data.total} / ${data.allCount} 间`;
+    byId('pageStatus').textContent = data.total ? `第 ${page} / ${pages} 页` : '';
   } catch (error) {
     if (sequence !== requestSequence) return;
     byId('roomCount').textContent = '';
@@ -157,13 +203,16 @@ byId('actionForm').addEventListener('submit', async event => {
 
 byId('cancelAction').addEventListener('click', () => dialog.close());
 dialog.addEventListener('cancel', event => { if (submitting) event.preventDefault(); });
-byId('searchForm').addEventListener('submit', event => {
-  event.preventDefault();
-  query = byId('roomSearch').value.trim();
+function applyFilters() {
+  filters = readFilters();
   page = 1;
   notice('');
   loadRooms();
-});
+}
+byId('searchForm').addEventListener('submit', event => { event.preventDefault(); applyFilters(); });
+for (const id of ['roomStatus', 'roomOwner', 'roomSort', 'pageSize']) byId(id).addEventListener('change', applyFilters);
+byId('resetFilters').addEventListener('click', () => { byId('searchForm').reset(); applyFilters(); });
+byId('refreshRooms').addEventListener('click', () => { notice(''); loadRooms(); });
 byId('previousPage').addEventListener('click', () => { if (page > 1) { page--; loadRooms(); } });
 byId('nextPage').addEventListener('click', () => { if (page < pages) { page++; loadRooms(); } });
 
@@ -185,7 +234,7 @@ byId('blockForm').addEventListener('submit', event => {
   const uid = field.value.trim();
   confirmAction({
     title: `禁用 UID ${uid}`,
-    description: '此 UID 将无法创建或加入助手房间。服务器会断开该 UID 已连接的助手会话。',
+    description: '此 UID 将无法创建或加入助手房间及世界房间，包括直接使用 BGI。服务器会断开已连接的房间会话。',
     button: '加入黑名单',
     run: async () => { await mutate(`/blocked-uids/${encodeURIComponent(uid)}`, 'PUT'); field.value = ''; },
     success: `已禁用 UID ${uid}。`, refresh: loadBlocked
@@ -199,4 +248,5 @@ byId('logout').addEventListener('click', async () => {
   } catch (error) { notice(error.message); }
 });
 
+filters = readFilters();
 loadRooms();

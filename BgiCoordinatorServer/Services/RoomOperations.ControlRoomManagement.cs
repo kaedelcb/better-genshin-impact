@@ -7,6 +7,25 @@ namespace BgiCoordinatorServer.Services;
 public sealed partial class RoomOperations
 {
     private readonly byte[] _roomOwnerChallengeKey = RandomNumberGenerator.GetBytes(32);
+    private readonly object _worldAdmissionGate = new();
+    private readonly Dictionary<string, Action> _worldConnections = new(StringComparer.Ordinal);
+
+    private string? WorldRoomAdmissionError(string uid) => !ControlRoomAuth.IsMemberUid(uid)
+        ? "建立或加入世界房间需要有效的玩家 UID。"
+        : _controlRoomAuth.IsBlocked(uid) ? ControlRoomAuth.BlockedUidReason : null;
+
+    // Call under the admission gate, after allocating a world room or admitting a member.
+    private void TrackWorldConnection(GatewayHandlerContext ctx)
+    {
+        if (ctx.AbortConnection is { } abort) _worldConnections[ctx.ConnectionId] = abort;
+    }
+
+    private bool HasWorldMemberUid(string connectionId, string uid)
+    {
+        var room = _roomManager.GetRoomByConnectionId(connectionId).Room;
+        if (room is null) return false;
+        lock (room) return room.Players.Any(player => player.ConnectionId == connectionId && player.PlayerUid == uid);
+    }
 
     internal object GetRoomOwnerChallenge(GatewayHandlerContext ctx, string action, string uid, string code)
     {
@@ -19,8 +38,7 @@ public sealed partial class RoomOperations
         var ownerKey = VerifyRoomOwner(ctx, "list", uid, "", key, challenge, signature);
         if (ownerKey is null) return new ControlRoomManagementResult(false, "房主管理凭证无效或已过期");
         var rooms = _controlRoomAuth.ReadRegistrations(uid, ownerKey);
-        lock (_batchGate)
-            return new { success = true, rooms = rooms.Select(room => new { room.RoomCode, Busy = ControlRoomBusy(room.RoomCode) }).ToArray() };
+        return new { success = true, rooms = DescribeRegisteredRooms(rooms) };
     }
 
     internal ControlRoomManagementResult DeleteOwnedControlRoom(GatewayHandlerContext ctx, string uid, string code,
@@ -36,30 +54,71 @@ public sealed partial class RoomOperations
         lock (_batchGate) return _controlRoomAuth.Delete(code, () => ControlRoomBusy(code));
     }
 
-    internal object SearchRegisteredControlRooms(string query, int page)
+    internal sealed record RoomRegistrationView(string RoomCode, string? CreatorUid, string? CreatorName, bool OwnerBound,
+        bool Busy, RoomHoeingMember[] Members, string? Note = null)
     {
-        const int pageSize = 40;
-        var matches = _controlRoomAuth.ReadRegistrations().Where(room => room.RoomCode.Contains(query, StringComparison.OrdinalIgnoreCase)
-            || room.CreatorUid == query).ToArray();
-        var pages = Math.Max(1, (matches.Length + pageSize - 1) / pageSize);
-        page = Math.Clamp(page, 1, pages);
-        lock (_batchGate)
+        public int MemberCount => Members.Length;
+    }
+
+    internal sealed record RoomRegistrationPage(RoomRegistrationView[] Rooms, int Page, int Pages, int Total, int AllCount);
+
+    internal RoomRegistrationPage SearchRegisteredControlRooms(string query, int page, int pageSize,
+        string? status, string? owner, string? sort, IReadOnlyDictionary<string, string>? notes = null)
+    {
+        var registrations = _controlRoomAuth.ReadRegistrations();
+        var views = DescribeRegisteredRooms(registrations).Select(room => room with { Note = notes?.GetValueOrDefault(room.RoomCode) });
+        var matches = views.Where(room => (status is null || room.Busy == (status == "busy"))
+            && (owner switch { "bound" => room.OwnerBound, "unbound" => room.CreatorUid is not null && !room.OwnerBound,
+                "unknown" => room.CreatorUid is null, _ => true })
+            && (query.Length == 0 || Matches(room.RoomCode, query) || Matches(room.CreatorUid, query)
+                || Matches(room.CreatorName, query) || Matches(room.Note, query)
+                || room.Members.Any(member => Matches(member.Uid, query) || Matches(member.Name, query))));
+        var sorted = (sort switch
         {
-            var rooms = matches.Skip((page - 1) * pageSize).Take(pageSize).Select(room => new
+            "idle" => matches.OrderBy(room => room.Busy).ThenBy(room => room.RoomCode, StringComparer.Ordinal),
+            "busy" => matches.OrderByDescending(room => room.Busy).ThenBy(room => room.RoomCode, StringComparer.Ordinal),
+            "members" => matches.OrderByDescending(room => room.MemberCount).ThenBy(room => room.RoomCode, StringComparer.Ordinal),
+            _ => matches.OrderBy(room => room.RoomCode, StringComparer.Ordinal)
+        }).ToArray();
+        var pages = Math.Max(1, (sorted.Length + pageSize - 1) / pageSize);
+        page = Math.Clamp(page, 1, pages);
+        return new(sorted.Skip((page - 1) * pageSize).Take(pageSize).ToArray(), page, pages, sorted.Length, registrations.Length);
+    }
+
+    private static bool Matches(string? value, string query) => value?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
+
+    private RoomRegistrationView[] DescribeRegisteredRooms(RegisteredControlRoom[] registrations)
+    {
+        // Read locks for registration, live state and history never overlap; history is display-only.
+        return registrations.Select(room =>
+        {
+            bool busy;
+            lock (_batchGate) busy = ControlRoomBusy(room.RoomCode);
+            var recent = _roomManager.GetControlRoomPlayers("CTRL_" + room.RoomCode);
+            var names = room.Members.Any(member => member.Name.Length == 0) ? _hoeingHistory?.ReadLatestMemberNames(room.RoomCode) : null;
+            var members = room.Members.Select(member =>
             {
-                room.RoomCode, room.CreatorUid, room.MemberCount, room.OwnerBound, Busy = ControlRoomBusy(room.RoomCode)
+                var live = recent.FirstOrDefault(player => player.PlayerUid == member.Uid && player.Online)?.PlayerName?.Trim();
+                return member with { Name = live != member.Uid && ControlRoomAuth.IsRecordedMemberName(live) ? live! :
+                    member.Name.Length > 0 ? member.Name : names?.GetValueOrDefault(member.Uid) ?? "" };
             }).ToArray();
-            return new { rooms, page, pages, total = matches.Length };
-        }
+            return new RoomRegistrationView(room.RoomCode, room.CreatorUid, members.FirstOrDefault(member => member.Uid == room.CreatorUid)?.Name,
+                room.OwnerBound, busy, members);
+        }).ToArray();
     }
 
     internal void SetControlRoomUidBlocked(string uid, bool blocked)
     {
-        Action[] aborts;
-        lock (_batchGate)
+        Action[] worldAborts;
+        lock (_worldAdmissionGate)
         {
             _controlRoomAuth.SetBlockedUid(uid, blocked);
             if (!blocked) return;
+            worldAborts = _worldConnections.Where(entry => HasWorldMemberUid(entry.Key, uid)).Select(entry => entry.Value).ToArray();
+        }
+        Action[] aborts;
+        lock (_batchGate)
+        {
             var sessions = _controlRoomSessions.Where(entry => entry.Value.PlayerUid == uid && entry.Value.Stage != ControlRoomStage.Left).ToArray();
             foreach (var (connectionId, session) in sessions)
             {
@@ -68,7 +127,7 @@ public sealed partial class RoomOperations
             }
             aborts = sessions.Select(entry => entry.Value.AbortConnection).OfType<Action>().ToArray();
         }
-        foreach (var abort in aborts) abort();
+        foreach (var abort in aborts.Concat(worldAborts)) abort();
     }
 
     private bool ControlRoomBusy(string code)

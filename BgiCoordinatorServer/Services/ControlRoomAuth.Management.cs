@@ -4,12 +4,12 @@ using System.Text.Json;
 
 namespace BgiCoordinatorServer.Services;
 
-internal sealed record RegisteredControlRoom(string RoomCode, string? CreatorUid, int MemberCount, bool OwnerBound);
+internal sealed record RegisteredControlRoom(string RoomCode, string? CreatorUid, bool OwnerBound, RoomHoeingMember[] Members);
 internal sealed record ControlRoomManagementResult(bool Success, string Reason = "");
 
 public sealed partial class ControlRoomAuth
 {
-    internal const string BlockedUidReason = "该 UID 已被管理员禁止使用助手房间";
+    internal const string BlockedUidReason = "该 UID 已被管理员禁止使用助手房间和世界房间";
     private const int PublicKeyLength = 124; // Base64 of the canonical P-256 SubjectPublicKeyInfo.
     private HashSet<string>? _blockedUids;
 
@@ -57,9 +57,26 @@ public sealed partial class ControlRoomAuth
             return Load().Where(pair => !pair.Value.Deleted && (creatorUid is null || pair.Value.CreatorUid == creatorUid)
                     && (ownerPublicKey is null || pair.Value.OwnerPublicKey == ownerPublicKey))
                 .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .Select(pair => new RegisteredControlRoom(pair.Key, pair.Value.CreatorUid, pair.Value.AllowedUids.Length,
-                    pair.Value.OwnerPublicKey is not null)).ToArray();
+                .Select(pair => new RegisteredControlRoom(pair.Key, pair.Value.CreatorUid, pair.Value.OwnerPublicKey is not null,
+                    pair.Value.AllowedUids.Select(uid => new RoomHoeingMember(uid, pair.Value.MemberNames?.GetValueOrDefault(uid) ?? "")).ToArray())).ToArray();
     }
+
+    internal void RememberMemberName(string code, string uid, string name)
+    {
+        name = name.Trim();
+        if (!IsRecordedMemberName(name) || name == uid) return;
+        lock (_gate)
+        {
+            var rooms = Load();
+            if (!rooms.TryGetValue(code, out var room) || room.Deleted || !room.AllowedUids.Contains(uid, StringComparer.Ordinal)
+                || room.MemberNames?.GetValueOrDefault(uid) == name) return;
+            var names = room.MemberNames is null ? new Dictionary<string, string>(StringComparer.Ordinal) : new(room.MemberNames, StringComparer.Ordinal);
+            names[uid] = name;
+            SaveRegistration(rooms, code, room with { MemberNames = names });
+        }
+    }
+
+    internal static bool IsRecordedMemberName(string? name) => name is { Length: > 0 and <= 128 } && !name.Any(char.IsControl);
 
     internal ControlRoomManagementResult BindOwner(string code, string creatorUid, string publicKey)
     {
@@ -87,7 +104,7 @@ public sealed partial class ControlRoomAuth
             if (room.Deleted) return new(true);
             if (isBusy()) return new(false, "房间仍有连接、入房请求或未结束的任务，请稍后重试");
             // Keep the code retired across restarts, including old clients that can claim unregistered codes.
-            SaveRegistration(rooms, code, room with { AllowedUids = [], Salt = "", PasswordHash = "", Deleted = true });
+            SaveRegistration(rooms, code, room with { AllowedUids = [], Salt = "", PasswordHash = "", MemberNames = null, Deleted = true });
             return new(true);
         }
     }

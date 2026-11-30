@@ -40,7 +40,7 @@ public sealed class RoutePackageAdmissionTests
         foreach (var legacy in new[] { false, true })
         {
             var ctx = Hello(h, legacy ? "legacy" : "v3", version, legacy);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => ops.CreateRoomAsync(ctx, "房主", reportedVersion: version));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => ops.CreateRoomAsync(ctx, "房主", playerUid: "A", reportedVersion: version));
         }
         Assert.Empty(h.RoomManager.GetOnlineRooms());
     }
@@ -54,7 +54,7 @@ public sealed class RoutePackageAdmissionTests
         var h = new GatewayTestHarness();
         var ops = Operations(h, store);
         var ctx = Hello(h, "host");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => ops.CreateRoomAsync(ctx, reportedVersion: RoutePackageTestData.Version));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ops.CreateRoomAsync(ctx, playerUid: "A", reportedVersion: RoutePackageTestData.Version));
         await ops.JoinControlRoomAsync(ctx, "CONTROL", "pw", "uid", "控制成员", clientInstanceId: "instance");
         await ops.ReportControlStatusAsync(ctx, new ControlStatus { RoomCode = "CONTROL", PlayerUid = "uid", BgiVersion = "old", QuickCommands = new() { ["一键自定义"] = "GROUP:普通任务" } });
         Assert.Single(h.RoomManager.GetControlRoomPlayers("CTRL_CONTROL"));
@@ -69,7 +69,7 @@ public sealed class RoutePackageAdmissionTests
         using var store = new RoutePackageStore(data.StoreRoot, null);
         var h = new GatewayTestHarness();
         var ops = Operations(h, store);
-        var closed = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.CreateRoomAsync(Hello(h, "host"), reportedVersion: "9.9.9"));
+        var closed = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.CreateRoomAsync(Hello(h, "host"), playerUid: "A", reportedVersion: "9.9.9"));
         Assert.Equal("hoeing_route_package_uninitialized", closed.Message);
         var draft = await data.Upload(store);
         Assert.Equal("", draft.RequiredClientVersion);
@@ -87,7 +87,7 @@ public sealed class RoutePackageAdmissionTests
         var ops = Operations(h, store);
         var ctx = Hello(h, "host");
         var draft = await data.Upload(store);
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.CreateRoomAsync(ctx, reportedVersion: RoutePackageTestData.Version));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.CreateRoomAsync(ctx, playerUid: "A", reportedVersion: RoutePackageTestData.Version));
         Assert.Equal("hoeing_route_package_uninitialized", ex.Message);
         Assert.False(store.IsPublishedAvailable(draft.Id));
     }
@@ -172,7 +172,7 @@ public sealed class RoutePackageAdmissionTests
         var h = new GatewayTestHarness();
         var ops = Operations(h, store);
         var host = Hello(h, "host");
-        var (code, _) = await ops.CreateRoomAsync(host, reportedVersion: RoutePackageTestData.Version);
+        var (code, _) = await ops.CreateRoomAsync(host, playerUid: "A", reportedVersion: RoutePackageTestData.Version);
         foreach (var id in new[] { "", "../escape", draft.Id })
             await Assert.ThrowsAsync<InvalidOperationException>(() => ops.SetRoomConfigAsync(host, new RoomConfig { RoutePackageId = id }));
         Assert.Null(h.RoomManager.GetRoom(code)!.HostConfig);

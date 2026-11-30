@@ -177,6 +177,7 @@ public sealed partial class RoomOperations
         try
         {
             var uid = plan.RequireTarget(ticket, _worldPlanTime.GetUtcNow().UtcDateTime);
+            if (WorldRoomAdmissionError(uid) is { } denied) throw new InvalidOperationException(denied);
             if (_capabilityLookup?.Supports(ctx.ConnectionId, WorldPlanState.Capability) != true)
                 throw new InvalidOperationException("world_plan_capability_required");
             var assignments = plan.StandbyAssignments;
@@ -221,12 +222,18 @@ public sealed partial class RoomOperations
             }
             // Allocate and register before the first transport await, including a failed/lost acknowledgement.
             // The caller's authority comes from its private plan ticket; ordinary room/versions checks remain in JoinRoom.
-            var code = _roomManager.CreateRoom(ctx.ConnectionId, player.PlayerName,
-                plan.Players.Select(p => p.PlayerName).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList(),
-                uid, plan.Participants.Count, player.ReportedVersion, plan.Config.HoeingBatchId,
-                plan.Config.HoeingBatchId == null ? null : plan.Participants,
-                plan.Participants, plan.Id, GatewayProtocol.RoomProtocols.V3, snapshot.HostConfig,
-                negotiateStandby, standbyOnly, assignments);
+            string code;
+            lock (_worldAdmissionGate)
+            {
+                if (WorldRoomAdmissionError(uid) is { } blocked) throw new InvalidOperationException(blocked);
+                code = _roomManager.CreateRoom(ctx.ConnectionId, player.PlayerName,
+                    plan.Players.Select(p => p.PlayerName).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList(),
+                    uid, plan.Participants.Count, player.ReportedVersion, plan.Config.HoeingBatchId,
+                    plan.Config.HoeingBatchId == null ? null : plan.Participants,
+                    plan.Participants, plan.Id, GatewayProtocol.RoomProtocols.V3, snapshot.HostConfig,
+                    negotiateStandby, standbyOnly, assignments);
+                TrackWorldConnection(ctx);
+            }
             var room = _roomManager.GetRoom(code)!;
             RequireRoomRoutePackage(room);
             plan.SetTarget(code, room.SessionId, room.StandbyNegotiation?.Snapshot.SessionId);

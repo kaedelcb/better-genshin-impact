@@ -176,7 +176,8 @@ internal static class LocalBrowserHeaderLayout
                 if (server == "https://empty.example.test") return Task.FromResult<IReadOnlyList<OwnedAssistantRoom>>([]);
                 if (server == "https://unavailable.example.test") throw new InvalidOperationException("测试服务器不可达，请重试。");
                 if (server != current.ServerUrl) throw new InvalidOperationException("查询服务器与当前编辑不一致");
-                if (++queryCount == 1) return Task.FromResult<IReadOnlyList<OwnedAssistantRoom>>([new(current.RoomCode, false), new("QARM42", false), new("QB4R44", true)]);
+                if (++queryCount == 1) return Task.FromResult<IReadOnlyList<OwnedAssistantRoom>>([
+                    new(current.RoomCode, false), new("QARM42", false, [new("111111111", "测试成员"), new("222222222", "")]), new("QB4R44", true)]);
                 pendingToken = ct;
                 return pending.Task;
             }, (_, _) => throw new InvalidOperationException("选择登记不应直接删除")) { Owner = owner };
@@ -214,6 +215,13 @@ internal static class LocalBrowserHeaderLayout
                 if (delete.IsEnabled) throw new InvalidOperationException("本机或当前房间不可删除");
                 list.SelectedIndex = 1;
                 if (!delete.IsEnabled) throw new InvalidOperationException("空闲登记应可删除");
+                var members = (ItemsControl)dialog.FindName("ManagedMembersList");
+                dialog.UpdateLayout();
+                var roster = members.Items.OfType<OwnedAssistantRoomMember>().ToArray();
+                if (!members.IsVisible || roster.Length != 2 || roster[0] != new OwnedAssistantRoomMember("111111111", "测试成员")
+                    || roster[1] != new OwnedAssistantRoomMember("222222222", "昵称未记录"))
+                    throw new InvalidOperationException($"选中登记应显示成员 UID、昵称和未知状态；Visible={members.IsVisible}, Items={roster.Length}, Selected={list.SelectedIndex}");
+                CaptureRoomPanel(dialog, "room-panel-members.png", 1);
                 list.SelectedIndex = 2;
                 if (delete.IsEnabled) throw new InvalidOperationException("使用中的房间不可删除");
                 CaptureRoomPanel(dialog, "room-panel-results.png", 1);

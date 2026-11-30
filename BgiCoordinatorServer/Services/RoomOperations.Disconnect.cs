@@ -14,6 +14,7 @@ public sealed partial class RoomOperations
     public async Task HandleDisconnectAsync(GatewayHandlerContext ctx, Exception? exception)
     {
         using var logScope = _roomLogContext?.BeginSnapshotScope(_logger, _roomLogContext.SnapshotConnection(ctx.ConnectionId));
+        lock (_worldAdmissionGate) _worldConnections.Remove(ctx.ConnectionId);
         // 获取断线玩家所在的房间信息
         var disconnected = _roomManager.BeginGameDisconnect(ctx.ConnectionId, DateTime.UtcNow, TimeSpan.FromSeconds(30));
         var disconnectedRoom = disconnected?.Room;

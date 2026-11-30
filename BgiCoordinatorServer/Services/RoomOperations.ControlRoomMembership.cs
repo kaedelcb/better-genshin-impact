@@ -206,6 +206,9 @@ public sealed partial class RoomOperations
 
         if (!session.Observer)
         {
+            try { _controlRoomAuth.RememberMemberName(group[5..], session.PlayerUid, session.PlayerName); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            { _logger.LogWarning(ex, "未能记录助手房间 {Group} 的成员名称", group); }
             ObserveRoomLog(context => context.RegisterControlRoster(group[5..], session.PlayerUid, session.Roster));
             if (initialStatus is not null) ObserveHoeingMember(group, ctx.ConnectionId, initialStatus);
         }

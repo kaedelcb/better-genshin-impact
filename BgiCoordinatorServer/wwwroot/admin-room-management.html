@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <title>联机锄地 · 房间管理</title>
   <link rel="stylesheet" href="/admin-monitor.css?v=20261119-inline-room-note">
-  <link rel="stylesheet" href="/admin-room-management.css?v=20261130">
-  <script defer src="/admin-room-management.js?v=20261130"></script>
+  <link rel="stylesheet" href="/admin-room-management.css?v=20261201">
+  <script defer src="/admin-room-management.js?v=20261201"></script>
 </head>
 <body>
 <div class="app">
@@ -29,19 +29,27 @@
     </div>
     <p id="managementNotice" class="notice" role="status" hidden></p>
     <section id="roomsPanel" class="management-panel" aria-label="服务器房间登记">
-      <form id="searchForm" class="management-form">
-        <label for="roomSearch">房号或创建者 UID</label>
-        <input id="roomSearch" type="search" maxlength="128" placeholder="留空查看全部登记">
+      <form id="searchForm" class="management-toolbar">
+        <label class="management-search">搜索房间<input id="roomSearch" type="search" maxlength="128" placeholder="房号、成员昵称、UID 或备注"></label>
+        <label>房间状态<select id="roomStatus"><option value="">全部状态</option><option value="idle">仅空闲</option><option value="busy">仅使用中</option></select></label>
+        <label>房主绑定<select id="roomOwner"><option value="">全部房主</option><option value="bound">已绑定</option><option value="unbound">待绑定</option><option value="unknown">创建者未记录</option></select></label>
+        <label>排序<select id="roomSort"><option value="code">按房号</option><option value="idle">空闲优先</option><option value="busy">使用中优先</option><option value="members">成员多优先</option></select></label>
         <button type="submit" class="button primary">查询</button>
+        <button id="resetFilters" type="button">重置筛选</button>
       </form>
-      <div class="management-table-wrap">
-        <table class="management-table"><thead><tr><th scope="col">房号</th><th scope="col">创建者 UID</th><th scope="col">登记成员</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="roomRows"></tbody></table>
-        <p id="roomsEmpty" class="management-empty muted" hidden>没有匹配的房间登记。</p>
+      <div class="management-list-tools">
+        <span id="roomCount" class="muted" role="status"></span>
+        <label>每页 <select id="pageSize" form="searchForm"><option>10</option><option selected>20</option><option>40</option></select> 条</label>
+        <button id="refreshRooms" type="button">刷新列表</button>
       </div>
-      <div class="management-pagination"><span id="roomCount" class="muted" aria-live="polite"></span><button id="previousPage" type="button">上一页</button><button id="nextPage" type="button">下一页</button></div>
+      <div class="management-table-wrap" tabindex="0" aria-label="房间登记列表">
+        <table class="management-table"><thead><tr><th scope="col">房间</th><th scope="col">创建者</th><th scope="col">成员名单</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="roomRows"></tbody></table>
+        <p id="roomsEmpty" class="management-empty muted" hidden>没有匹配的房间。试试清空搜索或重置筛选。</p>
+      </div>
+      <div class="management-pagination"><span id="pageStatus" class="muted"></span><button id="previousPage" type="button">上一页</button><button id="nextPage" type="button">下一页</button></div>
     </section>
     <section id="blockedPanel" class="management-panel" aria-label="UID 黑名单" hidden>
-      <p class="muted">加入后该 UID 无法创建或加入助手房间，已连接的会话会断开。</p>
+      <p class="muted">禁用应用于本协调服务器：该 UID 无法创建或加入助手房间及世界房间（包括直接使用 BGI），已连接的房间会话会断开。</p>
       <form id="blockForm" class="management-form">
         <label for="blockedUid">玩家 UID</label>
         <input id="blockedUid" type="text" maxlength="16" inputmode="numeric" pattern="[0-9]{1,16}" autocomplete="off" required>

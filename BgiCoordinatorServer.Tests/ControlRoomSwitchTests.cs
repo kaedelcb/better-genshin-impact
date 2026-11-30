@@ -51,10 +51,10 @@ public sealed class ControlRoomSwitchTests
         new { playerUid = owner, password = Password, allowedUids = roster }));
 
     private static async Task<ControlRoomPlayersResult> Join(GatewayTestHarness h, GatewayHandlerContext ctx,
-        string roomCode, string playerUid, string[]? allowedUids = null, string password = Password)
+        string roomCode, string playerUid, string[]? allowedUids = null, string password = Password, string? playerName = null)
         => Payload<ControlRoomPlayersResult>(await Command(h, ctx, "control.joinRoom", new
         {
-            roomCode, playerUid, playerName = playerUid, password, allowedUids, requireReady = true,
+            roomCode, playerUid, playerName = playerName ?? playerUid, password, allowedUids, requireReady = true,
             clientInstanceId = ctx.ConnectionId,
         }));
 
@@ -157,9 +157,16 @@ public sealed class ControlRoomSwitchTests
             var member = await Connect(h);
             var delete = await Proof("delete", room, owner, manager);
             Assert.False(Payload<ControlRoomManagementResult>(await Command(h, member, GatewayProtocol.Names.ControlRoomOwnerDelete, delete)).Success);
-            Assert.True((await Join(h, member, room, "10002")).Success);
+            Assert.True((await Join(h, member, room, "10002", playerName: "测试成员")).Success);
             Assert.False(Payload<ControlRoomManagementResult>(await Command(h, manager, GatewayProtocol.Names.ControlRoomOwnerDelete, delete)).Success);
             Assert.True((await Ready(h, member, Status(room, "10002"))).Success);
+            auth.RememberMemberName(room, "99999", "名单外昵称");
+            var loggedMembers = (await Query(h, manager, GatewayProtocol.Names.ControlRoomOwnerList, await Proof("list", "", owner, manager)))
+                .Payload!["rooms"]!.AsArray()[0]!["members"]!.Deserialize<RoomHoeingMember[]>(GatewayJson.Options)!;
+            Assert.Equal(new[] { new RoomHoeingMember(uid, ""), new RoomHoeingMember("10002", "测试成员") }, loggedMembers);
+            Assert.Single(h.Ops.SearchRegisteredControlRooms("测试成员", 1, 10, "busy", "bound", "members").Rooms);
+            Assert.Empty(h.Ops.SearchRegisteredControlRooms("测试成员", 1, 10, "idle", "bound", "members").Rooms);
+            Assert.Single(new ControlRoomAuth(root, 1).ReadRegistrations(uid)[0].Members.Where(m => m.Name == "测试成员"));
             Assert.False(h.Ops.DeleteRegisteredControlRoom(room).Success);
             Assert.True((await Leave(h, member, room)).Success);
             Assert.True(Payload<ControlRoomManagementResult>(await Command(h, manager, GatewayProtocol.Names.ControlRoomOwnerDelete, delete)).Success);
@@ -200,6 +207,21 @@ public sealed class ControlRoomSwitchTests
             var auth = new ControlRoomAuth(root);
             var restarted = new GatewayTestHarness(controlRoomAuth: auth);
             var fresh = await Connect(restarted);
+            var worldHost = await Connect(restarted);
+            var world = await restarted.Ops.CreateRoomAsync(worldHost, playerUid: "10002", reportedVersion: "1.0.0");
+            var legacyWorld = await restarted.Ops.CreateRoomAsync(GatewayHandlerContext.Legacy("legacy-world-host"), playerUid: "10003", reportedVersion: "1.0.0");
+            var rejectedCreate = await Command(restarted, fresh, GatewayProtocol.Names.RoomCreate, new { playerUid = uid, reportedVersion = "1.0.0" });
+            Assert.Equal(ControlRoomAuth.BlockedUidReason, rejectedCreate.Payload!["error"]!["message"]!.GetValue<string>());
+            var noUid = await Command(restarted, fresh, GatewayProtocol.Names.RoomCreate, new { reportedVersion = "1.0.0" });
+            Assert.NotNull(GatewayTestHarness.ErrorCode(noUid));
+            var rejectedJoin = await Command(restarted, fresh, GatewayProtocol.Names.RoomJoin, new { roomCode = world.Code, playerUid = uid, reportedVersion = "1.0.0" });
+            Assert.Equal(ControlRoomAuth.BlockedUidReason, rejectedJoin.Payload!["error"]!.GetValue<string>());
+            var legacyCtx = GatewayHandlerContext.Legacy("legacy-world-client");
+            var legacyCreate = await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.Ops.CreateRoomAsync(legacyCtx, playerUid: uid));
+            Assert.Equal(ControlRoomAuth.BlockedUidReason, legacyCreate.Message);
+            Assert.Equal(ControlRoomAuth.BlockedUidReason, (await restarted.Ops.JoinRoomAsync(legacyCtx, legacyWorld.Code, playerUid: uid)).Error);
+            Assert.Single(restarted.RoomManager.GetRoom(world.Code)!.Players);
+            Assert.Single(restarted.RoomManager.GetRoom(legacyWorld.Code)!.Players);
             Assert.Equal(new[] { uid }, auth.ReadBlockedUids());
             Assert.Equal(ControlRoomAuth.BlockedUidReason, (await Create(restarted, fresh, uid, [uid])).Reason);
             Assert.Equal(ControlRoomAuth.BlockedUidReason, (await Join(restarted, fresh, room, uid)).Reason);
@@ -209,6 +231,11 @@ public sealed class ControlRoomSwitchTests
             restarted.Ops.SetControlRoomUidBlocked(uid, false);
             Assert.Empty(new ControlRoomAuth(root).ReadBlockedUids());
             Assert.True((await Join(restarted, fresh, room, uid)).Success);
+            var worldAborted = false;
+            var directBgi = (await Connect(restarted)) with { AbortConnection = () => worldAborted = true };
+            Assert.True((await restarted.Ops.JoinRoomAsync(directBgi, world.Code, playerUid: uid, reportedVersion: "1.0.0")).Success);
+            restarted.Ops.SetControlRoomUidBlocked(uid, true);
+            Assert.True(worldAborted);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }

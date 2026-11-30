@@ -33,7 +33,11 @@ public partial class AssistantRoomProfilesWindow : Window
     private CancellationTokenSource? _managedQuery;
     private readonly Func<string, string, Task>? _deleteOwnedRoom;
     private readonly List<AssistantRoomProfile> _profiles;
-    private sealed record ManagedRoomRow(string RoomCode, string Name, string Status, bool CanDelete);
+    private sealed record ManagedRoomRow(string RoomCode, string Name, string Status, bool CanDelete,
+        IReadOnlyList<OwnedAssistantRoomMember>? Members)
+    {
+        public string MemberSummary => Members is { Count: > 0 } ? $"{Members.Count} 位登记成员" : "名单未记录";
+    }
     private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected);
     private EditorFields? _savedEditorFields;
     private string _calculatedRoomCode = "";
@@ -225,7 +229,18 @@ public partial class AssistantRoomProfilesWindow : Window
         ShowResult("");
     }
 
-    private void ManagedSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateManagedDeleteButton();
+    private void ManagedSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateManagedDeleteButton();
+        if (ManagedMembersPanel is null) return;
+        var selected = ManagedRoomList.SelectedItem as ManagedRoomRow;
+        ManagedMembersPanel.Visibility = selected is null ? Visibility.Collapsed : Visibility.Visible;
+        ManagedMembersHeading.Text = selected is null ? "" : $"房间 {selected.RoomCode} · 成员名单";
+        ManagedMembersList.ItemsSource = selected?.Members?.Select(member => new OwnedAssistantRoomMember(member.Uid,
+            string.IsNullOrWhiteSpace(member.Name) ? "昵称未记录" : member.Name)).ToArray();
+        ManagedMembersEmpty.Visibility = selected?.Members is { Count: > 0 } ? Visibility.Collapsed : Visibility.Visible;
+        ManagedMembersEmpty.Text = selected?.Members is null ? "当前服务器未提供成员名单。" : "服务器未登记这个房间的成员名单。";
+    }
 
     private void UpdateManagedDeleteButton()
     {
@@ -301,7 +316,7 @@ public partial class AssistantRoomProfilesWindow : Window
                 var isProtected = profile is not null;
                 profile ??= profiles.FirstOrDefault();
                 return new ManagedRoomRow(room.RoomCode, profile?.Name ?? "",
-                    isProtected ? "本机或当前房间" : room.Busy ? "使用中" : "可删除", !isProtected && !room.Busy);
+                    isProtected ? "本机或当前房间" : room.Busy ? "使用中" : "可删除", !isProtected && !room.Busy, room.Members);
             }).ToArray());
         }
         catch (Exception ex)

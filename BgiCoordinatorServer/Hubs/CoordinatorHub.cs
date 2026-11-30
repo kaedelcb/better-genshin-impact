@@ -22,7 +22,7 @@ public class CoordinatorHub : Hub
     /// <summary>创建房间，返回房间码</summary>
     public async Task<string> CreateRoom(string playerName = "", List<string>? whitelist = null, string playerUid = "", int expectedPlayerCount = 4, string reportedVersion = "")
     {
-        var (code, _) = await _ops.CreateRoomAsync(GatewayHandlerContext.Legacy(Context.ConnectionId),
+        var (code, _) = await _ops.CreateRoomAsync(GatewayHandlerContext.Legacy(Context.ConnectionId) with { AbortConnection = Context.Abort },
             playerName, whitelist, playerUid, expectedPlayerCount, reportedVersion);
         return code;
     }
@@ -30,7 +30,7 @@ public class CoordinatorHub : Hub
     /// <summary>加入房间，广播 PlayerListUpdated</summary>
     public async Task<bool> JoinRoom(string roomCode, string playerName = "", string playerUid = "", string reportedVersion = "")
     {
-        var (success, _, _) = await _ops.JoinRoomAsync(GatewayHandlerContext.Legacy(Context.ConnectionId),
+        var (success, _, _) = await _ops.JoinRoomAsync(GatewayHandlerContext.Legacy(Context.ConnectionId) with { AbortConnection = Context.Abort },
             roomCode, playerName, playerUid, reportedVersion);
         return success;
     }

@@ -22,7 +22,7 @@ public sealed partial class ControlRoomAuth
     }
 
     private sealed record Registration(string? CreatorUid, string[] AllowedUids, string Salt, string PasswordHash,
-        string? OwnerPublicKey = null, bool Deleted = false);
+        string? OwnerPublicKey = null, bool Deleted = false, Dictionary<string, string>? MemberNames = null);
 
     internal (string RoomCode, string Reason) Create(string password, string playerUid, IReadOnlyList<string> allowedUids,
         string ownerPublicKey = "")
@@ -148,6 +148,8 @@ public sealed partial class ControlRoomAuth
         && (room.CreatorUid is null || IsMemberUid(room.CreatorUid))
         && (room.OwnerPublicKey is null || room.CreatorUid is not null && room.OwnerPublicKey.Length == PublicKeyLength)
         && room.AllowedUids is { Length: <= 64 } && room.AllowedUids.All(IsUid)
+        && (room.MemberNames is null || room.MemberNames.Count <= room.AllowedUids.Length
+            && room.MemberNames.All(pair => room.AllowedUids.Contains(pair.Key, StringComparer.Ordinal) && IsRecordedMemberName(pair.Value)))
         && (room.Deleted
             ? room.AllowedUids.Length == 0 && room.Salt == "" && room.PasswordHash == ""
             : room.Salt is { Length: 32 } && room.Salt.All(char.IsAsciiHexDigit)

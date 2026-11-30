@@ -15,13 +15,13 @@ public class RoomProtocolLockTests
         var h = new GatewayTestHarness();
 
         var (code, protocol) = await h.Ops.CreateRoomAsync(
-            GatewayHandlerContext.V3("conn-v3-host"), playerName: "host", reportedVersion: Version);
+            GatewayHandlerContext.V3("conn-v3-host"), playerName: "host", playerUid: "10001", reportedVersion: Version);
 
         Assert.Equal(GatewayProtocol.RoomProtocols.V3, protocol);
         Assert.Equal(GatewayProtocol.RoomProtocols.V3, h.RoomManager.GetRoom(code)!.Protocol);
 
         var (success, roomProtocol, error) = await h.Ops.JoinRoomAsync(
-            GatewayHandlerContext.Legacy("conn-legacy-joiner"), code, playerName: "m", reportedVersion: Version);
+            GatewayHandlerContext.Legacy("conn-legacy-joiner"), code, playerName: "m", playerUid: "10002", reportedVersion: Version);
 
         Assert.False(success);
         Assert.Equal("room_protocol_mismatch", error);
@@ -34,20 +34,20 @@ public class RoomProtocolLockTests
         var h = new GatewayTestHarness();
 
         var (code, protocol) = await h.Ops.CreateRoomAsync(
-            GatewayHandlerContext.Legacy("conn-legacy-host"), playerName: "host", reportedVersion: Version);
+            GatewayHandlerContext.Legacy("conn-legacy-host"), playerName: "host", playerUid: "10001", reportedVersion: Version);
 
         Assert.Equal(GatewayProtocol.RoomProtocols.Legacy, protocol);
         Assert.Equal(GatewayProtocol.RoomProtocols.Legacy, h.RoomManager.GetRoom(code)!.Protocol);
 
         // V3 加入 legacy 房间 → 拒绝
         var (v3Success, _, v3Error) = await h.Ops.JoinRoomAsync(
-            GatewayHandlerContext.V3("conn-v3-joiner"), code, playerName: "m1", reportedVersion: Version);
+            GatewayHandlerContext.V3("conn-v3-joiner"), code, playerName: "m1", playerUid: "10002", reportedVersion: Version);
         Assert.False(v3Success);
         Assert.Equal("room_protocol_mismatch", v3Error);
 
         // Legacy 加入 legacy 房间 → 放行
         var (legacySuccess, legacyProtocol, legacyError) = await h.Ops.JoinRoomAsync(
-            GatewayHandlerContext.Legacy("conn-legacy-joiner"), code, playerName: "m2", reportedVersion: Version);
+            GatewayHandlerContext.Legacy("conn-legacy-joiner"), code, playerName: "m2", playerUid: "10003", reportedVersion: Version);
         Assert.True(legacySuccess);
         Assert.Null(legacyError);
         Assert.Equal(GatewayProtocol.RoomProtocols.Legacy, legacyProtocol);

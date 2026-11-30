@@ -6,7 +6,8 @@ using MultiplayerHoeingAssistant.Services.Gateway;
 
 namespace MultiplayerHoeingAssistant.Services;
 
-internal sealed record OwnedAssistantRoom(string RoomCode, bool Busy);
+internal sealed record OwnedAssistantRoomMember(string Uid, string Name);
+internal sealed record OwnedAssistantRoom(string RoomCode, bool Busy, IReadOnlyList<OwnedAssistantRoomMember>? Members = null);
 
 internal static class AssistantRoomOwnership
 {
@@ -25,7 +26,10 @@ internal static class AssistantRoomOwnership
             var code = room?["roomCode"]?.GetValue<string>() ?? "";
             if (code.Length != 6 || !code.All(char.IsAsciiLetterOrDigit) || room?["busy"]?.GetValue<bool>() is not bool busy)
                 throw new IOException("服务器返回的房间登记不完整");
-            return new OwnedAssistantRoom(code, busy);
+            // Keep querying rooms on older servers that don't include member details yet.
+            var members = (room?["members"] as JsonArray)?.Select(member => new OwnedAssistantRoomMember(
+                member?["uid"]?.GetValue<string>() ?? "", member?["name"]?.GetValue<string>() ?? "")).ToArray();
+            return new OwnedAssistantRoom(code, busy, members);
         }).ToArray();
     }
 

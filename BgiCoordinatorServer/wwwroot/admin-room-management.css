@@ -16,7 +16,30 @@
   border-radius: 12px;
 }
 .management-form input { flex: 1 1 12rem; max-width: 24rem; }
+.management-toolbar { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; }
+.management-toolbar label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.management-toolbar input, .management-toolbar select { font-size: 14px; color: var(--text); }
+.management-search { flex: 2 1 16rem; max-width: 28rem; }
+.management-list-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.management-list-tools > span { margin-right: auto; }
+.management-list-tools button, .management-list-tools select { min-height: 34px; padding: 4px 10px; }
 .management-table-wrap { overflow-x: auto; }
+.management-table-wrap:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.management-table td { vertical-align: top; }
+.room-code, .room-note, .owner-state { display: block; }
+.room-note { max-width: 24ch; overflow-wrap: anywhere; }
+.room-code { color: var(--gold); }
+.room-members summary, .room-action-menu summary { cursor: pointer; min-height: 32px; padding: 4px 0; }
+.room-members summary, .management-table td:nth-child(2) { overflow-wrap: anywhere; }
+.management-table th:nth-child(3), .management-table td:nth-child(3) { min-width: 10rem; }
+.management-table td:nth-child(2) { min-width: 8rem; }
+.room-members ul { list-style: none; padding: 0; margin: 4px 0 0; }
+.room-members li { padding: 4px 0; overflow-wrap: anywhere; }
+.room-members li small { display: block; }
+.room-status { display: inline-block; border-radius: 5px; padding: 2px 7px; white-space: nowrap; border: 1px solid var(--line); }
+.room-status.idle { color: var(--green); }
+.room-status.busy { color: var(--gold); }
+.room-action-menu .management-row-actions { display: grid; justify-items: stretch; margin-top: 4px; }
 .management-table { width: 100%; border-collapse: collapse; text-align: left; }
 .management-table th, .management-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .management-table th { color: var(--muted); font-weight: 500; }

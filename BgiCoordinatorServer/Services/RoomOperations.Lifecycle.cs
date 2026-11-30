@@ -27,6 +27,7 @@ public sealed partial class RoomOperations
         string? hoeingBatchId = null, List<string>? expectedParticipantUids = null,
         List<string>? worldPlanParticipantUids = null, bool negotiateStandby = false, bool standbyOnly = false)
     {
+        if (WorldRoomAdmissionError(playerUid) is { } denied) throw new InvalidOperationException(denied);
         if (standbyOnly && !negotiateStandby) throw new InvalidOperationException("player_standby_room_unsupported");
         if (negotiateStandby)
         {
@@ -64,10 +65,16 @@ public sealed partial class RoomOperations
         // 多世界轮次切换：先离开所有旧 Group，避免旧房间广播串扰
         await LeaveAllGroupsAsync(ctx);
         // version-compatibility-check 改动 5：透传房主上报版本作为房间基准版本
-        var code = _roomManager.CreateRoom(ctx.ConnectionId, playerName, whitelist, playerUid, expectedPlayerCount, reportedVersion,
-            hoeingBatchId, expectedParticipantUids, worldPlanParticipantUids,
-            protocol: ctx.IsV3 ? GatewayProtocol.RoomProtocols.V3 : GatewayProtocol.RoomProtocols.Legacy,
-            negotiateStandby: negotiateStandby, standbyOnly: standbyOnly);
+        string code;
+        lock (_worldAdmissionGate)
+        {
+            if (WorldRoomAdmissionError(playerUid) is { } blocked) throw new InvalidOperationException(blocked);
+            code = _roomManager.CreateRoom(ctx.ConnectionId, playerName, whitelist, playerUid, expectedPlayerCount, reportedVersion,
+                hoeingBatchId, expectedParticipantUids, worldPlanParticipantUids,
+                protocol: ctx.IsV3 ? GatewayProtocol.RoomProtocols.V3 : GatewayProtocol.RoomProtocols.Legacy,
+                negotiateStandby: negotiateStandby, standbyOnly: standbyOnly);
+            TrackWorldConnection(ctx);
+        }
         await _broadcaster.AddToGroupAsync(ctx, code);
         TrackGroup(ctx, code);
         _logger.LogInformation("连接 {ConnId}({Name}) 创建房间 {Code}", ctx.ConnectionId, playerName, code);
@@ -88,6 +95,7 @@ public sealed partial class RoomOperations
         string roomCode, string playerName = "", string playerUid = "", string reportedVersion = "", string? hoeingBatchId = null,
         string? standbySessionId = null, bool acceptsStandby = false, bool standbyOnly = false)
     {
+        if (WorldRoomAdmissionError(playerUid) is { } denied) return new(false, null, denied);
         var room0 = _roomManager.GetRoom(roomCode);
         if (!string.IsNullOrEmpty(standbySessionId) && (room0?.StandbyNegotiation == null || room0.SessionId != standbySessionId))
             return new(false, room0?.Protocol, "host_world_session_mismatch");
@@ -147,8 +155,15 @@ public sealed partial class RoomOperations
             }
         }
 
-        var (success, error) = _roomManager.JoinRoom(roomCode, ctx.ConnectionId, playerId, playerName, playerUid, reportedVersion,
-            standbySessionId, hasHostWorldCapability, room0, standbyOnly);
+        bool success;
+        string? error;
+        lock (_worldAdmissionGate)
+        {
+            if (WorldRoomAdmissionError(playerUid) is { } blocked) return new(false, room0.Protocol, blocked);
+            (success, error) = _roomManager.JoinRoom(roomCode, ctx.ConnectionId, playerId, playerName, playerUid, reportedVersion,
+                standbySessionId, hasHostWorldCapability, room0, standbyOnly);
+            if (success) TrackWorldConnection(ctx);
+        }
 
         if (!success)
         {

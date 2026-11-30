@@ -94,7 +94,7 @@ public class GatewayDispatcherTests
         await h.Dispatcher.DispatchAsync(GatewayHandlerContext.V3(ConnId), GatewayTestHarness.HelloEnvelope());
 
         var resp = await h.Dispatcher.DispatchAsync(GatewayHandlerContext.V3(ConnId),
-            Envelope(GatewayProtocol.Names.RoomCreate, new { playerName = "t", expectedPlayerCount = 4 }));
+            Envelope(GatewayProtocol.Names.RoomCreate, new { playerName = "t", playerUid = "10001", expectedPlayerCount = 4 }));
 
         Assert.Null(GatewayTestHarness.ErrorCode(resp));
         var roomCode = resp.Payload!["roomCode"]!.GetValue<string>();

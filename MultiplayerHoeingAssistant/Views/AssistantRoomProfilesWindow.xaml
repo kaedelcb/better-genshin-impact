@@ -283,7 +283,7 @@
                         </Grid>
                     </StackPanel>
                     <Grid Grid.Row="2">
-                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <TextBlock x:Name="ManagedRoomCount" TextWrapping="Wrap" Foreground="{StaticResource RoomMuted}" Margin="0,0,0,8"
                                    Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
                         <ListBox x:Name="ManagedRoomList" Grid.Row="1" Style="{StaticResource RoomList}" Visibility="Collapsed"
@@ -294,12 +294,37 @@
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="{Binding RoomCode}" MinWidth="64" FontWeight="SemiBold"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="8,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                                        <StackPanel Grid.Column="1" Margin="8,0">
+                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                                            <TextBlock Text="{Binding MemberSummary}" FontSize="11" Foreground="{StaticResource RoomMuted}"/>
+                                        </StackPanel>
                                         <TextBlock Grid.Column="2" Text="{Binding Status}" Foreground="{StaticResource RoomMuted}"/>
                                     </Grid>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
+                        <Border x:Name="ManagedMembersPanel" Grid.Row="2" Margin="0,8,0,0" Padding="12,8" Visibility="Collapsed"
+                                Background="{StaticResource RoomSurface}" BorderBrush="{StaticResource RoomEdge}" BorderThickness="1" CornerRadius="8">
+                            <StackPanel>
+                                <TextBlock x:Name="ManagedMembersHeading" Foreground="{StaticResource GoldText}" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                <TextBlock x:Name="ManagedMembersEmpty" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap"/>
+                                <ScrollViewer MaxHeight="90" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                              Focusable="True" FocusVisualStyle="{StaticResource RoomFocusVisual}"
+                                              Style="{StaticResource GoldScrollViewer}" AutomationProperties.Name="房间登记成员">
+                                    <ItemsControl x:Name="ManagedMembersList">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid Margin="0,3">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <TextBlock Text="{Binding Name}" TextWrapping="Wrap" Margin="0,0,12,0"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Uid, StringFormat=UID {0}}" Foreground="{StaticResource RoomMuted}"/>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </StackPanel>
+                        </Border>
                         <Border x:Name="ManagedQueryState" Grid.Row="1" VerticalAlignment="Top" Background="{StaticResource RoomSurface}"
                                 BorderBrush="{StaticResource RoomEdge}" BorderThickness="1" CornerRadius="8" Padding="16"
                                 AutomationProperties.LiveSetting="Polite">
