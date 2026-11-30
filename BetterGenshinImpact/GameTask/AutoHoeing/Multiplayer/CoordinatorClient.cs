@@ -403,6 +403,8 @@ public partial class CoordinatorClient : IAsyncDisposable
     public CooperativeRerunSession? CooperativeSession { get; internal set; }
     public bool SupportsCooperativeRerun => _gateway?.SupportsCapability(RerunProtocol.Capability) == true;
 
+    internal bool SupportsCoordinatedStandby => _gateway?.SupportsCapability(GatewayProtocol.CoordinatedStandbyCapability) == true;
+
     /// <summary>
     /// 服务端是否宣告支持路线边界锚点（route-anchor）。
     /// 客户端据此决定本会话是否激活锚点：服务端不支持时保持原有行为（不发送任何锚点协议）。
@@ -1092,9 +1094,10 @@ public partial class CoordinatorClient : IAsyncDisposable
     {
         ct.ThrowIfCancellationRequested();
         if (_gateway == null) return false;
+        var batchId = BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.Current?.BatchId;
+        acceptsStandby &= batchId == null || SupportsCoordinatedStandby;
         if (standbyOnly && (!acceptsStandby || !_gateway.SupportsCapability(GatewayProtocol.HostProvidesWorldCapability)))
             throw new HoeingStartupException("仅组队，不跟跑", "本机任务或协调服务器不支持独立待机");
-        var batchId = BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.Current?.BatchId;
         // 旧恢复先收到撤销，再等待同一窄门；后台回调不得阻塞正常轮换的取消。
         DetachRoomForExplicitChange();
         using var budget = CreateRpcBudget(ct, includeRoom: false);
@@ -1399,11 +1402,13 @@ public partial class CoordinatorClient : IAsyncDisposable
     {
         ct.ThrowIfCancellationRequested();
         if (_gateway == null) return null;
-        negotiateStandby &= _gateway.SupportsCapability(GatewayProtocol.HostProvidesWorldCapability);
+        var scope = BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.Current;
+        var batchId = scope?.BatchId;
+        negotiateStandby &= _gateway.SupportsCapability(GatewayProtocol.HostProvidesWorldCapability)
+            && (batchId == null || SupportsCoordinatedStandby);
         if (standbyOnly && !negotiateStandby)
             throw new HoeingStartupException("仅组队，不跟跑", "当前协调服务器不支持独立待机；不会用普通房间代替");
-        var batchId = BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.Current?.BatchId;
-        var participants = BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.Current?.ExpectedParticipantUids;
+        var participants = scope?.ExpectedParticipantUids;
         DetachRoomForExplicitChange();
         using var budget = CreateRpcBudget(ct, includeRoom: false);
         await _recoveryGate.WaitAsync(budget.Token);

@@ -174,6 +174,8 @@ public partial class RoomManager
             if (standbyOnly && room.StandbyNegotiation == null) return (false, "player_standby_room_unsupported");
             if (room.WorldPlanParticipantUids is { } planned && !planned.Contains(playerUid, StringComparer.Ordinal))
                 return (false, "world_plan_not_participant");
+            if (room.HoeingBatchId is not null && !room.ExpectedParticipantUids.Contains(playerUid, StringComparer.Ordinal))
+                return (false, "hoeing_start_not_participant");
             if (room.RequiredStandbyAssignments is { } assignments
                 && (!assignments.TryGetValue(playerUid, out var requiredStandby) || requiredStandby != standbyOnly))
                 return (false, "player_standby_identity_mismatch");
@@ -184,8 +186,6 @@ public partial class RoomManager
                 && !room.GracePendingMembers.ContainsKey(p.ConnectionId)
                 && DateTime.UtcNow - p.LastHeartbeat < TimeSpan.FromMinutes(2)))
                 return (false, "world_plan_duplicate_participant");
-            if (room.HoeingBatchId is not null && !room.ExpectedParticipantUids.Contains(playerUid, StringComparer.Ordinal))
-                return (false, "hoeing_start_not_participant");
             if (room.HoeingBatchId is not null && room.Players.Any(p => p.PlayerUid == playerUid
                 && p.ConnectionId != connectionId && !room.GracePendingMembers.ContainsKey(p.ConnectionId)
                 && DateTime.UtcNow - p.LastHeartbeat < TimeSpan.FromMinutes(2)))

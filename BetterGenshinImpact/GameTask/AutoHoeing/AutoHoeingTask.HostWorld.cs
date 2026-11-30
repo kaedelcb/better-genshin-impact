@@ -33,24 +33,23 @@ public partial class AutoHoeingTask
     private bool _ownerCdNeedsSave;
     private bool _hostWorldExecutorReachedEnd;
 
-    internal static bool HostWorldModeAllowed(bool multiplayer, bool multiWorld, bool debug, bool soloDebug, bool managed)
-        => multiplayer && !debug && !soloDebug && !managed;
+    internal static bool HostWorldModeAllowed(bool multiplayer, bool multiWorld, bool debug, bool soloDebug, bool workflow)
+        => multiplayer && !debug && !soloDebug && !workflow;
 
-    private static bool IsManagedHostWorldInvocation => CoordinatedHoeingScope.IsActive
-        || ExecutionScope.Current?.Descriptor.WorkflowRunId != null;
+    private static bool IsWorkflowInvocation => ExecutionScope.Current?.Descriptor.WorkflowRunId != null;
 
     private bool CanOfferStandby(bool isMember) => _settingsOverride is { Count: > 0 }
         && _config.MultiplayerEnabled && !_config.SoloDebugMode
-        && !IsManagedHostWorldInvocation && !string.IsNullOrWhiteSpace(_config.PlayerUid)
+        && !IsWorkflowInvocation && !string.IsNullOrWhiteSpace(_config.PlayerUid)
         && (isMember || (!_config.DebugMode && _config.ExpectedPlayerCount is >= 2 and <= 4
             && _config.OperationMode is "运行锄地路线" or "启用仅指定怪物模式"));
 
-    private void RequireLocalStandbySetting()
+    private void RequireStandbyConfiguration()
     {
         if (string.IsNullOrWhiteSpace(_config.PlayerUid))
             throw new HoeingStartupException("仅组队，不跟跑", "请填写本机的玩家 UID");
-        if (_settingsOverride is not { Count: > 0 } || !_config.MultiplayerEnabled || IsManagedHostWorldInvocation)
-            throw new HoeingStartupException("仅组队，不跟跑", "请从本机联机锄地配置组启动；任务中心和协同批次暂不支持");
+        if (_settingsOverride is not { Count: > 0 } || !_config.MultiplayerEnabled || IsWorkflowInvocation)
+            throw new HoeingStartupException("仅组队，不跟跑", "请使用联机锄地配置组从 BGI 或联机助手一键锄地启动；任务中心暂不支持");
         if (_config.SoloDebugMode)
             throw new HoeingStartupException("仅组队，不跟跑", "请关闭单人调试模式");
         if (_config.MultiplayerRole != "member") RequireHostWorldModeAllowed();
@@ -59,8 +58,8 @@ public partial class AutoHoeingTask
     private void RequireHostWorldModeAllowed()
     {
         if (!HostWorldModeAllowed(_config.MultiplayerEnabled, _config.MultiWorldEnabled, _config.DebugMode,
-                _config.SoloDebugMode, IsManagedHostWorldInvocation))
-            throw new HoeingStartupException("仅组队，不跟跑", "请从本机配置组启动正常联机锄地并关闭调试；任务中心和协同批次暂不支持");
+                _config.SoloDebugMode, IsWorkflowInvocation))
+            throw new HoeingStartupException("仅组队，不跟跑", "请使用正常联机锄地配置并关闭调试；任务中心暂不支持");
         if (_standbyOnly && _config.MultiplayerRole != "member" && (_config.ExpectedPlayerCount is < 2 or > 4
             || string.IsNullOrWhiteSpace(_config.PlayerUid)
             || _config.OperationMode is not ("运行锄地路线" or "启用仅指定怪物模式")))

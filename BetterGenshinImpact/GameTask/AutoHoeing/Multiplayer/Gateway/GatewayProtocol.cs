@@ -13,6 +13,7 @@ public static class GatewayProtocol
     public const int ProtocolVersion = 3;
     public const string WorldPlanCapability = "hoeing.worldPlan.v2";
     public const string HostProvidesWorldCapability = "hoeing.playerStandby.v3";
+    public const string CoordinatedStandbyCapability = "hoeing.coordinatedStandby.v1";
 
     public static class MessageTypes
     {

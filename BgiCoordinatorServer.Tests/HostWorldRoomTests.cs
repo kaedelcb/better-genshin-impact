@@ -51,6 +51,50 @@ public sealed class HostWorldRoomTests
         Assert.Throws<InvalidOperationException>(() => State(h, room, "unadmitted"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CoordinatedStandbyRequiresTheEntireBatchAndOnlyExecutorsFinish(bool hostStandby)
+    {
+        const string batch = "standby-batch";
+        const string version = "1.0.0";
+        var h = new GatewayTestHarness();
+        List<string> participants = ["host", "guest", "runner"];
+        var room = await h.Ops.CreateRoomAsync(Client("host"), "host", playerUid: "host", reportedVersion: version,
+            hoeingBatchId: batch, expectedParticipantUids: participants, negotiateStandby: true, standbyOnly: hostStandby);
+        await h.Ops.SetRoomConfigAsync(Client("host"), new RoomConfig
+        {
+            HoeingBatchId = batch, ExpectedParticipantUids = participants,
+        });
+        await h.Ops.ReportHostReadyAsync(Client("host"));
+        Assert.Equal("hoeing_start_identity_mismatch", (await h.Ops.JoinRoomAsync(Client("runner"), room.Code,
+            "runner", "runner", version, acceptsStandby: true)).Error);
+        Assert.Equal("hoeing_start_not_participant", (await h.Ops.JoinRoomAsync(Client("outsider"), room.Code,
+            "outsider", "outsider", version, hoeingBatchId: batch, acceptsStandby: true)).Error);
+        Assert.True((await h.Ops.JoinRoomAsync(Client("guest"), room.Code, "guest", "guest", version,
+            hoeingBatchId: batch, acceptsStandby: true, standbyOnly: !hostStandby)).Success);
+        await h.Ops.ReportWorldJoinedAsync(Client("host"));
+        await h.Ops.ReportWorldJoinedAsync(Client("guest"));
+        Assert.Equal("waiting", h.Ops.HostWorldOperation(Client("host"), room.Code, room.StandbySessionId!,
+            "start", allowPartial: true, partyCount: 2).Phase);
+        Assert.True((await h.Ops.JoinRoomAsync(Client("runner"), room.Code, "runner", "runner", version,
+            hoeingBatchId: batch, acceptsStandby: true)).Success);
+        await h.Ops.ReportWorldJoinedAsync(Client("runner"));
+        Assert.True((await h.Ops.GetHoeingStartupReadyAsync(Client("runner"), batch, participants)).Ready);
+
+        var standby = hostStandby ? "host" : "guest";
+        var executor = hostStandby ? "guest" : "host";
+        var ready = State(h, room, "host", "start");
+        Assert.Equal("ready", ready.Phase);
+        Assert.Equal(standby, Assert.Single(ready.StandbyUids!));
+        Assert.Equal("running", State(h, room, "host", "publish", ["route.json"]).Phase);
+        Assert.False(h.RoomManager.RecordArrival(room.Code, "point", standby, expectedCount: 1));
+        Assert.Throws<InvalidOperationException>(() => State(h, room, standby, "finish"));
+        Assert.Equal("running", State(h, room, executor, "finish").Phase);
+        Assert.Equal("completed", State(h, room, "runner", "finish").Phase);
+        Assert.Equal("completed", State(h, room, standby).Phase);
+    }
+
     [Fact]
     public async Task NoExecutorCannotStartAndAnExplicitEmptyManifestHasItsOwnTerminalState()
     {

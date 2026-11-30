@@ -3,6 +3,7 @@ using BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer;
 using BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer.Gateway;
 using BetterGenshinImpact.GameTask.AutoHoeing.Models;
 using BetterGenshinImpact.GameTask.AutoHoeing.Services;
+using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.ViewModel.Pages.View;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoHoeingTests;
@@ -35,10 +36,80 @@ public sealed class HostWorldClientTests
     [InlineData(true, false, true, false, false, false)]
     [InlineData(true, false, false, true, false, false)]
     [InlineData(true, false, false, false, true, false)]
-    public void NormalManualWorldsAllowStandbyWithoutAdmittingDebugOrManagedTasks(bool multiplayer, bool multiWorld, bool debug,
-        bool soloDebug, bool managed, bool accepted)
+    public void NormalMultiplayerWorldsAllowStandbyWithoutAdmittingDebugOrWorkflowTasks(bool multiplayer, bool multiWorld, bool debug,
+        bool soloDebug, bool workflow, bool accepted)
     {
-        Assert.Equal(accepted, AutoHoeingTask.HostWorldModeAllowed(multiplayer, multiWorld, debug, soloDebug, managed));
+        Assert.Equal(accepted, AutoHoeingTask.HostWorldModeAllowed(multiplayer, multiWorld, debug, soloDebug, workflow));
+    }
+
+    [Theory]
+    [InlineData("host")]
+    [InlineData("member")]
+    public void CoordinatedInvocationCanUseTheConfiguredStandbyRole(string role)
+    {
+        const System.Reflection.BindingFlags privateInstance = System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.NonPublic;
+        using var scope = new CoordinatedHoeingScope(true, "batch", ["host", "guest"]);
+        var task = new AutoHoeingTask(settings: new Dictionary<string, object?> { ["standbyOnly"] = true });
+        typeof(AutoHoeingTask).GetField("_config", privateInstance)!.SetValue(task, new AutoHoeingConfig
+        {
+            PlayerUid = role == "host" ? "host" : "guest",
+            MultiplayerRole = role,
+            ExpectedPlayerCount = 2,
+        });
+        typeof(AutoHoeingTask).GetMethod("ApplySettingsOverride", privateInstance)!.Invoke(task, null);
+        typeof(AutoHoeingTask).GetMethod("RequireStandbyConfiguration", privateInstance)!.Invoke(task, null);
+        Assert.True(Assert.IsType<bool>(typeof(AutoHoeingTask).GetMethod("CanOfferStandby", privateInstance)!
+            .Invoke(task, [role == "member"])));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RoomRequestsKeepTheBatchIdentityAndNegotiateOnlyWithCompatibleServers(bool supportsBatchStandby)
+    {
+        const string batch = "test-batch";
+        string[] roster = ["host", "guest"];
+        using var scope = new CoordinatedHoeingScope(true, batch, roster);
+        await using var client = new CoordinatorClient { _testIsConnectedOverride = true };
+        var gateway = client.GetOrCreateGatewayForTest();
+        string[] capabilities = supportsBatchStandby
+            ? [GatewayProtocol.HostProvidesWorldCapability, GatewayProtocol.CoordinatedStandbyCapability]
+            : [GatewayProtocol.HostProvidesWorldCapability];
+        typeof(BgiGatewayClient).GetProperty(nameof(BgiGatewayClient.ServerCapabilities))!.SetValue(gateway, capabilities);
+        var calls = new List<GatewayEnvelope>();
+        gateway._testInvokeOverride = (_, request, _) =>
+        {
+            calls.Add(request);
+            return Task.FromResult(Reply(request, new { success = true, roomCode = "code", negotiatesStandby = supportsBatchStandby,
+                standbySessionId = supportsBatchStandby ? "instance" : null }));
+        };
+
+        if (!supportsBatchStandby)
+        {
+            await Assert.ThrowsAsync<HoeingStartupException>(() => client.CreateRoomAsync("host", null, "host", 2,
+                negotiateStandby: true, standbyOnly: true));
+            await Assert.ThrowsAsync<HoeingStartupException>(() => client.JoinRoomAsync("code", "guest", "guest",
+                acceptsStandby: true, standbyOnly: true));
+            Assert.Empty(calls);
+        }
+
+        Assert.Equal("code", await client.CreateRoomAsync("host", null, "host", 2,
+            negotiateStandby: true, standbyOnly: supportsBatchStandby));
+        Assert.True(await client.JoinRoomAsync("code", "guest", "guest", acceptsStandby: true));
+        Assert.Collection(calls, create =>
+        {
+            Assert.Equal(GatewayProtocol.Names.RoomCreate, create.Name);
+            Assert.Equal(batch, create.GetString("hoeingBatchId"));
+            Assert.Equal(supportsBatchStandby, create.GetBool("negotiateStandby"));
+            Assert.Equal(supportsBatchStandby, create.GetBool("standbyOnly"));
+        }, join =>
+        {
+            Assert.Equal(GatewayProtocol.Names.RoomJoin, join.Name);
+            Assert.Equal(batch, join.GetString("hoeingBatchId"));
+            Assert.Equal(supportsBatchStandby, join.GetBool("acceptsStandby"));
+            Assert.False(join.GetBool("standbyOnly"));
+        });
     }
 
     [Fact]

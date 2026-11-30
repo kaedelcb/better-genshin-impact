@@ -98,7 +98,8 @@ public sealed partial class RoomOperations
         if (required < (standby.Length > 0 ? 2 : 1) || required > room.ExpectedPlayerCount
             || !allowPartial && required != room.ExpectedPlayerCount
             || room.HostConfig == null || !room.HostReady || room.Players.Count != required
-            || (room.WorldPlanParticipantUids != null && !_roomManager.GetHoeingStartupReadyLocked(room).Ready)
+            || ((room.HoeingBatchId != null || room.WorldPlanParticipantUids != null)
+                && !_roomManager.GetHoeingStartupReadyLocked(room).Ready)
             || (standby.Length > 0 || !allowPartial) && _roomManager.GetLiveJoinedHostWorldCountLocked(room) != required)
             return;
         if (standby.Length > 0 && room.Players.Any(p => !p.NegotiatesStandby

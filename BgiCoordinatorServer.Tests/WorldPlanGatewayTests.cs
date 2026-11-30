@@ -98,19 +98,28 @@ public sealed class WorldPlanGatewayTests
     }
 
     [Theory]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    public async Task FirstTargetKeepsFrozenStandbyAssignmentsAndLaterRoomUsesOrdinaryRoster(bool initialStandby, bool targetStandby)
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    public async Task FirstTargetAndLaterRoomsPreserveTheRosterAndStandbyAssignments(bool initialStandby, bool targetStandby, bool coordinated)
     {
         var h = new GatewayTestHarness();
+        var batch = coordinated ? "rotation-standby-batch" : null;
+        List<string> roster = ["A", "B", "C"];
         var host = await h.Ops.CreateRoomAsync(C("A"), "A", playerUid: "A", expectedPlayerCount: 3,
-            reportedVersion: Version, negotiateStandby: true, standbyOnly: initialStandby);
-        var config = new RoomConfig { MultiWorldEnabled = true, MultiWorldCount = 3 };
+            reportedVersion: Version, hoeingBatchId: batch, expectedParticipantUids: coordinated ? roster : null,
+            negotiateStandby: true, standbyOnly: initialStandby);
+        var config = new RoomConfig
+        {
+            MultiWorldEnabled = true, MultiWorldCount = 3, HoeingBatchId = batch,
+            ExpectedParticipantUids = coordinated ? roster : [],
+        };
         await h.Ops.SetRoomConfigAsync(C("A"), config);
         Assert.True((await h.Ops.JoinRoomAsync(C("B"), host.Code, "B", "B", Version,
-            acceptsStandby: true, standbyOnly: targetStandby)).Success);
-        Assert.True((await h.Ops.JoinRoomAsync(C("C"), host.Code, "C", "C", Version, acceptsStandby: true)).Success);
+            hoeingBatchId: batch, acceptsStandby: true, standbyOnly: targetStandby)).Success);
+        Assert.True((await h.Ops.JoinRoomAsync(C("C"), host.Code, "C", "C", Version, hoeingBatchId: batch, acceptsStandby: true)).Success);
         var admissions = new[] { await h.Ops.BeginWorldPlanAsync(C("A")),
             (await h.Ops.AcquireWorldPlanAsync(C("B")))!, (await h.Ops.AcquireWorldPlanAsync(C("C")))! };
         Assert.Equal(new[] { "B", "C" }, (await Commit(h, admissions, 0, 2, 3)).RemainingHostUids);
@@ -128,15 +137,15 @@ public sealed class WorldPlanGatewayTests
         {
             h.Capabilities.UnsupportedCapabilities.Add(("old", GatewayProtocol.HostProvidesWorldCapability));
             Assert.Equal("host_world_capability_required", (await h.Ops.JoinRoomAsync(C("old"), room.Code,
-                "C", "C", Version, acceptsStandby: true)).Error);
+                "C", "C", Version, hoeingBatchId: batch, acceptsStandby: true)).Error);
         }
         Assert.Equal("world_plan_not_participant", (await h.Ops.JoinRoomAsync(C("other"), room.Code,
-            "A", "other", Version, acceptsStandby: true)).Error);
+            "A", "other", Version, hoeingBatchId: batch, acceptsStandby: true)).Error);
         Assert.Equal("player_standby_identity_mismatch", (await h.Ops.JoinRoomAsync(C("A"), room.Code,
-            "A", "A", Version, acceptsStandby: true, standbyOnly: !initialStandby)).Error);
-        Assert.True((await h.Ops.JoinRoomAsync(C("A"), room.Code, "A", "A", Version,
+            "A", "A", Version, hoeingBatchId: batch, acceptsStandby: true, standbyOnly: !initialStandby)).Error);
+        Assert.True((await h.Ops.JoinRoomAsync(C("A"), room.Code, "A", "A", Version, hoeingBatchId: batch,
             standbySessionId: target.TargetStandbySessionId, acceptsStandby: true, standbyOnly: initialStandby)).Success);
-        Assert.True((await h.Ops.JoinRoomAsync(C("C"), room.Code, "C", "C", Version, acceptsStandby: true)).Success);
+        Assert.True((await h.Ops.JoinRoomAsync(C("C"), room.Code, "C", "C", Version, hoeingBatchId: batch, acceptsStandby: true)).Success);
         Assert.Equal(room.SessionId, (await h.Ops.ValidateWorldPlanTargetAsync(C("C"), b.PlanId, admissions[2].Ticket)).TargetStandbySessionId);
 
         await h.Ops.ResetWorldJoinedAsync(C("B"));
@@ -156,14 +165,15 @@ public sealed class WorldPlanGatewayTests
         await h.Ops.CloseRoomAsync(C("B"));
 
         var later = await h.Ops.CreateRoomAsync(C("C"), "C", whitelist: ["A", "B", "C"], playerUid: "C",
-            expectedPlayerCount: 3, reportedVersion: Version, worldPlanParticipantUids: ["A", "B", "C"], negotiateStandby: true);
+            expectedPlayerCount: 3, reportedVersion: Version, hoeingBatchId: batch,
+            expectedParticipantUids: coordinated ? roster : null, worldPlanParticipantUids: roster, negotiateStandby: true);
         await h.Ops.SetRoomConfigAsync(C("C"), config);
         Assert.Equal("world_plan_not_participant", (await h.Ops.JoinRoomAsync(C("other"), later.Code,
-            "A", "other", Version, acceptsStandby: true)).Error);
+            "A", "other", Version, hoeingBatchId: batch, acceptsStandby: true)).Error);
         Assert.True((await h.Ops.JoinRoomAsync(C("A"), later.Code, "A", "A", Version,
-            acceptsStandby: true, standbyOnly: initialStandby)).Success);
+            hoeingBatchId: batch, acceptsStandby: true, standbyOnly: initialStandby)).Success);
         Assert.True((await h.Ops.JoinRoomAsync(C("B"), later.Code, "B", "B", Version,
-            acceptsStandby: true, standbyOnly: targetStandby)).Success);
+            hoeingBatchId: batch, acceptsStandby: true, standbyOnly: targetStandby)).Success);
         await h.Ops.ReportHostReadyAsync(C("C"));
         foreach (var uid in new[] { "A", "B", "C" }) await h.Ops.ReportWorldJoinedAsync(C(uid));
         var laterState = h.Ops.HostWorldOperation(C("C"), later.Code, later.StandbySessionId!, "start");

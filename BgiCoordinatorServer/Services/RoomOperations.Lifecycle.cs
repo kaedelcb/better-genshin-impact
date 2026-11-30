@@ -32,8 +32,9 @@ public sealed partial class RoomOperations
         {
             if (!SupportsHostWorld(ctx)) throw new InvalidOperationException("host_world_capability_required");
             var minExpected = worldPlanParticipantUids is { Count: 1 } && !standbyOnly ? 1 : 2;
-            if (!HostWorldExecution.IsValidUid(playerUid) || expectedPlayerCount < minExpected || expectedPlayerCount > 4
-                || !string.IsNullOrEmpty(hoeingBatchId) || expectedParticipantUids is { Count: > 0 })
+            var participantCount = expectedParticipantUids is { Count: > 0 }
+                ? expectedParticipantUids.Count : expectedPlayerCount;
+            if (!HostWorldExecution.IsValidUid(playerUid) || participantCount < minExpected || participantCount > 4)
                 throw new InvalidOperationException("host_world_create_invalid");
         }
         if (_roomManager.GetRoomByConnectionId(ctx.ConnectionId).Room?.HostWorld != null)

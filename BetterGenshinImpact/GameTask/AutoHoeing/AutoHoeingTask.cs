@@ -649,12 +649,14 @@ public partial class AutoHoeingTask : ISoloTask
             _config.RouteRetryModeKeywords = "";
 
             ApplySettingsOverride();
+            if (CoordinatedHoeingScope.Current?.ExpectedParticipantUids is { Count: > 0 } participants)
+                _config.ExpectedPlayerCount = participants.Count;
         }
 
         // Only the final configuration used by this invocation can prove a multiplayer success.
         attempt?.SetMultiplayerMode(_config.MultiplayerEnabled);
         _hostWorldRoom = _standbyOnly;
-        if (_standbyOnly) RequireLocalStandbySetting();
+        if (_standbyOnly) RequireStandbyConfiguration();
         bool? savedAutoFetchDispatch = _partyConfig?.DisableAutoFetchDispatch;
 
         // 数据目录：使用JS脚本原有的pathing目录
@@ -1057,6 +1059,8 @@ public partial class AutoHoeingTask : ISoloTask
                 return;
             }
             _logger.LogInformation("[联机] 连接成功");
+            if (_standbyOnly && CoordinatedHoeingScope.IsActive && !client.SupportsCoordinatedStandby)
+                throw new HoeingStartupException("仅组队，不跟跑", "当前协调服务器尚未支持一键锄地的独立待机");
 
             // 解析白名单
             var whitelist = string.IsNullOrEmpty(_config.RoomWhitelist)
@@ -1565,12 +1569,14 @@ public partial class AutoHoeingTask : ISoloTask
                 var partyWhitelist = string.IsNullOrEmpty(_config.RoomWhitelist)
                     ? null
                     : _config.RoomWhitelist.Split(new[] { ',', '，' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var requiredParty = RequiredWorldParticipants ?? (client.NegotiatesPlayerStandby
+                    ? CoordinatedHoeingScope.Current?.ExpectedParticipantUids : null);
                 var actualCount = await autoParty.WaitForMembersAsync(
                     InitialPartySize(), partyWhitelist, client, RemainingPartyWaitSeconds(), _ct,
-                    allowSkipWait: RequiredWorldParticipants == null,
+                    allowSkipWait: requiredParty == null,
                     remainingSeconds: _legacyPartySize.HasValue ? RemainingPartyWaitSeconds : null);
 
-                if (RequiredWorldParticipants is { } requiredParty && actualCount != requiredParty.Count)
+                if (requiredParty != null && actualCount != requiredParty.Count)
                 {
                     _worldStateMonitor.IsPartyPhase = false;
                     MarkPartyFailed("已确认的开队成员尚未全部进入世界");
