@@ -153,8 +153,10 @@ def remove_owned_directory(path, identity):
     path.rmdir()
 
 
-def is_user_default(path):
-    return tuple(part.casefold() for part in path.parts[:2]) == ('bettergenshinimpact', 'user')
+def is_pinned_user_default(path):
+    parts = tuple(part.casefold() for part in path.parts[:4])
+    return (parts[:2] == ('bettergenshinimpact', 'user')
+            and parts != ('bettergenshinimpact', 'user', 'jsscript', 'ocr切换武器'))
 
 
 def verify_snapshot_source(source, proof):
@@ -174,17 +176,18 @@ def verify_snapshot_source(source, proof):
 
 
 def snapshot(source, target, guard, commit=None):
-    # Copy tracked worktree edits, but take shipped User defaults from one fixed commit.
+    # Copy tracked product files (including bundled weapon scripts) from the worktree.
+    # Keep other User defaults pinned to the selected commit.
     commit = commit or capture(['git', '-C', str(source), 'rev-parse', 'HEAD']).decode().strip()
     if capture(['git', '-C', str(source), 'rev-parse', 'HEAD']).decode().strip() != commit:
         raise RuntimeError('源码分支已发生变化，请重新构建')
     tracked = capture(['git', '-C', str(source), 'ls-files', '-z'])
     paths = [Path(os.fsdecode(raw)) for raw in tracked.split(b'\0') if raw]
-    existing = [source / rel for rel in paths if not is_user_default(rel)]
+    existing = [source / rel for rel in paths if not is_pinned_user_default(rel)]
     guard.check(sum(p.stat().st_size for p in existing if p.is_file()), measure=True, location=target)
     checked = []
     for rel in paths:
-        if is_user_default(rel):
+        if is_pinned_user_default(rel):
             continue
         src = source / rel
         if src.is_symlink():
@@ -210,6 +213,8 @@ def snapshot(source, target, guard, commit=None):
     for raw in defaults.split(b'\0'):
         if raw:
             rel = Path(os.fsdecode(raw))
+            if not is_pinned_user_default(rel):
+                continue
             dst = target / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(capture(['git', '-C', str(source), 'show', commit + ':' + rel.as_posix()]))
@@ -223,7 +228,7 @@ def untracked_sources(root=ROOT):
     dirs = ['BetterGenshinImpact', 'MultiplayerHoeingAssistant', 'BgiCoordinatorServer',
             'Mistletoe.Shared', 'Test/OneDragonMigration/Core']
     output = capture(['git', '-C', str(root), 'ls-files', '--others', '--exclude-standard', '-z', '--', *dirs])
-    return [os.fsdecode(x) for x in output.split(b'\0') if x and not is_user_default(Path(os.fsdecode(x)))]
+    return [os.fsdecode(x) for x in output.split(b'\0') if x and not is_pinned_user_default(Path(os.fsdecode(x)))]
 
 
 def unzip_safe(archive, dest):

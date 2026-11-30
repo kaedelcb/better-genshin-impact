@@ -82,6 +82,27 @@ class SourceSnapshotTests(unittest.TestCase):
         self.assertIn(self.commit + ':BetterGenshinImpact/User/default.txt', user_reads)
         self.assertNotIn('HEAD:BetterGenshinImpact/User/default.txt', user_reads)
 
+    def test_snapshot_includes_bundled_weapon_script_edits_and_deletions(self):
+        script = Path('BetterGenshinImpact/User/JsScript/OCR切换武器')
+        self.put(script / 'main.js', 'old script\n')
+        obsolete = self.put(script / 'weapon_positions.json', 'old shipped cache\n')
+        self.git('add', '--', script.as_posix())
+        self.git('-c', 'user.name=Snapshot Test', '-c', 'user.email=snapshot@example.invalid',
+                 '-c', 'commit.gpgsign=false', 'commit', '-qm', 'bundled script fixture')
+        self.commit = self.git('rev-parse', 'HEAD').strip()
+        self.put(script / 'main.js', 'updated script\n')
+        obsolete.unlink()
+        new_asset = script / 'assets/new.json'
+        self.put(new_asset, '{}\n')
+
+        self.snapshot()
+
+        self.assertEqual((self.target / script / 'main.js').read_text(encoding='utf-8'),
+                         'updated script\n')
+        self.assertFalse((self.target / script / obsolete.name).exists())
+        self.assertFalse((self.target / new_asset).exists())
+        self.assertIn(new_asset, map(Path, BUILD.untracked_sources(root=self.repo)))
+
     def test_untracked_personal_user_file_does_not_block_but_source_does(self):
         self.put('BetterGenshinImpact/User/private.txt', 'personal data\n')
         self.assertEqual(BUILD.untracked_sources(root=self.repo), [])
