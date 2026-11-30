@@ -49,6 +49,21 @@ public sealed partial class RoomOperations
         lock (_batchGate) return _controlRoomAuth.Delete(code, () => ControlRoomBusy(code), uid, ownerKey);
     }
 
+    internal object GetMemberControlRoom(string code, string uid, string password)
+    {
+        var room = _controlRoomAuth.ReadMemberRegistration(code, uid, password);
+        if (room is null) return new ControlRoomManagementResult(false, "未确认登记成员身份，请核对房号和入房密码");
+        return new { success = true, room = DescribeRegisteredRooms([room]).Single() };
+    }
+
+    internal ControlRoomManagementResult DeleteMemberControlRoom(string code, string uid, string password)
+    {
+        if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
+            return new(false, "未确认登记成员身份或房间已注销，请刷新后核对");
+        // Room codes and passwords are immutable. Recheck active registration, membership and ban at deletion time.
+        lock (_batchGate) return _controlRoomAuth.Delete(code, () => ControlRoomBusy(code), verifiedMemberUid: uid);
+    }
+
     internal ControlRoomManagementResult DeleteRegisteredControlRoom(string code)
     {
         lock (_batchGate) return _controlRoomAuth.Delete(code, () => ControlRoomBusy(code));

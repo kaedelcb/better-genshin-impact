@@ -185,6 +185,44 @@ public sealed class ControlRoomSwitchTests
     }
 
     [Fact]
+    public async Task RegisteredMemberCanReadAndDeleteIdleLegacyRoomWithoutCreatorOrOwnerKey()
+    {
+        var auth = new ControlRoomAuth();
+        var h = new GatewayTestHarness(controlRoomAuth: auth);
+        const string member = "10002";
+        var legacy = RoomLogContext.ComputeControlCode(["10001", member]);
+        var unrelated = "TEST01";
+        Assert.Equal(ControlRoomAuthResult.Joined, auth.Authenticate(legacy, Password, "10001", ["10001", member], allowLegacyMigration: true));
+        Assert.Equal(ControlRoomAuthResult.Joined, auth.Authenticate(unrelated, Password, member, [], allowLegacyCreate: true));
+        var ctx = await Connect(h);
+        var payload = new { roomCode = legacy, playerUid = member, password = Password };
+        var success = (await Query(h, ctx, GatewayProtocol.Names.ControlRoomMemberGet, payload)).Payload!;
+        Assert.True(success["success"]!.GetValue<bool>());
+        Assert.Null(success["room"]!["creatorUid"]);
+        Assert.Equal(2, success["room"]!["members"]!.AsArray().Count);
+        Assert.False(success["room"]!["busy"]!.GetValue<bool>());
+        foreach (var denied in new[] { new { roomCode = legacy, playerUid = member, password = "wrong" },
+                     new { roomCode = legacy, playerUid = "10003", password = Password },
+                     new { roomCode = unrelated, playerUid = member, password = Password } })
+        {
+            var result = (await Query(h, ctx, GatewayProtocol.Names.ControlRoomMemberGet, denied)).Payload!;
+            Assert.False(result["success"]!.GetValue<bool>());
+            Assert.Null(result["room"]);
+            Assert.False(Payload<ControlRoomManagementResult>(await Command(h, ctx, GatewayProtocol.Names.ControlRoomMemberDelete, denied)).Success);
+        }
+        var active = await Connect(h);
+        Assert.True((await Join(h, active, legacy, "10001")).Success);
+        Assert.False(Payload<ControlRoomManagementResult>(await Command(h, ctx, GatewayProtocol.Names.ControlRoomMemberDelete, payload)).Success);
+        Assert.True((await Leave(h, active, legacy)).Success);
+        h.Ops.SetControlRoomUidBlocked(member, true);
+        Assert.False(Payload<ControlRoomManagementResult>(await Command(h, ctx, GatewayProtocol.Names.ControlRoomMemberDelete, payload)).Success);
+        h.Ops.SetControlRoomUidBlocked(member, false);
+        Assert.True(Payload<ControlRoomManagementResult>(await Command(h, ctx, GatewayProtocol.Names.ControlRoomMemberDelete, payload)).Success);
+        Assert.Equal(ControlRoomAuthResult.RoomNotFound, auth.Authenticate(legacy, Password, "10001", ["10001", member], allowLegacyMigration: true));
+        Assert.Single(auth.ReadRegistrations(), room => room.RoomCode == unrelated);
+    }
+
+    [Fact]
     public async Task BlacklistDisconnectsCurrentMemberAndBlocksBothJoinPathsAndCreationAcrossRestart()
     {
         const string uid = "10001";

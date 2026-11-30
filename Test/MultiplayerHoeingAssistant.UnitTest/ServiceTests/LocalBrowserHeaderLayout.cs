@@ -166,21 +166,28 @@ internal static class LocalBrowserHeaderLayout
 
     private static void AssertOwnedRoomsPanel(Application application, Window owner, AssistantRoomProfile current, AssistantRoomProfile target)
     {
-        var pending = new TaskCompletionSource<IReadOnlyList<OwnedAssistantRoom>>();
+        var pending = new TaskCompletionSource<ManagedAssistantRoomList>();
         var queryCount = 0;
+        var deleteCount = 0;
         CancellationToken pendingToken = default;
         var dialog = new AssistantRoomProfilesWindow([current, target], current.Id, () => current.Id, current.ServerUrl, "111111111",
             (_, _, _) => throw new InvalidOperationException("查询不应保存档案"), _ => throw new InvalidOperationException("查询不应移除档案"),
             null, null, (server, ct) =>
             {
-                if (server == "https://empty.example.test") return Task.FromResult<IReadOnlyList<OwnedAssistantRoom>>([]);
+                if (server == "https://empty.example.test") return Task.FromResult(new ManagedAssistantRoomList([]));
                 if (server == "https://unavailable.example.test") throw new InvalidOperationException("测试服务器不可达，请重试。");
                 if (server != current.ServerUrl) throw new InvalidOperationException("查询服务器与当前编辑不一致");
-                if (++queryCount == 1) return Task.FromResult<IReadOnlyList<OwnedAssistantRoom>>([
-                    new(current.RoomCode, false), new("QARM42", false, [new("111111111", "测试成员"), new("222222222", "")]), new("QB4R44", true)]);
+                if (++queryCount == 1) return Task.FromResult(new ManagedAssistantRoomList([
+                    new(current.RoomCode, true), new("QARM42", false, [new("111111111", "测试成员"), new("222222222", "")], ViaMembership: true), new("QB4R44", true)]));
                 pendingToken = ct;
                 return pending.Task;
-            }, (_, _) => throw new InvalidOperationException("选择登记不应直接删除")) { Owner = owner };
+            }, (server, code, member) =>
+            {
+                if (server != current.ServerUrl || code != "QARM42" || !member)
+                    throw new InvalidOperationException("删除必须使用所选房间的成员凭据");
+                deleteCount++;
+                return Task.CompletedTask;
+            }) { Owner = owner };
         Exception? failure = null;
         application.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
         {
@@ -226,6 +233,15 @@ internal static class LocalBrowserHeaderLayout
                 if (delete.IsEnabled) throw new InvalidOperationException("使用中的房间不可删除");
                 CaptureRoomPanel(dialog, "room-panel-results.png", 1);
                 CaptureRoomPanel(dialog, "room-panel-results-250.png", 2.5);
+                list.SelectedIndex = 1;
+                var warning = AssistantRoomProfilesWindow.DescribeServerRoomDeletion("QARM42", "示例房间", current.ServerUrl);
+                if (!new[] { "QARM42", current.ServerUrl, "所有成员", "无法再用", "本机房间档案", "历史日志不会删除" }.All(warning.Contains))
+                    throw new InvalidOperationException("确认文字缺少房号、服务器、影响或保留范围");
+                AnswerServerDeletion(dialog, delete, confirm: false);
+                if (deleteCount != 0 || list.Items.Count != 3) throw new InvalidOperationException("取消不得发出删除");
+                AnswerServerDeletion(dialog, delete, confirm: true);
+                if (deleteCount != 1 || list.Items.Count != 2 || !footerStatus.Text.Contains("已删除") || count.Text != "已保存 2 / 15 个房间")
+                    throw new InvalidOperationException("确认后只删除服务器登记，保持本机档案不变");
 
                 Click(query);
                 if (query.IsEnabled || !back.IsEnabled || !server.IsEnabled || !title.Text.Contains("正在查询") || list.IsVisible)
@@ -234,10 +250,10 @@ internal static class LocalBrowserHeaderLayout
                 if (!pendingToken.IsCancellationRequested || list.Items.Count != 0 || delete.IsVisible)
                     throw new InvalidOperationException("改服务器时应取消查询并清空旧结果");
                 Click(query);
-                pending.SetResult([new("OLD001", false)]);
+                pending.SetResult(new ManagedAssistantRoomList([new("OLD001", false)]));
                 application.Dispatcher.Invoke(DispatcherPriority.Background, new Action(() => { }));
-                if (!queryState.IsVisible || !title.Text.Contains("没有找到") || !detail.Text.Contains("管理员") || list.IsVisible || delete.IsVisible || footerStatus.IsVisible)
-                    throw new InvalidOperationException("空结果应给出绑定说明，迟到的查询响应不得覆盖新结果");
+                if (!queryState.IsVisible || !title.Text.Contains("没有查到") || !detail.Text.Contains("保存已有房间") || list.IsVisible || delete.IsVisible || footerStatus.IsVisible)
+                    throw new InvalidOperationException("空结果应给出补齐本机凭据的说明，迟到的查询响应不得覆盖新结果");
                 CaptureRoomPanel(dialog, "room-panel-empty.png", 1);
                 dialog.Width = dialog.MinWidth;
                 dialog.Height = dialog.MinHeight;
@@ -268,6 +284,25 @@ internal static class LocalBrowserHeaderLayout
         dialog.ShowDialog();
         if (failure is not null) throw failure;
         Console.WriteLine("PASS: owned room panel covers populated, empty, loading and error states, protects rooms, and preserves drafts.");
+    }
+
+    private static void AnswerServerDeletion(Window dialog, Button button, bool confirm)
+    {
+        var answered = false;
+        var timer = new DispatcherTimer(DispatcherPriority.Normal, dialog.Dispatcher) { Interval = TimeSpan.FromMilliseconds(30) };
+        timer.Tick += (_, _) =>
+        {
+            var popup = FindWindow("#32770", "删除服务器房间");
+            if (popup == IntPtr.Zero) return;
+            GetWindowThreadProcessId(popup, out var pid);
+            if (pid != Environment.ProcessId) return;
+            answered = PostMessage(popup, 0x0111, (IntPtr)(confirm ? 6 : 7), IntPtr.Zero); // WM_COMMAND: IDYES or IDNO
+            timer.Stop();
+        };
+        timer.Start();
+        try { button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+        finally { timer.Stop(); }
+        if (!answered) throw new InvalidOperationException("删除前必须弹出确认窗口");
     }
 
     private static void CaptureRoomPanel(Window dialog, string fileName, double scale)

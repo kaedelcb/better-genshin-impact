@@ -156,7 +156,7 @@
                     <StackPanel DockPanel.Dock="Top">
                         <Button x:Name="NewProfileButton" Content="添加房间" Style="{StaticResource RoomAction}" Click="NewProfileClick" Margin="0,0,0,6"/>
                         <TextBlock x:Name="RoomBookCountText" Foreground="{StaticResource RoomMuted}" FontSize="11" Margin="0,0,0,10"/>
-                        <Button x:Name="ManageRoomsButton" Content="我创建的房间" Style="{StaticResource RoomAction}"
+                        <Button x:Name="ManageRoomsButton" Content="我的房间" Style="{StaticResource RoomAction}"
                                 Click="ManageRoomsClick" Margin="0,0,0,10"/>
                     </StackPanel>
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,6,0,10">
@@ -269,7 +269,7 @@
                         <Button x:Name="BackToProfilesButton" DockPanel.Dock="Right" Content="返回房间档案" Style="{StaticResource RoomAction}"
                                 Click="BackToProfilesClick" VerticalAlignment="Center" Margin="12,0,0,0"/>
                         <StackPanel>
-                            <TextBlock Text="我创建的房间" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
+                            <TextBlock Text="我的房间" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
                             <TextBlock x:Name="ManagedUidText" Foreground="{StaticResource RoomMuted}" Margin="0,4,0,0"/>
                         </StackPanel>
                     </DockPanel>
@@ -288,7 +288,7 @@
                                    Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
                         <ListBox x:Name="ManagedRoomList" Grid.Row="1" Style="{StaticResource RoomList}" Visibility="Collapsed"
                                  ItemContainerStyle="{StaticResource RoomProfileRow}" SelectionChanged="ManagedSelectionChanged"
-                                 AutomationProperties.Name="我创建的服务器房间">
+                                 AutomationProperties.Name="已经验证的服务器房间">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <Grid>

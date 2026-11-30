@@ -7,7 +7,10 @@ using MultiplayerHoeingAssistant.Services.Gateway;
 namespace MultiplayerHoeingAssistant.Services;
 
 internal sealed record OwnedAssistantRoomMember(string Uid, string Name);
-internal sealed record OwnedAssistantRoom(string RoomCode, bool Busy, IReadOnlyList<OwnedAssistantRoomMember>? Members = null);
+internal sealed record OwnedAssistantRoom(string RoomCode, bool Busy, IReadOnlyList<OwnedAssistantRoomMember>? Members = null,
+    bool ViaMembership = false);
+internal sealed record ManagedAssistantRoomList(IReadOnlyList<OwnedAssistantRoom> Rooms, string Notice = "");
+internal sealed record AssistantRoomCredential(string RoomCode, string Password);
 
 internal static class AssistantRoomOwnership
 {
@@ -17,40 +20,87 @@ internal static class AssistantRoomOwnership
         return Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
     }
 
-    internal static async Task<IReadOnlyList<OwnedAssistantRoom>> ListAsync(string server, string uid, bool bypassProxy, CancellationToken ct)
+    internal static async Task<ManagedAssistantRoomList> ListAsync(string server, string uid, bool bypassProxy,
+        IReadOnlyList<AssistantRoomCredential> credentials, CancellationToken ct)
     {
-        var result = await RequestAsync(server, uid, "list", "", bypassProxy, ct);
-        if (result.Payload?["rooms"] is not JsonArray rooms) throw new IOException("服务器未返回有效房间列表");
-        return rooms.Select(room =>
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        await using var gateway = new MhaGatewayClient();
+        await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
+        var rooms = new Dictionary<string, OwnedAssistantRoom>(StringComparer.Ordinal);
+        var unverified = 0;
+        var membershipSupported = true;
+        foreach (var credential in credentials)
         {
-            var code = room?["roomCode"]?.GetValue<string>() ?? "";
-            if (code.Length != 6 || !code.All(char.IsAsciiLetterOrDigit) || room?["busy"]?.GetValue<bool>() is not bool busy)
-                throw new IOException("服务器返回的房间登记不完整");
-            // Keep querying rooms on older servers that don't include member details yet.
-            var members = (room?["members"] as JsonArray)?.Select(member => new OwnedAssistantRoomMember(
-                member?["uid"]?.GetValue<string>() ?? "", member?["name"]?.GetValue<string>() ?? "")).ToArray();
-            return new OwnedAssistantRoom(code, busy, members);
-        }).ToArray();
+            GatewayEnvelope reply;
+            try
+            {
+                reply = await gateway.QueryAsync("control.roomMemberGet", new { playerUid = uid, roomCode = credential.RoomCode, password = credential.Password }, ct: timeout.Token);
+            }
+            catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
+            { membershipSupported = false; break; }
+            if (reply.Payload?["success"]?.GetValue<bool>() == false) { unverified++; continue; }
+            RequireSuccess(reply);
+            var room = ReadRoom(reply.Payload?["room"], viaMembership: true);
+            if (room.RoomCode != credential.RoomCode) throw new IOException("服务器返回了不同的房间，请刷新后核对。");
+            rooms.Add(room.RoomCode, room);
+        }
+
+        string? ownerNotice = null;
+        try
+        {
+            var result = await RequestOwnerAsync(gateway, uid, "list", "", timeout.Token);
+            if (result.Payload?["rooms"] is not JsonArray owned) throw new IOException("服务器未返回有效房间列表");
+            foreach (var room in owned.Select(node => ReadRoom(node))) rooms.TryAdd(room.RoomCode, room);
+        }
+        catch (Exception ex) when (rooms.Count > 0 && ex is IOException or CryptographicException or UnauthorizedAccessException)
+        { ownerNotice = "本机房主管理凭证未能读取或验证，已显示按成员身份查到的房间。"; }
+
+        var notice = !membershipSupported ? "服务器尚未更新成员查询功能，目前只显示可通过房主管理凭证查询的房间。"
+            : unverified > 0 ? $"有 {unverified} 个本机档案未通过登记成员或密码验证，或房间已注销。" : "";
+        return new(rooms.Values.OrderBy(room => room.RoomCode, StringComparer.Ordinal).ToArray(),
+            string.Join("\n", new[] { notice, ownerNotice }.Where(text => !string.IsNullOrEmpty(text))));
     }
 
-    internal static async Task DeleteAsync(string server, string uid, string code, bool bypassProxy)
+    private static OwnedAssistantRoom ReadRoom(JsonNode? room, bool viaMembership = false)
     {
-        await RequestAsync(server, uid, "delete", code, bypassProxy);
+        var code = room?["roomCode"]?.GetValue<string>() ?? "";
+        if (!RoomBookTransfer.IsValidRoomCode(code) || room?["busy"]?.GetValue<bool>() is not bool busy)
+            throw new IOException("服务器返回的房间登记不完整");
+        var members = (room?["members"] as JsonArray)?.Select(member => new OwnedAssistantRoomMember(
+            member?["uid"]?.GetValue<string>() ?? "", member?["name"]?.GetValue<string>() ?? "")).ToArray();
+        return new(code, busy, members, viaMembership);
     }
 
-    private static async Task<GatewayEnvelope> RequestAsync(string server, string uid, string action, string code, bool bypassProxy,
-        CancellationToken ct = default)
+    internal static async Task DeleteAsync(string server, string uid, string code, bool bypassProxy, string? memberPassword)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using var gateway = new MhaGatewayClient();
+        await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
+        if (memberPassword is null)
+        {
+            await RequestOwnerAsync(gateway, uid, "delete", code, timeout.Token);
+            return;
+        }
+        GatewayEnvelope response;
+        try
+        {
+            response = await gateway.InvokeCommandAsync("control.roomMemberDelete", new { playerUid = uid, roomCode = code, password = memberPassword }, ct: timeout.Token);
+        }
+        catch (Exception ex) when (ex is not GatewayErrorException)
+        { throw new IOException("服务器删除结果待确认，请刷新房间列表核对。", ex); }
+        RequireSuccess(response);
+    }
+
+    private static async Task<GatewayEnvelope> RequestOwnerAsync(MhaGatewayClient gateway, string uid, string action, string code,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         using var key = OpenKey();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(12));
-        await using var gateway = new MhaGatewayClient();
-        await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
         GatewayEnvelope request;
         try
         {
-            request = await gateway.QueryAsync("control.roomOwnerChallenge", new { action, playerUid = uid, roomCode = code }, ct: timeout.Token);
+            request = await gateway.QueryAsync("control.roomOwnerChallenge", new { action, playerUid = uid, roomCode = code }, ct: ct);
         }
         catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
         { throw new InvalidOperationException("此服务器尚未更新房主管理功能。", ex); }
@@ -67,8 +117,8 @@ internal static class AssistantRoomOwnership
         try
         {
             response = action == "list"
-                ? await gateway.QueryAsync("control.roomOwnerList", proof, ct: timeout.Token)
-                : await gateway.InvokeCommandAsync("control.roomOwnerDelete", proof, ct: timeout.Token);
+                ? await gateway.QueryAsync("control.roomOwnerList", proof, ct: ct)
+                : await gateway.InvokeCommandAsync("control.roomOwnerDelete", proof, ct: ct);
         }
         catch (Exception ex) when (action == "delete" && ex is not GatewayErrorException)
         { throw new IOException("服务器删除结果待确认，请刷新房间列表核对。", ex); }

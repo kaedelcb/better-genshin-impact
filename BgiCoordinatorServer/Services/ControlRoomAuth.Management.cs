@@ -57,9 +57,27 @@ public sealed partial class ControlRoomAuth
             return Load().Where(pair => !pair.Value.Deleted && (creatorUid is null || pair.Value.CreatorUid == creatorUid)
                     && (ownerPublicKey is null || pair.Value.OwnerPublicKey == ownerPublicKey))
                 .OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .Select(pair => new RegisteredControlRoom(pair.Key, pair.Value.CreatorUid, pair.Value.OwnerPublicKey is not null,
-                    pair.Value.AllowedUids.Select(uid => new RoomHoeingMember(uid, pair.Value.MemberNames?.GetValueOrDefault(uid) ?? "")).ToArray())).ToArray();
+                .Select(pair => DescribeRegistration(pair.Key, pair.Value)).ToArray();
     }
+
+    private static RegisteredControlRoom DescribeRegistration(string code, Registration room) =>
+        new(code, room.CreatorUid, room.OwnerPublicKey is not null,
+            room.AllowedUids.Select(uid => new RoomHoeingMember(uid, room.MemberNames?.GetValueOrDefault(uid) ?? "")).ToArray());
+
+    internal RegisteredControlRoom? ReadMemberRegistration(string code, string uid, string password)
+    {
+        if (!IsRoomCode(code) || !IsMemberUid(uid) || !IsPassword(password)) return null;
+        Registration? room;
+        lock (_gate)
+        {
+            if (!Load().TryGetValue(code, out room) || !IsRegisteredMember(room, uid)) return null;
+        }
+        // The password derivation must not block room admission or hold the registration lock.
+        return PasswordMatches(room, password) ? DescribeRegistration(code, room) : null;
+    }
+
+    private bool IsRegisteredMember(Registration room, string uid) => !room.Deleted
+        && room.AllowedUids.Contains(uid, StringComparer.Ordinal) && !LoadBlockedUids().Contains(uid);
 
     internal void RememberMemberName(string code, string uid, string name)
     {
@@ -93,13 +111,14 @@ public sealed partial class ControlRoomAuth
     }
 
     internal ControlRoomManagementResult Delete(string code, Func<bool> isBusy,
-        string? creatorUid = null, string? ownerPublicKey = null)
+        string? creatorUid = null, string? ownerPublicKey = null, string? verifiedMemberUid = null)
     {
         lock (_gate)
         {
             var rooms = Load();
             if (!rooms.TryGetValue(code, out var room)
-                || (creatorUid is not null && (room.CreatorUid != creatorUid || room.OwnerPublicKey != ownerPublicKey)))
+                || (creatorUid is not null && (room.CreatorUid != creatorUid || room.OwnerPublicKey != ownerPublicKey))
+                || (verifiedMemberUid is not null && !IsRegisteredMember(room, verifiedMemberUid)))
                 return new(false, "没有可删除的房间登记");
             if (room.Deleted) return new(true);
             if (isBusy()) return new(false, "房间仍有连接、入房请求或未结束的任务，请稍后重试");

@@ -757,19 +757,32 @@ public partial class MainViewModel
             config.StandaloneMode ? null : (server, ct) =>
             {
                 VerifyAssistantRoomProfileEditable(config);
-                return AssistantRoomOwnership.ListAsync(server, config.PlayerUid, config.BypassSystemProxy, ct);
+                return AssistantRoomOwnership.ListAsync(server, config.PlayerUid, config.BypassSystemProxy,
+                    SavedCredentialsForServer(config, server), ct);
             },
-            (server, code) =>
+            (server, code, viaMembership) =>
             {
                 VerifyAssistantRoomProfileEditable(config);
-                if (config.RoomProfiles.Any(profile => (profile.Id == config.ActiveRoomProfileId || profile.Id == EffectiveLocalRoomProfileId(config))
-                    && profile.RoomCode == code && RoomServerAddress.Same(config.GetRoomServerUrl(profile), server)))
-                    throw new RoomProfileEditRejectedException("本机房间和当前房间不能在这里删除");
-                return AssistantRoomOwnership.DeleteAsync(server, config.PlayerUid, code, config.BypassSystemProxy);
+                var password = viaMembership ? SavedCredentialsForServer(config, server).FirstOrDefault(credential => credential.RoomCode == code)?.Password
+                    ?? throw new RoomProfileEditRejectedException("此房间的本机凭据已变化，请重新查询") : null;
+                return AssistantRoomOwnership.DeleteAsync(server, config.PlayerUid, code, config.BypassSystemProxy, password);
             })
         { Owner = Application.Current.MainWindow, DataContext = this };
         window.ShowDialog();
         return Task.CompletedTask;
+    }
+
+    internal static AssistantRoomCredential[] SavedCredentialsForServer(AssistConfig config, string server)
+    {
+        // Only saved credentials for the exact normalized server; never reuse passwords from a draft or another server.
+        return config.RoomProfiles.Where(profile => profile is not null && RoomBookTransfer.IsValidRoomCode(profile.RoomCode)
+                && RoomServerAddress.Same(profile.Id == config.ActiveRoomProfileId ? config.ServerUrl : config.GetRoomServerUrl(profile), server))
+            .OrderByDescending(profile => profile.Id == config.ActiveRoomProfileId)
+            .Select(profile => new AssistantRoomCredential(profile.RoomCode,
+                profile.Id == config.ActiveRoomProfileId ? config.ControlRoomPassword : profile.Password))
+            .Where(credential => !string.IsNullOrWhiteSpace(credential.Password))
+            .DistinctBy(credential => credential.RoomCode, StringComparer.Ordinal)
+            .Take(RoomBookTransfer.MaxRoomBookEntries).ToArray();
     }
 
     private string ExportAssistantRoomBook(AssistConfig config)

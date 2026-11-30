@@ -52,6 +52,21 @@ public sealed class RoomBookTransferTests
     }
 
     [Fact]
+    public void MemberQueryUsesOnlyCredentialsForTheSelectedServer()
+    {
+        var config = Configuration();
+        config.ServerUrl = "https://active.example.test/base";
+        config.ControlRoomPassword = "active-password";
+        var active = Assert.Single(MainViewModel.SavedCredentialsForServer(config, "https://ACTIVE.example.test:443/base/hub/"));
+        Assert.Equal(new AssistantRoomCredential("HOME01", "active-password"), active);
+        Assert.Empty(MainViewModel.SavedCredentialsForServer(config, "https://old.example.test"));
+        Assert.Empty(MainViewModel.SavedCredentialsForServer(config, "http://active.example.test/base"));
+        Assert.Empty(MainViewModel.SavedCredentialsForServer(config, "https://active.example.test/base/gateway"));
+        var other = Assert.Single(MainViewModel.SavedCredentialsForServer(config, "https://other.example.test/"));
+        Assert.Equal(new AssistantRoomCredential("HOME01", "other-password-secret"), other);
+    }
+
+    [Fact]
     public void Export_UsesEffectiveActiveServerAndExactlyTheSharedMetadataFields()
     {
         var config = Configuration();

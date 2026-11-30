@@ -77,9 +77,7 @@ public sealed partial class ControlRoomAuth
         // 网页控制端继续用密码 + 原房间昵称校验，日志协助旁观端凭房号和密码只读查看，都不是可执行成员；其他连接不能绕过登记的名单。
         if (IsMemberUid(playerUid) && registration.AllowedUids.Length > 0
             && !registration.AllowedUids.Contains(playerUid, StringComparer.Ordinal)) return ControlRoomAuthResult.Rejected;
-        var actual = DerivePassword(password, Convert.FromHexString(registration.Salt));
-        return CryptographicOperations.FixedTimeEquals(actual, Convert.FromHexString(registration.PasswordHash))
-            ? ControlRoomAuthResult.Joined : ControlRoomAuthResult.Rejected;
+        return PasswordMatches(registration, password) ? ControlRoomAuthResult.Joined : ControlRoomAuthResult.Rejected;
     }
 
     private Dictionary<string, Registration> Load()
@@ -127,6 +125,9 @@ public sealed partial class ControlRoomAuth
         return new(creator, roster.Distinct(StringComparer.Ordinal).ToArray(), Convert.ToHexString(salt),
             Convert.ToHexString(DerivePassword(password, salt)));
     }
+
+    private static bool PasswordMatches(Registration room, string password) => CryptographicOperations.FixedTimeEquals(
+        DerivePassword(password, Convert.FromHexString(room.Salt)), Convert.FromHexString(room.PasswordHash));
 
     private static byte[] DerivePassword(string password, byte[] salt) =>
         Rfc2898DeriveBytes.Pbkdf2(password, salt, PasswordIterations, HashAlgorithmName.SHA256, 32);
