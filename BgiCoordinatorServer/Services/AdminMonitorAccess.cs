@@ -33,7 +33,7 @@ public sealed class AdminMonitorAccess
     }
 }
 
-public static class AdminMonitorRoutes
+public static partial class AdminMonitorRoutes
 {
     private sealed record LoginRequest(string? Password);
     private sealed record RoomNoteRequest(string? Note);

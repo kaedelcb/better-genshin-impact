@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>联机锄地 · 房间管理</title>
+  <link rel="stylesheet" href="/admin-monitor.css?v=20261119-inline-room-note">
+  <link rel="stylesheet" href="/admin-room-management.css?v=20261130">
+  <script defer src="/admin-room-management.js?v=20261130"></script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">◇</span><div>耕地机<small>Nexus BGI · 全服监控</small></div></div>
+    <nav class="navigation" aria-label="管理导航">
+      <a class="monitor-route-link" href="/admin/hoeing">实时房间与历史日志</a>
+      <a class="monitor-route-link" href="/admin/routes">线路管理</a>
+      <a class="monitor-route-link" href="/admin/room-management" aria-current="page">房间管理</a>
+    </nav>
+  </aside>
+  <main class="workspace management-workspace">
+    <header class="top"><div><h1>助手房间管理</h1><p>查看服务器上的房间登记，绑定房主或清理闲置房间。</p></div>
+      <button id="logout" type="button">退出</button>
+    </header>
+    <div class="management-tabs" aria-label="房间管理分类">
+      <button id="roomsTab" aria-pressed="true" aria-controls="roomsPanel" type="button">房间登记</button>
+      <button id="blockedTab" aria-pressed="false" aria-controls="blockedPanel" type="button">UID 黑名单</button>
+    </div>
+    <p id="managementNotice" class="notice" role="status" hidden></p>
+    <section id="roomsPanel" class="management-panel" aria-label="服务器房间登记">
+      <form id="searchForm" class="management-form">
+        <label for="roomSearch">房号或创建者 UID</label>
+        <input id="roomSearch" type="search" maxlength="128" placeholder="留空查看全部登记">
+        <button type="submit" class="button primary">查询</button>
+      </form>
+      <div class="management-table-wrap">
+        <table class="management-table"><thead><tr><th scope="col">房号</th><th scope="col">创建者 UID</th><th scope="col">登记成员</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="roomRows"></tbody></table>
+        <p id="roomsEmpty" class="management-empty muted" hidden>没有匹配的房间登记。</p>
+      </div>
+      <div class="management-pagination"><span id="roomCount" class="muted" aria-live="polite"></span><button id="previousPage" type="button">上一页</button><button id="nextPage" type="button">下一页</button></div>
+    </section>
+    <section id="blockedPanel" class="management-panel" aria-label="UID 黑名单" hidden>
+      <p class="muted">加入后该 UID 无法创建或加入助手房间，已连接的会话会断开。</p>
+      <form id="blockForm" class="management-form">
+        <label for="blockedUid">玩家 UID</label>
+        <input id="blockedUid" type="text" maxlength="16" inputmode="numeric" pattern="[0-9]{1,16}" autocomplete="off" required>
+        <button type="submit" class="button primary">加入黑名单</button>
+      </form>
+      <div class="management-table-wrap">
+        <table class="management-table"><thead><tr><th scope="col">已禁用 UID</th><th scope="col">操作</th></tr></thead><tbody id="blockedRows"></tbody></table>
+        <p id="blockedEmpty" class="management-empty muted" hidden>黑名单为空。</p>
+      </div>
+    </section>
+  </main>
+</div>
+<dialog id="actionDialog" class="management-dialog" aria-labelledby="actionTitle">
+  <form id="actionForm">
+    <h2 id="actionTitle"></h2>
+    <p id="actionDescription" class="muted"></p>
+    <label id="ownerKeyLabel" for="ownerKey" hidden>房主管理编号</label>
+    <input id="ownerKey" type="text" maxlength="124" autocomplete="off" spellcheck="false" hidden>
+    <div class="management-dialog-actions"><button id="cancelAction" type="button">取消</button><button id="submitAction" type="submit" class="button primary">确认</button></div>
+    <p id="actionError" class="management-error" role="alert" hidden></p>
+  </form>
+</dialog>
+</body>
+</html>

@@ -753,7 +753,20 @@ public partial class MainViewModel
             config.ServerUrl, config.PlayerUid,
             (selected, draft, create) => SaveAssistantRoomProfileAsync(config, selected, draft, create),
             selected => RemoveAssistantRoomProfile(config, selected),
-            () => ExportAssistantRoomBook(config), text => MergeAssistantRoomBook(config, text))
+            () => ExportAssistantRoomBook(config), text => MergeAssistantRoomBook(config, text),
+            config.StandaloneMode ? null : server =>
+            {
+                VerifyAssistantRoomProfileEditable(config);
+                return AssistantRoomOwnership.ListAsync(server, config.PlayerUid, config.BypassSystemProxy);
+            },
+            (server, code) =>
+            {
+                VerifyAssistantRoomProfileEditable(config);
+                if (config.RoomProfiles.Any(profile => (profile.Id == config.ActiveRoomProfileId || profile.Id == EffectiveLocalRoomProfileId(config))
+                    && profile.RoomCode == code && RoomServerAddress.Same(config.GetRoomServerUrl(profile), server)))
+                    throw new RoomProfileEditRejectedException("本机房间和当前房间不能在这里删除");
+                return AssistantRoomOwnership.DeleteAsync(server, config.PlayerUid, code, config.BypassSystemProxy);
+            })
         { Owner = Application.Current.MainWindow, DataContext = this };
         window.ShowDialog();
         return Task.CompletedTask;
@@ -883,7 +896,10 @@ public partial class MainViewModel
                 // revision again before sending the server-side mutation, not only at final save.
                 ValidateAssistantRoomDraft(config, selected, draft, create: true);
                 var reply = await gateway.InvokeCommandAsync("control.createRoom", new
-                { password = draft.Password, playerUid = config.PlayerUid, allowedUids = draft.MemberUids }, ct: timeout.Token);
+                {
+                    password = draft.Password, playerUid = config.PlayerUid, allowedUids = draft.MemberUids,
+                    ownerPublicKey = AssistantRoomOwnership.GetManagementId()
+                }, ct: timeout.Token);
                 if (reply.Payload?["success"]?.GetValue<bool>() == false)
                     throw new RoomProfileEditRejectedException(reply.GetString("reason", "服务器拒绝建房"), "服务器拒绝建房，请核对服务器及建房条件");
                 if (reply.Payload?["success"]?.GetValue<bool>() != true)

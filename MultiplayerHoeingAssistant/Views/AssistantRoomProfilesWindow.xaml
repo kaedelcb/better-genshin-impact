@@ -127,6 +127,8 @@
                     <StackPanel DockPanel.Dock="Top">
                         <Button x:Name="NewProfileButton" Content="添加房间" Style="{StaticResource RoomAction}" Click="NewProfileClick" Margin="0,0,0,6"/>
                         <TextBlock x:Name="RoomBookCountText" Foreground="{StaticResource RoomMuted}" FontSize="11" Margin="0,0,0,10"/>
+                        <Button x:Name="ManageRoomsButton" Content="我创建的房间" Style="{StaticResource RoomAction}"
+                                Click="ManageRoomsClick" Margin="0,0,0,10"/>
                     </StackPanel>
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,6,0,10">
                         <Button x:Name="CopyRoomBookButton" Content="复制房间簿" Click="CopyRoomBookClick" Style="{StaticResource RoomAction}" Margin="0,0,0,6"
@@ -188,7 +190,7 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
                 </DockPanel>
-                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource GoldScrollViewer}">
+                <ScrollViewer x:Name="ProfileEditorScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource GoldScrollViewer}">
                     <StackPanel x:Name="Editor" Margin="0,0,10,5">
                         <TextBlock x:Name="EditorTitle" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
                         <TextBlock x:Name="EditorHint" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,12"/>
@@ -232,19 +234,52 @@
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
+                <Grid x:Name="ManagedRooms" Grid.Column="1" Margin="0,0,10,10" Visibility="Collapsed">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="我创建的房间" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
+                        <TextBlock x:Name="ManagedUidText" Foreground="{StaticResource RoomMuted}" Margin="0,5,0,12"/>
+                        <Label Content="助手控制服务器地址" Target="{Binding ElementName=ManagedServerBox}" Style="{StaticResource RoomFormLabel}"/>
+                        <DockPanel LastChildFill="True" Margin="0,0,0,10">
+                            <Button x:Name="RefreshManagedRoomsButton" DockPanel.Dock="Right" Content="查询" Click="RefreshManagedRoomsClick"
+                                    Style="{StaticResource RoomMainAction}" Margin="8,0,0,0"/>
+                            <TextBox x:Name="ManagedServerBox" TextChanged="ManagedServerChanged"/>
+                        </DockPanel>
+                    </StackPanel>
+                    <ListBox x:Name="ManagedRoomList" Grid.Row="1" Background="Transparent" BorderThickness="0" Foreground="#F4F2FA"
+                             ItemContainerStyle="{StaticResource RoomProfileRow}" SelectionChanged="ManagedSelectionChanged"
+                             AutomationProperties.Name="我创建的房间" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding Status}" Foreground="{StaticResource RoomMuted}" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock Grid.Row="2" Text="旧房需要管理员用本机房主管理编号绑定后，才会出现在这里。" TextWrapping="Wrap"
+                               Foreground="{StaticResource RoomMuted}" Margin="0,8,0,0"/>
+                </Grid>
             </Grid>
             <Border Grid.Row="2" Background="{StaticResource RoomSurface}" BorderBrush="{StaticResource RoomEdge}" BorderThickness="0,1,0,0" Padding="16,10">
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <TextBlock x:Name="ResultText" TextWrapping="Wrap" Foreground="{StaticResource RoomWarning}" Margin="0,0,0,8"
                                Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
-                    <DockPanel Grid.Row="1" LastChildFill="False">
+                    <DockPanel x:Name="ProfileActions" Grid.Row="1" LastChildFill="False">
                         <Button x:Name="RemoveProfileButton" DockPanel.Dock="Left" Content="移除本机档案" Style="{StaticResource RoomAction}"
                                 Foreground="{StaticResource RoomWarning}" Click="RemoveProfileClick"/>
                         <Button x:Name="SaveProfileButton" DockPanel.Dock="Right" Content="保存档案" Style="{StaticResource RoomMainAction}"
                                 Click="SaveProfileClick" IsDefault="True"/>
                         <Button x:Name="CreateRoomButton" DockPanel.Dock="Right" Content="建房并保存" Style="{StaticResource RoomAction}"
                                 Click="CreateRoomClick" Margin="0,0,8,0"/>
+                    </DockPanel>
+                    <DockPanel x:Name="ManagedRoomActions" Grid.Row="1" LastChildFill="False" Visibility="Collapsed">
+                        <Button Content="复制房主管理编号" Style="{StaticResource RoomAction}" Click="CopyManagementIdClick"/>
+                        <Button x:Name="DeleteManagedRoomButton" DockPanel.Dock="Right" Content="删除服务器房间"
+                                Style="{StaticResource RoomAction}" Foreground="{StaticResource RoomWarning}" Click="DeleteManagedRoomClick"
+                                IsEnabled="False"/>
                     </DockPanel>
                 </Grid>
             </Border>

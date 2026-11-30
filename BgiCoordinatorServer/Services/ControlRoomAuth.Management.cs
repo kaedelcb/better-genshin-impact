@@ -1,0 +1,131 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace BgiCoordinatorServer.Services;
+
+internal sealed record RegisteredControlRoom(string RoomCode, string? CreatorUid, int MemberCount, bool OwnerBound);
+internal sealed record ControlRoomManagementResult(bool Success, string Reason = "");
+
+public sealed partial class ControlRoomAuth
+{
+    internal const string BlockedUidReason = "该 UID 已被管理员禁止使用助手房间";
+    private const int PublicKeyLength = 124; // Base64 of the canonical P-256 SubjectPublicKeyInfo.
+    private HashSet<string>? _blockedUids;
+
+    internal bool IsBlocked(string uid)
+    {
+        lock (_gate) return LoadBlockedUids().Contains(uid);
+    }
+
+    internal string[] ReadBlockedUids()
+    {
+        lock (_gate) return LoadBlockedUids().Order(StringComparer.Ordinal).ToArray();
+    }
+
+    internal void SetBlockedUid(string uid, bool blocked)
+    {
+        lock (_gate)
+        {
+            var next = new HashSet<string>(LoadBlockedUids(), StringComparer.Ordinal);
+            if (!(blocked ? next.Add(uid) : next.Remove(uid))) return;
+            if (_path is not null) SaveFile(BlockedUidsPath, next.Order(StringComparer.Ordinal).ToArray());
+            _blockedUids = next;
+        }
+    }
+
+    private string BlockedUidsPath => Path.Combine(Path.GetDirectoryName(_path!)!, "blocked-uids.json");
+
+    private HashSet<string> LoadBlockedUids()
+    {
+        if (_blockedUids is not null) return _blockedUids;
+        if (_path is null) return _blockedUids = new(StringComparer.Ordinal);
+        try
+        {
+            using var input = File.OpenRead(BlockedUidsPath);
+            var uids = JsonSerializer.Deserialize<string[]>(input, JsonOptions);
+            if (uids is null || uids.Any(uid => !IsMemberUid(uid))) throw new JsonException("助手房间 UID 黑名单格式无效");
+            return _blockedUids = new(uids, StringComparer.Ordinal);
+        }
+        catch (FileNotFoundException) { return _blockedUids = new(StringComparer.Ordinal); }
+        catch (DirectoryNotFoundException) { return _blockedUids = new(StringComparer.Ordinal); }
+    }
+
+    internal RegisteredControlRoom[] ReadRegistrations(string? creatorUid = null, string? ownerPublicKey = null)
+    {
+        lock (_gate)
+            return Load().Where(pair => !pair.Value.Deleted && (creatorUid is null || pair.Value.CreatorUid == creatorUid)
+                    && (ownerPublicKey is null || pair.Value.OwnerPublicKey == ownerPublicKey))
+                .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                .Select(pair => new RegisteredControlRoom(pair.Key, pair.Value.CreatorUid, pair.Value.AllowedUids.Length,
+                    pair.Value.OwnerPublicKey is not null)).ToArray();
+    }
+
+    internal ControlRoomManagementResult BindOwner(string code, string creatorUid, string publicKey)
+    {
+        var key = NormalizePublicKey(publicKey);
+        if (key is null || !IsMemberUid(creatorUid)) return new(false, "创建者 UID 或房主管理编号无效");
+        lock (_gate)
+        {
+            var rooms = Load();
+            if (!rooms.TryGetValue(code, out var room) || room.Deleted || room.CreatorUid != creatorUid)
+                return new(false, "房间不存在或创建者 UID 不匹配");
+            if (room.OwnerPublicKey != key) SaveRegistration(rooms, code, room with { OwnerPublicKey = key });
+            return new(true);
+        }
+    }
+
+    internal ControlRoomManagementResult Delete(string code, Func<bool> isBusy,
+        string? creatorUid = null, string? ownerPublicKey = null)
+    {
+        lock (_gate)
+        {
+            var rooms = Load();
+            if (!rooms.TryGetValue(code, out var room)
+                || (creatorUid is not null && (room.CreatorUid != creatorUid || room.OwnerPublicKey != ownerPublicKey)))
+                return new(false, "没有可删除的房间登记");
+            if (room.Deleted) return new(true);
+            if (isBusy()) return new(false, "房间仍有连接、入房请求或未结束的任务，请稍后重试");
+            // Keep the code retired across restarts, including old clients that can claim unregistered codes.
+            SaveRegistration(rooms, code, room with { AllowedUids = [], Salt = "", PasswordHash = "", Deleted = true });
+            return new(true);
+        }
+    }
+
+    internal static string? NormalizePublicKey(string publicKey)
+    {
+        try
+        {
+            if (publicKey.Length != PublicKeyLength) return null;
+            using var key = ImportOwnerKey(publicKey);
+            return key is null ? null : Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException) { return null; }
+    }
+
+    internal static bool VerifyOwnerSignature(string publicKey, string message, string signature)
+    {
+        try
+        {
+            if (publicKey.Length != PublicKeyLength || signature.Length != 88) return false;
+            using var key = ImportOwnerKey(publicKey);
+            return key?.VerifyData(Encoding.UTF8.GetBytes(message), Convert.FromBase64String(signature), HashAlgorithmName.SHA256) == true;
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException) { return false; }
+    }
+
+    private static ECDsa? ImportOwnerKey(string publicKey)
+    {
+        var bytes = Convert.FromBase64String(publicKey);
+        var key = ECDsa.Create();
+        try
+        {
+            key.ImportSubjectPublicKeyInfo(bytes, out var bytesRead);
+            if (bytesRead == bytes.Length && key.ExportParameters(false).Curve.Oid.Value == ECCurve.NamedCurves.nistP256.Oid.Value)
+                return key;
+        }
+        catch { key.Dispose(); throw; }
+        key.Dispose();
+        return null;
+    }
+}

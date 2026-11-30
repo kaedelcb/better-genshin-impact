@@ -1,0 +1,77 @@
+namespace BgiCoordinatorServer.Services;
+
+public static partial class AdminMonitorRoutes
+{
+    private sealed record OwnerBindingRequest(string? CreatorUid, string? PublicKey);
+
+    public static void MapAdminRoomManagement(this WebApplication app)
+    {
+        var pageDirectory = app.Environment.WebRootPath ?? Path.Combine(app.Environment.ContentRootPath, "wwwroot");
+        app.MapGet("/admin/room-management", (HttpContext context) =>
+        {
+            NoStore(context);
+            return Results.File(Path.Combine(pageDirectory, "admin-room-management.html"), "text/html; charset=utf-8");
+        }).RequireAuthorization();
+
+        var api = app.MapGroup("/api/admin/room-management").RequireAuthorization();
+        api.AddEndpointFilter(async (invocation, next) =>
+        {
+            var context = invocation.HttpContext;
+            NoStore(context);
+            if (!HttpMethods.IsGet(context.Request.Method))
+            {
+                var csrf = context.RequestServices.GetRequiredService<RoutePackageAccess>();
+                if (!context.Request.Headers.TryGetValue("X-CSRF-Token", out var header) || header.Count != 1
+                    || !csrf.VerifyCsrf(context.User, header[0]))
+                    return Results.Problem("操作验证失败，请刷新页面后重试。", statusCode: 403);
+            }
+            try { return await next(invocation); }
+            catch (Exception ex) when (IsNotesStorageError(ex))
+            {
+                app.Logger.LogError(ex, "无法读取或保存助手房间管理数据");
+                return Results.Problem("服务器无法读取或保存房间管理数据，请稍后重试。", statusCode: 503);
+            }
+        });
+
+        api.MapGet("/csrf", (HttpContext context, RoutePackageAccess access) =>
+            Results.Json(new { token = access.IssueCsrf(context.User) }));
+
+        api.MapGet("/rooms", (string? q, int? page, RoomOperations rooms) =>
+        {
+            var query = q?.Trim() ?? "";
+            return query.Length <= 128
+                ? Results.Json(rooms.SearchRegisteredControlRooms(query, page ?? 1))
+                : Results.Problem("搜索内容过长。", statusCode: 400);
+        });
+
+        api.MapPut("/rooms/{code}/owner", (string code, OwnerBindingRequest request, ControlRoomAuth auth) =>
+        {
+            if (!ControlRoomAuth.IsRoomCode(code)) return Results.Problem("房间号无效。", statusCode: 400);
+            var result = auth.BindOwner(code, request.CreatorUid?.Trim() ?? "", request.PublicKey?.Trim() ?? "");
+            if (!result.Success) return Results.Problem(result.Reason, statusCode: 409);
+            app.Logger.LogInformation("管理员绑定助手房间 {RoomCode} 的房主管理编号，创建者 {CreatorUid}", code, request.CreatorUid);
+            return Results.NoContent();
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2048));
+
+        api.MapDelete("/rooms/{code}", (string code, RoomOperations rooms) =>
+        {
+            if (!ControlRoomAuth.IsRoomCode(code)) return Results.Problem("房间号无效。", statusCode: 400);
+            var result = rooms.DeleteRegisteredControlRoom(code);
+            if (!result.Success) return Results.Problem(result.Reason, statusCode: 409);
+            app.Logger.LogInformation("管理员删除助手房间登记 {RoomCode}", code);
+            return Results.NoContent();
+        });
+
+        api.MapGet("/blocked-uids", (ControlRoomAuth auth) => Results.Json(new { uids = auth.ReadBlockedUids() }));
+        api.MapPut("/blocked-uids/{uid}", (string uid, RoomOperations rooms) => UpdateBlockedUid(uid, true, rooms));
+        api.MapDelete("/blocked-uids/{uid}", (string uid, RoomOperations rooms) => UpdateBlockedUid(uid, false, rooms));
+
+        IResult UpdateBlockedUid(string uid, bool blocked, RoomOperations rooms)
+        {
+            if (!ControlRoomAuth.IsMemberUid(uid)) return Results.Problem("UID 无效。", statusCode: 400);
+            rooms.SetControlRoomUidBlocked(uid, blocked);
+            app.Logger.LogInformation("管理员更新助手房间 UID 黑名单 {PlayerUid}：{Blocked}", uid, blocked);
+            return Results.NoContent();
+        }
+    }
+}

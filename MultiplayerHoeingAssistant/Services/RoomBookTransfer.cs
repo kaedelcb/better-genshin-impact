@@ -15,7 +15,9 @@ internal sealed record RoomBookMergeResult(int ImportedCount, int SkippedCount, 
 /// <summary>桌面和网页共用的房间簿剪贴板格式，只包含房间元数据。</summary>
 internal static class RoomBookTransfer
 {
-    internal const int MaxProfiles = 64;
+    internal const int MaxProfiles = 15;
+    internal const int MaxRoomBookEntries = 64;
+    private const int MaxMemberUids = 64;
     internal const int MaxUtf8Bytes = 256 * 1024;
     private const string Kind = "nexusbgi-room-book";
     private const int Version = 1;
@@ -62,7 +64,7 @@ internal static class RoomBookTransfer
             {
                 var fields = ReadFields(room, "name", "note", "serverUrl", "roomCode", "teamUids", "expectedHoeingPlayers");
                 var uids = fields["teamUids"];
-                if (uids.ValueKind != JsonValueKind.Array || uids.GetArrayLength() > MaxProfiles)
+                if (uids.ValueKind != JsonValueKind.Array || uids.GetArrayLength() > MaxMemberUids)
                     throw new InvalidDataException("成员 UID 列表格式无效或人数超过 64。");
                 if (!IsNumber(fields["expectedHoeingPlayers"], 1, 4, out var expected))
                     throw new InvalidDataException("预期开锄人数必须为 1–4 的整数。");
@@ -160,7 +162,7 @@ internal static class RoomBookTransfer
             throw new InvalidDataException("房间服务器地址无效，须为不含账号、查询参数或片段的 HTTP 或 HTTPS 地址。");
         if (!IsValidRoomCode(room.RoomCode))
             throw new InvalidDataException("房间号须为 1–128 位字母、数字、下划线或短横线。");
-        if (room.TeamUids.Count > MaxProfiles || room.TeamUids.Any(uid => uid is not { Length: >= 1 and <= 16 } || !uid.All(char.IsAsciiDigit)))
+        if (room.TeamUids.Count > MaxMemberUids || room.TeamUids.Any(uid => uid is not { Length: >= 1 and <= 16 } || !uid.All(char.IsAsciiDigit)))
             throw new InvalidDataException("成员 UID 须为 1–16 位数字字符串，最多 64 项。");
         if (room.ExpectedHoeingPlayers is < 1 or > 4) throw new InvalidDataException("预期开锄人数必须为 1–4 的整数。");
         // Check field strings as well as their encoded JSON to reject invalid surrogate pairs.
@@ -235,7 +237,7 @@ internal static class RoomBookTransfer
 
     private static void CheckCount(int count)
     {
-        if (count > MaxProfiles) throw new InvalidDataException($"每个房间簿最多包含 {MaxProfiles} 个房间。");
+        if (count > MaxRoomBookEntries) throw new InvalidDataException($"每个房间簿最多包含 {MaxRoomBookEntries} 个房间。");
     }
 
     private static void CheckSize(string text)

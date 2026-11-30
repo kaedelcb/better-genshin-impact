@@ -160,6 +160,9 @@ public static class GatewayProtocol
         public const string AnomalyFightingStatusChanged = "anomaly.fightingStatusChanged";
 
         public const string ControlCreateRoom = "control.createRoom";
+        public const string ControlRoomOwnerChallenge = "control.roomOwnerChallenge";
+        public const string ControlRoomOwnerList = "control.roomOwnerList";
+        public const string ControlRoomOwnerDelete = "control.roomOwnerDelete";
         public const string ControlJoinRoom = "control.joinRoom";
         public const string ControlReadyRoom = "control.readyRoom";
         public const string ControlLeaveRoom = "control.leaveRoom";

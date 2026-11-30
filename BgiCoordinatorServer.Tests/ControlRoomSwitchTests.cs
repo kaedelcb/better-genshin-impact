@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using BgiCoordinatorServer.Gateway;
 using BgiCoordinatorServer.Models;
@@ -28,6 +30,13 @@ public sealed class ControlRoomSwitchTests
         => h.Dispatcher.DispatchAsync(ctx, new()
         {
             Name = name, Type = GatewayProtocol.MessageTypes.Command, RequestId = Guid.NewGuid().ToString("N"),
+            Payload = GatewayEnvelope.ToPayload(payload),
+        });
+
+    private static Task<GatewayEnvelope> Query(GatewayTestHarness h, GatewayHandlerContext ctx, string name, object payload)
+        => h.Dispatcher.QueryAsync(ctx, new()
+        {
+            Name = name, Type = GatewayProtocol.MessageTypes.Query, RequestId = Guid.NewGuid().ToString("N"),
             Payload = GatewayEnvelope.ToPayload(payload),
         });
 
@@ -72,6 +81,7 @@ public sealed class ControlRoomSwitchTests
     [Fact]
     public async Task RegistrationsKeepIdsCredentialsAndQuotaAcrossServiceRestart()
     {
+        Assert.Equal(30, ControlRoomAuth.DefaultMaxRoomsPerUid);
         var root = Path.Combine(Path.GetTempPath(), "control-registry-test-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -102,6 +112,103 @@ public sealed class ControlRoomSwitchTests
             Assert.False((await Join(restarted, fresh, "NOEXST", "10002")).Success);
             Assert.True((await Join(restarted, fresh, oldCode, "10002")).Success);
             Assert.True((await Ready(restarted, fresh, Status(oldCode, "10002"))).Success);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task OwnerCanDeleteOnlyBoundIdleRoomsAndRetiredCodeCannotReturnAfterRestart()
+    {
+        const string uid = "10001";
+        var root = Path.Combine(Path.GetTempPath(), "control-registry-owner-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var owner = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var ownerKey = Convert.ToBase64String(owner.ExportSubjectPublicKeyInfo());
+            var auth = new ControlRoomAuth(root, 1);
+            var h = new GatewayTestHarness(controlRoomAuth: auth);
+            var manager = await Connect(h);
+            // Pre-upgrade registration has the creator's UID but no management key.
+            var room = (await Create(h, manager, uid, [uid, "10002"])).RoomCode;
+            Assert.False(auth.BindOwner(room, "10002", ownerKey).Success);
+            Assert.True(auth.BindOwner(room, uid, ownerKey).Success);
+
+            async Task<object> Proof(string action, string code, ECDsa key, GatewayHandlerContext ctx)
+            {
+                var response = await Query(h, ctx, GatewayProtocol.Names.ControlRoomOwnerChallenge,
+                    new { action, playerUid = uid, roomCode = code });
+                var challenge = response.Payload!["challenge"]!.GetValue<string>();
+                return new
+                {
+                    playerUid = uid, roomCode = code, challenge,
+                    ownerPublicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),
+                    signature = Convert.ToBase64String(key.SignData(Encoding.UTF8.GetBytes($"{action}\n{uid}\n{code}\n{challenge}"), HashAlgorithmName.SHA256))
+                };
+            }
+
+            var list = await Query(h, manager, GatewayProtocol.Names.ControlRoomOwnerList, await Proof("list", "", owner, manager));
+            Assert.Equal(room, Assert.Single(list.Payload!["rooms"]!.AsArray())!["roomCode"]!.GetValue<string>());
+            var unrelated = await Query(h, manager, GatewayProtocol.Names.ControlRoomOwnerList, await Proof("list", "", other, manager));
+            Assert.Empty(unrelated.Payload!["rooms"]!.AsArray());
+            var impostorDelete = await Command(h, manager, GatewayProtocol.Names.ControlRoomOwnerDelete, await Proof("delete", room, other, manager));
+            Assert.False(Payload<ControlRoomManagementResult>(impostorDelete).Success);
+
+            var member = await Connect(h);
+            var delete = await Proof("delete", room, owner, manager);
+            Assert.False(Payload<ControlRoomManagementResult>(await Command(h, member, GatewayProtocol.Names.ControlRoomOwnerDelete, delete)).Success);
+            Assert.True((await Join(h, member, room, "10002")).Success);
+            Assert.False(Payload<ControlRoomManagementResult>(await Command(h, manager, GatewayProtocol.Names.ControlRoomOwnerDelete, delete)).Success);
+            Assert.True((await Ready(h, member, Status(room, "10002"))).Success);
+            Assert.False(h.Ops.DeleteRegisteredControlRoom(room).Success);
+            Assert.True((await Leave(h, member, room)).Success);
+            Assert.True(Payload<ControlRoomManagementResult>(await Command(h, manager, GatewayProtocol.Names.ControlRoomOwnerDelete, delete)).Success);
+            Assert.True(Payload<ControlRoomManagementResult>(await Command(h, manager, GatewayProtocol.Names.ControlRoomOwnerDelete, delete)).Success);
+
+            var restartedAuth = new ControlRoomAuth(root, 1);
+            var restarted = new GatewayTestHarness(controlRoomAuth: restartedAuth);
+            Assert.Equal(ControlRoomAuthResult.RoomNotFound, restartedAuth.Authenticate(room, Password, uid, [uid], allowLegacyCreate: true));
+            Assert.Empty(restartedAuth.ReadRegistrations(uid));
+            var created = await Command(restarted, await Connect(restarted), GatewayProtocol.Names.ControlCreateRoom,
+                new { playerUid = uid, password = Password, allowedUids = new[] { uid }, ownerPublicKey = ownerKey });
+            Assert.True(Payload<ControlRoomCreateResult>(created).Success);
+            Assert.Single(restartedAuth.ReadRegistrations(uid, ownerKey));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task BlacklistDisconnectsCurrentMemberAndBlocksBothJoinPathsAndCreationAcrossRestart()
+    {
+        const string uid = "10001";
+        var root = Path.Combine(Path.GetTempPath(), "control-registry-block-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var h = new GatewayTestHarness(controlRoomAuth: new ControlRoomAuth(root));
+            var creator = await Connect(h);
+            var room = (await Create(h, creator, "10002", [uid, "10002"])).RoomCode;
+            var disconnected = false;
+            var member = (await Connect(h)) with { AbortConnection = () => disconnected = true };
+            Assert.True((await Join(h, member, room, uid)).Success);
+            Assert.True((await Ready(h, member, Status(room, uid))).Success);
+            h.Ops.SetControlRoomUidBlocked(uid, true);
+            Assert.True(disconnected);
+            Assert.Empty(h.RoomManager.GetControlRoomPlayers("CTRL_" + room).Where(player => player.Online));
+            Assert.False((await Online(h, member, room, 1)).Success);
+            Assert.True((await Join(h, creator, room, "10002")).Success);
+
+            var auth = new ControlRoomAuth(root);
+            var restarted = new GatewayTestHarness(controlRoomAuth: auth);
+            var fresh = await Connect(restarted);
+            Assert.Equal(new[] { uid }, auth.ReadBlockedUids());
+            Assert.Equal(ControlRoomAuth.BlockedUidReason, (await Create(restarted, fresh, uid, [uid])).Reason);
+            Assert.Equal(ControlRoomAuth.BlockedUidReason, (await Join(restarted, fresh, room, uid)).Reason);
+            var legacy = await restarted.Ops.JoinControlRoomAsync(GatewayHandlerContext.Legacy("legacy-blocked"),
+                room, Password, uid, "blocked");
+            Assert.Equal(ControlRoomAuth.BlockedUidReason, legacy.Reason);
+            restarted.Ops.SetControlRoomUidBlocked(uid, false);
+            Assert.Empty(new ControlRoomAuth(root).ReadBlockedUids());
+            Assert.True((await Join(restarted, fresh, room, uid)).Success);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }

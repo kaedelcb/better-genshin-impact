@@ -22,4 +22,6 @@ public sealed record GatewayHandlerContext(string ConnectionId, GatewayCallerPro
     public static GatewayHandlerContext V3(string connectionId) => new(connectionId, GatewayCallerProtocol.V3);
 
     public bool IsV3 => Protocol == GatewayCallerProtocol.V3;
+
+    internal Action? AbortConnection { get; init; }
 }

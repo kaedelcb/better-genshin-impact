@@ -4,9 +4,9 @@ using System.Text.Json;
 namespace BgiCoordinatorServer.Services;
 
 /// <summary>只保存控制房间登记，不保存连接或批次。未提供目录时供独立测试使用内存登记。</summary>
-public sealed class ControlRoomAuth
+public sealed partial class ControlRoomAuth
 {
-    public const int DefaultMaxRoomsPerUid = 5;
+    public const int DefaultMaxRoomsPerUid = 30;
     private const string CodeCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     private const int PasswordIterations = 100_000;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -21,16 +21,21 @@ public sealed class ControlRoomAuth
         _maxRoomsPerUid = maxRoomsPerUid > 0 ? maxRoomsPerUid : throw new ArgumentOutOfRangeException(nameof(maxRoomsPerUid));
     }
 
-    private sealed record Registration(string? CreatorUid, string[] AllowedUids, string Salt, string PasswordHash);
+    private sealed record Registration(string? CreatorUid, string[] AllowedUids, string Salt, string PasswordHash,
+        string? OwnerPublicKey = null, bool Deleted = false);
 
-    internal (string RoomCode, string Reason) Create(string password, string playerUid, IReadOnlyList<string> allowedUids)
+    internal (string RoomCode, string Reason) Create(string password, string playerUid, IReadOnlyList<string> allowedUids,
+        string ownerPublicKey = "")
     {
         if (!IsMemberUid(playerUid) || !IsPassword(password) || !IsRoster(allowedUids, playerUid))
             return ("", "房间密码或成员 UID 无效");
+        var ownerKey = ownerPublicKey.Length == 0 ? null : NormalizePublicKey(ownerPublicKey);
+        if (ownerPublicKey.Length > 0 && ownerKey is null) return ("", "房主管理编号无效");
         lock (_gate)
         {
+            if (LoadBlockedUids().Contains(playerUid)) return ("", BlockedUidReason);
             var rooms = Load();
-            if (rooms.Values.Count(room => room.CreatorUid == playerUid) >= _maxRoomsPerUid)
+            if (rooms.Values.Count(room => !room.Deleted && room.CreatorUid == playerUid) >= _maxRoomsPerUid)
                 return ("", $"该 UID 已达到创建房间上限（{_maxRoomsPerUid}）");
             var code = new char[6];
             string roomCode;
@@ -40,7 +45,7 @@ public sealed class ControlRoomAuth
                 roomCode = new string(code);
                 // 原助手房号是 6 位哈希前缀（十六进制），升级前未登记的旧房也不会被新号占用。
             } while (roomCode.All(char.IsAsciiHexDigit) || rooms.ContainsKey(roomCode));
-            SaveRegistration(rooms, roomCode, NewRegistration(playerUid, allowedUids, password));
+            SaveRegistration(rooms, roomCode, NewRegistration(playerUid, allowedUids, password) with { OwnerPublicKey = ownerKey });
             return (roomCode, "");
         }
     }
@@ -54,6 +59,7 @@ public sealed class ControlRoomAuth
         Registration? registration;
         lock (_gate)
         {
+            if (LoadBlockedUids().Contains(playerUid)) return ControlRoomAuthResult.UidBlocked;
             var rooms = Load();
             if (!rooms.TryGetValue(roomCode, out registration))
             {
@@ -65,6 +71,7 @@ public sealed class ControlRoomAuth
                 SaveRegistration(rooms, roomCode, NewRegistration(null, confirmedLegacyCode ? allowedUids : [], password));
                 return ControlRoomAuthResult.Joined;
             }
+            if (registration.Deleted) return ControlRoomAuthResult.RoomNotFound;
         }
 
         // 网页控制端继续用密码 + 原房间昵称校验，日志协助旁观端凭房号和密码只读查看，都不是可执行成员；其他连接不能绕过登记的名单。
@@ -94,24 +101,24 @@ public sealed class ControlRoomAuth
     private void SaveRegistration(Dictionary<string, Registration> rooms, string roomCode, Registration registration)
     {
         if (_path is not null)
+            SaveFile(_path, new Dictionary<string, Registration>(rooms, StringComparer.Ordinal) { [roomCode] = registration });
+        rooms[roomCode] = registration;
+    }
+
+    private static void SaveFile<T>(string path, T value)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            var temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
+            using (var stream = File.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                using (var stream = File.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    JsonSerializer.Serialize(stream, new Dictionary<string, Registration>(rooms, StringComparer.Ordinal)
-                    {
-                        [roomCode] = registration
-                    }, JsonOptions);
-                    stream.Flush(flushToDisk: true);
-                }
-                File.Move(temporary, _path, overwrite: true);
+                JsonSerializer.Serialize(stream, value, JsonOptions);
+                stream.Flush(flushToDisk: true);
             }
-            finally { File.Delete(temporary); }
+            File.Move(temporary, path, overwrite: true);
         }
-        rooms.Add(roomCode, registration);
+        finally { File.Delete(temporary); }
     }
 
     private static Registration NewRegistration(string? creator, IReadOnlyList<string> roster, string password)
@@ -124,7 +131,7 @@ public sealed class ControlRoomAuth
     private static byte[] DerivePassword(string password, byte[] salt) =>
         Rfc2898DeriveBytes.Pbkdf2(password, salt, PasswordIterations, HashAlgorithmName.SHA256, 32);
 
-    private static bool IsRoomCode(string value) => value.Length is > 0 and <= 128
+    internal static bool IsRoomCode(string value) => value.Length is > 0 and <= 128
         && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
     private static bool IsUid(string? value) => value is { Length: > 0 and <= 128 }
         && value == value.Trim() && !value.Any(char.IsControl);
@@ -139,9 +146,12 @@ public sealed class ControlRoomAuth
         roster.All(IsUid) && (roster.Count == 0 || roster.Contains(playerUid, StringComparer.Ordinal));
     private static bool IsValidRegistration(Registration? room) => room is not null
         && (room.CreatorUid is null || IsMemberUid(room.CreatorUid))
+        && (room.OwnerPublicKey is null || room.CreatorUid is not null && room.OwnerPublicKey.Length == PublicKeyLength)
         && room.AllowedUids is { Length: <= 64 } && room.AllowedUids.All(IsUid)
-        && room.Salt is { Length: 32 } && room.Salt.All(char.IsAsciiHexDigit)
-        && room.PasswordHash is { Length: 64 } && room.PasswordHash.All(char.IsAsciiHexDigit);
+        && (room.Deleted
+            ? room.AllowedUids.Length == 0 && room.Salt == "" && room.PasswordHash == ""
+            : room.Salt is { Length: 32 } && room.Salt.All(char.IsAsciiHexDigit)
+                && room.PasswordHash is { Length: 64 } && room.PasswordHash.All(char.IsAsciiHexDigit));
 }
 
 public enum ControlRoomAuthResult
@@ -149,4 +159,5 @@ public enum ControlRoomAuthResult
     Joined,
     Rejected,
     RoomNotFound,
+    UidBlocked,
 }

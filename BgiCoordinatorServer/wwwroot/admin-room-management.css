@@ -1,0 +1,44 @@
+.navigation a[aria-current=page] { color: var(--gold); background: #35324a; border-color: #50475c; }
+.management-workspace { overflow: auto; }
+.management-tabs, .management-form, .management-pagination, .management-dialog-actions, .management-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.management-tabs button[aria-pressed=true] { color: var(--gold); border-color: #82734c; }
+.management-panel {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.management-form input { flex: 1 1 12rem; max-width: 24rem; }
+.management-table-wrap { overflow-x: auto; }
+.management-table { width: 100%; border-collapse: collapse; text-align: left; }
+.management-table th, .management-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.management-table th { color: var(--muted); font-weight: 500; }
+.management-table td:first-child { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.management-table td:last-child { width: 1%; white-space: nowrap; }
+.management-row-actions { flex-wrap: nowrap; }
+.management-row-actions button { min-height: 36px; padding: 4px 10px; }
+.management-pagination { justify-content: flex-end; }
+.management-empty { padding: 16px 12px; }
+.management-error, .management-danger { color: var(--red); }
+.management-dialog {
+  width: min(calc(100vw - 32px), 440px);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px;
+}
+.management-dialog::backdrop { background: #101020b8; }
+.management-dialog form { display: grid; gap: 12px; }
+.management-dialog-actions { justify-content: flex-end; }
+@media (max-width: 760px) {
+  .management-table th, .management-table td { padding: 8px; }
+  .management-row-actions { flex-wrap: wrap; }
+}

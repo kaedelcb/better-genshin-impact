@@ -7,7 +7,16 @@ public sealed partial class GatewayDispatcher
     {
         _commands[GatewayProtocol.Names.ControlCreateRoom] = (env, ctx) => Task.FromResult<object?>(
             _ops.CreateControlRoom(ctx, GetString(env, "password"), GetString(env, "playerUid"),
-                GetStringList(env, "allowedUids") ?? []));
+                GetStringList(env, "allowedUids") ?? [], GetString(env, "ownerPublicKey")));
+
+        _queries[GatewayProtocol.Names.ControlRoomOwnerChallenge] = (env, ctx) => Task.FromResult<object?>(
+            _ops.GetRoomOwnerChallenge(ctx, GetString(env, "action"), GetString(env, "playerUid"), GetString(env, "roomCode")));
+        _queries[GatewayProtocol.Names.ControlRoomOwnerList] = (env, ctx) => Task.FromResult<object?>(
+            _ops.ListOwnedControlRooms(ctx, GetString(env, "playerUid"), GetString(env, "ownerPublicKey"),
+                GetString(env, "challenge"), GetString(env, "signature")));
+        _commands[GatewayProtocol.Names.ControlRoomOwnerDelete] = (env, ctx) => Task.FromResult<object?>(
+            _ops.DeleteOwnedControlRoom(ctx, GetString(env, "playerUid"), GetString(env, "roomCode"),
+                GetString(env, "ownerPublicKey"), GetString(env, "challenge"), GetString(env, "signature")));
 
         _commands[GatewayProtocol.Names.ControlJoinRoom] = async (env, ctx) =>
         {

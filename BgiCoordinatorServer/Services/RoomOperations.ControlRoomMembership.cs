@@ -8,7 +8,7 @@ public sealed partial class RoomOperations
     private enum ControlRoomStage { Prepared, Ready, Leaving, Left }
 
     private sealed record ControlRoomSession(string Group, string PlayerUid, string PlayerName,
-        string ClientInstanceId, string MachineId, bool Observer, IReadOnlyList<string> Roster)
+        string ClientInstanceId, string MachineId, bool Observer, IReadOnlyList<string> Roster, Action? AbortConnection)
     {
         public ControlRoomStage Stage { get; set; }
         public bool TransportAttached { get; set; }
@@ -18,12 +18,13 @@ public sealed partial class RoomOperations
     // Membership transitions and batch admission take _batchGate. The per-connection gates
     // also serialize their SignalR group operations and disconnect cleanup (no await under _batchGate).
     private readonly Dictionary<string, ControlRoomSession> _controlRoomSessions = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Group, string ConnectionId)> _joiningControlRooms = [];
     private readonly SemaphoreSlim[] _controlConnectionGates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
     private SemaphoreSlim ControlConnectionGate(string connectionId) =>
         _controlConnectionGates[StringComparer.Ordinal.GetHashCode(connectionId) & 63];
 
     public ControlRoomCreateResult CreateControlRoom(GatewayHandlerContext ctx, string password, string playerUid,
-        IReadOnlyList<string> allowedUids)
+        IReadOnlyList<string> allowedUids, string ownerPublicKey = "")
     {
         lock (_batchGate)
         {
@@ -34,7 +35,7 @@ public sealed partial class RoomOperations
         }
         try
         {
-            var (roomCode, reason) = _controlRoomAuth.Create(password, playerUid, allowedUids);
+            var (roomCode, reason) = _controlRoomAuth.Create(password, playerUid, allowedUids, ownerPublicKey);
             return new(roomCode.Length > 0, roomCode, reason);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
@@ -50,19 +51,21 @@ public sealed partial class RoomOperations
     {
         var gate = ControlConnectionGate(ctx.ConnectionId);
         await gate.WaitAsync();
+        var group = $"CTRL_{roomCode}";
+        var join = (group, ctx.ConnectionId);
         try
         {
-            var group = $"CTRL_{roomCode}";
             var isWebClient = ControlRoomAuth.IsWebUid(playerUid);
             var isLogViewer = ControlRoomAuth.IsLogViewerUid(playerUid);
             var roster = allowedUids?.ToArray() ?? [];
             var session = new ControlRoomSession(group, playerUid, playerName, clientInstanceId, machineId,
-                isRemote || isWebClient || isLogViewer, roster);
+                isRemote || isWebClient || isLogViewer, roster, ctx.AbortConnection);
             ControlRoomSession? previous;
             string? rejection = null;
             var repeat = false;
             lock (_batchGate)
             {
+                _joiningControlRooms.Add(join);
                 _controlRoomSessions.TryGetValue(ctx.ConnectionId, out previous);
                 if (previous is not null)
                 {
@@ -101,9 +104,10 @@ public sealed partial class RoomOperations
 
             if (requireReady)
             {
-                if (!repeat)
+                lock (_batchGate)
                 {
-                    lock (_batchGate) _controlRoomSessions[ctx.ConnectionId] = session;
+                    if (_controlRoomAuth.IsBlocked(playerUid)) return new(false, ControlRoomAuth.BlockedUidReason);
+                    if (!repeat) _controlRoomSessions[ctx.ConnectionId] = session;
                 }
                 return new(true, PlayersUpdate: await ReadControlRoomPlayersBaselineAsync(group));
             }
@@ -116,7 +120,11 @@ public sealed partial class RoomOperations
             _logger.LogError(ex, "JoinControlRoom 失败");
             return await RejectControlJoinAsync(ctx, "加入控制房间失败，无法确认连接状态", requireReady);
         }
-        finally { gate.Release(); }
+        finally
+        {
+            lock (_batchGate) _joiningControlRooms.Remove(join);
+            gate.Release();
+        }
     }
 
     public async Task<ControlRoomPlayersResult> ReadyControlRoomAsync(GatewayHandlerContext ctx, ControlStatus? status)
@@ -155,6 +163,7 @@ public sealed partial class RoomOperations
                 // A transport failure may have happened after subscribing. Leave can still retry transport removal.
                 lock (_batchGate)
                 {
+                    if (_controlRoomAuth.IsBlocked(session.PlayerUid)) return new(false, ControlRoomAuth.BlockedUidReason);
                     _controlRoomSessions[ctx.ConnectionId] = session;
                     session.TransportAttached = true;
                 }
@@ -163,6 +172,7 @@ public sealed partial class RoomOperations
             }
             lock (_batchGate)
             {
+                if (_controlRoomAuth.IsBlocked(session.PlayerUid)) return new(false, ControlRoomAuth.BlockedUidReason);
                 if (previous is { Stage: ControlRoomStage.Ready }
                     && (previous.PlayerUid != session.PlayerUid || previous.Observer != session.Observer
                         || previous.ClientInstanceId != session.ClientInstanceId))
@@ -324,6 +334,7 @@ public sealed partial class RoomOperations
     private static string? AuthRejection(ControlRoomAuthResult auth) => auth switch
     {
         ControlRoomAuthResult.RoomNotFound => "控制房间不存在",
+        ControlRoomAuthResult.UidBlocked => ControlRoomAuth.BlockedUidReason,
         ControlRoomAuthResult.Rejected => "密码错误或 UID 不在白名单中",
         _ => null,
     };

@@ -128,7 +128,8 @@ if (routeForwarding)
         var host = context.Request.Host.Host;
         if (HttpMethods.IsGet(context.Request.Method) && !context.Request.IsHttps
             && (page.Equals("/admin", StringComparison.OrdinalIgnoreCase) || page.Equals("/admin/login", StringComparison.OrdinalIgnoreCase)
-                || page.Equals("/admin/hoeing", StringComparison.OrdinalIgnoreCase) || page.Equals("/admin/routes", StringComparison.OrdinalIgnoreCase))
+                || page.Equals("/admin/hoeing", StringComparison.OrdinalIgnoreCase) || page.Equals("/admin/routes", StringComparison.OrdinalIgnoreCase)
+                || page.Equals("/admin/room-management", StringComparison.OrdinalIgnoreCase))
             && !host.Equals("localhost", StringComparison.OrdinalIgnoreCase) && !System.Net.IPAddress.TryParse(host, out _))
         {
             context.Response.Headers.CacheControl = "no-store";
@@ -152,6 +153,7 @@ app.Use(async (context, next) =>
     var path = context.Request.Path.Value;
     if (string.Equals(path, "/admin-login.html", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(path, "/admin-monitor.html", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(path, "/admin-room-management.html", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(path, "/admin-routes.html", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(path, "/route-upload.html", StringComparison.OrdinalIgnoreCase))
     {
@@ -223,6 +225,7 @@ if (Directory.Exists(bgiUpdateRoot))
 app.MapHub<CoordinatorHub>("/hub");
 app.MapHub<GatewayHub>("/gateway");
 app.MapAdminMonitor(playerTimeoutSeconds);
+app.MapAdminRoomManagement();
 app.MapRoutePackages();
 
 // 健康检查移到 /health，避免与 UseDefaultFiles()（根路径服务 index.html）冲突

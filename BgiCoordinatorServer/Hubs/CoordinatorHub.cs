@@ -374,7 +374,7 @@ public class CoordinatorHub : Hub
     /// 加入控制房间。校验密码 + UID 白名单，成功后加入 CTRL_{roomCode} Group
     /// </summary>
     public Task JoinControlRoom(string roomCode, string password, string playerUid, string playerName, List<string>? allowedUids = null, bool isRemote = false, string clientInstanceId = "")
-        => _ops.JoinControlRoomAsync(GatewayHandlerContext.Legacy(Context.ConnectionId),
+        => _ops.JoinControlRoomAsync(GatewayHandlerContext.Legacy(Context.ConnectionId) with { AbortConnection = Context.Abort },
             roomCode, password, playerUid, playerName, allowedUids, isRemote, clientInstanceId);
 
     /// <summary>

@@ -29,7 +29,10 @@ public partial class AssistantRoomProfilesWindow : Window
     private readonly Action<AssistantRoomProfile> _remove;
     private readonly Func<string>? _exportRoomBook;
     private readonly Func<string, RoomBookMergeResult>? _mergeRoomBook;
+    private readonly Func<string, Task<IReadOnlyList<OwnedAssistantRoom>>>? _listOwnedRooms;
+    private readonly Func<string, string, Task>? _deleteOwnedRoom;
     private readonly List<AssistantRoomProfile> _profiles;
+    private sealed record ManagedRoomRow(string RoomCode, string Title, string Status, bool CanDelete);
     private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected);
     private EditorFields? _savedEditorFields;
     private string _calculatedRoomCode = "";
@@ -43,7 +46,8 @@ public partial class AssistantRoomProfilesWindow : Window
 
     internal AssistantRoomProfilesWindow(IReadOnlyList<AssistantRoomProfile> profiles, string activeId, Func<string> localId, string server, string selfUid,
         Func<AssistantRoomProfile?, AssistantRoomDraft, bool, Task<AssistantRoomProfile>> save, Action<AssistantRoomProfile> remove,
-        Func<string>? exportRoomBook, Func<string, RoomBookMergeResult>? mergeRoomBook)
+        Func<string>? exportRoomBook, Func<string, RoomBookMergeResult>? mergeRoomBook,
+        Func<string, Task<IReadOnlyList<OwnedAssistantRoom>>>? listOwnedRooms = null, Func<string, string, Task>? deleteOwnedRoom = null)
     {
         _activeId = activeId;
         _localId = localId;
@@ -53,12 +57,16 @@ public partial class AssistantRoomProfilesWindow : Window
         _remove = remove;
         _exportRoomBook = exportRoomBook;
         _mergeRoomBook = mergeRoomBook;
+        _listOwnedRooms = listOwnedRooms;
+        _deleteOwnedRoom = deleteOwnedRoom;
         _profiles = profiles.ToList();
         UpdateLocalMarkers();
         DpiAwarenessController.Initialize(this);
         InitializeComponent();
         CopyRoomBookButton.Visibility = _exportRoomBook is null ? Visibility.Collapsed : Visibility.Visible;
         PasteRoomBookButton.Visibility = _mergeRoomBook is null ? Visibility.Collapsed : Visibility.Visible;
+        ManageRoomsButton.Visibility = _listOwnedRooms is null || _deleteOwnedRoom is null ? Visibility.Collapsed : Visibility.Visible;
+        ManagedUidText.Text = "本机 UID " + _selfUid;
         ExpectedCountBox.ItemsSource = new[] { 1, 2, 3, 4 };
         MemberUidsBox.TextChanged += (_, _) =>
         {
@@ -175,9 +183,106 @@ public partial class AssistantRoomProfilesWindow : Window
     private void UpdateTransferButtons()
     {
         RoomBookCountText.Text = $"已保存 {_profiles.Count} / {RoomBookTransfer.MaxProfiles} 个房间";
-        NewProfileButton.IsEnabled = !_saving && _profiles.Count < RoomBookTransfer.MaxProfiles;
-        CopyRoomBookButton.IsEnabled = !_saving && _exportRoomBook is not null;
-        PasteRoomBookButton.IsEnabled = !_saving && _mergeRoomBook is not null;
+        var editing = !_saving && ManagedRooms.Visibility != Visibility.Visible;
+        NewProfileButton.IsEnabled = editing && _profiles.Count < RoomBookTransfer.MaxProfiles;
+        CopyRoomBookButton.IsEnabled = editing && _exportRoomBook is not null;
+        PasteRoomBookButton.IsEnabled = editing && _mergeRoomBook is not null;
+        ManageRoomsButton.IsEnabled = !_saving;
+    }
+
+    private async void ManageRoomsClick(object sender, RoutedEventArgs e)
+    {
+        var open = ManagedRooms.Visibility != Visibility.Visible;
+        ManagedRooms.Visibility = ManagedRoomActions.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        ProfileEditorScroll.Visibility = ProfileActions.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        ProfilesList.IsEnabled = !open;
+        ManageRoomsButton.Content = open ? "返回房间档案" : "我创建的房间";
+        UpdateTransferButtons();
+        ShowResult("");
+        if (!open) return;
+        ManagedServerBox.Text = ServerBox.Text;
+        await QueryManagedRoomsAsync();
+    }
+
+    private void ManagedServerChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ManagedRoomList is null) return;
+        ManagedRoomList.ItemsSource = null;
+        ShowResult("");
+    }
+
+    private void ManagedSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (DeleteManagedRoomButton is not null)
+            DeleteManagedRoomButton.IsEnabled = !_saving && ManagedRoomList.SelectedItem is ManagedRoomRow { CanDelete: true };
+    }
+
+    private async void RefreshManagedRoomsClick(object sender, RoutedEventArgs e) => await QueryManagedRoomsAsync();
+
+    private async Task QueryManagedRoomsAsync()
+    {
+        if (_saving || _listOwnedRooms is null) return;
+        if (!RoomServerAddress.TryNormalize(ManagedServerBox.Text, out var server))
+        {
+            ShowResult("请输入有效的 HTTP 或 HTTPS 服务器地址。");
+            ManagedServerBox.Focus();
+            return;
+        }
+        await RunManagedRoomActionAsync(async () =>
+        {
+            ManagedRoomList.ItemsSource = null;
+            ShowResult("正在查询服务器房间…");
+            var rooms = await _listOwnedRooms(server);
+            ManagedRoomList.ItemsSource = rooms.Select(room =>
+            {
+                var profile = _profiles.FirstOrDefault(p => p.RoomCode == room.RoomCode
+                    && RoomServerAddress.Same(string.IsNullOrWhiteSpace(p.ServerUrl) ? _defaultServer : p.ServerUrl, server));
+                var isProtected = profile is not null && (profile.Id == _activeId || profile.Id == _localId());
+                return new ManagedRoomRow(room.RoomCode, profile is null ? room.RoomCode : $"{profile.Name} · {room.RoomCode}",
+                    isProtected ? "本机或当前房间" : room.Busy ? "使用中" : "可删除", !isProtected && !room.Busy);
+            }).ToArray();
+            ShowResult(rooms.Count == 0 ? "这台服务器上没有绑定到本机的房间。" : $"共 {rooms.Count} 个房间");
+        });
+    }
+
+    private async void DeleteManagedRoomClick(object sender, RoutedEventArgs e)
+    {
+        if (_saving || _deleteOwnedRoom is null || ManagedRoomList.SelectedItem is not ManagedRoomRow { CanDelete: true } room
+            || !RoomServerAddress.TryNormalize(ManagedServerBox.Text, out var server)) return;
+        if (MessageBox.Show(this, $"确定删除 {server} 上的房间 {room.RoomCode}？删除后成员将无法加入，本机档案和历史日志会保留。",
+                "删除服务器房间", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        await RunManagedRoomActionAsync(async () =>
+        {
+            await _deleteOwnedRoom(server, room.RoomCode);
+            ManagedRoomList.ItemsSource = ((ManagedRoomRow[])ManagedRoomList.ItemsSource).Where(row => row.RoomCode != room.RoomCode).ToArray();
+            ShowResult($"房间 {room.RoomCode} 已删除，已释放一个服务器建房名额。");
+        });
+    }
+
+    private async Task RunManagedRoomActionAsync(Func<Task> operation)
+    {
+        _saving = true;
+        ManagedRooms.IsEnabled = ManagedRoomActions.IsEnabled = false;
+        UpdateTransferButtons();
+        try { await operation(); }
+        catch (Exception ex) { ShowResult(ex.Message); }
+        finally
+        {
+            _saving = false;
+            ManagedRooms.IsEnabled = ManagedRoomActions.IsEnabled = true;
+            DeleteManagedRoomButton.IsEnabled = ManagedRoomList.SelectedItem is ManagedRoomRow { CanDelete: true };
+            UpdateTransferButtons();
+        }
+    }
+
+    private void CopyManagementIdClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Clipboard.SetText(AssistantRoomOwnership.GetManagementId());
+            ShowResult("已复制房主管理编号，可交给管理员绑定旧房。");
+        }
+        catch (Exception ex) { ShowResult("复制房主管理编号失败：" + ex.Message); }
     }
 
     private void CopyRoomBookClick(object sender, RoutedEventArgs e)

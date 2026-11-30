@@ -235,7 +235,7 @@ public sealed class RoomBookTransferTests
     public void CapacityAndWriteFailureLeaveOriginalListAndIdentitiesUntouched()
     {
         var config = Configuration();
-        while (config.RoomProfiles.Count < 63)
+        while (config.RoomProfiles.Count < 14)
         {
             var code = "room-" + config.RoomProfiles.Count;
             config.RoomProfiles.Add(new() { Id = code, Name = code, ServerUrl = config.ServerUrl, RoomCode = code });
@@ -244,14 +244,20 @@ public sealed class RoomBookTransferTests
         var list = config.RoomProfiles;
         var error = Assert.Throws<InvalidDataException>(() => RoomBookTransfer.Merge(config, Book(Entry,
             RoomEntry("new 2", config.ServerUrl, "New-2")), _ => throw new Exception("unexpected write")));
-        Assert.Contains("64", error.Message);
+        Assert.Contains("15", error.Message);
         Assert.Throws<IOException>(() => RoomBookTransfer.Merge(config, Book(Entry), _ => false));
         Assert.Throws<IOException>(() => RoomBookTransfer.Merge(config, Book(Entry), _ => throw new IOException("test write failure")));
         Assert.Same(list, config.RoomProfiles);
         Assert.Equal(before, JsonSerializer.Serialize(config));
         Assert.Equal(1, RoomBookTransfer.Merge(config, Book(Entry), _ => true).ImportedCount);
-        Assert.Equal(64, config.RoomProfiles.Count);
+        Assert.Equal(15, config.RoomProfiles.Count);
         Assert.Equal(1, RoomBookTransfer.Merge(config, Book(Entry), _ => throw new Exception("unexpected write")).SkippedCount);
+
+        config.RoomProfiles.Add(new() { Id = "legacy-extra", Name = "Legacy", ServerUrl = config.ServerUrl, RoomCode = "Legacy-1" });
+        Assert.Equal(16, RoomBookTransfer.Parse(RoomBookTransfer.Export(config)).Count);
+        Assert.Equal(1, RoomBookTransfer.Merge(config, Book(Entry), _ => throw new Exception("unexpected write")).SkippedCount);
+        Assert.Throws<InvalidDataException>(() => RoomBookTransfer.Merge(config,
+            Book(RoomEntry("New after upgrade", config.ServerUrl, "New-2")), _ => throw new Exception("unexpected write")));
     }
 
     [Fact]

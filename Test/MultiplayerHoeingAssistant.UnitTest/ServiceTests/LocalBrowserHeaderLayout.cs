@@ -24,7 +24,7 @@ internal static class LocalBrowserHeaderLayout
     private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
     if (!AssistantDataDirectory.IsExplicit) throw new InvalidOperationException("必须使用隔离 NEXUSBGI_DATA_ROOT");
     // Do not call App.Run(): the production App.OnStartup owns the real single-instance event.
@@ -53,6 +53,11 @@ internal static class LocalBrowserHeaderLayout
         var window = new MainWindow(vm) { Height = 820, Width = 980, ShowActivated = false, ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
         window.Show();
+        if (args is ["--owned-room-panel"])
+        {
+            AssertOwnedRoomsPanel(application, window, currentRoom, targetRoom);
+            return 0;
+        }
         // 本机网页入口已移到设置页，顶栏只保留设置与退出。
         if (window.FindName("HeaderLocalWebButton") != null) throw new InvalidOperationException("顶栏不应再出现本机网页按钮");
         var notifyRooms = typeof(MainViewModel).GetMethod("NotifyRoomProfiles", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -105,6 +110,7 @@ internal static class LocalBrowserHeaderLayout
         }
         AssertAssistantRoomPopup(window, currentRoom, targetRoom);
         AssertRoomProfilesEditor(application, vm, currentRoom, targetRoom);
+        AssertOwnedRoomsPanel(application, window, currentRoom, targetRoom);
         AssertLegacyRoomNumber(application, vm);
         AssertAssistantRoomPopupAfterProfileChanges(window, currentRoom, expectedCount: 3);
         AssertFixedLocalRoom(application, vm);
@@ -156,6 +162,49 @@ internal static class LocalBrowserHeaderLayout
     catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     finally { application.Shutdown(); }
     return 0;
+    }
+
+    private static void AssertOwnedRoomsPanel(Application application, Window owner, AssistantRoomProfile current, AssistantRoomProfile target)
+    {
+        var dialog = new AssistantRoomProfilesWindow([current, target], current.Id, () => current.Id, current.ServerUrl, "111111111",
+            (_, _, _) => throw new InvalidOperationException("查询不应保存档案"), _ => throw new InvalidOperationException("查询不应移除档案"),
+            null, null, server =>
+            {
+                if (server != current.ServerUrl) throw new InvalidOperationException("查询服务器与当前编辑不一致");
+                return Task.FromResult<IReadOnlyList<OwnedAssistantRoom>>([new(current.RoomCode, false), new("QARM42", false), new("QB4R44", true)]);
+            }, (_, _) => throw new InvalidOperationException("选择登记不应直接删除")) { Owner = owner };
+        Exception? failure = null;
+        application.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            try
+            {
+                var count = (TextBlock)dialog.FindName("RoomBookCountText");
+                var name = (TextBox)dialog.FindName("RoomNameBox");
+                var manage = (Button)dialog.FindName("ManageRoomsButton");
+                var server = (TextBox)dialog.FindName("ManagedServerBox");
+                var list = (ListBox)dialog.FindName("ManagedRoomList");
+                var delete = (Button)dialog.FindName("DeleteManagedRoomButton");
+                if (count.Text != "已保存 2 / 15 个房间") throw new InvalidOperationException("档案窗口应显示 15 个上限");
+                name.Text = "未保存编辑";
+                manage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (!list.IsVisible || list.Items.Count != 3 || delete.IsEnabled) throw new InvalidOperationException("管理入口没有显示服务器返回的房间");
+                list.SelectedIndex = 0;
+                if (delete.IsEnabled) throw new InvalidOperationException("本机或当前房间不可删除");
+                list.SelectedIndex = 1;
+                if (!delete.IsEnabled) throw new InvalidOperationException("空闲登记应可删除");
+                list.SelectedIndex = 2;
+                if (delete.IsEnabled) throw new InvalidOperationException("使用中的房间不可删除");
+                server.Text = "https://different.example.test";
+                if (list.Items.Count != 0 || delete.IsEnabled) throw new InvalidOperationException("服务器地址变化后必须清除旧查询结果");
+                manage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (!name.IsVisible || name.Text != "未保存编辑") throw new InvalidOperationException("返回档案应保留未保存的编辑内容");
+            }
+            catch (Exception ex) { failure = ex; }
+            finally { dialog.Close(); }
+        }));
+        dialog.ShowDialog();
+        if (failure is not null) throw failure;
+        Console.WriteLine("PASS: owned room panel shows registration status, protects current and busy rooms, and preserves editor state.");
     }
 
     private static void AssertRoomProfilesEditor(Application application, MainViewModel vm, AssistantRoomProfile current, AssistantRoomProfile target)

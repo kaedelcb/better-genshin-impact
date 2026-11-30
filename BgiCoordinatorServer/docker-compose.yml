@@ -12,6 +12,7 @@ services:
       # 管理页默认关闭；仅从部署环境传入私有密码，绝不写在本文件。
       - ADMIN_MONITOR_PASSWORD=${ADMIN_MONITOR_PASSWORD:-}
       - ROOM_LOG_ROOT=/app/data/room-logs
+      - CONTROL_ROOM_MAX_PER_UID=${CONTROL_ROOM_MAX_PER_UID:-30}
       # 线路整包独立持久卷；未设置精确 BGI 版本/未发布首包时，仅新锄地准入关闭。
       - ROUTE_PACKAGE_ROOT=/app/data/route-packages
       - ROUTE_PACKAGE_MAX_BYTES=${ROUTE_PACKAGE_MAX_BYTES:-2147483648}

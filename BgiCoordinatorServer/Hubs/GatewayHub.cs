@@ -27,7 +27,7 @@ public class GatewayHub : Hub
 
     /// <summary>客户端 → 服务端：命令与事件上报（统一入口，返回 ACK 而非业务终态）。</summary>
     public Task<GatewayEnvelope> Dispatch(GatewayEnvelope envelope)
-        => _dispatcher.DispatchAsync(GatewayHandlerContext.V3(Context.ConnectionId), envelope);
+        => _dispatcher.DispatchAsync(GatewayHandlerContext.V3(Context.ConnectionId) with { AbortConnection = Context.Abort }, envelope);
 
     /// <summary>客户端 → 服务端：只读查询（同步返回）。</summary>
     public Task<GatewayEnvelope> Query(GatewayEnvelope envelope)

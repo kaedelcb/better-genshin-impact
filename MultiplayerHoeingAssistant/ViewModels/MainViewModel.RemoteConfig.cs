@@ -78,7 +78,7 @@ public partial class MainViewModel
         && (cmd.SenderUid == config.PlayerUid || config.TeamUids.Contains(cmd.SenderUid))
         && (cmd.Cmd == AssistantRoomPickerPipe.RoomNamesCommand
             ? !config.StandaloneMode && !string.IsNullOrEmpty(config.ClientInstanceId)
-                && cmd.Target is { Count: > 0 and <= RoomBookTransfer.MaxProfiles + 1 }
+                && cmd.Target is { Count: > 0 and <= RoomBookTransfer.MaxRoomBookEntries + 1 }
                 && cmd.Target.Contains(config.PlayerUid)
             : cmd.Target is { Count: 1 } && cmd.Target[0] == config.PlayerUid
                 && cmd.Cmd is "remote_config.probe" or "remote_config.list" or "remote_config.pull" or "remote_config.push");

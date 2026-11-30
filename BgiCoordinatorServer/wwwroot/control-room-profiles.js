@@ -11,7 +11,8 @@
     'use strict';
     const root = window;
     const storageKey = 'web_hie_rooms.v1';
-    const MAX_ROOMS = 64, MAX_ROOM_BOOK_BYTES = 256 * 1024, CONNECT_TIMEOUT = 15000, RETRY_DELAY = 15000;
+    const MAX_ROOMS = 15, MAX_ROOM_BOOK_ENTRIES = 64, MAX_ROOM_BOOK_BYTES = 256 * 1024;
+    const CONNECT_TIMEOUT = 15000, RETRY_DELAY = 15000;
     const roomCommands = new Set(['start_bgi', 'start_group', 'start_oneclick', 'hotkey_execute', 'stop',
         'close_game', 'clear_online', 'set_scheduled_online_time', 'bind_hoeing_group', 'set_quick_command',
         'task_policy.pull', 'task_policy.push', 'set_task_enabled', 'reset_state']);
@@ -110,7 +111,7 @@
             storageRaw = storage().getItem(storageKey);
             if (!storageRaw) return;
             const data = JSON.parse(storageRaw);
-            if (data?.version !== 1 || !Array.isArray(data.profiles) || data.profiles.length > MAX_ROOMS)
+            if (data?.version !== 1 || !Array.isArray(data.profiles) || data.profiles.length > MAX_ROOM_BOOK_ENTRIES)
                 throw new Error('invalid book');
             for (const item of data.profiles) {
                 const serverUrl = normalizeServer(item.serverUrl), code = normalizeCode(item.roomCode), key = roomKey(serverUrl, code);
@@ -431,7 +432,7 @@
         try { book = JSON.parse(raw); } catch { throw new Error('房间列表 JSON 无效，请重新复制。'); }
         if (!hasFields(book, ['kind', 'version', 'rooms']) || book.kind !== 'nexusbgi-room-book' || book.version !== 1 || !Array.isArray(book.rooms))
             throw new Error('请粘贴版本 1 的执行端房间列表，字段必须符合约定格式。');
-        if (book.rooms.length > MAX_ROOMS) throw new Error(`每次最多导入 ${MAX_ROOMS} 个房间。`);
+        if (book.rooms.length > MAX_ROOM_BOOK_ENTRIES) throw new Error(`每份房间簿最多包含 ${MAX_ROOM_BOOK_ENTRIES} 个房间。`);
         const rooms = book.rooms.map((p, index) => {
             const label = `第 ${index + 1} 个房间`;
             if (!hasFields(p, ['name', 'note', 'serverUrl', 'roomCode', 'teamUids', 'expectedHoeingPlayers']))
@@ -468,9 +469,9 @@
             // must retain that room after a later manual switch, without remembering its password.
             if (!existing?.saved && !additions.has(key)) additions.set(key, { room, existing });
         }
+        if (!additions.size) return { imported: 0, skipped: rows.length };
         if (savedProfiles().length + additions.size > MAX_ROOMS)
             throw new Error(`合并后将超过 ${MAX_ROOMS} 个已保存房间，请先移除不需要的房间。本次未合并。`);
-        if (!additions.size) return { imported: 0, skipped: rows.length };
         const names = new Set([...profiles.values()].map(p => p.name.toLowerCase()));
         const staged = [...additions.values()].map(({room, existing}) => {
             if (existing) return { ...existing, saved: true, remember: false };
