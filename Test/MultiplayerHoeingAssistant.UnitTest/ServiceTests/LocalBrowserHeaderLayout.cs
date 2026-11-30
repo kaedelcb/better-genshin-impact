@@ -166,12 +166,19 @@ internal static class LocalBrowserHeaderLayout
 
     private static void AssertOwnedRoomsPanel(Application application, Window owner, AssistantRoomProfile current, AssistantRoomProfile target)
     {
+        var pending = new TaskCompletionSource<IReadOnlyList<OwnedAssistantRoom>>();
+        var queryCount = 0;
+        CancellationToken pendingToken = default;
         var dialog = new AssistantRoomProfilesWindow([current, target], current.Id, () => current.Id, current.ServerUrl, "111111111",
             (_, _, _) => throw new InvalidOperationException("查询不应保存档案"), _ => throw new InvalidOperationException("查询不应移除档案"),
-            null, null, server =>
+            null, null, (server, ct) =>
             {
+                if (server == "https://empty.example.test") return Task.FromResult<IReadOnlyList<OwnedAssistantRoom>>([]);
+                if (server == "https://unavailable.example.test") throw new InvalidOperationException("测试服务器不可达，请重试。");
                 if (server != current.ServerUrl) throw new InvalidOperationException("查询服务器与当前编辑不一致");
-                return Task.FromResult<IReadOnlyList<OwnedAssistantRoom>>([new(current.RoomCode, false), new("QARM42", false), new("QB4R44", true)]);
+                if (++queryCount == 1) return Task.FromResult<IReadOnlyList<OwnedAssistantRoom>>([new(current.RoomCode, false), new("QARM42", false), new("QB4R44", true)]);
+                pendingToken = ct;
+                return pending.Task;
             }, (_, _) => throw new InvalidOperationException("选择登记不应直接删除")) { Owner = owner };
         Exception? failure = null;
         application.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
@@ -181,30 +188,100 @@ internal static class LocalBrowserHeaderLayout
                 var count = (TextBlock)dialog.FindName("RoomBookCountText");
                 var name = (TextBox)dialog.FindName("RoomNameBox");
                 var manage = (Button)dialog.FindName("ManageRoomsButton");
+                var back = (Button)dialog.FindName("BackToProfilesButton");
+                var query = (Button)dialog.FindName("RefreshManagedRoomsButton");
                 var server = (TextBox)dialog.FindName("ManagedServerBox");
                 var list = (ListBox)dialog.FindName("ManagedRoomList");
+                var sidebar = (DockPanel)dialog.FindName("ProfileSidebar");
+                var profiles = (ListBox)dialog.FindName("ProfilesList");
                 var delete = (Button)dialog.FindName("DeleteManagedRoomButton");
+                var title = (TextBlock)dialog.FindName("ManagedQueryTitle");
+                var detail = (TextBlock)dialog.FindName("ManagedQueryDetail");
+                var queryState = (Border)dialog.FindName("ManagedQueryState");
+                var footerStatus = (TextBlock)dialog.FindName("ResultText");
+                static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 if (count.Text != "已保存 2 / 15 个房间") throw new InvalidOperationException("档案窗口应显示 15 个上限");
                 name.Text = "未保存编辑";
-                manage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                if (!list.IsVisible || list.Items.Count != 3 || delete.IsEnabled) throw new InvalidOperationException("管理入口没有显示服务器返回的房间");
+                profiles.IsEnabled = false;
+                profiles.ApplyTemplate();
+                if (profiles.Template.FindName("ListSurface", profiles) is not Border { Background: SolidColorBrush surface } || surface.Color.A != 0)
+                    throw new InvalidOperationException("禁用档案列表时背景应保持透明");
+                profiles.IsEnabled = true;
+                Click(manage);
+                if (sidebar.IsVisible || !back.IsVisible || !list.IsVisible || list.Items.Count != 3 || delete.IsEnabled)
+                    throw new InvalidOperationException("应使用完整面板显示服务器房间，等待选择后才允许删除");
                 list.SelectedIndex = 0;
                 if (delete.IsEnabled) throw new InvalidOperationException("本机或当前房间不可删除");
                 list.SelectedIndex = 1;
                 if (!delete.IsEnabled) throw new InvalidOperationException("空闲登记应可删除");
                 list.SelectedIndex = 2;
                 if (delete.IsEnabled) throw new InvalidOperationException("使用中的房间不可删除");
-                server.Text = "https://different.example.test";
-                if (list.Items.Count != 0 || delete.IsEnabled) throw new InvalidOperationException("服务器地址变化后必须清除旧查询结果");
-                manage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                if (!name.IsVisible || name.Text != "未保存编辑") throw new InvalidOperationException("返回档案应保留未保存的编辑内容");
+                CaptureRoomPanel(dialog, "room-panel-results.png", 1);
+                CaptureRoomPanel(dialog, "room-panel-results-250.png", 2.5);
+
+                Click(query);
+                if (query.IsEnabled || !back.IsEnabled || !server.IsEnabled || !title.Text.Contains("正在查询") || list.IsVisible)
+                    throw new InvalidOperationException("等待查询时应显示状态并允许修改地址或返回");
+                server.Text = "https://empty.example.test";
+                if (!pendingToken.IsCancellationRequested || list.Items.Count != 0 || delete.IsVisible)
+                    throw new InvalidOperationException("改服务器时应取消查询并清空旧结果");
+                Click(query);
+                pending.SetResult([new("OLD001", false)]);
+                application.Dispatcher.Invoke(DispatcherPriority.Background, new Action(() => { }));
+                if (!queryState.IsVisible || !title.Text.Contains("没有找到") || !detail.Text.Contains("管理员") || list.IsVisible || delete.IsVisible || footerStatus.IsVisible)
+                    throw new InvalidOperationException("空结果应给出绑定说明，迟到的查询响应不得覆盖新结果");
+                CaptureRoomPanel(dialog, "room-panel-empty.png", 1);
+                dialog.Width = dialog.MinWidth;
+                dialog.Height = dialog.MinHeight;
+                dialog.UpdateLayout();
+                if (query.ActualWidth < 86 || back.ActualWidth <= 0 || queryState.ActualHeight <= 0
+                    || queryState.TransformToAncestor(dialog).TransformBounds(new Rect(queryState.RenderSize)).Bottom > dialog.ActualHeight)
+                    throw new InvalidOperationException("最小窗口应容纳查询、返回和提示卡片");
+                CaptureRoomPanel(dialog, "room-panel-compact-250.png", 2.5);
+                server.Text = "https://unavailable.example.test";
+                Click(query);
+                if (title.Text != "查询失败" || !detail.Text.Contains("重试") || !query.IsEnabled || footerStatus.IsVisible)
+                    throw new InvalidOperationException("失败应在查询区说明原因并允许重试");
+                server.Text = "invalid";
+                Click(query);
+                if (title.Text != "服务器地址无效" || !query.IsEnabled)
+                    throw new InvalidOperationException("地址无效应显示可修正的提示");
+                pending = new();
+                server.Text = current.ServerUrl;
+                Click(query);
+                Click(back);
+                if (!pendingToken.IsCancellationRequested || !name.IsVisible || name.Text != "未保存编辑" || !sidebar.IsVisible)
+                    throw new InvalidOperationException("返回档案应取消查询并保留未保存的编辑内容");
+                pending.SetCanceled(pendingToken);
             }
             catch (Exception ex) { failure = ex; }
             finally { dialog.Close(); }
         }));
         dialog.ShowDialog();
         if (failure is not null) throw failure;
-        Console.WriteLine("PASS: owned room panel shows registration status, protects current and busy rooms, and preserves editor state.");
+        Console.WriteLine("PASS: owned room panel covers populated, empty, loading and error states, protects rooms, and preserves drafts.");
+    }
+
+    private static void CaptureRoomPanel(Window dialog, string fileName, double scale)
+    {
+        if (Environment.GetEnvironmentVariable("ROOM_PANEL_SNAPSHOT_DIR") is not { Length: > 0 } directory) return;
+        dialog.UpdateLayout();
+        var content = (FrameworkElement)dialog.Content;
+        var surface = new DrawingVisual();
+        using (var drawing = surface.RenderOpen())
+        {
+            var bounds = new Rect(content.RenderSize);
+            drawing.DrawRectangle(dialog.Background, null, bounds);
+            drawing.DrawRectangle(new VisualBrush(content), null, bounds);
+        }
+        var image = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth * scale),
+            (int)Math.Ceiling(content.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+        image.Render(surface);
+        var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+        System.IO.Directory.CreateDirectory(directory);
+        using var output = System.IO.File.Create(System.IO.Path.Combine(directory, fileName));
+        png.Save(output);
     }
 
     private static void AssertRoomProfilesEditor(Application application, MainViewModel vm, AssistantRoomProfile current, AssistantRoomProfile target)

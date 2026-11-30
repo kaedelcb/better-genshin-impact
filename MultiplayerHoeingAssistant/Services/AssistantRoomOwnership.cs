@@ -16,9 +16,9 @@ internal static class AssistantRoomOwnership
         return Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
     }
 
-    internal static async Task<IReadOnlyList<OwnedAssistantRoom>> ListAsync(string server, string uid, bool bypassProxy)
+    internal static async Task<IReadOnlyList<OwnedAssistantRoom>> ListAsync(string server, string uid, bool bypassProxy, CancellationToken ct)
     {
-        var result = await RequestAsync(server, uid, "list", "", bypassProxy);
+        var result = await RequestAsync(server, uid, "list", "", bypassProxy, ct);
         if (result.Payload?["rooms"] is not JsonArray rooms) throw new IOException("服务器未返回有效房间列表");
         return rooms.Select(room =>
         {
@@ -34,10 +34,13 @@ internal static class AssistantRoomOwnership
         await RequestAsync(server, uid, "delete", code, bypassProxy);
     }
 
-    private static async Task<GatewayEnvelope> RequestAsync(string server, string uid, string action, string code, bool bypassProxy)
+    private static async Task<GatewayEnvelope> RequestAsync(string server, string uid, string action, string code, bool bypassProxy,
+        CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         using var key = OpenKey();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
         await using var gateway = new MhaGatewayClient();
         await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
         GatewayEnvelope request;

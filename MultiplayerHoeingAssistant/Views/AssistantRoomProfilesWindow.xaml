@@ -18,6 +18,15 @@
         <LinearGradientBrush x:Key="RoomPrimary" StartPoint="0,0" EndPoint="1,1">
             <GradientStop Color="#EFD68A" Offset="0"/><GradientStop Color="#D4AF37" Offset="1"/>
         </LinearGradientBrush>
+        <Style x:Key="RoomFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-3" BorderThickness="2" BorderBrush="{StaticResource GoldText}" CornerRadius="9"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="RoomAction" TargetType="Button">
             <Setter Property="Background" Value="#2E6E6EB4"/>
             <Setter Property="BorderBrush" Value="{StaticResource RoomEdge}"/>
@@ -25,6 +34,7 @@
             <Setter Property="Padding" Value="12,6"/>
             <Setter Property="MinHeight" Value="32"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource RoomFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -82,6 +92,25 @@
                 <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.75"/></Trigger>
             </Style.Triggers>
         </Style>
+        <Style x:Key="RoomList" TargetType="ListBox">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#F4F2FA"/>
+            <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource RoomFocusVisual}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBox">
+                        <Border x:Name="ListSurface" Background="{TemplateBinding Background}">
+                            <ScrollViewer Style="{StaticResource GoldScrollViewer}" Focusable="False" Padding="{TemplateBinding Padding}"
+                                          CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}"
+                                          HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                                <ItemsPresenter/>
+                            </ScrollViewer>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="RoomProfileRow" TargetType="ListBoxItem">
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Padding" Value="10,9"/>
@@ -123,7 +152,7 @@
             </Border>
             <Grid Grid.Row="1" Margin="16,14,16,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="172"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                <DockPanel Margin="0,0,14,0">
+                <DockPanel x:Name="ProfileSidebar" Margin="0,0,14,0">
                     <StackPanel DockPanel.Dock="Top">
                         <Button x:Name="NewProfileButton" Content="添加房间" Style="{StaticResource RoomAction}" Click="NewProfileClick" Margin="0,0,0,6"/>
                         <TextBlock x:Name="RoomBookCountText" Foreground="{StaticResource RoomMuted}" FontSize="11" Margin="0,0,0,10"/>
@@ -136,9 +165,9 @@
                         <Button x:Name="PasteRoomBookButton" Content="粘贴并合并房间簿" Click="PasteRoomBookClick" Style="{StaticResource RoomAction}"
                                 ToolTip="从剪贴板读取房间簿，仅添加未保存的房间，不修改原档案或登录房间。"/>
                     </StackPanel>
-                    <ListBox x:Name="ProfilesList" Background="Transparent" BorderThickness="0" Foreground="#F4F2FA"
+                    <ListBox x:Name="ProfilesList" Style="{StaticResource RoomList}"
                              ItemContainerStyle="{StaticResource RoomProfileRow}" SelectionChanged="ProfileChanged"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="已保存房间">
+                             AutomationProperties.Name="已保存房间">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <StackPanel>
@@ -234,32 +263,52 @@
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
-                <Grid x:Name="ManagedRooms" Grid.Column="1" Margin="0,0,10,10" Visibility="Collapsed">
-                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                    <StackPanel>
-                        <TextBlock Text="我创建的房间" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
-                        <TextBlock x:Name="ManagedUidText" Foreground="{StaticResource RoomMuted}" Margin="0,5,0,12"/>
+                <Grid x:Name="ManagedRooms" Grid.ColumnSpan="2" Margin="0,0,0,12" Visibility="Collapsed">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <DockPanel Margin="0,0,0,16">
+                        <Button x:Name="BackToProfilesButton" DockPanel.Dock="Right" Content="返回房间档案" Style="{StaticResource RoomAction}"
+                                Click="BackToProfilesClick" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                        <StackPanel>
+                            <TextBlock Text="我创建的房间" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
+                            <TextBlock x:Name="ManagedUidText" Foreground="{StaticResource RoomMuted}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <StackPanel Grid.Row="1" Margin="0,0,0,16">
                         <Label Content="助手控制服务器地址" Target="{Binding ElementName=ManagedServerBox}" Style="{StaticResource RoomFormLabel}"/>
-                        <DockPanel LastChildFill="True" Margin="0,0,0,10">
-                            <Button x:Name="RefreshManagedRoomsButton" DockPanel.Dock="Right" Content="查询" Click="RefreshManagedRoomsClick"
-                                    Style="{StaticResource RoomMainAction}" Margin="8,0,0,0"/>
-                            <TextBox x:Name="ManagedServerBox" TextChanged="ManagedServerChanged"/>
-                        </DockPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <TextBox x:Name="ManagedServerBox" TextChanged="ManagedServerChanged" KeyDown="ManagedServerKeyDown"/>
+                            <Button x:Name="RefreshManagedRoomsButton" Grid.Column="1" Content="查询房间" Click="RefreshManagedRoomsClick"
+                                    Style="{StaticResource RoomMainAction}" MinWidth="86" Margin="8,0,0,0"/>
+                        </Grid>
                     </StackPanel>
-                    <ListBox x:Name="ManagedRoomList" Grid.Row="1" Background="Transparent" BorderThickness="0" Foreground="#F4F2FA"
-                             ItemContainerStyle="{StaticResource RoomProfileRow}" SelectionChanged="ManagedSelectionChanged"
-                             AutomationProperties.Name="我创建的房间" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel>
-                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock Text="{Binding Status}" Foreground="{StaticResource RoomMuted}" Margin="0,3,0,0"/>
-                                </StackPanel>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                    <TextBlock Grid.Row="2" Text="旧房需要管理员用本机房主管理编号绑定后，才会出现在这里。" TextWrapping="Wrap"
-                               Foreground="{StaticResource RoomMuted}" Margin="0,8,0,0"/>
+                    <Grid Grid.Row="2">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                        <TextBlock x:Name="ManagedRoomCount" TextWrapping="Wrap" Foreground="{StaticResource RoomMuted}" Margin="0,0,0,8"
+                                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                        <ListBox x:Name="ManagedRoomList" Grid.Row="1" Style="{StaticResource RoomList}" Visibility="Collapsed"
+                                 ItemContainerStyle="{StaticResource RoomProfileRow}" SelectionChanged="ManagedSelectionChanged"
+                                 AutomationProperties.Name="我创建的服务器房间">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding RoomCode}" MinWidth="64" FontWeight="SemiBold"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="8,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Status}" Foreground="{StaticResource RoomMuted}"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <Border x:Name="ManagedQueryState" Grid.Row="1" VerticalAlignment="Top" Background="{StaticResource RoomSurface}"
+                                BorderBrush="{StaticResource RoomEdge}" BorderThickness="1" CornerRadius="8" Padding="16"
+                                AutomationProperties.LiveSetting="Polite">
+                            <StackPanel>
+                                <TextBlock x:Name="ManagedQueryTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="ManagedQueryDetail" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
                 </Grid>
             </Grid>
             <Border Grid.Row="2" Background="{StaticResource RoomSurface}" BorderBrush="{StaticResource RoomEdge}" BorderThickness="0,1,0,0" Padding="16,10">
@@ -276,10 +325,11 @@
                                 Click="CreateRoomClick" Margin="0,0,8,0"/>
                     </DockPanel>
                     <DockPanel x:Name="ManagedRoomActions" Grid.Row="1" LastChildFill="False" Visibility="Collapsed">
-                        <Button Content="复制房主管理编号" Style="{StaticResource RoomAction}" Click="CopyManagementIdClick"/>
+                        <Button Content="复制房主管理编号" Style="{StaticResource RoomAction}" Click="CopyManagementIdClick"
+                                ToolTip="把编号交给管理员，可在核实后绑定旧房间。"/>
                         <Button x:Name="DeleteManagedRoomButton" DockPanel.Dock="Right" Content="删除服务器房间"
                                 Style="{StaticResource RoomAction}" Foreground="{StaticResource RoomWarning}" Click="DeleteManagedRoomClick"
-                                IsEnabled="False"/>
+                                ToolTipService.ShowOnDisabled="True" Visibility="Collapsed" IsEnabled="False"/>
                     </DockPanel>
                 </Grid>
             </Border>

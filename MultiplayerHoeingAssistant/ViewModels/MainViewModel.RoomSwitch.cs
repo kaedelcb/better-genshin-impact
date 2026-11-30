@@ -754,10 +754,10 @@ public partial class MainViewModel
             (selected, draft, create) => SaveAssistantRoomProfileAsync(config, selected, draft, create),
             selected => RemoveAssistantRoomProfile(config, selected),
             () => ExportAssistantRoomBook(config), text => MergeAssistantRoomBook(config, text),
-            config.StandaloneMode ? null : server =>
+            config.StandaloneMode ? null : (server, ct) =>
             {
                 VerifyAssistantRoomProfileEditable(config);
-                return AssistantRoomOwnership.ListAsync(server, config.PlayerUid, config.BypassSystemProxy);
+                return AssistantRoomOwnership.ListAsync(server, config.PlayerUid, config.BypassSystemProxy, ct);
             },
             (server, code) =>
             {
