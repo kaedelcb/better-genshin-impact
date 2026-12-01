@@ -2599,10 +2599,17 @@ public partial class PathExecutor
         using var ra = CaptureToRectArea();
 
         // 切换队伍前判断是否全队死亡 // 可能队伍切换失败导致的死亡
-        if (Bv.ClickIfInReviveModal(ra))
+        if (Bv.ClickIfInReviveModal(ra, ct))
         {
-            await Bv.WaitForMainUi(ct); // 等待主界面加载完成
-            Logger.LogInformation("复苏完成");
+            if (await Bv.WaitForMainUi(ct))
+            {
+                Logger.LogInformation("复苏完成");
+            }
+            else
+            {
+                Logger.LogWarning("复苏未生效，界面未回到主界面");
+            }
+
             await Delay(4000, ct);
             // 血量肯定不满，直接去七天神像回血
             await TpStatueOfTheSeven(requireLoadingScreen: true, forceStatue: true);
@@ -3206,10 +3213,17 @@ public partial class PathExecutor
             if (!AutoEatRecoveryDecisions.ShouldRetryRoute(PathingConditionConfig.AutoEatCount)) return;
             throw new RetryException("回血完成后重试路线-1");
         }
-        else if (_fightRevivalPoint == null && Bv.ClickIfInReviveModal(region))
+        else if (_fightRevivalPoint == null && Bv.ClickIfInReviveModal(region, ct))
         {
-            await Bv.WaitForMainUi(ct); // 等待主界面加载完成
-            Logger.LogInformation("复苏完成-1");
+            if (await Bv.WaitForMainUi(ct))
+            {
+                Logger.LogInformation("复苏完成-1");
+            }
+            else
+            {
+                Logger.LogWarning("复苏未生效，界面未回到主界面");
+            }
+
             await Delay(4000, ct);
             // 联机模式：复苏后去七天神像，由后续 RetryException 处理 Reviving 上报
             await TpStatueOfTheSeven(requireLoadingScreen: true, forceStatue: true);

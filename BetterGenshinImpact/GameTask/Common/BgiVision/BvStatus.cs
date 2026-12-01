@@ -86,7 +86,8 @@ public static partial class Bv
     public static bool IsInMainUi(ImageRegion captureRa)
     {
         using var ra = captureRa.Find(ElementRecognition.Get("PaimonMenu", captureRa));
-        return ra.IsExist() && !IsInRevivePrompt(captureRa);
+        // 死亡界面派蒙图标仍在，IsInRevivePrompt 判不出，需要额外排除。
+        return ra.IsExist() && !IsInRevivePrompt(captureRa) && !IsInReviveModal(captureRa);
     }
 
     /// <summary>
@@ -299,21 +300,55 @@ public static partial class Bv
     /// </summary>
     /// <param name="region"></param>
     /// <returns></returns>
-    public static bool ClickIfInReviveModal(ImageRegion region)
+    public static bool ClickIfInReviveModal(ImageRegion region, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        using var button = FindReviveButton(region);
+        if (button == null)
+        {
+            return false;
+        }
+
+        ct.ThrowIfCancellationRequested();
+        button.Click();
+        return true;
+    }
+
+    /// <summary>是否停在死亡界面（底部「复苏」按钮），区别于切换角色时的复苏提示。</summary>
+    internal static bool IsInReviveModal(ImageRegion region)
+    {
+        using var button = FindReviveButton(region);
+        return button != null;
+    }
+
+    private static Region? FindReviveButton(ImageRegion region)
+    {
+        // 上游 #3960：死亡按钮位于底部中央，排除其上方的说明文字。
         var list = region.FindMulti(new RecognitionObject
         {
             RecognitionType = RecognitionTypes.Ocr,
-            RegionOfInterest = new Rect(0, region.Height / 4 * 3, region.Width, region.Height / 4)
+            RegionOfInterest = new Rect(
+                (int)(region.Width * 0.25),
+                (int)(region.Height * 0.88),
+                (int)(region.Width * 0.50),
+                (int)(region.Height * 0.10))
         });
-        using var r = list.FirstOrDefault(r => r.Text.Contains("复苏"));
-        if (r != null)
-        {
-            r.Click();
-            return true;
-        }
 
-        return false;
+        CultureInfo cultureInfo = new CultureInfo(TaskContext.Instance().Config.OtherConfig.GameCultureInfoName);
+        IStringLocalizer stringLocalizer = App.GetService<IStringLocalizer<BvResxHelper>>() ?? throw new Exception();
+        string revival = stringLocalizer.WithCultureGet(cultureInfo, "复苏");
+        return list.FirstOrDefault(r => IsReviveButtonText(r.Text, revival));
+    }
+
+    /// <summary>允许 OCR 回传空白或一个额外的手柄图标字符，但不匹配说明文字。</summary>
+    internal static bool IsReviveButtonText(string text, string revival)
+    {
+        static string Normalize(string s) => string.Concat(s.Where(c => !char.IsWhiteSpace(c)));
+
+        var normalized = Normalize(text);
+        var label = Normalize(revival);
+        return label.Length > 0
+               && (normalized == label || (normalized.Contains(label) && normalized.Length <= label.Length + 1));
     }
 
     /// <summary>

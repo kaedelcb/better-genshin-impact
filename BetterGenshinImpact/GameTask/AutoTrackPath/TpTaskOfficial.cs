@@ -1177,7 +1177,31 @@ public class TpTaskOfficial
             await Delay(500, ct);
             if (!await TryToOpenBigMapUi(mapName))
             {
-                throw new RetryException("打开大地图失败，请检查按键绑定中「打开地图」按键设置是否和原神游戏中一致！");
+                // 连续两次打不开：可能是月卡挡住界面，或角色仍停在死亡界面。
+                await _blessingOfTheWelkinMoonTask.Start(ct, ignoreTimeWindow: true);
+                ct.ThrowIfCancellationRequested();
+                using (var ra = CaptureToRectArea())
+                {
+                    if (Bv.ClickIfInReviveModal(ra, ct))
+                    {
+                        // 复苏会传送至最近的锚点，所在地图可能已变。
+                        s_lastSuccessfulTeleportMapName = null;
+
+                        if (await Bv.WaitForMainUi(ct))
+                        {
+                            Logger.LogInformation("复苏完成");
+                        }
+                        else
+                        {
+                            Logger.LogWarning("复苏未生效，界面未回到主界面");
+                        }
+                    }
+                }
+
+                if (!await TryToOpenBigMapUi(mapName))
+                {
+                    throw new RetryException("打开大地图失败，请检查按键绑定中「打开地图」按键设置是否和原神游戏中一致！");
+                }
             }
         }
     }

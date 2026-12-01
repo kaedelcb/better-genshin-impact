@@ -17,16 +17,19 @@ public class BlessingOfTheWelkinMoonTask
 {
     public string Name => "自动点击空月祝福";
 
-    public async Task Start(CancellationToken ct)
+    /// <param name="ignoreTimeWindow">连续开图失败时额外检测月卡，不受时间限制。</param>
+    public async Task Start(CancellationToken ct, bool ignoreTimeWindow = false)
     {
         try
         {
+            ct.ThrowIfCancellationRequested();
             var t = ServerTimeHelper.GetServerTimeNow().AddMinutes(5);
-            if (t.Hour == 4 && t.Minute < 10)
+            if (ignoreTimeWindow || (t.Hour == 4 && t.Minute < 10))
             {
                 using var ra = CaptureToRectArea();
                 if (Bv.IsInBlessingOfTheWelkinMoon(ra) || ra.Find(ElementRecognition.Get("Primogem", ra)).IsExist())
                 {
+                    ct.ThrowIfCancellationRequested();
                     Logger.LogInformation("检测到空月祝福界面，自动点击");
                     GameCaptureRegion.GameRegion1080PPosMove(100, 100);
                     for (int i = 0, j = 0; i < 20 && j < 3; ++i)
@@ -34,8 +37,10 @@ public class BlessingOfTheWelkinMoonTask
                         if (j == 0)
                         {
                             // 双击快速跳过
+                            ct.ThrowIfCancellationRequested();
                             GameCaptureRegion.GameRegion1080PPosClick(100, 100);
                             await Task.Delay(100, ct);
+                            ct.ThrowIfCancellationRequested();
                             GameCaptureRegion.GameRegion1080PPosClick(100, 100);
                         }
                         await Delay(500, ct);
@@ -59,6 +64,10 @@ public class BlessingOfTheWelkinMoonTask
                     Logger.LogInformation("空月祝福处理完毕");
                 }
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception e)
         {
