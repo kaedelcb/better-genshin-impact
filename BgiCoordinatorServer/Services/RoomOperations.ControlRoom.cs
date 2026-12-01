@@ -525,6 +525,14 @@ public sealed partial class RoomOperations
         }
     }
 
+    // A receipt proves registration only, even after consumption or an AllReady rejection.
+    internal bool HasOnlineReceipt(GatewayHandlerContext ctx, string roomCode, int generation)
+    {
+        lock (_batchGate)
+            return _roomManager.GetControlRoomGroup(ctx.ConnectionId) == $"CTRL_{roomCode}"
+                && _roomManager.HasOnlineReceipt($"CTRL_{roomCode}", ctx.ConnectionId, generation);
+    }
+
     /// <summary>只有当前就绪连接的成员可登记/撤回上线边沿；ack 不是受理凭据。</summary>
     public async Task<ControlRoomResult> ReportOnlineEventAsync(GatewayHandlerContext ctx, int generation,
         bool isOnlineReady, string roomCode = "")

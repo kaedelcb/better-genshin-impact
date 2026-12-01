@@ -126,6 +126,24 @@ public sealed partial class FourMemberFinishEntryTests
             await WaitAsync(() => vm.RoomSwitchStatus.Contains("找不到唯一的目标房间"), Diagnostics);
             Assert.False(await Offer("return", "switch", source.Name));
             Assert.Equal(target.RoomCode, vm.RoomCode);
+
+            // The online registration predates F11. A later teammate can form the server batch,
+            // but its matching generation must not authorize this BGI to run after the stop.
+            await using var teammate = new SignalRClient();
+            var peerUid = target.TeamUids.Single(uid => uid != self);
+            await teammate.ConnectAsync(server.Url, target.RoomCode, target.Password, peerUid, peerUid,
+                target.TeamUids, clientInstanceId: peerUid, bypassSystemProxy: true);
+            foreach (var (member, uid) in new[] { (CurrentClient(vm), self), (teammate, peerUid) })
+                await member.ReportControlStatusAsync(new ControlStatus { PlayerUid = uid, BgiStatus = "running",
+                    BgiVersion = CoordinatorEntryServerData.BgiVersion, ExpectedHoeingPlayers = 2,
+                    OnlineHoeingGroupNames = ["目标绑定"], OnlineHoeingGroupTypes = ["group"] });
+            Assert.True(await teammate.ReportRoomChainOnlineAsync(1, CancellationToken.None));
+            using var rejectedBy = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            CoordinatedBatchSnapshot? rejected;
+            while ((rejected = await teammate.GetCurrentCoordinatedBatchAsync(rejectedBy.Token))?.Phase != "aborted")
+                await Task.Delay(100, rejectedBy.Token);
+            Assert.Contains("原切房上线的连接或停止授权已变化", rejected.Reason);
+            Assert.Equal(1, pipe.CountOf("ext.task.start"));
         }
         finally
         {

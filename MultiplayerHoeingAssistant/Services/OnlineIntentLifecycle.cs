@@ -37,6 +37,13 @@ public sealed class OnlineIntentLifecycle
 {
     /// <summary>Only the currently armed/executing orchestration intent, never a historical generation lookup.</summary>
     internal sealed record OrchestrationOrigin(string IntentId, int Generation, string ControlContext);
+    internal sealed record RoomChainOrigin(string RoomIdentity, BgiEpoch Epoch, long StopVersion,
+        Func<CancellationToken, Task> Verify, CancellationToken Lifetime);
+    private RoomChainOrigin? _roomChainOrigin;
+    internal RoomChainOrigin? GetRoomChainOrigin(int generation)
+    {
+        lock (_gate) return _armedIntentGeneration == generation ? _roomChainOrigin : null;
+    }
     private OrchestrationOrigin? _orchestrationOrigin;
     internal OrchestrationOrigin? CurrentOrchestrationOrigin
     {
@@ -230,6 +237,7 @@ public sealed class OnlineIntentLifecycle
                     // 意图被接受：置 Armed（命令模式）并清零 AllReady 执行守卫的旧轮次残留，
                     // 避免历史高 gen 压住本轮（守卫只应防同一轮重复执行，不应跨轮压制新轮）
                     transitionLog = TransitionLocked(OnlineIntentState.Armed, $"边沿上线意图 generation={gen}");
+                    _roomChainOrigin = null;
                     _armedIntentGeneration = gen;
                     _orchestrationOrigin = orchestrationIntentId is { Length: > 0 } && orchestrationContext is { Length: > 0 }
                         ? new(orchestrationIntentId, gen, orchestrationContext) : null;
@@ -253,7 +261,7 @@ public sealed class OnlineIntentLifecycle
     /// </summary>
     public int RaiseLocalIntent(string mode) => RaiseLocalIntent(mode, null, null);
 
-    internal int RaiseLocalIntent(string mode, string? orchestrationIntentId, string? orchestrationContext, bool onlyIfIdle = false)
+    internal int RaiseLocalIntent(string mode, string? orchestrationIntentId, string? orchestrationContext, bool onlyIfIdle = false, RoomChainOrigin? roomChain = null)
     {
         string? transitionLog;
         int gen;
@@ -262,6 +270,7 @@ public sealed class OnlineIntentLifecycle
             if (onlyIfIdle && (_state != OnlineIntentState.Idle || _activeCoordinatedBatchId is not null)) return 0;
             if (_activeCoordinatedBatchId is not null) return _localOnlineGeneration;
             gen = ++_localOnlineGeneration;
+            _roomChainOrigin = roomChain;
             _armedIntentGeneration = gen;
             _orchestrationOrigin = orchestrationIntentId is { Length: > 0 } && orchestrationContext is { Length: > 0 }
                 ? new(orchestrationIntentId, gen, orchestrationContext) : null;
@@ -279,16 +288,20 @@ public sealed class OnlineIntentLifecycle
 
     public bool TryBeginCoordinatedBatch(string batchId, int generation, bool manual, int? intentGeneration, bool resuming = false,
         string? expectedOrchestrationIntentId = null, string? expectedOrchestrationContext = null)
+        => TryBeginCoordinatedBatch(null, batchId, generation, manual, intentGeneration, resuming, expectedOrchestrationIntentId, expectedOrchestrationContext);
+
+    internal bool TryBeginCoordinatedBatch(RoomChainOrigin? roomChain, string batchId, int generation, bool manual,
+        int? intentGeneration, bool resuming, string? expectedOrchestrationIntentId, string? expectedOrchestrationContext)
     {
         string? log;
         lock (_gate)
         {
             if (_activeCoordinatedBatchId is not null) return _activeCoordinatedBatchId == batchId;
             if (!manual && !resuming && (_state != OnlineIntentState.Armed || intentGeneration != _armedIntentGeneration
-                || _orchestrationOrigin?.IntentId != expectedOrchestrationIntentId
+                || !ReferenceEquals(roomChain, _roomChainOrigin) || _orchestrationOrigin?.IntentId != expectedOrchestrationIntentId
                 || _orchestrationOrigin?.ControlContext != expectedOrchestrationContext)) return false;
             _activeCoordinatedBatchId = batchId;
-            if (manual || resuming) _orchestrationOrigin = null;
+            if (manual || resuming) { _orchestrationOrigin = null; _roomChainOrigin = null; }
             _pendingOnlineReportGen = 0;
             log = TransitionLocked(OnlineIntentState.Executing, $"联机批次已受理 {batchId}（{(manual ? "一键" : "上线")}）");
         }
@@ -393,7 +406,7 @@ public sealed class OnlineIntentLifecycle
         => RevokeArmedIntent(expiredGeneration, $"服务端上线意图超时过期 generation={expiredGeneration}");
 
     /// <summary>仅撤销指定的尚未开批上线意图，不影响其他独立意图或已成立的批次。</summary>
-    internal bool RevokeArmedIntent(int generation, string reason, string? expectedOrchestrationId = null)
+    internal bool RevokeArmedIntent(int generation, string reason, string? expectedOrchestrationId = null, RoomChainOrigin? expectedRoomChain = null)
     {
         string? transitionLog = null;
         bool changed = false;
@@ -402,6 +415,7 @@ public sealed class OnlineIntentLifecycle
             if (generation > 0
                 && _state == OnlineIntentState.Armed
                 && _armedIntentGeneration == generation
+                && (expectedRoomChain is null || ReferenceEquals(expectedRoomChain, _roomChainOrigin))
                 && (expectedOrchestrationId is null || _orchestrationOrigin?.IntentId == expectedOrchestrationId))
             {
                 transitionLog = TransitionLocked(OnlineIntentState.Idle, reason);
@@ -544,7 +558,7 @@ public sealed class OnlineIntentLifecycle
     /// <summary>锁内状态跃迁：Idle 时顺带复位模式为 none；返回待打日志（锁外触发）。</summary>
     private string? TransitionLocked(OnlineIntentState next, string reason)
     {
-        if (next == OnlineIntentState.Idle) _orchestrationOrigin = null;
+        if (next == OnlineIntentState.Idle) { _orchestrationOrigin = null; _roomChainOrigin = null; }
         if (_state == next) return null;
         var message = $"[上线意图] {_state} → {next}（{reason}）";
         _state = next;

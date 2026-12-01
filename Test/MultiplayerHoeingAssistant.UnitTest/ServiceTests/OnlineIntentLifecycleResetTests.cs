@@ -93,6 +93,26 @@ public sealed class OnlineIntentLifecycleResetTests
     }
 
     [Fact]
+    public void LateRoomReceiptCannotAdoptOrClearAReusedGenerationOrAnExecutingBatch()
+    {
+        var life = new OnlineIntentLifecycle(_ => { });
+        var chain = new OnlineIntentLifecycle.RoomChainOrigin("target-session", new() { ProcessId = 1, StartTicksUtc = 2 },
+            3, _ => Task.CompletedTask, CancellationToken.None);
+        var gen = life.RaiseLocalIntent("command", null, null, roomChain: chain);
+        Assert.False(life.TryBeginCoordinatedBatch("ordinary", 1, false, gen));
+        Assert.True(life.TryBeginCoordinatedBatch(chain, "target", 2, false, gen, false, null, null));
+        Assert.False(life.RevokeArmedIntent(gen, "late timeout", expectedRoomChain: chain));
+        Assert.Equal(OnlineIntentState.Executing, life.State);
+        life.FinishCoordinatedBatch("target", "done");
+        life.ChangeAssistantRoom(false);
+        Assert.Equal(OnlineEdgeResult.Accepted, life.ApplyEdge(gen, DateTime.UtcNow, out var reused));
+        Assert.Null(life.GetRoomChainOrigin(reused));
+        Assert.False(life.RevokeArmedIntent(reused, "old room", expectedRoomChain: chain));
+        Assert.False(life.TryBeginCoordinatedBatch(chain, "wrong", 3, false, reused, false, null, null));
+        Assert.True(life.TryBeginCoordinatedBatch("current", 3, false, reused));
+    }
+
+    [Fact]
     public void ServerOnlineExpiryDoesNotInterruptExecutingBatch()
     {
         var lifecycle = new OnlineIntentLifecycle(_ => { });

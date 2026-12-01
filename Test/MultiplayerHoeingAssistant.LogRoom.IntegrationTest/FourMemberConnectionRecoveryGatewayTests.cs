@@ -692,6 +692,81 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
     }
 
     [Fact]
+    public async Task LostRoomOnlineRepliesAreReadBackWithoutResendingOrOpeningAnotherBatch()
+    {
+        var loss = new OnlineReplyLoss();
+        await using var server = await Server.StartAsync(filter: loss);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = budget.Token;
+        string[] uids = ["111111111", "222222222", "333333333", "444444444"];
+        var room = "RECEIPT-" + Guid.NewGuid().ToString("N")[..8];
+        await using var a = new SignalRClient(); await using var b = new SignalRClient();
+        await using var c = new SignalRClient(); await using var d = new SignalRClient();
+        SignalRClient[] clients = [a, b, c, d];
+        var report = typeof(SignalRClient).GetMethod("ReportRoomChainOnlineAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        for (var i = 0; i < clients.Length; i++)
+        {
+            await clients[i].ConnectAsync(server.Url, room, "fixture-only", uids[i], uids[i], uids.ToList(),
+                clientInstanceId: uids[i], bypassSystemProxy: true, cancellationToken: ct);
+            await clients[i].ReportControlStatusAsync(new ControlStatus { PlayerUid = uids[i], BgiStatus = "running",
+                ExpectedHoeingPlayers = 4, OnlineHoeingGroupNames = ["目标绑定"], OnlineHoeingGroupTypes = ["group"] });
+            Assert.True(await (Task<bool>)report.Invoke(clients[i], [i + 1, ct])!);
+            if (i < 3) Assert.Null(await a.GetCurrentCoordinatedBatchAsync(ct));
+        }
+        var batch = Assert.IsType<MultiplayerHoeingAssistant.Services.CoordinatedBatchSnapshot>(await d.GetCurrentCoordinatedBatchAsync(ct));
+        Assert.Equal("online", batch.Source);
+        Assert.Equal(4, batch.IntentGenerations[uids[3]]);
+        Assert.Equal("registering", batch.Phase);
+        Assert.Equal(4, loss.Writes);
+        Assert.Equal(2, loss.Lookups);
+        foreach (var client in clients) Assert.Equal(batch.BatchId, (await client.GetCurrentCoordinatedBatchAsync(ct))!.BatchId);
+    }
+
+    [Fact]
+    public async Task LostRoomOnlineReplies_MissingReceiptDoesNotRegisterOrStartAnything()
+    {
+        var loss = new OnlineReplyLoss { FailBeforeRegistering = true };
+        await using var server = await Server.StartAsync(filter: loss);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var client = new SignalRClient();
+        const string uid = "111111111", room = "NO-RECEIPT";
+        await client.ConnectAsync(server.Url, room, "fixture-only", uid, uid, [uid], clientInstanceId: uid,
+            bypassSystemProxy: true, cancellationToken: budget.Token);
+        var report = typeof(SignalRClient).GetMethod("ReportRoomChainOnlineAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await Assert.ThrowsAnyAsync<IOException>(() => (Task<bool>)report.Invoke(client, [7, budget.Token])!);
+        Assert.Equal(1, loss.Writes);
+        Assert.Equal(1, loss.Lookups);
+        Assert.False(server.Manager.GetControlRoomPlayers("CTRL_" + room).Single(p => p.PlayerUid == uid).OnlineReady);
+        Assert.Null(await client.GetCurrentCoordinatedBatchAsync(budget.Token));
+    }
+
+    private sealed class OnlineReplyLoss : IHubFilter
+    {
+        public bool FailBeforeRegistering { get; init; }
+        public int Writes, Lookups;
+        public async ValueTask<object?> InvokeMethodAsync(HubInvocationContext context, Func<HubInvocationContext, ValueTask<object?>> next)
+        {
+            if (FailBeforeRegistering && context.HubMethodArguments.FirstOrDefault() is Envelope { Name: "control.reportOnlineEvent" })
+            {
+                Interlocked.Increment(ref Writes);
+                throw new HubException("fixture: original registration did not arrive");
+            }
+            var result = await next(context);
+            if (context.HubMethodArguments.FirstOrDefault() is Envelope e)
+            {
+                if (e.Name == "control.onlineReceipt") Interlocked.Increment(ref Lookups);
+                if (e.Name == "control.reportOnlineEvent" && Interlocked.Increment(ref Writes) is 1 or 4)
+                {
+                    // First registration is still waiting; the fourth was already consumed to form the batch.
+                    if (e.Payload?["generation"]?.GetValue<int>() == 4) await Task.Delay(TimeSpan.FromSeconds(9));
+                    else throw new HubException("fixture: reply lost after registration");
+                }
+            }
+            return result;
+        }
+    }
+
+    [Fact]
     public async Task ControlRoomSwitchConfirmsBusinessResultsAndReturnsToOriginalRoom()
     {
         await using var server = await Server.StartAsync();
@@ -1268,7 +1343,7 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
                 .Invoke(monitor, [utcNow])!;
         }
 
-        public static async Task<Server> StartAsync(string? staticWebRoot = null)
+        public static async Task<Server> StartAsync(string? staticWebRoot = null, IHubFilter? filter = null)
         {
             Assert.True(AssistantDataDirectory.IsExplicit, "必须使用隔离 NEXUSBGI_DATA_ROOT。");
             var root = Path.Combine(AssistantDataDirectory.Root, "four-member-recovery-" + Guid.NewGuid().ToString("N"));
@@ -1293,6 +1368,7 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
             }
             builder.Services.AddSignalR(options =>
             {
+                if (filter is not null) options.AddFilter(filter);
                 if (trace is not null)
                 {
                     options.AddFilter<BrowserGatewayTrace>();

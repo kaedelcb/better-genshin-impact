@@ -161,9 +161,18 @@ public sealed partial class GatewayDispatcher
             return new { ack = true };
         };
 
+        _queries[GatewayProtocol.Names.ControlOnlineReceipt] = (env, ctx) => Task.FromResult<object?>(new
+        {
+            accepted = _ops.HasOnlineReceipt(ctx, GetString(env, "roomCode"), GetInt(env, "generation"))
+        });
+
         _commands[GatewayProtocol.Names.ControlReportOnlineEvent] = async (env, ctx) =>
-            await _ops.ReportOnlineEventAsync(ctx, GetInt(env, "generation"),
+        {
+            if (env.Payload?.ContainsKey("expectedConnectionId") == true && GetString(env, "expectedConnectionId") != ctx.ConnectionId)
+                return new Models.ControlRoomResult(false, "原上线连接已变化");
+            return await _ops.ReportOnlineEventAsync(ctx, GetInt(env, "generation"),
                 GetBool(env, "isOnlineReady"), GetString(env, "roomCode", env.RoomCode ?? ""));
+        };
 
         _commands[GatewayProtocol.Names.ControlClearOnlineHistory] = async (env, ctx) =>
         {

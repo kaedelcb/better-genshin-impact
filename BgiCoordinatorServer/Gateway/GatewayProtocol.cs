@@ -181,6 +181,7 @@ public static class GatewayProtocol
         public const string ControlBatchReset = "control.batch.reset";
         public const string ControlBatchResetCleaned = "control.batch.resetCleaned";
         public const string ControlReportOnlineEvent = "control.reportOnlineEvent";
+        public const string ControlOnlineReceipt = "control.onlineReceipt";
         public const string ControlClearOnlineHistory = "control.clearOnlineHistory";
 
         /// <summary>

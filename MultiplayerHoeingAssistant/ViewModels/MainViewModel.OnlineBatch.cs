@@ -499,10 +499,22 @@ public partial class MainViewModel
         lock (_batchGate) verifyRoomOrchestrationOnline = _activeBatch is null && recovered is null
             && start.Source != "manual" && controlContext == CurrentControlContext()
             && start.Generation > ReadCoordinatedResetFence() && !start.CleanupComplete;
+        OnlineIntentLifecycle.RoomChainOrigin? incomingRoomChain = null;
         OnlineIntentLifecycle.OrchestrationOrigin? incomingOrigin = null;
         RoomOrchestrationExecutionRecord? incomingAuthority = null;
         if (verifyRoomOrchestrationOnline && start.IntentGenerations.TryGetValue(uid, out var onlineGeneration))
         {
+            // A lost registration reply does not grant fresh authority after F11 or a BGI/room change.
+            incomingRoomChain = _intentLifecycle.GetRoomChainOrigin(onlineGeneration);
+            if (incomingRoomChain is { } fence && !await VerifyRoomChainOnlineFenceAsync(onlineGeneration, fence))
+            {
+                if (controlContext == CurrentControlContext())
+                {
+                    _intentLifecycle.RevokeArmedIntent(onlineGeneration, "原切房上线停止授权已变化", expectedRoomChain: fence);
+                    await RejectCoordinatedStartAsync(start, uid, "原切房上线的连接或停止授权已变化");
+                }
+                return;
+            }
             incomingOrigin = GetRoomOrchestrationOnlineOrigin(onlineGeneration);
             if (incomingOrigin is not null)
             {
@@ -555,6 +567,12 @@ public partial class MainViewModel
                         : OnlineHoeingBatch.Restore(recovered);
                     if (recovered is null && incomingAuthority is not null)
                         candidate.FreezeIncomingRoomOrchestrationAuthority(incomingAuthority.IntentId, incomingAuthority.Epoch, incomingAuthority.StopVersion);
+                    if (recovered is null && incomingRoomChain is not null)
+                    {
+                        // Carry the original stop version through takeover; a later F11 is never a fresh baseline.
+                        candidate.ExecutionEpoch = incomingRoomChain.Epoch;
+                        candidate.StateContinuationStopVersion = incomingRoomChain.StopVersion;
+                    }
                     candidate.FreezeControlContext(CurrentControlContext());
                     candidate.PersistRecovery = () =>
                     {
@@ -593,7 +611,7 @@ public partial class MainViewModel
         RegisterRoomOrchestrationBatch(batch);
         var expectedIntent = start.IntentGenerations.TryGetValue(uid, out var ownIntent) ? (int?)ownIntent : null;
         if (!batch.RestoredFromRecovery && batch.IsCancellationRequested
-            || !_intentLifecycle.TryBeginCoordinatedBatch(start.BatchId,
+            || !_intentLifecycle.TryBeginCoordinatedBatch(incomingRoomChain, start.BatchId,
                 start.Generation, start.Source == "manual", expectedIntent, resuming: batch.RestoredFromRecovery,
                 expectedOrchestrationIntentId: incomingOrigin?.IntentId, expectedOrchestrationContext: incomingOrigin?.ControlContext))
         {

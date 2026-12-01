@@ -546,6 +546,41 @@ public sealed class ControlRoomSwitchTests
         Assert.NotEqual(batch.BatchId, (await h.Ops.BeginManualCoordinatedBatchAsync(target, "next", ["leaving"], null)).BatchId);
     }
 
+    [Fact]
+    public async Task OnlineReceiptIsReadOnlyAndBoundToOriginalRoomConnectionAndGeneration()
+    {
+        var h = new GatewayTestHarness();
+        var source = await Connect(h); var peer = await Connect(h); var replacement = await Connect(h);
+        var room = (await Create(h, source, "source", ["source", "peer"])).RoomCode;
+        foreach (var (ctx, uid) in new[] { (source, "source"), (peer, "peer") })
+        {
+            Assert.True((await Join(h, ctx, room, uid)).Success);
+            Assert.True((await Ready(h, ctx, Status(room, uid))).Success);
+        }
+        async Task<bool> Receipt(GatewayHandlerContext ctx, string code, int generation) =>
+            (await Query(h, ctx, "control.onlineReceipt", new { roomCode = code, generation })).Payload!["accepted"]!.GetValue<bool>();
+        Assert.False(await Receipt(source, room, 7));
+        Assert.True((await Online(h, source, room, 7)).Success);
+        Assert.True(await Receipt(source, room, 7));
+        Assert.False(await Receipt(peer, room, 7));
+        Assert.False(await Receipt(source, "OTHER", 7));
+        Assert.False(await Receipt(source, room, 8));
+        Assert.True((await Online(h, source, room, 7, isOnlineReady: false)).Success);
+        Assert.True(await Receipt(source, room, 7)); // Receipt survives withdrawal, but lookup must not re-arm it.
+        Assert.False(h.RoomManager.GetControlRoomPlayers("CTRL_" + room).Single(p => p.PlayerUid == "source").OnlineReady);
+        Assert.True((await Leave(h, source, room)).Success);
+        Assert.False(await Receipt(source, room, 7));
+        Assert.True((await Join(h, replacement, room, "source")).Success);
+        Assert.True((await Ready(h, replacement, Status(room, "source"))).Success);
+        Assert.False(await Receipt(replacement, room, 7));
+        Assert.True((await Online(h, replacement, room, 7)).Success);
+        var staleWithdraw = await Command(h, replacement, "control.reportOnlineEvent", new
+            { roomCode = room, generation = 7, isOnlineReady = false, expectedConnectionId = source.ConnectionId });
+        Assert.False(Payload<ControlRoomResult>(staleWithdraw).Success);
+        Assert.True(h.RoomManager.GetControlRoomPlayers("CTRL_" + room).Single(p => p.PlayerUid == "source").OnlineReady);
+        Assert.Null(h.Ops.CurrentCoordinatedBatch(replacement));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

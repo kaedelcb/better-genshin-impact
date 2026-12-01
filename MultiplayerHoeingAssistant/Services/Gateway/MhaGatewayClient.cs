@@ -43,6 +43,7 @@ public sealed class MhaGatewayClient : IAsyncDisposable
     public string[] ServerCapabilities { get; private set; } = [];
 
     public bool IsConnected => _connection?.State == HubConnectionState.Connected;
+    internal string? ConnectionId => _connection?.ConnectionId;
 
     /// <summary>底层连接状态（只读，诊断日志用；连接未建立/已释放时为 null）。</summary>
     public HubConnectionState? ConnectionState => _connection?.State;

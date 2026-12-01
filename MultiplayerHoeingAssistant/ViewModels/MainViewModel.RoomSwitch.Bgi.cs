@@ -256,7 +256,8 @@ public partial class MainViewModel
                     {
                         if (roomIdentity is null || !IsAssistantRoomIdentityCurrent(roomIdentity))
                             throw new InvalidOperationException("前序目标房间已变化，未提交上线");
-                        if (!await ReportAssistantRoomChainOnlineAsync(roomIdentity, ct => Verify(signal.StopVersion, ct), token))
+                        if (bgiEpoch is null || !await ReportAssistantRoomChainOnlineAsync(new(roomIdentity, bgiEpoch, signal.StopVersion,
+                            ct => Verify(signal.StopVersion, ct), token), token))
                             throw new InvalidOperationException("目标房间未受理上线");
                     }
                 }
@@ -271,34 +272,56 @@ public partial class MainViewModel
         }
     }
 
-    private async Task<bool> ReportAssistantRoomChainOnlineAsync(string identity, Func<CancellationToken, Task> verifySource, CancellationToken ct)
+    private async Task<bool> VerifyRoomChainOnlineFenceAsync(int generation, OnlineIntentLifecycle.RoomChainOrigin fence)
+    {
+        if (fence.Lifetime.IsCancellationRequested || !IsAssistantRoomIdentityCurrent(fence.RoomIdentity)) return false;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(fence.Lifetime);
+        budget.CancelAfter(TimeSpan.FromSeconds(4));
+        try
+        {
+            await fence.Verify(budget.Token);
+            return !budget.IsCancellationRequested && IsAssistantRoomIdentityCurrent(fence.RoomIdentity)
+                && ReferenceEquals(fence, _intentLifecycle.GetRoomChainOrigin(generation));
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or System.IO.IOException or InvalidOperationException or JsonException)
+        { return false; }
+    }
+
+    private async Task<bool> ReportAssistantRoomChainOnlineAsync(OnlineIntentLifecycle.RoomChainOrigin fence, CancellationToken ct)
     {
         if (!await _assistantRoomSwitchGate.WaitAsync(0, ct)) return false;
         try
         {
-            await verifySource(ct);
-            if (!IsAssistantRoomIdentityCurrent(identity) || _signalRClient is not { } client || AssistantRoomHasBatch()) return false;
+            await fence.Verify(ct);
+            if (!IsAssistantRoomIdentityCurrent(fence.RoomIdentity) || _signalRClient is not { } client || AssistantRoomHasBatch()) return false;
             if (!TryEnterConfigTransferOperation("online", out var transfer)) return false;
             using var configTransfer = transfer;
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            budget.CancelAfter(TimeSpan.FromSeconds(12));
-            var generation = _intentLifecycle.RaiseLocalIntent("command");
+            var generation = _intentLifecycle.RaiseLocalIntent("command", null, null, roomChain: fence);
+            if (!ReferenceEquals(_intentLifecycle.GetRoomChainOrigin(generation), fence)) return false;
             try
             {
-                if (!await client.ReportRoomChainOnlineAsync(generation, budget.Token))
+                if (!await client.ReportRoomChainOnlineAsync(generation, ct))
                 {
-                    _intentLifecycle.OnResetCleared();
+                    _intentLifecycle.RevokeArmedIntent(generation, "目标房间拒绝本代上线", expectedRoomChain: fence);
                     return false;
                 }
-                if (!IsAssistantRoomIdentityCurrent(identity))
-                    throw new ControlChannelUnavailableException("上线后原房间会话已变化");
+                if (!await VerifyRoomChainOnlineFenceAsync(generation, fence))
+                    throw new OperationCanceledException("原房间、BGI 会话或停止授权已变化", ct);
                 // Deliberately do not arm reconnect replay for a chain which has lost its source.
                 AddLog("已确认在房间 " + client.CurrentRoomCode + " 上线，等待本轮联机");
                 return true;
             }
             catch
             {
-                _intentLifecycle.OnResetCleared();
+                // Never clear a newer generation or a batch that already accepted this one.
+                if (_intentLifecycle.RevokeArmedIntent(generation, "本代切房上线回执或授权未确认", expectedRoomChain: fence)
+                    && IsAssistantRoomIdentityCurrent(fence.RoomIdentity) && ReferenceEquals(client, _signalRClient))
+                {
+                    // Withdraw only this connection's original generation, never a new generation or room.
+                    using var withdraw = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                    try { await client.WithdrawRoomChainOnlineAsync(fence.RoomIdentity, generation, withdraw.Token); }
+                    catch (Exception ex) { AddLog("原房间上线撤回未确认：" + ex.Message); }
+                }
                 throw;
             }
         }

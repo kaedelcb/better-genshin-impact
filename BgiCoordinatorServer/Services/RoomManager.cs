@@ -1962,6 +1962,15 @@ public partial class RoomManager
     public void ReportOnlineEvent(string group, string connectionId, int generation) =>
         AcceptOnlineEvent(group, connectionId, generation, isOnlineReady: true, ControlUtcNow);
 
+    internal bool HasOnlineReceipt(string group, string connectionId, int generation)
+    {
+        if (generation <= 0 || !_controlRooms.TryGetValue(group, out var players)) return false;
+        lock (players)
+            return _controlRoomConnections.TryGetValue((group, connectionId), out var identity)
+                && identity.Player.Online && identity.Player.ConnectionId == connectionId
+                && players.Contains(identity.Player) && identity.AcceptedOnlineGenerations.Contains(generation);
+    }
+
     // 调用方持有批次准入锁；只有当前连接实际受理过的代序号能返回幂等成功。
     internal (bool Accepted, bool Changed) AcceptOnlineEvent(string group, string connectionId, int generation,
         bool isOnlineReady, DateTime now)

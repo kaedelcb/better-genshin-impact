@@ -959,16 +959,61 @@ public class SignalRClient : IAsyncDisposable
         }
     }
 
+    internal async Task WithdrawRoomChainOnlineAsync(string originalContext, int generation, CancellationToken ct)
+    {
+        var gateway = _gateway;
+        var connectionId = gateway?.ConnectionId;
+        if (gateway is null || connectionId is null || !IsControlRoomReady || originalContext != DesktopControlContext) return;
+        var reply = await gateway.InvokeCommandAsync(GatewayProtocol.Names.ControlReportOnlineEvent,
+            new { roomCode = _roomCode, generation, isOnlineReady = false, expectedConnectionId = connectionId }, ct: ct);
+        if (originalContext != DesktopControlContext || reply.Payload?["success"]?.GetValue<bool>() != true)
+            throw new ControlChannelUnavailableException("未确认原房间本代上线撤回");
+    }
+
     internal async Task<bool> ReportRoomChainOnlineAsync(int generation, CancellationToken ct)
     {
         var gateway = _gateway;
         if (gateway is null || !IsControlRoomReady || _awaitingRoomSwitchCommit)
             throw new ControlChannelUnavailableException("目标房间尚未就绪");
-        var reply = await gateway.InvokeCommandAsync(GatewayProtocol.Names.ControlReportOnlineEvent,
-            new { roomCode = _roomCode, generation, isOnlineReady = true }, ct: ct);
-        if (reply.Payload?["success"] is not { } accepted)
-            throw new ControlChannelUnavailableException("目标房间上线业务结果未确认");
-        return accepted.GetValue<bool>();
+        var epoch = DesktopControlEpoch;
+        var room = _roomCode;
+        var connectionId = gateway.ConnectionId ?? throw new ControlChannelUnavailableException("目标房间连接身份未知");
+        void RequireOriginalConnection()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(gateway, _gateway) || connectionId != gateway.ConnectionId || epoch != DesktopControlEpoch || _roomCode != room
+                || !IsControlRoomReady || _awaitingRoomSwitchCommit)
+                throw new ControlChannelUnavailableException("原目标房间连接已变化，不能核对上线登记");
+        }
+
+        using var send = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        send.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            var reply = await gateway.InvokeCommandAsync(GatewayProtocol.Names.ControlReportOnlineEvent,
+                new { roomCode = room, generation, isOnlineReady = true, expectedConnectionId = connectionId }, ct: send.Token);
+            RequireOriginalConnection();
+            if (reply.Payload?["success"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<bool>(out var accepted))
+                return accepted;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is (TimeoutException or OperationCanceledException
+            or System.IO.IOException or System.Net.Http.HttpRequestException or System.Net.WebSockets.WebSocketException
+            or InvalidOperationException or Microsoft.AspNetCore.SignalR.HubException))
+        {
+            // The write may have succeeded. Never resend: the following query cannot create a new intent.
+        }
+        RequireOriginalConnection();
+        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lookup.CancelAfter(TimeSpan.FromSeconds(4));
+        var receipt = await gateway.QueryAsync(GatewayProtocol.Names.ControlOnlineReceipt,
+            new { roomCode = room, generation }, ct: lookup.Token);
+        RequireOriginalConnection();
+        if (receipt.Payload?["accepted"] is System.Text.Json.Nodes.JsonValue proof && proof.TryGetValue<bool>(out var recorded) && recorded)
+        {
+            OnLog?.Invoke($"已按原连接核对房间 {room} 的上线登记（generation={generation}），未重复发送");
+            return true;
+        }
+        throw new ControlChannelUnavailableException("未查到原连接本代上线登记回执，未重发上线命令");
     }
 
     /// <summary>清除指定成员的 OnlineHistory（已联机记录），由本人或房主调用。</summary>
