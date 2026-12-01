@@ -10,6 +10,81 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 public sealed partial class FourMemberFinishEntryTests
 {
     [Fact]
+    public Task CleanRoomSwitchLetsFourthMemberStartInTargetWhileSourcePeerIsCleaning() => RunInIsolatedApplicationAsync(async () =>
+    {
+        await using var server = await IsolatedCoordinator.StartAsync("clean-switch-four-online");
+        string[] targetRoster = ["100000051", "100000052", "100000053", "100000054"];
+        string[] sourceRoster = [targetRoster[3], "100000055"];
+        var source = AssistConfig.GenerateLegacyRoomCode(sourceRoster.ToList());
+        var target = AssistConfig.GenerateLegacyRoomCode(targetRoster.ToList());
+        await using var moving = new SignalRClient();
+        await using var staying = new SignalRClient();
+        await using var first = new SignalRClient();
+        await using var second = new SignalRClient();
+        await using var third = new SignalRClient();
+        await using var fourth = new SignalRClient();
+        SignalRClient[] clients = [first, second, third, fourth];
+        async Task Join(SignalRClient client, string room, string uid, string[] roster)
+        {
+            var binding = room == source ? "原房锄地" : "目标房锄地";
+            var status = new ControlStatus
+            {
+                PlayerUid = uid, PlayerName = uid, BgiStatus = "running", BgiVersion = CoordinatorEntryServerData.BgiVersion,
+                ConfigGroups = [binding], OnlineHoeingGroupNames = [binding], OnlineHoeingGroupTypes = ["group"],
+                ExpectedHoeingPlayers = roster.Length,
+            };
+            if (client == fourth) client.PrepareRoomSwitch();
+            await client.ConnectAsync(server.Url, room, "fixture-password", uid, uid, roster.ToList(),
+                clientInstanceId: uid, bypassSystemProxy: true);
+            if (client == fourth)
+            {
+                await client.ConfirmRoomSwitchAsync(status, CancellationToken.None);
+                client.CompleteRoomSwitch();
+            }
+            else await client.ReportControlStatusAsync(status);
+        }
+        await Join(moving, source, sourceRoster[0], sourceRoster);
+        await Join(staying, source, sourceRoster[1], sourceRoster);
+        var old = await moving.BeginCoordinatedBatchAsync("prior", sourceRoster, DateTimeOffset.UtcNow.AddMinutes(1));
+        Task<CoordinatedBatchSnapshot> Report(SignalRClient client, string stage, string result = "") =>
+            client.UpdateCoordinatedBatchAsync(old.Generation, client == moving ? "moving" : "staying", old.BatchId,
+                "group", 0, 0, result, CancellationToken.None, stage);
+        foreach (var stage in new[] { "registered", "prepared", "takeoverConfirmed" })
+        {
+            await Report(moving, stage);
+            await Report(staying, stage);
+        }
+        await Report(moving, "takeoverConfirmed", "succeeded");
+        await Report(staying, "takeoverConfirmed", "succeeded");
+        Assert.True((await moving.LeaveControlRoomForSwitchAsync(false, CancellationToken.None)).Busy);
+        await Report(moving, "cleaned");
+        for (var i = 0; i < 3; i++)
+        {
+            await Join(clients[i], target, targetRoster[i], targetRoster);
+            Assert.True(await clients[i].ReportRoomChainOnlineAsync(1, CancellationToken.None));
+        }
+        Assert.Null(await first.GetCurrentCoordinatedBatchAsync());
+        Assert.True((await moving.LeaveControlRoomForSwitchAsync(false, CancellationToken.None)).Success);
+        await Join(fourth, target, targetRoster[3], targetRoster);
+        Assert.True(await fourth.ReportRoomChainOnlineAsync(1, CancellationToken.None));
+        var next = Assert.IsType<CoordinatedBatchSnapshot>(await first.GetCurrentCoordinatedBatchAsync());
+        Assert.Equal("online", next.Source);
+        Assert.Equal("registering", next.Phase);
+        Assert.Equal(targetRoster.Order(), next.ParticipantUids.Order());
+        Assert.All(targetRoster, uid => Assert.Equal("目标房锄地", Assert.Single(next.Bindings[uid]).Name));
+        Assert.NotEqual(old.BatchId, next.BatchId);
+        Assert.False((await staying.GetCurrentCoordinatedBatchAsync())!.CleanupComplete);
+        Assert.True((await Report(staying, "cleaned")).CleanupComplete);
+        Assert.True(await fourth.ReportRoomChainOnlineAsync(1, CancellationToken.None));
+        Assert.Equal(next.BatchId, (await fourth.GetCurrentCoordinatedBatchAsync())!.BatchId);
+        foreach (var stage in new[] { "registered", "prepared", "takeoverConfirmed" })
+            for (var i = 0; i < clients.Length; i++)
+                await clients[i].UpdateCoordinatedBatchAsync(next.Generation, targetRoster[i], next.BatchId, "group",
+                    0, 0, "", CancellationToken.None, stage);
+        Assert.Equal("running", (await fourth.GetCurrentCoordinatedBatchAsync())!.Phase);
+    });
+
+    [Fact]
     public Task BgiMailboxRetainsSwitchUntilCleanupAndHonorsStop() => RunInIsolatedApplicationAsync(async () =>
     {
         const string self = "100000041";

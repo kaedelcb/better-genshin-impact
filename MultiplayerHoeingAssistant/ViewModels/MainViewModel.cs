@@ -5260,7 +5260,10 @@ public partial class MainViewModel : INotifyPropertyChanged
             var detail = string.IsNullOrWhiteSpace(reason)
                 ? "未凑齐确认"
                 : $"绑定/就绪校验未通过：{reason}";
-            AddLog($"本轮联机开锄未启动（generation={generation}，{detail}），服务端已放弃本轮；修正绑定后可重新执行\"联机锄地上线\"");
+            if (reason == "participant_batch_active_in_another_room")
+                AddLog($"本轮联机开锄未启动（generation={generation}，{reason}）：参与成员仍被其他房间的批次占用。确认原房间清理并完成切房后，可重新执行“联机锄地上线”。");
+            else
+                AddLog($"本轮联机开锄未启动（generation={generation}，{detail}），服务端已放弃本轮；修正绑定后可重新执行\"联机锄地上线\"");
             _ = ReportStatusAsync();
         };
 

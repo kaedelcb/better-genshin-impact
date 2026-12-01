@@ -308,7 +308,7 @@ public partial class MainViewModel
                 if (!await VerifyRoomChainOnlineFenceAsync(generation, fence))
                     throw new OperationCanceledException("原房间、BGI 会话或停止授权已变化", ct);
                 // Deliberately do not arm reconnect replay for a chain which has lost its source.
-                AddLog("已确认在房间 " + client.CurrentRoomCode + " 上线，等待本轮联机");
+                AddLog("已确认在房间 " + client.CurrentRoomCode + " 上线（登记回执），开锄结果见联机批次记录");
                 return true;
             }
             catch

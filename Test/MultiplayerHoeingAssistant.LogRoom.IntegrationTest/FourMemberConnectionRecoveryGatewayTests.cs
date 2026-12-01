@@ -234,9 +234,9 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
                 Assert.True(await peerB.ReportOnlineEventAsync(1, isOnlineReady: true));
                 using (var returnCancellation = CancellationTokenSource.CreateLinkedTokenSource(budget.Token))
                 {
-                    // The BGI mailbox uses this mode for a switch following its own online action.
+                    // A non-preemptive switch waiting for its online round must not consume that intent on cancellation.
                     var returning = (Task<FlowRoomSwitchResult>)type.GetMethod("SwitchAssistantRoomCoreAsync", flags)!
-                        .Invoke(vm, [target.Id, null, null, returnCancellation.Token, true, null, null, null])!;
+                        .Invoke(vm, [target.Id, null, null, returnCancellation.Token, true, null, null, null, false])!;
                     await WaitUntilAsync(() => Task.FromResult(vm.RoomSwitchStatus.Contains("上线意图仍在等待开批", StringComparison.Ordinal)));
                     Assert.False(returning.IsCompleted);
                     returnCancellation.Cancel();

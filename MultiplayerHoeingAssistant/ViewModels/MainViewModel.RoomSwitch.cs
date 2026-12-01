@@ -394,7 +394,7 @@ public partial class MainViewModel
                 using var leaveBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
                 leaveBudget.CancelAfter(TimeSpan.FromSeconds(12));
                 var leave = old is null ? (Success: true, Busy: false, Reason: "")
-                    : await old.LeaveControlRoomForSwitchAsync(withdrawOnlineIntent, leaveBudget.Token, preemptSourceBatch);
+                    : await old.LeaveControlRoomForSwitchAsync(withdrawOnlineIntent, leaveBudget.Token);
                 if (leave.Success)
                 {
                     confirmedLeave = true;

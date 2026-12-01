@@ -581,6 +581,57 @@ public sealed class ControlRoomSwitchTests
         Assert.Null(h.Ops.CurrentCoordinatedBatch(replacement));
     }
 
+    [Fact]
+    public async Task FourthOnlineAfterConfirmedSwitchStartsOneNewRoomBatchWhileOldPeerFinishes()
+    {
+        var h = new GatewayTestHarness();
+        var departing = await Connect(h);
+        var staying = await Connect(h);
+        var source = (await Create(h, departing, "moving", ["moving", "staying"])).RoomCode;
+        foreach (var (ctx, uid) in new[] { (departing, "moving"), (staying, "staying") })
+        {
+            Assert.True((await Join(h, ctx, source, uid)).Success);
+            Assert.True((await Ready(h, ctx, Status(source, uid))).Success);
+        }
+        var old = await h.Ops.BeginManualCoordinatedBatchAsync(departing, "old", ["moving", "staying"], null);
+        Task<CoordinatedBatchSnapshot> Report(GatewayHandlerContext ctx, string stage, string result = "") =>
+            h.Ops.UpdateCoordinatedBatchAsync(ctx, old.Generation, ctx.ConnectionId, old.BatchId, "group", 0, 0, result, stage);
+        foreach (var stage in new[] { "registered", "prepared", "takeoverConfirmed" })
+        {
+            await Report(departing, stage);
+            await Report(staying, stage);
+        }
+        await Report(departing, "takeoverConfirmed", "succeeded");
+        await Report(staying, "takeoverConfirmed", "succeeded");
+        await Report(departing, "cleaned");
+
+        string[] roster = ["first", "second", "third", "moving"];
+        var clients = new[] { await Connect(h), await Connect(h), await Connect(h), await Connect(h) };
+        var target = (await Create(h, clients[0], roster[0], roster)).RoomCode;
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.True((await Join(h, clients[i], target, roster[i])).Success);
+            Assert.True((await Ready(h, clients[i], Status(target, roster[i], expected: 4))).Success);
+            Assert.True((await Online(h, clients[i], target, 1)).Success);
+        }
+        Assert.Null(h.Ops.CurrentCoordinatedBatch(clients[0]));
+        Assert.True((await Leave(h, departing, source, bgiPrioritySwitch: true)).Success);
+        Assert.True((await Join(h, clients[3], target, roster[3])).Success);
+        Assert.True((await Ready(h, clients[3], Status(target, roster[3], expected: 4))).Success);
+        Assert.True((await Online(h, clients[3], target, 1)).Success);
+        var started = Assert.IsType<CoordinatedBatchSnapshot>(h.Ops.CurrentCoordinatedBatch(clients[0]));
+        Assert.Equal("online", started.Source);
+        Assert.Equal("registering", started.Phase);
+        Assert.NotEqual(old.BatchId, started.BatchId);
+        Assert.Equal(roster.Order(), started.ParticipantUids.Order());
+        Assert.False(h.Ops.CurrentCoordinatedBatch(staying)!.CleanupComplete);
+
+        Assert.False((await Online(h, departing, source, 2)).Success);
+        Assert.True((await Report(staying, "cleaned")).CleanupComplete);
+        Assert.True((await Online(h, clients[3], target, 1)).Success);
+        Assert.All(clients, ctx => Assert.Equal(started.BatchId, h.Ops.CurrentCoordinatedBatch(ctx)!.BatchId));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
