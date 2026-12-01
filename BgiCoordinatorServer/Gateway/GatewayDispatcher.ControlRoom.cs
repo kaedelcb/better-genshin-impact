@@ -43,7 +43,7 @@ public sealed partial class GatewayDispatcher
             await _ops.ReadyControlRoomAsync(ctx, Get<Models.ControlStatus>(env, "status"));
         _commands[GatewayProtocol.Names.ControlLeaveRoom] = async (env, ctx) =>
             await _ops.LeaveControlRoomAsync(ctx, GetString(env, "roomCode", env.RoomCode ?? ""),
-                withdrawOnlineIntent: GetBool(env, "withdrawOnlineIntent"));
+                withdrawOnlineIntent: GetBool(env, "withdrawOnlineIntent"), bgiPrioritySwitch: GetBool(env, "bgiPrioritySwitch"));
         _commands[GatewayProtocol.Names.ControlRoomSnapshot] = _queries[GatewayProtocol.Names.ControlRoomSnapshot]
             = async (env, ctx) => await _ops.GetControlRoomSnapshotAsync(ctx, GetString(env, "roomCode", env.RoomCode ?? ""));
         _commands[GatewayProtocol.Names.ControlRoomAccess] = _queries[GatewayProtocol.Names.ControlRoomAccess]

@@ -39,6 +39,30 @@ public sealed class CoordinatedStopTargetTests
             .Invoke(vm, new object[] { command })!;
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BgiRoomSwitchCancelsOldBatchAndItsCompletionEvenWhenJobReceiptArrivesLate(bool alreadyRunning)
+    {
+        var batch = Batch("old-room");
+        var vm = Vm(batch);
+        using var pending = new CancellationTokenSource();
+        typeof(MainViewModel).GetField("_pendingCoordinatedBegin", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, pending);
+        var execution = new HoeingPolicyExecution(Guid.NewGuid().ToString(), new BgiEpoch { ProcessId = 7, StartTicksUtc = 123 }, true, null);
+        var cancelled = new TaskCompletionSource<HoeingPolicyExecution>(TaskCreationOptions.RunContinuationsAsynchronously);
+        batch.ConfigurePolicyCancellation(job => Task.FromResult(cancelled.TrySetResult(job)));
+        if (alreadyRunning) batch.RecordPolicyExecution(execution);
+
+        typeof(MainViewModel).GetMethod("PreemptBatchForBgiRoomSwitch", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, null);
+        if (!alreadyRunning) batch.RecordPolicyExecution(execution);
+
+        Assert.True(pending.IsCancellationRequested);
+        Assert.True(batch.ExplicitStopRequested);
+        Assert.Same(execution, await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(batch.IsAlive);
+        Assert.False(batch.CleanupConfirmed);
+    }
+
     [Fact]
     public async Task MatchingStopCancelsOwnedBatchAndReportsPendingCleanup()
     {

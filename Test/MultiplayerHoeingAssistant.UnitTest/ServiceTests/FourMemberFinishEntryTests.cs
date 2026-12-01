@@ -22,50 +22,65 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 /// Run alone in a fresh testhost with a unique explicit NEXUSBGI_DATA_ROOT.
 /// </summary>
 [Collection("TaskCenterPipeTransport")]
-public sealed partial class FourMemberFinishEntryTests
+public sealed partial class FourMemberFinishEntryTests(FourMemberFinishEntryTests.IsolatedApplication application)
+    : IClassFixture<FourMemberFinishEntryTests.IsolatedApplication>
 {
     [Fact]
-    public async Task CompletedLocalMemberCanStartManualTaskWhilePeerTailRuns_AndLateTeamFinishCannotStopIt()
-    {
-        Assert.True(AssistantDataDirectory.IsExplicit, "隔离入口必须显式设置 NEXUSBGI_DATA_ROOT。");
-        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thread = new Thread(() =>
+    public Task CompletedLocalMemberCanStartManualTaskWhilePeerTailRuns_AndLateTeamFinishCannotStopIt()
+        => RunInIsolatedApplicationAsync(async () =>
         {
-            try
+            await RunEntryAsync(peerFails: true, reconnectAfterLocalFinish: false);
+            await RunEntryAsync(peerFails: false, reconnectAfterLocalFinish: true);
+            await RunLocalTaskFailureEntryAsync();
+            await RunLegacyCompletionCancellationEntryAsync();
+            await RunMidRunStopAndNewIntentEntryAsync();
+            await RunStateContinuationCompletionEntryAsync();
+            await RunStateContinuationCompletionEntryAsync(configurationRemoved: true);
+            await RunStateContinuationCompletionEntryAsync(priorityRecovery: true);
+            await RunStateContinuationCompletionEntryAsync(priorityRecovery: true, stopDuringRecovery: true);
+            await RunChangedRoomCancellationEntryAsync(replyLost: false);
+            await RunChangedRoomCancellationEntryAsync(replyLost: true);
+        });
+
+    private Task RunInIsolatedApplicationAsync(Func<Task> scenario) => application.RunAsync(scenario);
+
+    public sealed class IsolatedApplication : IAsyncLifetime
+    {
+        private readonly TaskCompletionSource<Application> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Thread? _thread;
+
+        public async Task InitializeAsync()
+        {
+            Assert.True(AssistantDataDirectory.IsExplicit, "隔离入口必须显式设置 NEXUSBGI_DATA_ROOT。");
+            _thread = new Thread(() =>
             {
-                Assert.Null(Application.Current);
-                var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
-                app.Dispatcher.InvokeAsync(async () =>
+                try
                 {
-                    try
-                    {
-                        // WPF permits one Application per testhost. Both independent four-member
-                        // scenarios use this STA, each with its own server, room and private pipe.
-                        await RunEntryAsync(peerFails: true, reconnectAfterLocalFinish: false);
-                        await RunEntryAsync(peerFails: false, reconnectAfterLocalFinish: true);
-                        await RunLocalTaskFailureEntryAsync();
-                        await RunLegacyCompletionCancellationEntryAsync();
-                        await RunMidRunStopAndNewIntentEntryAsync();
-                        await RunStateContinuationCompletionEntryAsync();
-                        await RunStateContinuationCompletionEntryAsync(configurationRemoved: true);
-                        await RunStateContinuationCompletionEntryAsync(priorityRecovery: true);
-                        await RunStateContinuationCompletionEntryAsync(priorityRecovery: true, stopDuringRecovery: true);
-                        await RunChangedRoomCancellationEntryAsync(replyLost: false);
-                        await RunChangedRoomCancellationEntryAsync(replyLost: true);
-                        finished.TrySetResult();
-                    }
-                    catch (Exception error) { finished.TrySetException(error); }
-                    finally { app.Shutdown(); }
-                });
-                app.Run();
-            }
-            catch (Exception error) { finished.TrySetException(error); }
-        }) { IsBackground = true, Name = "FourMemberFinishEntry" };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        await finished.Task.WaitAsync(TimeSpan.FromMinutes(5));
-        Assert.True(thread.Join(TimeSpan.FromSeconds(5)), "隔离 Dispatcher 未退出。");
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
+                    _started.SetResult(app);
+                    app.Run();
+                }
+                catch (Exception error) { _started.TrySetException(error); }
+            }) { IsBackground = true, Name = "FourMemberFinishEntry" };
+            _thread.SetApartmentState(ApartmentState.STA);
+            _thread.Start();
+            await _started.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+
+        internal async Task RunAsync(Func<Task> scenario)
+        {
+            var app = await _started.Task;
+            await app.Dispatcher.InvokeAsync(scenario).Task.Unwrap().WaitAsync(TimeSpan.FromMinutes(5));
+        }
+
+        public async Task DisposeAsync()
+        {
+            if (!_started.Task.IsCompletedSuccessfully) return;
+            var app = await _started.Task;
+            await app.Dispatcher.InvokeAsync(() => app.Shutdown());
+            Assert.True(_thread!.Join(TimeSpan.FromSeconds(5)), "隔离 Dispatcher 未退出。");
+        }
     }
 
     private static async Task RunEntryAsync(bool peerFails, bool reconnectAfterLocalFinish)

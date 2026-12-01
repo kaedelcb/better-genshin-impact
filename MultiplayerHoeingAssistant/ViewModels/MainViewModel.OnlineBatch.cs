@@ -345,18 +345,32 @@ public partial class MainViewModel
     private async Task FinishCancelledCoordinatedPolicyAsync(OnlineHoeingBatch batch, CommandExecutor executor,
         TaskCenterHost? host, string? runId)
     {
-        var physical = await batch.WaitPolicyCancellationAsync() && !batch.PolicySendUnknown;
-        if (executor.TakeoverTicketSnapshot is { } held)
+        var physical = true;
+        var workflow = batch.Policy is { Policy: TaskConflictPolicy.RunSpecified, SpecifiedTaskType: "workflow" };
+        if (batch.StateContinuationEnabled && !workflow && batch.ExecutionEpoch is { } epoch
+            && (batch.PolicySendUnknown || batch.PolicyExecution is { } execution && CoordinatedBatchLoop.SameEpoch(epoch, execution.Epoch))
+            && CommandExecutor.ProbeOriginalBgiProcess(epoch) == false)
         {
-            if (held != batch.TakeoverTicket) physical = false;
-            else
-            {
-                var release = await executor.ExecuteResumeAsync(cancel: true, expectedTicket: held);
-                batch.PolicyTicketReleased = release.Status == "success";
-                physical &= batch.PolicyTicketReleased;
-            }
+            // Process exit proves physical release. Keep the original request and its unknown result as recorded.
+            physical = await executor.AbandonExitedCoordinatedOwnershipAsync(batch.TakeoverTicket, epoch, CancellationToken.None);
+            batch.PolicyTicketReleased = physical;
+            if (batch.PolicyTerminalResult is null) batch.CompletionActionWarning ??= "原 BGI 已确认退出，绑定后续的执行结果未取回";
         }
-        else physical &= batch.PolicyTicketReleased || batch.CleanupConfirmed || !batch.TakenOver;
+        else
+        {
+            await ConfirmCancelledPolicyExitAsync(batch, executor, host, workflow);
+            if (executor.TakeoverTicketSnapshot is { } held)
+            {
+                if (held != batch.TakeoverTicket) physical = false;
+                else
+                {
+                    var release = await executor.ExecuteResumeAsync(cancel: true, expectedTicket: held);
+                    batch.PolicyTicketReleased = release.Status == "success";
+                    physical = batch.PolicyTicketReleased;
+                }
+            }
+            else physical = batch.PolicyTicketReleased || batch.CleanupConfirmed || !batch.TakenOver;
+        }
         if (runId is not null)
         {
             if (physical)
@@ -364,6 +378,11 @@ public partial class MainViewModel
             else host!.FailPlanResume(runId, "本批停止后的后继任务或票据退出未确认", batch.Generation);
         }
         if (!physical) throw new InvalidOperationException("本批停止后的精确作业或接管责任尚未清理");
+        if (batch.StateContinuationEnabled && host is not null)
+        {
+            if (!host.CanOpenOnlineSendAfterBatch) throw new IOException("本批停止后的原计划责任尚未结清");
+            await host.OpenOnlineHoeingSendAsync(priorityRecovery: batch.PriorityRecoveryEnabled);
+        }
         batch.Outcome = "cancelled";
         batch.CleanupConfirmed = true;
     }
@@ -501,6 +520,8 @@ public partial class MainViewModel
                 if (active.BatchId == start.BatchId) return;
                 rejected = "本机已有联机批次正在准备、执行或清理，未中断现有任务";
             }
+            else if (_bgiRoomSwitchPreempting && recovered is null)
+                rejected = "BGI 正在切换房间，未在旧房间开始新批次";
             else if (_localResetGate.CurrentCount == 0)
                 rejected = "本机状态重置尚未完成，未开始另一批次";
             else if (_ordinaryStopInProgress > 0)
@@ -576,7 +597,10 @@ public partial class MainViewModel
             lock (_batchGate) { if (ReferenceEquals(_activeBatch, batch)) _activeBatch = null; }
             return;
         }
-        batch.RecoveryStopSignal?.AllowRelaunch();
+        bool cancelRecoveredForSwitch;
+        lock (_batchGate) cancelRecoveredForSwitch = _bgiRoomSwitchPreempting && batch.RestoredFromRecovery;
+        if (cancelRecoveredForSwitch) batch.Cancel();
+        else if (!batch.IsCancellationRequested) batch.RecoveryStopSignal?.AllowRelaunch();
         batch.PersistRecovery?.Invoke();
         UpdateHoeingBatchStatus(batch, "preparing", batch.RestoredFromRecovery
             ? "已接回原联机批次，正在核对原任务" : "正在准备联机锄地");
@@ -704,15 +728,27 @@ public partial class MainViewModel
             {
                 preparation.Executor = _commandExecutor;
                 preparation.Host = IsExecutorMode ? TaskCenterHost : null;
+                if (batch.LocalCompletionReady || batch.PolicyStartAttempted || batch.PolicySendUnknown || batch.PolicyExecution is not null)
+                {
+                    // A stopped checkpoint can leave the loop before its completion worker is ever entered.
+                    ConfigureStateContinuationStop(batch, preparation.Executor, preparation.Host,
+                        () => batch.ManagedRunId ?? preparation.Host?.OnlineHoeingManagedRun(batch.Generation));
+                }
+                else if (preparation.Executor is { } restoredExecutor)
+                    batch.ConfigurePolicyCancellation(execution => execution.WorkflowRunId is not null
+                        ? preparation.Host?.CancelCompletionWorkflowAsync(execution) ?? Task.FromResult(false)
+                        : restoredExecutor.CancelHoeingPolicyExecutionAsync(execution));
                 if (preparation.Host is not null && !(batch.Policy?.RoomSwitch is not null && batch.LocalExecutionReleased))
                 {
                     await preparation.Host.CloseOnlineHoeingSendAsync(priority: true);
                     preparation.SendGateClosed = true;
                 }
-                if (preparation.Executor is { } restoredExecutor)
-                    batch.ConfigurePolicyCancellation(execution => execution.WorkflowRunId is not null
-                        ? preparation.Host?.CancelCompletionWorkflowAsync(execution) ?? Task.FromResult(false)
-                        : restoredExecutor.CancelHoeingPolicyExecutionAsync(execution));
+                if (batch.IsCancellationRequested && batch.LocalCompletionReady && batch.HasPolicyCleanup && !batch.LocalExecutionReleased)
+                {
+                    preparation.Executor?.RestoreCoordinatedTakeover(batch);
+                    batch.Message = "原批次已停止，按原身份核对绑定后续退出";
+                    return; // The finally block reconciles this stop before it can report cleaned.
+                }
             }
             if (batch.RestoredFromRecovery && batch.Policy?.RoomSwitch is not null && batch.LocalExecutionReleased)
             {
@@ -777,7 +813,8 @@ public partial class MainViewModel
                     batch.CleanupConfirmed = await batch.WaitCancelledPolicyCleanupAsync();
                 if (!batch.LocalExecutionReleased && preparation.SendGateClosed && preparation.Host?.CanOpenOnlineSendAfterBatch != true)
                     batch.CleanupConfirmed = false;
-                if (!batch.LocalExecutionReleased && preparation.SendGateClosed && preparation.Host?.CanOpenOnlineSendAfterBatch == true)
+                if (!batch.LocalExecutionReleased && preparation.SendGateClosed && preparation.Host?.CanOpenOnlineSendAfterBatch == true
+                    && !(batch.StateContinuationEnabled && batch.IsCancellationRequested && batch.HasPolicyCleanup))
                 {
                     try { await preparation.Host.OpenOnlineHoeingSendAsync(); }
                     catch (Exception ex) { batch.CleanupConfirmed = false; AddLog("[联机开始] 原计划发送闸门尚未恢复：" + ex.Message); }
@@ -1021,17 +1058,26 @@ public partial class MainViewModel
                         batch.ObserveLocalTasksFailureAccepted(state);
                     }
                 }
-                if (state.Phase is not ("completed" or "aborted")) return;
+                var cleanupStage = "cleaned";
+                if (state.Phase is not ("completed" or "aborted"))
+                {
+                    lock (_batchGate)
+                    {
+                        if (!_bgiRoomSwitchPreempting || !ReferenceEquals(_activeBatch, batch)
+                            || !batch.ExplicitStopRequested || !batch.LocalCleanupConfirmed) return;
+                    }
+                    cleanupStage = "roomSwitchCleaned";
+                }
                 var cleaned = state.Members.Any(m => m.Uid == batch.SelfUid && m.Stage == "cleaned")
                     ? state : await authority.UpdateCoordinatedBatchAsync(batch.Generation, batch.Token, batch.BatchId,
-                        string.Join(",", batch.Bindings.Select(i => i.Type)), state.Index, state.Attempt, "", timeout.Token, "cleaned");
+                        string.Join(",", batch.Bindings.Select(i => i.Type)), state.Index, state.Attempt, "", timeout.Token, cleanupStage);
                 if (!ReferenceEquals(authority, _signalRClient) || !authority.IsControlRoomReady
                     || authority.ControlContext != batch.ControlContext || batch.ControlContext != CurrentControlContext()
                     || cleaned.BatchId != batch.BatchId || cleaned.Generation != batch.Generation)
                     throw new IOException("清理回执未确认属于原控制房间及批次");
                 batch.ObserveRoomCompletionAuthority(cleaned);
                 roomCleanedObserved = cleaned.Members.Any(m => m.Uid == batch.SelfUid && m.Stage == "cleaned");
-                if (batch.Policy?.RoomSwitch is not null && !roomCleanedObserved) return;
+                if ((batch.Policy?.RoomSwitch is not null || cleanupStage == "roomSwitchCleaned") && !roomCleanedObserved) return;
             }
             // 查无旧批次只能结清责任，绝不能产生新的切房授权。
             batch.CleanupConfirmed = true;

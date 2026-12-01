@@ -308,6 +308,17 @@ public sealed partial class TaskCenterHost
         };
     }
 
+    internal void RecoverCancelledCompletionWorkflow(OnlineHoeingBatch batch)
+    {
+        // QueryCompletionWorkflowAsync can restart an interrupted driver. Stop only reads its durable binding.
+        var run = FindCompletionWorkflowRun(batch);
+        if (run is null) return;
+        if (!WorkflowStopAuthority.TryEpoch(run.StopAuthority?.Epoch, out var epoch))
+            throw new IOException("原计划表运行的进程身份尚未确认");
+        batch.RecordPolicyExecution(new(run.RunId, epoch, false, WorkflowRunId: run.RunId));
+        batch.PersistRecovery?.Invoke();
+    }
+
     internal async Task<bool> CancelCompletionWorkflowAsync(HoeingPolicyExecution execution)
     {
         if (execution.WorkflowRunId is not { } runId || execution.JobId != runId) return false;

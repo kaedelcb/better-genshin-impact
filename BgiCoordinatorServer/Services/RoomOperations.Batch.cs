@@ -128,7 +128,7 @@ public sealed partial class RoomOperations
         }
         if (expiresAtUtc is { } expiry && expiry <= _roomManager.ControlUtcNow)
             throw new InvalidOperationException("request_expired");
-        if (_controlBatches.Any(pair => pair.Key != group && !pair.Value.IsTerminal && uids.Any(pair.Value.HasParticipant)))
+        if (_controlBatches.Any(pair => pair.Key != group && !pair.Value.IsTerminal && uids.Any(pair.Value.BlocksAdmissionInOtherRoom)))
             throw new InvalidOperationException("participant_batch_active_in_another_room");
         if (_controlBatches.TryGetValue(group, out var old))
         {

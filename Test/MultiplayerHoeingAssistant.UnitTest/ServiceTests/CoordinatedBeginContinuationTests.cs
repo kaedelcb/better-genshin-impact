@@ -53,6 +53,20 @@ public sealed class CoordinatedBeginContinuationTests
     }
 
     [Fact]
+    public async Task StopWinningTheReceiptCommitStillRevokesTheAcceptedRequest()
+    {
+        using var stop = new CancellationTokenSource();
+        var accepted = Accepted("receipt-race");
+        var revocations = 0;
+        var pending = MainViewModel.ContinueCoordinatedBeginAsync(accepted.RequestId, _ => Task.FromResult(accepted),
+            _ => throw new InvalidOperationException("已取得原回包"),
+            (batch, _) => { Assert.Same(accepted, batch); revocations++; return Task.CompletedTask; },
+            () => { }, _ => { }, stop.Token, tryComplete: () => { stop.Cancel(); return false; });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(1, revocations);
+    }
+
+    [Fact]
     public async Task StopWhileWaitingStillResolvesTheLostReplyAndCancelsOnlyThatBatch()
     {
         using var stop = new CancellationTokenSource(); var sends = 0; var cancels = 0;
@@ -78,6 +92,29 @@ public sealed class CoordinatedBeginContinuationTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(2)));
         Assert.Equal(1, sends); Assert.Equal(1, queries);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellationDuringRetryLookupDoesNotResendOrCancelAnotherBatch(bool peerBatchExists)
+    {
+        using var stop = new CancellationTokenSource();
+        var lookup = new TaskCompletionSource<CoordinatedBatchSnapshot?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sends = 0;
+        var queries = 0;
+        var pending = MainViewModel.ContinueCoordinatedBeginAsync("original-click",
+            _ => { sends++; throw new IOException("开始请求未送达"); },
+            _ => { queries++; return lookup.Task; },
+            (_, _) => throw new InvalidOperationException("原请求未成立，不能撤销当前批次"),
+            () => { }, _ => { }, stop.Token, _ => Task.CompletedTask);
+        Assert.Equal(1, queries);
+        stop.Cancel();
+        lookup.SetResult(peerBatchExists ? Accepted("peer-click") : null);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(1, sends);
+        Assert.Equal(1, queries);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -194,6 +194,29 @@ public partial class MainViewModel
 
     internal bool IsAssistantRoomIdentityCurrent(string identity) => identity == GetAssistantRoomIdentity();
 
+    // Protected by _batchGate. Keep old-room cleanup callbacks enabled while blocking new starts.
+    private bool _bgiRoomSwitchPreempting;
+
+    private void PreemptBatchForBgiRoomSwitch()
+    {
+        OnlineHoeingBatch? batch;
+        lock (_batchGate)
+        {
+            _bgiRoomSwitchPreempting = true;
+            if (_pendingCoordinatedBegin is { IsCancellationRequested: false } pending)
+            {
+                _beginCancelledByBgiRoomSwitch = pending;
+                ObserveOnlineTask(pending.CancelAsync(), "切房撤销本机旧房间的开始请求");
+            }
+            batch = _activeBatch;
+        }
+        if (batch is { IsAlive: true })
+        {
+            batch.Cancel();
+            AddLog("BGI 切房已请求停止旧房间批次及绑定后续动作，正在确认清理");
+        }
+    }
+
     private bool AssistantRoomHasBatch()
     {
         lock (_batchGate)
@@ -228,7 +251,7 @@ public partial class MainViewModel
     private async Task<FlowRoomSwitchResult> SwitchAssistantRoomCoreAsync(string profileId,
         Func<CancellationToken, Task>? verifySource, string? expectedSourceRoom, CancellationToken ct,
         bool waitForOnlineRound = false, RoomOrchestrationIntent? orchestration = null,
-        string? requestIdentity = null, Func<bool>? stillAuthorized = null)
+        string? requestIdentity = null, Func<bool>? stillAuthorized = null, bool preemptSourceBatch = false)
     {
         if (ct.IsCancellationRequested || stillAuthorized?.Invoke() == false)
             return new(false, false, "切房已取消或原授权已变化，未提交");
@@ -293,16 +316,22 @@ public partial class MainViewModel
             if (verifySource is not null) await verifySource(token);
             token.ThrowIfCancellationRequested();
             if (source?.Id == target.Id) return new(true, false, "已在目标房间", identity);
+            if (preemptSourceBatch && old is { SupportsPriorityRoomSwitch: false })
+            {
+                if (AssistantRoomHasBatch()) return new(false, false, "原房间服务器不支持优先切房，请更新协调服务器；未停止旧任务");
+                preemptSourceBatch = false; // Idle legacy room: retain the old bounded leave, never send the new cleanup stage.
+            }
 
-            // An explicit return after BGI online can wait through the current batch. Independent
-            // nodes have a shorter admission budget and never cancel the work they're waiting on.
+            // BGI tasks preempt the source batch. Completion orchestration can wait for its round.
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
             waitToken = wait.Token;
-            wait.CancelAfter(waitForOnlineRound ? TimeSpan.FromHours(6) : TimeSpan.FromSeconds(45));
+            if (!preemptSourceBatch)
+                wait.CancelAfter(waitForOnlineRound ? TimeSpan.FromHours(6) : TimeSpan.FromSeconds(45));
             var comparedTarget = (target.RoomCode, target.Password, Uids: string.Join('\n', target.TeamUids));
             var record = new RoomSwitchRecord(requestIdentity ?? Guid.NewGuid().ToString("N"), config.ServerUrl, config.PlayerUid,
                 source?.Id ?? "", target.Id, source?.RoomCode ?? "", target.RoomCode, TargetServerUrl: targetServer);
             SetRoomSwitchStatus("等待切换到「" + target.Name + "」");
+            Task? retryCleanup = null;
             while (true)
             {
                 wait.Token.ThrowIfCancellationRequested();
@@ -313,15 +342,31 @@ public partial class MainViewModel
                     return new(false, false, "房间连接或档案已变化，未切换");
                 if (GetRoomSwitchCredentialError(config, target) is { } changedCredentialError)
                     return new(false, false, changedCredentialError);
+                if (preemptSourceBatch)
+                {
+                    if (!_bgiRoomSwitchPreempting) PreemptBatchForBgiRoomSwitch();
+                    OnlineHoeingBatch? pendingCleanup;
+                    lock (_batchGate) pendingCleanup = _activeBatch;
+                    if (pendingCleanup is { Start: not null, ExplicitStopRequested: true, RunTask.IsCompleted: true }
+                        && retryCleanup?.IsCompleted != false)
+                    {
+                        retryCleanup = RetryCoordinatedCleanupAsync(pendingCleanup);
+                        ObserveOnlineTask(retryCleanup, "切房等待旧批次清理");
+                    }
+                }
                 if (AssistantRoomHasBatch() || Volatile.Read(ref _ordinaryStopInProgress) != 0
                     || _localResetGate.CurrentCount == 0 || Volatile.Read(ref _refreshRunning) != 0
                     || !_pendingCenterReplies.IsEmpty || _pendingCommandResults.Count != 0)
                 {
-                    leaveWaitReason = "本机联机批次或房间操作尚未结清";
+                    const string localCleanup = "本机联机批次或房间操作尚未结清";
+                    if (preemptSourceBatch && leaveWaitReason != localCleanup)
+                        SetRoomSwitchStatus($"正在切换到「{target.Name}」：等待旧房间确认清理，确认后自动继续");
+                    leaveWaitReason = localCleanup;
                     await Task.Delay(750, wait.Token);
                     continue;
                 }
-                await _connectionAttemptGate.WaitAsync(wait.Token);
+                if (!await _connectionAttemptGate.WaitAsync(TimeSpan.FromMilliseconds(750), wait.Token))
+                    continue; // Recheck the original room and BGI stop fence while a connection attempt owns the gate.
                 connectionGate = true;
                 if (identity != GetAssistantRoomIdentity() || AssistantRoomHasBatch())
                 {
@@ -343,14 +388,13 @@ public partial class MainViewModel
                     { SwitchState = "switching", Message = "正在确认原房间的离房结果" }))
                     throw new IOException("编排接续记录未保存，未提交离房");
                 RecordAssistantRoomSwitch(record);
-                // Independent switches withdraw a waiting online intent. A chained return must
-                // wait for its online action, and orchestration must yield to any newer intent.
+                // An explicit BGI switch also withdraws the source room's waiting online intent.
                 var withdrawOnlineIntent = !waitForOnlineRound && orchestration is null;
                 submittedLeave = true;
                 using var leaveBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
                 leaveBudget.CancelAfter(TimeSpan.FromSeconds(12));
                 var leave = old is null ? (Success: true, Busy: false, Reason: "")
-                    : await old.LeaveControlRoomForSwitchAsync(withdrawOnlineIntent, leaveBudget.Token);
+                    : await old.LeaveControlRoomForSwitchAsync(withdrawOnlineIntent, leaveBudget.Token, preemptSourceBatch);
                 if (leave.Success)
                 {
                     confirmedLeave = true;
@@ -470,6 +514,7 @@ public partial class MainViewModel
                 RefreshCompleted?.Invoke();
             });
             _roomPreviewClient = null;
+            lock (_batchGate) _bgiRoomSwitchPreempting = false;
             _changingAssistantRoom = false;
             var committed = candidate;
             candidate = null;
@@ -538,6 +583,7 @@ public partial class MainViewModel
         }
         finally
         {
+            lock (_batchGate) _bgiRoomSwitchPreempting = false;
             _roomPreviewClient = null;
             if (candidate is not null)
             {

@@ -32,6 +32,8 @@ public partial class MainViewModel
         bool SameJob(string? a, string? b) => io.WorkflowRun
             ? !string.IsNullOrWhiteSpace(a) && string.Equals(a, b, StringComparison.Ordinal)
             : Guid.TryParse(a, out var left) && Guid.TryParse(b, out var right) && left == right;
+        bool ValidHandle(string? handle) => io.WorkflowRun ? !string.IsNullOrWhiteSpace(handle)
+            : Guid.TryParse(handle, out var job) && job != Guid.Empty;
         string? ExpectedKey() => io.ExpectedRequestKey?.Invoke()
             ?? (io.RetainedResult ? batch.PolicyRequestKey : null);
         var noExecutionNeeded = false;
@@ -132,16 +134,15 @@ public partial class MainViewModel
                     if (ExpectedKey() is { } requestKey && (batch.PolicyStartAttempted || batch.RestoredFromRecovery))
                     {
                         var original = await io.Query(ct).ConfigureAwait(false);
-                        if (original is null) throw new IOException("原完成动作的队列状态暂未确认");
+                        if (original is null || string.IsNullOrWhiteSpace(original.Status) || original.IdempotencyKey != requestKey
+                            || !CoordinatedBatchLoop.SameEpoch(original.Epoch, batch.ExecutionEpoch))
+                            throw new IOException("原完成动作的请求键、进程或队列状态暂未确认");
                         if (original.Status != "not_found")
                         {
-                            if (string.IsNullOrEmpty(original.TaskHandle)
-                                || original.IdempotencyKey != requestKey
-                                || !CoordinatedBatchLoop.SameEpoch(original.Epoch, batch.ExecutionEpoch))
-                                throw new IOException("原完成动作的编号或进程尚未确认");
-                            batch.RecordPolicyExecution(new HoeingPolicyExecution(original.TaskHandle,
+                            if (!ValidHandle(original.TaskHandle))
+                                throw new IOException("原完成动作的作业编号尚未确认");
+                            batch.RecordPolicyExecution(new HoeingPolicyExecution(original.TaskHandle!,
                                 original.Epoch!, io.RegisteredJob, WorkflowRunId: io.WorkflowRun ? original.TaskHandle : null));
-                            batch.PolicySendUnknown = false;
                             continue;
                         }
                     }
@@ -153,7 +154,7 @@ public partial class MainViewModel
                         io.RequireAuthority();
                         var result = await io.Start(ct).ConfigureAwait(false);
                         // Retain a late accepted receipt before checking stop, so exact cancellation can find it.
-                        if (result.JobId is { } job && result.TargetProcessId is { } pid
+                        if (result.JobId is { } job && ValidHandle(job) && result.TargetProcessId is { } pid
                             && long.TryParse(result.TargetStartTicksUtc, out var ticks))
                         {
                             var epoch = new BgiEpoch { ProcessId = pid, StartTicksUtc = ticks };
@@ -161,7 +162,6 @@ public partial class MainViewModel
                                 throw new ControlContextRevokedException("完成动作回执来自其他 BGI，禁止重放", ct);
                             batch.RecordPolicyExecution(new HoeingPolicyExecution(job, epoch, io.RegisteredJob,
                                 WorkflowRunId: io.WorkflowRun ? job : null));
-                            batch.PolicySendUnknown = false;
                         }
                         ct.ThrowIfCancellationRequested();
                         io.RequireAuthority();
@@ -177,10 +177,10 @@ public partial class MainViewModel
                             throw new ControlContextRevokedException("绑定完成动作的原执行权限已撤销：" + result.Message, ct);
                         if (batch.PolicyExecution is null)
                         {
-                            if (result.Status == "success" && (ExpectedKey() is null || result.ErrorCode == "no_context"))
+                            if (!batch.PolicySendUnknown && result.Status == "success" && (ExpectedKey() is null || result.ErrorCode == "no_context"))
                                 noExecutionNeeded = true;
-                            else if (result.ErrorCode is "specified_task_missing" or "invalid_request"
-                                or "idempotency_conflict" or "configuration_revision_mismatch" or "config_revision_mismatch")
+                            else if (!batch.PolicySendUnknown && result.ErrorCode is ("specified_task_missing" or "invalid_request"
+                                or "idempotency_conflict" or "configuration_revision_mismatch" or "config_revision_mismatch"))
                             {
                                 // BGI has rejected this action before execution. Keep the error, but
                                 // finish this worker so an unavailable configuration cannot lock the batch.
@@ -191,7 +191,6 @@ public partial class MainViewModel
                             }
                             else
                             {
-                                batch.PolicySendUnknown = batch.PolicyStartAttempted;
                                 io.Waiting?.Invoke("绑定完成动作尚未确认，保留原请求：" + result.Message);
                             }
                         }
@@ -213,6 +212,42 @@ public partial class MainViewModel
         finally { batch.MarkPolicyPhaseFinished(); }
     }
 
+    private static async Task ConfirmCancelledPolicyExitAsync(OnlineHoeingBatch batch, CommandExecutor executor,
+        TaskCenterHost? host, bool workflow)
+    {
+        if (batch.PolicyExecution is null && workflow)
+        {
+            if (host is not null) host.RecoverCancelledCompletionWorkflow(batch);
+            else if (batch.PolicyStartAttempted || batch.PolicySendUnknown || batch.RestoredFromRecovery)
+                throw new IOException("等待原计划表宿主核对待停止的绑定后续");
+        }
+        else if (batch.StateContinuationEnabled && batch.PolicySendUnknown && batch.PolicyExecution is null
+            && batch.CompletionRequestKey is { } key)
+            await executor.RecoverCancelledPolicyExecutionAsync(batch, key).ConfigureAwait(false);
+        if (!await batch.WaitPolicyCancellationAsync().ConfigureAwait(false) || batch.PolicySendUnknown)
+            throw new IOException("本批绑定后续的原作业退出尚未确认，保留接管与清理责任");
+        if (batch.StateContinuationEnabled && !batch.PolicyResultAcknowledged
+            && batch.Policy is { Policy: TaskConflictPolicy.RunSpecified, SpecifiedTaskType: "group" or "onedragon" }
+            && batch.PolicyExecution is { RegisteredJob: true, WorkflowRunId: null } stopped)
+            await executor.AcknowledgeCancelledCompletionAsync(batch, stopped).ConfigureAwait(false);
+    }
+
+    private void ConfigureStateContinuationStop(OnlineHoeingBatch batch, CommandExecutor? executor,
+        TaskCenterHost? host, Func<string?> originalRun)
+    {
+        if (batch.HasPolicyCleanup) return;
+        batch.ConfigurePolicyCancellation(execution => execution.WorkflowRunId is not null
+            ? host?.CancelCompletionWorkflowAsync(execution) ?? Task.FromResult(false)
+            : (executor ?? _commandExecutor)?.CancelHoeingPolicyExecutionAsync(execution, batch.CompletionRequestKey) ?? Task.FromResult(false));
+        batch.ConfigurePolicyCleanup(async () =>
+        {
+            if ((executor ?? _commandExecutor) is not { } owner) return false;
+            await FinishCancelledCoordinatedPolicyAsync(batch, owner, host, originalRun()).ConfigureAwait(false);
+            batch.LocalCleanupConfirmed = true;
+            return true;
+        });
+    }
+
     private async Task ApplyStateContinuationPolicyTeardownAsync(OnlineHoeingBatch batch,
         string description, string? ticket)
     {
@@ -230,16 +265,7 @@ public partial class MainViewModel
         var stoppedPlan = runId is null;
         var associatedResume = runId is null;
 
-        string? CompletionRequestKey()
-        {
-            if (policy.Policy == TaskConflictPolicy.RunSpecified) return batch.PolicyRequestKey;
-            if (batch.NativeResumeRetryPending)
-                return batch.TakeoverTicket is { } pending ? "resume/" + pending : null;
-            if (policy.Policy != TaskConflictPolicy.Resume || gapResume) return null;
-            if (runId is not null && batch.PolicyRequestIdentity is { } managedKey) return managedKey;
-            return batch.PlanResumeContinuation?.TryGetValue("idempotencyKey", out var key) == true
-                ? key as string : ticket is not null ? "resume/" + ticket : null;
-        }
+        string? CompletionRequestKey() => gapResume ? null : batch.CompletionRequestKey;
 
         void RequireAuthority()
         {
@@ -521,22 +547,22 @@ public partial class MainViewModel
                 return await executor.StartRetainedCompletionActionAsync(batch, token).ConfigureAwait(false);
             if (policy.Policy == TaskConflictPolicy.Stop || gapResume)
                 return new CommandResult { Status = "success", Message = "原上下文已释放" };
-            batch.PolicyStartAttempted = true;
-            batch.PersistRecovery?.Invoke();
+            CommandResult result;
             if (batch.NativeResumeRetryPending)
             {
                 if (!nativeResume || !CommandExecutor.TryReadNativeResumeSnapshot(batch.SuspendedRawData, out var originalSnapshot))
                     return new CommandResult { ErrorCode = "native_resume_identity_missing", Message = "原任务及设置快照丢失，未猜测执行" };
-                var restarted = await executor.ExecuteResumeAsync(expectedTicket: batch.TakeoverTicket,
+                result = await executor.ExecuteResumeAsync(expectedTicket: batch.TakeoverTicket,
                     cancellationToken: token, recoverySnapshot: originalSnapshot,
                     expectedStopVersion: batch.StateContinuationStopVersion,
-                    recoveryStopSignal: batch.RecoveryStopSignal?.Name).ConfigureAwait(false);
-                if (restarted.Status == "success") batch.PolicyTicketReleased = true;
-                return restarted;
+                    recoveryStopSignal: batch.RecoveryStopSignal?.Name, completionBatch: batch).ConfigureAwait(false);
             }
-            var result = runId is not null
-                ? await executor.ExecutePlanResumeAsync(ticket!, batch.PlanResumeContinuation!, AddLog, token).ConfigureAwait(false)
-                : await executor.ExecuteResumeAsync(expectedTicket: ticket, cancellationToken: token).ConfigureAwait(false);
+            else
+            {
+                result = runId is not null
+                    ? await executor.ExecutePlanResumeAsync(ticket!, batch.PlanResumeContinuation!, AddLog, token, batch).ConfigureAwait(false)
+                    : await executor.ExecuteResumeAsync(expectedTicket: ticket, cancellationToken: token, completionBatch: batch).ConfigureAwait(false);
+            }
             if (result.Status == "success") batch.PolicyTicketReleased = true;
             return result;
         }
@@ -569,15 +595,7 @@ public partial class MainViewModel
             };
         }
 
-        batch.ConfigurePolicyCancellation(execution => execution.WorkflowRunId is not null
-            ? host?.CancelCompletionWorkflowAsync(execution) ?? Task.FromResult(false)
-            : executor.CancelHoeingPolicyExecutionAsync(execution));
-        batch.ConfigurePolicyCleanup(async () =>
-        {
-            await FinishCancelledCoordinatedPolicyAsync(batch, executor, host, runId).ConfigureAwait(false);
-            batch.LocalCleanupConfirmed = true;
-            return true;
-        });
+        ConfigureStateContinuationStop(batch, executor, host, () => runId);
         try
         {
             await RunCompletionContinuationAsync(batch, new CompletionContinuationPorts

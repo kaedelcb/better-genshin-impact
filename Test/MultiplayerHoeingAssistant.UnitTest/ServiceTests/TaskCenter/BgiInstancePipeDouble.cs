@@ -67,6 +67,9 @@ internal sealed class BgiInstancePipeDouble : IAsyncDisposable
     public long? ReportedStartTicksOverride { get; set; }
     public bool OmitHelloData { get; set; }
     internal bool StateContinuationForTest { get; set; }
+    // Process the request normally but omit its response frame. Later requests use the same connection.
+    internal string? DropReplyForOperation { get; set; }
+    internal bool RoomMailboxForTest { get; set; }
 
     internal Func<string, JsonElement?, (bool Success, string? ErrorCode, string? ErrorMessage, object? Payload)?>? BodyForTest { get; set; }
 
@@ -174,7 +177,8 @@ internal sealed class BgiInstancePipeDouble : IAsyncDisposable
                     if (operation == "ext.event.subscribe")
                         RecordSubscription(server, data);
                     var response = BuildResponse(operation, data, requestId);
-                    await WriteFrameToAsync(server, JsonSerializer.Serialize(response)).ConfigureAwait(false);
+                    if (operation != DropReplyForOperation)
+                        await WriteFrameToAsync(server, JsonSerializer.Serialize(response)).ConfigureAwait(false);
                 }
             }
         }
@@ -310,6 +314,7 @@ internal sealed class BgiInstancePipeDouble : IAsyncDisposable
                         capabilities = new Dictionary<string, bool>
                         {
                             ["event.push"] = true,
+                            ["roomAction.mailbox.v1"] = RoomMailboxForTest,
                             ["task.queue"] = true,
                             ["task.stateContinuation.v1"] = StateContinuationForTest,
                             ["execution.manualStopFence.v1"] = StateContinuationForTest,

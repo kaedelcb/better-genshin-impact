@@ -411,9 +411,12 @@ public sealed partial class BgiExternalClient : IDisposable
         => SendCommandCoreAsync(operation, payload, timeout, cancellationToken);
 
     private async Task<BgiExternalResponse> SendCommandCoreAsync(string operation, object? payload,
-        TimeSpan? timeout, CancellationToken cancellationToken, CancellationToken? beforeWriteToken = null)
+        TimeSpan? timeout, CancellationToken cancellationToken, CancellationToken? beforeWriteToken = null,
+        Action? onWriting = null, BgiEpoch? expectedEpoch = null)
     {
         var pipe = _pipe;
+        if (expectedEpoch is not null && !ViewModels.CoordinatedBatchLoop.SameEpoch(expectedEpoch, ServerEpoch))
+            throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "原 BGI 进程已变化，未向当前连接发送");
         if (State != BgiExternalLinkState.Ready || pipe is null || !pipe.IsConnected)
         {
             // **[P8／§24.62 判据接缝]** 「未写入任何字节」是本进程**可证实**的事实 ⇒ 用证据载体抛出
@@ -455,7 +458,7 @@ public sealed partial class BgiExternalClient : IDisposable
                 fields["assistantRecovery"] = System.Text.Json.JsonSerializer.SerializeToNode(checkpoint);
                 payload = fields;
             }
-            await WriteEnvelopeAsync(pipe, operation, requestId, payload, cancellationToken, beforeWriteToken)
+            await WriteCommandEnvelopeAsync(pipe, operation, requestId, payload, cancellationToken, beforeWriteToken, onWriting)
                 .ConfigureAwait(false);
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken, _lifetimeCts.Token);
@@ -634,7 +637,7 @@ public sealed partial class BgiExternalClient : IDisposable
         // R3 原生身份：一条龙起点为字符串任务 ID（组内游标仍走 startFromIndex）
         string? startFromTaskId = null, string? hoeingBatchId = null,
         IReadOnlyList<string>? hoeingParticipantUids = null, bool retainUntilAcknowledged = false,
-        long? expectedStopVersion = null)
+        long? expectedStopVersion = null, Action? onWriting = null)
     {
         var payload = new Dictionary<string, object?>
         {
@@ -660,13 +663,9 @@ public sealed partial class BgiExternalClient : IDisposable
             payload["retainUntilAcknowledged"] = true;
             payload = await FreezeRetainedStartPayloadAsync(payload, idempotencyKey, cancellationToken).ConfigureAwait(false);
         }
-        if (retainUntilAcknowledged) RequireRetainedStartEpoch(payload);
-        var response = await SendCommandAsync(
-                ExternalOperations.TaskStart,
-                payload,
-                CommandTimeout,
-                cancellationToken)
-            .ConfigureAwait(false);
+        var original = retainUntilAcknowledged ? RequireRetainedStartEpoch(payload) : null;
+        var response = await SendCommandCoreAsync(ExternalOperations.TaskStart, payload, CommandTimeout,
+            cancellationToken, onWriting: onWriting, expectedEpoch: original).ConfigureAwait(false);
 
         if (!response.Success || response.Data is null)
         {
@@ -675,6 +674,8 @@ public sealed partial class BgiExternalClient : IDisposable
                 Success = false,
                 ErrorCode = response.ErrorCode,
                 ErrorMessage = response.ErrorMessage,
+                ServerRejectedBeforeAcceptance = original is not null && idempotencyKey is not null
+                    && IsRetainedStartRejection(response, payload, original, idempotencyKey),
             };
         }
 
@@ -1468,12 +1469,16 @@ public sealed partial class BgiExternalClient : IDisposable
 
     // ===== 帧读写（与 IpcClient / InstanceIpcProtocol 逐字节一致）=====
 
-    private async Task WriteEnvelopeAsync(
+    private Task WriteEnvelopeAsync(NamedPipeClientStream pipe, string operation, string requestId,
+        object? payload, CancellationToken cancellationToken)
+        => WriteCommandEnvelopeAsync(pipe, operation, requestId, payload, cancellationToken, null, null);
+
+    private async Task WriteCommandEnvelopeAsync(
         NamedPipeClientStream pipe,
         string operation,
         string requestId,
         object? payload,
-        CancellationToken cancellationToken, CancellationToken? beforeWriteToken = null)
+        CancellationToken cancellationToken, CancellationToken? beforeWriteToken, Action? onWriting)
     {
         var envelope = new
         {
@@ -1500,6 +1505,13 @@ public sealed partial class BgiExternalClient : IDisposable
             // 编排启动在拿到真实写锁前仍可撤销；一旦开始写，不丢弃原受理回执。
             if (beforeWriteToken?.IsCancellationRequested == true)
                 throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "编排后继发包前已撤销");
+            if (onWriting is not null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                onWriting();
+                // Once the batch owns this send, finish its frame even if the caller stops waiting for the reply.
+                cancellationToken = _lifetimeCts.Token;
+            }
             await pipe.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
             await pipe.FlushAsync(cancellationToken).ConfigureAwait(false);
         }

@@ -99,6 +99,7 @@ public sealed class CoordinatedBatchState
         public string Reason = "";
         public bool HadLocalTaskError;
         public bool CompletionWaitReleased;
+        public bool DepartedForBgiSwitch;
         public string ResetId = "";
         public bool ResetCleanupPending;
         public DateTime LastSeen = now;
@@ -132,10 +133,19 @@ public sealed class CoordinatedBatchState
     public bool ExecutionEnded => Phase is "completed" or "aborted";
     public bool IsTerminal => ExecutionEnded && _members.Values.All(IsMemberSettled);
     public IReadOnlyList<string> ParticipantUids => _members.Keys.ToArray();
-    internal bool HasParticipant(string uid) => _members.ContainsKey(uid);
+
+    internal void RecordBgiRoomDeparture(string uid, string instanceId)
+    {
+        if (MatchesExecutor(uid, instanceId) && _members.TryGetValue(uid, out var member)
+            && member.Stage == "cleaned" && !member.ResetCleanupPending)
+            member.DepartedForBgiSwitch = true;
+    }
+
+    internal bool BlocksAdmissionInOtherRoom(string uid) => _members.TryGetValue(uid, out var member)
+        && (!member.DepartedForBgiSwitch || member.ResetCleanupPending);
 
     internal bool HasUnsettledParticipant(string uid) => _members.TryGetValue(uid, out var member)
-        && (!ExecutionEnded || !IsMemberSettled(member));
+        && (member.ResetCleanupPending || member.Stage != "cleaned" && (!ExecutionEnded || !member.CompletionWaitReleased));
 
     private static bool IsMemberSettled(Member member) => !member.ResetCleanupPending
         && (member.Stage == "cleaned" || member.CompletionWaitReleased);
@@ -312,6 +322,19 @@ public sealed class CoordinatedBatchState
         if (reason.Length > 512) throw new InvalidOperationException("batch_reason");
         if (result is not ("" or "succeeded" or "failed" or "stopped" or "cancelled" or "unknown" or "preparation_failed" or "takeover_failed" or "local_failed" or "local_tasks_failed"))
             throw new InvalidOperationException("batch_result");
+        if (stage == "roomSwitchCleaned")
+        {
+            if (member.Token != token || result.Length != 0) throw new InvalidOperationException("batch_switch_cleanup_not_authorized");
+            if (Phase == "running" && Index == _count - 1 && HasEndedCurrentItem(member))
+            {
+                // The last local result is already recorded. Peers may finish their own work.
+                if (!member.ResetCleanupPending && member.Stage != "cleaned") { member.Stage = "cleaned"; Revision++; }
+                return Snapshot();
+            }
+            // A fixed-roster round that still needs this executor cannot advance without it.
+            Abort("participant_room_switch:" + uid);
+            stage = "cleaned";
+        }
         if (stage is not ("" or "registered" or "prepared" or "takeoverConfirmed" or "cleaned"))
             throw new InvalidOperationException("batch_stage");
         CheckTimeout(now);
@@ -452,7 +475,7 @@ public sealed class CoordinatedBatchState
         else if (Phase == "stopping" && _members.Values.All(m => m.Result.Length > 0
                      && (!StateContinuation || m.Result != "unknown")))
         {
-            if (!PriorityRecovery && _members.Values.Any(HasEndedCurrentItem))
+            if (_members.Values.Any(m => m.Stage == "cleaned") || !PriorityRecovery && _members.Values.Any(HasEndedCurrentItem))
             {
                 Abort("partial_completion_no_replay");
                 return Snapshot();

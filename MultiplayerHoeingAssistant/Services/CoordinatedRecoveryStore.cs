@@ -53,6 +53,7 @@ internal sealed record CoordinatedRecoverySnapshot
     public int PolicyAttempt { get; init; }
     public IReadOnlyList<BgiTaskQueueStatus> FailedPolicyAttempts { get; init; } = [];
     public bool PolicyStartAttempted { get; init; }
+    public bool? PolicySendUnknown { get; init; }
     public string? PolicyRequestIdentity { get; init; }
     public Dictionary<string, object?>? PolicyPayload { get; init; }
     public Dictionary<string, object?>? PlanContinuation { get; init; }

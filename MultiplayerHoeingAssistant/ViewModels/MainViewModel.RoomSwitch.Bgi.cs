@@ -81,6 +81,13 @@ public partial class MainViewModel
         catch (ObjectDisposedException) { }
     }
 
+    private bool CanAcceptNewBgiRoomSwitch()
+    {
+        if (RoomSwitchBlocksRoomOperations) return false;
+        if (!RoomSwitchHasPendingRequest) return true;
+        lock (_roomOrchestrationExecutionGate) return _pendingRoomOrchestration is not null;
+    }
+
     private async Task RunBgiRoomMailboxAsync(BgiExternalClient client, string session, int epoch, CancellationTokenSource lifetime)
     {
         using var pumpLifetime = lifetime;
@@ -93,10 +100,20 @@ public partial class MainViewModel
         bool Current() => !_disposing && IsExecutorMode && ReferenceEquals(_externalClient, client)
             && epoch == Volatile.Read(ref _bgiRoomMailboxEpoch) && client.ServerEpoch == bgiEpoch
             && client.SessionId == session && client.State == BgiExternalLinkState.Ready;
+        // Peek and fence are reads. BGI deduplicates ACK by signal ID, session and stop version.
+        async Task<BgiExternalResponse> SendMailboxCommandAsync(string operation, object? payload, CancellationToken ct)
+        {
+            while (Current())
+            {
+                ct.ThrowIfCancellationRequested();
+                try { return await client.SendCommandAsync(operation, payload, TimeSpan.FromSeconds(2), ct); }
+                catch (TimeoutException) { await Task.Delay(300, ct); }
+            }
+            throw new OperationCanceledException("原 BGI IPC 会话已结束", ct);
+        }
         async Task Verify(long expected, CancellationToken ct)
         {
-            if (!Current()) throw new OperationCanceledException("原 BGI IPC 会话已结束", ct);
-            var reply = await client.SendCommandAsync("ext.execution.manualStopFence", timeout: TimeSpan.FromSeconds(2), cancellationToken: ct);
+            var reply = await SendMailboxCommandAsync("ext.execution.manualStopFence", null, ct);
             using var status = JsonDocument.Parse(reply.Data ?? "{}");
             if (!Current() || !reply.Success || !status.RootElement.TryGetProperty("stopVersion", out var stop)
                 || !stop.TryGetInt64(out var version) || version != expected)
@@ -105,13 +122,15 @@ public partial class MainViewModel
 
         var outstanding = 0;
         string? admittedRun = null;
+        // A suspended group may resume after another group has used this same IPC session.
+        var failedRuns = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
         var consumer = ConsumeAsync();
         var last = "";
         try
         {
             while (!token.IsCancellationRequested && Current())
             {
-                var reply = await client.SendCommandAsync("ext.roomAction.peek", timeout: TimeSpan.FromSeconds(2), cancellationToken: token);
+                var reply = await SendMailboxCommandAsync("ext.roomAction.peek", null, token);
                 if (!reply.Success) throw new InvalidOperationException(reply.ErrorMessage ?? "不能读取本机房间动作");
                 using var doc = JsonDocument.Parse(reply.Data ?? "{}");
                 if (doc.RootElement.TryGetProperty("signal", out var item) && item.ValueKind == JsonValueKind.Object)
@@ -145,11 +164,12 @@ public partial class MainViewModel
                                 && signal.Kind is "switch" or "online" or "switchOnline" && pending < 3
                                 && (signal.Kind == "online" || !string.IsNullOrWhiteSpace(signal.Target))
                                 && (sameRun ? !RoomSwitchBlocksRoomOperations || _changingAssistantRoom && pending > 0
-                                    : signal.Kind is "switch" or "switchOnline" && pending == 0 && !RoomSwitchHasPendingRequest && !RoomSwitchBlocksRoomOperations);
+                                    : signal.Kind is "switch" or "switchOnline" && pending == 0 && CanAcceptNewBgiRoomSwitch());
                         }
                         catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                        var ack = await client.SendCommandAsync("ext.roomAction.ack", new { id = signal.Id, accepted },
-                            TimeSpan.FromSeconds(2), token);
+                        var chainFailed = failedRuns.ContainsKey(signal.RunId);
+                        if (chainFailed) accepted = false;
+                        var ack = await SendMailboxCommandAsync("ext.roomAction.ack", new { id = signal.Id, accepted }, token);
                         using var ackDoc = JsonDocument.Parse(ack.Data ?? "{}");
                         if (ack.Success && ackDoc.RootElement.TryGetProperty("confirmed", out var confirmed)
                             && confirmed.ValueKind == JsonValueKind.True && Current())
@@ -165,7 +185,12 @@ public partial class MainViewModel
                                     throw new InvalidOperationException("本机房间动作缓冲已满，未推进后续操作");
                                 }
                             }
-                            if (!accepted) AddLog("本机房间动作未受理：连接、停止状态或缓冲不可用");
+                            if (!accepted) AddLog(chainFailed ? "本机房间动作未受理：同一配置组运行的前序房间动作已失败"
+                                : "本机房间动作未受理：连接、停止状态或缓冲不可用");
+                        }
+                        else
+                        {
+                            AddLog("房间动作收件回执未能核对，本机未执行该请求");
                         }
                     }
                 }
@@ -186,20 +211,20 @@ public partial class MainViewModel
         async Task ConsumeAsync()
         {
             string? runId = null, roomIdentity = null;
-            var failed = false;
-            var reportedOnline = false;
             await foreach (var signal in queue.Reader.ReadAllAsync(token))
             {
                 if (runId != signal.RunId)
                 {
                     runId = signal.RunId;
-                    failed = false;
-                    reportedOnline = false;
                     roomIdentity = null;
                 }
                 try
                 {
-                    if (failed) continue;
+                    if (failedRuns.ContainsKey(signal.RunId))
+                    {
+                        AddLog($"本机已收件的房间动作 {signal.Kind} 已取消：同一配置组的前序动作失败");
+                        continue;
+                    }
                     await Verify(signal.StopVersion, token);
                     if (signal.OrchestrationId is { } orchestrationId)
                     {
@@ -211,7 +236,6 @@ public partial class MainViewModel
                             if (!await ReportRoomOrchestrationMailboxOnlineAsync(orchestrationId, signal.WorkflowRunId,
                                 signal.JobId!, signal.SubmissionKey!, signal.StopVersion, signal.Epoch, signal.ReceivedAt, token))
                                 throw new InvalidOperationException("编排后继上线受理未确认");
-                            reportedOnline = true;
                         }
                         continue;
                     }
@@ -224,10 +248,9 @@ public partial class MainViewModel
                             .Select(p => p.Id).SingleOrDefault());
                         if (profileId is null) throw new InvalidOperationException("找不到唯一的目标房间档案：" + signal.Target);
                         var switched = await SwitchAssistantRoomCoreAsync(profileId, ct => Verify(signal.StopVersion, ct),
-                            roomIdentity, token, waitForOnlineRound: reportedOnline);
+                            roomIdentity, token, preemptSourceBatch: true);
                         if (!switched.Success) throw new InvalidOperationException(switched.Message);
                         roomIdentity = switched.Identity;
-                        reportedOnline = false;
                     }
                     if (signal.Kind is "online" or "switchOnline")
                     {
@@ -235,12 +258,11 @@ public partial class MainViewModel
                             throw new InvalidOperationException("前序目标房间已变化，未提交上线");
                         if (!await ReportAssistantRoomChainOnlineAsync(roomIdentity, ct => Verify(signal.StopVersion, ct), token))
                             throw new InvalidOperationException("目标房间未受理上线");
-                        reportedOnline = true;
                     }
                 }
                 catch (Exception ex)
                 {
-                    failed = true;
+                    failedRuns.TryAdd(signal.RunId, 0);
                     SetRoomSwitchStatus("本机房间动作已停止：" + ex.Message);
                     AddLog(RoomSwitchStatus);
                 }

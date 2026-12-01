@@ -9,6 +9,114 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 
 public sealed partial class FourMemberFinishEntryTests
 {
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task TwoMemberPendingBeginOnlyOrdinaryStopRevokesPeerCompletion(bool switchFirst, bool replyLost)
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        await using var server = await IsolatedCoordinator.StartAsync($"pending-begin-{switchFirst}-{replyLost}");
+        await using var local = new SignalRClient();
+        await using var peer = new SignalRClient();
+        string[] uids = ["100000051", "100000052"];
+        var room = AssistConfig.GenerateLegacyRoomCode(uids);
+        const string password = "isolated-pending";
+        var completion = new CoordinatedCompletionAction("runSpecified", "group", "收尾任务", 0);
+        foreach (var (client, uid) in new[] { (local, uids[0]), (peer, uids[1]) })
+        {
+            await client.ConnectAsync(server.Url, room, password, uid, uid, uids.ToList(),
+                clientInstanceId: Guid.NewGuid().ToString("N"), bypassSystemProxy: true);
+            await client.ReportControlStatusAsync(new ControlStatus
+            {
+                PlayerUid = uid, PlayerName = uid, BgiStatus = "running", BgiVersion = CoordinatorEntryServerData.BgiVersion,
+                ConfigGroups = ["隔离绑定", "收尾任务"], OnlineHoeingGroupNames = ["隔离绑定"], OnlineHoeingGroupTypes = ["group"],
+                ExpectedHoeingPlayers = 2, HoeingCompletionAction = completion
+            });
+        }
+        var vm = new MainViewModel { RoomCode = room };
+        Set(vm, "_config", new AssistConfig { ServerUrl = server.Url, PlayerUid = uids[0], TeamUids = uids.ToList(),
+            ControlRoomPassword = password, BypassSystemProxy = true });
+        Set(vm, "_signalRClient", local);
+        var received = new TaskCompletionSource<CoordinatedBatchSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseReply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.BeforeCoordinatedBeginReplyForTest = accepted =>
+        {
+            Assert.True(received.TrySetResult(accepted), "已受理的 Begin 被重发");
+            return releaseReply.Task;
+        };
+        var request = Guid.NewGuid().ToString("N");
+        var work = (Task<CoordinatedBatchSnapshot>)Call(vm, "BeginCoordinatedWithContinuationAsync", request, uids,
+            true, "", new Dictionary<string, CoordinatedCompletionAction>())!;
+        void CancelPending()
+        {
+            if (!switchFirst) Call(vm, "CancelPendingCoordinatedBegin");
+            Call(vm, "PreemptBatchForBgiRoomSwitch");
+            if (switchFirst) Call(vm, "CancelPendingCoordinatedBegin");
+            // The switch's own wait can end while the original Begin is still reconciling.
+            Set(vm, "_bgiRoomSwitchPreempting", false);
+        }
+        try
+        {
+            if (replyLost) CancelPending(); // The request has been sent, with no local batch or known reply yet.
+            var start = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var leaving = new OnlineHoeingBatch(start, uids[0], new());
+            leaving.FreezeControlContext((string)Call(vm, "CurrentControlContext")!);
+            var peerVm = new MainViewModel();
+            var remaining = new OnlineHoeingBatch(start, uids[1], new() { Policy = TaskConflictPolicy.RunSpecified,
+                SpecifiedTaskName = completion.TaskName }) { StateContinuationEnabled = true };
+            remaining.FreezeControlContext((string)Call(peerVm, "CurrentControlContext")!);
+            Set(peerVm, "_activeBatch", remaining);
+            Task<CoordinatedBatchSnapshot> Report(SignalRClient client, OnlineHoeingBatch batch, string stage, string result = "") =>
+                client.UpdateCoordinatedBatchAsync(start.Generation, batch.Token, start.BatchId, "group", 0, 0,
+                    result, CancellationToken.None, stage);
+            foreach (var stage in new[] { "registered", "prepared", "takeoverConfirmed" })
+            {
+                await Report(local, leaving, stage);
+                await Report(peer, remaining, stage);
+            }
+            await Report(local, leaving, "takeoverConfirmed", "succeeded");
+            var completed = await Report(peer, remaining, "takeoverConfirmed", "succeeded");
+            Assert.Equal("completed", completed.Phase);
+            Assert.False(completed.CleanupComplete);
+            Assert.Equal(completion, completed.ConfirmedCompletionActions[uids[1]]);
+            var peerJob = new HoeingPolicyExecution(Guid.NewGuid().ToString("N"), new BgiEpoch { ProcessId = 7, StartTicksUtc = 123 }, true, null);
+            var cancelledJob = new TaskCompletionSource<HoeingPolicyExecution>(TaskCreationOptions.RunContinuationsAsynchronously);
+            remaining.ConfigurePolicyCancellation(job => Task.FromResult(cancelledJob.TrySetResult(job)));
+            remaining.RecordPolicyExecution(peerJob);
+
+            Set(vm, "_activeBatch", leaving);
+            if (replyLost) releaseReply.SetException(new IOException("原房间已受理，回包丢失"));
+            else
+            {
+                CancelPending();
+                completed = await Report(local, leaving, "cleaned");
+                Assert.False(completed.CleanupComplete);
+                Set(vm, "_activeBatch", null!); // The peer still owns its completion after local cleanup.
+                releaseReply.SetResult();
+            }
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(leaving.ExplicitStopRequested);
+            var observed = (await peer.GetCurrentCoordinatedBatchAsync())!;
+            Assert.Equal(start.BatchId, observed.BatchId);
+            Assert.Equal(switchFirst ? "completed" : "aborted", observed.Phase);
+            Assert.Equal(switchFirst ? completed.Reason : "begin_cancelled", observed.Reason);
+            if (switchFirst) Assert.Equal(completed.Revision, observed.Revision);
+            Call(peerVm, "OnCoordinatedBatchState", observed);
+            Assert.Equal(!switchFirst, remaining.ExplicitStopRequested);
+            if (switchFirst) Assert.False(cancelledJob.Task.IsCompleted);
+            else Assert.Same(peerJob, await cancelledJob.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+        }
+        finally
+        {
+            if (!work.IsCompleted) Call(vm, "CancelPendingCoordinatedBegin");
+            releaseReply.TrySetResult();
+            try { await work.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (OperationCanceledException) { }
+        }
+    }
+
     private static async Task RunChangedRoomCancellationEntryAsync(bool replyLost)
     {
         string[] uids = ["100000041", "100000042", "100000043", "100000044"];

@@ -286,6 +286,33 @@ public sealed class CompletionWorkflowHostTests : IDisposable
     }
 
     [Fact]
+    public async Task StoppedCompletionRecoversRegisteredWorkflowBeforeItsRunIdWasCheckpointed()
+    {
+        var boundary = new Boundary();
+        var host = Host(boundary);
+        try
+        {
+            var original = Batch(Seed(host), "node");
+            var checkpoint = original.CaptureRecovery();
+            var started = await host.StartCompletionWorkflowAsync(original, CancellationToken.None);
+            await boundary.SecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var stopped = OnlineHoeingBatch.Restore(checkpoint);
+            stopped.Cancel();
+            Assert.Null(stopped.PolicyExecution);
+            stopped.ConfigurePolicyCancellation(host.CancelCompletionWorkflowAsync);
+            host.RecoverCancelledCompletionWorkflow(stopped);
+            Assert.True(await stopped.WaitPolicyCancellationAsync().WaitAsync(TimeSpan.FromSeconds(15)));
+            Assert.Equal(started.JobId, stopped.PolicyExecution!.WorkflowRunId);
+            var run = Assert.Single(host.Runs.List());
+            Assert.Equal(stopped.PolicyRequestKey, Assert.Single(run.Handoffs).IntentKey);
+            Assert.Equal(WorkflowRunState.Cancelled, run.State);
+            Assert.Equal(new[] { "second" }, boundary.Nodes.ToArray());
+            stopped.MarkSettled();
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
+
+    [Fact]
     public async Task CrashAfterCreateContinuesSameUnexecutedRecord()
     {
         var boundary = new Boundary(); var host = Host(boundary);

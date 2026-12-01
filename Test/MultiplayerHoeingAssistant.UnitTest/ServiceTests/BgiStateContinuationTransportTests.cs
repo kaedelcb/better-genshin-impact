@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using MultiplayerHoeingAssistant.Models;
@@ -16,13 +17,16 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
     private readonly BgiInstancePipeDouble _pipe = new() { StateContinuationForTest = true };
     private readonly DateTimeOffset _expiry = DateTimeOffset.UtcNow.AddHours(1);
     private string? _previousPipe;
+    private string? _previousIpcPipe;
     private BgiExternalClient _client = null!;
     private BgiEpoch Epoch => _client.ServerEpoch!;
 
     public async Task InitializeAsync()
     {
         _previousPipe = BgiExternalClient.PipeNameOverrideForTest;
+        _previousIpcPipe = IpcClient.PipeNameOverrideForTest;
         BgiExternalClient.PipeNameOverrideForTest = _pipe.PipeName;
+        IpcClient.PipeNameOverrideForTest = _pipe.PipeName;
         _pipe.Start();
         _client = new BgiExternalClient();
         Assert.Equal(BgiExternalLinkState.Ready, await _client.StartAsync().WaitAsync(TimeSpan.FromSeconds(5)));
@@ -35,6 +39,7 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
         _client.Dispose();
         await _pipe.DisposeAsync();
         BgiExternalClient.PipeNameOverrideForTest = _previousPipe;
+        IpcClient.PipeNameOverrideForTest = _previousIpcPipe;
     }
 
     private object Fence(long stopVersion) => new
@@ -43,6 +48,245 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
         lastManualStopTimestamp = stopVersion > 0 ? (long?)Stopwatch.GetTimestamp() : null,
         bgiEpoch = new { processId = Epoch.ProcessId, startTicksUtc = Epoch.StartTicksUtc }
     };
+
+    private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+
+    private (ViewModels.MainViewModel Vm, OnlineHoeingBatch Batch) PrepareRoomSwitchCompletion(long stopVersion = 0, bool priority = false)
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var batch = new OnlineHoeingBatch(new("room-switch-receipt", 31, 0, 0, 1, "completed", "")
+        {
+            Protocol = "hoeing.start.v2", StateContinuation = true, PriorityRecovery = priority, ParticipantUids = ["self"],
+            Bindings = new Dictionary<string, IReadOnlyList<CoordinatedHoeingBinding>> { ["self"] = [new("锄地", "group")] }
+        }, "self", new() { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "group", SpecifiedTaskName = "原房收尾" })
+        {
+            ExecutionEpoch = Epoch, StateContinuationEnabled = true, StateContinuationStopVersion = stopVersion,
+            TakenOver = true, PolicyTicketReleased = true, CoordinatedSucceeded = true,
+        };
+        if (priority) batch.EnsureRecoveryStopSignal();
+        batch.MarkLocalSuccess(Epoch);
+        var vm = new ViewModels.MainViewModel();
+        var type = vm.GetType();
+        type.GetField("_commandExecutor", PrivateInstance)!.SetValue(vm, new CommandExecutor(null!, "unused", () => _client));
+        type.GetField("_externalClient", PrivateInstance)!.SetValue(vm, _client);
+        type.GetField("_activeBatch", PrivateInstance)!.SetValue(vm, batch);
+        batch.FreezeControlContext((string)type.GetMethod("CurrentControlContext", PrivateInstance)!.Invoke(vm, null)!);
+        return (vm, batch);
+    }
+
+    private static Task RunCompletion(ViewModels.MainViewModel vm, OnlineHoeingBatch batch) =>
+        (Task)vm.GetType().GetMethod("ApplyPolicyTeardownOnceAsync", PrivateInstance)!.Invoke(vm, [batch, "联机锄地", false, null])!;
+
+    private static void SwitchRoom(ViewModels.MainViewModel vm) =>
+        vm.GetType().GetMethod("PreemptBatchForBgiRoomSwitch", PrivateInstance)!.Invoke(vm, null);
+
+    private (bool Success, string? ErrorCode, string? ErrorMessage, object? Payload)? CompletionPreparation(string operation)
+    {
+        var epoch = new { processId = Epoch.ProcessId, startTicksUtc = Epoch.StartTicksUtc };
+        return operation switch
+        {
+            "ext.task.status" => (true, null, null, new { bgiEpoch = epoch, slotOccupied = false, executionIdentityAvailable = false }),
+            "ext.config.describe" => (true, null, null, new { bgiEpoch = epoch, configRevision = "r1", tasks = new[] { new { enabled = true } } }),
+            WorkflowStopAuthority.Operation => (true, null, null, Fence(0)),
+            _ => null,
+        };
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RoomSwitchRecoversLostCompletionStartReceiptAndWaitsForExactJobExit(bool restoreStoppedCheckpoint)
+    {
+        var (vm, batch) = PrepareRoomSwitchCompletion(priority: restoreStoppedCheckpoint);
+        var accepted = new TaskCompletionSource<(string Key, string Job)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var awaitingExit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lookup = "unavailable";
+        var statusReads = 0;
+        var exited = false;
+        var acceptAck = false;
+        var epoch = new { processId = Epoch.ProcessId, startTicksUtc = Epoch.StartTicksUtc };
+        _pipe.DropReplyForOperation = "ext.task.start";
+        _pipe.BodyForTest = (op, data) =>
+        {
+            if (op == "ext.task.start")
+            {
+                var job = Guid.NewGuid().ToString("N");
+                accepted.TrySetResult((data!.Value.GetProperty("idempotencyKey").GetString()!, job));
+                return (true, null, null, new { status = "queued", taskHandle = job });
+            }
+            if (op == "ext.task.queueStatus")
+            {
+                var mode = Volatile.Read(ref lookup);
+                if (mode == "unavailable") return (false, "state_unavailable", "暂不可读", null);
+                var original = accepted.Task.GetAwaiter().GetResult();
+                var terminal = Volatile.Read(ref exited);
+                return (true, null, null, new { status = mode == "not_found" ? mode : terminal ? "queueCancelled" : "running",
+                    executionExitConfirmed = terminal, cancelled = terminal,
+                    idempotencyKey = mode == "other_key" ? "other" : original.Key,
+                    taskHandle = mode == "not_found" ? null : mode == "bad_handle" ? "invalid" : original.Job,
+                    bgiEpoch = mode == "other_epoch" ? new { epoch.processId, startTicksUtc = epoch.startTicksUtc + 1 } : epoch });
+            }
+            if (op == "ext.task.cancel") return (true, null, null, new { status = "stop_requested" });
+            if (op == "ext.task.acknowledge") return Volatile.Read(ref acceptAck)
+                ? (true, null, null, new { status = "acknowledged" }) : (false, "unavailable", "结果确认暂不可用", null);
+            if (op == "ext.job.status")
+            {
+                var original = accepted.Task.GetAwaiter().GetResult();
+                var read = Interlocked.Increment(ref statusReads);
+                if (read >= 3) awaitingExit.TrySetResult();
+                return (true, null, null, new { status = "cancelled", bgiEpoch = epoch, job = new { jobId = original.Job,
+                    idempotencyKey = read == 1 ? "other" : original.Key, state = "cancelled", exitConfirmed = read == 1 || Volatile.Read(ref exited) } });
+            }
+            return CompletionPreparation(op);
+        };
+        var worker = RunCompletion(vm, batch);
+        try
+        {
+            var original = await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(batch.PolicyRequestKey, original.Key);
+            Assert.Null(batch.PolicyExecution);
+            SwitchRoom(vm);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(batch.ExplicitStopRequested);
+            if (restoreStoppedCheckpoint)
+            {
+                Assert.False(await batch.WaitCancelledPolicyCleanupAsync().WaitAsync(TimeSpan.FromSeconds(3)));
+                var saved = batch.CaptureRecovery();
+                var context = batch.ControlContext;
+                batch.MarkSettled();
+                batch = OnlineHoeingBatch.Restore(saved);
+                batch.FreezeControlContext(context);
+                vm.GetType().GetField("_activeBatch", PrivateInstance)!.SetValue(vm, batch);
+                batch.RunTask = (Task)vm.GetType().GetMethod("RunAcceptedHoeingBatchAsync", PrivateInstance)!.Invoke(vm, [batch])!;
+                await batch.RunTask.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.True(batch.HasPolicyCleanup);
+                Assert.False(batch.LocalCleanupConfirmed);
+                Assert.True(batch.IsAlive);
+            }
+            foreach (var mode in new[] { "unavailable", "not_found", "other_key", "other_epoch", "bad_handle" })
+            {
+                Volatile.Write(ref lookup, mode);
+                Assert.False(await batch.WaitCancelledPolicyCleanupAsync().WaitAsync(TimeSpan.FromSeconds(3)));
+                Assert.True(batch.PolicySendUnknown);
+                Assert.Null(batch.PolicyExecution);
+                Assert.False(batch.LocalCleanupConfirmed);
+                Assert.False(batch.CleanupConfirmed);
+                Assert.Equal(0, _pipe.CountOf("ext.task.cancel"));
+            }
+            Volatile.Write(ref lookup, "original");
+            var cleanup = batch.WaitCancelledPolicyCleanupAsync();
+            await awaitingExit.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(cleanup.IsCompleted);
+            Assert.False(batch.LocalCleanupConfirmed);
+            Assert.False(batch.CleanupConfirmed);
+            Assert.Equal(0, _pipe.CountOf("ext.task.acknowledge"));
+            Volatile.Write(ref exited, true);
+            Assert.False(await cleanup.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.True(batch.PolicyTerminalResult?.ExecutionExitConfirmed);
+            Assert.False(batch.CleanupConfirmed);
+            Volatile.Write(ref acceptAck, true);
+            Assert.True(await batch.WaitCancelledPolicyCleanupAsync().WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.True(batch.PolicyResultAcknowledged);
+            Assert.True(batch.LocalCleanupConfirmed);
+            Assert.True(batch.CleanupConfirmed);
+            Assert.Equal(original.Job, batch.PolicyExecution!.JobId);
+            Assert.False(batch.PolicySendUnknown);
+            Assert.All(_pipe.Received.Where(r => r.Operation == "ext.task.queueStatus"), frame =>
+                Assert.Equal(original.Key, frame.Data!.Value.GetProperty("idempotencyKey").GetString()));
+            var cancel = Assert.Single(_pipe.Received.Where(r => r.Operation == "ext.task.cancel")).Data!.Value;
+            Assert.Equal(original.Job, cancel.GetProperty("taskHandle").GetString());
+            Assert.Equal("v1", cancel.GetProperty("ownedOnly").GetString());
+            Assert.Equal(epoch.processId, cancel.GetProperty("bgiEpoch").GetProperty("processId").GetInt32());
+            Assert.Equal(epoch.startTicksUtc, cancel.GetProperty("bgiEpoch").GetProperty("startTicksUtc").GetInt64());
+            Assert.All(_pipe.Received.Where(r => r.Operation == "ext.job.status"), frame =>
+                Assert.Equal(original.Job, frame.Data!.Value.GetProperty("jobId").GetString()));
+            var acks = _pipe.Received.Where(frame => frame.Operation == "ext.task.acknowledge").ToArray();
+            Assert.Equal(2, acks.Length);
+            Assert.All(acks, frame =>
+            {
+                var ack = frame.Data!.Value;
+                Assert.Equal(original.Key, ack.GetProperty("submissionKey").GetString());
+                Assert.Equal(original.Job, ack.GetProperty("taskHandle").GetString());
+                Assert.Equal(epoch.processId, ack.GetProperty("bgiEpoch").GetProperty("processId").GetInt32());
+                Assert.Equal(epoch.startTicksUtc, ack.GetProperty("bgiEpoch").GetProperty("startTicksUtc").GetInt64());
+            });
+            Assert.Single(Starts());
+            Assert.DoesNotContain(_pipe.Received, r => r.Operation is "task.start" or "ext.task.stop" or "task.stop");
+        }
+        finally
+        {
+            Volatile.Write(ref exited, true);
+            batch.Cancel();
+            batch.MarkSettled();
+            if (vm.GetType().GetField("_taskCenterHost", PrivateInstance)!.GetValue(vm) is TaskCenterHost host)
+                await host.ShutdownAsync();
+        }
+    }
+
+    [Fact]
+    public async Task RoomSwitchReleasesLostCompletionAfterOriginalProcessExitsWithoutTouchingReplacement()
+    {
+        var replacement = _client;
+        OnlineHoeingBatch? batch = null;
+        try
+        {
+            using (var original = await ReplacementBgiPipe.StartAsync(dropStartReply: true))
+            {
+                BgiExternalClient.PipeNameOverrideForTest = original.PipeName;
+                using var originalClient = new BgiExternalClient();
+                Assert.Equal(BgiExternalLinkState.Ready, await originalClient.StartAsync().WaitAsync(TimeSpan.FromSeconds(5)));
+                _client = originalClient;
+                var prepared = PrepareRoomSwitchCompletion(stopVersion: 7);
+                batch = prepared.Batch;
+                batch.PolicySubmitPayload = CommandExecutor.FreezeCompletionStart(new("原房收尾", false, "r1", 0, null));
+                var worker = RunCompletion(prepared.Vm, batch);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (original.CountOf("ext.task.start") == 0) await Task.Delay(10, timeout.Token);
+                SwitchRoom(prepared.Vm);
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.WaitAsync(timeout.Token));
+                _client = replacement;
+                Assert.True(CommandExecutor.ProbeOriginalBgiProcess(batch.ExecutionEpoch!));
+                Assert.False(await batch.WaitCancelledPolicyCleanupAsync().WaitAsync(timeout.Token));
+                Assert.False(batch.CleanupConfirmed);
+                Assert.Equal(1, original.CountOf("ext.task.start"));
+            }
+            Assert.False(CommandExecutor.ProbeOriginalBgiProcess(batch.ExecutionEpoch!));
+            Assert.True(await batch.WaitCancelledPolicyCleanupAsync().WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.True(batch.LocalCleanupConfirmed);
+            Assert.True(batch.PolicySendUnknown);
+            Assert.Null(batch.PolicyExecution);
+            Assert.Null(batch.PolicyTerminalResult);
+            Assert.DoesNotContain(_pipe.Received, frame => frame.Operation is "ext.task.start" or "ext.task.cancel"
+                or "ext.task.acknowledge" or "ext.task.queueStatus" or "ext.job.status" or "task.stop" or "ext.task.stop");
+        }
+        finally { _client = replacement; BgiExternalClient.PipeNameOverrideForTest = _pipe.PipeName; batch?.Cancel(); batch?.MarkSettled(); }
+    }
+
+    [Fact]
+    public async Task RoomSwitchDuringCompletionStopFenceReadCleansUpWithoutAnUnsentJob()
+    {
+        var (vm, batch) = PrepareRoomSwitchCompletion();
+        var readingFence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pipe.DropReplyForOperation = WorkflowStopAuthority.Operation;
+        _pipe.BodyForTest = (op, _) =>
+        {
+            if (op == WorkflowStopAuthority.Operation) readingFence.TrySetResult();
+            return CompletionPreparation(op);
+        };
+        var worker = RunCompletion(vm, batch);
+        try
+        {
+            await readingFence.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            SwitchRoom(vm);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(await batch.WaitCancelledPolicyCleanupAsync().WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.False(batch.PolicyStartAttempted);
+            Assert.False(batch.PolicySendUnknown);
+            Assert.Empty(Starts());
+            Assert.DoesNotContain(_pipe.Received, r => r.Operation is "ext.task.queueStatus" or "ext.task.cancel" or "task.stop" or "ext.task.stop");
+        }
+        finally { batch.Cancel(); batch.MarkSettled(); }
+    }
 
     [Fact]
     public async Task RetainedStartReadsProductionManualStopEndpoint_WhenTaskStatusHasNoStopVersion()
@@ -767,7 +1011,7 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
 
         internal int CountOf(string operation) => _operations.Count(value => value == operation);
 
-        internal static async Task<ReplacementBgiPipe> StartAsync()
+        internal static async Task<ReplacementBgiPipe> StartAsync(bool dropStartReply = false)
         {
             var name = "Codex.StateContinuationReplacement." + Guid.NewGuid().ToString("N");
             var script = """
@@ -808,9 +1052,10 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
                         } elseif ($operation -eq 'ext.execution.manualStopFence') {
                             $data = @{ stopVersion = 7; bgiEpoch = $epoch; lastManualStopTimestamp = [Diagnostics.Stopwatch]::GetTimestamp(); monotonicFrequency = [Diagnostics.Stopwatch]::Frequency }
                         } elseif ($operation -eq 'ext.task.status') {
-                            $data = @{ running = $false; slotOccupied = $false; bgiEpoch = $epoch }
+                            $data = @{ running = $false; slotOccupied = $false; executionIdentityAvailable = $false; bgiEpoch = $epoch }
                         } elseif ($operation -eq 'ext.task.start') {
                             $data = @{ status = 'queued'; taskHandle = [Guid]::NewGuid().ToString('N'); queuePosition = 0 }
+                            if ('DROP_START_REPLY' -eq 'yes') { continue }
                         } else { $data = @{} }
                         $response = @{ version = 2; requestId = $request.requestId; operation = 'response'; success = $true; data = $data }
                         $json = $response | ConvertTo-Json -Depth 12 -Compress
@@ -822,7 +1067,8 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
                         $server.Flush()
                     }
                 } finally { $server.Dispose() }
-                """.Replace("PIPE_NAME_TOKEN", name, StringComparison.Ordinal);
+                """.Replace("PIPE_NAME_TOKEN", name, StringComparison.Ordinal)
+                    .Replace("DROP_START_REPLY", dropStartReply ? "yes" : "no", StringComparison.Ordinal);
             var executable = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
             var start = new ProcessStartInfo(executable)
             {

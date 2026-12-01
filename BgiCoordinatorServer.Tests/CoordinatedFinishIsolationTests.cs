@@ -106,6 +106,27 @@ public sealed class CoordinatedFinishIsolationTests
     }
 
     [Fact]
+    public void RoomSwitchDuringRequiredJointWorkEndsRoundAndReleasesOnlyTheDepartedExecutor()
+    {
+        var state = Create();
+        Send(state, "b", "succeeded");
+        Assert.Throws<InvalidOperationException>(() => state.Apply("a", "wrong", state.BatchId,
+            "group", 0, 0, "", _now, "roomSwitchCleaned"));
+        Assert.Equal("running", state.Phase);
+        var snapshot = Send(state, "a", stage: "roomSwitchCleaned");
+        Assert.Equal("aborted", snapshot.Phase);
+        Assert.Equal("succeeded", snapshot.Members.Single(m => m.Uid == "b").Result);
+        Assert.True(state.BlocksAdmissionInOtherRoom("a"));
+        state.RecordBgiRoomDeparture("a", "instance-a");
+        Assert.False(state.BlocksAdmissionInOtherRoom("a"));
+        Assert.True(state.BlocksAdmissionInOtherRoom("b"));
+        state.BeginResetCleanup("reset", ["a"], ["a"]);
+        Send(state, "a", stage: "roomSwitchCleaned");
+        Assert.True(state.HasUnsettledParticipant("a"));
+        Assert.True(state.BlocksAdmissionInOtherRoom("a"));
+    }
+
+    [Fact]
     public void ExplicitUserControlStillEndsTheOldBatchWithoutInventingCleanup()
     {
         var state = Create();

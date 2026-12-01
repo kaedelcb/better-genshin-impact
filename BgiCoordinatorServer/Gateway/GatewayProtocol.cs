@@ -9,6 +9,7 @@ namespace BgiCoordinatorServer.Gateway;
 public static class GatewayProtocol
 {
     public const string LocalTaskFailureCapability = "hoeing.localTaskFailure.v1";
+    public const string PriorityRoomSwitchCapability = "control.priorityRoomSwitch.v1";
     public const string LocalFinishCapability = "hoeing.localFinish.v1";
     public const string CompletionChoiceCapability = "hoeing.completionChoice.v1";
     public const string QuickCommandCompletionCapability = "hoeing.quickCommandCompletion.v1";
@@ -26,7 +27,7 @@ public static class GatewayProtocol
 
     /// <summary>服务端能力清单（§4.4：能力缺省即不支持）。只列本切片真实实现的。</summary>
     public static readonly string[] ServerCapabilities =
-        ["gateway.envelope.v3", RerunProtocol.Capability, BetterGenshinImpact.Shared.RouteAnchor.RouteAnchorProtocol.Capability, HoeingStartCapability, CompletionChoiceCapability, QuickCommandCompletionCapability, LocalFinishCapability, LocalTaskFailureCapability, HoeingStateContinuationCapability, HoeingPriorityRecoveryCapability, WorldPlanCapability, HostProvidesWorldCapability, CoordinatedStandbyCapability];
+        ["gateway.envelope.v3", RerunProtocol.Capability, BetterGenshinImpact.Shared.RouteAnchor.RouteAnchorProtocol.Capability, HoeingStartCapability, CompletionChoiceCapability, QuickCommandCompletionCapability, LocalFinishCapability, LocalTaskFailureCapability, PriorityRoomSwitchCapability, HoeingStateContinuationCapability, HoeingPriorityRecoveryCapability, WorldPlanCapability, HostProvidesWorldCapability, CoordinatedStandbyCapability];
 
     public static class MessageTypes
     {

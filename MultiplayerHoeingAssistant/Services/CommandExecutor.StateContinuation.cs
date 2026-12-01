@@ -101,6 +101,49 @@ public partial class CommandExecutor
         }
     }
 
+    // Stop revokes start authority. Only the original process's retained request can supply the missing handle.
+    internal async Task RecoverCancelledPolicyExecutionAsync(OnlineHoeingBatch batch, string requestKey)
+    {
+        var epoch = batch.ExecutionEpoch ?? throw new System.IO.IOException("待停止的绑定后续缺少原进程");
+        var ext = OriginalCompletionClient(epoch);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var receipt = await ext.QueryTaskQueueStatusByKeyAsync(requestKey, budget.Token).ConfigureAwait(false);
+        if (receipt is not { Status: not (null or "" or "not_found") } || receipt.IdempotencyKey != requestKey
+            || !CoordinatedBatchLoop.SameEpoch(epoch, receipt.Epoch) || !CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch)
+            || !Guid.TryParse(receipt.TaskHandle, out var job) || job == Guid.Empty)
+            throw new System.IO.IOException("待停止的绑定后续尚未查回原作业编号，保留清理责任");
+        batch.RecordPolicyExecution(new(receipt.TaskHandle!, epoch, true));
+        batch.PersistRecovery?.Invoke();
+    }
+
+    private BgiExternalClient OriginalCompletionClient(BgiEpoch epoch)
+        => _externalClientProvider?.Invoke() is { State: BgiExternalLinkState.Ready } ext && CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch)
+            ? ext : throw new System.IO.IOException("等待连接绑定后续的原 BGI 进程");
+
+    internal async Task AcknowledgeCancelledCompletionAsync(OnlineHoeingBatch batch, HoeingPolicyExecution stopped)
+    {
+        // The original process owns the retained object. A replacement has nothing to acknowledge.
+        if (ProbeOriginalBgiProcess(stopped.Epoch) != false)
+        {
+            var ext = OriginalCompletionClient(stopped.Epoch);
+            var key = batch.PolicyRequestKey;
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var terminal = batch.PolicyTerminalResult ?? await ext.QueryTaskQueueStatusByKeyAsync(key, budget.Token).ConfigureAwait(false);
+            if (terminal is not { ExecutionExitConfirmed: true, Status: "completed" or "failed" or "queueCancelled" }
+                || terminal.IdempotencyKey != key || !Guid.TryParse(terminal.TaskHandle, out var observed)
+                || !Guid.TryParse(stopped.JobId, out var expected) || observed != expected
+                || !CoordinatedBatchLoop.SameEpoch(stopped.Epoch, terminal.Epoch))
+                throw new System.IO.IOException("等待原指定任务的退出回执");
+            batch.PolicyTerminalResult = terminal;
+            batch.PersistRecovery?.Invoke();
+            if (!CoordinatedBatchLoop.SameEpoch(stopped.Epoch, ext.ServerEpoch)
+                || !await ext.AcknowledgeTaskResultAsync(key, stopped.JobId, stopped.Epoch, budget.Token).ConfigureAwait(false))
+                throw new System.IO.IOException("原指定任务已退出，结果确认待补");
+        }
+        batch.PolicyResultAcknowledged = true;
+        batch.PersistRecovery?.Invoke();
+    }
+
     private string? _retainedSuspendFenceTicket;
     private long? _retainedSuspendStopVersion;
 
@@ -137,16 +180,21 @@ public partial class CommandExecutor
         cancellationToken.ThrowIfCancellationRequested();
         if (batch.ExplicitStopRequested || !CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch))
             return new CommandResult { ErrorCode = "completion_not_authorized", Message = "原完成动作已撤销，未发送" };
-        batch.PolicyStartAttempted = true;
-        batch.PersistRecovery?.Invoke();
+        var priorSendUnknown = batch.PolicySendUnknown;
         var submitted = await ext.SubmitTaskStartAsync(start.OneDragon ? null : start.Name,
             start.OneDragon ? start.Name : null, start.Index, 0, cancellationToken: cancellationToken,
             startFromTaskId: start.TaskId,
             idempotencyKey: batch.PolicyRequestKey, expectedConfigRevision: start.Revision,
             bgiEpoch: new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
-            retainUntilAcknowledged: true, expectedStopVersion: batch.StateContinuationStopVersion).ConfigureAwait(false);
-        if (!submitted.Success || string.IsNullOrWhiteSpace(submitted.TaskHandle))
+            retainUntilAcknowledged: true, expectedStopVersion: batch.StateContinuationStopVersion,
+            onWriting: batch.MarkPolicyStartSending).ConfigureAwait(false);
+        if (!submitted.Success || !Guid.TryParse(submitted.TaskHandle, out var job) || job == Guid.Empty)
+        {
+            // A rejection describes this send only. A previous lost receipt under this key still needs lookup.
+            if (!priorSendUnknown && (submitted.ServerRejectedBeforeAcceptance || IsRetryableQueueRejection(submitted.ErrorCode)))
+                batch.PolicySendUnknown = false;
             return new CommandResult { ErrorCode = submitted.ErrorCode ?? "result_unknown", Message = submitted.ErrorMessage ?? "原完成动作受理结果尚未取回" };
+        }
         return new CommandResult
         {
             Status = "success", JobId = submitted.TaskHandle, TargetProcessId = epoch.ProcessId,

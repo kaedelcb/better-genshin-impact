@@ -8,6 +8,8 @@ public partial class MainViewModel
 {
     private CancellationTokenSource? _pendingCoordinatedBegin;
     private string? _pendingCoordinatedBeginRequestId;
+    // The switch can finish waiting before a lost Begin reply is reconciled. Keep its scope on that request.
+    private CancellationTokenSource? _beginCancelledByBgiRoomSwitch;
     internal Func<CoordinatedBatchSnapshot, Task>? BeforeCoordinatedBeginReplyForTest;
 
     private void CancelPendingCoordinatedBegin()
@@ -43,6 +45,8 @@ public partial class MainViewModel
         CancellationTokenSource pending;
         lock (_batchGate)
         {
+            if (_bgiRoomSwitchPreempting)
+                throw new InvalidOperationException("BGI 正在切换房间，未在旧房间开始新批次");
             if (_pendingCoordinatedBegin is not null)
                 throw new InvalidOperationException("已有开始请求正在接续，未创建第二批");
             pending = _pendingCoordinatedBegin = new();
@@ -90,10 +94,31 @@ public partial class MainViewModel
         }
         async Task<CoordinatedBatchSnapshot> Begin(CancellationToken token)
         {
-            var accepted = await ViaCurrentClient(client => client.BeginCoordinatedBatchAsync(requestId, targets,
-                DateTimeOffset.UtcNow.AddMinutes(2), token, useCompletionActions, quickCommandKey, confirmed)).ConfigureAwait(false);
+            Task<CoordinatedBatchSnapshot> submission;
+            lock (_batchGate)
+            {
+                // A switch or stop that won admission also fences a retry just about to send.
+                pending.Token.ThrowIfCancellationRequested();
+                RequireContext();
+                submission = ViaCurrentClient(client => client.BeginCoordinatedBatchAsync(requestId, targets,
+                    DateTimeOffset.UtcNow.AddMinutes(2), token, useCompletionActions, quickCommandKey, confirmed));
+            }
+            var accepted = await submission.ConfigureAwait(false);
             if (BeforeCoordinatedBeginReplyForTest is { } pause) await pause(accepted).ConfigureAwait(false);
             return accepted;
+        }
+        // Commit a successful receipt under the same lock as cancellation. The first one owns the result.
+        bool ReleasePending(bool accepting)
+        {
+            lock (_batchGate)
+            {
+                if (!ReferenceEquals(_pendingCoordinatedBegin, pending) || accepting && pending.IsCancellationRequested)
+                    return false;
+                _pendingCoordinatedBegin = null;
+                _pendingCoordinatedBeginRequestId = null;
+                _beginCancelledByBgiRoomSwitch = null;
+                return true;
+            }
         }
         try
         {
@@ -102,18 +127,26 @@ public partial class MainViewModel
                 ct => InOriginalRoom(client => client.GetCurrentCoordinatedBatchAsync(ct), ct),
                 async (accepted, ct) =>
                 {
+                    OnlineHoeingBatch? localBatch;
+                    bool cancelledBySwitch;
                     lock (_batchGate)
-                        if (_activeBatch?.BatchId == accepted.BatchId) _activeBatch.Cancel();
+                    {
+                        localBatch = _activeBatch is { } batch && batch.BatchId == accepted.BatchId
+                            && batch.Generation == accepted.Generation && batch.ControlContext == context ? batch : null;
+                        cancelledBySwitch = ReferenceEquals(_beginCancelledByBgiRoomSwitch, pending);
+                    }
+                    localBatch?.Cancel();
+                    // CancelBegin also revokes peers' bound completion jobs, even after the joint work has ended.
+                    if (cancelledBySwitch) return;
                     await InOriginalRoom(client => client.CancelCoordinatedBeginAsync(requestId,
                         accepted.BatchId, accepted.Generation, ct), ct);
                 }, RequireContext,
-                message => { if (lastMessage != message) { lastMessage = message; AddLog(message); } }, pending.Token);
+                message => { if (lastMessage != message) { lastMessage = message; AddLog(message); } }, pending.Token,
+                tryComplete: () => ReleasePending(accepting: true));
         }
         finally
         {
-            lock (_batchGate)
-                if (ReferenceEquals(_pendingCoordinatedBegin, pending))
-                { _pendingCoordinatedBegin = null; _pendingCoordinatedBeginRequestId = null; }
+            ReleasePending(accepting: false);
             pending.Dispose();
         }
     }
@@ -123,7 +156,7 @@ public partial class MainViewModel
         Func<CancellationToken, Task<CoordinatedBatchSnapshot?>> query,
         Func<CoordinatedBatchSnapshot, CancellationToken, Task> cancelAccepted,
         Action requireContext, Action<string> waiting, CancellationToken ct,
-        Func<CancellationToken, Task>? delay = null)
+        Func<CancellationToken, Task>? delay = null, Func<bool>? tryComplete = null)
     {
         var attempted = false;
         var resolve = false;
@@ -164,7 +197,7 @@ public partial class MainViewModel
                     if (accepted.RequestId != requestId)
                         throw new InvalidOperationException("开始回执不属于原请求，未认领其他批次");
                 }
-                if (StopRequested())
+                if (StopRequested() || tryComplete?.Invoke() == false)
                 {
                     using var cancelCall = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                     await cancelAccepted(accepted, cancelCall.Token).WaitAsync(cancelCall.Token).ConfigureAwait(false);
@@ -177,7 +210,7 @@ public partial class MainViewModel
             catch (Exception ex) when (IsRetryableBeginFailure(ex))
             {
                 resolve = attempted;
-                waiting(StopRequested() ? "正在确认原房间开始请求已撤销"
+                waiting(StopRequested() ? "正在核对原房间开始请求的受理结果"
                     : "开始请求已保留，连接或成员就绪后继续：" + ex.Message);
             }
             try { await delay(StopRequested() ? CancellationToken.None : ct).ConfigureAwait(false); }

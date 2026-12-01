@@ -170,6 +170,7 @@ public class SignalRClient : IAsyncDisposable
     public bool SupportsStateContinuation => _gateway?.ServerCapabilities.Contains("hoeing.stateContinuation.v1", StringComparer.Ordinal) == true;
     public bool SupportsCoordinatedStart => _gateway?.ServerCapabilities.Contains("hoeing.start.v2", StringComparer.Ordinal) == true;
     public bool SupportsLocalTaskFailure => _gateway?.ServerCapabilities.Contains(GatewayProtocol.LocalTaskFailureCapability, StringComparer.Ordinal) == true;
+    internal bool SupportsPriorityRoomSwitch => _gateway?.ServerCapabilities.Contains(GatewayProtocol.PriorityRoomSwitchCapability, StringComparer.Ordinal) == true;
     public bool SupportsLocalFinish => _gateway?.ServerCapabilities.Contains(GatewayProtocol.LocalFinishCapability, StringComparer.Ordinal) == true;
     public bool SupportsQuickCommandCompletion => _gateway?.ServerCapabilities.Contains(GatewayProtocol.QuickCommandCompletionCapability, StringComparer.Ordinal) == true;
     public bool SupportsCompletionChoice => _gateway?.ServerCapabilities.Contains(GatewayProtocol.CompletionChoiceCapability, StringComparer.Ordinal) == true;
@@ -220,11 +221,11 @@ public class SignalRClient : IAsyncDisposable
         return snapshot;
     }
 
-    internal async Task<(bool Success, bool Busy, string Reason)> LeaveControlRoomForSwitchAsync(bool withdrawOnlineIntent, CancellationToken ct)
+    internal async Task<(bool Success, bool Busy, string Reason)> LeaveControlRoomForSwitchAsync(bool withdrawOnlineIntent, CancellationToken ct, bool bgiPrioritySwitch = false)
     {
         var gateway = _gateway ?? throw new ControlChannelUnavailableException("原房间没有连接");
         if (!IsControlRoomReady) throw new ControlChannelUnavailableException("原房间连接状态未确认");
-        var reply = await gateway.InvokeCommandAsync("control.leaveRoom", new { roomCode = _roomCode, withdrawOnlineIntent }, ct: ct);
+        var reply = await gateway.InvokeCommandAsync("control.leaveRoom", new { roomCode = _roomCode, withdrawOnlineIntent, bgiPrioritySwitch }, ct: ct);
         if (reply.Payload?["success"] is null) throw new ControlChannelUnavailableException("离房结果未确认");
         return (reply.Payload["success"]!.GetValue<bool>(), reply.Payload["busy"]?.GetValue<bool>() == true,
             reply.GetString("reason", "服务端拒绝离房"));

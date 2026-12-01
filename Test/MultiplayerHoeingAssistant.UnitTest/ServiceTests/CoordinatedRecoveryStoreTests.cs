@@ -25,6 +25,19 @@ public sealed class CoordinatedRecoveryStoreTests
         };
     }
 
+    [Theory]
+    [InlineData(null, true)]   // Old snapshot: a submitted task with no receipt could already exist.
+    [InlineData(true, true)]
+    [InlineData(false, false)] // New snapshot with a proven pre-acceptance rejection.
+    public void RestartPreservesUnconfirmedCompletionResponsibility(bool? savedUnknown, bool expectedUnknown)
+    {
+        var original = Batch();
+        original.MarkPolicyStartSending();
+        var saved = original.CaptureRecovery();
+        Assert.True(saved.PolicySendUnknown);
+        Assert.Equal(expectedUnknown, OnlineHoeingBatch.Restore(saved with { PolicySendUnknown = savedUnknown }).PolicySendUnknown);
+    }
+
     [Fact]
     public async Task RestartReconnectsOriginalJob_WithoutPrepareTakeoverOrSecondSubmit()
     {

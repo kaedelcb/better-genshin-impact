@@ -68,8 +68,8 @@ public sealed class ControlRoomSwitchTests
         => Payload<ControlRoomPlayersResult>(await Command(h, ctx, "control.readyRoom", new { status }));
 
     private static async Task<ControlRoomLeaveResult> Leave(GatewayTestHarness h, GatewayHandlerContext ctx,
-        string roomCode, bool withdrawOnlineIntent = false)
-        => Payload<ControlRoomLeaveResult>(await Command(h, ctx, "control.leaveRoom", new { roomCode, withdrawOnlineIntent }));
+        string roomCode, bool withdrawOnlineIntent = false, bool bgiPrioritySwitch = false)
+        => Payload<ControlRoomLeaveResult>(await Command(h, ctx, "control.leaveRoom", new { roomCode, withdrawOnlineIntent, bgiPrioritySwitch }));
 
     private static async Task<ControlRoomAccessResult> Access(GatewayTestHarness h, GatewayHandlerContext ctx, string roomCode, string playerUid)
         => Payload<ControlRoomAccessResult>(await Command(h, ctx, "control.roomAccess", new { roomCode, password = Password, playerUid }));
@@ -487,8 +487,11 @@ public sealed class ControlRoomSwitchTests
         Assert.Null(h.Ops.CurrentCoordinatedBatch(peer));
     }
 
-    [Fact]
-    public async Task CleanedMemberCanSwitchBeforePeerCleanupButNewBatchWaitsForAdmission()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CleanedMemberCanSwitchBeforePeerCleanupAndBgiDepartureReleasesTheirAdmission(bool bgiSwitch, bool peerStillRunning)
     {
         var h = new GatewayTestHarness();
         var leaving = await Connect(h);
@@ -513,20 +516,31 @@ public sealed class ControlRoomSwitchTests
         Assert.Equal("running", batch.Phase);
         Assert.True((await Leave(h, leaving, sourceRoom, withdrawOnlineIntent: true)).Busy);
         batch = await Update(leaving, "leaving-token", "takeoverConfirmed", "succeeded");
-        batch = await Update(peer, "peer-token", "takeoverConfirmed", "succeeded");
-        Assert.Equal("completed", batch.Phase);
-        Assert.True((await Leave(h, leaving, sourceRoom, withdrawOnlineIntent: true)).Busy);
-        batch = await Update(leaving, "leaving-token", "cleaned");
+        if (!peerStillRunning) batch = await Update(peer, "peer-token", "takeoverConfirmed", "succeeded");
+        Assert.True((await Leave(h, leaving, sourceRoom, withdrawOnlineIntent: true, bgiPrioritySwitch: bgiSwitch)).Busy);
+        batch = await Update(leaving, "leaving-token", peerStillRunning ? "roomSwitchCleaned" : "cleaned");
+        Assert.Equal(peerStillRunning ? "running" : "completed", batch.Phase);
         Assert.False(batch.CleanupComplete);
         Assert.False((await Access(h, peer, sourceRoom, "leaving")).Busy);
         Assert.True((await Access(h, peer, sourceRoom, "peer")).Busy);
-        Assert.True((await Leave(h, leaving, sourceRoom, withdrawOnlineIntent: true)).Success);
+        Assert.True((await Leave(h, leaving, sourceRoom, withdrawOnlineIntent: true, bgiPrioritySwitch: bgiSwitch)).Success);
         Assert.True((await Join(h, target, targetRoom, "leaving")).Success);
         Assert.True((await Ready(h, target, Status(targetRoom, "leaving", expected: 1))).Success);
         Assert.False(h.Ops.CurrentCoordinatedBatch(peer)!.CleanupComplete);
-        var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            h.Ops.BeginManualCoordinatedBatchAsync(target, "next", ["leaving"], null));
-        Assert.Equal("participant_batch_active_in_another_room", blocked.Message);
+        if (bgiSwitch)
+        {
+            var peerBlocked = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                h.Ops.BeginManualCoordinatedBatchAsync(target, "with-peer", ["leaving", "peer"], null));
+            Assert.Equal("participant_batch_active_in_another_room", peerBlocked.Message);
+            Assert.NotEqual(batch.BatchId, (await h.Ops.BeginManualCoordinatedBatchAsync(target, "next", ["leaving"], null)).BatchId);
+        }
+        else
+        {
+            var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                h.Ops.BeginManualCoordinatedBatchAsync(target, "next", ["leaving"], null));
+            Assert.Equal("participant_batch_active_in_another_room", blocked.Message);
+        }
+        if (peerStillRunning) batch = await Update(peer, "peer-token", "takeoverConfirmed", "succeeded");
         batch = await Update(peer, "peer-token", "cleaned");
         Assert.True(batch.CleanupComplete);
         Assert.NotEqual(batch.BatchId, (await h.Ops.BeginManualCoordinatedBatchAsync(target, "next", ["leaving"], null)).BatchId);

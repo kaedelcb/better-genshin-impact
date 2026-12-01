@@ -256,6 +256,7 @@ public sealed class OnlineHoeingBatch
             Settled = Volatile.Read(ref _settled) != 0, LocalSucceeded = LocalCompletionReady,
             LocalTasksFailed = LocalTasksFailed, CoordinatedSucceeded = CoordinatedSucceeded,
             LocalReleased = LocalExecutionReleased, PolicyStartAttempted = _policyStartAttempted,
+            PolicySendUnknown = _policySendUnknown,
             NativeResumeRetryPending = NativeResumeRetryPending, ManagedRunId = ManagedRunId,
             CompletionIntentTimestamp = CompletionIntentTimestamp,
             ManagedPlanSnapshot = ManagedPlanSnapshot,
@@ -292,6 +293,8 @@ public sealed class OnlineHoeingBatch
             SuspendedRawData = saved.SuspendReceipt, Prepared = saved.Prepared, TakenOver = saved.TakenOver,
             CoordinatedSucceeded = saved.CoordinatedSucceeded,
             PolicyStartAttempted = saved.PolicyStartAttempted, PolicyRequestIdentity = saved.PolicyRequestIdentity,
+            PolicySendUnknown = saved.PolicySendUnknown ?? (saved.PolicyStartAttempted && saved.PolicyExecution is null
+                && !saved.PolicyRejected && !saved.LocalReleased),
             PolicySubmitPayload = CoordinatedRecoveryStore.Materialize(saved.PolicyPayload),
             PlanResumeContinuation = CoordinatedRecoveryStore.Materialize(saved.PlanContinuation),
             PolicyTicketReleased = saved.PolicyTicketReleased, PolicyRejectedBeforeStart = saved.PolicyRejected,
@@ -394,6 +397,21 @@ public sealed class OnlineHoeingBatch
     internal string PolicyRequestKey => "post-hoeing/" + BatchId + "/" + SelfUid
         + (_policyAttempt == 0 ? "" : "/attempt/" + _policyAttempt);
 
+    internal string? CompletionRequestKey
+    {
+        get
+        {
+            lock (_policyGate)
+            {
+                if (Policy?.Policy == TaskConflictPolicy.RunSpecified) return PolicyRequestKey;
+                if (Policy?.Policy != TaskConflictPolicy.Resume) return null;
+                var resumeKey = TakeoverTicket is { } ticket ? "resume/" + ticket : null;
+                return NativeResumeRetryPending ? resumeKey : _policyRequestIdentity
+                    ?? (_planResumeContinuation?.GetValueOrDefault("idempotencyKey") as string) ?? resumeKey;
+            }
+        }
+    }
+
     internal bool NativeResumeRetryPending { get; set; }
     // Captured with the batch, never minted when its automatic successor starts.
     internal long CompletionIntentTimestamp { get; private set; } = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -474,6 +492,18 @@ public sealed class OnlineHoeingBatch
         get { lock (_policyGate) return _policyStartAttempted; }
         set { lock (_policyGate) _policyStartAttempted |= value; }
     }
+    internal void MarkPolicyStartSending()
+    {
+        lock (_policyGate)
+        {
+            if (ExplicitStopRequested || IsCancellationRequested)
+                throw new OperationCanceledException("本批已停止，未发送绑定后续", Cts.Token);
+            _policyStartAttempted = true;
+            _policySendUnknown = true;
+        }
+        PersistRecovery?.Invoke();
+    }
+
     private BgiTaskQueueStatus? _policyTerminalResult;
     internal BgiTaskQueueStatus? PolicyTerminalResult
     {
@@ -701,7 +731,12 @@ public sealed class OnlineHoeingBatch
     private Func<Task<bool>>? _cleanupPolicy;
     internal bool HasPolicyCleanup { get; private set; }
     internal bool CancelledPolicyCleanupConfirmed => _policyCleanup is { IsCompletedSuccessfully: true } task && task.Result;
-    internal bool PolicySendUnknown { get; set; }
+    private bool _policySendUnknown;
+    internal bool PolicySendUnknown
+    {
+        get { lock (_policyGate) return _policySendUnknown; }
+        set { lock (_policyGate) _policySendUnknown = value; }
+    }
     internal bool PolicyTicketReleased { get; set; }
     internal bool PolicyRejectedBeforeStart { get; set; }
     internal HoeingPolicyExecution? PolicyExecution { get { lock (_policyGate) return _policyExecution; } }
@@ -722,6 +757,7 @@ public sealed class OnlineHoeingBatch
                 || previous.WorkflowRunId != execution.WorkflowRunId))
                 throw new InvalidOperationException("同批收尾出现不同后继身份，保留责任待核对");
             _policyExecution = execution;
+            _policySendUnknown = false;
         }
         if (IsCancellationRequested) RequestPolicyCancellation();
     }
@@ -747,7 +783,8 @@ public sealed class OnlineHoeingBatch
     internal Task<bool> WaitPolicyCancellationAsync()
     {
         if (IsCancellationRequested) RequestPolicyCancellation();
-        lock (_policyGate) return _policyCancellation ?? Task.FromResult(!PolicySendUnknown);
+        lock (_policyGate) return _policyCancellation
+            ?? Task.FromResult(!_policySendUnknown && (!IsCancellationRequested || _policyExecution is null));
     }
 
     internal void ConfigurePolicyCleanup(Func<Task<bool>> cleanup)
@@ -774,6 +811,16 @@ public sealed class OnlineHoeingBatch
     internal void MarkPolicyPhaseFinished() => _policyPhaseFinished.TrySetResult();
     internal async Task<bool> WaitCancelledPolicyCleanupAsync()
     {
+        if (RestoredFromRecovery && IsCancellationRequested)
+        {
+            // The old sender is gone. Join any replacement finalizer before allowing lookup or cleanup.
+            if (LocalFinalizationTask is { } worker)
+            {
+                try { await worker.ConfigureAwait(false); }
+                catch (Exception) { /* Its outcome is reconciled against the original request below. */ }
+            }
+            MarkPolicyPhaseFinished();
+        }
         RequestPolicyCleanup();
         Task<bool>? cleanup;
         lock (_policyGate) cleanup = _policyCleanup;

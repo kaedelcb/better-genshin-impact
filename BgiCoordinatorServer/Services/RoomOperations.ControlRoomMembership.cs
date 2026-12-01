@@ -236,7 +236,7 @@ public sealed partial class RoomOperations
     }
 
     public async Task<ControlRoomLeaveResult> LeaveControlRoomAsync(GatewayHandlerContext ctx, string roomCode,
-        bool withdrawOnlineIntent = false)
+        bool withdrawOnlineIntent = false, bool bgiPrioritySwitch = false)
     {
         var gate = ControlConnectionGate(ctx.ConnectionId);
         await gate.WaitAsync();
@@ -257,6 +257,8 @@ public sealed partial class RoomOperations
                             return new(false, true, "本机在原房间的联机批次仍在执行或收尾");
                         if (!withdrawOnlineIntent && _roomManager.HasLiveOnlineIntent(group, session.PlayerUid, _roomManager.ControlUtcNow))
                             return new(false, true, "本机在原房间的上线意图仍在等待开批");
+                        if (bgiPrioritySwitch && _controlBatches.TryGetValue(group, out var batch))
+                            batch.RecordBgiRoomDeparture(session.PlayerUid, session.ClientInstanceId);
                     }
                     // Removing this connection also disarms its waiting intent under the batch admission lock.
                     DetachControlRoomMember(group, ctx.ConnectionId);

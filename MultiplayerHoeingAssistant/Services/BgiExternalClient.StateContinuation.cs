@@ -127,13 +127,10 @@ public sealed partial class BgiExternalClient
             CancellationToken.None, beforeWriteToken: ct).ConfigureAwait(false);
         if (!response.Success || response.Data is null)
         {
-            var fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                JsonSerializer.SerializeToUtf8Bytes(payload)))[..24].ToLowerInvariant();
             return new BgiTaskSubmitResult
             {
                 ErrorCode = response.ErrorCode, ErrorMessage = response.ErrorMessage,
-                ServerRejectedBeforeAcceptance = BgiServerRejectionEvidence.Verify(response, ExternalOperations.TaskStart,
-                    payload, WorkflowStopAuthority.Epoch(launch.Epoch)!, key, fingerprint, ServerEpoch) is not null,
+                ServerRejectedBeforeAcceptance = IsRetainedStartRejection(response, payload, launch.Epoch, key),
             };
         }
         using var doc = JsonDocument.Parse(response.Data);
@@ -144,6 +141,15 @@ public sealed partial class BgiExternalClient
             Status = root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String ? status.GetString() : null,
             TaskHandle = root.TryGetProperty("taskHandle", out var handle) && handle.ValueKind == JsonValueKind.String ? handle.GetString() : null,
         };
+    }
+
+    private bool IsRetainedStartRejection(BgiExternalResponse response, Dictionary<string, object?> payload,
+        BgiEpoch epoch, string key)
+    {
+        var fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(payload)))[..24].ToLowerInvariant();
+        return BgiServerRejectionEvidence.Verify(response, ExternalOperations.TaskStart, payload,
+            WorkflowStopAuthority.Epoch(epoch)!, key, fingerprint, ServerEpoch) is not null;
     }
 
     private BgiEpoch RequireRetainedStartEpoch(IReadOnlyDictionary<string, object?> payload)
@@ -170,6 +176,11 @@ public sealed partial class BgiExternalClient
         return response is { Success: true, Data: not null }
             ? ParseStateContinuationQueueStatus(response.Data) : null;
     }
+
+    internal Task<BgiExternalResponse> CancelOwnedTaskAsync(string taskHandle, BgiEpoch epoch, CancellationToken ct)
+        => SendCommandCoreAsync(ExternalOperations.TaskCancel, new { taskHandle, ownedOnly = "v1",
+            bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc } },
+            CommandTimeout, ct, expectedEpoch: epoch);
 
     public async Task<bool> AcknowledgeTaskResultAsync(string key, string taskHandle, BgiEpoch epoch,
         CancellationToken cancellationToken = default)

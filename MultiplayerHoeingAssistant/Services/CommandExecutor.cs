@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using MultiplayerHoeingAssistant.Models;
+using MultiplayerHoeingAssistant.ViewModels;
 
 namespace MultiplayerHoeingAssistant.Services;
 
@@ -2147,7 +2148,7 @@ public partial class CommandExecutor
     public async Task<CommandResult> ExecuteResumeAsync(bool cancel = false, string? expectedTicket = null,
         IReadOnlyDictionary<string, object?>? planContinuation = null, CancellationToken cancellationToken = default,
         System.Text.Json.JsonElement? recoverySnapshot = null, long? expectedStopVersion = null,
-        string? recoveryStopSignal = null)
+        string? recoveryStopSignal = null, OnlineHoeingBatch? completionBatch = null)
     {
         var resetVersion = Volatile.Read(ref _resetVersion);
         if (WasResetSuperseded(resetVersion)) return ResetSuperseded();
@@ -2164,6 +2165,10 @@ public partial class CommandExecutor
             if (WasResetSuperseded(resetVersion)) return ResetSuperseded();
             var blocked = CheckCrossSessionBlock(client, "task.resume");
             if (blocked != null) return blocked;
+            if (completionBatch is not null && (completionBatch.ExecutionEpoch is not { } original
+                || !CoordinatedBatchLoop.SameEpoch(original, receiptEpoch) || client.RemoteProcessId != original.ProcessId
+                || client.RemoteProcessStartTicksUtc != original.StartTicksUtc))
+                return new CommandResult { ErrorCode = "stale_epoch", Message = "恢复通道已不是原 BGI 进程，未发送" };
             if (expectedTicket is not null && !string.Equals(_takeoverTicket, expectedTicket, StringComparison.Ordinal))
                 return new CommandResult { Status = "failed", ErrorCode = "stale_ticket", Message = "接管票据已变化，恢复未执行" };
             if (!cancel && cancellationToken.IsCancellationRequested)
@@ -2171,10 +2176,14 @@ public partial class CommandExecutor
             var payload = System.Text.Json.JsonSerializer.Serialize(new { cancel, takeoverTicket = ticket, planContinuation,
                 recoverySnapshot, expectedStopVersion, recoveryStopSignal,
                 assistantRecovery = _externalClientProvider?.Invoke()?.RecoveryCheckpointElement() });
+            var priorSendUnknown = completionBatch?.PolicySendUnknown == true;
+            completionBatch?.MarkPolicyStartSending();
             var response = await client.SendCommandAsync(new IpcRequest { OpCode = "task.resume", Payload = payload }, TimeSpan.FromSeconds(35));
             if (WasResetSuperseded(resetVersion)) return ResetSuperseded();
             if (!response.Success)
             {
+                if (completionBatch is not null && !priorSendUnknown && response.ErrorCode is ("task_busy" or "stale_ticket" or "stale_context"
+                    or "manual_stop_fence" or "manual_stop_cooldown" or "plan_resume_identity_mismatch")) completionBatch.PolicySendUnknown = false;
                 if (response.ErrorCode is "stale_ticket" or "stale_context")
                 {
                     var heldEpoch = _takeoverEpoch;
@@ -2188,6 +2197,7 @@ public partial class CommandExecutor
             }
             var status = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(response.Data ?? "{}");
             var noContext = status.TryGetProperty("status", out var state) && state.GetString() == "cleared_not_resumed";
+            if (noContext && completionBatch is not null && !priorSendUnknown) completionBatch.PolicySendUnknown = false;
             var resumedJobId = !cancel && !noContext && status.TryGetProperty("attemptId", out var attempt)
                 && attempt.ValueKind == System.Text.Json.JsonValueKind.String
                 && Guid.TryParse(attempt.GetString(), out var resumedJob)
@@ -2268,7 +2278,7 @@ public partial class CommandExecutor
         catch (System.Text.Json.JsonException) { return false; }
     }
 
-    internal async Task<bool> CancelHoeingPolicyExecutionAsync(HoeingPolicyExecution execution)
+    internal async Task<bool> CancelHoeingPolicyExecutionAsync(HoeingPolicyExecution execution, string? requestKey = null)
     {
         if (execution.WorkflowRunId is not null) return false; // Only TaskCenterHost may stop a workflow run.
         static bool SameJob(string? left, string? right) => Guid.TryParse(left, out var a)
@@ -2281,16 +2291,22 @@ public partial class CommandExecutor
                 if (ext is not { State: BgiExternalLinkState.Ready }
                     || WorkflowStopAuthority.Epoch(ext.ServerEpoch) != WorkflowStopAuthority.Epoch(execution.Epoch)) return false;
                 using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                await ext.SendCommandAsync(BgiExternalClient.ExternalOperations.TaskCancel,
-                    new { taskHandle = execution.JobId, bgiEpoch = new { processId = execution.Epoch.ProcessId,
-                        startTicksUtc = execution.Epoch.StartTicksUtc } }, cancellationToken: budget.Token).ConfigureAwait(false);
+                await ext.CancelOwnedTaskAsync(execution.JobId, execution.Epoch, budget.Token).ConfigureAwait(false);
                 while (!budget.IsCancellationRequested)
                 {
                     if (WorkflowStopAuthority.Epoch(ext.ServerEpoch) != WorkflowStopAuthority.Epoch(execution.Epoch)) return false;
                     var (_, job) = await ext.QueryJobStatusAsync(execution.JobId, budget.Token).ConfigureAwait(false);
                     if (job is not null && SameJob(job.JobId, execution.JobId)
-                        && WorkflowStopAuthority.Epoch(job.Epoch) == WorkflowStopAuthority.Epoch(execution.Epoch)
+                        && (requestKey is null || job.IdempotencyKey == requestKey)
+                        && CoordinatedBatchLoop.SameEpoch(job.Epoch, execution.Epoch)
                         && BgiJobTerminalPolling.IsTerminal(job.State) && job.ExecutionExitConfirmed) return true;
+                    if (job is null && requestKey is not null)
+                    {
+                        var retained = await ext.QueryTaskQueueStatusByKeyAsync(requestKey, budget.Token).ConfigureAwait(false);
+                        if (retained is { Status: "completed" or "failed" or "queueCancelled", ExecutionExitConfirmed: true }
+                            && retained.IdempotencyKey == requestKey && SameJob(retained.TaskHandle, execution.JobId)
+                            && CoordinatedBatchLoop.SameEpoch(retained.Epoch, execution.Epoch)) return true;
+                    }
                     await Task.Delay(100, budget.Token).ConfigureAwait(false);
                 }
                 return false;
@@ -2321,7 +2337,8 @@ public partial class CommandExecutor
     /// </summary>
     private async Task<CommandResult> ExecuteResumeWithBusyRetryAsync(
         Action<string>? log, string? expectedTicket = null, bool cancel = false,
-        IReadOnlyDictionary<string, object?>? planContinuation = null, CancellationToken cancellationToken = default)
+        IReadOnlyDictionary<string, object?>? planContinuation = null, CancellationToken cancellationToken = default,
+        OnlineHoeingBatch? completionBatch = null)
     {
         const int maxAttempts = 3;
         var resetVersion = Volatile.Read(ref _resetVersion);
@@ -2332,7 +2349,7 @@ public partial class CommandExecutor
             {
                 if (WasResetSuperseded(resetVersion)) return ResetSuperseded();
                 var result = await ExecuteResumeAsync(cancel: cancel, expectedTicket: expectedTicket,
-                    planContinuation: planContinuation, cancellationToken: cancellationToken);
+                    planContinuation: planContinuation, cancellationToken: cancellationToken, completionBatch: completionBatch);
                 if (WasResetSuperseded(resetVersion)) return ResetSuperseded();
                 if (result.Status == "success" || result.ErrorCode != "task_busy" || attempt >= maxAttempts)
                 {
@@ -2364,15 +2381,16 @@ public partial class CommandExecutor
 
     /// <summary>任务中心专用：沿原 BGI 恢复现场起步并保留新作业句柄供原计划观察。</summary>
     internal async Task<CommandResult> ExecutePlanResumeAsync(string ticket,
-        IReadOnlyDictionary<string, object?> continuation, Action<string>? log = null, CancellationToken cancellationToken = default)
+        IReadOnlyDictionary<string, object?> continuation, Action<string>? log = null, CancellationToken cancellationToken = default,
+        OnlineHoeingBatch? completionBatch = null)
     {
         var result = await ExecuteResumeWithBusyRetryAsync(log ?? _log, ticket,
-            planContinuation: continuation, cancellationToken: cancellationToken);
+            planContinuation: continuation, cancellationToken: cancellationToken, completionBatch: completionBatch);
         if (result.Status == "success" || result.ErrorCode is not null
             || !string.Equals(_takeoverTicket, ticket, StringComparison.Ordinal)) return result;
         // 回执在传输中丢失时，BGI 同进程按 ticket 返回原 attemptId；不得分配第二个恢复身份。
         return await ExecuteResumeWithBusyRetryAsync(log ?? _log, ticket,
-            planContinuation: continuation, cancellationToken: cancellationToken);
+            planContinuation: continuation, cancellationToken: cancellationToken, completionBatch: completionBatch);
     }
 
     /// <summary>
