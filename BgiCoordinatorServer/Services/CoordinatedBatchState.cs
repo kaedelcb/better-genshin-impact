@@ -3,12 +3,13 @@ namespace BgiCoordinatorServer.Services;
 public sealed record CoordinatedCompletionAction(string Policy, string TaskType, string TaskName, int Priority,
     string StartMode = "default", string StartTaskId = "", string StartTaskName = "",
     string ConfigRevision = "", string WorkflowId = "",
-    string TargetName = "", string TargetRoomCode = "", bool RunAfterSwitch = false, string ActionRevision = "")
+    string TargetName = "", string TargetRoomCode = "", bool RunAfterSwitch = false, string ActionRevision = "", bool DirectOnline = false)
 {
     // 只验证传输合同；房间身份、目录、节点与修订仍须由该成员本地执行端核对。
     public bool IsValid()
     {
-        if (Policy is not ("resume" or "stop" or "runSpecified" or "switchRoom")
+        if (DirectOnline && (Policy != "switchRoom" || RunAfterSwitch)
+            || Policy is not ("resume" or "stop" or "runSpecified" or "switchRoom")
             || TaskType is not ("group" or "onedragon" or "workflow")
             || TaskName is null || TaskName.Length > 1024
             || StartMode is not ("default" or "beginning" or "node")

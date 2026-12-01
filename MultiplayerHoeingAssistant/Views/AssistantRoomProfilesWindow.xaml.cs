@@ -153,6 +153,8 @@ public partial class AssistantRoomProfilesWindow : Window
         {
             "stop" => "停止", "runSpecified" => "执行 " + room.OnlineHoeingSpecifiedTaskName, _ => "恢复被打断的任务"
         };
+        if (room.OnlineHoeingRoomSwitchCompletion is { RunAfterSwitch: true, DirectOnline: true })
+            return "切换助手房间（切换后动作冲突，请重新选择）";
         if (room.OnlineHoeingRoomSwitchCompletion is not { } link || !link.IsValid || link.SourceProfileId != room.Id
             || !MatchesIdentity(room, link.SourceServerUrl, link.SourceRoomCode))
             return "切换助手房间（源房间身份待重新确认）";
@@ -163,7 +165,7 @@ public partial class AssistantRoomProfilesWindow : Window
         var after = link.RunAfterSwitch
             ? "执行 " + (room.OnlineHoeingSpecifiedTaskType switch { "group" => "配置组", "onedragon" => "一条龙", "workflow" => "计划表", _ => "指定任务" })
                 + "「" + room.OnlineHoeingSpecifiedTaskName + "」"
-            : "待命";
+            : link.DirectOnline ? "直接上线" : "待命";
         if (link.RunAfterSwitch && (room.OnlineHoeingSpecifiedStartMode is not ("beginning" or "node")
             || string.IsNullOrWhiteSpace(room.OnlineHoeingSpecifiedConfigRevision))) after += "（任务待重新确认）";
         return $"切换到「{target.Name} · {target.RoomCode}」；切换成功后：{after}";

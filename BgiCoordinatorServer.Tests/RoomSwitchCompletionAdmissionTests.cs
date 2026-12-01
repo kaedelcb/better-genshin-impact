@@ -73,6 +73,21 @@ public sealed class RoomSwitchCompletionAdmissionTests
     }
 
     [Fact]
+    public async Task DirectOnlineNeedsItsOwnConfirmationAndSurvivesStartBroadcast()
+    {
+        var (h, client, room) = await SetupAsync();
+        var online = new CoordinatedCompletionAction("switchRoom", "group", "", 0, TargetName: "乙房",
+            TargetRoomCode: "ROOM-B", DirectOnline: true, ActionRevision: "v1:" + new string('C', 64));
+        await ReportAsync(h, client, room, online);
+        Assert.Equal(GatewayProtocol.ErrorCodes.BadRequest, GatewayTestHarness.ErrorCode(
+            await BeginAsync(h, client, "standby", true, online with { DirectOnline = false })));
+        Assert.Empty(Starts(h));
+        var accepted = Snapshot(await BeginAsync(h, client, "online", true, online));
+        Assert.Equal(online, accepted.ConfirmedCompletionActions["self"]);
+        Assert.Equal(online, Assert.Single(Starts(h)).ConfirmedCompletionActions["self"]);
+    }
+
+    [Fact]
     public async Task AutomaticOnlineStartFreezesSwitchEvenWithoutManualChoiceFlag()
     {
         var (h, client, room) = await SetupAsync();

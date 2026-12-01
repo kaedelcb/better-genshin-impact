@@ -25,7 +25,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     private MemberConfigCacheManager? _cacheManager;
     /// <summary>远程配置组编辑会话状态机（契约见 Docs/远程配置组编辑-实施方案.md §5）。</summary>
     private RemoteConfigEditService? _remoteConfigEditService;
-    /// <summary>任务策略远程互改通道（task_policy.pull/push，按 CommandId 关联 TCS；仅上线锄地完成后动作三项）。</summary>
+    /// <summary>上线锄地完成动作的远程读写通道；成员卡还会核对原房间、执行端实例及机器。</summary>
     private TaskPolicySyncService? _taskPolicySync;
     /// <summary>[远端任务回执 2026-11] 发起方挂起的回执等待会话：CommandId → 等待中的目标 UID 集合。
     /// 目标机回执到达按 CommandId+TargetUid 核销；15s 超时后剩余目标卡片显示"已发送（无回执）"。
@@ -2049,19 +2049,30 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// 处理 task_policy.pull：对方请求拉取本机上线锄地「完成后动作」配置。
     /// 回 task_policy.data（Params 全 string）：policy/specifiedType/specifiedName。
     /// </summary>
-    private async Task HandleTaskPolicyPullAsync(RemoteCommand cmd)
+    internal async Task<RemoteCommand?> HandleTaskPolicyPullAsync(RemoteCommand cmd)
     {
-        if (_signalRClient == null) return;
+        MemberBindingTarget? binding;
+        try { binding = VerifyMemberBindingTarget(cmd, requireProfile: false); }
+        catch (InvalidOperationException ex)
+        {
+            return TaskPolicyReply(cmd, "task_policy.data", new() { ["ok"] = "false", ["message"] = ex.Message });
+        }
         if (GetRemoteParam(cmd.Params, "cancelCatalogRefresh") is { Length: > 0 } cancelledId)
         {
             CancelCompletionCatalogRefresh(cmd.SenderUid, cancelledId);
-            return;
+            return null;
         }
         var policySnapshot = SnapshotOnlineHoeingPolicy();
         var replyParams = CompletionPolicyFields.Parameters(policySnapshot);
+        // 只在明确寻址到本执行端、首次读取或保存前复核时返回可选去向；不发送档案密码或本机路径。
+        if (binding != null && GetRemoteParam(cmd.Params, "catalogType") == null)
+            replyParams[MemberBindingTarget.ChoicesField] = JsonSerializer.Serialize(RoomSwitchCompletion.Choices(_config!, binding.ProfileId));
         if (policySnapshot.RoomSwitch != null)
             replyParams["roomSwitchDescription"] = CoordinatedCompletionAction.FromSettings(policySnapshot, _config).Description;
         replyParams["ok"] = "true"; // 配置快照读取成功；目录是否就绪仅由 catalog.Target/Error 表达。
+        if (binding != null && GetRemoteParam(cmd.Params, "catalogType") == null
+            && GetRemoteParam(cmd.Params, "memberBindingSettingsOnly") == "true")
+            return TaskPolicyReply(cmd, "task_policy.data", replyParams, binding); // 打开绑定和保存前复核不必等待旧任务的 BGI 目录。
         var catalogType = GetRemoteParam(cmd.Params, "catalogType") ?? _config?.OnlineHoeingSpecifiedTaskType ?? "group";
         var catalogName = GetRemoteParam(cmd.Params, "catalogName") ?? _config?.OnlineHoeingSpecifiedTaskName ?? "";
         var catalogWorkflowId = GetRemoteParam(cmd.Params, "catalogWorkflowId") ?? _config?.OnlineHoeingSpecifiedWorkflowId ?? "";
@@ -2085,17 +2096,32 @@ public partial class MainViewModel : INotifyPropertyChanged
         }
         else
             catalog = await GetCompletionTargetCatalogService().LoadAsync(catalogType, catalogName, catalogWorkflowId);
+        if (binding != null && (_config is not { ObserverMode: false } owner || MemberBindingTarget.ForExecutor(owner) != binding))
+            return TaskPolicyReply(cmd, "task_policy.data", new() { ["ok"] = "false", ["message"] = "读取期间执行端或房间已变化，请重新打开绑定。" });
         replyParams["catalog"] = JsonSerializer.Serialize(catalog);
+        return TaskPolicyReply(cmd, "task_policy.data", replyParams, binding);
+    }
+
+    private MemberBindingTarget? VerifyMemberBindingTarget(RemoteCommand cmd, bool requireProfile)
+    {
+        if (cmd.Params?.ContainsKey(MemberBindingTarget.VersionField) != true) return null;
+        var binding = _config is { ObserverMode: false } config ? MemberBindingTarget.ForExecutor(config) : null;
+        return binding?.AcceptsRequest(cmd, requireProfile) == true ? binding
+            : throw new InvalidOperationException("成员的执行端或来源房间已变化，请重新打开绑定。");
+    }
+
+    private RemoteCommand TaskPolicyReply(RemoteCommand request, string kind, Dictionary<string, object> fields,
+        MemberBindingTarget? binding = null)
+    {
         var reply = new RemoteCommand
         {
-            Cmd = "task_policy.data",
-            Sender = _config?.PlayerName ?? "",
-            SenderUid = _config?.PlayerUid ?? "",
-            Target = [cmd.SenderUid],
-            CommandId = cmd.CommandId,
-            Params = replyParams
+            Cmd = kind, RoomCode = request.RoomCode, Sender = _config?.PlayerName ?? "", SenderUid = _config?.PlayerUid ?? "",
+            Target = [request.SenderUid], CommandId = request.CommandId, Params = fields
         };
-        await _signalRClient.SendRemoteCommandAsync(reply);
+        if (binding == null && request.Params?.ContainsKey(MemberBindingTarget.VersionField) == true && _config is { } owner)
+            binding = MemberBindingTarget.ForExecutor(owner); // 拒绝也只标记实际执行端，绝不回显请求中未经确认的身份。
+        binding?.StampReply(reply);
+        return reply;
     }
 
     /// <summary>
@@ -2103,23 +2129,26 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// policy/specifiedType/specifiedName 存在时落 AssistConfig 并保存（持久化，重启保留）。
     /// 回 task_policy.push_result（ok/message 全 string）。
     /// </summary>
-    private async Task HandleTaskPolicyPushAsync(RemoteCommand cmd)
+    internal async Task<RemoteCommand> HandleTaskPolicyPushAsync(RemoteCommand cmd)
     {
         var ok = false;
         var message = "无可应用字段（参数为空或非法）";
         var version = GetRemoteParam(cmd.Params, "completionStartVersion");
+        MemberBindingTarget? binding = null;
         try
         {
             var baseline = CaptureOnlineHoeingEdit();
+            binding = VerifyMemberBindingTarget(cmd, requireProfile: true);
             var current = baseline.Completion;
             var policy = GetRemoteParam(cmd.Params, "policy");
             var type = GetRemoteParam(cmd.Params, "specifiedType");
             var name = GetRemoteParam(cmd.Params, "specifiedName");
             if (_config == null || _configManager == null || _config.ObserverMode)
                 throw new InvalidOperationException("本机执行端配置存储未就绪。");
-            if (policy == "switchRoom") throw new InvalidOperationException("切房关系须在执行端本机编辑。");
-            if (policy is not ("resume" or "stop" or "runSpecified")) throw new InvalidOperationException("未知完成后动作。");
+            if (policy is not ("resume" or "stop" or "runSpecified" or "switchRoom")) throw new InvalidOperationException("未知完成后动作。");
             var expectedRevision = GetRemoteParam(cmd.Params, "expectedCompletionRevision");
+            if (policy == "switchRoom" && (binding == null || version != CompletionTargetCatalogService.Version || string.IsNullOrEmpty(expectedRevision)))
+                throw new InvalidOperationException("请先从此成员的执行端重新读取房间和完成动作，再保存切房设置。");
             var before = CompletionPolicyFields.Parameters(current);
             if ((current.RoomSwitch != null || expectedRevision != null) &&
                 expectedRevision != TaskPolicySyncService.CompletionEditRevision(key => before.GetValueOrDefault(key)?.ToString()))
@@ -2135,8 +2164,8 @@ public partial class MainViewModel : INotifyPropertyChanged
                 throw new InvalidOperationException("旧端不支持计划表或执行起点，请升级后重试。");
             var candidate = new TaskConflictPolicySettings
             {
-                Policy = PolicyFromString(policy), SpecifiedTaskType = type, SpecifiedTaskName = name,
-                SpecifiedTaskPriority = priority,
+                Policy = PolicyFromString(policy), RoomSwitch = CompletionPolicyFields.RoomSwitchFromParameters(k => GetRemoteParam(cmd.Params, k)),
+                SpecifiedTaskType = type, SpecifiedTaskName = name, SpecifiedTaskPriority = priority,
                 SpecifiedStartMode = GetRemoteParam(cmd.Params, "specifiedStartMode") ?? "default",
                 SpecifiedStartTaskId = GetRemoteParam(cmd.Params, "specifiedStartTaskId") ?? "",
                 SpecifiedStartTaskName = GetRemoteParam(cmd.Params, "specifiedStartTaskName") ?? "",
@@ -2145,14 +2174,28 @@ public partial class MainViewModel : INotifyPropertyChanged
             };
             if (candidate.SpecifiedStartMode is not ("default" or "beginning" or "node"))
                 throw new InvalidOperationException("未知执行起点。");
-            if (candidate.Policy == TaskConflictPolicy.RunSpecified && version == CompletionTargetCatalogService.Version
+            if (candidate.HasSpecifiedTask && version == CompletionTargetCatalogService.Version
                 && candidate.SpecifiedStartMode is not ("beginning" or "node"))
                 throw new InvalidOperationException("新设置必须明确选择从头或从某个任务开始。");
-            // 恢复/停止不消费指定任务起点，保留传来的旧配置字段，不隐式升级为 beginning。
-            var validation = candidate.Policy == TaskConflictPolicy.RunSpecified
-                ? await GetCompletionTargetCatalogService().ValidateAsync(candidate) : null;
+            if (CompletionPolicyFields.ValidateRoomSwitch(_config, baseline.ProfileId, candidate) is { } roomError)
+                throw new InvalidOperationException(roomError);
+            // 仅指定任务查执行端目录；切房后待命/直接上线不依赖 BGI 任务，也不触发启动。
+            var validation = candidate.HasSpecifiedTask ? await GetCompletionTargetCatalogService().ValidateAsync(
+                candidate.RoomSwitch == null ? candidate : candidate.PostSwitchTask()) : null;
             if (validation != null) throw new InvalidOperationException(validation);
-            SaveOnlineHoeingRoomFields(null, null, candidate, baseline);
+            List<string>? names = null, types = null;
+            var bindingRevision = GetRemoteParam(cmd.Params, "expectedBindingRevision");
+            if (cmd.Params?.ContainsKey("memberBindingNames") == true || cmd.Params?.ContainsKey("memberBindingTypes") == true || bindingRevision != null)
+            {
+                if (binding == null || string.IsNullOrWhiteSpace(bindingRevision) || string.IsNullOrWhiteSpace(expectedRevision))
+                    throw new InvalidOperationException("未确认原绑定及完成动作版本，未保存任何字段。");
+                names = JsonSerializer.Deserialize<List<string>>(GetRemoteParam(cmd.Params, "memberBindingNames") ?? "null");
+                types = JsonSerializer.Deserialize<List<string>>(GetRemoteParam(cmd.Params, "memberBindingTypes") ?? "null");
+                var layout = OnlineHoeingBindingValidator.Validate(names, types);
+                if (!layout.IsValid || types == null || types.Count != names?.Count)
+                    throw new InvalidOperationException("绑定名单或类型无效，未保存任何字段。" + string.Join("；", layout.Errors));
+            }
+            SaveOnlineHoeingRoomFields(names, types, candidate, baseline, expectedBindingRevision: bindingRevision);
             ok = true;
             message = "已应用上线锄地完成后动作（已持久化）";
             _ = ReportStatusAsync();
@@ -2160,21 +2203,17 @@ public partial class MainViewModel : INotifyPropertyChanged
         catch (Exception ex) { message = ex.Message; }
         AddLog($"收到 {cmd.Sender} 远程修改任务策略：{message}");
 
-        if (_signalRClient == null) return;
-        var result = ok ? CompletionPolicyFields.Parameters(SnapshotOnlineHoeingPolicy())
+        var saved = ok ? CaptureOnlineHoeingEdit() : null;
+        var result = saved != null ? CompletionPolicyFields.Parameters(saved.Completion)
             : new Dictionary<string, object> { ["completionStartVersion"] = CompletionTargetCatalogService.Version };
+        if (saved != null && cmd.Params?.ContainsKey("memberBindingNames") == true)
+        {
+            result["memberBindingNames"] = JsonSerializer.Serialize(saved.Names);
+            result["memberBindingTypes"] = JsonSerializer.Serialize(saved.Types);
+        }
         result["ok"] = ok ? "true" : "false";
         result["message"] = message;
-        var reply = new RemoteCommand
-        {
-            Cmd = "task_policy.push_result",
-            Sender = _config?.PlayerName ?? "",
-            SenderUid = _config?.PlayerUid ?? "",
-            Target = [cmd.SenderUid],
-            CommandId = cmd.CommandId,
-            Params = result
-        };
-        await _signalRClient.SendRemoteCommandAsync(reply);
+        return TaskPolicyReply(cmd, "task_policy.push_result", result, binding);
     }
 
     private void OnStop(object? parameter)
@@ -3778,6 +3817,12 @@ public partial class MainViewModel : INotifyPropertyChanged
         window.ShowDialog();
     }
 
+    // 同 UID 也可能是另一台执行端；旁观房间无论 UID 是否相同都只经该房间的会话远程编辑。
+    internal static bool EditsLocalMemberBinding(AssistConfig config, MemberViewModel? member, string machineId) =>
+        !config.ObserverMode && (member == null || member.IsActiveRoomMember && member.PlayerUid == config.PlayerUid
+            && !string.IsNullOrWhiteSpace(member.ClientInstanceId) && member.ClientInstanceId == config.ClientInstanceId
+            && (string.IsNullOrWhiteSpace(member.MachineId) || member.MachineId == machineId));
+
     /// <summary>打开联机锄地配置组绑定弹窗（多选）。所有人可编辑。</summary>
     private async void OnBindHoeingGroup(object? parameter)
     {
@@ -3803,78 +3848,60 @@ public partial class MainViewModel : INotifyPropertyChanged
 
         // 判断目标：点自己的卡片还是别人的（其他房间卡片一律按远端成员处理，绝不写本机配置）
         var isSelf = !isOtherRoom && (targetMember == null || targetMember.PlayerUid == _config.PlayerUid);
-        var editsLocal = isSelf && !_config.ObserverMode;
+        var editsLocal = EditsLocalMemberBinding(_config, targetMember, HostMachineIdentity.Current);
         var editBaseline = CaptureOnlineHoeingEdit();
         var editControlContext = CurrentControlContext();
+        var bindingMember = targetMember ?? Members.FirstOrDefault(m => m.PlayerUid == editBaseline.Uid && m.BgiStatus != "observer");
+        var bindingTargetUid = bindingMember?.PlayerUid ?? editBaseline.Uid;
+        var bindingTarget = editsLocal || bindingMember == null ? null : new MemberBindingTarget(bindingTargetUid,
+            bindingMember.ClientInstanceId, bindingMember.MachineId, otherSession?.RoomCode ?? editBaseline.RoomCode);
+        IReadOnlyList<RoomSwitchCompletion>? switchChoices = editsLocal ? RoomSwitchCompletion.Choices(_config, editBaseline.ProfileId) : null;
+        var policySync = editsLocal ? null : otherPolicySync ?? GetTaskPolicySync();
+        var rawSelected = editsLocal ? editBaseline.Names : bindingMember?.OnlineHoeingGroupNames?.ToArray() ?? [];
+        var savedTypes = editsLocal ? editBaseline.Types : bindingMember?.OnlineHoeingGroupTypes?.ToArray() ?? [];
+        bool SameBindingContext() => isOtherRoom
+            ? otherSession != null && otherSession.IsConnected && _roomSpectators.TryGetValue(otherSession.ProfileId, out var session)
+                && ReferenceEquals(session, otherSession)
+            : editControlContext == CurrentControlContext() && editBaseline.MatchesIdentity(_config);
 
-        // 配置组列表来源：改自己 = 本机 BGI；改别人 = 对方的配置组（来自服务端该成员上报的 ConfigGroups）
+        Task<Dictionary<string, string>?> PullMemberPolicyAsync(string? type = null, string? name = null, string? workflowId = null,
+            CancellationToken ct = default, bool refresh = false) => SameBindingContext()
+                ? policySync!.PullMemberAsync(bindingTargetUid, bindingTarget, type, name, workflowId, ct, refresh)
+                : Task.FromResult<Dictionary<string, string>?>(null);
+
+        // 只在编辑本执行端时查本机 BGI；远程卡片使用所选执行端上报的名称。
         List<string> allGroups = [];
         List<string> allOneClicks = [];
-        if (isSelf)
+        if (editsLocal)
         {
-            // 遥控器模式：从其他在线成员取配置组列表
-            if (_config?.ObserverMode == true)
+            try
             {
-                var target = Members.FirstOrDefault(m => m.PlayerUid == _config.PlayerUid && m.Online
-                    && (m.ConfigGroups?.Count > 0 || m.OneClickConfigs?.Count > 0));
-                if (target != null)
+                // [切片4] ext 通道优先，v2 短连接兜底
+                var resp = await SendBgiIpcPreferredAsync("config.list", null);
+                if (resp is { Success: true } && !string.IsNullOrEmpty(resp.Data))
                 {
-                    allGroups = (target.ConfigGroups ?? []).Where(g => !string.IsNullOrEmpty(g)).ToList();
-                    allOneClicks = (target.OneClickConfigs ?? []).Where(o => !string.IsNullOrEmpty(o)).ToList();
-                }
-            }
-            else
-            {
-                try
-                {
-                    // [切片4] ext 通道优先，v2 短连接兜底
-                    var resp = await SendBgiIpcPreferredAsync("config.list", null);
-                    if (resp is { Success: true } && !string.IsNullOrEmpty(resp.Data))
+                    var data = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(resp.Data);
+                    if (data.TryGetProperty("configGroups", out var groups) && groups.ValueKind == System.Text.Json.JsonValueKind.Array)
                     {
-                        var data = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(resp.Data);
-                        if (data.TryGetProperty("configGroups", out var groups) && groups.ValueKind == System.Text.Json.JsonValueKind.Array)
-                        {
-                            foreach (var g in groups.EnumerateArray()) allGroups.Add(g.GetString() ?? "");
-                        }
-                        if (data.TryGetProperty("oneClickConfigs", out var oneClicks) && oneClicks.ValueKind == System.Text.Json.JsonValueKind.Array)
-                        {
-                            foreach (var oc in oneClicks.EnumerateArray()) allOneClicks.Add(oc.GetString() ?? "");
-                        }
+                        foreach (var g in groups.EnumerateArray()) allGroups.Add(g.GetString() ?? "");
+                    }
+                    if (data.TryGetProperty("oneClickConfigs", out var oneClicks) && oneClicks.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    {
+                        foreach (var oc in oneClicks.EnumerateArray()) allOneClicks.Add(oc.GetString() ?? "");
                     }
                 }
-                catch
-                {
-                    // IPC 不可用时跳过
-                }
             }
+            catch { /* IPC 不可用时仍可只编辑完成后动作。 */ }
         }
-        else if (targetMember != null)
+        else if (bindingMember != null)
         {
-            allGroups = (targetMember.ConfigGroups ?? []).Where(g => !string.IsNullOrEmpty(g)).ToList();
-            allOneClicks = (targetMember.OneClickConfigs ?? []).Where(o => !string.IsNullOrEmpty(o)).ToList();
+            allGroups = (bindingMember.ConfigGroups ?? []).Where(g => !string.IsNullOrEmpty(g)).ToList();
+            allOneClicks = (bindingMember.OneClickConfigs ?? []).Where(o => !string.IsNullOrEmpty(o)).ToList();
         }
-
-        // 判断获取的配置组/一条龙列表是否来自缓存（BGI 未运行或离线时，配置来自之前上报的缓存）
-        // 与 ShowConfigSelectionDialog 的 isCached 判定保持一致
-        bool isCached = false;
-        if (!(isSelf && _config?.ObserverMode != true))
-        {
-            // isSelf 且非遥控器模式 → 实时 IPC 查询，非缓存
-            // 其他情况（遥控器模式 / 查看他人）→ 看来源成员的 BGI 运行状态
-            if (isSelf)
-            {
-                // 遥控器模式：取同 UID 的执行端成员作为来源
-                var srcSelf = Members.FirstOrDefault(m => m.PlayerUid == _config?.PlayerUid);
-                isCached = srcSelf != null && (srcSelf.BgiStatus != "running" || !srcSelf.Online);
-            }
-            else
-            {
-                isCached = targetMember != null && (targetMember.BgiStatus != "running" || !targetMember.Online);
-            }
-        }
+        var isCached = !editsLocal && bindingMember != null && (!bindingMember.Online || bindingMember.BgiStatus != "running");
 
         // [任务策略] 「完成后动作」初始值：执行端改自己=读本机持久化配置；
-        // 改别人 / 遥控器模式改自己=先定向拉取执行端当前配置（超时则显示默认值）。
+        // 编辑其他执行端先定向拉取其当前配置；超时不显示可保存的默认值。
         // [fix 2026-09-13] 遥控器模式改自己必须实拉：权威副本在执行端，本机 _config 只是镜像，
         // 历史上初始值直接读本机镜像导致监控端打开自己的绑定弹窗恒显示"恢复执行"（本次回归根因）。
         // 路由依据：pull 只投执行端连接（FR-3，监控端不收执行类命令），回复按 47116892 双投回监控端。
@@ -3882,38 +3909,24 @@ public partial class MainViewModel : INotifyPropertyChanged
         IReadOnlyDictionary<string, object>? remoteCompletionBaseline = null;
         string? remoteSwitchDescription = null;
         var completionStartSupported = true;
-        // 拉取失败或未确认起点协议时，禁用完成动作保存，不能用本机镜像覆盖执行端配置。
+        // 未取得执行端权威配置时不发送默认值，也不以监控端档案充当目标。
         var policyPullFailed = false;
-        string? policyPullUid = null;
-        var policyPullDesc = "";
-        var policyPullTargetOnline = false;
-        if (!isSelf && targetMember != null)
+        var policyPullDesc = isSelf ? "执行端" : targetMember?.PlayerName ?? "对方";
+        if (!editsLocal)
         {
-            policyPullUid = targetMember.PlayerUid;
-            policyPullDesc = targetMember.PlayerName;
-            policyPullTargetOnline = targetMember.Online;
-        }
-        else if (isSelf && _config?.ObserverMode == true)
-        {
-            // 遥控器模式改自己：拉取对象 = 同 UID 的执行端成员（排除本机 observer 条目）
-            policyPullUid = _config?.PlayerUid;
-            policyPullDesc = "执行端";
-            policyPullTargetOnline = !string.IsNullOrEmpty(policyPullUid)
-                && Members.Any(m => m.PlayerUid == policyPullUid && m.Online && m.BgiStatus != "observer");
-        }
-        if (policyPullUid != null)
-        {
-            var policyConnected = isOtherRoom
-                ? otherSession is { IsConnected: true }
-                : _signalRClient is { IsConnected: true };
-            var activePolicySync = isOtherRoom ? otherPolicySync! : GetTaskPolicySync();
-            if (policyPullTargetOnline && policyConnected)
+            var policyConnected = isOtherRoom ? otherSession is { IsConnected: true } : _signalRClient is { IsConnected: true };
+            if (bindingMember is { Online: true, BgiStatus: not "observer" } && policyConnected)
             {
                 AddLog($"正在拉取 {policyPullDesc} 的上线锄地「完成后动作」配置...");
-                var pulled = await activePolicySync.PullAsync(policyPullUid);
+                var pulled = await PullMemberPolicyAsync();
                 if (pulled != null)
                 {
                     completionStartSupported = pulled.GetValueOrDefault("completionStartVersion") == CompletionTargetCatalogService.Version;
+                    if (bindingTarget != null && completionStartSupported)
+                    {
+                        bindingTarget = bindingTarget.AdoptRoomChoices(pulled, out var remoteChoices);
+                        switchChoices = remoteChoices;
+                    }
                     remoteCompletionBaseline = pulled.ToDictionary(p => p.Key, p => (object)p.Value, StringComparer.Ordinal);
                     remoteSwitchDescription = pulled.GetValueOrDefault("roomSwitchDescription");
                     initialCompletion = new TaskConflictPolicySettings
@@ -4095,9 +4108,6 @@ public partial class MainViewModel : INotifyPropertyChanged
         System.Windows.Controls.ScrollViewer.SetHorizontalScrollBarVisibility(selectedListBox, System.Windows.Controls.ScrollBarVisibility.Disabled);
         // 当前已选配置组列表（可修改的副本）。改别人时用对方的已选配置组（来自服务端同步），改自己用本机绑定。
         // 遥控器模式：从执行端成员取已绑定的配置组（本机无 BGI，无本地配置）。
-        var rawSelected = editsLocal ? editBaseline.Names
-            : (isSelf ? Members.FirstOrDefault(m => m.PlayerUid == _config.PlayerUid)?.OnlineHoeingGroupNames
-                : targetMember?.OnlineHoeingGroupNames)?.ToArray() ?? [];
         // [fix 2026-09-13] 已选回填必须带 [配置]/[一条龙] 类型前缀：配置与广播里只存裸名，
         // 裸名回填后保存解析（无前缀→默认 group）会把一条龙绑定静默翻成配置组，
         // 下次触发按 start_group 下发 → BGI 报"配置组不存在"（实机事故：[一条龙]联机锄地
@@ -4111,9 +4121,6 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (allGroups.Contains(name)) return "[配置]" + name;
             return name;
         }
-        var savedTypes = editsLocal ? editBaseline.Types
-            : (isSelf ? Members.FirstOrDefault(m => m.PlayerUid == _config.PlayerUid)?.OnlineHoeingGroupTypes
-                : targetMember?.OnlineHoeingGroupTypes)?.ToArray() ?? [];
         var currentSelected = new System.Collections.ObjectModel.ObservableCollection<string>(
             rawSelected.Select((n, i) => PrefixSelected(n, savedTypes.Length > i ? savedTypes[i] : null)));
         var initialSelection = currentSelected.ToArray();
@@ -4392,16 +4399,15 @@ public partial class MainViewModel : INotifyPropertyChanged
         // ========== 完成后动作（上线锄地打断的原任务如何处置；全员就绪触发上线锄地固定打断，此处只配完成后动作）==========
         var completionPanel = new CompletionActionPanel(
             initialCompletion, allGroups, allOneClicks,
-            (isSelf
-                ? "全员就绪触发上线锄地必定打断当前任务（固定行为）。此处配置锄地完成后如何处置被中断的原任务；配置持久化保存，重启保留。"
-                : $"全员就绪触发上线锄地必定打断当前任务（固定行为）。此处配置 {targetMember?.PlayerName ?? "对方"} 锄地完成后如何处置被中断的原任务；保存后落到对方本机配置并持久化。")
+            "全员就绪触发上线锄地时会打断当前任务。" + (editsLocal
+                ? "此处设置本机锄地正常完成后的动作。目标房间来自本机已保存的档案。"
+                : $"此处设置 {policyPullDesc} 锄地正常完成后的动作。房间和任务来自该成员的执行端，保存至该执行端。")
+                + (!editsLocal && !policyPullFailed && switchChoices == null ? "\n未取得可编辑的房间目录；请确认执行端已更新并重新打开绑定。" : "")
                 + (string.IsNullOrWhiteSpace(remoteSwitchDescription) ? "" : "\n执行端当前已保存：" + remoteSwitchDescription),
             async (type, name, workflowId) =>
             {
-                if (policyPullUid == null)
-                    return await GetCompletionTargetCatalogService().LoadAsync(type, name, workflowId);
-                var activePolicySync = isOtherRoom ? otherPolicySync! : GetTaskPolicySync();
-                var data = await activePolicySync.PullAsync(policyPullUid, type, name, workflowId);
+                if (editsLocal) return await GetCompletionTargetCatalogService().LoadAsync(type, name, workflowId);
+                var data = await PullMemberPolicyAsync(type, name, workflowId);
                 if (data?.GetValueOrDefault("completionStartVersion") != CompletionTargetCatalogService.Version)
                     return new CompletionTargetCatalog([], null, "执行端未确认执行起点协议，请更新并重新打开绑定。");
                 var json = data.GetValueOrDefault("catalog");
@@ -4411,13 +4417,11 @@ public partial class MainViewModel : INotifyPropertyChanged
             {
                 ct.ThrowIfCancellationRequested();
                 CompletionTargetCatalog catalog;
-                if (policyPullUid == null)
+                if (editsLocal)
                     catalog = await RefreshCompletionCatalogAsync(type, name, workflowId, ct);
                 else
                 {
-                    var activePolicySync = isOtherRoom ? otherPolicySync! : GetTaskPolicySync();
-                    var data = await activePolicySync.PullAsync(policyPullUid, type, name, workflowId,
-                        cancellationToken: ct, ensureBgiReady: true);
+                    var data = await PullMemberPolicyAsync(type, name, workflowId, ct, refresh: true);
                     ct.ThrowIfCancellationRequested();
                     if (data?.GetValueOrDefault("completionStartVersion") != CompletionTargetCatalogService.Version)
                         return new CompletionTargetCatalog([], null, "执行端未确认目录刷新，请确认目标成员在线并重试。");
@@ -4435,8 +4439,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                     RefreshAvailableList();
                 }
                 return catalog;
-            }, roomSwitchChoices: editsLocal && _config != null
-                ? RoomSwitchCompletion.Choices(_config, editBaseline.ProfileId) : null);
+            }, roomSwitchChoices: switchChoices);
         // A failed pull does not establish a default Stop/Resume. Show the last reported
         // summary, explicitly as unconfirmed, rather than a misleading disabled editor.
         if (policyPullFailed) completionPanel.Root.Visibility = Visibility.Collapsed;
@@ -4454,8 +4457,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             Visibility = policyPullFailed ? Visibility.Visible : Visibility.Collapsed
         };
         var policyWarnPanel = new System.Windows.Controls.StackPanel();
-        var lastReportedAction = (isSelf && !editsLocal
-            ? Members.FirstOrDefault(m => m.PlayerUid == policyPullUid) : targetMember)?.HoeingCompletionAction;
+        var lastReportedAction = bindingMember?.HoeingCompletionAction;
         policyWarnPanel.Children.Add(new System.Windows.Controls.TextBlock
         {
             Text = $"未取到 {policyPullDesc} 当前的「完成后动作」配置。请确认执行端在线并重新打开绑定，再保存完成后动作。"
@@ -4526,11 +4528,13 @@ public partial class MainViewModel : INotifyPropertyChanged
             }
         };
         saveBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
+        // 远程保存依赖本窗口持有的原房间会话；不要在等待执行端回执时释放它。
+        window.Closing += (_, e) => { if (!saveBtn.IsEnabled) e.Cancel = true; };
         saveBtn.Click += async (_, _) =>
         {
-            if (!isOtherRoom && (editControlContext != CurrentControlContext() || !editBaseline.MatchesIdentity(_config)))
+            if (!SameBindingContext())
             {
-                MessageBox.Show("编辑期间本机房间或运行角色已变化，请关闭后重新打开绑定。", "绑定无法保存");
+                MessageBox.Show("编辑期间房间连接或运行角色已变化，请关闭后重新打开绑定。", "绑定无法保存");
                 return;
             }
             var selected = currentSelected.ToList();
@@ -4574,7 +4578,6 @@ public partial class MainViewModel : INotifyPropertyChanged
 
             // 当前房间已经上报的在线成员如果有绑定，保存时直接校验结构；未上线成员暂不阻止配置，
             // 但一旦参加同一轮批次，服务端仍会要求其满足同一布局。
-            var bindingTargetUid = targetMember?.PlayerUid ?? _config.PlayerUid;
             string? layoutConflict = null;
             IEnumerable<(string PlayerName, bool OnlineReady, List<string>? GroupNames, List<string>? GroupTypes)> peerBindings = isOtherRoom
                 ? GetOtherRoomPeersSnapshot(targetMember!)
@@ -4655,136 +4658,70 @@ public partial class MainViewModel : INotifyPropertyChanged
                 return;
             }
 
-            if (completion?.RoomSwitch != null)
+            if (string.IsNullOrWhiteSpace(bindingTargetUid) || bindingMember == null || !SameBindingContext()
+                || (isOtherRoom ? otherSession is not { IsConnected: true } : _signalRClient is not { IsConnected: true }))
             {
-                MessageBox.Show("切房关系须在执行端本机编辑。", "完成后动作无法保存");
+                MessageBox.Show("原房间连接或成员不可用，未发送绑定设置。", "绑定无法保存");
                 return;
             }
-            if (bindingChanged && names.Count > 0)
+            var pushName = isOtherRoom ? $"「{otherRoomLabel}」的 {policyPullDesc}" : policyPullDesc;
+            var combined = bindingChanged && completion != null && bindingTarget is { ProfileId.Length: > 0 };
+            scrollContent.IsEnabled = cancelBtn.IsEnabled = saveBtn.IsEnabled = false;
+            try
             {
-                try
+                if (bindingChanged && !combined)
                 {
+                    var command = new RemoteCommand
+                    {
+                        Cmd = "bind_hoeing_group", Sender = _config?.PlayerName ?? "",
+                        SenderUid = otherSession?.SpectatorUid ?? editBaseline.Uid, Target = [bindingTargetUid],
+                        CommandId = Guid.NewGuid().ToString("N"), Params = new()
+                        {
+                            ["groupNames"] = names, ["groupTypes"] = types, ["groupIndex"] = 0,
+                            ["expectedBindingRevision"] = expectedBindingRevision
+                        }
+                    };
+                    bindingTarget?.Address(command);
                     if (isOtherRoom)
                     {
-                        var bindUid = targetMember?.PlayerUid;
-                        if (string.IsNullOrEmpty(bindUid) || otherSession is not { IsConnected: true })
-                            throw new InvalidOperationException($"房间「{otherRoomLabel}」未连接或目标不可用，绑定名单未发送。");
-                        var sent = await otherSession.SendRemoteCommandAsync(new RemoteCommand
-                        {
-                            Cmd = "bind_hoeing_group",
-                            RoomCode = otherSession.RoomCode,
-                            Sender = _config?.PlayerName ?? "",
-                            SenderUid = otherSession.SpectatorUid,
-                            Target = [bindUid],
-                            CommandId = "otherroom_" + DateTime.Now.Ticks,
-                            Params = new Dictionary<string, object>
-                            {
-                                { "groupNames", names }, { "groupTypes", types }, { "groupIndex", 0 },
-                                { "expectedBindingRevision", expectedBindingRevision }
-                            }
-                        });
-                        if (!sent)
-                            throw new InvalidOperationException($"房间「{otherRoomLabel}」连接已断开，绑定名单未发送。");
-                        AddLog($"已向「{otherRoomLabel}」的 {targetMember!.PlayerName} 发送绑定联机锄地配置组（尚未确认执行端保存）: {string.Join(" → ", names)}");
+                        if (!await otherSession!.SendRemoteCommandAsync(command))
+                            throw new InvalidOperationException("原房间连接已断开，绑定名单未发送。");
                     }
-                    else
+                    else await _signalRClient!.SendRemoteCommandAsync(command);
+                    AddLog($"已向 {pushName} 发送绑定名单（尚未确认执行端保存）：{string.Join(" → ", names)}");
+                }
+                if (completion != null)
+                {
+                    var parameters = CompletionPolicyFields.Parameters(completion);
+                    if (combined)
                     {
-                        var bindUid = isSelf ? _config?.PlayerUid : targetMember?.PlayerUid;
-                        if (string.IsNullOrEmpty(bindUid) || _signalRClient is not { IsConnected: true })
-                            throw new InvalidOperationException("SignalR 未连接或目标不可用，绑定名单未发送。");
-                        await _signalRClient.SendRemoteCommandAsync(new RemoteCommand
-                        {
-                            Cmd = "bind_hoeing_group",
-                            Sender = _config?.PlayerName ?? "",
-                            SenderUid = _config?.PlayerUid ?? "",
-                            Target = [bindUid],
-                            CommandId = "local_" + DateTime.Now.Ticks,
-                            Params = new Dictionary<string, object>
-                            {
-                                { "groupNames", names }, { "groupTypes", types }, { "groupIndex", 0 },
-                                { "expectedBindingRevision", expectedBindingRevision }
-                            }
-                        });
-                        AddLog($"已发送绑定联机锄地配置组（尚未确认执行端保存）: {string.Join(" → ", names)}");
+                        // 同时编辑名单和动作，在执行端一次核对、落盘；切房目标失效时不能先改半份绑定。
+                        parameters["memberBindingNames"] = JsonSerializer.Serialize(names);
+                        parameters["memberBindingTypes"] = JsonSerializer.Serialize(types);
+                        parameters["expectedBindingRevision"] = expectedBindingRevision;
                     }
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(ex.Message, "绑定名单未确认保存", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return;
-                }
-            }
-
-            // 未编辑或旧端不可编辑时只保存名单，不发送完成动作、不宣称完成动作已保存。
-            if (completion == null)
-            {
-                AddLog("完成后动作未修改，保留原设置。");
-            }
-            else if (isOtherRoom)
-            {
-                var pushUid = targetMember?.PlayerUid;
-                var pushName = $"「{otherRoomLabel}」的 {targetMember?.PlayerName ?? "对方"}";
-                if (!string.IsNullOrEmpty(pushUid) && otherSession is { IsConnected: true })
-                {
-                    AddLog($"正在向 {pushName} 回传上线锄地「完成后动作」: {completionDesc}");
-                    var pushResult = await otherPolicySync!.PushAsync(pushUid, CompletionPolicyFields.Parameters(completion), remoteCompletionBaseline);
-                    AddLog(pushResult switch
-                    {
-                        null => $"回传 {pushName} 的「完成后动作」超时（对方可能已离线），修改可能未生效",
-                        { ok: true } r => $"对方已应用「完成后动作」: {r.message}",
-                        { } r => $"对方应用「完成后动作」失败：{r.message}"
-                    });
-                    if (pushResult is not { ok: true })
-                    {
-                        MessageBox.Show(pushResult?.message ?? "执行端保存未确认，请重新打开绑定核对。", "完成后动作未确认保存");
-                        return;
-                    }
-                }
-                else
-                {
-                    AddLog($"房间「{otherRoomLabel}」未连接或目标不可用，「完成后动作」未回传");
-                    return;
-                }
-            }
-            else
-            {
-                // 改别人 / 遥控器模式改自己：task_policy.push 回传，对方落 AssistConfig 并保存
-                var pushUid = isSelf ? _config?.PlayerUid : targetMember?.PlayerUid;
-                var pushName = isSelf ? "执行端" : targetMember?.PlayerName ?? "对方";
-                if (!string.IsNullOrEmpty(pushUid) && _signalRClient is { IsConnected: true })
-                {
-                    AddLog($"正在向 {pushName} 回传上线锄地「完成后动作」: {completionDesc}");
-                    var pushResult = await GetTaskPolicySync().PushAsync(pushUid, CompletionPolicyFields.Parameters(completion), remoteCompletionBaseline);
-                    AddLog(pushResult switch
-                    {
-                        null => $"回传 {pushName} 的「完成后动作」超时（对方可能已离线），修改可能未生效",
-                        { ok: true } r => $"对方已应用「完成后动作」: {r.message}",
-                        { } r => $"对方应用「完成后动作」失败：{r.message}"
-                    });
-                    // [fix 2026-09-13] 遥控器模式改自己：push 成功后把新值镜像回本机 _config 并落盘——
-                    // 本机副本驱动设置页展示与执行端离线时的兜底显示，不镜像则永远停留旧值
-                    // （与 OnSetScheduledOnlineTime 的本地镜像模式同款）。push 失败不镜像：
-                    // 本机副本不得比执行端权威值"更新"。弹窗初始值已在打开时实拉执行端，不依赖本镜像。
-                    if (pushResult is not { ok: true }) return;
-                    if (isSelf && _config?.ObserverMode == true)
+                    AddLog($"正在向 {pushName} 回传上线锄地「完成后动作」：{completionDesc}");
+                    var result = await policySync!.PushMemberAsync(bindingTargetUid, bindingTarget, parameters, remoteCompletionBaseline);
+                    if (result is not { ok: true }) throw new InvalidOperationException(result?.message ?? "执行端保存未确认，请重新打开绑定核对。");
+                    AddLog($"{pushName} 已确认保存：{completionDesc}");
+                    // 旧的普通动作继续镜像；房间档案 ID 属于执行端，绝不写入监控端同名或碰巧同 ID 的档案。
+                    if (isSelf && _config?.ObserverMode == true && completion.RoomSwitch == null
+                        && initialCompletion.RoomSwitch == null && editBaseline.Completion.RoomSwitch == null)
                     {
                         try { SaveOnlineHoeingRoomFields(null, null, completion, editBaseline, allowObserverMirror: true); }
-                        catch (Exception ex)
-                        {
-                            AddLog("执行端已保存，但本机镜像未确认：" + ex.Message);
-                            MessageBox.Show("执行端已保存，但本机镜像未确认：" + ex.Message,
-                                "本机镜像未确认保存", MessageBoxButton.OK, MessageBoxImage.Warning);
-                            return;
-                        }
+                        catch (Exception ex) { throw new InvalidOperationException("执行端已保存，但本机镜像未确认：" + ex.Message); }
                     }
                 }
-                else
-                {
-                    AddLog("SignalR 未连接或目标不可用，「完成后动作」未回传");
-                    return;
-                }
+                else AddLog("完成后动作未修改，保留原设置。");
+                saveBtn.IsEnabled = true;
+                window.Close();
             }
-            window.Close();
+            catch (Exception ex)
+            {
+                AddLog($"{pushName} 的绑定保存结果：{ex.Message}");
+                MessageBox.Show(ex.Message, "绑定或完成后动作未确认保存", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally { scrollContent.IsEnabled = cancelBtn.IsEnabled = saveBtn.IsEnabled = true; }
         };
 
         btnPanel.Children.Add(cancelBtn);
@@ -5412,14 +5349,14 @@ public partial class MainViewModel : INotifyPropertyChanged
             // task_policy.pull：对方请求拉取本机上线锄地「完成后动作」配置 → 回 task_policy.data
             if (cmd.Cmd == "task_policy.pull")
             {
-                await HandleTaskPolicyPullAsync(cmd);
+                if (await HandleTaskPolicyPullAsync(cmd) is { } data) await client.SendRemoteCommandAsync(data);
                 return;
             }
 
             // task_policy.push：对方回传编辑后的上线锄地「完成后动作」→ 应用并落盘 → 回 task_policy.push_result
             if (cmd.Cmd == "task_policy.push")
             {
-                await HandleTaskPolicyPushAsync(cmd);
+                await client.SendRemoteCommandAsync(await HandleTaskPolicyPushAsync(cmd));
                 return;
             }
 
@@ -5456,8 +5393,13 @@ public partial class MainViewModel : INotifyPropertyChanged
                     types = bindingValidation.Types.ToList();
                     if (_config != null)
                     {
-                        try { SaveOnlineHoeingRoomFields(names, types, null,
-                            expectedBindingRevision: GetRemoteParam(cmd.Params, "expectedBindingRevision")); }
+                        try
+                        {
+                            var baseline = CaptureOnlineHoeingEdit();
+                            _ = VerifyMemberBindingTarget(cmd, requireProfile: true);
+                            SaveOnlineHoeingRoomFields(names, types, null, baseline,
+                                expectedBindingRevision: GetRemoteParam(cmd.Params, "expectedBindingRevision"));
+                        }
                         catch (Exception ex)
                         {
                             AddLog($"收自 {cmd.Sender} 的绑定未确认保存：{ex.Message}");
@@ -6754,11 +6696,11 @@ public partial class MainViewModel : INotifyPropertyChanged
     }
 
     private sealed record OnlineHoeingEditBaseline(string ProfileId, string Server, string RoomCode,
-        string Uid, bool ObserverMode, string BgiPath, string[] Names, string[] Types, TaskConflictPolicySettings Completion)
+        string Uid, string InstanceId, bool ObserverMode, string BgiPath, string[] Names, string[] Types, TaskConflictPolicySettings Completion)
     {
         public bool MatchesIdentity(AssistConfig? config) => config != null && config.ActiveRoomProfileId == ProfileId
             && config.EffectiveRoomCode == RoomCode && RoomServerAddress.Same(config.ServerUrl, Server)
-            && config.PlayerUid == Uid && config.ObserverMode == ObserverMode;
+            && config.PlayerUid == Uid && config.ClientInstanceId == InstanceId && config.ObserverMode == ObserverMode;
     }
 
     private OnlineHoeingEditBaseline CaptureOnlineHoeingEdit()
@@ -6766,7 +6708,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         lock (_onlineHoeingRoomSaveGate)
         {
             var config = _config ?? throw new InvalidOperationException("本机配置未就绪。");
-            return new(config.ActiveRoomProfileId, config.ServerUrl, config.EffectiveRoomCode, config.PlayerUid,
+            return new(config.ActiveRoomProfileId, config.ServerUrl, config.EffectiveRoomCode, config.PlayerUid, config.ClientInstanceId,
                 config.ObserverMode, config.BgiPath, config.OnlineHoeingGroupNames?.ToArray() ?? [],
                 config.OnlineHoeingGroupTypes?.ToArray() ?? [], CompletionPolicyFields.Snapshot(config));
         }
@@ -6778,7 +6720,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     private void SaveOnlineHoeingPolicy(TaskConflictPolicySettings settings)
         => SaveOnlineHoeingRoomFields(null, null, settings);
 
-    private static string OnlineHoeingBindingRevision(IReadOnlyList<string> names, IReadOnlyList<string> types)
+    internal static string OnlineHoeingBindingRevision(IReadOnlyList<string> names, IReadOnlyList<string> types)
         => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             JsonSerializer.SerializeToUtf8Bytes(new { names, types })));
 
@@ -6838,7 +6780,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (candidate.ActiveRoomProfileId != current.ActiveRoomProfileId
                 || candidate.EffectiveRoomCode != current.EffectiveRoomCode
                 || !RoomServerAddress.Same(candidate.ServerUrl, current.ServerUrl)
-                || candidate.PlayerUid != current.PlayerUid || candidate.ObserverMode != current.ObserverMode
+                || candidate.PlayerUid != current.PlayerUid || candidate.ClientInstanceId != current.ClientInstanceId || candidate.ObserverMode != current.ObserverMode
                 || (names != null || completion?.HasSpecifiedTask == true) && candidate.BgiPath != current.BgiPath
                 || names != null && (!(candidate.OnlineHoeingGroupNames ?? []).SequenceEqual(current.OnlineHoeingGroupNames ?? [])
                     || !(candidate.OnlineHoeingGroupTypes ?? []).SequenceEqual(current.OnlineHoeingGroupTypes ?? []))

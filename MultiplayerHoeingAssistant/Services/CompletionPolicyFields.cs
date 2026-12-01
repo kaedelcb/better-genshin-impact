@@ -71,7 +71,13 @@ internal static class CompletionPolicyFields
         ["roomSwitchTargetServerUrl"] = settings.RoomSwitch?.TargetServerUrl ?? "",
         ["roomSwitchTargetRoomCode"] = settings.RoomSwitch?.TargetRoomCode ?? "",
         ["roomSwitchTargetName"] = settings.RoomSwitch?.TargetName ?? "",
-        ["roomSwitchRunAfter"] = settings.RoomSwitch?.RunAfterSwitch == true ? "true" : "false",
+        ["roomSwitchRunAfter"] = settings.RoomSwitch switch
+        {
+            { DirectOnline: true, RunAfterSwitch: true } => "invalid",
+            { DirectOnline: true } => "directOnline",
+            { RunAfterSwitch: true } => "true",
+            _ => "false"
+        },
         ["completionStartVersion"] = CompletionTargetCatalogService.Version
     };
 
@@ -81,10 +87,10 @@ internal static class CompletionPolicyFields
         if (read("policy") != "switchRoom") return null;
         var after = read("roomSwitchRunAfter");
         return new RoomSwitchCompletion(
-            after is "true" or "false" ? read("roomSwitchSourceProfileId") ?? "" : "",
+            after is "true" or "false" or "directOnline" ? read("roomSwitchSourceProfileId") ?? "" : "",
             read("roomSwitchSourceServerUrl") ?? "", read("roomSwitchSourceRoomCode") ?? "",
             read("roomSwitchTargetProfileId") ?? "", read("roomSwitchTargetServerUrl") ?? "",
-            read("roomSwitchTargetRoomCode") ?? "", read("roomSwitchTargetName") ?? "", after == "true");
+            read("roomSwitchTargetRoomCode") ?? "", read("roomSwitchTargetName") ?? "", after == "true", after == "directOnline");
     }
 
     internal static void Apply(AssistConfig config, TaskConflictPolicySettings settings)

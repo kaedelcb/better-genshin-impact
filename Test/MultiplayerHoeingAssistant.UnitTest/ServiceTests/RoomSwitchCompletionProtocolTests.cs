@@ -91,6 +91,34 @@ public sealed class RoomSwitchCompletionProtocolTests
     }
 
     [Fact]
+    public void DirectOnlineRoundTripsWithoutATaskAndRequiresItsOwnConfirmation()
+    {
+        var route = Route with { RunAfterSwitch = false, DirectOnline = true };
+        var settings = Settings(route);
+        var config = Config();
+        CompletionPolicyFields.ApplyForProfile(config, route.SourceProfileId, settings);
+        var restored = CompletionPolicyFields.Snapshot(JsonSerializer.Deserialize<AssistConfig>(JsonSerializer.Serialize(config))!);
+        Assert.Equal(route, restored.RoomSwitch);
+        Assert.False(restored.HasSpecifiedTask);
+        Assert.Empty(restored.SpecifiedTaskName);
+        var fields = CompletionPolicyFields.Parameters(restored);
+        Assert.Equal(route, CompletionPolicyFields.RoomSwitchFromParameters(key => fields[key].ToString()));
+        var direct = CoordinatedCompletionAction.FromSettings(restored);
+        Assert.True(direct.IsValid());
+        Assert.Contains("直接上线", direct.Description);
+        var server = JsonSerializer.Deserialize<BgiCoordinatorServer.Services.CoordinatedCompletionAction>(JsonSerializer.Serialize(direct))!;
+        Assert.True(server.DirectOnline && server.IsValid());
+        var standby = CoordinatedCompletionAction.FromSettings(Settings(route with { DirectOnline = false }));
+        Assert.NotEqual(standby.ActionRevision, direct.ActionRevision);
+        Assert.False(CoordinatedCompletionAction.MatchesRoomSwitchConfirmation(standby, direct));
+        var conflicting = Settings(route with { RunAfterSwitch = true });
+        var invalidFields = CompletionPolicyFields.Parameters(conflicting);
+        Assert.False(CompletionPolicyFields.RoomSwitchFromParameters(key => invalidFields[key].ToString())!.IsValid);
+        Assert.False(CoordinatedCompletionAction.FromSettings(conflicting).IsValid());
+        Assert.False((server with { RunAfterSwitch = true }).IsValid());
+    }
+
+    [Fact]
     public void StandbyIgnoresUnusedTaskFieldsAndAnInvalidDestinationRemainsAnInvalidSwitch()
     {
         var settings = Settings(Route with { RunAfterSwitch = false });

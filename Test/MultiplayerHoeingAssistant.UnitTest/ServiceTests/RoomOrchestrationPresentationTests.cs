@@ -20,9 +20,9 @@ public sealed class RoomOrchestrationPresentationTests
         return config;
     }
 
-    private static RoomSwitchCompletion SetEdge(AssistConfig config, string source, string target)
+    private static RoomSwitchCompletion SetEdge(AssistConfig config, string source, string target, bool directOnline = false)
     {
-        var choice = RoomSwitchCompletion.Choices(config, source).Single(x => x.TargetProfileId == target);
+        var choice = RoomSwitchCompletion.Choices(config, source).Single(x => x.TargetProfileId == target) with { DirectOnline = directOnline };
         CompletionPolicyFields.ApplyForProfile(config, source, new TaskConflictPolicySettings { Policy = TaskConflictPolicy.Stop, RoomSwitch = choice });
         return choice;
     }
@@ -48,6 +48,52 @@ public sealed class RoomOrchestrationPresentationTests
         Assert.Null(a.PreviousEdge);
         Assert.Equal("waiting", result.CurrentStatus.Kind);
         Assert.Equal("none", result.Cards.First(c => c.Id == "b").Tasks[0].Status.Kind);
+    }
+
+    [Theory]
+    [InlineData("pending", false, "waiting", "直接上线待确认")]
+    [InlineData("running", false, "waiting", "直接上线待确认")]
+    [InlineData("unknown", false, "unknown", "直接上线待核对")]
+    [InlineData("completed", false, "unknown", "直接上线待核对")]
+    [InlineData("completed", true, "done", "直接上线已受理")]
+    [InlineData("failed", false, "failed", "直接上线失败")]
+    [InlineData("cancelled", false, "stopped", "直接上线已取消")]
+    public void DirectOnlineUsesTheReceiptAndKeepsTargetTaskProgressSeparate(string postState, bool confirmed, string kind, string label)
+    {
+        var config = Fixture();
+        var target = SetEdge(config, "a", "b", directOnline: true);
+        var key = new RoomOrchestrationRoomKey("a", target.SourceServerUrl, target.SourceRoomCode, config.PlayerUid);
+        var record = new RoomOrchestrationTransitionSnapshot(key, "intent", target, "switched", postState, "切房记录",
+            DateTimeOffset.UtcNow, OnlineConfirmed: confirmed);
+        RoomOrchestrationPresentation Present(string? online) => RoomOrchestrationPresentation.Create(config, "b", online, "", true,
+            _ => null, p => p.Id == "a" ? record : null);
+
+        var view = Present(null);
+        var edge = view.Cards.Single(c => c.Id == "a").Edge!;
+        Assert.Equal("切换成功后：直接上线", edge.PostAction);
+        Assert.Equal(new RoomOrchestrationStatus(kind, label), edge.PostStatus);
+        Assert.Equal(confirmed ? "已连接" : label, view.CurrentStatus.Text);
+        Assert.Equal("none", Assert.Single(view.Cards.Single(c => c.Id == "b").Tasks).Status.Kind);
+        Assert.Equal("已上线等队友（1/4）", Present("已上线等队友（1/4）").CurrentStatus.Text);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ChangingBetweenDirectOnlineAndStandbyMovesOldReceiptToHistory(bool directOnline)
+    {
+        var config = Fixture();
+        var target = SetEdge(config, "a", "b", directOnline);
+        var key = new RoomOrchestrationRoomKey("a", target.SourceServerUrl, target.SourceRoomCode, config.PlayerUid);
+        var previous = new RoomOrchestrationTransitionSnapshot(key, "previous", target with { DirectOnline = !directOnline },
+            "switched", directOnline ? "none" : "completed", "上次切房记录", DateTimeOffset.UtcNow, OnlineConfirmed: !directOnline);
+        var view = RoomOrchestrationPresentation.Create(config, null, null, "", true, _ => null, p => p.Id == "a" ? previous : null);
+        var card = view.Cards.Single(c => c.Id == "a");
+        Assert.Equal(directOnline ? "切换成功后：直接上线" : "切换成功后：待命", card.Edge!.PostAction);
+        Assert.Equal("pending", card.Edge.SwitchStatus.Kind);
+        Assert.Null(card.Edge.PostStatus);
+        Assert.Equal(directOnline ? "切房后：待命" : "切房后：直接上线", card.PreviousEdge!.PostAction);
+        Assert.Equal(directOnline ? null : "直接上线已受理", card.PreviousEdge.PostStatus?.Text);
     }
 
     [Fact]

@@ -64,7 +64,14 @@
     };
     function roomSwitch(raw) {
         if (!raw || typeof raw !== 'object') return null;
-        return { ...Object.fromEntries(routeFields.map(k => [k, text(raw,k)])), RunAfterSwitch:get(raw,'RunAfterSwitch') === true };
+        const {RunAfterSwitch = raw.runAfterSwitch, DirectOnline = raw.directOnline} = raw;
+        return { ...Object.fromEntries(routeFields.map(k => [k, text(raw,k)])), RunAfterSwitch, DirectOnline };
+    }
+    function afterSwitchMode(room) {
+        if (!room) return 'standby';
+        const {RunAfterSwitch = false, DirectOnline = false} = room;
+        if (typeof RunAfterSwitch !== 'boolean' || typeof DirectOnline !== 'boolean' || RunAfterSwitch && DirectOnline) return 'unknown';
+        return DirectOnline ? 'directOnline' : RunAfterSwitch ? 'specified' : 'standby';
     }
     function sameRoute(a, b) {
         return !!a && !!b && routeFields.slice(0, 6).every(k => k.endsWith('ServerUrl')
@@ -91,12 +98,12 @@
             SpecifiedTaskPriority:priority, RoomSwitch:roomSwitch(get(raw,'RoomSwitch')) };
     }
     const actionName = c => c.RoomSwitch ? 'switchRoom' : c.Policy === 0 ? 'resume' : c.Policy === 1 ? 'stop' : c.Policy === 2 ? 'runSpecified' : 'unknown';
-    const isSpecified = c => c.Policy === 2 || c.RoomSwitch?.RunAfterSwitch === true;
+    const isSpecified = c => c.Policy === 2 || afterSwitchMode(c.RoomSwitch) === 'specified';
     const emptyCompletion = () => ({ Policy:1, SpecifiedTaskType:'group', SpecifiedTaskName:'', SpecifiedTaskPriority:0,
         SpecifiedStartMode:'default', SpecifiedStartTaskId:'', SpecifiedStartTaskName:'', SpecifiedConfigRevision:'', SpecifiedWorkflowId:'', RoomSwitch:null });
     function sameCompletion(a, b) {
         if (a.Policy !== b.Policy || a.SpecifiedTaskPriority !== b.SpecifiedTaskPriority || !!a.RoomSwitch !== !!b.RoomSwitch) return false;
-        if (a.RoomSwitch && (!sameRoute(a.RoomSwitch,b.RoomSwitch) || a.RoomSwitch.RunAfterSwitch !== b.RoomSwitch.RunAfterSwitch)) return false;
+        if (a.RoomSwitch && (!sameRoute(a.RoomSwitch,b.RoomSwitch) || afterSwitchMode(a.RoomSwitch) !== afterSwitchMode(b.RoomSwitch))) return false;
         return completionStrings.every(k => k === 'SpecifiedTaskName' && a.SpecifiedTaskType === 'workflow'
             && b.SpecifiedTaskType === 'workflow' && a.SpecifiedWorkflowId === b.SpecifiedWorkflowId || a[k] === b[k]);
     }
@@ -128,6 +135,7 @@
             people:get(raw,'ExpectedPlayers'), schedule:get(raw,'Schedule'), requiresConfirmation:get(raw,'ScheduleRequiresConfirmation'),
             suppressed:get(raw,'ScheduleSuppressed'), completion:readCompletion(get(raw,'Completion')),
             quick:new Map(Object.entries(commands)), hasPeers:get(data,'HasPeerSnapshot') === true,
+            supportsDirectOnline:get(data,'SupportsDirectOnline') === true,
             choices:list(data,'Choices').map(roomSwitch).filter(r => r && r.SourceProfileId === profileId && r.TargetProfileId
                 && r.TargetProfileId !== profileId && r.SourceRoomCode === text(key,'RoomCode') && r.TargetRoomCode
                 && r.SourceServerUrl && r.TargetServerUrl && routeAddress(r.SourceServerUrl) === routeAddress(text(key,'ServerUrl'))
@@ -711,7 +719,7 @@
                 const o = this.original, c = o.completion;
                 if (!sameCardIdentity(this.card,o.key)) throw new Error('原房间档案身份已变化，请重新读取。');
                 this.bindings = o.bindings.map(b => ({...b})); this.quick = new Map(o.quick);
-                this.completionDraft = { action:actionName(c), room:c.RoomSwitch, after:c.RoomSwitch?.RunAfterSwitch === true,
+                this.completionDraft = { action:actionName(c), room:c.RoomSwitch, after:afterSwitchMode(c.RoomSwitch),
                     type:c.SpecifiedTaskType, name:c.SpecifiedTaskName, workflowId:c.SpecifiedWorkflowId,
                     mode:c.SpecifiedStartMode, nodeId:c.SpecifiedStartTaskId, nodeName:c.SpecifiedStartTaskName,
                     revision:c.SpecifiedConfigRevision, priority:String(c.SpecifiedTaskPriority) };
@@ -893,7 +901,12 @@
             });
             section.append(this.label('整轮联机完成后',this.actionSelect));
             this.switchPanel = el('div','ro-subform'); this.roomSelect = this.select('targetRoom');
-            this.afterSelect = this.select('afterSwitch'); this.options(this.afterSelect,[{value:'standby',label:'待命'},{value:'specified',label:'执行指定任务'}],this.completionDraft.after ? 'specified' : 'standby');
+            this.afterSelect = this.select('afterSwitch');
+            const afterOptions = [{value:'standby',label:'待命'},{value:'specified',label:'执行指定任务'}];
+            if (this.original.supportsDirectOnline || this.completionDraft.after === 'directOnline')
+                afterOptions.push({value:'directOnline',label:'直接上线',disabled:!this.original.supportsDirectOnline});
+            if (this.completionDraft.after === 'unknown') afterOptions.unshift({value:'unknown',label:'原后继动作待核对',disabled:true});
+            this.options(this.afterSelect,afterOptions,this.completionDraft.after);
             this.roomStatus = hint('');
             this.roomSelect.addEventListener('change',() => {
                 this.completionTouched = true;
@@ -903,12 +916,13 @@
             });
             this.afterSelect.addEventListener('change',() => {
                 this.completionTouched = true;
-                this.completionDraft.after = this.afterSelect.value === 'specified';
-                if (this.completionDraft.after && !isSpecified(this.original.completion)) this.clearStart();
+                this.completionDraft.after = this.afterSelect.value;
+                if (this.specified() && !isSpecified(this.original.completion)) this.clearStart();
                 this.renderCompletion(); if (this.specified()) void this.loadCatalog();
             });
-            this.switchPanel.append(this.label('目标助手房间',this.roomSelect),this.roomStatus,this.label('切换成功后',this.afterSelect),
-                hint('后继任务属于源房间的完成动作；切房成功不等于已经上线。')); section.append(this.switchPanel);
+            this.afterHint = hint('');
+            this.switchPanel.append(this.label('目标助手房间',this.roomSelect),this.roomStatus,this.label('切换成功后',this.afterSelect),this.afterHint);
+            section.append(this.switchPanel);
             this.specifiedPanel = el('div','ro-subform');
             this.typeSelect = this.select('taskType'); this.options(this.typeSelect,[{value:'',label:'请选择类型'},...Object.entries(types).map(([value,label])=>({value,label}))],this.completionDraft.type);
             this.taskSelect = this.select('taskName');
@@ -951,7 +965,7 @@
                 this.completionDraft.nodeId = this.nodeSelect.value; this.confirmStart();
             });
         }
-        specified() { const d = this.completionDraft; return d.action === 'runSpecified' || d.action === 'switchRoom' && d.after; }
+        specified() { const d = this.completionDraft; return d.action === 'runSpecified' || d.action === 'switchRoom' && d.after === 'specified'; }
         clearStart() {
             const d = this.completionDraft; d.mode = 'default'; d.nodeId = d.nodeName = d.revision = '';
             this.catalog = null; ++this.catalogSerial; this.loadingCatalog = false;
@@ -980,7 +994,9 @@
             const roomItems = [{value:'',label:'请选择目标房间'},...choices.map((r,i) => ({value:String(i),label:`${r.TargetName || '未命名房间'} · ${r.TargetRoomCode} · ${r.TargetServerUrl}`}))];
             if (d.room && selected === -1) roomItems.push({value:'invalid',label:'已失效：' + (d.room.TargetName || '原目标') + ' · ' + d.room.TargetRoomCode,disabled:true});
             this.options(this.roomSelect,roomItems,selected >= 0 ? String(selected) : d.room ? 'invalid' : '');
-            this.afterSelect.value = d.after ? 'specified' : 'standby';
+            this.afterSelect.value = d.after;
+            setText(this.afterHint,d.after === 'directOnline' ? '确认进入目标房间后，执行端会向该房间提交上线请求。'
+                : '后继任务属于源房间的完成动作；切房成功不等于已经上线。');
             const displayedRoom = selected >= 0 ? choices[selected] : d.room;
             setText(this.roomStatus,displayedRoom ? `${displayedRoom.TargetName || '名称待核对'} · ${displayedRoom.TargetRoomCode || '房号待核对'} · ${displayedRoom.TargetServerUrl || '服务器待核对'}`
                 + (selected < 0 ? '（原去向失效，请明确重新选择；未修改时保留）' : '') : choices.length ? '请选择其他已保存的房间。' : '暂无有效的其他房间，请先在房间管理中添加。');
@@ -1058,7 +1074,10 @@
             // Reading or refreshing a directory is not an edit. In particular, old invalid or
             // hidden completion fields must not be normalized when only other settings changed.
             if (!this.completionTouched || d.action === 'unknown') return null;
-            const room = d.action === 'switchRoom' ? { ...(d.room || roomSwitch({})), RunAfterSwitch:d.after } : null;
+            if (validate && d.action === 'switchRoom' && !['standby','specified','directOnline'].includes(d.after))
+                throw new Error('请选择切换成功后的动作。');
+            const room = d.action === 'switchRoom' ? { ...(d.room || roomSwitch({})),
+                RunAfterSwitch:d.after === 'specified', DirectOnline:d.after === 'directOnline' } : null;
             const policy = d.action === 'resume' ? 0 : d.action === 'runSpecified' ? 2 : 1;
             let next;
             const specified = this.specified(), priority = int32(d.priority);
@@ -1066,9 +1085,8 @@
                 SpecifiedTaskPriority:priority, SpecifiedStartMode:d.mode, SpecifiedStartTaskId:d.nodeId, SpecifiedStartTaskName:d.nodeName,
                 SpecifiedConfigRevision:d.revision, SpecifiedWorkflowId:d.workflowId };
             else {
-                // Preserve hidden fields of old resume/stop or an unchanged standby relation.
-                // Leaving a switch or changing to standby follows CompletionPolicyFields.Apply.
-                const preserve = !room && !original.RoomSwitch || room && original.RoomSwitch && !original.RoomSwitch.RunAfterSwitch && sameRoute(room,original.RoomSwitch);
+                // Keep legacy hidden fields when the relation and its post action are unchanged.
+                const preserve = !room && !original.RoomSwitch || sameRoute(room,original.RoomSwitch) && d.after === afterSwitchMode(original.RoomSwitch);
                 next = { ...(preserve ? original : emptyCompletion()), Policy:policy, RoomSwitch:room };
             }
             if (sameCompletion(next,original)) return null;
@@ -1139,6 +1157,9 @@
                 }
                 if (changes.Completion?.RoomSwitch && !latest.choices.some(r => sameRoute(r,changes.Completion.RoomSwitch))) {
                     this.invalidate('切房目标已改址、删除或失效，请重新确认目标房间。'); return;
+                }
+                if (changes.Completion?.RoomSwitch?.DirectOnline && !(this.original.supportsDirectOnline && latest.supportsDirectOnline)) {
+                    this.invalidate('执行端尚不支持切房后直接上线，请更新执行端。'); return;
                 }
                 if (has(changes,'Bindings') || Object.values(changes.QuickCommands || {}).some(v=>!!v)) {
                     this.showMessage('正在核对执行端实时任务名称目录…');

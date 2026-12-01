@@ -534,7 +534,7 @@ public partial class MainViewModel
                     CancelRoomOrchestrationPending("目标房间批次核对未确认，未推进自动后继", revokeOnline: false, revokeBatch: false);
                     UpdateRoomOrchestrationExecution(orchestration.Id, old => old with
                     {
-                        SwitchState = "switched", PostState = old.Target.RunAfterSwitch ? "cancelled" : "none",
+                        SwitchState = "switched", PostState = old.Target.HasPostAction ? "cancelled" : "none",
                         Message = "房间已确认切换；目标批次尚未核对，未自动启动后继"
                     });
                 }

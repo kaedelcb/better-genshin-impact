@@ -21,7 +21,8 @@ public class TaskPolicySyncService
     private static readonly TimeSpan PushResultTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>按 CommandId 关联的回复等待表（task_policy.data / task_policy.push_result）。</summary>
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<RemoteCommand>> _pendingReplies = new();
+    private sealed record PendingReply(TaskCompletionSource<RemoteCommand> Completion, RemoteCommand Request, MemberBindingTarget? Target);
+    private readonly ConcurrentDictionary<string, PendingReply> _pendingReplies = new();
     private readonly ConcurrentDictionary<string, bool> _completionStartPeers = new();
 
     /// <summary>发送 RemoteCommand；返回 false 表示 SignalR 未连接未能发出。</summary>
@@ -46,11 +47,9 @@ public class TaskPolicySyncService
     public bool TryComplete(string commandId, RemoteCommand cmd)
     {
         if (string.IsNullOrEmpty(commandId)) return false;
-        if (_pendingReplies.TryRemove(commandId, out var tcs))
-        {
-            tcs.TrySetResult(cmd);
-            return true;
-        }
+        if (_pendingReplies.TryGetValue(commandId, out var pending)
+            && pending.Target?.AcceptsReply(pending.Request, cmd) != false)
+            return pending.Completion.TrySetResult(cmd);
         return false;
     }
 
@@ -62,11 +61,18 @@ public class TaskPolicySyncService
         string? catalogName = null, string? catalogWorkflowId = null, bool ensureBgiReady = false)
         => PullAsync(targetUid, catalogType, catalogName, catalogWorkflowId, CancellationToken.None, ensureBgiReady);
 
-    public async Task<Dictionary<string, string>?> PullAsync(string targetUid, string? catalogType,
+    public Task<Dictionary<string, string>?> PullAsync(string targetUid, string? catalogType,
         string? catalogName, string? catalogWorkflowId, CancellationToken cancellationToken, bool ensureBgiReady = false)
+        => PullMemberAsync(targetUid, null, catalogType, catalogName, catalogWorkflowId, cancellationToken, ensureBgiReady);
+
+    internal async Task<Dictionary<string, string>?> PullMemberAsync(string targetUid, MemberBindingTarget? member,
+        string? catalogType = null, string? catalogName = null, string? catalogWorkflowId = null,
+        CancellationToken cancellationToken = default, bool ensureBgiReady = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (member != null && member.Uid != targetUid) return null;
         var parameters = new Dictionary<string, object>();
+        if (member?.HasIdentity == true && catalogType == null) parameters["memberBindingSettingsOnly"] = "true";
         if (catalogType != null) parameters["catalogType"] = catalogType;
         if (catalogName != null) parameters["catalogName"] = catalogName;
         if (catalogWorkflowId != null) parameters["catalogWorkflowId"] = catalogWorkflowId;
@@ -74,9 +80,10 @@ public class TaskPolicySyncService
         var ensure = ensureBgiReady && catalogType is ("group" or "onedragon");
         if (ensure) parameters["ensureBgiReady"] = "true";
         var pull = NewCommand("task_policy.pull", targetUid, parameters);
+        member?.Address(pull, requestCatalog: true);
         if (ensure) pull.ExpiresAtUtc = DateTimeOffset.UtcNow.Add(CatalogRefreshTimeout);
         var (reply, sent) = await SendAndWaitReplyAsync(pull, GetPullTimeout(ensure), cancellationToken,
-            ensure ? () => { _ = CancelCatalogRefreshAsync(pull); } : null);
+            ensure ? () => { _ = CancelCatalogRefreshAsync(pull, member); } : null, member);
         if (!sent || reply == null || GetStringParam(reply.Params, "ok") != "true")
         {
             _completionStartPeers.TryRemove(targetUid, out _);
@@ -99,12 +106,16 @@ public class TaskPolicySyncService
     /// 回传编辑后的任务策略配置给对方应用。返回 null = 超时/发送失败；
     /// 否则为对方应用结果（ok/message）。
     /// </summary>
-    public async Task<(bool ok, string message)?> PushAsync(string targetUid, Dictionary<string, object> prms,
-        IReadOnlyDictionary<string, object>? expectedCompletion = null)
+    public Task<(bool ok, string message)?> PushAsync(string targetUid, Dictionary<string, object> prms,
+        IReadOnlyDictionary<string, object>? expectedCompletion = null) => PushMemberAsync(targetUid, null, prms, expectedCompletion);
+
+    internal async Task<(bool ok, string message)?> PushMemberAsync(string targetUid, MemberBindingTarget? member,
+        Dictionary<string, object> prms, IReadOnlyDictionary<string, object>? expectedCompletion)
     {
-        // 新的切房关系只能由执行端编辑其本机档案；远控仍可明确改为原三种动作。
-        if (GetStringParam(prms, "policy") == "switchRoom")
-            return (false, "切房关系须在执行端本机编辑，未发送设置");
+        var room = CompletionPolicyFields.RoomSwitchFromParameters(k => GetStringParam(prms, k));
+        if (member != null && member.Uid != targetUid || room != null && (member is not { HasIdentity: true, ProfileId.Length: > 0 }
+            || !room.IsValid || room.SourceProfileId != member.ProfileId || room.SourceRoomCode != member.RoomCode || expectedCompletion == null))
+            return (false, "未确认所选成员的执行端和源房间，未发送设置；请重新打开绑定");
         var expectedRevision = expectedCompletion == null ? null : CompletionEditRevision(
             k => expectedCompletion.GetValueOrDefault(k)?.ToString());
         var usesStartFields = GetStringParam(prms, "completionStartVersion") != null
@@ -116,10 +127,18 @@ public class TaskPolicySyncService
         if (usesStartFields)
         {
             // 弹窗打开期间执行端可能重连或被替换；不能凭之前同 UID 的能力缓存写入新字段。
-            var current = await PullAsync(targetUid);
+            var current = await PullMemberAsync(targetUid, member);
             if (current == null || !current.TryGetValue("completionStartVersion", out var version)
                 || version != CompletionTargetCatalogService.Version)
                 return (false, "执行端当前未确认执行起点协议，未发送新设置；请重新读取配置");
+            if (room != null)
+            {
+                member!.AdoptRoomChoices(current, out var choices);
+                if (choices?.Any(c => c.TargetProfileId == room.TargetProfileId && c.TargetRoomCode == room.TargetRoomCode
+                    && RoomServerAddress.Same(c.SourceServerUrl, room.SourceServerUrl)
+                    && RoomServerAddress.Same(c.TargetServerUrl, room.TargetServerUrl)) != true)
+                    return (false, "执行端的源或目标房间已变化，未发送设置；请重新打开绑定");
+            }
             if ((current.GetValueOrDefault("policy") == "switchRoom" || expectedRevision != null)
                 && expectedRevision != CompletionEditRevision(k => current.GetValueOrDefault(k)))
                 return (false, "执行端的完成后动作已变化或未经确认，未发送设置；请重新打开绑定");
@@ -127,7 +146,8 @@ public class TaskPolicySyncService
         var parameters = new Dictionary<string, object>(prms);
         if (expectedRevision != null) parameters["expectedCompletionRevision"] = expectedRevision;
         var push = NewCommand("task_policy.push", targetUid, parameters);
-        var (reply, sent) = await SendAndWaitReplyAsync(push, PushResultTimeout);
+        member?.Address(push);
+        var (reply, sent) = await SendAndWaitReplyAsync(push, PushResultTimeout, member: member);
         if (!sent) return (false, "SignalR 未连接，无法发送");
         if (reply == null) return null;
         if (usesStartFields)
@@ -135,7 +155,7 @@ public class TaskPolicySyncService
             if (GetStringParam(reply.Params, "completionStartVersion") != CompletionTargetCatalogService.Version)
                 return (false, "对方未确认起点协议版本，未证明已保存；请更新执行端并重新读取配置");
             if (GetStringParam(reply.Params, "ok") == "true"
-                && push.Params!.Any(pair => pair.Key != "expectedCompletionRevision"
+                && push.Params!.Any(pair => pair.Key is not ("expectedCompletionRevision" or "expectedBindingRevision")
                     && GetStringParam(reply.Params, pair.Key) != GetStringParam(push.Params, pair.Key)))
                 return (false, "对方未完整确认保存值，请重新读取配置核对；未更新本机镜像");
         }
@@ -151,16 +171,18 @@ public class TaskPolicySyncService
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(fields)));
     }
 
-    private async Task CancelCatalogRefreshAsync(RemoteCommand original)
+    private async Task CancelCatalogRefreshAsync(RemoteCommand original, MemberBindingTarget? member)
     {
         try
         {
-            await _sendAsync(new RemoteCommand
+            var cancel = new RemoteCommand
             {
                 Cmd = "task_policy.pull", Sender = original.Sender, SenderUid = original.SenderUid,
                 Target = original.Target?.ToList(), CommandId = Guid.NewGuid().ToString("N"),
                 Params = new() { ["cancelCatalogRefresh"] = original.CommandId }
-            });
+            };
+            member?.Address(cancel, requestCatalog: true);
+            await _sendAsync(cancel);
         }
         catch { /* Cancellation is best effort on disconnect; the executor still has its own bounded budget. */ }
     }
@@ -177,11 +199,11 @@ public class TaskPolicySyncService
 
     /// <summary>注册等待与撤销 → 发送 → 等回复；发送和回复共用原预算。sent=false 表示未能发出。</summary>
     private async Task<(RemoteCommand? reply, bool sent)> SendAndWaitReplyAsync(RemoteCommand cmd, TimeSpan timeout,
-        CancellationToken cancellationToken = default, Action? cancelRemote = null)
+        CancellationToken cancellationToken = default, Action? cancelRemote = null, MemberBindingTarget? member = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var tcs = new TaskCompletionSource<RemoteCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingReplies[cmd.CommandId] = tcs;
+        _pendingReplies[cmd.CommandId] = new(tcs, cmd, member);
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         waiting.CancelAfter(timeout);
         var cancellationGate = new object();
@@ -223,7 +245,7 @@ public class TaskPolicySyncService
     /// 从 Params 字典安全取出字符串值。
     /// SignalR 反序列化后 value 可能是 string 或 JsonElement，需分别处理（同 CommandExecutor.GetStringParam）。
     /// </summary>
-    private static string? GetStringParam(Dictionary<string, object>? dict, string key)
+    internal static string? GetStringParam(Dictionary<string, object>? dict, string key)
     {
         if (dict == null || !dict.TryGetValue(key, out var val) || val == null) return null;
         if (val is string s) return s;

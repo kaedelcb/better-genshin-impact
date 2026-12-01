@@ -108,8 +108,13 @@ public sealed class RoomOrchestrationMonitorProcessTests
             // Exercise the very backend used by the WPF editor, not only individual protocol calls.
             var (remoteEdit, backend) = await monitor.ReadMonitorRoomOrchestrationEditorAsync(b.Id);
             Assert.Equal(3, remoteEdit.Snapshot.ExpectedPlayers);
-            await backend.Save(new RoomOrchestrationEditChanges(ExpectedPlayers: 4), null, null, CancellationToken.None);
-            Assert.Equal(4, JsonSerializer.Deserialize<AssistConfig>(File.ReadAllText(configPath))!.RoomProfiles.Single(p => p.Id == b.Id).ExpectedHoeingPlayers);
+            Assert.True(remoteEdit.SupportsDirectOnline);
+            var direct = choice with { DirectOnline = true };
+            await backend.Save(new RoomOrchestrationEditChanges(ExpectedPlayers: 4,
+                Completion: new TaskConflictPolicySettings { Policy = TaskConflictPolicy.Stop, RoomSwitch = direct }), null, null, CancellationToken.None);
+            var directProfile = JsonSerializer.Deserialize<AssistConfig>(File.ReadAllText(configPath))!.RoomProfiles.Single(p => p.Id == b.Id);
+            Assert.Equal(4, directProfile.ExpectedHoeingPlayers);
+            Assert.Equal(direct, directProfile.OnlineHoeingRoomSwitchCompletion);
             Assert.Equal(before, JsonSerializer.Serialize(monitorConfig));
             monitor.StopRoomOrchestrationMonitor();
             var disconnected = monitor.GetRoomOrchestrationPresentation();

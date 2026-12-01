@@ -48,6 +48,6 @@ internal static class ConfigTransferSchedulePolicy
             && RoomServerAddress.Same(oldRoom.SourceServerUrl, newRoom.SourceServerUrl)
             && RoomServerAddress.Same(oldRoom.TargetServerUrl, newRoom.TargetServerUrl)
             && oldRoom.SourceRoomCode == newRoom.SourceRoomCode && oldRoom.TargetRoomCode == newRoom.TargetRoomCode
-            && oldRoom.RunAfterSwitch == newRoom.RunAfterSwitch;
+            && oldRoom.RunAfterSwitch == newRoom.RunAfterSwitch && oldRoom.DirectOnline == newRoom.DirectOnline;
     }
 }

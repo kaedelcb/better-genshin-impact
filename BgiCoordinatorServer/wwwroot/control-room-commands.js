@@ -220,8 +220,10 @@ function normalizePolicy(data) {
         if (data.completionStartVersion !== '1' || !hasCompletionEditFields(data)
             || !Number.isInteger(action.priority) || action.priority < -2147483648 || action.priority > 2147483647)
             throw new Error('执行端返回的切房动作字段不完整，请重新读取或在执行端本机编辑');
+        const after = data.roomSwitchRunAfter;
         return { ...action, targetName: data.roomSwitchTargetName, targetRoomCode: data.roomSwitchTargetRoomCode,
-            runAfterSwitch: data.roomSwitchRunAfter === 'true' ? true : data.roomSwitchRunAfter === 'false' ? false : null };
+            runAfterSwitch: ['true', 'false', 'directOnline'].includes(after) ? after === 'true' : null,
+            directOnline: after === 'directOnline' };
     }
     if (!isValidCompletionAction(action) || !Number.isInteger(action.priority)
         || action.priority < -2147483648 || action.priority > 2147483647)

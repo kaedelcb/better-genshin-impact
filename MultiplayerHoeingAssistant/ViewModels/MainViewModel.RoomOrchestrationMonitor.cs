@@ -295,6 +295,8 @@ public partial class MainViewModel
                 "room.orchestration.layout", new RemoteOrchestrationLayoutRequest(profileId, bindings), null, false, token)),
             async (changes, _, conflict, token) =>
             {
+                if (changes.Completion?.RoomSwitch?.DirectOnline == true && !edit.SupportsDirectOnline)
+                    throw new InvalidOperationException("该执行端尚未支持切房后直接上线，请更新助手后重新打开编辑器。未发送本次修改。");
                 _orchestrationSnapshotRoute = null;
                 var saved = await RequestOrchestrationEditorAsync(route, "room.orchestration.save",
                     new RemoteOrchestrationSaveRequest(profileId, changes, conflict), edit.Revision, true, token);

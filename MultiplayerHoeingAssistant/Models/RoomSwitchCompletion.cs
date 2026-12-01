@@ -6,9 +6,12 @@ namespace MultiplayerHoeingAssistant.Models;
 public sealed record RoomSwitchCompletion(
     string SourceProfileId = "", string SourceServerUrl = "", string SourceRoomCode = "",
     string TargetProfileId = "", string TargetServerUrl = "", string TargetRoomCode = "",
-    string TargetName = "", bool RunAfterSwitch = false)
+    string TargetName = "", bool RunAfterSwitch = false, bool DirectOnline = false)
 {
-    internal bool IsValid => !string.IsNullOrWhiteSpace(SourceProfileId)
+    internal bool HasPostAction => RunAfterSwitch || DirectOnline;
+
+    internal bool IsValid => !(RunAfterSwitch && DirectOnline)
+        && !string.IsNullOrWhiteSpace(SourceProfileId)
         && !string.IsNullOrWhiteSpace(TargetProfileId) && SourceProfileId != TargetProfileId
         && !string.IsNullOrWhiteSpace(SourceRoomCode) && !string.IsNullOrWhiteSpace(TargetRoomCode)
         && RoomServerAddress.TryNormalize(SourceServerUrl, out _)

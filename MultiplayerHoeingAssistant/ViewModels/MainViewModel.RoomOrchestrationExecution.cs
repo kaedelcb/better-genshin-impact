@@ -19,7 +19,7 @@ public partial class MainViewModel
         long IntentTimestamp, long ReleaseBoundaryUtc, string SourceContext, string SourceIdentity)
     {
         public string SwitchState { get; init; } = "waiting";
-        public string PostState { get; init; } = Policy.RoomSwitch?.RunAfterSwitch == true ? "pending" : "none";
+        public string PostState { get; init; } = Policy.RoomSwitch?.HasPostAction == true ? "pending" : "none";
         public string Message { get; init; } = "本机清理已确认，等待原房间收尾";
         public string? TargetIdentity { get; init; }
         public long CommittedAtUtc { get; init; }
@@ -183,7 +183,7 @@ public partial class MainViewModel
             batch.RoomReleaseBoundaryUtc, batch.ControlContext, identity);
         if (CompletionPolicyFields.ValidateRoomSwitch(config, config.ActiveRoomProfileId, batch.Policy) is { } invalid)
         {
-            PublishRoomOrchestrationTransition(record with { SwitchState = "failed", PostState = target.RunAfterSwitch ? "cancelled" : "none", Message = invalid }, begin: true);
+            PublishRoomOrchestrationTransition(record with { SwitchState = "failed", PostState = target.HasPostAction ? "cancelled" : "none", Message = invalid }, begin: true);
             return null;
         }
         // A peer can resend an old cleanup after a crash between durable reservation and MarkSettled.
@@ -200,7 +200,7 @@ public partial class MainViewModel
             {
                 _pendingRoomOrchestration = null;
                 _roomOrchestrationExecutions[intentId] = record = record with
-                { SwitchState = "failed", PostState = target.RunAfterSwitch ? "cancelled" : "none", Message = "编排接续身份未能保存，未切房" };
+                { SwitchState = "failed", PostState = target.HasPostAction ? "cancelled" : "none", Message = "编排接续身份未能保存，未切房" };
                 intent = null;
             }
         }
@@ -211,7 +211,8 @@ public partial class MainViewModel
     private void NoteRoomOrchestrationNewIntent(string reason)
         => CancelRoomOrchestrationPending(reason, revokeOnline: false);
 
-    private bool CancelRoomOrchestrationPending(string reason, bool revokeOnline = false, bool revokeBatch = true)
+    private bool CancelRoomOrchestrationPending(string reason, bool revokeOnline = false, bool revokeBatch = true,
+        string? acceptedDirectOnlineIntent = null)
     {
         if (revokeBatch)
         {
@@ -221,7 +222,8 @@ public partial class MainViewModel
         Task? cancellation = null;
         lock (_roomOrchestrationExecutionGate)
         {
-            if (_pendingRoomOrchestration is { } pending)
+            if (_pendingRoomOrchestration is { } pending && (pending.Id != acceptedDirectOnlineIntent
+                || _roomOrchestrationExecutions.GetValueOrDefault(pending.Id)?.Target.DirectOnline != true))
             {
                 pending.CancellationReason = reason;
                 // Publish cancellation while the same pending identity is still under the lock.
@@ -320,12 +322,12 @@ public partial class MainViewModel
                 UpdateRoomOrchestrationExecution(intent.Id, old => old with
                 {
                     SwitchState = result.Unknown ? "unknown" : ct.IsCancellationRequested ? "cancelled" : "failed",
-                    PostState = old.Target.RunAfterSwitch ? "cancelled" : "none", OnlineRevoked = true,
+                    PostState = old.Target.HasPostAction ? "cancelled" : "none", OnlineRevoked = true,
                     Message = ct.IsCancellationRequested && !result.Unknown ? intent.CancellationReason : result.Message
                 });
                 return;
             }
-            if (!record.Target.RunAfterSwitch) return;
+            if (!record.Target.HasPostAction) return;
             // Only the short handoff (not the successor's lifetime) is mutually exclusive with
             // newly arriving coordinated work. The new room may keep/stop an accepted task normally.
             await _roomOrchestrationSubmitGate.WaitAsync(ct);
@@ -338,6 +340,11 @@ public partial class MainViewModel
                 var committed = ReadRoomOrchestrationExecution(intent.Id)!;
                 if (committed.SwitchState != "switched" || committed.TargetIdentity != result.Identity)
                     throw new OperationCanceledException("目标房间提交结果未确认，未启动后继", token);
+                if (committed.Target.DirectOnline)
+                {
+                    await ReportRoomOrchestrationDirectOnlineAsync(intent, committed, token);
+                    return;
+                }
                 if (!UpdateRoomOrchestrationExecution(intent.Id, old => old with { SubmitAttempted = true, Message = "目标房间已就绪，正在申请后继任务" }))
                     throw new OperationCanceledException("启动身份未保存，未发送后继", token);
                 observe = true;
@@ -380,7 +387,7 @@ public partial class MainViewModel
             UpdateRoomOrchestrationExecution(intent.Id, old => old.SwitchState == "switched"
                 ? old with { PostState = old.SubmitAttempted ? "unknown" : stopped ? "cancelled" : "failed",
                     OnlineRevoked = old.OnlineRevoked || !old.SubmitAttempted, Message = ct.IsCancellationRequested ? intent.CancellationReason : ex.Message }
-                : old with { SwitchState = stopped ? "cancelled" : "failed", PostState = old.Target.RunAfterSwitch ? "cancelled" : "none",
+                : old with { SwitchState = stopped ? "cancelled" : "failed", PostState = old.Target.HasPostAction ? "cancelled" : "none",
                     OnlineRevoked = true, Message = ct.IsCancellationRequested ? intent.CancellationReason : ex.Message });
             observe = ReadRoomOrchestrationExecution(intent.Id)?.SubmitAttempted == true;
         }
@@ -415,8 +422,9 @@ public partial class MainViewModel
     private void ConfirmRoomOrchestrationCutover(RoomOrchestrationIntent intent)
     {
         if (!UpdateRoomOrchestrationExecution(intent.Id, old => old with
-            { SwitchState = "switched", PostState = old.Target.RunAfterSwitch ? "pending" : "none",
-                Message = old.Target.RunAfterSwitch ? "目标房间已就绪，等待后继启动" : "目标房间已就绪，待命（未自动上线）" }))
+            { SwitchState = "switched", PostState = old.Target.HasPostAction ? "pending" : "none",
+                Message = old.Target.DirectOnline ? "目标房间已就绪，等待直接上线"
+                    : old.Target.RunAfterSwitch ? "目标房间已就绪，等待后继启动" : "目标房间已就绪，待命（未自动上线）" }))
         {
             intent.CancellationReason = "房间已切换，独立后继记录未保存，未启动";
             ObserveOnlineTask(intent.Lifetime.CancelAsync(), "取消未保存的编排后继");
@@ -618,6 +626,66 @@ public partial class MainViewModel
         return await VerifyRoomOrchestrationSignalIdentityAsync(record, workflowRunId, jobId, submissionKey, ct);
     }
 
+    private bool IsDirectOnlineTargetCurrent(RoomOrchestrationExecutionRecord record, SignalRClient? expectedClient = null)
+        => IsRoomOrchestrationTargetCurrent(record) && _signalRClient is { } client
+            && (expectedClient is null || ReferenceEquals(client, expectedClient))
+            && client.DesktopControlUid == record.Source.PlayerUid && client.DesktopControlContext == record.TargetIdentity;
+
+    private async Task ReportRoomOrchestrationDirectOnlineAsync(RoomOrchestrationIntent intent,
+        RoomOrchestrationExecutionRecord record, CancellationToken ct)
+    {
+        using var roomEffect = TryEnterAssistantRoomEffect();
+        var client = _signalRClient;
+        if (roomEffect is null || client is null || !IsDirectOnlineTargetCurrent(record, client)
+            || record.OnlineRevoked || record.OnlineGeneration != 0 || record.PostState != "pending")
+            throw new OperationCanceledException("目标房间或本机成员的上线授权已变化", ct);
+        if (!client.SupportsCoordinatedStart) throw new InvalidOperationException("目标房间服务器不支持联机上线");
+        if (!TryEnterConfigTransferOperation("online", out var transfer)) throw new InvalidOperationException(ConfigTransferBlockedMessage);
+        using var configurationOperation = transfer;
+        RequireRoomOrchestrationIntent(intent, ct);
+        var generation = _intentLifecycle.RaiseLocalIntent("command", intent.Id, CurrentControlContext(), onlyIfIdle: true);
+        if (generation <= 0) throw new OperationCanceledException("本机已有更新的上线意图", ct);
+        if (!BindRoomOrchestrationOnline(intent.Id, generation, DateTime.UtcNow.Ticks, null, null, null))
+            throw new OperationCanceledException("本机直接上线身份未保存", ct);
+
+        var sent = false;
+        bool? accepted = null;
+        try
+        {
+            if (!await VerifyRoomOrchestrationOnlineReportAsync(generation, intent.Id, ct) || !IsDirectOnlineTargetCurrent(record, client))
+                throw new OperationCanceledException("本机成员、目标房间或原停止权限已变化", ct);
+            RequireRoomOrchestrationIntent(intent, ct);
+            sent = true;
+            accepted = await client.ReportRoomChainOnlineAsync(generation, ct);
+            if (accepted == false) throw new InvalidOperationException("目标房间拒绝本机直接上线");
+            if (!await VerifyRoomOrchestrationOnlineReportAsync(generation, intent.Id, ct) || !IsDirectOnlineTargetCurrent(record, client))
+                throw new OperationCanceledException("原上线授权已变化", ct);
+            RequireRoomOrchestrationIntent(intent, ct);
+            if (!UpdateRoomOrchestrationExecution(intent.Id, old => old.OnlineRevoked ? old : old with
+                { OnlineConfirmed = true, PostState = "completed", Message = "目标房间已确认本机直接上线" })
+                || ReadRoomOrchestrationExecution(intent.Id) is not { OnlineConfirmed: true, OnlineRevoked: false })
+                throw new OperationCanceledException("本机直接上线回执未能确认", ct);
+            // As with a BGI room chain, the receipt belongs to this exact connection. A new
+            // connection must never replay the direct action as an ordinary online report.
+            AddLog($"已确认在房间 {client.CurrentRoomCode} 直接上线");
+        }
+        catch (Exception ex)
+        {
+            var unknown = sent && accepted is null;
+            var message = unknown ? "目标房间的直接上线回执未确认：" + ex.Message
+                : ct.IsCancellationRequested ? intent.CancellationReason : ex.Message;
+            UpdateRoomOrchestrationExecution(intent.Id, old => old with
+            {
+                OnlineRevoked = true, OnlineConfirmed = false,
+                PostState = unknown ? "unknown" : ex is OperationCanceledException ? "cancelled" : "failed", Message = message
+            });
+            _intentLifecycle.RevokeArmedIntent(generation, message, intent.Id);
+            if (sent && accepted != false)
+                ObserveOnlineTask(RetractRoomOrchestrationOnlineReportAsync(generation, client, intent.Id), "撤回原目标房间的直接上线");
+            AddLog(message);
+        }
+    }
+
     private async Task<bool> ReportRoomOrchestrationMailboxOnlineAsync(string id, string? workflowRunId, string jobId,
         string key, long stopVersion, BgiEpoch? epoch, DateTime receivedAt, CancellationToken ct)
     {
@@ -678,9 +746,10 @@ public partial class MainViewModel
         => record.CommittedAtUtc > 0 && atUtc > record.CommittedAtUtc && atUtc <= DateTime.UtcNow.Ticks
             && DateTime.UtcNow.Ticks - atUtc < RoomOrchestrationSignalLifetime.Ticks;
 
-    private bool BindRoomOrchestrationOnline(string id, int generation, long atUtc, string? workflowRunId, string jobId, string submissionKey)
+    private bool BindRoomOrchestrationOnline(string id, int generation, long atUtc, string? workflowRunId, string? jobId, string? submissionKey)
     {
-        var saved = UpdateRoomOrchestrationExecution(id, old => old.OnlineRevoked || generation <= old.OnlineGeneration ? old : old with
+        var saved = UpdateRoomOrchestrationExecution(id, old => old.OnlineRevoked || generation <= old.OnlineGeneration
+            || old.Target.DirectOnline && old.OnlineGeneration != 0 ? old : old with
         {
             OnlineGeneration = generation, OnlineTriggeredAtUtc = atUtc, OnlineJobId = jobId,
             OnlineSubmissionKey = submissionKey, OnlineWorkflowRunId = workflowRunId, OnlineConfirmed = false,
@@ -691,24 +760,31 @@ public partial class MainViewModel
         return false;
     }
 
+    private async Task<BgiExternalClient?> VerifyRoomOrchestrationOnlineFenceAsync(RoomOrchestrationExecutionRecord record, CancellationToken ct)
+    {
+        if (_externalClient is not { State: BgiExternalLinkState.Ready } ext || !CoordinatedBatchLoop.SameEpoch(record.Epoch, ext.ServerEpoch))
+        {
+            if (CommandExecutor.ProbeOriginalBgiProcess(record.Epoch) == false)
+                RevokeRoomOrchestrationOnline("原后继进程已退出，编排上线授权撤销", onlyId: record.IntentId);
+            return null;
+        }
+        var stop = await ext.ReadStateContinuationStopVersionAsync(record.Epoch, ct);
+        if (stop is null) return null;
+        if (stop != record.StopVersion)
+        {
+            RevokeRoomOrchestrationOnline("原后继停止授权已撤销", onlyId: record.IntentId);
+            return null;
+        }
+        return ReferenceEquals(ext, _externalClient) && CoordinatedBatchLoop.SameEpoch(record.Epoch, ext.ServerEpoch) ? ext : null;
+    }
+
     private async Task<bool> VerifyRoomOrchestrationSignalIdentityAsync(RoomOrchestrationExecutionRecord record, string? workflowRunId,
         string jobId, string submissionKey, CancellationToken ct)
     {
         if (record.OnlineRevoked || record.SwitchState != "switched" || !record.SubmitAttempted || !IsRoomOrchestrationTargetCurrent(record)
             || record.PostState is "failed" or "cancelled" || _ordinaryStopInProgress != 0 || _localResetGate.CurrentCount == 0) return false;
-        if (_externalClient is not { State: BgiExternalLinkState.Ready } ext || !CoordinatedBatchLoop.SameEpoch(record.Epoch, ext.ServerEpoch))
-        {
-            if (CommandExecutor.ProbeOriginalBgiProcess(record.Epoch) == false)
-                RevokeRoomOrchestrationOnline("原后继进程已退出，编排上线授权撤销", onlyId: record.IntentId);
-            return false;
-        }
-        var stop = await ext.ReadStateContinuationStopVersionAsync(record.Epoch, ct);
-        if (stop is null) return false;
-        if (stop != record.StopVersion)
-        {
-            RevokeRoomOrchestrationOnline("原后继停止授权已撤销", onlyId: record.IntentId);
-            return false;
-        }
+        var ext = await VerifyRoomOrchestrationOnlineFenceAsync(record, ct);
+        if (ext is null) return false;
         if (record.Policy.SpecifiedTaskType == "workflow")
         {
             var status = await TaskCenterHost.QueryRoomOrchestrationWorkflowAsync(record.RunId ?? "", record.IntentId, ct);
@@ -751,16 +827,22 @@ public partial class MainViewModel
     {
         var record = ReadRoomOrchestrationExecution(intentId);
         if (record is null || record.OnlineGeneration != generation || !record.OnlineRevoked || !ReferenceEquals(originalClient, _signalRClient)
-            || !IsRoomOrchestrationTarget(record, _config, RoomCode)
+            || !IsRoomOrchestrationTarget(record, _config, RoomCode) || record.Target.DirectOnline && !IsDirectOnlineTargetCurrent(record)
             || _intentLifecycle.State == OnlineIntentState.Executing
             || _intentLifecycle.ArmedOnlineGeneration is not null && GetRoomOrchestrationOnlineOrigin(generation)?.IntentId != intentId) return;
         _intentLifecycle.RevokeArmedIntent(generation, "旧编排上线的迟到回执已撤销", intentId);
-        await originalClient.ReportOnlineEventAsync(generation, false);
+        if (record.Target.DirectOnline && record.TargetIdentity is { } context)
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            await originalClient.WithdrawRoomChainOnlineAsync(context, generation, budget.Token);
+        }
+        else await originalClient.ReportOnlineEventAsync(generation, false);
     }
 
     private bool IsRoomOrchestrationOnlineGeneration(int generation) => GetRoomOrchestrationOnlineOrigin(generation) is not null;
 
-    private async Task<bool> VerifyRoomOrchestrationOnlineReportAsync(int generation, string? expectedIntentId = null)
+    private async Task<bool> VerifyRoomOrchestrationOnlineReportAsync(int generation, string? expectedIntentId = null,
+        CancellationToken ct = default)
     {
         var origin = GetRoomOrchestrationOnlineOrigin(generation);
         if (origin is null) return expectedIntentId is null;
@@ -773,15 +855,29 @@ public partial class MainViewModel
         var record = ReadRoomOrchestrationExecution(origin.IntentId);
         if (record is null || record.OnlineGeneration != generation) return false;
         if (record.OnlineRevoked || record.PostState is "failed" or "cancelled"
-            || !record.OnlineConfirmed && !ValidRoomOrchestrationSignalTime(record, record.OnlineTriggeredAtUtc))
+            || !record.Target.DirectOnline && !record.OnlineConfirmed && !ValidRoomOrchestrationSignalTime(record, record.OnlineTriggeredAtUtc))
         {
             RevokeRoomOrchestrationOnline("上线信号原授权已撤销或过期", onlyId: record.IntentId);
             return false;
         }
         try
         {
-            using var call = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            return !_roomOrchestrationExecutionUnreadable && record.OnlineJobId is { } job && record.OnlineSubmissionKey is { } key
+            using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            call.CancelAfter(TimeSpan.FromSeconds(10));
+            if (_roomOrchestrationExecutionUnreadable) return false;
+            if (record.Target.DirectOnline)
+            {
+                if (record.SwitchState != "switched" || !IsDirectOnlineTargetCurrent(record)
+                    || _ordinaryStopInProgress != 0 || _localResetGate.CurrentCount == 0)
+                {
+                    RevokeRoomOrchestrationOnline("原直接上线的成员或目标房间会话已变化", onlyId: record.IntentId);
+                    return false;
+                }
+                return await VerifyRoomOrchestrationOnlineFenceAsync(record, call.Token) is not null
+                    && IsDirectOnlineTargetCurrent(record) && GetRoomOrchestrationOnlineOrigin(generation) == origin
+                    && ReadRoomOrchestrationExecution(record.IntentId) is { OnlineRevoked: false };
+            }
+            return record.OnlineJobId is { } job && record.OnlineSubmissionKey is { } key
                 && await VerifyRoomOrchestrationSignalIdentityAsync(record, record.OnlineWorkflowRunId, job, key, call.Token)
                 && GetRoomOrchestrationOnlineOrigin(generation) == origin;
         }
@@ -810,9 +906,10 @@ public partial class MainViewModel
             UpdateRoomOrchestrationExecution(record.IntentId, old => old with { OnlineRevoked = true });
             // Only the exact still-armed generation is ours to withdraw. A new independent online
             // intent or an admitted batch remains on its original lifecycle.
-            if (record.OnlineGeneration > 0 && IsRoomOrchestrationTarget(record, _config, RoomCode)
+            if (record.OnlineGeneration > 0 && (record.Target.DirectOnline || IsRoomOrchestrationTarget(record, _config, RoomCode))
                 && GetRoomOrchestrationOnlineOrigin(record.OnlineGeneration)?.IntentId == record.IntentId
-                && _intentLifecycle.RevokeArmedIntent(record.OnlineGeneration, reason, record.IntentId) && _signalRClient is { } client)
+                && _intentLifecycle.RevokeArmedIntent(record.OnlineGeneration, reason, record.IntentId) && _signalRClient is { } client
+                && (!record.Target.DirectOnline || IsDirectOnlineTargetCurrent(record)))
                 ObserveOnlineTask(client.ReportOnlineEventAsync(record.OnlineGeneration, false), "撤回被撤销的编排上线");
         }
     }

@@ -660,6 +660,16 @@ public sealed class CompletionActionPanelTests
             Assert.NotNull(selected);
             Assert.Equal(TaskConflictPolicy.Stop, selected.Policy);
             Assert.Equal(choices[1], selected.RoomSwitch);
+            editor.AfterSwitchCombo.SelectedItem = "直接上线";
+            Assert.True(editor.TryGetChanges(out selected, out error), error);
+            Assert.Equal(choices[1] with { DirectOnline = true }, selected!.RoomSwitch);
+            Assert.False(editor.TypeCombo.IsVisible);
+            var reopened = new CompletionActionPanel(selected, [], [], "",
+                (_, _, _) => Task.FromResult<CompletionTargetCatalog?>(null), roomSwitchChoices: choices);
+            await reopened.CatalogLoadTask;
+            Assert.Equal("直接上线", reopened.AfterSwitchCombo.SelectedItem);
+            Assert.True(reopened.TryGetChanges(out var noChange, out error), error);
+            Assert.Null(noChange);
             Assert.False(selected.HasSpecifiedTask);
             Assert.Empty(selected.SpecifiedTaskName);
             Assert.Equal("default", selected.SpecifiedStartMode);
@@ -817,7 +827,13 @@ public sealed class CompletionActionPanelTests
         }
         finally { window.Close(); }
         var ordinary = new CompletionActionPanel(new TaskConflictPolicySettings(), [], [], "", (_, _, _) => Task.FromResult<CompletionTargetCatalog?>(null));
-        Assert.Equal(2, ordinary.ActionCombo.Items.Count); // 不暴露远程房间选择，也不能新增切房。
+        ordinary.PolicyCombo.SelectedIndex = 1;
+        ordinary.ActionCombo.SelectedItem = "切换助手房间";
+        Assert.Equal(2, ordinary.ActionCombo.SelectedIndex); // 旧端也能查看入口及不可用原因，但不能误报保存。
+        Assert.False(ordinary.RoomTargetCombo.IsEnabled);
+        Assert.False(ordinary.TryGetChanges(out var edit, out var unavailable));
+        Assert.Null(edit);
+        Assert.Contains("执行端", unavailable);
     });
 
     private static RoomSwitchCompletion RoomChoice() => new("room-a", "https://source.example.test", "AAAAAA",

@@ -875,8 +875,14 @@ function showQuickCommandConfirm(key, mainScope = captureMainMemberScope()) {
     }, mainScope, sources);
 }
 
+function switchRoomPostAction({ runAfterSwitch, directOnline = false }) {
+    if (typeof runAfterSwitch !== 'boolean' || typeof directOnline !== 'boolean' || runAfterSwitch && directOnline)
+        return 'unknown';
+    return directOnline ? 'directOnline' : runAfterSwitch ? 'specified' : 'standby';
+}
 function isValidCompletionAction(action) {
     if (!action || !['resume', 'stop', 'runSpecified', 'switchRoom'].includes(action.policy)
+        || action.policy !== 'switchRoom' && action.directOnline !== undefined && action.directOnline !== false
         || !['group', 'onedragon', 'workflow'].includes(action.taskType)
         || typeof action.taskName !== 'string' || action.taskName.length > 1024
         || action.priority !== undefined && (!Number.isInteger(action.priority)
@@ -888,10 +894,11 @@ function isValidCompletionAction(action) {
     if (action.policy === 'switchRoom') {
         // 与 CoordinatedCompletionAction.IsValid 同一传输合同；仅确认摘要，不在网页验证或重建本机房间配置。
         const text = value => typeof value === 'string' && value.length <= 1024 && !!value.trim();
-        if (!text(action.targetName) || !text(action.targetRoomCode) || typeof action.runAfterSwitch !== 'boolean'
+        const after = switchRoomPostAction(action);
+        if (!text(action.targetName) || !text(action.targetRoomCode) || after === 'unknown'
             || typeof action.actionRevision !== 'string' || action.actionRevision.length !== 67
             || !/^v1:[0-9a-fA-F]{64}$/.test(action.actionRevision)) return false;
-        if (!action.runAfterSwitch) return true;
+        if (after !== 'specified') return true;
         if (mode === 'default') return false;
     } else if (action.policy !== 'runSpecified') return true;
     const [id, name, revision, workflowId] = fields.map(key => action[key] ?? '');
@@ -909,15 +916,20 @@ function specifiedCompletionDescription(action) {
         : mode === 'beginning' ? '从头开始' : mode === 'default' ? '沿用原入口（旧配置）' : '起点未确认';
     return `执行${type}「${action.taskName || ''}」 · ${start}`;
 }
+function switchRoomCompletionDescription(action) {
+    const target = [action.targetName, action.targetRoomCode].filter(value => typeof value === 'string' && value.trim()).join(' · ');
+    const destination = `切换助手房间${target ? `「${target}」` : '（未选择目标）'}`;
+    switch (switchRoomPostAction(action)) {
+        case 'directOnline': return destination + '，切换成功后直接上线';
+        case 'specified': return destination + `，切换成功后${specifiedCompletionDescription(action)}（优先级 ${action.priority ?? 0}）`;
+        case 'standby': return destination + '，切换成功后待命';
+        default: return destination + '，后继动作未确认';
+    }
+}
 function hoeingCompletionDescription(action) {
     if (!action) return '尚未上报（需更新该成员助手）';
-    if (action.policy === 'switchRoom') {
-        const target = [action.targetName, action.targetRoomCode].filter(value => typeof value === 'string' && value.trim()).join(' · ');
-        return `切换助手房间${target ? `「${target}」` : '（未选择目标）'}`
-            + (action.runAfterSwitch === true ? `，切换成功后${specifiedCompletionDescription(action)}（优先级 ${action.priority ?? 0}）`
-                : action.runAfterSwitch === false ? '，切换成功后待命' : '，后继动作未确认')
-            + (isValidCompletionAction(action) ? '' : '（配置无效，请核对）');
-    }
+    if (action.policy === 'switchRoom')
+        return switchRoomCompletionDescription(action) + (isValidCompletionAction(action) ? '' : '（配置无效，请核对）');
     if (!isValidCompletionAction(action)) return '动作配置不完整';
     if (action.policy === 'resume') return '恢复原任务';
     if (action.policy === 'stop') return '锄完停止';
@@ -937,9 +949,9 @@ function completionActionForConfirmation(action) {
     const { policy, taskType, taskName, priority = 0, startMode = 'default', startTaskId = '', startTaskName = '',
         configRevision = '', workflowId = '' } = action;
     const room = policy === 'switchRoom' ? action : {};
-    const { targetName = '', targetRoomCode = '', runAfterSwitch = false, actionRevision = '' } = room;
+    const { targetName = '', targetRoomCode = '', runAfterSwitch = false, actionRevision = '', directOnline = false } = room;
     return { policy, taskType, taskName, priority, startMode, startTaskId, startTaskName, configRevision, workflowId,
-        targetName, targetRoomCode, runAfterSwitch, actionRevision };
+        targetName, targetRoomCode, runAfterSwitch, actionRevision, directOnline };
 }
 function completionActionSignature(action) {
     const summary = completionActionForConfirmation(action);

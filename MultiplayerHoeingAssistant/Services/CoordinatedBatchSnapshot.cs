@@ -53,7 +53,7 @@ public sealed record CoordinatedBatchResetResult
 /// <summary>成员已有“绑定”完成动作的只读展示与确认摘要，不传房间登录凭据、也不作为执行配置。</summary>
 public sealed record CoordinatedCompletionAction(string Policy, string TaskType, string TaskName, int Priority,
     string StartMode = "default", string StartTaskId = "", string StartTaskName = "", string ConfigRevision = "", string WorkflowId = "",
-    string TargetName = "", string TargetRoomCode = "", bool RunAfterSwitch = false, string ActionRevision = "")
+    string TargetName = "", string TargetRoomCode = "", bool RunAfterSwitch = false, string ActionRevision = "", bool DirectOnline = false)
 {
     public bool IsValid()
     {
@@ -62,7 +62,7 @@ public sealed record CoordinatedCompletionAction(string Policy, string TaskType,
             && StartMode is "default" or "beginning" or "node"
             && StartTaskId != null && StartTaskName != null && ConfigRevision != null && WorkflowId != null
             && StartTaskId.Length <= 1024 && StartTaskName.Length <= 1024 && ConfigRevision.Length <= 1024 && WorkflowId.Length <= 1024;
-        if (!validShape) return false;
+        if (!validShape || DirectOnline && (Policy != "switchRoom" || RunAfterSwitch)) return false;
         if (Policy == "switchRoom")
         {
             if (string.IsNullOrWhiteSpace(TargetName) || TargetName.Length > 1024
@@ -92,7 +92,7 @@ public sealed record CoordinatedCompletionAction(string Policy, string TaskType,
     [JsonIgnore]
     public string Description => Policy == "switchRoom"
         ? $"切换助手房间{(string.IsNullOrWhiteSpace(TargetName) ? "（未选择目标）" : $"「{TargetName} · {TargetRoomCode}」")}"
-            + (RunAfterSwitch ? $"，切换成功后{SpecifiedDescription}（优先级 {Priority}）" : "，切换成功后待命")
+            + (DirectOnline ? "，切换成功后直接上线" : RunAfterSwitch ? $"，切换成功后{SpecifiedDescription}（优先级 {Priority}）" : "，切换成功后待命")
             + (!IsValid() ? "（配置无效，请核对）" : "")
         : !IsValid() ? "动作配置不完整"
         : Policy == "resume" ? "恢复原任务"
@@ -128,7 +128,7 @@ public sealed record CoordinatedCompletionAction(string Policy, string TaskType,
         action = action with
         {
             TargetName = string.IsNullOrWhiteSpace(targetName) ? room.TargetRoomCode ?? "" : targetName,
-            TargetRoomCode = room.TargetRoomCode ?? "", RunAfterSwitch = room.RunAfterSwitch
+            TargetRoomCode = room.TargetRoomCode ?? "", RunAfterSwitch = room.RunAfterSwitch, DirectOnline = room.DirectOnline
         };
         if (!room.RunAfterSwitch)
             action = action with { TaskType = "group", TaskName = "", Priority = 0, StartMode = "default",
@@ -143,7 +143,9 @@ public sealed record CoordinatedCompletionAction(string Policy, string TaskType,
         {
             room.SourceProfileId, sourceServer, room.SourceRoomCode,
             room.TargetProfileId, targetServer, room.TargetRoomCode,
-            action.RunAfterSwitch, action.TaskType, action.TaskName, action.Priority, action.StartMode,
+            // 保留旧动作的布尔序列化，确保已确认的旧批次修订仍能匹配。
+            RunAfterSwitch = room.DirectOnline ? (object)"directOnline" : action.RunAfterSwitch,
+            action.TaskType, action.TaskName, action.Priority, action.StartMode,
             action.StartTaskId, action.StartTaskName, action.ConfigRevision, action.WorkflowId
         });
         return action with { ActionRevision = "v1:" + Convert.ToHexString(SHA256.HashData(bytes)) };

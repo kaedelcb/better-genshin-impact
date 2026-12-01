@@ -334,6 +334,11 @@ public sealed class CompletionPolicyPersistenceTests
         Assert.False(ConfigTransferSchedulePolicy.RequiresConfirmationAfterImport(local, imported));
         imported.OnlineHoeingRoomSwitchCompletion = imported.OnlineHoeingRoomSwitchCompletion with { RunAfterSwitch = false };
         Assert.True(ConfigTransferSchedulePolicy.RequiresConfirmationAfterImport(local, imported));
+        local.OnlineHoeingRoomSwitchCompletion = local.OnlineHoeingRoomSwitchCompletion! with { RunAfterSwitch = false };
+        Assert.False(ConfigTransferSchedulePolicy.RequiresConfirmationAfterImport(local, imported));
+        imported.OnlineHoeingRoomSwitchCompletion = imported.OnlineHoeingRoomSwitchCompletion with { DirectOnline = true };
+        Assert.True(ConfigTransferSchedulePolicy.RequiresConfirmationAfterImport(local, imported));
+        local = JsonSerializer.Deserialize<AssistConfig>(raw)!;
         imported = JsonSerializer.Deserialize<AssistConfig>(raw)!;
         imported.RoomProfiles[1].RoomCode = "CHANGED";
         Assert.True(ConfigTransferSchedulePolicy.RequiresConfirmationAfterImport(local, imported));

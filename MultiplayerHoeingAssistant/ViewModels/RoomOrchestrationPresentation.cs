@@ -145,9 +145,18 @@ internal sealed record RoomOrchestrationPresentation(string LoginText, string Lo
                 }
                 else if (incoming is not null)
                 {
-                    currentStatus = incoming.Target.RunAfterSwitch ? PostStatus(incoming.PostState, true)
-                        : new("waiting", "切房后待命");
-                    context = incoming.Target.RunAfterSwitch
+                    currentStatus = PostStatus(incoming) ?? new("waiting", "切房后待命");
+                    if (incoming.Target.DirectOnline)
+                    {
+                        // A receipt proves the earlier request was accepted. Only live room state shows current readiness.
+                        if (currentStatus.Kind == "done")
+                        {
+                            currentStatus = new("waiting", "已连接");
+                            context = "已确认进入目标房间，当前上线状态待核对。";
+                        }
+                        else context = incoming.Message;
+                    }
+                    else context = incoming.Target.RunAfterSwitch
                         ? $"切房后任务：{TaskType(incoming.PostTaskType)} · {incoming.PostTaskName}"
                         : "目标房间已就绪；待命不等于已经上线。";
                     // Keep the bound task rows separate from the newly arrived preparation task.
@@ -279,7 +288,7 @@ internal sealed record RoomOrchestrationPresentation(string LoginText, string Lo
         => a.SourceProfileId == b.SourceProfileId && a.TargetProfileId == b.TargetProfileId
             && a.SourceRoomCode == b.SourceRoomCode && a.TargetRoomCode == b.TargetRoomCode
             && RoomServerAddress.Same(a.SourceServerUrl, b.SourceServerUrl) && RoomServerAddress.Same(a.TargetServerUrl, b.TargetServerUrl)
-            && a.RunAfterSwitch == b.RunAfterSwitch;
+            && a.RunAfterSwitch == b.RunAfterSwitch && a.DirectOnline == b.DirectOnline;
 
     private static string TargetLabel(AssistConfig config, RoomSwitchCompletion room)
     {
@@ -293,16 +302,24 @@ internal sealed record RoomOrchestrationPresentation(string LoginText, string Lo
         bool adjacent, RoomOrchestrationTransitionSnapshot? record, string taskType, string taskName)
         => new(source + " → " + TargetLabel(config, edge) + (!valid ? "（关系失效）" : adjacent ? "" : "（引用已展示房间）"), adjacent,
             !valid ? new("unknown", "需重新确认") : record is null ? new("pending", "尚无本轮切换记录") : SwitchStatus(record.SwitchState),
-            edge.RunAfterSwitch ? $"切换成功后：{TaskType(taskType)} · {taskName}" : "切换成功后：待命",
-            record is not null && edge.RunAfterSwitch ? PostStatus(record.PostState, true) : null,
-            record?.OnlineConfirmed == true ? "命令上线已受理" : "", record is not null ? TransitionDetail(record) : "");
+            "切换成功后：" + PostActionLabel(edge, taskType, taskName), PostStatus(record),
+            CommandOnlineResult(record), record is not null ? TransitionDetail(record) : "");
 
     private static RoomOrchestrationEdge MakeHistoryEdge(AssistConfig config, string source, RoomOrchestrationTransitionSnapshot previous)
         => new("最近接续：" + source + " → " + TargetLabel(config, previous.Target), false,
-            SwitchStatus(previous.SwitchState), previous.Target.RunAfterSwitch
-                ? $"切房后任务：{TaskType(previous.PostTaskType)} · {previous.PostTaskName}" : "切房后：待命",
-            previous.Target.RunAfterSwitch ? PostStatus(previous.PostState, true) : null,
-            previous.OnlineConfirmed ? "命令上线已受理" : "", TransitionDetail(previous));
+            SwitchStatus(previous.SwitchState), "切房后：" + PostActionLabel(previous.Target, previous.PostTaskType, previous.PostTaskName),
+            PostStatus(previous), CommandOnlineResult(previous), TransitionDetail(previous));
+
+    private static string PostActionLabel(RoomSwitchCompletion target, string taskType, string taskName) => target switch
+    {
+        { RunAfterSwitch: true, DirectOnline: true } => "后继动作待核对",
+        { DirectOnline: true } => "直接上线",
+        { RunAfterSwitch: true } => $"{TaskType(taskType)} · {taskName}",
+        _ => "待命"
+    };
+
+    private static string CommandOnlineResult(RoomOrchestrationTransitionSnapshot? record)
+        => record is { OnlineConfirmed: true, Target.DirectOnline: false } ? "命令上线已受理" : "";
 
     private static string TransitionDetail(RoomOrchestrationTransitionSnapshot record)
         => $"{record.UpdatedAt.ToLocalTime():MM-dd HH:mm} · {record.Message}";
@@ -314,13 +331,29 @@ internal sealed record RoomOrchestrationPresentation(string LoginText, string Lo
         "cancelled" => new("stopped", "切房已取消"), _ => new("unknown", "切房待核对")
     };
 
-    private static RoomOrchestrationStatus PostStatus(string state, bool includePrefix) => state switch
+    private static RoomOrchestrationStatus? PostStatus(RoomOrchestrationTransitionSnapshot? record)
     {
-        "pending" or "none" => new("waiting", includePrefix ? "后继待提交" : "待提交"),
-        "queued" => new("waiting", "任务已受理"), "running" => new("running", "后继任务进行中"),
-        "completed" => new("done", "后继任务已完成"), "failed" => new("failed", "后继任务失败"),
-        "cancelled" => new("stopped", "后继任务已取消"), _ => new("unknown", "后继任务待核对")
-    };
+        if (record is null || !record.Target.HasPostAction) return null;
+        if (record.Target.DirectOnline)
+        {
+            if (record.Target.RunAfterSwitch) return new("unknown", "后继动作待核对");
+            return record.PostState switch
+            {
+                "failed" => new("failed", "直接上线失败"), "cancelled" => new("stopped", "直接上线已取消"),
+                _ when record.OnlineConfirmed => new("done", "直接上线已受理"),
+                "pending" when record.SwitchState is "waiting" or "switching" => new("waiting", "等待切房后上线"),
+                "pending" or "queued" or "running" => new("waiting", "直接上线待确认"),
+                _ => new("unknown", "直接上线待核对")
+            };
+        }
+        return record.PostState switch
+        {
+            "pending" or "none" => new("waiting", "后继待提交"),
+            "queued" => new("waiting", "任务已受理"), "running" => new("running", "后继任务进行中"),
+            "completed" => new("done", "后继任务已完成"), "failed" => new("failed", "后继任务失败"),
+            "cancelled" => new("stopped", "后继任务已取消"), _ => new("unknown", "后继任务待核对")
+        };
+    }
 
     internal static string TaskType(string? type) => type switch
     {

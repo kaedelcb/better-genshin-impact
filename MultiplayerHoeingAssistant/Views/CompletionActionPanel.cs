@@ -19,6 +19,7 @@ internal sealed class CompletionActionPanel
     private IReadOnlyList<string> _groups;
     private IReadOnlyList<string> _oneClicks;
     private readonly bool _supported;
+    private const string RoomCatalogUnavailable = "未取得该成员执行端的房间档案。请确认助手已更新并在线，重新打开绑定，或在执行端本机设置。";
     private readonly bool _canEditRoomSwitch;
     private readonly TaskConflictPolicySettings _initialSettings;
     private (string Type, string Key) _targetIdentity;
@@ -82,7 +83,7 @@ internal sealed class CompletionActionPanel
         _loadCatalog = loadCatalog;
         _refreshCatalog = refreshCatalog;
         _supported = supported;
-        // null 表示远程入口，不代表执行端没有保存房间；不枚举远端档案，也不让远端改写去向。
+        // null 表示没有拿到该执行端的权威目录；不同于已读取但没有其他房间的空列表。
         _canEditRoomSwitch = roomSwitchChoices != null;
         _initialSettings = CopySettings(settings);
         _workflowId = settings.SpecifiedWorkflowId;
@@ -107,9 +108,7 @@ internal sealed class CompletionActionPanel
         PolicyCombo.ItemsSource = new[] { "恢复任务", "执行动作" };
         inner.Children.Add(PolicyCombo);
         ActionCombo = Combo();
-        ActionCombo.ItemsSource = _canEditRoomSwitch || settings.RoomSwitch != null
-            ? new[] { "停止", "执行指定任务", "切换助手房间" }
-            : new[] { "停止", "执行指定任务" };
+        ActionCombo.ItemsSource = new[] { "停止", "执行指定任务", "切换助手房间" };
         _layer2Panel.Children.Add(ActionCombo);
         _roomSwitchPanel.Children.Add(Text("目标助手房间", gold, 12));
         RoomTargetCombo = Combo();
@@ -144,8 +143,14 @@ internal sealed class CompletionActionPanel
         _roomSwitchPanel.Children.Add(Text("切换成功后执行动作", gold, 12));
         AfterSwitchCombo = Combo();
         AutomationProperties.SetName(AfterSwitchCombo, "切换成功后执行动作");
-        AfterSwitchCombo.ItemsSource = new[] { "待命", "执行指定任务" };
-        AfterSwitchCombo.SelectedIndex = settings.RoomSwitch?.RunAfterSwitch == true ? 1 : 0;
+        AfterSwitchCombo.ItemsSource = new[] { "待命", "执行指定任务", "直接上线" };
+        AfterSwitchCombo.SelectedIndex = settings.RoomSwitch switch
+        {
+            { DirectOnline: true, RunAfterSwitch: true } => -1,
+            { DirectOnline: true } => 2,
+            { RunAfterSwitch: true } => 1,
+            _ => 0
+        };
         AfterSwitchCombo.IsEnabled = _canEditRoomSwitch;
         _roomSwitchPanel.Children.Add(AfterSwitchCombo);
         _layer2Panel.Children.Add(_roomSwitchPanel);
@@ -445,7 +450,13 @@ internal sealed class CompletionActionPanel
     {
         settings = null;
         error = null;
-        if (!_supported || IsRoomSwitch && !_canEditRoomSwitch) return true;
+        if (!_supported) return true;
+        if (IsRoomSwitch && !_canEditRoomSwitch)
+        {
+            if (_initialSettings.RoomSwitch != null) return true; // 可以只改名单而不覆盖原去向。
+            error = RoomCatalogUnavailable;
+            return false;
+        }
         var candidate = ReadSettings(out var priorityValid);
         var before = CompletionPolicyFields.Parameters(_initialSettings);
         if (candidate.HasSpecifiedTask)
@@ -476,11 +487,11 @@ internal sealed class CompletionActionPanel
         if (!_supported)
             error = "执行端尚未支持执行起点设置，请升级后重新读取。";
         else if (IsRoomSwitch && !_canEditRoomSwitch)
-            error = "切房去向及切换后的动作只能在执行端本机编辑。"; // TryGetChanges 会保留原值，不发切房写入。
+            error = RoomCatalogUnavailable;
         else if (IsRoomSwitch && (RoomTargetCombo.SelectedItem is not RoomChoice { Available: true }
             || settings.RoomSwitch?.IsValid != true))
             error = "请选择有效的其他助手房间；原去向失效时请重新确认。";
-        else if (IsRoomSwitch && AfterSwitchCombo.SelectedIndex is not (0 or 1))
+        else if (IsRoomSwitch && AfterSwitchCombo.SelectedIndex is not (0 or 1 or 2))
             error = "请选择切换成功后的动作。";
         else if (!HasSpecifiedTask)
             error = null;
@@ -504,7 +515,7 @@ internal sealed class CompletionActionPanel
             return CopySettings(_initialSettings);
         var room = IsRoomSwitch
             ? ((RoomTargetCombo.SelectedItem as RoomChoice)?.Completion ?? new RoomSwitchCompletion())
-                with { RunAfterSwitch = AfterSwitchCombo.SelectedIndex == 1 }
+                with { RunAfterSwitch = AfterSwitchCombo.SelectedIndex == 1, DirectOnline = AfterSwitchCombo.SelectedIndex == 2 }
             : null;
         if (!HasSpecifiedTask)
         {
@@ -512,7 +523,7 @@ internal sealed class CompletionActionPanel
             // 已保存的待命关系即使有旧隐藏字段，未改动时也不发写入。
             var preserve = room == null && _initialSettings.RoomSwitch == null
                 || room != null && _initialSettings.RoomSwitch is { RunAfterSwitch: false } saved
-                    && SameRoomSwitchIdentity(room, saved);
+                    && room.DirectOnline == saved.DirectOnline && SameRoomSwitchIdentity(room, saved);
             var settings = preserve ? CopySettings(_initialSettings) : new TaskConflictPolicySettings();
             settings.Policy = Policy;
             settings.RoomSwitch = room;
@@ -590,13 +601,14 @@ internal sealed class CompletionActionPanel
     {
         var selected = RoomTargetCombo.SelectedItem as RoomChoice;
         var detail = selected?.Label ?? "";
-        var hint = !_canEditRoomSwitch ? "切房去向及切换后的动作由执行端本机设置；这里仍可选择恢复、停止或普通指定任务。"
+        var hint = !_canEditRoomSwitch ? RoomCatalogUnavailable
             : selected is { Available: false } ? "原去向已失效，请重新选择有效房间。"
             : selected == null ? (RoomTargetCombo.Items.Count == 0 ? "暂无其他有效房间，请先在房间管理中添加目标。" : "请选择目标房间。")
-            : "切房确认后再执行所选动作，切房本身不会自动上线。";
+            : AfterSwitchCombo.SelectedIndex == 2 ? "确认进入目标助手房间后，将直接上线该房间。"
+            : "确认进入目标助手房间后，再执行所选动作。";
         if (!_canEditRoomSwitch && _initialSettings.RoomSwitch is { } remote)
         {
-            var after = !remote.RunAfterSwitch ? "待命"
+            var after = remote.DirectOnline ? "直接上线" : !remote.RunAfterSwitch ? "待命"
                 : "执行 " + (_initialSettings.SpecifiedTaskType switch { "group" => "配置组", "onedragon" => "一条龙", "workflow" => "计划表", _ => "指定任务" })
                     + "「" + _initialSettings.SpecifiedTaskName + "」；"
                     + (_initialSettings.SpecifiedStartMode switch

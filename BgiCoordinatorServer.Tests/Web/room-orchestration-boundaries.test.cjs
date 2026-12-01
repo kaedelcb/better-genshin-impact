@@ -89,11 +89,11 @@ function documentDouble() {
 }
 
 const route = (id='room-b',code='B23456',name='乙房间') => ({SourceProfileId:'room-a',SourceServerUrl:'https://fixture.example/',SourceRoomCode:'A12345',
-    TargetProfileId:id,TargetServerUrl:'https://fixture.example/',TargetRoomCode:code,TargetName:name,RunAfterSwitch:false});
+    TargetProfileId:id,TargetServerUrl:'https://fixture.example/',TargetRoomCode:code,TargetName:name,RunAfterSwitch:false,DirectOnline:false});
 const completion = extra => ({Policy:0,SpecifiedTaskType:'group',SpecifiedTaskName:'',SpecifiedTaskPriority:0,SpecifiedStartMode:'default',
     SpecifiedStartTaskId:'',SpecifiedStartTaskName:'',SpecifiedConfigRevision:'',SpecifiedWorkflowId:'',RoomSwitch:null,...extra});
 function editFixture(extra={}) {
-    return {Revision:'initial-revision',HasPeerSnapshot:true,Choices:[route()],Snapshot:{
+    return {Revision:'initial-revision',HasPeerSnapshot:true,SupportsDirectOnline:true,Choices:[route()],Snapshot:{
         Key:{ProfileId:'room-a',ServerUrl:'https://fixture.example/',RoomCode:'A12345',PlayerUid:target.uid},Name:'甲房间',BgiPath:'',
         Names:['任务甲','任务乙'],Types:['group','onedragon'],ExpectedPlayers:2,Schedule:'08:00',ScheduleRequiresConfirmation:true,ScheduleSuppressed:true,
         Completion:completion(),QuickCommands:{'一键传奇':'GROUP:任务甲','一键精英':''},...extra}};
@@ -219,6 +219,68 @@ test('切房目标空占位符不隐式选择第一个，有效关系才保存',
     assert.equal(x.operations().length,1);
     const c=x.operations()[0].payload.Changes.Completion;
     assert.equal(c.Policy,1);assert.deepEqual(c.RoomSwitch,route());assert.equal(c.SpecifiedTaskName,'');
+});
+
+test('直接上线可替换指定任务、重开编辑及切回待命，修改人数保留原动作',async t=>{
+    const edit=editFixture({Completion:completion({Policy:1,RoomSwitch:{...route(),RunAfterSwitch:true},
+        SpecifiedTaskName:'旧准备任务',SpecifiedTaskPriority:7,SpecifiedStartMode:'node',SpecifiedStartTaskId:'旧节点',
+        SpecifiedStartTaskName:'旧起点',SpecifiedConfigRevision:'旧修订'})});
+    const x=setup(t,{edit,camel:true,names:null});await x.open();
+    assert.equal(x.field('afterSwitch').value,'specified');
+    await x.choose('afterSwitch','directOnline');
+    const panel=x.selector('dialog').querySelectorAll('.ro-subform').find(p=>p.contains(x.field('taskType')));
+    assert.equal(panel.hidden,true);
+    const beforeSave=x.calls.length;await x.save();
+    assert.deepEqual(x.operations()[0].payload.Changes.Completion,completion({Policy:1,RoomSwitch:{...route(),DirectOnline:true}}));
+    assert.ok(!x.calls.slice(beforeSave).some(c=>c.operation==='room.orchestration.catalog'));
+    assert.equal(x.host.querySelector('dialog'),null);
+    await x.open();assert.equal(x.field('afterSwitch').value,'directOnline');
+    x.field('people').value='3';await x.save();
+    assert.deepEqual(x.operations()[1].payload.Changes,{ExpectedPlayers:3});
+    await x.open();assert.equal(x.field('afterSwitch').value,'directOnline');
+    await x.choose('afterSwitch','standby');await x.save();
+    assert.deepEqual(x.operations()[2].payload.Changes.Completion,completion({Policy:1,RoomSwitch:route()}));
+});
+
+test('旧执行端仍能编辑待命与指定任务；发送前能力丢失时不提交直接上线',async t=>{
+    const old=editFixture({Completion:completion({Policy:1,RoomSwitch:route()})});
+    delete old.SupportsDirectOnline;delete old.Snapshot.Completion.RoomSwitch.DirectOnline;
+    const legacy=setup(t,{edit:old});await legacy.open();
+    assert.equal(legacy.field('afterSwitch').value,'standby');
+    assert.deepEqual(legacy.field('afterSwitch').children.map(o=>o.value),['standby','specified']);
+    legacy.field('people').value='4';await legacy.save();
+    assert.deepEqual(legacy.operations()[0].payload.Changes,{ExpectedPlayers:4});
+    assert.ok(!Object.hasOwn(old.Snapshot.Completion.RoomSwitch,'DirectOnline'));
+
+    const x=setup(t,{edit:editFixture({Completion:completion({Policy:1,RoomSwitch:route()})})});await x.open();
+    await x.choose('afterSwitch','directOnline');delete x.fixture.edit.SupportsDirectOnline;
+    await x.save();assert.equal(x.operations().length,0);
+    assert.match(x.selector('.ro-editor-message').textContent,/尚不支持切房后直接上线/);
+});
+
+test('后继动作冲突时保留原配置，须明确选择才可修改切房动作',async t=>{
+    const conflict={...route(),RunAfterSwitch:true,DirectOnline:true};
+    const x=setup(t,{edit:editFixture({Completion:completion({Policy:1,RoomSwitch:conflict})})});await x.open();
+    assert.equal(x.field('afterSwitch').value,'unknown');
+    x.field('people').value='3';await x.save();
+    assert.deepEqual(x.operations()[0].payload.Changes,{ExpectedPlayers:3});
+    assert.deepEqual(x.fixture.edit.Snapshot.Completion.RoomSwitch,conflict);
+    await x.open();await x.choose('targetRoom','0');await x.save();
+    assert.equal(x.operations().length,1);assert.match(x.selector('.ro-editor-message').textContent,/请选择切换成功后的动作/);
+    await x.choose('afterSwitch','directOnline');await x.save();
+    assert.deepEqual(x.operations()[1].payload.Changes.Completion.RoomSwitch,{...route(),DirectOnline:true});
+});
+
+test('上线字段在回读中丢失不得确认直接上线已保存',async t=>{
+    const x=setup(t,{edit:editFixture({Completion:completion({Policy:1,RoomSwitch:route()})}),
+        operate:(op,p,opts,env)=>{
+            env.apply(p.Changes);delete env.fixture.edit.Snapshot.Completion.RoomSwitch.DirectOnline;
+            return {...env.ok(env.fixture.snapshot),operationId:prefix+opts.requestId};
+        }});
+    await x.open();await x.choose('afterSwitch','directOnline');await x.save();
+    assert.equal(x.operations().length,1);assert.equal(x.operations()[0].payload.Changes.Completion.RoomSwitch.DirectOnline,true);
+    assert.match(x.selector('.ro-editor-message').textContent,/读回内容与提交不一致/);
+    assert.ok(!x.notices.some(([m])=>/已确认保存/.test(m)));
 });
 
 test('实际登录移动使已打开的表单失效，不发送写入',async t=>{

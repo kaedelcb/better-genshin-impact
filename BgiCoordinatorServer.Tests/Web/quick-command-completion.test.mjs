@@ -27,11 +27,11 @@ function switchAction(runAfterSwitch = false, changes = {}) {
     return { policy: 'switchRoom', taskType: runAfterSwitch ? 'workflow' : 'group', taskName: runAfterSwitch ? '准备计划' : '',
         priority: runAfterSwitch ? 7 : 0, startMode: runAfterSwitch ? 'node' : 'default', startTaskId: runAfterSwitch ? 'stable-task' : '',
         startTaskName: runAfterSwitch ? '上线准备' : '', configRevision: runAfterSwitch ? 'task-revision' : '', workflowId: runAfterSwitch ? 'flow-1' : '',
-        targetName: '乙房', targetRoomCode: 'ROOM-B', runAfterSwitch, actionRevision: 'v1:' + 'A'.repeat(64), ...changes };
+        targetName: '乙房', targetRoomCode: 'ROOM-B', runAfterSwitch, actionRevision: 'v1:' + 'A'.repeat(64), directOnline: false, ...changes };
 }
 function confirmedAction(action) {
     return { startMode: 'default', startTaskId: '', startTaskName: '', configRevision: '', workflowId: '',
-        targetName: '', targetRoomCode: '', runAfterSwitch: false, actionRevision: '', ...action };
+        targetName: '', targetRoomCode: '', runAfterSwitch: false, actionRevision: '', directOnline: false, ...action };
 }
 
 // Only the DOM features consumed by the three confirmation dialogs. The actual handlers run unmodified.
@@ -249,6 +249,20 @@ test('switch summaries require a stable destination and revision; successors req
     assert.match(describe(switchAction()), /切换助手房间「乙房 · ROOM-B」，切换成功后待命/);
     assert.equal(valid(switchAction(true)), true);
     assert.match(describe(switchAction(true)), /切换成功后执行计划表「准备计划」.*上线准备.*优先级 7/);
+    const direct = switchAction(false, { directOnline: true });
+    assert.equal(valid(direct), true);
+    assert.equal(describe(direct), '切换助手房间「乙房 · ROOM-B」，切换成功后直接上线');
+    for (const legacy of [switchAction(), switchAction(true)]) {
+        const previous = { ...legacy }; delete previous.directOnline;
+        assert.equal(valid(previous), true);
+        assert.equal(describe(previous), describe(legacy));
+    }
+    for (const invalid of [switchAction(true, { directOnline: true }), switchAction(false, { directOnline: 'false' }),
+        switchAction(false, { directOnline: null })]) {
+        assert.equal(valid(invalid), false);
+        assert.match(describe(invalid), /后继动作未确认/);
+    }
+    assert.equal(valid({ policy: 'resume', taskType: 'group', taskName: '', directOnline: true }), false);
     assert.equal(valid(switchAction(true, { taskType: 'group', workflowId: '', startMode: 'beginning', startTaskId: '', startTaskName: '' })), true);
     for (const changes of [{ targetName: '' }, { targetRoomCode: ' ' }, { targetRoomCode: 'X'.repeat(1025) },
         { actionRevision: '' }, { actionRevision: 'v1:' + 'G'.repeat(64) }, { actionRevision: 'v1:' + 'A'.repeat(64) + '\n' },
@@ -269,6 +283,17 @@ for (const quickKey of ['', quickKeys[0]]) {
         const payload = h.calls[0].envelope.payload;
         assert.deepEqual(payload.targetUids, ['u0', 'u1']);
         assert.deepEqual(payload.confirmedCompletionActions, { u0: roomAction, u1: confirmedAction(h.selected[1].hoeingCompletionAction) });
+    });
+    test('direct online survives a frozen begin and a change to standby requires reconfirmation; quick=' + Boolean(quickKey), async () => {
+        const current = members(); current[0].hoeingCompletionAction = switchAction(false, { directOnline: true });
+        const h = harness({ current });
+        await h.begin(quickKey);
+        const sent = h.calls[0].envelope.payload.confirmedCompletionActions.u0;
+        assert.deepEqual(sent, current[0].hoeingCompletionAction);
+        current[0].hoeingCompletionAction.directOnline = false;
+        await h.begin(quickKey);
+        assert.equal(h.calls.length, 1);
+        assert.ok(h.logs.some(message => message.includes('已改变')));
     });
     test('unchecked start does not require a valid or unchanged switch; quick=' + Boolean(quickKey), async () => {
         const current = members(), selected = clone(current.slice(0, 2));
@@ -318,11 +343,12 @@ const confirmationEntries = [
     { name: 'legacy quick', open: 'showQuickCommandConfirm("传奇")', option: '#quickCompletionActions', hint: '#quickCompletionHint', list: '#quickMembers', confirm: '#confOk', quick: true }
 ];
 for (const entry of confirmationEntries) {
-    test(entry.name + ' displays switches, freezes the selected summaries and sends only once even after a display-name rename', async () => {
+    test(entry.name + ' displays all switch modes, freezes the selected summaries and sends only once after a display-name rename', async () => {
         const current = members();
         current[0].hoeingCompletionAction = switchAction();
         current[1].hoeingCompletionAction = switchAction(true, { targetName: '丙房', targetRoomCode: 'ROOM-C' });
-        const h = harness({ current, withUi: true, legacyBindings: { '传奇': 'GROUP:网页配置' } });
+        current[2].hoeingCompletionAction = switchAction(false, { directOnline: true, targetName: '丁房', targetRoomCode: 'ROOM-D' });
+        const h = harness({ current, selected: clone(current), withUi: true, legacyBindings: { '传奇': 'GROUP:网页配置' } });
         const modal = h.open(entry.open), option = modal.querySelector(entry.option);
         assert.equal(option.disabled, false); assert.equal(option.checked, false);
         option.checked = true; option.dispatch('change');
@@ -331,6 +357,7 @@ for (const entry of confirmationEntries) {
         const shown = entry.list ? modal.querySelector(entry.list).children.map(row => row.textContent).join('\n') : modal.innerHTML;
         assert.match(shown, /乙房 · ROOM-B.*切换成功后待命/);
         assert.match(shown, /丙房 · ROOM-C.*准备计划.*上线准备/);
+        assert.match(shown, /丁房 · ROOM-D.*切换成功后直接上线/);
         current[0].hoeingCompletionAction.targetName = '乙房新名称';
         const button = modal.querySelector(entry.confirm);
         await Promise.all([button.dispatch('click'), button.dispatch('click')]);
@@ -338,8 +365,8 @@ for (const entry of confirmationEntries) {
         const payload = h.calls[0].envelope.payload;
         assert.equal(payload.useCompletionActions, true);
         assert.equal(payload.quickCommandKey, entry.quick ? quickKeys[0] : undefined);
-        assert.deepEqual(payload.targetUids, ['u0', 'u1']);
-        assert.deepEqual(payload.confirmedCompletionActions, { u0: h.selected[0].hoeingCompletionAction, u1: h.selected[1].hoeingCompletionAction });
+        assert.deepEqual(payload.targetUids, ['u0', 'u1', 'u2']);
+        assert.deepEqual(payload.confirmedCompletionActions, Object.fromEntries(h.selected.map(p => [p.playerUid, p.hoeingCompletionAction])));
         assert.equal(h.legacyStarts.length, 0);
     });
     test(entry.name + ' rejects a live in-place switch revision change after the dialog is shown', async () => {

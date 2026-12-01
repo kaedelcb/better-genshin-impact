@@ -1,0 +1,195 @@
+using System.Diagnostics;
+using System.Reflection;
+using MultiplayerHoeingAssistant.Models;
+using MultiplayerHoeingAssistant.Services;
+using MultiplayerHoeingAssistant.UnitTest.ServiceTests.TaskCenter;
+using MultiplayerHoeingAssistant.ViewModels;
+using Xunit;
+
+namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
+
+public sealed partial class FourMemberFinishEntryTests
+{
+    [Theory]
+    [InlineData("ready")]
+    [InlineData("lastMember")]
+    [InlineData("stopAfterSwitch")]
+    [InlineData("accountChanged")]
+    [InlineData("wrongPassword")]
+    public Task DirectOnlineAfterRoomSwitchUsesOnlyTheConfirmedMemberSession(string scenario)
+        => RunInIsolatedApplicationAsync(async () =>
+        {
+            const string self = "100000051";
+            const string peer = "100000053";
+            const string targetBinding = "目标房联机任务";
+            await using var server = await IsolatedCoordinator.StartAsync("direct-online-" + scenario);
+            var source = Profile("原房", [self, "100000052"]);
+            var target = Profile("目标房", [self, peer]);
+            var config = new AssistConfig { ServerUrl = server.Url, PlayerUid = self, PlayerName = "隔离成员",
+                ClientInstanceId = Guid.NewGuid().ToString("N"), BypassSystemProxy = true, DisclaimerAccepted = true,
+                RoomProfiles = [source, target], ActiveRoomProfileId = source.Id };
+            source.ApplyTo(config);
+            var policy = new TaskConflictPolicySettings
+            {
+                RoomSwitch = Assert.Single(RoomSwitchCompletion.Choices(config, source.Id)) with { DirectOnline = true },
+            };
+            CompletionPolicyFields.Apply(config, policy);
+
+            await using var targetPeer = new SignalRClient();
+            await targetPeer.ConnectAsync(server.Url, target.RoomCode, target.Password, peer, "目标房队友", target.TeamUids,
+                clientInstanceId: Guid.NewGuid().ToString("N"), bypassSystemProxy: true);
+            if (scenario == "lastMember")
+            {
+                target.OnlineHoeingGroupNames = [targetBinding];
+                target.OnlineHoeingGroupTypes = ["group"];
+                await targetPeer.ReportControlStatusAsync(new ControlStatus { PlayerUid = peer, BgiStatus = "running",
+                    BgiVersion = CoordinatorEntryServerData.BgiVersion, ExpectedHoeingPlayers = 2,
+                    OnlineHoeingGroupNames = [targetBinding], OnlineHoeingGroupTypes = ["group"] });
+                Assert.True(await targetPeer.ReportRoomChainOnlineAsync(1, CancellationToken.None));
+            }
+            if (scenario == "wrongPassword") target.Password = "changed-test-password";
+
+            using var process = Process.GetCurrentProcess();
+            var wireEpoch = new { processId = process.Id, startTicksUtc = process.StartTime.ToUniversalTime().Ticks };
+            long stopTimestamp = 0;
+            void Stop() => Interlocked.Exchange(ref stopTimestamp, Stopwatch.GetTimestamp());
+            using var bgi = new FinishBgiPeer(targetBinding, "隔离手动任务");
+            await using var pipe = new BgiInstancePipeDouble();
+            pipe.BodyForTest = (op, data) =>
+            {
+                if (op != "ext.execution.manualStopFence") return bgi.Reply(op, data);
+                var at = Interlocked.Read(ref stopTimestamp);
+                return (true, null, null, new { bgiEpoch = wireEpoch, stopVersion = at == 0 ? 0 : 1,
+                    lastManualStopTimestamp = at == 0 ? (long?)null : at, monotonicFrequency = Stopwatch.Frequency });
+            };
+            var previousExternal = BgiExternalClient.PipeNameOverrideForTest;
+            var previousIpc = IpcClient.PipeNameOverrideForTest;
+            pipe.Start();
+            BgiExternalClient.PipeNameOverrideForTest = IpcClient.PipeNameOverrideForTest = pipe.PipeName;
+            using var external = new BgiExternalClient();
+            var vm = new MainViewModel();
+            try
+            {
+                Assert.Equal(BgiExternalLinkState.Ready, await external.StartAsync());
+                Set(vm, "_config", config);
+                Set(vm, "_configManager", new AssistConfigManager());
+                Set(vm, "_reportStatusRunning", 1);
+                Set(vm, "_externalClient", external);
+                Set(vm, "_commandExecutor", new CommandExecutor(null!, "unused", () => external));
+                vm.RoomCode = source.RoomCode;
+                await ConnectProductionClientAsync(vm);
+                var sourceKey = vm.GetRoomOrchestrationKey(source)!;
+                var store = (RoomOrchestrationStateStore)typeof(MainViewModel).GetField("_roomOrchestrationState",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
+                vm.AssistantRoomChanged += () =>
+                {
+                    if (scenario == "stopAfterSwitch") Stop();
+                    if (scenario == "accountChanged") config.PlayerUid = peer;
+                };
+
+                var batch = CompletedRoomSwitchBatch(self, policy, external.ServerEpoch!, (string)Call(vm, "CurrentControlContext")!);
+                Set(vm, "_activeBatch", batch);
+                Call(vm, "CompleteCoordinatedCleanup", batch, true);
+                string Diagnostics() => vm.RoomSwitchStatus + "\n" + store.GetTransition(sourceKey)?.Message + "\n" + server.Output;
+                await WaitAsync(() => store.GetTransition(sourceKey)?.PostState is "completed" or "failed" or "cancelled" or "unknown", Diagnostics);
+                var transition = store.GetTransition(sourceKey)!;
+                var snapshot = (await targetPeer.ReadRoomSnapshotAsync(CancellationToken.None))!;
+                var ready = scenario is "ready" or "lastMember";
+                Assert.Equal(scenario == "wrongPassword" ? "failed" : "switched", transition.SwitchState);
+                Assert.Equal(ready ? "completed" : "cancelled", transition.PostState);
+                Assert.Equal(ready, transition.OnlineConfirmed);
+                Assert.Equal(scenario == "wrongPassword" ? source.Id : target.Id, config.ActiveRoomProfileId);
+                Assert.Equal(scenario == "ready", snapshot.Players!.Any(player => player.PlayerUid == self && player.OnlineReady));
+                Assert.False(snapshot.Players!.Single(player => player.PlayerUid == peer).OnlineReady);
+                Assert.Null(transition.JobId);
+                Assert.Null(transition.RunId);
+                Assert.Equal(0, pipe.CountOf("ext.task.start"));
+                Assert.Equal(0, pipe.CountOf("task.start"));
+                if (!ready) return;
+                if (scenario == "lastMember")
+                {
+                    // The peer stays at registration, so the new room can form a real batch without starting a BGI task.
+                    var formed = (await targetPeer.GetCurrentCoordinatedBatchAsync())!;
+                    Assert.Equal("online", formed.Source);
+                    Assert.Contains(self, formed.ParticipantUids);
+                    Assert.Contains(peer, formed.ParticipantUids);
+                    await WaitAsync(() => Active(vm)?.IncomingRoomOrchestrationIntentId == transition.IntentId, Diagnostics);
+                    Assert.Equal(formed.BatchId, Active(vm)!.BatchId);
+                    return;
+                }
+
+                var lifecycle = (OnlineIntentLifecycle)typeof(MainViewModel).GetField("_intentLifecycle",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
+                var origin = lifecycle.CurrentOrchestrationOrigin!;
+                Assert.Equal(transition.IntentId, origin.IntentId);
+                Call(vm, "CompleteCoordinatedCleanup", batch, true);
+                Assert.Equal(origin, lifecycle.CurrentOrchestrationOrigin);
+                Assert.True(await VerifyOnline());
+                Stop();
+                Assert.False(await VerifyOnline());
+                Assert.Null(lifecycle.ArmedOnlineGeneration);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                while ((await targetPeer.ReadRoomSnapshotAsync(timeout.Token))!.Players!.Single(player => player.PlayerUid == self).OnlineReady)
+                    await Task.Delay(50, timeout.Token);
+
+                Task<bool> VerifyOnline() => (Task<bool>)Call(vm, "VerifyRoomOrchestrationOnlineReportAsync", origin.Generation, origin.IntentId, CancellationToken.None)!;
+            }
+            finally
+            {
+                try
+                {
+                    if (Active(vm) is { } running)
+                    {
+                        running.Cancel();
+                        if (running.RunTask is { } drive) await drive.WaitAsync(TimeSpan.FromSeconds(30));
+                    }
+                }
+                finally
+                {
+                    Set(vm, "_disposing", true);
+                    StopFixtureTimers(vm);
+                    try
+                    {
+                        if (typeof(MainViewModel).GetField("_taskCenterHost", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)
+                            is TaskCenterHost host) await host.ShutdownAsync();
+                        if (CurrentClient(vm) is { } client) await client.DisposeAsync();
+                    }
+                    finally
+                    {
+                        BgiExternalClient.PipeNameOverrideForTest = previousExternal;
+                        IpcClient.PipeNameOverrideForTest = previousIpc;
+                    }
+                }
+            }
+
+            AssistantRoomProfile Profile(string name, List<string> roster) => new()
+            {
+                Id = Guid.NewGuid().ToString("N"), Name = name, ServerUrl = server.Url,
+                RoomCode = AssistConfig.GenerateLegacyRoomCode(roster), TeamUids = roster,
+                Password = "test-room-password", ExpectedHoeingPlayers = 2,
+            };
+        });
+
+    private static OnlineHoeingBatch CompletedRoomSwitchBatch(string self, TaskConflictPolicySettings policy, BgiEpoch epoch, string context)
+    {
+        var finished = new CoordinatedBatchSnapshot(Guid.NewGuid().ToString("N"), 23, 1, 0, 1, "completed", "")
+        {
+            Protocol = "hoeing.start.v2", ParticipantUids = [self],
+            Bindings = new Dictionary<string, IReadOnlyList<CoordinatedHoeingBinding>> { [self] = [new("锄地", "group")] },
+            Members = [new(self, "cleaned", "") { Result = "succeeded" }],
+        };
+        var batch = new OnlineHoeingBatch(finished, self, policy) { ExecutionEpoch = epoch, StateContinuationStopVersion = 0,
+            TakenOver = true, PolicyTicketReleased = true, LocalCleanupConfirmed = true };
+        var job = Guid.NewGuid().ToString("N");
+        var key = CoordinatedBatchLoop.RequestKey(batch.BatchId, self, 0, 0);
+        batch.RecordRoomBindingSuccess(0, 0, job, key, epoch, new() { TaskHandle = job, IdempotencyKey = key,
+            Epoch = epoch, Status = "completed", ExecutionExitConfirmed = true,
+            HoeingEvidence = new() { Started = 1, Completed = 1, Sealed = true, JobResult = "Ran" } });
+        batch.FreezeControlContext(context);
+        batch.MarkLocalSuccess(epoch);
+        batch.RecordRoomReleaseBoundary();
+        batch.MarkLocalExecutionReleased();
+        batch.ObserveRoomCompletionAuthority(finished);
+        return batch;
+    }
+}

@@ -619,7 +619,7 @@ function initializeCompletionPolicyEditor(uid, host, source = undefined) {
         loadedRevision = nextRevision; revisionSupported = hasCompletionEditFields(data);
         switchDescription = nextAction.policy === 'switchRoom'
             ? typeof data.roomSwitchDescription === 'string' && data.roomSwitchDescription.trim()
-                ? data.roomSwitchDescription : hoeingCompletionDescription(nextAction)
+                ? data.roomSwitchDescription : switchRoomCompletionDescription(nextAction)
             : '';
         version = data.completionStartVersion; mustReload = false;
         // 切房拉取的编辑字段不是状态上报的确认摘要；不覆盖其 actionRevision 或伪造可确认的新关系。

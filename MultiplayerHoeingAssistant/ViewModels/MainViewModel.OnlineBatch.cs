@@ -422,7 +422,13 @@ public partial class MainViewModel
             newRoomAdmission = start.Generation > ReadCoordinatedResetFence() && !_settledHoeingBatchIds.Contains(start.BatchId)
                 && !start.CleanupComplete && _activeBatch is not { IsAlive: true };
             if (newRoomAdmission)
-                CancelRoomOrchestrationPending("新的联机批次正在受理", revokeOnline: false, revokeBatch: false);
+            {
+                // The online report can form its own target batch before the server sends its reply.
+                var origin = start.Source == "online" && start.IntentGenerations.TryGetValue(uid, out var generation)
+                    ? GetRoomOrchestrationOnlineOrigin(generation)?.IntentId : null;
+                CancelRoomOrchestrationPending("新的联机批次正在受理", revokeOnline: false, revokeBatch: false,
+                    acceptedDirectOnlineIntent: origin);
+            }
         }
         // Replayed start events of an already active batch never cancel that batch's suspended tasks.
         // A genuine new admission waits only for the bounded successor handoff, not the full run.

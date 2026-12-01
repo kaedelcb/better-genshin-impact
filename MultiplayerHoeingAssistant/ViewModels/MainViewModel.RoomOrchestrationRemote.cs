@@ -8,7 +8,7 @@ namespace MultiplayerHoeingAssistant.ViewModels;
 internal sealed record RemoteOrchestrationSnapshot(string PlayerUid, string InstanceId, string MachineId,
     string ExecutorName, DateTimeOffset CapturedAtUtc, RoomOrchestrationPresentation Presentation);
 internal sealed record RemoteOrchestrationEdit(RoomOrchestrationEditSnapshot Snapshot, RoomSwitchCompletion[] Choices,
-    bool HasPeerSnapshot, string Revision);
+    bool HasPeerSnapshot, string Revision, bool SupportsDirectOnline = false);
 internal sealed record RemoteOrchestrationCatalogRequest(string ProfileId, string Type, string Name, string WorkflowId, bool ExplicitRefresh = false);
 internal sealed record RemoteOrchestrationLayoutRequest(string ProfileId, RoomOrchestrationBinding[]? Bindings);
 internal sealed record RemoteOrchestrationSaveRequest(string ProfileId, RoomOrchestrationEditChanges Changes, string? AcceptedLayoutConflict);
@@ -62,7 +62,7 @@ public partial class MainViewModel
                     var snapshot = ReadRoomOrchestrationEdit(profileId);
                     return RemoteCenterReply.Ok(new RemoteOrchestrationEdit(snapshot with { BgiPath = "" },
                         RoomSwitchCompletion.Choices(config, profileId).ToArray(), HasRoomOrchestrationPeerSnapshot(profileId),
-                        RoomOrchestrationEditRevision(snapshot)));
+                        RoomOrchestrationEditRevision(snapshot), SupportsDirectOnline: true));
                 }
             case "room.orchestration.names":
                 {

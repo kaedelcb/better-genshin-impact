@@ -48,8 +48,9 @@ function switchAction(runAfterSwitch = true, changes = {}) {
 function switchWire(a = switchAction(), changes = {}) {
     return { ...wire(a), roomSwitchSourceProfileId: 'source-profile', roomSwitchSourceServerUrl: 'https://source.invalid', roomSwitchSourceRoomCode: 'ROOM-A',
         roomSwitchTargetProfileId: 'target-profile', roomSwitchTargetServerUrl: 'https://target.invalid', roomSwitchTargetRoomCode: a.targetRoomCode,
-        roomSwitchTargetName: a.targetName, roomSwitchRunAfter: String(a.runAfterSwitch),
-        roomSwitchDescription: `切换助手房间「${a.targetName} · ${a.targetRoomCode}」${a.runAfterSwitch ? '，切换成功后执行计划表「晚间计划」' : '，切换成功后待命'}`,
+        roomSwitchTargetName: a.targetName, roomSwitchRunAfter: a.directOnline ? 'directOnline' : String(a.runAfterSwitch),
+        roomSwitchDescription: `切换助手房间「${a.targetName} · ${a.targetRoomCode}」` + (a.directOnline ? '，切换成功后直接上线'
+            : a.runAfterSwitch ? '，切换成功后执行计划表「晚间计划」' : '，切换成功后待命'),
         ...changes };
 }
 // Produced by the desktop's sorted CompletionPolicyFields pairs / default System.Text.Json / SHA256.
@@ -564,6 +565,28 @@ test('existing switch is read-only, keeps the reported confirmation summary and 
     assert.deepEqual(copy(h.member.hoeingCompletionAction), initial);
     assert.throws(() => h.evaluate('completionPolicyParams(__action, "1")', { __action: initial }), /执行端本机编辑/);
     assert.ok(h.calls.every(call => call.name === 'task_policy.pull' && call.uid === 'u0'));
+});
+
+test('a direct-online scalar read without a display string describes the saved action and preserves the report', async () => {
+    const initial = switchAction(false, { directOnline: true }), data = switchWire(initial);
+    delete data.roomSwitchDescription;
+    const h = harness({ initial, initialData: data }); await h.mount();
+    assert.equal(h.element('completionPolicy').value, 'switchRoom');
+    assert.match(h.element('completionPreview').textContent, /切换助手房间「乙房 · ROOM-B」，切换成功后直接上线/);
+    assert.doesNotMatch(h.element('completionPreview').textContent, /待命|指定任务|配置无效/);
+    assert.equal(h.element('savePolicy').disabled, true);
+    assert.deepEqual(copy(h.member.hoeingCompletionAction), initial);
+    assert.equal(h.pushes().length, 0);
+    for (const [scalar, run, direct] of [['true', true, false], ['false', false, false], ['directOnline', false, true], ['bad', null, false]]) {
+        const parsed = h.evaluate('normalizePolicy(__data)', { __data: { ...data, roomSwitchRunAfter: scalar } });
+        assert.equal(parsed.runAfterSwitch, run); assert.equal(parsed.directOnline, direct);
+        assert.equal(parsed.actionRevision, undefined);
+    }
+    const digest = h.evaluate('completionEditRevision(__data)', { __data: data });
+    assert.notEqual(digest, h.evaluate('completionEditRevision(__data)', { __data: { ...data, roomSwitchRunAfter: 'false' } }));
+    await h.change('completionPolicy', 'stop');
+    assert.equal((await h.click('savePolicy')).status, 'success');
+    assert.deepEqual(h.pushes().map(call => call.params), [{ ...wire(emptyAction('stop')), expectedCompletionRevision: digest }]);
 });
 
 for (const policy of ['resume', 'stop', 'runSpecified']) {

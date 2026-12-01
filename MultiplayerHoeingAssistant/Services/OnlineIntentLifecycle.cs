@@ -253,12 +253,13 @@ public sealed class OnlineIntentLifecycle
     /// </summary>
     public int RaiseLocalIntent(string mode) => RaiseLocalIntent(mode, null, null);
 
-    internal int RaiseLocalIntent(string mode, string? orchestrationIntentId, string? orchestrationContext)
+    internal int RaiseLocalIntent(string mode, string? orchestrationIntentId, string? orchestrationContext, bool onlyIfIdle = false)
     {
         string? transitionLog;
         int gen;
         lock (_gate)
         {
+            if (onlyIfIdle && (_state != OnlineIntentState.Idle || _activeCoordinatedBatchId is not null)) return 0;
             if (_activeCoordinatedBatchId is not null) return _localOnlineGeneration;
             gen = ++_localOnlineGeneration;
             _armedIntentGeneration = gen;
