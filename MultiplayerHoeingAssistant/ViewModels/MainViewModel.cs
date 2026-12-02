@@ -220,8 +220,8 @@ public partial class MainViewModel : INotifyPropertyChanged
 
     public RelayCommand StopCommand => new(OnStop);
     public RelayCommand StartBgiCommand => new(OnStartBgi);
-    public RelayCommand StartGroupCommand => new(OnStartGroup);
-    public RelayCommand StartOneClickCommand => new(OnStartOneClick);
+    public RelayCommand StartGroupCommand => new(OnStartGroup, CanStartCardTask);
+    public RelayCommand StartOneClickCommand => new(OnStartOneClick, CanStartCardTask);
     public RelayCommand ExecuteHotkeyCommand => new(OnExecuteHotkey);
     public RelayCommand CloseGameCommand => new(OnCloseGame);
     public RelayCommand ExitCommand => new(_ => OnExit());
@@ -2727,6 +2727,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         var isSelf = targetMember == null || targetMember.PlayerUid == _config.PlayerUid;
         var (confirmed, resetAll) = ShowClearOnlineConfirmDialog(isSelf, resetState: true);
         if (!confirmed) return;
+        using var cardReset = BeginCardReset(_config.ActiveRoomProfileId,
+            resetAll ? null : targetMember?.PlayerUid ?? _config.PlayerUid);
         if ((isSelf || resetAll) && IsExecutorMode)
         {
             CancelWaitingAssistantRoomSwitch();
@@ -5730,12 +5732,14 @@ public partial class MainViewModel : INotifyPropertyChanged
 
     private async Task StartGroupWithTaskListAsync(string groupName, MemberViewModel member)
     {
+        if (RejectStartDuringCardReset(member)) return;
         var isOtherRoom = IsOtherRoomCard(member);
         Func<Dictionary<string, object>, Task>? sendTaskEnabledOverride = isOtherRoom
             ? param => SendOtherRoomCardCommandAsync(member, "set_task_enabled", param)
             : null;
         Task DispatchStart(string startFrom)
         {
+            if (RejectStartDuringCardReset(member)) return Task.CompletedTask;
             var parameters = new Dictionary<string, object>
             {
                 { "groupName", groupName },
@@ -5768,12 +5772,14 @@ public partial class MainViewModel : INotifyPropertyChanged
 
     private async Task StartOneClickWithTaskListAsync(string configName, MemberViewModel member)
     {
+        if (RejectStartDuringCardReset(member)) return;
         var isOtherRoom = IsOtherRoomCard(member);
         Func<Dictionary<string, object>, Task>? sendTaskEnabledOverride = isOtherRoom
             ? param => SendOtherRoomCardCommandAsync(member, "set_task_enabled", param)
             : null;
         Task DispatchStart(string startFrom)
         {
+            if (RejectStartDuringCardReset(member)) return Task.CompletedTask;
             // R3 原生身份：一条龙起点为 GUID taskId（"0"=从头开始，不携带该字段）
             var oneClickParam = new Dictionary<string, object> { { "configName", configName } };
             if (startFrom != "0") oneClickParam["startFromTaskId"] = startFrom;

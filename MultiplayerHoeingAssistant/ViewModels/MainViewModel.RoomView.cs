@@ -767,6 +767,7 @@ public partial class MainViewModel
     {
         if (!TryGetOtherRoomSession(member, out var session, out var roomLabel)) return false;
 
+        using var cardReset = BeginCardReset(member.SourceRoomProfileId, member.PlayerUid);
         var resetId = "reset_" + Guid.NewGuid().ToString("N");
         var expectedGeneration = 0;
         var expectedBatchId = member.HoeingBatchId ?? "";

@@ -200,6 +200,16 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="CardTaskStartAction" TargetType="Button" BasedOn="{StaticResource TextAction}">
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.5"/>
+                    <Setter Property="Cursor" Value="Arrow"/>
+                    <Setter Property="ToolTip" Value="正在重置状态，请等待复位结果后再启动任务"/>
+                    <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="GuildCheckBox" TargetType="CheckBox">
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,0,8,0"/>
@@ -1632,9 +1642,9 @@
                                                                     </Button.ToolTip>
                                                                 </Button>
                                                                 <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0"/>
-                                                                <Button Content="配置组" Style="{StaticResource TextAction}" Command="{Binding DataContext.StartGroupCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
+                                                                <Button Content="配置组" Style="{StaticResource CardTaskStartAction}" Command="{Binding DataContext.StartGroupCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
                                                                 <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0"/>
-                                                                <Button Content="一条龙" Style="{StaticResource TextAction}" Command="{Binding DataContext.StartOneClickCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
+                                                                <Button Content="一条龙" Style="{StaticResource CardTaskStartAction}" Command="{Binding DataContext.StartOneClickCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
                                                                 <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0"/>
                                                                 <Button Content="快捷键" Style="{StaticResource TextAction}" Command="{Binding DataContext.ExecuteHotkeyCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
                                                                 <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0"/>

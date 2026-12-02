@@ -173,6 +173,11 @@ public sealed class StateResetButtonEntryTests
             await dialogConfirmed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             // 原故障链先等旧批次 10 秒；本夹具的旧任务只有物理复位进入后才可能退出。
             await physicalEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var oneClickButton = Assert.Single(Descendants(window).OfType<Button>()
+                .Where(button => Equals(button.Content, "一条龙") && ReferenceEquals(button.DataContext, self)));
+            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.False(oneClickButton.IsEnabled);
+            Assert.True(vm.StartOneClickCommand.CanExecute(new MemberViewModel { PlayerUid = "100000002" }));
             var inFlight = Assert.Single(Field<Dictionary<string, Task<CommandResult>>>(vm, "_handledStateResets"));
             var resetMethod = typeof(MainViewModel).GetMethod("ResetLocalExecutionStateAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
             Assert.Same(inFlight.Value, resetMethod.Invoke(vm, [inFlight.Key, oldBatch.BatchId, oldBatch.Generation]));
@@ -187,6 +192,8 @@ public sealed class StateResetButtonEntryTests
             await UntilAsync(() => vm.CommandLogsText.Contains("本机执行状态已收口", StringComparison.Ordinal)
                 && Field<SemaphoreSlim>(vm, "_resetRequestGate").CurrentCount == 1,
                 TimeSpan.FromSeconds(20), () => vm.CommandLogsText);
+            await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.True(oneClickButton.IsEnabled);
             Assert.Equal(1, confirmations);
             Assert.Equal(1, physicalResets);
             Assert.True(oldBatch.CleanupConfirmed);

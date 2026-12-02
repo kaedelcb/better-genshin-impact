@@ -6,6 +6,36 @@ namespace MultiplayerHoeingAssistant.ViewModels;
 public partial class MainViewModel
 {
     private readonly SemaphoreSlim _resetRequestGate = new(1, 1);
+    // 刷新房间会重建卡片；以房间和 UID 保留正在等待的复位，null UID 表示全房间。
+    private readonly List<(string ProfileId, string? Uid)> _pendingCardResets = [];
+
+    private IDisposable BeginCardReset(string profileId, string? uid)
+    {
+        var target = (profileId, uid);
+        lock (_pendingCardResets) _pendingCardResets.Add(target);
+        InvokeOnUiThread(System.Windows.Input.CommandManager.InvalidateRequerySuggested);
+        return new ActionDisposable(() =>
+        {
+            lock (_pendingCardResets) _pendingCardResets.Remove(target);
+            InvokeOnUiThread(System.Windows.Input.CommandManager.InvalidateRequerySuggested);
+        });
+    }
+
+    private bool CanStartCardTask(object? parameter)
+    {
+        if (parameter is not MemberViewModel member) return false;
+        var profileId = IsOtherRoomCard(member) ? member.SourceRoomProfileId : RoomViewConfig?.ActiveRoomProfileId ?? "";
+        lock (_pendingCardResets)
+            return !_pendingCardResets.Contains((profileId, null)) && !_pendingCardResets.Contains((profileId, member.PlayerUid));
+    }
+
+    private bool RejectStartDuringCardReset(MemberViewModel member)
+    {
+        if (CanStartCardTask(member)) return false;
+        AddLog($"[状态重置] {member.PlayerName} 正在复位，请等待复位结果后再启动任务");
+        return true;
+    }
+
     private readonly Dictionary<string, Task<CommandResult>> _handledStateResets = new(StringComparer.Ordinal);
     private string? _lastCoordinatedAdmissionContext;
     private int _lastCoordinatedAdmissionGeneration;

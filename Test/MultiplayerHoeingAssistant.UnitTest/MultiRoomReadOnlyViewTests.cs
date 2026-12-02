@@ -42,7 +42,6 @@ public sealed class MultiRoomReadOnlyViewTests
         public List<string> ClearedHistoryUids { get; } = [];
         public CoordinatedBatchSnapshot? CurrentBatch { get; set; }
         public List<(string ResetId, IReadOnlyList<string> Targets)> BatchResets { get; } = [];
-        public Action<RemoteCommand>? OnCommandSent { get; set; }
 
         public event Action? Changed;
         public event Action<RemoteCommand>? ReplyReceived;
@@ -66,7 +65,6 @@ public sealed class MultiRoomReadOnlyViewTests
             command.RoomCode = RoomCode;
             command.SenderUid = SpectatorUid;
             SentCommands.Add(command);
-            OnCommandSent?.Invoke(command);
             return Task.FromResult(true);
         }
 
@@ -363,21 +361,22 @@ public sealed class MultiRoomReadOnlyViewTests
 
         // 3. 单卡片状态重置：只在 1234 会话上撤销目标批次并等待目标 ack
         secondSession.CurrentBatch = new CoordinatedBatchSnapshot("batch-1234", 7, 1, 2, 1, "running", "100000004");
-        secondSession.OnCommandSent = cmd =>
+        var resetting = vm.ResetOtherRoomCardStateAsync(target);
+        var resetCmd = Assert.Single(secondSession.SentCommands, c => c.Cmd == "reset_state");
+        var refreshedCard = new MemberViewModel { IsActiveRoomMember = false, IsReadOnlyView = true,
+            SourceRoomProfileId = second.Id, PlayerUid = target.PlayerUid };
+        Assert.False(vm.StartOneClickCommand.CanExecute(refreshedCard));
+        Assert.False(vm.StartGroupCommand.CanExecute(target));
+        Assert.True(vm.StartOneClickCommand.CanExecute(activeSelf));
+        await vm.StartOneClickFromConfigAsync(refreshedCard, "日常");
+        Assert.DoesNotContain(secondSession.SentCommands, c => c.Cmd == "start_oneclick");
+        secondSession.EmitReply(new RemoteCommand
         {
-            if (cmd.Cmd == "reset_state")
-            {
-                secondSession.EmitReply(new RemoteCommand
-                {
-                    Cmd = "ack",
-                    CommandId = cmd.CommandId,
-                    SenderUid = "100000004",
-                    Sender = "兴起",
-                    Params = new Dictionary<string, object> { ["status"] = "success", ["message"] = "已重置" }
-                });
-            }
-        };
-        Assert.True(await vm.ResetOtherRoomCardStateAsync(target));
+            Cmd = "ack", CommandId = resetCmd.CommandId, SenderUid = target.PlayerUid, Sender = "兴起",
+            Params = new Dictionary<string, object> { ["status"] = "success", ["message"] = "已重置" }
+        });
+        Assert.True(await resetting);
+        Assert.True(vm.StartOneClickCommand.CanExecute(refreshedCard));
         var resetReq = Assert.Single(secondSession.BatchResets);
         Assert.Equal(["100000004"], resetReq.Targets);
         Assert.Contains(secondSession.SentCommands, c => c.Cmd == "reset_state" && c.Target.SequenceEqual(["100000004"]));
