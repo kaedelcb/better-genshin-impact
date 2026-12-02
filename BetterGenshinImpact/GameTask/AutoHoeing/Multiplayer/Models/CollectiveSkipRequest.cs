@@ -32,6 +32,9 @@ public sealed class CollectiveSkipRequest
     /// <summary>是否带有服务端生成的 SkipId（false = 旧服务端，退化为旧的"只跳段不回报"行为）。</summary>
     public bool HasSkipId => !string.IsNullOrEmpty(SkipId);
 
+    // 仅客户端本地使用。兼容无房间身份的旧事件，但不允许其抢占正在执行的战斗。
+    internal long? FightRoomEpoch { get; init; }
+
     public override string ToString()
         => $"CollectiveSkipRequest[SkipId={SkipId}, Target={TargetProgress}]";
 }

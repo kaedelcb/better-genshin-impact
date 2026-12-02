@@ -429,6 +429,7 @@ public class RouteExecutionEngine
                         {
                             skipRouteRequested = true;
                             skipRouteReason = executor.SkipRouteReason;
+                            result.InterruptedFightTargetRoute = executor.InterruptedFightTargetRoute;
                             pathingFullyCompleted = false; // 跳过的路线不算完整完成
                             Logger.LogInformation("[联机] 路线 {Name} 被标记为跳过: {Reason}", route.FileName, skipRouteReason);
                         }

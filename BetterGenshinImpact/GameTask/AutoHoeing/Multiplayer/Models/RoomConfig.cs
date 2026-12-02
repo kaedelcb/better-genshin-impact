@@ -75,11 +75,16 @@ public class RoomConfig
     /// <summary>配额比例 [0.0,1.0]，默认 0.5。达成条件 doneCount ≥ ⌈participants × ratio⌉</summary>
     public double SharedFightEndQuorumRatio { get; set; } = 0.5;
 
-    // === 落后成员逐段追赶（hoeing-lagging-catchup-host-synced-setting spec, 与服务端 RoomConfig 严格对称）===
-    /// <summary>启用落后成员逐段追赶（房主设置，同步成员）。默认 false。房主与成员都参与追赶判定（D2）。</summary>
-    public bool EnableLaggingCatchUp { get; set; } = false;
-    /// <summary>落后触发段数阈值，范围 [1,3]，默认 1。落后 ≥ N 段触发逐段跳进追赶。</summary>
-    public int LagSegmentThreshold { get; set; } = 1;
+    /// <summary>兼容旧版客户端的追赶开关。旧房间传入的 false 会被忽略，下发时始终为 true。</summary>
+    public bool EnableLaggingCatchUp => true;
+
+    private int _lagSegmentThreshold = 1;
+    /// <summary>落后触发段数，由房主同步，范围 1 至 3，默认 1。</summary>
+    public int LagSegmentThreshold
+    {
+        get => _lagSegmentThreshold;
+        set => _lagSegmentThreshold = System.Math.Clamp(value, 1, 3);
+    }
 
     // === 执行期参数房主同步（hoeing-multiplayer-sync-execution-params spec, 与服务端 RoomConfig 严格对称）===
     /// <summary>组队超时动作：0=停止，1=按现有人数继续。源字段 AutoHoeingConfig.PartyTimeoutAction</summary>

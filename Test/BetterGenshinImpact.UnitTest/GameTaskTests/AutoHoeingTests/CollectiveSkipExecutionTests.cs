@@ -25,7 +25,7 @@ public sealed class CollectiveSkipExecutionTests : IDisposable
     public CollectiveSkipExecutionTests()
     {
         RemoteSkipGate.Reset();
-        _coordinator = new MultiplayerCoordinator(_client, new SyncPointResolver(), new AutoHoeingConfig());
+        _coordinator = new MultiplayerCoordinator(_client, new SyncPointResolver(), new AutoHoeingConfig()) { ExecutableRouteCount = 84 };
         _client.GetOrCreateGatewayForTest()._testInvokeOverride = (_, request, _) =>
         {
             if (request.Name == GatewayProtocol.Names.SyncReportCollectiveSkipApplied)
@@ -34,6 +34,7 @@ public sealed class CollectiveSkipExecutionTests : IDisposable
             {
                 Type = GatewayProtocol.MessageTypes.Response,
                 Name = request.Name,
+                Payload = GatewayEnvelope.ToPayload(new { success = true }),
             });
         };
     }
@@ -45,11 +46,13 @@ public sealed class CollectiveSkipExecutionTests : IDisposable
         RemoteSkipGate.Reset();
     }
 
-    private void RequestSkip(string? skipId = "skip-incident", long targetProgress = TargetProgress)
+    private const string FightRoom = "ROOM01";
+    private void RequestSkip(string? skipId = "skip-incident", long targetProgress = TargetProgress, string? room = null)
         => _client.DispatchEvt(new GatewayEnvelope
         {
             Type = GatewayProtocol.MessageTypes.Event,
             Name = GatewayProtocol.Events.SyncRequestSkipToProgress,
+            RoomCode = room,
             Payload = GatewayEnvelope.ToPayload(new { skipId, targetProgress }),
             SentAtUtc = DateTime.UtcNow,
         });
@@ -182,6 +185,76 @@ public sealed class CollectiveSkipExecutionTests : IDisposable
 
         Assert.Equal(stop.Token, cancelled.CancellationToken);
         Assert.Equal(1, preparations);
+        Assert.Empty(_appliedReports);
+    }
+
+    [Fact]
+    public async Task LateFighterLeavesOldFight_AndOnlyAcknowledgesAtTargetBoundary()
+    {
+        using var route = new CancellationTokenSource();
+        Assert.True(await _client.JoinRoomAsync(FightRoom, "member"));
+        const long oldFight = 12_001_001, target = 14_000_000;
+        using var fight = new BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer.Rerun.CooperativeFightScope("A034",
+            () => _coordinator.ShouldInterruptFightForSkip(oldFight, false), route.Token);
+        var interrupted = await BetterGenshinImpact.GameTask.AutoPathing.Handler.AutoFightHandler.RunFightAsync(fight, route.Token, async token =>
+        {
+            RequestSkip(targetProgress: target, room: FightRoom);
+            try { await Task.Delay(Timeout.Infinite, token).WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (OperationCanceledException ex) { throw new AggregateException(ex); } // EQ 同步等待包装取消
+        });
+        Assert.True(interrupted);
+        Assert.False(route.IsCancellationRequested);
+        Assert.Empty(_appliedReports);
+        int preparations = 0;
+        Task Prepare(CollectiveSkipRequest _) { preparations++; throw new InvalidOperationException("旧路线神像传送不可用"); }
+        async Task ApplyAt(long current) => await PathExecutor.HandleCollectiveSkipAsync(_coordinator, false, current, Prepare, route.Token);
+        var first = await Assert.ThrowsAsync<PathExecutor.CollectiveSkipRetryException>(() => ApplyAt(oldFight));
+        Assert.True(first.InterruptedFightHandoff);
+        Assert.Equal(target, first.TargetProgress);
+        RequestSkip(targetProgress: target, room: FightRoom); // 同一 ID 的网络重播
+        await _coordinator.ConfirmFightSkipArrivalAsync(13_000_000, route.Token);
+        await ApplyAt(target); // 选中目标路线尚不等于已传送到点。
+        Assert.Empty(_appliedReports);
+        await _coordinator.ConfirmFightSkipArrivalAsync(target, route.Token);
+        await _coordinator.ConfirmFightSkipArrivalAsync(target, route.Token);
+        Assert.Equal(0, preparations);
+        var report = Assert.Single(_appliedReports);
+        Assert.True(report.GetBool("success"));
+        Assert.Equal(target, report.GetLong("actualProgress"));
+    }
+
+    [Theory]
+    [InlineData("same", 12_001_001L, false)]
+    [InlineData("old", 11_000_000L, false)]
+    [InlineData("invalid", -1L, false)]
+    [InlineData(null, TargetProgress, false)]
+    [InlineData("replay", TargetProgress, true)]
+    [InlineData("not-route-start", 14_001_003L, false)]
+    [InlineData("past-last-route", 84_000_000L, false)]
+    public async Task NonForwardOrUnidentifiedOrReplayCommandDoesNotInterrupt(string? id, long target, bool replay)
+    {
+        Assert.True(await _client.JoinRoomAsync(FightRoom, "member"));
+        Assert.False(_coordinator.ShouldInterruptFightForSkip(12_001_001L, false));
+        RequestSkip(id, target, FightRoom);
+        Assert.False(_coordinator.ShouldInterruptFightForSkip(12_001_001L, replay));
+        Assert.True(_coordinator.TryConsumeCollectiveSkip(out _)); // 未从原有消费入口抢走命令
+        Assert.False(_coordinator.DeferFightSkipReceipt(id ?? ""));
+        Assert.Empty(_appliedReports);
+    }
+
+    [Fact]
+    public async Task NewRoundOrManualStopCannotAcknowledgeAnOldFightSkip()
+    {
+        Assert.True(await _client.JoinRoomAsync(FightRoom, "member"));
+        RequestSkip(room: "OLD001");
+        Assert.False(_coordinator.ShouldInterruptFightForSkip(1, false));
+        RequestSkip(room: FightRoom);
+        Assert.True(_coordinator.ShouldInterruptFightForSkip(1, false));
+        Assert.True(_coordinator.TryConsumeCollectiveSkip(out var request));
+        Assert.True(_coordinator.DeferFightSkipReceipt(request!.SkipId));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _coordinator.ConfirmFightSkipArrivalAsync(TargetProgress, new CancellationToken(true)));
+        _coordinator.ResetForNewRound();
+        await _coordinator.ConfirmFightSkipArrivalAsync(TargetProgress, CancellationToken.None);
         Assert.Empty(_appliedReports);
     }
 

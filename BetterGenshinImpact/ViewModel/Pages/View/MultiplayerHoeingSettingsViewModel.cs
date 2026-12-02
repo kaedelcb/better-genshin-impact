@@ -104,9 +104,14 @@ public partial class MultiplayerHoeingSettingsViewModel : ObservableObject
     [ObservableProperty] private string _kazuhaReturnReseedRetryCount = "";
     [ObservableProperty] private string _kazuhaReturnPreDistanceZeroRetryTimeoutMs = "";
 
-    // ===== 调试（hoeing-multiplayer-lagging-member-catchup）：落后成员逐段追赶，纯本地、成员侧 =====
-    [ObservableProperty] private bool _enableLaggingCatchUp;
-    [ObservableProperty] private string _lagSegmentThreshold = "";
+    // 联机自动追赶：房主设置触发段数，并同步给全体成员。
+    private int _lagSegmentThreshold = 1;
+    public int LagSegmentThreshold
+    {
+        get => _lagSegmentThreshold;
+        set => SetProperty(ref _lagSegmentThreshold, System.Math.Clamp(value, 1, 3));
+    }
+    public IReadOnlyList<int> LagSegmentThresholdOptions { get; } = new[] { 1, 2, 3 };
 
     // ===== 调试（hoeing-multiplayer-solo-debug-mode）：单人调试模式，纯本地 =====
     [ObservableProperty] private bool _soloDebugMode;
@@ -277,9 +282,7 @@ public partial class MultiplayerHoeingSettingsViewModel : ObservableObject
         _kazuhaReturnReseedRetryCount = GetInt("kazuhaReturnReseedRetryCount", g.KazuhaReturnReseedRetryCount).ToString();
         _kazuhaReturnPreDistanceZeroRetryTimeoutMs = GetInt("kazuhaReturnPreDistanceZeroRetryTimeoutMs", g.KazuhaReturnPreDistanceZeroRetryTimeoutMs).ToString();
 
-        // hoeing-multiplayer-lagging-member-catchup：落后追赶调试参数（纯本地）
-        _enableLaggingCatchUp = GetBool("enableLaggingCatchUp", g.EnableLaggingCatchUp);
-        _lagSegmentThreshold = GetInt("lagSegmentThreshold", g.LagSegmentThreshold).ToString();
+        LagSegmentThreshold = GetInt("lagSegmentThreshold", g.LagSegmentThreshold);
 
         // hoeing-multiplayer-solo-debug-mode：单人调试模式开关（纯本地，默认关）
         _soloDebugMode = GetBool("soloDebugMode", g.SoloDebugMode);
@@ -353,9 +356,8 @@ public partial class MultiplayerHoeingSettingsViewModel : ObservableObject
         if (int.TryParse(KazuhaReturnReseedRetryCount, out var krc)) settings["kazuhaReturnReseedRetryCount"] = krc;
         if (int.TryParse(KazuhaReturnPreDistanceZeroRetryTimeoutMs, out var kpz)) settings["kazuhaReturnPreDistanceZeroRetryTimeoutMs"] = kpz;
 
-        // hoeing-multiplayer-lagging-member-catchup：落后追赶调试参数（纯本地）
-        settings["enableLaggingCatchUp"] = EnableLaggingCatchUp;
-        if (int.TryParse(LagSegmentThreshold, out var lst)) settings["lagSegmentThreshold"] = lst;
+        settings.Remove("enableLaggingCatchUp"); // 联机追赶固定启用，不再保存旧开关。
+        settings["lagSegmentThreshold"] = LagSegmentThreshold;
 
         // 续开重跑固定启用，保存时清除旧配置中的开关。
         settings.Remove("multiWorldResumeEnabled");

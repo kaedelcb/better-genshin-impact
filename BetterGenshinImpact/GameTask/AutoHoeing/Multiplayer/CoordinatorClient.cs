@@ -688,7 +688,17 @@ public partial class CoordinatorClient : IAsyncDisposable
                 // === 集体卡死跳段事件（multiplayer-mutual-wait-collective-skip §8.5）===
                 case GatewayProtocol.Events.SyncRequestSkipToProgress:
                 {
-                    var target = env.GetLong("targetProgress");
+                    // 换世界后旧房间的迟到广播不能打断新房间的战斗。
+                    long? fightRoomEpoch = null;
+                    if (!string.IsNullOrEmpty(env.RoomCode))
+                    {
+                        lock (_roomLock)
+                        {
+                            if (_roomSession is not { Ended: false } room || env.RoomCode != room.RoomCode) break;
+                            fightRoomEpoch = room.Epoch;
+                        }
+                    }
+                    var target = env.GetLong("targetProgress", -1);
                     // collective-skip-applied-ack：新服务端带 skipId；旧服务端缺省空串（退化为旧行为）
                     var skipId = env.GetString("skipId");
                     _logger.LogWarning("[联机] 收到 RequestSkipToProgress: target={Target}, skipId={SkipId}", target, skipId);
@@ -696,6 +706,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                     RequestSkipToProgressReceived?.Invoke(target);
                     CollectiveSkipRequested?.Invoke(new Models.CollectiveSkipRequest
                     {
+                        FightRoomEpoch = fightRoomEpoch,
                         SkipId = skipId,
                         TargetProgress = target,
                     });

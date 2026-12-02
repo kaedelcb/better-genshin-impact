@@ -17,9 +17,14 @@ public sealed class CooperativeFightScope : IDisposable
     public CancellationToken Token => _fight.Token;
     public bool IsInterrupted => Volatile.Read(ref _interrupted) != 0;
 
-    public CooperativeFightScope(string pointId, Func<bool> shouldStop, CancellationToken routeToken)
+    // 普通联机只借用当前战斗的取消能力；没有中断时保留原有后台任务收尾时限。
+    private readonly bool _cooperativeCleanup;
+    public bool RequiresFullCleanup => _cooperativeCleanup || IsInterrupted;
+
+    public CooperativeFightScope(string pointId, Func<bool> shouldStop, CancellationToken routeToken, bool cooperativeCleanup = true)
     {
         PointId = pointId;
+        _cooperativeCleanup = cooperativeCleanup;
         _shouldStop = shouldStop;
         _fight = CancellationTokenSource.CreateLinkedTokenSource(routeToken);
         _monitor = MonitorAsync();

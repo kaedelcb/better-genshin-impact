@@ -562,7 +562,7 @@ public class AutoFightTask : ISoloTask
         }
         finally
         {
-            if (cooperativeFight != null)
+            if (cooperativeFight?.RequiresFullCleanup == true)
             {
                 try
                 {
@@ -1764,7 +1764,7 @@ public class AutoFightTask : ISoloTask
             try
             {
                 var __all = Task.WhenAll(__returnLoopTasks);
-                if (PathExecutor.CurrentCooperativeFight != null) await __all;
+                if (PathExecutor.CurrentCooperativeFight?.RequiresFullCleanup == true) await __all;
                 var __winner = await Task.WhenAny(__all, Task.Delay(ReturnLoopJoinTimeoutMs));
                 if (__winner != __all)
                 {
@@ -2809,7 +2809,7 @@ public class AutoFightTask : ISoloTask
             return;
         }
 
-        if (PathExecutor.CurrentCooperativeFight != null)
+        if (PathExecutor.CurrentCooperativeFight?.RequiresFullCleanup == true)
         {
             try { await rewardEndDetectionTask; }
             catch (OperationCanceledException) { }

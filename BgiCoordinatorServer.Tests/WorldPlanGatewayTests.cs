@@ -58,6 +58,17 @@ public sealed class WorldPlanGatewayTests
     }
 
     [Fact]
+    public void LaggingCatchUp_LegacyHostCannotDisableAndOldMembersStillReceiveTrue()
+    {
+        var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+        var config = System.Text.Json.JsonSerializer.Deserialize<RoomConfig>(
+            """{"enableLaggingCatchUp":false,"lagSegmentThreshold":2}""", options)!;
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(config, options);
+        Assert.True(wire.GetProperty("enableLaggingCatchUp").GetBoolean());
+        Assert.Equal(2, wire.GetProperty("lagSegmentThreshold").GetInt32());
+    }
+
+    [Fact]
     public async Task LegacyDisabledResumeFieldCannotDisableWorldPlan()
     {
         var h = new GatewayTestHarness();

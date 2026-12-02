@@ -4,6 +4,7 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:converters="clr-namespace:BetterGenshinImpact.View.Converters"
+             xmlns:i18n="clr-namespace:BetterGenshinImpact.Service.I18n"
              xmlns:pages="clr-namespace:BetterGenshinImpact.ViewModel.Pages.View"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              d:DataContext="{d:DesignInstance Type=pages:MultiplayerHoeingSettingsViewModel}"
@@ -616,7 +617,7 @@
             <ContentControl x:Name="VariantPanelHost" />
         </ui:CardExpander>
 
-        <!--  H 调试（房主可见；落后追赶为房主下发设置，成员隐藏整张卡，D4 方案 C）  -->
+        <!--  H 调试（房主可见；追赶阈值由房主同步，其他设置仅本机生效）  -->
         <ui:CardExpander Margin="0,12,0,0"
                          ContentPadding="12"
                          Icon="{ui:SymbolIcon Bug24}"
@@ -626,23 +627,22 @@
                 <ui:TextBlock FontTypography="Body" Text="调试" />
             </ui:CardExpander.Header>
             <StackPanel>
-                <!--  子卡片：落后成员逐段追赶（每个调试功能单独一张子卡片，后续功能在此并列追加）  -->
+                <!--  子卡片：落后成员逐段追赶（房主阈值同步给成员）  -->
                 <ui:Card Padding="12">
                     <StackPanel>
                         <ui:TextBlock Margin="0,0,0,8"
                                       FontTypography="BodyStrong"
-                                      Text="落后成员逐段追赶" />
-                        <ui:ToggleSwitch Margin="0,0,0,4"
-                                         Content="启用落后逐段追赶"
-                                         IsChecked="{Binding EnableLaggingCatchUp, Mode=TwoWay}" />
-                        <ui:TextBlock Margin="0,0,0,2" Text="落后触发阈值（落后多少段触发追赶，范围 1-3）" />
-                        <ui:TextBox Width="70"
-                                    Margin="0,0,0,8"
-                                    HorizontalAlignment="Left"
-                                    PlaceholderText="1-3，默认1"
-                                    Text="{Binding LagSegmentThreshold, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                      Text="{i18n:T 落后成员逐段追赶}" />
+                        <ui:TextBlock Margin="0,0,0,2" Text="{i18n:T 落后触发阈值（落后多少段触发追赶，范围 1-3）}" />
+                        <ComboBox Width="70"
+                                  Margin="0,0,0,8"
+                                  HorizontalAlignment="Left"
+                                  AutomationProperties.Name="{i18n:T 落后触发阈值（段）}"
+                                  IsEnabled="{Binding MultiplayerEnabled}"
+                                  ItemsSource="{Binding LagSegmentThresholdOptions}"
+                                  SelectedItem="{Binding LagSegmentThreshold, Mode=TwoWay}" />
                         <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                      Text="房主统一配置并同步给所有成员；房主与成员都参与追赶。落后玩家逐段快速跳进对齐大部队，单机不受影响。"
+                                      Text="{i18n:T 房主和成员在联机时自动追赶。阈值由房主统一设置，默认 1 段；单机不受影响。}"
                                       TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:Card>

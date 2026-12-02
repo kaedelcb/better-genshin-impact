@@ -507,19 +507,14 @@ public partial class AutoHoeingConfig : ObservableObject
     [ObservableProperty]
     private int _kazuhaReturnPreDistanceZeroRetryTimeoutMs = 2000;
 
-    /// <summary>
-    /// 联机调试：启用落后成员逐段追赶。默认 false（骨架阶段手动开启，实测稳定后再考虑默认开）。
-    /// 仅联机模式 + 成员侧生效，单机零感知。
-    /// </summary>
-    [ObservableProperty]
-    private bool _enableLaggingCatchUp = false;
-
-    /// <summary>
-    /// 联机调试：落后追赶触发阈值（落后多少段才触发逐段跳进），默认 1，下限 1。
-    /// 真段级语义：落后 ≥ N 段触发（数据源 = CurrentPlayerList 各玩家段级 CurrentProgress）。
-    /// </summary>
-    [ObservableProperty]
     private int _lagSegmentThreshold = 1;
+
+    /// <summary>联机自动追赶的触发段数，由房主同步给成员，范围 1 至 3，默认 1。</summary>
+    public int LagSegmentThreshold
+    {
+        get => _lagSegmentThreshold;
+        set => SetProperty(ref _lagSegmentThreshold, Math.Clamp(value, 1, 3));
+    }
 
     /// <summary>
     /// 联机锄地守护模式（房主设置，同步成员）。默认 true。

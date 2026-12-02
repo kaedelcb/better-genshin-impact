@@ -38,7 +38,10 @@ internal class AutoFightHandler : IActionHandler
     internal static async Task<bool> RunFightAsync(CooperativeFightScope? fight, CancellationToken routeCt,
         Func<CancellationToken, Task> startFight)
     {
-        var fightCt = fight?.Token ?? routeCt;
+        // 节点可能另带拾取达标令牌；新增的战斗作用域不能屏蔽调用方的取消。
+        using var linked = fight != null && routeCt.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(fight.Token, routeCt) : null;
+        var fightCt = linked?.Token ?? fight?.Token ?? routeCt;
         try
         {
             fightCt.ThrowIfCancellationRequested();
@@ -46,12 +49,26 @@ internal class AutoFightHandler : IActionHandler
             fightCt.ThrowIfCancellationRequested();
             return false;
         }
-        catch (Exception ex) when (ex is OperationCanceledException or NormalEndException
-            && fight?.IsInterrupted == true && fightCt.IsCancellationRequested && !routeCt.IsCancellationRequested)
+        catch (Exception ex) when (fight?.IsInterrupted == true && fightCt.IsCancellationRequested
+            && !routeCt.IsCancellationRequested && IsFightCancellation(ex))
         {
-            // TaskControl.Delay 可能用 NormalEndException 表达同一个战斗取消令牌。
+            // EQ 策略中也有同步等待；只吸收纯取消，不掩盖真实战斗异常。
             return true;
         }
+        catch (OperationCanceledException ex) when (linked != null && ex.CancellationToken == fightCt && routeCt.IsCancellationRequested)
+        {
+            routeCt.ThrowIfCancellationRequested(); // 保留调用方的节点/停止令牌身份
+            throw;
+        }
+    }
+
+    private static bool IsFightCancellation(Exception ex)
+    {
+        if (ex is OperationCanceledException or NormalEndException) return true;
+        if (ex is not AggregateException aggregate || aggregate.InnerExceptions.Count == 0) return false;
+        foreach (var inner in aggregate.InnerExceptions)
+            if (!IsFightCancellation(inner)) return false;
+        return true;
     }
     
     private readonly PathingConditionConfig  _pathingConfig = TaskContext.Instance().Config.PathingConditionConfig;

@@ -65,6 +65,7 @@ public partial class PathExecutor
 
     /// <summary>联机模式：请求跳过当前路线（传递给 ProcessRoutesByGroup，需求 1）</summary>
     public volatile bool SkipRouteRequested;
+    internal int? InterruptedFightTargetRoute { get; private set; }
 
     /// <summary>联机模式：请求跳过当前战斗（hoeing-route-retry-round-end-refactor spec §Fix Implementation 2b）。
     /// 仅在 retry-route 且本段第一次复苏时由 RouteExecutionEngine 写入，供 AutoFightTask 判断。 </summary>
@@ -349,6 +350,8 @@ public partial class PathExecutor
 
         /// <summary>本次集体跳段的唯一标识（collective-skip-applied-ack）。空串=旧服务端无 skipId。</summary>
         public string SkipId { get; }
+
+        public bool InterruptedFightHandoff { get; init; }
 
         public CollectiveSkipRetryException(string message, long targetProgress, string skipId)
             : base(message)
@@ -643,6 +646,14 @@ public partial class PathExecutor
             return;
         }
 
+        // 已中断的旧战斗不再绕去神像；目标路线自行传送，到达后才确认。
+        // 真实复苏仍由战后优先级更高的 RecoverFightRevivalAsync 处理。
+        if (coordinator.DeferFightSkipReceipt(request.SkipId))
+        {
+            token.ThrowIfCancellationRequested();
+            throw new CollectiveSkipRetryException("[联机] 战斗中断，直接追赶目标路线", request.TargetProgress, request.SkipId)
+                { InterruptedFightHandoff = true };
+        }
         await prepareSkip(request);
         token.ThrowIfCancellationRequested();
         throw new CollectiveSkipRetryException("[联机] 集体大部队请求跳段",
@@ -1191,6 +1202,8 @@ public partial class PathExecutor
                             // 正常同步点：按配置决定是否等待
                             if (MultiplayerCoordinator != null)
                             {
+                                if (CooperativeContext?.IsReplay != true && string.IsNullOrEmpty(RerunSyncIdSuffix))
+                                    await MultiplayerCoordinator.ConfirmFightSkipArrivalAsync(ComputeProgress(CurWaypoints.Item1, CurWaypoint.Item1), ct);
                                 // 异常恢复后，在同步点等待前上报 Normal（恢复参与全员判定）
                                 if (_needReportNormalBeforeSync)
                                 {
@@ -1367,6 +1380,9 @@ public partial class PathExecutor
                             }
 
                             await CheckMultiplayerBoundaryAsync();
+                            if (MultiplayerCoordinator != null && CooperativeContext?.IsReplay != true && string.IsNullOrEmpty(RerunSyncIdSuffix)
+                                && IsTargetPoint(waypoint))
+                                await MultiplayerCoordinator.ConfirmFightSkipArrivalAsync(ComputeProgress(CurWaypoints.Item1, CurWaypoint.Item1), ct);
                             // 补捡途中达标也让导航正常收尾；此时还没发送补捡动作的按键。
                             if (pickupWindow.FinishDeparture(waypointIndex) is { } departureResume
                                 && CanUseWaypointPickup(waypoints[waypointIndex - 1]))
@@ -1503,40 +1519,38 @@ public partial class PathExecutor
                                     // 联机模式：战斗节点上报 Fighting 状态（需求 4）
                                     if (waypoint.Action == ActionEnum.Fight.Code && MultiplayerCoordinator != null)
                                     {
-                                        CooperativeFightScope? fightScope = null;
-                                        if (CooperativeContext != null)
-                                        {
-                                            var fightPointId = CooperativeContext.GetFightPointId(CurWaypoints.Item1, CurWaypoint.Item1)
-                                                ?? CooperativeContext.BuildFightKey(CurWaypoints.Item1, CurWaypoint.Item1);
-                                            fightScope = new CooperativeFightScope(fightPointId,
-                                                () => CooperativeContext.ShouldSkipFight(fightPointId), ct);
-                                            _activeCooperativeFightKey = CooperativeContext.BuildFightKey(CurWaypoints.Item1, CurWaypoint.Item1);
-                                            ActiveCooperativeFight = fightScope;
-                                        }
-                                        await MultiplayerCoordinator.ReportFightingStatusAsync(true, ct);
+                                        var context = CooperativeContext;
+                                        var coordinator = MultiplayerCoordinator;
+                                        var fightProgress = ComputeProgress(CurWaypoints.Item1, CurWaypoint.Item1);
+                                        var fightPointId = context?.GetFightPointId(CurWaypoints.Item1, CurWaypoint.Item1)
+                                            ?? context?.BuildFightKey(CurWaypoints.Item1, CurWaypoint.Item1) ?? "";
+                                        var replayFight = context?.IsReplay == true || !string.IsNullOrEmpty(RerunSyncIdSuffix);
+                                        var fightScope = new CooperativeFightScope(fightPointId,
+                                            () => context?.ShouldSkipFight(fightPointId) == true
+                                                || coordinator.ShouldInterruptFightForSkip(fightProgress, replayFight), ct, cooperativeCleanup: context != null);
+                                        _activeCooperativeFightKey = context?.BuildFightKey(CurWaypoints.Item1, CurWaypoint.Item1);
+                                        ActiveCooperativeFight = fightScope;
                                         try
                                         {
+                                            await coordinator.ReportFightingStatusAsync(true, ct);
                                             await RunMultiplayerActionAsync(MultiplayerCoordinator, CooperativeContext?.IsReplay == true,
                                                 RunAfterWaypointAction, ct);
-                                            cooperativeFightInterrupted = fightScope?.CheckStop() == true;
-                                            if (fightScope != null && !cooperativeFightInterrupted && _multiplayerRevivalDetected == 0 && !ct.IsCancellationRequested)
-                                                CooperativeContext?.CompleteFight(fightScope.PointId);
+                                            cooperativeFightInterrupted = fightScope.CheckStop();
+                                            if (!cooperativeFightInterrupted && _multiplayerRevivalDetected == 0 && !ct.IsCancellationRequested)
+                                                context?.CompleteFight(fightScope.PointId);
                                         }
-                                        catch (OperationCanceledException) when (!ct.IsCancellationRequested && fightScope?.IsInterrupted == true)
+                                        catch (OperationCanceledException) when (!ct.IsCancellationRequested && fightScope.IsInterrupted)
                                         {
                                             cooperativeFightInterrupted = true;
                                         }
                                         finally
                                         {
-                                            if (fightScope != null)
-                                            {
-                                                cooperativeFightInterrupted |= fightScope.IsInterrupted;
-                                                if (cooperativeFightInterrupted) CooperativeContext?.MarkIncomplete("Fight interrupted: " + fightScope.PointId);
-                                                await fightScope.StopMonitoringAsync();
-                                                fightScope.Dispose();
-                                                ActiveCooperativeFight = null;
-                                                _activeCooperativeFightKey = null;
-                                            }
+                                            await fightScope.StopMonitoringAsync();
+                                            cooperativeFightInterrupted |= fightScope.IsInterrupted;
+                                            if (cooperativeFightInterrupted) context?.MarkIncomplete("Fight interrupted: " + fightScope.PointId);
+                                            ActiveCooperativeFight = null;
+                                            _activeCooperativeFightKey = null;
+                                            fightScope.Dispose();
                                             // 无论战斗正常结束还是超时（AutoFightTask 内部处理），都清除 Fighting 状态
                                             if (!ct.IsCancellationRequested)
                                                 await MultiplayerCoordinator.ReportFightingStatusAsync(false, ct);
@@ -2133,6 +2147,18 @@ public partial class PathExecutor
                             break;
                         }
 
+                        ct.ThrowIfCancellationRequested();
+                        if (collectiveSkip.InterruptedFightHandoff)
+                        {
+                            // 目标是服务端给出的路线起点，可能不在下一条。交给拥有路线表的外层选择，
+                            // 不把旧路线写成完成，也不在选中/传送前回报已到达。
+                            SkipRouteRequested = true;
+                            InterruptedFightTargetRoute = checked((int)(collectiveSkip.TargetProgress / 1_000_000));
+                            SkipRouteReason = "集体跳段：中断旧战斗，前往目标路线";
+                            Logger.LogWarning("[联机][集体跳段] 中断战斗，转交目标路线：skipId={Id}, target={Target}", collectiveSkip.SkipId, collectiveSkip.TargetProgress);
+                            break;
+                        }
+
                         // 回报值取"本机实际要去的下一段起点"（与服务端 target 同编码），
                         // 计算失败则回退为服务端 target——回报不能因为计算问题而中断跳段。
                         long collectiveAppliedProgress = collectiveSkip.TargetProgress;
@@ -2155,6 +2181,7 @@ public partial class PathExecutor
                             "[联机][集体跳段] 置 SkipToNextSegment：skipId={SkipId}, 服务端target={Target}, 本机下一段进度={Progress}, 原因: {Msg}",
                             collectiveSkip.SkipId, collectiveSkip.TargetProgress, collectiveAppliedProgress, retryException.Message);
 
+                        ct.ThrowIfCancellationRequested();
                         if (MultiplayerCoordinator != null)
                         {
                             try
@@ -2403,6 +2430,13 @@ public partial class PathExecutor
         {
             _fightRevivalPoint = null;
             CurrentActiveInstance = previousInstance;
+            // 取消或跳出战斗会绕过节点末尾，停止残留采样但不把它算作战斗经验。
+            if (_expCapDetector is { } detector)
+            {
+                _expCapDetector = null;
+                try { await detector.StopAsync(); }
+                finally { detector.Dispose(); }
+            }
         }
     }
 
@@ -4727,6 +4761,7 @@ public partial class PathExecutor
             //统计结束战斗的次数
             if (waypoint.Action == ActionEnum.Fight.Code)
             {
+                if (ActiveCooperativeFight?.CheckStop() == true) return pickupResumeIndex;
                 SuccessFight++;
             }
 

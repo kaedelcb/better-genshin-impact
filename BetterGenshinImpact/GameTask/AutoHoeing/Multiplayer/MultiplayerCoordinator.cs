@@ -365,6 +365,7 @@ public class MultiplayerCoordinator : IAsyncDisposable
             };
             _pendingCollectiveSkip = null;
             _activeCollectiveSkip = request;
+            _awaitFightSkipBoundary = false;
             if (request.HasSkipId) _handledCollectiveSkipIds.TryAdd(request.SkipId, 0);
         }
 
@@ -434,6 +435,52 @@ public class MultiplayerCoordinator : IAsyncDisposable
     /// </summary>
     public bool IsRouteAnchorActive
         => _config.EnableRouteAnchor && _client.SupportsRouteAnchor;
+
+    // 只标记真正打断过战斗的请求。读信号不消费命令，战斗清理完后仍走原消费入口。
+    private CollectiveSkipRequest? _interruptedFightSkip;
+    private bool _awaitFightSkipBoundary;
+
+    internal int ExecutableRouteCount { get; set; }
+
+    internal bool ShouldInterruptFightForSkip(long progress, bool replay)
+    {
+        if (replay || progress < 0 || _disposed || IsExitTriggered || IsAbortRequested || IsRouteAnchorActive) return false;
+        var epoch = _client.CurrentRoomEpoch;
+        lock (_collectiveSkipLock)
+        {
+            if (epoch == null || _pendingCollectiveSkip is not { HasSkipId: true } request
+                || request.FightRoomEpoch != epoch || request.TargetProgress <= progress
+                || request.TargetProgress % 1_000_000 != 0 || request.TargetProgress / 1_000_000 >= ExecutableRouteCount)
+                return false;
+            _interruptedFightSkip = request;
+            return true;
+        }
+    }
+
+    internal bool DeferFightSkipReceipt(string skipId)
+    {
+        lock (_collectiveSkipLock)
+        {
+            if (_activeCollectiveSkip == null || _activeCollectiveSkip != _interruptedFightSkip || _activeCollectiveSkip.SkipId != skipId)
+                return false;
+            _awaitFightSkipBoundary = true;
+            return true;
+        }
+    }
+
+    internal Task ConfirmFightSkipArrivalAsync(long actualProgress, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var epoch = _client.CurrentRoomEpoch;
+        lock (_collectiveSkipLock)
+        {
+            if (!_awaitFightSkipBoundary || _activeCollectiveSkip is not { } active || active != _interruptedFightSkip
+                || epoch == null || active.FightRoomEpoch != epoch || _disposed || IsExitTriggered || IsAbortRequested
+                || actualProgress < active.TargetProgress || _reportedCollectiveSkipIds.ContainsKey(active.SkipId))
+                return Task.CompletedTask;
+        }
+        return ReportCollectiveSkipAppliedAsync(true, actualProgress, "fight-skip-arrived");
+    }
 
     /// <summary>当前是否有进行中的集体跳段（仅诊断/测试用）。</summary>
     public bool HasActiveCollectiveSkip
@@ -610,6 +657,8 @@ public class MultiplayerCoordinator : IAsyncDisposable
         {
             _pendingCollectiveSkip = null;
             _activeCollectiveSkip = null;
+            _interruptedFightSkip = null;
+            _awaitFightSkipBoundary = false;
         }
         _reportedCollectiveSkipIds.Clear();
         _handledCollectiveSkipIds.Clear();
@@ -800,7 +849,6 @@ public class MultiplayerCoordinator : IAsyncDisposable
     public bool TryGetLaggingCatchUpDecision(long mySegProgress)
     {
         if (!EffectiveConfig.MultiplayerEnabled) return false;
-        if (!EffectiveConfig.EnableLaggingCatchUp) return false;
         // D2 行为变更（hoeing-lagging-catchup-host-synced-setting spec）：移除 !_client.IsHost 守卫，房主也参与落后追赶判定。
         // 房主自调用时 myUid 跳过自己 → hostSeg=null → ResolveSquadSegmentProgress fallback 到 peerSegs（在线成员）最大值；
         // 房间仅房主一人时 peerSegs 空 → squadSeg=Unavailable(-1) → ShouldCatchUp 返回 false（房主独自不追）。

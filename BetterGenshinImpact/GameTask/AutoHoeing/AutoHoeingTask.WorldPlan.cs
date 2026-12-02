@@ -51,9 +51,7 @@ public partial class AutoHoeingTask
         // === 共享战斗配额结束同步同步（multiplayer-shared-fight-end-quorum-sync spec）===
         _config.SharedFightEndQuorumEnabled = hostConfig.SharedFightEndQuorumEnabled;
         _config.SharedFightEndQuorumRatio = SharedFightEndQuorumDecisions.ClampRatio(hostConfig.SharedFightEndQuorumRatio);
-        // === 落后追赶同步（hoeing-lagging-catchup-host-synced-setting spec，成员回填房主下发值）===
-        _config.EnableLaggingCatchUp = hostConfig.EnableLaggingCatchUp;
-        _config.LagSegmentThreshold = Math.Clamp(hostConfig.LagSegmentThreshold, 1, 3);
+        _config.LagSegmentThreshold = hostConfig.LagSegmentThreshold;
         // === 基于经验判断停止锄地同步（multiplayer-hoeing-exp-cap-stop，成员回填房主下发值）===
         _config.EnableExpCapStop = hostConfig.EnableExpCapStop;
         _config.ExpCapDetectAllExp = hostConfig.ExpCapDetectAllExp;

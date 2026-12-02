@@ -616,10 +616,6 @@ public partial class AutoHoeingTask : ISoloTask
             _config.SharedFightEndQuorumEnabled = false;
             _config.SharedFightEndQuorumRatio = 0.5;
 
-            // === 落后追赶重置（hoeing-lagging-catchup-host-synced-setting spec，对称房主下发字段）===
-            _config.EnableLaggingCatchUp = false;
-            _config.LagSegmentThreshold = 1;
-
             // === 基于经验判断停止锄地重置（multiplayer-hoeing-exp-cap-stop）===
             _config.EnableExpCapStop = false;
             _config.ExpCapDetectAllExp = false;
@@ -1272,9 +1268,7 @@ public partial class AutoHoeingTask : ISoloTask
                     // === 共享战斗配额结束同步上传（multiplayer-shared-fight-end-quorum-sync spec）===
                     SharedFightEndQuorumEnabled = _config.SharedFightEndQuorumEnabled,
                     SharedFightEndQuorumRatio = _config.SharedFightEndQuorumRatio,
-                    // === 落后追赶上传（hoeing-lagging-catchup-host-synced-setting spec）===
-                    EnableLaggingCatchUp = _config.EnableLaggingCatchUp,
-                    LagSegmentThreshold = Math.Clamp(_config.LagSegmentThreshold, 1, 3),
+                    LagSegmentThreshold = _config.LagSegmentThreshold,
                     // === 基于经验判断停止锄地上传（multiplayer-hoeing-exp-cap-stop）===
                     EnableExpCapStop = _config.EnableExpCapStop,
                     ExpCapDetectAllExp = _config.ExpCapDetectAllExp,
@@ -1312,7 +1306,7 @@ public partial class AutoHoeingTask : ISoloTask
                     {
                         await client.SetRoomConfigAsync(roomConfig, _ct);
                         uploadSuccess = true;
-                        _logger.LogInformation("[联机] 房主配置已上传到服务器（第{N}次尝试）", retry);
+                        _logger.LogInformation("[联机] 房主配置已上传到服务器（第{N}次尝试），落后追赶阈值为 {Threshold} 段", retry, roomConfig.LagSegmentThreshold);
                         break;
                     }
                     catch (Exception ex)
@@ -1382,8 +1376,6 @@ public partial class AutoHoeingTask : ISoloTask
                 _config.FastSyncPointEnabled, _config.FastSyncPathingDistance, _config.FastSyncTeleportLoadingDelayMs);
             _logger.LogInformation("[联机] 共享战斗配额结束同步：启用={E}, 配额比例={R:F2}",
                 _config.SharedFightEndQuorumEnabled, _config.SharedFightEndQuorumRatio);
-            _logger.LogInformation("[联机] 落后追赶：启用={E}, 触发阈值={T}段（房主同步，房主与成员都参与）",
-                _config.EnableLaggingCatchUp, _config.LagSegmentThreshold);
             _logger.LogInformation("[联机] 基于经验判断停止锄地：启用={E}，检测模式={M}（房主同步，全员连续2场无经验后统一结束）",
                 _config.EnableExpCapStop, _config.ExpCapDetectAllExp ? "所有经验" : "仅精英经验");
             _logger.LogInformation("[联机] =====================================");
@@ -1777,9 +1769,9 @@ public partial class AutoHoeingTask : ISoloTask
                         }
 
                         _logger.LogInformation(
-                            "[联机] 已同步房主配置：最小距离={Dist}，快速同步点抢报启用={FastEn}，路径距离阈值={FastDist:F1}米，传送延迟={FastDelay}ms",
+                            "[联机] 已同步房主配置：最小距离={Dist}，快速同步点抢报启用={FastEn}，路径距离阈值={FastDist:F1}米，传送延迟={FastDelay}ms，落后追赶阈值={Lag}段",
                             hostConfig.SyncPointMinDistance,
-                            _config.FastSyncPointEnabled, _config.FastSyncPathingDistance, _config.FastSyncTeleportLoadingDelayMs);
+                            _config.FastSyncPointEnabled, _config.FastSyncPathingDistance, _config.FastSyncTeleportLoadingDelayMs, _config.LagSegmentThreshold);
                     }
                     else
                     {
@@ -2928,9 +2920,7 @@ public partial class AutoHoeingTask : ISoloTask
                     // === 共享战斗配额结束同步同步（multiplayer-shared-fight-end-quorum-sync spec，多世界轮换块）===
                     _config.SharedFightEndQuorumEnabled = hostConfig.SharedFightEndQuorumEnabled;
                     _config.SharedFightEndQuorumRatio = Multiplayer.SharedFightEndQuorumDecisions.ClampRatio(hostConfig.SharedFightEndQuorumRatio);
-                    // === 落后追赶同步（hoeing-lagging-catchup-host-synced-setting spec，多世界轮换块）===
-                    _config.EnableLaggingCatchUp = hostConfig.EnableLaggingCatchUp;
-                    _config.LagSegmentThreshold = Math.Clamp(hostConfig.LagSegmentThreshold, 1, 3);
+                    _config.LagSegmentThreshold = hostConfig.LagSegmentThreshold;
                     // === 守护模式同步（hoeing-multiplayer-guard-auto-restart，多世界轮换块，成员回填房主下发值）===
                     _config.HoeingGuardMode = hostConfig.HoeingGuardMode;
                     _config.GuardUnexecutedRouteThreshold = Multiplayer.HoeingGuardDecisions.ClampThreshold(hostConfig.GuardUnexecutedRouteThreshold);
@@ -2947,9 +2937,9 @@ public partial class AutoHoeingTask : ISoloTask
                     PathingConditionConfig.MultiplayerUseFixedFightStrategyOverride = _config.MultiplayerUseFixedFightStrategy;
 
                     _logger.LogInformation(
-                        "[多世界] 第 {Round} 轮成员已同步房主配置：最小距离={Dist}，快速同步点抢报启用={FastEn}，路径距离阈值={FastDist:F1}米，传送延迟={FastDelay}ms",
+                        "[多世界] 第 {Round} 轮成员已同步房主配置：最小距离={Dist}，快速同步点抢报启用={FastEn}，路径距离阈值={FastDist:F1}米，传送延迟={FastDelay}ms，落后追赶阈值={Lag}段",
                         round + 1, hostConfig.SyncPointMinDistance,
-                        _config.FastSyncPointEnabled, _config.FastSyncPathingDistance, _config.FastSyncTeleportLoadingDelayMs);
+                        _config.FastSyncPointEnabled, _config.FastSyncPathingDistance, _config.FastSyncTeleportLoadingDelayMs, _config.LagSegmentThreshold);
                 }
                 else
                 {
@@ -4061,6 +4051,7 @@ public partial class AutoHoeingTask : ISoloTask
         // 现有 `count = target - startIndex; continue;` 只是改标签的假跳转（见方案附录 A.3），
         // 无法真正切换枚举目标；索引循环是后续接真跳转的必要前提。
         // 注意：本轮只做等价改造，尚未接入跳转；count / currentRouteIndex 记账保持原样。
+        if (_multiplayerCoordinator != null) _multiplayerCoordinator.ExecutableRouteCount = groupRoutes.Count;
         for (int routeIndex = startIndex; routeIndex < groupRoutes.Count; routeIndex++)
         {
             var route = groupRoutes[routeIndex];
@@ -4346,6 +4337,19 @@ public partial class AutoHoeingTask : ISoloTask
                     // 联机模式：检测路线跳过（需求 1）
                     if (execResult.SkipRouteRequested && _multiplayerCoordinator != null && _coordinatorClientRef != null)
                     {
+                        if (execResult.InterruptedFightTargetRoute is int target)
+                        {
+                            _ct.ThrowIfCancellationRequested();
+                            if (target <= routeIndex || target >= groupRoutes.Count)
+                                throw new MultiplayerSessionFailedException($"战斗跳段目标已不在当前路线表内：{target}");
+                            // 一次命令可能跨数条路线。实际移动循环索引，不写 CD，
+                            // 不把中间路线逐一当成异常消耗熔断额度；目标仍走正常的传送同步。
+                            skippedCount += target - routeIndex;
+                            remainingEstimatedTime -= groupRoutes.Skip(routeIndex + 1).Take(target - routeIndex - 1).Sum(r => r.AdjustedTime);
+                            count = target - startIndex;
+                            routeIndex = target - 1;
+                            continue;
+                        }
                         var roundEndRerunRequested = execResult.RoundEndRerunRequested;
                         if (roundEndRerunRequested)
                         {
@@ -5586,8 +5590,6 @@ public partial class AutoHoeingTask : ISoloTask
             _config.KazuhaReturnAbnormalCoordThreshold = Get("kazuhaReturnAbnormalCoordThreshold", _config.KazuhaReturnAbnormalCoordThreshold);
             _config.KazuhaReturnReseedRetryCount = Get("kazuhaReturnReseedRetryCount", _config.KazuhaReturnReseedRetryCount);
             _config.KazuhaReturnPreDistanceZeroRetryTimeoutMs = Get("kazuhaReturnPreDistanceZeroRetryTimeoutMs", _config.KazuhaReturnPreDistanceZeroRetryTimeoutMs);
-            // hoeing-multiplayer-lagging-member-catchup：落后追赶调试参数回读（纯本地，配置组场景必须经此 override 才能传到运行时 EffectiveConfig）
-            _config.EnableLaggingCatchUp = Get("enableLaggingCatchUp", _config.EnableLaggingCatchUp);
             _config.LagSegmentThreshold = Get("lagSegmentThreshold", _config.LagSegmentThreshold);
             // hoeing-multiplayer-solo-debug-mode：单人调试模式回读（纯本地，配置组场景必须经此 override 才能传到运行时 EffectiveConfig）
             _config.SoloDebugMode = Get("soloDebugMode", _config.SoloDebugMode);
@@ -5659,9 +5661,6 @@ public partial class AutoHoeingTask : ISoloTask
             // === 共享战斗配额结束同步（单机重置为默认值）===
             _config.SharedFightEndQuorumEnabled = false;
             _config.SharedFightEndQuorumRatio = 0.5;
-            // === 落后追赶（单机重置为默认值，hoeing-lagging-catchup-host-synced-setting spec）===
-            _config.EnableLaggingCatchUp = false;
-            _config.LagSegmentThreshold = 1;
             // === 基于经验判断停止锄地（单机重置为默认值，multiplayer-hoeing-exp-cap-stop）===
             _config.EnableExpCapStop = false;
             _config.ExpCapDetectAllExp = false;
@@ -5883,8 +5882,7 @@ public partial class AutoHoeingTask : ISoloTask
             new() { Name = "sharedFightEndQuorumEnabled", Label = "启用共享战斗配额结束同步（房主设置，同步成员）\n开启后联机共享战斗中本地判定结束改为投票，参与者中 done 数 ≥ ⌈人数×比例⌉ 时全队一起结束，避免无仇恨玩家提前离队", Type = "bool", DefaultValue = config.SharedFightEndQuorumEnabled },
             new() { Name = "sharedFightEndQuorumRatio", Label = "配额比例（0-1，默认 0.5 过半）\n达成条件 doneCount ≥ ⌈participants × ratio⌉", Type = "number", DefaultValue = config.SharedFightEndQuorumRatio },
 
-            // ===== 落后成员逐段追赶（hoeing-lagging-catchup-host-synced-setting spec, host-controlled）=====
-            new() { Name = "enableLaggingCatchUp", Label = "启用落后成员逐段追赶（房主设置，同步成员）\n开启后段级落后大部队达阈值的玩家逐段快速跳进对齐，房主与成员都参与追赶", Type = "bool", DefaultValue = config.EnableLaggingCatchUp },
+            // ===== 联机落后追赶（房主设置，同步成员）=====
             new() { Name = "lagSegmentThreshold", Label = "落后触发阈值（落后多少段触发，范围 1-3，默认 1）", Type = "number", DefaultValue = config.LagSegmentThreshold },
 
             // ===== 第七部分：多世界连续锄地配置 =====

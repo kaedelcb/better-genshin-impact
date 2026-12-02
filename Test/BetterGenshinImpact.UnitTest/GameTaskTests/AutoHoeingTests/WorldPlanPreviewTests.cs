@@ -299,6 +299,29 @@ public sealed class WorldPlanPreviewTests : IDisposable
         Assert.False(settings.ContainsKey("multiWorldResumeEnabled"));
     }
 
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(99, 3)]
+    [InlineData(0, 1)]
+    public void LaggingCatchUp_LegacySwitchCannotOverrideHostThreshold(int input, int expected)
+    {
+        var settings = new Dictionary<string, object?> { ["multiplayerEnabled"] = true,
+            ["enableLaggingCatchUp"] = false, ["lagSegmentThreshold"] = input };
+        var task = new AutoHoeingTask(settings: settings);
+        var config = JsonSerializer.Deserialize<AutoHoeingConfig>("""{"EnableLaggingCatchUp":false}""")!;
+        SetField(task, "_config", config);
+        Invoke(task, "ApplySettingsOverride");
+        Assert.Equal(expected, config.LagSegmentThreshold);
+        var vm = new BetterGenshinImpact.ViewModel.Pages.View.MultiplayerHoeingSettingsViewModel(settings, config, new[] { "1" }, "1");
+        vm.WriteMultiplayerSettings(settings);
+        Assert.False(settings.ContainsKey("enableLaggingCatchUp"));
+        Assert.Equal(expected, settings["lagSegmentThreshold"]);
+        var wire = JsonSerializer.Deserialize<BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer.Models.RoomConfig>(
+            $$"""{"EnableLaggingCatchUp":false,"LagSegmentThreshold":{{input}}}""")!;
+        Assert.True(wire.EnableLaggingCatchUp);
+        Assert.Equal(expected, wire.LagSegmentThreshold);
+    }
+
     private (bool Known, int Count) Preview()
         => ((bool Known, int Count))Invoke(_task, "PreviewOwnWorld")!;
 

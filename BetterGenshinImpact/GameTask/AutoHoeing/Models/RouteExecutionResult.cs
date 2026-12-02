@@ -19,6 +19,7 @@ public class RouteExecutionResult
     /// 联机模式：路线因异常被跳过（不记录 CD）
     /// </summary>
     public bool SkipRouteRequested { get; set; }
+    public int? InterruptedFightTargetRoute { get; set; }
 
     /// <summary>
     /// 本线路已产生当前轮末重跑标记。该标记与 SkipRouteRequested 分离：

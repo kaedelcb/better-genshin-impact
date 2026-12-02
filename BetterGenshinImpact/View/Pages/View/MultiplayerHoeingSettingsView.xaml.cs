@@ -146,6 +146,7 @@ public partial class MultiplayerHoeingSettingsView : UserControl
         var soloPanel = new System.Windows.Controls.StackPanel();
         foreach (var setting in _settingItems)
         {
+            if (setting.Name == "lagSegmentThreshold") continue; // 房主的追赶卡片已单独绑定。
             soloPanel.Children.Add(new TextBlock { Text = setting.Label, Margin = new Thickness(0, 8, 0, 2), FontSize = 13 });
             object? currentValue = _settings.TryGetValue(setting.Name, out var ov) ? ov : setting.DefaultValue;
             if (setting.Type == "select" && setting.Options != null)
@@ -1403,8 +1404,8 @@ public partial class MultiplayerHoeingSettingsView : UserControl
             "syncPointMinDistance", "startRouteIndex", "enableKazuhaSync", "multiplayerUseFixedFightStrategy",
             "kazuhaSyncWaitSeconds", "kazuhaSyncTimeoutSeconds", "kazuhaWaitSkillCdSeconds",
             "fightTimeoutSeconds",
-            // === 落后追赶调试参数（单机模式清除，hoeing-multiplayer-lagging-member-catchup）===
-            "enableLaggingCatchUp", "lagSegmentThreshold",
+            // 单机不使用联机追赶阈值，保留原值供切回联机使用，仅清理旧开关。
+            "enableLaggingCatchUp",
             // 续开重跑已固定启用，仅清理历史配置残留。
             "multiWorldResumeEnabled",
             // === 单人调试模式开关（单机模式清除，hoeing-multiplayer-solo-debug-mode）===
