@@ -104,7 +104,7 @@ public partial class AssistantRoomProfilesWindow : Window
         var localKnown = _profiles.Count(p => p.Id == _localId()) == 1 && !string.IsNullOrEmpty(_localId());
         EditorTitle.Text = room is null ? "添加房间" : local ? "本机房间" : active ? "当前房间" : "编辑房间";
         EditorHint.Text = room is null ? "填写完整成员 UID 可自动填入旧房间号。新建房间由服务器分配号码。"
-            : local ? "本机房间不可删除。房间凭据和成员可在设置页面中的「本机设置」中修改。"
+            : local ? "本机房间不可删除。服务器地址、房间凭据和成员可在设置页面中的「本机设置」中修改。"
             : active ? "当前房间不可删除，可在这里修改名称、备注或调整人数。"
             : room.NeedsRoomPassword ? "需填写密码。请使用本机玩家的正常入房密码和成员 UID（包含本机玩家），保存后才能连接。"
             : !localKnown ? "本机设置的房间无法确认，暂不能移除档案。"

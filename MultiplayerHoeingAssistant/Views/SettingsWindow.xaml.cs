@@ -12,6 +12,7 @@ public partial class SettingsWindow : Window
     private readonly AssistConfig _sourceConfig;
     private readonly string? _editedRoomId;
     private readonly string? _editedRoomCode;
+    private readonly string _originalServerUrl;
     private AssistConfig? _savedConfig;
     private Func<AssistConfig, string?>? _validateSavedConfig;
 
@@ -37,12 +38,12 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         Title = GetVersionedTitle("设置");
 
-        ServerUrlBox.Text = config.GetRoomServerUrl(room);
+        _originalServerUrl = config.GetRoomServerUrl(room);
+        ServerUrlBox.Text = _originalServerUrl;
         if (room is not null)
         {
             ServerUrlLabel.Text = "本机房间的服务器地址";
-            ServerUrlBox.IsReadOnly = true;
-            ServerUrlHint.Text = "每个房间可单独设置地址。请在「管理房间」中添加或编辑房间档案。";
+            ServerUrlHint.Text = "保存后，「管理房间」中的本机房间将使用此地址。";
         }
         PlayerNameBox.Text = config.PlayerName ?? "";
         PlayerUidBox.Text = config.PlayerUid ?? "";
@@ -93,13 +94,21 @@ public partial class SettingsWindow : Window
     private AssistConfig? BuildConfig()
     {
         var room = _sourceConfig.LocalRoomProfile;
-        if (room?.Id != _editedRoomId || room?.RoomCode != _editedRoomCode)
+        if (room?.Id != _editedRoomId || room?.RoomCode != _editedRoomCode
+            || !RoomServerAddress.Same(_sourceConfig.GetRoomServerUrl(room), _originalServerUrl))
         {
             ErrorText.Text = "本机房间已变化，请关闭后重新打开设置。";
             return null;
         }
 
-        var serverUrl = ServerUrlBox.Text.Trim().TrimEnd('/');
+        var serverUrl = ServerUrlBox.Text.Trim();
+        if (room is not null && serverUrl != _originalServerUrl.Trim()
+            && !RoomServerAddress.TryNormalize(serverUrl, out serverUrl))
+        {
+            ErrorText.Text = "请输入有效的 HTTP 或 HTTPS 服务器地址，不能包含账号、查询参数或片段。";
+            return null;
+        }
+        serverUrl = serverUrl.TrimEnd('/');
         var playerName = PlayerNameBox.Text.Trim();
         var playerUid = PlayerUidBox.Text.Trim();
         var editingOnlineSetup = !_sourceConfig.StandaloneMode && serverUrl.Length > 0;
@@ -143,22 +152,26 @@ public partial class SettingsWindow : Window
             ErrorText.Text = "修改成员时请填写有效 UID，并包含本机玩家 UID。";
             return null;
         }
-        if (membersChanged && !RoomBookTransfer.UsesExactRoomCode(editedRoom))
+        var serverChanged = !RoomServerAddress.Same(result.GetRoomServerUrl(editedRoom), serverUrl);
+        var recalculateCode = membersChanged && !RoomBookTransfer.UsesExactRoomCode(editedRoom);
+        var code = recalculateCode ? AssistConfigManager.GenerateControlRoomCode(teamUids) : editedRoom.RoomCode;
+        if ((serverChanged || recalculateCode) && result.RoomProfiles.Any(p => p.Id != editedRoom.Id
+            && p.RoomCode == code && RoomServerAddress.Same(result.GetRoomServerUrl(p), serverUrl)))
         {
-            var code = AssistConfigManager.GenerateControlRoomCode(teamUids);
-            if (result.RoomProfiles.Any(p => p.Id != editedRoom.Id && p.RoomCode == code
-                && RoomServerAddress.Same(result.GetRoomServerUrl(p), result.GetRoomServerUrl(editedRoom))))
-            {
-                ErrorText.Text = "根据成员计算的房间号已被其他档案使用，请核对成员。";
-                return null;
-            }
-            if (editedRoom.RoomCode != code)
-            {
-                editedRoom.ScheduledOnlineLastFireDate = null;
-                editedRoom.ScheduledOnlineRequiresConfirmation = !string.IsNullOrEmpty(editedRoom.ScheduledOnlineTime);
-            }
-            editedRoom.RoomCode = code;
+            ErrorText.Text = "该服务器上的房间号已被其他档案使用，请核对服务器地址和房间号。";
+            return null;
         }
+        if (serverChanged || editedRoom.RoomCode != code)
+        {
+            editedRoom.ScheduledOnlineLastFireDate = null;
+            editedRoom.ScheduledOnlineRequiresConfirmation = !string.IsNullOrEmpty(editedRoom.ScheduledOnlineTime);
+        }
+        if (serverChanged)
+        {
+            result.FillLegacyRoomServerUrls();
+            editedRoom.ServerUrl = serverUrl;
+        }
+        editedRoom.RoomCode = code;
         editedRoom.Password = password;
         editedRoom.TeamUids = teamUids;
         if (!result.ObserverMode)

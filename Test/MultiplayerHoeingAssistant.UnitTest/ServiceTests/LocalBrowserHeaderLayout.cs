@@ -53,6 +53,13 @@ internal static class LocalBrowserHeaderLayout
         var window = new MainWindow(vm) { Height = 820, Width = 980, ShowActivated = false, ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
         window.Show();
+        if (args is ["--fixed-local-room"])
+        {
+            typeof(MainViewModel).GetField("_configManager", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .SetValue(vm, new AssistConfigManager());
+            AssertFixedLocalRoom(application, vm);
+            return 0;
+        }
         if (args is ["--owned-room-panel"])
         {
             AssertOwnedRoomsPanel(application, window, currentRoom, targetRoom);
@@ -590,38 +597,58 @@ internal static class LocalBrowserHeaderLayout
             vm.OpenAssistantRoomsCommand.Execute(null);
             if (failure is not null) throw failure;
 
-            AssistConfig? savedSettings = null;
-            var settings = (SettingsWindow)Activator.CreateInstance(typeof(SettingsWindow), flags, null, [config], null)!;
-            try
+            const string newServer = "https://new-home.example.test";
+            var expectedHomeCode = AssistConfigManager.GenerateControlRoomCode(["111111111", "444444444"]);
+            application.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
-                if (((PasswordBox)settings.FindName("PasswordBox")).Password != home.Password)
-                    throw new InvalidOperationException("本机设置应始终显示本机房间，而不是当前房间");
-                ((TextBox)settings.FindName("TeamUidsBox")).Text = "111111111, 444444444";
-                var saved = (AssistConfig?)typeof(SettingsWindow).GetMethod("BuildConfig", flags)!.Invoke(settings, null)
-                    ?? throw new InvalidOperationException("本机设置未能保存");
-                var expected = AssistConfigManager.GenerateControlRoomCode(["111111111", "444444444"]);
-                if (saved.LocalRoomProfile?.RoomCode != expected || saved.ActiveRoomProfileId != other.Id
-                    || saved.EffectiveRoomCode != other.RoomCode || saved.ControlRoomPassword != other.Password
-                    || saved.LocalRoomProfile?.Note != "本机房间成员" || saved.ActiveRoomProfile?.Note != "当前房间成员")
-                    throw new InvalidOperationException("本机设置修改应同步房间号，并保留各房间备注");
-                var reloaded = System.Text.Json.JsonSerializer.Deserialize<AssistConfig>(System.Text.Json.JsonSerializer.Serialize(saved))!;
-                if (reloaded.LocalRoomProfileId != home.Id || reloaded.LocalRoomProfile?.RoomCode != expected)
-                    throw new InvalidOperationException("本机房间身份与更新后的房间号必须持久化");
-                if (!new AssistConfigManager().TrySave(saved)) throw new InvalidOperationException("本机设置未能写入隔离配置");
-                savedSettings = new AssistConfigManager().Load();
-            }
-            finally { settings.Close(); }
+                var settings = application.Windows.OfType<SettingsWindow>().Single();
+                try
+                {
+                    if (((PasswordBox)settings.FindName("PasswordBox")).Password != home.Password)
+                        throw new InvalidOperationException("本机设置应始终显示本机房间");
+                    var address = (TextBox)settings.FindName("ServerUrlBox");
+                    if (address.IsReadOnly || address.Text != home.ServerUrl)
+                        throw new InvalidOperationException("本机设置应允许编辑本机房间的服务器地址");
+                    var save = (Button)settings.FindName("SaveButton");
+                    address.Text = "ftp://invalid.example.test";
+                    save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (!settings.IsVisible || string.IsNullOrEmpty(((TextBlock)settings.FindName("ErrorText")).Text))
+                        throw new InvalidOperationException("无效地址应提示错误并保留编辑窗口");
+                    address.Text = newServer + "/hub/";
+                    ((TextBox)settings.FindName("TeamUidsBox")).Text = "111111111, 444444444";
+                    save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                catch (Exception ex) { failure = ex; }
+                finally { if (settings.IsVisible) settings.Close(); }
+            }));
+            vm.RoomCode = config.EffectiveRoomCode;
+            vm.OpenRoomSettingsCommand.Execute(null);
+            if (failure is not null) throw failure;
+            var savedSettings = manager.Load();
+            if (savedSettings.LocalRoomProfileId != home.Id || savedSettings.LocalRoomProfile?.RoomCode != expectedHomeCode
+                || savedSettings.LocalRoomProfile.ServerUrl != newServer || savedSettings.ActiveRoomProfileId != other.Id
+                || savedSettings.ServerUrl != other.ServerUrl || savedSettings.EffectiveRoomCode != other.RoomCode
+                || savedSettings.ControlRoomPassword != other.Password || savedSettings.LocalRoomProfile.Note != "本机房间成员"
+                || savedSettings.ActiveRoomProfile?.Note != "当前房间成员")
+                throw new InvalidOperationException("保存后应保留房间身份和备注，并只更新本机房间的地址和成员");
             var connectedConfig = System.Text.Json.JsonSerializer.Deserialize<AssistConfig>(System.Text.Json.JsonSerializer.Serialize(config))!;
             connectedConfig.ActiveRoomProfileId = home.Id;
             connectedConfig.LocalRoomProfile!.ApplyTo(connectedConfig);
             var connectedSettings = (SettingsWindow)Activator.CreateInstance(typeof(SettingsWindow), flags, null, [connectedConfig], null)!;
             try
             {
+                ((TextBox)connectedSettings.FindName("ServerUrlBox")).Text = newServer;
+                var build = typeof(SettingsWindow).GetMethod("BuildConfig", flags)!;
+                var addressOnly = (AssistConfig?)build.Invoke(connectedSettings, null);
+                if (addressOnly?.ServerUrl != newServer || addressOnly.LocalRoomProfile?.ServerUrl != newServer
+                    || addressOnly.EffectiveRoomCode != home.RoomCode)
+                    throw new InvalidOperationException("单独改地址应同步活动连接地址，并保留原房间号");
                 ((TextBox)connectedSettings.FindName("TeamUidsBox")).Text = "111111111, 444444444";
-                var updated = (AssistConfig?)typeof(SettingsWindow).GetMethod("BuildConfig", flags)!.Invoke(connectedSettings, null)
+                var updated = (AssistConfig?)build.Invoke(connectedSettings, null)
                     ?? throw new InvalidOperationException("连接本机房间时应允许修改成员 UID");
                 var expectedCode = AssistConfigManager.GenerateControlRoomCode(["111111111", "444444444"]);
                 if (updated.EffectiveRoomCode != expectedCode || updated.LocalRoomProfile?.RoomCode != expectedCode
+                    || updated.ServerUrl != newServer || updated.LocalRoomProfile.ServerUrl != newServer
                     || !updated.TeamUids.Contains("444444444"))
                     throw new InvalidOperationException("保存本机设置后当前房间和本机档案应同步更新");
             }
@@ -634,6 +661,8 @@ internal static class LocalBrowserHeaderLayout
                 {
                     var profiles = (ListBox)dialog.FindName("ProfilesList");
                     profiles.SelectedItem = savedSettings!.LocalRoomProfile;
+                    if (((TextBox)dialog.FindName("ServerBox")).Text != newServer)
+                        throw new InvalidOperationException("重新打开房间管理后应显示本机设置保存的新服务器地址");
                     var code = ((TextBox)dialog.FindName("RoomCodeBox")).Text;
                     if (code != AssistConfigManager.GenerateControlRoomCode(["111111111", "444444444"]))
                         throw new InvalidOperationException("重新打开房间管理后应显示本机设置更新的房间号");
