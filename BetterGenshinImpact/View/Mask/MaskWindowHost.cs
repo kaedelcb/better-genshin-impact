@@ -279,7 +279,11 @@ public sealed class MaskWindowHost : IMaskWindowHost
 
                 if (bringToTop)
                 {
-                    User32.BringWindowToTop(handle);
+                    // HWND_TOP (= 0) 保留原置顶语义，只调整 Z 顺序，不激活遮罩或其父窗口。
+                    var flags = User32.SetWindowPosFlags.SWP_NOMOVE | User32.SetWindowPosFlags.SWP_NOSIZE
+                        | User32.SetWindowPosFlags.SWP_NOACTIVATE;
+                    if (!User32.SetWindowPos(handle, HWND.NULL, 0, 0, 0, 0, flags))
+                        _logger.LogDebug("遮罩窗口置顶失败，Win32 错误码 {Error}", Marshal.GetLastWin32Error());
                 }
             }
             else if (_window is { IsVisible: true } window)

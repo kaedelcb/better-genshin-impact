@@ -21,6 +21,8 @@ public class MaskWindowVisibilityTests
         var host = CreateHost(editLayout);
         Assert.True(Evaluate(host, new(true, true, false, true, default)));
         Assert.True(DesiredVisible(host));
+        var pending = typeof(MaskWindowHost).GetField("_bringToTopPending", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        pending.SetValue(host, false); // 模拟首次显示已经消费置顶请求。
 
         // 即使前台仍属于自身或启用了布局编辑，最小化也必须隐藏。
         Assert.True(Evaluate(host, new(true, false, true, true, default)));
@@ -30,6 +32,8 @@ public class MaskWindowVisibilityTests
 
         Assert.True(Evaluate(host, new(true, true, false, true, default)));
         Assert.True(DesiredVisible(host));
+        // 恢复到前台仍必须请求置顶，不能为了避免激活而取消原有显示层级处理。
+        Assert.True((bool)pending.GetValue(host)!);
     }
 
     [Fact]
