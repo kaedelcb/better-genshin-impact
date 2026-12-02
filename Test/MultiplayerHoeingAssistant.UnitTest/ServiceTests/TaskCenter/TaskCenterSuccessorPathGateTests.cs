@@ -153,8 +153,13 @@ public class TaskCenterSuccessorPathGateTests
         finally { await host.ShutdownAsync(); try { Directory.Delete(root, true); } catch { } }
     }
 
-    [Fact]
-    public async Task PriorityParkedAfterLocalWait_SamePlanReplacementSettlesOriginalCleanlyAndRunsSelectedSuccessor()
+    [Theory]
+    [InlineData("healthy")]
+    [InlineData("expired")]
+    [InlineData("unconfirmed-exit")]
+    [InlineData("batch-stop")]
+    [InlineData("other-owner")]
+    public async Task PriorityParkedAfterLocalWait_SamePlanReplacementSettlesOriginalCleanlyAndRunsSelectedSuccessor(string scenario)
     {
         var root = NewRoot("priority-parked-localwait-replacement-");
         using var client = new BgiExternalClient();
@@ -162,9 +167,14 @@ public class TaskCenterSuccessorPathGateTests
         TaskCenterOnlineSendGate? gate = null;
         var occupied = false;
         var occupancy = 0;
+        var expired = scenario != "healthy";
+        var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var observing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var seams = new TaskCenterAdmissionSeams
         {
             Epoch = RoutingFakePort.Epoch, OccupiedProvider = () => Volatile.Read(ref occupied), FactsUnknown = false,
+            OwnershipTtlSeconds = expired ? 3 : null, SuppressLeaseHeartbeatForTest = expired,
+            OnTakeoverObservationEntered = () => observing.TrySetResult(),
             ProductionBoundaryFactory = (_, r) => new BgiWorkflowExecutionBoundary(port, r, gate),
             Barriers = new AdmissionBarriers
             {
@@ -177,7 +187,7 @@ public class TaskCenterSuccessorPathGateTests
             },
         };
         var host = new TaskCenterHost(Path.Combine(root, "flows"), Path.Combine(root, "runs"), Path.Combine(root, "catalog.json"),
-            () => client, log: null, runnerFactory: null, readinessOverride: () => (true, null), localExecutionCapability: () => true,
+            () => client, log: logs.Enqueue, runnerFactory: null, readinessOverride: () => (true, null), localExecutionCapability: () => true,
             admissionWired: true, admissionSeams: seams, successorAdmissionWired: true, onlineEpochProvider: () => port.ServerEpoch);
         gate = (TaskCenterOnlineSendGate)typeof(TaskCenterHost).GetField("_onlineSendGate",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(host)!;
@@ -212,7 +222,19 @@ public class TaskCenterSuccessorPathGateTests
             var originalJobId = running.CurrentSubmission!.JobId!;
             Assert.True(Guid.TryParse(originalJobId, out var parsedOriginalJobId));
 
-            // 3) Online hoeing preempts the active node and parks the live WorkflowRunner inside AwaitStateContinuationResumeAsync.
+            // 3) Freeze the original writer while the job is still live. The incident lost
+            // its ownership before preparation/receipt could be persisted, not after a clean park.
+            var oldStore = host.Runs;
+            var arb = new ArbitrationLeaseStore(Path.Combine(root, "arbitration"));
+            if (expired)
+            {
+                deadline = DateTime.UtcNow.AddSeconds(8);
+                while (DateTime.UtcNow < deadline && arb.Read().Status != ArbitrationLeaseStatus.Expired)
+                    await Task.Delay(25);
+                Assert.Equal(ArbitrationLeaseStatus.Expired, arb.Read().Status);
+                Assert.Throws<RunRecordConflictException>(oldStore.VerifyBoundOwner);
+                seams.SuppressLeaseHeartbeatForTest = false;
+            }
             gate.CloseForPriority();
             var activeSnapshot = new CommandExecutor.ExecutionBoundarySnapshot(true, true,
                 RoutingFakePort.EpochProcessId, RoutingFakePort.EpochTicks,
@@ -228,7 +250,12 @@ public class TaskCenterSuccessorPathGateTests
                 status = "suspended", workflowRunId = running.WireRunId, nodeId = "old",
                 originalJobId, occurrence = 0, iteration = 0, attempt = 1,
             });
-            Assert.True(host.ConfirmOnlineHoeingSuspend(7, ticket, suspendReceipt));
+            if (expired)
+            {
+                Assert.Throws<RunRecordConflictException>(() => host.ConfirmOnlineHoeingSuspend(7, ticket, suspendReceipt));
+                Assert.Null(new RunStore(Path.Combine(root, "runs")).Load(running.RunId)!.OnlineHoeingHandoff);
+            }
+            else Assert.True(host.ConfirmOnlineHoeingSuspend(7, ticket, suspendReceipt));
 
             var acceptedPayload = port.AcceptedPayloadFor(originalJobId);
             port.OriginalStatusJob = new BgiJobInfo
@@ -247,36 +274,95 @@ public class TaskCenterSuccessorPathGateTests
             port.FirstStatusRelease.TrySetResult();
 
             deadline = DateTime.UtcNow.AddSeconds(10);
-            while (DateTime.UtcNow < deadline && host.Runs.Load(running.RunId)?.OnlineHoeingHandoff?.Phase != "parked")
-                await Task.Delay(20);
-            Assert.Equal("parked", host.Runs.Load(running.RunId)!.OnlineHoeingHandoff!.Phase);
-            Assert.True(host.IsDriving(doc.WorkflowId!));
-
-            // 4) Online hoeing completes with a same-workflow completion action: settle original run while its driver is live.
-            Assert.True(await host.SettleFailedOnlineHoeingAsync(7, running.RunId, true,
-                "锄地结束，按绑定策略结束原计划而不恢复", ticket, suspendReceipt).WaitAsync(TimeSpan.FromSeconds(30)));
-            var stopped = host.Runs.Load(running.RunId)!;
-            Assert.Equal(WorkflowRunState.Cancelled, stopped.State);
-            Assert.True(stopped.StopRequested);
-            Assert.Null(stopped.OnlineHoeingHandoff);
-            Assert.DoesNotContain(stopped.NodeOutcomes, o => o.Result == "unknown");
-            Assert.True(TerminalReleaseEvidence.ValidRunSeal(stopped));
-            Assert.True(TerminalReleaseEvidence.ValidRunSeal(new RunStore(Path.Combine(root, "runs")).Load(running.RunId)!));
-
-            // 5) Same-workflow completion action must now start and finish cleanly.
+            if (expired)
+            {
+                while (DateTime.UtcNow < deadline && host.IsDriving(doc.WorkflowId!)) await Task.Delay(20);
+                Assert.False(host.IsDriving(doc.WorkflowId!));
+                var onDisk = new RunStore(Path.Combine(root, "runs")).Load(running.RunId)!;
+                Assert.Null(onDisk.OnlineHoeingHandoff);
+                Assert.False(onDisk.CurrentSubmission!.ExecutionExitConfirmed);
+                Assert.DoesNotContain(logs, line => line.Contains("租约过期，开始核对原任务并尝试自动接续"));
+            }
+            else
+            {
+                while (DateTime.UtcNow < deadline && host.Runs.Load(running.RunId)?.OnlineHoeingHandoff?.Phase != "parked")
+                    await Task.Delay(20);
+                Assert.Equal("parked", host.Runs.Load(running.RunId)!.OnlineHoeingHandoff!.Phase);
+                Assert.True(host.IsDriving(doc.WorkflowId!));
+            }
             var batch = new OnlineHoeingBatch(new("same-plan-after-localwait", 7, 0, 0, 1, "completed", "")
             {
-                Protocol = "hoeing.start.v2", ParticipantUids = ["self"],
+                Protocol = "hoeing.start.v2", PriorityRecovery = true, ParticipantUids = ["self"],
                 Bindings = new Dictionary<string, IReadOnlyList<CoordinatedHoeingBinding>> { ["self"] = [new("锄地", "group")] },
             }, "self", new TaskConflictPolicySettings
             {
                 Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "workflow", SpecifiedTaskName = doc.Name,
                 SpecifiedWorkflowId = doc.WorkflowId!, SpecifiedConfigRevision = snapshot.Revision,
                 SpecifiedStartMode = "node", SpecifiedStartTaskId = "next", SpecifiedStartTaskName = "好感任务",
-            }) { ExecutionEpoch = port.ServerEpoch, StateContinuationEnabled = true, StateContinuationStopVersion = 0, PolicyTicketReleased = true };
+            })
+            {
+                ExecutionEpoch = port.ServerEpoch, StateContinuationEnabled = true, StateContinuationStopVersion = 0,
+                PolicyTicketReleased = true, TakeoverTicket = ticket, SuspendedRawData = suspendReceipt, ManagedRunId = running.RunId,
+            };
             batch.MarkLocalSuccess(port.ServerEpoch!);
+            Task<bool> Settle() => host.SettleOriginalBeforeCompletionWorkflowAsync(batch, running.RunId, ticket, batch.Cts.Token)
+                .WaitAsync(TimeSpan.FromSeconds(30));
+            if (scenario == "other-owner")
+            {
+                var mono = TimeSpan.Zero;
+                var observer = new LeaseTakeoverObserver(() => mono);
+                Assert.Null(observer.Observe(arb.Read()));
+                mono = TimeSpan.FromSeconds(4);
+                var other = arb.TryAcquire("another-owner", 30, observer.Observe(arb.Read()));
+                Assert.True(other.Success);
+                Assert.False(await Settle());
+                Assert.Equal(other.Lease!.LeaseId, arb.Read().File!.Lease!.LeaseId);
+                Assert.Same(oldStore, host.Runs);
+                Assert.True(gate.IsClosed);
+                Assert.Equal(1, port.SendCount);
+                return;
+            }
+            if (scenario == "batch-stop")
+            {
+                var pending = Settle();
+                await observing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                batch.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => { await pending; });
+                Assert.True(gate.IsClosed);
+                Assert.Equal(1, port.SendCount);
+                Assert.Single(host.Runs.List());
+                return;
+            }
+            if (scenario == "unconfirmed-exit")
+            {
+                Assert.False(await Settle());
+                Assert.True(gate.IsClosed);
+                Assert.Equal(1, port.SendCount);
+                Assert.False(host.Runs.Load(running.RunId)!.CurrentSubmission!.ExecutionExitConfirmed);
+            }
+            port.OriginalReconcileSnapshot = new BgiJobListSnapshot { Epoch = port.ServerEpoch, Jobs = [port.OriginalStatusJob!] };
+
+            // Settle the exact original run before the successor may register and send.
+            Assert.True(await Settle(), string.Join(Environment.NewLine, logs));
+            if (expired)
+            {
+                Assert.NotSame(oldStore, host.Runs);
+                Assert.Throws<RunRecordConflictException>(oldStore.VerifyBoundOwner);
+            }
+            var stopped = new RunStore(Path.Combine(root, "runs")).Load(running.RunId)!;
+            Assert.Equal(WorkflowRunState.Cancelled, stopped.State);
+            Assert.True(stopped.StopRequested);
+            Assert.Null(stopped.OnlineHoeingHandoff);
+            Assert.DoesNotContain(stopped.NodeOutcomes, o => o.Result == "unknown");
+            Assert.Equal("stopped", Assert.Single(stopped.OnlineHoeingHistory.Where(h => h.Generation == 7)).Phase);
+            Assert.True(TerminalReleaseEvidence.ValidRunSeal(stopped));
+            Assert.True(gate.IsClosed);
+            Assert.Equal(1, port.SendCount);
+
             var accepted = await host.StartCompletionWorkflowAsync(batch, default).WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal("success", accepted.Status);
+            var duplicate = await host.StartCompletionWorkflowAsync(batch, default).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(accepted.JobId, duplicate.JobId);
             await host.OpenOnlineHoeingSendAsync(priorityRecovery: true);
             deadline = DateTime.UtcNow.AddSeconds(10);
             while (DateTime.UtcNow < deadline && host.Runs.Load(accepted.JobId!)?.State != WorkflowRunState.Succeeded)

@@ -17,6 +17,11 @@ public sealed partial class TaskCenterHost
 {
     private string? _onlineHoeingRunId;
     private int _onlineHoeingGeneration;
+    private sealed record OnlineCompletionOwnership(int Generation, string RunId, long ControlRevision)
+    {
+        internal (string LeaseId, string OwnerEpoch)? ExpiredLease;
+    }
+    private OnlineCompletionOwnership? _onlineCompletionOwnership;
     private (int Generation, string RunId, CommandExecutor.ExecutionBoundarySnapshot Snapshot, string? SupersedingWorkflowId)? _pendingPriorityPreparation;
     private readonly Func<BgiEpoch?>? _onlineEpochProvider;
     private readonly Func<int, long, bool?>? _onlineHandoffProcessAlive;
@@ -335,6 +340,11 @@ public sealed partial class TaskCenterHost
                 _onlineHoeingGeneration = generation;
                 _pendingPriorityPreparation = (generation, target.RunId, snapshot, supersedingWorkflowId);
                 if (stateContinuation) _stateContinuationRuns[target.RunId] = generation;
+                if (target.WorkflowId == supersedingWorkflowId
+                    && (_onlineCompletionOwnership is not { } original || original.Generation != generation
+                        || original.RunId != target.RunId))
+                    Volatile.Write(ref _onlineCompletionOwnership,
+                        new(generation, target.RunId, Interlocked.Read(ref _controlRevision)));
             }
             lock (_gate)
                 if (_drives.TryGetValue(target.WorkflowId, out var originalDriver)
@@ -970,9 +980,103 @@ public sealed partial class TaskCenterHost
         }, out _);
     }
 
-    internal async Task<bool> SettleFailedOnlineHoeingAsync(int generation, string runId,
-        bool physicalCleanupConfirmed, string reason, string? originalTicket = null, string? originalReceipt = null)
+    // A completion is not a new execution intent. Retain the in-process control revision
+    // from takeover even if an explicit Stop could not write through the expired fence.
+    private void RequireOriginalOnlineCompletionControl(OnlineHoeingBatch batch, CancellationToken ct,
+        bool onlyAfterLeaseLoss = false)
     {
+        ct.ThrowIfCancellationRequested();
+        batch.ObserveRecoveryStopSignal();
+        lock (_gate)
+        {
+            if (batch.IsCancellationRequested || batch.ExplicitStopRequested || _manualResetActive != 0
+                || (_onlineCompletionOwnership is { } original && original.Generation == batch.Generation
+                    && (!onlyAfterLeaseLoss || original.ExpiredLease is not null && original.RunId == batch.ManagedRunId)
+                    && (original.ControlRevision != Interlocked.Read(ref _controlRevision)
+                        || _onlineHoeingGeneration != batch.Generation)))
+                throw new ControlContextRevokedException("原批次自动交接已让位于更新的控制请求", ct);
+        }
+    }
+
+    internal async Task<bool> SettleOriginalBeforeCompletionWorkflowAsync(OnlineHoeingBatch batch,
+        string runId, string? ticket, CancellationToken ct)
+    {
+        const string reason = "锄地结束，按绑定策略结束原计划而不恢复";
+        OnlineCompletionOwnership? original;
+        lock (_gate) original = _onlineCompletionOwnership;
+        if (!_admissionWired || !batch.PriorityRecoveryEnabled || original is null
+            || original.Generation != batch.Generation || original.RunId != runId)
+            return await SettleFailedOnlineHoeingAsync(batch.Generation, runId, batch.PolicyTicketReleased,
+                reason, ticket, batch.SuspendedRawData).ConfigureAwait(false);
+
+        void RequireOriginal()
+        {
+            RequireOriginalOnlineCompletionControl(batch, ct);
+            if (!batch.LocalCompletionReady || !batch.PolicyTicketReleased || string.IsNullOrWhiteSpace(ticket)
+                || batch.TakeoverTicket != ticket || batch.ExecutionEpoch is not { } epoch
+                || !ViewModels.CoordinatedBatchLoop.SameEpoch(epoch, _onlineEpochProvider?.Invoke() ?? _clientAccessor()?.ServerEpoch)
+                || batch.Policy is not { Policy: TaskConflictPolicy.RunSpecified, SpecifiedTaskType: "workflow" })
+                throw new IOException("原联机批次或接管释放身份未确认，保留后续动作");
+            lock (_gate)
+            {
+                if (_shutdown || _onlineHoeingGeneration != batch.Generation
+                    || _onlineHoeingRunId is { } currentRun && currentRun != runId
+                    || !ReferenceEquals(_onlineCompletionOwnership, original))
+                    throw new ControlContextRevokedException("原联机交接已被替换", ct);
+            }
+        }
+
+        RequireOriginal();
+        var run = _runs.Load(runId);
+        if (run is null || IsExecutionUnavailable(run) || run.WorkflowId != batch.Policy!.SpecifiedWorkflowId
+            || batch.ManagedRunId is { } savedRun && savedRun != runId
+            || run.OnlineHoeingHandoff is { } handoff && (handoff.Generation != batch.Generation
+                || handoff.ResumeJobId is not null || handoff.Ticket is { } savedTicket && savedTicket != ticket))
+            return false;
+        var previousRecovery = _automaticLeaseRecovery.Value;
+        var recovery = new AutomaticLeaseRecovery(runId, original.ControlRevision);
+        _automaticLeaseRecovery.Value = recovery;
+        try
+        {
+            using var controlCall = EnterControlCall();
+            try { _runs.VerifyBoundOwner(); }
+            catch (RunRecordConflictException)
+            {
+                RequireOriginal();
+                (string LeaseId, string OwnerEpoch)? expired;
+                lock (_gate)
+                {
+                    if (_admissionStore is { } store && _admissionLeaseId is { } leaseId && _admissionOwnerEpoch is { } ownerEpoch)
+                    {
+                        var expected = (leaseId, ownerEpoch);
+                        if (!MatchesExpiredAdmissionOwner(store.Read(), expected)) return false;
+                        original.ExpiredLease = expected;
+                    }
+                    expired = original.ExpiredLease;
+                }
+                if (expired is null) return false;
+                await StopExpiredLocalDriveAsync(runId, run.WorkflowId, ct).ConfigureAwait(false);
+                RequireOriginal();
+                await EnsureControlOwnershipAsync(ct, expired).ConfigureAwait(false);
+                RequireOriginal();
+            }
+            // A dead writer may have lost both the suspend association and the original
+            // job's exit observation. Replay only the receipt and query that exact old job.
+            return await SettleFailedOnlineHoeingAsync(batch.Generation, runId, true, reason, ticket,
+                batch.SuspendedRawData, RequireOriginal, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref recovery.Active, false);
+            _automaticLeaseRecovery.Value = previousRecovery;
+        }
+    }
+
+    internal async Task<bool> SettleFailedOnlineHoeingAsync(int generation, string runId,
+        bool physicalCleanupConfirmed, string reason, string? originalTicket = null, string? originalReceipt = null,
+        Action? requireOriginal = null, CancellationToken ct = default)
+    {
+        requireOriginal?.Invoke();
         bool Owns(WorkflowRunRecord? run) => run?.RunId == runId
             && run.OnlineHoeingHandoff is { } handoff && handoff.Generation == generation;
         bool ownerCleared;
@@ -1086,6 +1190,25 @@ public sealed partial class TaskCenterHost
 
         var beforeStop = _runs.Load(runId);
         if (!Owns(beforeStop)) return false;
+        if (requireOriginal is not null && !IsDriving(beforeStop!.WorkflowId)
+            && beforeStop.OnlineHoeingHandoff is { Phase: "suspended" or "parked", ResumeJobId: null,
+                Ticket: { } confirmedTicket, OriginalJobId: { } originalJob } originalHandoff
+            && confirmedTicket == originalTicket && beforeStop.CurrentSubmission is { } originalSubmission
+            && originalSubmission.Key == originalHandoff.OriginalSubmissionKey && originalSubmission.JobId == originalJob
+            && originalSubmission.Epoch == originalHandoff.Epoch && !TerminalReleaseEvidence.BodySettled(beforeStop, originalSubmission))
+        {
+            requireOriginal();
+            if (_clientAccessor() is not { } observationClient) return false;
+            using var observation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            observation.CancelAfter(TimeSpan.FromSeconds(5));
+            if (!await CreateProductionBoundary(observationClient).ConfirmOriginalSubmissionExitAsync(beforeStop, originalSubmission,
+                    observation.Token, requireOriginal).ConfigureAwait(false)) return false;
+            requireOriginal();
+            beforeStop = _runs.Load(runId);
+            if (!Owns(beforeStop) || beforeStop!.CurrentSubmission is not { ObservedTerminal: "cancelled", ExecutionExitConfirmed: true })
+                return false;
+        }
+        requireOriginal?.Invoke();
         // Never stop an original execution merely because preparation could not be undone.
         // Only a durable takeover/yield can authorize stopping this owned plan.
         if (beforeStop!.OnlineHoeingHandoff is not { ResumeJobId: null } toStop
@@ -1096,9 +1219,10 @@ public sealed partial class TaskCenterHost
         try
         {
             var stop = await RequestRunActionAsync(runId, WorkflowRunAction.Stop)
-                .WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+                .WaitAsync(TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
             for (var i = 0; i < 150; i++)
             {
+                requireOriginal?.Invoke();
                 var stopped = _runs.Load(runId);
                 if (!Owns(stopped) || stopped!.OnlineHoeingHandoff!.ResumeJobId is not null) return false;
                 if (stopped.State != WorkflowRunState.Cancelled && !IsDriving(stopped.WorkflowId))
@@ -1152,10 +1276,10 @@ public sealed partial class TaskCenterHost
                     return await FinishFailedOnlineAdmissionAsync(generation, runId, reason).ConfigureAwait(false);
                 }
                 if (!stop.Ok && !IsDriving(stopped.WorkflowId)) return false;
-                await Task.Delay(100).ConfigureAwait(false);
+                await Task.Delay(100, ct).ConfigureAwait(false);
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (requireOriginal is null || ex is not ControlContextRevokedException && !ct.IsCancellationRequested)
         {
             _log?.Invoke("[任务中心] 联机失败后的原计划停止尚未确认：" + runId + " " + ex.Message);
         }

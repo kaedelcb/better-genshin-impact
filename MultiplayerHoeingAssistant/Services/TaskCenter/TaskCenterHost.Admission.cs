@@ -375,7 +375,10 @@ public sealed partial class TaskCenterHost
 
     private bool _admissionAdministrativeRecoveryPending;
 
-    private async Task EnsureAdmissionFacadeAsync(CancellationToken ct)
+    private Task EnsureAdmissionFacadeAsync(CancellationToken ct) => EnsureAdmissionFacadeCoreAsync(ct, null);
+
+    private async Task EnsureAdmissionFacadeCoreAsync(CancellationToken ct,
+        (string LeaseId, string OwnerEpoch)? expectedExpiredOwner)
     {
         TaskCenterDriveAuthority.VerifyCurrent();
         if (_admission is not null)
@@ -675,7 +678,9 @@ public sealed partial class TaskCenterHost
                 },
             };
             facade = new ArbitrationAdmissionService(store, hooks, utcNow);
-            acq = facade.EnsureOwnership(ownerKey, ttl);
+            // Online completion may replace only the exact expired lease it observed.
+            // It must not acquire a vacant store or begin observing a different owner.
+            acq = expectedExpiredOwner is null ? facade.EnsureOwnership(ownerKey, ttl) : new() { Reason = "held" };
             if (acq.Success)
             {
                 _admissionStore = store; // 会诊重要-1：先于恢复赋值——TakeoverTerminalConfirmed/Dispatch 钩子闭包读字段，晚赋值=恒 null（保守失效）
@@ -719,13 +724,20 @@ public sealed partial class TaskCenterHost
                 }
                 if (_admissionMonotonic() - started > budget)
                     throw new InvalidOperationException("仲裁租约接管观察超时（仍被持有且有界预算耗尽，未产生任何副作用）");
-                evidence = observer.Observe(store.Read());
+                ThrowIfAutomaticRecoverySuperseded();
+                var read = store.Read();
+                if (expectedExpiredOwner is { } expected && !MatchesExpiredAdmissionOwner(read, expected))
+                    throw new RunRecordConflictException("原联机收尾租约已改变或不可核对，未接管其他写者。");
+                evidence = observer.Observe(read);
                 if (evidence is null) await Task.Delay(50, ct).ConfigureAwait(false);
             }
 
             lock (_admissionInitGate)
             {
                 if (_admission is not null) return; // 并发首调者已接管完成——直接复用
+                ct.ThrowIfCancellationRequested();
+                ThrowIfAutomaticRecoverySuperseded();
+                // The lease store compares the observed owner/heartbeat under its physical lock.
                 acq = facade.EnsureOwnership(ownerKey, ttl, evidence);
                 if (acq.Success)
                 {

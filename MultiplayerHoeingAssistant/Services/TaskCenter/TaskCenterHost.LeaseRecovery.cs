@@ -5,7 +5,7 @@ namespace MultiplayerHoeingAssistant.Services;
 public sealed partial class TaskCenterHost
 {
     private long _controlRevision;
-    private sealed record AutomaticLeaseRecovery(string RunId, long ControlRevision)
+    private sealed record AutomaticLeaseRecovery(string RunId, long ControlRevision, bool OrdinaryDrive = false)
     {
         public bool Active = true;
     }
@@ -18,7 +18,8 @@ public sealed partial class TaskCenterHost
     // expired writer cannot persist their intent. They never get silently undone.
     private bool AutomaticRecoverySuperseded()
         => _automaticLeaseRecovery.Value is { } recovery && Volatile.Read(ref recovery.Active)
-            && (_shutdown || Interlocked.Read(ref _controlRevision) != recovery.ControlRevision);
+            && (_shutdown || Interlocked.Read(ref _controlRevision) != recovery.ControlRevision
+                || recovery.OrdinaryDrive && OnlineBatchOwnsExpiredDrive(recovery.RunId));
 
     private void ThrowIfAutomaticRecoverySuperseded()
     {
@@ -50,7 +51,7 @@ public sealed partial class TaskCenterHost
                 OnlineHoeingHandoff: null, OnlineHoeingGateParked: false,
                 CurrentSubmission: { Intent: SubmitIntentState.Accepted, SendAttempted: true,
                     JobId.Length: > 0, AcceptedSendIdentity.Length: > 0, OriginalRequestEvidence: not null } }
-                && !IsExecutionUnavailable(run) ? run.RunId : null;
+                && !IsExecutionUnavailable(run) && !OnlineBatchOwnsExpiredDrive(run.RunId) ? run.RunId : null;
         }
         catch (Exception ex)
         {
@@ -59,9 +60,18 @@ public sealed partial class TaskCenterHost
         }
     }
 
+    private bool OnlineBatchOwnsExpiredDrive(string runId)
+    {
+        // Priority takeover records ownership in memory before its first fenced write.
+        // That is enough to stop ordinary auto recovery from racing this batch.
+        return Volatile.Read(ref _onlineCompletionOwnership) is { } completion && completion.RunId == runId
+            && completion.Generation == Volatile.Read(ref _onlineHoeingGeneration)
+            && Volatile.Read(ref _onlineHoeingRunId) == runId;
+    }
+
     private async Task RecoverExpiredDriveAsync(string runId, long controlRevision)
     {
-        var recovery = new AutomaticLeaseRecovery(runId, controlRevision);
+        var recovery = new AutomaticLeaseRecovery(runId, controlRevision, OrdinaryDrive: true);
         _automaticLeaseRecovery.Value = recovery;
         try
         {

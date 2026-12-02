@@ -309,9 +309,12 @@ public partial class MainViewModel
                 return true;
             }
             if (runId is not null && policy.Policy != TaskConflictPolicy.Resume && !stoppedPlan)
-                stoppedPlan = await host.SettleFailedOnlineHoeingAsync(batch.Generation, runId,
-                    batch.PolicyTicketReleased, "锄地结束，按绑定策略结束原计划而不恢复",
-                    ticket, batch.SuspendedRawData).ConfigureAwait(false);
+                stoppedPlan = workflowSuccessor && batch.PolicyTicketReleased
+                    ? await host.SettleOriginalBeforeCompletionWorkflowAsync(batch, runId, ticket, token).ConfigureAwait(false)
+                    : await host.SettleFailedOnlineHoeingAsync(batch.Generation, runId,
+                        batch.PolicyTicketReleased, "锄地结束，按绑定策略结束原计划而不恢复",
+                        ticket, batch.SuspendedRawData).ConfigureAwait(false);
+            RequireAuthority();
             if (runId is not null && policy.Policy == TaskConflictPolicy.Resume && !associatedResume)
             {
                 if (gapResume)
@@ -532,7 +535,10 @@ public partial class MainViewModel
                 if (workflowSuccessor && runId is not null && !stoppedPlan
                     && (host?.Runs.Load(runId) is not { } originalPlan
                         || originalPlan.WorkflowId == policy.SpecifiedWorkflowId))
+                {
+                    Waiting("原计划停止或准入责任尚未结清，绑定计划表未启动");
                     return false;
+                }
             }
             return true;
         }

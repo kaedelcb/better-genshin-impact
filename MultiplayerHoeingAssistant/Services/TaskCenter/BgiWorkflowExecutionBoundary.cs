@@ -636,7 +636,8 @@ public sealed class BgiWorkflowExecutionBoundary : IWorkflowExecutionBoundary
             : BoundaryTerminalResult.UncertainWith(reason ?? "同身份退出未确认");
     }
 
-    internal async Task<bool> ConfirmOriginalSubmissionExitAsync(WorkflowRunRecord run, WorkflowSubmission sub, CancellationToken ct)
+    internal async Task<bool> ConfirmOriginalSubmissionExitAsync(WorkflowRunRecord run, WorkflowSubmission sub,
+        CancellationToken ct, Action? beforePublish = null)
     {
         if (sub.OriginalRequestEvidence is null || string.IsNullOrEmpty(sub.JobId)) return false;
         var identity = new BgiJobTerminalPolling.FrozenIdentity(sub.Epoch, sub.Key, run.WireRunId,
@@ -645,6 +646,8 @@ public sealed class BgiWorkflowExecutionBoundary : IWorkflowExecutionBoundary
         if (job is null || job.JobId != sub.JobId || !BgiJobTerminalPolling.IsTerminal(job.State)
             || !job.ExecutionExitConfirmed || job.ExecutionExitDisposition is not ("execution_exited" or "never_started")
             || !OriginalRequestMatches(job, sub.OriginalRequestEvidence)) return false;
+        ct.ThrowIfCancellationRequested();
+        beforePublish?.Invoke();
         BgiWorkflowObservationPersistence.Save(_runs, run, sub, identity, sub.Fingerprint, sub.JobId, job, sub.OriginalRequestEvidence);
         return true;
     }

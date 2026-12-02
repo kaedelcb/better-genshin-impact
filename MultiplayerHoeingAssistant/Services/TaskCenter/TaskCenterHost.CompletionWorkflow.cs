@@ -67,6 +67,7 @@ public sealed partial class TaskCenterHost
         try
         {
             RequireCompletionWorkflowAuthority(batch, ct);
+            if (!batch.PolicyStartAttempted) RequireOriginalOnlineCompletionControl(batch, ct, onlyAfterLeaseLoss: true);
             using var configurationOperation = TryBeginConfigurationOperation();
             if (configurationOperation is null) return new CommandResult { ErrorCode = "state_unavailable", Message = "配置迁移尚未结束" };
             if (!_admissionWired) return new CommandResult { ErrorCode = "state_unavailable", Message = "任务中心统一准入未开放" };
@@ -109,6 +110,7 @@ public sealed partial class TaskCenterHost
                             && !IsExecutionUnavailable(r)) || HasBlockingUnknownRun(policy.SpecifiedWorkflowId))
                         return new CommandResult { ErrorCode = "state_unavailable", Message = "计划表原运行尚未退出，保留同一完成动作" };
                     RequireCompletionWorkflowAuthority(batch, ct);
+                    RequireOriginalOnlineCompletionControl(batch, ct, onlyAfterLeaseLoss: true);
                     if (ValidateManagedFlowSnapshot(policy.SpecifiedWorkflowId, snapshot.Revision) is { } changed)
                         return new CommandResult { ErrorCode = "configuration_revision_mismatch", Message = changed };
                     // The request key and real runId are bound in the same durable create.
@@ -178,6 +180,7 @@ public sealed partial class TaskCenterHost
         WorkflowRunRecord run, CancellationToken ct)
     {
         RequireCompletionWorkflowAuthority(batch, ct);
+        RequireOriginalOnlineCompletionControl(batch, ct, onlyAfterLeaseLoss: true);
         var read = _admissionStore!.Read();
         if (!IsCompleteAdmissionRead(read)) throw new IOException("原准入存储尚未确认");
         var previous = AllAdmissionOperations(read.File?.Handoff).Where(op => op.RunBinding == run.RunId

@@ -34,9 +34,15 @@ public sealed partial class TaskCenterHost
         });
     }
 
+    private static bool MatchesExpiredAdmissionOwner(LeaseReadResult? read, (string LeaseId, string OwnerEpoch) expected)
+        => read is { Status: ArbitrationLeaseStatus.Expired, UncertainResidue: false }
+            && read.File?.Diag?.ResidueReconcilePending != true
+            && read.File?.Lease is { } lease && (lease.LeaseId, lease.OwnerEpoch) == expected;
+
     // Explicit or narrowly qualified automatic recovery installs a new capability;
     // it never upgrades a retained runner/store capability.
-    private async Task EnsureControlOwnershipAsync(CancellationToken cancellationToken = default)
+    private async Task EnsureControlOwnershipAsync(CancellationToken cancellationToken = default,
+        (string LeaseId, string OwnerEpoch)? expectedExpiredOwner = null)
     {
         if (!_admissionWired) return;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownCts.Token);
@@ -44,12 +50,16 @@ public sealed partial class TaskCenterHost
         try
         {
             ThrowIfAutomaticRecoverySuperseded();
-            if (_admission is null) await EnsureAdmissionFacadeAsync(budget.Token).ConfigureAwait(false);
+            if (_admission is null) await EnsureAdmissionFacadeCoreAsync(budget.Token, expectedExpiredOwner).ConfigureAwait(false);
             try { _runs.VerifyBoundOwner(); CompleteDeferredAdministrativeRecovery(); return; }
             catch (RunRecordConflictException) { }
 
             lock (_gate)
             {
+                budget.Token.ThrowIfCancellationRequested();
+                ThrowIfAutomaticRecoverySuperseded();
+                if (expectedExpiredOwner is { } expected && !MatchesExpiredAdmissionOwner(_admissionStore?.Read(), expected))
+                    throw new RunRecordConflictException("原联机收尾租约已改变或不可核对，未接管其他写者。");
                 if (_shutdown || _controlCalls.Count(call => call.Authority?.IsRevoked != true) > 1 || _drives.Count != 0 || _driveCompletions.Count != 0
                     || _reservedWorkflows.Any(id => !_executionResetWorkflows.Contains(id))
                     || _recoverTask is { IsCompleted: false })
@@ -68,10 +78,12 @@ public sealed partial class TaskCenterHost
             }
             // The existing observer waits a complete TTL and rechecks generation/heartbeat
             // under the physical lock. A different healthy owner is never stolen from.
-            await EnsureAdmissionFacadeAsync(budget.Token).ConfigureAwait(false);
+            await EnsureAdmissionFacadeCoreAsync(budget.Token, expectedExpiredOwner).ConfigureAwait(false);
             _runs.VerifyBoundOwner();
             ThrowIfAutomaticRecoverySuperseded();
-            TryLog("[任务中心] 显式控制已重新取得租约；旧写者仍失效，原任务须按原身份核对，不自动重发。");
+            TryLog(expectedExpiredOwner is null
+                ? "[任务中心] 显式控制已重新取得租约；旧写者仍失效，原任务须按原身份核对，不自动重发。"
+                : "[任务中心] 联机收尾已重新取得租约；只核对原运行，不恢复旧驱动。");
         }
         finally { _controlOwnershipGate.Release(); }
     }
@@ -99,8 +111,9 @@ public sealed partial class TaskCenterHost
         }
     }
 
-    private async Task StopExpiredLocalDriveAsync(string runId, string workflowId)
+    private async Task StopExpiredLocalDriveAsync(string runId, string workflowId, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         if (_admission is null) return;
         try { _runs.VerifyBoundOwner(); return; }
         catch (RunRecordConflictException) { }
@@ -111,7 +124,8 @@ public sealed partial class TaskCenterHost
         // if persisting Stop fails with the expired capability; no replacement owner is used.
         try { entry.Runner.RequestAction(runId, WorkflowRunAction.Stop); }
         catch (RunRecordConflictException) { }
-        await entry.Completion.Task.WaitAsync(TimeSpan.FromSeconds(15), _shutdownCts.Token).ConfigureAwait(false);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdownCts.Token);
+        await entry.Completion.Task.WaitAsync(TimeSpan.FromSeconds(15), budget.Token).ConfigureAwait(false);
     }
 
     // Resume may consume a proven terminal result, never an unconfirmed send or a new epoch.
