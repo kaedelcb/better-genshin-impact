@@ -903,10 +903,17 @@ namespace BetterGenshinImpact.GameTask.AutoFight
         
                 if (skills) guardianAvatar.IsBurstReady = false;
                 else guardianAvatar.AfterUseSkill();
-        
+
                 return false;
             }
-        
+
+            return await ReadActiveAvatarSkillAsync(logger, guardianAvatar, skills, retryCount, ct, image, needLog, isResetCd);
+        }
+
+        // 仅读取技能状态；单机赶路已确认出战位，不应在后台再次切人或消费复苏弹窗。
+        internal static async Task<bool> ReadActiveAvatarSkillAsync(ILogger logger, Avatar guardianAvatar, bool skills,
+            int retryCount, CancellationToken ct, ImageRegion? image = null, bool needLog = false, bool isResetCd = false)
+        {
             Scalar bloodLower = new Scalar(255, 255, 255);
             int attempt = 0;
             var model = image is null;

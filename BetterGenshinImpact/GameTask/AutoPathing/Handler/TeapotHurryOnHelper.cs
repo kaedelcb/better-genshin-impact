@@ -32,8 +32,14 @@ public partial class PathExecutor
     /// 茶包版赶路跨帧状态。原为 MoveTo 的局部变量，抽离后需跨帧保持 + 供 fire-and-forget 后台任务回写，
     /// 故收进本对象（由 MoveTo 每次进入时 new 一个，与公版 HurryOnState 平行独立）。
     /// </summary>
-    private class TeapotHurryOnState
+    private class TeapotHurryOnState : IAsyncDisposable
     {
+        // 单机玛薇卡保留异步转向，但同一时间只允许一批动作；离开路点前收回输入所有权。
+        public Task SoloAction = Task.CompletedTask;
+        public bool SoloMavuika;
+        public bool SkipSoloHurry;
+        public bool RefreshFrame;
+        public ValueTask DisposeAsync() => new(SoloAction);
         public bool HurryOnLogo = true;
         public bool HurryOnIn = false;
         public bool SprintMouseLogo = true;
@@ -104,6 +110,17 @@ public partial class PathExecutor
         string nextAvatarIndexStop,
         TeapotHurryOnState st)
     {
+                var soloMavuika = st.SoloMavuika;
+                if (soloMavuika)
+                {
+                    if (st.SkipSoloHurry || !st.SoloAction.IsCompleted) return false;
+                    await st.SoloAction; // 传播本路点动作的取消/异常，不启动第二个输入者
+                }
+
+                Task<bool> ReadMavuikaSkillAsync(int probes) => soloMavuika
+                    ? AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, probes, ct)
+                    : AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, probes, ct);
+
                 // 以下为旧赶路系统逻辑（仅在 UseNewHurrySystem=false 时执行）
                 // 自动赶路的靠近节点模式
                 if (!st.HurryOnLogo && st.TrackingLogo && 
@@ -127,7 +144,14 @@ public partial class PathExecutor
                                     
                                     using var screen3 = CaptureToRectArea(); 
                                     var isFlying = Bv.GetMotionStatus(screen3) == MotionStatus.Fly;
-                                    if (!isFlying)
+                                    if (!isFlying && soloMavuika)
+                                    {
+                                        if (int.TryParse(nextAvatarIndexStop, out var index) && index >= 1 && index <= avatar.CombatScenes.AvatarCount)
+                                            await EnsureSoloHurryAvatarAsync(avatar.CombatScenes.SelectAvatar(index), st, canSwitch: true);
+                                        st.HurryOnIn = false;
+                                        if (st.RefreshFrame) return false;
+                                    }
+                                    else if (!isFlying)
                                     {
                                         Task.Run(async () =>
                                         {
@@ -284,9 +308,14 @@ public partial class PathExecutor
                 {
                     //判断是否在飞行状态
                     var notflying = Bv.GetMotionStatus(screen2) != MotionStatus.Fly;
-                    if (notflying)
+                    if (soloMavuika)
                     {
-                        await SwitchAvatar(avatar.Index.ToString());    
+                        if (!await EnsureSoloHurryAvatarAsync(avatar, st, canSwitch: notflying) || st.RefreshFrame)
+                            return false;
+                    }
+                    else if (notflying)
+                    {
+                        await SwitchAvatar(avatar.Index.ToString());
                     }
                     
                     if (avatar.Name == "瓦雷莎")
@@ -305,7 +334,7 @@ public partial class PathExecutor
 
                         if (!isOnMoto || st.MwktiaoIn || isOnMoto)
                         {
-                            Task.Run(async () =>
+                            var action = Task.Run(async () =>
                             {
                               try
                               {
@@ -324,7 +353,7 @@ public partial class PathExecutor
 
                                 if (notflying)
                                 {
-                                    var isOnMoto2 = await AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, 2, ct);
+                                    var isOnMoto2 = await ReadMavuikaSkillAsync(2);
                                     if (isOnMoto2)
                                     {
                                         st.LastElementalSkillTime = DateTime.UtcNow;
@@ -338,6 +367,7 @@ public partial class PathExecutor
                                 await Delay(480, ct);
                                 
                                 using var region3 = CaptureToRectArea();
+                                if (soloMavuika && (!Bv.IsInMainUi(region3) || !avatar.IsActive(region3))) return;
                                 if (waypoint?.MoveMode == MoveModeEnum.Fly.Code && _MwkFly)
                                 {
                                     var pos33 = region3.SrcMat.At<Vec3b>(1028, 1584);
@@ -380,7 +410,7 @@ public partial class PathExecutor
                                 {
                                     st.ContinueHurryOn++;
                                     
-                                    var cd = !AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, 1, ct).Result;
+                                    var cd = !await ReadMavuikaSkillAsync(1);
                                      if (st.ContinueHurryOn > 0 && cd && (waypoint.MoveMode != MoveModeEnum.Fly.Code && !st.IsFlyingMwk))//?????
                                     {
                                         Logger.LogInformation("自动赶路：继续...");
@@ -566,11 +596,12 @@ public partial class PathExecutor
                                     }
                                 }
                               }
-                              catch (Exception ex) when (TryStashBackgroundRetry(ex))
+                              catch (Exception ex) when (!soloMavuika && TryStashBackgroundRetry(ex))
                               {
-                                  // 已暂存，由主循环重新抛出
+                                  // 只有未被等待的旧任务需要暂存；单机任务由路点直接传播异常。
                               }
                             },ct);
+                            if (soloMavuika) st.SoloAction = action;
                         }
                         else
                         {

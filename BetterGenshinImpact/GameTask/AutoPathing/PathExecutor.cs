@@ -3501,10 +3501,14 @@ public partial class PathExecutor
         bool escapeClimbOnReturn = false, double? returnMoveBudgetSeconds = null,
         bool moveBeforeMainAvatarConfirmation = false)
     {
-        // Logger.LogWarning("999");
+        var travelAvatar = isPoint && !PartyConfig.UseNewHurrySystem && _hurryOnAvatar == "玛薇卡"
+            ? _combatScenes?.SelectAvatar(_hurryOnAvatar) : null;
+        await using var teapotState = new TeapotHurryOnState { SoloMavuika = IsSoloMavuikaHurry(travelAvatar) };
+        bool soloMain = teapotState.SoloMavuika && int.TryParse(PartyConfig.MainAvatarIndex, out var mainSlot)
+            && travelAvatar!.Index == mainSlot;
         bool fastReported = false;  // 抢报一次性短路 bool（fastsync-redesign-parameter-passing spec）
-        // 切人
-        Task.Run(async () =>
+        // 单机玛薇卡兼任行走位时由下方统一确认，不另发后台数字键。
+        if (!soloMain || moveBeforeMainAvatarConfirmation) _ = Task.Run(() =>
         {
             // 替换位置：在 MoveTo 方法内的类似代码块
             if (!string.IsNullOrEmpty(PartyConfig.MainAvatarIndex) && isPoint)
@@ -3558,16 +3562,20 @@ public partial class PathExecutor
                 && int.TryParse(PartyConfig.MainAvatarIndex, out var mainIndex) && mainIndex is >= 1 and <= 4)
                 Logger.LogInformation("【拾取达标】上一点已捡够，下一点先走：行走位 {Index} 由后台照常切换，本点不等待切人确认（目标 {X:F1},{Y:F1}）",
                     mainIndex, waypoint.GameX, waypoint.GameY);
+            else if (soloMain)
+                await EnsureSoloHurryAvatarAsync(travelAvatar!, teapotState, canSwitch: true);
             else
                 await SwitchAvatar(PartyConfig.MainAvatarIndex, false, task, true);
         }
-        
+
         // 传送后这里保留的是传送锚点；途中则使用同地图最近一次可信位置。
         // 单独保存，避免后续误识别或备用坐标过期把重定位的参考点一起清掉。
         var recoveryAnchor = _prePositionMapKey == $"{waypoint.MapName}|{waypoint.MapMatchMethod}"
             ? prePosition
             : default;
-        var (position, additionalTimeInMs) = await GetPositionAndTime(screen, waypoint, isPoint, observePickupPosition);
+        using var afterSwitch = teapotState.RefreshFrame ? CaptureToRectArea() : null;
+        teapotState.RefreshFrame = false;
+        var (position, additionalTimeInMs) = await GetPositionAndTime(afterSwitch ?? screen, waypoint, isPoint, observePickupPosition);
         if (position != default && Navigation.GetDistance(waypoint, position) <= 500)
         {
             recoveryAnchor = position;
@@ -3590,9 +3598,6 @@ public partial class PathExecutor
         bool? runToDash = false;
         double distanceHalf = 0;
         bool dushed = true;
-
-        // 茶包版赶路跨帧状态（原为一批 MoveTo 局部变量，已抽离进 TeapotHurryOnState / TeapotHurryOnHelper.cs，选项1）
-        var teapotState = new TeapotHurryOnState();
 
         // 新版赶路状态（跨帧保持 RotationStableCount）
         var hurryOnState = new HurryOnState();
@@ -3903,8 +3908,13 @@ public partial class PathExecutor
                     {
                         break;
                     }
+                    if (teapotState.RefreshFrame)
+                    {
+                        teapotState.RefreshFrame = false;
+                        continue; // 旧画面可能仍有复苏弹窗，不拿它发 Esc 或判断定位失败
+                    }
                 }
-            
+
                 //接近战斗点，确保行走位不是丝血
                 if (waypoint?.Action == ActionEnum.Fight.Code && distance < 30 && _combatScenes?.GetAvatars().Count > 1)
                 {
