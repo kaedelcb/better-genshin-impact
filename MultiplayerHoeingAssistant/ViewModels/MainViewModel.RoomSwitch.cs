@@ -114,6 +114,7 @@ public partial class MainViewModel
 
     internal void CancelWaitingAssistantRoomSwitch()
     {
+        Interlocked.Increment(ref _tailSwitchStopGeneration);
         CancelRoomOrchestrationPending("用户取消待切换房间", revokeOnline: false);
         try { Volatile.Read(ref _assistantRoomSwitchCancellation)?.Cancel(); }
         catch (ObjectDisposedException) { }

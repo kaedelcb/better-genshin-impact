@@ -18,7 +18,7 @@ internal sealed class ConfigurationGroupRoomActions : IDisposable
     private sealed record Key(Guid RootRunId, string GroupName, string? DragonTaskId, string? NodeId,
         int? Iteration, int? Occurrence);
     private sealed record Recovery(Key Key, long StopVersion, Chain Chain);
-    private sealed record Step(ConfigurationGroupRoomActions Owner, string Name, int Row, int Repeat);
+    private sealed record Step(ConfigurationGroupRoomActions Owner, string Name, int Row, int Repeat, bool IsFinalGroupStep);
     private sealed class Chain
     {
         public Guid RunId { get; } = Guid.NewGuid();
@@ -68,10 +68,10 @@ internal sealed class ConfigurationGroupRoomActions : IDisposable
         }, firstRoomActionRow);
     }
 
-    public IDisposable EnterStep(string name, int row, int repeat)
+    public IDisposable EnterStep(string name, int row, int repeat, bool isFinalGroupStep = false)
     {
         var previous = CurrentStep.Value;
-        CurrentStep.Value = new(this, name, row, repeat);
+        CurrentStep.Value = new(this, name, row, repeat, isFinalGroupStep);
         return new StepBinding(previous);
     }
 
@@ -117,7 +117,8 @@ internal sealed class ConfigurationGroupRoomActions : IDisposable
             ct.ThrowIfCancellationRequested();
             _owner.ThrowIfStopped();
             var signal = new RoomActionMailbox.Signal(Guid.NewGuid(), _chain.RunId, kind, targetRoomName, _owner.StopVersion,
-                _owner.Descriptor.JobId, _owner.Descriptor.IdempotencyKey, _owner.Descriptor.WorkflowRunId);
+                _owner.Descriptor.JobId, _owner.Descriptor.IdempotencyKey, _owner.Descriptor.WorkflowRunId,
+                IsFinalGroupStep: kind == "switchOnline" && step.IsFinalGroupStep && _owner.Descriptor.Kind == JobKind.Group);
             var delivery = RoomActionMailbox.Post(signal, _chain.PeerId, ct);
             var outcome = await RoomActionMailbox.WaitAsync(delivery).ConfigureAwait(false);
             if (!outcome.Accepted || outcome.PeerId is not { } peerId)

@@ -1135,7 +1135,10 @@ public partial class MainViewModel
             if (roomCleanedObserved && _localResetGate.CurrentCount > 0
                 && batch.Generation > ReadCoordinatedResetFence() && Volatile.Read(ref _ordinaryStopInProgress) == 0)
                 roomIntent = TryReserveRoomOrchestration(batch);
-            batch.MarkSettled(waitForCallbacks: !batch.LocalExecutionReleased);
+            // A configured completion switch owns this member's destination; never launch a second switch.
+            batch.MarkSettled(waitForCallbacks: !batch.LocalExecutionReleased, allowTailSwitch: roomCleanedObserved
+                && batch.Policy?.RoomSwitch is null && batch.Generation > ReadCoordinatedResetFence()
+                && _localResetGate.CurrentCount > 0 && Volatile.Read(ref _ordinaryStopInProgress) == 0);
             _lastHoeingBatchId = batch.BatchId;
             _lastHoeingStartPhase = batch.LocalCompletionReady ? "completed" : batch.Outcome;
             _lastHoeingStartMessage = batch.Outcome switch

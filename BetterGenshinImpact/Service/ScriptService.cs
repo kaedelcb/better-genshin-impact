@@ -147,6 +147,21 @@ public partial class ScriptService : IScriptService
     private static bool IsEnabledRoomAction(ScriptGroupProject project) =>
         IsEnabledRoomSwitch(project) || (project is { Status: "Enabled", RunNum: > 0 } && IsTargetedOnline(project));
 
+    internal static IDisposable? EnterRoomActionStep(ConfigurationGroupRoomActions? roomActions,
+        IReadOnlyList<ScriptGroupProject> projects, int row, int repeat, bool preExecution)
+    {
+        if (roomActions is null || preExecution || projects[row] is not
+            { Type: "SoloTask", Name: SwitchAssistantRoomTask.TaskName or NotifyOnlineTask.TaskName } project)
+            return null;
+
+        // 后续原行即使禁用或跳过，也可能在检查状态之前插入优先项目。
+        var isFinalGroupStep = repeat == project.RunNum - 1 && !projects.Skip(row + 1).Any(p =>
+            p is { Status: "Enabled", RunNum: > 0, SkipFlag: not true }
+            || (p.GroupInfo?.Config.PathingConfig is { Enabled: true, PreExecutionPriorityConfig.Enabled: true } pathing
+                && !string.IsNullOrWhiteSpace(pathing.PreExecutionPriorityConfig.GroupNames)));
+        return roomActions.EnterStep(project.Name, row, repeat, isFinalGroupStep);
+    }
+
     /// <param name="job">[A2] 作业描述符：非空时经 TaskRunner 漏斗登记进 JobRegistry；null = 不登记（旧行为）。</param>
     public async Task<TaskRunResult> RunMulti(IEnumerable<ScriptGroupProject> projectList, string? groupName = null,TaskProgress? taskProgress = null, JobDescriptor? job = null)
     {
@@ -351,8 +366,9 @@ public partial class ScriptService : IScriptService
                     for (int y = 0; y < exeProjects.Count; y++)
                     {
                         var exeProject = exeProjects[y];
+                        var preExecution = y < exeProjects.Count - 1;
                         //最后一个执行的project，恢复正常执行状态
-                        if (y == exeProjects.Count - 1)
+                        if (!preExecution)
                         {
                             RunnerContext.Instance.IsPreExecution = false;
                         }
@@ -457,20 +473,16 @@ public partial class ScriptService : IScriptService
                                 stopwatch.Start();
 
                                 scope.ThrowIfStopped();
-                                var preExecution = RunnerContext.Instance.IsPreExecution;
                                 // 优先插入的项目不属于本次配置组。若前方切房同样被插入或跳过，不能把对应上线改投旧房。
                                 if (preExecution && exeProject is { Type: "SoloTask", Name: NotifyOnlineTask.TaskName }
                                     && (IsTargetedOnline(exeProject) || exeProject.GroupInfo?.Projects.TakeWhile(p => !ReferenceEquals(p, exeProject))
                                         .Any(IsEnabledRoomAction) == true))
                                     throw new RoomActionHandoffException("优先插入的切房链不支持自动交接，未在当前房间上线。");
-                                var isRoomAction = !preExecution && roomActions is not null
-                                    && exeProject.Type == "SoloTask"
-                                    && exeProject.Name is SwitchAssistantRoomTask.TaskName or NotifyOnlineTask.TaskName;
-                                using var roomStep = isRoomAction ? roomActions!.EnterStep(exeProject.Name, x, i) : null;
+                                using var roomStep = EnterRoomActionStep(roomActions, list, x, i, preExecution);
                                 // 邮箱可能仍未确认；不能沿用普通上线「到达步骤即兑现」的续跑规则。
                                 var legacyOnline = SuspendContextCapture.IsOnlineSignalTask(exeProject.Name, exeProject.FolderName)
                                     && !IsTargetedOnline(exeProject)
-                                    && !(isRoomAction && roomActions!.RoutesOnlineThroughMailbox(x));
+                                    && !(roomStep is not null && roomActions!.RoutesOnlineThroughMailbox(x));
                                 var checkpointIndex = preExecution ? projectIndex : configurationIndex;
                                 var hasNextGroupProject = !preExecution && x + 1 < list.Count;
                                 var nextOnlineProject = legacyOnline && hasNextGroupProject ? list[x + 1] : null;

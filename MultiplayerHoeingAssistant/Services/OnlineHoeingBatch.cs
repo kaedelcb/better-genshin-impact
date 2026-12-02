@@ -155,10 +155,33 @@ public sealed class OnlineHoeingBatch
     private bool _roomSwitchClaimed;
     private long _roomReleaseBoundaryUtc;
 
+    // Process-local mailbox receipt: never restore a deferred action into a new BGI session.
+    private sealed record TailSwitch(int Index, Guid Job, string Key, BgiEpoch Epoch, TaskCompletionSource<bool> Release);
+    private TailSwitch? _tailSwitch;
+    private bool NeedsRoomCompletionEvidence => Policy?.RoomSwitch is not null || Volatile.Read(ref _tailSwitch) is not null;
+
+    internal Task<bool>? ReserveTailSwitch(string key, string? job, BgiEpoch? epoch)
+    {
+        lock (_policyGate)
+        {
+            var progress = RecoveryProgress;
+            if (!IsAlive || IsCancellationRequested || ExplicitStopRequested || !TakenOver || progress is null
+                || progress.Index < 0 || progress.Index >= Bindings.Count || Bindings[progress.Index].Type != "group"
+                || key != ViewModels.CoordinatedBatchLoop.RequestKey(BatchId, SelfUid, progress.Index, progress.Attempt)
+                || !ViewModels.CoordinatedBatchLoop.SameEpoch(epoch, progress.ItemEpoch ?? ExecutionEpoch)
+                || !Guid.TryParse(job, out var handle) || progress.JobId is not null &&
+                    (!Guid.TryParse(progress.JobId, out var running) || running != handle)) return null;
+            // A retry or a later binding supersedes the earlier request. Only one continuation can win.
+            _tailSwitch?.Release.TrySetResult(false);
+            _tailSwitch = new(progress.Index, handle, key, epoch!, new(TaskCreationOptions.RunContinuationsAsynchronously));
+            return _tailSwitch.Release.Task;
+        }
+    }
+
     internal void RecordRoomBindingSuccess(int index, int attempt, string jobId, string requestKey,
         BgiEpoch epoch, BgiTaskQueueStatus terminal)
     {
-        if (Policy?.RoomSwitch is null || index < 0 || index >= Bindings.Count || attempt < 0
+        if (!NeedsRoomCompletionEvidence || index < 0 || index >= Bindings.Count || attempt < 0
             || !Guid.TryParse(jobId, out var expectedJob) || !Guid.TryParse(terminal.TaskHandle, out var actualJob)
             || expectedJob != actualJob || requestKey != terminal.IdempotencyKey
             || requestKey != ViewModels.CoordinatedBatchLoop.RequestKey(BatchId, SelfUid, index, attempt)
@@ -180,7 +203,7 @@ public sealed class OnlineHoeingBatch
 
     internal void ObserveRoomCompletionAuthority(CoordinatedBatchSnapshot state)
     {
-        if (Policy?.RoomSwitch is null || Start is null || state.Protocol != "hoeing.start.v2"
+        if (!NeedsRoomCompletionEvidence || Start is null || state.Protocol != "hoeing.start.v2"
             || state.BatchId != BatchId || state.Generation != Generation
             || !new HashSet<string>(Start.ParticipantUids, StringComparer.Ordinal).SetEquals(state.ParticipantUids)
             || !state.Bindings.TryGetValue(SelfUid, out var bindings) || !Bindings.SequenceEqual(bindings)) return;
@@ -212,7 +235,7 @@ public sealed class OnlineHoeingBatch
 
     internal void RevokeRoomCompletion()
     {
-        if (Policy?.RoomSwitch is null) return;
+        if (!NeedsRoomCompletionEvidence) return;
         lock (_policyGate) _roomSwitchRevoked = true;
         PersistRecovery?.Invoke();
     }
@@ -889,9 +912,20 @@ public sealed class OnlineHoeingBatch
     internal Func<CancellationToken, Task<bool>>? ReconcileControlCleanup { get; set; }
     public bool Prepared { get; set; }
     public bool TakenOver { get; set; }
-    public void MarkSettled(bool waitForCallbacks = true)
+    public void MarkSettled(bool waitForCallbacks = true, bool allowTailSwitch = false)
     {
-        lock (_policyGate) Interlocked.Exchange(ref _settled, 1);
+        lock (_policyGate)
+        {
+            Interlocked.Exchange(ref _settled, 1);
+            if (_tailSwitch is { } tail)
+                tail.Release.TrySetResult(allowTailSwitch && !_roomSwitchRevoked && _roomTeamSucceeded && _roomCleaned
+                    && !IsCancellationRequested && !ExplicitStopRequested && LocalSucceeded && !LocalTasksFailed
+                    && LocalCleanupConfirmed && !PolicySendUnknown && !PolicyRejectedBeforeStart && CompletionActionWarning is null
+                    && RecoveryStopSignal?.IsStopped != true
+                    && _roomBindingSuccess.TryGetValue(tail.Index, out var evidence) && evidence.RequestKey == tail.Key
+                    && Guid.TryParse(evidence.JobId, out var job) && job == tail.Job
+                    && ViewModels.CoordinatedBatchLoop.SameEpoch(tail.Epoch, evidence.Epoch));
+        }
         RecoveryStopSignal?.Stop();
         PersistRecovery?.Invoke();
         if (waitForCallbacks) _policyCancellationRegistration.Dispose();

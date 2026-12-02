@@ -37,7 +37,10 @@ public partial class MainViewModel
     private sealed record WorkflowOnlineOrigin(int Generation, string RunId, string ControlContext);
     private WorkflowOnlineOrigin? _workflowOnlineOrigin;
     private sealed record BgiRoomSignal(string Id, string RunId, string Kind, string? Target, long StopVersion,
-        string? JobId, string? SubmissionKey, string? WorkflowRunId, BgiEpoch? Epoch, DateTime ReceivedAt, string? OrchestrationId = null);
+        string? JobId, string? SubmissionKey, string? WorkflowRunId, BgiEpoch? Epoch, DateTime ReceivedAt, string? OrchestrationId = null,
+        DeferredTailSwitch? Tail = null);
+    private sealed record DeferredTailSwitch(Task<bool> Release, string BatchId, string Source, string TargetProfile, long StopGeneration);
+    private long _tailSwitchStopGeneration;
     private readonly object _bgiRoomMailboxGate = new();
     private CancellationTokenSource? _bgiRoomMailboxCancellation;
     private BgiExternalClient? _bgiRoomMailboxPeer;
@@ -165,6 +168,27 @@ public partial class MainViewModel
                                 && (signal.Kind == "online" || !string.IsNullOrWhiteSpace(signal.Target))
                                 && (sameRun ? !RoomSwitchBlocksRoomOperations || _changingAssistantRoom && pending > 0
                                     : signal.Kind is "switch" or "switchOnline" && pending == 0 && CanAcceptNewBgiRoomSwitch());
+                            if (accepted && signal.OrchestrationId is null && signal.Kind == "switchOnline"
+                                && item.TryGetProperty("isFinalGroupStep", out var final) && final.ValueKind == JsonValueKind.True
+                                && signal.SubmissionKey is { } key && key.StartsWith("hoeing.v2/", StringComparison.Ordinal))
+                            {
+                                var targets = Application.Current.Dispatcher.Invoke(() => RoomSwitchChoices
+                                    .Where(p => string.Equals(p.Name, signal.Target, StringComparison.OrdinalIgnoreCase))
+                                    .Select(p => p.Id).Take(2).ToArray());
+                                lock (_batchGate)
+                                {
+                                    accepted = false; // An unverified coordinated request must never fall back to preemption.
+                                    if (targets is [var target] && CoordinatedBatchLoop.SameEpoch(bgiEpoch, signal.Epoch)
+                                        && GetAssistantRoomIdentity() is { } source && _activeBatch is { } batch
+                                        && batch.ControlContext == CurrentControlContext() && batch.Generation > ReadCoordinatedResetFence()
+                                        && batch.ReserveTailSwitch(key, signal.JobId, signal.Epoch) is { } release)
+                                    {
+                                        signal = signal with { Tail = new(release, batch.BatchId, source, target,
+                                            Volatile.Read(ref _tailSwitchStopGeneration)) };
+                                        accepted = true;
+                                    }
+                                }
+                            }
                         }
                         catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
                         var chainFailed = failedRuns.ContainsKey(signal.RunId);
@@ -208,6 +232,37 @@ public partial class MainViewModel
             Interlocked.CompareExchange(ref _bgiRoomMailboxCancellation, null, lifetime);
         }
 
+        async Task FinishTailAsync(BgiRoomSignal signal, DeferredTailSwitch tail)
+        {
+            try
+            {
+                AddLog("配置组末步切房上线已收件，等待原批次完成并确认本机清理");
+                if (!await tail.Release.WaitAsync(token))
+                {
+                    AddLog("末步切房未执行：原批次未确认成功、请求已替换或已有完成后切房设置");
+                    return;
+                }
+                bool SourceStillReleased()
+                {
+                    lock (_batchGate) return _activeBatch is null && _lastHoeingBatchId == tail.BatchId
+                        && tail.StopGeneration == Volatile.Read(ref _tailSwitchStopGeneration) && Current();
+                }
+                var switched = await SwitchAssistantRoomCoreAsync(tail.TargetProfile, ct => Verify(signal.StopVersion, ct),
+                    tail.Source, token, stillAuthorized: SourceStillReleased); // Never preempt a newer batch.
+                if (!switched.Success) throw new InvalidOperationException(switched.Message);
+                async Task VerifyOnline(CancellationToken ct)
+                {
+                    await Verify(signal.StopVersion, ct);
+                    if (tail.StopGeneration != Volatile.Read(ref _tailSwitchStopGeneration))
+                        throw new OperationCanceledException("末步切房上线已停止", ct);
+                }
+                if (switched.Identity is null || bgiEpoch is null || !await ReportAssistantRoomChainOnlineAsync(
+                    new(switched.Identity, bgiEpoch, signal.StopVersion, VerifyOnline, token), token))
+                    throw new InvalidOperationException("目标房间未确认末步上线");
+            }
+            catch (Exception ex) { AddLog("末步切房上线已停止：" + ex.Message); }
+        }
+
         async Task ConsumeAsync()
         {
             string? runId = null, roomIdentity = null;
@@ -226,6 +281,12 @@ public partial class MainViewModel
                         continue;
                     }
                     await Verify(signal.StopVersion, token);
+                    if (signal.Tail is { } tail)
+                    {
+                        // Do not hold the mailbox or switch gate while the original job finishes.
+                        ObserveOnlineTask(FinishTailAsync(signal, tail), "配置组末步切房上线");
+                        continue;
+                    }
                     if (signal.OrchestrationId is { } orchestrationId)
                     {
                         if (!await VerifyRoomOrchestrationMailboxSignalAsync(orchestrationId, signal.WorkflowRunId,

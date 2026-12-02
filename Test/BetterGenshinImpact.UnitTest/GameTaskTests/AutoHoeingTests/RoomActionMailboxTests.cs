@@ -1,8 +1,14 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Script.Group;
+using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoOnline;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Execution;
+using BetterGenshinImpact.Service.ExternalInterface;
+using BetterGenshinImpact.Service.Instance;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoHoeingTests;
@@ -10,40 +16,130 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoHoeingTests;
 [Collection("TaskTakeoverIncident")]
 public sealed class RoomActionMailboxTests
 {
-    [Fact]
-    public async Task ConfiguredOnlineTaskSendsTargetAndNeverFallsBackWhenRejected()
+    [Theory]
+    [InlineData(0, 1, false, false)] // 后面还有一行同名上线
+    [InlineData(1, 0, false, false)] // 本行还要重复
+    [InlineData(1, 1, false, true)]  // 余下原行均不会执行
+    [InlineData(1, 1, true, false)]  // 后续原行仍可能插入优先项目
+    public async Task ConfiguredOnlineTaskSendsTargetAndNeverFallsBackWhenRejected(
+        int row, int repeat, bool priorityEnabled, bool expectedFinal)
     {
-        using var peerLifetime = new CancellationTokenSource();
+        var group = new ScriptGroup();
+        group.Projects.Add(TargetedOnline(2));
+        group.Projects.Add(TargetedOnline(2));
+        group.Projects.Add(new() { Type = "Shell", Status = "Disabled" });
+        group.Projects.Add(new() { Type = "Shell", Status = "Enabled", RunNum = 0 });
+        group.Projects.Add(new() { Type = "Shell", Status = "Enabled", SkipFlag = true });
+        group.Config.PathingConfig.Enabled = true;
+        group.Config.PathingConfig.PreExecutionPriorityConfig.Enabled = priorityEnabled;
+        group.Config.PathingConfig.PreExecutionPriorityConfig.GroupNames = "优先组";
+        ScriptGroup.ResetGroupInfo(group);
+        var job = Guid.NewGuid();
+        var workflowRun = Guid.NewGuid();
+        const string key = "hoeing.v2/room-a/42";
+        using var scope = ExecutionScope.Start(new JobDescriptor(JobKind.Group, "targeted-online", JobSource.Ext,
+            IdempotencyKey: key, JobId: job, WorkflowRunId: workflowRun));
+        using var actions = ConfigurationGroupRoomActions.Begin(scope, "targeted-online", 0, false);
+        using var step = ScriptService.EnterRoomActionStep(actions, group.Projects, row, repeat, preExecution: false);
+        var generation = NotifyOnlineTask.CurrentGeneration;
+        var signal = await PeekAndRejectAsync(group.Projects[row]);
+
+        Assert.Equal("switchOnline", signal.Value<string>("kind"));
+        Assert.Equal("房间 B", signal.Value<string>("targetRoomName"));
+        Assert.Equal(JTokenType.Boolean, signal["isFinalGroupStep"]?.Type);
+        Assert.Equal(expectedFinal, signal.Value<bool>("isFinalGroupStep"));
+        Assert.Equal(job.ToString("N"), signal.Value<string>("jobId"));
+        Assert.Equal(workflowRun.ToString("N"), signal.Value<string>("workflowRunId"));
+        Assert.Equal(key, signal.Value<string>("submissionKey"));
+        Assert.Equal(scope.StopVersion, (long?)signal["stopVersion"]);
+        Assert.Equal(JobRegistry.CurrentEpoch.ProcessId, (int?)signal["bgiEpoch"]?["processId"]);
+        Assert.Equal(JobRegistry.CurrentEpoch.StartTicksUtc, (long?)signal["bgiEpoch"]?["startTicksUtc"]);
+        Assert.Equal(generation, NotifyOnlineTask.CurrentGeneration);
+    }
+
+    [Fact]
+    public async Task NestedGroupsLastRowIsNotTheEndOfTheRootOneDragonJob()
+    {
+        var job = Guid.NewGuid();
+        const string key = "hoeing.v2/room-a/43";
+        using var root = ExecutionScope.Start(new JobDescriptor(JobKind.OneDragon, "dragon", JobSource.Ext,
+            IdempotencyKey: key, JobId: job));
+        using var actions = ConfigurationGroupRoomActions.Begin(root, "nested-group", 0, false);
+        ScriptGroupProject[] projects = [TargetedOnline()];
+        using var step = ScriptService.EnterRoomActionStep(actions, projects, 0, 0, preExecution: false);
+        var signal = await PeekAndRejectAsync(projects[0]);
+        Assert.False(signal.Value<bool?>("isFinalGroupStep"));
+        Assert.Equal(job.ToString("N"), signal.Value<string>("jobId"));
+        Assert.Equal(key, signal.Value<string>("submissionKey"));
+    }
+
+    [Fact]
+    public async Task PriorityInsertionCannotBorrowTheFinalRowEvenWithTheSameTaskName()
+    {
+        using var scope = ExecutionScope.Start(new JobDescriptor(JobKind.Group, "priority", JobSource.Ui));
+        using var actions = ConfigurationGroupRoomActions.Begin(scope, "priority", 0, false);
+        ScriptGroupProject[] projects = [TargetedOnline()];
+        using (var inserted = ScriptService.EnterRoomActionStep(actions, projects, 0, 0, preExecution: true))
+        {
+            Assert.Null(inserted);
+            await Assert.ThrowsAsync<RoomActionHandoffException>(() =>
+                new NotifyOnlineTask(projects[0].SoloTaskSettingsObject).Start(CancellationToken.None));
+        }
+
+        using var original = ScriptService.EnterRoomActionStep(actions, projects, 0, 0, preExecution: false);
+        var signal = await PeekAndRejectAsync(projects[0]);
+        Assert.True(signal.Value<bool>("isFinalGroupStep"));
+        Assert.Equal(JTokenType.Null, signal["submissionKey"]?.Type);
+        Assert.Equal(JTokenType.Null, signal["jobId"]?.Type);
+    }
+
+    [Fact]
+    public async Task FinalSwitchDoesNotMarkOnlineHandoffAndUntargetedOnlineUsesLegacyRoute()
+    {
+        var change = ScriptGroupProject.BuildSoloTaskProject(SwitchAssistantRoomTask.TaskName);
+        change.SoloTaskSettingsObject = new() { [SwitchAssistantRoomTask.TargetRoomName] = "房间 B" };
+        var online = ScriptGroupProject.BuildSoloTaskProject(NotifyOnlineTask.TaskName);
+        ScriptGroupProject[] projects = [online, change];
+        using var scope = ExecutionScope.Start(new JobDescriptor(JobKind.Group, "legacy", JobSource.Ui));
+        using var actions = ConfigurationGroupRoomActions.Begin(scope, "legacy", 1, false);
+        using (var initial = ScriptService.EnterRoomActionStep(actions, projects, 0, 0, preExecution: false))
+            Assert.Null(ConfigurationGroupRoomActions.TrySendOnlineAsync(null, CancellationToken.None));
+
+        using var step = ScriptService.EnterRoomActionStep(actions, projects, 1, 0, preExecution: false);
+        var signal = await PeekAndRejectAsync(change);
+        Assert.Equal("switch", signal.Value<string>("kind"));
+        Assert.False(signal.Value<bool?>("isFinalGroupStep"));
+    }
+
+    private static ScriptGroupProject TargetedOnline(int repeats = 1)
+    {
+        var project = ScriptGroupProject.BuildSoloTaskProject(NotifyOnlineTask.TaskName);
+        project.RunNum = repeats;
+        project.SoloTaskSettingsObject = new() { [SwitchAssistantRoomTask.TargetRoomName] = "房间 B" };
+        return project;
+    }
+
+    private static async Task<JObject> PeekAndRejectAsync(ScriptGroupProject project)
+    {
+        using var lifetime = new CancellationTokenSource();
         var peer = Guid.NewGuid();
+        var peek = InstanceIpcEnvelope.Request(ExternalInterfaceOperations.RoomActionPeek);
         try
         {
-            var job = Guid.NewGuid();
-            var workflowRun = Guid.NewGuid();
-            using var scope = ExecutionScope.Start(new JobDescriptor(JobKind.Group, "targeted-online", JobSource.Ui,
-                IdempotencyKey: "room-orchestration/test", JobId: job, WorkflowRunId: workflowRun));
-            using var actions = ConfigurationGroupRoomActions.Begin(scope, "targeted-online", 0, false);
-            using var step = actions.EnterStep(NotifyOnlineTask.TaskName, 0, 0);
-            var settings = new System.Collections.Generic.Dictionary<string, object?> { [SwitchAssistantRoomTask.TargetRoomName] = "房间 B" };
-            var task = BetterGenshinImpact.GameTask.SoloTaskRegistry.CreateTask(NotifyOnlineTask.TaskName, null, settings)!;
-            var generation = NotifyOnlineTask.CurrentGeneration;
-            Assert.True(RoomActionMailbox.TryPeek(peer, peerLifetime.Token, out _));
-
+            Assert.Equal(JTokenType.Null, ExternalInterfaceSession.HandleRoomAction(peek, peer, lifetime.Token).Data?["signal"]?.Type);
+            var task = SoloTaskRegistry.CreateTask(project.Name, null, project.SoloTaskSettingsObject)!;
             var execution = task.Start(CancellationToken.None);
-            Assert.True(RoomActionMailbox.TryPeek(peer, peerLifetime.Token, out var signal));
-            Assert.NotNull(signal);
-            Assert.Equal("switchOnline", signal.Kind);
-            Assert.Equal("房间 B", signal.TargetRoomName);
-            Assert.Equal(job, signal.JobId);
-            Assert.Equal(workflowRun, signal.WorkflowRunId);
-            Assert.Equal("room-orchestration/test", signal.SubmissionKey);
-            Assert.Equal(scope.StopVersion, signal.StopVersion);
-            Assert.True(RoomActionMailbox.Acknowledge(peer, signal.Id, false));
+            var response = ExternalInterfaceSession.HandleRoomAction(peek, peer, lifetime.Token);
+            var signal = Assert.IsType<JObject>(response.Data?["signal"]);
+            var ack = InstanceIpcEnvelope.Request(ExternalInterfaceOperations.RoomActionAck,
+                new { id = signal.Value<string>("id"), accepted = false });
+            Assert.True(ExternalInterfaceSession.HandleRoomAction(ack, peer, lifetime.Token).Success);
             await Assert.ThrowsAsync<RoomActionHandoffException>(() => execution);
-            Assert.Equal(generation, NotifyOnlineTask.CurrentGeneration);
+            return signal;
         }
         finally
         {
-            peerLifetime.Cancel();
+            lifetime.Cancel();
         }
     }
 
@@ -96,6 +192,7 @@ public sealed class RoomActionMailboxTests
         Assert.True(RoomActionMailbox.TryPeek(b, second.Token, out var next));
         Assert.Null(next);
         var online = new RoomActionMailbox.Signal(Guid.NewGuid(), run, "online", null, stop);
+        Assert.False(online.IsFinalGroupStep);
         var rejected = RoomActionMailbox.Post(online, a, CancellationToken.None);
         Assert.False((await RoomActionMailbox.WaitAsync(rejected)).Accepted);
         Assert.True(RoomActionMailbox.TryPeek(b, second.Token, out next));
