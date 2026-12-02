@@ -220,12 +220,17 @@ public partial class ScriptService : IScriptService
             (p.Type != "Shell" && !IsEnabledRoomSwitch(p))
             || p.GroupInfo?.Config.PathingConfig is { Enabled: true, PreExecutionPriorityConfig.Enabled: true });
 
+        var confirmColdStartForeground = false;
         if (!requiresGame)
         {
             _logger.LogInformation("配置组 {Name} 不包含依赖游戏的任务，不等待游戏启动", groupName);
         }
         else
         {
+            var runtime = App.GetService<GameRuntimeService>()!;
+            confirmColdStartForeground = TaskRunner.NeedsColdStartForegroundConfirmation(
+                scope.Descriptor, runtime.Kind, runtime.IsRunning,
+                () => SystemControl.FindGenshinImpactHandle() != IntPtr.Zero);
             var startupResult = await StartGameTask();
             if (startupResult != TaskRunResult.Ran)
             {
@@ -597,7 +602,7 @@ public partial class ScriptService : IScriptService
 
                     _logger.LogInformation("配置组 {Name} 的 {Cnt} 个项目全部按执行周期跳过，本组正常结束", groupName, cycleSkippedProjects);
                 }
-            }, job: job, requireGame: requiresGame);
+            }, job: job, requireGame: requiresGame, confirmColdStartForeground: confirmColdStartForeground);
         
 
         // 还原定时器

@@ -1,3 +1,6 @@
+using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.Service.OneDragon;
 using Xunit;
 
@@ -5,6 +8,35 @@ namespace BetterGenshinImpact.UnitTest.ServiceTests;
 
 public class UidFocusPreparationTests
 {
+    [Theory]
+    [InlineData(JobSource.V2)]
+    [InlineData(JobSource.Ext)]
+    public void ColdStartGuard_OnlyAppliesToRemoteWin32GroupWithoutGame(JobSource source)
+    {
+        var descriptor = new JobDescriptor(JobKind.Group, "test", source);
+        Assert.True(TaskRunner.NeedsColdStartForegroundConfirmation(descriptor,
+            GameRuntimeKind.Win32Window, false, () => false));
+        Assert.False(TaskRunner.NeedsColdStartForegroundConfirmation(descriptor,
+            GameRuntimeKind.Win32Window, false, () => true));
+        Assert.False(TaskRunner.NeedsColdStartForegroundConfirmation(descriptor,
+            GameRuntimeKind.Win32Window, true, () => throw new Exception("Hot start must not probe")));
+        Assert.False(TaskRunner.NeedsColdStartForegroundConfirmation(descriptor,
+            GameRuntimeKind.WebPage, false, () => throw new Exception("Web runtime must not probe")));
+        Assert.False(TaskRunner.NeedsColdStartForegroundConfirmation(descriptor with { Kind = JobKind.OneDragon },
+            GameRuntimeKind.Win32Window, false, () => throw new Exception("Other jobs must not probe")));
+    }
+
+    [Theory]
+    [InlineData(JobSource.Ui)]
+    [InlineData(JobSource.Cli)]
+    [InlineData(JobSource.Hotkey)]
+    [InlineData(JobSource.Resume)]
+    public void OtherEntrypoints_KeepOriginalStartup(JobSource source)
+    {
+        Assert.False(TaskRunner.NeedsColdStartForegroundConfirmation(new(JobKind.Group, "test", source),
+            GameRuntimeKind.Win32Window, false, () => throw new Exception("Other entries must not probe")));
+    }
+
     [Fact]
     public async Task AlreadyFocused_DoesNotActivateOrWait()
     {

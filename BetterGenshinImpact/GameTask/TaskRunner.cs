@@ -16,6 +16,9 @@ using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Service.OneDragon;
+using Vanara.PInvoke;
 namespace BetterGenshinImpact.GameTask;
 
 /// <summary>
@@ -45,7 +48,7 @@ public class TaskRunner
     /// <param name="job">[A2] 作业描述符：非空时登记进 JobRegistry 并随执行推进状态；null = 不登记（旧行为）。</param>
     /// <returns>[A1.1] 显式执行结果：RejectedSlotBusy = 槽位被占本次未执行（旧行为仅 ERR 日志静默返回）。</returns>
     /// <param name="requireGame">false = 不依赖游戏的任务（如纯 Shell 配置组）：截图器未启动时不报错、不激活游戏窗口。</param>
-    public async Task<TaskRunResult> RunCurrentAsync(Func<Task> action, bool resetCancellationContext = true, bool clearCancellationContextOnLockFailure = false, string? soloTaskName = null, JobDescriptor? job = null, bool requireGame = true)
+    public async Task<TaskRunResult> RunCurrentAsync(Func<Task> action, bool resetCancellationContext = true, bool clearCancellationContextOnLockFailure = false, string? soloTaskName = null, JobDescriptor? job = null, bool requireGame = true, bool confirmColdStartForeground = false)
     {
         if (job?.ParentJobId is { } parent && ExecutionScope.Current?.Descriptor.JobId != parent)
             return TaskRunResult.RejectedSlotBusy;
@@ -148,6 +151,8 @@ public class TaskRunner
         var failuresBefore = scope.FailureCount;
         var interrupted = false;
         var wasCancelled = false;
+        // 冷启动未确认焦点时，连收尾的全局抬键也不能发给其他窗口。
+        var inputPrepared = !confirmColdStartForeground;
         try
         {
             _logger.LogInformation("→ {Text}", string.IsNullOrEmpty(soloTaskName) ? "任务启动！" : soloTaskName + "，任务启动！");
@@ -155,7 +160,22 @@ public class TaskRunner
             // 初始化
             if (requireGame || TaskContext.Instance().IsInitialized)
             {
-                Init();
+                if (confirmColdStartForeground)
+                {
+                    using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, CancellationContext.Instance.Token);
+                    scope.ThrowIfStopped();
+                    lifetime.Token.ThrowIfCancellationRequested();
+                    PrepareTaskWindow();
+                    await ConfirmColdStartForegroundAsync(scope, lifetime.Token);
+                    lifetime.Token.ThrowIfCancellationRequested();
+                    inputPrepared = true;
+                    InputHub.ReleaseAll();
+                    lifetime.Token.ThrowIfCancellationRequested();
+                }
+                else
+                {
+                    Init();
+                }
             }
             if (resetCancellationContext)
             {
@@ -218,7 +238,7 @@ public class TaskRunner
                 scope.Observe(TaskRunResult.Failed);
                 _logger.LogError(ex, "环境恢复监控清理失败，继续释放任务槽位");
             }
-            try { End(); }
+            try { End(inputPrepared); }
             catch (Exception ex)
             {
                 faulted = true;
@@ -272,10 +292,16 @@ public class TaskRunner
         Task.Run(() => RunCurrentAsync(action));
     }
 
-    public async Task<TaskRunResult> RunThreadAsync(Func<Task> action, string? soloTaskName = null, JobDescriptor? job = null, bool requireGame = true)
+    public async Task<TaskRunResult> RunThreadAsync(Func<Task> action, string? soloTaskName = null, JobDescriptor? job = null, bool requireGame = true, bool confirmColdStartForeground = false)
     {
-        return await Task.Run(() => RunCurrentAsync(action, soloTaskName: soloTaskName, job: job, requireGame: requireGame));
+        return await Task.Run(() => RunCurrentAsync(action, soloTaskName: soloTaskName, job: job, requireGame: requireGame,
+            confirmColdStartForeground: confirmColdStartForeground));
     }
+
+    internal static bool NeedsColdStartForegroundConfirmation(JobDescriptor descriptor, GameRuntimeKind runtimeKind,
+        bool runtimeRunning, Func<bool> hasGameWindow)
+        => descriptor.Kind == JobKind.Group && descriptor.Source is JobSource.V2 or JobSource.Ext
+            && runtimeKind == GameRuntimeKind.Win32Window && !runtimeRunning && !hasGameWindow();
 
     public async Task RunSoloTaskAsync(ISoloTask soloTask, JobSource source = JobSource.Ui, JobDescriptor? job = null)
     {
@@ -349,6 +375,14 @@ public class TaskRunner
 
     public void Init()
     {
+        PrepareTaskWindow();
+        Thread.Sleep(500);
+        // 任务启动前释放上一任务、用户操作或实时触发器遗留的按键。
+        InputHub.ReleaseAll();
+    }
+
+    private void PrepareTaskWindow()
+    {
         if (!TaskContext.Instance().IsInitialized)
         {
             UIDispatcherHelper.Invoke(() => { Toast.Warning("请先在启动页，启动截图器再使用本功能"); });
@@ -366,17 +400,49 @@ public class TaskRunner
 
         // 激活原神窗口；遮罩的显示由下一帧上报给 IMaskWindowHost 后自动恢复
         SystemControl.ActivateWindow();
-        Thread.Sleep(500);
-
-        // 游戏获焦后再释放，避免鼠标抬起事件落到 BGI 界面。
-        // [输入状态安全] 任务启动前释放所有残留按键。
-        // 助手触发命令时，游戏角色可能正在赶路/鼓舞（W/Shift/空格等长按），按键可能残留按下状态。
-        // 若不在新任务开始前释放，残留按键会导致新任务角色持续移动或行为异常。
-        // 与 End() 结尾的 ReleaseAllKey() 对称，保证任务以干净的输入状态进入。
-        InputHub.ReleaseAll();
     }
 
-    public void End()
+    private async Task ConfirmColdStartForegroundAsync(ExecutionScope scope, CancellationToken ct)
+    {
+        var runtime = TaskContext.Instance().Runtime;
+        if (runtime?.Window is not { RequiresForeground: true } window)
+            throw new InvalidOperationException("远程冷启动后未绑定原神窗口，未执行配置组");
+
+        void VerifyTarget()
+        {
+            ct.ThrowIfCancellationRequested();
+            scope.ThrowIfStopped();
+            if (!ReferenceEquals(TaskContext.Instance().Runtime, runtime) || !window.IsAlive)
+                throw new InvalidOperationException("远程冷启动的游戏窗口已失效，未执行配置组");
+        }
+
+        // 保留原有的激活稳定等待；随后以实际前台句柄为准，最多重试 10 秒。
+        await Task.Delay(500, ct);
+        VerifyTarget();
+        LogColdStartFocus(window.Handle, "确认前", 0);
+        var result = await UidFocusPreparation.WaitAsync(
+            () => { VerifyTarget(); window.Activate(); },
+            () => { VerifyTarget(); return window.IsForeground; }, ct);
+        VerifyTarget();
+        var focused = result.Focused && window.IsForeground;
+        LogColdStartFocus(window.Handle, focused ? "确认成功" : "确认失败", result.ActivationAttempts);
+        VerifyTarget();
+        if (!focused || !window.IsForeground)
+            throw new InvalidOperationException("远程冷启动后原神未获得前台焦点，未执行配置组");
+    }
+
+    private void LogColdStartFocus(nint gameHandle, string stage, int attempts)
+    {
+        // 仅观测目标窗口的键盘布局；不切换输入法，也不记录用户输入内容。
+        var thread = User32.GetWindowThreadProcessId(gameHandle, out _);
+        var layout = thread == 0 ? IntPtr.Zero : (IntPtr)User32.GetKeyboardLayout(thread);
+        _logger.LogInformation("[远程冷启动焦点] {Stage} 目标窗口={Target} 前台窗口={Foreground} 前台进程={Process} 游戏键盘布局=0x{Layout:X} 激活重试={Attempts}",
+            stage, gameHandle, SystemControl.GetForegroundWindowHandle(), SystemControl.GetActiveByProcess(), layout.ToInt64(), attempts);
+    }
+
+    public void End() => End(releaseInput: true);
+
+    private void End(bool releaseInput)
     {
         // 退出任务模式，下一帧按用户配置恢复实时触发器。
         // 放在最前面：即使截图器已在任务中停止，也要保证下次启动后不再停留在任务模式
@@ -387,7 +453,7 @@ public class TaskRunner
             return;
         }
 
-        InputHub.ReleaseAll();
+        if (releaseInput) InputHub.ReleaseAll();
 
         // 还原实时任务触发器
         TaskTriggerDispatcher.Instance().ClearTriggers();
