@@ -500,6 +500,7 @@ public partial class MainViewModel
             && start.Source != "manual" && controlContext == CurrentControlContext()
             && start.Generation > ReadCoordinatedResetFence() && !start.CleanupComplete;
         OnlineIntentLifecycle.RoomChainOrigin? incomingRoomChain = null;
+        BgiEpoch? replacementEpoch = null;
         OnlineIntentLifecycle.OrchestrationOrigin? incomingOrigin = null;
         RoomOrchestrationExecutionRecord? incomingAuthority = null;
         if (verifyRoomOrchestrationOnline && start.IntentGenerations.TryGetValue(uid, out var onlineGeneration))
@@ -508,12 +509,18 @@ public partial class MainViewModel
             incomingRoomChain = _intentLifecycle.GetRoomChainOrigin(onlineGeneration);
             if (incomingRoomChain is { } fence && !await VerifyRoomChainOnlineFenceAsync(onlineGeneration, fence))
             {
-                if (controlContext == CurrentControlContext())
+                var restart = await CheckRoomOnlineRestartAsync(onlineGeneration, fence);
+                if (restart.Pending) return;
+                replacementEpoch = restart.Replacement;
+                if (replacementEpoch is null)
                 {
-                    _intentLifecycle.RevokeArmedIntent(onlineGeneration, "原切房上线停止授权已变化", expectedRoomChain: fence);
-                    await RejectCoordinatedStartAsync(start, uid, "原切房上线的连接或停止授权已变化");
+                    if (controlContext == CurrentControlContext())
+                    {
+                        _intentLifecycle.RevokeArmedIntent(onlineGeneration, "原切房上线停止授权已变化", expectedRoomChain: fence);
+                        await RejectCoordinatedStartAsync(start, uid, "原切房上线的连接或停止授权已变化");
+                    }
+                    return;
                 }
-                return;
             }
             incomingOrigin = GetRoomOrchestrationOnlineOrigin(onlineGeneration);
             if (incomingOrigin is not null)
@@ -569,9 +576,8 @@ public partial class MainViewModel
                         candidate.FreezeIncomingRoomOrchestrationAuthority(incomingAuthority.IntentId, incomingAuthority.Epoch, incomingAuthority.StopVersion);
                     if (recovered is null && incomingRoomChain is not null)
                     {
-                        // Carry the original stop version through takeover; a later F11 is never a fresh baseline.
-                        candidate.ExecutionEpoch = incomingRoomChain.Epoch;
-                        candidate.StateContinuationStopVersion = incomingRoomChain.StopVersion;
+                        candidate.ExecutionEpoch = replacementEpoch ?? incomingRoomChain.Epoch;
+                        candidate.StateContinuationStopVersion = replacementEpoch is null ? incomingRoomChain.StopVersion : 0;
                     }
                     candidate.FreezeControlContext(CurrentControlContext());
                     candidate.PersistRecovery = () =>

@@ -318,7 +318,7 @@ public partial class MainViewModel
                         if (roomIdentity is null || !IsAssistantRoomIdentityCurrent(roomIdentity))
                             throw new InvalidOperationException("前序目标房间已变化，未提交上线");
                         if (bgiEpoch is null || !await ReportAssistantRoomChainOnlineAsync(new(roomIdentity, bgiEpoch, signal.StopVersion,
-                            ct => Verify(signal.StopVersion, ct), token), token))
+                            ct => Verify(signal.StopVersion, ct), token), token, allowBgiRestart: true))
                             throw new InvalidOperationException("目标房间未受理上线");
                     }
                 }
@@ -348,7 +348,43 @@ public partial class MainViewModel
         { return false; }
     }
 
-    private async Task<bool> ReportAssistantRoomChainOnlineAsync(OnlineIntentLifecycle.RoomChainOrigin fence, CancellationToken ct)
+    // A pending registration is replayed by the coordinator on member status reports.
+    // Only a confirmed room intent can wait across BGI restarts. Never refresh a stop
+    // version in a live process, or carry a stopped replacement into batch preparation.
+    private async Task<(BgiEpoch? Replacement, bool Pending)> CheckRoomOnlineRestartAsync(
+        int generation, OnlineIntentLifecycle.RoomChainOrigin origin)
+    {
+        bool StillRegistered() => origin.Registration is { } registration && registration.Uid == _config?.PlayerUid
+            && string.Equals(registration.BgiPath, _config?.BgiPath, StringComparison.OrdinalIgnoreCase)
+            && IsAssistantRoomIdentityCurrent(origin.RoomIdentity)
+            && ReferenceEquals(origin, _intentLifecycle.GetRoomChainOrigin(generation));
+
+        if (!StillRegistered()) return default;
+        if (_externalClient is not { State: BgiExternalLinkState.Ready, ServerEpoch: { } epoch } peer)
+            return (null, true);
+        if (CommandExecutor.ProbeOriginalBgiProcess(origin.Epoch) != false) return default;
+        if (CoordinatedBatchLoop.SameEpoch(origin.Epoch, epoch)) return (null, true); // stale handshake
+        var binding = InspectTaskCenterClientBinding();
+        if (binding.Failure is not null) return default;
+        if (!ReferenceEquals(peer, binding.Client)) return (null, true);
+        if (!peer.HasCapability("execution.manualStopFence.v1")) return default;
+        try
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            var stop = await peer.ReadStateContinuationStopVersionAsync(epoch, budget.Token);
+            if (!StillRegistered()) return default;
+            if (stop is null || !ReferenceEquals(peer, GetBoundTaskCenterClient())
+                || !CoordinatedBatchLoop.SameEpoch(epoch, peer.ServerEpoch)) return (null, true);
+            return stop == 0 ? (epoch, false) : default;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or System.IO.IOException or BgiNotSentException)
+        {
+            return (null, StillRegistered());
+        }
+    }
+
+    private async Task<bool> ReportAssistantRoomChainOnlineAsync(OnlineIntentLifecycle.RoomChainOrigin fence, CancellationToken ct,
+        bool allowBgiRestart = false)
     {
         if (!await _assistantRoomSwitchGate.WaitAsync(0, ct)) return false;
         try
@@ -357,6 +393,8 @@ public partial class MainViewModel
             if (!IsAssistantRoomIdentityCurrent(fence.RoomIdentity) || _signalRClient is not { } client || AssistantRoomHasBatch()) return false;
             if (!TryEnterConfigTransferOperation("online", out var transfer)) return false;
             using var configTransfer = transfer;
+            var registration = allowBgiRestart && _config is { PlayerUid: { Length: > 0 } uid, BgiPath: { Length: > 0 } path }
+                ? new OnlineIntentLifecycle.ConfirmedRoomRegistration(uid, path) : null;
             var generation = _intentLifecycle.RaiseLocalIntent("command", null, null, roomChain: fence);
             if (!ReferenceEquals(_intentLifecycle.GetRoomChainOrigin(generation), fence)) return false;
             try
@@ -368,7 +406,7 @@ public partial class MainViewModel
                 }
                 if (!await VerifyRoomChainOnlineFenceAsync(generation, fence))
                     throw new OperationCanceledException("原房间、BGI 会话或停止授权已变化", ct);
-                // Deliberately do not arm reconnect replay for a chain which has lost its source.
+                fence.Registration = registration;
                 AddLog("已确认在房间 " + client.CurrentRoomCode + " 上线（登记回执），开锄结果见联机批次记录");
                 return true;
             }

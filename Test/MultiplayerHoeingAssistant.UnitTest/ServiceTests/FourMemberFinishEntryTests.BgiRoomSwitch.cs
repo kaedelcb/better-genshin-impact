@@ -84,6 +84,100 @@ public sealed partial class FourMemberFinishEntryTests
         Assert.Equal("running", (await fourth.GetCurrentCoordinatedBatchAsync())!.Phase);
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ConfirmedRoomRegistrationStartsOnceAfterBgiRestarts(bool cancelOnlineBeforeReconnect) => RunInIsolatedApplicationAsync(async () =>
+    {
+        const string self = "100000081", other = "100000082", group = "联机主体";
+        await using var server = await IsolatedCoordinator.StartAsync("room-online-bgi-restart");
+        await using var pipe = new BgiInstancePipeDouble();
+        using var bgi = new FinishBgiPeer(group, "其他任务");
+        pipe.BodyForTest = bgi.Reply;
+        pipe.Start();
+        var previous = BgiExternalClient.PipeNameOverrideForTest;
+        var previousIpc = IpcClient.PipeNameOverrideForTest;
+        BgiExternalClient.PipeNameOverrideForTest = IpcClient.PipeNameOverrideForTest = pipe.PipeName;
+        using var external = new BgiExternalClient();
+        using var monitor = new BgiProcessMonitor(Environment.ProcessPath!);
+        using var oldMailbox = new CancellationTokenSource();
+        var config = new AssistConfig { ServerUrl = server.Url, PlayerUid = self, PlayerName = self, TeamUids = [self, other],
+            ControlRoomPassword = "fixture-room-password", ClientInstanceId = Guid.NewGuid().ToString("N"), BgiPath = Environment.ProcessPath!,
+            OnlineHoeingGroupNames = [group], OnlineHoeingGroupTypes = ["group"], ExpectedHoeingPlayers = 2,
+            DisclaimerAccepted = true, BypassSystemProxy = true };
+        var vm = new MainViewModel();
+        await using var teammate = new SignalRClient();
+        using var done = new CancellationTokenSource();
+        Task peerTask = Task.CompletedTask;
+        try
+        {
+            Assert.Equal(BgiExternalLinkState.Ready, await external.StartAsync());
+            var executor = new CommandExecutor(monitor, config.BgiPath, () => external, logger: vm.AddLog);
+            executor.BgiRunningProbeOverride = () => true;
+            executor.TaskStartBgiPresenceProbeOverride = () => true;
+            executor.TaskStartBgiLaunchOverride = () => throw new InvalidOperationException("禁止启动真实进程");
+            Set(vm, "_config", config);
+            Set(vm, "_processMonitor", monitor);
+            Set(vm, "_commandExecutor", executor);
+            Set(vm, "_reportStatusRunning", 1);
+            vm.RoomCode = "RESTART-" + Guid.NewGuid().ToString("N")[..8];
+            var local = await ConnectProductionClientAsync(vm);
+            await teammate.ConnectAsync(server.Url, vm.RoomCode, config.ControlRoomPassword, other, other,
+                config.TeamUids, clientInstanceId: other, bypassSystemProxy: true);
+            ControlStatus Status(string uid) => new() { PlayerUid = uid, PlayerName = uid, BgiStatus = "running",
+                BgiVersion = CoordinatorEntryServerData.BgiVersion, ConfigGroups = [group], OnlineHoeingGroupNames = [group],
+                OnlineHoeingGroupTypes = ["group"], ExpectedHoeingPlayers = 2 };
+            await local.ReportControlStatusAsync(Status(self));
+            await teammate.ReportControlStatusAsync(Status(other));
+            var replacement = external.ServerEpoch!;
+            // Represent the exited process by the same PID with an earlier start time. The replacement
+            // must pass the real OS process binding and read its own stop version through the pipe.
+            var original = new BgiEpoch { ProcessId = replacement.ProcessId, StartTicksUtc = replacement.StartTicksUtc - 1 };
+            var origin = new OnlineIntentLifecycle.RoomChainOrigin(local.DesktopControlContext, original, 7,
+                ct => { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; }, oldMailbox.Token);
+            Assert.True(await (Task<bool>)Call(vm, "ReportAssistantRoomChainOnlineAsync", origin, oldMailbox.Token, true)!);
+            oldMailbox.Cancel();
+            var peer = new ControlledPeer(teammate, other, false);
+            peerTask = peer.RunAsync(done.Token);
+            Assert.True(await teammate.ReportRoomChainOnlineAsync(1, CancellationToken.None));
+            var start = (await teammate.GetCurrentCoordinatedBatchAsync())!;
+            string Diagnostics() => string.Join("\n", vm.CommandLogs.Take(15)) + "\n" + server.Output;
+            await (Task)Call(vm, "OnCoordinatedBatchStartAsync", start)!;
+            Assert.Null(Active(vm)); // Replacement still disconnected; retain the original registration.
+            Assert.Equal("registering", (await teammate.GetCurrentCoordinatedBatchAsync())!.Phase);
+            if (cancelOnlineBeforeReconnect) await (Task)Call(vm, "ClearLocalOnline", false)!;
+            Set(vm, "_externalClient", external);
+            Call(vm, "RetryPendingCoordinatedCleanupAfterConnection"); // Fetch and replay the server's original batch.
+            if (cancelOnlineBeforeReconnect)
+            {
+                await WaitAsync(() => peer.Last?.Phase == "aborted", Diagnostics);
+                Assert.Null(Active(vm));
+                Assert.Equal(0, bgi.CooperativeStarts);
+                return;
+            }
+            await WaitAsync(() => bgi.CooperativeStarts == 1 && Active(vm)?.Phase == "running", Diagnostics);
+            var batch = Active(vm)!;
+            Assert.Equal(start.BatchId, batch.BatchId);
+            Assert.True(CoordinatedBatchLoop.SameEpoch(replacement, batch.ExecutionEpoch));
+            Assert.Equal(0L, batch.StateContinuationStopVersion);
+            await (Task)Call(vm, "OnCoordinatedBatchStartAsync", start)!;
+            Assert.Same(batch, Active(vm));
+            Assert.Equal(1, bgi.CooperativeStarts);
+            bgi.CompleteCooperative();
+            await WaitAsync(() => Active(vm) is null, Diagnostics);
+        }
+        finally
+        {
+            done.Cancel();
+            try { await peerTask; } catch (OperationCanceledException) { }
+            Set(vm, "_disposing", true);
+            StopFixtureTimers(vm);
+            if (CurrentClient(vm) is { } local) await local.DisposeAsync();
+            BgiExternalClient.PipeNameOverrideForTest = previous;
+            IpcClient.PipeNameOverrideForTest = previousIpc;
+        }
+    });
+
     [Fact]
     public Task BgiMailboxRetainsSwitchUntilCleanupAndHonorsStop() => RunInIsolatedApplicationAsync(async () =>
     {
@@ -143,7 +237,7 @@ public sealed partial class FourMemberFinishEntryTests
         try
         {
             Assert.Equal(BgiExternalLinkState.Ready, await external.StartAsync());
-            var config = new AssistConfig { ServerUrl = server.Url, PlayerUid = self, PlayerName = "隔离成员",
+            var config = new AssistConfig { ServerUrl = server.Url, PlayerUid = self, PlayerName = "隔离成员", BgiPath = Environment.ProcessPath!,
                 ClientInstanceId = Guid.NewGuid().ToString("N"), BypassSystemProxy = true, DisclaimerAccepted = true,
                 RoomProfiles = [source, target], ActiveRoomProfileId = source.Id };
             source.ServerUrl = target.ServerUrl = server.Url;

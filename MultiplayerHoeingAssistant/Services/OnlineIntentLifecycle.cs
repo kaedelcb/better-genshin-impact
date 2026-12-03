@@ -37,8 +37,13 @@ public sealed class OnlineIntentLifecycle
 {
     /// <summary>Only the currently armed/executing orchestration intent, never a historical generation lookup.</summary>
     internal sealed record OrchestrationOrigin(string IntentId, int Generation, string ControlContext);
+    internal sealed record ConfirmedRoomRegistration(string Uid, string BgiPath);
     internal sealed record RoomChainOrigin(string RoomIdentity, BgiEpoch Epoch, long StopVersion,
-        Func<CancellationToken, Task> Verify, CancellationToken Lifetime);
+        Func<CancellationToken, Task> Verify, CancellationToken Lifetime)
+    {
+        // Published only after the ordinary room registration receives and verifies its receipt.
+        internal volatile ConfirmedRoomRegistration? Registration;
+    }
     private RoomChainOrigin? _roomChainOrigin;
     internal RoomChainOrigin? GetRoomChainOrigin(int generation)
     {
