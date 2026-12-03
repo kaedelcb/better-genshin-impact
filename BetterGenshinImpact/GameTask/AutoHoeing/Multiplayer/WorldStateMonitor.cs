@@ -223,14 +223,14 @@ public class WorldStateMonitor : IAsyncDisposable
     public void Start()
     {
         _monitorTask = Task.Run(MonitorLoopAsync);
-        _logger.LogInformation("[WorldStateMonitor] 已启动");
+        _logger.LogInformation("[联机监测] 已开始监测游戏内队伍和房间连接");
     }
 
     /// <summary>停止后台监测（同步，兼容旧调用）。</summary>
     public void Stop()
     {
         _cts.Cancel();
-        _logger.LogInformation("[WorldStateMonitor] 已停止（同步）");
+        _logger.LogInformation("[联机监测] 已请求停止后台监测");
     }
 
     /// <summary>停止后台监测，等待后台 Task 完成（最多 3 秒）。</summary>
@@ -245,11 +245,11 @@ public class WorldStateMonitor : IAsyncDisposable
             }
             catch (TimeoutException)
             {
-                _logger.LogWarning("[WorldStateMonitor] 后台 Task 3 秒内未完成，强制继续");
+                _logger.LogWarning("[联机监测] 已请求停止监测，等待 3 秒仍未确认后台退出，本机继续收尾");
             }
             catch (OperationCanceledException) { }
         }
-        _logger.LogInformation("[WorldStateMonitor] 已停止");
+        _logger.LogInformation("[联机监测] 本机已结束对后台监测退出的等待");
     }
 
     /// <summary>PathExecutor 传送前调用，进入传送抑制期。</summary>
@@ -295,7 +295,7 @@ public class WorldStateMonitor : IAsyncDisposable
         _roundSwitchStart = DateTime.UtcNow;
         _roundSwitchTimeoutSeconds = RoundSwitchTimeoutDecisions.Resolve(suppressionTimeoutSeconds);
         _isRoundSwitching = true;
-        _logger.LogInformation("[WorldStateMonitor] 进入轮次切换状态（墙钟兜底 {Timeout}s）",
+        _logger.LogInformation("[联机监测] 正在换世界，暂缓掉队判定，最长 {Timeout} 秒",
             _roundSwitchTimeoutSeconds);
     }
 
@@ -304,7 +304,7 @@ public class WorldStateMonitor : IAsyncDisposable
     {
         _isRoundSwitching = false;
         ResetInternalState();
-        _logger.LogInformation("[WorldStateMonitor] 轮次切换完成，已重置内部状态");
+        _logger.LogInformation("[联机监测] 换世界等待结束，恢复队伍检测");
     }
 
     /// <summary>
@@ -319,7 +319,7 @@ public class WorldStateMonitor : IAsyncDisposable
             ? suppressionTimeoutSeconds
             : RoleSwitchSafeFloorSeconds;
         _isRoleSwitching = true;
-        _logger.LogInformation("[WorldStateMonitor] 进入换角色抑制状态（墙钟兜底 {Timeout}s）",
+        _logger.LogInformation("[联机监测] 正在切换角色，暂缓根据画面判断是否掉队，最长 {Timeout} 秒",
             _roleSwitchTimeoutSeconds);
     }
 
@@ -328,7 +328,7 @@ public class WorldStateMonitor : IAsyncDisposable
     {
         _isRoleSwitching = false;
         ResetInternalState();
-        _logger.LogInformation("[WorldStateMonitor] 换角色完成，已重置内部状态");
+        _logger.LogInformation("[联机监测] 切换角色的等待已结束，恢复队伍检测");
     }
 
     /// <summary>PathExecutor 吃药打开食物页前调用，进入吃药抑制期。</summary>
@@ -366,7 +366,7 @@ public class WorldStateMonitor : IAsyncDisposable
         if (elapsed >= failureWindow
             && _consecutiveHeartbeatFailures >= HeartbeatFailureMinCount)
         {
-            _logger.LogError("[WorldStateMonitor] 心跳连续失败持续 {Sec:F0}s（{Count} 次），触发退出",
+            _logger.LogError("[联机监测] 房间心跳连续 {Sec:F0} 秒未获确认（{Count} 次），正在核对此房间是否仍需停止",
                 elapsed, _consecutiveHeartbeatFailures);
             _consecutiveHeartbeatFailures = 0;
             // 异步触发退出，不阻塞心跳回调
@@ -378,7 +378,7 @@ public class WorldStateMonitor : IAsyncDisposable
                     if (roomEpoch.HasValue && !_client.TryConfirmHeartbeatExit(roomEpoch.Value)) return;
                     await ConfirmExitAsync("心跳连续失败超过阈值");
                 }
-                catch (Exception ex) { _logger.LogWarning(ex, "[WorldStateMonitor] 心跳失败触发退出异常"); }
+                catch (Exception ex) { _logger.LogWarning(ex, "[联机监测] 处理心跳超时后的退出请求时出错。原因：{Reason}", ex.Message); }
             });
         }
     }
@@ -578,7 +578,7 @@ public class WorldStateMonitor : IAsyncDisposable
             (DateTime.UtcNow - _roundSwitchStart).TotalSeconds > _roundSwitchTimeoutSeconds)
         {
             _isRoundSwitching = false;
-            _logger.LogError("[WorldStateMonitor] 轮次切换超过 {Timeout}s 未解除，触发协调停止",
+            _logger.LogError("[联机监测] 换世界超过 {Timeout} 秒仍未结束，本机将请求停止本场联机",
                 _roundSwitchTimeoutSeconds);
             await ConfirmExitAsync("轮次切换超时");
             return;
@@ -589,7 +589,7 @@ public class WorldStateMonitor : IAsyncDisposable
             (DateTime.UtcNow - _roleSwitchStart).TotalSeconds > _roleSwitchTimeoutSeconds)
         {
             _isRoleSwitching = false;
-            _logger.LogError("[WorldStateMonitor] 换角色超过 {Timeout}s 未解除，触发协调停止",
+            _logger.LogError("[联机监测] 切换角色超过 {Timeout} 秒仍未结束，本机将请求停止本场联机",
                 _roleSwitchTimeoutSeconds);
             await ConfirmExitAsync("换角色超时");
             return;
@@ -641,7 +641,7 @@ public class WorldStateMonitor : IAsyncDisposable
         {
             if (_isInRecoveryWindow)
             {
-                _logger.LogInformation("[WorldStateMonitor] 恢复窗口内检测到正常状态，恢复成功");
+                _logger.LogInformation("[联机监测] 游戏画面已重新识别到多人队伍，结束本次画面恢复等待");
                 _isInRecoveryWindow = false;
             }
             _connectedButNotInGame = 0;
@@ -711,7 +711,7 @@ public class WorldStateMonitor : IAsyncDisposable
                 // 第 3/5 次给一次自愈机会；第 7 次为退出前最后一次自愈。
                 if (_allowVisualRecovery && ReturnMainUiRecoveryDecisions.ShouldAttemptReturnMainUi(_connectedButNotInGame))
                 {
-                    _logger.LogWarning("[WorldStateMonitor] IsInMultiGame=false 但 SignalR 正常（{Count}/{Threshold}），尝试回主页自愈",
+                    _logger.LogWarning("[联机监测] 服务器连接正常，游戏画面连续 {Count}/{Threshold} 次未识别到多人状态，尝试返回主界面复查",
                         _connectedButNotInGame, ConnectedNotInGameThreshold);
                     // 取消异常向上传播（让 MonitorLoopAsync 结束）；其他异常仅 LogWarning 后继续。
                     await TryReturnMainUiForRecoveryAsync();
@@ -722,7 +722,7 @@ public class WorldStateMonitor : IAsyncDisposable
                 {
                     var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_firstConnectedWorldLoss).TotalSeconds;
                     if (UsesActiveHoeingReconnectGrace && elapsed < ActiveHoeingReconnectGraceSeconds) return;
-                    _logger.LogError("[WorldStateMonitor] 连续 {Count} 次 IsInMultiGame=false 且 SignalR 正常（{Elapsed:F0}s），判定已退出世界",
+                    _logger.LogError("[联机监测] 服务器仍在线，游戏画面连续 {Count} 次未识别到多人状态（{Elapsed:F0} 秒），按退出联机世界处理",
                         _connectedButNotInGame, elapsed);
                     await ConfirmExitAsync("被踢出联机世界（SignalR正常但截图连续失败）");
                 }
@@ -745,7 +745,7 @@ public class WorldStateMonitor : IAsyncDisposable
             _isInRecoveryWindow = true;
             _recoveryWindowStart = DateTime.UtcNow;
             _recoveryWindowAbsoluteStart = DateTime.UtcNow;
-            _logger.LogWarning("[WorldStateMonitor] 进入恢复窗口（暂未确认游戏世界与联机房间），持续 {Sec}s",
+            _logger.LogWarning("[联机监测] 游戏画面未识别到多人状态，服务器连接也未就绪，开始等待恢复（{Sec} 秒）",
                 recoveryWindowSeconds);
             return;
         }
@@ -755,7 +755,7 @@ public class WorldStateMonitor : IAsyncDisposable
         var absoluteElapsed = (DateTime.UtcNow - _recoveryWindowAbsoluteStart).TotalSeconds;
         if (absoluteElapsed >= RecoveryWindowAbsoluteMaxSeconds)
         {
-            _logger.LogError("[WorldStateMonitor] 恢复窗口绝对超时（{Elapsed:F0}s），确认退出", absoluteElapsed);
+            _logger.LogError("[联机监测] 等待恢复已达总时限（{Elapsed:F0} 秒），仍未确认游戏和房间恢复", absoluteElapsed);
             await TryRunVisualActionAsync(visualObservationVersion, () => ConfirmExitAsync("恢复窗口绝对超时（截图失败+SignalR断开持续超过120秒）"));
             return;
         }
@@ -779,7 +779,7 @@ public class WorldStateMonitor : IAsyncDisposable
         var elapsed = (DateTime.UtcNow - _recoveryWindowStart).TotalSeconds;
         if (elapsed >= recoveryWindowSeconds)
         {
-            _logger.LogError("[WorldStateMonitor] 恢复窗口超时（{Elapsed:F0}s），确认退出", elapsed);
+            _logger.LogError("[联机监测] 等待恢复 {Elapsed:F0} 秒后仍未确认游戏和房间恢复", elapsed);
             await TryRunVisualActionAsync(visualObservationVersion, () => ConfirmExitAsync("恢复窗口超时，游戏世界与联机房间未恢复"));
         }
     }
@@ -807,8 +807,8 @@ public class WorldStateMonitor : IAsyncDisposable
         {
             // 回主页失败（非取消）：尽力而为，记录后继续；不改计数（OQ-5），
             // 计数清零交由后续轮次 IsInMultiGame==true（需求 4.1）。不静默吞异常（需求 3.4）。
-            _logger.LogWarning(ex, "[WorldStateMonitor] 回主页自愈尝试失败（{Count}/{Threshold}），继续后续判定",
-                _connectedButNotInGame, ConnectedNotInGameThreshold);
+            _logger.LogWarning(ex, "[联机监测] 返回游戏主界面复查失败，将继续检查多人状态（连续 {Count}/{Threshold} 次未识别）。原因：{Reason}",
+                _connectedButNotInGame, ConnectedNotInGameThreshold, ex.Message);
         }
     }
 
@@ -818,13 +818,13 @@ public class WorldStateMonitor : IAsyncDisposable
         var isHost = !string.IsNullOrEmpty(_client.HostPlayerUid)
             && _client.HostPlayerUid == _playerUid;
 
-        _logger.LogError("[WorldStateMonitor] 确认退出世界，原因: {Reason}，角色: {Role}",
+        _logger.LogError("[联机监测] 本机按停止联机处理，原因：{Reason}，本机身份：{Role}",
             reason, isHost ? "房主" : "成员");
 
         if (OnExitConfirmed != null)
         {
             try { await OnExitConfirmed.Invoke(isHost, reason); }
-            catch (Exception ex) { _logger.LogWarning(ex, "[WorldStateMonitor] OnExitConfirmed 回调异常"); }
+            catch (Exception ex) { _logger.LogWarning(ex, "[联机监测] 通知锄地任务处理退出时出错。原因：{Reason}", ex.Message); }
         }
 
         Stop();

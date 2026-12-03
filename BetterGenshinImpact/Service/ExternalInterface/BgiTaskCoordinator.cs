@@ -112,6 +112,17 @@ internal sealed class BgiTaskCoordinator : IDisposable
         public Action<Guid>? OnCancelledBeforeStart { get; init; }
     }
 
+    private static string TaskDisplayName(TaskSubmission submission) => submission.Name ?? submission.RegistryName ?? "未命名任务";
+
+    private static string DescribeExecutionError(Exception error) => error.GetBaseException().Message switch
+    {
+        "no_work" => "当前配置或选定起点没有可执行的项目（no_work）",
+        "task_busy" => "其他任务仍占用执行位置（task_busy）",
+        "takeover_conflict" => "接管请求与当前批次的执行权不符（takeover_conflict）",
+        "stale_ticket" => "原接管请求已撤销或过期（stale_ticket）",
+        var detail => detail
+    };
+
     public readonly record struct SubmitResult(SubmitStatus Status, Guid TaskHandle, int QueuePosition);
 
     /// <summary>
@@ -327,7 +338,11 @@ internal sealed class BgiTaskCoordinator : IDisposable
                     if (status == "queueCancelled" && retained.TryNotifyCancellation())
                     {
                         try { retained.Submission.OnCancelledBeforeStart?.Invoke(taskHandle); }
-                        catch (Exception exception) { _logger.LogWarning(exception, "取消后的恢复现场尚待清理 taskHandle={Handle}", taskHandle); }
+                        catch (Exception exception)
+                        {
+                            _logger.LogWarning(exception, "[task.queue] 任务已在启动前取消，清理原任务的恢复记录时出错（taskHandle={Handle:N}）。原因：{Reason}",
+                                taskHandle, exception.GetBaseException().Message);
+                        }
                     }
                 }
                 return;
@@ -349,6 +364,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
     /// <summary>Only an existing job can publish evidence; stale callbacks cannot resurrect old handles.</summary>
     internal bool RecordHoeingEvidence(Guid taskHandle, CoordinatedHoeingEvidence evidence)
     {
+        CoordinatedHoeingEvidence? previous;
         lock (_submitLock)
         {
             if (_disposed || !(_current?.TaskHandle == taskHandle || _pending.ContainsKey(taskHandle)
@@ -357,13 +373,18 @@ internal sealed class BgiTaskCoordinator : IDisposable
                 || evidence.Failed < 0 || evidence.Cancelled < 0 || evidence.Active < 0
                 || (long)evidence.Completed + evidence.Failed + evidence.Cancelled + evidence.Active > evidence.Started
                 || !evidence.Sealed && evidence.JobResult != null) return false;
-            if (_hoeingEvidence.TryGetValue(taskHandle, out var previous)
+            if (_hoeingEvidence.TryGetValue(taskHandle, out previous)
                 && (previous.Sealed || evidence.Revision <= previous.Revision
                     || evidence.Started < previous.Started || evidence.Completed < previous.Completed
                     || evidence.Failed < previous.Failed || evidence.Cancelled < previous.Cancelled)) return false;
             _hoeingEvidence[taskHandle] = evidence;
-            return true;
         }
+        if (!evidence.Sealed && evidence.Started > (previous?.Started ?? 0))
+        {
+            _logger.LogInformation("[联机锄地] BGI 已记录本项第 {Started} 个内置锄地任务启动（taskHandle={Handle:N}）。",
+                evidence.Started, taskHandle);
+        }
+        return true;
     }
 
     /// <summary>Only callers with exact never-started proof may supply a zero-native terminal snapshot.</summary>
@@ -544,8 +565,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
                         && !string.Equals(adopted.Submission.PayloadFingerprint, submission.PayloadFingerprint, StringComparison.Ordinal))
                         return new SubmitResult(SubmitStatus.IdempotencyConflict, Guid.Empty, 0);
                     _logger.LogInformation(
-                        "[task.queue] generation={Gen} name={Name} 在队/在跑，采用既有 taskHandle={Handle}",
-                        submission.Generation, name, adopted.TaskHandle);
+                        "[task.queue] {Name} 已在队列中或正在执行。BGI 返回原任务编号，本次不会重复启动（taskHandle={Handle:N}，generation={Gen}）。",
+                        TaskDisplayName(submission), adopted.TaskHandle, submission.Generation);
                     return new SubmitResult(SubmitStatus.Adopted, adopted.TaskHandle, 0);
                 }
 
@@ -553,8 +574,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
                     && name == _lastExecutedTask.Name)
                 {
                     _logger.LogInformation(
-                        "[task.queue] generation={Gen} name={Name} 已执行过，跳过重复执行",
-                        submission.Generation, name);
+                        "[task.queue] {Name} 已执行过，跳过重复执行（generation={Gen}）。",
+                        TaskDisplayName(submission), submission.Generation);
                     return new SubmitResult(SubmitStatus.AlreadyExecuted, Guid.Empty, 0);
                 }
             }
@@ -577,7 +598,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
             {
                 item.DisposeCtsOnce();
             if (JobRegistry.IsCreated) JobRegistry.Instance.TryConfirmNeverStarted(item.TaskHandle);
-                _logger.LogWarning("[task.queue] 队列已满（容量 {Capacity}），拒绝入队 name={Name}", QueueCapacity, name);
+                _logger.LogWarning("[task.queue] BGI 队列已满，{Name} 本次未入队、未启动。可等队列腾出位置后再提交（queue_full）。", TaskDisplayName(submission));
                 // [A2.4] 连"被拒"也是注册表里的一条事实（Rejected 终态），与漏斗 Rejected(task_busy) 同哲学
                 TryRegistrySubmitQueued(item);
                 TryRegistryTerminal(item.TaskHandle, JobState.Rejected, JobErrorCodes.QueueFull, "队列已满", false);
@@ -589,7 +610,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
                 // 兜底：Channel 物理满（与登记数不同步的极端竞态），同样不阻塞
                 item.DisposeCtsOnce();
             if (JobRegistry.IsCreated) JobRegistry.Instance.TryConfirmNeverStarted(item.TaskHandle);
-                _logger.LogWarning("[task.queue] 队列已满（容量 {Capacity}），拒绝入队 name={Name}", QueueCapacity, name);
+                _logger.LogWarning("[task.queue] BGI 队列已满，{Name} 本次未入队、未启动。可等队列腾出位置后再提交（queue_full）。", TaskDisplayName(submission));
                 TryRegistrySubmitQueued(item);
                 TryRegistryTerminal(item.TaskHandle, JobState.Rejected, JobErrorCodes.QueueFull, "队列已满", false);
                 return new SubmitResult(SubmitStatus.QueueFull, Guid.Empty, 0);
@@ -606,7 +627,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
             var position = _pending.Count;
 
             _logger.LogInformation(
-                "[task.queue] 入队 taskHandle={Handle} name={Name} generation={Gen} queuePosition={Pos}",
+                "[task.queue] 入队 taskHandle={Handle} name={Name} generation={Gen} queuePosition={Pos}；BGI 已接收请求，等待实际执行。",
                 item.TaskHandle, name, submission.Generation, position);
 
             // 锁外发布会引入乱序风险极小（事件仅通知语义），但保持锁内发布使 queuePosition 与事件顺序一致；
@@ -665,7 +686,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
 
         queued.DisposeCtsOnce();
         if (JobRegistry.IsCreated) JobRegistry.Instance.TryConfirmNeverStarted(queued.TaskHandle);
-        _logger.LogInformation("[task.queue] 在队项已取消 taskHandle={Handle}", taskHandle);
+        _logger.LogInformation("[task.queue] {Name} 在排队期间已取消，本次未启动（taskHandle={Handle:N}）。", TaskDisplayName(queued.Submission), taskHandle);
         return CancelOutcome.CancelledQueued;
     }
 
@@ -708,7 +729,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
 
         if (items.Count > 0)
         {
-            _logger.LogInformation("[task.queue] 清空在队项 {Count} 个", items.Count);
+            _logger.LogInformation("[task.queue] BGI 已取消队列中等待执行的 {Count} 项任务。", items.Count);
         }
 
         return items.Count;
@@ -751,7 +772,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
             // pump 意外死亡（理论不可达：执行段有逐项 try/catch；此处为最后防线）。
             // 必须置空 _pumpTask，否则 EnsurePumpStartedNoLock 永不重启、队列静默瘫痪。
             // 不原地重启（防崩溃循环），下一次 Submit 时自动拉起并 drain 残留通道项。
-            _logger.LogError(exception, "[task.queue] pump 循环异常退出，等待下一次提交时自动重启");
+            _logger.LogError(exception, "[task.queue] BGI 调度队列时发生异常，等待中的任务暂停派发。下一次提交任务时会重新启动调度。原因：{Reason}", exception.GetBaseException().Message);
             lock (_pumpLock)
             {
                 _pumpTask = null;
@@ -824,7 +845,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
         if (PreemptionGate.IsArmed && !PreemptionGate.Authorize(item.Submission.TakeoverTicket)) return false;
         if (!slotFree && item.Submission.Preempt && !item.Cts.IsCancellationRequested)
         {
-            _logger.LogInformation("[task.queue] preempt 项等槽未果，转入主动抢占（有界退出契约）: {Name}", item.Submission.Name);
+            _logger.LogInformation("[task.queue] {Name} 等待原任务让位后仍未取得执行位置，BGI 将在启动前再次核对能否接管（taskHandle={Handle:N}）。",
+                TaskDisplayName(item.Submission), item.TaskHandle);
         }
         else if (!slotFree)
         {
@@ -844,6 +866,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
             {
                 RecordNeverStartedHoeingEvidence(item, GameTask.TaskRunResult.Failed);
                 RecordTerminal(item.TaskHandle, "failed", errorCode: "task_busy", message: "等待任务槽位释放超时（15s），旧任务可能卡死");
+                _logger.LogWarning("[task.queue] {Name} 未启动，BGI 在等待期限内未确认原任务释放执行位置（task_busy，taskHandle={Handle:N}）。",
+                    TaskDisplayName(item.Submission), item.TaskHandle);
                 PublishSafe(ExternalInterfaceEventNames.TaskFailed, new
                 {
                     taskHandle = item.TaskHandle.ToString("N"),
@@ -933,10 +957,16 @@ internal sealed class BgiTaskCoordinator : IDisposable
                 if (item.TryNotifyCancellation())
                 {
                     try { item.Submission.OnCancelledBeforeStart?.Invoke(item.TaskHandle); }
-                    catch (Exception cleanupError) { _logger.LogWarning(cleanupError, "停止后的原恢复现场尚待清理"); }
+                    catch (Exception cleanupError)
+                    {
+                        _logger.LogWarning(cleanupError, "[task.queue] 任务已在启动前停止，清理原任务的恢复记录时出错（taskHandle={Handle:N}）。原因：{Reason}",
+                            item.TaskHandle, cleanupError.GetBaseException().Message);
+                    }
                 }
                 RecordNeverStartedHoeingEvidence(item, GameTask.TaskRunResult.Cancelled);
                 RecordTerminal(item.TaskHandle, "queueCancelled");
+                _logger.LogInformation("[task.queue] {Name} 在启动前已取消，原因：{Reason}（taskHandle={Handle:N}）。",
+                    TaskDisplayName(item.Submission), stoppedBeforeStart.Message, item.TaskHandle);
                 PublishSafe(ExternalInterfaceEventNames.TaskQueueCancelled, new { taskHandle = item.TaskHandle.ToString("N") });
                 return true;
             }
@@ -962,6 +992,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
                     refusal.ReasonCode, exception.Message, false);
                 RecordNeverStartedHoeingEvidence(item, GameTask.TaskRunResult.Failed);
                 RecordTerminal(item.TaskHandle, "failed", errorCode: refusal.ReasonCode, message: exception.Message);
+                _logger.LogWarning("[task.queue] BGI 在启动前拒绝了 {Name}，本次任务未执行。原因：{Reason}（错误码 {Code}，taskHandle={Handle:N}）。",
+                    TaskDisplayName(item.Submission), DescribeExecutionError(refusal), refusal.ReasonCode, item.TaskHandle);
                 return true;
             }
             if (exception is OperationCanceledException && item.Submission.CoordinatedHoeing
@@ -974,6 +1006,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
                 if (item.TryMarkTerminalEventPublished())
                 {
                     RecordTerminal(item.TaskHandle, "completed", cancelled: true);
+                    _logger.LogInformation("[联机锄地] BGI 已确认 {Name} 已取消，本项已无正在执行的锄地任务{Recovery:l}（taskHandle={Handle:N}）。",
+                        TaskDisplayName(item.Submission), cancelledEvidence.RecoveringGame ? "，取消前曾进入游戏恢复流程" : "", item.TaskHandle);
                     PublishSafe(ExternalInterfaceEventNames.TaskCompleted, new
                     {
                         taskHandle = item.TaskHandle.ToString("N"),
@@ -984,10 +1018,11 @@ internal sealed class BgiTaskCoordinator : IDisposable
                 }
                 return true;
             }
-            _logger.LogError(exception, "[task.queue] 任务执行失败 taskHandle={Handle}", item.TaskHandle);
             if (item.Submission.ProjectRegistryOutcome)
             {
                 // 前置／收尾可能已产生副作用；逃逸异常本身不证明动作未发生。
+                _logger.LogError(exception, "[task.queue] 执行 {Name} 时出现异常，BGI 无法确认动作是否已生效。原因：{Reason}（result_unknown，taskHandle={Handle:N}）。",
+                    TaskDisplayName(item.Submission), exception.GetBaseException().Message, item.TaskHandle);
                 JobRegistry.Instance.TryMarkUnknown(item.TaskHandle, "result_unknown", exception.GetBaseException().Message);
                 RecordUnknown(item, "result_unknown", exception.GetBaseException().Message);
                 return true;
@@ -999,6 +1034,9 @@ internal sealed class BgiTaskCoordinator : IDisposable
                     ? "preempt_timeout"
                     : exception is BetterGenshinImpact.Service.Execution.HoeingIncompleteException ? "hoeing_incomplete" : "task_start_failed";
                 RecordTerminal(item.TaskHandle, "failed", errorCode: errorCode, message: exception.GetBaseException().Message);
+                _logger.LogError(exception, "[task.queue] {Name} {Outcome:l}。原因：{Reason}（错误码 {Code}，taskHandle={Handle:N}）。",
+                    TaskDisplayName(item.Submission), errorCode == "task_cancelled" ? "执行期间收到取消请求" : "执行失败",
+                    DescribeExecutionError(exception), errorCode, item.TaskHandle);
                 PublishSafe(ExternalInterfaceEventNames.TaskFailed, new
                 {
                     taskHandle = item.TaskHandle.ToString("N"),
@@ -1129,7 +1167,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
         }
         catch (Exception exception)
         {
-            _logger.LogDebug(exception, "[task.queue] 事件发布失败 {Event}", eventName);
+            _logger.LogDebug(exception, "[task.queue] BGI 未能发布任务事件 {Event}，助手可能需要按任务编号查询状态。原因：{Reason}", eventName, exception.GetBaseException().Message);
         }
     }
 
@@ -1162,7 +1200,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(exception, "[task.queue] 注册表登记失败（不影响队列执行）taskHandle={Handle}", item.TaskHandle);
+            _logger.LogWarning(exception, "[task.queue] BGI 记录 {Name} 的排队状态时出错，队列仍会按原流程处理。原因：{Reason}（taskHandle={Handle:N}）。",
+                TaskDisplayName(item.Submission), exception.GetBaseException().Message, item.TaskHandle);
         }
     }
 
@@ -1175,7 +1214,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(exception, "[task.queue] 注册表终态登记失败 taskHandle={Handle} state={State}", taskHandle, state);
+            _logger.LogWarning(exception, "[task.queue] BGI 更新任务最终状态时出错，助手查询时可能仍显示旧状态。原因：{Reason}（taskHandle={Handle:N}，应登记状态 {State}）。",
+                exception.GetBaseException().Message, taskHandle, state);
         }
     }
 
@@ -1188,7 +1228,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(exception, "[task.queue] 注册表 Running 登记失败 taskHandle={Handle}", taskHandle);
+            _logger.LogWarning(exception, "[task.queue] BGI 已派发任务，但记录启动状态时出错，助手可能仍显示排队。原因：{Reason}（taskHandle={Handle:N}）。",
+                exception.GetBaseException().Message, taskHandle);
         }
     }
 

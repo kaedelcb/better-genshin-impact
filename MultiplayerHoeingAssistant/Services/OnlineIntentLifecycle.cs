@@ -565,7 +565,7 @@ public sealed class OnlineIntentLifecycle
     {
         if (next == OnlineIntentState.Idle) { _orchestrationOrigin = null; _roomChainOrigin = null; }
         if (_state == next) return null;
-        var message = $"[上线意图] {_state} → {next}（{reason}）";
+        var message = $"[上线意图] {HoeingLogText.Intent(_state)} → {HoeingLogText.Intent(next)}（{HoeingLogText.Message(reason, diagnostic: true)}）";
         _state = next;
         if (next == OnlineIntentState.Idle)
         {

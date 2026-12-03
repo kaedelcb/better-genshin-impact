@@ -17,6 +17,7 @@ using BetterGenshinImpact.GameTask.AutoOnline;
 using BetterGenshinImpact.Service.ExternalInterface;
 using BetterGenshinImpact.Service.Execution;
 using FriendshipProgress = BetterGenshinImpact.GameTask.AutoFriendship.FriendshipProgress;
+using TaskRunResult = BetterGenshinImpact.GameTask.TaskRunResult;
 
 namespace BetterGenshinImpact.Service.Instance.MessageHandlers;
 
@@ -91,9 +92,18 @@ internal sealed class InstanceRequestHandler
             // [切片1·挂载点①] ext.* 统一分发到模块一 ExternalInterfaceSession（v2 的 22 个操作走原 switch，逐字节不变）
             if (request.Operation.StartsWith(ExternalInterfaceOperations.Prefix, StringComparison.Ordinal))
             {
-                return await ExternalInterfaceSession.GetOrCreate(connection)
+                var response = await ExternalInterfaceSession.GetOrCreate(connection)
                     .RouteAsync(this, request, cancellationToken)
                     .ConfigureAwait(false);
+                if (response.Success == false && request.Operation == ExternalInterfaceOperations.TaskStart
+                    && request.Data?["hoeingBatchId"] is JValue { Value: string batchId })
+                {
+                    var disposition = response.Data?["executionDisposition"] is JValue { Value: "server_rejected_before_acceptance" }
+                        ? "启动请求在入队前被拒绝，本次没有执行" : "启动请求未获受理确认";
+                    _logger.LogWarning("[联机锄地] 批次 {BatchId} 的{Disposition:l}。原因：{Reason}（错误码 {Code}，请求 {RequestId:N}）。",
+                        batchId, disposition, response.ErrorMessage, response.ErrorCode, request.RequestId);
+                }
+                return response;
             }
 
             return request.Operation switch
@@ -839,7 +849,7 @@ internal sealed class InstanceRequestHandler
                 && generation == lastExecuted.Generation
                 && taskName == lastExecuted.Name)
             {
-                _logger.LogInformation("[IPC task.start] generation={Gen} name={Name} 已执行过，跳过重复执行", generation, taskName);
+                _logger.LogInformation("[IPC task.start] BGI 已处理过任务 {Name}，本次跳过重复执行（generation={Gen}）。", taskName, generation);
                 return InstanceIpcEnvelope.Response(request, new { status = "already_executed", generation });
             }
 
@@ -852,7 +862,8 @@ internal sealed class InstanceRequestHandler
             // 旧逻辑无条件 Cancel 再等待，跨会话注入的 task.start 会杀死正在执行的任务。
             if (BetterGenshinImpact.GameTask.Common.TaskControl.TaskSemaphore.CurrentCount == 0)
             {
-                _logger.LogWarning("[IPC task.start] 拒绝启动：当前存在正在运行中的独立任务");
+                _logger.LogWarning("[IPC task.start] BGI 拒绝启动 {Name}，当前执行位置已被其他任务占用（task_already_running，请求 {RequestId:N}）。",
+                    taskName, request.RequestId);
                 return InstanceIpcEnvelope.Failure(request, "task_already_running", "当前存在正在运行中的独立任务，请不要重复执行任务！");
             }
 
@@ -874,6 +885,7 @@ internal sealed class InstanceRequestHandler
         }
         catch (Exception ex)
         {
+            _logger.LogError(ex, "[IPC task.start] BGI 处理启动请求时出现异常。原因：{Reason}（请求 {RequestId:N}）。", ex.GetBaseException().Message, request.RequestId);
             return InstanceIpcEnvelope.Failure(request, "task_start_failed", $"启动任务失败: {ex.Message}");
         }
     }
@@ -937,7 +949,24 @@ internal sealed class InstanceRequestHandler
                     && !cancellationToken.IsCancellationRequested && stopVersion == ExecutionScope.StopVersionNow
                     && coordinatedHoeing.RecoveredGameIsReady?.Invoke() == true;
                 if (recoveredExit) result = BetterGenshinImpact.GameTask.TaskRunResult.Failed;
-                coordinatedHoeing.Seal(result);
+                var evidence = coordinatedHoeing.Seal(result);
+                if (coordinatedHoeing.BatchId is { } batchId)
+                {
+                    var outcome = result switch
+                    {
+                        TaskRunResult.Ran => "正常返回",
+                        TaskRunResult.Cancelled => "被取消",
+                        TaskRunResult.Preempted => "已让位给其他任务",
+                        TaskRunResult.RejectedSlotBusy => "因执行位置被占用而未运行",
+                        TaskRunResult.Skipped => "被跳过",
+                        TaskRunResult.Failed when recoveredExit => "执行中断，游戏已恢复，本次锄地仍未完成",
+                        TaskRunResult.Failed => "执行失败",
+                        _ => result.ToString()
+                    };
+                    _logger.LogInformation("[联机锄地] 本机任务 {Name} {Outcome}。内置锄地任务启动 {Started} 次，联机完成 {Completed} 次，失败 {Failed} 次，取消 {Cancelled} 次，仍在执行 {Active} 次（批次 {BatchId}，作业 {JobId}）。",
+                        groupName ?? configName, outcome, evidence.Started, evidence.Completed, evidence.Failed, evidence.Cancelled, evidence.Active,
+                        batchId, jobId?.ToString("N") ?? "本次未分配");
+                }
                 if (result == BetterGenshinImpact.GameTask.TaskRunResult.Failed && (coordinatedHoeing.Incomplete || recoveredExit))
                     completion.TrySetException(new HoeingIncompleteException());
                 else if (cancellation != null) completion.TrySetException(cancellation);
@@ -964,6 +993,11 @@ internal sealed class InstanceRequestHandler
                         admittedRoot = ExecutionScope.Current!;
                         cancellationToken.ThrowIfCancellationRequested();
                         onAdmitted?.Invoke();
+                        if (coordinatedHoeing.BatchId is { } batchId)
+                        {
+                            _logger.LogInformation("[联机锄地] 本机任务 {Name} 已进入启动流程。本批次指定 {Count} 名成员（批次 {BatchId}，作业 {JobId}）。",
+                                groupName ?? configName, coordinatedHoeing.ExpectedParticipantUids.Count, batchId, jobId?.ToString("N") ?? "本次未分配");
+                        }
                     }, ResumeTaskId: startFromTaskId, WorkflowRunId: workflowRunId,
                     NodeId: executionIdentity?.NodeId, Iteration: executionIdentity?.Iteration,
                     TaskId: InstanceIpcProtocol.GetStringOrNull(executionRequest?.Data, "taskId"),
@@ -1792,13 +1826,35 @@ internal sealed class InstanceRequestHandler
                         }
                     }, out var target, out var refusal,
                     continueOnRecoveryFailure: request.Data?["retainUntilAcknowledged"]?.Value<bool>() == true))
+                {
+                    var reason = refusal switch
+                    {
+                        "manual_stop_cooldown" => "BGI 刚收到手动停止操作，仍在停止保护期内",
+                        "manual_stop_version_conflict" => "助手发出请求后，BGI 已收到新的停止操作",
+                        "execution_identity_unavailable" => "执行位置正被占用，BGI 无法确认占用它的任务",
+                        "not_current" => "当前执行的任务或其状态与助手指定的目标不符",
+                        "takeover_identity_mismatch" => "已有接管记录，无法将这次请求绑定到原目标",
+                        _ => "无法核对原任务的身份或状态"
+                    };
+                    _logger.LogWarning("[IPC task.suspend] BGI 拒绝了本次接管请求。原因：{Reason}（错误码 {Code}，请求 {RequestId:N}）。",
+                        reason, refusal, request.RequestId);
                     return InstanceIpcEnvelope.Failure(request, refusal!, "接管目标已经变化或身份不可用；未取消当前任务，也不构成退出证明");
+                }
                 if (request.Data?["retainUntilAcknowledged"]?.Value<bool>() == true
                     && !PreemptionGate.RetainUntilReleased(ticket))
                     return InstanceIpcEnvelope.Failure(request, "stale_ticket", "接管已经明确撤销，不能继续原动作");
                 var confirmed = await WaitSuspendTargetReleasedBoundedAsync(target!);
                 if (!PreemptionGate.Authorize(ticket) || stopVersion != ExecutionScope.StopVersionNow)
                     return InstanceIpcEnvelope.Failure(request, "stale_ticket", "接管期间票据已被停止或撤销，未授权启动新任务");
+                if (target!.RecoveryWarning is { } warning)
+                {
+                    _logger.LogWarning("[IPC task.suspend] 保存原任务的恢复位置时出现异常，本次接管继续。原因：{Reason}（请求 {RequestId:N}）。", warning, request.RequestId);
+                }
+                if (confirmed)
+                {
+                    _logger.LogInformation("[IPC task.suspend] {Result:l}。BGI 正在准备接管回执（请求 {RequestId:N}）。",
+                        expectedInstanceId.HasValue ? "原任务已退出并释放执行位置" : "接管时本机没有正在执行的任务", request.RequestId);
+                }
                 var data = Newtonsoft.Json.Linq.JObject.FromObject(new
                 {
                     status = context == null && target!.RecoverySnapshot is null ? "no_task" : "suspended",
@@ -1834,7 +1890,8 @@ internal sealed class InstanceRequestHandler
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "挂起失败");
+            _logger.LogError(ex, "[IPC task.suspend] BGI 处理助手接管请求时出现异常，本次未返回原任务的退出确认。原因：{Reason}（请求 {RequestId:N}）。",
+                ex.GetBaseException().Message, request.RequestId);
             return InstanceIpcEnvelope.Failure(request,
                 ex.Message is "stale_ticket" or "takeover_conflict" ? ex.Message : "task_suspend_failed", ex.Message);
         }
@@ -1864,7 +1921,8 @@ internal sealed class InstanceRequestHandler
             if (target.ObserveQuiescence()) return true;
             await Task.Delay(100);
         }
-        _logger.LogWarning("IPC task.suspend: 被接管的执行实例未在有界时间内退出");
+        _logger.LogWarning("[IPC task.suspend] 等待原任务让位已达 {Seconds} 秒，BGI 仍未确认原任务退出并释放执行位置（原任务 {TaskName}）。",
+            PreemptionGate.QuiesceBound.TotalSeconds, target.RecoverySnapshot?.GroupName ?? target.RecoverySnapshot?.ProjectName ?? "名称未记录");
         return false;
     }
 
@@ -2055,7 +2113,7 @@ internal sealed class InstanceRequestHandler
             if (context.TaskType == "group" && IsOnlineSignalTask(context.ProjectName, context.FolderName))
             {
                 // 项目名不是房间动作已收件的证据；配置组会在执行该游标时核对进程内的原链路。
-                _logger.LogInformation("[IPC task.resume] 恢复配置组上线游标：Group={GroupName}, CurrentIndex={TaskIndex}, StartIndex={StartIndex}",
+                _logger.LogInformation("[IPC task.resume] 配置组 {GroupName} 在上线步骤中断，正在尝试恢复（记录位置={TaskIndex}，请求起点={StartIndex}）。",
                     context.GroupName, context.TaskIndex, resumeIndex);
             }
             Task execution;
@@ -2237,7 +2295,8 @@ internal sealed class InstanceRequestHandler
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "恢复失败");
+            _logger.LogError(ex, "[IPC task.resume] BGI 处理原任务的恢复请求时出现异常，本次未能向助手确认恢复结果。原因：{Reason}（请求 {RequestId:N}）。",
+                ex.GetBaseException().Message, request.RequestId);
             return InstanceIpcEnvelope.Failure(request, "task_resume_failed", ex.Message);
         }
         finally { _resumeGate.Release(); }
@@ -2294,7 +2353,7 @@ internal sealed class InstanceRequestHandler
         catch (Exception ex)
         {
             executionError = ex;
-            _logger.LogError(ex, "恢复尝试执行失败");
+            _logger.LogError(ex, "[IPC task.resume] 原任务的恢复执行出现异常。原因：{Reason}", ex.GetBaseException().Message);
             admitted.TrySetException(ex);
         }
         finally
@@ -2310,7 +2369,11 @@ internal sealed class InstanceRequestHandler
                         BetterGenshinImpact.GameTask.Common.TaskControl.TaskSemaphore.CurrentCount != 0,
                         ExecutionScope.HasActive);
                 }
-                catch (Exception ex) { _logger.LogError(ex, "计划恢复作业退出凭证登记失败"); }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "[IPC task.resume] BGI 记录原任务是否完全退出时出现异常，后续仍需核对该作业。原因：{Reason}（作业 {JobId:N}）。",
+                        ex.GetBaseException().Message, jobId);
+                }
             }
         }
     }

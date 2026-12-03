@@ -195,11 +195,13 @@ public partial class AutoHoeingTask
             if (published.Phase != "aborted" && (published.RouteNames == null || published.ManifestDigest != digest
                 || !names.SequenceEqual(published.RouteNames, StringComparer.Ordinal)))
                 throw new HoeingStartupException("借世界路线", "服务端未确认同一份路线发布结果");
-            _logger.LogInformation("[借世界] 已确认房主发布 {Count} 条路线", names.Length);
+            if (published.Phase != "aborted")
+                _logger.LogInformation("[借世界] 服务器已确认房主发布的 {Count} 条路线", names.Length);
             _hostWorldManifestDigest = digest;
         }
         else
         {
+            _logger.LogInformation("[借世界] 本机已组队，正在等待房主发布本轮路线清单");
             using var publication = CancellationTokenSource.CreateLinkedTokenSource(run.Token);
             publication.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_config.PartyTimeoutSeconds, 90, 600)));
             published = await PollHostWorldAsync(t => client.ReadOrUpdateHostWorldAsync(t),
@@ -210,7 +212,8 @@ public partial class AutoHoeingTask
         if (_standbyOnly)
         {
             ApplyVerifiedOwnerCd(published);
-            _logger.LogInformation("[联机] 本机选择不跟跑，原地等待执行者收尾");
+            if (!published.IsTerminal)
+                _logger.LogInformation("[借世界] 本机选择待机，原地等待 {Count} 名执行成员收尾", published.ExecutorUids.Length);
             var terminal = published.IsTerminal ? published : await PollHostWorldTerminalAsync(client, run.Token);
             RecordHostWorldTerminal(terminal);
             return;
@@ -384,7 +387,7 @@ public partial class AutoHoeingTask
                 && (ex is IOException or HttpRequestException or WebSocketException or TimeoutException or OperationCanceledException)
                 && ++failures < maxFailures)
             {
-                _logger.LogDebug(ex, "[借世界] 原房间请求未确认，将有界重试");
+                _logger.LogWarning(ex, "[借世界] 连续 {Attempt}/{Limit} 次未取得原房间响应，2 秒后重试。原因：{Reason}", failures, maxFailures, ex.Message);
             }
             await Task.Delay(TimeSpan.FromSeconds(2), ct);
         }
@@ -400,6 +403,12 @@ public partial class AutoHoeingTask
             _stopReason = "执行成员均达经验上限，结束本场锄地";
         }
         if (!_multiWorldRoundLoopEngaged) _completedNormally = true;
-        _logger.LogInformation("[借世界] 已确认本场终态 {Phase}", state.Phase);
+        _logger.LogInformation("[借世界] 服务器已确认本场结束：{Result}", state.Phase switch
+        {
+            "completed" => "执行成员已完成路线",
+            "noRoutes" => "本轮没有需要执行的路线",
+            "expCap" => "执行成员均已达到经验上限",
+            _ => state.Phase
+        });
     }
 }

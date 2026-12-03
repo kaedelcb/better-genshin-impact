@@ -242,14 +242,14 @@ public class AutoPartyTask
 
         if (!await WaitForMainUi(ct, 10))
         {
-            _logger.LogError("[自动组队-成员] 回到主界面失败");
+            _logger.LogError("[自动组队-成员] 10 秒内未识别到游戏主界面，尚未开始搜索房主");
             return false;
         }
 
         // 2. 打开 F2 多人游戏界面
         if (!await OpenCoOpScreen(ct))
         {
-            _logger.LogError("[自动组队-成员] 打开多人游戏界面失败");
+            _logger.LogError("[自动组队-成员] 未能打开 F2 多人游戏界面，无法搜索房主并申请加入");
             return false;
         }
 
@@ -353,7 +353,7 @@ public class AutoPartyTask
             // 否则还在 F2 界面，按钮倒数结束，可以再次点击申请
         }
 
-        _logger.LogError("[自动组队-成员] 30 次尝试后仍未加入，放弃");
+        _logger.LogError("[自动组队-成员] 加入流程已达到 30 轮尝试上限，仍未确认进入房主世界，本次停止申请");
         InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
         await Delay(500, ct);
         return false;
@@ -379,7 +379,7 @@ public class AutoPartyTask
         {
             _logger.LogWarning("[自动组队] 本批未配置可核对的游戏昵称白名单。自动同意已暂停，请核对本房间绑定。");
         }
-        _logger.LogInformation("[自动组队-房主] 开始，期望人数: {N}", expectedCount);
+        _logger.LogInformation("[自动组队-房主] 等待游戏内队伍达到 {Expected} 人（含房主），组队等待上限 {Seconds} 秒", expectedCount, timeoutSeconds);
 
         // 1. 尝试回到主界面
         _logger.LogInformation("[自动组队-房主] 尝试回到主界面");
@@ -392,14 +392,14 @@ public class AutoPartyTask
 
         if (!await WaitForMainUi(ct, 10))
         {
-            _logger.LogError("[自动组队-房主] 回到主界面失败");
+            _logger.LogError("[自动组队-房主] 10 秒内未识别到游戏主界面，无法开始接收成员申请");
             return -1;
         }
 
         // 2. 打开 F2
         if (!await OpenCoOpScreen(ct, strictlyConfirmed ? whitelist : null, canAccept))
         {
-            _logger.LogError("[自动组队-房主] 打开多人游戏界面失败");
+            _logger.LogError("[自动组队-房主] 未能打开 F2 多人游戏界面，无法核对实际入队人数");
             return -1;
         }
 
@@ -678,7 +678,7 @@ public class AutoPartyTask
             }
 
             // 超时：返回 0，由调用方根据 PartyTimeoutAction 决定
-            _logger.LogWarning("[自动组队-房主] 等待超时 ({Timeout}s)，当前 {N} 人", timeoutSeconds, client.CurrentRoomPlayerCount);
+            _logger.LogWarning("[自动组队-房主] 等待成员入队超时，游戏内未确认满员。目标 {Expected} 人，服务器房间登记 {Registered} 人（均含房主）", expectedCount, client.CurrentRoomPlayerCount);
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
             await Delay(500, ct);
             return 0;

@@ -562,7 +562,10 @@ public partial class AutoHoeingTask : ISoloTask
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机] 本机游戏未能恢复，按原流程结束本次锄地");
+            if (ex is OperationCanceledException && root.Token.IsCancellationRequested)
+                _logger.LogInformation("[联机] 上层任务已请求停止，本机结束游戏恢复");
+            else
+                _logger.LogWarning(ex, "[联机] 本机游戏未能恢复到就绪状态，本次锄地结束。原因：{Reason}", ex.Message);
         }
     }
 
@@ -686,16 +689,20 @@ public partial class AutoHoeingTask : ISoloTask
 
             await RunTask();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
-            _logger.LogInformation("锄地一条龙任务被取消");
+            if (ct.IsCancellationRequested || _ct.IsCancellationRequested || _restrictionStopTriggered || _expCapStopTriggered)
+                _logger.LogInformation("锄地一条龙任务被取消，正在收尾。原因：{Reason}",
+                    ct.IsCancellationRequested ? "上层任务已请求停止" : _stopReason ?? "本机收到停止信号");
+            else
+                _logger.LogWarning(ex, "锄地一条龙任务被取消，当前操作中断，正在收尾。详情：{Reason}", ex.Message);
         }
         catch (Exception ex)
         {
             executionFailure = ex;
             if (ex is HoeingStartupException) MarkPartyFailed(ex.Message);
             else if (_hostWorldRoom) _stopReason ??= ex.Message;
-            _logger.LogError(ex, "锄地一条龙任务异常终止");
+            _logger.LogError(ex, "锄地一条龙任务异常终止，正在收尾。原因：{Reason}", ex.Message);
         }
         finally
         {
@@ -749,7 +756,7 @@ public partial class AutoHoeingTask : ISoloTask
                 try { await _coordinatorClientRef!.CloseRoomAsync(); }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "[联机] finally 中房主发送 CloseRoom 失败（静默忽略）");
+                    _logger.LogWarning(ex, "[联机] 房主收尾时未能确认关闭房间，本机继续清理。原因：{Reason}", ex.Message);
                 }
             }
 
@@ -810,8 +817,7 @@ public partial class AutoHoeingTask : ISoloTask
                 try
                 {
                     _logger.LogInformation("[联机] ===== 联机锄地退出（原因: {Reason}）=====", _stopReason);
-                    _logger.LogInformation("[联机] {Role}退出联机世界",
-                        _config.MultiplayerRole == "member" ? "成员" : "房主");
+                    _logger.LogInformation("[联机] 本机正在退出游戏内的多人世界");
                     // 使用 60 秒超时，给 LeaveWorldAsync 的 5 次重试留出充足时间。
                     // 每次重试约需 25-30 秒（回主界面 10s + 开F2 + 弹窗 8s + 等待加载 10s + 复核 1.5s），
                     // 60 秒足够 2 次完整重试。15 秒太紧，一次弹窗处理稍慢就超时，后续重试全浪费。
@@ -829,7 +835,7 @@ public partial class AutoHoeingTask : ISoloTask
                     {
                         try
                         {
-                            _logger.LogInformation("[联机][经验上限] 退世界完成，传送最近七天神像收尾");
+                            _logger.LogInformation("[联机][经验上限] 正在尝试传送至最近的七天神像收尾");
                             using var tpStatueCts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
                             await new AutoTrackPath.TpTask(tpStatueCts.Token).TpToStatueOfTheSeven();
                         }
@@ -851,8 +857,8 @@ public partial class AutoHoeingTask : ISoloTask
                         _logger.LogInformation(
                             "[联机][经验上限] 停止原因: {Reason}", _stopReason);
                         _logger.LogInformation(
-                            "[联机][经验上限] 角色: {Role}",
-                            _config.MultiplayerRole == "member" ? "成员" : "房主");
+                            "[联机][经验上限] 本轮身份：{Role}",
+                            stopWorldOwner switch { true => "房主", false => "成员", null => "未确认" });
                         if (_config.MultiWorldEnabled)
                         {
                             _logger.LogInformation(
@@ -880,7 +886,7 @@ public partial class AutoHoeingTask : ISoloTask
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "[联机] 退出世界失败（忽略）");
+                    _logger.LogWarning(ex, "[联机] 本机收尾时未确认已退出多人世界。原因：{Reason}", ex.Message);
                 }
 
                 var reason = _stopReason;
@@ -925,6 +931,8 @@ public partial class AutoHoeingTask : ISoloTask
             {
                 BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.MarkIncomplete();
                 BetterGenshinImpact.Service.Execution.ExecutionScope.Current?.Observe(TaskRunResult.Failed);
+                _logger.LogWarning("[联机批次] 本机锄地未完整结束，交回批次处理。组队就绪={PartyReady}，未执行路线={Unexecuted}，原因：{Reason}",
+                    _multiplayerPartyReady, guardUnexecuted, _stopReason ?? executionFailure?.Message ?? "未取得完成确认");
                 throw new InvalidOperationException("hoeing_incomplete: " + (_stopReason ?? "联机锄地未完整结束"), executionFailure);
             }
             return;
@@ -970,15 +978,15 @@ public partial class AutoHoeingTask : ISoloTask
             catch (Exception ex)
             {
                 executionFailure = ex;
-                _logger.LogError(ex, "[联机][守护] 守护重开执行异常");
+                _logger.LogError(ex, "[联机][守护] 本机自动重开失败，本次不再重试。原因：{Reason}", ex.Message);
             }
         }
         else if (_config.MultiplayerEnabled)
         {
             // 否决日志：守护判定不重开时输出全部判定输入，便于排查"该重开却没重开"（hoeing-multiplayer-coordinated-abort-restart）
             _logger.LogInformation(
-                "[联机][守护] 判定不重开：guardMode={GuardMode} userCancelled={UserCancelled} expCap={ExpCap} isRestartRun={IsRestart} completedNormally={Completed} partyFailed={PartyFailed} coordinatedRestart={Coordinated} stopReason={Reason} 未执行线路数={Unexec} 阈值={Threshold}",
-                _config.HoeingGuardMode && !_restrictionStopTriggered, ct.IsCancellationRequested, _expCapStopTriggered, _isGuardRestartRun, _completedNormally, _partyFailed, _coordinatedRestartRequired, _stopReason ?? "(空)", guardUnexecuted, Multiplayer.HoeingGuardDecisions.ClampThreshold(_config.GuardUnexecutedRouteThreshold));
+                "[联机][守护] 本机不再重开。守护启用={GuardMode}，收到停止请求={UserCancelled}，经验达上限={ExpCap}，已重开过={IsRestart}，正常完工={Completed}，组队失败={PartyFailed}，协同中止={Coordinated}，停止原因={Reason}，未执行路线={Unexec} 条（阈值 {Threshold} 条）",
+                _config.HoeingGuardMode && !_restrictionStopTriggered, ct.IsCancellationRequested, _expCapStopTriggered, _isGuardRestartRun, _completedNormally, _partyFailed, _coordinatedRestartRequired, _stopReason ?? "无记录", guardUnexecuted, Multiplayer.HoeingGuardDecisions.ClampThreshold(_config.GuardUnexecutedRouteThreshold));
         }
         HoeingStartupBoundary.RethrowAfterCleanup(executionFailure, ct);
     }
@@ -1044,13 +1052,14 @@ public partial class AutoHoeingTask : ISoloTask
             // 只在本次连接使用归一后的地址，不写回 _config（未用配置组时它就是全局配置，写回会触发保存 config.json）
             var serverUrl = CoordinatorServerAddress.Effective(_config.CoordinatorServerUrl);
             var maskedUrl = MaskServerUrl(serverUrl);
-            _logger.LogInformation("[联机] 开始连接协调服务器: {Url}", maskedUrl);
+            _logger.LogInformation("[联机] 本机作为{Role}连接协调服务器 {Url}，目标 {Expected} 人（含房主）",
+                _config.MultiplayerRole == "member" ? "成员" : "房主", maskedUrl, _config.ExpectedPlayerCount);
             _logger.LogDebug("[联机] 协调服务器完整地址: {Url}", serverUrl);
             var connected = await client.ConnectAsync(serverUrl, _ct);
             if (!connected)
             {
                 _ct.ThrowIfCancellationRequested();
-                _logger.LogWarning("[联机] 连接协调服务器失败，降级为单机模式");
+                _logger.LogWarning("[联机] 未能连接协调服务器，组队准备结束。请检查联机设置中的服务器地址和网络连接");
                 MarkPartyFailed("连接协调服务器失败");
                 return;
             }
@@ -1110,7 +1119,7 @@ public partial class AutoHoeingTask : ISoloTask
                                 joined = true;
                                 break;
                             }
-                            _logger.LogWarning("[联机] 加入房间 {Code} 失败（可能满员或白名单限制），尝试下一个", room.Code);
+                            _logger.LogWarning("[联机] 本次未能加入房间 {Code}，继续检查其他候选房间", room.Code);
                         }
 
                         if (joined) break;
@@ -1174,7 +1183,7 @@ public partial class AutoHoeingTask : ISoloTask
                             joinedRoom = await client.JoinRoomAsync(roomCodeToJoin, _config.PlayerName, _config.PlayerUid, _ct,
                                 acceptsStandby: CanOfferStandby(isMember), standbyOnly: _standbyOnly);
                             if (joinedRoom) { _logger.LogInformation("[联机] 成功加入房间: {Code}", roomCodeToJoin); break; }
-                            _logger.LogWarning("[联机] 加入房间 {Code} 失败，3秒后重试", roomCodeToJoin);
+                            _logger.LogWarning("[联机] 房间 {Code} 第 {Attempt}/10 次加入未成功，等待 3 秒", roomCodeToJoin, retry);
                             await Task.Delay(3000, _ct);
                         }
                     }
@@ -1213,7 +1222,7 @@ public partial class AutoHoeingTask : ISoloTask
                 }
                 else
                 {
-                    _logger.LogWarning("[联机] 创建房间失败，降级为单机模式");
+                    _logger.LogWarning("[联机] 房主未取得新房间码，组队准备结束");
                     MarkPartyFailed("创建房间失败");
                     return;
                 }
@@ -1326,7 +1335,7 @@ public partial class AutoHoeingTask : ISoloTask
                 // 多世界模式下配置上传失败是严重错误，必须终止
                 if (!uploadSuccess)
                 {
-                    _logger.LogError("[联机] 多世界模式：房主配置上传失败，终止多世界模式");
+                    _logger.LogError("[联机] 房主的组队配置上传失败，结束本次组队准备");
                     MarkPartyFailed("房主配置上传失败");
                     return;
                 }
@@ -1352,7 +1361,7 @@ public partial class AutoHoeingTask : ISoloTask
             _routeAnchorLastBoundary = -1;
             _routeAnchorSkippedSnapshot = 0;
 
-            _logger.LogInformation("[联机] MultiplayerCoordinator 初始化完成");
+            _logger.LogInformation("[联机] 房间 {Room} 已开始同步组队信息", _config.CurrentRoomCode);
 
             // 联机模式：设置战斗超时覆盖值（不修改原始配置，通过 PathingConditionConfig 传递给 AutoFightHandler）
             PathingConditionConfig.MultiplayerFightTimeoutOverride = _config.FightTimeoutSeconds;
@@ -1360,7 +1369,7 @@ public partial class AutoHoeingTask : ISoloTask
             PathingConditionConfig.MultiplayerUseFixedFightStrategyOverride = _config.MultiplayerUseFixedFightStrategy;
 
             // 打印所有房主同步的参数
-            _logger.LogInformation("[联机] ===== 当前联机参数（房主同步）=====");
+            _logger.LogInformation("[联机] 当前本机组队参数（成员将在房主就绪后同步配置）");
             _logger.LogInformation("[联机] 集合点最小距离={MinDist}", _config.SyncPointMinDistance);
             _logger.LogInformation("[联机] 战斗超时={FightTimeout}s，启用万叶聚物同步={Sync}，从第{Start}条路线开始",
                 _config.FightTimeoutSeconds, _config.EnableKazuhaSync, _config.StartRouteIndex);
@@ -1390,7 +1399,7 @@ public partial class AutoHoeingTask : ISoloTask
             };
             _multiplayerCoordinator.OnDegraded += reason =>
             {
-                _logger.LogWarning("[联机] 已降级为单机模式，原因：{Reason}", reason);
+                _logger.LogWarning("[联机] 房间协作遇到问题。原因：{Reason}", reason);
             };
 
             // 连续超时退出处理（需求 5）
@@ -1557,7 +1566,7 @@ public partial class AutoHoeingTask : ISoloTask
                 var hotkeyHint = string.IsNullOrEmpty(TaskContext.Instance().Config.HotKeyConfig.SkipPartyWaitHotkey)
                     ? "（可在快捷键设置中配置快捷键）"
                     : $"（可按快捷键 {TaskContext.Instance().Config.HotKeyConfig.SkipPartyWaitHotkey} 立即开始）";
-                _logger.LogInformation("[联机] 当前为房主，已上报就绪，等待成员加入世界 {Hint}", hotkeyHint);
+                _logger.LogInformation("[联机] 房主正在等待成员进入游戏世界 {Hint}", hotkeyHint);
                 var partyWhitelist = string.IsNullOrEmpty(_config.RoomWhitelist)
                     ? null
                     : _config.RoomWhitelist.Split(new[] { ',', '，' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -1571,6 +1580,7 @@ public partial class AutoHoeingTask : ISoloTask
                 if (requiredParty != null && actualCount != requiredParty.Count)
                 {
                     _worldStateMonitor.IsPartyPhase = false;
+                    _logger.LogWarning("[联机] 房主未确认固定的 {Expected} 名队员全部进入游戏世界，本次组队准备结束", requiredParty.Count);
                     MarkPartyFailed("已确认的开队成员尚未全部进入世界");
                     return;
                 }
@@ -1578,7 +1588,7 @@ public partial class AutoHoeingTask : ISoloTask
                 if (actualCount < 0)
                 {
                     // 初始化失败（未检测到主界面等）
-                    _logger.LogError("[联机] 自动组队初始化失败，停止联机锄地");
+                    _logger.LogError("[联机] 房主未能进入游戏内组队界面，本次无法确认队员人数。请查看前面的 [自动组队-房主] 提示");
                     _worldStateMonitor.IsPartyPhase = false;
                     MarkPartyFailed("自动组队初始化失败");
                     return;
@@ -1596,7 +1606,7 @@ public partial class AutoHoeingTask : ISoloTask
                     }
                     else
                     {
-                        _logger.LogError("[联机] 组队超时，停止联机锄地");
+                        _logger.LogError("[联机] 房主组队超时，未确认预期的 {Expected} 人全部进入世界，按组队超时设置停止锄地", _config.ExpectedPlayerCount);
                         _worldStateMonitor.IsPartyPhase = false;
                         MarkPartyFailed("组队超时");
                         return;
@@ -1652,7 +1662,7 @@ public partial class AutoHoeingTask : ISoloTask
                 // 等待 PlayerListUpdated 到达（最多 10 秒超时）
                 if (string.IsNullOrEmpty(client.HostPlayerUid))
                 {
-                    _logger.LogInformation("[联机] 等待 PlayerListUpdated 事件到达...");
+                    _logger.LogInformation("[联机] 成员正在等待服务器发送房间名单，以获取房主 UID（最多 10 秒）");
                     var playerListTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     Action<List<PlayerInfo>> playerListHandler = _ => playerListTcs.TrySetResult(true);
                     client.PlayerListUpdated += playerListHandler;
@@ -1665,11 +1675,14 @@ public partial class AutoHoeingTask : ISoloTask
                         var received = await playerListTcs.Task;
                         if (!received)
                         {
-                            _logger.LogWarning("[联机] 等待 PlayerListUpdated 超时，HostPlayerUid 可能为空");
+                            if (_ct.IsCancellationRequested)
+                                _logger.LogInformation("[联机] 成员收到停止信号，结束等待房间名单");
+                            else
+                                _logger.LogWarning("[联机] 成员等待房间名单 10 秒仍未收到更新，将检查是否已有房主 UID");
                         }
                         else
                         {
-                            _logger.LogInformation("[联机] PlayerListUpdated 已到达");
+                            _logger.LogInformation("[联机] 成员已收到服务器发送的房间名单");
                         }
                     }
                     finally
@@ -1682,7 +1695,8 @@ public partial class AutoHoeingTask : ISoloTask
                 if (string.IsNullOrEmpty(hostUid))
                 {
                     // 成员拿不到房主 UID = 组队失败，不能在自己世界开锄，提前终止（_multiplayerPartyReady 保持 false）
-                    _logger.LogError("[联机] 无法获取房主 UID，组队失败，停止联机锄地");
+                    if (!_ct.IsCancellationRequested)
+                        _logger.LogError("[联机] 成员未取得房主 UID，无法在游戏内搜索房主，结束组队准备");
                     _worldStateMonitor.IsPartyPhase = false;
                     MarkPartyFailed("无法获取房主 UID");
                     return;
@@ -1690,7 +1704,7 @@ public partial class AutoHoeingTask : ISoloTask
                 else
                 {
                     // 等待房主就绪后再申请加入
-                    _logger.LogInformation("[联机] 等待房主进入就绪状态...");
+                    _logger.LogInformation("[联机] 正在查询房间 {Room} 的房主状态；如果尚未就绪，再等待最多 {Seconds} 秒", _config.CurrentRoomCode, _config.PartyTimeoutSeconds);
                     var hostReadyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     Action<bool> readyHandler = ready => { if (ready) hostReadyTcs.TrySetResult(true); };
                     client.HostReadyChanged += readyHandler;
@@ -1725,7 +1739,11 @@ public partial class AutoHoeingTask : ISoloTask
                             var ready = await hostReadyTcs.Task;
                             if (!ready)
                             {
-                                _logger.LogError("[联机] 等待房主就绪超时，停止联机锄地");
+                                if (_ct.IsCancellationRequested)
+                                    _logger.LogInformation("[联机] 成员收到停止信号，结束等待房主就绪");
+                                else
+                                    _logger.LogError("[联机] 成员等待房间 {Room} 的房主就绪超时（{Seconds} 秒），本次不申请进入世界",
+                                        _config.CurrentRoomCode, _config.PartyTimeoutSeconds);
                                 _worldStateMonitor.IsPartyPhase = false;
                                 MarkPartyFailed("等待房主就绪超时");
                                 return;
@@ -1778,7 +1796,7 @@ public partial class AutoHoeingTask : ISoloTask
                         // 多世界模式下配置同步失败是严重错误，必须终止
                         if (_config.MultiWorldEnabled || BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.IsActive)
                         {
-                            _logger.LogError("[联机] 多世界模式：无法获取房主配置（重试3次后仍失败），终止多世界模式");
+                            _logger.LogError("[联机] 成员连续 3 次未取得房主配置，无法确认本轮使用的设置，结束组队准备");
                             _worldStateMonitor.IsPartyPhase = false;
                             MarkPartyFailed("无法获取房主配置");
                             return;
@@ -1870,7 +1888,8 @@ public partial class AutoHoeingTask : ISoloTask
         catch (Exception ex)
         {
             if (ex is HoeingStartupException) throw;
-            _logger.LogError(ex, "[联机] 初始化失败");
+            _logger.LogError(ex, "[联机] 本机作为{Role}准备组队时出错。原因：{Reason}",
+                _config.MultiplayerRole == "member" ? "成员" : "房主", ex.Message);
             if (_worldStateMonitor != null) _worldStateMonitor.IsPartyPhase = false;
             // 手动停止（OperationCanceledException）不标记组队失败——Start 尾部 userCancelled 会兜底不重开。
             if (ex is not OperationCanceledException)
@@ -1948,7 +1967,7 @@ public partial class AutoHoeingTask : ISoloTask
             _preSwitchWeaponDone = true; // 无论是否有可执行行都置真，避免后续轮次重复判定
         }
 
-        _logger.LogInformation("[联机] 队伍和角色准备完成");
+        _logger.LogInformation("[联机] 队伍和起始角色的准备步骤已结束");
     }
 
     /// <summary>
@@ -1986,14 +2005,16 @@ public partial class AutoHoeingTask : ISoloTask
                 // 战斗中打不开队伍界面会抛 PartySetupFailedException，
                 // 与返回 false 统一当作"本次换队失败"处理，走同一兜底分支
                 attemptFailed = true;
-                _logger.LogWarning(ex, "[联机] 切换队伍异常（第{N}次尝试）", retry);
+                if (ex is not OperationCanceledException || !_ct.IsCancellationRequested)
+                    _logger.LogWarning(ex, "[联机] 切换到队伍 {Party} 时出错（第 {N}/5 次）。原因：{Reason}", _config.MultiplayerPartyName, retry, ex.Message);
             }
 
             // 本次失败（无论 false 还是抛异常）且仍有重试机会：
             // 第 1 次失败起，每次失败都先传送七天神像再重试（传送时世界时停，战斗不阻挡传送）
             if (SwitchPartyRetryDecisions.ShouldTeleportBeforeRetry(retry, attemptFailed))
             {
-                _logger.LogWarning("[联机] 切换队伍失败/异常（第{N}次尝试），传送七天神像后重试", retry);
+                if (!_ct.IsCancellationRequested)
+                    _logger.LogWarning("[联机] 第 {N}/5 次切换队伍未成功，尝试传送至七天神像后重试", retry);
                 try
                 {
                     await new TpTask(_ct).TpToStatueOfTheSeven(requireLoadingScreen: true);
@@ -2002,14 +2023,16 @@ public partial class AutoHoeingTask : ISoloTask
                 catch (Exception ex)
                 {
                     // 传送失败仅告警，不中断；靠后续重试 + 战斗自然结束兜底
-                    _logger.LogWarning(ex, "[联机] 传送到七天神像失败，继续重试");
+                    if (ex is not OperationCanceledException || !_ct.IsCancellationRequested)
+                        _logger.LogWarning(ex, "[联机] 换队前传送七天神像失败。原因：{Reason}", ex.Message);
                 }
             }
         }
         
         if (!switchSuccess)
         {
-            _logger.LogWarning("[联机] 切换队伍失败（重试5次后仍失败），将使用当前队伍继续联机");
+            if (!_ct.IsCancellationRequested)
+                _logger.LogWarning("[联机] 5 次尝试后仍未能切换到队伍 {Party}，将使用当前队伍继续", _config.MultiplayerPartyName);
         }
         else
         {
@@ -2071,7 +2094,8 @@ public partial class AutoHoeingTask : ISoloTask
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "[联机] 切换角色异常（第{N}次尝试）", retry);
+                if (ex is not OperationCanceledException || !_ct.IsCancellationRequested)
+                    _logger.LogWarning(ex, "[联机] 切换到起始角色 {Avatar} 时出错（第 {N}/3 次）。原因：{Reason}", _config.MultiplayerStartAvatarName, retry, ex.Message);
                 if (retry < 3)
                 {
                     await Task.Delay(1000, _ct);
@@ -2081,7 +2105,8 @@ public partial class AutoHoeingTask : ISoloTask
         
         if (!avatarSwitchSuccess)
         {
-            _logger.LogWarning("[联机] 切换角色失败（重试3次后仍失败），将使用当前角色继续联机");
+            if (!_ct.IsCancellationRequested)
+                _logger.LogWarning("[联机] 3 次尝试后仍未确认角色切换成功，继续使用当前出场角色（配置的起始角色为 {Avatar}）", _config.MultiplayerStartAvatarName);
         }
     }
 
@@ -2222,7 +2247,8 @@ public partial class AutoHoeingTask : ISoloTask
             if (!_multiplayerPartyReady && (!_config.SoloDebugMode
                 || BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.IsActive))
             {
-                _logger.LogError("[联机] 组队未成功（未达到满员/就绪条件），停止锄地，不在自己世界单独运行");
+                if (!_ct.IsCancellationRequested)
+                    _logger.LogError("[联机] 组队未成功，本机不会开始跑线。原因：{Reason}", _stopReason ?? "未取得全员就绪确认");
                 if (_worldStateMonitor != null) _worldStateMonitor.IsPartyPhase = false;
                 _ct.ThrowIfCancellationRequested();
                 // Start.finally 统一按监测、协调器、连接的顺序释放，不能在这里丢失清理责任。
@@ -2425,8 +2451,8 @@ public partial class AutoHoeingTask : ISoloTask
         {
             if (_sessionTerminated || _multiplayerCoordinator?.IsExitTriggered == true)
             {
-                _logger.LogWarning("[多世界] 会话已终止（sessionTerminated={ST}, exitTriggered={ET}），跳过剩余轮次",
-                    _sessionTerminated, _multiplayerCoordinator?.IsExitTriggered);
+                _logger.LogWarning("[多世界] 第 {Round}/{Total} 轮开始前联机已停止，跳过剩余轮次。原因：{Reason}",
+                    round + 1, totalRounds, _stopReason ?? "本机收到停止信号");
                 allRoundsCompleted = false;   // 会话中途终止，未跑满，不发完工单
                 break;
             }
@@ -2464,7 +2490,7 @@ public partial class AutoHoeingTask : ISoloTask
                 // 必须在 SetupNextRoundAsync 加入新房主世界之前，在自己世界内强制切回 MultiplayerStartAvatarName。
                 // 详见 design.md §1 / bugfix.md 2.1 / 2.2 / 2.7
                 _teamAlreadySwitched = false;
-                _logger.LogInformation("[多世界] 第 {Round} 轮入口：在自己世界内重新切换队伍 + 切到 MultiplayerStartAvatarName", round + 1);
+                _logger.LogInformation("[多世界] 第 {Round} 轮组队前，本机先在自己的世界检查配置的队伍和起始角色", round + 1);
                 await PrepareMultiplayerPartyAndAvatar();
 
                 // 非第一轮：需要重新组队进入新房主的世界，并重新加载 CD
@@ -2482,7 +2508,10 @@ public partial class AutoHoeingTask : ISoloTask
                 _multiplayerCoordinator?.ResetForNewRound();
                 if (setupOutcome == RoundSetupOutcome.Abort || _multiplayerCoordinator == null)
                 {
-                    _logger.LogError("[多世界] 第 {Round} 轮初始化失败，停止后续轮次", round + 1);
+                    if (_ct.IsCancellationRequested)
+                        _logger.LogInformation("[多世界] 第 {Round} 轮组队期间收到停止信号，结束后续轮次", round + 1);
+                    else
+                        _logger.LogError("[多世界] 第 {Round} 轮组队未就绪，停止后续轮次。原因：{Reason}", round + 1, _stopReason ?? "未取得组队确认");
                     // 尝试回到自己世界，避免卡在别人世界
                     try { await LeaveCurrentWorldAsync(amIHost, client); }
                     catch (Exception ex) { _logger.LogWarning(ex, "[多世界] 离开世界失败，忽略"); }
@@ -2695,12 +2724,12 @@ public partial class AutoHoeingTask : ISoloTask
 
                 // 重置 WorldJoinedSet，确保新轮次独立计数
                 await client.ResetWorldJoinedAsync();
-                _logger.LogInformation("[多世界] 第 {Round} 轮 WorldJoinedSet 已重置", round + 1);
+                _logger.LogDebug("[多世界] 第 {Round} 轮已调用服务器的入队记录重置接口", round + 1);
 
                 // 重置多轮世界等待点状态（skip-route-wait-point-report 修复）
                 if (client.NegotiatesPlayerStandby) await client.ResetStandbyWorldRoundAsync(round + 1, _ct);
                 else await client.ResetForNewWorldRoundAsync(round + 1);
-                _logger.LogInformation("[多世界] 第 {Round} 轮等待点状态已重置", round + 1);
+                _logger.LogDebug("[多世界] 第 {Round} 轮已调用服务器的等待点重置接口", round + 1);
 
                 // 上传配置：使用第一任房主的配置（已在第1轮保存）
                 if (_firstHostConfig != null)
@@ -2744,7 +2773,7 @@ public partial class AutoHoeingTask : ISoloTask
                 else
                 {
                     // 多世界模式下_firstHostConfig为null是严重错误，必须终止
-                    _logger.LogError("[多世界] 第 {Round} 轮房主配置丢失（_firstHostConfig为null），这表明第1轮配置保存失败，终止多世界模式", round + 1);
+                    _logger.LogError("[多世界] 第 {Round} 轮房主缺少首轮保存的房间配置，无法让全队沿用同一份设置，停止轮换", round + 1);
                     MarkPartyFailed("房主配置丢失");
                     _multiplayerCoordinator = null;
                     return RoundSetupOutcome.Abort;
@@ -2758,7 +2787,13 @@ public partial class AutoHoeingTask : ISoloTask
 
                 if (actualCount <= 0 || (roundRoster != null && actualCount != playerCount))
                 {
-                    _logger.LogError("[多世界] 第 {Round} 轮等待成员超时", round + 1);
+                    _logger.LogError("[多世界] 第 {Round} 轮房主组队失败，预期 {Expected} 人（含房主）。结果：{Result}",
+                        round + 1, playerCount, actualCount switch
+                        {
+                            < 0 => "游戏组队界面未就绪",
+                            0 => "等待成员入队超时",
+                            _ => $"已确认 {actualCount} 人，与固定名单人数不符"
+                        });
                     MarkPartyFailed("等待成员超时");
                     return RoundSetupOutcome.Abort;
                 }
@@ -2836,7 +2871,8 @@ public partial class AutoHoeingTask : ISoloTask
 
                 if (newRoomCode == null)
                 {
-                    _logger.LogError("[多世界] 等待超时，未找到新房主 [{Host}] 的房间，终止多世界模式", roundHostPlayer.PlayerName);
+                    _logger.LogError("[多世界] 第 {Round} 轮成员在 {Seconds} 秒内未能加入房主 [{Host}] 的房间，停止轮换",
+                        round + 1, _config.PartyTimeoutSeconds, roundHostPlayer.PlayerName);
                     MarkPartyFailed("未找到新房主房间");
                     _multiplayerCoordinator = null;
                     return RoundSetupOutcome.Abort;
@@ -2845,7 +2881,7 @@ public partial class AutoHoeingTask : ISoloTask
                 AdoptRotatedRoom(client);
                 // 加入房间后立刻发心跳，确保服务器知道成员在线（避免 AllOnlineMembersReported 提前触发）
                 await client.SendHeartbeatAsync();
-                _logger.LogInformation("[多世界] 第 {Round} 轮成员已发送心跳", round + 1);
+                _logger.LogDebug("[多世界] 第 {Round} 轮成员已调用房间心跳接口", round + 1);
 
                 // 等待房主就绪
                 var hostReadyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2860,7 +2896,11 @@ public partial class AutoHoeingTask : ISoloTask
                         using var reg = linked.Token.Register(() => hostReadyTcs.TrySetResult(false));
                         if (!await hostReadyTcs.Task)
                         {
-                            _logger.LogError("[多世界] 等待房主就绪超时");
+                            if (_ct.IsCancellationRequested)
+                                _logger.LogInformation("[多世界] 第 {Round} 轮收到停止信号，结束等待房主就绪", round + 1);
+                            else
+                                _logger.LogError("[多世界] 第 {Round} 轮成员等待房主 [{Host}] 就绪超时（{Seconds} 秒），停止轮换",
+                                    round + 1, roundHostPlayer.PlayerName, _config.PartyTimeoutSeconds);
                             MarkPartyFailed("等待房主就绪超时");
                             return RoundSetupOutcome.Abort;
                         }
@@ -3005,7 +3045,7 @@ public partial class AutoHoeingTask : ISoloTask
                 if (!_expCapStopTriggered) MarkCoordinatedRestartRequired();
             };
             _multiplayerCoordinator.OnDegraded += reason =>
-                _logger.LogWarning("[联机] 已降级为单机模式，原因：{Reason}", reason);
+                _logger.LogWarning("[联机] 房间协作遇到问题。原因：{Reason}", reason);
             // 连续超时退出处理（需求 5）— 多世界模式每轮重建时也需要注册
             _multiplayerCoordinator.OnConsecutiveSyncTimeoutExceeded += async (isHost) =>
             {
@@ -3053,7 +3093,11 @@ public partial class AutoHoeingTask : ISoloTask
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[多世界] 第 {Round} 轮初始化异常", round + 1);
+            if (ex is OperationCanceledException && _ct.IsCancellationRequested)
+                _logger.LogInformation("[多世界] 第 {Round} 轮组队已取消", round + 1);
+            else
+                _logger.LogError(ex, "[多世界] 第 {Round} 轮本机作为{Role}组队时出错。原因：{Reason}",
+                    round + 1, amIHost ? "房主" : "成员", ex.Message);
             // 手动停止（OperationCanceledException）不标记组队失败——Start 尾部 userCancelled 会兜底不重开。
             if (ex is not OperationCanceledException)
                 MarkPartyFailed("轮次初始化异常");
@@ -3242,7 +3286,7 @@ public partial class AutoHoeingTask : ISoloTask
             }
 
             await client.CloseRoomAsync();
-            _logger.LogInformation("[多世界] 房主已关闭房间");
+            _logger.LogDebug("[多世界] 房主已结束本次关房操作");
             await Task.Delay(2000, _ct);
             // 房主也需要退出多人世界，回到自己的世界
             _logger.LogInformation("[多世界] 房主退出多人世界");
@@ -3989,7 +4033,7 @@ public partial class AutoHoeingTask : ISoloTask
 
         int count = 0;
         int consecutiveSkipCount = 0; // 联机模式：连续跳过路线计数（需求 1）
-        int completedCount = 0; // 本轮成功完整执行的线路数（用于轮结束统计日志）
+        int completedCount = 0; // 保留原轮末统计口径；逐条结果按实际执行结果单独记录。
         int skippedCount = 0;   // 本轮被跳过的线路数（联机跳过/CD跳过，用于轮结束统计日志）
         var groupStartTime = DateTime.Now;
         double remainingEstimatedTime = totalEstimatedTime;
@@ -4087,7 +4131,8 @@ public partial class AutoHoeingTask : ISoloTask
                 }
                 else
                 {
-                    _logger.LogWarning("[联机] 等待开始路线指令超时，继续执行当前路线");
+                    if (!_ct.IsCancellationRequested)
+                        _logger.LogWarning("[联机] 未取得重新开始的路线编号，继续处理当前路线 {Name}", route.FileName);
                     _multiplayerCoordinator.ClearAbortState();
                 }
             }
@@ -4441,13 +4486,15 @@ public partial class AutoHoeingTask : ISoloTask
                                         else
                                         {
                                             // 上报失败，记录日志但不阻塞执行
-                                            _logger.LogWarning("[联机] 等待点上报失败，已回退到RouteSkipped机制");
+                                            _logger.LogWarning("[联机] 第 {WorldRound} 轮路线 {RouteId} 的等待点 {SyncPointId} 上报失败，本机沿用已发起的路线跳过通知",
+                                                worldRound, routeId, nextSyncPointId);
                                         }
                                     }
                                     catch (Exception ex)
                                     {
                                         // 异常处理：记录日志但不阻塞执行
-                                        _logger.LogError(ex, "[联机] 等待点上报时发生异常，已回退到RouteSkipped机制");
+                                        _logger.LogWarning(ex, "[联机] 第 {WorldRound} 轮路线 {RouteId} 的等待点 {SyncPointId} 上报出错，本机继续按路线跳过处理。原因：{Reason}",
+                                            worldRound, routeId, nextSyncPointId, ex.Message);
                                     }
                                 }
                                 else
@@ -4497,7 +4544,8 @@ public partial class AutoHoeingTask : ISoloTask
                         continue; // 跳到下一条路线，不记录 CD
                     }
 
-                    if (cooperative != null ? execResult.CooperativeOutcome == RerunRouteOutcome.Completed : execResult.FullyCompleted)
+                    var completedThisRoute = cooperative != null ? execResult.CooperativeOutcome == RerunRouteOutcome.Completed : execResult.FullyCompleted;
+                    if (completedThisRoute)
                     {
                         hostWorldCompletedRoutes?.Add(route);
                         if (_hostWorldRoom) await ReportVerifiedStandbyOwnerRouteAsync(route, duration);
@@ -4547,7 +4595,7 @@ public partial class AutoHoeingTask : ISoloTask
                     }
                     else
                     {
-                        _logger.LogWarning("路线 {Name} 未完整执行（中断/异常），不记录CD", route.FileName);
+                        _logger.LogWarning("路线 {Name} 未取得完整执行结果，本次未记录路线 CD", route.FileName);
                     }
 
                     // 计算预计剩余时间
@@ -4559,8 +4607,9 @@ public partial class AutoHoeingTask : ISoloTask
                     var tsRemain = TimeSpan.FromSeconds(Math.Max(0, predictRemaining));
 
                     _logger.LogInformation(
-                        "{Prefix}完成第 {N}/{T} 条线路: {Name}，该组预计剩余: {H}时{Min}分{S}秒",
+                        "{Prefix}第 {N}/{T} 条线路 {Name}：{Result}。该组预计剩余: {H}时{Min}分{S}秒",
                         roundPrefix, startIndex + count, groupRoutes.Count, route.FileName,
+                        completedThisRoute ? "已完整执行" : "未取得完整执行结果",
                         (int)tsRemain.TotalHours, tsRemain.Minutes, tsRemain.Seconds);
                     completedCount++;
                 }
@@ -4573,7 +4622,7 @@ public partial class AutoHoeingTask : ISoloTask
             }
             catch (Exception ex)
             {
-                _logger.LogError("执行路线 {Name} 出错: {Msg}", route.FileName, ex.Message);
+                _logger.LogError(ex, "{Prefix}执行路线 {Name} 出错: {Msg}，本条路线的处理已中断", roundPrefix, route.FileName, ex.Message);
             }
         }
 
@@ -4690,8 +4739,8 @@ public partial class AutoHoeingTask : ISoloTask
                     var rerunBarrier = new SyncBarrier(_multiplayerCoordinator.Client, 120);
                     var barrierOk = await rerunBarrier.WaitAsync(rerunBarrierId, _ct);
                     _logger.LogInformation(
-                        "[联机][重试模式] 轮末重跑屏障完成: {SyncId}，结果={Result}（true=全员到达，false=超时放行）",
-                        rerunBarrierId, barrierOk);
+                        "[联机][重试模式] 轮末集合点 {SyncId} 的等待已结束，{Result}，继续处理已标记的重跑路线",
+                        rerunBarrierId, barrierOk ? "已确认全员到达" : "未取得全员到达确认");
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)

@@ -58,15 +58,18 @@ public class NotifyOnlineTask : ISoloTask
         if (ConfigurationGroupRoomActions.TrySendOnlineAsync(_targetRoomName, ct) is { } handoff)
             return handoff;
 
+        int generation;
         lock (_genLock)
         {
-            var generation = _nextGeneration ?? LoadPersistedGeneration();
+            generation = _nextGeneration ?? LoadPersistedGeneration();
             var nextGeneration = generation + 1;
             _nextGeneration = nextGeneration;
             Volatile.Write(ref _signal, CreateSignal(generation, DateTime.UtcNow, ExecutionScope.Current));
             // 保持普通上线跨 BGI 重启的单调序号。
             PersistGeneration(nextGeneration);
         }
+        Serilog.Log.ForContext<NotifyOnlineTask>().Information(
+            "[联机锄地上线] BGI 已生成普通上线信号（序号 {Generation}）。由本机助手读取并向房间登记，登记结果见助手日志。", generation);
         return Task.CompletedTask;
     }
 
@@ -81,16 +84,22 @@ public class NotifyOnlineTask : ISoloTask
         try
         {
             var path = GenerationFilePath;
-            if (File.Exists(path)
+            var fileExists = File.Exists(path);
+            if (fileExists
                 && int.TryParse(File.ReadAllText(path).Trim(), out var saved)
                 && saved >= 1)
             {
                 return saved;
             }
+            if (fileExists)
+            {
+                Serilog.Log.ForContext<NotifyOnlineTask>().Warning(
+                    "[联机锄地上线] online_generation.txt 中的上线序号无效，应为大于 0 的整数。本次从序号 1 开始，房间可能忽略已登记过的序号。");
+            }
         }
         catch (Exception ex)
         {
-            TaskControl.Logger.LogWarning(ex, "[联机锄地上线] 读取 online_generation.txt 失败，generation 从 1 开始");
+            TaskControl.Logger.LogWarning(ex, "[联机锄地上线] 读取 online_generation.txt 失败，本次上线从序号 1 开始。房间可能忽略已登记过的序号。原因：{Reason}", ex.Message);
         }
         return 1;
     }
@@ -104,7 +113,8 @@ public class NotifyOnlineTask : ISoloTask
         }
         catch (Exception ex)
         {
-            TaskControl.Logger.LogWarning(ex, "[联机锄地上线] 写入 online_generation.txt 失败，本次 generation 未持久化");
+            TaskControl.Logger.LogWarning(ex, "[联机锄地上线] 写入 online_generation.txt 失败，下次上线序号 {NextGeneration} 未保存。本次信号仍可读取，重启 BGI 后可能重复使用旧序号。原因：{Reason}",
+                nextGeneration, ex.Message);
         }
     }
 }

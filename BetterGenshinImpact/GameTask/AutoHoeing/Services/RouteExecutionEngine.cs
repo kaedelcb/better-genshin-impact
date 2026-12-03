@@ -266,8 +266,8 @@ public class RouteExecutionEngine
         if (action != RevivalEscalationAction.Continue)
         {
             Logger.LogWarning(
-                "[联机] 反复复苏触发升级：count={Count}, action={Action}, window={Win}s, rapid={Rapid}, cap={Cap}",
-                _revivalTracker.Count, action,
+                "[联机] 本条路线累计复苏 {Count} 次，本次将{Action}（{Win} 秒内 {Rapid} 次跳过当前路线段，累计 {Cap} 次跳过整条路线）",
+                _revivalTracker.Count, action == RevivalEscalationAction.SkipRoute ? "跳过整条路线" : "跳过当前路线段",
                 _config.RapidRevivalWindowSeconds, _config.RapidRevivalThreshold, _config.RouteRevivalCap);
         }
 
@@ -396,7 +396,7 @@ public class RouteExecutionEngine
                             return (true, c.Client.CurrentRoomPlayerCount, c.Client.IsHost);
                         };
                         executor.PartyConfig.DisableAutoFetchDispatch = true;
-                        Logger.LogInformation("[联机] 已注入 MultiplayerCoordinator 到 PathExecutor，路线: {Name}", route.FileName);
+                        Logger.LogDebug("[联机] 路线 {Name} 已启用队伍同步", route.FileName);
                     }
                     else
                     {
@@ -411,7 +411,7 @@ public class RouteExecutionEngine
                         if (perRouteHook != null)
                         {
                             executor.PerRouteSwitchHook = perRouteHook;
-                            Logger.LogInformation("[联机][按线路切角色] 线路 {Name} 已注入切角色 Hook", route.FileName);
+                            Logger.LogInformation("[联机][按线路切角色] 路线 {Name} 已启用配置的角色切换", route.FileName);
                         }
                     }
                     
@@ -419,9 +419,9 @@ public class RouteExecutionEngine
                     _activeExecutor = executor;
                     try
                     {
-                        Logger.LogInformation("[DEBUG] 开始调用 executor.Pathing，路线: {Name}", route.FileName);
+                        Logger.LogDebug("路线文件 {Name} 开始寻路", route.FileName);
                         await executor.Pathing(task);
-                        Logger.LogInformation("[DEBUG] executor.Pathing 完成，SuccessEnd={End}，路线: {Name}", executor.SuccessEnd, route.FileName);
+                        Logger.LogDebug("路线文件 {Name} 已返回，是否到达终点：{End}", route.FileName, executor.SuccessEnd);
                         pathingFullyCompleted = executor.SuccessEnd;
 
                         // 联机模式：传递路线跳过标志位（需求 1）
@@ -445,7 +445,7 @@ public class RouteExecutionEngine
                 }
                 else
                 {
-                    Logger.LogWarning("[DEBUG] BuildFromFilePath 返回 null，路线: {Name}", route.FileName);
+                    Logger.LogWarning("无法从文件加载路线 {Name}，本条地图追踪未启动", route.FileName);
                 }
             }
             catch (MultiplayerSessionFailedException ex) when (_coordinator != null)
@@ -466,7 +466,7 @@ public class RouteExecutionEngine
             {
                 executionFailed = true;
                 cooperativeContext?.MarkIncomplete(ex.Message);
-                Logger.LogError("执行地图追踪出错: {Msg}", ex.Message);
+                Logger.LogError(ex, "执行地图追踪出错: {Msg}，已中断路线 {Name}", ex.Message, route.FileName);
             }
             finally
             {
@@ -584,7 +584,7 @@ public class RouteExecutionEngine
     {
         try { await Task.WhenAll(tasks); }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { Logger.LogDebug("并发任务异常: {Msg}", ex.Message); }
+        catch (Exception ex) { Logger.LogWarning(ex, "锄地路线的并行任务出错。原因：{Reason}", ex.Message); }
         if (coordinator != null)
         {
             // WhenAll 可能先呈现拾取子任务的取消；仍优先保留严格同步的实际致因。

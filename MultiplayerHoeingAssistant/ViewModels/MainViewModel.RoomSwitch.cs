@@ -164,11 +164,13 @@ public partial class MainViewModel
             _unconfirmedRoomSwitch = JsonSerializer.Deserialize<RoomSwitchRecord>(File.ReadAllText(RoomSwitchRecordPath))
                 ?? throw new InvalidDataException("切房记录为空");
             SetRoomSwitchStatus($"切换结果待核对：{_unconfirmedRoomSwitch.OriginalRoom} → {_unconfirmedRoomSwitch.TargetRoom}");
+            AddLog($"[切房上线] 上次切房保留了待核对记录（切房请求ID={_unconfirmedRoomSwitch.RequestId}，原房间={_unconfirmedRoomSwitch.OriginalRoom}，目标房间={_unconfirmedRoomSwitch.TargetRoom}）。可在房间面板点「重新检查」核对结果");
         }
         catch (Exception ex)
         {
             _roomSwitchRecordUnreadable = true;
             SetRoomSwitchStatus("切房记录读取失败，已暂停自动房间操作：" + ex.Message);
+            AddLog($"[切房上线] 无法读取待核对的切房记录 room-switch-pending.json，已暂停自动房间操作。{ex.GetType().Name}：{ex.Message}");
         }
     }
 
@@ -214,7 +216,7 @@ public partial class MainViewModel
         if (batch is { IsAlive: true })
         {
             batch.Cancel();
-            AddLog("BGI 切房已请求停止旧房间批次及绑定后续动作，正在确认清理");
+            AddLog($"[切房上线] BGI 切房已请求停止旧房间批次及绑定后续动作，等待本机清理确认后继续切房（批次ID={batch.BatchId}，批次代次={batch.Generation}）");
         }
     }
 
@@ -279,6 +281,7 @@ public partial class MainViewModel
         var restartSource = false;
         CancellationToken waitToken = default;
         string? leaveWaitReason = null;
+        var logContext = $"目标档案ID={profileId}";
         try
         {
             if (_disposing || _config is not { StandaloneMode: false } config || _configManager is null)
@@ -331,6 +334,7 @@ public partial class MainViewModel
             var comparedTarget = (target.RoomCode, target.Password, Uids: string.Join('\n', target.TeamUids));
             var record = new RoomSwitchRecord(requestIdentity ?? Guid.NewGuid().ToString("N"), config.ServerUrl, config.PlayerUid,
                 source?.Id ?? "", target.Id, source?.RoomCode ?? "", target.RoomCode, TargetServerUrl: targetServer);
+            logContext = $"切房请求ID={record.RequestId}，原房间={source?.RoomCode ?? "无"}，目标房间={target.RoomCode}";
             SetRoomSwitchStatus("等待切换到「" + target.Name + "」");
             Task? retryCleanup = null;
             while (true)
@@ -511,7 +515,7 @@ public partial class MainViewModel
                 OnPropertyChanged(nameof(IsStandaloneMode));
                 OnPropertyChanged(nameof(ConfigurationTransferStatusMessage));
                 try { AssistantRoomChanged?.Invoke(); }
-                catch (Exception observerError) { AddLog("跨房间刷新失败：" + observerError.Message); }
+                catch (Exception observerError) { AddLog($"[切房上线] 房间已切换，界面刷新失败（{logContext}）。{observerError.GetType().Name}：{observerError.Message}"); }
                 RefreshCompleted?.Invoke();
             });
             _roomPreviewClient = null;
@@ -531,7 +535,7 @@ public partial class MainViewModel
                     // The target room is already confirmed and the local profile committed. A
                     // cancelled/failed successor eligibility read cannot turn a real switch into
                     // an unknown leave/join transaction or authorize a rollback to the old room.
-                    AddLog("已切换房间，目标批次待核对，未推进自动后继：" + ex.Message);
+                    AddLog($"[切房上线] 已切换房间，目标批次待核对，未推进自动后继（{logContext}，编排ID={orchestration.Id}）。{ex.GetType().Name}：{ex.Message}");
                     CancelRoomOrchestrationPending("目标房间批次核对未确认，未推进自动后继", revokeOnline: false, revokeBatch: false);
                     UpdateRoomOrchestrationExecution(orchestration.Id, old => old with
                     {
@@ -560,10 +564,12 @@ public partial class MainViewModel
             catch (Exception cleanupError)
             {
                 SetRoomSwitchStatus("切换结果待核对：" + cleanupError.Message);
+                AddLog($"[切房上线] 目标入房准备中断，清理目标连接或待核对记录时又遇到异常（{logContext}）。入房异常={ex.GetType().Name}，清理异常={cleanupError.GetType().Name}：{cleanupError.Message}");
                 return new(false, true, RoomSwitchStatus);
             }
             var prefix = restartSource ? "目标入房未完成，尝试恢复原服务器的房间：" : "目标入房未完成：";
             SetRoomSwitchStatus(prefix + ex.Message);
+            AddLog($"[切房上线] {prefix}{ex.Message}（尚未向目标房间提交就绪确认，{logContext}，异常类型={ex.GetType().Name}）");
             return new(false, false, RoomSwitchStatus);
         }
         catch (Exception ex)
@@ -580,6 +586,9 @@ public partial class MainViewModel
             // A lost leave reply is not authority to disconnect a possibly still active source.
             // Keep its transport available for the existing stop and batch cleanup paths.
             SetRoomSwitchStatus(message);
+            var stage = readyAttempted ? "确认目标房间就绪及保存本机房间档案"
+                : submittedLeave ? "核对原房间的离房结果" : "等待切房条件或核对原房间";
+            AddLog($"[切房上线] {message}（步骤={stage}，{logContext}，异常类型={ex.GetType().Name}）");
             return new(false, unknown, message);
         }
         finally
@@ -594,7 +603,7 @@ public partial class MainViewModel
                     _signalRClient = null;
                 }
                 try { await candidate.DisposeAsync(); }
-                catch (Exception ex) { AddLog("目标房间连接清理失败：" + ex.Message); }
+                catch (Exception ex) { AddLog($"[切房上线] 目标房间连接清理失败，连接是否释放待核对（{logContext}）。{ex.GetType().Name}：{ex.Message}"); }
             }
             if (_unconfirmedRoomSwitch is not null && _signalRClient is null)
                 Application.Current?.Dispatcher.Invoke(() => { IsConnected = false; Members.Clear(); ResetRoomMemberRevision(); });
@@ -645,17 +654,23 @@ public partial class MainViewModel
     {
         if (!await _assistantRoomSwitchGate.WaitAsync(0)) return false;
         var confirmed = false;
+        var logRequestId = expectedRequestId;
         try
         {
             if (_unconfirmedRoomSwitch is not { } record || _config is not { StandaloneMode: false } config
                 || expectedRequestId is not null && record.RequestId != expectedRequestId
                 || stillAuthorized?.Invoke() == false) return false;
+            logRequestId = record.RequestId;
             // In-flight records from the old shared-address version have no TargetServerUrl.
             var targetServer = record.TargetServerUrl ?? record.ServerUrl;
             if (record.Uid != config.PlayerUid || AssistantRoomHasBatch()
                 || !((config.ActiveRoomProfileId == record.OriginalProfileId && RoomServerAddress.Same(config.ServerUrl, record.ServerUrl))
                     || (config.ActiveRoomProfileId == record.TargetProfileId && RoomServerAddress.Same(config.ServerUrl, targetServer))))
-            { SetRoomSwitchStatus("切换结果待核对：原执行身份已变化或联机尚未收尾"); return false; }
+            {
+                SetRoomSwitchStatus("切换结果待核对：原执行身份已变化或联机尚未收尾");
+                AddLog($"[切房上线] 重新检查未通过，原切房记录继续保留。本次未能同时核对玩家身份、房间档案与服务器，以及本机联机任务的清理状态（切房请求ID={record.RequestId}）");
+                return false;
+            }
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             var retainedSource = _signalRClient;
             ControlRoomPlayersUpdate? retainedSourceSnapshot = null;
@@ -696,6 +711,7 @@ public partial class MainViewModel
             ClearAssistantRoomSwitchRecord();
             confirmed = true;
             SetRoomSwitchStatus("已确认原请求终止，未恢复自动流程");
+            AddLog($"[切房上线] 重新检查已确认原请求终止，未恢复自动流程（切房请求ID={record.RequestId}，原房间={record.OriginalRoom}，目标房间={record.TargetRoom}）");
             if (retainedSourceSnapshot is { } full)
                 retainedSource!.ApplyRoomSnapshot(full);
             else
@@ -710,7 +726,12 @@ public partial class MainViewModel
                 await ConnectSignalRAsync();
             }
         }
-        catch (Exception ex) { SetRoomSwitchStatus("切换结果待核对：" + ex.Message); }
+        catch (Exception ex)
+        {
+            SetRoomSwitchStatus("切换结果待核对：" + ex.Message);
+            var result = confirmed ? "原切房请求已确认终止，随后恢复房间连接或刷新状态时中断" : "原切房请求的结果仍待核对";
+            AddLog($"[切房上线] {result}（切房请求ID={logRequestId ?? "未取得"}）。{ex.GetType().Name}：{ex.Message}");
+        }
         finally { _assistantRoomSwitchGate.Release(); }
         return confirmed;
     }

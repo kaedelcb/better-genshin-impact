@@ -2,6 +2,9 @@
 
 using System;
 using System.IO;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.SignalR.Client;
@@ -124,7 +127,7 @@ public sealed class BgiGatewayClient : IAsyncDisposable
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "[联机] evt 事件分发失败（已吞掉）: {Name}", env.Name);
+                    _logger.LogWarning(ex, "[联机] BGI 转交服务器通知 {Name} 时出错，将继续接收后续通知。原因：{Reason}", env.Name, ex.Message);
                 }
             });
 
@@ -140,9 +143,30 @@ public sealed class BgiGatewayClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "BgiGatewayClient 连接/握手失败");
+            if (ex is OperationCanceledException && ct.IsCancellationRequested)
+                _logger.LogInformation("[联机] 本机已取消与协调服务器建立连接");
+            else
+                _logger.LogError(ex, "[联机] BGI 未能连接协调服务器并完成握手。{Reason}", DescribeConnectionFailure(ex));
             return false;
         }
+    }
+
+    private static string DescribeConnectionFailure(Exception error)
+    {
+        if (error is GatewayErrorException gateway)
+            return $"服务器拒绝握手（{gateway.Code}），请核对 BGI 和服务器的版本";
+        if (error is HttpRequestException { StatusCode: { } status })
+            return $"服务器返回 HTTP {(int)status}（{status}），请核对联机设置中的服务器地址及服务状态";
+        return error.GetBaseException() switch
+        {
+            SocketException { SocketErrorCode: SocketError.ConnectionRefused } => "服务器拒绝连接，请检查协调服务是否已启动、端口是否正确",
+            SocketException { SocketErrorCode: SocketError.HostNotFound or SocketError.TryAgain or SocketError.NoData } => "无法解析服务器域名，请核对服务器地址和 DNS",
+            SocketException { SocketErrorCode: SocketError.TimedOut } or TimeoutException => "连接超时，请检查到服务器的网络连接",
+            OperationCanceledException => "连接或握手中途取消，本机未收到成功确认",
+            AuthenticationException => "安全连接验证失败，请核对服务器地址和 HTTPS 证书",
+            UriFormatException => "服务器地址格式无效，请检查联机设置中的服务器地址",
+            var cause => $"请检查服务器地址及网络连接（{cause.GetType().Name}）"
+        };
     }
 
     /// <summary>

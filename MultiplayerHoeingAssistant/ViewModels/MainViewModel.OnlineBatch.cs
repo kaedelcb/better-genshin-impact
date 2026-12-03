@@ -696,7 +696,7 @@ public partial class MainViewModel
 
     private async Task RejectCoordinatedStartAsync(CoordinatedBatchSnapshot start, string uid, string reason)
     {
-        AddLog("[联机开始] 未接受：" + reason);
+        AddLog($"[联机开始] 本机未接受本次开锄：{HoeingLogText.Reason(reason)}（批次={start.BatchId}，阶段={HoeingLogText.Phase(start.Phase)}）");
         if (_signalRClient == null || !start.Bindings.TryGetValue(uid, out var items)) return;
         var token = Guid.NewGuid().ToString("N");
         var layout = string.Join(",", items.Select(i => i.Type));
@@ -709,7 +709,7 @@ public partial class MainViewModel
                 await _signalRClient.UpdateCoordinatedBatchAsync(start.Generation, token, start.BatchId,
                     layout, state.Index, state.Attempt, "", timeout.Token, "cleaned");
         }
-        catch (Exception ex) { AddLog("[联机开始] 拒绝回执未送达：" + ex.Message); }
+        catch (Exception ex) { AddLog($"[联机开始] 本机已拒绝开锄；向服务器报告拒绝或清理结果时未获确认。批次={start.BatchId}：{ex.Message}"); }
     }
 
     private void UpdateHoeingBatchStatus(OnlineHoeingBatch batch, string phase, string message)
@@ -718,7 +718,7 @@ public partial class MainViewModel
         if (!batch.IsAlive || batch.Phase == phase && batch.Message == message) return;
         batch.Phase = phase;
         batch.Message = message;
-        AddLog($"[联机开始] {batch.BatchId} {message}");
+        AddLog($"[联机开始] {HoeingLogText.Phase(phase)}：{HoeingLogText.Message(message, diagnostic: true)}（批次={batch.BatchId}）");
         ObserveOnlineTask(ReportStatusAsync(), "联机批次状态上报");
     }
 
@@ -831,7 +831,7 @@ public partial class MainViewModel
             batch.Message = batch.LocalCompletionReady && !batch.IsCancellationRequested
                 ? "本端锄地已完成，收尾仍待确认：" + ex.Message
                 : batch.IsCancellationRequested ? "联机锄地已中止：" + ex.Message : "联机锄地失败：" + ex.Message;
-            AddLog("[联机开始] " + batch.Message);
+            AddLog($"[联机开始] {HoeingLogText.Message(batch.Message, diagnostic: true)}（批次={batch.BatchId}）");
         }
         finally
         {
@@ -1168,7 +1168,7 @@ public partial class MainViewModel
             batch.Message, settled: true);
         if (roomIntent is not null)
             ObserveOnlineTask(Task.Run(() => ExecuteRoomOrchestrationAsync(roomIntent)), "完成后独立切房");
-        AddLog("[联机开始] " + batch.Message + "；本端清理已确认");
+        AddLog($"[联机开始] {HoeingLogText.Message(batch.Message, diagnostic: true)}；本端清理已确认（批次={batch.BatchId}）");
         ObserveOnlineTask(ReportStatusAsync(), "联机清理完成状态");
     }
 

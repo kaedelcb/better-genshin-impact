@@ -295,7 +295,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             || !snapshot.Bindings.TryGetValue(batch.SelfUid, out var bindings) || !batch.Bindings.SequenceEqual(bindings))
             throw new InvalidOperationException("批次身份、冻结绑定或版本不匹配，禁止推进");
         if (_revision != snapshot.Revision)
-            io.Log($"[全队批次] {batch.BatchId} revision={snapshot.Revision} item={snapshot.Index} attempt={snapshot.Attempt} phase={snapshot.Phase} reason={snapshot.Reason}");
+            io.Log(HoeingLogText.TeamSnapshot(snapshot));
         _revision = snapshot.Revision;
         batch.ObserveRoomCompletionAuthority(snapshot);
         return snapshot;
@@ -567,7 +567,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             {
                 batch.Outcome = batch.CompletionOutcome;
                 batch.FailureReason ??= "本端任务已完成，收尾待确认：" + ex.Message;
-                io.Log($"[全队批次] {batch.BatchId} 本端成功结果保留，收尾待确认: {ex.Message}");
+                io.Log($"[全队批次] 保留本机已记录的执行结果；收尾尚未确认（批次={batch.BatchId}）：{ex.Message}");
                 io.Status("cleanupPending", batch.FailureReason);
                 return false;
             }
@@ -577,7 +577,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             batch.Outcome = _result is "failed" or "local_failed" or "local_tasks_failed" or "preparation_failed" or "takeover_failed" ? "failed" : _result;
             _reason = LimitReason(_reason.Length == 0 ? ex.Message : _reason);
             batch.FailureReason ??= _reason;
-            io.Log($"[全队批次] {batch.BatchId} {_result}: {_reason}");
+            io.Log($"[全队批次] 本机结果：{HoeingLogText.Result(_result)}；{HoeingLogText.Reason(batch.FailureReason, diagnostic: true)}（批次={batch.BatchId}）");
             io.Status("aborted", "本批已中止，正在确认本批任务与接管责任清理");
             return false;
         }
@@ -909,7 +909,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
         }
         catch (Exception ex) when (!batch.IsCancellationRequested && ex is IOException or TimeoutException or OperationCanceledException)
         {
-            io.Log("[全队批次] 启动回执未确认，将按原请求键补查: " + ex.Message);
+            io.Log($"[全队批次] 第 {_index + 1} 项「{binding.Name}」的启动回执未确认。助手将查询原请求，尚不能断定任务未启动（批次={batch.BatchId}）：{ex.Message}");
             io.ItemStatus(_index, "unknown", "启动回执未确认");
             return;
         }
@@ -941,7 +941,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             io.ItemStatus(_index, "unknown", "启动回执未确认"); return; }
         _item.JobId = submitted.TaskHandle;
         io.ItemStatus(_index, "queued", $"本机作业 {_item.JobId} 已受理，等待实际执行");
-        io.Log($"[全队批次] {batch.BatchId} item={_index} attempt={_attempt} job={_item.JobId} {binding.Name}");
+        io.Log($"[全队批次] BGI 已返回第 {_index + 1} 项「{binding.Name}」的作业编号，执行结果待核对（回执={submitted.Status}，批次={batch.BatchId}，重试序号={_attempt}，作业={_item.JobId}）");
     }
 
     private async Task<T?> ReadObservationAsync<T>(Func<CancellationToken, Task<T?>> read, CancellationToken ct)

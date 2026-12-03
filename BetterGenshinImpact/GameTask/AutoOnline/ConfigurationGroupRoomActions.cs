@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Service.Execution;
-using Microsoft.Extensions.Logging;
+using Serilog;
 
 namespace BetterGenshinImpact.GameTask.AutoOnline;
 
@@ -102,13 +102,26 @@ internal sealed class ConfigurationGroupRoomActions : IDisposable
     private async Task SendAsync(Step step, string kind, string? targetRoomName, CancellationToken ct)
     {
         _chain.Started = true;
+        var logger = Log.ForContext<ConfigurationGroupRoomActions>();
+        var target = string.IsNullOrWhiteSpace(targetRoomName) ? "未填写" : targetRoomName;
+        var action = kind switch
+        {
+            "switch" => $"切换到房间「{target}」",
+            "switchOnline" => $"切换到房间「{target}」并上线",
+            "online" => "在前序动作指定的房间上线",
+            _ => kind
+        };
+        var stepLabel = $"配置组「{_key.GroupName}」执行列表第 {step.Row + 1} 项（第 {step.Repeat + 1} 次），{action}";
         if (_chain.ReceivedThrough.TryGetValue(step.Row, out var received) && step.Repeat <= received)
         {
-            App.GetLogger<ConfigurationGroupRoomActions>().LogInformation("房间动作已由本机助手收件；恢复时不重发。");
+            logger.Information("[联机房间] {Step:l}。房间动作已由本机助手收件；恢复时不重发。", stepLabel);
             return;
         }
         if (_chain.Interruption is { } interruption)
+        {
+            logger.Warning("[联机房间] {Step:l}。BGI 未发送本次请求。原因：{Reason}", stepLabel, interruption);
             throw new RoomActionHandoffException(interruption);
+        }
 
         try
         {
@@ -119,6 +132,7 @@ internal sealed class ConfigurationGroupRoomActions : IDisposable
             var signal = new RoomActionMailbox.Signal(Guid.NewGuid(), _chain.RunId, kind, targetRoomName, _owner.StopVersion,
                 _owner.Descriptor.JobId, _owner.Descriptor.IdempotencyKey, _owner.Descriptor.WorkflowRunId,
                 IsFinalGroupStep: kind == "switchOnline" && step.IsFinalGroupStep && _owner.Descriptor.Kind == JobKind.Group);
+            logger.Information("[联机房间] {Step:l}。BGI 正在请求本机助手收件（请求 {SignalId:N}）。", stepLabel, signal.Id);
             var delivery = RoomActionMailbox.Post(signal, _chain.PeerId, ct);
             var outcome = await RoomActionMailbox.WaitAsync(delivery).ConfigureAwait(false);
             if (!outcome.Accepted || outcome.PeerId is not { } peerId)
@@ -130,17 +144,19 @@ internal sealed class ConfigurationGroupRoomActions : IDisposable
 
             _chain.PeerId = peerId;
             _chain.ReceivedThrough[step.Row] = step.Repeat;
-            App.GetLogger<ConfigurationGroupRoomActions>().LogInformation("本机助手已确认收件；房间请求由助手继续处理。");
+            logger.Information("[联机房间] {Step:l}{FinalStep:l}。本机助手已确认收件；房间请求由助手继续处理。实际处理结果见助手日志（请求 {SignalId:N}）。",
+                stepLabel, signal.IsFinalGroupStep ? "（配置组末步）" : "", signal.Id);
         }
         catch (RoomActionHandoffException ex)
         {
             _chain.Interruption = ex.Message;
+            logger.Warning("[联机房间] {Step:l}。BGI 未取得助手收件确认，本次配置组后续房间请求已中断。原因：{Reason}", stepLabel, ex.Message);
             throw;
         }
         catch (OperationCanceledException)
         {
             _chain.Interruption = "停止或让位前未确认房间信号收件；原房间动作链已中断，不会重发。";
-            App.GetLogger<ConfigurationGroupRoomActions>().LogWarning("{Reason}", _chain.Interruption);
+            logger.Warning("[联机房间] {Step:l}。{Reason}", stepLabel, _chain.Interruption);
             throw;
         }
     }

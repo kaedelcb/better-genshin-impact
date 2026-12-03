@@ -64,8 +64,8 @@ public class SyncBarrier
         string syncPointId, int expectedCount, int timeoutSeconds, CancellationToken ct)
     {
         var timeout = TimeSpan.FromSeconds(timeoutSeconds);
-        _logger.LogInformation("[SyncBarrier] 开始等待集合点: {SyncId}，超时={Timeout}s，预期人数={Expected}",
-            syncPointId, timeoutSeconds, expectedCount > 0 ? expectedCount.ToString() : "全部");
+        _logger.LogInformation("[联机集合] 正在等待集合点 {SyncId} 的到达确认，最多 {Timeout} 秒，等待人数：{Expected}",
+            syncPointId, timeoutSeconds, expectedCount > 0 ? expectedCount.ToString() : "以房间人数为准");
 
         var tcs = new TaskCompletionSource<SyncBarrierWaitResult>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -75,7 +75,6 @@ public class SyncBarrier
         Action<string>? handler = null;
         handler = (arrivedSyncPointId) =>
         {
-            _logger.LogInformation("[SyncBarrier] 收到 AllArrived 广播: {Arrived}，等待的: {SyncId}", arrivedSyncPointId, syncPointId);
             if (arrivedSyncPointId == syncPointId)
                 tcs.TrySetResult(SyncBarrierWaitResult.AllArrived);
         };
@@ -83,10 +82,8 @@ public class SyncBarrier
         Action<string, string>? failureHandler = null;
         failureHandler = (failedSyncPointId, reason) =>
         {
-            _logger.LogWarning("[SyncBarrier] 收到门禁失败: {Failed}，等待的: {SyncId}，原因={Reason}",
-                failedSyncPointId, syncPointId, reason);
-            if (failedSyncPointId == syncPointId)
-                tcs.TrySetResult(SyncBarrierWaitResult.Failed);
+            if (failedSyncPointId == syncPointId && tcs.TrySetResult(SyncBarrierWaitResult.Failed))
+                _logger.LogWarning("[联机集合] 服务器报告集合点 {SyncId} 未通过，结束本次等待。原因：{Reason}", syncPointId, reason);
         };
 
         _client.AllArrived += handler;
@@ -94,8 +91,8 @@ public class SyncBarrier
         Action<string>? roomClosedHandler = null;
         roomClosedHandler = (reason) =>
         {
-            _logger.LogWarning("[SyncBarrier] 收到 RoomClosed，停止等待集合点: {SyncId}，原因: {Reason}", syncPointId, reason);
-            tcs.TrySetResult(SyncBarrierWaitResult.TimedOut);
+            if (tcs.TrySetResult(SyncBarrierWaitResult.TimedOut))
+                _logger.LogWarning("[联机集合] 房间已关闭，集合点 {SyncId} 未确认到齐。关房原因：{Reason}", syncPointId, reason);
         };
         _client.RoomClosed += roomClosedHandler;
         try
@@ -107,13 +104,13 @@ public class SyncBarrier
             {
                 if (ct.IsCancellationRequested)
                 {
-                    _logger.LogInformation("[SyncBarrier] 外部取消: {SyncId}", syncPointId);
-                    tcs.TrySetCanceled(ct);
+                    if (tcs.TrySetCanceled(ct))
+                        _logger.LogInformation("[联机集合] 已取消集合点 {SyncId} 的等待", syncPointId);
                 }
                 else
                 {
-                    _logger.LogWarning("[SyncBarrier] 等待超时({Timeout}s)，放行: {SyncId}", timeoutSeconds, syncPointId);
-                    tcs.TrySetResult(SyncBarrierWaitResult.TimedOut);
+                    if (tcs.TrySetResult(SyncBarrierWaitResult.TimedOut))
+                        _logger.LogWarning("[联机集合] 集合点 {SyncId} 等待 {Timeout} 秒仍未确认到齐，本次等待超时", syncPointId, timeoutSeconds);
                 }
             });
 
@@ -131,12 +128,13 @@ public class SyncBarrier
                 if (tcs.Task.IsCompleted || linkedCts.IsCancellationRequested)
                     break;
                 // 5 秒到了还没收到 AllArrived → 重试上报
-                _logger.LogDebug("[SyncBarrier] 等待中，重试上报到达: {SyncId}", syncPointId);
+                _logger.LogDebug("[联机集合] 仍在等待集合点 {SyncId} 的确认，重新上报本机已到达", syncPointId);
                 await _client.ReportArrivalAsync(syncPointId, expectedCount);
             }
 
             var result = await tcs.Task;
-            _logger.LogInformation("[SyncBarrier] 等待完成: {SyncId}，结果: {Result}", syncPointId, result);
+            if (result == SyncBarrierWaitResult.AllArrived)
+                _logger.LogInformation("[联机集合] 服务器已确认集合点 {SyncId} 到齐，结束等待", syncPointId);
             return result;
         }
         finally

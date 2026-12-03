@@ -932,7 +932,7 @@ public class SignalRClient : IAsyncDisposable
         {
             // 连接断开时 InvokeAsync 会抛异常（TaskCanceledException / InvalidOperationException），
             // 仅记一条日志不再 throw；调用方 ReportStatusAsync 已有 catch 兜底，但门控+不 throw 可避免日志风暴。
-            OnLog?.Invoke($"ReportControlStatusAsync 调用失败: {ex.Message}");
+            OnLog?.Invoke($"[房间状态] 本机向控制房间上报状态时未获确认；其他成员看到的状态可能尚未更新：{ex.Message}");
         }
     }
 
@@ -998,13 +998,17 @@ public class SignalRClient : IAsyncDisposable
                 new { roomCode = room, generation, isOnlineReady = true, expectedConnectionId = connectionId }, ct: send.Token);
             RequireOriginalConnection();
             if (reply.Payload?["success"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<bool>(out var accepted))
+            {
+                if (!accepted) OnLog?.Invoke($"[联机上线] 服务端拒绝目标房间的上线登记（房间={room}，登记号={generation}）：{HoeingLogText.Reason(reply.Payload?["reason"]?.ToString(), diagnostic: true)}");
                 return accepted;
+            }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is (TimeoutException or OperationCanceledException
             or System.IO.IOException or System.Net.Http.HttpRequestException or System.Net.WebSockets.WebSocketException
             or InvalidOperationException or Microsoft.AspNetCore.SignalR.HubException))
         {
             // The write may have succeeded. Never resend: the following query cannot create a new intent.
+            OnLog?.Invoke($"[联机上线] 未取得可核实的目标房登记回执，未重发上线请求（房间={room}，登记号={generation}）：{ex.Message}");
         }
         RequireOriginalConnection();
         using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);

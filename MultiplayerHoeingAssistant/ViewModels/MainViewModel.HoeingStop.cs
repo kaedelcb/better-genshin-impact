@@ -41,18 +41,18 @@ public partial class MainViewModel
                 if (_signalRClient is { IsConnected: true } client)
                 {
                     await client.SendRemoteCommandAsync(stop);
-                    AddLog("全停止命令已发送，等待目标成员确认；离线成员无法实时接收");
+                    AddLog($"[联机停止] 已请求向目标成员发送全部停止，是否执行以成员回执为准；离线成员无法实时接收（命令={stop.CommandId}）");
                 }
                 else AddLog("控制连接不可用，远端停止未发送");
             }
         }
-        catch (Exception ex) { AddLog("远端停止发送失败：" + ex.Message); }
+        catch (Exception ex) { AddLog($"[联机停止] 未能确认远端收到停止请求；请核对目标成员的停止结果（命令={stop.CommandId}）：{ex.Message}"); }
         finally { await local; }
 
         async Task StopLocalAsync()
         {
             var result = await ExecuteCommandWithHoeingStopAsync(stop);
-            AddLog("停止结果：" + result.Message);
+            AddLog($"[联机停止] 本机停止结果：{result.Message}（命令={stop.CommandId}，状态={(result.ResponsibilityState == ResponsibilityState.Pending ? "待确认" : result.Status)}{(string.IsNullOrEmpty(result.ErrorCode) ? "" : "，原因码=" + result.ErrorCode)}）");
         }
     }
 

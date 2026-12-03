@@ -504,7 +504,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         else
         {
             _intentLifecycle.NoteReportPending(gen);
-            AddLog($"上线事件（generation={gen}）未送达服务端，已挂起，连接恢复后每 10 秒自动补报");
+            AddLog($"[联机上线] 未取得服务端的登记确认，已保留这次请求，等待连接恢复或下次轮询时补报（登记号={gen}）");
         }
         return ok;
     }
@@ -1254,16 +1254,16 @@ public partial class MainViewModel : INotifyPropertyChanged
 
         // [JS进度探针] 脚本任务在跑线路但 BGI 未产出进度文本（SetTaskProgress 未生效/脚本未上报）：
         // 状态指纹变化时留痕，用于实跑定位「只见线路名不见 N/M 进度」的断点；恢复有值时留痕一次消除
-        var jsProbeKey = bgiRunning && currentScriptRouteName != null && string.IsNullOrEmpty(autoHoeingProgress)
+        var jsProbeKey = bgiRunning && currentScriptRouteName != null && string.IsNullOrEmpty(scriptTaskProgress) && string.IsNullOrEmpty(autoHoeingProgress)
             ? $"missing route={currentScriptRouteName}"
             : "ok";
         if (jsProbeKey != _lastJsProgressProbeKey)
         {
             _lastJsProgressProbeKey = jsProbeKey;
             if (jsProbeKey != "ok")
-                AddLog($"[JS进度探针] 脚本任务在跑但无进度文本（{jsProbeKey}；持续出现说明脚本未调 SetTaskProgress 或上报未生效）");
-            else
-                AddLog("[JS进度探针] 脚本进度文本已恢复");
+                AddLog($"[脚本进度] BGI 正在执行线路「{currentScriptRouteName}」，本次状态没有进度文字；不能据此判断线路已停止");
+            else if (!string.IsNullOrEmpty(scriptTaskProgress) || !string.IsNullOrEmpty(autoHoeingProgress))
+                AddLog("[脚本进度] 已收到 BGI 上报的进度文字");
         }
 
         OnlineHoeingBatch? visibleBatch;
@@ -1564,7 +1564,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         }
         CancelRoomOrchestrationPending("本机产生新的上线意图", revokeOnline: false);
         var gen = _intentLifecycle.RaiseLocalIntent(mode);
-        AddLog($"已上线（{mode}）");
+        AddLog($"[联机上线] 已生成{(mode == "scheduled" ? "定时" : "本机")}上线请求，等待服务端登记（登记号={gen}）");
         // 立即上报服务端，让卡片实时更新（不等下一次 10 秒轮询）
         try
         {
@@ -1580,7 +1580,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             // [B157] 走跟踪上报：送达记入防抖基准/重连补报基准；未送达挂起待补报（10s 轮询重试）
             if (await ReportOnlineEventTrackedAsync(gen))
             {
-                AddLog($"已上报上线事件 generation={gen}，等待服务端全员就绪开锄");
+                AddLog($"[联机上线] 服务端已确认上线登记；是否开锄，以后续批次记录为准（登记号={gen}）");
             }
         }
         catch (Exception ex)
@@ -5260,12 +5260,12 @@ public partial class MainViewModel : INotifyPropertyChanged
             // [P1] 复位+清挂起补报收口进状态机；本就不在上线状态时无需处理
             if (!_intentLifecycle.OnAllReadyAborted()) return;
             var detail = string.IsNullOrWhiteSpace(reason)
-                ? "未凑齐确认"
-                : $"绑定/就绪校验未通过：{reason}";
+                ? "服务器未提供原因"
+                : HoeingLogText.Reason(reason, diagnostic: true);
             if (reason == "participant_batch_active_in_another_room")
                 AddLog($"本轮联机开锄未启动（generation={generation}，{reason}）：参与成员仍被其他房间的批次占用。确认原房间清理并完成切房后，可重新执行“联机锄地上线”。");
             else
-                AddLog($"本轮联机开锄未启动（generation={generation}，{detail}），服务端已放弃本轮；修正绑定后可重新执行\"联机锄地上线\"");
+                AddLog($"本轮联机开锄未启动：{detail}。服务端已结束这次请求；处理后可重新执行“联机锄地上线”（上线代次={generation}）");
             _ = ReportStatusAsync();
         };
 
@@ -7464,7 +7464,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                         ? "；切房须有实际联机锄地成功证据并完成批次清理" : ""));
             }
             catch (OperationCanceledException) { AddLog($"{key}原开始请求已取消"); }
-            catch (Services.Gateway.GatewayErrorException ex) { AddLog($"{key}未受理：{ex.Message}"); }
+            catch (Services.Gateway.GatewayErrorException ex) { AddLog($"{key}开始流程收到服务端错误：{HoeingLogText.BeginError(ex)}。请以原批次记录为准（开始请求={requestId}）"); }
             catch (Exception ex)
             {
                 try
@@ -7616,7 +7616,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         catch (OperationCanceledException) { AddLog("一键锄地原开始请求已取消"); }
         catch (Services.Gateway.GatewayErrorException ex)
         {
-            AddLog("一键锄地未受理，当前任务保持执行：" + ex.Message);
+            AddLog($"一键锄地开始流程收到服务端错误：{HoeingLogText.BeginError(ex)}。实际受理及撤销结果以原批次记录为准（开始请求={requestId}）");
         }
         catch (Exception ex)
         {
@@ -8736,7 +8736,7 @@ public class MemberViewModel : INotifyPropertyChanged
         {
             "正在跟踪同一个绑定完成动作" => PostHoeingRunningMessage,
             "联机锄地已完整完成" => PostHoeingCompletedMessage,
-            _ => _hoeingStartMessage,
+            _ => HoeingLogText.Message(_hoeingStartMessage),
         };
         set
         {

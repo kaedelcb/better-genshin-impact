@@ -238,7 +238,7 @@ public class MultiplayerCoordinator : IAsyncDisposable
         // 基于经验判断停止锄地：全员达上限广播订阅（multiplayer-hoeing-exp-cap-stop）
         _client.AllReachedExpCap += OnAllReachedExpCap;
 
-        _logger.LogInformation("[联机] 子协调器初始化完成");
+        _logger.LogDebug("[联机] 路线同步和队员状态监测已初始化");
     }
 
     // === 集体卡死跳段事件处理（multiplayer-mutual-wait-collective-skip §8.6）===
@@ -297,7 +297,7 @@ public class MultiplayerCoordinator : IAsyncDisposable
         RemoteSkipGate.TargetProgress = request.TargetProgress;
         // Interlocked.Exchange 保证写入对所有线程立即可见
         Interlocked.Exchange(ref _remoteSkipRequested, 1);
-        _logger.LogWarning("[联机] 收到集体跳段请求：skipId={SkipId}, target={Target}，等待消费点命中",
+        _logger.LogWarning("[联机] 已收到全队跳段指令 {SkipId}，将在下一个可跳段的位置处理，目标进度 {Target}",
             request.SkipId, request.TargetProgress);
 
         // 唤醒 SyncBarrier.WaitAsync 等待（消费点 4，design §8.7 备选 B 静态 Gate）
@@ -493,7 +493,7 @@ public class MultiplayerCoordinator : IAsyncDisposable
     /// </summary>
     public void Degrade(string reason)
     {
-        _logger.LogWarning("[联机] 降级为单机模式，原因：{Reason}", reason);
+        _logger.LogDebug("[联机] 正在通知任务处理联机协作异常。原因：{Reason}", reason);
         OnDegraded?.Invoke(reason);
     }
 
@@ -536,7 +536,7 @@ public class MultiplayerCoordinator : IAsyncDisposable
     private void OnAllReachedExpCap()
     {
         if (_client.IsHostWorldOnlyRoom) return; // 由本场实例的终态查询确认，房主不会在这里关房或传送。
-        _logger.LogWarning("[联机][经验上限] 收到全员达上限广播，触发协调停止");
+        _logger.LogInformation("[联机][经验上限] 服务器已确认全队达到经验停止条件，本机开始正常收尾");
         _ = TriggerCoordinatedStop(IsHost, "全员达经验上限", reportAbortToRoom: false);
     }
 
@@ -596,7 +596,7 @@ public class MultiplayerCoordinator : IAsyncDisposable
         if (!_expArmedSent && (hasExp || ExpCapDecisions.ShouldForceArm(_consecutiveNoExpCount)))
         {
             _expArmedSent = true;
-            _logger.LogInformation("[联机][经验上限] {Reason}，发送团队 arming 信号",
+            _logger.LogInformation("[联机][经验上限] {Reason}，通知服务器可以开始判断全队是否达到上限",
                 hasExp ? "本机吃到经验" : $"连续{_consecutiveNoExpCount}场无经验兜底");
             await _client.NotifyExpArmedAsync(ct);
         }
@@ -962,8 +962,13 @@ public class MultiplayerCoordinator : IAsyncDisposable
         Action? onPassed = () => tcs.TrySetResult(true);
         Action? onTimeout = () =>
         {
-            _logger.LogWarning("[联机] 等待路线验证超时（90秒），继续执行");
-            tcs.TrySetResult(false);
+            if (tcs.TrySetResult(false))
+            {
+                if (ct.IsCancellationRequested)
+                    _logger.LogInformation("[联机] 路线验证等待已取消");
+                else
+                    _logger.LogWarning("[联机] 90 秒内未收到服务器的路线验证通知，本次等待结束");
+            }
         };
 
         _client.RouteVerificationPassed += onPassed;
@@ -978,7 +983,7 @@ public class MultiplayerCoordinator : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            _logger.LogWarning("[联机] 等待路线验证被取消");
+            _logger.LogInformation("[联机] 等待路线验证被取消");
         }
         finally
         {
@@ -998,8 +1003,13 @@ public class MultiplayerCoordinator : IAsyncDisposable
         Action<int>? onStartRoute = routeIndex => tcs.TrySetResult(routeIndex);
         Action? onTimeout = () =>
         {
-            _logger.LogWarning("[联机] 等待开始路线指令超时（{Timeout}s）", timeoutSeconds);
-            tcs.TrySetResult(-1);
+            if (tcs.TrySetResult(-1))
+            {
+                if (ct.IsCancellationRequested)
+                    _logger.LogInformation("[联机] 已取消等待服务器重新指定路线");
+                else
+                    _logger.LogWarning("[联机] 等待 {Timeout} 秒后仍未收到服务器指定的路线编号", timeoutSeconds);
+            }
         };
 
         _client.StartRouteReceived += onStartRoute;
@@ -1046,11 +1056,11 @@ public class MultiplayerCoordinator : IAsyncDisposable
         {
             if (string.IsNullOrEmpty(logicalId))
             {
-                _logger.LogWarning("[变体校验] 服务端 30s 超时（视为失败）");
+                _logger.LogWarning("[变体校验] 服务器在 30 秒内未能完成全队路线变体比对，本轮校验失败");
             }
             else
             {
-                _logger.LogWarning("[变体校验] LogicalRouteId={LRI} 不一致；玩家文件: {Files}",
+                _logger.LogWarning("[变体校验] 同一路线标识 {LRI} 的变体配置不一致，请核对各队员使用的文件：{Files}",
                     logicalId, string.Join(", ",
                         playerItems.Select(kv => $"{kv.Key}={kv.Value.ActualVariantFileName}")));
             }
@@ -1072,7 +1082,7 @@ public class MultiplayerCoordinator : IAsyncDisposable
                     throw new InvalidOperationException(
                         "服务端版本不支持变体功能（ReportRouteVariantSchema 方法不存在），请升级 BgiCoordinatorServer", ex);
                 }
-                _logger.LogInformation("[变体校验] 服务端不支持新协议且本玩家全员老路径，按老路径执行");
+                _logger.LogInformation("[变体校验] 服务器不支持变体校验，本机路线均无变体标识，继续按普通路线执行");
                 return true;
             }
 
@@ -1086,13 +1096,18 @@ public class MultiplayerCoordinator : IAsyncDisposable
                     // 新客户端会一直等到此超时。本玩家没有任何变体路线 → 没有 schema 可校验，
                     // 超时按"放行"处理（老线路一致性已由 MD5 校验覆盖），避免误判失败卡住联机。
                     // 已升级的服务端会在全空时主动广播 Passed，正常不会走到这里。
-                    _logger.LogInformation("[变体校验] 等待超时且本玩家全员老线路，按放行处理（兼容未升级服务端）");
-                    tcs.TrySetResult(true);
+                    if (tcs.TrySetResult(true))
+                        _logger.LogInformation(ct.IsCancellationRequested ? "[变体校验] 已取消等待路线变体校验" : "[变体校验] 等待 30 秒未收到结果，本机路线均无变体标识，继续按普通路线执行");
                 }
                 else
                 {
-                    _logger.LogWarning("[变体校验] 客户端等待事件超时 30s，视为失败");
-                    tcs.TrySetResult(false);
+                    if (tcs.TrySetResult(false))
+                    {
+                        if (ct.IsCancellationRequested)
+                            _logger.LogInformation("[变体校验] 已取消等待路线变体校验");
+                        else
+                            _logger.LogWarning("[变体校验] 本机等待 30 秒仍未收到服务器结果，未确认各队员的路线变体一致");
+                    }
                 }
             });
             return await tcs.Task;

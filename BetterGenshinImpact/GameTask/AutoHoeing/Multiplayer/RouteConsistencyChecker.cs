@@ -38,7 +38,7 @@ public class RouteConsistencyChecker
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "计算文件 MD5 失败，跳过: {FilePath}", filePath);
+                _logger.LogWarning(ex, "[路线验证] 读取路线 {FilePath} 计算校验值失败，该文件未列入本机校验清单。原因：{Reason}", filePath, ex.Message);
             }
         }
 
@@ -64,7 +64,7 @@ public class RouteConsistencyChecker
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "计算文件 MD5 失败，跳过: {FilePath}", filePath);
+                _logger.LogWarning(ex, "[路线验证] 读取路线 {FilePath} 计算校验值失败，该文件未列入本机校验清单。原因：{Reason}", filePath, ex.Message);
             }
         }
         return result;
@@ -96,7 +96,7 @@ public class RouteConsistencyChecker
         onPassed = () => tcs.TrySetResult(true);
         onDiff = diff =>
         {
-            _logger.LogWarning("[路线验证] 差异文件: {Files}", string.Join(", ", diff));
+            _logger.LogWarning("[路线验证] 队员之间的路线文件不一致，请核对这些文件：{Files}", string.Join(", ", diff));
             tcs.TrySetResult(false);
         };
 
@@ -112,15 +112,15 @@ public class RouteConsistencyChecker
             using var externalReg = ct.Register(() => tcs.TrySetResult(null));
             using var timeoutReg = timeoutCts.Token.Register(() =>
             {
-                _logger.LogWarning("[路线验证] 等待超时（90秒），视为超时");
-                tcs.TrySetResult(null);
+                if (tcs.TrySetResult(null))
+                    _logger.LogWarning("[路线验证] 已等待 90 秒，服务器仍未确认全队的路线文件一致");
             });
 
             return await tcs.Task;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "[路线验证] 发生异常");
+            _logger.LogError(ex, "[路线验证] 校验请求出错，本次未取得全队路线比对结果。原因：{Reason}", ex.Message);
             return null;
         }
         finally

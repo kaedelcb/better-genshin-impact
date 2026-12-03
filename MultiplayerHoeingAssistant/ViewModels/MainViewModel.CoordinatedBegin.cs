@@ -141,7 +141,7 @@ public partial class MainViewModel
                     await InOriginalRoom(client => client.CancelCoordinatedBeginAsync(requestId,
                         accepted.BatchId, accepted.Generation, ct), ct);
                 }, RequireContext,
-                message => { if (lastMessage != message) { lastMessage = message; AddLog(message); } }, pending.Token,
+                message => { if (lastMessage != message) { lastMessage = message; AddLog($"[联机开始] {message}（开始请求={requestId}）"); } }, pending.Token,
                 tryComplete: () => ReleasePending(accepting: true));
         }
         finally
@@ -211,7 +211,7 @@ public partial class MainViewModel
             {
                 resolve = attempted;
                 waiting(StopRequested() ? "正在核对原房间开始请求的受理结果"
-                    : "开始请求已保留，连接或成员就绪后继续：" + ex.Message);
+                    : "开始请求已保留，连接或成员就绪后继续：" + HoeingLogText.BeginError(ex));
             }
             try { await delay(StopRequested() ? CancellationToken.None : ct).ConfigureAwait(false); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

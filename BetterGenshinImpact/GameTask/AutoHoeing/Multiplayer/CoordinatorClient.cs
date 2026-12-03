@@ -115,6 +115,8 @@ public partial class CoordinatorClient : IAsyncDisposable
             session.RecoveryStarted = 0;
             session.Ready.TrySetResult(true);
         }
+        if (expectedTransportGeneration.HasValue)
+            _logger.LogInformation("[联机] 重连成功，服务器已确认本机重新加入原房间 {Room}，可以继续同步", session.RoomCode);
     }
 
     internal void BindTaskLifetime(CancellationToken taskToken)
@@ -169,7 +171,11 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         try { session.End.Cancel(); }
         catch (AggregateException ex) { _logger.LogWarning(ex, "[联机] 房间退出取消回调异常"); }
-        if (notifyFailure) SessionFailed?.Invoke(reason);
+        if (notifyFailure)
+        {
+            SessionFailed?.Invoke(reason);
+            _logger.LogError("[联机] 原房间 {Room} 未能恢复，本场联机停止。原因：{Reason}", session.RoomCode, reason);
+        }
     }
 
     /// <summary>只准入原房间 Hello + Join 已确认的业务；从不创建新房间或重放路线。</summary>
@@ -475,7 +481,7 @@ public partial class CoordinatorClient : IAsyncDisposable
             {
                 return false;
             }
-            _logger.LogInformation("CoordinatorClient 已连接到 {Url}", maskedUrl);
+            _logger.LogInformation("[联机] BGI 已与协调服务器 {Url} 建立连接", maskedUrl);
 
             // 启动心跳定时器，每 5 秒发送一次
             _heartbeatTimer = new Timer(async _ =>
@@ -490,7 +496,10 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "CoordinatorClient 连接失败: {Url}", maskedUrl);
+            if (ex is OperationCanceledException && ct.IsCancellationRequested)
+                _logger.LogInformation("[联机] 本机已取消连接协调服务器 {Url}", maskedUrl);
+            else
+                _logger.LogError(ex, "[联机] 连接协调服务器 {Url} 时出错，请检查服务器地址和网络连接（{ErrorType}）", maskedUrl, ex.GetType().Name);
             return false;
         }
     }
@@ -671,7 +680,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                     var status = env.GetString("status");
                     var targetProgress = env.GetLong("targetProgress");
                     if (playerUid == _playerUid) break; // 过滤自己上报的回环
-                    _logger.LogInformation("[联机] 收到成员状态广播: 玩家={PlayerUid}, 状态={Status}", playerUid, status);
+                    _logger.LogInformation("[联机] 服务器更新了队员 {PlayerUid} 的状态：{Status}", playerUid, DescribeMemberStatus(status));
                     MemberStatusChangedReceived?.Invoke(playerUid, status, targetProgress);
                     break;
                 }
@@ -701,7 +710,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                     var target = env.GetLong("targetProgress", -1);
                     // collective-skip-applied-ack：新服务端带 skipId；旧服务端缺省空串（退化为旧行为）
                     var skipId = env.GetString("skipId");
-                    _logger.LogWarning("[联机] 收到 RequestSkipToProgress: target={Target}, skipId={SkipId}", target, skipId);
+                    _logger.LogInformation("[联机] 服务器请求全队跳到进度 {Target}，指令 {SkipId}", target, skipId);
                     // 旧事件先发（订阅方行为逐字不变），再发带 skipId 的新事件
                     RequestSkipToProgressReceived?.Invoke(target);
                     CollectiveSkipRequested?.Invoke(new Models.CollectiveSkipRequest
@@ -716,7 +725,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 case GatewayProtocol.Events.SyncCollectiveSkipAppliedAll:
                 {                    var skipId = env.GetString("skipId");
                     var target = env.GetLong("targetProgress", -1);
-                    _logger.LogWarning("[联机] 收到 CollectiveSkipAppliedAll: skipId={SkipId}, target={Target}", skipId, target);
+                    _logger.LogInformation("[联机] 服务器已收到所需队员对跳段指令 {SkipId} 的执行回报，目标进度 {Target}", skipId, target);
                     CollectiveSkipAppliedAllReceived?.Invoke(new Models.CollectiveSkipRequest
                     {
                         SkipId = skipId,
@@ -728,7 +737,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 case GatewayProtocol.Events.SyncCollectiveSkipDegraded:
                 {
                     var reason = env.GetString("reason");
-                    _logger.LogError("[联机] 收到 CollectiveSkipDegraded: reason={Reason}", reason);
+                    _logger.LogError("[联机] 服务器报告全队跳段无法继续。原因：{Reason}", reason);
                     CollectiveSkipDegradedReceived?.Invoke(reason);
                     break;
                 }
@@ -738,7 +747,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 {
                     var reason = env.GetString("reason");
                     var reporterUid = env.GetString("reporterUid");
-                    _logger.LogWarning("[联机] 收到协同中止广播: reason={Reason}, reporter={ReporterUid}", reason, reporterUid);
+                    _logger.LogWarning("[联机] 收到全队中止通知。原因：{Reason}，上报成员 {ReporterUid}", reason, reporterUid);
                     CoordinatedAbortReceived?.Invoke(reason, reporterUid);
                     break;
                 }
@@ -748,7 +757,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 case GatewayProtocol.Events.SyncRouteAnchorReleased:
                 {
                     var snapshot = BuildRouteAnchorSnapshotFromEvent(env);
-                    _logger.LogWarning("[联机] 收到 RouteAnchorReleased: anchorId={AnchorId}, 边界={Boundary}→{Next}",
+                    _logger.LogInformation("[联机][锚点] 收到路线边界放行通知 {AnchorId}，路线索引 {Boundary} → {Next}",
                         snapshot.AnchorId, snapshot.CompletedRouteIndex, snapshot.NextRouteIndex);
                     RouteAnchorReleasedReceived?.Invoke(snapshot);
                     break;
@@ -757,7 +766,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 case GatewayProtocol.Events.SyncRouteAnchorStopped:
                 {
                     var snapshot = BuildRouteAnchorSnapshotFromEvent(env);
-                    _logger.LogError("[联机] 收到 RouteAnchorStopped: anchorId={AnchorId}", snapshot.AnchorId);
+                    _logger.LogError("[联机][锚点] 收到路线边界停止通知 {AnchorId}", snapshot.AnchorId);
                     RouteAnchorStoppedReceived?.Invoke(snapshot);
                     break;
                 }
@@ -774,7 +783,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                         TargetRouteIndex = env.GetInt("targetRouteIndex", -1),
                         Attempt = env.GetInt("attempt"),
                     };
-                    _logger.LogWarning("[联机][锚点] 收到 Pull 命令: commandId={CommandId}, 目标路线={Target}, 第 {Attempt} 次",
+                    _logger.LogWarning("[联机][锚点] 收到追赶指令 {CommandId}，目标路线索引 {Target}，第 {Attempt} 次",
                         pull.CommandId, pull.TargetRouteIndex, pull.Attempt);
                     RouteAnchorPullReceived?.Invoke(pull);
                     break;
@@ -794,7 +803,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机] evt 事件处理失败（已吞掉）: {Name}", env.Name);
+            _logger.LogWarning(ex, "[联机] 处理服务器通知 {Name} 时出错，本机将继续接收后续通知。原因：{Reason}", env.Name, ex.Message);
         }
     }
 
@@ -851,7 +860,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                     if (!waitingForGameWorld)
                     {
                         waitingForGameWorld = true;
-                        _logger.LogInformation("[联机] 网关已连通，等待游戏内联机队伍恢复后再认领原房间");
+                        _logger.LogInformation("[联机] 已重新连接服务器，正在等待游戏画面确认联机队伍，再加入原房间 {Room}", session.RoomCode);
                     }
                     await Task.Delay(_testWaitRetryIntervalMs ?? 1000, ct);
                     continue;
@@ -876,7 +885,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 if (!transportFailureLogged)
                 {
                     transportFailureLogged = true;
-                    _logger.LogInformation(ex, "[联机] 恢复请求遇到通信中断，保留原预算等待重连");
+                    _logger.LogInformation(ex, "[联机] 恢复房间 {Room} 时通信再次中断，将在原等待时限内重试", session.RoomCode);
                 }
                 await Task.Delay(_testWaitRetryIntervalMs ?? 500, ct);
                 continue;
@@ -894,11 +903,14 @@ public partial class CoordinatorClient : IAsyncDisposable
             // room.join 的业务拒绝是字符串 error，并非网关的 error:{code,message}。
             var error = response.GetString("error");
             if (error is not ("world_plan_duplicate_participant" or "hoeing_start_duplicate_participant" or "host_world_reconnect_pending"))
+            {
+                _logger.LogWarning("[联机] 原房间 {Room} 未接受本机的重新加入请求。原因：{Reason}", session.RoomCode, DescribeRoomJoinFailure(error));
                 throw new MultiplayerSessionFailedException($"原联机房间拒绝恢复加入: {error}");
+            }
             if (!waitingForOldConnection)
             {
                 waitingForOldConnection = true;
-                _logger.LogInformation("[联机] 原房间旧连接尚未释放，恢复预算内等待后重试: {Error}", error);
+                _logger.LogInformation("[联机] 原房间 {Room} 仍保留本机之前的连接，将在恢复时限内自动重试（{Error}）", session.RoomCode, error);
             }
             await Task.Delay(_testWaitRetryIntervalMs ?? 500, ct);
         }
@@ -946,8 +958,6 @@ public partial class CoordinatorClient : IAsyncDisposable
                 await RestoreRoomAsync(session, budget.Token, generation, confirmGameWorld: true);
             }
             finally { _recoveryGate.Release(); }
-            if (IsCurrentTransport(session, generation) && IsInRoom)
-                _logger.LogInformation("[联机] Hello 与原房间重新加入均已确认");
         }
         catch (Exception ex)
         {
@@ -974,7 +984,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 _isInRoom = false;
             }
         }
-        _logger.LogWarning(error, "[联机] SignalR 连接断开，暂停新路点和动作，等待原房间恢复...");
+        _logger.LogWarning(error, "[联机] BGI 与协调服务器的连接已断开，新路点和动作暂停，等待恢复原房间");
         _worldStateMonitor?.NotifyHeartbeatSuccess();
         return Task.CompletedTask;
     }
@@ -1024,7 +1034,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                     }
                     catch (MultiplayerSessionFailedException) { throw; }
                     catch (Exception retryEx) when (!budget.IsCancellationRequested)
-                    { _logger.LogWarning(retryEx, "[联机] 原房间重连本次失败，预算内重试"); }
+                    { _logger.LogWarning(retryEx, "[联机] 本次未能恢复原房间 {Room}。原因：{Reason}", session.RoomCode, retryEx.Message); }
                 }
                 throw new MultiplayerSessionFailedException("原房间重连次数已耗尽");
             }
@@ -1095,9 +1105,47 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "GetOnlineRoomsAsync 失败");
+            _logger.LogError(ex, "[联机] 本次查询可加入的房间列表失败，当前房间数未知。原因：{Reason}", ex.Message);
             return new List<RoomSummary>();
         }
+    }
+
+    private static string DescribeMemberStatus(string status) => status switch
+    {
+        nameof(MemberStatus.Normal) => "正常",
+        nameof(MemberStatus.Fighting) => "战斗中",
+        nameof(MemberStatus.Rejoining) => "重新加入中",
+        nameof(MemberStatus.Reviving) => "复苏中",
+        nameof(MemberStatus.Offline) => "离线",
+        "" => "未提供状态",
+        _ => status
+    };
+
+    private static string DescribeRoomJoinFailure(string reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason)) return "未取得有效的入房确认";
+        var explanation = reason switch
+        {
+            "version_incompatible" => "本机 BGI 版本与房间不一致，请让全队使用相同版本",
+            "room_protocol_mismatch" => "本机与房间使用的联机协议不同，请核对全队 BGI 版本",
+            "hoeing_required_version_mismatch" => "服务器未确认本机使用了指定的 BGI 版本",
+            "hoeing_required_version_unconfigured" => "服务器指定的锄地客户端版本配置无效",
+            "hoeing_route_package_uninitialized" => "服务器还没有可用于当前版本的线路包",
+            "hoeing_route_package_unavailable" => "房间指定的线路包不可用",
+            "hoeing_start_identity_mismatch" => "本机的锄地批次与房间不一致",
+            "hoeing_start_capability_required" => "本机 BGI 未声明支持本房间的固定成员组队方式",
+            "world_plan_not_participant" or "hoeing_start_not_participant" => "本机 UID 不在本场开队名单内",
+            "world_plan_duplicate_participant" or "hoeing_start_duplicate_participant" or "host_world_reconnect_pending"
+                => "服务器仍保留同一 UID 的连接",
+            "player_standby_room_unsupported" or "host_world_capability_required" => "本机与房间未能协商“仅组队，不跟跑”模式",
+            "player_standby_peer_unsupported" => "队内有成员未启用或不支持待机协作",
+            "player_standby_identity_mismatch" => "本机的身份或待机选择与房间原记录不一致",
+            "host_world_session_mismatch" => "原借世界房间已更换或有效期已结束",
+            "host_world_other_room" => "本机仍属于另一间借世界房间",
+            "host_world_uid_required" or "host_world_uid_mismatch" => "本机 UID 无效或与原房间的成员记录不符",
+            _ => null
+        };
+        return explanation == null ? reason : $"{explanation}（{reason}）";
     }
 
     public async Task<bool> JoinRoomAsync(string roomCode, string playerName, string? playerUid = null,
@@ -1138,15 +1186,17 @@ public partial class CoordinatorClient : IAsyncDisposable
                 CompleteExplicitRoomEvents();
                 result = IsCurrent(session);
             }
-            if (!result && resp.GetString("error").StartsWith("player_standby_", StringComparison.Ordinal))
-                _logger.LogWarning("[联机] 房间不能采用本机的独立待机选择: {Reason}", resp.GetString("error"));
-            _logger.LogInformation("JoinRoomAsync 完成: Room={RoomCode}, Player={PlayerName}, Result={Result}", roomCode, playerName, result);
+            if (result)
+                _logger.LogInformation("[联机] 服务器房间 {RoomCode} 已确认玩家 {PlayerName} 加入", roomCode, playerName);
+            else
+                _logger.LogWarning("[联机] 玩家 {PlayerName} 未能加入服务器房间 {RoomCode}。原因：{Reason}",
+                    playerName, roomCode, DescribeRoomJoinFailure(resp.GetString("error")));
             return result;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "JoinRoomAsync 失败: Room={RoomCode}, Player={PlayerName}", roomCode, playerName);
+            _logger.LogError(ex, "[联机] 玩家 {PlayerName} 申请加入服务器房间 {RoomCode} 时出错。原因：{Reason}", playerName, roomCode, ex.Message);
             return false;
         }
         finally { ClearExplicitRoomEvents(); _recoveryGate.Release(); }
@@ -1168,9 +1218,9 @@ public partial class CoordinatorClient : IAsyncDisposable
                 if (leaving?.Epoch != epoch) return;
             }
             await _gateway.InvokeCommandAsync(GatewayProtocol.Names.RoomLeave, null, leaving?.RoomCode, budget.Token);
-            _logger.LogInformation("LeaveRoomAsync 完成");
+            _logger.LogInformation("[联机] 服务器已应答本机离房请求，房间 {Room}", leaving?.RoomCode);
         }
-        catch (Exception ex) { _logger.LogError(ex, "LeaveRoomAsync 失败"); }
+        catch (Exception ex) { _logger.LogError(ex, "[联机] 本机退出服务器房间的请求未获确认。原因：{Reason}", ex.Message); }
         finally { _recoveryGate.Release(); }
     }
 
@@ -1193,7 +1243,7 @@ public partial class CoordinatorClient : IAsyncDisposable
             await _gateway.InvokeCommandAsync(GatewayProtocol.Names.RoomClose, null, closing?.RoomCode, budget.Token);
             // 新房间只能在释放同一门后显式建立；旧 Close 不会作用于后继房间。
         }
-        catch (Exception ex) { _logger.LogError(ex, "CloseRoomAsync 失败"); }
+        catch (Exception ex) { _logger.LogError(ex, "[联机] 关闭服务器房间的请求未获确认。原因：{Reason}", ex.Message); }
         finally { _recoveryGate.Release(); }
     }
 
@@ -1222,7 +1272,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 new { reason, reporterUid = reporting?.Uid ?? _playerUid }, reporting?.RoomCode, budget.Token);
         }
         catch (Exception ex)
-        { _logger.LogWarning(ex, "ReportCoordinatedAbortAsync 失败: {Reason}", reason); }
+        { _logger.LogWarning(ex, "[联机] 全队中止通知未获服务器确认。中止原因：{Reason}。通信错误：{Error}", reason, ex.Message); }
         finally { _recoveryGate.Release(); }
     }
 
@@ -1246,7 +1296,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "ResetWorldJoinedAsync 失败");
+            _logger.LogError(ex, "[多世界] 本轮入队记录的重置请求失败，全员就绪状态尚未确认。原因：{Reason}", ex.Message);
         }
     }
 
@@ -1259,11 +1309,11 @@ public partial class CoordinatorClient : IAsyncDisposable
         try
         {
             await _gateway.InvokeCommandAsync(GatewayProtocol.Names.WorldResetForNewRound, new { newRound });
-            _logger.LogInformation("[联机] 发送多轮世界重置请求: Round {Round}", newRound);
+            _logger.LogInformation("[多世界] 服务器已应答第 {Round} 轮等待点重置请求", newRound);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "ResetForNewWorldRoundAsync 失败");
+            _logger.LogError(ex, "[多世界] 第 {Round} 轮的等待点重置请求失败。原因：{Reason}", newRound, ex.Message);
         }
     }
 
@@ -1320,7 +1370,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 // 主动关房/换房/停止及旧请求迟到是生命周期结束，不是网络故障。
                 // 有效房间的 RPC 超时（同样可能抛取消异常）仍按真实失败累计。
                 if (!IsCurrent(session)) return;
-                _logger.LogWarning(ex, "SendHeartbeatAsync 失败");
+                _logger.LogWarning(ex, "[联机] 房间 {Room} 本次心跳未获确认。原因：{Reason}", session.RoomCode, ex.Message);
                 _worldStateMonitor?.NotifyHeartbeatFailure(session.Epoch);
             }
         }
@@ -1340,7 +1390,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "GetMemberProgressAsync 失败: {Uid}", playerUid);
+            _logger.LogWarning(ex, "[联机] 查询队员 {Uid} 的路线进度失败。原因：{Reason}", playerUid, ex.Message);
             return null;
         }
     }
@@ -1386,7 +1436,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "QueryRouteProgressAsync 失败");
+            _logger.LogWarning(ex, "[联机] 查询队伍路线进度失败。原因：{Reason}", ex.Message);
             return null;
         }
     }
@@ -1450,7 +1500,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
-        { _logger.LogError(ex, "CreateRoomAsync 失败"); return null; }
+        { _logger.LogError(ex, "[联机] 房主创建 {Expected} 人房间时出错，未取得有效房间码。原因：{Reason}", expectedPlayerCount, ex.Message); return null; }
         finally { ClearExplicitRoomEvents(); _recoveryGate.Release(); }
     }
 
@@ -1470,7 +1520,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][聚物] DeclareKazuhaCapabilityAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机][聚物] 本机的万叶候选身份未获确认。原因：{Reason}", ex.Message);
         }
     }
 
@@ -1487,7 +1537,8 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][结束配额] NotifyFightParticipantAsync 失败（静默忽略）syncKey={Key}", syncKey);
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][结束配额] 战斗点 {Key} 的参战登记未获确认。原因：{Reason}", syncKey, ex.Message);
         }
     }
 
@@ -1507,7 +1558,8 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][结束配额] NotifyFightDoneAsync 失败（静默忽略）syncKey={Key}", syncKey);
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][结束配额] 战斗点 {Key} 的战斗结束投票未获确认。原因：{Reason}", syncKey, ex.Message);
             return false;
         }
     }
@@ -1546,7 +1598,8 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][经验上限] NotifyExpCapReachedAsync 失败（静默忽略）");
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][经验上限] 未确认服务器收到本机已达上限的通知。原因：{Reason}", ex.Message);
         }
     }
 
@@ -1564,7 +1617,8 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][经验上限] NotifyExpCapClearedAsync 失败（静默忽略）");
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][经验上限] 本机再次获得经验，撤回上限上报时未获确认。原因：{Reason}", ex.Message);
         }
     }
 
@@ -1580,11 +1634,12 @@ public partial class CoordinatorClient : IAsyncDisposable
         {
             await _gateway.InvokeCommandAsync(GatewayProtocol.Names.ExpReportFightResult,
                 new { kind = GatewayProtocol.ExpKinds.Armed }, null, ct);
-            _logger.LogInformation("[联机][经验上限] 已上报团队 arming");
+            _logger.LogInformation("[联机][经验上限] 已通知服务器可以开始判断全队是否达到经验上限");
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][经验上限] NotifyExpArmedAsync 失败（静默忽略）");
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][经验上限] 启用全队经验上限判断的通知未获确认。原因：{Reason}", ex.Message);
         }
     }
 
@@ -1603,7 +1658,8 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][经验上限] NotifyTwoConsecutiveNoExpAsync 失败（静默忽略）");
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][经验上限] 连续两场无经验的预警上报未获确认。原因：{Reason}", ex.Message);
         }
     }
 
@@ -1622,7 +1678,8 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][经验上限] NotifyTwoConsecutiveNoExpClearedAsync 失败（静默忽略）");
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][经验上限] 撤回连续两场无经验预警时未获确认。原因：{Reason}", ex.Message);
         }
     }
 
@@ -1657,7 +1714,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][聚物] NotifyKazuhaCollectStartedAsync 失败（静默忽略）syncKey={Key}", syncKey);
+            _logger.LogWarning(ex, "[联机][聚物] 同步点 {Key} 的聚物开始通知未获确认。原因：{Reason}", syncKey, ex.Message);
         }
     }
 
@@ -1684,7 +1741,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "SetRoomConfigAsync 失败");
+            _logger.LogWarning(ex, "[联机] 房主上传本场配置失败。原因：{Reason}", ex.Message);
             throw;
         }
     }
@@ -1705,7 +1762,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "GetRoomConfigAsync 失败");
+            _logger.LogWarning(ex, "[联机] 未能从服务器获取房主配置。原因：{Reason}", ex.Message);
             return null;
         }
     }
@@ -1731,7 +1788,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ReportHostReadyAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机] 房主就绪通知未获确认，成员可能仍在等待。原因：{Reason}", ex.Message);
         }
     }
 
@@ -1805,20 +1862,20 @@ public partial class CoordinatorClient : IAsyncDisposable
             {
                 await _gateway.InvokeCommandAsync(GatewayProtocol.Names.RoomMarkStarted,
                     new { completedHostUids = completedHostUids.ToList() });
-                _logger.LogInformation("[联机] MarkRoomStartedAsync 完成（上报 {N} 已完成房主，房间已锁定）",
+                _logger.LogInformation("[联机] 服务器已应答开锄锁房请求，本次一并上报了 {N} 位已完成的房主",
                     completedHostUids.Count);
             }
             else
             {
                 await _gateway.InvokeCommandAsync(GatewayProtocol.Names.RoomMarkStarted, null);
-                _logger.LogInformation("[联机] MarkRoomStartedAsync 完成（房间已锁定）");
+                _logger.LogInformation("[联机] 服务器已应答开锄锁房请求");
             }
         }
         catch (Exception ex)
         {
             // 上报失败静默降级：等价上报空集合 → 服务端生成全量序列（现状），不影响主任务。
             // 与 ReportHostReadyAsync / DeclareKazuhaCapabilityAsync 静默兜底模式一致。
-            _logger.LogWarning(ex, "MarkRoomStartedAsync 失败（静默忽略，降级为全量序列）");
+            _logger.LogWarning(ex, "[联机] 未能确认服务器已锁定开锄房间，本机继续当前任务。原因：{Reason}", ex.Message);
         }
     }
 
@@ -1986,7 +2043,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "IsHostReadyAsync 失败");
+            _logger.LogWarning(ex, "[联机] 本次查询未取得房主就绪状态。原因：{Reason}", ex.Message);
             return false;
         }
     }
@@ -2021,7 +2078,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "SetHostRouteListAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机] 房主上传路线清单失败，成员可能仍在等待。原因：{Reason}", ex.Message);
         }
     }
 
@@ -2039,7 +2096,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "GetHostRouteListAsync 失败");
+            _logger.LogWarning(ex, "[联机] 下载房主路线列表失败，本次未取得清单。原因：{Reason}", ex.Message);
             return new List<string>();
         }
     }
@@ -2062,7 +2119,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         catch (Exception ex)
         {
             // 查询失败 → 降级为 false（保守，宁可多等不可误跳）
-            _logger.LogWarning(ex, "IsHostRouteListUploadedAsync 失败（降级为 false）");
+            _logger.LogWarning(ex, "[联机] 尚未确认房主是否已上传路线清单。原因：{Reason}", ex.Message);
             return false;
         }
     }
@@ -2084,7 +2141,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "GetHostRouteListStatusAsync 失败（降级为 (false, 空)）");
+            _logger.LogWarning(ex, "[联机] 未能查询房主路线清单，成员将等待房主发布。原因：{Reason}", ex.Message);
             return (false, new List<string>());
         }
     }
@@ -2105,7 +2162,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机] GetRoundHostOrderAsync 失败（异常），降级本地快照");
+            _logger.LogWarning(ex, "[多世界] 本次查询未取得服务器的房主轮换顺序。原因：{Reason}", ex.Message);
             return null;
         }
     }
@@ -2124,7 +2181,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "SendMemberProgressAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机] 本机的路线进度未获确认，路线索引 {Index}。原因：{Reason}", routeIndex, ex.Message);
         }
     }
 
@@ -2149,7 +2206,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ReportRouteListAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[路线验证] 未确认服务器收到本机的路线校验清单。原因：{Reason}", ex.Message);
         }
     }
 
@@ -2177,7 +2234,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ReportArrivalAsync 失败: {SyncId}", syncPointId);
+            _logger.LogWarning(ex, "[联机] 集合点 {SyncId} 的到达上报未获确认。原因：{Reason}", syncPointId, ex.Message);
         }
     }
 
@@ -2197,7 +2254,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         catch (Exception ex)
         {
             // 旧服务端不认识该新增命令时，调用方仍会按本地失败/超时安全取消。
-            _logger.LogWarning(ex, "ReportBarrierFailureAsync 失败: {SyncId}", syncPointId);
+            _logger.LogWarning(ex, "[联机] 集合点 {SyncId} 的失败通知未获确认。集合失败原因：{Reason}。通信错误：{Error}", syncPointId, reason, ex.Message);
         }
     }
 
@@ -2216,7 +2273,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ReportAnomalyAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机] 路线索引 {Index} 的成员异常通知未获确认。原因：{Reason}", routeIndex, ex.Message);
         }
     }
 
@@ -2237,7 +2294,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ReportAnomalyWithFightPointAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机] 路线索引 {Index}、战斗点 {Point} 的复苏通知未获确认。原因：{Reason}", routeIndex, fightPointId, ex.Message);
         }
     }
 
@@ -2253,7 +2310,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ReportRecoveredAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机] 成员恢复通知未获确认，其他成员可能仍在等待。原因：{Reason}", ex.Message);
         }
     }
 
@@ -2275,7 +2332,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ReportMemberStatusAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机] 向服务器上报本机状态“{Status}”失败。原因：{Reason}", DescribeMemberStatus(status.ToString()), ex.Message);
         }
     }
 
@@ -2293,7 +2350,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ReportRouteSkippedAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机] 本机上报跳过路线索引 {Index} 时未获确认。原因：{Reason}", routeIndex, ex.Message);
         }
     }
 
@@ -2311,7 +2368,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ReportWaitPointAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机] 等待点 {Point} 的到达通知未获确认。原因：{Reason}", syncPointId, ex.Message);
         }
     }
 
@@ -2332,7 +2389,7 @@ public partial class CoordinatorClient : IAsyncDisposable
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ReportFightingStatusAsync 失败（静默忽略）");
+            _logger.LogWarning(ex, "[联机] 本机{State}的通知未获确认。原因：{Reason}", isFighting ? "进入战斗" : "结束战斗", ex.Message);
         }
     }
 
@@ -2411,20 +2468,21 @@ public partial class CoordinatorClient : IAsyncDisposable
                 new { sessionId, worldEpoch, planId, completedRouteIndex, nextRouteIndex }, null, ct);
             LastRouteAnchorErrorCode = "";   // 成功即清空，避免上一次的错误码"粘住"
             var snapshot = resp.Get<Models.RouteAnchorSnapshotDto>("anchor");
-            _logger.LogInformation("[联机][锚点] enroll 完成: {Snapshot}", snapshot);
+            _logger.LogInformation("[联机][锚点] 收到路线边界 {Boundary} → {Next} 的登记响应，服务器状态：{Phase}", completedRouteIndex, nextRouteIndex, snapshot?.Phase ?? "未提供");
             return snapshot;
         }
         catch (GatewayErrorException gex)
         {
             // 服务端拒绝：原因在 message 的 route_anchor:<reason> 里（AnchorError 统一格式）
             LastRouteAnchorErrorCode = ExtractAnchorErrorReason(gex.Message);
-            _logger.LogWarning("[联机][锚点] enroll 被服务端拒绝: {Reason}", LastRouteAnchorErrorCode);
+            _logger.LogWarning("[联机][锚点] 服务器拒绝登记路线边界 {Boundary} → {Next}。原因：{Reason}", completedRouteIndex, nextRouteIndex, LastRouteAnchorErrorCode);
             return null;
         }
         catch (Exception ex)
         {
             LastRouteAnchorErrorCode = "";
-            _logger.LogWarning(ex, "[联机][锚点] enroll 失败");
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][锚点] 未能登记路线边界 {Boundary} → {Next}。原因：{Reason}", completedRouteIndex, nextRouteIndex, ex.Message);
             return null;
         }
     }
@@ -2443,7 +2501,8 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][锚点] report 失败");
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][锚点] 未能上报路线索引 {Index} 的处理结果，锚点 {AnchorId}。原因：{Reason}", completedRouteIndex, anchorId, ex.Message);
             return null;
         }
     }
@@ -2461,7 +2520,8 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][锚点] arrived 失败");
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][锚点] 未能确认本机到达锚点 {AnchorId}。原因：{Reason}", anchorId, ex.Message);
             return null;
         }
     }
@@ -2484,7 +2544,8 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][锚点] Pull 确认发送失败（commandId={CommandId}）", commandId);
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][锚点] 追赶指令 {CommandId} 的执行回报发送失败。原因：{Reason}", commandId, ex.Message);
             return false;
         }
     }
@@ -2506,7 +2567,8 @@ public partial class CoordinatorClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[联机][锚点] 取消失败（anchorId={AnchorId}）", anchorId);
+            if (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                _logger.LogWarning(ex, "[联机][锚点] 结束锚点 {AnchorId} 的请求未获确认。原因：{Reason}", anchorId, ex.Message);
             return null;
         }
     }
@@ -2614,16 +2676,16 @@ public partial class CoordinatorClient : IAsyncDisposable
                 linkedCts.Token.ThrowIfCancellationRequested();
                 await WaitForBusinessReadyAsync(linkedCts.Token);
                 if (wasFastReported)
-                    _logger.LogInformation("[联机][FastSync] 已抢报且全员已到，立即放行: {SyncId}", syncId);
+                    _logger.LogInformation("[联机][FastSync] 提前上报后已收到同步点 {SyncId} 的放行通知，本机继续", syncId);
                 else
-                    _logger.LogInformation("[联机] 同步点全员已到，立即放行: {SyncId}", syncId);
+                    _logger.LogInformation("[联机] 已收到同步点 {SyncId} 的放行通知，本机继续", syncId);
                 return true; // 匹配 AllArrived 已被消费（服务端补发 / 全员已到）
             }
 
             if (wasFastReported)
-                _logger.LogInformation("[联机][FastSync] 已抢报但全员未到，进入等待: {SyncId}", syncId);
+                _logger.LogInformation("[联机][FastSync] 本机已提前上报到达，正在等待集合点 {SyncId} 的全员到达确认", syncId);
             else
-                _logger.LogInformation("[联机] 同步点全员未到，进入等待: {SyncId}", syncId);
+                _logger.LogInformation("[联机] 本机正在等待集合点 {SyncId} 的全员到达确认", syncId);
 
             // 在等待 AllArrived 期间，每 5 秒重试一次上报到达，弥补网络波动导致的上报丢失或错过广播
             // 注意：重试循环必须正确响应 linkedCts 超时取消，否则 Task.Delay(cancelledToken) 会
@@ -2652,16 +2714,23 @@ public partial class CoordinatorClient : IAsyncDisposable
             var arrived = await tcs.Task;
             linkedCts.Token.ThrowIfCancellationRequested();
             await WaitForBusinessReadyAsync(linkedCts.Token);
+            _logger.LogInformation("[联机] 已收到同步点 {SyncId} 的放行通知，本机继续", syncId);
             return arrived;
         }
         catch (OperationCanceledException)
         {
-            _logger.LogWarning("[联机] 等待所有玩家超时或被取消: {SyncId}", syncId);
+            if (ct.IsCancellationRequested || _lifetimeCts.IsCancellationRequested)
+                _logger.LogInformation("[联机] 已取消集合点 {SyncId} 的等待", syncId);
+            else if (tcs.Task.IsCanceled)
+                _logger.LogWarning("[联机] 房间已关闭，集合点 {SyncId} 未取得全员到达确认", syncId);
+            else
+                _logger.LogWarning("[联机] 集合点 {SyncId} 的等待已中断，未取得全员到达确认（含重连在内的等待上限 {Seconds} 秒）",
+                    syncId, (_testStrictWaitBudget ?? TimeSpan.FromSeconds(120)).TotalSeconds);
             throw;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "WaitForAllPlayersAsync 失败: {SyncId}", syncId);
+            _logger.LogWarning(ex, "[联机] 集合点 {SyncId} 未取得全员到达确认。原因：{Reason}", syncId, ex.Message);
             throw;
         }
         finally

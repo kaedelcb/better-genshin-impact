@@ -77,39 +77,43 @@ internal static class SuspendContextCapture
                 if (!string.IsNullOrEmpty(snapshot.SubTaskGroupName) && snapshot.HasNextGroupProject
                     && snapshot.PlanNextTaskIndex is not null)
                 {
-                    logger.LogInformation("[{Tag}] 计划表整龙的组内上线信号已兑现，保存下一个组项目的续跑位置", channelTag);
+                    logger.LogInformation("[{Tag}] 接管时，一条龙 {Plan} 正在配置组 {Group} 的上线步骤。本次选定的恢复位置是组内第 {NextStep} 项。",
+                        channelTag, snapshot.GroupName, snapshot.SubTaskGroupName, snapshot.PlanNextTaskIndex);
                     snapshot = snapshot with { PlanCheckpointPhase = "between" };
                 }
                 else if (!string.IsNullOrEmpty(snapshot.PlanNextDragonTaskId))
                 {
-                    logger.LogInformation("[{Tag}] 计划表整龙的上线信号已兑现，从下一龙任务继续", channelTag);
+                    logger.LogInformation("[{Tag}] 接管时，一条龙 {Plan} 正在上线步骤。本次选定的一条龙恢复任务编号为 {NextTask}。",
+                        channelTag, snapshot.GroupName, snapshot.PlanNextDragonTaskId);
                     snapshot = snapshot with { PlanCheckpointPhase = "betweenDragon" };
                 }
                 else
                 {
-                    logger.LogInformation("[{Tag}] 计划表整龙的末尾上线信号已兑现，无可自动重启的后续条目", channelTag);
+                    logger.LogInformation("[{Tag}] 接管时，一条龙 {Plan} 已到最后一个上线步骤，后面没有可自动恢复的任务。", channelTag, snapshot.GroupName);
                     return false;
                 }
             }
             else if (snapshot.TaskType != "group")
             {
-                logger.LogInformation("[{Tag}] 被中断的是独立联机锄地上线信号任务，其意图已兑现，不保存中断上下文（避免恢复后重复触发上线）", channelTag);
+                logger.LogInformation("[{Tag}] 接管时正在执行联机锄地上线步骤。BGI 不为这一步保存恢复位置，以免重复发出上线请求。", channelTag);
                 return false;
             }
 
             if (snapshot.TaskType == "group" && !snapshot.HasNextGroupProject)
             {
-                logger.LogInformation("[{Tag}] 配置组中的联机锄地上线信号已完成，后面没有可恢复项目，不保存中断上下文", channelTag);
+                logger.LogInformation("[{Tag}] 接管时，配置组 {Group} 已到最后一个上线步骤，后面没有可恢复的项目。", channelTag, snapshot.GroupName);
                 return false;
             }
 
             if (snapshot.TaskType == "group")
-                logger.LogInformation("[{Tag}] 配置组中的联机锄地上线信号已完成，保存组游标 Index={TaskIndex}，恢复时从下一项开始", channelTag, snapshot.TaskIndex);
+                logger.LogInformation("[{Tag}] 配置组 {Group} 在上线步骤让位，后面仍有项目。BGI 将保存中断记录（原位置={Step}）。",
+                    channelTag, snapshot.GroupName, snapshot.TaskIndex);
         }
 
         var allConfig = TaskContext.Instance()?.Config;
         if (allConfig == null)
         {
+            logger.LogWarning("[{Tag}] BGI 当前无法读取配置，原任务的恢复位置未保存。", channelTag);
             return false;
         }
 
@@ -140,8 +144,17 @@ internal static class SuspendContextCapture
             PlanNextDragonTaskId = snapshot.PlanNextDragonTaskId,
             PlanPreExecution = snapshot.PlanPreExecution
         };
-        logger.LogInformation("[{Tag}] 已保存中断上下文: Type={TaskType}, Group={GroupName}, Index={TaskIndex}, OneDragonIndex={OneDragonTaskIndex}",
-            channelTag, snapshot.TaskType, snapshot.GroupName, snapshot.TaskIndex, snapshot.OneDragonTaskId);
+        var location = snapshot.TaskType switch
+        {
+            "group" => $"配置组「{snapshot.GroupName}」",
+            "solo" => $"独立任务「{snapshot.ProjectName}」",
+            "onedragon" when !string.IsNullOrEmpty(snapshot.SubTaskGroupName) =>
+                $"一条龙「{snapshot.GroupName}」中的配置组「{snapshot.SubTaskGroupName}」",
+            "onedragon" => $"一条龙「{snapshot.GroupName}」，任务编号 {snapshot.OneDragonTaskId ?? "未记录"}",
+            _ => snapshot.TaskType
+        };
+        logger.LogInformation("[{Tag}] 已保存中断上下文，记录的原任务位置为 {Location}。Type={TaskType}, Group={GroupName}, Index={TaskIndex}, OneDragonIndex={OneDragonTaskIndex}",
+            channelTag, location, snapshot.TaskType, snapshot.GroupName, snapshot.TaskIndex, snapshot.OneDragonTaskId);
         return true;
     }
 }
