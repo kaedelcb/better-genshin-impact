@@ -1,4 +1,5 @@
 using BetterGenshinImpact.Core.Simulator;
+using BetterGenshinImpact.GameTask.Common;
 using Fischless.WindowsInput;
 using Vanara.PInvoke;
 
@@ -7,20 +8,29 @@ namespace BetterGenshinImpact.Core.Input.Backends.Win32;
 /// <summary>
 /// 前台通道：包装 Simulation.SendInput（Fischless.WindowsInput）
 /// </summary>
-internal sealed class SendInputChannel : InputChannelBase
+internal sealed class SendInputChannel(nint gameHandle) : InputChannelBase
 {
     private static InputSimulator Input => Simulation.SendInput;
 
     // 扩展标志按真实键盘判断（见 ExtendedKeys）：左 Alt 等不带，避免被识别成右 Alt；方向键等带，避免被识别成小键盘按键。
     // 不使用 Fischless 的自动判断，它把左 Alt 与泛指的 Alt / Ctrl 也算作扩展键
-    protected override void OnKeyDown(User32.VK key) => Input.Keyboard.KeyDown(ExtendedKeys.IsExtended(key), key);
+    protected override void OnKeyDown(User32.VK key)
+    {
+        RunningTaskForegroundRecovery.BeforeGameInput(gameHandle);
+        Input.Keyboard.KeyDown(ExtendedKeys.IsExtended(key), key);
+    }
 
     protected override void OnKeyUp(User32.VK key) => Input.Keyboard.KeyUp(ExtendedKeys.IsExtended(key), key);
 
-    protected override void OnKeyPress(User32.VK key) => Input.Keyboard.KeyPress(ExtendedKeys.IsExtended(key), key);
+    protected override void OnKeyPress(User32.VK key)
+    {
+        RunningTaskForegroundRecovery.BeforeGameInput(gameHandle);
+        Input.Keyboard.KeyPress(ExtendedKeys.IsExtended(key), key);
+    }
 
     protected override void OnMouseButton(InputMouseButton button, bool down)
     {
+        if (down) RunningTaskForegroundRecovery.BeforeGameInput(gameHandle);
         var mouse = Input.Mouse;
         switch (button)
         {
@@ -44,6 +54,7 @@ internal sealed class SendInputChannel : InputChannelBase
 
     protected override void OnMouseClick(InputMouseButton button)
     {
+        RunningTaskForegroundRecovery.BeforeGameInput(gameHandle);
         var mouse = Input.Mouse;
         switch (button)
         {
@@ -65,11 +76,23 @@ internal sealed class SendInputChannel : InputChannelBase
         }
     }
 
-    protected override void OnMoveBy(int dx, int dy) => Input.Mouse.MoveMouseBy(dx, dy);
+    protected override void OnMoveBy(int dx, int dy)
+    {
+        RunningTaskForegroundRecovery.BeforeGameInput(gameHandle);
+        Input.Mouse.MoveMouseBy(dx, dy);
+    }
 
-    protected override void OnMoveTo(double absX, double absY) => Input.Mouse.MoveMouseTo(absX, absY);
+    protected override void OnMoveTo(double absX, double absY)
+    {
+        RunningTaskForegroundRecovery.BeforeGameInput(gameHandle);
+        Input.Mouse.MoveMouseTo(absX, absY);
+    }
 
-    protected override void OnScroll(int clicks) => Input.Mouse.VerticalScroll(clicks);
+    protected override void OnScroll(int clicks)
+    {
+        RunningTaskForegroundRecovery.BeforeGameInput(gameHandle);
+        Input.Mouse.VerticalScroll(clicks);
+    }
 
     /// <summary>
     /// 与原 Simulation.IsKeyDown 一致，查询系统的实际按键状态

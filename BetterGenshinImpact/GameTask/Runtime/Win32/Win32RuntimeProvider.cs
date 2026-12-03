@@ -31,7 +31,10 @@ public sealed class Win32RuntimeProvider(
     internal Task<GameRuntime?> AcquireAfterGameExitAsync(CancellationToken ct)
         => AcquireAsync(ct, recoveringGame: true);
 
-    private async Task<GameRuntime?> AcquireAsync(CancellationToken ct, bool recoveringGame)
+    internal Task<GameRuntime?> AcquireForRemoteColdGroupAsync(CancellationToken ct)
+        => AcquireAsync(ct, recoveringGame: false, remoteColdGroup: true);
+
+    private async Task<GameRuntime?> AcquireAsync(CancellationToken ct, bool recoveringGame, bool remoteColdGroup = false)
     {
         var config = configService.Get();
         DisableGenshinHdrIfNeeded(config);
@@ -52,7 +55,9 @@ public sealed class Win32RuntimeProvider(
 
                 hWnd = recoveringGame
                     ? await SystemControl.StartFromLocalAsync(startConfig.InstallPath, windowTimeout: TimeSpan.FromMinutes(3), ct: ct)
-                    : await SystemControl.StartFromLocalAsync(startConfig.InstallPath);
+                    : remoteColdGroup
+                        ? await SystemControl.StartForRemoteColdGroupAsync(startConfig.InstallPath, ct)
+                        : await SystemControl.StartFromLocalAsync(startConfig.InstallPath);
                 if (hWnd == IntPtr.Zero)
                 {
                     // 启动失败的提示已由 StartFromLocalAsync 给出

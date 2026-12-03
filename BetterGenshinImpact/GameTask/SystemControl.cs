@@ -72,8 +72,15 @@ public class SystemControl
     /// true 时强制按 1920x1080 窗口化参数启动（先剔除用户参数里已有的同类项再追加，不会重复）。
     /// 用于启动等待超时后的自动重启。
     /// </param>
-    public static async Task<nint> StartFromLocalAsync(string path, bool forceStandardResolution = false,
+    public static Task<nint> StartFromLocalAsync(string path, bool forceStandardResolution = false,
         TimeSpan? windowTimeout = null, CancellationToken ct = default)
+        => StartFromLocalCoreAsync(path, forceStandardResolution, windowTimeout, ct, remoteColdGroup: false);
+
+    internal static Task<nint> StartForRemoteColdGroupAsync(string path, CancellationToken ct)
+        => StartFromLocalCoreAsync(path, forceStandardResolution: false, windowTimeout: null, ct, remoteColdGroup: true);
+
+    private static async Task<nint> StartFromLocalCoreAsync(string path, bool forceStandardResolution,
+        TimeSpan? windowTimeout, CancellationToken ct, bool remoteColdGroup)
     {
         ct.ThrowIfCancellationRequested();
         if (!File.Exists(path))
@@ -95,25 +102,33 @@ public class SystemControl
             path, arg, cfg.StartGameWithCmd, TaskContext.Instance().IsInitialized, cfg.LinkedStartEnabled);
         Logger.LogWarning("[DUPLAUNCH_PROBE][StartFromLocalAsync] 调用堆栈:\n{Stack}", Environment.StackTrace);
 
-        if (cfg.StartGameWithCmd)
+        var startWithCmd = cfg.StartGameWithCmd;
+        if (remoteColdGroup)
+            await new RemoteStartOverlayRecovery().RecoverBeforeLaunchAsync(ct, Logger);
+        if (RemoteGameForeground.UseDirectLaunch(remoteColdGroup, startWithCmd,
+            () => RemoteGameForeground.StartFromForegroundShell(path, arg, workdir, ct, Logger)))
         {
-            var psi = new ProcessStartInfo
+            ct.ThrowIfCancellationRequested();
+            if (startWithCmd)
             {
-                FileName = "cmd.exe",
-                Arguments = $"/c start \"\" /d \"{workdir}\" \"{path}\" {arg}",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            Process.Start(psi);
-        }
-        else
-        {
-            Process.Start(new ProcessStartInfo(path)
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c start \"\" /d \"{workdir}\" \"{path}\" {arg}",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                Process.Start(psi);
+            }
+            else
             {
-                UseShellExecute = true,
-                Arguments = arg,
-                WorkingDirectory = workdir
-            });
+                Process.Start(new ProcessStartInfo(path)
+                {
+                    UseShellExecute = true,
+                    Arguments = arg,
+                    WorkingDirectory = workdir
+                });
+            }
         }
 
         // 等待新启动的进程创建窗口，带超时保护

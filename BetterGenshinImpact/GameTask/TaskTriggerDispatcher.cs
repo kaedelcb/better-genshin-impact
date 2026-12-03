@@ -421,6 +421,9 @@ namespace BetterGenshinImpact.GameTask
                     return;
                 }
                 
+                // 配置组 JS 可能在自己的 sleep 中，独立于脚本输入/延时继续观察系统界面的遮挡。
+                RunningTaskForegroundRecovery.Observe(runtime);
+
                 // 如果是最小化状态，直接不进行截图
                 if (window.IsMinimized)
                 {

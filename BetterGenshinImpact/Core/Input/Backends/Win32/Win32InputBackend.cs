@@ -16,7 +16,7 @@ public sealed class Win32InputBackend : IInputBackend
     public Win32InputBackend(IntPtr hWnd)
     {
         _hWnd = hWnd;
-        Foreground = new SendInputChannel();
+        Foreground = new SendInputChannel(hWnd);
         Background = new PostMessageChannel(hWnd);
     }
 

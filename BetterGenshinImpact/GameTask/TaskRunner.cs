@@ -16,7 +16,9 @@ using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.Runtime.Win32;
 using BetterGenshinImpact.Service.OneDragon;
 using Vanara.PInvoke;
 namespace BetterGenshinImpact.GameTask;
@@ -165,7 +167,7 @@ public class TaskRunner
                     using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, CancellationContext.Instance.Token);
                     scope.ThrowIfStopped();
                     lifetime.Token.ThrowIfCancellationRequested();
-                    PrepareTaskWindow();
+                    PrepareTaskWindow(activateGame: false);
                     await ConfirmColdStartForegroundAsync(scope, lifetime.Token);
                     lifetime.Token.ThrowIfCancellationRequested();
                     inputPrepared = true;
@@ -183,6 +185,9 @@ public class TaskRunner
             }
             RunnerContext.Instance.Clear();
             BeginEnvironmentRecovery(CancellationContext.Instance.Token);
+            using var runningForeground = requireGame
+                ? RunningTaskForegroundRecovery.Begin(scope, TaskContext.Instance().Runtime, CancellationContext.Instance.Token)
+                : null;
             await action();
         }
         catch (NormalEndException e)
@@ -381,7 +386,7 @@ public class TaskRunner
         InputHub.ReleaseAll();
     }
 
-    private void PrepareTaskWindow()
+    private void PrepareTaskWindow(bool activateGame = true)
     {
         if (!TaskContext.Instance().IsInitialized)
         {
@@ -398,8 +403,8 @@ public class TaskRunner
         runtime?.MaskWindowMapState.Reset();
         runtime?.MaskWindowDrawingBoard.ClearAll();
 
-        // 激活原神窗口；遮罩的显示由下一帧上报给 IMaskWindowHost 后自动恢复
-        SystemControl.ActivateWindow();
+        // 激活原神窗口；远程冷启动由下面的交接流程负责。
+        if (activateGame) SystemControl.ActivateWindow();
     }
 
     private async Task ConfirmColdStartForegroundAsync(ExecutionScope scope, CancellationToken ct)
@@ -412,16 +417,18 @@ public class TaskRunner
         {
             ct.ThrowIfCancellationRequested();
             scope.ThrowIfStopped();
-            if (!ReferenceEquals(TaskContext.Instance().Runtime, runtime) || !window.IsAlive)
+            if (!ReferenceEquals(TaskContext.Instance().Runtime, runtime) || !window.IsAlive
+                || !RemoteGameForeground.IsBoundWindow(window))
                 throw new InvalidOperationException("远程冷启动的游戏窗口已失效，未执行配置组");
         }
 
-        // 保留原有的激活稳定等待；随后以实际前台句柄为准，最多重试 10 秒。
+        // 先等遮罩与启动界面稳定，再确认实际前台；最多重试 10 秒。
         await Task.Delay(500, ct);
         VerifyTarget();
         LogColdStartFocus(window.Handle, "确认前", 0);
+        var overlayRecovery = new RemoteStartOverlayRecovery();
         var result = await UidFocusPreparation.WaitAsync(
-            () => { VerifyTarget(); window.Activate(); },
+            () => overlayRecovery.PrepareGameForeground(window, VerifyTarget, _logger),
             () => { VerifyTarget(); return window.IsForeground; }, ct);
         VerifyTarget();
         var focused = result.Focused && window.IsForeground;

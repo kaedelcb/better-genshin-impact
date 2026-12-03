@@ -102,12 +102,16 @@ public sealed class GameRuntimeService
     internal Task<bool> StartAfterGameExitAsync(GameRuntime exited, CancellationToken ct)
         => StartAsync(ct, Interlocked.Read(ref exited.UnexpectedExitVersion), recoveringGame: true);
 
-    private Task<bool> StartAsync(CancellationToken ct, long stopVersion, bool recoveringGame = false)
+    internal Task<bool> StartForRemoteColdGroupAsync(CancellationToken ct)
+        => StartAsync(ct, StopVersion, remoteColdGroup: true);
+
+    private Task<bool> StartAsync(CancellationToken ct, long stopVersion, bool recoveringGame = false,
+        bool remoteColdGroup = false)
     {
         var uiDispatcher = Application.Current.Dispatcher;
         return uiDispatcher.CheckAccess()
-            ? StartCoreAsync(ct, stopVersion, recoveringGame)
-            : uiDispatcher.InvokeAsync(() => StartCoreAsync(ct, stopVersion, recoveringGame)).Task.Unwrap();
+            ? StartCoreAsync(ct, stopVersion, recoveringGame, remoteColdGroup)
+            : uiDispatcher.InvokeAsync(() => StartCoreAsync(ct, stopVersion, recoveringGame, remoteColdGroup)).Task.Unwrap();
     }
 
     /// <summary>
@@ -214,7 +218,7 @@ public sealed class GameRuntimeService
         _provider.CloseGame();
     }
 
-    private async Task<bool> StartCoreAsync(CancellationToken ct, long stopVersion, bool recoveringGame)
+    private async Task<bool> StartCoreAsync(CancellationToken ct, long stopVersion, bool recoveringGame, bool remoteColdGroup)
     {
         await _stopTask.WaitAsync(ct);
         await _startLock.WaitAsync(ct);
@@ -241,8 +245,9 @@ public sealed class GameRuntimeService
             try
             {
                 ct.ThrowIfCancellationRequested();
-                runtime = recoveringGame && _provider is Win32.Win32RuntimeProvider win32
-                    ? await win32.AcquireAfterGameExitAsync(ct)
+                runtime = _provider is Win32.Win32RuntimeProvider win32
+                    ? recoveringGame ? await win32.AcquireAfterGameExitAsync(ct)
+                        : remoteColdGroup ? await win32.AcquireForRemoteColdGroupAsync(ct) : await win32.AcquireAsync(ct)
                     : await _provider.AcquireAsync(ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)

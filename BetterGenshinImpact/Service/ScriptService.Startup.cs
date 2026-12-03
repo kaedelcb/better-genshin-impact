@@ -9,6 +9,7 @@ using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.Runtime.Win32;
 using BetterGenshinImpact.Service.Execution;
 using Microsoft.Extensions.Logging;
 
@@ -85,7 +86,10 @@ public partial class ScriptService
         return await runtime.StartAsync(ct);
     }
 
-    public static async Task<TaskRunResult> StartGameTask(bool waitForMainUi = true)
+    public static Task<TaskRunResult> StartGameTask(bool waitForMainUi = true)
+        => StartGameTask(waitForMainUi, remoteColdStart: false);
+
+    private static async Task<TaskRunResult> StartGameTask(bool waitForMainUi, bool remoteColdStart)
     {
         var scope = ExecutionScope.Current;
         var stopVersion = ExecutionScope.StopVersionNow;
@@ -107,12 +111,14 @@ public partial class ScriptService
         {
             var runtime = App.GetService<GameRuntimeService>()!;
             var waitingLogged = false;
+            var overlayRecovery = remoteColdStart ? new RemoteStartOverlayRecovery() : null;
             // 只在联机锄地批次（组队阶段）启用；单人任务和手动任务保持原行为。
             var restartCfg = waitForMainUi && BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.IsActive
                              && TaskContext.Instance().Config.GenshinStartConfig is { RestartGameWhenNotReadyInMultiplayer: true } cfg
                 ? cfg : null;
             await GameTaskStartupGate.PrepareAsync(waitForMainUi,
-                token => runtime.IsRunning ? Task.FromResult(true) : runtime.StartAsync(token),
+                token => runtime.IsRunning ? Task.FromResult(true)
+                    : remoteColdStart ? runtime.StartForRemoteColdGroupAsync(token) : runtime.StartAsync(token),
                 token =>
                 {
                     // 与实时自动开门逐帧互斥，避免两边使用同一旧画面同时点击。
@@ -120,8 +126,21 @@ public partial class ScriptService
                     using var pause = TaskTriggerDispatcher.Instance().PauseForInference();
                     VerifyOwnership();
                     if (!runtime.IsRunning || !TaskContext.Instance().IsInitialized) return false;
+                    var bound = runtime.Current;
+                    var remoteWindow = overlayRecovery != null ? bound?.Window as Win32GameWindow : null;
+                    void VerifyWindow()
+                    {
+                        VerifyOwnership();
+                        if (remoteWindow != null && (!ReferenceEquals(runtime.Current, bound) || !remoteWindow.IsAlive
+                            || !RemoteGameForeground.IsBoundWindow(remoteWindow)))
+                            throw new InvalidOperationException("远程冷启动的游戏窗口已失效，未执行配置组");
+                    }
+
+                    // 主页、登录、加载阶段共用前台交接；不能因没有识别到按钮而不激活原神。
+                    if (remoteWindow != null && !overlayRecovery!.PrepareGameForeground(remoteWindow, VerifyWindow, TaskControl.Logger))
+                        return false;
                     using var frame = TaskControl.CaptureToRectArea();
-                    var ready = CheckStartupScreen(frame, VerifyOwnership);
+                    var ready = CheckStartupScreen(frame, VerifyWindow, remoteWindow);
                     if (!ready && !waitingLogged)
                     {
                         waitingLogged = true;
@@ -201,7 +220,7 @@ public partial class ScriptService
             }, ct, verifyRecovery);
     }
 
-    private static bool CheckStartupScreen(ImageRegion frame, Action verifyOwnership)
+    private static bool CheckStartupScreen(ImageRegion frame, Action verifyOwnership, IGameWindow? remoteWindow = null)
     {
         // 沿用 UID 登录准备的识别资源；先处理登录/领奖遮挡，再判断原有的游戏内就绪界面。
         using var chooseEnter = frame.Find(RecognitionAssets.Get("GameLoading", "ChooseEnterGame", frame));
@@ -226,13 +245,18 @@ public partial class ScriptService
         }
 
         if (click is null && (Bv.IsInMainUi(frame) || Bv.IsInAnyClosableUi(frame) || Bv.IsInDomain(frame)))
-            return true;
+        {
+            if (remoteWindow == null) return true;
+            verifyOwnership();
+            return remoteWindow.IsForeground;
+        }
 
         verifyOwnership();
-        if (!SystemControl.IsGenshinImpactActive())
+        if (!(remoteWindow?.IsForeground ?? SystemControl.IsGenshinImpactActive()))
         {
-            SystemControl.ActivateWindow();
-            return false; // 激活窗口后等待新帧，不能继续使用激活前的识别结果点击。
+            // 远程冷启动回到前台闸门，不能使用切换前的识别结果点游戏。
+            if (remoteWindow == null) SystemControl.ActivateWindow();
+            return false;
         }
         if (click is not null)
         {

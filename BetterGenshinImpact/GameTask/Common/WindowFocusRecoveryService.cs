@@ -140,6 +140,13 @@ public static class WindowFocusRecoveryService
             return;
         }
 
+        var runningRecovery = RunningTaskForegroundRecovery.TryRecover(TaskContext.Instance().Runtime);
+        if (runningRecovery == false)
+        {
+            if (throwOnForegroundLost) throw new RetryException("等待从 Windows 开始菜单或搜索切回原神");
+            return;
+        }
+
         var gameHandle = TaskContext.Instance().GameHandle;
 
         // 焦点回原神 → 清零跨调用状态并 return

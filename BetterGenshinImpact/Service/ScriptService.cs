@@ -231,7 +231,7 @@ public partial class ScriptService : IScriptService
             confirmColdStartForeground = TaskRunner.NeedsColdStartForegroundConfirmation(
                 scope.Descriptor, runtime.Kind, runtime.IsRunning,
                 () => SystemControl.FindGenshinImpactHandle() != IntPtr.Zero);
-            var startupResult = await StartGameTask();
+            var startupResult = await StartGameTask(waitForMainUi: true, remoteColdStart: confirmColdStartForeground);
             if (startupResult != TaskRunResult.Ran)
             {
                 scope.Observe(startupResult);
