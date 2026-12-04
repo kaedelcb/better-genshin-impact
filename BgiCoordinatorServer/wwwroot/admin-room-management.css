@@ -1,4 +1,3 @@
-.navigation a[aria-current=page] { color: var(--gold); background: #35324a; border-color: #50475c; }
 .management-workspace { overflow: auto; }
 .management-tabs, .management-form, .management-pagination, .management-dialog-actions, .management-row-actions {
   display: flex;

@@ -449,6 +449,11 @@ function setView(next) {
   if (view !== next) { if (view !== 'summary') queries[view] = $('search').value; view = next; if (view !== 'summary') $('search').value = queries[view]; }
   $('liveTab').setAttribute('aria-pressed', String(view === 'live')); $('historyTab').setAttribute('aria-pressed', String(view === 'history'));
   $('summaryTab').setAttribute('aria-pressed', String(view === 'summary'));
+  // 保留当前栏目地址，刷新或返回管理页时不会跳到错误的栏目。
+  const url = new URL(location.href);
+  if (view === 'live') url.searchParams.delete('view');
+  else url.searchParams.set('view', view);
+  if (url.href !== location.href) history.replaceState(history.state, '', url);
   if (view === 'summary') { render(); loadSummary(); return; }
   $('historyControls').hidden = view !== 'history'; $('liveFilters').hidden = view !== 'live';
   $('viewTitle').textContent = view === 'history' ? '历史与日志' : '实时房间';

@@ -59,6 +59,9 @@ $('logSavedDate').addEventListener('change', () => {
 $('logToday').addEventListener('click', () => { $('logDownloadStatus').textContent = ''; todayLogRange(); });
 $('logLastHour').addEventListener('click', () => { $('logDownloadStatus').textContent = ''; setLogRange(beijingMinute(Date.now() - 3600000), beijingMinute()); });
 $('logDialog').addEventListener('close', () => { activeLogCode = null; logView++; downloadController?.abort(); logRequest++; logDateRequest++; });
+// 从线路/房间管理进入时直接打开对应栏目，未知参数仍使用实时房间。
+const initialView = new URLSearchParams(location.search).get('view');
+if (initialView === 'history' || initialView === 'summary') setView(initialView);
 load();
 let resizeTimer;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(revealSelection, 100); });

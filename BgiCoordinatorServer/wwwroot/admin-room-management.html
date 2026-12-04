@@ -7,16 +7,19 @@
   <title>联机锄地 · 房间管理</title>
   <link rel="stylesheet" href="/admin-monitor.css?v=20261119-inline-room-note">
   <link rel="stylesheet" href="/admin-room-management.css?v=20261201">
+  <link rel="stylesheet" href="/admin-sidebar.css?v=20261205">
   <script defer src="/admin-room-management.js?v=20261201"></script>
 </head>
 <body>
-<div class="app">
+<div class="app admin-shell">
   <aside class="sidebar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">◇</span><div>耕地机<small>Nexus BGI · 全服监控</small></div></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">◇</span><div><strong>耕地机</strong><small>Nexus BGI · 全服监控</small></div></div>
     <nav class="navigation" aria-label="管理导航">
-      <a class="monitor-route-link" href="/admin/hoeing">实时房间与历史日志</a>
-      <a class="monitor-route-link" href="/admin/routes">线路管理</a>
-      <a class="monitor-route-link" href="/admin/room-management" aria-current="page">房间管理</a>
+      <a href="/admin/hoeing">实时房间</a>
+      <a href="/admin/hoeing?view=history">历史与日志</a>
+      <a href="/admin/hoeing?view=summary">锄地总结</a>
+      <a href="/admin/routes">线路管理</a>
+      <a href="/admin/room-management" aria-current="page">房间管理</a>
     </nav>
   </aside>
   <main class="workspace management-workspace">

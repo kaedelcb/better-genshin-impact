@@ -1,0 +1,21 @@
+/* 管理端五个入口共用侧栏；独立页面保留各自内容区布局。 */
+.admin-shell{grid-template-columns:208px minmax(0,1fr)}
+.admin-shell>.sidebar{min-width:0;gap:26px;padding:22px 14px 18px;background:var(--sidebar);border-right:1px solid var(--line);line-height:1.6;overflow-y:auto}
+.admin-shell>.sidebar .brand{display:flex;align-items:center;gap:10px;color:var(--text);font-size:19px;font-weight:700;letter-spacing:.06em}
+.admin-shell>.sidebar .brand strong{font:inherit}
+.admin-shell>.sidebar .brand-mark{color:var(--gold);font-size:28px;font-weight:400;line-height:1;flex-shrink:0}
+.admin-shell>.sidebar .brand small{display:block;margin-top:1px;color:var(--muted);font-size:12px;font-weight:400;letter-spacing:0}
+.admin-shell>.sidebar .navigation{display:grid;gap:4px;flex-shrink:0}
+.admin-shell>.sidebar .navigation :is(a,button){display:flex;align-items:center;justify-content:flex-start;width:100%;min-height:44px;padding:8px 12px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--muted);font:inherit;font-size:14px;text-align:left;text-decoration:none;cursor:pointer}
+.admin-shell>.sidebar .navigation :is(a,button):hover{color:var(--gold);background:var(--raised);border-color:var(--line)}
+.admin-shell>.sidebar .navigation :is(a,button):is([aria-current=page],[aria-pressed=true]){color:var(--gold);background:#2f2c45;border-color:transparent;box-shadow:inset 3px 0 var(--gold)}
+.admin-shell>.sidebar .navigation :is(a,button):focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+@media(max-width:1100px){.admin-shell{grid-template-columns:176px minmax(0,1fr)}}
+@media(max-width:900px) and (min-width:761px){.admin-shell{grid-template-columns:158px minmax(0,1fr)}.admin-shell>.sidebar .brand{gap:7px}}
+@media(max-width:760px){
+  .admin-shell{display:block}
+  .admin-shell>.sidebar{height:auto;position:static;padding:15px 16px 12px;gap:14px;border-right:0;border-bottom:1px solid var(--line);overflow:visible}
+  .admin-shell>.sidebar .navigation{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .admin-shell>.sidebar .navigation :is(a,button){justify-content:center;text-align:center;padding:8px}
+  .admin-shell>.sidebar .sidebar-note{display:none}
+}
