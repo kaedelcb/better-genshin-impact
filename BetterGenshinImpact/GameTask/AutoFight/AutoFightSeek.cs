@@ -383,9 +383,13 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             Point2f currentPos;
                             try
                             {
-                                currentPos = Navigation.GetPosition(image,
-                                    AutoFightTask.FightWaypoint.MapName,
-                                    AutoFightTask.FightWaypoint.MapMatchMethod);
+                                var fightWaypoint = AutoFightTask.FightWaypoint;
+                                if (fightWaypoint == null) continue;
+                                var radius = TaskContext.Instance().Config.AutoHoeingConfig.KazuhaReturnAbnormalCoordThreshold;
+                                var scope = pathExecutor.ReturnPositionScope;
+                                if (scope?.MatchesReturnPoint(fightWaypoint) != true)
+                                    pathExecutor.ReturnPositionScope = scope = TrustedMiniMapPosition.ForReturn(fightWaypoint, radius);
+                                currentPos = scope.Read(image, token: ct);
                             }
                             catch (Exception ex)
                             {

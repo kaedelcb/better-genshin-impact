@@ -30,15 +30,21 @@ public class TrapEscaper(CancellationToken ct)
         _randomAngle += _random.Next(-45, -30);
     }
 
-    public async Task MoveTo(WaypointForTrack waypoint)
+    public Task MoveTo(WaypointForTrack waypoint) => MoveTo(waypoint, null);
+
+    internal async Task MoveTo(WaypointForTrack waypoint, TrustedMiniMapPosition? trustedPosition)
     {
+        void StopForward() => InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
         var startTime = DateTime.UtcNow;
         bool left = false;
         OpenCvSharp.Point2f position;
         using (var initialScreen = CaptureToRectArea())
         {
-            position = Navigation.GetPosition(initialScreen, waypoint.MapName, waypoint.MapMatchMethod);
+            position = trustedPosition == null
+                ? Navigation.GetPosition(initialScreen, waypoint.MapName, waypoint.MapMatchMethod)
+                : trustedPosition.Read(initialScreen, StopForward, allowGlobal: false, token: ct);
         }
+        if (trustedPosition != null && position == default) return;
         LastActionTime = DateTime.UtcNow;
         var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
         await _rotateTask.WaitUntilRotatedTo(targetOrientation, 5);
@@ -59,7 +65,10 @@ public class TrapEscaper(CancellationToken ct)
             }
 
             using var screen = CaptureToRectArea();
-            position = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
+            position = trustedPosition == null
+                ? Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod)
+                : trustedPosition.Read(screen, StopForward, allowGlobal: false, token: ct);
+            if (trustedPosition != null && position == default) break; // 交回主寻路恢复，不用失败坐标脱困。
 
             // 旋转视角
             /* 这里的角度增加了一个randomAngle角度，用来在原角度不适用的情况下修改角度以适应复杂环境

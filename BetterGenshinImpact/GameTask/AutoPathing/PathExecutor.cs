@@ -397,6 +397,7 @@ public partial class PathExecutor
         if (MultiplayerCoordinator == null) return;
         // 复苏后死亡前的小地图锚点和路径兜底坐标均不再可信。
         Navigation.Reset();
+        _routePositionScope = null;
         prePosition = default;
         _prePositionUpdateTime = DateTime.MinValue;
         _prePositionMapKey = string.Empty;
@@ -1737,142 +1738,25 @@ public partial class PathExecutor
                                                     Logger.LogWarning(__dismountEx, "[联机] 战后回点：玛薇卡摩托下车检测异常，跳过下车继续回点");
                                                 }
 
-                                                // kazuha-collect-fightpoint-position-misrecognition-fix 方案 A（首帧播种）：
-                                                // 走回战斗点的 MoveTo/MoveCloseTo 逐帧 GetPosition 之前，用战斗点坐标播种 Navigation 单例锚点，
-                                                // 避免沿用上一段远处残留的 _prevX/_prevY 导致局部匹配锚错 / 全局 garbage（BC1/BC2）。
-                                                // 仅 SetPrevPosition 覆写 prev，绝不调用 Navigation.Reset()（Navigation 是进程级共享单例，避免副作用）。
-                                                var __seed = KazuhaCollectPositionGuardDecisions.ComputeSeedAnchor(waypoint.X, waypoint.Y);
-                                                Navigation.SetPrevPosition((float)__seed.X, (float)__seed.Y);
-
-                                                // multiplayer-kazuha-collect-speedup-and-position-fix:
-                                                // BC3+BC4: MoveCloseTo 之前 kick off 后台预备（仅万叶玩家+缓存命中时实际工作，
-                                                //          否则立即返回 PreparationResult.Skipped）。必须在 MoveCloseTo 之前
-                                                //          kick off，才能与走路时间并行。
+                                                // 战后聚物：战斗点仅作搜索种子，测距、粗接近、两段精接近共享已验证锚点。
+                                                var __hoeingCfg = TaskContext.Instance().Config.AutoHoeingConfig;
+                                                var __returnPosition = TrustedMiniMapPosition.ForReturn(waypoint,
+                                                    __hoeingCfg.KazuhaReturnAbnormalCoordThreshold);
                                                 var prepTask = MultiplayerCoordinator.KazuhaCollectSync.BeginPreparationAsync(ct);
-
-                                                // multiplayer-kazuha-pre-cast-positioning EB1: 二段式接近——长距离 (>4.0) 先用 MoveTo
-                                                // 真寻路 (自动赶路 / 卡死回退完整鲁棒) 粗接近，再交给 MoveCloseTo 精接近至 < 1.0；
-                                                // 短距离 (<=4.0) 直接 MoveCloseTo 单段快速路径，零额外开销。
-                                                // 仅本调用点显式生效，PathExecutor 其它 MoveCloseTo 调用保持原行为。
-                                                // 详见 .kiro/specs/multiplayer-kazuha-pre-cast-positioning/design.md §3.6
-                                                //
-                                                // 注意：用 Navigation.GetPosition（公开 static）直接取小地图坐标，
-                                                // 不能用 PathExecutor.GetPosition（默认 isPoint:true 会触发 ResolveAnomalies / 按 ESC）。
-                                                // 位置识别失败 → 返回 (0,0) → 跳过 MoveTo 走 MoveCloseTo 单段兜底。
-                                                // hoeing-kazuha-return-abnormal-coord-reseed-moveto-fix 路径 B：
-                                                // __coordTrusted 门控——坐标 N 次重识别仍异常时置 false，
-                                                // 跳过 MoveTo + 两段 MoveCloseTo + 广播二段，仅进 WaitAtFightPointAsync 兜底。
-                                                bool __coordTrusted = true;
+                                                var currentPos = await __returnPosition.ReadWithRetryAsync(() => CaptureToRectArea(),
+                                                    int.MaxValue, __hoeingCfg.KazuhaReturnPreDistanceZeroRetryTimeoutMs, ct);
+                                                bool __coordTrusted = currentPos != default;
+                                                if (__coordTrusted && PathExecutorDecisions.ShouldPreMoveTo(Navigation.GetDistance(waypoint, currentPos), 4.0))
                                                 {
-                                                    Point2f currentPos;
-                                                    try
-                                                    {
-                                                        using var screen = CaptureToRectArea();
-                                                        currentPos = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
-                                                    }
-                                                    catch (OperationCanceledException) { throw; }
-                                                    catch (Exception ex)
-                                                    {
-                                                        Logger.LogDebug(ex, "[联机] 战后聚物分支距离预判位置识别失败，跳过 MoveTo 走 MoveCloseTo 兜底");
-                                                        currentPos = new Point2f(0, 0);
-                                                    }
-                                                    // hoeing-kazuha-return-predistance-zero-coord-skip-moveto-fix：
-                                                    // 距离预判帧 (0,0)（识别失败）不再直接跳过 MoveTo——先在约 2s 时间窗内用
-                                                    // GetPositionStable（全局匹配）有限重试拿有效坐标。恢复成功则改写 currentPos，
-                                                    // 自然落入下方既有 if 真分支（守卫 + ShouldPreMoveTo + MoveTo），复用既有逻辑；
-                                                    // 仍 (0,0) 则 currentPos 不变，落入现状退化路径（__coordTrusted 保持 true，Q3）。
-                                                    if (currentPos is { X: 0, Y: 0 })
-                                                    {
-                                                        var __preCfg = TaskContext.Instance().Config.AutoHoeingConfig;
-                                                        var __preResolve = await KazuhaReturnPreDistanceResolver.ResolveZeroCoordAsync(
-                                                            __preCfg.KazuhaReturnPreDistanceZeroRetryTimeoutMs,
-                                                            reSampleStable: () =>
-                                                            {
-                                                                using var s = CaptureToRectArea();
-                                                                return Navigation.GetPositionStable(s, waypoint.MapName, waypoint.MapMatchMethod);
-                                                            },
-                                                            delay: token => Task.Delay(KazuhaReturnReseedGuard.ReseedReSampleDelayMs, token),
-                                                            nowMs: () => Environment.TickCount64,
-                                                            log: m => Logger.LogInformation("[联机] 战后聚物回点{Msg}", m),
-                                                            ct: ct);
-                                                        if (__preResolve.Recovered)
-                                                        {
-                                                            // 恢复出有效坐标（可能仍是远点，交既有守卫块判定）→ 改写 currentPos 落入既有真分支。
-                                                            currentPos = __preResolve.Pos;
-                                                        }
-                                                        // 未恢复：currentPos 仍为 (0,0)，下方 if 为假，退化到现状跳过 MoveTo（行为等价 F）。
-                                                    }
-                                                    if (currentPos is not { X: 0, Y: 0 })
-                                                    {
-                                                        // hoeing-kazuha-return-abnormal-coord-reseed-moveto-fix 路径 B：
-                                                        // (0,0) 过滤后、ShouldPreMoveTo 之前插入"异常判定 + 重播种 + 重识别重试"helper，
-                                                        // 与路径 A 调用同一 KazuhaReturnReseedGuard 保证对称（bugfix §3.9）。
-                                                        // 阈值/次数读 AutoHoeingConfig 调试参数（默认 50 / 3，替代旧硬编码 180）。
-                                                        var __hoeingCfg = TaskContext.Instance().Config.AutoHoeingConfig;
-                                                        var __guardResult = await KazuhaReturnReseedGuard.EvaluateAndReseedAsync(
-                                                            currentPos, waypoint.X, waypoint.Y,
-                                                            __hoeingCfg.KazuhaReturnAbnormalCoordThreshold,
-                                                            __hoeingCfg.KazuhaReturnReseedRetryCount,
-                                                            __hoeingCfg.KazuhaReturnZeroCoordStableRetryCount,
-                                                            reseedAnchor: () => Navigation.SetPrevPosition((float)waypoint.X, (float)waypoint.Y),
-                                                            reSample: () =>
-                                                            {
-                                                                using var s = CaptureToRectArea();
-                                                                return Navigation.GetPosition(s, waypoint.MapName, waypoint.MapMatchMethod);
-                                                            },
-                                                            // hoeing-kazuha-return-minimap-recognition-fail-getpositionstable-retry-fix：
-                                                            // (0,0) 识别失败时改走 GetPositionStable 全局匹配（其内部局部失败/跳跃>150 自动 Reset 全局匹配）。
-                                                            reSampleStable: () =>
-                                                            {
-                                                                using var s = CaptureToRectArea();
-                                                                return Navigation.GetPositionStable(s, waypoint.MapName, waypoint.MapMatchMethod);
-                                                            },
-                                                            delay: token => Task.Delay(KazuhaReturnReseedGuard.ReseedReSampleDelayMs, token),
-                                                            // 画面稳定门控（本次修复）：重识别前先派蒙检测。CaptureToRectArea + Bv.IsInMainUi。
-                                                            isScreenStable: () =>
-                                                            {
-                                                                using var s = CaptureToRectArea();
-                                                                return Bv.IsInMainUi(s);
-                                                            },
-                                                            screenStablePollDelay: token => Task.Delay(KazuhaReturnReseedGuard.ScreenStablePollIntervalMs, token),
-                                                            log: m => Logger.LogInformation("[联机] 战后聚物回点{Msg}", m),
-                                                            ct: ct);
-
-                                                        if (!__guardResult.ShouldMove)
-                                                        {
-                                                            // N 次重播种+重识别仍异常 → 放弃本轮移动（绝不以 garbage 坐标 MoveTo/MoveCloseTo），
-                                                            // 跳过两段 MoveCloseTo + 广播二段，仅进 WaitAtFightPointAsync 参与全队同步兜底。
-                                                            Logger.LogWarning("[联机] 战后聚物回点坐标持续异常，放弃本轮移动，交聚物同步兜底");
-                                                            __coordTrusted = false;
-                                                        }
-                                                        else
-                                                        {
-                                                            currentPos = __guardResult.TrustedPos;
-                                                            var preDistance = Navigation.GetDistance(waypoint, currentPos);
-                                                            if (PathExecutorDecisions.ShouldPreMoveTo(preDistance, 4.0))
-                                                            {
-                                                                Logger.LogInformation("[联机] 距战斗点 {Dist:F1} > 4.0，先 MoveTo 粗接近", preDistance);
-                                                                // multiplayer-kazuha-pre-cast-positioning: 战后回点全员强制 Walk
-                                                                // （避免 fightWaypoint 录制 MoveMode 是 Dash/Run 时全员同时疾跑消耗体力）。
-                                                                // 注意：直接改 waypoint.MoveMode 会"污染"原 Waypoint 实例后续被其他调用点使用，
-                                                                // 但此场景下 fightWaypoint 是战斗节点，本次 MoveTo 后立即进 MoveCloseTo（其内部不读 MoveMode）
-                                                                // 再交给 WaitAtFightPointAsync，路线不会再次复用同一 fightWaypoint 实例做远距离移动，
-                                                                // 故对原对象的污染影响可控。
-                                                                waypoint.MoveMode = MoveModeEnum.Walk.Code;
-                                                                // BC3 调用点③（kazuha-continuous-return-abnormal-coord-and-moveto-distance-fix 改动 3）：
-                                                                // isGetOut: true → false 关闭卡死脱困，避免脱困逻辑在战后聚物粗接近期间
-                                                                // 随机扭动/跳跃/复苏传送，与战斗主循环/聚物定位抢镜头抢移动。
-                                                                // hoeing-return-fightpoint-moveto-stuck-sync-timeout-fix:
-                                                                // 仅此回点调用点传入预算 = KazuhaSyncTimeoutSeconds(与 WaitAtFightPointAsync 等待终态同源:
-                                                                // MultiplayerCoordinator.EffectiveConfig 与 KazuhaCollectSync 内部 _config 是同一实例)。
-                                                                // 单机 MultiplayerCoordinator==null → 传 null → 旧行为(只受 240s)。
-                                                                await MoveTo(waypoint, isGetOut: false, task: null, nextWaypoint: null,
-                                                                    nextDistance: null, retryDis: 4, isPoint: false, escapeClimbOnReturn: true,
-                                                                    returnMoveBudgetSeconds: MultiplayerCoordinator?.EffectiveConfig?.KazuhaSyncTimeoutSeconds);
-                                                            }
-                                                        }
-                                                    }
+                                                    Logger.LogInformation("[联机] 距战斗点 {Dist:F1} > 4.0，先 MoveTo 粗接近", Navigation.GetDistance(waypoint, currentPos));
+                                                    waypoint.MoveMode = MoveModeEnum.Walk.Code;
+                                                    await MoveToCore(null, waypoint, isGetOut: false, task: null, nextWaypoint: null,
+                                                        nextDistance: null, retryDis: 4, isPoint: false, escapeClimbOnReturn: true,
+                                                        returnMoveBudgetSeconds: MultiplayerCoordinator.EffectiveConfig?.KazuhaSyncTimeoutSeconds,
+                                                        trustedPosition: __returnPosition);
                                                 }
+                                                if (!__coordTrusted)
+                                                    Logger.LogWarning("[联机] 战后聚物预定位未恢复，精接近阶段重新确认，失败则交聚物同步兜底");
 
                                                 // BC1+BC5: 第一段 MoveCloseTo 显式覆盖：
                                                 //   closeDistance: 2.0  — 粗略停下即可（精接近交给二段聚物点 MoveCloseTo）。
@@ -1885,10 +1769,7 @@ public partial class PathExecutor
 
                                                 // multiplayer-kazuha-collect-point-broadcast: 非万叶玩家"等聚物点广播"与第一段并行。
                                                 // ...（守卫四重 + 5s 超时见原注释）
-                                                // hoeing-kazuha-return-abnormal-coord-reseed-moveto-fix 路径 B：
-                                                // 坐标可信才做两段接近；放弃移动（__coordTrusted=false）时整块跳过，
-                                                // 绝不以 garbage 坐标 MoveCloseTo，直接进 WaitAtFightPointAsync 兜底。
-                                                if (__coordTrusted)
+                                                // 预定位为零仍保留原精接近兜底；每一步都须重新得到可信坐标才能移动。
                                                 {
                                                     var ks = MultiplayerCoordinator.KazuhaCollectSync;
                                                     // kazuha-collect-synckey-rerun-isolation：与协调器侧同源追加 RerunSyncIdSuffix，
@@ -1904,7 +1785,7 @@ public partial class PathExecutor
 
                                                     // 后台定时任务每 500ms 检测一次，覆盖整个回点流程，此处无需额外调用
 
-                                                    await MoveCloseTo(waypoint, closeDistance: 2.0, tailDelayMs: 0, maxSteps: 5, escapeClimbOnReturn: true);
+                                                    await MoveCloseToCore(null, waypoint, closeDistance: 2.0, tailDelayMs: 0, maxSteps: 5, escapeClimbOnReturn: true, trustedPosition: __returnPosition);
 
                                                     // 第一段走完，await 后台 wait task 看是否拿到广播 → 拿到则二段精接近聚物点。
                                                     // 超时未到 → 退化到第二段精接近"战斗点"（与原 spec closeDistance:1.0 单段路径等价的体验）。
@@ -1951,7 +1832,7 @@ public partial class PathExecutor
                                                             // multiplayer-kazuha-collect-point-broadcast: 二段 maxSteps 改为可配置（KazuhaSecondApproachMaxSteps）。
                                                             var cfgMaxSteps = TaskContext.Instance().Config.AutoHoeingConfig.KazuhaSecondApproachMaxSteps;
                                                             var maxSteps = cfgMaxSteps >= 1 && cfgMaxSteps <= 30 ? cfgMaxSteps : 6;
-                                                            await MoveCloseTo(tmp, closeDistance: 0.5, tailDelayMs: 0, maxSteps: maxSteps, escapeClimbOnReturn: true);
+                                                            await MoveCloseToCore(null, tmp, closeDistance: 0.5, tailDelayMs: 0, maxSteps: maxSteps, escapeClimbOnReturn: true, trustedPosition: __returnPosition);
                                                         }
                                                     }
                                                     catch (OperationCanceledException) { throw; }
@@ -1963,7 +1844,7 @@ public partial class PathExecutor
 
                                                 // multiplayer-kazuha-collect-sync: 走"万叶分支 / 普通成员分支"的同步流程
                                                 // 始终执行（放弃移动也要 join 全队同步，由其内部兜底接管恢复）。
-                                                Logger.LogInformation("[联机] 到达战斗点，进入聚物同步流程");
+                                                Logger.LogInformation("[联机] 回点移动结束，进入聚物同步流程");
                                                 await MultiplayerCoordinator.KazuhaCollectSync.WaitAtFightPointAsync(waypoint, prepTask, ct);
 
                                                 // 回点流程结束，取消后台定时检测任务
@@ -3394,6 +3275,12 @@ public partial class PathExecutor
         try
         {
             var tpTask = new TpTask(ct);
+            if (MultiplayerCoordinator != null)
+            {
+                _routePositionScope = null;
+                prePosition = default;
+                _prePositionMapKey = string.Empty;
+            }
             await RunnerContext.Instance.StopAutoPickRunTask(async () => await tpTask.TpToStatueOfTheSeven(requireLoadingScreen, confirmArrival || _fightRevivalPoint != null), 5);
         }
         finally
@@ -3486,6 +3373,7 @@ public partial class PathExecutor
             prePosition = new Point2f(tprX, tprY);
             _prePositionUpdateTime = DateTime.UtcNow;
             _prePositionMapKey = $"{waypoint.MapName}|{waypoint.MapMatchMethod}";
+            _routePositionScope = null; // 真传送（含同图）后以新的传送点为搜索种子。
             await Delay(500, ct); // 多等一会
             //如果前后地图不同
         }
@@ -3533,8 +3421,9 @@ public partial class PathExecutor
         PathingTask? task = null, Waypoint? nextWaypoint = null, double? nextDistance = null, int retryDis = 4,
         bool isPoint = true, double? closeDistance = null, string? fastSyncId = null, WaypointForTrack? fastSyncWaypoint = null,
         bool escapeClimbOnReturn = false, double? returnMoveBudgetSeconds = null,
-        bool moveBeforeMainAvatarConfirmation = false)
+        bool moveBeforeMainAvatarConfirmation = false, TrustedMiniMapPosition? trustedPosition = null)
     {
+        trustedPosition ??= isPoint ? GetRoutePositionScope(waypoint) : ReturnPositionScope;
         var travelAvatar = isPoint && !PartyConfig.UseNewHurrySystem && _hurryOnAvatar == "玛薇卡"
             ? _combatScenes?.SelectAvatar(_hurryOnAvatar) : null;
         await using var teapotState = new TeapotHurryOnState { SoloMavuika = IsSoloMavuikaHurry(travelAvatar) };
@@ -3607,9 +3496,12 @@ public partial class PathExecutor
         var recoveryAnchor = _prePositionMapKey == $"{waypoint.MapName}|{waypoint.MapMatchMethod}"
             ? prePosition
             : default;
-        using var afterSwitch = teapotState.RefreshFrame ? CaptureToRectArea() : null;
+        using var afterSwitch = teapotState.RefreshFrame || trustedPosition != null ? CaptureToRectArea() : null;
         teapotState.RefreshFrame = false;
-        var (position, additionalTimeInMs) = await GetPositionAndTime(afterSwitch ?? screen, waypoint, isPoint, observePickupPosition);
+        var (position, additionalTimeInMs) = trustedPosition == null
+            ? await GetPositionAndTime(afterSwitch ?? screen, waypoint, isPoint, observePickupPosition)
+            : await ReadTrustedMovementAsync(trustedPosition, afterSwitch ?? screen, waypoint, isPoint, observePickupPosition);
+        if (trustedPosition != null && position == default) return;
         if (position != default && Navigation.GetDistance(waypoint, position) <= 500)
         {
             recoveryAnchor = position;
@@ -3672,11 +3564,12 @@ public partial class PathExecutor
         
         while (!ct.IsCancellationRequested)
         {
-            if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+            if (trustedPosition == null && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
             {
                 if (!flyDelay) InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
             }
-            flyDelay = false;
+            // 可信定位恢复后才重新按 W，不能在下一次采样前恢复移动。
+            if (trustedPosition == null) flyDelay = false;
 
             // 茶包版赶路后台任务已在后台去过七天神像（复苏界面）时，交回主流程按 RetryException 重跑本线路
             if (Volatile.Read(ref _pendingBackgroundRetry) != null)
@@ -3685,35 +3578,8 @@ public partial class PathExecutor
                 ThrowIfBackgroundRetryPending();
             }
 
-            // === 联机模式：走路途中检测到复苏信号（来自 AnomalyDetector 模板/色块路径）===
-            // isPoint==true 仅在普通寻路段触发，战斗 / 聚物 / 回点等 isPoint==false 路径短路。
-            // TryConsumeRevivalSignal 单机模式下 MultiplayerCoordinator==null 直接返回 false，零回归。
-            // 详见 .kiro/specs/multiplayer-walk-revive-skip-segment/design.md §3.2
-            if (isPoint && _fightRevivalPoint != null && _multiplayerRevivalDetected != 0)
-            {
-                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                await RecoverFightRevivalAsync();
-            }
-            if (isPoint && _fightRevivalPoint == null && TryConsumeRevivalSignal())
-            {
-                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                Logger.LogWarning("[联机] 走路中检测到复苏信号，跳过本段，前往七天神像回血");
-                await TpStatueOfTheSeven(requireLoadingScreen: true, forceStatue: true);
-                throw new RetryException("联机：走路中复苏，神像回血后跳到下一段汇合");
-            }
-
-            // === 集体卡死跳段消费点 1（multiplayer-mutual-wait-collective-skip §8.7 / OQ-6 A）===
-            // isPoint==true 仅普通寻路段触发；MultiplayerCoordinator==null 单机模式直接 short-circuit。
-            // 与上面的复苏信号消费点完全独立（preservation §3.4），抛不同 RetryException 文案便于日志追溯。
-            if (isPoint)
-                await HandleCollectiveSkipAsync(MultiplayerCoordinator, CooperativeContext?.IsReplay == true,
-                    ComputeProgress(CurWaypoints.Item1, CurWaypoint.Item1), async request =>
-                    {
-                        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                        Logger.LogWarning("[联机] 走路中收到集体跳段请求，skipId={SkipId}, target={Target}，前往七天神像回血",
-                            request.SkipId, request.TargetProgress);
-                        await TpStatueOfTheSeven(requireLoadingScreen: true);
-                    }, ct);
+            // 走路与定位恢复共用原有复苏/集体跳段消费点，回点后台不会竞争消费。
+            await CheckMovementInterruptionAsync(isPoint);
 
             num++;
 
@@ -3749,7 +3615,8 @@ public partial class PathExecutor
             // 仅回点路径（escapeClimbOnReturn==true）启用攀爬脱离；其它所有调用方默认 false 零感知。
             // 复用本帧 screen2（无副作用纯查询），检测到攀爬即发一次 Drop（取消攀爬键），
             // Delay(500) 冷却避免连发。不做卡死/扭动/跳跃/复苏/NormalAttack。
-            if ((escapeClimbOnReturn) && Bv.GetMotionStatus(screen2) == MotionStatus.Climb)
+            bool escapedClimb = escapeClimbOnReturn && Bv.GetMotionStatus(screen2) == MotionStatus.Climb;
+            if (escapedClimb)
             {
                 Logger.LogInformation("[联机] 回点检测到攀爬，发送 Drop 脱离");
                 InputHub.Foreground.SimulateAction(GIActions.Drop);
@@ -3762,12 +3629,44 @@ public partial class PathExecutor
                 {
                     InputHub.Foreground.SimulateAction(GIActions.MoveRight, KeyType.KeyPress);
                 }
+                if (trustedPosition != null)
+                {
+                    StopUntrustedMovement();
+                    await Delay(100, ct);
+                    continue; // 位移后下一帧重新定位。
+                }
             }
 
-             (position, additionalTimeInMs) = await GetPositionAndTime(screen2, waypoint, isPoint, observePickupPosition,
-                 recoveryAnchor: relocalizeNextFrame ? recoveryAnchor : default);
+             (position, additionalTimeInMs) = trustedPosition == null
+                 ? await GetPositionAndTime(screen2, waypoint, isPoint, observePickupPosition,
+                     recoveryAnchor: relocalizeNextFrame ? recoveryAnchor : default)
+                 : await ReadTrustedMovementAsync(trustedPosition, screen2, waypoint, isPoint, observePickupPosition);
+             if (trustedPosition != null)
+             {
+                 if (position == default) return; // 可选回点失败，不继续使用哨兵坐标。
+                 if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+                 {
+                     fastMode = false;
+                     double stopDistance = isPoint ? (teapotState.HurryOnLogo ? 4 : 6) : closeDistance ?? (retryDis > 6 ? 15 : 4);
+                     if (!flyDelay && Navigation.GetDistance(waypoint, position) >= stopDistance)
+                     {
+                         await WaitUntilRotatedTo(Navigation.GetTargetOrientation(waypoint, position), 5);
+                         await CheckMovementInterruptionAsync(isPoint);
+                         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                         await Delay(moveLoopDelayMs, ct);
+                         continue; // 转向后的旧截图不能继续用于视角/距离判定。
+                     }
+                 }
+                 flyDelay = false;
+                 if (additionalTimeInMs > 0)
+                 {
+                     // 恢复可能已换帧，绝不使用恢复前的 screen2 做后续赶路/视角判断。
+                     await Delay(moveLoopDelayMs, ct);
+                     continue;
+                 }
+             }
              relocalizeNextFrame = false;
-             if (additionalTimeInMs>0)
+             if (trustedPosition == null && additionalTimeInMs>0)
              {
                  if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
                  {
@@ -3827,7 +3726,7 @@ public partial class PathExecutor
             }
             else
             {
-                if (distance > 500 && num > 2)
+                if (trustedPosition == null && distance > 500 && num > 2)
                 {
                     // 检查是否为真实远距离（坐标稳定）还是误识别（坐标跳变）
                     var distToPrevCheck = prevNotTooFarPosition is not { X: 0, Y: 0 } && position is not { X: 0, Y: 0 }
@@ -4021,7 +3920,7 @@ public partial class PathExecutor
                 break;
             }
 
-            if (distance > 500)
+            if (trustedPosition == null && distance > 500)
             {
                 if (pathExecutorSuspend.CheckAndResetSuspendPoint() && HasNoPendingMovementRevival())
                 {
@@ -4258,8 +4157,9 @@ public partial class PathExecutor
                             Logger.LogWarning("疑似卡死，尝试随机脱离...");
                             //调用脱困代码，由TrapEscaper接管移动
                             await _trapEscaper.RotateAndMove();
-                            await _trapEscaper.MoveTo(waypoint);
-                            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                            await _trapEscaper.MoveTo(waypoint, trustedPosition);
+                            if (trustedPosition == null)
+                                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                             Logger.LogInformation("卡死脱离结束");
 
                             PathingConditionConfig.AutoEatCount = autoEatCount;
@@ -4494,8 +4394,10 @@ public partial class PathExecutor
     private async Task MoveCloseToCore(Action<Point2f>? observePickupPosition, WaypointForTrack waypoint,
         double closeDistance = 2.0, int? tailDelayMs = null, int maxSteps = 25, string? fastSyncId = null,
         WaypointForTrack? fastSyncWaypoint = null, bool escapeClimbOnReturn = false, bool guardJumpOnReturn = false,
-        PickupWaypointProgress? arrivalPickup = null)
+        PickupWaypointProgress? arrivalPickup = null, TrustedMiniMapPosition? trustedPosition = null)
     {
+        bool isRouteMovement = trustedPosition == null && ReturnPositionScope == null;
+        trustedPosition ??= ReturnPositionScope ?? GetRoutePositionScope(waypoint);
         Point2f position;
         int targetOrientation;
         bool fastReported = false;  // 抢报一次性短路 bool（fastsync-redesign-parameter-passing spec）
@@ -4545,14 +4447,24 @@ public partial class PathExecutor
             // hoeing-return-fightpoint-climb-detect-drop:
             // 仅回点路径（escapeClimbOnReturn==true）启用攀爬脱离；其它所有调用方默认 false 零感知。
             // 复用本帧 screen（无副作用纯查询），检测到攀爬即发一次 Drop，Delay(500) 冷却避免连发。
-            if (escapeClimbOnReturn && Bv.GetMotionStatus(screen) == MotionStatus.Climb)
+            bool escapedClimb = escapeClimbOnReturn && Bv.GetMotionStatus(screen) == MotionStatus.Climb;
+            if (escapedClimb)
             {
                 Logger.LogInformation("[联机] 回点检测到攀爬，发送 Drop 脱离");
                 InputHub.Foreground.SimulateAction(GIActions.Drop);
                 await Delay(500, ct);
             }
 
-            position = await GetPosition(screen, waypoint, observePickupPosition);
+            if (trustedPosition == null)
+                position = await GetPosition(screen, waypoint, observePickupPosition);
+            else
+            {
+                // 攀爬脱离后用新截图，不拿动作前的画面计算朝向。
+                using var fresh = escapedClimb ? CaptureToRectArea() : null;
+                (position, _) = await ReadTrustedMovementAsync(trustedPosition, fresh ?? screen, waypoint,
+                    isRouteMovement, observePickupPosition);
+                if (position == default) return;
+            }
             var distance = Navigation.GetDistance(waypoint, position);
 
             // 坐标跳变护栏（hoeing-kazuha-return-movecloseto-jump-guard spec，C2）：
@@ -4981,7 +4893,10 @@ public partial class PathExecutor
 
     private async Task<Point2f> GetPosition(ImageRegion imageRegion, WaypointForTrack waypoint, Action<Point2f>? observePickupPosition = null)
     {
-        return (await GetPositionAndTime(imageRegion, waypoint, observePickupPosition: observePickupPosition)).point;
+        var scope = ReturnPositionScope ?? GetRoutePositionScope(waypoint);
+        return scope == null
+            ? (await GetPositionAndTime(imageRegion, waypoint, observePickupPosition: observePickupPosition)).point
+            : (await ReadTrustedMovementAsync(scope, imageRegion, waypoint, ReturnPositionScope == null, observePickupPosition)).point;
     }
     //
     public bool GetPositionAndTimeSuspendFlag = false;

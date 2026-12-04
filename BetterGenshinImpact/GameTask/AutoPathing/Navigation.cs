@@ -2,6 +2,7 @@
 using BetterGenshinImpact.GameTask.Model.Area;
 using OpenCvSharp;
 using System;
+using System.Threading;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
@@ -45,6 +46,10 @@ public class Navigation
     {
         return _instance.GetPosition(imageRegion, mapName, mapMatchMethod);
     }
+
+    internal static Point2f GetTrustedPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
+        Point2f anchor, Func<Point2f, bool> isUsable, Action? beforeGlobal, bool allowGlobal, CancellationToken token)
+        => _instance.GetTrustedPosition(imageRegion, mapName, mapMatchMethod, anchor, isUsable, beforeGlobal, allowGlobal, token);
 
     internal static Point2f Relocalize(ImageRegion imageRegion, string mapName, string mapMatchMethod,
         Point2f anchor, Func<Point2f, bool> isUsable)

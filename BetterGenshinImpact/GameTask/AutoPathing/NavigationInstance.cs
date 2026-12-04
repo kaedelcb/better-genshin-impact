@@ -53,7 +53,7 @@ public class NavigationInstance
 
     // 全局匹配回退跳变保护阈值（图像坐标距离）：全局命中坐标距回退前锚点超此值 → 判误匹配。
     // <=0 视为关闭保护。UI 实时生效。
-    private static double GlobalMatchJumpGuardThreshold
+    internal static double GlobalMatchJumpGuardThreshold
         => ConfigService.Config?.MiniMapMatchTuningConfig?.GlobalMatchJumpGuardThreshold
            ?? MiniMapMatchTuningConfig.DefaultGlobalMatchJumpGuardThreshold;
     
@@ -201,8 +201,61 @@ public class NavigationInstance
         return default;
     }
 
+    // 联机移动专用：搜索种子不是实测位置；拒绝的候选、锁超时和异常都不写入导航缓存。
+    internal Point2f GetTrustedPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
+        Point2f anchor, Func<Point2f, bool> isUsable, Action? beforeGlobal, bool allowGlobal, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!Monitor.TryEnter(GetPositionLock, GetPositionLockTimeoutMs)) return default;
+        try
+        {
+            using var colorMat = new Mat(imageRegion.SrcMat, MapAssets.Get(imageRegion).MimiMapRect);
+            var captureTime = DateTime.UtcNow;
+            var map = MapManager.GetMap(mapName, mapMatchMethod);
+            var templateMap = map as SceneBaseMapByTemplateMatch;
+            SceneBaseMapByTemplateMatch.MatchResult templateResult = default;
+            Point2f Probe(Point2f seed)
+            {
+                token.ThrowIfCancellationRequested();
+                return templateMap != null
+                    ? templateMap.ProbeMiniMapPosition(colorMat, seed, out templateResult)
+                    : map.GetMiniMapPosition(colorMat, seed.X, seed.Y);
+            }
+
+            // 候选的局部/全局跳变都由调用方统一验证（包括较大真实位移的跨帧确认）。
+            var position = MatchRecoveryPosition(anchor, Probe, isUsable, 0, out var branch, () =>
+            {
+                token.ThrowIfCancellationRequested();
+                beforeGlobal?.Invoke();
+                return allowGlobal;
+            });
+            token.ThrowIfCancellationRequested();
+            if (position != default && captureTime > _captureTime)
+            {
+                if (templateMap != null) templateMap.PrevSuccessResult = templateResult;
+                (_prevX, _prevY) = (position.X, position.Y);
+                _captureTime = captureTime;
+                _consecutiveFailCount = 0;
+            }
+            MiniMapPositionDiagnostics.LogPosition("GetTrustedPosition", colorMat, anchor.X, anchor.Y, position, branch, 0);
+            WeakReferenceMessenger.Default.Send(new PropertyChangedMessage<object>(typeof(Navigation),
+                "SendCurrentPosition", new object(), position));
+            return position;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            TaskControl.Logger.LogDebug(ex, "[小地图诊断] 可信定位异常，本帧不使用历史坐标");
+            return default;
+        }
+        finally
+        {
+            Monitor.Exit(GetPositionLock);
+        }
+    }
+
     internal static Point2f MatchRecoveryPosition(Point2f anchor, Func<Point2f, Point2f> match,
-        Func<Point2f, bool> isUsable, double maxGlobalJump, out string branch)
+        Func<Point2f, bool> isUsable, double maxGlobalJump, out string branch, Func<bool>? beforeGlobal = null)
     {
         var position = match(anchor);
         if (position != default && isUsable(position))
@@ -211,6 +264,11 @@ public class NavigationInstance
             return position;
         }
 
+        if (beforeGlobal != null && !beforeGlobal())
+        {
+            branch = "重定位：先停止移动，下一张截图再全图匹配";
+            return default;
+        }
         position = match(new Point2f(-1, -1));
         if (position != default && isUsable(position) &&
             (maxGlobalJump <= 0 || position.DistanceTo(anchor) <= maxGlobalJump))

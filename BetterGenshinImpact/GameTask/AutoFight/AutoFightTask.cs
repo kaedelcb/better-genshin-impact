@@ -3616,16 +3616,8 @@ public class AutoFightTask : ISoloTask
             TaskControl.Logger.LogInformation("[联机][万叶] 持续回点后台任务已启动 (interval={Interval}ms, threshold={Threshold:F1})",
                 returnIntervalMs, returnDistanceThreshold);
 
-            // return-to-point-stale-prev-position-drift-fix (c) 回点首帧播种（循环启动一次，Q8）：
-            // 回点循环首轮 GetPosition 之前用战斗点坐标播种，避免战后被怪推开残留导致
-            // "距战斗点 381 > 4.0" 类异常大距离（BC2）。只在 while 之前播一次，循环体每轮不覆写
-            // （不压制局部匹配连续帧累积）。与 PathExecutor.cs:838-846 联机万叶分支时序/调用栈不同，无重复。
-            var __returnWp = FightWaypoint;
-            if (__returnWp is not null)
-            {
-                var __seed = KazuhaCollectPositionGuardDecisions.ComputeSeedAnchor(__returnWp.X, __returnWp.Y);
-                Navigation.SetPrevPosition((float)__seed.X, (float)__seed.Y);
-            }
+            TrustedMiniMapPosition? returnPosition = null;
+            WaypointForTrack? returnWaypoint = null;
 
             while (!token.IsCancellationRequested && !FightEndTotoly)
             {
@@ -3643,63 +3635,32 @@ public class AutoFightTask : ISoloTask
                 var elapsedSinceLastReturn = (DateTime.UtcNow - lastReturnAt).TotalMilliseconds;
                 if (elapsedSinceLastReturn < returnIntervalMs) continue;
 
+                var __hoeingCfg = TaskContext.Instance().Config.AutoHoeingConfig;
+                if (returnPosition == null || !ReferenceEquals(returnWaypoint, fightWaypoint))
+                {
+                    returnWaypoint = fightWaypoint;
+                    returnPosition = TrustedMiniMapPosition.ForReturn(fightWaypoint, __hoeingCfg.KazuhaReturnAbnormalCoordThreshold);
+                }
+                var scope = returnPosition;
+                // 沿用回点重识别配置，压平局部/全图嵌套恢复，避免一次测距长期阻塞战斗。
+                var retryCount = Math.Max(0, __hoeingCfg.KazuhaReturnReseedRetryCount) + Math.Max(0, __hoeingCfg.KazuhaReturnZeroCoordStableRetryCount);
                 Point2f currentPos;
                 try
                 {
-                    using var image = CaptureToRectArea();
-                    currentPos = Navigation.GetPosition(image, fightWaypoint.MapName, fightWaypoint.MapMatchMethod);
+                    currentPos = await scope.ReadWithRetryAsync(() => CaptureToRectArea(), retryCount, 10000, token);
                 }
+                catch (OperationCanceledException) { return; }
+                catch (BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception.NormalEndException) { return; }
                 catch (Exception ex)
                 {
-                    TaskControl.Logger.LogDebug(ex, "[联机][万叶] 持续回点位置识别失败，本轮跳过");
+                    TaskControl.Logger.LogDebug(ex, "[联机][万叶] 持续回点定位失败，本轮跳过");
                     continue;
                 }
-
-                if (currentPos is { X: 0, Y: 0 }) continue;
-
-                // hoeing-kazuha-return-abnormal-coord-reseed-moveto-fix 路径 A：
-                // 旧护栏命中只 continue、不重播种 → 漂移的陈旧锚点残留、帧帧误匹配无法恢复。
-                // 改为调用与路径 B 同一的 KazuhaReturnReseedGuard：异常时重播种(SetPrevPosition 战斗点)
-                // + 重识别重试（每次间隔 100ms），阈值/次数读 AutoHoeingConfig（替代硬编码 180）。
-                // 仍异常则放弃本轮 continue（已尝试重播种恢复）；可信则用修正坐标继续后续分流。
-                var __hoeingCfg = TaskContext.Instance().Config.AutoHoeingConfig;
-                var __guardResult = await KazuhaReturnReseedGuard.EvaluateAndReseedAsync(
-                    currentPos, fightWaypoint.X, fightWaypoint.Y,
-                    __hoeingCfg.KazuhaReturnAbnormalCoordThreshold,
-                    __hoeingCfg.KazuhaReturnReseedRetryCount,
-                    __hoeingCfg.KazuhaReturnZeroCoordStableRetryCount,
-                    reseedAnchor: () => Navigation.SetPrevPosition((float)fightWaypoint.X, (float)fightWaypoint.Y),
-                    reSample: () =>
-                    {
-                        using var img = CaptureToRectArea();
-                        return Navigation.GetPosition(img, fightWaypoint.MapName, fightWaypoint.MapMatchMethod);
-                    },
-                    // hoeing-kazuha-return-minimap-recognition-fail-getpositionstable-retry-fix：
-                    // (0,0) 识别失败时改走 GetPositionStable 全局匹配重试。
-                    reSampleStable: () =>
-                    {
-                        using var img = CaptureToRectArea();
-                        return Navigation.GetPositionStable(img, fightWaypoint.MapName, fightWaypoint.MapMatchMethod);
-                    },
-                    delay: t => Task.Delay(KazuhaReturnReseedGuard.ReseedReSampleDelayMs, t),
-                    // 画面稳定门控（本次修复）：重识别前先派蒙检测。CaptureToRectArea + Bv.IsInMainUi。
-                    isScreenStable: () =>
-                    {
-                        using var ra = CaptureToRectArea();
-                        return Bv.IsInMainUi(ra);
-                    },
-                    screenStablePollDelay: t => Task.Delay(KazuhaReturnReseedGuard.ScreenStablePollIntervalMs, t),
-                    log: m => TaskControl.Logger.LogInformation("[联机][万叶] 持续回点{Msg}", m),
-                    ct: token);
-
-                if (!__guardResult.ShouldMove)
+                if (currentPos == default)
                 {
-                    TaskControl.Logger.LogDebug(
-                        "[联机][万叶] 持续回点：重播种+重识别 {Retry} 次仍异常，本轮放弃",
-                        __guardResult.RetryUsed);
+                    TaskControl.Logger.LogDebug("[联机][万叶] 持续回点定位持续异常，本轮放弃");
                     continue;
                 }
-                currentPos = __guardResult.TrustedPos;
 
                 var realtimeDistance = Navigation.GetDistance(fightWaypoint, currentPos);
                 if (!AutoFightSeekDecisions.ShouldTriggerContinuousReturn(
@@ -3753,7 +3714,7 @@ public class AutoFightTask : ISoloTask
                         AutoFightTask.EnterReturnToFightPoint();
                         try
                         {
-                            var movePathExecutor = new PathExecutor(moveCts.Token);
+                            var movePathExecutor = new PathExecutor(moveCts.Token) { ReturnPositionScope = scope };
                             await movePathExecutor.MoveTo(fightWaypoint,
                                 isGetOut: false, task: null, nextWaypoint: null, nextDistance: null,
                                 retryDis: 4, isPoint: false, closeDistance: returnDistanceThreshold);
@@ -3774,6 +3735,7 @@ public class AutoFightTask : ISoloTask
                         AutoFightTask.EnterReturnToFightPoint();
                         try
                         {
+                            pathExecutor.ReturnPositionScope = scope;
                             await pathExecutor.MoveCloseTo(fightWaypoint, guardJumpOnReturn: true);
                         }
                         finally
@@ -3826,6 +3788,9 @@ public class AutoFightTask : ISoloTask
         const int distanceTolerance = 2;  // 触发 / 停止判定连续命中次数容差，过滤位置识别瞬时误差
         var lastReturnAt = DateTime.MinValue;
         int triggerHitCount = 0;  // 连续 distance > triggerDistance 命中次数
+        bool useTrustedPosition = PathingConditionConfig.MultiplayerFightTimeoutOverride.HasValue;
+        TrustedMiniMapPosition? returnPosition = null;
+        WaypointForTrack? returnWaypoint = null;
 
         try
         {
@@ -3838,7 +3803,7 @@ public class AutoFightTask : ISoloTask
             // 单机 / 联机未开万叶聚物的通用回点缺口——首轮测距前用战斗点坐标播种，避免沿用战后残留。
             // 只在 while 之前播一次，循环体每轮不覆写。
             var __returnWp = FightWaypoint;
-            if (__returnWp is not null)
+            if (!useTrustedPosition && __returnWp is not null)
             {
                 var __seed = KazuhaCollectPositionGuardDecisions.ComputeSeedAnchor(__returnWp.X, __returnWp.Y);
                 Navigation.SetPrevPosition((float)__seed.X, (float)__seed.Y);
@@ -3871,7 +3836,17 @@ public class AutoFightTask : ISoloTask
                 OpenCvSharp.Point2f currentPos;
                 try
                 {
-                    currentPos = Navigation.GetPosition(screen, fightWaypoint.MapName, fightWaypoint.MapMatchMethod);
+                    if (useTrustedPosition)
+                    {
+                        if (returnPosition == null || !ReferenceEquals(returnWaypoint, fightWaypoint))
+                        {
+                            returnWaypoint = fightWaypoint;
+                            returnPosition = TrustedMiniMapPosition.ForReturn(fightWaypoint,
+                                KazuhaCollectPositionGuardDecisions.RecognizedPositionGuardThreshold);
+                        }
+                        currentPos = returnPosition.Read(screen, token: token);
+                    }
+                    else currentPos = Navigation.GetPosition(screen, fightWaypoint.MapName, fightWaypoint.MapMatchMethod);
                 }
                 catch (Exception ex)
                 {
@@ -3998,7 +3973,7 @@ public class AutoFightTask : ISoloTask
                     try
                     {
                         // 每轮新建 PathExecutor，传入 linked CTS Token 以便 FightEndTotoly 时立即打断
-                        var movePathExecutor = new PathExecutor(moveCts.Token);
+                        var movePathExecutor = new PathExecutor(moveCts.Token) { ReturnPositionScope = returnPosition };
                         await movePathExecutor.MoveTo(fightWaypoint,
                             isGetOut: false, task: null, nextWaypoint: null, nextDistance: null,
                             retryDis: 4, isPoint: false, closeDistance: stopDistance);

@@ -26,6 +26,9 @@ public class ImageRegion : Region
 
     public Mat SrcMat { get; }
 
+    // 仅完整截图携带后端原始帧身份，供需要独立新帧确认的定位调用方使用。
+    internal long? CaptureFrameIdentity { get; set; }
+
     public Mat CacheGreyMat
     {
         get

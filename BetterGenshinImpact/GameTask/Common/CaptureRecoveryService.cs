@@ -100,7 +100,9 @@ public static class CaptureRecoveryService
     /// ≤ MaxRecoveryWait（30s）的等待循环，成功返回帧，超时抛 RetryException。
     /// 调用方：TaskControl.CaptureGameImage（第 1 次尝试失败后进入）。
     /// </summary>
-    public static Mat RecoverAndCapture(IGameCapture? gameCapture)
+    public static Mat RecoverAndCapture(IGameCapture? gameCapture) => RecoverAndCaptureFrame(gameCapture).Frame;
+
+    internal static GameCaptureFrame RecoverAndCaptureFrame(IGameCapture? gameCapture)
     {
         // 进入恢复等待循环：≤ MaxRecoveryWait（30s）
         // 决议见 spec capture-failure-suspend-signal / bugfix.md §5 D1-D6
@@ -172,7 +174,7 @@ public static class CaptureRecoveryService
                     Logger.LogWarning(
                         "[CaptureGameImage] 截图恢复，等待耗时 {Elapsed}ms",
                         (int)sw.Elapsed.TotalMilliseconds);
-                    return image.Frame;
+                    return image;
                 }
 
                 // D3：每 5s 打一条 Debug 进度，避免刷屏

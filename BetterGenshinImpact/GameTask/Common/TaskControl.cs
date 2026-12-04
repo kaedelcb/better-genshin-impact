@@ -622,12 +622,14 @@ public partial class TaskControl
         }
     }
 
-    public static Mat CaptureGameImage(IGameCapture? gameCapture)
+    public static Mat CaptureGameImage(IGameCapture? gameCapture) => CaptureGameFrame(gameCapture).Frame;
+
+    private static GameCaptureFrame CaptureGameFrame(IGameCapture? gameCapture)
     {
         ThrowIfTeleportStepInterrupted();
         // 第 1 次尝试（正常路径，零延迟、零日志、零副作用）
         var image = gameCapture?.Capture();
-        if (image != null) return image.Frame;
+        if (image != null) return image;
         if (RecoveryProbeToken.Value.CanBeCanceled)
         {
             RecoveryProbeToken.Value.ThrowIfCancellationRequested();
@@ -636,7 +638,7 @@ public partial class TaskControl
 
         // 截图失败恢复（30s 恢复窗 / 焦点驱动 / session 重建）整体在 CaptureRecoveryService
         // （新文件，决策+执行体+信号位同域单文件，PR 零冲突；见 G4.3）
-        return CaptureRecoveryService.RecoverAndCapture(gameCapture);
+        return CaptureRecoveryService.RecoverAndCaptureFrame(gameCapture);
     }
 
     public static Mat? CaptureGameImageNoRetry(IGameCapture? gameCapture)
@@ -652,8 +654,9 @@ public partial class TaskControl
     {
         var capture = TaskContext.Instance().Runtime?.Capture
                       ?? throw new InvalidOperationException("截图器未初始化!");
-        var image = CaptureGameImage(capture);
-        var content = new CaptureContent(image, 0, 0);
+        var frame = CaptureGameFrame(capture);
+        var content = new CaptureContent(frame.Frame, 0, 0);
+        content.CaptureRectArea.CaptureFrameIdentity = frame.FrameIdentity;
         return content.CaptureRectArea;
     }
 }

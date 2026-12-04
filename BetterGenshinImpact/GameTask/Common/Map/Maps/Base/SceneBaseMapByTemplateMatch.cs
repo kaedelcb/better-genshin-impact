@@ -111,7 +111,23 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
         }
     }
     
-    private Point2f UpdateResult(in MatchResult result, int rank)
+    // 受控定位先取候选，只有调用方确认后才提交楼层匹配缓存。
+    internal Point2f ProbeMiniMapPosition(Mat colorMiniMapMat, Point2f anchor, out MatchResult result)
+    {
+        result = new MatchResult();
+        var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat);
+        using (miniMap)
+        using (mask)
+        {
+            if (anchor.X <= 0 || anchor.Y <= 0)
+                GlobalMatch(miniMap, mask, ref result);
+            else
+                LocalMatch(miniMap, mask, ConvertImageCoordinatesToGenshinMapCoordinates(anchor)!.Value, ref result);
+            return UpdateResult(result, 2, commit: false);
+        }
+    }
+
+    private Point2f UpdateResult(in MatchResult result, int rank, bool commit = true)
     {
         if (!result.IsSuccess(rank))
         {
@@ -127,8 +143,8 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
             }
             return default;
         }
-        PrevSuccessResult = result;
-        return ConvertGenshinMapCoordinatesToImageCoordinates(PrevSuccessResult.MapPos);
+        if (commit) PrevSuccessResult = result;
+        return ConvertGenshinMapCoordinatesToImageCoordinates(result.MapPos);
     }
     
     [Conditional("DEBUG")]
