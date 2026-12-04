@@ -1,5 +1,6 @@
 using System.IO;
 using MultiplayerHoeingAssistant.Models;
+using MultiplayerHoeingAssistant.Services;
 
 namespace MultiplayerHoeingAssistant.ViewModels;
 
@@ -138,6 +139,87 @@ public partial class MainViewModel
                 throw new IOException("服务端返回了不同的清理批次");
             await confirm(repairId, batchId);
         }
+    }
+
+    private async Task ConfirmManualResetReceiptAsync(ManualResetCleanupReceipt receipt)
+    {
+        var resetClient = _signalRClient ?? throw new IOException("控制房间连接不可用");
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        void RequireResetAuthority()
+        {
+            if (!ReferenceEquals(resetClient, _signalRClient) || !resetClient.IsControlRoomReady
+                || !resetClient.SupportsCoordinatedStart || resetClient.ControlContext != receipt.ControlContext
+                || receipt.ControlContext != CurrentControlContext())
+                throw new IOException("控制房间身份或连接已变化，原批次清理尚未确认");
+        }
+        await ConfirmManualResetCleanupAsync(receipt.ResetId, receipt.BatchId, _config!.PlayerUid,
+            async (id, batchId) =>
+            {
+                RequireResetAuthority();
+                await resetClient.ConfirmCoordinatedResetCleanedAsync(id, batchId, budget.Token);
+                RequireResetAuthority();
+            },
+            async () =>
+            {
+                RequireResetAuthority();
+                var current = await resetClient.GetCurrentCoordinatedBatchAsync(budget.Token);
+                RequireResetAuthority();
+                if (current?.BatchId == receipt.BatchId && receipt.Generation > 0 && current.Generation != receipt.Generation)
+                    throw new IOException("服务端原批次代次不一致，未重新授权清理");
+                return current;
+            },
+            async (id, generation, batchId, uid) =>
+            {
+                RequireResetAuthority();
+                var repair = await resetClient.ResetCoordinatedBatchAsync(id, [uid], generation, batchId, budget.Token);
+                RequireResetAuthority();
+                return repair;
+            });
+    }
+
+    // Called only while the local reset gate is held, after physical and room
+    // cleanup are both confirmed. It cannot run a completion action.
+    private void CompleteLocalManualReset(OnlineHoeingBatch? batch, string? expectedBatchId)
+    {
+        lock (_batchGate) { if (!ReferenceEquals(_activeBatch, batch)) return; }
+        if (batch is not null)
+        {
+            batch.CleanupConfirmed = true;
+            RecordRoomOrchestrationPhase(batch, "cancelled", "人工重置已完成", settled: true);
+            batch.MarkSettled(waitForCallbacks: false);
+            _intentLifecycle.FinishCoordinatedBatch(batch.BatchId, "人工重置已完成");
+        }
+        lock (_batchGate)
+        {
+            if (!ReferenceEquals(_activeBatch, batch)) return;
+            if (batch is not null)
+            {
+                batch.PendingManualResetCleanup = null;
+                _settledHoeingBatchIds.Add(batch.BatchId);
+                _activeBatch = null;
+            }
+            _lastHoeingBatchId = expectedBatchId;
+            _lastHoeingStartPhase = "cancelled";
+            _lastHoeingStartMessage = "联机状态已重置，可重新开始";
+        }
+    }
+
+    private async Task RetryManualResetReceiptAsync(OnlineHoeingBatch batch, ManualResetCleanupReceipt receipt)
+    {
+        // Only send the old room receipt, never use the revoked batch authority
+        // or touch BGI/host gates. Serialize with new explicit resets.
+        if (!await _localResetGate.WaitAsync(0)) return;
+        try
+        {
+            lock (_batchGate)
+                if (!ReferenceEquals(_activeBatch, batch) || !ReferenceEquals(batch.PendingManualResetCleanup, receipt)
+                    || !batch.LocalExecutionReleased) return;
+            await ConfirmManualResetReceiptAsync(receipt);
+            CompleteLocalManualReset(batch, receipt.BatchId);
+            AddLog("[状态重置] 服务端原批次清理已补报确认，可以重新开始");
+        }
+        catch (Exception ex) { AddLog("[状态重置] 原批次复位清理仍待补报：" + ex.Message); }
+        finally { _localResetGate.Release(); }
     }
 
     // A retransmitted reset joins its original operation, including while it is still running.

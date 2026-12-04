@@ -558,6 +558,9 @@ public partial class MainViewModel
 
     private void RetryPendingCoordinatedCleanupAfterConnection()
     {
+        // A transport notification is independent of the task that originally
+        // established the long-lived connection. Cleanup binds the exact batch.
+        using var notificationAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();
         OnlineHoeingBatch? batch;
         lock (_batchGate) batch = _activeBatch;
         if (batch is null)

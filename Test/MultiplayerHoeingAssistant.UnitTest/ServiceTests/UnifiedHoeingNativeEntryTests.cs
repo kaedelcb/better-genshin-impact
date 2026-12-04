@@ -135,9 +135,16 @@ public sealed class UnifiedHoeingNativeEntryTests
             vm.RoomCode = "NATIVE-" + Guid.NewGuid().ToString("N")[..8];
             client = (SignalRClient)Call(vm, "CreateWiredSignalRClient")!;
             RecordProgress("connecting production client");
+            // Reproduce a long-lived connection established while a task-center
+            // drive is active. A later physical reset revokes exactly this scope.
+            TaskCenterDriveAuthority connectionAuthority;
+            using (vm.TaskCenterHost.EnterExecutionAuthorityScope())
             using (var connectionBudget = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+            {
+                connectionAuthority = TaskCenterDriveAuthority.Current!;
                 await (Task)Call(vm, "ConnectSignalRWithConfigAsync", client, connectionBudget.Token,
                     "隔离正式开始生产建连入口", false)!;
+            }
             RecordProgress("production client connected");
             Assert.True(client.SupportsCoordinatedStart);
             Assert.True(client.SupportsCompletionChoice);
@@ -345,6 +352,40 @@ public sealed class UnifiedHoeingNativeEntryTests
             Assert.True(orphan.CleanupConfirmed);
             Assert.True((await client.GetCurrentCoordinatedBatchAsync())!.CleanupComplete);
             Assert.Equal(1, physicalResets);
+            Assert.True(connectionAuthority.IsRevoked);
+            // Physical reset succeeded but the room receipt was lost. Recreate
+            // only that pending receipt, with the old generation already revoked.
+            var pendingResetReceipt = await client.ResetCoordinatedBatchAsync("native-lost-receipt", [uid],
+                expectedGeneration: fourth.Generation, expectedBatchId: fourth.BatchId);
+            var pending = new OnlineHoeingBatch(fourth, uid, new TaskConflictPolicySettings { Policy = TaskConflictPolicy.Stop });
+            pending.FreezeControlContext(client.ControlContext);
+            pending.DriveAuthority = connectionAuthority;
+            pending.RunTask = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+            pending.ConfirmManualResetExecutionReleased();
+            pending.PendingManualResetCleanup = new(pendingResetReceipt.ResetId, fourth.BatchId, fourth.Generation, client.ControlContext);
+            Set(vm, "_activeBatch", pending);
+            Set(vm, "_signalRClient", null!);
+            try
+            {
+                await (Task)Call(vm, "RetryFinishedCoordinatedCleanupAsync")!;
+                Assert.Same(pending, Active(vm));
+                Assert.NotNull(pending.PendingManualResetCleanup);
+            }
+            finally { Set(vm, "_signalRClient", client); }
+            await (Task)Call(vm, "RetryFinishedCoordinatedCleanupAsync")!;
+            Assert.Null(Active(vm));
+            Assert.False(pending.IsAlive);
+            Assert.True((await client.GetCurrentCoordinatedBatchAsync())!.CleanupComplete);
+            Assert.Equal(1, physicalResets);
+            Assert.Equal(4, script.StartCount);
+
+            // Simulate the old cleaned RPC completing only on the server. The
+            // newly admitted batch must wait for local receipt reconciliation.
+            var oldAck = new OnlineHoeingBatch(fourth, uid, new TaskConflictPolicySettings { Policy = TaskConflictPolicy.Stop });
+            oldAck.FreezeControlContext(client.ControlContext);
+            oldAck.LocalCleanupConfirmed = true;
+            oldAck.RunTask = Task.CompletedTask;
+            Set(vm, "_activeBatch", oldAck);
             var fifth = await BeginAsync(client, uid);
             await WaitAsync(() => script.StartCount == 5 && Active(vm)?.BatchId == fifth.BatchId,
                 () => Diagnostics(vm, pipe, server));
@@ -358,7 +399,41 @@ public sealed class UnifiedHoeingNativeEntryTests
             await WaitAsync(() => Active(vm) == null, () => Diagnostics(vm, pipe, server));
             Assert.True((await client.GetCurrentCoordinatedBatchAsync())!.CleanupComplete);
             Assert.Equal(5, script.StartCount);
-            RecordProgress("all five batch assertions passed");
+
+            // Inject a no-send admission failure after the server accepted it.
+            // The production retry must keep the failure visible even if its
+            // first room report is lost, then abort/clean exactly this batch.
+            Set(vm, "_resetRoomRefreshRunning", 1);
+            try
+            {
+                var rejectedStart = await BeginAsync(client, uid);
+                var rejected = new OnlineHoeingBatch(rejectedStart, uid, new TaskConflictPolicySettings { Policy = TaskConflictPolicy.Stop });
+                rejected.FreezeControlContext(client.ControlContext);
+                rejected.RejectedBeforeExecution = true;
+                rejected.LocalCleanupConfirmed = true;
+                rejected.CleanupConfirmed = true;
+                rejected.Outcome = "failed";
+                rejected.FailureReason = "isolated preparation failure";
+                rejected.RunTask = Task.CompletedTask;
+                Set(vm, "_activeBatch", rejected);
+                Set(vm, "_signalRClient", null!);
+                try
+                {
+                    await (Task)Call(vm, "RetryFinishedCoordinatedCleanupAsync")!;
+                    Assert.Equal("failed", rejected.Phase);
+                    Assert.Contains("未发送任务", rejected.Message);
+                    Assert.False(vm.HasLocalCoordinatedExecutionResponsibility);
+                }
+                finally { Set(vm, "_signalRClient", client); }
+                await (Task)Call(vm, "RetryFinishedCoordinatedCleanupAsync")!;
+                Assert.Null(Active(vm));
+                Assert.True((await client.GetCurrentCoordinatedBatchAsync())!.CleanupComplete);
+                Assert.Equal(5, script.StartCount);
+                Assert.Contains("未发送任务", (string)typeof(MainViewModel)
+                    .GetField("_lastHoeingStartMessage", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!);
+            }
+            finally { Set(vm, "_resetRoomRefreshRunning", 0); }
+            RecordProgress("all batch and receipt recovery assertions passed");
         }
         catch (Exception error)
         {

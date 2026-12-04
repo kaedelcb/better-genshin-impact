@@ -1015,7 +1015,10 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                         _item.JobId = retained.TaskHandle;
                         if (retained.Status is "completed" or "failed" or "queueCancelled"
                             && retained.ExecutionExitConfirmed)
-                        { _item.State = BatchItemState.TerminalConfirmed; return true; }
+                        {
+                            ConfirmCleanupTerminal(exactIdentity: true);
+                            return true;
+                        }
                         if (!batch.ExplicitStopRequested) return false;
                         if (!_cancelSent) { await io.CancelOwned(_item.JobId, ct); _cancelSent = true; }
                         await Task.Delay(io.PollInterval, ct);
@@ -1033,9 +1036,17 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             AttachOriginalJob(jobs);
             if (_item.JobId == null) return false; // 查无作业不是未发送；不能释放本批责任。
             var terminal = await io.ReadTerminal(_item.JobId, ct);
+            var exactIdentity = terminal?.TaskHandle is { } handle && SameJob(handle, _item.JobId)
+                && terminal.IdempotencyKey == _item.RequestKey && SameEpoch(_epoch, terminal.Epoch);
             if (terminal?.Status is "completed" or "failed" or "queueCancelled"
-                && (!ContinueByState || terminal.ExecutionExitConfirmed))
-            { _item.State = BatchItemState.TerminalConfirmed; return true; }
+                && (!ContinueByState || terminal.ExecutionExitConfirmed)
+                // Passive peer-abort cleanup must prove this exact submission, not
+                // just a coincidentally terminal handle after a reconnect.
+                && (!ContinueByState || batch.ExplicitStopRequested || exactIdentity))
+            {
+                ConfirmCleanupTerminal(exactIdentity);
+                return true;
+            }
             if (jobs!.Jobs.All(j => j.JobId != _item.JobId || j.IdempotencyKey != _item.RequestKey)) return false;
             if (ContinueByState && !batch.ExplicitStopRequested) return false;
             if (!_cancelSent) { await io.CancelOwned(_item.JobId, ct); _cancelSent = true; }
@@ -1044,17 +1055,48 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
         return false;
     }
 
+    private void ConfirmCleanupTerminal(bool exactIdentity)
+    {
+        _item!.State = BatchItemState.TerminalConfirmed;
+        if (ContinueByState && exactIdentity && io.Acknowledge is not null && _epoch is { } epoch)
+            _pendingAcknowledgements[_item.RequestKey] = (_item.JobId!, epoch);
+    }
+
+    private async Task<bool> ConfirmCleanupAcknowledgementsAsync(CancellationToken ct)
+    {
+        if (_pendingAcknowledgements.Count == 0 || io.Acknowledge is null) return true;
+        try
+        {
+            // Retire a retained result only after saving the exact terminal fact.
+            SaveProgress();
+            await RetryAcknowledgementsAsync(ct);
+        }
+        catch (Exception ex) { io.Log("[全队批次] 原任务终态确认待补：" + ex.Message); }
+        return _pendingAcknowledgements.Count == 0;
+    }
+
     private bool OriginalProcessExited() => _epoch is not null && io.OriginalProcessAlive?.Invoke(_epoch) == false;
 
     private async Task CleanupAsync(CancellationToken ct = default)
     {
-        if (batch.LocalExecutionReleased || _physicalCleanupConfirmed)
+        if (batch.LocalExecutionReleased)
         {
             batch.CleanupConfirmed = true;
             return; // This loop no longer owns BGI; delayed team failures cannot reclaim a successor.
         }
+        if (_physicalCleanupConfirmed)
+        {
+            // The ticket was already released; retry only the original result ACK.
+            using var ackBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            ackBudget.CancelAfter(io.CleanupTimeout);
+            batch.CleanupConfirmed = await ConfirmCleanupAcknowledgementsAsync(ackBudget.Token);
+            return;
+        }
+        // A peer abort is not a local Stop: keep completion actions with their own
+        // worker, but continue to observe a submitted job until its exact exit is
+        // confirmed. SettleOwnedJobAsync already forbids cancelling it in this case.
         if (ContinueByState && !batch.ExplicitStopRequested && !OriginalProcessExited()
-            && (_item?.State == BatchItemState.Submitted || batch.LocalCompletionReady))
+            && batch.LocalCompletionReady)
         {
             io.Status("reconciling", "原任务或完成动作仍待确认，保留请求与恢复现场，不自动取消");
             return;
@@ -1092,7 +1134,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             catch (Exception ex) { io.Log("[全队批次] 本批票据释放未确认: " + ex.Message); }
         }
         _physicalCleanupConfirmed = stagesDone && jobDone && ticketDone;
-        batch.CleanupConfirmed = _physicalCleanupConfirmed;
+        batch.CleanupConfirmed = _physicalCleanupConfirmed && await ConfirmCleanupAcknowledgementsAsync(cleanup.Token);
         io.Status(batch.CleanupConfirmed ? "aborted" : "cleanupPending",
             batch.CleanupConfirmed ? "本批已中止并清理" : "本批清理尚未确认，保留执行责任");
         // cleaned ACK 由外层在策略及整个调用栈收口后发送，本循环不抢先宣称已清理。

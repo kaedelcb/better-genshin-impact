@@ -31,9 +31,21 @@ public sealed class UnifiedHoeingBatchLoopTests
         internal Task? PreparationWait;
         internal Task? TakeoverWait;
         internal bool StateContinuation;
+        internal bool ResolveRetained, AcceptAck;
+        internal int AckCount;
         internal bool UncooperativePreparation;
         internal bool DeferStopForGameRecovery;
         internal int RetryStopCount;
+
+        internal void FinishSubmittedJob(bool exited, bool exactIdentity = true)
+        {
+            var job = _terminals.Keys.Single();
+            _terminals[job] = new BgiTaskQueueStatus
+            {
+                Status = "completed", TaskHandle = job, ExecutionExitConfirmed = exited,
+                IdempotencyKey = exactIdentity ? _jobs[job].IdempotencyKey : "another-request", Epoch = Epoch,
+            };
+        }
 
         internal void FinishGameRecovery(bool ready)
         {
@@ -113,6 +125,15 @@ public sealed class UnifiedHoeingBatchLoopTests
                 lock (_gate) return Task.FromResult<BgiJobListSnapshot?>(new() { Epoch = Epoch, Jobs = _jobs.Values.ToList() });
             },
             ReadTerminal = (id, ct) => Task.FromResult(_terminals.GetValueOrDefault(id)),
+            ResolveOriginal = !ResolveRetained ? null : (key, ct) =>
+                Task.FromResult(_terminals.Values.SingleOrDefault(t => t.IdempotencyKey == key)),
+            Acknowledge = !ResolveRetained ? null : (key, jobId, epoch, ct) =>
+            {
+                Assert.True(CoordinatedBatchLoop.SameEpoch(Epoch, epoch));
+                Assert.Equal(_jobs[jobId].IdempotencyKey, key);
+                AckCount++;
+                return Task.FromResult(AcceptAck);
+            },
             Submit = (item, epoch, ct) =>
             {
                 ct.ThrowIfCancellationRequested();
@@ -124,7 +145,8 @@ public sealed class UnifiedHoeingBatchLoopTests
                 if (LoseUnacceptedReply) throw new IOException("未确认是否受理");
                 var id = Guid.NewGuid().ToString("N");
                 _jobs[id] = new BgiJobInfo { JobId = id, IdempotencyKey = item.RequestKey };
-                _terminals[id] = new BgiTaskQueueStatus { Status = KeepRunning ? "running" : "completed" };
+                _terminals[id] = new BgiTaskQueueStatus { Status = KeepRunning ? "running" : "completed",
+                    TaskHandle = id, IdempotencyKey = item.RequestKey, Epoch = epoch };
                 AfterSubmit?.Invoke(this);
                 if (LoseAcceptedReply) throw new IOException("受理回执丢失");
                 return Task.FromResult(new BgiTaskSubmitResult { Success = true, Status = "queued", TaskHandle = id });
@@ -231,6 +253,54 @@ public sealed class UnifiedHoeingBatchLoopTests
         s.Batch.ConfirmManualResetExecutionReleased();
         Assert.True(await s.Batch.ReconcileControlCleanup!(CancellationToken.None));
         Assert.Equal(0, s.ReleaseCount); // Late callbacks cannot release a successor's ticket.
+        Assert.Single(s.Sent);
+    }
+
+    [Fact]
+    public async Task PeerAbortContinuesObservingOriginalSubmissionWithoutCancellingIt()
+    {
+        var s = new Scenario(true) { StateContinuation = true, KeepRunning = true };
+        s.AfterSubmit = current => current.Server.Abort("participant_cancelled:peer");
+        Assert.False(await s.Run());
+        Assert.False(s.Batch.CleanupConfirmed);
+        Assert.Equal(0, s.ReleaseCount);
+        Assert.Equal(0, s.CancelCount);
+
+        // Neither a terminal label without confirmed exit nor another request's
+        // terminal result may release this endpoint's original responsibility.
+        s.FinishSubmittedJob(exited: false);
+        Assert.False(await s.Batch.ReconcileControlCleanup!(CancellationToken.None));
+        s.FinishSubmittedJob(exited: true, exactIdentity: false);
+        Assert.False(await s.Batch.ReconcileControlCleanup!(CancellationToken.None));
+        Assert.Equal(0, s.ReleaseCount);
+        Assert.Equal(0, s.CancelCount);
+
+        s.FinishSubmittedJob(exited: true);
+        Assert.True(await s.Batch.ReconcileControlCleanup!(CancellationToken.None));
+        Assert.True(s.Batch.CleanupConfirmed);
+        Assert.Equal(1, s.ReleaseCount);
+        Assert.Equal(0, s.CancelCount);
+        Assert.Single(s.Sent);
+        Assert.True(await s.Batch.ReconcileControlCleanup!(CancellationToken.None));
+        Assert.Equal(1, s.ReleaseCount);
+    }
+
+    [Fact]
+    public async Task PeerAbortRetriesOriginalRetainedResultAckWithoutReleasingTicketTwice()
+    {
+        var s = new Scenario(true) { StateContinuation = true, KeepRunning = true, ResolveRetained = true };
+        s.AfterSubmit = current => current.Server.Abort("participant_cancelled:peer");
+        Assert.False(await s.Run());
+        Assert.False(s.Batch.CleanupConfirmed);
+        s.FinishSubmittedJob(exited: true);
+        Assert.False(await s.Batch.ReconcileControlCleanup!(CancellationToken.None));
+        Assert.Equal(1, s.ReleaseCount);
+        Assert.Equal(1, s.AckCount);
+        s.AcceptAck = true;
+        Assert.True(await s.Batch.ReconcileControlCleanup!(CancellationToken.None));
+        Assert.Equal(2, s.AckCount);
+        Assert.Equal(1, s.ReleaseCount);
+        Assert.Equal(0, s.CancelCount);
         Assert.Single(s.Sent);
     }
 

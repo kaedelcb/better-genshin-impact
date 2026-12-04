@@ -86,7 +86,7 @@ public sealed class HighestPriorityStopTests
             Assert.Equal(0, pipe.CountOf("ext.task.start"));
             // The production broadcast entry still stops self when no server is connected.
             await (Task)typeof(MainViewModel).GetMethod("ExecuteUserStopAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(vm, [null, true])!;
+                .Invoke(vm, [null, true, false])!;
             Assert.Equal(2, stopCount);
             Assert.Equal(2, automationStops);
         }

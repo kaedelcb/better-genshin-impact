@@ -6,6 +6,7 @@ internal sealed record HoeingPolicyExecution(string JobId, BgiEpoch Epoch, bool 
     CommandExecutor.ExecutionIdentity? NativeRoot = null, string? WorkflowRunId = null);
 internal sealed record LocalTaskFailureReport(int Index, int Attempt, string JobId, string RequestKey,
     BgiEpoch Epoch, string Reason);
+internal sealed record ManualResetCleanupReceipt(string ResetId, string BatchId, int Generation, string ControlContext);
 
 /// <summary>
 /// [P1b] AllReady 批次句柄：收编原 OnAllReadyConfirmedInternal 的 fire-and-forget Task.Run 批次，
@@ -275,7 +276,7 @@ public sealed class OnlineHoeingBatch
             IncomingRoomOrchestrationIntentId = IncomingRoomOrchestrationIntentId,
             RecoveryStopSignalName = RecoveryStopSignal?.Name ?? _savedStopSignalName, ProcessRecoveryPreviousEpoch = ProcessRecoveryPreviousEpoch,
             SuspendReceipt = _suspendedRawData, ConfigRevisions = new(_configRevisions),
-            Prepared = Prepared, TakenOver = TakenOver, Stopped = ExplicitStopRequested,
+            Prepared = Prepared, TakenOver = TakenOver, Stopped = ExplicitStopRequested || RejectedBeforeExecution,
             Settled = Volatile.Read(ref _settled) != 0, LocalSucceeded = LocalCompletionReady,
             LocalTasksFailed = LocalTasksFailed, CoordinatedSucceeded = CoordinatedSucceeded,
             LocalReleased = LocalExecutionReleased, PolicyStartAttempted = _policyStartAttempted,
@@ -909,6 +910,13 @@ public sealed class OnlineHoeingBatch
     public string? TakeoverTicket { get; set; }
     public bool CleanupConfirmed { get; set; }
     public bool LocalCleanupConfirmed { get; set; }
+    // Process-local authority of this exact batch, never the authority of a
+    // reconnect/heartbeat callback or a successor after manual reset.
+    internal TaskCenterDriveAuthority? DriveAuthority { get; set; }
+    internal bool RejectedBeforeExecution { get; set; }
+    // The BGI/host reset is already confirmed. Only this room receipt remains;
+    // it does not carry any authority to run tasks or reopen a successor gate.
+    internal ManualResetCleanupReceipt? PendingManualResetCleanup { get; set; }
     internal Func<CancellationToken, Task<bool>>? ReconcileControlCleanup { get; set; }
     public bool Prepared { get; set; }
     public bool TakenOver { get; set; }

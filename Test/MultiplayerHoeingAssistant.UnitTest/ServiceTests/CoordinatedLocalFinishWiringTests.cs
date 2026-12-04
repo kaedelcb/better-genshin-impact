@@ -60,6 +60,98 @@ public sealed class CoordinatedLocalFinishWiringTests
     }
 
     [Fact]
+    public async Task RevokedAdmissionBeforePreparationDoesNotLeaveLocalExecutionOccupied()
+    {
+        var batch = Batch();
+        var vm = Vm(batch);
+        var old = new TaskCenterDriveAuthority();
+        old.Revoke();
+        try
+        {
+            using (old.Enter())
+            {
+                batch.RunTask = (Task)typeof(MainViewModel).GetMethod("RunAcceptedHoeingBatchAsync",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, [batch])!;
+                await batch.RunTask;
+                Assert.Throws<RunRecordConflictException>(TaskCenterDriveAuthority.VerifyCurrent);
+            }
+            Assert.True(batch.RejectedBeforeExecution);
+            Assert.True(batch.LocalCleanupConfirmed);
+            Assert.False(vm.HasLocalCoordinatedExecutionResponsibility);
+            Assert.False(batch.Prepared);
+            Assert.False(batch.TakenOver);
+            Assert.Null(batch.TakeoverTicket);
+            Assert.Equal("failed", batch.Outcome);
+        }
+        finally { batch.MarkSettled(); await vm.TaskCenterHost.ShutdownAsync(); }
+    }
+
+    [Fact]
+    public async Task CleanupCannotBorrowCurrentAuthorityAfterItsOwnGenerationWasRevoked()
+    {
+        var batch = Batch();
+        var vm = Vm(batch);
+        var old = new TaskCenterDriveAuthority();
+        batch.DriveAuthority = old;
+        batch.RunTask = Task.CompletedTask;
+        var calls = 0;
+        batch.ReconcileControlCleanup = _ => { calls++; return Task.FromResult(true); };
+        old.Revoke();
+        var current = new TaskCenterDriveAuthority();
+        using (current.Enter())
+            await (Task)typeof(MainViewModel).GetMethod("RetryCoordinatedCleanupAsync",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, [batch])!;
+        Assert.Equal(0, calls);
+        Assert.False(batch.LocalCleanupConfirmed);
+        Assert.True(vm.HasLocalCoordinatedExecutionResponsibility);
+        batch.MarkSettled();
+    }
+
+    [Fact]
+    public async Task RetiredBatchCannotAcquireTheSuccessorAuthorityOrPrepareAgain()
+    {
+        var old = Batch();
+        var successor = Batch();
+        var vm = Vm(successor);
+        old.MarkSettled();
+        var persisted = 0;
+        old.PersistRecovery = () => persisted++;
+        try
+        {
+            await (Task)typeof(MainViewModel).GetMethod("RunAcceptedHoeingBatchAsync",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, [old])!;
+            Assert.Equal(0, persisted);
+            Assert.Null(old.DriveAuthority);
+            Assert.False(old.Prepared);
+            Assert.True(successor.IsAlive);
+            Assert.False(successor.IsCancellationRequested);
+        }
+        finally { successor.MarkSettled(); await vm.TaskCenterHost.ShutdownAsync(); }
+    }
+
+    [Fact]
+    public async Task EarlierBindingFailureCannotOverrideUnconfirmedCurrentSubmission()
+    {
+        var template = Batch();
+        var start = template.Start! with
+        {
+            Bindings = new Dictionary<string, IReadOnlyList<CoordinatedHoeingBinding>>
+            { ["self"] = [new("first", "group"), new("second", "group")], ["peer"] = [new("first", "group"), new("second", "group")] }
+        };
+        var batch = new OnlineHoeingBatch(start, "self", new());
+        var executor = new CommandExecutor(null!, "unused");
+        var vm = Vm(batch, executor);
+        batch.RecordLocalTasksFailure(Epoch(), "first binding failed", 0, 0, Guid.NewGuid().ToString("N"), "first-key");
+        batch.RunTask = Task.CompletedTask;
+        batch.ReconcileControlCleanup = _ => Task.FromResult(false);
+        batch.PolicyTicketReleased = true;
+        Assert.False(await Reconcile(vm, batch));
+        Assert.False(batch.LocalCleanupConfirmed);
+        Assert.True(vm.HasLocalCoordinatedExecutionResponsibility);
+        batch.MarkSettled();
+    }
+
+    [Fact]
     public async Task DisconnectedAuthorityIsNotProofThatTheOldBatchNoLongerExists()
     {
         var batch = Batch();

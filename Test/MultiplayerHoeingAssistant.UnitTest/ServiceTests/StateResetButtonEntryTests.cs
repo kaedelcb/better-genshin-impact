@@ -140,6 +140,9 @@ public sealed class StateResetButtonEntryTests
             Assert.Same(self, resetButton.CommandParameter);
             heldOldSend = await Field<TaskCenterOnlineSendGate>(vm.TaskCenterHost, "_onlineSendGate")
                 .EnterAsync(CancellationToken.None);
+            TaskCenterDriveAuthority oldAuthority;
+            using (vm.TaskCenterHost.EnterExecutionAuthorityScope())
+                oldAuthority = TaskCenterDriveAuthority.Current!;
 
             confirmTimer = new DispatcherTimer(DispatcherPriority.Background)
             { Interval = TimeSpan.FromMilliseconds(30) };
@@ -244,7 +247,16 @@ public sealed class StateResetButtonEntryTests
             // Like the first reset, seed an old physical identity: the pipe double itself
             // does not create a new OS process when its reset override is called.
             executor.SeedTakeoverStateForTest("lagging-ticket", new BgiEpoch { ProcessId = 20, StartTicksUtc = 200 });
-            var repaired = await (Task<CommandResult>)resetMethod.Invoke(vm, ["authorized-new-reset", "server-newer-batch", 23])!;
+            Assert.True(oldAuthority.IsRevoked);
+            CommandResult repaired;
+            // Simulate a later independent command dispatched by a callback
+            // that still carries the generation from before the first reset.
+            using (oldAuthority.Enter())
+            {
+                repaired = await (Task<CommandResult>)resetMethod.Invoke(vm, ["authorized-new-reset", "server-newer-batch", 23])!;
+                Assert.Same(oldAuthority, TaskCenterDriveAuthority.Current);
+                Assert.Throws<RunRecordConflictException>(TaskCenterDriveAuthority.VerifyCurrent);
+            }
             Assert.True(repaired.Status == "success", repaired.ErrorCode + ": " + repaired.Message);
             Assert.Equal(2, physicalResets);
             Assert.False(newBatch.IsAlive);

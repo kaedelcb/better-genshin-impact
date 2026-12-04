@@ -844,8 +844,14 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// SignalR 只是采集结果的上报出口之一（ReportStatusCoreAsync 末尾 null 守卫跳过）。</summary>
     private void EnsureStatusTimerStarted()
     {
-        _statusTimer ??= new Timer(async _ => await ReportStatusAsync(), null,
-            TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+        _statusTimer ??= new Timer(async _ =>
+        {
+            // Periodic reconciliation observes the existing batch only. It never
+            // starts BGI or resends an old business task.
+            using var maintenance = TaskCenterDriveAuthority.EnterHostMaintenance();
+            ObserveOnlineTask(RetryFinishedCoordinatedCleanupAsync(), "本机旧批次清理巡检");
+            await ReportStatusAsync();
+        }, null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
     }
 
     private async Task ReportStatusAsync()
@@ -1552,7 +1558,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         }
         OnlineHoeingBatch? previous;
         lock (_batchGate) previous = _activeBatch;
-        if (mode == "scheduled" && previous is { IsAlive: true, RunTask.IsCompleted: true })
+        if (previous is { IsAlive: true, RunTask.IsCompleted: true } && _coordinatedCleanupAckGate.CurrentCount > 0)
             await RetryCoordinatedCleanupAsync(previous);
         bool activeHoeing;
         lock (_batchGate) activeHoeing = _activeBatch?.IsAlive == true;
@@ -3276,6 +3282,9 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// </summary>
     private async Task<CommandResult> ResetLocalExecutionStateCoreAsync(string? resetId, string? expectedBatchId, int expectedGeneration)
     {
+        // This is an explicit reset request, not a continuation of the driver it
+        // is about to revoke. The room/generation fence below still applies.
+        using var requestAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();
         if (!await _localResetGate.WaitAsync(0))
             return new CommandResult { Status = "failed", ErrorCode = "reset_in_progress", Message = "本机已有一轮状态重置正在执行" };
         Interlocked.Increment(ref _ordinaryStopInProgress);
@@ -3289,6 +3298,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 return unavailable;
             }
 
+            var resetContext = CurrentControlContext();
             OnlineHoeingBatch? batchToWait;
             lock (_batchGate)
             {
@@ -3338,39 +3348,11 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (result.Status == "success" && !string.IsNullOrWhiteSpace(resetId)
                 && !string.IsNullOrWhiteSpace(expectedBatchId) && !IsStandaloneMode)
             {
+                var receipt = new ManualResetCleanupReceipt(resetId, expectedBatchId, expectedGeneration, resetContext);
+                if (batchToWait is not null) batchToWait.PendingManualResetCleanup = receipt;
                 try
                 {
-                    var resetClient = _signalRClient ?? throw new IOException("控制房间连接不可用");
-                    var resetContext = resetClient.ControlContext;
-                    void RequireResetAuthority()
-                    {
-                        if (!ReferenceEquals(resetClient, _signalRClient) || !resetClient.IsConnected
-                            || !resetClient.SupportsCoordinatedStart || resetClient.ControlContext != resetContext
-                            || resetContext != CurrentControlContext())
-                            throw new IOException("控制房间身份或连接已变化，原批次清理尚未确认");
-                    }
-                    await ConfirmManualResetCleanupAsync(resetId, expectedBatchId, _config.PlayerUid,
-                        async (id, batchId) =>
-                        {
-                            RequireResetAuthority();
-                            await resetClient.ConfirmCoordinatedResetCleanedAsync(id, batchId);
-                            RequireResetAuthority();
-                        },
-                        async () =>
-                        {
-                            RequireResetAuthority();
-                            var current = await resetClient.GetCurrentCoordinatedBatchAsync();
-                            RequireResetAuthority();
-                            return current;
-                        },
-                        async (id, generation, batchId, uid) =>
-                        {
-                            RequireResetAuthority();
-                            var repair = await resetClient.ResetCoordinatedBatchAsync(
-                                id, [uid], expectedGeneration: generation, expectedBatchId: batchId);
-                            RequireResetAuthority();
-                            return repair;
-                        });
+                    await ConfirmManualResetReceiptAsync(receipt);
                 }
                 catch (Exception ex)
                 {
@@ -3379,23 +3361,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
             if (result.Status == "success")
-            {
-                if (batchToWait != null)
-                {
-                    batchToWait.CleanupConfirmed = true;
-                    RecordRoomOrchestrationPhase(batchToWait, "cancelled", "人工重置已完成", settled: true);
-                    batchToWait.MarkSettled(waitForCallbacks: false);
-                    _intentLifecycle.FinishCoordinatedBatch(batchToWait.BatchId, "人工重置已完成");
-                    lock (_batchGate)
-                    {
-                        _settledHoeingBatchIds.Add(batchToWait.BatchId);
-                        if (ReferenceEquals(_activeBatch, batchToWait)) _activeBatch = null;
-                    }
-                }
-                _lastHoeingBatchId = expectedBatchId;
-                _lastHoeingStartPhase = "cancelled";
-                _lastHoeingStartMessage = "联机状态已重置，可重新开始";
-            }
+                CompleteLocalManualReset(batchToWait, expectedBatchId);
             AddLog(result.Status == "success"
                 ? $"[状态重置] 本机执行状态已收口：{result.Message}"
                 : $"[状态重置] 本机执行状态未完全收口：{result.Message}");
@@ -5220,12 +5186,17 @@ public partial class MainViewModel : INotifyPropertyChanged
         client.OnHoeingBatchState += state =>
         {
             if (ReferenceEquals(_signalRClient, client) && client.IsControlRoomReady
-                && client.ControlContext == CurrentControlContext()) OnCoordinatedBatchState(state);
+                && client.ControlContext == CurrentControlContext())
+            {
+                using var notificationAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();
+                OnCoordinatedBatchState(state);
+            }
         };
         client.OnCoordinatedAuthorityReady += () =>
         {
             if (!ReferenceEquals(_signalRClient, client) || !client.IsControlRoomReady
                 || client.ControlContext != CurrentControlContext()) return;
+            using var notificationAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();
             OnlineHoeingBatch? pending;
             lock (_batchGate) pending = _activeBatch;
             if (pending is not null && (pending.LocalExecutionReleased || pending.RunTask?.IsCompleted == true))
@@ -5280,6 +5251,9 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (roomEffect is null && cmd.Cmd != "stop") return;
             if (!ReferenceEquals(client, _signalRClient) || cmd.RoomCode != RoomCode
                 || cmd.ExpiresAtUtc is { } expires && expires <= DateTimeOffset.UtcNow) return;
+            // Network requests are independent of the driver which established
+            // the connection. Identity/expiry checks above are still required.
+            using var requestAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();
             if (cmd.Cmd == RemoteCenterProtocol.ReplyCommand)
             {
                 CompleteRemoteCenterReply(cmd);
@@ -6312,7 +6286,11 @@ public partial class MainViewModel : INotifyPropertyChanged
                     TaskCenterHost? host;
                     lock (_taskCenterHostGate) host = _taskCenterHost;
                     return host?.HasUnsettledOnlineHoeingHandoff == true;
-                }, recoverOnlineHandoff: () => TaskCenterHost.RecoverOnlineHandoffsBeforeStartAsync(),
+                }, recoverOnlineHandoff: async () =>
+                {
+                    await RetryFinishedCoordinatedCleanupAsync();
+                    await TaskCenterHost.RecoverOnlineHandoffsBeforeStartAsync();
+                },
                 roomOrchestrationAdmission: (request, ct) => TaskCenterHost.AdmitRoomOrchestrationStartAsync(request, ct));
         }
     }

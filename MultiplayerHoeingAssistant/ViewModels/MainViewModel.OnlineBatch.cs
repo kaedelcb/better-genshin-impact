@@ -407,6 +407,9 @@ public partial class MainViewModel
 
     private async Task OnCoordinatedBatchStartAsync(CoordinatedBatchSnapshot start)
     {
+        // The validated server start is a new admission, not a child of the
+        // driver that happened to create the SignalR receive loop.
+        using var requestAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();
         if (!TryEnterConfigTransferOperation("coordinated_start", out var transferOperation))
         {
             AddLog(ConfigTransferBlockedMessage); return;
@@ -416,6 +419,16 @@ public partial class MainViewModel
         if (string.IsNullOrWhiteSpace(uid) || !start.ParticipantUids.Contains(uid, StringComparer.Ordinal)) return;
         if (!IsExecutorMode || start.Protocol != "hoeing.start.v2") return;
         var controlContext = CurrentControlContext();
+        OnlineHoeingBatch? previous;
+        lock (_batchGate) previous = _activeBatch;
+        // A new server batch can arrive before the cleaned RPC from the old
+        // one has returned locally. Finish that exact receipt first, not a new
+        // preparation_failed report for an already admissible successor.
+        if (previous is { IsAlive: true } && previous.BatchId != start.BatchId
+            && previous.Generation < start.Generation && previous.ControlContext == controlContext
+            && (previous.LocalExecutionReleased || previous.LocalCleanupConfirmed))
+            await RetryCoordinatedCleanupAsync(previous);
+        if (controlContext != CurrentControlContext()) return;
         bool newRoomAdmission;
         lock (_batchGate)
         {
@@ -613,8 +626,18 @@ public partial class MainViewModel
             return;
         }
         if (batch == null) return;
-        CancelRoomOrchestrationPending("新的联机批次已受理", revokeOnline: false, revokeBatch: false);
-        RegisterRoomOrchestrationBatch(batch);
+        try
+        {
+            CancelRoomOrchestrationPending("新的联机批次已受理", revokeOnline: false, revokeBatch: false);
+            RegisterRoomOrchestrationBatch(batch);
+        }
+        catch (Exception ex) when (!batch.RestoredFromRecovery)
+        {
+            RejectUnstartedCoordinatedBatch(batch, ex);
+            batch.RunTask = Task.CompletedTask;
+            await RetryCoordinatedCleanupAsync(batch);
+            return;
+        }
         var expectedIntent = start.IntentGenerations.TryGetValue(uid, out var ownIntent) ? (int?)ownIntent : null;
         if (!batch.RestoredFromRecovery && batch.IsCancellationRequested
             || !_intentLifecycle.TryBeginCoordinatedBatch(incomingRoomChain, start.BatchId,
@@ -631,11 +654,10 @@ public partial class MainViewModel
         lock (_batchGate) cancelRecoveredForSwitch = _bgiRoomSwitchPreempting && batch.RestoredFromRecovery;
         if (cancelRecoveredForSwitch) batch.Cancel();
         else if (!batch.IsCancellationRequested) batch.RecoveryStopSignal?.AllowRelaunch();
-        batch.PersistRecovery?.Invoke();
-        UpdateHoeingBatchStatus(batch, "preparing", batch.RestoredFromRecovery
-            ? "已接回原联机批次，正在核对原任务" : "正在准备联机锄地");
         batch.RunTask = RunAcceptedHoeingBatchAsync(batch);
         ObserveOnlineTask(batch.RunTask, "统一联机批次");
+        if (batch.RejectedBeforeExecution)
+            await RetryCoordinatedCleanupAsync(batch);
     }
 
     private void OnCoordinatedBatchState(CoordinatedBatchSnapshot state)
@@ -738,9 +760,72 @@ public partial class MainViewModel
 
     private async Task RunAcceptedHoeingBatchAsync(OnlineHoeingBatch batch)
     {
-        // All child callbacks retain the captured authority; manual reset revokes it
-        // before admitting a successor even if this call stack has not returned.
-        using var executionAuthority = IsExecutorMode ? TaskCenterHost.EnterExecutionAuthorityScope() : null;
+        // Bind the exact generation before the first preparation or business send.
+        // An exception here must not leave an empty accepted batch owning BGI.
+        IDisposable? executionAuthority = null;
+        try
+        {
+            if (IsExecutorMode)
+            {
+                executionAuthority = TaskCenterHost.EnterExecutionAuthorityScope();
+            }
+            // Capture first, then recheck the exact admission. If reset began
+            // before capture, a retired batch cannot use the successor scope;
+            // if it begins afterwards, the captured generation is revoked.
+            lock (_batchGate)
+            {
+                if (!ReferenceEquals(_activeBatch, batch) || !batch.IsAlive)
+                {
+                    executionAuthority?.Dispose();
+                    return;
+                }
+                if (_localResetGate.CurrentCount == 0 || batch.Generation <= ReadCoordinatedResetFence())
+                    throw new RunRecordConflictException("本批受理期间已发生状态重置，未开始准备");
+                batch.DriveAuthority = TaskCenterDriveAuthority.Current;
+            }
+            batch.PersistRecovery?.Invoke();
+            UpdateHoeingBatchStatus(batch, "preparing", batch.RestoredFromRecovery
+                ? "已接回原联机批次，正在核对原任务" : "正在准备联机锄地");
+        }
+        catch (Exception ex)
+        {
+            executionAuthority?.Dispose();
+            // A restored batch may already own a submitted job; it cannot use
+            // the no-send proof available for a brand-new admission.
+            if (batch.RestoredFromRecovery) throw;
+            RejectUnstartedCoordinatedBatch(batch, ex);
+            return;
+        }
+        // Keep the captured authority through all child work and finalization.
+        using (executionAuthority)
+            await RunAcceptedHoeingBatchCoreAsync(batch);
+    }
+
+    private void RejectUnstartedCoordinatedBatch(OnlineHoeingBatch batch, Exception error)
+    {
+        lock (_batchGate)
+        {
+            if (!ReferenceEquals(_activeBatch, batch) || !batch.IsAlive) return;
+            batch.RejectedBeforeExecution = true;
+            batch.EndControlExecution();
+            batch.Outcome = "failed";
+            batch.FailureReason = error.Message;
+            batch.Message = "本批准备前失败，未发送任务：" + error.Message;
+            batch.Phase = "failed";
+            batch.CleanupConfirmed = true;
+            batch.LocalCleanupConfirmed = true;
+        }
+        try
+        {
+            batch.RecoveryStopSignal?.Stop();
+            batch.PersistRecovery?.Invoke();
+        }
+        catch (Exception ex) { AddLog("[联机开始] 未发送的失败批次记录待补：" + ex.Message); }
+        AddLog("[联机开始] " + batch.Message);
+    }
+
+    private async Task RunAcceptedHoeingBatchCoreAsync(OnlineHoeingBatch batch)
+    {
         var preparation = new HoeingStartPreparation();
         if (_commandExecutor is { } recoveryExecutor && batch.PriorityRecoveryEnabled)
             recoveryExecutor.CoordinatedTakeoverAllocated = (ticket, epoch) =>
@@ -965,8 +1050,11 @@ public partial class MainViewModel
             return false;
         if (batch.RunTask?.IsCompleted != true || batch.LocalFinalizationTask?.IsCompleted == false) return false;
         if (!batch.LocalCompletionReady && batch.PolicyExecution is null
-            && batch.ReconcileControlCleanup is { } reconcile && await reconcile(ct))
+            && batch.ReconcileControlCleanup is { } reconcile)
         {
+            // The loop owns the original submission. Its negative observation
+            // cannot be overridden by a previous binding's failure/result.
+            if (!await reconcile(ct)) return false;
             TaskCenterHost? cleanupHost;
             lock (_taskCenterHostGate) cleanupHost = _taskCenterHost;
             if (cleanupHost is not null)
@@ -1044,18 +1132,36 @@ public partial class MainViewModel
 
     private readonly SemaphoreSlim _coordinatedCleanupAckGate = new(1, 1);
 
+    private Task RetryFinishedCoordinatedCleanupAsync()
+    {
+        if (_disposing || _localResetGate.CurrentCount == 0 || _coordinatedCleanupAckGate.CurrentCount == 0)
+            return Task.CompletedTask;
+        OnlineHoeingBatch? batch;
+        lock (_batchGate) batch = _activeBatch;
+        return batch is { IsAlive: true }
+            && (batch.RunTask?.IsCompleted == true || batch.PendingManualResetCleanup is not null)
+            ? RetryCoordinatedCleanupAsync(batch) : Task.CompletedTask;
+    }
+
     private async Task RetryCoordinatedCleanupAsync(OnlineHoeingBatch batch)
     {
-        if (_localResetGate.CurrentCount == 0) return;
+        if (_localResetGate.CurrentCount == 0 || TaskCenterDriveAuthority.Current?.IsRevoked == true) return;
+        if (batch.LocalExecutionReleased && batch.PendingManualResetCleanup is { } receipt)
+        {
+            await RetryManualResetReceiptAsync(batch, receipt);
+            return;
+        }
         TaskCenterHost? cleanupHost;
         lock (_taskCenterHostGate) cleanupHost = _taskCenterHost;
-        // Reconnect callbacks also retain their starting generation while queued.
-        // They cannot reopen a successor's gate after a physical reset.
-        using var executionAuthority = cleanupHost?.EnterExecutionAuthorityScope();
+        // Cleanup belongs to the batch, not the ambient generation of a
+        // long-lived transport callback. A revoked old worker cannot borrow
+        // the successor's authority (even if it is still unwinding).
+        if (TaskCenterDriveAuthority.Current?.IsRevoked == true || batch.DriveAuthority?.IsRevoked == true) return;
+        using var executionAuthority = batch.DriveAuthority?.Enter() ?? cleanupHost?.EnterExecutionAuthorityScope();
         await _coordinatedCleanupAckGate.WaitAsync();
         try
         {
-            if (_localResetGate.CurrentCount == 0) return;
+            if (_localResetGate.CurrentCount == 0 || TaskCenterDriveAuthority.Current?.IsRevoked == true) return;
             lock (_batchGate) { if (!ReferenceEquals(_activeBatch, batch)) return; }
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             if (!batch.LocalExecutionReleased && batch.IsCancellationRequested && batch.HasPolicyCleanup
@@ -1071,6 +1177,21 @@ public partial class MainViewModel
             var roomCleanedObserved = false;
             if (state?.BatchId == batch.BatchId && state.Generation == batch.Generation)
             {
+                // No preparation/business command ever ran for this admission.
+                // Retry the original rejection with its own token if its first
+                // report was lost; do not manufacture a cleanup for a successor.
+                if (batch.RejectedBeforeExecution && state.Phase is not ("completed" or "aborted"))
+                {
+                    TaskCenterDriveAuthority.VerifyCurrent();
+                    var reason = batch.FailureReason ?? "本机准备前失败，未发送任务";
+                    state = await authority.UpdateCoordinatedBatchAsync(batch.Generation, batch.Token, batch.BatchId,
+                        string.Join(",", batch.Bindings.Select(i => i.Type)), state.Index, state.Attempt,
+                        "preparation_failed", timeout.Token, "registered", reason.Length > 512 ? reason[..512] : reason);
+                    if (!ReferenceEquals(authority, _signalRClient) || !authority.IsControlRoomReady
+                        || authority.ControlContext != batch.ControlContext || batch.ControlContext != CurrentControlContext()
+                        || state.BatchId != batch.BatchId || state.Generation != batch.Generation)
+                        throw new IOException("准备失败回执未确认属于原控制房间及批次");
+                }
                 batch.ObserveRoomCompletionAuthority(state);
                 if (batch.LocalTasksFailed)
                 {
@@ -1107,15 +1228,19 @@ public partial class MainViewModel
                     throw new IOException("清理回执未确认属于原控制房间及批次");
                 batch.ObserveRoomCompletionAuthority(cleaned);
                 roomCleanedObserved = cleaned.Members.Any(m => m.Uid == batch.SelfUid && m.Stage == "cleaned");
-                if ((batch.Policy?.RoomSwitch is not null || cleanupStage == "roomSwitchCleaned") && !roomCleanedObserved) return;
+                if ((batch.RejectedBeforeExecution || batch.Policy?.RoomSwitch is not null || cleanupStage == "roomSwitchCleaned")
+                    && !roomCleanedObserved) return;
             }
             // 查无旧批次只能结清责任，绝不能产生新的切房授权。
+            if (_localResetGate.CurrentCount == 0 || TaskCenterDriveAuthority.Current?.IsRevoked == true) return;
             batch.CleanupConfirmed = true;
             CompleteCoordinatedCleanup(batch, roomCleanedObserved);
         }
         catch (Exception ex)
         {
-            if (batch.LocalExecutionReleased || batch.LocalCleanupConfirmed)
+            if (batch.RejectedBeforeExecution)
+                UpdateHoeingBatchStatus(batch, "failed", "本批准备前失败，未发送任务：" + batch.FailureReason + "；服务端回执待补报");
+            else if (batch.LocalExecutionReleased || batch.LocalCleanupConfirmed)
                 UpdateHoeingBatchStatus(batch, batch.LocalTasksFailed ? "failed" : batch.PendingBindingsSkipped ? "partialCompleted" : "localCompleted",
                     batch.LocalTasksFailed ? batch.Message + "；本端已清理，服务端回执待补报"
                     : batch.PendingBindingsSkipped ? "当前绑定已完成；后续绑定未启动，本端已清理，服务端回执待补报"
@@ -1156,7 +1281,7 @@ public partial class MainViewModel
                     : batch.CoordinatedSucceeded ? "联机锄地和后续任务全部完成。" : "本端联机锄地已完成",
                 "cancelled" => "联机锄地已取消，清理已确认",
                 "partial_completed" => "当前绑定已完成；因成员普通任务失败，后续绑定未启动",
-                "failed" => batch.Message,
+                "failed" => batch.RejectedBeforeExecution ? "本批准备前失败，未发送任务：" + batch.FailureReason : batch.Message,
                 _ => "联机锄地执行结果未确认，已完成本端清理",
             };
             _settledHoeingBatchIds.Add(batch.BatchId);
