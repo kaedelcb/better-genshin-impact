@@ -5582,102 +5582,24 @@ public partial class MainViewModel : INotifyPropertyChanged
 
     private string? ShowHotkeySelectDialog(List<object> hotkeys)
     {
-        if (hotkeys.Count == 0) return null;
-
-        var names = new List<string>();
+        var options = new List<(string Label, string? ConfigName)>();
         foreach (var hk in hotkeys)
         {
             if (hk is System.Text.Json.JsonElement je)
             {
-                var configName = je.TryGetProperty("configName", out var cn) ? cn.GetString() ?? "" : "";
+                var configName = je.TryGetProperty("configName", out var cn) ? cn.GetString() : null;
                 var funcName = je.TryGetProperty("functionName", out var fn) ? fn.GetString() ?? "" : "";
                 var hotkeyText = je.TryGetProperty("hotkeyText", out var ht) ? ht.GetString() ?? "" : "";
-                names.Add($"{funcName} ({hotkeyText})");
+                options.Add(($"{funcName} ({hotkeyText})", configName));
             }
         }
+        if (options.Count == 0) return null;
 
-        var dialog = new Window
-        {
-            Title = "选择快捷键",
-            Width = 440, Height = 400,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Owner = Application.Current.MainWindow,
-            WindowStyle = WindowStyle.SingleBorderWindow,
-            ResizeMode = ResizeMode.NoResize,
-            FontFamily = new System.Windows.Media.FontFamily("HarmonyOS Sans SC, Microsoft YaHei"),
-            Background = new System.Windows.Media.LinearGradientBrush
-            {
-                StartPoint = new System.Windows.Point(0.5, 0),
-                EndPoint = new System.Windows.Point(0.5, 1),
-                GradientStops =
-                {
-                    new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0x14, 0x15, 0x34), 0),
-                    new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0x22, 0x1F, 0x4E), 0.6),
-                    new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0x1B, 0x19, 0x43), 1)
-                }
-            }
-        };
-        var stack = new StackPanel { Margin = new Thickness(20) };
-        stack.Children.Add(new TextBlock
-        {
-            Text = "选择要执行的快捷键：",
-            FontSize = 14, FontWeight = FontWeights.SemiBold,
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE8, 0xC9, 0x6D)),
-            Margin = new Thickness(0, 0, 0, 10)
-        });
-        var listBox = new ListBox
-        {
-            Height = 250,
-            ItemsSource = names,
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0xD4, 0xAF, 0x37)),
-            BorderThickness = new Thickness(1),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xCC, 0x26, 0x23, 0x4E)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA)),
-            FontSize = 13,
-            ItemContainerStyle = CreateDarkListBoxItemStyle()
-        };
-        listBox.SelectedIndex = 0;
-        stack.Children.Add(listBox);
-
-        var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-        var cancelBtn = new Button { Content = "取消", Width = 90, Height = 32, Margin = new Thickness(0, 0, 10, 0),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-            Cursor = System.Windows.Input.Cursors.Hand };
-        // 鎏金渐变执行按钮
-        var okBtn = new Button { Content = "执行", Width = 90, Height = 32,
-            FontWeight = FontWeights.SemiBold,
-            BorderThickness = new Thickness(0), Cursor = System.Windows.Input.Cursors.Hand };
-        okBtn.Background = new System.Windows.Media.LinearGradientBrush
-        {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
-        };
-        okBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
-        btnPanel.Children.Add(cancelBtn);
-        btnPanel.Children.Add(okBtn);
-        stack.Children.Add(btnPanel);
-        dialog.Content = stack;
-
-        string? result = null;
-        okBtn.Click += (_, _) =>
-        {
-            if (listBox.SelectedIndex >= 0 && listBox.SelectedIndex < hotkeys.Count)
-            {
-                if (hotkeys[listBox.SelectedIndex] is System.Text.Json.JsonElement je)
-                    result = je.TryGetProperty("configName", out var cn) ? cn.GetString() : null;
-            }
-            dialog.DialogResult = true;
-        };
-        cancelBtn.Click += (_, _) => dialog.DialogResult = false;
-        return dialog.ShowDialog() == true ? result : null;
+        var dialog = RemoteConfigGroupSelectWindow.CreateForExecution(
+            options.Select(option => option.Label), "快捷键", isCached: false, confirmText: "执行");
+        dialog.Owner = Application.Current.MainWindow;
+        return dialog.ShowDialog() == true && dialog.SelectedIndex >= 0
+            ? options[dialog.SelectedIndex].ConfigName : null;
     }
 
     private void OnStartGroup(object? parameter)
@@ -7644,105 +7566,9 @@ public partial class MainViewModel : INotifyPropertyChanged
         // 判断是否为缓存数据：BGI 未运行 或 离线
         bool isCached = member != null && (member.BgiStatus != "running" || !member.Online);
 
-        var dialog = new Window
-        {
-            Title = $"选择{type}",
-            Width = 420, Height = 360,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Owner = Application.Current.MainWindow,
-            WindowStyle = WindowStyle.SingleBorderWindow,
-            ResizeMode = ResizeMode.NoResize,
-            FontFamily = new System.Windows.Media.FontFamily("HarmonyOS Sans SC, Microsoft YaHei"),
-            Background = new System.Windows.Media.LinearGradientBrush
-            {
-                StartPoint = new System.Windows.Point(0.5, 0),
-                EndPoint = new System.Windows.Point(0.5, 1),
-                GradientStops =
-                {
-                    new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0x14, 0x15, 0x34), 0),
-                    new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0x22, 0x1F, 0x4E), 0.6),
-                    new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0x1B, 0x19, 0x43), 1)
-                }
-            }
-        };
-        var panel = new Grid { Margin = new Thickness(18) };
-        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0: 标题
-        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 1: 缓存提示
-        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(10) }); // 2: 间距
-        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 3: 列表
-        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(14) }); // 4: 间距
-        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 5: 按钮
-
-        var titleLabel = new TextBlock
-        {
-            Text = $"请选择{type}配置:",
-            FontSize = 14,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE8, 0xC9, 0x6D))
-        };
-        Grid.SetRow(titleLabel, 0);
-        panel.Children.Add(titleLabel);
-
-        // 如果是缓存数据，添加提示行
-        if (isCached)
-        {
-            var cacheHint = new TextBlock
-            {
-                Text = "⚠ 该成员 BGI 未连接，以下为缓存配置，执行前请确认 BGI 已启动",
-                FontSize = 11,
-                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD9, 0xA8, 0x4E)),
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 4, 0, 4)
-            };
-            Grid.SetRow(cacheHint, 1);
-            panel.Children.Add(cacheHint);
-        }
-
-        var listBox = new ListBox
-        {
-            ItemsSource = configs,
-            SelectedIndex = 0,
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0xD4, 0xAF, 0x37)),
-            BorderThickness = new Thickness(1),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xCC, 0x26, 0x23, 0x4E)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA)),
-            FontSize = 13,
-            MinHeight = 200,
-            ItemContainerStyle = CreateDarkListBoxItemStyle()
-        };
-        Grid.SetRow(listBox, 3);
-        panel.Children.Add(listBox);
-
-        var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var okBtn = new Button { Content = "确定", Width = 80, Height = 32, Margin = new Thickness(0, 0, 10, 0),
-            FontWeight = FontWeights.SemiBold, BorderThickness = new Thickness(0), Cursor = System.Windows.Input.Cursors.Hand };
-        okBtn.Background = new System.Windows.Media.LinearGradientBrush
-        {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
-        };
-        okBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
-        var cancelBtn = new Button { Content = "取消", Width = 80, Height = 32,
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-            Cursor = System.Windows.Input.Cursors.Hand };
-        btnPanel.Children.Add(okBtn);
-        btnPanel.Children.Add(cancelBtn);
-        Grid.SetRow(btnPanel, 5);
-        panel.Children.Add(btnPanel);
-        dialog.Content = panel;
-
-        string? result = null;
-        okBtn.Click += (_, _) => { result = listBox.SelectedItem?.ToString(); dialog.DialogResult = true; };
-        cancelBtn.Click += (_, _) => dialog.DialogResult = false;
-        return dialog.ShowDialog() == true ? result : null;
+        var dialog = RemoteConfigGroupSelectWindow.CreateForExecution(configs, type, isCached);
+        dialog.Owner = Application.Current.MainWindow;
+        return dialog.ShowDialog() == true ? dialog.SelectedGroup : null;
     }
 
     /// <param name="sourceMember">清单来源成员（用于提示"数据来自对方上次上报"）；null 表示本机 BGI 直读。</param>

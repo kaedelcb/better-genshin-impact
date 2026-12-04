@@ -108,6 +108,37 @@ public sealed class RemoteConfigGroupSelectWindowTests
         }, expectedResult: false);
     }
 
+    [Theory]
+    [InlineData("配置组", false, "确定")]
+    [InlineData("一条龙", true, "确定")]
+    [InlineData("快捷键", false, "执行")]
+    public async Task ExecutionPicker_UsesSharedTheme_AndRequiresExplicitConfirmation(string type, bool isCached, string confirmText)
+    {
+        await WithDialog(Enumerable.Range(1, 30).Select(i => $"任务{i:00}"), (dialog, list, scroll) =>
+        {
+            Assert.Equal($"选择{type}", dialog.Title);
+            Assert.Equal(dialog.Title, ((TextBlock)dialog.FindName("HeadingText")).Text);
+            Assert.Equal(Visibility.Collapsed, ((TextBlock)dialog.FindName("FooterHint")).Visibility);
+            Assert.Equal(isCached, ((TextBlock)dialog.FindName("HintText")).Text.Contains("缓存"));
+            Assert.Equal("任务01", dialog.SelectedGroup);
+            var bar = Assert.Single(Descendants(scroll).OfType<ScrollBar>());
+            ScrollBar.LineDownCommand.Execute(null, bar);
+            Pump(dialog);
+            Assert.Equal(1, scroll.VerticalOffset);
+            list.SelectedIndex = 2;
+            var row = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromIndex(2));
+            DoubleClick(list, Assert.Single(Descendants(row).OfType<TextBlock>()), MouseButton.Left);
+            Assert.Null(dialog.DialogResult);
+            Assert.Equal("任务03", dialog.SelectedGroup);
+            Assert.Equal(2, dialog.SelectedIndex);
+            var ok = (Button)dialog.FindName("OkButton");
+            Assert.Equal(confirmText, ok.Content);
+            Assert.False(ok.IsDefault);
+            Assert.Equal(Color.FromRgb(0xE8, 0xC9, 0x6D), Assert.IsType<SolidColorBrush>(ok.Background).Color);
+            ok.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }, expectedResult: true, createDialog: groups => RemoteConfigGroupSelectWindow.CreateForExecution(groups, type, isCached, confirmText));
+    }
+
     private static void DoubleClick(ListBox list, DependencyObject source, MouseButton button)
         => list.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, button)
         { RoutedEvent = Control.MouseDoubleClickEvent, Source = source });
@@ -129,14 +160,16 @@ public sealed class RemoteConfigGroupSelectWindowTests
     }
 
     private static async Task WithDialog(IEnumerable<string> groups,
-        Action<RemoteConfigGroupSelectWindow, ListBox, ScrollViewer> check, bool expectedResult)
+        Action<RemoteConfigGroupSelectWindow, ListBox, ScrollViewer> check, bool expectedResult,
+        Func<IEnumerable<string>, RemoteConfigGroupSelectWindow>? createDialog = null)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
             try
             {
-                var dialog = new RemoteConfigGroupSelectWindow(groups, "测试成员") { ShowActivated = false };
+                var dialog = createDialog?.Invoke(groups) ?? new RemoteConfigGroupSelectWindow(groups, "测试成员");
+                dialog.ShowActivated = false;
                 Exception? failure = null;
                 dialog.Loaded += (_, _) => dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
                 {

@@ -112,7 +112,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <StackPanel Margin="20,18,20,14">
-            <TextBlock Text="远程编辑配置组" Foreground="#F2E3B6" FontSize="20" FontWeight="SemiBold"/>
+            <TextBlock x:Name="HeadingText" Text="远程编辑配置组" Foreground="#F2E3B6" FontSize="20" FontWeight="SemiBold"/>
             <TextBlock x:Name="HintText" Foreground="#C2BCD9" Margin="0,6,0,0" TextWrapping="Wrap"/>
         </StackPanel>
 
@@ -143,7 +143,7 @@
                         </ControlTemplate>
                     </ListBox.Template>
                 </ListBox>
-                <TextBlock Text="没有可编辑的配置组" Foreground="#C2BCD9" HorizontalAlignment="Center" VerticalAlignment="Center"
+                <TextBlock x:Name="EmptyText" Text="没有可编辑的配置组" Foreground="#C2BCD9" HorizontalAlignment="Center" VerticalAlignment="Center"
                            IsHitTestVisible="False">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
@@ -157,7 +157,7 @@
 
         <Border Grid.Row="2" Background="#191735" BorderBrush="#60D4AF37" BorderThickness="0,1,0,0" Padding="20,12,20,16">
             <StackPanel>
-                <TextBlock Text="选定后将拉取对方配置，在本机 BGI 中打开编辑窗口，保存后回传对方生效。"
+                <TextBlock x:Name="FooterHint" Text="选定后将拉取对方配置，在本机 BGI 中打开编辑窗口，保存后回传对方生效。"
                            Foreground="#C2BCD9" FontSize="12" TextWrapping="Wrap" LineHeight="18" Margin="0,0,0,12"/>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button x:Name="CancelButton" Content="取消" Width="88" Height="34" Style="{StaticResource BasicButton}"

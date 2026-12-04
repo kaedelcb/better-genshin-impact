@@ -15,20 +15,47 @@ public partial class RemoteConfigGroupSelectWindow : Window
 {
     private const int WheelDeltaPerNotch = 120;
     private int _wheelDeltaRemainder;
+    private bool _allowDoubleClickConfirmation;
 
-    internal RemoteConfigGroupSelectWindow(IEnumerable<string> groups, string memberName)
+    private RemoteConfigGroupSelectWindow(IEnumerable<string> groups)
     {
         InitializeComponent();
         // 屏幕工作区适配：尺寸压到所在屏 95% 内并居中钳位，防止高缩放/小屏下窗口被截（与 MainWindow/SettingsWindow 同款）
         DpiAwarenessController.Initialize(this);
-        Title = $"远程编辑 - {memberName}";
-        HintText.Text = $"请选择要远程编辑的「{memberName}」的配置组：";
         GroupList.ItemsSource = groups.ToList();
         if (GroupList.Items.Count > 0) GroupList.SelectedIndex = 0;
     }
 
+    internal RemoteConfigGroupSelectWindow(IEnumerable<string> groups, string memberName) : this(groups)
+    {
+        Title = $"远程编辑 - {memberName}";
+        HintText.Text = $"请选择要远程编辑的「{memberName}」的配置组：";
+        _allowDoubleClickConfirmation = true;
+    }
+
+    internal static RemoteConfigGroupSelectWindow CreateForExecution(IEnumerable<string> configs, string type, bool isCached,
+        string confirmText = "确定")
+    {
+        var dialog = new RemoteConfigGroupSelectWindow(configs);
+        dialog.Title = $"选择{type}";
+        dialog.HeadingText.Text = dialog.Title;
+        dialog.HintText.Text = isCached
+            ? "该成员 BGI 未连接，以下为缓存配置，执行前请确认 BGI 已启动。"
+            : $"请选择要执行的{type}。";
+        if (isCached)
+            dialog.HintText.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE8, 0xC9, 0x6D));
+        dialog.FooterHint.Visibility = Visibility.Collapsed;
+        dialog.EmptyText.Text = $"没有可用的{type}";
+        dialog.OkButton.Content = confirmText;
+        // 启动入口仍须显式确认，不因双击列表或按回车误触发后续任务。
+        dialog.OkButton.IsDefault = false;
+        System.Windows.Automation.AutomationProperties.SetName(dialog.GroupList, type);
+        return dialog;
+    }
+
     /// <summary>当前选中的配置组名；未选中为 null。</summary>
     public string? SelectedGroup => GroupList.SelectedItem as string;
+    internal int SelectedIndex => GroupList.SelectedIndex;
 
     /// <summary>
     /// 弹出配置组选择对话框。返回选中的配置组名；取消返回 null。
@@ -83,7 +110,7 @@ public partial class RemoteConfigGroupSelectWindow : Window
     private void GroupList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         // MouseDoubleClick 也可能来自模板中的箭头、轨道和拖动条；只有选中的行可确认。
-        if (e.ChangedButton != MouseButton.Left ||
+        if (!_allowDoubleClickConfirmation || e.ChangedButton != MouseButton.Left ||
             e.OriginalSource is not DependencyObject source ||
             ItemsControl.ContainerFromElement(GroupList, source) is not ListBoxItem { IsSelected: true } ||
             SelectedGroup == null)
