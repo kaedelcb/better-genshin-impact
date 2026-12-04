@@ -370,7 +370,12 @@ public class ConfigTransferService
             if (element.ValueKind == JsonValueKind.Object)
                 foreach (var property in element.EnumerateObject())
                 {
-                    if (property.Name == "taskCenterFlowId" && property.Value.ValueKind == JsonValueKind.String
+                    // startBgi 仅在计划表模式消费计划身份，其他模式保留的编辑数据不构成引用。
+                    var inactiveLaunchPlan = element.TryGetProperty("kind", out var kind)
+                        && kind.ValueKind == JsonValueKind.String && kind.GetString() == "startBgi"
+                        && (!element.TryGetProperty("bgiLaunchMode", out var mode)
+                            || mode.ValueKind != JsonValueKind.String || mode.GetString() != "workflow");
+                    if (!inactiveLaunchPlan && property.Name == "taskCenterFlowId" && property.Value.ValueKind == JsonValueKind.String
                         && property.Value.GetString() is { Length: > 0 } id && !ids.Contains(id))
                     {
                         if (!legacy) throw new InvalidDataException("启动流程引用的任务中心计划缺失：" + id);

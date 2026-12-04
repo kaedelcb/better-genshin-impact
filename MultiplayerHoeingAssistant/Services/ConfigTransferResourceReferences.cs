@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
+using MultiplayerHoeingAssistant.Models;
 
 namespace MultiplayerHoeingAssistant.Services;
 
@@ -55,10 +56,25 @@ public static partial class ConfigTransferResources
                 if (HasSwitchTask(obj))
                     changed |= RebindSwitchResource(obj, specifiedType, specifiedName, name, sourceResources, resources, warnings);
             }
-            var startupMap = kind == "startOneClick" ? dragons : groups;
-            if (kind is "startGroup" or "startOneClick" && startupMap.TryGetValue(Text(Get(obj, "taskName")), out var startupName))
+            var startupMode = kind switch
+            {
+                StartupStepKinds.StartGroup => StartupBgiLaunchModes.Group,
+                StartupStepKinds.StartOneClick => StartupBgiLaunchModes.OneDragon,
+                StartupStepKinds.StartBgi when !obj.Any(p => p.Key.Equals("bgiLaunchMode", StringComparison.OrdinalIgnoreCase))
+                    => StartupBgiLaunchModes.Arguments, // 旧配置（只有字段缺失才按手填参数处理）
+                StartupStepKinds.StartBgi => Text(Get(obj, "bgiLaunchMode")),
+                _ => ""
+            };
+            var startupMap = startupMode switch
+            {
+                StartupBgiLaunchModes.Group => groups,
+                StartupBgiLaunchModes.OneDragon => dragons,
+                _ => null
+            };
+            if (startupMap != null && startupMap.TryGetValue(Text(Get(obj, "taskName")), out var startupName))
             { Set(obj, "taskName", startupName); changed = true; }
-            if (kind == "startBgi" && Get(obj, "arguments") is JsonValue arguments && arguments.TryGetValue<string>(out var originalArguments))
+            // 只处理当前生效的引用；其他启动模式保存的旧手填参数与任务名称不参与改名或解析。
+            if (startupMode == StartupBgiLaunchModes.Arguments && Get(obj, "arguments") is JsonValue arguments && arguments.TryGetValue<string>(out var originalArguments))
             {
                 var rewritten = RewriteBgiArguments(originalArguments, groups, dragons);
                 if (rewritten != originalArguments) { Set(obj, "arguments", rewritten); changed = true; }
@@ -207,18 +223,7 @@ public static partial class ConfigTransferResources
         IReadOnlyDictionary<string, string> dragons)
     {
         if (groups.Count == 0 && dragons.Count == 0 || string.IsNullOrWhiteSpace(arguments)) return arguments;
-        var tokens = ReadArgumentTokens(arguments);
-        var command = new List<ArgumentToken>();
-        // Mirror CommandLineOptions.Parse: these global options and their next token are removed before choosing the action.
-        for (var i = 0; i < tokens.Count; i++)
-        {
-            var token = tokens[i];
-            if (token.Value.Trim().Equals("--instance", StringComparison.OrdinalIgnoreCase)
-                || token.Value.Trim().Equals("--instance-name", StringComparison.OrdinalIgnoreCase)
-                || token.Value.Trim().Equals("--restart-from-pid", StringComparison.OrdinalIgnoreCase))
-            { if (i + 1 < tokens.Count) i++; continue; }
-            command.Add(token);
-        }
+        var command = ReadBgiCommandTokens(arguments);
         if (command.Count == 0) return arguments;
         var verb = command[0].Value.Trim();
         IReadOnlyDictionary<string, string> map;
@@ -239,6 +244,28 @@ public static partial class ConfigTransferResources
             result.Insert(replacement.Token.Start, QuoteArgument(replacement.Name));
         }
         return result.ToString();
+    }
+
+    internal static bool IsBgiGlobalOption(string value) => value.Trim().Equals("--instance", StringComparison.OrdinalIgnoreCase)
+        || value.Trim().Equals("--instance-name", StringComparison.OrdinalIgnoreCase)
+        || value.Trim().Equals("--restart-from-pid", StringComparison.OrdinalIgnoreCase);
+
+    internal static string? ReadBgiCommandVerb(string arguments)
+        => ReadBgiCommandTokens(arguments).FirstOrDefault()?.Value.Trim();
+
+    private static List<ArgumentToken> ReadBgiCommandTokens(string arguments)
+    {
+        var tokens = ReadArgumentTokens(arguments);
+        var command = new List<ArgumentToken>();
+        // Mirror CommandLineOptions.Parse: these global options and their next token are removed before choosing the action.
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            if (IsBgiGlobalOption(token.Value))
+            { if (i + 1 < tokens.Count) i++; continue; }
+            command.Add(token);
+        }
+        return command;
     }
 
     private static List<ArgumentToken> ReadArgumentTokens(string arguments)
@@ -285,7 +312,7 @@ public static partial class ConfigTransferResources
         return tokens;
     }
 
-    private static string QuoteArgument(string value)
+    internal static string QuoteArgument(string value)
     {
         var quoted = new StringBuilder("\"");
         var slashes = 0;

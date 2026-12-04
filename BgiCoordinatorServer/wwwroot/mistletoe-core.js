@@ -11,16 +11,22 @@ const mtEl = id => document.getElementById(id);
 const mte = value => escapeHtml(value);
 const MT_CRED_KEY = 'bgi.mistletoe.owner.v1';
 const MT_UNCONFIRMED_KEY = 'bgi.mistletoe.unconfirmed.v1';
-const MT_READ_OPS = new Set(['web.identity','startup.get','startup.status','registers.get','task.list','task.flow.get','task.flow.export','task.schedule.export','task.resource.layout.get','task.resource.revision.get','task.bgiPath.get','startup.programs.list','operation.get','bgi.update.hint','bgi.update.catalog','bgi.update.status']);
+const MT_READ_OPS = new Set(['web.identity','startup.get','startup.status','startup.bgiCatalog.get','registers.get','task.list','task.flow.get','task.flow.export','task.schedule.export','task.resource.layout.get','task.resource.revision.get','task.bgiPath.get','startup.programs.list','operation.get','bgi.update.hint','bgi.update.catalog','bgi.update.status']);
 /**
  * 执行端留有持久回执（operation.get 可查终态）的操作，与 PC 远程中心 UsesDurableCenterReceipt 一致。
  * 只有这些操作进入「未确认台账」：结果未知时阻断再次发起，核对后才解除。
  * 人工确认、取消触发器、清除路径显示按运行身份天然幂等，与 PC 一样不登记、不受台账阻挡。
  */
-const MT_DURABLE_OPS = new Set(['registers.configure','registers.reset','registers.set','startup.save','startup.schemes.save','startup.autoLaunch.save','startup.run',
+const MT_DURABLE_OPS = new Set(['registers.configure','registers.reset','registers.set','startup.save','startup.schemes.save','startup.autoLaunch.save','startup.run','startup.bgiCatalog.connect',
     'task.resource.layout.save','task.resource.editor.open','task.bgiPath.save','task.flow.save','task.flow.delete','task.flow.restore',
     'task.catalog.connect','task.flow.import','task.schedule.import','task.migration.prepare','task.migration.activate',
     'task.migration.rollback','task.migration.rehearsal','task.run.start','task.run.resume','task.flow.resetExecutionState']);
+function mtBgiCatalogOperation(operation) { return operation.startsWith('startup.bgiCatalog.'); }
+// 新目录操作的回执绑定原本人授权、机器与实例，不能沿用旧的 web- 公用前缀。
+function mtBgiCatalogReceiptPrefix(identity = mt.identity) {
+    const prefix = mtPick(mtPick(identity, 'roomRequestPrefixes'), 'startupBgiCatalog');
+    return typeof prefix === 'string' && prefix.startsWith('startup-bgi-catalog-web-') ? prefix : '';
+}
 function mtRoomOperation(operation) { return operation.startsWith('room.profiles.') || operation.startsWith('room.switch.') || operation.startsWith('room.orchestration.'); }
 function mtRoomOperationKind(operation) { return operation.startsWith('room.profiles.') ? 'profiles' : operation.startsWith('room.switch.') ? 'switch' : 'orchestration'; }
 function mtRoomRead(operation, payload) {
@@ -130,7 +136,7 @@ async function mtSend(operation, payload, options = {}) {
     if (!target) throw new Error('请先选择执行端');
     if (!mtTargetReady(target)) throw new Error(target.local ? '本机连接未就绪，请从助手重新打开' : '执行端不在线或房间连接未就绪');
     const request = { operation, targetInstanceId:target.instanceId };
-    if ((mtRoomOperation(operation) || operation === 'operation.get') && target.machineId) request.expectedMachineId = target.machineId;
+    if ((mtRoomOperation(operation) || mtBgiCatalogOperation(operation) || operation === 'operation.get') && target.machineId) request.expectedMachineId = target.machineId;
     if (payload !== undefined) request.payload = payload;
     if (options.expectedRevision) request.expectedRevision = options.expectedRevision;
     if (options.flowEditVersion !== undefined) request.flowEditVersion = options.flowEditVersion;
@@ -191,13 +197,22 @@ async function mtRead(operation, payload, options) {
  * onStage(stage, message) 用于界面逐段显示。返回最终回复（status 为 ok / rejected / denied / unknown / accepted / blocked）。
  * options.allowWhilePending：停止类操作，用户的停止权不受台账阻挡（与 PC 一致），本身也不登记台账。
  * options.proceedAfterCheck：带修订的保存在上次操作核对结案后可以直接继续（修订会挡住重复写入）。
+ * options.target / stillCurrent：显式目录连接冻结原执行端，并在可能的回执核对等待后再次确认来源。
  */
 async function mtOperate(operation, payload, options = {}) {
-    const target = mt.target;
+    const target = options.target || mt.target;
     if (!target) return { status:'rejected', message:'请先选择执行端' };
     const stage = options.onStage || (() => {});
     const label = options.label || operation;
     const track = !options.allowWhilePending && mtDurable(operation, payload);
+    const scopedCatalog = operation === 'startup.bgiCatalog.connect';
+    const receiptPrefix = scopedCatalog ? mtBgiCatalogReceiptPrefix() : 'web-';
+    if (scopedCatalog && (!receiptPrefix || !target.machineId)) return { status:'rejected', message:'执行端未提供新版目录回执或机器身份，请更新助手并重新核对。' };
+    if (track && mt.unconfirmed && mt.unconfirmed.instanceId !== target.instanceId
+        && (scopedCatalog || mt.unconfirmed.operation === 'startup.bgiCatalog.connect')) {
+        const message = `另一执行端的「${mt.unconfirmed.label}」尚未确认；请先切回原执行端核对，本次「${label}」未发送。`;
+        stage('blocked', message); return { status:'blocked', message };
+    }
     if (track && mt.unconfirmed && mt.unconfirmed.instanceId === target.instanceId) {
         const checked = await mtReconcile(true);
         let blocked = '';
@@ -205,23 +220,29 @@ async function mtOperate(operation, payload, options = {}) {
         else if (checked && !options.proceedAfterCheck) blocked = `上次「${checked.label}」已核对：${checked.message}；「${label}」没有发送，请确认后再点`;
         if (blocked) { stage('blocked', blocked); mtRenderPendingSoon(); return { status:'blocked', message:blocked }; }
     }
-    const requestId = newRequestId();
-    const durableId = 'web-' + requestId;
+    if (options.stillCurrent && !options.stillCurrent()) return { status:'blocked', message:'原执行端或节点设置已变化，本次请求未发送。' };
+    const requestId = options.requestId || newRequestId();
+    const durableId = receiptPrefix + requestId;
+    const clearTracked = () => { if (track && mt.unconfirmed?.id === durableId && mt.unconfirmed.instanceId === target.instanceId) mtRemember(null); };
     // 修订在核对上次操作之后再取：上次保存经核对已生效时使用执行端的新修订。
     const expectedRevision = typeof options.expectedRevision === 'function' ? options.expectedRevision() : options.expectedRevision;
-    if (track) mtRemember({ id:durableId, label, operation, scope:options.scope || '', instanceId:target.instanceId, uid:target.uid, local:target.local, at:Date.now() });
+    if (track) mtRemember({ id:durableId, label, operation, scope:options.scope || '', instanceId:target.instanceId, uid:target.uid, local:target.local, ...(scopedCatalog ? {machineId:target.machineId} : {}), at:Date.now() });
     stage('sent', `已发送「${label}」，等待执行端受理…`);
     let reply;
-    try { reply = await mtSend(operation, payload, { ...options, expectedRevision, requestId }); }
+    try { reply = await mtSend(operation, payload, { ...options, target, expectedRevision, requestId }); }
     catch (error) {
-        if (!error.unconfirmed) { if (track) mtRemember(null); stage('failed', `「${label}」没有送达：${error.message}`); return { status:'rejected', message:error.message }; }
+        if (!error.unconfirmed) { clearTracked(); stage('failed', `「${label}」没有送达：${error.message}`); return { status:'rejected', message:error.message }; }
         stage('unknown', `「${label}」${error.message}；不会自动重发` + (track ? '，可点「核对上次操作」' : '，请以执行端状态为准'));
         mtRenderPendingSoon();
         return { status:'unknown', message:error.message };
     }
+    if (scopedCatalog && (reply.operationId && reply.operationId !== durableId || ['ok','accepted'].includes(reply.status) && reply.operationId !== durableId)) {
+        stage('unknown', '目录连接的回执身份缺失或不匹配，结果未确认；不会重发');
+        mtRenderPendingSoon(); return { status:'unknown', message:'目录连接回执身份未确认' };
+    }
     if (reply.status === 'accepted' && !reply.operationId) {
         // 停止请求：执行端只确认已受理，生效与否以下一次状态刷新为准。
-        if (track) mtRemember(null);
+        clearTracked();
         stage('accepted', reply.message || ('执行端已受理「' + label + '」；请以运行状态为准'));
         return reply;
     }
@@ -247,7 +268,7 @@ async function mtOperate(operation, payload, options = {}) {
         }
     }
     // 与 PC 一致：只有终态回执属于本次请求（或执行端直接给出无回执身份的结论）才解除台账。
-    if (track && (reply.status === 'ok' || reply.status === 'rejected' || reply.status === 'denied') && (!reply.operationId || reply.operationId === durableId)) mtRemember(null);
+    if ((reply.status === 'ok' || reply.status === 'rejected' || reply.status === 'denied') && (!reply.operationId || reply.operationId === durableId)) clearTracked();
     if (reply.status === 'unknown') mtRenderPendingSoon();
     stage(reply.status === 'ok' ? 'done' : reply.status === 'unknown' ? 'unknown' : 'failed', reply.message || (reply.status === 'ok' ? `「${label}」已完成` : `「${label}」未完成`));
     return reply;
@@ -258,13 +279,17 @@ function mtRenderPendingSoon() { setTimeout(() => { if (typeof mtRenderPending =
 async function mtReconcile(silent) {
     const entry = mt.unconfirmed;
     if (!entry) return null;
-    const target = mtTargets().find(t => t.instanceId === entry.instanceId);
+    const scopedCatalog = entry.operation === 'startup.bgiCatalog.connect';
+    const target = mtTargets().find(t => t.instanceId === entry.instanceId && (!scopedCatalog
+        || t.uid === entry.uid && t.local === entry.local && entry.machineId && (!t.machineId || t.machineId === entry.machineId)));
     if (!target || !mtTargetReady(target)) { if (!silent) mtToast('原执行端不在线，暂时无法核对上次操作', true); return null; }
     try {
-        const state = await mtSend('operation.get', entry.id, { target });
+        const state = await mtSend('operation.get', entry.id, { target:scopedCatalog ? {...target, machineId:entry.machineId} : target });
+        if (mt.unconfirmed?.id !== entry.id) return null; // 未确认记录已被另一核对结案；迟到回复不能覆盖新记录。
         // 只认带着原操作身份的终态；「执行端找不到这次操作」不能证明没有执行，保持阻断，交给人工核对。
         if ((state.status === 'ok' || state.status === 'rejected') && state.operationId === entry.id) {
             mtRemember(null);
+            if (scopedCatalog && typeof mtBgiCatalogReconciled === 'function') mtBgiCatalogReconciled(entry, state);
             if (typeof mtOnReconciled === 'function') mtOnReconciled(entry, state);
             return { ...entry, message:state.message || state.status };
         }

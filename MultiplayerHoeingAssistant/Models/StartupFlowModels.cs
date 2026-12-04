@@ -183,6 +183,14 @@ public class StartupStep
     [JsonPropertyName("arguments")]
     public string Arguments { get; set; } = "";
 
+    /// <summary>startBgi 启动方式。旧配置缺失该字段时保留原手填参数行为。</summary>
+    [JsonPropertyName("bgiLaunchMode")]
+    public string BgiLaunchMode { get; set; } = StartupBgiLaunchModes.Arguments;
+
+    [JsonIgnore]
+    public bool IsTaskCenterHandoff => Kind == StartupStepKinds.EnterTaskCenter
+        || (Kind == StartupStepKinds.StartBgi && BgiLaunchMode == StartupBgiLaunchModes.Workflow);
+
     /// <summary>第三方程序的目标 Windows 账号；留空沿用当前账号，填写时只使用该账号已登录的交互会话。</summary>
     [JsonPropertyName("windowsUserName")]
     public string WindowsUserName { get; set; } = "";
@@ -229,8 +237,8 @@ public class StartupStep
     [JsonPropertyName("watchConfirmTimes")]
     public int WatchConfirmTimes { get; set; } = 1;
 
-    /// <summary>启动前先关闭 BGI（startBgi 用）：已在运行的 BGI 不会因新参数自动重启（不抢占策略），
-    /// 勾选后先强杀本会话 BGI 再带参数启动，让参数生效。</summary>
+    /// <summary>普通启动/自定义参数模式：启动前是否关闭本会话 BGI，使启动参数生效。
+    /// 配置组、一条龙模式必须先关闭旧进程；计划表模式由任务中心接管，不读取本字段。</summary>
     [JsonPropertyName("killBeforeStart")]
     public bool KillBeforeStart { get; set; } = false;
 
@@ -246,9 +254,8 @@ public class StartupStep
     [JsonPropertyName("statusTargetUser")]
     public string StatusTargetUser { get; set; } = "";
 
-    /// <summary>[旧版遗留] BGI 任务名（startGroup/startOneClick 用）。
-    /// 2026-09-08 起这两个类型已从节点目录移除（启动中心不再直接配 BGI 任务，由「进入任务中心执行」节点接管），
-    /// 字段与 Runner 分支保留仅为兼容旧配置。bgiTaskName 条件节点复用此字段存匹配文本。</summary>
+    /// <summary>startBgi 的配置组/一条龙名称，或计划表的保存显示名称（计划表执行使用 TaskCenterFlowId）。
+    /// bgiTaskName 条件复用此字段存匹配文本；旧 startGroup/startOneClick 节点仍使用此字段。</summary>
     [JsonPropertyName("taskName")]
     public string TaskName { get; set; } = "";
 
@@ -267,18 +274,18 @@ public class StartupStep
     [JsonPropertyName("logKeyword")]
     public string LogKeyword { get; set; } = "";
 
-    // ===== 任务中心移交参数（enterTaskCenter 用，R4.9；加法字段，旧配置缺失走默认值零破坏） =====
+    // ===== 任务中心移交参数（enterTaskCenter / startBgi 的计划表模式） =====
 
-    /// <summary>目标任务中心流程稳定身份（WorkflowId）。空 = 未配置 → 运行时移交 Rejected(ConfigMissing)，节点 Failed、链继续（旧配置兼容语义）。</summary>
+    /// <summary>目标任务中心流程稳定身份（WorkflowId）。空 = 未配置，不移交（节点 Failed、链继续）。</summary>
     [JsonPropertyName("taskCenterFlowId")]
     public string TaskCenterFlowId { get; set; } = "";
 
-    /// <summary>移交语义（R4.9 §4）：start（默认，立即执行）/ resume（恢复既有运行）/ armTrigger（挂载流程触发器）。
-    /// 显式未知值运行时响亮拒绝（Rejected UnsupportedMode，不静默回落 start）。</summary>
+    /// <summary>enterTaskCenter 移交语义（R4.9 §4）：start（默认，立即执行）/ resume（恢复既有运行）/ armTrigger（挂载流程触发器）。
+    /// 显式未知值运行时响亮拒绝（Rejected UnsupportedMode，不静默回落 start）；startBgi 计划表模式固定从头执行。</summary>
     [JsonPropertyName("taskCenterHandoffMode")]
     public string TaskCenterHandoffMode { get; set; } = "start";
 
-    /// <summary>明确受理后继续辅助启动步骤；旧配置默认终止，保留既有行为。</summary>
+    /// <summary>enterTaskCenter 明确受理后继续辅助启动步骤；旧配置默认终止，保留既有行为。startBgi 计划表模式不读取本字段。</summary>
     [JsonPropertyName("continueAfterTaskCenterHandoff")]
     public bool ContinueAfterTaskCenterHandoff { get; set; }
 
@@ -356,8 +363,8 @@ public static class StartupStepNumbering
 /// <summary>
 /// 启动流程节点类型目录。Key 即 StartupStep.Kind；新增类型时在此加目录项，
 /// 并在 StartupFlowRunner 加执行分支、MistletoePage 编辑器加字段区。
-/// 启动中心定位：进入任务中心前的环境准备（起 BGI/游戏/三方程序/CMD/等待），
-/// 具体 BGI 任务序列不属于这里——用「进入任务中心执行」节点交接。
+/// 启动中心定位：起 BGI/游戏/三方程序/CMD/等待等环境准备；startBgi 可选定一个直接启动的任务，
+/// 具体任务序列仍由任务中心计划表负责。
 /// </summary>
 public static class StartupStatusSource
 {
@@ -375,6 +382,21 @@ public sealed record FlowRoomSwitchResult(bool Success, bool Unknown, string Mes
 public sealed record RoomSwitchChoice(string Id, string Display)
 {
     public override string ToString() => Display;
+}
+
+/// <summary>startBgi 节点的持久化启动方式。显式未知值由执行器拒绝，不退回原参数。</summary>
+public static class StartupBgiLaunchModes
+{
+    public const string Normal = "normal";
+    public const string Arguments = "arguments";
+    public const string Group = "group";
+    public const string OneDragon = "onedragon";
+    public const string Workflow = "workflow";
+
+    public static readonly string[] All = [Normal, Arguments, Group, OneDragon, Workflow];
+
+    public static bool IsKnown(string? mode) => mode is Normal or Arguments or Group or OneDragon or Workflow;
+    public static bool RequiresRestart(string? mode) => mode is Group or OneDragon;
 }
 
 public static class StartupStepKinds
@@ -444,7 +466,7 @@ public static class StartupStepKinds
         new(ManualConfirm, "condition", "人工确认", "◇", "弹窗由人点「是/否」决定走哪条分支，弹窗列出两条分支的后续动作；可设超时自动走向"),
         // 动作
         new(SetRegister, "action", "设置寄存器", "▶", "对10位寄存器分别保持、置0或置1；只设置，不判断"),
-        new(StartBgi, "action", "启动 BGI", "▶", "启动本机 BGI（可带命令行参数，复用成员卡片「启动BGI」同款逻辑）"),
+        new(StartBgi, "action", "启动 BGI", "▶", "普通启动、自定义参数、启动指定配置组或一条龙，或从头执行指定任务中心计划表"),
         new(StopBgi, "action", "关闭 BGI", "▶", "强制结束当前会话的 BGI 进程"),
         new(StartGame, "action", "启动游戏", "▶", "按路径启动原神（Yuanshen.exe / GenshinImpact.exe）"),
         new(StartProgram, "action", "启动第三方程序", "▶", "按路径启动任意程序，可带参数"),
@@ -495,6 +517,10 @@ public static class StartupStepKinds
             case ManualConfirm:
                 step.ConfirmTimeoutSeconds = 60;
                 step.ConfirmTimeoutGoTrue = false;
+                break;
+            case StartBgi:
+                // 既有配置的缺省值仍由 StartupStep 保持 arguments；新建节点从普通启动开始。
+                step.BgiLaunchMode = StartupBgiLaunchModes.Normal;
                 break;
             case KillProgram:
                 step.ProcessName = "";

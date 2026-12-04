@@ -93,6 +93,59 @@ public sealed class ConfigTransferReferenceRegressionTests : IDisposable
     }
 
     [Fact]
+    public void TypedLaunchModesOnlyRemapActiveResourceReferencesInNestedStartupAndSchemes()
+    {
+        Write("ScriptGroup/G.json", "{\"projects\":[],\"local\":true}");
+        Write("OneDragon/日常 龙.json", "{\"taskEnabledList\":{},\"local\":true}");
+        const string inactiveArguments = "--startGroups \"G"; // Deliberately unclosed; inactive parameters must not be parsed.
+        JsonObject TypedStep(string? mode, string name, string arguments) => new()
+        {
+            ["kind"] = "startBgi", ["bgiLaunchMode"] = mode, ["taskName"] = name,
+            ["arguments"] = arguments, ["taskCenterFlowId"] = "stable-plan-id"
+        };
+        var startup = new JsonObject
+        {
+            ["steps"] = new JsonArray(new JsonObject
+            {
+                ["kind"] = "weekday",
+                ["trueSteps"] = new JsonArray(TypedStep("group", "G", inactiveArguments),
+                    TypedStep("onedragon", "日常 龙", inactiveArguments)),
+                ["falseSteps"] = new JsonArray(TypedStep("normal", "G", inactiveArguments),
+                    TypedStep("workflow", "G", inactiveArguments)),
+                ["fireSteps"] = new JsonArray(TypedStep("arguments", "G", "--startGroups G"),
+                    TypedStep("future-mode", "G", inactiveArguments), TypedStep(null, "G", inactiveArguments))
+            })
+        };
+        var entries = Resources();
+        entries["startup-flow.json"] = B(startup.ToJsonString());
+        entries["startup-flow-schemes.json"] = B(new JsonArray(
+            new JsonObject { ["name"] = "方案", ["config"] = startup.DeepClone() }).ToJsonString());
+
+        var result = ConfigTransferResources.PlanImport(entries, _root);
+        var group = Name(result, "ScriptGroup", "G");
+        var dragon = Name(result, "OneDragon", "日常 龙");
+        Check(JsonNode.Parse(result.AssistantFiles["startup-flow.json"])!);
+        Check(JsonNode.Parse(result.AssistantFiles["startup-flow-schemes.json"])![0]!["config"]!);
+
+        void Check(JsonNode config)
+        {
+            var parent = config["steps"]![0]!;
+            Assert.Equal(group, parent["trueSteps"]![0]!["taskName"]!.GetValue<string>());
+            Assert.Equal(dragon, parent["trueSteps"]![1]!["taskName"]!.GetValue<string>());
+            Assert.Equal("G", parent["falseSteps"]![0]!["taskName"]!.GetValue<string>());
+            Assert.Equal("G", parent["falseSteps"]![1]!["taskName"]!.GetValue<string>());
+            Assert.Equal("stable-plan-id", parent["falseSteps"]![1]!["taskCenterFlowId"]!.GetValue<string>());
+            Assert.Equal($"--startGroups \"{group}\"", parent["fireSteps"]![0]!["arguments"]!.GetValue<string>());
+            Assert.Equal("G", parent["fireSteps"]![0]!["taskName"]!.GetValue<string>());
+            foreach (var step in parent["trueSteps"]!.AsArray().Concat(parent["falseSteps"]!.AsArray())
+                         .Concat(parent["fireSteps"]!.AsArray().Skip(1)))
+                Assert.Equal(inactiveArguments, step!["arguments"]!.GetValue<string>());
+            Assert.Equal("G", parent["fireSteps"]![1]!["taskName"]!.GetValue<string>());
+            Assert.Null(parent["fireSteps"]![2]!["bgiLaunchMode"]);
+        }
+    }
+
+    [Fact]
     public void PlanningRejectsMalformedCommandBeforeAnyTargetIsPublished()
     {
         const string local = "{\"projects\":[],\"local\":true}";

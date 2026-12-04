@@ -12,7 +12,11 @@ public partial class MainViewModel
     private readonly Dictionary<(string Sender, string Command), DateTimeOffset> _completionCatalogRevocations = new();
     private DateTimeOffset _completionCatalogRevocationsFullUntil;
 
+    // 旧 task_policy/编排撤销不能取得启动中心目录刷新请求的身份。
     private bool TryRegisterCompletionCatalogRefresh((string Sender, string Command) key, CancellationTokenSource cancellation)
+        => !IsStartupBgiCatalogReceipt(key.Command) && TryRegisterCatalogRefresh(key, cancellation);
+
+    private bool TryRegisterCatalogRefresh((string Sender, string Command) key, CancellationTokenSource cancellation)
     {
         lock (_completionCatalogRefreshGate)
         {
@@ -27,6 +31,11 @@ public partial class MainViewModel
     }
 
     private void CancelCompletionCatalogRefresh(string senderUid, string commandId)
+    {
+        if (!IsStartupBgiCatalogReceipt(commandId)) CancelCatalogRefresh(senderUid, commandId);
+    }
+
+    private void CancelCatalogRefresh(string senderUid, string commandId)
     {
         lock (_completionCatalogRefreshGate)
         {
@@ -57,8 +66,12 @@ public partial class MainViewModel
         catch (ObjectDisposedException) { /* Reply and cancellation may cross in flight. */ }
     }
 
-    private async Task<CompletionTargetCatalog> RefreshCompletionCatalogAsync(string type, string name,
+    private Task<CompletionTargetCatalog> RefreshCompletionCatalogAsync(string type, string name,
         string workflowId, CancellationToken ct, DateTimeOffset? expiresAtUtc = null)
+        => RefreshCompletionCatalogCoreAsync(type, name, workflowId, ct, expiresAtUtc);
+
+    private async Task<CompletionTargetCatalog> RefreshCompletionCatalogCoreAsync(string type, string name,
+        string workflowId, CancellationToken ct, DateTimeOffset? expiresAtUtc = null, Func<bool>? stillAuthorized = null)
     {
         if (type is not ("group" or "onedragon"))
             return await GetCompletionTargetCatalogService().LoadAsync(type, name, workflowId, ct);
@@ -81,6 +94,8 @@ public partial class MainViewModel
                 cancellation.Token.ThrowIfCancellationRequested();
                 if (expiresAtUtc <= DateTimeOffset.UtcNow)
                     throw new OperationCanceledException("原目录刷新请求已过期，未继续启动或读取。");
+                if (stillAuthorized?.Invoke() == false)
+                    throw new OperationCanceledException("原目录刷新授权已撤销，未继续启动或读取。");
                 if (_disposing || !IsExecutorMode || _localResetGate.CurrentCount == 0
                     || Volatile.Read(ref _ordinaryStopInProgress) > 0)
                     throw new OperationCanceledException("本地执行权限已撤销或正在停止，目录刷新已取消。");
@@ -92,7 +107,7 @@ public partial class MainViewModel
             using (operation)
             {
                 RequireOriginalPermission();
-                return await ReadCompletionCatalogAsync(type, name, workflowId, true,
+                var catalog = await ReadCompletionCatalogAsync(type, name, workflowId, true,
                     token => EnsureTaskCenterExecutionReadyCoreAsync(token, preserveConfiguredPath: true,
                         requireLaunchPermission: RequireOriginalPermission),
                     (targetType, targetName, id, token) =>
@@ -101,6 +116,8 @@ public partial class MainViewModel
                         // 确保后重新取得已绑定的通道，不能使用启动前捕获的空 transport。
                         return GetCompletionTargetCatalogService().RefreshAsync(targetType, targetName, id, token);
                     }, cancellation.Token);
+                RequireOriginalPermission();
+                return catalog;
             }
         }
         catch (OperationCanceledException ex)

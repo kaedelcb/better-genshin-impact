@@ -82,6 +82,26 @@ public sealed class CommandExecutorColdStartTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(true, "task_busy")]
+    [InlineData(null, "bgi_process_unknown")]
+    public async Task StartupNodeRequiresFreshProcess_RejectsExistingOrUnknownProcess(bool? present, string error)
+    {
+        using var monitor = new BgiProcessMonitor("unused");
+        var executor = new CommandExecutor(monitor, "unused")
+        {
+            TaskStartBgiPresenceProbeOverride = () => present,
+            TaskStatusQueryOverride = _ => throw new Xunit.Sdk.XunitException("不得将任务状态查询作为全新进程确认"),
+        };
+        var result = await executor.ExecuteAsync(new RemoteCommand
+        {
+            Cmd = "start_bgi", Params = new() { ["args"] = "startOneDragon \"指定方案\"", ["requireFreshStart"] = true },
+        });
+        Assert.Equal("failed", result.Status);
+        Assert.Equal(error, result.ErrorCode);
+        Assert.Empty(_bgi.Received);
+    }
+
+    [Theory]
     [InlineData("start_group")]
     [InlineData("start_oneclick")]
     public async Task LaunchFails_ReturnsActionableFailureWithoutSending(string command)

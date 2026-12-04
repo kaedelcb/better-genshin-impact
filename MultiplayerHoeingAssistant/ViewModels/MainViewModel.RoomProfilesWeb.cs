@@ -13,14 +13,16 @@ public partial class MainViewModel
     private const string WebSwitchReceiptPrefix = "room-switch-web-";
     private const string WebOrchestrationReceiptPrefix = "room-orchestration-web-";
 
-    private sealed record WebRoomPrefixes(string Profiles, string Switch, string Orchestration)
+    private sealed record WebRoomPrefixes(string Profiles, string Switch, string Orchestration, string StartupBgiCatalog)
     {
         public string? ForOperation(string operation) => operation.StartsWith("room.profiles.", StringComparison.Ordinal) ? Profiles
             : operation.StartsWith("room.switch.", StringComparison.Ordinal) ? Switch
-            : operation.StartsWith("room.orchestration.", StringComparison.Ordinal) ? Orchestration : null;
+            : operation.StartsWith("room.orchestration.", StringComparison.Ordinal) ? Orchestration
+            : IsStartupBgiCatalogOperation(operation) ? StartupBgiCatalog : null;
 
         public string? ForReceipt(string? id) => Owns(id, Profiles) ? Profiles
-            : Owns(id, Switch) ? Switch : Owns(id, Orchestration) ? Orchestration : null;
+            : Owns(id, Switch) ? Switch : Owns(id, Orchestration) ? Orchestration
+            : Owns(id, StartupBgiCatalog) ? StartupBgiCatalog : null;
 
         public static bool Owns(string? id, string prefix) => id is not null
             && id.StartsWith(prefix, StringComparison.Ordinal) && ValidWebRoomRequestId(id[prefix.Length..]);
@@ -40,25 +42,29 @@ public partial class MainViewModel
         {
             config.PlayerUid, config.ClientInstanceId, MachineId = HostMachineIdentity.Current, Owner = owner
         })))[..32].ToLowerInvariant() + "-";
-        return new(WebProfilesReceiptPrefix + scope, WebSwitchReceiptPrefix + scope, WebOrchestrationReceiptPrefix + scope);
+        return new(WebProfilesReceiptPrefix + scope, WebSwitchReceiptPrefix + scope, WebOrchestrationReceiptPrefix + scope,
+            WebStartupBgiCatalogReceiptPrefix + scope);
     }
 
     private static bool IsWebRoomReceipt(string? id) => id is not null &&
         (id.StartsWith(WebProfilesReceiptPrefix, StringComparison.Ordinal)
             || id.StartsWith(WebSwitchReceiptPrefix, StringComparison.Ordinal)
-            || id.StartsWith(WebOrchestrationReceiptPrefix, StringComparison.Ordinal));
+            || id.StartsWith(WebOrchestrationReceiptPrefix, StringComparison.Ordinal)
+            || id.StartsWith(WebStartupBgiCatalogReceiptPrefix, StringComparison.Ordinal));
 
     private static bool IsRoomProfilesOrSwitchOperation(string operation)
         => operation.StartsWith("room.profiles.", StringComparison.Ordinal) || operation.StartsWith("room.switch.", StringComparison.Ordinal);
 
     private static bool IsOwnerRoomOperation(string operation) => IsRoomProfilesOrSwitchOperation(operation)
-        || operation.StartsWith("room.orchestration.", StringComparison.Ordinal);
+        || operation.StartsWith("room.orchestration.", StringComparison.Ordinal)
+        || IsStartupBgiCatalogOperation(operation);
 
     private static bool IsSupportedOwnerRoomOperation(string operation) => operation is
         "room.profiles.get" or "room.profiles.legacyCode" or "room.profiles.save" or "room.profiles.create" or "room.profiles.remove"
         or "room.switch.start" or "room.switch.status" or "room.switch.cancel" or "room.switch.recheck"
         or "room.orchestration.get" or "room.orchestration.edit" or "room.orchestration.names" or "room.orchestration.catalog"
-        or "room.orchestration.layout" or "room.orchestration.save" or "room.orchestration.cancel";
+        or "room.orchestration.layout" or "room.orchestration.save" or "room.orchestration.cancel"
+        or "startup.bgiCatalog.get" or "startup.bgiCatalog.connect" or "startup.bgiCatalog.cancel";
 
     // Strictly the read-only owner snapshots and the original switch's cancellation/recovery
     // can be dispatched without a room-effect lease. They are STILL checked by the owner,
@@ -70,10 +76,11 @@ public partial class MainViewModel
         => value is JsonValue text && text.TryGetValue<string>(out var result) ? result : null;
 
     private static bool IsRoomWebReceiptReference(string operation) => operation is "operation.get" or "room.orchestration.cancel"
-        or "room.switch.status" or "room.switch.cancel" or "room.switch.recheck";
+        or "room.switch.status" or "room.switch.cancel" or "room.switch.recheck" or "startup.bgiCatalog.cancel";
 
     private static bool IsRoomWebRequest(string operation, string? receiptId) => IsOwnerRoomOperation(operation)
         || operation == "operation.get" && (IsWebRoomReceipt(receiptId)
+            || IsStartupBgiCatalogReceipt(receiptId)
             || receiptId?.StartsWith("room-orchestration-", StringComparison.Ordinal) == true);
 
     private static string? ValidateRoomWebBoundary(AssistConfig config, string operation, string? receiptId,

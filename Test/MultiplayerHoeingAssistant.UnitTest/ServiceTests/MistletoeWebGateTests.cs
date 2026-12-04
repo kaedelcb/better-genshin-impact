@@ -114,6 +114,54 @@ public class MistletoeWebGateTests
     }
 
     [Fact]
+    public void LegacyStartupEditorCannotEraseNewLaunchMode()
+    {
+        var old = new StartupFlowConfig { Steps = [new() { Kind = StartupStepKinds.StartBgi, Arguments = "start" }] };
+        var newer = new StartupFlowConfig { Steps = [new() { Kind = StartupStepKinds.TimeRange, NodeType = "condition",
+            TrueSteps = [new() { Kind = StartupStepKinds.StartBgi, BgiLaunchMode = "workflow", TaskCenterFlowId = "wf-1", Arguments = "start" }] }] };
+        Assert.True(RemoteCenterProtocol.CanSaveStartup(new(), old, old));
+        Assert.False(RemoteCenterProtocol.CanSaveStartup(new(), old, newer));
+        Assert.False(RemoteCenterProtocol.CanSaveStartup(new(), newer, old));
+        Assert.True(RemoteCenterProtocol.CanSaveStartup(new() { FlowEditVersion = 1 }, newer, old));
+    }
+
+    [Fact]
+    public async Task StartupBgiCatalogReadConnectAndCancelUseExactOwnerReceipt()
+    {
+        var (vm, seen) = NewVm();
+        (string Browser, string Secret) Grant()
+        {
+            var (code, _) = vm.WebOwners.CreateCode();
+            return vm.WebOwners.Redeem(code, "catalog browser");
+        }
+        var first = Grant(); var second = Grant();
+        async Task<JsonObject> Call(JsonObject r) => Reply(await vm.ExecuteMistletoeWebCoreAsync(r, "gateway", false, Recorder(seen)));
+        var identity = (await Call(Request("web.identity", browserId: first.Browser, secret: first.Secret)))["data"]!;
+        var prefix = identity["roomRequestPrefixes"]!["StartupBgiCatalog"]!.GetValue<string>();
+        var machine = identity["machineId"]!.GetValue<string>();
+        JsonObject Catalog(string op, (string Browser, string Secret) grant, string id, string? receipt = null)
+        {
+            var r = Request(op, browserId: grant.Browser, secret: grant.Secret,
+                payload: receipt is null ? null : JsonValue.Create(receipt), requestId: id);
+            r["expectedMachineId"] = machine;
+            return r;
+        }
+        Assert.Equal("denied", (await Call(Request("startup.bgiCatalog.connect")))["status"]!.GetValue<string>());
+        var badMachine = Catalog("startup.bgiCatalog.get", first, "readbad");
+        badMachine["expectedMachineId"] = "other-machine";
+        Assert.Equal("rejected", (await Call(badMachine))["status"]!.GetValue<string>());
+        Assert.Empty(seen);
+        Assert.Equal("ok", (await Call(Catalog("startup.bgiCatalog.get", first, "read")))["status"]!.GetValue<string>());
+        Assert.Equal("ok", (await Call(Catalog("startup.bgiCatalog.connect", first, "connect")))["status"]!.GetValue<string>());
+        Assert.Equal(prefix + "connect", seen.Last().CommandId);
+        foreach (var op in new[] { "operation.get", "startup.bgiCatalog.cancel" })
+            Assert.Equal("rejected", (await Call(Catalog(op, second, "foreign", prefix + "connect")))["status"]!.GetValue<string>());
+        Assert.Equal(2, seen.Count);
+        Assert.Equal("ok", (await Call(Catalog("startup.bgiCatalog.cancel", first, "cancel", prefix + "connect")))["status"]!.GetValue<string>());
+        Assert.Equal(3, seen.Count);
+    }
+
+    [Fact]
     public async Task BrowserRoomReceiptsRemainScopedToTheOriginalOwnerAuthorization()
     {
         var (vm, seen) = NewVm();

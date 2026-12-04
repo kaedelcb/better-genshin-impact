@@ -706,37 +706,84 @@
                                     </ComboBox>
                                 </WrapPanel>
 
-                                <!-- startBgi：启动参数 -->
-                                <WrapPanel>
-                                    <WrapPanel.Style>
-                                        <Style TargetType="WrapPanel" BasedOn="{StaticResource FieldGroup}">
+                                <!-- startBgi：普通/手填参数/配置组/一条龙/任务中心计划表共用原节点。 -->
+                                <StackPanel Margin="0,7,0,0">
+                                    <StackPanel.Style>
+                                        <Style TargetType="StackPanel">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding Kind}" Value="startBgi">
                                                     <Setter Property="Visibility" Value="Visible"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
-                                    </WrapPanel.Style>
-                                    <TextBlock Text="启动参数" Style="{StaticResource FieldLabel}"/>
-                                    <TextBox Text="{Binding Arguments, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource GoldInput}" Width="280"
-                                             ToolTip="传给 BetterGI.exe 的命令行参数，可留空（例如 --startGroups &quot;组名&quot;）"/>
-                                </WrapPanel>
-                                <WrapPanel>
-                                    <WrapPanel.Style>
-                                        <Style TargetType="WrapPanel" BasedOn="{StaticResource FieldGroup}">
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding Kind}" Value="startBgi">
-                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </WrapPanel.Style>
-                                    <CheckBox IsChecked="{Binding KillBeforeStart, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}" VerticalAlignment="Center"/>
-                                    <TextBlock Text="启动前先关闭 BGI" FontSize="11" Foreground="{DynamicResource White}" VerticalAlignment="Center" Margin="4,0,0,0"/>
-                                    <TextBlock Text="（已在运行的 BGI 不会因新参数自动重启——不抢占策略；勾选后先强制关闭本会话 BGI 再带参数启动，让参数生效）"
-                                               FontSize="10" Foreground="{DynamicResource Dim}" VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap" MaxWidth="360"/>
-                                </WrapPanel>
+                                    </StackPanel.Style>
+                                    <WrapPanel>
+                                        <TextBlock Text="启动方式" Style="{StaticResource FieldLabel}"/>
+                                        <ComboBox Width="178" Style="{StaticResource GoldComboBox}" AutomationProperties.Name="BGI 启动方式"
+                                                  IsEnabled="{Binding CanEditBgiLaunchMode}"
+                                                  SelectedValuePath="Tag" SelectedValue="{Binding BgiLaunchMode, Mode=TwoWay}">
+                                            <ComboBoxItem Tag="normal" Content="普通启动" Style="{StaticResource GoldComboItem}"/>
+                                            <ComboBoxItem Tag="arguments" Content="自定义参数" Style="{StaticResource GoldComboItem}"/>
+                                            <ComboBoxItem Tag="group" Content="启动配置组" Style="{StaticResource GoldComboItem}"/>
+                                            <ComboBoxItem Tag="onedragon" Content="启动一条龙" Style="{StaticResource GoldComboItem}"/>
+                                            <ComboBoxItem Tag="workflow" Content="启动计划表（连续一条龙）" Style="{StaticResource GoldComboItem}"/>
+                                        </ComboBox>
+                                    </WrapPanel>
+                                    <TextBlock Text="{Binding BgiLaunchModeIssue}" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Pyro}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding BgiLaunchModeIssue}" Value="">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <WrapPanel Margin="0,7,0,0" Visibility="{Binding HasBgiLaunchArguments, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="启动参数" Style="{StaticResource FieldLabel}"/>
+                                        <TextBox Text="{Binding Arguments, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                 Style="{StaticResource GoldInput}" Width="245" AutomationProperties.Name="BGI 自定义启动参数"
+                                                 ToolTip="传给 BetterGI.exe 的命令行参数，可留空（例如 --startGroups &quot;组名&quot;）"/>
+                                    </WrapPanel>
+                                    <StackPanel Margin="0,7,0,0" Visibility="{Binding HasBgiLaunchTarget, Converter={StaticResource BoolToVis}}">
+                                        <WrapPanel>
+                                            <TextBlock Text="{Binding BgiLaunchTargetLabel}" Style="{StaticResource FieldLabel}"/>
+                                            <ComboBox Width="200" Style="{StaticResource GoldComboBox}"
+                                                      ItemsSource="{Binding BgiLaunchTargets}" DisplayMemberPath="Display" IsSynchronizedWithCurrentItem="False"
+                                                      SelectedItem="{Binding SelectedBgiLaunchTarget, Mode=TwoWay}" IsEnabled="{Binding CanChooseBgiLaunchTarget}"
+                                                      AutomationProperties.Name="{Binding BgiLaunchTargetLabel}" ToolTipService.ShowOnDisabled="True"
+                                                      ToolTip="{Binding SelectedBgiLaunchTarget.Display}">
+                                                <ComboBox.ItemContainerStyle>
+                                                    <Style TargetType="ComboBoxItem" BasedOn="{StaticResource GoldComboItem}">
+                                                        <Setter Property="IsEnabled" Value="{Binding Available}"/>
+                                                        <Setter Property="ToolTip" Value="{Binding Display}"/>
+                                                        <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+                                                        <Style.Triggers>
+                                                            <Trigger Property="IsEnabled" Value="False">
+                                                                <Setter Property="Opacity" Value="0.65"/>
+                                                                <Setter Property="Cursor" Value="Arrow"/>
+                                                            </Trigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </ComboBox.ItemContainerStyle>
+                                            </ComboBox>
+                                            <Button Content="{Binding BgiCatalogRefreshLabel}" Style="{DynamicResource BtnGhost}" Padding="9,4" Margin="6,0,0,0"
+                                                    Command="{Binding RefreshBgiLaunchCatalogCommand}" IsEnabled="{Binding CanRefreshBgiLaunchCatalog}"
+                                                    ToolTip="读取实际执行端的目录；仅配置组、一条龙的此按钮可在 BGI 未运行时普通启动 BGI（不运行任务、不关闭进程）。"/>
+                                            <Button Content="取消" Style="{DynamicResource BtnGhost}" Padding="9,4" Margin="6,0,0,0"
+                                                    Command="{Binding CancelBgiLaunchCatalogCommand}"
+                                                    Visibility="{Binding IsBgiCatalogBusy, Converter={StaticResource BoolToVis}}"/>
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding BgiCatalogStatus}" TextWrapping="Wrap" Foreground="{DynamicResource GoldText}"
+                                                   FontSize="10.5" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                    <CheckBox Margin="0,7,8,0" IsChecked="{Binding KillBeforeStart, Mode=TwoWay}" IsEnabled="{Binding CanEditBgiRestart}"
+                                              Style="{DynamicResource GuildCheckBox}" VerticalAlignment="Center" Content="启动前先关闭 BGI"/>
+                                    <TextBlock Text="{Binding BgiRestartHint}" FontSize="10" Foreground="{DynamicResource Dim}"
+                                               TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                </StackPanel>
 
                                 <!-- startGame / startProgram：路径 + 参数 -->
                                 <WrapPanel>

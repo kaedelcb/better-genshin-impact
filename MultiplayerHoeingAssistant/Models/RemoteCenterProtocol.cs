@@ -66,6 +66,15 @@ public static class RemoteCenterProtocol
 
     internal static bool CanSaveFlow(RemoteCenterRequest request, WorkflowDocument incoming, WorkflowDocument? current)
         => request.FlowEditVersion == 1 || !incoming.Nodes.Any(IsComposition) && (current is null || !current.Nodes.Any(IsComposition));
+
+    // Older editors drop the launch-mode field when serializing. New modes may keep inactive legacy arguments,
+    // so allowing that write could change which task is executed. Reuse the existing editor-version handshake.
+    internal static bool ContainsBgiLaunchModes(IEnumerable<StartupStep> steps)
+        => steps.Any(s => (s.Kind == StartupStepKinds.StartBgi && s.BgiLaunchMode != StartupBgiLaunchModes.Arguments)
+            || ContainsBgiLaunchModes(s.TrueSteps) || ContainsBgiLaunchModes(s.FalseSteps) || ContainsBgiLaunchModes(s.FireSteps));
+
+    internal static bool CanSaveStartup(RemoteCenterRequest request, StartupFlowConfig incoming, StartupFlowConfig current)
+        => request.FlowEditVersion == 1 || !ContainsBgiLaunchModes(incoming.Steps) && !ContainsBgiLaunchModes(current.Steps);
     private static bool IsComposition(WorkflowNode node) => node.Kind is "control.flow" or "control.lanes";
 
     public static RemoteCommand Request(string roomCode, string senderUid, string senderName,
@@ -102,6 +111,7 @@ public sealed class RemoteCenterTarget
 
 public sealed class RemoteStartupSnapshot
 {
+    public bool StartupBgiLaunchModesV1 { get; set; }
     public RegisterBankSnapshot? Registers { get; set; }
     public StartupFlowConfig Config { get; set; } = new();
     public string? Revision { get; set; }

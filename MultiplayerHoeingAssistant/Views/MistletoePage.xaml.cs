@@ -29,9 +29,18 @@ public partial class MistletoePage : UserControl
         CompositionUiTheme.Apply(this);
         DataContextChanged += OnDataContextChanged;
         // R4.8 Batch D：页面常驻可视树（仅 Visibility 切换），Unloaded 只在窗口拆除时触发——此时停任务中心刷新表
-        Unloaded += (_, _) => { if (Vm?.IsRemoteMode != true) Vm?.TaskCenter.StopAutoRefresh(); };
-        // 二轮（重要2）：重新 Loaded 恢复刷新（幂等；构造已启动时调用无副作用）
-        Loaded += (_, _) => { if (Vm?.IsRemoteMode != true) Vm?.TaskCenter.StartAutoRefresh(); };
+        Unloaded += (_, _) =>
+        {
+            Vm?.SetStartupBgiEditorVisible(false);
+            if (Vm?.IsRemoteMode != true) Vm?.TaskCenter.StopAutoRefresh();
+        };
+        // 离开页面也撤销目录读取许可；重回页面只做被动读取，不恢复之前的启动请求。
+        IsVisibleChanged += (_, _) => Vm?.SetStartupBgiEditorVisible(IsLoaded && IsVisible);
+        Loaded += (_, _) =>
+        {
+            if (Vm?.IsRemoteMode != true) Vm?.TaskCenter.StartAutoRefresh();
+            Vm?.SetStartupBgiEditorVisible(IsVisible);
+        };
     }
 
     // ================= 流程图节点跳转定位 =================
@@ -40,11 +49,15 @@ public partial class MistletoePage : UserControl
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if (e.OldValue is MistletoeViewModel { IsRemoteMode: false } oldVm)
-            oldVm.TaskCenter.StopAutoRefresh();
+        if (e.OldValue is MistletoeViewModel oldVm)
+        {
+            oldVm.SetStartupBgiEditorVisible(false);
+            if (!oldVm.IsRemoteMode) oldVm.TaskCenter.StopAutoRefresh();
+        }
         if (_revealSubscribed != null) _revealSubscribed.StepRevealRequested -= OnStepRevealRequested;
         _revealSubscribed = Vm;
         if (_revealSubscribed != null) _revealSubscribed.StepRevealRequested += OnStepRevealRequested;
+        Vm?.SetStartupBgiEditorVisible(IsLoaded && IsVisible);
         if (Vm is { IsRemoteMode: false } localVm && IsLoaded)
             localVm.TaskCenter.StartAutoRefresh();
         if (RemoteCenterSwitchButton != null)

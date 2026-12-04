@@ -145,7 +145,7 @@ public partial class MainViewModel
 
     private static bool UsesDurableCenterReceipt(RemoteCenterRequest request)
         => UsesImmediateCenterReceipt(request.Operation) || request.Operation is
-            "startup.run" or "task.catalog.connect" or "task.flow.import" or "task.schedule.import"
+            "startup.run" or "startup.bgiCatalog.connect" or "task.catalog.connect" or "task.flow.import" or "task.schedule.import"
             or "task.migration.prepare" or "task.migration.activate" or "task.migration.rollback"
             or "task.migration.rehearsal" or "task.run.start" or "task.run.resume"
             or "task.flow.resetExecutionState" or "room.switch.start" or "room.switch.recheck"
@@ -157,12 +157,15 @@ public partial class MainViewModel
     private async Task<RemoteCenterReply> ExecuteRemoteCenterOperationAsync(string requestId,
         RemoteCenterRequest request, string fingerprint, WebRoomRequestContext? ownerRoomContext = null)
     {
-        var isStop = request.Operation is "startup.cancel" or "startup.trigger.cancel" or "task.trigger.cancel"
+        var isStop = request.Operation is "startup.cancel" or "startup.trigger.cancel" or "task.trigger.cancel" or "startup.bgiCatalog.cancel"
             || request.Operation == "task.run.action"
                 && Decode<RunActionArgs>(request.PayloadJson).Action == nameof(WorkflowRunAction.Stop);
         if (!TryEnterConfigTransferOperation(isStop ? "stop" : request.Operation, out var transferOperation))
             return RemoteCenterReply.Rejected(ConfigTransferBlockedMessage);
         using var configTransferOperation = transferOperation;
+        // 启动中心目录是只读计划和实时名称入口；不能为读取隐式创建任务中心宿主。
+        if (IsStartupBgiCatalogOperation(request.Operation))
+            return await ExecuteStartupBgiCatalogRemoteOperationAsync(requestId, fingerprint, request, ownerRoomContext);
         if (IsRoomProfilesOrSwitchOperation(request.Operation))
             return ownerRoomContext is null ? RemoteCenterReply.Rejected("需要本人网页授权")
                 : await ExecuteRoomProfilesWebOperationAsync(requestId, fingerprint, request, ownerRoomContext);
@@ -223,6 +226,7 @@ public partial class MainViewModel
                 return RemoteCenterReply.Ok(new
                 {
                     config, revision, schemes, schemesRevision,
+                    startupBgiLaunchModesV1 = true,
                     mistletoe.IsRunning, mistletoe.StatusText,
                     autoLaunchOnBoot = mistletoe.AutoLaunchOnBoot,
                     autoLaunchOnBootModeIndex = mistletoe.AutoLaunchOnBootModeIndex,
@@ -283,6 +287,8 @@ public partial class MainViewModel
             case "startup.save":
             {
                 var config = Decode<StartupFlowConfig>(request.PayloadJson);
+                if (!RemoteCenterProtocol.CanSaveStartup(request, config, mistletoe.ReadRemoteStartupConfig().Config))
+                    return RemoteCenterReply.Rejected("启动流程包含新版 BGI 启动方式，请更新编辑端后再保存，避免丢失任务选择。");
                 string revision;
                 try { revision = mistletoe.SaveRemoteStartupConfig(config, request.ExpectedRevision); }
                 catch (InvalidOperationException ex) when (ex is StartupRevisionConflictException or StartupEditBusyException)
@@ -292,6 +298,9 @@ public partial class MainViewModel
             case "startup.schemes.save":
             {
                 var schemes = Decode<List<StartupFlowScheme>>(request.PayloadJson);
+                if (request.FlowEditVersion != 1 && schemes.Concat(mistletoe.ReadRemoteSchemes().Schemes)
+                    .Any(s => RemoteCenterProtocol.ContainsBgiLaunchModes(s.Config.Steps)))
+                    return RemoteCenterReply.Rejected("方案库包含新版 BGI 启动方式，请更新编辑端后再保存，避免丢失任务选择。");
                 string revision;
                 try { revision = mistletoe.SaveRemoteSchemes(schemes, request.ExpectedRevision); }
                 catch (InvalidOperationException ex) when (ex is StartupRevisionConflictException or StartupEditBusyException)

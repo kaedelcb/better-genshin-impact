@@ -131,7 +131,7 @@ public partial class MainViewModel
                 uid = config.PlayerUid, name = config.PlayerName, instanceId = instance,
                 machineId = HostMachineIdentity.Current, isExecutor = IsExecutorMode, owner,
                 capabilities = supportsRoomWeb
-                    ? new[] { "startup", "taskCenter", "flowEditV1", "unifiedTriggersV1", "roomProfilesV1", "roomOrchestrationV1" }
+                    ? new[] { "startup", "taskCenter", "flowEditV1", "unifiedTriggersV1", "roomProfilesV1", "roomOrchestrationV1", "startupBgiLaunchModesV1" }
                     : IsExecutorMode ? new[] { "startup", "taskCenter", "flowEditV1", "unifiedTriggersV1" }
                     : new[] { "startup", "unifiedTriggersV1" },
                 roomRequestPrefixes = supportsRoomWeb ? roomPrefixes : null

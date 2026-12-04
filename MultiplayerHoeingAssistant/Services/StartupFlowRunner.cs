@@ -22,6 +22,9 @@ public sealed class StartupFlowRunner
     /// <summary>BGI 命令执行入口（cmd, params）→ 结果。由 MainViewModel 注入。</summary>
     private readonly RegisterBankService? _registers;
     private readonly Func<string, Dictionary<string, object>?, Task<CommandResult>> _bgiExecutor;
+    /// <summary>只读实时任务名称目录；配置组/一条龙启动前已有 BGI 时用于核对名称，不允许拉起 BGI。</summary>
+    private readonly Func<CancellationToken, Task<CompletionTargetCatalog>>? _bgiCatalogProvider;
+    private readonly Func<bool?> _bgiProcessPresenceProbe;
     /// <summary>进入任务中心移交入口（R4.9：携带双重身份请求 → 结构化回执；由宿主 VM 注入，路由到 TaskCenterHost.RegisterHandoffAsync）。</summary>
     private readonly Func<StartupHandoffRequest, CancellationToken, Task<StartupHandoffResult>> _enterTaskCenter;
     private readonly Func<string, Func<CancellationToken, Task>, CancellationToken, Task<FlowRoomSwitchResult>>? _switchRoom;
@@ -82,9 +85,13 @@ public sealed class StartupFlowRunner
         Func<string, bool>? isTriggerArmed = null,
         Func<string, Func<CancellationToken, Task>, CancellationToken, Task<FlowRoomSwitchResult>>? switchRoom = null,
         Func<string, bool>? roomIdentityCurrent = null,
-        Func<StartupSourceIntent, bool, CancellationToken, Task<WorkflowStopAuthorityRecord?>>? roomSourceAuthorityProvider = null)
+        Func<StartupSourceIntent, bool, CancellationToken, Task<WorkflowStopAuthorityRecord?>>? roomSourceAuthorityProvider = null,
+        Func<CancellationToken, Task<CompletionTargetCatalog>>? bgiCatalogProvider = null,
+        Func<bool?>? bgiProcessPresenceProbe = null)
     {
         _jumpRoot = jumpRoot;
+        _bgiCatalogProvider = bgiCatalogProvider;
+        _bgiProcessPresenceProbe = bgiProcessPresenceProbe ?? ReadBgiProcessPresence;
         _roomSourceAuthorityProvider = roomSourceAuthorityProvider;
         _switchRoom = switchRoom;
         _roomIdentityCurrent = roomIdentityCurrent;
@@ -196,6 +203,15 @@ public sealed class StartupFlowRunner
             ct.ThrowIfCancellationRequested();
             if (ctx.SourceIntent?.Revoked == true) throw new OperationCanceledException("来源已撤销", ct);
             var step = steps[i];
+            var indent = new string('　', depth); // 全角空格缩进，分支层级一目了然
+            var display = DisplayName(step, i);
+            // 来源权威复核可能拉起尚未就绪的 BGI；无效的启动方式/空目标应先拒绝，不产生这些副作用。
+            if (step.Enabled && step.Kind == StartupStepKinds.StartBgi && BgiLaunchConfigurationError(step) is { } launchError)
+            {
+                _log($"[槲寄生] {indent}节点「{display}」执行未成功：{launchError}，继续后续节点");
+                Report(step, NodeRunState.Failed, launchError);
+                continue;
+            }
             // 新来源的被动触发器由独立循环在触发前核来源；主链后续有副作用的动作仍须先核。
             // 已冻结来源继续逐节点复核，停止后的旧来源连新触发器也不能挂载。
             var frozenSource = ctx.SourceIntent?.Authority is not null;
@@ -203,9 +219,7 @@ public sealed class StartupFlowRunner
                 && (frozenSource || (ctx.PassiveTriggerMounted && !IsBackgroundTrigger(step.Kind)
                     && NeedsSourceBeforeAction(step))))
                 await VerifySourceAsync(ctx, required: frozenSource && ctx.SourceIntent?.AuxiliaryOnly != true, ct,
-                    roomSwitch: step.Kind == StartupStepKinds.EnterTaskCenter && ctx.AssistantRoomIdentity is not null);
-            var indent = new string('　', depth); // 全角空格缩进，分支层级一目了然
-            var display = DisplayName(step, i);
+                    roomSwitch: step.IsTaskCenterHandoff && ctx.AssistantRoomIdentity is not null);
 
             if (!step.Enabled)
             {
@@ -278,6 +292,8 @@ public sealed class StartupFlowRunner
 
             // 动作节点
             Report(step, NodeRunState.Running);
+            // 目录读取/移交可能异步等待；终态判定要对应本次实际分发方式，不受编辑中的模式切换影响。
+            var handoffAction = step.IsTaskCenterHandoff;
             bool ok;
             try { ok = await ExecuteActionAsync(step, display, indent, ct, ctx); }
             catch (StartupRoomSwitchException ex)
@@ -305,7 +321,7 @@ public sealed class StartupFlowRunner
                 _log($"[槲寄生] {indent}节点「{display}」执行未成功{(note is null ? "" : $"：{note}")}，继续后续节点");
                 Report(step, NodeRunState.Failed, note);
             }
-            else if (step.Kind != StartupStepKinds.EnterTaskCenter)
+            else if (!handoffAction)
             {
                 Report(step, NodeRunState.Success);
             }
@@ -408,7 +424,8 @@ public sealed class StartupFlowRunner
 
     private static bool NeedsSourceBeforeAction(StartupStep step) => step.Enabled
         && step.NodeType != "condition"
-        && step.Kind is not (StartupStepKinds.Wait or StartupStepKinds.EndFlow or StartupStepKinds.EnterTaskCenter or StartupStepKinds.JumpTo);
+        && !step.IsTaskCenterHandoff
+        && step.Kind is not (StartupStepKinds.Wait or StartupStepKinds.EndFlow or StartupStepKinds.JumpTo);
 
     /// <summary>向宿主回报节点运行态（未设置接收方时为空操作）。</summary>
     private void Report(StartupStep step, NodeRunState state, string? note = null)
@@ -592,14 +609,14 @@ public sealed class StartupFlowRunner
     {
         try
         {
-            if (ctx.SourceIntent?.LocalOnly == true && step.Kind is
-                (StartupStepKinds.StartBgi or StartupStepKinds.StopBgi or StartupStepKinds.StartGroup or StartupStepKinds.StartOneClick))
+            var directBgiAction = !step.IsTaskCenterHandoff && step.Kind is
+                (StartupStepKinds.StartBgi or StartupStepKinds.StopBgi or StartupStepKinds.StartGroup or StartupStepKinds.StartOneClick);
+            if (ctx.SourceIntent?.LocalOnly == true && directBgiAction)
             {
                 ctx.FailureNote = "监控端来源不能执行本机 BGI 动作";
                 return false;
             }
-            if (ctx.TaskCenterAccepted && step.Kind is
-                (StartupStepKinds.StartBgi or StartupStepKinds.StopBgi or StartupStepKinds.StartGroup or StartupStepKinds.StartOneClick))
+            if (ctx.TaskCenterAccepted && directBgiAction)
             {
                 ctx.FailureNote = "已移交任务中心，BGI 启停及任务执行由原计划负责；本节点未执行";
                 return false;
@@ -611,29 +628,8 @@ public sealed class StartupFlowRunner
                         step.RegisterWrite ?? throw new ArgumentException("未配置寄存器写入参数"), ct);
                     _log($"[槲寄生] {indent}已设置寄存器（未选择的位保持不变）");
                     return true;
-                case StartupStepKinds.StartBgi:
-                {
-
-                    // 先关闭再启动：BGI 已在运行时 start_bgi 走不抢占策略（参数不会生效），
-                    // 勾选后先强杀本会话 BGI 再带参数启动
-                    if (step.KillBeforeStart && BgiProcessMonitor.GetCurrentSessionBgiProcesses().Length > 0)
-                    {
-                        var kr = await _bgiExecutor("kill_bgi", null);
-                        _log($"[槲寄生] {indent}启动前先关闭 BGI：{kr.Message}");
-                        // 等进程退出，避免紧接着启动撞上未退净的旧进程
-                        await Task.Delay(2000, ct);
-                    }
-                    var p = string.IsNullOrWhiteSpace(step.Arguments)
-                        ? null
-                        : new Dictionary<string, object> { ["args"] = step.Arguments };
-                    // 带任务参数（startOneDragon/--startGroups/--TaskProgress）的启动会计入提交事实（R4.9 §6.1 混用检测主证据）
-                    var taskArgs = HasBgiTaskArgs(step.Arguments);
-                    var r = taskArgs
-                        ? await ExecuteBgiTaskCommitAsync(ctx, display, "start_bgi", p)
-                        : await _bgiExecutor("start_bgi", p);
-                    _log($"[槲寄生] {indent}启动 BGI{(taskArgs ? "（带任务参数）" : "")}：{r.Message}");
-                    return r.Status == "success";
-                }
+                case StartupStepKinds.StartBgi when !step.IsTaskCenterHandoff:
+                    return await ExecuteBgiLaunchAsync(step, display, indent, ct, ctx);
                 case StartupStepKinds.StopBgi:
                 {
                     var r = await _bgiExecutor("kill_bgi", null);
@@ -643,12 +639,14 @@ public sealed class StartupFlowRunner
                 case StartupStepKinds.SwitchAssistantRoom:
                     await SwitchRoomAsync(step, ctx, ct);
                     return true;
+                case StartupStepKinds.StartBgi: // 计划表模式，不直接启停 BGI。
                 case StartupStepKinds.EnterTaskCenter:
                 {
                     // R4.9 §5/§7：真实移交。校验顺序与宿主一致（三轮 重要5：显式未知 mode 先于空目标检查，
                     // 不允许空目标短路掩盖未知语义）；链继续路径（ConfigMissing）由 RunChainAsync 经 FailureNote 单处回报（三轮 重要3）
+                    var continueAfterHandoff = step.Kind == StartupStepKinds.EnterTaskCenter && step.ContinueAfterTaskCenterHandoff;
                     var handoff = await ExecuteHandoffAsync(step, display, indent, ct, ctx);
-                    if (step.ContinueAfterTaskCenterHandoff
+                    if (continueAfterHandoff
                         && handoff.Outcome is HandoffOutcome.Accepted or HandoffOutcome.AlreadyAccepted
                         && handoff.ReasonCode is not (HandoffReasonCodes.Unknown or HandoffReasonCodes.NotReady))
                     {
@@ -816,6 +814,123 @@ public sealed class StartupFlowRunner
         }
     }
 
+    private static string? BgiLaunchConfigurationError(StartupStep step)
+    {
+        if (step.NodeType != "action") return "启动 BGI 节点类型无效";
+        if (!StartupBgiLaunchModes.IsKnown(step.BgiLaunchMode))
+            return $"未知 BGI 启动方式「{step.BgiLaunchMode}」，未执行";
+        if (StartupBgiLaunchModes.RequiresRestart(step.BgiLaunchMode))
+        {
+            var name = step.TaskName;
+            if (string.IsNullOrWhiteSpace(name))
+                return step.BgiLaunchMode == StartupBgiLaunchModes.Group ? "请选择配置组" : "请选择一条龙";
+            // BGI 解析时会去除首尾空白和全局选项；不能把选择的名称改成另一任务或省略它（省略一条龙名称另有默认语义）。
+            if (name != name.Trim() || name.Contains('\0') || name.Contains('\r') || name.Contains('\n')
+                || ConfigTransferResources.IsBgiGlobalOption(name))
+                return "所选任务名称无法作为明确的 BGI 命令行参数，请修改名称后重新选择";
+        }
+        if (step.BgiLaunchMode == StartupBgiLaunchModes.Workflow && string.IsNullOrWhiteSpace(step.TaskCenterFlowId))
+            return $"{HandoffReasonCodes.ConfigMissing}：未配置目标任务中心流程";
+        return null;
+    }
+
+    private static bool? ReadBgiProcessPresence()
+    {
+        if (!BgiProcessMonitor.TryGetCurrentSessionBgiProcessesStrict(out var processes, out _)) return null;
+        try { return processes.Length > 0; }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
+
+    private async Task<bool> ExecuteBgiLaunchAsync(StartupStep step, string display, string indent, CancellationToken ct, RunContext ctx)
+    {
+        // 在等待目录/关闭进程之前固定本次所选方式和参数；保存的非当前模式字段不能参与执行。
+        if (BgiLaunchConfigurationError(step) is { } error)
+        {
+            ctx.FailureNote = error;
+            return false;
+        }
+        var mode = step.BgiLaunchMode;
+        var name = step.TaskName;
+        var namedTask = StartupBgiLaunchModes.RequiresRestart(mode);
+        var restart = namedTask || step.KillBeforeStart;
+        var args = mode switch
+        {
+            StartupBgiLaunchModes.Normal => null,
+            StartupBgiLaunchModes.Arguments => step.Arguments,
+            StartupBgiLaunchModes.Group => "--startGroups " + ConfigTransferResources.QuoteArgument(name),
+            StartupBgiLaunchModes.OneDragon => "startOneDragon " + ConfigTransferResources.QuoteArgument(name),
+            _ => throw new InvalidOperationException("启动方式无效，未执行 BGI 启动")
+        };
+        void RequireActiveSource()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (ctx.SourceIntent?.Revoked == true) throw new OperationCanceledException("来源已撤销", ct);
+        }
+        RequireActiveSource();
+        if (restart)
+        {
+            var running = _bgiProcessPresenceProbe();
+            if (running is null)
+            {
+                ctx.FailureNote = "本会话 BGI 进程状态未确认，未执行重启";
+                return false;
+            }
+            if (namedTask && running == true)
+            {
+                // 已有 BGI 时先尝试由实时目录精确核对名称，避免为已失效的目标关闭进程。
+                // 冷启动不依赖 IPC；不为读取目录另行启动进程或切换任务。
+                var catalog = _bgiCatalogProvider == null ? null : await _bgiCatalogProvider(ct);
+                RequireActiveSource();
+                if (catalog is not { ConfigGroups: not null, OneClickConfigs: not null } || !string.IsNullOrWhiteSpace(catalog.Error))
+                {
+                    ctx.FailureNote = "BGI 正在运行，但未能核对实时任务名称；未关闭或启动 BGI"
+                        + (string.IsNullOrWhiteSpace(catalog?.Error) ? "" : "：" + catalog.Error);
+                    return false;
+                }
+                var names = mode == StartupBgiLaunchModes.Group ? catalog.ConfigGroups : catalog.OneClickConfigs;
+                if (!names.Contains(name, StringComparer.Ordinal))
+                {
+                    ctx.FailureNote = $"所选任务「{name}」已不存在，未关闭或启动 BGI";
+                    return false;
+                }
+            }
+            if (running == true)
+            {
+                RequireActiveSource();
+                var stopped = await _bgiExecutor("kill_bgi", null);
+                _log($"[槲寄生] {indent}启动前先关闭 BGI：{stopped.Message}");
+                if (stopped.Status != "success")
+                {
+                    ctx.FailureNote = "关闭原 BGI 未成功，未发送启动请求：" + stopped.Message;
+                    return false;
+                }
+            }
+            RequireActiveSource();
+            // kill_bgi 的受控终止本身已等待实际退出；再严格核对一次，不能把残留进程/枚举未知当成退净。
+            if (_bgiProcessPresenceProbe() != false)
+            {
+                ctx.FailureNote = "未确认本会话 BGI 已全部退出，未发送启动请求";
+                return false;
+            }
+        }
+
+        var p = string.IsNullOrWhiteSpace(args) ? null : new Dictionary<string, object> { ["args"] = args };
+        if (restart)
+        {
+            p ??= new();
+            p["requireFreshStart"] = true;
+        }
+        RequireActiveSource();
+        var taskArgs = namedTask || HasBgiTaskArgs(args);
+        var result = taskArgs
+            ? await ExecuteBgiTaskCommitAsync(ctx, display, "start_bgi", p)
+            : await _bgiExecutor("start_bgi", p);
+        _log($"[槲寄生] {indent}启动 BGI{(taskArgs ? "（带任务参数）" : "")}：{result.Message}");
+        if (result.Status != "success") ctx.FailureNote = result.Message;
+        else if (namedTask) _log($"[槲寄生] {indent}已提交任务「{name}」的启动请求，任务执行结果尚未确认");
+        return result.Status == "success";
+    }
+
     private async Task SwitchRoomAsync(StartupStep step, RunContext ctx, CancellationToken ct)
     {
         if (ctx.TaskCenterAccepted || ctx.SourceIntent?.LocalOnly == true)
@@ -852,16 +967,19 @@ public sealed class StartupFlowRunner
     /// <summary>「进入任务中心执行」移交（R4.9 §6/§7）：语义校验 → 混用守卫（主证据）→ 构建双重身份请求 → 委托回执 → 节点终态单处回报。</summary>
     private async Task<StartupHandoffResult> ExecuteHandoffAsync(StartupStep step, string display, string indent, CancellationToken ct, RunContext ctx)
     {
+        // startBgi 的计划表方式只支持从头执行，旧 enterTaskCenter 节点继续消费自己的移交语义。
+        var mode = step.Kind == StartupStepKinds.StartBgi ? StartupHandoffModes.Start : step.TaskCenterHandoffMode;
+        var workflowId = step.TaskCenterFlowId;
         // 校验顺序与宿主 RegisterHandoffAsync 一致（三轮 重要5）：显式未知 mode 最先（终止链），空目标其次（旧配置兼容链继续）
-        if (!StartupHandoffModes.IsKnown(step.TaskCenterHandoffMode))
+        if (!StartupHandoffModes.IsKnown(mode))
         {
             var bad = StartupHandoffResult.Rejected(HandoffReasonCodes.UnsupportedMode,
-                $"未支持的移交语义「{step.TaskCenterHandoffMode}」（支持 start/resume/armTrigger，不静默回落 start）");
+                $"未支持的移交语义「{mode}」（支持 start/resume/armTrigger，不静默回落 start）");
             _log($"[槲寄生] {indent}移交被拒绝[{bad.ReasonCode}]：{bad.Reason}（执行 {ctx.ShortId}）");
             Report(step, NodeRunState.Failed, $"{bad.ReasonCode}：{bad.Reason}（执行 {ctx.ShortId}）");
             return bad;
         }
-        if (string.IsNullOrWhiteSpace(step.TaskCenterFlowId))
+        if (string.IsNullOrWhiteSpace(workflowId))
         {
             // 空目标=旧配置兼容：不在这里 Report——返回 TerminateChain=false 的拒绝，由 RunChainAsync 经 FailureNote 单处回报（三轮 重要3）
             _log($"[槲寄生] {indent}「{display}」未配置目标任务中心流程，跳过移交（旧配置兼容，继续后续节点，执行 {ctx.ShortId}）");
@@ -874,7 +992,7 @@ public sealed class StartupFlowRunner
             return duplicate;
         }
         // 混用检测（§6.1 主证据）：本执行已直接提交 BGI 任务 + start/resume → 拒绝；armTrigger 挂载等待不占槽位，不受限
-        if (step.TaskCenterHandoffMode != StartupHandoffModes.ArmTrigger && ctx.BgiTaskCommitFacts.Count > 0)
+        if (mode != StartupHandoffModes.ArmTrigger && ctx.BgiTaskCommitFacts.Count > 0)
         {
             var mixed = StartupHandoffResult.Rejected(HandoffReasonCodes.MixedUsage,
                 $"本启动链已直接提交 BGI 任务（{string.Join("、", ctx.BgiTaskCommitFacts)}），与任务中心移交混用，请二选一");
@@ -884,6 +1002,8 @@ public sealed class StartupFlowRunner
         }
 
         // 双重身份（§2）：ExecutionId=本次执行；IntentKey=计划出现（触发器=种类:实例:日程日；手动=每次新意图）
+        if (ctx.SourceIntent?.LocalOnly == true)
+            throw new OperationCanceledException("监控端来源不能移交任务中心", ct);
         await VerifySourceAsync(ctx, required: true, ct, roomSwitch: ctx.AssistantRoomSourceAuthority is not null);
         if (ctx.AssistantRoomSourceAuthority is not null && ctx.SourceIntent?.Authority != ctx.AssistantRoomSourceAuthority)
             throw new StartupRoomSwitchException("前置切房的原 BGI 停止授权已变化，未移交任务中心");
@@ -899,8 +1019,8 @@ public sealed class StartupFlowRunner
             IntentKey = ctx.Trigger is { } trig
                 ? $"{trig.Kind}:{trig.InstanceId}:{trig.OccurrenceKey}"
                 : $"manual:{ctx.ExecutionId}",
-            WorkflowId = step.TaskCenterFlowId,
-            Mode = step.TaskCenterHandoffMode,
+            WorkflowId = workflowId,
+            Mode = mode,
             IntentNote = display,
         };
         var request = CreateRequest();
@@ -985,7 +1105,9 @@ public sealed class StartupFlowRunner
         {
             var r = await _bgiExecutor(cmd, p);
             if (r.Status == "success")
-                ctx.BgiTaskCommitFacts.Add($"节点「{display}」（{cmd} 已受理）");
+                ctx.BgiTaskCommitFacts.Add(cmd == "start_bgi"
+                    ? $"节点「{display}」（{cmd} 启动请求已提交，任务执行未确认）"
+                    : $"节点「{display}」（{cmd} 已受理）");
             else if (!IsProvenNotCommitted(r.ErrorCode))
                 // R4.10 终审复核（重要4）：仅白名单（副作用前准入/合同拒绝）可证实未提交；
                 // 空白码=无有效业务信封，非白名单码（result_unknown/quiesce_timeout/直通码等）=命令可能已送达已执行
@@ -1004,24 +1126,29 @@ public sealed class StartupFlowRunner
 
     /// <summary>
     /// 提交事实登记分类（纯函数，R4.10 终审复核 重要4）：仅副作用前准入/合同拒绝（白名单：过期未发送/能力拒绝/
-    /// 起点索引不支持/批次占用/任务占用/已在运行）可证实未提交 → true（不计入混用事实）；空白码（无有效业务信封）/
+    /// 起点索引不支持/批次占用/任务占用/已在运行/新进程启动前的枚举拒绝）可证实未提交 → true（不计入混用事实）；空白码（无有效业务信封）/
     /// result_unknown/quiesce_timeout/直通码/未知码 → false（保守计入不确定事实——混用守卫不得被绕过）。
     /// 与 BgiWorkflowExecutionBoundary.IsPreSideEffectRejection 同纪律、词表各自独立（本层为 v2/命令执行器码）。
     /// </summary>
     internal static bool IsProvenNotCommitted(string? errorCode)
         => errorCode is "request_expired" or "capability_required" or "legacy_start_index_not_supported"
-            or "batch_busy" or "task_busy" or "task_already_running";
+            or "batch_busy" or "task_busy" or "task_already_running" or "bgi_process_unknown";
 
-    /// <summary>BGI 启动参数是否携带任务参数（R4.9 §6.1 已查证 CommandLineOptions：判定口径与 BGI 解析对齐——
-    /// 只看第一个参数 token：startOneDragon 含子串即中；--startGroups/--TaskProgress 精确匹配；裸 start 仅启截图器不算；
-    /// 三轮 S1：不做全串子串匹配，参数值里出现同名文本不误判）。</summary>
+    /// <summary>BGI 启动参数是否可能直接提交任务（R4.9 §6.1）：按实际命令行 token 及全局选项过滤后的首个动词判定。
+    /// 裸 start 仅启截图器，不计作任务；无法可靠解析的自定义参数仍按原样发送，但保守计入可能的提交事实。</summary>
     internal static bool HasBgiTaskArgs(string? args)
     {
         if (string.IsNullOrWhiteSpace(args)) return false;
-        var first = args.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
-        return first.Contains("startOneDragon", StringComparison.OrdinalIgnoreCase)
-               || first.Equals("--startGroups", StringComparison.OrdinalIgnoreCase)
-               || first.Equals("--TaskProgress", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            var first = ConfigTransferResources.ReadBgiCommandVerb(args);
+            return first != null && (first.Contains("startOneDragon", StringComparison.OrdinalIgnoreCase)
+                || first.Equals("startContinuousOneDragon", StringComparison.OrdinalIgnoreCase)
+                || first.Equals("--startContinuousOneDragon", StringComparison.OrdinalIgnoreCase)
+                || first.Equals("--startGroups", StringComparison.OrdinalIgnoreCase)
+                || first.Equals("--TaskProgress", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (InvalidDataException) { return true; }
     }
 
     private bool StartProcess(StartupStep step, string display, string indent)

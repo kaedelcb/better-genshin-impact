@@ -1,6 +1,6 @@
 // 槲寄生 · 启动中心（方向 B：左侧大纲负责编辑与排序，右侧画布显示与 PC 流程图同构的整图）。
 // 结构规则与 PC 一致：条件节点分「是/否」两条子链，跑完回到父链；定时/电子狗/日志触发器挂「触发执行」链；
-// 「结束流程」「跳转」必须是所在链的最后一个节点；全树只能有一个「进入任务中心执行」；节点不能移进自己的分支。
+// 「结束流程」「跳转」必须是所在链的最后一个节点；全树只能有一个任务中心交接节点（含启动计划表）；节点不能移进自己的分支。
 const MT_KINDS = [
     ['timeRange','condition','时间区间','◷','#E8C96D'], ['weekday','condition','星期判断','▦','#E8C96D'],
     ['bgiRunning','condition','BGI 进程状态','◇','#6FD8CE'], ['gameRunning','condition','游戏进程状态','◇','#6FD8CE'],
@@ -22,11 +22,12 @@ const MT_WATCHABLE = ['bgiRunning','gameRunning','processRunning','bgiTaskRunnin
 const MT_RUN = ['', 'running', 'success', 'failed', 'skipped', 'condTrue', 'condFalse'];
 const MT_RUN_TEXT = { running:'执行中', success:'已执行', failed:'失败', skipped:'已跳过', condTrue:'走「是」', condFalse:'走「否」' };
 const MT_WEEK = ['一','二','三','四','五','六','日'];
+const MT_BGI_LAUNCH_MODES = [['normal','普通启动'], ['arguments','自定义参数'], ['group','启动配置组'], ['onedragon','启动一条龙'], ['workflow','启动计划表']];
 
 const su = { config:null, revision:'', schemes:[], schemesRevision:'', isRunning:false, statusText:'', autoLaunch:null,
     triggers:[], unifiedTriggers:null, triggerFilter:"all", triggersExpanded:false, triggerStale:false, triggerSequence:0, triggerEpoch:"", triggerCapturedAt:0, prompts:[], states:new Map(), selected:null, dirty:false, saving:false, saveError:'', saveTimer:null,
     loaded:false, loading:false, view:{ zoom:1, x:0, y:0, mode:'fit', follow:true }, inspectorOpen:true, mobilePane:'outline',
-    flows:[], roomSwitchChoices:[], schemeSaving:false, addTarget:null };
+    flows:[], roomSwitchChoices:[], bgiCatalog:null, schemeSaving:false, addTarget:null };
 
 // ---------- 模型工具 ----------
 function mtNewStep(kind) {
@@ -37,6 +38,7 @@ function mtNewStep(kind) {
         triggerTime:'08:00', repeatDaily:false, watchKind:'bgiTaskRunning', watchIntervalSeconds:30, watchRepeat:true,
         watchConfirmSeconds:1, watchConfirmTimes:1, killBeforeStart:false, statusSource:'currentSession', statusTargetOrder:1,
         statusTargetUser:'', taskName:'', logKeyword:'', taskCenterFlowId:'', taskCenterHandoffMode:'start', continueAfterTaskCenterHandoff:false, jumpTargetId:'' };
+    if (kind === 'startBgi') s.bgiLaunchMode = mtBgiLaunchModesSupported() ? 'normal' : 'arguments';
     if (kind === 'switchAssistantRoom') s.roomProfileId = '';
     if (kind === 'setRegister') s.registerWrite = { values:Array(10).fill(null) };
     if (kind === 'judgeRegister') s.registerCondition = { values:Array(10).fill(null), match:'all' };
@@ -79,6 +81,46 @@ function mtWatchDesc(s) {
     return ({ bgiRunning:`BGI 进程${on?'在跑':'不在'}`, gameRunning:`游戏进程${on?'在跑':'不在'}`, processRunning:`进程 ${s.processName} ${on?'存在':'不存在'}`,
         bgiTaskRunning:on?'BGI 有任务在跑':'BGI 空闲', bgiTaskName:`当前任务名${on?'包含':'不包含'}「${s.taskName}」` })[s.watchKind] || s.watchKind;
 }
+// 缺字段的旧节点不能改成普通启动，否则原手填参数将失效。
+function mtBgiLaunchMode(s) { return s.bgiLaunchMode === undefined ? 'arguments' : typeof s.bgiLaunchMode === 'string' ? s.bgiLaunchMode : ''; }
+function mtBgiNamedMode(mode) { return mode === 'group' || mode === 'onedragon' || mode === 'workflow'; }
+function mtBgiRequiresRestart(mode) { return mode === 'group' || mode === 'onedragon'; }
+function mtBgiLaunchModesSupported() {
+    return !!mt.identity?.capabilities?.includes('startupBgiLaunchModesV1') || (typeof mtBgiCatalogReceiptPrefix === 'function' && !!mtBgiCatalogReceiptPrefix());
+}
+function mtIsTaskCenterHandoff(s) { return s.kind === 'enterTaskCenter' || s.kind === 'startBgi' && mtBgiLaunchMode(s) === 'workflow'; }
+function mtOtherTaskCenterHandoff(step) {
+    let found = false; mtWalk(su.config?.steps, s => { if (s !== step && mtIsTaskCenterHandoff(s)) found = true; }); return found;
+}
+function mtSetBgiLaunchMode(s, mode) {
+    if (!MT_BGI_LAUNCH_MODES.some(([key]) => key === mode) || mode !== 'arguments' && !mtBgiLaunchModesSupported()) return false;
+    if (mtBgiLaunchMode(s) === mode) return false;
+    if (mode === 'workflow' && mtOtherTaskCenterHandoff(s)) { mtToast('启动流程中只能有一个任务中心交接节点（含「启动计划表」）；请先调整原交接节点。', true); return false; }
+    s.bgiLaunchMode = mode;
+    if (mtBgiNamedMode(mode)) {
+        // TaskName 复用给三种类型，不能把另一类型的同名目标当成本次明确选择。
+        s.taskName = ''; s.taskCenterFlowId = '';
+    }
+    if (mode === 'workflow') { s.taskCenterHandoffMode = 'start'; s.continueAfterTaskCenterHandoff = false; }
+    // 其他方式不覆盖原 Arguments 和手工重启偏好；配置组/一条龙及计划表按模式锁定重启语义。
+    return true;
+}
+function mtUnsupportedBgiLaunchError(steps) {
+    if (mtBgiLaunchModesSupported()) return '';
+    let found = false; mtWalk(steps, s => { if (s.kind === 'startBgi' && mtBgiLaunchMode(s) !== 'arguments') found = true; });
+    return found ? '当前助手尚未提供新版 BGI 启动方式；原配置保留，请更新助手后再保存或执行。' : '';
+}
+function mtBgiLaunchSummary(s) {
+    const mode = mtBgiLaunchMode(s), restart = s.killBeforeStart ? '，先关闭再启动' : '';
+    switch (mode) {
+        case 'normal': return '普通启动本机 BGI' + restart;
+        case 'arguments': return ((s.arguments || '').trim() ? `启动本机 BGI（参数：${s.arguments}）` : '启动本机 BGI') + restart;
+        case 'group': return (s.taskName || '').trim() ? `启动配置组「${s.taskName}」，先关闭再启动` : '（未选择配置组）';
+        case 'onedragon': return (s.taskName || '').trim() ? `启动一条龙「${s.taskName}」，先关闭再启动` : '（未选择一条龙）';
+        case 'workflow': return (s.taskCenterFlowId || '').trim() ? `移交任务中心：${s.taskName || s.taskCenterFlowId}（从头执行，不重启 BGI）` : '（未选择计划表）';
+        default: return `未知 BGI 启动方式「${mode}」（运行时会拒绝）`;
+    }
+}
 /** 与 PC StartupStepViewModel.BuildSummary 同一口径。 */
 function mtSummary(s) { return (s.id && mtAfterTerminal(s.id) ? '【位于链尾节点之后，不会执行，请移走或删除】' : '') + mtBaseSummary(s); }
 function mtBaseSummary(s) {
@@ -93,7 +135,7 @@ function mtBaseSummary(s) {
         case 'bgiTaskRunning': return s.expectRunning ? 'BGI 有任务在跑 → 是' : 'BGI 空闲 → 是';
         case 'bgiTaskName': return (s.taskName || '').trim() ? `当前任务名${s.expectRunning ? '包含' : '不包含'}「${s.taskName}」→ 是` : '（未填写任务名）';
         case 'manualConfirm': return ((s.confirmMessage || '').trim() || '（未填提示内容）') + (s.confirmTimeoutSeconds > 0 ? `；${s.confirmTimeoutSeconds} 秒超时走「${s.confirmTimeoutGoTrue ? '是' : '否'}」` : '；不限时');
-        case 'startBgi': return ((s.arguments || '').trim() ? `启动本机 BGI（参数：${s.arguments}）` : '启动本机 BGI') + (s.killBeforeStart ? '，先关闭再启动' : '');
+        case 'startBgi': return mtBgiLaunchSummary(s);
         case 'stopBgi': return '强制结束本会话 BGI 进程';
         case 'startGame': case 'startProgram': return ((s.path || '').trim() || '（未填写程序路径）') + (s.kind === 'startProgram' && (s.windowsUserName || '').trim() ? `（Windows 用户：${s.windowsUserName.trim()}）` : '');
         case 'runCmd': return (s.arguments || '').trim() || '（未填写命令）';
@@ -119,6 +161,164 @@ function mtBaseSummary(s) {
 }
 function mtNodeState(s) { return su.states.get(s.id)?.state || ''; }
 function mtTaken(s) { const st = mtNodeState(s); return st === 'condTrue' ? 'trueSteps' : st === 'condFalse' ? 'falseSteps' : ''; }
+
+// ---------- 启动 BGI 的名称目录（不使用成员上报或其他类别的缓存） ----------
+function mtBgiCatalogRoute() {
+    const t = mt.target, i = mt.identity, prefix = mtBgiCatalogReceiptPrefix();
+    const machineId = i?.machineId;
+    if (!t || !i?.owner || !i.isExecutor || !prefix || !machineId || !mtTargetReady(t)
+        || i.instanceId !== t.instanceId || i.uid !== t.uid || t.machineId && t.machineId !== machineId) return null;
+    return { ...t, machineId };
+}
+function mtBgiCatalogCurrent(state) {
+    if (!state || su.bgiCatalog !== state || mt.target !== state.target || mt.identity !== state.identity || mt.generation !== state.generation) return false;
+    const route = mtBgiCatalogRoute();
+    return !!route && route.instanceId === state.route.instanceId && route.uid === state.route.uid && route.machineId === state.route.machineId
+        && route.local === state.route.local && mtBgiCatalogReceiptPrefix() === state.prefix;
+}
+function mtBgiCatalogState() {
+    if (mtBgiCatalogCurrent(su.bgiCatalog)) return su.bgiCatalog;
+    const route = mtBgiCatalogRoute();
+    if (!route) { su.bgiCatalog = null; return null; }
+    return su.bgiCatalog = { target:mt.target, identity:mt.identity, generation:mt.generation, route, prefix:mtBgiCatalogReceiptPrefix(),
+        configGroups:null, oneClickConfigs:null, workflows:null, namesError:'', workflowsError:'', status:'', cancelStatus:'', pending:null, connectId:'', lastStep:null, lastMode:'' };
+}
+function mtBgiCatalogClear(state) {
+    state.configGroups = state.oneClickConfigs = state.workflows = null;
+    state.namesError = state.workflowsError = ''; state.cancelStatus = '';
+}
+function mtApplyBgiCatalog(state, data) {
+    const validNames = list => Array.isArray(list) && list.every(n => typeof n === 'string' && n.trim() && n.length <= 1024) && new Set(list).size === list.length;
+    const groups = mtPick(data, 'configGroups'), dragons = mtPick(data, 'oneClickConfigs'), error = mtPick(data, 'error');
+    state.configGroups = state.oneClickConfigs = state.workflows = null;
+    state.namesError = state.workflowsError = '';
+    if (!error && validNames(groups) && validNames(dragons)) { state.configGroups = groups; state.oneClickConfigs = dragons; }
+    else state.namesError = error || '执行端未返回完整实时任务名称目录；请重新读取或连接 BGI。';
+    const raw = mtPick(data, 'workflows');
+    const flows = Array.isArray(raw) ? raw.map(f => ({ id:mtPick(f, 'workflowId'), name:mtPick(f, 'name') })) : null;
+    if (flows && flows.every(f => typeof f.id === 'string' && f.id.trim() && typeof f.name === 'string' && f.name.trim()) && new Set(flows.map(f => f.id)).size === flows.length) state.workflows = flows;
+    else state.workflowsError = '执行端未返回有效计划表目录；请重新读取。';
+    state.status = '';
+}
+function mtBgiCatalogChoices(state, mode) {
+    if (!state) return null;
+    if (mode === 'workflow') return state.workflows;
+    const names = mode === 'group' ? state.configGroups : state.oneClickConfigs;
+    return names && names.map(name => ({ id:name, name }));
+}
+function mtBgiStepCurrent(s, mode = mtBgiLaunchMode(s)) {
+    return mt.active && mt.tab === 'startup' && !su.loading && su.inspectorOpen && su.selected === s.id
+        && mtFind(s.id)?.step === s && s.kind === 'startBgi' && mtBgiLaunchMode(s) === mode;
+}
+function mtSelectBgiCatalogTarget(s, value) {
+    const mode = mtBgiLaunchMode(s), state = mtBgiCatalogState();
+    if (!mtBgiNamedMode(mode) || !state || state.pending || !mtBgiStepCurrent(s, mode)) return false;
+    const choice = mtBgiCatalogChoices(state, mode)?.find(x => x.id === value);
+    if (value && !choice) return false;
+    if (mode === 'workflow') s.taskCenterFlowId = value;
+    s.taskName = choice?.name || '';
+    return true;
+}
+function mtBgiCatalogPendingEntry(state) {
+    const e = mt.unconfirmed, t = state?.route;
+    return e && t && e.operation === 'startup.bgiCatalog.connect' && e.instanceId === t.instanceId && e.uid === t.uid
+        && e.local === t.local && e.machineId === t.machineId && typeof e.id === 'string' && e.id.startsWith(state.prefix) ? e : null;
+}
+function mtFinishBgiCatalog(state, reply) {
+    if (reply.status === 'ok') mtApplyBgiCatalog(state, reply.data);
+    else state.status = (reply.status === 'accepted' || reply.status === 'unknown' ? '目录连接结果尚未确认，不会自动重发：' : '目录未读取：') + (reply.message || '请核对执行端状态。');
+}
+// 核对台账可能先于连接请求本身收到终态；只采用同一来源、同一回执且未被后续读取取代的目录。
+function mtBgiCatalogReconciled(entry, reply) {
+    const state = su.bgiCatalog;
+    if (!mtBgiCatalogCurrent(state) || state.connectId !== entry.id || reply.operationId !== entry.id) return;
+    if (state.pending) { state.pending.reconciled = reply; return; }
+    mtFinishBgiCatalog(state, reply); mtRefreshBgiCatalogView();
+}
+function mtDiscardBgiCatalogIfLeft(state = su.bgiCatalog, leaving = false) {
+    const p = state?.pending;
+    if (!p || !leaving && mtBgiCatalogCurrent(state) && mtBgiStepCurrent(p.step, p.mode) && (!p.explicitStart || !su.isRunning && !mt.busy)) return;
+    // 切换节点/方式/执行端或离开编辑器：只撤销原连接请求，不补发、不关闭已启动的 BGI。
+    state.pending = null; state.lastStep = null; state.connectId = '';
+    if (p.sent && !p.terminal && !p.reconciled && !p.cancelRequested && mtTargetReady(state.route)) {
+        p.cancelRequested = true;
+        void mtOperate('startup.bgiCatalog.cancel', p.id, { target:state.route, allowWhilePending:true, label:'取消原 BGI 目录连接' }).catch(() => {});
+    }
+    if (mtBgiCatalogCurrent(state)) {
+        state.status = '已离开原目录读取；任务选择保留。';
+        mtRefreshBgiCatalogView();
+    }
+}
+async function mtLoadBgiCatalog(explicitStart, step) {
+    const mode = mtBgiLaunchMode(step), state = mtBgiCatalogState();
+    if (!state || state.pending || !mtBgiNamedMode(mode) || !mtBgiStepCurrent(step, mode) || explicitStart && !mtBgiRequiresRestart(mode)) return;
+    if (explicitStart && (su.isRunning || mt.busy)) { state.status = '启动流程正在执行，请等本轮结束后再连接 BGI 刷新目录。'; mtRefreshBgiCatalogView(); return; }
+    const requestId = explicitStart ? newRequestId() : '';
+    const pending = { explicitStart, step, mode, id:explicitStart ? state.prefix + requestId : '', sent:false, reconciled:null };
+    state.pending = pending; state.connectId = ''; state.lastStep = step; state.lastMode = mode;
+    mtBgiCatalogClear(state);
+    state.status = explicitStart ? '正在连接执行端 BGI 并读取目录（可能需要冷启动，最长约 180 秒）…' : '正在读取当前目录（不会启动 BGI）…';
+    mtRefreshBgiCatalogView();
+    const current = () => mtBgiCatalogCurrent(state) && state.pending === pending && mtBgiStepCurrent(step, mode)
+        && (!explicitStart || !su.isRunning && !mt.busy);
+    let observer = null;
+    const onLeave = () => { if (!current()) mtDiscardBgiCatalogIfLeft(state); };
+    const onPageHide = () => { if (state.pending === pending) mtDiscardBgiCatalogIfLeft(state, true); };
+    if (explicitStart) {
+        if (typeof MutationObserver !== 'undefined' && document.body) {
+            observer = new MutationObserver(onLeave);
+            observer.observe(document.body, {childList:true, subtree:true, attributes:true, attributeFilter:['hidden']});
+        }
+        window.addEventListener?.('pagehide', onPageHide);
+    }
+    try {
+        let reply;
+        if (explicitStart) reply = await mtOperate('startup.bgiCatalog.connect', undefined, { target:state.route, requestId,
+            label:'连接执行端 BGI 刷新启动目录', timeout:25000, waitBudget:190000,
+            stillCurrent:current,
+            onStage:(stage, message) => {
+                if (stage === 'sent') { pending.sent = true; state.connectId = pending.id; }
+                if (!current()) return;
+                state.status = message; mtRefreshBgiCatalogView();
+            } });
+        else reply = await mtRead('startup.bgiCatalog.get', undefined, { target:state.route, timeout:25000 });
+        reply = pending.reconciled || reply;
+        if (explicitStart && reply.status === 'ok' && reply.operationId !== pending.id) reply = { status:'unknown', message:'目录连接回执身份未确认' };
+        if (explicitStart && ['ok','rejected','denied','blocked'].includes(reply.status)) pending.terminal = true;
+        if (current()) mtFinishBgiCatalog(state, reply);
+    } catch (error) { if (current()) state.status = '目录未读取：' + error.message; }
+    finally {
+        observer?.disconnect(); if (explicitStart) window.removeEventListener?.('pagehide', onPageHide);
+        if (current()) {
+            state.pending = null; mtRefreshBgiCatalogView();
+            // 目录连接期间被未确认台账阻断的自动保存，在本次终态核对后继续按原修订保存。
+            if (explicitStart && su.dirty && !su.saving && !mt.unconfirmed) {
+                clearTimeout(su.saveTimer); su.saveTimer = setTimeout(mtSaveConfig, 600);
+            }
+        } else if (state.pending === pending) mtDiscardBgiCatalogIfLeft(state);
+    }
+}
+function mtEnsureBgiCatalog(step) {
+    const mode = mtBgiLaunchMode(step);
+    if (!mtBgiNamedMode(mode)) return;
+    const state = mtBgiCatalogState();
+    if (state && !state.pending && (state.lastStep !== step || state.lastMode !== mode)) void mtLoadBgiCatalog(false, step);
+}
+async function mtCancelBgiCatalog(step) {
+    const state = mtBgiCatalogState(), entry = mtBgiCatalogPendingEntry(state);
+    if (!state || state.canceling || !entry || !mtBgiStepCurrent(step)) return;
+    state.canceling = true; state.cancelStatus = '正在请求取消目录连接…'; mtRefreshBgiCatalogView();
+    if (state.pending?.id === entry.id) state.pending.cancelRequested = true;
+    const current = () => mtBgiCatalogCurrent(state);
+    try {
+        const reply = await mtOperate('startup.bgiCatalog.cancel', entry.id, { target:state.route, allowWhilePending:true,
+            stillCurrent:() => current() && mtBgiCatalogPendingEntry(state)?.id === entry.id,
+            label:'取消 BGI 目录连接' });
+        if (current()) state.cancelStatus = reply.status === 'ok' || reply.status === 'accepted'
+            ? '已请求取消连接，是否结束以原操作终态为准；不会关闭已启动的 BGI。' : '取消结果未确认：' + (reply.message || '请核对原操作。');
+    } catch (error) { if (current()) state.cancelStatus = '取消未确认：' + error.message; }
+    finally { if (current()) { state.canceling = false; mtRefreshBgiCatalogView(); } }
+}
 
 // ---------- 编辑操作（规则同 PC） ----------
 /** 链尾节点（结束流程 / 跳转）：之后不能再有节点。与 PC StartupStepKinds.IsChainTerminal 同口径。 */
@@ -167,7 +367,7 @@ function mtAddStep(kind, chain, label) {
     if (kind === 'switchAssistantRoom' && (!mtRoomSwitchSupported() || mtIsBackgroundChain(chain))) return mtToast('切换助手房间仅支持本人执行端的主链和普通条件分支。', true);
     if (['setRegister','judgeRegister'].includes(kind) && !mtRegistersSupported()) return mtToast('当前执行端未提供寄存器能力，未添加；请检查连接或版本。', true);
     if (mtChainHasEnd(chain)) return mtToast(`「${label}」已以「${mtDisplayName(mtChainTerminal(chain))}」收尾，它是这条链的终点，之后不能再添加节点`, true);
-    if (kind === 'enterTaskCenter' && mtCountKind('enterTaskCenter')) return mtToast('启动流程中只能有一个「进入任务中心执行」节点；如需调整位置，请删除后重新添加', true);
+    if (kind === 'enterTaskCenter' && mtOtherTaskCenterHandoff()) return mtToast('启动流程中只能有一个任务中心交接节点（含「启动计划表」）；请先调整原交接节点。', true);
     const step = mtNewStep(kind);
     chain.push(step); su.selected = step.id; su.inspectorOpen = true;
     mtEdited(`已在「${label}」添加节点「${mtDisplayName(step)}」`);
@@ -292,11 +492,11 @@ async function mtPollStartup() {
 async function mtSaveConfig() {
     clearTimeout(su.saveTimer);
     if (!su.dirty || su.saving || !su.config) return;
-    const registerError = mtValidateRegisterSteps(su.config.steps);
-    if (registerError) { su.saveError = registerError; mtRenderSaveState(); return; }
+    const registerError = mtValidateRegisterSteps(su.config.steps), launchError = mtUnsupportedBgiLaunchError(su.config.steps);
+    if (registerError || launchError) { su.saveError = registerError || launchError; mtRenderSaveState(); return; }
     su.saving = true; mtRenderSaveState();
     const snapshot = JSON.stringify(su.config);
-    const reply = await mtOperate('startup.save', mtClone(su.config), { expectedRevision:() => su.revision, label:'保存启动流程', proceedAfterCheck:true });
+    const reply = await mtOperate('startup.save', mtClone(su.config), { expectedRevision:() => su.revision, flowEditVersion:1, label:'保存启动流程', proceedAfterCheck:true });
     su.saving = false;
     if (reply.status === 'ok') {
         su.revision = reply.revision || su.revision;
@@ -311,8 +511,10 @@ async function mtSaveConfig() {
 }
 async function mtSaveSchemes(next, label) {
     if (su.schemeSaving) return false;
+    const launchError = next.map(s => mtUnsupportedBgiLaunchError(s.config?.steps)).find(Boolean);
+    if (launchError) { mtToast(launchError, true); return false; }
     su.schemeSaving = true;
-    const reply = await mtOperate('startup.schemes.save', next, { expectedRevision:su.schemesRevision, label });
+    const reply = await mtOperate('startup.schemes.save', next, { expectedRevision:su.schemesRevision, flowEditVersion:1, label });
     su.schemeSaving = false;
     if (reply.status === 'ok') { su.schemes = next; su.schemesRevision = reply.revision || su.schemesRevision; mtToast(label + '已保存到执行端方案库。'); mtRenderSchemes(); return true; }
     mtToast(reply.status === 'blocked' ? reply.message : label + (reply.status === 'unknown' ? '结果未确认：' : '未完成：') + (reply.message || ''), true);
@@ -374,8 +576,8 @@ async function mtSchemeImport() {
 // ---------- 运行 ----------
 async function mtRunStartup() {
     if (su.isRunning) return mtToast('启动流程已在运行', true);
-    const registerError = mtValidateRegisterSteps(su.config?.steps);
-    if (registerError) return mtToast(registerError, true);
+    const registerError = mtValidateRegisterSteps(su.config?.steps), launchError = mtUnsupportedBgiLaunchError(su.config?.steps);
+    if (registerError || launchError) return mtToast(registerError || launchError, true);
     if (su.dirty) { await mtSaveConfig(); if (su.dirty) return mtToast('启动流程尚未确认保存，已取消执行', true); }
     mt.busy = true; mtRenderStartupRun();
     const reply = await mtOperate('startup.run', undefined, { label:'立即执行启动流程', onStage:mtStageBar, waitBudget:4000 });

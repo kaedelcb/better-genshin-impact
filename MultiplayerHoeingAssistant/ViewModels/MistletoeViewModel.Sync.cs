@@ -106,6 +106,7 @@ public sealed partial class MistletoeViewModel
             {
                 if (_remoteAbandoned || _remoteRefreshPaused || _startupSettingsReloading) return;
                 _startupReadNotice = null;
+                UpdateStartupBgiLaunchModeSupport(snapshot);
                 // 在途保存完成后可能已推进修订，丢弃读请求发出时的旧快照。
                 if (configRevision == _remoteRevision && snapshot.Revision != _remoteRevision && _remoteSaveTail.IsCompleted)
                 {
@@ -183,6 +184,7 @@ public sealed partial class MistletoeViewModel
                 ?? throw new InvalidDataException("执行端启动设置为空");
             if (editState != StartupEditState())
             { MarkStartupSyncIssue("启动流程", "读取期间又出现了新的编辑，草稿已保留"); return; }
+            UpdateStartupBgiLaunchModeSupport(snapshot);
             ApplySyncedStartupConfig(snapshot.Config);
             ApplyRemoteNodeRunStates(snapshot.NodeStates);
             ReplaceSchemes(snapshot.Schemes);

@@ -7,6 +7,8 @@ function mtRenderStartup(host) {
         if (!su.loading) mtLoadStartup(true);
         return;
     }
+    // 切回启动中心或重新读取设置时，重新核对目录，不沿用离开编辑器时的选项。
+    if (su.bgiCatalog && !su.loading) su.bgiCatalog.lastStep = null;
     host.innerHTML = `
       <section id="mtRunCard" class="dd-card mt-run"></section>
       <section class="dd-card mt-tools">
@@ -434,7 +436,7 @@ function mtBindStage() {
 // ---------- 节点设置（可收起的侧栏；字段与 PC 编辑器一致） ----------
 function mtField(label, control, cls = '') { return `<label class="dd-field ${cls}"><span>${label}</span>${control}</label>`; }
 function mtInput(f, value, attrs = '') { return `<input data-f="${f}" value="${mte(value ?? '')}" ${attrs}>`; }
-function mtSel(f, value, options) { return `<select data-f="${f}">${options.map(([v, t]) => `<option value="${mte(v)}"${String(v) === String(value) ? ' selected' : ''}>${mte(t)}</option>`).join('')}</select>`; }
+function mtSel(f, value, options, attrs = '') { return `<select data-f="${f}"${attrs ? ' ' + attrs : ''}>${options.map(([v, t]) => `<option value="${mte(v)}"${String(v) === String(value) ? ' selected' : ''}>${mte(t)}</option>`).join('')}</select>`; }
 function mtBool(v) { return v ? '1' : '0'; }
 function mtStatusSourceFields(s, kind) {
     if (!['bgiRunning', 'gameRunning', 'bgiTaskRunning', 'bgiTaskName'].includes(kind)) return '';
@@ -444,6 +446,63 @@ function mtStatusSourceFields(s, kind) {
     return `<div class="mt-form-row">${mtField('状态来源', mtSel('statusSource', s.statusSource || 'currentSession', [['currentSession', '本会话（默认）'], ['startupOrder', '按启动顺序'], ['userName', '按用户名']]))}
         ${s.statusSource === 'startupOrder' ? mtField('序号', mtInput('statusTargetOrder', s.statusTargetOrder, 'type="number" min="1" max="99" data-int="1,99"')) : ''}
         ${s.statusSource === 'userName' ? mtField('用户名', mtInput('statusTargetUser', s.statusTargetUser, 'maxlength="128" placeholder="DOMAIN\\user"')) : ''}</div><p class="dodoco-hint">${mte(note)}</p>`;
+}
+function mtBgiCatalogFields(s) {
+    const mode = mtBgiLaunchMode(s), state = mtBgiCatalogState(), list = mtBgiCatalogChoices(state, mode), pending = !!state?.pending;
+    const workflow = mode === 'workflow', label = workflow ? '计划表' : mode === 'group' ? '配置组' : '一条龙';
+    const value = (workflow ? s.taskCenterFlowId : s.taskName) || '';
+    const options = [['', list === null ? '（尚未核对目录）' : list.length ? '请选择' + label : '（目录中没有可选' + label + '）'], ...(list || []).map(x => [x.id, workflow && list.filter(f => f.name === x.name).length > 1 ? `${x.name} · ${x.id}` : x.name])];
+    if (value && !list?.some(x => x.id === value)) options.push([value, `原选择：${workflow ? s.taskName || value : value}（${list === null ? '尚未核对' : '已失效或不可用'}）`]);
+    const status = !state ? '当前执行端的本人身份、机器或新版目录能力未确认；请更新助手/重新连接。'
+        : state.status || (list !== null ? `已读取${workflow ? '执行端' : '实时'}${label}目录（${list.length} 项）。`
+            : (workflow ? state.workflowsError : state.namesError) || '尚未读取当前目录。');
+    const entry = mtBgiCatalogPendingEntry(state), disabled = !state || pending ? ' disabled' : '';
+    const connectDisabled = disabled || (su.isRunning || mt.busy ? ' disabled' : '');
+    return mtField(label, mtSel(workflow ? 'taskCenterFlowId' : 'taskName', value, options, disabled.trim()))
+        + `<div class="dd-actions"><button type="button" class="dd-btn dd-btn-sm" data-bgi-read${disabled}>${workflow ? '刷新计划表' : '读取目录'}</button>${workflow ? '' : `<button type="button" class="dd-btn dd-btn-sm" data-bgi-connect${connectDisabled}>启动 BGI / 刷新目录</button>`}${entry ? `<button type="button" class="dd-btn dd-btn-sm" data-bgi-cancel${state.canceling ? ' disabled' : ''}>取消连接</button>` : ''}</div>
+          <p class="dodoco-hint" role="status">${mte(status)}</p>${state?.cancelStatus ? `<p class="dodoco-hint" role="status">${mte(state.cancelStatus)}</p>` : ''}`
+        + (!value ? `<p class="dodoco-hint">尚未选择${label}。</p>` : list?.some(x => x.id === value) ? '' : '<p class="dodoco-hint">原选择已保留，当前不可用或尚未核对。</p>')
+        + (entry && !pending ? '<p class="dodoco-hint">上次连接尚无终态，请核对上次操作或取消连接；不会自动重发。</p>' : '')
+        + (workflow && !value && s.taskName ? `<p class="dodoco-hint">原保存名称：${mte(s.taskName)}（没有稳定计划身份，请重新选择）</p>` : '');
+}
+function mtStartBgiFields(s) {
+    const mode = mtBgiLaunchMode(s), supported = mtBgiLaunchModesSupported();
+    const modes = supported ? [...MT_BGI_LAUNCH_MODES] : [MT_BGI_LAUNCH_MODES[1]];
+    if (!modes.some(([key]) => key === mode)) modes.push([mode, supported ? `未知启动方式「${mode}」（运行时会拒绝）` : `原启动方式「${mode}」（当前助手未支持）`]);
+    let html = mtField('启动方式', mtSel('bgiLaunchMode', mode, modes));
+    if (!supported) html += '<p class="dodoco-hint">当前助手未提供新版启动方式，旧节点仍可手填参数；其他方式需要更新执行端后使用。</p>';
+    if (mode === 'arguments') html += mtField('启动参数', mtInput('arguments', s.arguments, 'maxlength="1000" placeholder="可留空，例如 --startGroups &quot;组名&quot;"'));
+    if (mtBgiNamedMode(mode)) html += `<div id="mtBgiCatalogFields" class="dd-field" data-step-id="${mte(s.id)}">${mtBgiCatalogFields(s)}</div>`;
+    if (MT_BGI_LAUNCH_MODES.some(([key]) => key === mode)) {
+        const forcedRestart = mtBgiRequiresRestart(mode), locked = forcedRestart || mode === 'workflow';
+        const restart = locked ? forcedRestart : s.killBeforeStart;
+        html += `<label class="dd-check"><input type="checkbox" data-f="killBeforeStart"${restart ? ' checked' : ''}${locked ? ' disabled' : ''}>启动前先关闭 BGI</label>`;
+        html += '<p class="dodoco-hint">' + (forcedRestart
+            ? '此方式运行时必须先关闭本会话 BGI 再带所选任务启动。启动 BGI / 刷新目录只读取任务目录，不关闭 BGI、不执行任务。'
+            : mode === 'workflow' ? '从头移交任务中心执行所选计划表，不强制关闭、重启 BGI；移交成功后结束启动流程。'
+            : mode === 'normal' ? '普通启动不使用保存的自定义参数；未勾选时不会关闭正在运行的 BGI。'
+            : '已在运行的 BGI 不会因新参数自动重启；勾选后先强制关闭本会话 BGI 再带参数启动。') + '</p>';
+    }
+    return html;
+}
+function mtBindBgiCatalogFields(host, s) {
+    if (!host) return;
+    const mode = mtBgiLaunchMode(s), targetField = host.querySelector('select[data-f]');
+    const current = () => host.isConnected && mtEl('mtBgiCatalogFields') === host && mtBgiStepCurrent(s, mode)
+        && host.querySelector('select[data-f]') === targetField;
+    targetField.onchange = e => {
+        if (!current() || !mtSelectBgiCatalogTarget(s, e.target.value)) { mtToast('原执行端或目录已变化，本次未替换选择；请重新读取。', true); mtRefreshBgiCatalogView(); return; }
+        mtEdited(null, true); mtRefreshBgiCatalogView();
+    };
+    host.querySelector('[data-bgi-read]').onclick = () => { if (current()) mtLoadBgiCatalog(false, s); };
+    host.querySelector('[data-bgi-connect]')?.addEventListener('click', () => { if (current()) mtLoadBgiCatalog(true, s); });
+    host.querySelector('[data-bgi-cancel]')?.addEventListener('click', () => { if (current()) mtCancelBgiCatalog(s); });
+}
+function mtRefreshBgiCatalogView() {
+    const host = mtEl('mtBgiCatalogFields'), s = su.selected ? mtFind(su.selected)?.step : null;
+    if (!host || !s || !mtBgiStepCurrent(s) || host.dataset.stepId !== s.id || !mtBgiNamedMode(mtBgiLaunchMode(s))) return;
+    // 只更新目录控件和状态，不替换用户正在输入的节点名称或自定义参数。
+    host.innerHTML = mtBgiCatalogFields(s); mtBindBgiCatalogFields(host, s);
 }
 function mtKindFields(s) {
     const exp = (a, b) => mtSel('expectRunning', mtBool(s.expectRunning), [['1', a], ['0', b]]);
@@ -458,7 +517,7 @@ function mtKindFields(s) {
         case 'processRunning': return `<div class="mt-form-row">${mtField('进程名', mtInput('processName', s.processName, 'maxlength="260" placeholder="可带或不带 .exe"'), 'dd-grow')}${mtField('「是」条件', exp('存在时走「是」', '不存在时走「是」'))}</div>`;
         case 'manualConfirm': return mtField('提示内容', `<textarea data-f="confirmMessage" rows="2" maxlength="500" placeholder="留空则显示节点名">${mte(s.confirmMessage)}</textarea>`)
             + `<div class="mt-form-row">${mtField('超时（秒，0 不限时）', mtInput('confirmTimeoutSeconds', s.confirmTimeoutSeconds, 'type="number" min="0" max="86400" data-int="0,86400"'))}${mtField('超时后', mtSel('confirmTimeoutGoTrue', mtBool(s.confirmTimeoutGoTrue), [['1', '自动走「是」'], ['0', '自动走「否」']]))}</div><p class="dodoco-hint">执行端弹窗同时列出「是 / 否」两条分支的后续动作；网页运行卡片也会出现选择按钮。</p>`;
-        case 'startBgi': return mtField('启动参数', mtInput('arguments', s.arguments, 'maxlength="1000" placeholder="可留空，例如 --startGroups &quot;组名&quot;"')) + `<label class="dd-check"><input type="checkbox" data-f="killBeforeStart"${s.killBeforeStart ? ' checked' : ''}>启动前先关闭 BGI</label><p class="dodoco-hint">已在运行的 BGI 不会因新参数自动重启；勾选后先强制关闭本会话 BGI 再带参数启动。</p>`;
+        case 'startBgi': return mtStartBgiFields(s);
         case 'startGame': case 'startProgram': return `<div class="dd-field"><span>程序路径（执行端上的路径）</span><div class="mt-path">${mtInput('path', s.path, 'maxlength="1000" placeholder="例如 D:\\Genshin Impact\\YuanShen.exe"')}<button class="dd-btn dd-btn-sm" data-browse>浏览执行端…</button></div></div>`
             + mtField('启动参数', mtInput('arguments', s.arguments, 'maxlength="1000" placeholder="可留空；参数由目标程序解析"'))
             + (s.kind === 'startProgram' ? mtField('Windows 用户名', mtInput('windowsUserName', s.windowsUserName, 'maxlength="128" placeholder="留空使用当前用户；跨用户需管理员权限"')) : '')
@@ -504,6 +563,8 @@ function mtRenderInspector() {
     const editor = mtEl('mtEditor');
     editor?.classList.toggle('inspector-closed', !su.inspectorOpen);
     const hit = su.selected ? mtFind(su.selected) : null;
+    mtDiscardBgiCatalogIfLeft();
+    if (su.bgiCatalog && (!su.inspectorOpen || hit?.step.kind !== 'startBgi' || !mtBgiNamedMode(mtBgiLaunchMode(hit.step)))) su.bgiCatalog.lastStep = null;
     if (!su.inspectorOpen) { host.innerHTML = `<button class="mt-insp-tab" data-open title="展开节点设置">节点设置 ‹</button>`; host.querySelector('[data-open]').onclick = () => { su.inspectorOpen = true; mtRenderInspector(); }; return; }
     if (!hit) {
         host.innerHTML = `<header class="mt-insp-head"><h3>节点设置</h3><button class="dd-btn dd-btn-sm dd-btn-quiet" data-close title="收起">›</button></header><p class="dd-empty">在大纲或流程图里点一个节点，在这里修改它的参数。</p>`;
@@ -529,6 +590,12 @@ function mtRenderInspector() {
         else if (el.dataset.int) { if (!final) return; const [a, b] = el.dataset.int.split(',').map(Number); v = Math.min(b, Math.max(a, parseInt(el.value, 10) || a)); el.value = v; }
         else if (['expectRunning', 'confirmTimeoutGoTrue', 'watchRepeat'].includes(f)) v = el.value === '1';
         else v = el.value;
+        if (s.kind === 'startBgi' && f === 'bgiLaunchMode') {
+            if (!mtBgiStepCurrent(s)) return;
+            if (mtSetBgiLaunchMode(s, v)) mtEdited(null, true);
+            mtRenderInspector(); return;
+        }
+        if (s.kind === 'startBgi' && f === 'killBeforeStart' && mtBgiNamedMode(mtBgiLaunchMode(s))) return;
         if (s[f] === v) return;
         s[f] = v;
         const structural = el.tagName === 'SELECT' && ['statusSource', 'watchKind', 'jumpTargetId'].includes(f);
@@ -536,9 +603,14 @@ function mtRenderInspector() {
         if (structural || el.type === 'checkbox' && f === 'enabled') mtRenderInspector();
     };
     host.querySelectorAll('[data-f]').forEach(el => {
+        if (s.kind === 'startBgi' && ['taskName','taskCenterFlowId'].includes(el.dataset.f)) return; // 目录选择只能提交实时返回的身份。
         el.addEventListener('input', () => { if (el.type !== 'checkbox' && el.tagName !== 'SELECT') commit(el, false); });
         el.addEventListener('change', () => commit(el, true));
     });
+    if (s.kind === 'startBgi' && mtBgiNamedMode(mtBgiLaunchMode(s))) {
+        mtBindBgiCatalogFields(host.querySelector('#mtBgiCatalogFields'), s);
+        mtEnsureBgiCatalog(s);
+    }
     mtBindRegisterFields(host, s, () => mtEdited(null, true));
     host.querySelectorAll('[data-week]').forEach(el => el.onchange = () => {
         const set = new Set(s.weekdays || []); el.checked ? set.add(+el.dataset.week) : set.delete(+el.dataset.week);

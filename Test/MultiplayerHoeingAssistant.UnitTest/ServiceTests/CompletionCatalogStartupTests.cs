@@ -108,6 +108,30 @@ public sealed class CompletionCatalogStartupTests
         finally { cancellation.Cancel(); gate.Release(); }
     }
 
+    [Fact]
+    public async Task StartupPickerPassiveReadDoesNotWaitForEnsureOrCreateTaskCenterHost()
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var vm = new MainViewModel();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(MainViewModel).GetField("_config", flags)!.SetValue(vm, new AssistConfig());
+        var store = new WorkflowStore(WorkflowStore.DefaultFlowsDir());
+        var workflow = new WorkflowDocument { Name = "离线可选计划", Nodes = [new() { NodeId = "end", Kind = "control.end" }] };
+        store.Save(workflow, null);
+        var gate = (SemaphoreSlim)typeof(MainViewModel).GetField("_bgiEnsureGate", flags)!.GetValue(vm)!;
+        await gate.WaitAsync(); // 不允许此测试接触真实进程启动路径。
+        try
+        {
+            var result = await vm.LoadStartupBgiCatalogAsync(false, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Null(result.ConfigGroups);
+            Assert.Null(result.OneClickConfigs);
+            Assert.NotNull(result.Error);
+            Assert.Contains(result.Workflows, p => p.WorkflowId == workflow.WorkflowId && p.Name == workflow.Name);
+            Assert.Null(typeof(MainViewModel).GetField("_taskCenterHost", flags)!.GetValue(vm));
+        }
+        finally { gate.Release(); }
+    }
+
     [Theory]
     [InlineData("group")]
     [InlineData("onedragon")]

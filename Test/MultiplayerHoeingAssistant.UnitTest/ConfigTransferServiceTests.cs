@@ -187,6 +187,30 @@ public sealed class ConfigTransferServiceTests
         Assert.Equal(2, Directory.GetFiles(Path.Combine(fixture.Target, "flows"), "*.flow.json").Length);
     }
 
+    [Theory]
+    [InlineData("normal", true)]
+    [InlineData("arguments", true)]
+    [InlineData("group", true)]
+    [InlineData("onedragon", true)]
+    [InlineData("workflow", false)]
+    public void StartupBgiPlanReferenceOnlyRequiredForWorkflowMode(string mode, bool shouldImport)
+    {
+        using var fixture = new Fixture();
+        SeedSettings(fixture.Source, "来源", "source-instance");
+        SeedSettings(fixture.Target, "本机", "local-instance");
+        var startup = new StartupFlowConfig { Steps = [new StartupStep
+        {
+            Kind = StartupStepKinds.StartBgi, BgiLaunchMode = mode, TaskName = "测试任务", TaskCenterFlowId = "deleted-plan"
+        }] };
+        Write(fixture.Source, "startup-flow.json", JsonSerializer.Serialize(startup));
+        var exported = new ConfigTransferService(fixture.Source).Export(fixture.Package);
+        Assert.True(exported.Success, exported.Message);
+        var imported = new ConfigTransferService(fixture.Target).Import(fixture.Package);
+        Assert.Equal(shouldImport, imported.Success);
+        if (shouldImport)
+            Assert.Equal(mode, Read(fixture.Target, "startup-flow.json")["steps"]![0]!["bgiLaunchMode"]!.GetValue<string>());
+    }
+
     [Fact]
     public void FailureOnLaterWriteRestoresOriginalBytesAndRemovesFilesCreatedEarlierInTheTransaction()
     {

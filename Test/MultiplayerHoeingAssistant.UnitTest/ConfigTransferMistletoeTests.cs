@@ -39,19 +39,32 @@ public sealed class ConfigTransferMistletoeTests
         Assert.NotNull(JsonNode.Parse(original)!["nativeMigrationTransactionId"]);
     }
 
-    [Fact]
-    public void CollisionKeepsLocalPlanAndRewritesNestedStartupSchemesAndSelection()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CollisionKeepsLocalPlanAndRewritesNestedStartupSchemesAndSelection(bool startBgiWorkflow)
     {
         var incomingPlan = Plan("wf-main");
         var localPlan = Plan("wf-main"); localPlan["name"] = "目标机已有计划";
         var startup = Startup("wf-main");
+        var schemeConfig = Startup("wf-main");
+        if (startBgiWorkflow)
+        {
+            foreach (var config in new[] { startup, schemeConfig })
+            {
+                var step = (JsonObject)config["steps"]![0]!;
+                step["kind"] = "startBgi";
+                step["bgiLaunchMode"] = "workflow";
+                step["taskName"] = "计划";
+                step["arguments"] = "startOneDragon stale";
+            }
+        }
         var nested = new JsonObject
         {
             ["kind"] = "condition", ["trueSteps"] = new JsonArray(startup["steps"]![0]!.DeepClone()),
             ["falseSteps"] = new JsonArray(), ["fireSteps"] = new JsonArray()
         };
         startup["steps"] = new JsonArray(nested);
-        var schemeConfig = Startup("wf-main");
         var input = new Dictionary<string, byte[]>
         {
             [Entry("wf-main")] = Bytes(incomingPlan), ["startup-flow.json"] = Bytes(startup),
@@ -67,8 +80,19 @@ public sealed class ConfigTransferMistletoeTests
         Assert.NotEqual("wf-main", newId);
         Assert.False(result.Files.ContainsKey(Entry("wf-main")));
         Assert.Equal(newId, JsonNode.Parse(result.Files[Entry(newId)])!["workflowId"]!.GetValue<string>());
-        Assert.Equal(newId, JsonNode.Parse(result.Files["startup-flow.json"])!["steps"]![0]!["trueSteps"]![0]!["taskCenterFlowId"]!.GetValue<string>());
-        Assert.Equal(newId, JsonNode.Parse(result.Files["startup-flow-schemes.json"])![0]!["config"]!["steps"]![0]!["taskCenterFlowId"]!.GetValue<string>());
+        var importedStep = JsonNode.Parse(result.Files["startup-flow.json"])!["steps"]![0]!["trueSteps"]![0]!;
+        var importedSchemeStep = JsonNode.Parse(result.Files["startup-flow-schemes.json"])![0]!["config"]!["steps"]![0]!;
+        Assert.Equal(newId, importedStep["taskCenterFlowId"]!.GetValue<string>());
+        Assert.Equal(newId, importedSchemeStep["taskCenterFlowId"]!.GetValue<string>());
+        if (startBgiWorkflow)
+        {
+            foreach (var step in new[] { importedStep, importedSchemeStep })
+            {
+                Assert.Equal("workflow", step["bgiLaunchMode"]!.GetValue<string>());
+                Assert.Equal("计划", step["taskName"]!.GetValue<string>());
+                Assert.Equal("startOneDragon stale", step["arguments"]!.GetValue<string>());
+            }
+        }
         Assert.Equal(newId, Encoding.UTF8.GetString(result.Files[ConfigTransferMistletoe.CurrentWorkflowFileName]));
         Assert.Equal(localBytes, local[Entry("wf-main")]);
     }

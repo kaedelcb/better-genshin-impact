@@ -9,7 +9,13 @@ const mock = `window.remoteCalls=[];window.signalR={HubConnectionBuilder:class{w
 function body(req) { return new Promise((resolve, reject) => { let v = ''; req.on('data', c => v += c); req.on('end', () => { try { resolve(JSON.parse(v)); } catch (e) { reject(e); } }); req.on('error', reject); }); }
 (async () => {
   const calls = [];
-  const state = { mode: 'ok', startup: { enabled: false, delaySeconds: 5, autoExpandBranch: true, steps: [] }, revision: 'r1', expired: false, ops: new Map() };
+  const startupBgiOnly = process.env.MISTLETOE_STARTUP_BGI_ONLY === '1';
+  const catalogPrefix = 'startup-bgi-catalog-web-fixture-';
+  let bgiCatalogConnected = false;
+  const state = { mode: 'ok', startup: { enabled: false, delaySeconds: 5, autoExpandBranch: true, steps: startupBgiOnly ?
+    [{id:'start-bgi-ui',kind:'startBgi',nodeType:'action',name:'',enabled:true,arguments:'start --old',killBeforeStart:false,trueSteps:[],falseSteps:[],fireSteps:[]}] : [] }, revision: 'r1', expired: false, ops: new Map() };
+  const launchCatalog = () => ({configGroups:bgiCatalogConnected?['每日配置组','同名任务']:null,oneClickConfigs:bgiCatalogConnected?['每日一条龙','同名任务']:null,
+    workflows:[{workflowId:'wf-local',name:'今日计划',revision:'flow-1',nodes:[]}],error:bgiCatalogConnected?null:'执行端 BGI 目录未就绪。'});
   state.registers = {available:true,entries:Array.from({length:10},(_,i)=>({number:i+1,name:'',value:i<2?1:0,resetMode:'none',resetHour:4,resetMinute:0,delaySeconds:1800,settingsRevision:'settings-1'}))};
   state.flow = {schema:'mistletoe.workflow',schemaVersion:1,workflowId:'wf-local',name:'今日计划',nodes:[],future:{keep:true}};
   state.flowRevision = 'flow-1';
@@ -21,7 +27,17 @@ function body(req) { return new Promise((resolve, reject) => { let v = ''; req.o
     if (op !== 'web.identity' && req.targetInstanceId !== 'inst-local') return reply('rejected', '执行端实例已变化');
     if (req.browserSecret) return reply('rejected', '本机请求不应携带浏览器凭据');
     switch (op) {
-      case 'web.identity': return reply('ok', '', { uid: 'owner-uid', name: '本机助手', instanceId: 'inst-local', isExecutor: true, owner: true });
+      case 'web.identity': return reply('ok', '', { uid: 'owner-uid', name: '本机助手', instanceId: 'inst-local', isExecutor: true, owner: true,
+        ...(startupBgiOnly ? {machineId:'m-local',capabilities:['startupBgiLaunchModesV1'],roomRequestPrefixes:{StartupBgiCatalog:catalogPrefix}} : {}) });
+      case 'startup.bgiCatalog.get': return reply('ok','',launchCatalog());
+      case 'startup.bgiCatalog.connect': {
+        if(req.expectedMachineId!=='m-local') return reply('rejected','机器未确认');
+        const receipt = catalogPrefix + req.requestId;
+        state.ops.set(receipt,reply('accepted','已受理',null,null,receipt));
+        bgiCatalogConnected=true;
+        setTimeout(()=>state.ops.set(receipt,reply('ok','目录已读取',launchCatalog(),null,receipt)),150);
+        return state.ops.get(receipt);
+      }
       case 'startup.get': return reply('ok', '', { config: state.startup, revision: state.revision, schemes: [], schemesRevision: 's1', IsRunning: false, StatusText: '', autoLaunchOnBoot: false, autoLaunchOnBootModeIndex: 0, autoLaunchRevision: 'a1', registers:state.registers, unifiedTriggers:unified(),triggers: [], prompts: [], nodeStates: [] }, state.revision);
       case 'startup.status': return reply('ok', '', { isRunning: false, statusText: '', registers:state.registers,unifiedTriggers:unified(),triggers: [], prompts: [], nodeStates: [],taskPrompts:state.prompts||[] });
       case 'registers.get': return reply('ok','',state.registers);
@@ -40,6 +56,10 @@ function body(req) { return new Promise((resolve, reject) => { let v = ''; req.o
       case 'task.flow.get': return reply('ok','',state.flow,state.flowRevision);
       case 'task.run.start': {
         if(req.payload.expectedRevision!==state.flowRevision) return reply('rejected','启动修订已变化');
+        // 模拟执行端已经进入正文的终态；持久起点由后端消费，而不是前端删字段。
+        if(!req.payload.stopAfterNodeId && req.payload.entryNodeId && req.payload.entryNodeId===state.flow.taskCenterStartNodeId) {
+          delete state.flow.taskCenterStartNodeId; state.flowRevision='flow-consumed-'+Date.now();
+        }
         const result=reply('ok','测试执行端已受理',null,null,id);state.ops.set(id,result);return result;
       }
       case 'task.flow.save':
@@ -70,7 +90,7 @@ function body(req) { return new Promise((resolve, reject) => { let v = ''; req.o
         return res.end(JSON.stringify({ requestId: payload.requestId, instanceId: 'bridge-1', status: 'ok', data: {} }));
       }
       const rel = u.pathname === '/' ? 'local-dodoco.html' : u.pathname.slice(1);
-      if (!/^(local-dodoco\.(html|js|css)|project-star\.css|control-room(?:-commands|-ui)?\.(js|css)|dodoco-(?:web\.(js|css)|log-worker\.js|operations\.js)|mistletoe-(?:core|registers|composition|startup|startup-view|taskcenter|web)\.js|mistletoe-web\.css|signalr\.min\.js|gengdi-avatars\/[A-Za-z]+\.png)$/.test(rel)) { res.writeHead(404); return res.end(); }
+      if (!/^(local-dodoco\.(html|js|css)|project-star\.css|control-room(?:-commands|-ui)?\.(js|css)|dodoco-(?:web\.(js|css)|log-worker\.js|operations\.js)|mistletoe-(?:core|registers|composition|startup|startup-view|taskcenter(?:-jump|-flowchart)?|web)\.js|mistletoe-web\.css|signalr\.min\.js|gengdi-avatars\/[A-Za-z]+\.png)$/.test(rel)) { res.writeHead(404); return res.end(); }
       res.setHeader('Content-Type', rel.endsWith('.js') ? 'text/javascript' : rel.endsWith('.css') ? 'text/css' : rel.endsWith('.png') ? 'image/png' : 'text/html');
       res.end(rel === 'signalr.min.js' ? fs.readFileSync(path.join(root, rel), 'utf8') + '\n;' + mock : fs.readFileSync(path.join(root, rel)));
     } catch (e) { res.writeHead(500); res.end(String(e)); }
@@ -90,6 +110,42 @@ function body(req) { return new Promise((resolve, reject) => { let v = ''; req.o
     assert.equal(await page.evaluate(() => remoteCalls.length), 0, '本机直连不连服务器');
     const reads = calls.filter(c => c.operation === 'mistletoe.read').map(c => c.args.request.operation);
     assert.ok(reads.includes('web.identity') && reads.includes('startup.get'), '只读请求走 mistletoe.read');
+    if (startupBgiOnly) {
+      await page.locator('.mt-row[data-id="start-bgi-ui"]').click();
+      const mode = page.locator('select[data-f="bgiLaunchMode"]');
+      assert.equal(await mode.inputValue(),'arguments');
+      assert.equal(await page.locator('input[data-f="arguments"]').inputValue(),'start --old');
+      await mode.selectOption('group');
+      await page.locator('#mtBgiCatalogFields').getByText('执行端 BGI 目录未就绪。').waitFor();
+      assert.equal(calls.filter(c=>c.args?.request?.operation==='startup.bgiCatalog.connect').length,0);
+      await page.locator('[data-bgi-connect]').click();
+      await page.locator('#mtBgiCatalogFields select[data-f="taskName"] option[value="每日配置组"]').waitFor({state:'attached'});
+      await page.locator('#mtBgiCatalogFields select[data-f="taskName"]').selectOption('每日配置组');
+      assert.equal(await page.locator('input[data-f="killBeforeStart"]').isChecked(),true);
+      assert.equal(await page.locator('input[data-f="killBeforeStart"]').isDisabled(),true);
+      await mode.selectOption('onedragon');
+      await page.locator('#mtBgiCatalogFields select[data-f="taskName"] option[value="每日一条龙"]').waitFor({state:'attached'});
+      assert.equal(await page.locator('#mtBgiCatalogFields select[data-f="taskName"]').inputValue(),'');
+      await page.locator('#mtBgiCatalogFields select[data-f="taskName"]').selectOption('每日一条龙');
+      await mode.selectOption('workflow');
+      await page.locator('#mtBgiCatalogFields select[data-f="taskCenterFlowId"] option[value="wf-local"]').waitFor({state:'attached'});
+      await page.locator('#mtBgiCatalogFields select[data-f="taskCenterFlowId"]').selectOption('wf-local');
+      assert.equal(await page.locator('input[data-f="killBeforeStart"]').isChecked(),false);
+      assert.equal(await page.locator('[data-bgi-connect]').count(),0);
+      await page.setViewportSize({width:375,height:812});
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'窄屏不横向溢出');
+      await page.setViewportSize({width:1280,height:860});
+      await mode.selectOption('arguments');
+      assert.equal(await page.locator('input[data-f="arguments"]').inputValue(),'start --old');
+      await page.waitForFunction(()=>!su.dirty&&!su.saving&&!mt.unconfirmed);
+      assert.equal(state.startup.steps[0].arguments,'start --old');
+      assert.equal(state.startup.steps[0].bgiLaunchMode,'arguments');
+      assert.equal(calls.filter(c=>c.args?.request?.operation==='startup.bgiCatalog.connect').length,1);
+      assert.equal(calls.filter(c=>['startup.run','task.run.start'].includes(c.args?.request?.operation)).length,0);
+      assert.deepEqual(errors,[]);
+      console.log('启动 BGI 实际网页控件：五种模式、普通连接、列表选择、重启语义、保存与窄屏通过。');
+      return;
+    }
     // 写入走 mistletoe.request，且每次独立认领编号。
     await page.locator('#mtDelay').fill('11'); await page.locator('#mtDelay').dispatchEvent('change');
     await page.locator('#mtSaveState').getByText('已与执行端同步').waitFor({ timeout: 8000 });

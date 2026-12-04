@@ -73,6 +73,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     {
         _mainVm = mainVm;
         _remoteTarget = remoteTarget;
+        _remoteSupportsStartupBgiLaunchModes = remoteSnapshot?.StartupBgiLaunchModesV1 == true;
         if (remoteTarget is null) mainVm.StopAllAutomationRequested += StopAllAutomation;
         if (remoteTarget is not null)
         {
@@ -103,7 +104,8 @@ public sealed partial class MistletoeViewModel : ViewModelBase
             switchRoom: IsRemoteMode ? null : mainVm.SwitchAssistantRoomForFlowAsync,
             roomIdentityCurrent: IsRemoteMode ? null : mainVm.IsAssistantRoomIdentityCurrent,
             roomSourceAuthorityProvider: (source, required, ct) => _mainVm.TaskCenterHost.RefreshStartupStopAuthorityAsync(
-                source, required, ct, allowBgiStartOrRebind: false));
+                source, required, ct, allowBgiStartOrRebind: false),
+            bgiCatalogProvider: IsRemoteMode ? null : ct => mainVm.LoadStartupBgiCatalogAsync(false, ct));
         _runner.NodeStateSink = OnNodeStateReported;
         RootChain = new StepChainViewModel(_config.Steps, this, parentCondition: null, branchName: "主流程");
         Renumber();
@@ -234,6 +236,8 @@ public sealed partial class MistletoeViewModel : ViewModelBase
                 if (previousExecutorMode != _mainVm.IsExecutorMode)
                 {
                     previousExecutorMode = _mainVm.IsExecutorMode;
+                    CancelStartupBgiCatalog();
+                    RefreshSelectedStartupBgiCatalog();
                     _runCts?.Cancel();
                     _configuredAutoSource?.Revoke();
                     RevokeAllArmedTriggers();
@@ -279,7 +283,12 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     public int SelectedTabIndex
     {
         get => _selectedTabIndex;
-        set => SetProperty(ref _selectedTabIndex, !CanShowTaskCenter && value == 1 ? 0 : value);
+        set
+        {
+            if (!SetProperty(ref _selectedTabIndex, !CanShowTaskCenter && value == 1 ? 0 : value)) return;
+            if (_selectedTabIndex == 0) RefreshSelectedStartupBgiCatalog();
+            else CancelStartupBgiCatalog();
+        }
     }
 
     public RelayCommand SelectTabCommand => new(p =>
@@ -352,6 +361,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     {
         RunOnUi(() =>
         {
+            CancelStartupBgiCatalog();
             _runCts?.Cancel();
             var timers = ArmedTimersMutable.ToArray();
             _configuredAutoSource?.StopCurrentRun();
@@ -365,6 +375,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     internal void PrepareForApplicationExit()
     {
         _startupClosing = true;
+        CancelStartupBgiCatalog();
         _bgiStatusRefresh.Stop();
         TaskCenter.StopAutoRefresh();
         _configuredAutoSource?.Revoke();
@@ -648,6 +659,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         private set
         {
             if (_selectedStep == value) return;
+            CancelStartupBgiCatalog();
             if (_selectedStep != null) _selectedStep.IsSelected = false;
             _selectedStep = value;
             if (_selectedStep != null)
@@ -659,6 +671,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
                     RefreshTaskCenterFlowChoices(_selectedStep.Model.TaskCenterFlowId);
                 if (_selectedStep.Kind == StartupStepKinds.JumpTo)
                     RefreshJumpTargetChoices(_selectedStep);
+                RefreshSelectedStartupBgiCatalog();
             }
             OnPropertyChanged();
         }
@@ -826,7 +839,11 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         private set
         {
             if (SetProperty(ref _isRunning, value))
+            {
+                if (value && _startupBgiCatalogRequest?.StartsBgi == true) CancelStartupBgiCatalog();
+                SelectedStep?.NotifyBgiCatalogAvailability();
                 OnPropertyChanged(nameof(IsNotRunning));
+            }
         }
     }
 
@@ -2114,7 +2131,12 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     internal void SetConfigTransferActive(bool active)
     {
         _configTransferPaused = active;
-        if (active) _saveDebounce.Stop();
+        if (active)
+        {
+            _saveDebounce.Stop();
+            CancelStartupBgiCatalog();
+        }
+        else RefreshSelectedStartupBgiCatalog();
         TaskCenter.SetConfigTransferActive(active);
     }
 
@@ -2193,6 +2215,12 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     {
         if (_remoteTarget is null || _remoteAbandoned) return;
         var config = StartupFlowSchemeStore.Clone(_config);
+        if (!SupportsStartupBgiLaunchModes && RemoteCenterProtocol.ContainsBgiLaunchModes(config.Steps))
+        {
+            StatusText = UnsupportedStartupBgiLaunchModesMessage;
+            MarkStartupSyncIssue("启动流程", StatusText);
+            return;
+        }
         if (!CanUseRegisters && ContainsRegisterNodes(config.Steps))
         {
             StatusText = "当前执行端不支持寄存器节点，未保存或执行；请使用支持寄存器的助手版本。";
@@ -2208,8 +2236,13 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         {
             await previous;
             if (_remoteAbandoned || _remoteSaveFailed || _remoteTarget is null) return;
+            if (!SupportsStartupBgiLaunchModes && RemoteCenterProtocol.ContainsBgiLaunchModes(config.Steps))
+            {
+                MarkStartupSyncIssue("启动流程", UnsupportedStartupBgiLaunchModesMessage);
+                return;
+            }
             var reply = await _mainVm.RequestRemoteCenterAsync(_remoteTarget,
-                "startup.save", config, _remoteRevision);
+                "startup.save", config, _remoteRevision, flowEditVersion: 1);
             if (reply.Status != "ok" || string.IsNullOrEmpty(reply.Revision))
             {
                 _remoteSaveFailed = true;
@@ -2241,6 +2274,11 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     private async Task RunRemoteStartupAsync()
     {
         if (_remoteTarget is null) return;
+        if (!SupportsStartupBgiLaunchModes && RemoteCenterProtocol.ContainsBgiLaunchModes(_config.Steps))
+        {
+            StatusText = UnsupportedStartupBgiLaunchModesMessage;
+            return;
+        }
         if (!CanUseRegisters && ContainsRegisterNodes(_config.Steps))
         {
             StatusText = "当前执行端不支持寄存器节点，未发送运行请求。";
@@ -2261,6 +2299,11 @@ public sealed partial class MistletoeViewModel : ViewModelBase
                 || !await TaskCenter.FlushRemoteAsync())
             {
                 await OnRemoteUiAsync(() => StatusText = "执行端仍有未确认的保存结果，已取消启动");
+                return;
+            }
+            if (!SupportsStartupBgiLaunchModes && RemoteCenterProtocol.ContainsBgiLaunchModes(_config.Steps))
+            {
+                await OnRemoteUiAsync(() => StatusText = UnsupportedStartupBgiLaunchModesMessage);
                 return;
             }
             var requestId = Guid.NewGuid().ToString("N");
@@ -2350,8 +2393,13 @@ public sealed partial class MistletoeViewModel : ViewModelBase
             if (_remoteTarget is null) return;
             await previous;
             if (_remoteAbandoned || _remoteSchemeSaveFailed) return;
+            if (!SupportsStartupBgiLaunchModes && schemes.Any(s => RemoteCenterProtocol.ContainsBgiLaunchModes(s.Config.Steps)))
+            {
+                MarkStartupSyncIssue("方案库", UnsupportedStartupBgiLaunchModesMessage);
+                return;
+            }
             var reply = await _mainVm.RequestRemoteCenterAsync(_remoteTarget,
-                "startup.schemes.save", schemes, _remoteSchemesRevision);
+                "startup.schemes.save", schemes, _remoteSchemesRevision, flowEditVersion: 1);
             if (reply.Status != "ok" || string.IsNullOrEmpty(reply.Revision))
             {
                 _remoteSchemeSaveFailed = true;
@@ -2522,6 +2570,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     {
         if (IsRemoteMode) _flowChartWindow?.Close();
         _remoteRefreshPaused = true;
+        CancelStartupBgiCatalog();
         _bgiStatusRefresh.Stop();
         TaskCenter.StopAutoRefresh();
     }
@@ -2559,11 +2608,13 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         _remoteRefreshPaused = false;
         _bgiStatusRefresh.Start();
         TaskCenter.StartAutoRefresh();
+        RefreshSelectedStartupBgiCatalog();
     }
 
     internal async Task<string?> FlushRemoteWritesAsync()
     {
         if (!IsRemoteMode) return null;
+        CancelStartupBgiCatalog(); // 返回/切换执行端时先撤销目录读取，再等待配置保存。
         if (_saveDebounce.IsEnabled) SaveNow();
         try { await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail); }
         catch (Exception ex) { return "远程保存结果未知：" + ex.Message; }
@@ -2577,6 +2628,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     internal async Task AbandonRemoteDraftAsync()
     {
         _remoteAbandoned = true;
+        CancelStartupBgiCatalog();
         _saveDebounce.Stop();
         await TaskCenter.AbandonRemoteAsync();
         try { await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail); }
@@ -2698,9 +2750,9 @@ public sealed class StepChainViewModel : ViewModelBase
             return;
         }
         // 「进入任务中心执行」全树只能有一个：多个交接点会把任务序列的推进权搞冲突
-        if (kind == StartupStepKinds.EnterTaskCenter && _owner.FindFirstByKind(StartupStepKinds.EnterTaskCenter) is { } existing)
+        if (kind == StartupStepKinds.EnterTaskCenter && _owner.FindOtherTaskCenterHandoff() is { } existing)
         {
-            _owner.Log($"[槲寄生] 启动流程中只能有一个「进入任务中心执行」节点（已有：「{existing.DisplayName}」），多个交接会冲突；如需调整位置，请删除后重新添加");
+            _owner.Log($"[槲寄生] 启动流程中只能有一个任务中心移交节点（已有：「{existing.DisplayName}」），多个交接会冲突；如需调整位置，请删除后重新添加");
             return;
         }
         if (!_owner.CanUseRegisters && kind is (StartupStepKinds.SetRegister or StartupStepKinds.JudgeRegister))
@@ -2710,6 +2762,8 @@ public sealed class StepChainViewModel : ViewModelBase
             return;
         }
         var model = StartupStepKinds.Create(kind);
+        if (kind == StartupStepKinds.StartBgi && !_owner.SupportsStartupBgiLaunchModes)
+            model.BgiLaunchMode = StartupBgiLaunchModes.Arguments;
         var vm = new StartupStepViewModel(model, _owner, this);
         ModelList.Add(model);
         Steps.Add(vm);
@@ -3073,11 +3127,21 @@ public sealed partial class StartupStepViewModel : ViewModelBase
         set { Model.RepeatDaily = value; Changed(); }
     }
 
-    /// <summary>启动前先关闭 BGI（startBgi 用，让参数生效）。</summary>
+    /// <summary>仅普通启动 / 自定义参数使用手动重启值；任务类型的强制语义显示为只读，不覆盖原手动值。</summary>
     public bool KillBeforeStart
     {
-        get => Model.KillBeforeStart;
-        set { Model.KillBeforeStart = value; Changed(); }
+        get => Kind == StartupStepKinds.StartBgi ? BgiLaunchMode switch
+        {
+            "group" or "onedragon" => true,
+            "workflow" => false,
+            _ => Model.KillBeforeStart
+        } : Model.KillBeforeStart;
+        set
+        {
+            if (!CanEditBgiRestart || Model.KillBeforeStart == value) return;
+            Model.KillBeforeStart = value;
+            Changed();
+        }
     }
 
     /// <summary>弹窗提示内容（manualConfirm 用）。</summary>
@@ -3109,7 +3173,12 @@ public sealed partial class StartupStepViewModel : ViewModelBase
     public string TaskName
     {
         get => Model.TaskName;
-        set { Model.TaskName = value; Changed(); }
+        set
+        {
+            if (value is null || Model.TaskName == value || Kind == StartupStepKinds.StartBgi) return;
+            Model.TaskName = value;
+            Changed();
+        }
     }
 
     /// <summary>日志关键字（logTrigger 用）。已挂载的触发器用挂载时快照，改它只影响之后的新挂载。</summary>
@@ -3125,7 +3194,7 @@ public sealed partial class StartupStepViewModel : ViewModelBase
         get => Model.TaskCenterFlowId;
         set
         {
-            if (value is null) return; // 三轮 阻断2：ComboBox 候选刷新瞬间失配产生的 null 不写配置（保值纵深防御）
+            if (Kind != StartupStepKinds.EnterTaskCenter || value is null) return; // 旧移交下拉只编辑本类型；新版 startBgi 独立绑定稳定 ID。
             if (Model.TaskCenterFlowId == value) return;
             Model.TaskCenterFlowId = value;
             Changed();
@@ -3283,7 +3352,9 @@ public sealed partial class StartupStepViewModel : ViewModelBase
         + (IsJump ? JumpSummary(Model, _owner.StepNumbers, _owner.FindStepVmById(Model.JumpTargetId)?.DisplayName)
             : Kind == StartupStepKinds.SwitchAssistantRoom
                 ? RoomSwitchChoices.FirstOrDefault(c => c.Id == RoomProfileId)?.Display ?? "（请选择目标房间）"
-                : BuildSummary(Model));
+                : Kind == StartupStepKinds.StartBgi
+                    ? BuildBgiLaunchSummary(Model, BgiLaunchMode == "workflow" && SelectedBgiLaunchTarget is { Available: true } choice ? choice.Name : null)
+                    : BuildSummary(Model));
 
     /// <summary>旧配置里位于「跳转 / 结束流程」之后的节点（执行时不会走到；编辑器不再允许新放到这里）。</summary>
     public bool IsAfterTerminal
@@ -3327,8 +3398,7 @@ public sealed partial class StartupStepViewModel : ViewModelBase
         StartupStepKinds.ManualConfirm =>
             $"{(string.IsNullOrWhiteSpace(model.ConfirmMessage) ? "（未填提示内容）" : model.ConfirmMessage)}" +
             $"{(model.ConfirmTimeoutSeconds > 0 ? $"；{model.ConfirmTimeoutSeconds} 秒超时走「{(model.ConfirmTimeoutGoTrue ? "是" : "否")}」" : "；不限时")}",
-        StartupStepKinds.StartBgi => (string.IsNullOrWhiteSpace(model.Arguments) ? "启动本机 BGI" : $"启动本机 BGI（参数：{model.Arguments}）")
-            + (model.KillBeforeStart ? "，先关闭再启动" : ""),
+        StartupStepKinds.StartBgi => BuildBgiLaunchSummary(model),
         StartupStepKinds.StopBgi => "强制结束本会话 BGI 进程",
         StartupStepKinds.StartGame or StartupStepKinds.StartProgram =>
             (string.IsNullOrWhiteSpace(model.Path) ? "（未填写程序路径）" : model.Path)

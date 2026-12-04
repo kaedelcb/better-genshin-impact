@@ -621,7 +621,9 @@ public partial class OneDragonFlowViewModel : ViewModel
                 }
                 else
                 {
-                    _logger.LogWarning("未找到，请检查。");
+                    _logger.LogWarning("命令行指定的一条龙配置不存在：{Name}，已取消启动，未执行其他配置。", cmdOptions.OneDragonConfigName);
+                    Toast.Error(BetterGenshinImpact.Service.I18n.I18nService.Instance.Translate("指定的一条龙配置不存在") + "：" + cmdOptions.OneDragonConfigName);
+                    return;
                 }
             }
             // 异步执行一条龙

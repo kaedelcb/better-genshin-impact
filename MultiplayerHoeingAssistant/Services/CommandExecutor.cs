@@ -697,7 +697,8 @@ public partial class CommandExecutor
                         ? await CloseBgiAfterStopAsync(stopResult) : stopResult;
                 }
                 case "start_bgi":
-                    return await StartBgiWithKeyPolicyAsync(GetStringParam(command.Params, "args"));
+                    return await StartBgiWithKeyPolicyAsync(GetStringParam(command.Params, "args"),
+                        bool.TryParse(GetStringParam(command.Params, "requireFreshStart"), out var fresh) && fresh);
                 case "start_group":
                     return await StartGroupAsync(
                         GetStringParam(command.Params, "groupName") ?? "",
@@ -3131,8 +3132,28 @@ public partial class CommandExecutor
     /// [任务策略] 启动BGI 键闭环：BGI 未运行时纯启动；
     /// BGI 已在跑任务时无实际动作、记日志即可，不做抢占；BGI 空闲时保持原启动行为。
     /// </summary>
-    private async Task<CommandResult> StartBgiWithKeyPolicyAsync(string? args = null)
+    private async Task<CommandResult> StartBgiWithKeyPolicyAsync(string? args = null, bool requireFreshStart = false)
     {
+        if (requireFreshStart)
+        {
+            // 选定任务需要全新进程接收 CLI 参数；不可把旧进程仍在运行的无动作视为成功。
+            bool? running;
+            string? uncertainty = null;
+            if (TaskStartBgiPresenceProbeOverride is { } probe) running = probe();
+            else if (BgiProcessMonitor.TryGetCurrentSessionBgiProcessesStrict(out var processes, out uncertainty))
+            {
+                try { running = processes.Length > 0; }
+                finally { foreach (var process in processes) process.Dispose(); }
+            }
+            else running = null;
+            if (running is null)
+                return new CommandResult { Status = "failed", ErrorCode = "bgi_process_unknown",
+                    Message = "无法确认旧 BGI 已退出，未带任务参数启动：" + uncertainty };
+            if (running == true)
+                return new CommandResult { Status = "failed", ErrorCode = "task_busy",
+                    Message = "本会话仍有 BGI 进程，未带任务参数启动，请关闭后重试" };
+            return await StartBgiAsync(args);
+        }
         if (!_monitor.IsBgiRunning)
         {
             return await StartBgiAsync(args); // BGI 未运行：纯启动
