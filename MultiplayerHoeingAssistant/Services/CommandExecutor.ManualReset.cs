@@ -30,7 +30,8 @@ public partial class CommandExecutor
         Message = "旧接管或恢复已被状态重置撤销，未向新执行环境发送旧操作"
     };
 
-    private async Task<CommandResult> ForceResetExecutionCoreAsync(Action<string>? log)
+    private async Task<CommandResult> ForceResetExecutionCoreAsync(Action<string>? log,
+        Func<DateTime, CancellationToken, Task>? probeExternalLink)
     {
         // 人工重置独立于普通接管/恢复串行锁；旧操作卡住也不能挡住物理复位。
         if (!await _manualResetGate.WaitAsync(0).ConfigureAwait(false)) return ResetInProgress();
@@ -67,6 +68,7 @@ public partial class CommandExecutor
 
             // 直接等可信任务快照；不再先串行等待 config.list，再追加一轮空闲轮询。
             var timeout = ResetReadyTimeoutForTest ?? TimeSpan.FromSeconds(30);
+            var deadlineUtc = DateTime.UtcNow + timeout;
             var clock = Stopwatch.StartNew();
             while (clock.Elapsed < timeout)
             {
@@ -81,12 +83,22 @@ public partial class CommandExecutor
                         .WaitAsync(remaining).ConfigureAwait(false);
                     if (stopVersion != Volatile.Read(ref _allStopVersion))
                         return new() { Status = "cancelled", ErrorCode = "cancelled_user", Message = "重置期间收到新的全停止，未恢复启动状态" };
-                    if (response is { Success: true } && IsManualResetReady(response.Data, oldEpoch)
-                        && IsResetLinkReady(response.Data))
+                    if (response is { Success: true } && IsManualResetReady(response.Data, oldEpoch))
                     {
-                        log?.Invoke("[状态重置] 新 BGI 已就绪，任务槽、待执行队列和旧接管现场均已清空");
-                        return new() { Status = "success", ErrorCode = "global_reset_complete",
-                            Message = "本机会话全部 BGI 任务已停止、队列与旧恢复现场已清空，可以重新启动联机" };
+                        if (IsResetLinkReady(response.Data))
+                        {
+                            log?.Invoke("[状态重置] 新 BGI 已就绪，任务槽、待执行队列和旧接管现场均已清空");
+                            return new() { Status = "success", ErrorCode = "global_reset_complete",
+                                Message = "本机会话全部 BGI 任务已停止、队列与旧恢复现场已清空，可以重新启动联机" };
+                        }
+                        // 冷启动前的普通探测可能仍在退避。仅对已确认的新进程主动探测，
+                        // 使用同一个复位期限；下一轮重新取得快照并核对外部通道纪元。
+                        remaining = timeout - clock.Elapsed;
+                        if (probeExternalLink is not null && remaining > TimeSpan.Zero)
+                        {
+                            using var probeBudget = new CancellationTokenSource(remaining);
+                            await probeExternalLink(deadlineUtc, probeBudget.Token).WaitAsync(remaining).ConfigureAwait(false);
+                        }
                     }
                 }
                 catch (TimeoutException) when (clock.Elapsed >= timeout) { break; }

@@ -103,6 +103,63 @@ public sealed class CommandExecutorManualResetTests
     }
 
     [Fact]
+    public async Task ColdResetActivelyProbesExternalLinkAndRechecksNewIdleSnapshot()
+    {
+        await using var pipe = new BgiInstancePipeDouble();
+        pipe.Start();
+        var previous = BgiExternalClient.PipeNameOverrideForTest;
+        BgiExternalClient.PipeNameOverrideForTest = pipe.PipeName;
+        using var external = new BgiExternalClient();
+        BgiExternalClient? current = null;
+        var restarted = false;
+        var snapshots = 0;
+        var probes = 0;
+        var executor = new CommandExecutor(null!, "unused", () => current)
+        {
+            ResetProcessOverrideForTest = () => Task.FromResult(restarted = true),
+            ResetStatusQueryOverrideForTest = _ => { snapshots++; return Task.FromResult<IpcResponse?>(ReadyResponse()); },
+            ResetReadyTimeoutForTest = TimeSpan.FromSeconds(5)
+        };
+        try
+        {
+            var result = await executor.ForceResetAllAsync(probeExternalLink: async (deadline, ct) =>
+            {
+                Assert.True(restarted);
+                Assert.Equal(1, snapshots);
+                Assert.True(deadline > DateTime.UtcNow);
+                ct.ThrowIfCancellationRequested();
+                probes++;
+                Assert.Equal(BgiExternalLinkState.Ready, await external.StartAsync());
+                current = external;
+            });
+            Assert.Equal("success", result.Status);
+            Assert.Equal(1, probes);
+            Assert.True(snapshots >= 2);
+            Assert.Equal(1, pipe.CountOf("ext.hello"));
+        }
+        finally { BgiExternalClient.PipeNameOverrideForTest = previous; }
+    }
+
+    [Fact]
+    public async Task ColdResetProbeCannotExtendReadinessDeadlineOrClaimSuccessWithoutLink()
+    {
+        var executor = new CommandExecutor(null!, "unused", () => null)
+        {
+            ResetProcessOverrideForTest = () => Task.FromResult(true),
+            ResetStatusQueryOverrideForTest = _ => Task.FromResult<IpcResponse?>(ReadyResponse()),
+            ResetReadyTimeoutForTest = TimeSpan.FromMilliseconds(100)
+        };
+        var probes = 0;
+        var result = await executor.ForceResetAllAsync(probeExternalLink: (_, ct) =>
+        {
+            probes++;
+            return Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        }).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(1, probes);
+        Assert.Equal("bgi_reset_not_ready", result.ErrorCode);
+    }
+
+    [Fact]
     public void OldEpochCannotConfirmNewExecutionEnvironment()
     {
         using var process = Process.GetCurrentProcess();

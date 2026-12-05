@@ -3318,7 +3318,8 @@ public partial class MainViewModel : INotifyPropertyChanged
             // 先封住新发送，再并行打断物理执行与旧驱动。不能先等旧批次自行退出才重置它。
             using var gateBudget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
             var closeGate = resetHost.BeginManualResetAsync(gateBudget.Token);
-            var physicalReset = _commandExecutor.ForceResetAllAsync(AddLog);
+            var physicalReset = _commandExecutor.ForceResetAllAsync(AddLog,
+                (deadline, ct) => TryProbeExternalChannelAsync(deadline, true, ct, preserveConfiguredPath: true));
             Task<IReadOnlyList<string>> stopDrivers;
             using (resetHost.EnterExecutionAuthorityScope())
                 stopDrivers = Task.Run(() => resetHost.StopAllRunsForUserAsync());

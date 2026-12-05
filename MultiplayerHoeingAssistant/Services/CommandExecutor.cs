@@ -2481,8 +2481,9 @@ public partial class CommandExecutor
     /// 受控重建一次 BGI 后再确认执行槽为空。这个入口明确表示用户已经放弃当前运行，
     /// 不沿用“停止键不杀进程”的普通策略；但仍只操作当前 Windows 会话的 BGI。
     /// </summary>
-    public Task<CommandResult> ForceResetAllAsync(Action<string>? log = null)
-        => ForceResetExecutionCoreAsync(log);
+    public Task<CommandResult> ForceResetAllAsync(Action<string>? log = null,
+        Func<DateTime, CancellationToken, Task>? probeExternalLink = null)
+        => ForceResetExecutionCoreAsync(log, probeExternalLink);
 
     /// <summary>在新的 task.suspend 前对账旧票据，避免 BGI 重启后复用旧 ticket。</summary>
     private async Task ReconcileTakeoverEpochAsync()
