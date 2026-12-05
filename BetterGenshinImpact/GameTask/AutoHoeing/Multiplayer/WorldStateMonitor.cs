@@ -154,6 +154,25 @@ public class WorldStateMonitor : IAsyncDisposable
     // === 轮次切换抑制（需求 7）===
     private volatile bool _isRoundSwitching;
     private DateTime _roundSwitchStart;
+    private DateTime _localResourceUpdateStart;
+    private volatile bool _localResourceUpdateWaiting;
+
+    // 只暂停本机已经识别到的资源更新时间；不改变其他成员或连接故障的等待。
+    internal void SetLocalResourceUpdateWaiting(bool waiting)
+    {
+        if (waiting == _localResourceUpdateWaiting) return;
+        if (waiting)
+        {
+            _localResourceUpdateStart = DateTime.UtcNow;
+            _localResourceUpdateWaiting = true;
+        }
+        else
+        {
+            if (_isRoundSwitching) _roundSwitchStart += DateTime.UtcNow - _localResourceUpdateStart;
+            _localResourceUpdateWaiting = false;
+        }
+    }
+
     // 轮次切换墙钟兜底超时（秒）。不再写死 120：由 BeginRoundSwitch 注入运行时值
     // （= PartyTimeoutSeconds + 余量），经 RoundSwitchTimeoutDecisions.Resolve 钳制。
     // 初值为安全下限，保证 BeginRoundSwitch 调用前/单机无注入时行为不短于原 120s。
@@ -574,7 +593,7 @@ public class WorldStateMonitor : IAsyncDisposable
         }
 
         // 0b. 轮次切换超时自动解除（兜底超时为实例字段，已联动集合点等待超时 + 余量）
-        if (_isRoundSwitching &&
+        if (_isRoundSwitching && !_localResourceUpdateWaiting &&
             (DateTime.UtcNow - _roundSwitchStart).TotalSeconds > _roundSwitchTimeoutSeconds)
         {
             _isRoundSwitching = false;

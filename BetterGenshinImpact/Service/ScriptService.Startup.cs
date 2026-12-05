@@ -7,6 +7,7 @@ using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
+using BetterGenshinImpact.GameTask.GameLoading;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.Runtime.Win32;
@@ -20,18 +21,23 @@ public partial class ScriptService
     /// <summary>
     /// 未就绪一段时间后先尝试一次"返回主界面"（Esc 关闭设置、地图、弹窗等页面），再继续检测。
     /// </summary>
-    private static async Task SoftRecoverToMainUiAsync(CancellationToken ct, Action verifyOwnership)
+    private static async Task SoftRecoverToMainUiAsync(CancellationToken ct, Action verifyOwnership, Action verifyNoUpdate)
     {
+        using var pause = TaskTriggerDispatcher.Instance().PauseForInference();
         verifyOwnership();
         if (!SystemControl.IsGenshinImpactActive())
         {
+            verifyNoUpdate();
             SystemControl.ActivateWindow();
             await Task.Delay(500, ct);
         }
         TaskControl.Logger.LogInformation("联机组队阶段游戏仍未就绪，尝试返回主界面一次");
-        using var pause = TaskTriggerDispatcher.Instance().PauseForInference();
         verifyOwnership();
-        await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct);
+        await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct, _ =>
+        {
+            verifyNoUpdate();
+            return Task.FromResult(TimeSpan.Zero);
+        });
     }
 
     /// <summary>
@@ -39,7 +45,7 @@ public partial class ScriptService
     /// 返回 false 表示没有重启（取不到启动路径等），游戏保持原状。
     /// </summary>
     private static async Task<bool> RestartGameForStartupAsync(GameRuntimeService runtime,
-        BetterGenshinImpact.Core.Config.GenshinStartConfig cfg, CancellationToken ct, Action verifyOwnership)
+        BetterGenshinImpact.Core.Config.GenshinStartConfig cfg, CancellationToken ct, Action verifyOwnership, Action verifyNoUpdate)
     {
         // 先取启动路径，取不到就不关游戏，避免关了拉不起来。
         string? exePath = null;
@@ -62,6 +68,7 @@ public partial class ScriptService
             return false;
         }
 
+        verifyNoUpdate();
         TaskControl.Logger.LogWarning("联机组队阶段游戏 {Seconds} 秒仍未进入主界面，按 1920x1080 窗口化参数重启游戏一次（原因：卡在登录/弹窗页面或分辨率不符）",
             cfg.MultiplayerRestartGameAfterSeconds);
         // 不取消当前任务令牌：调用者自己就是等待中的启动任务。
@@ -116,18 +123,17 @@ public partial class ScriptService
             var restartCfg = waitForMainUi && BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.IsActive
                              && TaskContext.Instance().Config.GenshinStartConfig is { RestartGameWhenNotReadyInMultiplayer: true } cfg
                 ? cfg : null;
-            await GameTaskStartupGate.PrepareAsync(waitForMainUi,
+            await GameTaskStartupGate.PrepareWithResourceUpdateAsync(waitForMainUi,
                 token => runtime.IsRunning ? Task.FromResult(true)
                     : remoteColdStart ? runtime.StartForRemoteColdGroupAsync(token) : runtime.StartAsync(token),
-                token =>
+                (token, waitingForUpdate, inspect) =>
                 {
                     // 与实时自动开门逐帧互斥，避免两边使用同一旧画面同时点击。
                     // 每帧结束即释放，保留现有 B 服登录、适龄提示等实时处理。
                     using var pause = TaskTriggerDispatcher.Instance().PauseForInference();
                     VerifyOwnership();
-                    if (!runtime.IsRunning || !TaskContext.Instance().IsInitialized) return false;
-                    var bound = runtime.Current;
-                    var remoteWindow = overlayRecovery != null ? bound?.Window as Win32GameWindow : null;
+                    if (runtime.Current is not { } bound || !TaskContext.Instance().IsInitialized) return;
+                    var remoteWindow = overlayRecovery != null ? bound.Window as Win32GameWindow : null;
                     void VerifyWindow()
                     {
                         VerifyOwnership();
@@ -136,22 +142,32 @@ public partial class ScriptService
                             throw new InvalidOperationException("远程冷启动的游戏窗口已失效，未执行配置组");
                     }
 
-                    // 主页、登录、加载阶段共用前台交接；不能因没有识别到按钮而不激活原神。
-                    if (remoteWindow != null && !overlayRecovery!.PrepareGameForeground(remoteWindow, VerifyWindow, TaskControl.Logger))
-                        return false;
-                    using var frame = TaskControl.CaptureToRectArea();
-                    var ready = CheckStartupScreen(frame, VerifyWindow, remoteWindow);
-                    if (!ready && !waitingLogged)
+                    VerifyWindow();
+                    var wasForeground = remoteWindow?.IsForeground ?? true;
+                    // 先观察游戏画面；资源更新期间不发前台恢复输入，未切回前台时也不使用旧帧点击登录。
+                    using var frame = CaptureStartupFrame(bound, noRetry: waitingForUpdate || !wasForeground);
+                    var observation = frame == null ? default
+                        : GameResourceUpdateDetector.Observe(frame, recognizeNonUpdate: waitingForUpdate);
+                    VerifyWindow();
+                    inspect(observation, requireMainUi =>
                     {
-                        waitingLogged = true;
-                        TaskControl.Logger.LogInformation("游戏尚未就绪，等待登录、加载和领奖完成后执行任务（最长5分钟，可随时停止）");
-                    }
-                    return ready;
+                        if (remoteWindow != null && (!overlayRecovery!.PrepareGameForeground(remoteWindow, VerifyWindow, TaskControl.Logger)
+                                                     || !wasForeground)) return false;
+                        if (frame == null) return false;
+                        var ready = CheckStartupScreen(frame, VerifyWindow, remoteWindow, requireMainUi);
+                        if (!ready && !waitingLogged)
+                        {
+                            waitingLogged = true;
+                            TaskControl.Logger.LogInformation("游戏尚未就绪，等待登录、加载和领奖完成后执行任务（普通等待最长5分钟，可随时停止）");
+                        }
+                        return ready;
+                    });
                 }, ct, VerifyOwnership,
-                restartGame: restartCfg == null ? null : token => RestartGameForStartupAsync(runtime, restartCfg, token, VerifyOwnership),
+                restartGame: restartCfg == null ? null : (token, verifyNoUpdate) => RestartGameForStartupAsync(runtime, restartCfg, token, VerifyOwnership, verifyNoUpdate),
                 restartAfter: restartCfg == null ? null : TimeSpan.FromSeconds(Math.Max(30, restartCfg.MultiplayerRestartGameAfterSeconds)),
-                softRecover: restartCfg == null ? null : token => SoftRecoverToMainUiAsync(token, VerifyOwnership),
-                softRecoverAfter: restartCfg == null ? null : TimeSpan.FromSeconds(Math.Min(60, Math.Max(30, restartCfg.MultiplayerRestartGameAfterSeconds) / 2)));
+                softRecover: restartCfg == null ? null : (token, verifyNoUpdate) => SoftRecoverToMainUiAsync(token, VerifyOwnership, verifyNoUpdate),
+                softRecoverAfter: restartCfg == null ? null : TimeSpan.FromSeconds(Math.Min(60, Math.Max(30, restartCfg.MultiplayerRestartGameAfterSeconds) / 2)),
+                logger: TaskControl.Logger);
             VerifyOwnership();
             return TaskRunResult.Ran;
         }
@@ -172,55 +188,73 @@ public partial class ScriptService
 
     /// <summary>
     /// 外部前置（账号核对等）发现游戏刚由 BGI 冷启动时调用：沿用任务启动同一套就绪判断，
-    /// 处理登录/领奖界面并等待游戏进入可操作界面（最长 5 分钟，跟随调用方令牌取消）。
+    /// 处理登录/领奖界面并等待游戏进入可操作界面（普通等待最长5分钟，资源更新单独等待，跟随调用方令牌取消）。
     /// </summary>
     internal static Task WaitColdStartedGameReadyAsync(CancellationToken ct)
         => WaitColdStartedGameReadyAsync(App.GetService<GameRuntimeService>()!, ct);
 
     internal static Task WaitColdStartedGameReadyAsync(GameRuntimeService runtime, CancellationToken ct,
-        GameRuntime? exited = null, Action? verifyRecovery = null)
+        GameRuntime? exited = null, Action? verifyRecovery = null, bool allowRuntimeStart = true,
+        GameResourceUpdateWait? existingResourceUpdateWait = null)
     {
         var waitingLogged = false;
+        var requiredBinding = allowRuntimeStart ? null : runtime.Current;
         void Verify()
         {
             ct.ThrowIfCancellationRequested();
             verifyRecovery?.Invoke();
+            if (requiredBinding != null && !ReferenceEquals(runtime.Current, requiredBinding))
+                throw new InvalidOperationException("等待重新登录时游戏运行绑定已变更");
         }
 
-        return GameTaskStartupGate.PrepareAsync(true,
-            token => exited != null ? runtime.StartAfterGameExitAsync(exited, token)
+        return GameTaskStartupGate.PrepareWithResourceUpdateAsync(true,
+            token => !allowRuntimeStart ? Task.FromResult(exited == null && requiredBinding != null)
+                : exited != null ? runtime.StartAfterGameExitAsync(exited, token)
                 : runtime.IsRunning ? Task.FromResult(true) : runtime.StartAsync(token),
-            _ =>
+            (token, waitingForUpdate, inspect) =>
             {
                 using var pause = TaskTriggerDispatcher.Instance().PauseForInference();
                 Verify();
-                if (runtime.Current is not { } active || !TaskContext.Instance().IsInitialized) return false;
-                bool ready;
-                if (exited == null)
+                if (runtime.Current is not { } active || !TaskContext.Instance().IsInitialized) return;
+                // 旧锄地令牌已取消，或正保护资源更新：截图暂不可用时继续等，不执行旧任务的截图恢复。
+                using var frame = CaptureStartupFrame(active, noRetry: waitingForUpdate || exited != null || !allowRuntimeStart);
+                if (frame == null) return;
+                var observation = GameResourceUpdateDetector.Observe(frame, recognizeNonUpdate: waitingForUpdate);
+                Verify();
+                inspect(observation, requireMainUi =>
                 {
-                    using var frame = TaskControl.CaptureToRectArea();
-                    ready = CheckStartupScreen(frame, Verify);
-                }
-                else
-                {
-                    // 旧锄地令牌已取消。新窗口暂时无画面时继续等，不进入旧任务的截图恢复。
-                    if (!active.Window.IsAlive || !active.Capture.IsCapturing)
-                        throw new InvalidOperationException("重新启动的游戏或截图器已停止");
-                    var image = TaskControl.CaptureGameImageNoRetry(active.Capture);
-                    if (image == null) return false;
-                    using var frame = new CaptureContent(image, 0, 0);
-                    ready = CheckStartupScreen(frame.CaptureRectArea, Verify);
-                }
-                if (exited == null && !ready && !waitingLogged)
-                {
-                    waitingLogged = true;
-                    TaskControl.Logger.LogInformation("游戏刚启动，等待登录、加载和领奖完成后再核对账号（最长5分钟，可随时停止）");
-                }
-                return ready;
-            }, ct, verifyRecovery);
+                    var ready = CheckStartupScreen(frame, Verify, requireMainUi: requireMainUi || !allowRuntimeStart);
+                    if (exited == null && !ready && !waitingLogged)
+                    {
+                        waitingLogged = true;
+                        TaskControl.Logger.LogInformation("游戏刚启动，等待登录、加载和领奖完成后再核对账号（普通等待最长5分钟，可随时停止）");
+                    }
+                    return ready;
+                });
+            }, ct, verifyRecovery, logger: TaskControl.Logger, existingResourceUpdateWait: existingResourceUpdateWait);
     }
 
-    private static bool CheckStartupScreen(ImageRegion frame, Action verifyOwnership, IGameWindow? remoteWindow = null)
+    private static ImageRegion? CaptureStartupFrame(GameRuntime runtime, bool noRetry)
+    {
+        if (!noRetry) return TaskControl.CaptureToRectArea();
+        if (!runtime.Window.IsAlive || !runtime.Capture.IsCapturing)
+            throw new InvalidOperationException("等待游戏就绪时游戏或截图器已停止");
+        var captured = runtime.Capture.Capture();
+        if (captured == null) return null;
+        try
+        {
+            var frame = new CaptureContent(captured.Frame, 0, 0).CaptureRectArea;
+            frame.CaptureFrameIdentity = captured.FrameIdentity;
+            return frame;
+        }
+        catch
+        {
+            captured.Dispose();
+            throw;
+        }
+    }
+
+    private static bool CheckStartupScreen(ImageRegion frame, Action verifyOwnership, IGameWindow? remoteWindow = null, bool requireMainUi = false)
     {
         // 沿用 UID 登录准备的识别资源；先处理登录/领奖遮挡，再判断原有的游戏内就绪界面。
         using var chooseEnter = frame.Find(RecognitionAssets.Get("GameLoading", "ChooseEnterGame", frame));
@@ -244,7 +278,7 @@ public partial class ScriptService
             screenName = "月卡或原石领取界面";
         }
 
-        if (click is null && (Bv.IsInMainUi(frame) || Bv.IsInAnyClosableUi(frame) || Bv.IsInDomain(frame)))
+        if (click is null && (Bv.IsInMainUi(frame) || (!requireMainUi && (Bv.IsInAnyClosableUi(frame) || Bv.IsInDomain(frame)))))
         {
             if (remoteWindow == null) return true;
             verifyOwnership();

@@ -14,6 +14,7 @@ using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Exceptions;
 using BetterGenshinImpact.GameTask.Common.Job;
+using BetterGenshinImpact.GameTask.GameLoading;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Shell;
 using BetterGenshinImpact.GameTask.Runtime;
@@ -810,7 +811,8 @@ public partial class AutoHoeingTask : ISoloTask
 
             // 挂机房主清理只关闭服务端房间，不触发回城或神像传送输入。
             // 联机中断时通知用户并退出世界
-            if (!(_standbyOnly && stopWorldOwner == true) && !string.IsNullOrEmpty(_stopReason)
+            if (executionFailure is not GameResourceUpdateTimeoutException
+                && !(_standbyOnly && stopWorldOwner == true) && !string.IsNullOrEmpty(_stopReason)
                 && _config.MultiplayerEnabled && !ct.IsCancellationRequested)
             {
                 // 房主和成员都退出联机世界回到单人世界
@@ -896,6 +898,8 @@ public partial class AutoHoeingTask : ISoloTask
                 });
             }
         }
+
+        if (executionFailure is GameResourceUpdateTimeoutException updateTimeout) throw updateTimeout;
 
         if (_usedStandbyRoom || _hostWorldRoom || _standbyAdmissionPending)
         {
@@ -1887,7 +1891,7 @@ public partial class AutoHoeingTask : ISoloTask
         }
         catch (Exception ex)
         {
-            if (ex is HoeingStartupException) throw;
+            if (ex is HoeingStartupException or GameResourceUpdateTimeoutException) throw;
             _logger.LogError(ex, "[联机] 本机作为{Role}准备组队时出错。原因：{Reason}",
                 _config.MultiplayerRole == "member" ? "成员" : "房主", ex.Message);
             if (_worldStateMonitor != null) _worldStateMonitor.IsPartyPhase = false;
@@ -2663,7 +2667,7 @@ public partial class AutoHoeingTask : ISoloTask
     {
         try
         {
-            var autoParty = new AutoPartyTask();
+            var autoParty = new AutoPartyTask(waiting => _worldStateMonitor?.SetLocalResourceUpdateWaiting(waiting));
             var roundRoster = RequiredWorldParticipants ?? _rotationStandbyRoles?.ExecutorUids
                 .Concat(_rotationStandbyRoles.StandbyUids ?? []).ToArray();
             var whitelist = string.IsNullOrEmpty(_config.RoomWhitelist)
@@ -3091,6 +3095,7 @@ public partial class AutoHoeingTask : ISoloTask
 
             return RoundSetupOutcome.Proceed;
         }
+        catch (GameResourceUpdateTimeoutException) { throw; }
         catch (Exception ex)
         {
             if (ex is OperationCanceledException && _ct.IsCancellationRequested)
@@ -3237,7 +3242,7 @@ public partial class AutoHoeingTask : ISoloTask
     /// <summary>离开当前世界（成员退出，房主关闭房间）</summary>
     private async Task LeaveCurrentWorldAsync(bool amIHost, CoordinatorClient client, bool requireExit = false)
     {
-        var autoParty = new AutoPartyTask();
+        var autoParty = new AutoPartyTask(waiting => _worldStateMonitor?.SetLocalResourceUpdateWaiting(waiting));
         if (amIHost)
         {
             // 房主：等待成员有足够时间主动离开（LeaveWorldAsync 约需 5-20 秒）
@@ -3250,10 +3255,11 @@ public partial class AutoHoeingTask : ISoloTask
             // F2 在首轮 CountKickButtonsInF2Async 内打开一次，之后停留 F2 每轮仅截图+计数。
             try
             {
-                await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(_ct);
+                await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(_ct, token => autoParty.WaitForResourceUpdateAsync(token));
                 await Task.Delay(500, _ct);
             }
             catch (OperationCanceledException) { throw; }
+            catch (GameResourceUpdateTimeoutException) { throw; }
             catch (Exception ex)
             {
                 // 可恢复：建立起点失败按"首轮检测自动开 F2"处理，不中断退世界流程

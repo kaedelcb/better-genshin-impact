@@ -22,7 +22,7 @@ public class GameLoadingTrigger : ITaskTrigger
     public string Name => "自动开门";
 
     /// <summary>
-    /// 开启了自动进入游戏，并且本次截图会话中还没有完成（进入主界面或超过 5 分钟后自停）
+    /// 开启了自动进入游戏，并且本次截图会话中还没有完成（进入主界面或等待到期）。
     /// </summary>
     public bool IsEnabledByConfig => _config.AutoEnterGameEnabled && !_finished;
 
@@ -36,19 +36,14 @@ public class GameLoadingTrigger : ITaskTrigger
     public bool IsBackgroundRunning => true;
 
     private readonly GenshinStartConfig _config = TaskContext.Instance().Config.GenshinStartConfig;
-    private static ILogger<GameLoadingTrigger> _logger = App.GetLogger<GameLoadingTrigger>();
+    private static readonly ILogger<GameLoadingTrigger> _logger = App.GetLogger<GameLoadingTrigger>();
 
+    private long? _prevExecuteTime;
 
-    // private int _enterGameClickCount = 0;
-    // private int _welkinMoonClickCount = 0;
-    // private int _noneClickCount, _wmNoneClickCount;
-
-    private DateTime _prevExecuteTime = DateTime.MinValue;
-
-    /// <summary>
-    /// 实例在启动截图器时创建，5 分钟计时从这里开始
-    /// </summary>
-    private readonly DateTime _triggerStartTime = DateTime.Now;
+    // 截图会话创建时开始普通等待；一轮资源更新退出后，重新给登录/加载完整等待时间。
+    private long _normalWaitStartedAt = Stopwatch.GetTimestamp();
+    private readonly GameResourceUpdateWait _resourceUpdateWait = new(logger: _logger);
+    private bool _requireMainUi;
 
     /// <summary>
     /// 已经进入游戏或超时，本次截图会话内不再运行
@@ -67,22 +62,27 @@ public class GameLoadingTrigger : ITaskTrigger
 
     public void OnCapture(CaptureContent content)
     {
+        if (_finished) return;
         // 2s 一次
-        if ((DateTime.Now - _prevExecuteTime).TotalMilliseconds <= 2000)
+        var now = Stopwatch.GetTimestamp();
+        if (_prevExecuteTime is { } previous && Stopwatch.GetElapsedTime(previous, now) <= TimeSpan.FromSeconds(2))
         {
             return;
         }
 
-        _prevExecuteTime = DateTime.Now;
-        // 5min 后自动停止
-        if ((DateTime.Now - _triggerStartTime).TotalMinutes >= 5)
+        _prevExecuteTime = now;
+        if (ResourceUpdateBlocksInput(ObserveUpdate(content.CaptureRectArea))) return;
+
+        // 普通登录 5 分钟后自动停止；更新保护必须先于这一判断及随后所有点击。
+        if (Stopwatch.GetElapsedTime(_normalWaitStartedAt) >= TimeSpan.FromMinutes(5))
         {
             _finished = true;
             return;
         }
-        
-        // 成功进入游戏判断    
-        if (Bv.IsInMainUi(content.CaptureRectArea) || Bv.IsInAnyClosableUi(content.CaptureRectArea) || Bv.IsInDomain(content.CaptureRectArea))
+
+        // 成功进入游戏判断
+        if (Bv.IsInMainUi(content.CaptureRectArea) || (!_requireMainUi
+            && (Bv.IsInAnyClosableUi(content.CaptureRectArea) || Bv.IsInDomain(content.CaptureRectArea))))
         {
             // _logger.LogInformation("当前在游戏主界面");
             _finished = true;
@@ -102,6 +102,7 @@ public class GameLoadingTrigger : ITaskTrigger
                 {
                     agePopup.Click();
                     _logger.LogInformation("检测到适龄提示，自动点击确认");
+                    return; // 点击后等下一帧，不再使用点击前的截图判断登录画面。
                 }
             }
         }
@@ -173,25 +174,28 @@ public class GameLoadingTrigger : ITaskTrigger
                 if (windowType.Contains("协议"))
                 {
                     GameCaptureRegion.GameRegion1080PPosClick(960 + 70 * dpiScale, 540 + 75 * dpiScale);
+                    return;
                 }
 
                 if (windowType.Contains("登录"))
                 {
                     Thread.Sleep(2000);
+                    if (ResourceUpdateBlocksDelayedBiliInput()) return;
                     GameCaptureRegion.GameRegion1080PPosClick(960, 540 + 90 * dpiScale);
                     Thread.Sleep(2000);
 
                     // 检查窗口是否还存在
-                    var (remainingWindow, remainingType) = GetBiliLoginWindow(process);
+                    var (remainingWindow, _) = GetBiliLoginWindow(process);
                     if (remainingWindow == IntPtr.Zero)
                     {
-                        _logger.LogInformation("B服登录完成，准备进入游戏");
-                        // 添加延时确保窗口完全消失
+                        // 确保登录窗口完全消失，且未转入资源更新画面。
                         Thread.Sleep(2000);
-                        // 点击屏幕尝试找回焦点
+                        if (ResourceUpdateBlocksDelayedBiliInput()) return;
+                        _logger.LogInformation("B服登录完成，准备进入游戏");
                         InputHub.Background.Mouse.LeftButtonClick();
                         biliLoginClicked = true;
                     }
+                    return;
                 }
             }
         }
@@ -214,6 +218,39 @@ public class GameLoadingTrigger : ITaskTrigger
             Debug.WriteLine("[GameLoading] 跳过原石");
             return;
         }
+    }
+
+    private GameResourceUpdateObservation ObserveUpdate(ImageRegion frame)
+        => GameResourceUpdateDetector.Observe(frame, recognizeNonUpdate: _resourceUpdateWait.IsWaiting);
+
+    private bool ResourceUpdateBlocksInput(GameResourceUpdateObservation observation)
+    {
+        try
+        {
+            var status = _resourceUpdateWait.Observe(observation);
+            if (status == GameResourceUpdateWaitStatus.Completed)
+            {
+                _normalWaitStartedAt = Stopwatch.GetTimestamp();
+                _requireMainUi = true;
+            }
+            // 包括刚确认退出更新的当前帧，后续仍须用新帧核对主界面。
+            return status != GameResourceUpdateWaitStatus.NotUpdating;
+        }
+        catch (GameResourceUpdateTimeoutException ex)
+        {
+            _finished = true;
+            _logger.LogWarning("自动开门：{Message}", ex.Message);
+            return true;
+        }
+    }
+
+    private bool ResourceUpdateBlocksDelayedBiliInput()
+    {
+        // B 服流程有数秒延时，其后不能用进入当前 OnCapture 时的画面授权下一次点击。
+        var image = TaskControl.CaptureGameImageNoRetry(TaskContext.Instance().Runtime?.Capture);
+        if (image == null) return true;
+        using var frame = new CaptureContent(image, 0, 0);
+        return ResourceUpdateBlocksInput(ObserveUpdate(frame.CaptureRectArea));
     }
 
     // B服登录窗口检测

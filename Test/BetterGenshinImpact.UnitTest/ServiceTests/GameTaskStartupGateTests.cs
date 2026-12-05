@@ -1,4 +1,8 @@
+using BetterGenshinImpact.Core.Recognition.ONNX;
+using BetterGenshinImpact.GameTask.GameLoading;
+using BetterGenshinImpact.GameTask.I18n;
 using BetterGenshinImpact.Service;
+using OpenCvSharp;
 using Xunit;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests;
@@ -10,10 +14,11 @@ public class GameTaskStartupGateTests
         private long _ticks;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan duration) => _ticks += duration.Ticks;
         public Task Delay(TimeSpan duration, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            _ticks += duration.Ticks;
+            Advance(duration);
             return Task.CompletedTask;
         }
     }
@@ -285,5 +290,234 @@ public class GameTaskStartupGateTests
                 stop.Cancel();
                 throw new InvalidOperationException("capture disposed by stop");
             }, stop.Token));
+    }
+
+    [Fact]
+    public void DownloadText_ParsesScreenshotProgressAndTransferSize()
+    {
+        var observation = GameResourceUpdateDetector.ParseText("下载 资源中\n４．３５％\n31.91 MB / 733.58 MB\n中止下载",
+            "下载资源中", "中止下载");
+
+        Assert.Equal(GameResourceUpdateState.Updating, observation.State);
+        Assert.Equal<decimal?>(4.35m, observation.ProgressPercent);
+        Assert.Equal<decimal?>(31.91m * 1024 * 1024, observation.DownloadedBytes);
+        Assert.Equal<decimal?>(733.58m * 1024 * 1024, observation.TotalBytes);
+    }
+
+    [Theory]
+    [InlineData("元素充能效率 104.35%", false)]
+    [InlineData("4.35%", false)]
+    [InlineData("31,91 Mo / 733,58 Mo", false)]
+    [InlineData("90% 31,91 Mo / 733,58 Mo", false)]
+    [InlineData("4,35 %\n31,91 Mo / 733,58 Mo", true)]
+    [InlineData("中止 下载", true)]
+    [InlineData("资源更新不可读", false)]
+    [InlineData(null, false)]
+    public void DownloadText_RequiresUpdateLabelOrCorroboratedTransfer(string? text, bool updating)
+    {
+        var observation = GameResourceUpdateDetector.ParseText(text, "下载资源中", "中止下载");
+        Assert.Equal(updating ? GameResourceUpdateState.Updating : GameResourceUpdateState.Unknown, observation.State);
+    }
+
+    [Fact]
+    public void DownloadWait_RequiresTwoConsecutiveDistinctConfirmedNonUpdateFrames()
+    {
+        var wait = new GameResourceUpdateWait(new Clock());
+        GameResourceUpdateObservation NonUpdate(long id) => new(GameResourceUpdateState.NotUpdating, FrameIdentity: id);
+
+        Assert.Equal(GameResourceUpdateWaitStatus.NotUpdating, wait.Observe(default));
+        Assert.Equal(GameResourceUpdateWaitStatus.Waiting, wait.Observe(new(GameResourceUpdateState.Updating, 4.35m)));
+        Assert.Equal(GameResourceUpdateWaitStatus.Waiting, wait.Observe(NonUpdate(10)));
+        Assert.Equal(GameResourceUpdateWaitStatus.Waiting, wait.Observe(default));
+        Assert.Equal(GameResourceUpdateWaitStatus.Waiting, wait.Observe(NonUpdate(11)));
+        Assert.Equal(GameResourceUpdateWaitStatus.Waiting, wait.Observe(NonUpdate(11)));
+        Assert.True(wait.IsWaiting);
+        Assert.Equal(GameResourceUpdateWaitStatus.Completed, wait.Observe(NonUpdate(12)));
+        Assert.False(wait.IsWaiting);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DownloadWait_ReadableIncreaseRefreshesNoProgressDeadline(bool useDownloadedBytes)
+    {
+        var clock = new Clock();
+        var wait = new GameResourceUpdateWait(clock);
+        var before = new GameResourceUpdateObservation(GameResourceUpdateState.Updating, 4.35m, 32m, 734m);
+        var after = useDownloadedBytes ? before with { DownloadedBytes = 33m } : before with { ProgressPercent = 4.36m };
+        wait.Observe(before);
+        clock.Advance(TimeSpan.FromMinutes(9));
+        wait.Observe(after);
+        clock.Advance(TimeSpan.FromMinutes(9));
+        Assert.Equal(GameResourceUpdateWaitStatus.Waiting, wait.Observe(after));
+        Assert.Equal<GameResourceUpdateObservation?>(after, wait.LastProgress);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var error = Assert.Throws<GameResourceUpdateTimeoutException>(() => wait.Observe(after));
+        Assert.Contains("10分钟", error.Message);
+    }
+
+    [Fact]
+    public void DownloadWait_StageChangeAndUnreadableProgressDoNotResetCumulativeHardDeadline()
+    {
+        var clock = new Clock();
+        var wait = new GameResourceUpdateWait(clock);
+        var first = new GameResourceUpdateObservation(GameResourceUpdateState.Updating, 99m, 99m, 100m);
+        var next = new GameResourceUpdateObservation(GameResourceUpdateState.Updating, 1m, 10m, 1000m);
+        var noNumbers = new GameResourceUpdateObservation(GameResourceUpdateState.Updating);
+        var nonUpdate = new GameResourceUpdateObservation(GameResourceUpdateState.NotUpdating);
+        wait.Observe(first);
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(GameResourceUpdateWaitStatus.Waiting, wait.Observe(next));
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(GameResourceUpdateWaitStatus.Waiting, wait.Observe(noNumbers));
+        Assert.Equal<GameResourceUpdateObservation?>(next, wait.LastProgress);
+        clock.Advance(TimeSpan.FromMinutes(19));
+        Assert.Equal(GameResourceUpdateWaitStatus.Waiting, wait.Observe(default));
+        wait.Observe(nonUpdate);
+        Assert.Equal(GameResourceUpdateWaitStatus.Completed, wait.Observe(nonUpdate));
+        Assert.Equal(TimeSpan.FromMinutes(39), wait.ElapsedUpdateTime);
+
+        clock.Advance(TimeSpan.FromMinutes(5));
+        wait.Observe(noNumbers);
+        Assert.Null(wait.LastProgress);
+        clock.Advance(TimeSpan.FromMinutes(20));
+        Assert.Equal(GameResourceUpdateWaitStatus.Waiting, wait.Observe(noNumbers));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var error = Assert.Throws<GameResourceUpdateTimeoutException>(() => wait.Observe(next));
+        Assert.Contains("60分钟", error.Message);
+    }
+
+    [Fact]
+    public async Task UpdatingAtNormalDeadline_BlocksRecoveryAndUsesNewTrueMainUiFrameAfterwards()
+    {
+        var clock = new Clock();
+        GameResourceUpdateObservation NonUpdate(long id) => new(GameResourceUpdateState.NotUpdating, FrameIdentity: id);
+        GameResourceUpdateObservation[] frames =
+        [
+            default, new(GameResourceUpdateState.Updating, 4.35m), default,
+            NonUpdate(1), default, NonUpdate(2), NonUpdate(2), NonUpdate(3), NonUpdate(3), NonUpdate(4), NonUpdate(5)
+        ];
+        var frameIndex = 0;
+        var checks = new List<(int Frame, bool RequireMainUi)>();
+        var recoveries = 0;
+        await GameTaskStartupGate.PrepareWithResourceUpdateAsync(true, _ => Task.FromResult(true),
+            (_, _, inspect) =>
+            {
+                var current = frameIndex++;
+                inspect(frames[current], requireMainUi =>
+                {
+                    checks.Add((current, requireMainUi));
+                    return current == 10;
+                });
+            }, CancellationToken.None,
+            delay: (duration, token) => clock.Delay(frameIndex switch
+            {
+                1 => TimeSpan.FromSeconds(5), // 更新恰在软恢复、重启、普通超时同时到点的帧出现。
+                2 => TimeSpan.FromMinutes(6),
+                _ => duration
+            }, token), timeProvider: clock, timeout: TimeSpan.FromSeconds(5),
+            softRecover: (_, _) => { recoveries++; return Task.CompletedTask; }, softRecoverAfter: TimeSpan.FromSeconds(5),
+            restartGame: (_, _) => { recoveries++; return Task.FromResult(true); }, restartAfter: TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, recoveries);
+        Assert.Equal([(0, false), (9, true), (10, true)], checks);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoveryInterruptedByUpdate_KeepsProtectionThroughOcrMiss(bool testRestart)
+    {
+        var clock = new Clock();
+        var frames = new Queue<GameResourceUpdateObservation>(
+        [
+            default, default, new(GameResourceUpdateState.Updating), default,
+            new(GameResourceUpdateState.NotUpdating), new(GameResourceUpdateState.NotUpdating), new(GameResourceUpdateState.NotUpdating)
+        ]);
+        var checks = 0;
+        var actions = 0;
+        Task<bool> Recover(CancellationToken ct, Action verifyNoUpdate)
+        {
+            verifyNoUpdate();
+            actions++;
+            return Task.FromResult(true);
+        }
+
+        await GameTaskStartupGate.PrepareWithResourceUpdateAsync(true, _ => Task.FromResult(true),
+            (_, _, inspect) => inspect(frames.Dequeue(), requireMainUi => { checks++; return requireMainUi; }),
+            CancellationToken.None, delay: (duration, token) => clock.Delay(frames.Count == 6 ? TimeSpan.FromSeconds(2) : duration, token),
+            timeProvider: clock, restartGame: testRestart ? Recover : null, restartAfter: TimeSpan.FromSeconds(2),
+            softRecover: testRestart ? null : (token, verify) => Recover(token, verify), softRecoverAfter: TimeSpan.FromSeconds(2));
+
+        Assert.Equal(0, actions);
+        Assert.Equal(2, checks);
+    }
+
+    [Fact]
+    public async Task CancelledDuringUpdate_StopsWithoutClicking()
+    {
+        using var stop = new CancellationTokenSource();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var preparation = GameTaskStartupGate.PrepareWithResourceUpdateAsync(true, _ => Task.FromResult(true),
+            (_, _, inspect) => inspect(new(GameResourceUpdateState.Updating), _ => throw new Exception("Do not click updating UI")), stop.Token,
+            delay: (_, token) =>
+            {
+                waiting.SetResult();
+                return Task.Delay(Timeout.InfiniteTimeSpan, token);
+            });
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => preparation.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task StalledUpdate_FailsDistinctlyWithoutRecovery()
+    {
+        var clock = new Clock();
+        var error = await Assert.ThrowsAsync<GameResourceUpdateTimeoutException>(() =>
+            GameTaskStartupGate.PrepareWithResourceUpdateAsync(true, _ => Task.FromResult(true),
+                (_, _, inspect) => inspect(new(GameResourceUpdateState.Updating, 4.35m), _ => throw new Exception("Must not inspect")),
+                CancellationToken.None, delay: (_, token) => clock.Delay(TimeSpan.FromMinutes(10), token), timeProvider: clock,
+                restartGame: (_, _) => throw new Exception("Must not restart"), restartAfter: TimeSpan.FromSeconds(1),
+                softRecover: (_, _) => throw new Exception("Must not recover"), softRecoverAfter: TimeSpan.FromSeconds(1)));
+
+        Assert.Contains("10分钟", error.Message);
+    }
+
+    [Fact]
+    public async Task ScreenshotDownloadOcr_OptIn_RecognizesUserFrame()
+    {
+        var path = Environment.GetEnvironmentVariable("BGI_RESOURCE_UPDATE_SCREENSHOT");
+        if (string.IsNullOrWhiteSpace(path)) return;
+        Assert.True(Environment.GetEnvironmentVariable("BGI_UNIT_TEST_ISOLATED_INSTANCE") == "1", "必须显式使用隔离测试环境");
+        Assert.True(Path.IsPathFullyQualified(path) && File.Exists(path), "必须指定可读的本地原图绝对路径");
+        using var stream = File.OpenRead(path);
+        using var image = Mat.FromStream(stream, ImreadModes.Color);
+        Assert.False(image.Empty(), "原图无法解码");
+
+        // 纯游戏截图省略此变量。远程窗口全图按 X,Y,宽,高 指定实际游戏画面（排除窗口标题栏与外边框）。
+        var gameRect = Environment.GetEnvironmentVariable("BGI_RESOURCE_UPDATE_GAME_RECT");
+        using var crop = string.IsNullOrWhiteSpace(gameRect) ? null : new Mat(image, ParseGameRect(gameRect, image));
+        var inference = App.GetService<InferenceRuntimeService>()!;
+        await inference.InitializeAsync();
+        var observation = GameResourceUpdateDetector.ObserveDownloadRegion(crop ?? image, GameTextService.BaseLanguage);
+        Assert.Equal(GameResourceUpdateState.Updating, observation.State);
+        Assert.Equal<decimal?>(4.35m, observation.ProgressPercent);
+        Assert.Equal<decimal?>(31.91m * 1024 * 1024, observation.DownloadedBytes);
+        Assert.Equal<decimal?>(733.58m * 1024 * 1024, observation.TotalBytes);
+
+        static Rect ParseGameRect(string value, Mat image)
+        {
+            var parts = value.Split(',');
+            var coordinates = new int[4];
+            Assert.Equal(4, parts.Length);
+            for (var i = 0; i < coordinates.Length; ++i)
+                Assert.True(int.TryParse(parts[i], out coordinates[i]), "游戏可视区域需要 4 个整数");
+            var (x, y, width, height) = (coordinates[0], coordinates[1], coordinates[2], coordinates[3]);
+            Assert.True(x >= 0 && y >= 0 && width > 0 && height > 0
+                        && x <= image.Width - width && y <= image.Height - height, "游戏可视区域必须在原图内");
+            return new Rect(x, y, width, height);
+        }
     }
 }

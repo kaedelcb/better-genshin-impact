@@ -28,6 +28,18 @@ public static class GameTextKeys
         public const string Cancel = "Common.Cancel";
     }
 
+    public static class GameLoading
+    {
+        /// <summary>下载资源中</summary>
+        public const string DownloadingResources = "GameLoading.DownloadingResources";
+
+        /// <summary>中止下载</summary>
+        public const string AbortDownload = "GameLoading.AbortDownload";
+
+        /// <summary>多人游戏</summary>
+        public const string CoOpScreenTitle = "GameLoading.CoOpScreenTitle";
+    }
+
     public static class Resin
     {
         /// <summary>原粹树脂</summary>

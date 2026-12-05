@@ -17,7 +17,11 @@ using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight.Assets;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.GameLoading;
+using BetterGenshinImpact.GameTask.I18n;
 using BetterGenshinImpact.GameTask.Model.Area;
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Helpers;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -33,6 +37,80 @@ namespace BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer;
 public class AutoPartyTask
 {
     private readonly ILogger _logger = App.GetLogger<AutoPartyTask>();
+    private GameResourceUpdateWait? _resourceUpdateWait;
+    private readonly Action<bool>? _onLocalResourceUpdate;
+
+    public AutoPartyTask() { }
+    internal AutoPartyTask(Action<bool> onLocalResourceUpdate) => _onLocalResourceUpdate = onLocalResourceUpdate;
+
+    // 仅用于更新退出后的确定性界面确认，不改变正常 F2 的识别规则。
+    private static bool IsCoOpScreen(ImageRegion frame)
+    {
+        var regions = frame.FindMulti(RecognitionObject.Ocr(0, 0, frame.Width * .45, frame.Height * .18));
+        try
+        {
+            static string Compact(string s) => string.Concat(s.Where(c => !char.IsWhiteSpace(c)));
+            return Compact(string.Concat(regions.Select(r => r.Text))).Contains(
+                Compact(GameTextService.Instance.Get(GameTextKeys.GameLoading.CoOpScreenTitle)), StringComparison.OrdinalIgnoreCase);
+        }
+        finally { foreach (var region in regions) region.Dispose(); }
+    }
+
+    internal async Task<TimeSpan> WaitForResourceUpdateAsync(CancellationToken ct, ImageRegion? frame = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        var wait = _resourceUpdateWait ??= new GameResourceUpdateWait(logger: _logger);
+        GameResourceUpdateObservation Observe(ImageRegion image) => !wait.IsWaiting && Bv.IsInMainUi(image)
+            ? new(GameResourceUpdateState.NotUpdating, FrameIdentity: image.CaptureFrameIdentity)
+            : GameResourceUpdateDetector.Observe(image, wait.IsWaiting ? () => IsCoOpScreen(image) : null, recognizeNonUpdate: wait.IsWaiting);
+        var before = wait.ElapsedUpdateTime;
+        GameResourceUpdateWaitStatus status;
+        if (frame != null) status = wait.Observe(Observe(frame), ct);
+        else
+        {
+            using var fresh = CaptureToRectArea();
+            status = wait.Observe(Observe(fresh), ct);
+        }
+        if (status == GameResourceUpdateWaitStatus.NotUpdating) return TimeSpan.Zero;
+        var bound = TaskContext.Instance().Runtime;
+        _onLocalResourceUpdate?.Invoke(true);
+        try
+        {
+            while (status == GameResourceUpdateWaitStatus.Waiting)
+            {
+                await Task.Delay(3000, ct);
+                if (bound == null || !ReferenceEquals(TaskContext.Instance().Runtime, bound)
+                    || !bound.Window.IsAlive || !bound.Capture.IsCapturing)
+                    throw new InvalidOperationException("资源更新期间游戏运行环境已变化");
+                var captured = bound.Capture.Capture();
+                if (captured == null) { status = wait.Observe(default, ct); continue; }
+                ImageRegion fresh;
+                try { fresh = new CaptureContent(captured.Frame, 0, 0).CaptureRectArea; }
+                catch { captured.Dispose(); throw; }
+                using (fresh)
+                {
+                    fresh.CaptureFrameIdentity = captured.FrameIdentity;
+                    status = wait.Observe(Observe(fresh), ct);
+                }
+            }
+            // 更新可能回到登录页，只在明确的登录按钮出现时，复用原绑定的登录准备；不重启游戏。
+            ct.ThrowIfCancellationRequested();
+            using var current = CaptureToRectArea();
+            using var choose = current.Find(RecognitionAssets.Get("GameLoading", "ChooseEnterGame", current));
+            using var enter = current.Find(RecognitionAssets.Get("GameLoading", "EnterGame", current));
+            if (choose.IsExist() || enter.IsExist())
+            {
+                var runtime = App.GetService<GameRuntimeService>()!;
+                await ScriptService.WaitColdStartedGameReadyAsync(runtime, ct, verifyRecovery: () =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!ReferenceEquals(runtime.Current, bound)) throw new InvalidOperationException("游戏窗口已变化");
+                }, allowRuntimeStart: false, existingResourceUpdateWait: wait);
+            }
+            return wait.ElapsedUpdateTime - before;
+        }
+        finally { _onLocalResourceUpdate?.Invoke(false); }
+    }
 
     // 确认按钮模板（comfirm_btn1.png）
     private static readonly RecognitionObject ConfirmBtnRo = new RecognitionObject
@@ -235,8 +313,10 @@ public class AutoPartyTask
         _logger.LogInformation("[自动组队-成员] 尝试回到主界面");
         try
         {
-            await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct);
+            await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct, token => WaitForResourceUpdateAsync(token));
         }
+        catch (OperationCanceledException) { throw; }
+        catch (GameResourceUpdateTimeoutException) { throw; }
         catch { /* 忽略 */ }
         await Delay(500, ct);
 
@@ -265,6 +345,7 @@ public class AutoPartyTask
             // 等待搜索结果渲染稳定
             await Delay(800, ct);
 
+            if (await WaitForResourceUpdateAsync(ct) > TimeSpan.Zero) { searchAttempt--; continue; }
             var btnCount = CountApplyButtons();
             if (btnCount == 1)
             {
@@ -285,16 +366,29 @@ public class AutoPartyTask
             return false;
         }
 
-        // 4. 循环申请加入，最多 30 次
+        // 4. 循环申请加入，最多 30 次。发生更新后，不复用此前的 UID 搜索结果。
+        var searchUpdateTime = _resourceUpdateWait?.ElapsedUpdateTime ?? TimeSpan.Zero;
         for (int attempt = 1; attempt <= 30; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             _logger.LogInformation("[自动组队-成员] 第 {N}/30 次申请加入", attempt);
 
+            await WaitForResourceUpdateAsync(ct);
+            if (searchUpdateTime != (_resourceUpdateWait?.ElapsedUpdateTime ?? TimeSpan.Zero))
+            {
+                using var current = CaptureToRectArea();
+                if (await IsInHostWorldAsync(current, ct)) return true;
+                if (!IsCoOpScreen(current) && (!await WaitForMainUi(ct, 10) || !await OpenCoOpScreen(ct))) return false;
+                await InputUidAndSearch(hostUid, ct);
+                await Delay(800, ct);
+                if (await WaitForResourceUpdateAsync(ct) > TimeSpan.Zero || CountApplyButtons() != 1) continue;
+                searchUpdateTime = _resourceUpdateWait?.ElapsedUpdateTime ?? TimeSpan.Zero;
+            }
             // 点击"申请加入"按钮（点两次确保响应）
             GameCaptureRegion.GameRegion1080PPosClick(ApplyBtnX, ApplyBtnY);
             await Delay(300, ct);
-            GameCaptureRegion.GameRegion1080PPosClick(ApplyBtnX, ApplyBtnY);
+            if (await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero)
+                GameCaptureRegion.GameRegion1080PPosClick(ApplyBtnX, ApplyBtnY);
             await Delay(1000, ct);
 
             // 等待：按钮倒数 10 秒 + 可能的加载时间
@@ -306,6 +400,11 @@ public class AutoPartyTask
                 // 检测是否已进入"房主世界"：派蒙可见 + 联机状态 + 不是房主
                 // 仅靠派蒙不够，自己世界也能看到派蒙（被拒绝/F2 切换中间帧）会导致误判
                 using var ra = CaptureToRectArea();
+                if (await WaitForResourceUpdateAsync(ct, ra) > TimeSpan.Zero)
+                {
+                    wait = -1;
+                    continue;
+                }
                 if (await IsInHostWorldAsync(ra, ct))
                 {
                     _logger.LogInformation("[自动组队-成员] 检测到已进入房主世界（派蒙可见且为成员视角）");
@@ -315,6 +414,7 @@ public class AutoPartyTask
 
             // 15 秒后还没进入世界，可能申请被忽略或拒绝
             // 二次判定：派蒙可见且仍在自己世界 → 视为被拒绝，重新搜索
+            if (await WaitForResourceUpdateAsync(ct) > TimeSpan.Zero) { attempt--; continue; }
             using var checkRa = CaptureToRectArea();
             // 先复用一次"已进入房主世界"判定，覆盖刚好这一次截图捕到加载完成的情况
             if (await IsInHostWorldAsync(checkRa, ct))
@@ -335,8 +435,10 @@ public class AutoPartyTask
                     ct.ThrowIfCancellationRequested();
                     await InputUidAndSearch(hostUid, ct);
                     await Delay(800, ct);
+                    if (await WaitForResourceUpdateAsync(ct) > TimeSpan.Zero) { searchAttempt--; continue; }
                     if (CountApplyButtons() == 1)
                     {
+                        searchUpdateTime = _resourceUpdateWait?.ElapsedUpdateTime ?? TimeSpan.Zero;
                         reSearchOk = true;
                         break;
                     }
@@ -385,8 +487,10 @@ public class AutoPartyTask
         _logger.LogInformation("[自动组队-房主] 尝试回到主界面");
         try
         {
-            await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct);
+            await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct, token => WaitForResourceUpdateAsync(token));
         }
+        catch (OperationCanceledException) { throw; }
+        catch (GameResourceUpdateTimeoutException) { throw; }
         catch { /* 忽略 */ }
         await Delay(500, ct);
 
@@ -420,10 +524,22 @@ public class AutoPartyTask
         try
         {
             var deadline = DateTime.Now.AddSeconds(remainingSeconds?.Invoke() ?? timeoutSeconds);
+            var accountedUpdateTime = _resourceUpdateWait?.ElapsedUpdateTime ?? TimeSpan.Zero;
             bool isInF2Screen = true; // 追踪当前是否在 F2 界面
-            while (DateTime.Now < deadline)
+            while (true)
             {
                 ct.ThrowIfCancellationRequested();
+                await WaitForResourceUpdateAsync(ct);
+                var updateTime = _resourceUpdateWait?.ElapsedUpdateTime ?? TimeSpan.Zero;
+                if (updateTime > accountedUpdateTime)
+                {
+                    deadline += updateTime - accountedUpdateTime;
+                    accountedUpdateTime = updateTime;
+                    consecutiveMissByIdentity.Clear();
+                    using var current = CaptureToRectArea();
+                    isInF2Screen = IsCoOpScreen(current);
+                }
+                if (DateTime.Now >= deadline) break;
                 _logger.LogDebug("[自动组队-房主] 循环检测，剩余时间: {Sec}s，当前人数: {Count}", (int)(deadline - DateTime.Now).TotalSeconds, client.CurrentRoomPlayerCount);
 
                 // 循环级缓存：最近一轮 F2 诊断算出的权威人数（= kickCount + 1）。
@@ -502,7 +618,7 @@ public class AutoPartyTask
                         {
                             ClickConfirmButton();
                             await Delay(300, ct);
-                            ClickConfirmButton();
+                            if (await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero) ClickConfirmButton();
                             await Delay(700, ct);
                             _logger.LogDebug("[自动组队-房主] 已点击确认，等待加载...");
 
@@ -798,11 +914,24 @@ public class AutoPartyTask
     {
         for (int i = 0; i < 3; i++)
         {
+            if (await WaitForResourceUpdateAsync(ct) > TimeSpan.Zero)
+            {
+                using var current = CaptureToRectArea();
+                if (IsCoOpScreen(current)) return true;
+                if (!Bv.IsInMainUi(current) && !await WaitForMainUi(ct, 10)) return false;
+            }
             InputHub.Foreground.SimulateAction(GIActions.OpenCoOpScreen);
             await Delay(1500, ct);
 
-            // 派蒙消失 = 界面打开了
+            // 更新画面不属于 F2；更新后用新截图重新确认。
             using var ra = CaptureToRectArea();
+            if (await WaitForResourceUpdateAsync(ct, ra) > TimeSpan.Zero)
+            {
+                using var current = CaptureToRectArea();
+                if (IsCoOpScreen(current)) return true;
+                i--;
+                continue;
+            }
             if (!Bv.IsInMainUi(ra))
             {
                 _logger.LogInformation("[自动组队] F2 界面已打开");
@@ -859,7 +988,7 @@ public class AutoPartyTask
                 {
                     ClickConfirmButton();
                     await Delay(300, ct);
-                    ClickConfirmButton();
+                    if (await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero) ClickConfirmButton();
                     await Delay(700, ct);
                 }
                 else
@@ -886,6 +1015,7 @@ public class AutoPartyTask
         {
             ct.ThrowIfCancellationRequested();
             using var ra = CaptureToRectArea();
+            if (await WaitForResourceUpdateAsync(ct, ra) > TimeSpan.Zero) { i = -1; continue; }
             if (Bv.IsInMainUi(ra))
                 return true;
             await Delay(500, ct);
@@ -1283,7 +1413,9 @@ public class AutoPartyTask
             _logger.LogInformation("[自动组队] 退出尝试 {Attempt}/5", attempt);
 
             // 确保在主界面
-            try { await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct); }
+            try { await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct, token => WaitForResourceUpdateAsync(token)); }
+            catch (OperationCanceledException) { throw; }
+            catch (GameResourceUpdateTimeoutException) { throw; }
             catch { /* 忽略 */ }
             await Delay(500, ct);
 
@@ -1382,8 +1514,9 @@ public class AutoPartyTask
         try
         {
             // 1) 回主界面（加载中先收敛到稳定起点，对齐 Open Question 4）
-            try { await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct); }
+            try { await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct, token => WaitForResourceUpdateAsync(token)); }
             catch (OperationCanceledException) { throw; }
+            catch (GameResourceUpdateTimeoutException) { throw; }
             catch (Exception ex)
             {
                 // 可恢复：本轮回主界面失败按"不可观测"处理，下一轮重试
@@ -1414,6 +1547,7 @@ public class AutoPartyTask
         {
             throw; // 取消语义不吞（Requirement 5.2）
         }
+        catch (GameResourceUpdateTimeoutException) { throw; }
         catch (Exception ex)
         {
             // 可恢复：截图/识别瞬时异常按"不可观测"处理，不中断轮询
@@ -1439,6 +1573,7 @@ public class AutoPartyTask
             //    故 IsInMainUi == true 视为已掉出 F2）。
             using (var ra = CaptureToRectArea())
             {
+                if (await WaitForResourceUpdateAsync(ct, ra) > TimeSpan.Zero) return -1;
                 if (!Bv.IsInMainUi(ra))
                 {
                     // 仍在 F2：直接数按钮（热路径，单轮 ~1s）
@@ -1466,6 +1601,7 @@ public class AutoPartyTask
         {
             throw; // 取消语义不吞（bugfix.md 3.3）
         }
+        catch (GameResourceUpdateTimeoutException) { throw; }
         catch (Exception ex)
         {
             // 可恢复：截图/识别瞬时异常按"不可观测"处理，不中断轮询（task-execution-discipline.md §10）
@@ -1498,6 +1634,7 @@ public class AutoPartyTask
             bool popupVisible;
             using (var ra = CaptureToRectArea())
             {
+                if (await WaitForResourceUpdateAsync(ct, ra) > TimeSpan.Zero) return;
                 popupVisible = ra.Find(ConfirmBtnRo).IsExist();
             }
 
