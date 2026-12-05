@@ -365,13 +365,20 @@ function showMemberOperation(targets, operation, parameters = {}, source = undef
         }
     } catch (err) { createModal('无法操作成员', `<p>${webEscapeHtml(err.message)}</p>`); return; }
     const names = new Map(frozen.map(uid => [uid, memberTargetLabel(readMemberEntry(uid, sources.get(uid)), uid)]));
-    const stopBatches = new Map(frozen.map(uid => [uid, currentMember(uid, sources.get(uid))?.hoeingBatchId || '']));
+    const stopBatches = new Map(frozen.map(uid => {
+        const member = currentMember(uid, sources.get(uid));
+        // 已确认的手动复位仍保留历史批次 ID 供展示，不代表当前执行责任。
+        const resetCompleted = member?.hoeingStartPhase === 'cancelled'
+            && member.hoeingStartMessage === '联机状态已重置，可重新开始';
+        return [uid, resetCompleted ? '' : member?.hoeingBatchId || ''];
+    }));
     const overlay = createModal(commandTitles[operation] || '确认操作', `<p>对以下 ${frozen.length} 名成员${webEscapeHtml(commandTitles[operation] || '执行操作')}：</p><p class="note">${[...names.values()].map(webEscapeHtml).join('、')}</p>${operation === 'stop' ? '<p class="note">停止联机中的成员可能中止共享批次。</p><label class="field"><input type="checkbox" id="stopCloseBgi"> 同时关闭 BGI（默认不勾选；停止任务后结束执行端的 BGI 进程）</label>' : ''}<div class="form-result" role="status"></div>`, '<button class="btn btn-secondary" data-close>取消</button><button class="btn btn-primary" id="operationConfirm">确认</button>');
     overlay.querySelector('#operationConfirm').onclick = async event => {
         const button = event.currentTarget, cancel = overlay.querySelector('[data-close]');
         if (button.disabled) return;
         const closeBgi = operation === 'stop' && overlay.querySelector('#stopCloseBgi')?.checked === true;
         button.disabled = true; cancel.disabled = true;
+        if (operation === 'stop') overlay.querySelector('.form-result').textContent = '处理中，等待各成员停止结果…';
         try {
             if (bulk) requireMainMemberTargets(mainScope, frozen, sources);
             else requireFrozenMemberTargets(frozen, sources);

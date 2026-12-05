@@ -587,6 +587,7 @@ function joinRoom(explicitServerUrl) {
             // payload 即 ack 本体 { commandId, deliveredTo, message }
             case 'control.remoteCommandAck': {
                 const ack = payload || {};
+                consumeStopDeliveryAck(ack);
                 log(`送达 ${ack.deliveredTo} 个目标${ack.message ? "：" + ack.message : ""}`);
                 break;
             }

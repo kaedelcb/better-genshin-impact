@@ -52,9 +52,9 @@ function sendTrackedCommand(cmd, expectedReply = null, source = undefined) {
             if (result.status !== 'success') revokeRefresh();
             clearTimeout(timer);
             activeMemberWrites.delete(writeKey);
+            resolve(result);
             rememberMemberResult(uid, cmd.cmd, result.status, result.message || '执行端未提供说明', route.source);
             log(`${route.name} · ${commandTitles[cmd.cmd] || cmd.cmd}：${result.status === 'success' ? '已确认' : result.status === 'unknown' ? '未确认' : '未完成'} ${result.message || ''}`);
-            resolve(result);
         };
         // 普通目录查询沿用短等待；显式刷新覆盖执行端 150 秒启动确保预算。
         const timeout = refresh ? 180000 : cmd.cmd === 'task_policy.pull' ? 8000 : 90000;
@@ -73,6 +73,12 @@ function sendTrackedCommand(cmd, expectedReply = null, source = undefined) {
     });
     pending.cancelCatalogRefresh = cancelRefresh;
     return pending;
+}
+function consumeStopDeliveryAck(ack, roomKey = mainMemberRoomKey()) {
+    if (ack?.deliveredTo !== 0 || typeof ack.commandId !== 'string') return;
+    const pending = pendingMemberCommands.get(memberPendingKey(roomKey, ack.commandId));
+    if (pending?.cmd !== 'stop') return;
+    pending.finish({ status: 'failed', message: ack.message || '停止指令未送达' });
 }
 function consumeMemberResult(result, roomKey = mainMemberRoomKey()) {
     const pending = pendingMemberCommands.get(memberPendingKey(roomKey, result?.commandId));

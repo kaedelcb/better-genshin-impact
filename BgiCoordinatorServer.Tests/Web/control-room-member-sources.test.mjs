@@ -217,6 +217,50 @@ for (const op of ['start_bgi', 'stop', 'close_game', 'clear_online']) {
     });
 }
 
+test('batch stop ignores only confirmed reset history and settles zero-delivery without waiting for execution', async t => {
+    const h = await fixture(t, { mainRows: [
+        { ...member('same', 'a'), hoeingStartPhase: 'cancelled', hoeingStartMessage: '联机状态已重置，可重新开始' },
+        { ...member('main-only', 'a2'), hoeingStartPhase: 'running' }
+    ] });
+    h.evaluate('showMemberOperation(["same", "main-only"], "stop")');
+    const modal = h.modal(), confirm = modal.querySelector('#operationConfirm'), cancel = modal.querySelector('[data-close]');
+    const waiting = h.click(confirm); await flush();
+    const commands = h.commands(h.mainHub);
+    assert.equal(commands.length, 2);
+    const reset = commands.find(c => c.target[0] === 'same'), active = commands.find(c => c.target[0] === 'main-only');
+    assert.equal(reset.params.hoeingBatchId, '');
+    assert.equal(reset.targetInstanceId, 'a-instance');
+    assert.equal(active.params.hoeingBatchId, 'a2-batch');
+    assert.match(modal.querySelector('.form-result').textContent, /处理中/);
+    const ack = { commandId: active.commandId, deliveredTo: 0, message: '1 个停止目标已变化，未影响其当前任务' };
+    h.evaluate('consumeStopDeliveryAck(__ack, __room)', { __ack: ack, __room: h.otherKey });
+    assert.equal(h.evaluate('pendingMemberCommands.size'), 2);
+    h.evaluate('consumeStopDeliveryAck(__ack)', { __ack: ack });
+    assert.equal(h.evaluate('pendingMemberCommands.size'), 1);
+    h.evaluate('consumeStopDeliveryAck(__ack)', { __ack: { commandId: reset.commandId, deliveredTo: 1 } });
+    assert.equal(h.evaluate('pendingMemberCommands.size'), 1);
+    assert.equal(cancel.disabled, true);
+    h.reply(reset); await waiting;
+    assert.equal(h.evaluate('pendingMemberCommands.size'), 0);
+    assert.equal(h.evaluate('activeMemberWrites.size'), 0);
+    assert.equal(cancel.disabled, false);
+    assert.match(modal.querySelector('.form-result').textContent, /已确认.*synthetic ack/);
+    assert.match(modal.querySelector('.form-result').textContent, /未完成.*停止目标已变化/);
+});
+
+test('secondary stop zero-delivery settles through its original room callback', async t => {
+    const h = await fixture(t); await h.setView('room', h.otherKey); await h.open('same');
+    await h.click(h.element('detailContent').querySelector('[data-op="stop"]'));
+    const modal = h.modal(), cancel = modal.querySelector('[data-close]');
+    const waiting = h.click(modal.querySelector('#operationConfirm')); await flush();
+    const command = h.last();
+    h.otherHub.emit('control.remoteCommandAck', { commandId: command.commandId, deliveredTo: 0, message: '没有在线目标' });
+    await waiting;
+    assert.equal(cancel.disabled, false);
+    assert.match(modal.querySelector('.form-result').textContent, /未完成.*没有在线目标/);
+    assert.equal(h.evaluate('activeMemberWrites.size'), 0);
+});
+
 test('a frozen stop confirmation refuses replacement or ambiguity, never routes to main by equal UID', async t => {
     const h = await fixture(t); await h.setView('room', h.otherKey); await h.open('same');
     await h.click(h.element('detailContent').querySelector('[data-op="stop"]'));

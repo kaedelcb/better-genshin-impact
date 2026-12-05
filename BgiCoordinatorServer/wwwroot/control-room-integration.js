@@ -72,6 +72,7 @@ function webRoomViewChanged(view) {
 function webRoomSecondaryEvent(key,env,context) {
     if(env.name==='mistletoe.result')mtEvent(env,key);
     if(env.name==='control.remoteCommandResult') { consumeMemberResult(env.payload,key); consumeConfigApplied(env.payload,key); consumeStateResetResult(env.payload,key); }
+    if(env.name==='control.remoteCommandAck')consumeStopDeliveryAck(env.payload,key);
     if(env.name==='control.remoteCommand'&&env.payload?.command){consumeMemberReply(env.payload.command,key);consumeStateResetAck(env.payload.command,key);}
 }
 function webRoomSecondaryDisconnected(key) {
