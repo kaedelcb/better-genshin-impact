@@ -1437,7 +1437,7 @@
   "默认50ms，普通用户不建议调整这个值，具体调整方式见文档": "Predefinito 50 ms. Non è consigliato modificare questo valore per gli utenti comuni; per i dettagli vedi la documentazione",
   "默认ItemV2且推荐，如果出现问题可尝试切换，GridIcon 在合成台与背包计数任务中识别不全": "ItemV2 è il modello predefinito e consigliato. Passa all'altro in caso di problemi; GridIcon non viene riconosciuto completamente sul banco di sintesi e nelle attività di conteggio dell'inventario.",
   "默认为 F，自带了 E 和 G 按键，需要改成其他键的请阅读文档": "Predefinito è F. Include i tasti E e G; per cambiarli con altri tasti consulta la documentazione",
-  "默认关闭（原版直方图算法）；开启后使用无极坐标物理残差与切向纯度算法，解决雪地及亮白建筑区视角乱跳": "",
+  "默认开启，使用新版物理边界算法改善雪地和亮白区域的视角识别；关闭后使用原版直方图算法": "",
   "默认战斗宏编号": "ID macro di combattimento predefinito",
   "默认拾取未被排除的内容": "Raccogli di default i contenuti non esclusi",
   "默认根据 PNG 文件名生成大驼峰名称，手动修改后不再自动覆盖": "Di default genera un nome PascalCase dal nome del file PNG; dopo una modifica manuale non viene più sovrascritto",

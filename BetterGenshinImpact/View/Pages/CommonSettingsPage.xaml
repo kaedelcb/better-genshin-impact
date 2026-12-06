@@ -1417,7 +1417,7 @@
                     <ui:TextBlock Grid.Row="1"
                                   Grid.Column="0"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 默认关闭（原版直方图算法）；开启后使用无极坐标物理残差与切向纯度算法，解决雪地及亮白建筑区视角乱跳}"
+                                  Text="{i18n:T 默认开启，使用新版物理边界算法改善雪地和亮白区域的视角识别；关闭后使用原版直方图算法}"
                                   TextWrapping="Wrap" />
                     <ui:ToggleSwitch Grid.Row="0"
                                      Grid.RowSpan="2"
