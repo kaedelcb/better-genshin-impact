@@ -82,6 +82,9 @@ public class TpTaskOfficial
     private const double MapClickSafeMargin = 35d;
     private const double MapUiForbiddenAreaWidth = 360d;
     private const double MapUiForbiddenAreaHeight = 430d;
+    private const double MapLayerPanelWidth = 140d;
+    private const double MapLayerPanelTop = 250d;
+    private const double MapLayerPanelHeight = 570d;
     private const double NearbyMapIconPatternMinSearchRadius = 120d;
     private const double NearbyMapIconPatternMaxSearchRadius = 260d;
     private const double NearbyMapIconPatternNeighborDistanceRatio = 1.3d;
@@ -1848,6 +1851,7 @@ public class TpTaskOfficial
         double safeMaxY,
         double forbiddenWidth,
         double forbiddenHeight,
+        Rect2d layerPanel,
         double avoidPadding,
         out double startX,
         out double startY)
@@ -1862,7 +1866,8 @@ public class TpTaskOfficial
         {
             return x >= safeMinX && x <= safeMaxX &&
                    y >= safeMinY && y <= safeMaxY &&
-                   !(x < forbiddenWidth && y < forbiddenHeight);
+                   !(x < forbiddenWidth && y < forbiddenHeight) &&
+                   !layerPanel.Contains(x, y);
         }
 
         void TryCandidate(double x, double y)
@@ -1885,13 +1890,19 @@ public class TpTaskOfficial
 
         double safeForbiddenX = forbiddenWidth + avoidPadding;
         double safeForbiddenY = forbiddenHeight + avoidPadding;
+        // 同时尝试让起点或终点绕到分层按钮栏的左侧、上方或下方，尽量保留原拖动位移。
+        double leftOfLayerPanel = layerPanel.Left - avoidPadding;
+        double aboveLayerPanel = layerPanel.Top - avoidPadding;
+        double belowLayerPanel = layerPanel.Bottom + avoidPadding;
         double[] candidateXs =
         [
             preferredX,
             startMinX,
             startMaxX,
             safeForbiddenX,
-            safeForbiddenX - deltaX
+            safeForbiddenX - deltaX,
+            leftOfLayerPanel,
+            leftOfLayerPanel - deltaX
         ];
         double[] candidateYs =
         [
@@ -1899,7 +1910,11 @@ public class TpTaskOfficial
             startMinY,
             startMaxY,
             safeForbiddenY,
-            safeForbiddenY - deltaY
+            safeForbiddenY - deltaY,
+            aboveLayerPanel,
+            aboveLayerPanel - deltaY,
+            belowLayerPanel,
+            belowLayerPanel - deltaY
         ];
 
         foreach (double x in candidateXs)
@@ -1945,6 +1960,13 @@ public class TpTaskOfficial
             double dragRatio = Math.Min(1, Math.Min(dragRatioByX, dragRatioByY));
             double forbiddenWidth = 360d * scale;
             double forbiddenHeight = 400d * scale;
+            // 纵向沿用分层按钮的识别范围，横向从右侧对齐并向内多留一点余量。
+            double layerPanelWidth = MapLayerPanelWidth * scale;
+            var layerPanel = new Rect2d(
+                rect.Width - layerPanelWidth,
+                MapLayerPanelTop * scale,
+                layerPanelWidth,
+                MapLayerPanelHeight * scale);
             double avoidPadding = Math.Max(4d, 6d * scale);
 
             for (var attempt = 0; attempt < 12; attempt++)
@@ -1982,6 +2004,7 @@ public class TpTaskOfficial
                         maxY,
                         forbiddenWidth,
                         forbiddenHeight,
+                        layerPanel,
                         avoidPadding,
                         out startX,
                         out startY))
