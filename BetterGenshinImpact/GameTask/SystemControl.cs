@@ -92,10 +92,11 @@ public class SystemControl
 
         var cfg = TaskContext.Instance().Config.GenshinStartConfig;
         var workdir = Path.GetDirectoryName(path) ?? "";
-        var arg = BuildGenshinStartArguments(
-            cfg.GenshinStartArgs,
-            forceStandardResolution
-            || InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession);
+        var arg = GetGenshinStartArguments(forceStandardResolution);
+        // 所有本地启动入口（含联机强制分辨率重启）均按实际启动参数备份显示设置。
+        var displayRegistryGuard = cfg.RestoreDisplaySettingsAfterLaunch
+            ? GenshinDisplayRegistryGuard.TryBackup(path, arg, Logger)
+            : null;
 
         // [DUPLAUNCH_PROBE] 探针日志：抓到"原神进程被实际启动"的每一次现场
         // 目的：确认远程一键锄地/上线人齐触发时，原神是否被 BGI 二次拉起（Error 3,0,0 的根因）
@@ -152,6 +153,7 @@ public class SystemControl
                     handle = FindGenshinImpactHandle();
                     if (handle == 0) continue;
                 }
+                displayRegistryGuard?.RestoreAfterLaunch(handle);
                 return handle;
             }
             await Task.Delay(2000, ct);
@@ -159,7 +161,20 @@ public class SystemControl
 
         // 超时后再做一次最终尝试
         ct.ThrowIfCancellationRequested();
-        return FindGenshinImpactHandle();
+        var finalHandle = FindGenshinImpactHandle();
+        displayRegistryGuard?.RestoreAfterLaunch(finalHandle);
+        return finalHandle;
+    }
+
+    /// <summary>
+    /// 本次启动游戏实际使用的启动参数（子会话或指定强制分辨率时覆盖分辨率相关参数）
+    /// </summary>
+    public static string GetGenshinStartArguments(bool forceStandardResolution = false)
+    {
+        return BuildGenshinStartArguments(
+            TaskContext.Instance().Config.GenshinStartConfig.GenshinStartArgs,
+            forceStandardResolution
+            || InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession);
     }
 
     internal static string BuildGenshinStartArguments(string? configuredArguments, bool isChildSession)
