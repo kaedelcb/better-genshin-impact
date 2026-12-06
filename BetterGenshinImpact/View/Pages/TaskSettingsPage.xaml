@@ -1578,6 +1578,20 @@
                                              IsChecked="{Binding Config.AutoFightConfig.ArlecchinoAutoEnabled, Mode=TwoWay}" />
                         </Grid>
                         
+                        <Grid Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBlock VerticalAlignment="Center"
+                                          FontTypography="Body"
+                                          Text="{i18n:T 艾梅莉埃txt策略只释放一次战技e}"
+                                          TextWrapping="Wrap" />
+                            <ui:ToggleSwitch Grid.Column="1"
+                                             Margin="0,0,12,0"
+                                             IsChecked="{Binding Config.AutoFightConfig.EmilieTxtSkillOnceEnabled, Mode=TwoWay}" />
+                        </Grid>
+
                         <!-- 恰斯卡特化配置 -->
                         <Grid Margin="0,12,0,0">
                             <Grid.RowDefinitions>

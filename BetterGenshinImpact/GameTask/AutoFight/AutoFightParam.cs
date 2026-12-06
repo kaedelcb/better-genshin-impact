@@ -96,6 +96,7 @@ public class AutoFightParam : BaseTaskParam
     /// AutoFightTask 在战斗启动时把本值注入到每个 Avatar 实例，使 KeyPress / UseBurst 读到正确实例的开关。默认 false。
     /// </summary>
     public bool ArlecchinoBurstLowHpGateEnabled { get; set; } = false;
+    public bool EmilieTxtSkillOnceEnabled { get; set; }
     public bool ArlecchinoAutoEnabled { get; set; } = false;
     public double ChascaBulletThreshold { get; set; } = 0.8;
     public int ChascaSequenceSlotCount { get; set; } = 2;
@@ -186,6 +187,7 @@ public class AutoFightParam : BaseTaskParam
         ActionSchedulerByCd = autoFightConfig.ActionSchedulerByCd;
         MavuikaMotorcycleCheckEnabled = autoFightConfig.MavuikaMotorcycleCheckEnabled;
         ArlecchinoBurstLowHpGateEnabled = autoFightConfig.ArlecchinoBurstLowHpGateEnabled;
+        EmilieTxtSkillOnceEnabled = autoFightConfig.EmilieTxtSkillOnceEnabled;
         ArlecchinoAutoEnabled = autoFightConfig.ArlecchinoAutoEnabled;
         ChascaBulletThreshold = autoFightConfig.ChascaBulletThreshold;
         ChascaSequenceSlotCount = autoFightConfig.ChascaSequenceSlotCount;

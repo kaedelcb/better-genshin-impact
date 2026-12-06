@@ -631,6 +631,8 @@ public class AutoFightTask : ISoloTask
         var isMultiplayerHoeing = PathingConditionConfig.MultiplayerFightTimeoutOverride.HasValue;
         List<CombatCommand>? combatCommands;
         var matchedScriptCount = 0;
+        var emilieTxtSkillOnceEnabled = _taskParam.EmilieTxtSkillOnceEnabled;
+        var emilieTxtSkillConfirmed = false;
 
         if (isMultiplayerHoeing)
         {
@@ -666,6 +668,7 @@ public class AutoFightTask : ISoloTask
                         var avatarNamesForFallback =
                             combatScenes.GetAvatars().Select(a => a.Name).ToList();
                         combatCommands = BuildSyntheticEqaCommands(avatarNamesForFallback);
+                        emilieTxtSkillOnceEnabled = false;
                         matchedScriptCount = 1; // 防 A3 误触
                     }
                     else
@@ -731,6 +734,7 @@ public class AutoFightTask : ISoloTask
                     "[联机][兜底][C3] 无可用战斗脚本，捏造 EQA 序列继续战斗（avatars={Names}）",
                     string.Join(",", avatarsForFallback));
                 combatCommands = BuildSyntheticEqaCommands(avatarsForFallback);
+                emilieTxtSkillOnceEnabled = false;
                 commandAvatarNames = avatarsForFallback;
             }
             else
@@ -1584,7 +1588,19 @@ public class AutoFightTask : ISoloTask
                         //如果当前角色是玛薇卡，检测是否为摩托状态，如果是摩托状态且动作不是重击，则等待摩托状态结束，摩托状态结束后继续执行动作
                         //（玛薇卡战斗域特化 → AvatarCombatSpecialization：Task.Run/锁/检测一并收拢）
                         AvatarCombatSpecialization.CheckMotorcycleStateInBackground(avatar, command.Args, _taskParam.MavuikaMotorcycleCheckEnabled);
-                        command.Execute(combatScenes, lastCommand);
+                        if (emilieTxtSkillOnceEnabled && avatar.Name == "艾梅莉埃" && command.Method == Method.Skill)
+                        {
+                            if (!emilieTxtSkillConfirmed && command.ResolveAvatar(combatScenes, lastCommand) is { } emilie &&
+                                emilie.TryUseEmilieTxtSkill(command.Args?.Contains("hold") == true))
+                            {
+                                emilieTxtSkillConfirmed = true;
+                                Logger.LogInformation("已确认艾梅莉埃释放战技，本场后续 TXT 策略跳过她的 E 命令");
+                            }
+                        }
+                        else
+                        {
+                            command.Execute(combatScenes, lastCommand);
+                        }
                         //统计战斗人次
                         if (i == combatCommands.Count - 1 || command.Name != combatCommands[i + 1].Name)
                         {

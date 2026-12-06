@@ -1042,33 +1042,52 @@ public class Avatar
 
     internal void TapSkillForPickup(CancellationToken stop) => UseSkillCore(false, 1, stop);
 
-    private void UseSkillCore(bool hold, int retryTimes, CancellationToken? pickupStop)
+    internal bool TryUseEmilieTxtSkill(bool hold)
+    {
+        if (Ct.IsCancellationRequested) return false;
+
+        using (var region = CaptureToRectArea())
+        {
+            if (CombatScenes.GetActiveAvatarIndex(region, new AvatarActiveCheckContext()) != Index) return false;
+
+            var (state, cd) = ReadSkillCdFromScreenshot(region);
+            if (state == SkillCdState.Cooldown || cd > 0 ||
+                (state == SkillCdState.Unknown && OcrSkillCd > DateTime.UtcNow))
+            {
+                return false;
+            }
+        }
+
+        return UseSkillCore(hold, 1, null, confirmFromScreen: true);
+    }
+
+    private bool UseSkillCore(bool hold, int retryTimes, CancellationToken? pickupStop, bool confirmFromScreen = false)
     {
         for (var i = 0; i < retryTimes; i++)
         {
             pickupStop?.ThrowIfCancellationRequested();
             if (Ct is { IsCancellationRequested: true })
             {
-                return;
+                return false;
             }
-            
+
             var mwk = false;
-            
+
             if (ArlecchinoAutoEnabled && Name == "阿蕾奇诺")
             {
                 using var region1 = CaptureToRectArea();
-                if (TryArlecchinoAutoBurst(region1)) return;
+                if (TryArlecchinoAutoBurst(region1)) return false;
                 if (!IsQi(region1) && !ArlecchinoCombatStopped)
                 {
                     // 显式 E 入口也先复核，不能把单帧漏检直接变成一组重击。
                     Sleep(120, Ct);
-                    if (ArlecchinoCombatStopped) return;
+                    if (ArlecchinoCombatStopped) return false;
                     using var confirmed = CaptureToRectArea();
-                    if (TryArlecchinoAutoBurst(confirmed)) return;
+                    if (TryArlecchinoAutoBurst(confirmed)) return false;
                     TryCollectArlecchinoBond("特化检测UseSkill");
                 }
 
-                return;
+                return false;
             }
             else if (Name == "玛薇卡")
             {
@@ -1186,8 +1205,23 @@ public class Avatar
                     using var region = CaptureToRectArea();
                     pickupStop?.ThrowIfCancellationRequested();
                     if (attempt == 0) ThrowWhenDefeated(region, Ct);
-                    cd = AfterUseSkill(region);
-                    if (cd > 0) break;
+                    if (confirmFromScreen)
+                    {
+                        if (CombatScenes.GetActiveAvatarIndex(region, new AvatarActiveCheckContext()) == Index)
+                        {
+                            var (state, observedCd) = ReadSkillCdFromScreenshot(region);
+                            if (state == SkillCdState.Cooldown || observedCd > 0)
+                            {
+                                LastSkillTime = DateTime.UtcNow;
+                                return true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        cd = AfterUseSkill(region);
+                        if (cd > 0) break;
+                    }
 
                     var delay = Name == "茜特菈莉" ? 200 : 100;
                     if (pickupStop is { } retryStop)
@@ -1197,21 +1231,25 @@ public class Avatar
                     else
                         InputHub.WaitInOperation(delay);
                 }
-                
+
+                if (confirmFromScreen) continue;
+
                 var recordedCd = ESkillCdTracker.Record(Name, cd);
                 if (recordedCd <= 0)
                 {
                     recordedCd = ESkillCdTracker.ApplyFallback(Name);
                 }
-            
+
                 if (cd > 0)
                 {
                     Logger.LogInformation(hold ? "{Name} 长按元素战技，cd:{Cd} 秒" : "{Name} 点按元素战技，cd:{Cd} 秒", Name,
                         Math.Round(cd, 2));
-                    return;
-                } 
+                    return true;
+                }
             }
         }
+
+        return false;
     }
 
     /// <summary>
