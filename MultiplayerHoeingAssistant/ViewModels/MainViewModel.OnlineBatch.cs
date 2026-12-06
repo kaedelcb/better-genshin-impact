@@ -513,7 +513,8 @@ public partial class MainViewModel
             && start.Source != "manual" && controlContext == CurrentControlContext()
             && start.Generation > ReadCoordinatedResetFence() && !start.CleanupComplete;
         OnlineIntentLifecycle.RoomChainOrigin? incomingRoomChain = null;
-        BgiEpoch? replacementEpoch = null;
+        BgiEpoch? continuedEpoch = null;
+        long? continuedStopVersion = null;
         OnlineIntentLifecycle.OrchestrationOrigin? incomingOrigin = null;
         RoomOrchestrationExecutionRecord? incomingAuthority = null;
         if (verifyRoomOrchestrationOnline && start.IntentGenerations.TryGetValue(uid, out var onlineGeneration))
@@ -522,11 +523,15 @@ public partial class MainViewModel
             incomingRoomChain = _intentLifecycle.GetRoomChainOrigin(onlineGeneration);
             if (incomingRoomChain is { } fence && !await VerifyRoomChainOnlineFenceAsync(onlineGeneration, fence))
             {
-                var restart = await CheckRoomOnlineRestartAsync(onlineGeneration, fence);
-                if (restart.Pending) return;
-                replacementEpoch = restart.Replacement;
-                if (replacementEpoch is null)
+                var continuation = await CheckRoomOnlineContinuationAsync(onlineGeneration, fence);
+                if (continuation.Pending) return;
+                continuedEpoch = continuation.Epoch;
+                continuedStopVersion = continuation.StopVersion;
+                if (continuedEpoch is null)
                 {
+                    // A replay may have admitted this batch while this callback awaited IPC.
+                    lock (_batchGate)
+                        if (_activeBatch is { IsAlive: true } || _settledHoeingBatchIds.Contains(start.BatchId)) return;
                     if (controlContext == CurrentControlContext())
                     {
                         _intentLifecycle.RevokeArmedIntent(onlineGeneration, "原切房上线停止授权已变化", expectedRoomChain: fence);
@@ -563,6 +568,8 @@ public partial class MainViewModel
                     && active.ControlContext == controlContext && !active.Prepared && !active.TakenOver) return;
                 rejected = "本机已有联机批次正在准备、执行或清理，未中断现有任务";
             }
+            else if (incomingRoomChain?.TailStopGeneration is { } tailStop && tailStop != Volatile.Read(ref _tailSwitchStopGeneration))
+                rejected = "用户已取消末步切房上线，未开始本批";
             else if (_bgiRoomSwitchPreempting && recovered is null)
                 rejected = "BGI 正在切换房间，未在旧房间开始新批次";
             else if (_localResetGate.CurrentCount == 0)
@@ -594,8 +601,8 @@ public partial class MainViewModel
                         candidate.FreezeIncomingRoomOrchestrationAuthority(incomingAuthority.IntentId, incomingAuthority.Epoch, incomingAuthority.StopVersion);
                     if (recovered is null && incomingRoomChain is not null)
                     {
-                        candidate.ExecutionEpoch = replacementEpoch ?? incomingRoomChain.Epoch;
-                        candidate.StateContinuationStopVersion = replacementEpoch is null ? incomingRoomChain.StopVersion : 0;
+                        candidate.ExecutionEpoch = continuedEpoch ?? incomingRoomChain.Epoch;
+                        candidate.StateContinuationStopVersion = continuedStopVersion ?? incomingRoomChain.StopVersion;
                     }
                     candidate.FreezeControlContext(CurrentControlContext());
                     candidate.PersistRecovery = () =>

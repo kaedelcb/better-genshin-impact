@@ -493,11 +493,12 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                             await Task.Delay(io.PollInterval, ct);
                             continue;
                         }
-                        if (batch.IncomingRoomOrchestrationIntentId is not null && !batch.TakenOver
+                        if (!batch.TakenOver && (batch.IncomingRoomOrchestrationIntentId is not null
+                            || batch.Start?.Source == "online" && batch.ExecutionEpoch is not null)
                             && !SameEpoch(batch.ExecutionEpoch, preparedEpoch))
                         {
                             batch.Cancel();
-                            throw new BgiStateContinuationStoppedException("编排上线的原 BGI 纪元已变化，未重新取得启动授权");
+                            throw new BgiStateContinuationStoppedException("上线受理后 BGI 进程已变化，不能沿用原停止状态接管");
                         }
                         _observationUnavailableSince = null;
                         _epoch = preparedEpoch;

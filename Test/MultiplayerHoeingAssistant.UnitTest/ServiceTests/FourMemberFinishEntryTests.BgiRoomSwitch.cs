@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.UnitTest.ServiceTests.TaskCenter;
@@ -85,15 +86,30 @@ public sealed partial class FourMemberFinishEntryTests
     });
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task ConfirmedRoomRegistrationStartsOnceAfterBgiRestarts(bool cancelOnlineBeforeReconnect) => RunInIsolatedApplicationAsync(async () =>
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    public Task ConfirmedRoomRegistrationResumesAfterBgiReconnect(bool cancelOnlineBeforeReconnect, bool sameProcess, bool stopChanged) => RunInIsolatedApplicationAsync(async () =>
     {
         const string self = "100000081", other = "100000082", group = "联机主体";
         await using var server = await IsolatedCoordinator.StartAsync("room-online-bgi-restart");
         await using var pipe = new BgiInstancePipeDouble();
         using var bgi = new FinishBgiPeer(group, "其他任务");
-        pipe.BodyForTest = bgi.Reply;
+        var stopVersion = 0L;
+        var stopFenceUnavailable = 0;
+        using var testProcess = Process.GetCurrentProcess();
+        var processStart = testProcess.StartTime.ToUniversalTime().Ticks;
+        pipe.BodyForTest = (op, data) =>
+        {
+            if (op != "ext.execution.manualStopFence") return bgi.Reply(op, data);
+            if (Volatile.Read(ref stopFenceUnavailable) != 0) return (false, "temporarily_unavailable", null, null);
+            var version = Interlocked.Read(ref stopVersion);
+            return (true, null, null, new { bgiEpoch = new { processId = Environment.ProcessId, startTicksUtc = processStart },
+                stopVersion = version, lastManualStopTimestamp = version == 0 ? (long?)null : Stopwatch.GetTimestamp(),
+                monotonicFrequency = Stopwatch.Frequency });
+        };
         pipe.Start();
         var previous = BgiExternalClient.PipeNameOverrideForTest;
         var previousIpc = IpcClient.PipeNameOverrideForTest;
@@ -132,10 +148,18 @@ public sealed partial class FourMemberFinishEntryTests
             var replacement = external.ServerEpoch!;
             // Represent the exited process by the same PID with an earlier start time. The replacement
             // must pass the real OS process binding and read its own stop version through the pipe.
-            var original = new BgiEpoch { ProcessId = replacement.ProcessId, StartTicksUtc = replacement.StartTicksUtc - 1 };
-            var origin = new OnlineIntentLifecycle.RoomChainOrigin(local.DesktopControlContext, original, 7,
-                ct => { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; }, oldMailbox.Token);
-            Assert.True(await (Task<bool>)Call(vm, "ReportAssistantRoomChainOnlineAsync", origin, oldMailbox.Token, true)!);
+            var original = sameProcess ? replacement : new BgiEpoch { ProcessId = replacement.ProcessId, StartTicksUtc = replacement.StartTicksUtc - 1 };
+            var originalStopVersion = sameProcess ? 0L : 7L;
+            var originalReads = 0;
+            var origin = new OnlineIntentLifecycle.RoomChainOrigin(local.DesktopControlContext, original, originalStopVersion,
+                ct =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (sameProcess && Interlocked.Increment(ref originalReads) > 1)
+                        throw new TimeoutException("模拟登记成功后原 IPC 暂不可读");
+                    return Task.CompletedTask;
+                }, oldMailbox.Token);
+            Assert.True(await (Task<bool>)Call(vm, "ReportAssistantRoomChainOnlineAsync", origin, oldMailbox.Token, !sameProcess)!);
             oldMailbox.Cancel();
             var peer = new ControlledPeer(teammate, other, false);
             peerTask = peer.RunAsync(done.Token);
@@ -146,9 +170,18 @@ public sealed partial class FourMemberFinishEntryTests
             Assert.Null(Active(vm)); // Replacement still disconnected; retain the original registration.
             Assert.Equal("registering", (await teammate.GetCurrentCoordinatedBatchAsync())!.Phase);
             if (cancelOnlineBeforeReconnect) await (Task)Call(vm, "ClearLocalOnline", false)!;
+            if (stopChanged) Interlocked.Increment(ref stopVersion);
             Set(vm, "_externalClient", external);
+            if (sameProcess && !cancelOnlineBeforeReconnect && !stopChanged)
+            {
+                Volatile.Write(ref stopFenceUnavailable, 1);
+                await (Task)Call(vm, "OnCoordinatedBatchStartAsync", start)!;
+                Assert.Null(Active(vm));
+                Assert.Equal("registering", (await teammate.GetCurrentCoordinatedBatchAsync())!.Phase);
+                Volatile.Write(ref stopFenceUnavailable, 0);
+            }
             Call(vm, "RetryPendingCoordinatedCleanupAfterConnection"); // Fetch and replay the server's original batch.
-            if (cancelOnlineBeforeReconnect)
+            if (cancelOnlineBeforeReconnect || stopChanged)
             {
                 await WaitAsync(() => peer.Last?.Phase == "aborted", Diagnostics);
                 Assert.Null(Active(vm));
@@ -207,8 +240,12 @@ public sealed partial class FourMemberFinishEntryTests
                     Thread.Sleep(2300); // BGI has consumed the signal, but its first ACK reply misses the IPC deadline.
                 return (true, null, null, new { confirmed = true });
             }
-            if (op == "ext.execution.manualStopFence") return (true, null, null, new { bgiEpoch = epoch,
-                stopVersion = Interlocked.Read(ref stopVersion), monotonicFrequency = System.Diagnostics.Stopwatch.Frequency });
+            if (op == "ext.execution.manualStopFence")
+            {
+                var version = Interlocked.Read(ref stopVersion);
+                return (true, null, null, new { bgiEpoch = epoch, stopVersion = version,
+                    lastManualStopTimestamp = version == 0 ? (long?)null : Stopwatch.GetTimestamp(), monotonicFrequency = Stopwatch.Frequency });
+            }
             if (op == "ext.task.status") return (true, null, null, new { bgiEpoch = epoch, slotOccupied = false, executionIdentityAvailable = false });
             if (op == "ext.config.describe") return (true, null, null, new { bgiEpoch = epoch, configRevision = "1", tasks = new[] { new { enabled = true } } });
             if (op == "ext.task.start")
