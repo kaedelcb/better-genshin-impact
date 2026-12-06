@@ -238,6 +238,16 @@ public sealed class CoordinatedBatchState
         Revision++;
     }
 
+    internal bool CanYieldToManualStart => Source == "online" && Phase == "registering";
+
+    internal void YieldRegistrationToManualStart()
+    {
+        if (!CanYieldToManualStart) throw new InvalidOperationException("previous_batch_active");
+        Abort("manual_start_superseded");
+        // No member receives preparation or takeover permission while registration is open.
+        foreach (var member in _members.Values) member.Stage = "cleaned";
+    }
+
     internal void CancelBegin()
     {
         if (IsTerminal || Reason is "manual_reset" or "user_stop_all" or "begin_cancelled") return;

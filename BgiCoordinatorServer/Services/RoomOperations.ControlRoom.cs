@@ -590,7 +590,7 @@ public sealed partial class RoomOperations
             try
             {
                 batch = BeginCoordinatedBatch(group, "online", requestId, requestId, participants,
-                    intents, null, out created);
+                    intents, null, out created, out _);
                 // 旧本地counter只用于消费上线意图；执行与重置使用服务端BatchId/generation。
                 _roomManager.ConsumeOnlineReady(group, intentGeneration, participants);
             }

@@ -556,6 +556,11 @@ public partial class MainViewModel
             if (_activeBatch is { IsAlive: true } active)
             {
                 if (active.BatchId == start.BatchId) return;
+                // The server can admit the manual successor before our old registration loop unwinds.
+                // Keep the new registration pending for the existing status-report replay.
+                if (start.Source == "manual" && start.QuickCommandKey.Length == 0
+                    && active.Start?.Source == "online" && active.Generation < start.Generation
+                    && active.ControlContext == controlContext && !active.Prepared && !active.TakenOver) return;
                 rejected = "本机已有联机批次正在准备、执行或清理，未中断现有任务";
             }
             else if (_bgiRoomSwitchPreempting && recovered is null)
@@ -663,7 +668,21 @@ public partial class MainViewModel
     private void OnCoordinatedBatchState(CoordinatedBatchSnapshot state)
     {
         OnlineHoeingBatch? batch;
-        lock (_batchGate) batch = _activeBatch;
+        var uid = _config?.PlayerUid;
+        var supersededIntent = state is { Phase: "aborted", Source: "online", CleanupComplete: true, Reason: "manual_start_superseded" }
+            && uid is not null ? state.IntentGenerations.GetValueOrDefault(uid) : 0;
+        lock (_batchGate)
+        {
+            batch = _activeBatch;
+            if (supersededIntent > 0)
+            {
+                // The terminal event can precede completion of the old start callback.
+                _settledHoeingBatchIds.Add(state.BatchId);
+                if (_settledHoeingBatchIds.Count > 256) _settledHoeingBatchIds.Remove(_settledHoeingBatchIds.First());
+            }
+        }
+        if (supersededIntent > 0)
+            _intentLifecycle.RevokeArmedIntent(supersededIntent, state.Reason);
         if (batch?.BatchId != state.BatchId || batch.Generation != state.Generation
             || batch.ControlContext != CurrentControlContext()) return;
         batch.ObserveRoomCompletionAuthority(state);
@@ -672,8 +691,9 @@ public partial class MainViewModel
             ObserveOnlineTask(RetryCoordinatedCleanupAsync(batch), "已释放批次清理回执补报");
             return;
         }
-        if (batch.StateContinuationEnabled && state.Phase == "aborted" && OnlineHoeingBatch.IsExplicitStopReason(state.Reason))
+        if (supersededIntent > 0 || batch.StateContinuationEnabled && state.Phase == "aborted" && OnlineHoeingBatch.IsExplicitStopReason(state.Reason))
         {
+            if (supersededIntent > 0) batch.FailureReason = state.Reason;
             if (state.Reason == "manual_reset")
                 ObserveOnlineTask(batch.CancelForManualResetAsync(), "服务端人工重置取消");
             else batch.Cancel();

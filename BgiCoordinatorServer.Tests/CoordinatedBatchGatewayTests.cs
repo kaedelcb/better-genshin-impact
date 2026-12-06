@@ -163,6 +163,58 @@ public class CoordinatedBatchGatewayTests
     }
 
     [Fact]
+    public async Task ManualStartSupersedesPartiallyRegisteredAutomaticBatch()
+    {
+        var (h, clients, _) = await Setup(2);
+        await h.Ops.ReportOnlineEventAsync(clients[0], 7, true);
+        await h.Ops.ReportOnlineEventAsync(clients[1], 8, true);
+        var automatic = h.Ops.CurrentCoordinatedBatch(clients[0])!;
+        automatic = Snapshot(await Update(h, clients[0], automatic, stage: "registered"));
+        Assert.Equal("registering", automatic.Phase);
+        h.GatewayClientProxy.Invocations.Clear();
+
+        Assert.NotNull(GatewayTestHarness.ErrorCode(await Begin(h, clients[0], "invalid", ["missing"])));
+        Assert.Equal(automatic.Revision, h.Ops.CurrentCoordinatedBatch(clients[0])!.Revision);
+
+        var manual = Snapshot(await Begin(h, clients[0], "manual", ["u0", "u1"]));
+        Assert.Equal("manual", manual.Source);
+        Assert.True(manual.Generation > automatic.Generation);
+        var events = h.GatewayClientProxy.Invocations
+            .SelectMany(call => call.Arguments[1] as object?[] ?? [])
+            .OfType<GatewayEnvelope>()
+            .Where(e => e.Name is GatewayProtocol.Events.ControlBatchState or GatewayProtocol.Events.ControlBatchStart)
+            .ToArray();
+        Assert.Equal(new[] { GatewayProtocol.Events.ControlBatchState, GatewayProtocol.Events.ControlBatchState,
+            GatewayProtocol.Events.ControlBatchStart, GatewayProtocol.Events.ControlBatchStart }, events.Select(e => e.Name));
+        foreach (var evt in events.Take(2))
+        {
+            var replaced = Snapshot(evt);
+            Assert.Equal(automatic.BatchId, replaced.BatchId);
+            Assert.Equal("aborted", replaced.Phase);
+            Assert.Equal("manual_start_superseded", replaced.Reason);
+            Assert.True(replaced.CleanupComplete);
+        }
+        Assert.NotNull(GatewayTestHarness.ErrorCode(await Update(h, clients[1], automatic, "u1", "registered")));
+        Assert.Equal(manual.BatchId, Snapshot(await Begin(h, clients[0], "manual", ["u0", "u1"])).BatchId);
+        Assert.Equal(2, Events(h, GatewayProtocol.Events.ControlBatchStart));
+        Assert.Equal("running", (await Run(h, clients, manual)).Phase);
+    }
+
+    [Fact]
+    public async Task ManualStartLeavesAutomaticBatchInPreparationIntact()
+    {
+        var (h, clients, _) = await Setup();
+        await h.Ops.ReportOnlineEventAsync(clients[0], 7, true);
+        var automatic = h.Ops.CurrentCoordinatedBatch(clients[0])!;
+        automatic = Snapshot(await Update(h, clients[0], automatic, stage: "registered"));
+        Assert.Equal("preparing", automatic.Phase);
+        Assert.NotNull(GatewayTestHarness.ErrorCode(await Begin(h, clients[0], "manual")));
+        var current = h.Ops.CurrentCoordinatedBatch(clients[0])!;
+        Assert.Equal(automatic.BatchId, current.BatchId);
+        Assert.Equal(automatic.Revision, current.Revision);
+    }
+
+    [Fact]
     public async Task ActivePreviousRound_NextGenerationDoesNotAbortOrBroadcastPhantomStart()
     {
         var (h, clients, _) = await Setup();

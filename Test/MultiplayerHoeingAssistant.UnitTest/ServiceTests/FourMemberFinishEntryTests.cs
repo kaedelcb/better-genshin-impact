@@ -42,6 +42,93 @@ public sealed partial class FourMemberFinishEntryTests(FourMemberFinishEntryTest
             await RunChangedRoomCancellationEntryAsync(replyLost: true);
         });
 
+    [Fact]
+    public Task ManualHoeingRunsAfterReplacingLocalAutomaticRegistration() => RunInIsolatedApplicationAsync(async () =>
+    {
+        const string self = "100000091", other = "100000092", group = "人工优先入口";
+        await using var server = await IsolatedCoordinator.StartAsync("manual-priority");
+        await using var pipe = new BgiInstancePipeDouble();
+        using var bgi = new FinishBgiPeer(group, "其他配置组");
+        pipe.BodyForTest = bgi.Reply;
+        pipe.Start();
+        var previousExt = BgiExternalClient.PipeNameOverrideForTest;
+        var previousIpc = IpcClient.PipeNameOverrideForTest;
+        BgiExternalClient.PipeNameOverrideForTest = IpcClient.PipeNameOverrideForTest = pipe.PipeName;
+        using var external = new BgiExternalClient();
+        using var monitor = new BgiProcessMonitor(Environment.ProcessPath!);
+        await using var peer = new SignalRClient();
+        var vm = new MainViewModel();
+        try
+        {
+            Assert.Equal(BgiExternalLinkState.Ready, await external.StartAsync());
+            var config = new AssistConfig
+            {
+                ServerUrl = server.Url, PlayerUid = self, PlayerName = self, TeamUids = [self, other],
+                ControlRoomPassword = "fixture-manual-priority", ClientInstanceId = Guid.NewGuid().ToString("N"),
+                BgiPath = Environment.ProcessPath!, OnlineHoeingGroupNames = [group], OnlineHoeingGroupTypes = ["group"],
+                ExpectedHoeingPlayers = 2, DisclaimerAccepted = true, BypassSystemProxy = true,
+            };
+            var executor = new CommandExecutor(monitor, config.BgiPath, () => external, logger: vm.AddLog)
+            {
+                BgiRunningProbeOverride = () => true,
+                TaskStartBgiPresenceProbeOverride = () => true,
+                TaskStartBgiLaunchOverride = () => throw new InvalidOperationException("禁止启动真实进程"),
+            };
+            Set(vm, "_config", config);
+            Set(vm, "_externalClient", external);
+            Set(vm, "_processMonitor", monitor);
+            Set(vm, "_commandExecutor", executor);
+            Set(vm, "_reportStatusRunning", 1);
+            vm.RoomCode = "MANUAL-" + Guid.NewGuid().ToString("N")[..8];
+            var local = await ConnectProductionClientAsync(vm);
+            await peer.ConnectAsync(server.Url, vm.RoomCode, config.ControlRoomPassword, other, other, config.TeamUids,
+                clientInstanceId: other, bypassSystemProxy: true);
+            ControlStatus Status(string uid) => new()
+            {
+                PlayerUid = uid, BgiStatus = "running", BgiVersion = CoordinatorEntryServerData.BgiVersion,
+                ConfigGroups = [group], OnlineHoeingGroupNames = [group], OnlineHoeingGroupTypes = ["group"], ExpectedHoeingPlayers = 2,
+            };
+            await local.ReportControlStatusAsync(Status(self));
+            await peer.ReportControlStatusAsync(Status(other));
+            Assert.True(await (Task<bool>)Call(vm, "MarkOnlineAsync", "command")!);
+            Assert.True(await peer.ReportRoomChainOnlineAsync(1, CancellationToken.None));
+            var initial = (await peer.GetCurrentCoordinatedBatchAsync())!;
+            string Diagnostics() => string.Join("\n", vm.CommandLogs.Take(20)) + "\n" + server.Output;
+            await WaitAsync(() => Active(vm)?.BatchId == initial.BatchId, Diagnostics);
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            CoordinatedBatchSnapshot? registered;
+            do
+            {
+                await Task.Delay(80, budget.Token);
+                registered = await peer.GetCurrentCoordinatedBatchAsync(budget.Token);
+            } while (registered?.Members.Any(m => m.Uid == self && m.Stage == "registered") != true);
+            Assert.Equal("registering", registered.Phase);
+            Assert.Equal(0, bgi.CooperativeStarts);
+            // Allow ordinary status reporting again so the original manual admission can be replayed after local cleanup.
+            Set(vm, "_reportStatusRunning", 0);
+            var manual = await ((Task<CoordinatedBatchSnapshot>)Call(vm, "BeginCoordinatedWithContinuationAsync",
+                Guid.NewGuid().ToString("N"), new[] { self }, false, "", null!)!).WaitAsync(budget.Token);
+            await WaitAsync(() => Active(vm)?.BatchId == manual.BatchId && bgi.CooperativeStarts == 1, Diagnostics);
+            await (Task)Call(vm, "OnCoordinatedBatchStartAsync", initial)!;
+            Assert.Equal(manual.BatchId, Active(vm)?.BatchId);
+            Assert.Equal(1, bgi.CooperativeStarts);
+            bgi.CompleteCooperative();
+            await WaitAsync(() => Active(vm) is null, Diagnostics);
+            Assert.Equal("completed", (await local.GetCurrentCoordinatedBatchAsync())?.Phase);
+            await (Task)Call(vm, "OnCoordinatedBatchStartAsync", initial)!;
+            Assert.Null(Active(vm));
+            Assert.Equal(1, bgi.CooperativeStarts);
+        }
+        finally
+        {
+            Set(vm, "_disposing", true);
+            StopFixtureTimers(vm);
+            if (CurrentClient(vm) is { } local) await local.DisposeAsync();
+            BgiExternalClient.PipeNameOverrideForTest = previousExt;
+            IpcClient.PipeNameOverrideForTest = previousIpc;
+        }
+    });
+
     private Task RunInIsolatedApplicationAsync(Func<Task> scenario) => application.RunAsync(scenario);
 
     public sealed class IsolatedApplication : IAsyncLifetime

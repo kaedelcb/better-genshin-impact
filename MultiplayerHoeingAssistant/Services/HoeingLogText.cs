@@ -54,6 +54,7 @@ internal static class HoeingLogText
                 "takeover_timeout" => "在规定时间内未收齐本机任务的接管确认", "cleanup_timeout" => "在规定时间内未收齐清理确认",
                 "participant_lease_expired" => "未及时收到成员状态更新；不能据此判断是哪个成员或是否掉线",
                 "begin_cancelled" => "本次开始请求已取消", "manual_reset" => "已执行手动状态重置", "user_stop_all" => "收到了全部停止请求",
+                "manual_start_superseded" => "等待登记的自动开锄已让位给人工一键开锄",
                 "previous_batch_active" => "本房间上一批任务或清理尚未结束", "participant_batch_active_in_another_room" => "参与成员仍有其他房间的批次未结束",
                 "batch_roster" => "参与名单不符合要求（需要 1 至 4 名不重复的成员）", "request_expired" => "开始请求已过期",
                 "batch_control_room_required" => "当前连接未加入控制房间", "batch_identity_required" => "服务端未确认发起人的房间身份",

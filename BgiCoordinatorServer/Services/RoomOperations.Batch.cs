@@ -52,6 +52,8 @@ public sealed partial class RoomOperations
             throw new InvalidOperationException("hoeing_quick_command_completion_capability_required");
         string group;
         CoordinatedBatchState batch;
+        CoordinatedBatchState? superseded;
+        CoordinatedBatchSnapshot? supersededSnapshot;
         bool created;
         lock (_batchGate)
         {
@@ -62,10 +64,13 @@ public sealed partial class RoomOperations
                 ?? throw new InvalidOperationException("batch_identity_required");
             _roomManager.ExpireOnlineIntents(group, _roomManager.ControlUtcNow);
             batch = BeginCoordinatedBatch(group, "manual", senderUid + "\0" + requestId,
-                requestId, targetUids, null, expiresAtUtc, out created, useCompletionActions, quickCommandKey,
+                requestId, targetUids, null, expiresAtUtc, out created, out superseded, useCompletionActions, quickCommandKey,
                 confirmedCompletionActions);
+            supersededSnapshot = superseded?.Snapshot();
             if (created) _roomManager.DisarmOnlineEvents(group, batch.ParticipantUids);
         }
+        if (superseded is not null && supersededSnapshot is not null)
+            await PublishBatchSnapshotAsync(group, superseded, supersededSnapshot, GatewayProtocol.Events.ControlBatchState);
         if (created) await PublishBatchStartAsync(group, batch);
         lock (_batchGate) return batch.Snapshot();
     }
@@ -105,10 +110,12 @@ public sealed partial class RoomOperations
     // 只负责受理。拒绝新请求不得修改旧批次，包括尚未完成清理的终态批次。
     private CoordinatedBatchState BeginCoordinatedBatch(string group, string source, string requestKey,
         string requestId, IReadOnlyList<string> uids, IReadOnlyDictionary<string, int>? intentGenerations,
-        DateTimeOffset? expiresAtUtc, out bool created, bool useCompletionActions = false, string quickCommandKey = "",
+        DateTimeOffset? expiresAtUtc, out bool created, out CoordinatedBatchState? superseded,
+        bool useCompletionActions = false, string quickCommandKey = "",
         IReadOnlyDictionary<string, CoordinatedCompletionAction>? confirmedCompletionActions = null)
     {
         created = false;
+        superseded = null;
         if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 128)
             throw new InvalidOperationException("batch_request_id");
         if (uids.Count is < 1 or > 4 || uids.Any(string.IsNullOrWhiteSpace)
@@ -130,11 +137,11 @@ public sealed partial class RoomOperations
             throw new InvalidOperationException("request_expired");
         if (_controlBatches.Any(pair => pair.Key != group && !pair.Value.IsTerminal && uids.Any(pair.Value.BlocksAdmissionInOtherRoom)))
             throw new InvalidOperationException("participant_batch_active_in_another_room");
-        if (_controlBatches.TryGetValue(group, out var old))
-        {
-            if (!old.IsTerminal) throw new InvalidOperationException("previous_batch_active");
-        }
-        if (!_controlBatches.ContainsKey(group) && _controlBatches.Count >= 4096)
+        _controlBatches.TryGetValue(group, out var old);
+        if (old is { IsTerminal: false }
+            && !(source == "manual" && quickCommandKey.Length == 0 && old.CanYieldToManualStart))
+            throw new InvalidOperationException("previous_batch_active");
+        if (old is null && _controlBatches.Count >= 4096)
             throw new InvalidOperationException("batch_capacity");
         if (_batchRequests.Count >= 16384) throw new InvalidOperationException("batch_request_capacity");
         // Only hoeing admission depends on the official route catalog; unrelated quick commands keep working.
@@ -207,6 +214,13 @@ public sealed partial class RoomOperations
             bindings, intentGenerations, instances, useCompletionActions, quickCommandKey, stateContinuation: true,
             priorityRecovery: selected.All(p => _capabilityLookup?.Supports(p.ConnectionId,
                 GatewayProtocol.HoeingPriorityRecoveryCapability) == true), confirmedCompletionActions: actions);
+        // The same lock also guards registration. The old batch can only yield after
+        // the new request is fully validated and before any old preparation is allowed.
+        if (old is { IsTerminal: false })
+        {
+            old.YieldRegistrationToManualStart();
+            superseded = old;
+        }
         _controlBatches[group] = batch;
         _batchRequests[key] = batch;
         created = true;
