@@ -1213,6 +1213,10 @@ public class Avatar
                             if (state == SkillCdState.Cooldown || observedCd > 0)
                             {
                                 LastSkillTime = DateTime.UtcNow;
+                                if (observedCd is > 0)
+                                {
+                                    Logger.LogInformation("{Name} 元素战技，cd:{Cd} 秒", Name, Math.Round(observedCd.Value, 2));
+                                }
                                 return true;
                             }
                         }
