@@ -633,6 +633,7 @@ public class AutoFightTask : ISoloTask
         var matchedScriptCount = 0;
         var emilieTxtSkillOnceEnabled = _taskParam.EmilieTxtSkillOnceEnabled;
         var emilieTxtSkillConfirmed = false;
+        var arlecchinoOpeningSkillPending = _taskParam.ArlecchinoAutoEnabled;
 
         if (isMultiplayerHoeing)
         {
@@ -669,6 +670,7 @@ public class AutoFightTask : ISoloTask
                             combatScenes.GetAvatars().Select(a => a.Name).ToList();
                         combatCommands = BuildSyntheticEqaCommands(avatarNamesForFallback);
                         emilieTxtSkillOnceEnabled = false;
+                        arlecchinoOpeningSkillPending = false;
                         matchedScriptCount = 1; // 防 A3 误触
                     }
                     else
@@ -735,6 +737,7 @@ public class AutoFightTask : ISoloTask
                     string.Join(",", avatarsForFallback));
                 combatCommands = BuildSyntheticEqaCommands(avatarsForFallback);
                 emilieTxtSkillOnceEnabled = false;
+                arlecchinoOpeningSkillPending = false;
                 commandAvatarNames = avatarsForFallback;
             }
             else
@@ -1596,6 +1599,12 @@ public class AutoFightTask : ISoloTask
                                 emilieTxtSkillConfirmed = true;
                                 Logger.LogInformation("已确认艾梅莉埃释放战技，本场后续 TXT 策略跳过她的 E 命令");
                             }
+                        }
+                        else if (arlecchinoOpeningSkillPending && avatar.Name == "阿蕾奇诺" &&
+                                 command.Method == Method.Skill && command.ResolveAvatar(combatScenes, lastCommand) is { } arlecchino)
+                        {
+                            arlecchinoOpeningSkillPending = false;
+                            command.Execute(arlecchino, arlecchinoOpeningSkill: true);
                         }
                         else
                         {

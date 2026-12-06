@@ -78,6 +78,32 @@ public class ArlecchinoAutoEqRegressionTests
     }
 
     [Fact]
+    public void OpeningSkill_IgnoresExistingBondAndCollectionBackoff()
+    {
+        var state = new ArlecchinoAutoEqState();
+        state.Observe(redBlood: false, hasBond: true, Start);
+        Assert.False(state.CanCollect(Start));
+        Assert.True(state.CanCollect(Start, openingSkill: true));
+
+        state.CollectionFinished(Start);
+        state.Observe(redBlood: false, hasBond: false, Start);
+        var nextFrame = Start.AddMilliseconds(150);
+        state.Observe(redBlood: false, hasBond: false, nextFrame);
+        Assert.False(state.CanCollect(nextFrame));
+        Assert.True(state.CanCollect(nextFrame, openingSkill: true));
+    }
+
+    [Theory]
+    [InlineData(true, true, 0, true)]
+    [InlineData(true, true, 1, false)]
+    [InlineData(true, false, 0, false)]
+    [InlineData(false, false, 0, true)]
+    public void ExistingBond_OnlyOpeningSkillCanStartACharge(bool hasBond, bool openingSkill, int attempt, bool expected)
+    {
+        Assert.Equal(expected, ArlecchinoAutoEqDecisions.ShouldChargeForCollection(hasBond, openingSkill, attempt));
+    }
+
+    [Fact]
     public void RedBloodClearsOrObservationExpires_RequiresFreshConfirmation()
     {
         var state = new ArlecchinoAutoEqState();

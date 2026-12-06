@@ -940,20 +940,29 @@ public class Avatar
         return true;
     }
 
-    private bool TryCollectArlecchinoBond(string logPrefix)
+    internal void UseArlecchinoOpeningTxtSkill(bool hold)
     {
-        if (ArlecchinoCombatStopped || !_arlecchinoAutoEq.CanCollect(DateTime.UtcNow))
+        if (!TryCollectArlecchinoBond("特化检测UseSkill", openingSkill: true))
+        {
+            UseSkill(hold);
+        }
+    }
+
+    private bool TryCollectArlecchinoBond(string logPrefix, bool openingSkill = false)
+    {
+        if (ArlecchinoCombatStopped || !_arlecchinoAutoEq.CanCollect(DateTime.UtcNow, openingSkill))
         {
             return false;
         }
 
         using var before = CaptureToRectArea();
-        if (TryArlecchinoAutoBurst(before))
+        // TXT 首个 E 是显式开场指令，不必等契量耗尽或进入自动补 E 的退避窗口。
+        if (!openingSkill && TryArlecchinoAutoBurst(before))
         {
             return true;
         }
 
-        if (ArlecchinoCombatStopped || IsQi(before) ||
+        if (ArlecchinoCombatStopped || (!openingSkill && IsQi(before)) ||
             before.Find(ElementAssets.Instance.PaimonMenuRo).IsEmpty() ||
             IsESkillReadyByClassify(before).State != SkillCdState.Ready)
         {
@@ -962,7 +971,10 @@ public class Avatar
 
         try
         {
-            Logger.LogInformation("{Prefix}：阿蕾奇诺->空契放E", logPrefix);
+            if (openingSkill)
+                Logger.LogInformation("{Prefix}：阿蕾奇诺->开场放E", logPrefix);
+            else
+                Logger.LogInformation("{Prefix}：阿蕾奇诺->空契放E", logPrefix);
             for (var tap = 0; tap < 3; tap++)
             {
                 if (ArlecchinoCombatStopped) return true;
@@ -987,7 +999,8 @@ public class Avatar
                 ThrowWhenDefeated(beforeCharge, Ct);
                 if (TryArlecchinoAutoBurst(beforeCharge, allowEmptyBond: false)) return true;
                 if (beforeCharge.Find(ElementAssets.Instance.PaimonMenuRo).IsEmpty()) return true;
-                if (IsQi(beforeCharge))
+                var hadBond = IsQi(beforeCharge);
+                if (!ArlecchinoAutoEqDecisions.ShouldChargeForCollection(hadBond, openingSkill, attempt))
                 {
                     Logger.LogInformation("{Prefix}：阿蕾奇诺->已检测到契，结束收契", logPrefix);
                     return true;
@@ -1000,7 +1013,10 @@ public class Avatar
                 if (TryArlecchinoAutoBurst(afterCharge, allowEmptyBond: false)) return true;
                 if (IsQi(afterCharge))
                 {
-                    Logger.LogInformation("{Prefix}：阿蕾奇诺->回收契成功..", logPrefix);
+                    if (hadBond)
+                        Logger.LogInformation("{Prefix}：阿蕾奇诺->已发送开场收契重击，重击前后均有契", logPrefix);
+                    else
+                        Logger.LogInformation("{Prefix}：阿蕾奇诺->回收契成功..", logPrefix);
                     return true;
                 }
 

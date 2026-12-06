@@ -34,8 +34,8 @@ internal sealed class ArlecchinoAutoEqState
         => now >= _nextBurstAttempt && (IsRedBloodConfirmed ||
             (allowEmptyBond && IsEmptyBondConfirmed && ArlecchinoAutoEqDecisions.ShouldReleaseQByCd(skillCd, skillCdForQ)));
 
-    public bool CanCollect(DateTime now)
-        => IsEmptyBondConfirmed && now >= _nextCollectionAttempt;
+    public bool CanCollect(DateTime now, bool openingSkill = false)
+        => openingSkill || (IsEmptyBondConfirmed && now >= _nextCollectionAttempt);
 
     public void BurstAttempted(DateTime now)
     {

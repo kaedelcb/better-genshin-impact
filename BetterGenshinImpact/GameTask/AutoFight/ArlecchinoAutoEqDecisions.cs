@@ -16,4 +16,7 @@ public static class ArlecchinoAutoEqDecisions
     /// <param name="skillCdForQ">契空放 Q 所需的 E 技能 CD 阈值（AutoFightConfig.SkillCdForQ）。</param>
     public static bool ShouldReleaseQByCd(double currentSkillCd, int skillCdForQ)
         => currentSkillCd > skillCdForQ;
+
+    internal static bool ShouldChargeForCollection(bool hasBond, bool openingSkill, int attempt)
+        => !hasBond || (openingSkill && attempt == 0);
 }
