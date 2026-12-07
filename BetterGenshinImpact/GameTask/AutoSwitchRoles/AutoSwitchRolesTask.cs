@@ -110,7 +110,13 @@ public class AutoSwitchRolesTask : ISoloTask
                     {
                         // 联机（hoeing-multiplayer-per-route-switch-roles）：R5 不切队（不读 SwitchPartyName）
                         // + 号位动态探测。走全新联机专属方法，单机方法一字不动。
-                        await RunMultiplayerProbeModeAsync();
+                        if (!await RunMultiplayerProbeModeAsync())
+                        {
+                            // 只保留传送后新识别的缓存；现场兜底识别没有刷新缓存。
+                            if (_mpOverride.RecognizedTeam == null)
+                                RunnerContext.Instance.ClearCombatScenes();
+                            return;
+                        }
                     }
                     else
                     {
@@ -562,11 +568,13 @@ public class AutoSwitchRolesTask : ISoloTask
     // R5 去切队（Start 分流已跳过 SwitchPartyTask）；R6 配队页判定用 MapCloseButton（_mpOverride.IsPairingPageOpen）；
     // R7 号位动态探测（逐格点击 + 300ms + MapCloseButton 消失=命中）；R8 换角色交互复用单机找头像/更换-加入。
 
-    private async Task RunMultiplayerProbeModeAsync()
+    // 返回 false 表示已确认目标号位均已匹配，未打开配队界面。
+    private async Task<bool> RunMultiplayerProbeModeAsync()
     {
-        // 0. 解析别名 + 裁剪可操作数（R9）。联机仅 1/2 号位。
-        var initialAvatars = GetAvatars();
-        var operable = initialAvatars.Length;
+        // 0. 先复用本次传送后的识别结果；没有新结果时仍走原来的现场识别。
+        _ct.ThrowIfCancellationRequested();
+        var (operable, currentNames) = GetMultiplayerTeam(_mpOverride!.RecognizedTeam);
+        _ct.ThrowIfCancellationRequested();
         var resolved = new[]
         {
             AutoSwitchRolesDecisions.ResolvePosition(_config.Position1, _res.AliasMap),
@@ -574,14 +582,24 @@ public class AutoSwitchRolesTask : ISoloTask
         };
         var clamped = PerRouteSwitchRolesDecisions.ClampTargetsToOperableCount(resolved, operable);
 
-        if (clamped.Count == 0 || clamped.All(t => t == null))
+        if (clamped.All(t => t == null))
         {
             _logger.LogInformation("[联机切角色] 裁剪后无号位需切换（可操作数={Operable}），跳过", operable); // R9.5
             await new ReturnMainUiTask().Start(_ct);
-            return;
+            return true;
         }
 
-        var coords = _mpOverride!.PositionCoordinates;
+        if (currentNames != null)
+        {
+            clamped = PerRouteSwitchRolesDecisions.FilterMatchedTargets(clamped, currentNames);
+            if (clamped.All(t => t == null))
+            {
+                _logger.LogInformation("[联机切角色] 当前角色已匹配线路要求，跳过更换");
+                return false;
+            }
+        }
+
+        var coords = _mpOverride.PositionCoordinates;
         var replaceTpl = _res.TryReadTemplate("Assets/RecognitionObject/更换.png");
         var joinTpl = _res.TryReadTemplate("Assets/RecognitionObject/加入.png");
         // 复用单机推荐模式筛选：按 attribute.txt 的「角色→元素/武器」先筛选再找角色（与单机一致）
@@ -617,7 +635,7 @@ public class AutoSwitchRolesTask : ISoloTask
             // R7.7：重试耗尽仍未命中 → 放弃本次切换，记警告，不阻断（上层 PathExecutor 仍按 R10.5 上报到达）
             _logger.LogWarning("[联机切角色] 号位探测重试 {Max} 次仍未命中，放弃本次切换", _mpOverride.ProbeMaxRetries);
             await new ReturnMainUiTask().Start(_ct);
-            return;
+            return true;
         }
 
         // 2. 换 1 号位（已在角色选择页）：复用单机「找头像→翻页→更换/加入」交互（R7.4/R8）
@@ -673,6 +691,22 @@ public class AutoSwitchRolesTask : ISoloTask
             // 重识别失败不阻断后续流程：后续锄地/战斗的角色识别本身也有兜底
             _logger.LogWarning(ex, "[联机切角色] 切换后重新识别队伍失败，继续后续流程");
         }
+        return true;
+    }
+
+    private static (int Operable, string[]? CurrentNames) GetMultiplayerTeam(CombatScenes? recognizedTeam)
+    {
+        if (recognizedTeam != null)
+            return Snapshot(recognizedTeam);
+
+        using var capture = CaptureToRectArea();
+        using var scenes = new CombatScenes();
+        return Snapshot(scenes.InitializeTeam(capture));
+
+        static (int, string[]?) Snapshot(CombatScenes scenes)
+            => (scenes.AvatarCount, scenes.CurrentMultiGameStatus is { IsInMultiGame: true } && scenes.CheckTeamInitialized()
+                ? scenes.Avatars.Select(a => a.Name).ToArray()
+                : null); // 手填队伍或联机画面未确认时，不能据此跳过换角。
     }
 
     /// <summary>联机配队页「已打开」判定：右上角 MapCloseButton 存在。委托缺失时按未打开处理。</summary>

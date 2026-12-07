@@ -1,4 +1,6 @@
 #nullable enable
+using BetterGenshinImpact.GameTask.AutoFight.Model;
+
 namespace BetterGenshinImpact.GameTask.AutoSwitchRoles;
 
 /// <summary>
@@ -10,6 +12,9 @@ namespace BetterGenshinImpact.GameTask.AutoSwitchRoles;
 /// </summary>
 public sealed class MultiplayerSwitchOverride
 {
+    /// <summary>本次传送后新识别的队伍。没有新结果时沿用换角任务的现场识别。</summary>
+    internal CombatScenes? RecognizedTeam { get; init; }
+
     /// <summary>R5：联机不切队。true=跳过 SwitchPartyTask 且不读 SwitchPartyName。</summary>
     public bool SkipSwitchParty { get; init; } = true;
 

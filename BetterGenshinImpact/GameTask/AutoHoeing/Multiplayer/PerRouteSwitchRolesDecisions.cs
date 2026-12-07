@@ -143,6 +143,12 @@ public static class PerRouteSwitchRolesDecisions
         return targets.Take(k).ToList();
     }
 
+    /// <summary>只取消已确认同号位匹配的目标；未识别或在其他号位的角色不算匹配。</summary>
+    public static IReadOnlyList<string?> FilterMatchedTargets(IReadOnlyList<string?> targets, IReadOnlyList<string> currentNames)
+        => targets.Select((target, index) => index < currentNames.Count
+            && currentNames[index] != "未知角色"
+            && string.Equals(target, currentNames[index], StringComparison.Ordinal) ? null : target).ToArray();
+
     /// <summary>R10.1/R10.2/R10.6：是否抑制上报 = routeHasSwitch &amp;&amp; isFirstTeleportSyncPoint。</summary>
     public static bool ShouldSuppressReport(bool routeHasSwitch, bool isFirstTeleportSyncPoint)
         => routeHasSwitch && isFirstTeleportSyncPoint;

@@ -2,6 +2,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.AutoFight.Model;
 
 namespace BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer;
 
@@ -15,6 +16,6 @@ public sealed class PerRouteSwitchHook
     /// <summary>本线路是否配置了有效切角色（RouteNeedsSwitch）。false 时 Hook 整体短路。</summary>
     public bool RouteHasSwitch { get; init; }
 
-    /// <summary>执行联机切角色。抛 OperationCanceledException 透传。</summary>
-    public Func<CancellationToken, Task> SwitchAsync { get; init; } = null!;
+    /// <summary>复用本次传送后新识别的队伍并按需切角色；没有新结果时传 null。取消透传。</summary>
+    public Func<CombatScenes?, CancellationToken, Task> SwitchAsync { get; init; } = null!;
 }

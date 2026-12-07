@@ -104,6 +104,8 @@ public class RunnerContext : Singleton<RunnerContext>
     /// </summary>
     public bool HasCombatScenesCached => _combatScenes != null;
 
+    internal CombatScenes? CachedCombatScenes => _combatScenes;
+
     public async Task<CombatScenes?> GetCombatScenes(CancellationToken ct,bool? forceRefresh = false)
     {
         if (_combatScenes == null || forceRefresh == true)

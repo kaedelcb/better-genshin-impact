@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition;
+using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoHoeing.Models;
 using BetterGenshinImpact.GameTask.AutoHoeing.Services;
 using BetterGenshinImpact.GameTask.AutoSwitchRoles;
@@ -79,11 +80,11 @@ public sealed class PerRouteSwitchRolesProvider
         return new PerRouteSwitchHook
         {
             RouteHasSwitch = true,
-            SwitchAsync = ct => ExecuteRouteSwitchAsync(entry, ct),
+            SwitchAsync = (recognizedTeam, ct) => ExecuteRouteSwitchAsync(entry, recognizedTeam, ct),
         };
     }
 
-    private async Task ExecuteRouteSwitchAsync(RouteRoleEntry entry, CancellationToken ct)
+    private async Task ExecuteRouteSwitchAsync(RouteRoleEntry entry, CombatScenes? recognizedTeam, CancellationToken ct)
     {
         var res = new AutoSwitchRolesResources(_logger);
         if (!res.LoadAliasMap())
@@ -101,6 +102,7 @@ public sealed class PerRouteSwitchRolesProvider
 
         var mpOverride = new MultiplayerSwitchOverride
         {
+            RecognizedTeam = recognizedTeam,
             SkipSwitchParty = true,
             IsPairingPageOpen = () =>
             {

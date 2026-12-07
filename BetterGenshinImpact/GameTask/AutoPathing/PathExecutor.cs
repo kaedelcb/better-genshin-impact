@@ -1110,18 +1110,20 @@ public partial class PathExecutor
                                 _syncPointReached = true;
                             }
                             
+                            var perRouteHook = !_perRouteSwitchDone && PerRouteSwitchHook is { RouteHasSwitch: true }
+                                ? PerRouteSwitchHook : null;
+                            CombatScenes? recognizedTeam = null;
                             if (_lastWaypoint == null || waypoint.MapName != _lastWaypoint.MapName)
                             {
-                                // Logger.LogInformation("线路切换，强制校验");
-                                await ValidateGameWithTask(task,true);
+                                var previousTeam = perRouteHook == null ? null : RunnerContext.Instance.CachedCombatScenes;
+                                await ValidateGameWithTask(task, true);
+                                // 强制识别失败时可能返回旧缓存，不能用来判定本次无需换角。
+                                if (perRouteHook != null && !ReferenceEquals(previousTeam, _combatScenes))
+                                    recognizedTeam = _combatScenes;
                             }
 
-                            // 按线路切角色（hoeing-multiplayer-per-route-switch-roles，R4.1/R10.3/R10.4）：
-                            // 传送完成 → 先切角色 → 切角色成功后再走下方 WaitForAllPlayers 上报到达。
-                            // PerRouteSwitchHook==null 或本线路无切换或已切过 → 整块短路，不换角色路径逐字节不变。
-                            // 线路重试模式 v2（§0）：重跑本段起点跳过按线路切角色（已切过 / 重跑无需重复换人）。
-                            if (PerRouteSwitchHook is { RouteHasSwitch: true } __perRouteHook
-                                && !_perRouteSwitchDone)
+                            // 首次传送完成 → 核对并按需切角 → 再走下方 WaitForAllPlayers 上报到达。
+                            if (perRouteHook != null)
                             {
                                 _perRouteSwitchDone = true;   // 每线路一次性（实例级，R4.3）
                                 // 换角色期间抑制后台拾取输入（滚轮/按F），避免在配队筛选界面误滚动元素图标
@@ -1130,8 +1132,8 @@ public partial class PathExecutor
                                 WorldStateMonitor?.BeginRoleSwitch();
                                 try
                                 {
-                                    Logger.LogInformation("[联机][按线路切角色] 本线路首个传送点到达，先切角色再上报到达");
-                                    await __perRouteHook.SwitchAsync(ct);
+                                    Logger.LogInformation("[联机][按线路切角色] 本线路首个传送点到达，核对角色后上报到达");
+                                    await perRouteHook.SwitchAsync(recognizedTeam, ct);
                                 }
                                 catch (OperationCanceledException) { throw; }   // R4.5/R10 取消透传
                                 catch (Exception perRouteEx)
