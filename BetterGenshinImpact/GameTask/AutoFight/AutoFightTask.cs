@@ -632,6 +632,7 @@ public class AutoFightTask : ISoloTask
         List<CombatCommand>? combatCommands;
         var matchedScriptCount = 0;
         var emilieTxtSkillOnceEnabled = _taskParam.EmilieTxtSkillOnceEnabled;
+        var emilieTxtSkillFirstCheckPending = true;
         var emilieTxtSkillConfirmed = false;
         var arlecchinoOpeningSkillPending = _taskParam.ArlecchinoAutoEnabled;
 
@@ -1594,10 +1595,10 @@ public class AutoFightTask : ISoloTask
                         if (emilieTxtSkillOnceEnabled && avatar.Name == "艾梅莉埃" && command.Method == Method.Skill)
                         {
                             if (!emilieTxtSkillConfirmed && command.ResolveAvatar(combatScenes, lastCommand) is { } emilie &&
-                                emilie.TryUseEmilieTxtSkill(command.Args?.Contains("hold") == true))
+                                emilie.TryUseEmilieTxtSkill(command.Args?.Contains("hold") == true, ref emilieTxtSkillFirstCheckPending))
                             {
                                 emilieTxtSkillConfirmed = true;
-                                Logger.LogInformation("已确认艾梅莉埃释放战技，本场后续 TXT 策略跳过她的 E 命令");
+                                Logger.LogInformation("艾梅莉埃战技已计入本场，后续 TXT 策略跳过她的 E 命令");
                             }
                         }
                         else if (arlecchinoOpeningSkillPending && avatar.Name == "阿蕾奇诺" &&

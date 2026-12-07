@@ -1058,7 +1058,7 @@ public class Avatar
 
     internal void TapSkillForPickup(CancellationToken stop) => UseSkillCore(false, 1, stop);
 
-    internal bool TryUseEmilieTxtSkill(bool hold)
+    internal bool TryUseEmilieTxtSkill(bool hold, ref bool firstCheckPending)
     {
         if (Ct.IsCancellationRequested) return false;
 
@@ -1067,10 +1067,16 @@ public class Avatar
             if (CombatScenes.GetActiveAvatarIndex(region, new AvatarActiveCheckContext()) != Index) return false;
 
             var (state, cd) = ReadSkillCdFromScreenshot(region);
+            var isFirstCheck = firstCheckPending;
+            firstCheckPending = false;
             if (state == SkillCdState.Cooldown || cd > 0 ||
                 (state == SkillCdState.Unknown && OcrSkillCd > DateTime.UtcNow))
             {
-                return false;
+                if (isFirstCheck)
+                {
+                    Logger.LogInformation("艾梅莉埃首次执行 TXT 战技命令前 E 已在冷却，计为本场已释放");
+                }
+                return isFirstCheck;
             }
         }
 
