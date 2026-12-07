@@ -1069,14 +1069,16 @@ public class Avatar
             var (state, cd) = ReadSkillCdFromScreenshot(region);
             var isFirstCheck = firstCheckPending;
             firstCheckPending = false;
+            if (isFirstCheck && cd is > 2)
+            {
+                Logger.LogInformation("艾梅莉埃首次执行 TXT 战技命令前 E 剩余冷却 {Cd} 秒，计为本场已释放", cd.Value);
+                return true;
+            }
+
             if (state == SkillCdState.Cooldown || cd > 0 ||
                 (state == SkillCdState.Unknown && OcrSkillCd > DateTime.UtcNow))
             {
-                if (isFirstCheck)
-                {
-                    Logger.LogInformation("艾梅莉埃首次执行 TXT 战技命令前 E 已在冷却，计为本场已释放");
-                }
-                return isFirstCheck;
+                return false;
             }
         }
 
