@@ -57,6 +57,12 @@ public class PathingTaskInfo
     /// TemplateMatch 支持分层地图
     /// </summary>
     public string MapMatchMethod { get; set; } = TaskContext.Instance().Config.PathingConditionConfig.MapMatchingMethod;
+
+    /// <summary>
+    /// 线路视角识别：缺省或 0 使用原版，只有 1 使用新版。
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int UseNewCameraOrientation { get; set; }
     
     
     public List<MaterialInfo> Items { get; set; } = [];

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using BetterGenshinImpact.Service;
 using OpenCvSharp;
 
@@ -143,7 +144,23 @@ public class CameraOrientationCalculator : IDisposable
         }
     }
 
-    internal static bool UseNewAlgorithm => ConfigService.Config?.PathingConditionConfig.UseNewCameraOrientation ?? false;
+    // 线路内的旋转、模板定位和脱困共用此选择，不修改全局设置。
+    private static readonly AsyncLocal<bool?> RouteUseNewAlgorithm = new();
+
+    internal static bool UseNewAlgorithm => RouteUseNewAlgorithm.Value
+        ?? ConfigService.Config?.PathingConditionConfig.UseNewCameraOrientation ?? false;
+
+    internal static IDisposable BeginRoute(int setting)
+    {
+        var scope = new RouteAlgorithmScope(RouteUseNewAlgorithm.Value);
+        RouteUseNewAlgorithm.Value = setting == 1;
+        return scope;
+    }
+
+    private sealed class RouteAlgorithmScope(bool? previous) : IDisposable
+    {
+        public void Dispose() => RouteUseNewAlgorithm.Value = previous;
+    }
 
     public (float, float) PredictRotation(Mat src, Mat mask) => PredictRotation(src, mask, UseNewAlgorithm);
 

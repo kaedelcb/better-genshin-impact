@@ -38,6 +38,7 @@ using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Exceptions;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
+using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer;
@@ -684,6 +685,10 @@ public partial class PathExecutor
             Logger.LogWarning("没有路径点，寻路结束");
             return;
         }
+
+        using var routeCameraAlgorithm = CameraOrientationCalculator.BeginRoute(task.Info.UseNewCameraOrientation);
+        Logger.LogDebug("[小地图] 线路视角识别算法：{Algorithm}",
+            CameraOrientationCalculator.UseNewAlgorithm ? "新版物理边界" : "原版直方图");
 
         // 切换队伍
         if (!await SwitchPartyBefore(task))
