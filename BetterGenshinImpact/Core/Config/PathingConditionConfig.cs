@@ -19,9 +19,9 @@ public partial class PathingConditionConfig : ObservableObject
     [ObservableProperty]
     private string _mapMatchingMethod = "TemplateMatch";
 
-    // 默认使用新版物理边界视角识别算法；关闭后使用原版直方图算法。
+    // 默认使用原版直方图算法；开启后使用新版物理边界视角识别算法。
     [ObservableProperty]
-    private bool _useNewCameraOrientation = true;
+    private bool _useNewCameraOrientation = false;
 
     // 视角识别置信度过低(<0.2)时是否回退到灰度极坐标算法(CameraOrientationFromGia)
     [ObservableProperty]

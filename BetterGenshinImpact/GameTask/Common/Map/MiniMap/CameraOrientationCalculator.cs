@@ -149,7 +149,7 @@ public class CameraOrientationCalculator : IDisposable
 
     public (float, float) PredictRotation(Mat src, Mat mask)
     {
-        bool useNew = ConfigService.Config?.PathingConditionConfig.UseNewCameraOrientation ?? true;
+        bool useNew = ConfigService.Config?.PathingConditionConfig.UseNewCameraOrientation ?? false;
         return useNew ? PredictRotationCartesian(src, mask) : PredictRotationLegacy(src, mask);
     }
 
