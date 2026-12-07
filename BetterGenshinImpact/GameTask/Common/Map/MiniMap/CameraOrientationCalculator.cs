@@ -26,12 +26,8 @@ public class CameraOrientationCalculator : IDisposable
     private const float MinValidWeight = 0.35f;
     private const float SingleSideWeight = 0.15f;
     private const float GenerativeConsistencyWeight = 0.25f;
-    private const float ViolationInnerRadius = 65.0f;
-    private const float ViolationAlphaScale = 0.95f;
-    private const float ViolationPenaltyScale = 60.0f;
-    private const int HueBins = 13; // 0=中性色, 1..12=12段色相
+    private const float GenInnerRadius = 65.0f;
     private const int GrayBins = 32;
-    private const int HistTotalBins = HueBins * GrayBins;
     private const int LutSize = 256;
     private const float LutScale = 4.0f; // 0.25 残差步长，覆盖 [0, 63.75]
     private static readonly float[] SmoothKernel = [0.15f, 0.20f, 0.30f, 0.20f, 0.15f];
@@ -117,7 +113,7 @@ public class CameraOrientationCalculator : IDisposable
 
                 // 1/r 补偿笛卡尔网格外圈像素密度（2*pi*r）
                 float w = MathF.Pow(alpha, 1.5f) * invR;
-                float wIn = r <= ViolationInnerRadius ? invR : 0.0f;
+                float wIn = r <= GenInnerRadius ? invR : 0.0f;
                 int a1Idx = Array.BinarySearch(alphaParams1, r);
                 float a1Val = MathF.Min(229.0f + (a1Idx < 0 ? ~a1Idx : a1Idx), 255.0f);
                 float a1Inv = 255.0f / a1Val;
@@ -147,11 +143,12 @@ public class CameraOrientationCalculator : IDisposable
         }
     }
 
-    public (float, float) PredictRotation(Mat src, Mat mask)
-    {
-        bool useNew = ConfigService.Config?.PathingConditionConfig.UseNewCameraOrientation ?? false;
-        return useNew ? PredictRotationCartesian(src, mask) : PredictRotationLegacy(src, mask);
-    }
+    internal static bool UseNewAlgorithm => ConfigService.Config?.PathingConditionConfig.UseNewCameraOrientation ?? false;
+
+    public (float, float) PredictRotation(Mat src, Mat mask) => PredictRotation(src, mask, UseNewAlgorithm);
+
+    internal (float, float) PredictRotation(Mat src, Mat mask, bool useNew)
+        => useNew ? PredictRotationCartesian(src, mask) : PredictRotationLegacy(src, mask);
 
     private (float, float) PredictRotationCartesian(Mat src, Mat mask)
     {
@@ -170,14 +167,12 @@ public class CameraOrientationCalculator : IDisposable
         Span<float> scoreL = stackalloc float[ThetaLength];
         Span<float> scoreR = stackalloc float[ThetaLength];
         Span<float> validWeights = stackalloc float[ThetaLength];
-        Span<float> viol = stackalloc float[ThetaLength];
         Span<float> genRay = stackalloc float[ThetaLength];
-        Span<float> histOut = stackalloc float[HistTotalBins];
-        Span<float> histIn = stackalloc float[HistTotalBins];
+        Span<float> histOut = stackalloc float[GrayBins];
+        Span<float> histIn = stackalloc float[GrayBins];
         scoreL.Clear();
         scoreR.Clear();
         validWeights.Clear();
-        viol.Clear();
         genRay.Clear();
         histOut.Clear();
         histIn.Clear();
@@ -197,39 +192,22 @@ public class CameraOrientationCalculator : IDisposable
                 for (int i = 0; i < count; i++)
                 {
                     RingSample s = samplePtr[i];
-
                     int bin = s.ThetaBin;
                     byte* centerPix = srcPtr + s.Y * srcStride + s.X * channels;
 
-                    // 第一遍内圈统计：物理下界违背度 + 13x32 色相×亮度逆 Alpha 联合直方图
+                    // 第一遍内圈统计：1D 32-bin 亮度逆 Alpha 联合直方图
                     if (s.InnerWeightNorm > 0.0f && (!hasMask || maskPtr[s.Y * maskStride + s.X] == 0))
                     {
-                        float cb = centerPix[0];
-                        float cg = centerPix[1];
-                        float cr = centerPix[2];
-                        float cMin = cb < cg ? cb : cg;
-                        if (cr < cMin) cMin = cr;
-                        float cMax = cb > cg ? cb : cg;
-                        if (cr > cMax) cMax = cr;
-
-                        float cMinCorr = cMin * s.Alpha1InvScale;
-                        float floorVal = ViolationAlphaScale * s.WhiteAlpha;
-                        if (cMinCorr < floorVal)
-                        {
-                            viol[bin] += ((floorVal - cMinCorr) / MathF.Max(s.WhiteAlpha, 10.0f)) * s.InnerWeightNorm;
-                        }
-
-                        int hBin = ComputeCoarseHueBin(cb, cg, cr, cMax, cMin);
-                        float grayRaw = 0.114f * cb + 0.587f * cg + 0.299f * cr;
+                        float grayRaw = 0.114f * centerPix[0] + 0.587f * centerPix[1] + 0.299f * centerPix[2];
                         float vOut = Math.Clamp(grayRaw * s.Alpha1InvScale, 0.0f, 255.0f);
                         float vIn = ((grayRaw - s.WhiteAlpha) / MathF.Max(s.OneMinusAlpha, 0.1f)) * s.Alpha1InvScale;
 
                         int bOut = Math.Clamp((int)(vOut * (1.0f / 8.0f)), 0, GrayBins - 1);
-                        histOut[hBin * GrayBins + bOut] += s.InnerWeightNorm;
+                        histOut[bOut] += s.InnerWeightNorm;
                         if (vIn >= 0.0f)
                         {
                             int bIn = Math.Clamp((int)(vIn * (1.0f / 8.0f)), 0, GrayBins - 1);
-                            histIn[hBin * GrayBins + bIn] += s.InnerWeightNorm;
+                            histIn[bIn] += s.InnerWeightNorm;
                         }
                     }
 
@@ -311,7 +289,7 @@ public class CameraOrientationCalculator : IDisposable
             }
         }
 
-        // 第二遍轻量内圈投票：利用 13x32 逆 Alpha 直方图计算每条射线的区域生成一致性
+        // 第二遍轻量内圈投票：利用 1D 32-bin 逆 Alpha 直方图计算每条射线的区域生成一致性
         unsafe
         {
             byte* srcPtr = (byte*)src.Data;
@@ -328,15 +306,7 @@ public class CameraOrientationCalculator : IDisposable
                     }
 
                     byte* centerPix = srcPtr + s.Y * srcStride + s.X * channels;
-                    float cb = centerPix[0];
-                    float cg = centerPix[1];
-                    float cr = centerPix[2];
-                    float cMin = cb < cg ? cb : cg;
-                    if (cr < cMin) cMin = cr;
-                    float cMax = cb > cg ? cb : cg;
-                    if (cr > cMax) cMax = cr;
-
-                    float grayRaw = 0.114f * cb + 0.587f * cg + 0.299f * cr;
+                    float grayRaw = 0.114f * centerPix[0] + 0.587f * centerPix[1] + 0.299f * centerPix[2];
                     float vOut = Math.Clamp(grayRaw * s.Alpha1InvScale, 0.0f, 255.0f);
                     float vIn = ((grayRaw - s.WhiteAlpha) / MathF.Max(s.OneMinusAlpha, 0.1f)) * s.Alpha1InvScale;
 
@@ -351,11 +321,10 @@ public class CameraOrientationCalculator : IDisposable
                     }
                     else
                     {
-                        int hBin = ComputeCoarseHueBin(cb, cg, cr, cMax, cMin);
                         int bOut = Math.Clamp((int)(vOut * (1.0f / 8.0f)), 0, GrayBins - 1);
                         int bIn = Math.Clamp((int)(vIn * (1.0f / 8.0f)), 0, GrayBins - 1);
-                        float pOut = histOut[hBin * GrayBins + bOut];
-                        float pIn = histIn[hBin * GrayBins + bIn];
+                        float pOut = histOut[bOut];
+                        float pIn = histIn[bIn];
                         vote = (pIn - pOut) / (pIn + pOut + 1e-3f);
                     }
 
@@ -374,15 +343,12 @@ public class CameraOrientationCalculator : IDisposable
             }
         }
 
-        // 90° 扇形内部物理下界违背度 + 逆 Alpha 生成一致性滑动均值（前缀和 O(360)）
-        Span<float> violPrefix = stackalloc float[ThetaLength * 2 + 1];
+        // 90° 扇形内部 1D 逆 Alpha 生成一致性滑动均值（前缀和 O(360)）
         Span<float> genPrefix = stackalloc float[ThetaLength * 2 + 1];
-        violPrefix[0] = 0.0f;
         genPrefix[0] = 0.0f;
         for (int i = 0; i < ThetaLength * 2; i++)
         {
             int idx = i >= ThetaLength ? i - ThetaLength : i;
-            violPrefix[i + 1] = violPrefix[i] + viol[idx];
             genPrefix[i + 1] = genPrefix[i] + genRay[idx];
         }
 
@@ -400,7 +366,7 @@ public class CameraOrientationCalculator : IDisposable
         }
         float invGenSpan = 1.0f / MathF.Max(gMax - gMin, 0.15f);
 
-        // 三线索联合打分：3通道边界物理残差 + 13x32 逆 Alpha 生成一致性 × 物理下界可行性惩罚
+        // 双线索联合打分：3通道边界物理残差 + 1D 32-bin 逆 Alpha 亮度生成一致性
         Span<float> edge360 = stackalloc float[ThetaLength];
         for (int t = 0; t < ThetaLength; t++)
         {
@@ -409,15 +375,10 @@ public class CameraOrientationCalculator : IDisposable
             int idxR = t + 45;
             if (idxR >= ThetaLength) idxR -= ThetaLength;
 
-            int start = t - 44;
-            if (start < 0) start += ThetaLength;
-            float sectorViol = (violPrefix[start + 89] - violPrefix[start]) * (1.0f / 89.0f);
             float genNorm = Math.Clamp((sectorGen[t] - gMin) * invGenSpan, 0.0f, 1.0f);
-
             float l = scoreL[idxL];
             float r = scoreR[idxR];
-            edge360[t] = (MathF.Sqrt(l * r) + SingleSideWeight * (l + r) + GenerativeConsistencyWeight * genNorm)
-                       * MathF.Exp(-ViolationPenaltyScale * sectorViol);
+            edge360[t] = MathF.Sqrt(l * r) + SingleSideWeight * (l + r) + GenerativeConsistencyWeight * genNorm;
         }
 
         // 零分配 Catmull-Rom 2 倍循环上采样到 0.5° 网格（720 格）
@@ -476,35 +437,9 @@ public class CameraOrientationCalculator : IDisposable
             sumSmoothed += smoothed[i];
         }
         float meanSmoothed = sumSmoothed / ScaledLength;
-        float dominance = maxVal > 0.04f ? (maxVal / (maxVal + meanSmoothed * 2.0f + 1e-4f)) * 0.6f : 0.0f;
+        float dominance = maxVal > 0.06f ? (maxVal / (maxVal + meanSmoothed * 2.0f + 1e-4f)) * 0.6f : 0.0f;
         float confidence = Math.Clamp(MathF.Max(maxVal, dominance), 0.0f, 1.0f);
         return (degree, confidence);
-    }
-
-    private static int ComputeCoarseHueBin(float cb, float cg, float cr, float cMax, float cMin)
-    {
-        float diff = cMax - cMin;
-        if (diff <= 8.0f)
-        {
-            return 0;
-        }
-
-        float hf;
-        if (cMax == cr)
-        {
-            hf = (cg - cb) / diff;
-            if (hf < 0.0f) hf += 6.0f;
-        }
-        else if (cMax == cg)
-        {
-            hf = (cb - cr) / diff + 2.0f;
-        }
-        else
-        {
-            hf = (cr - cg) / diff + 4.0f;
-        }
-
-        return Math.Clamp((int)(hf * 2.0f), 0, 11) + 1;
     }
 
     private void EnsureLegacyInitialized()

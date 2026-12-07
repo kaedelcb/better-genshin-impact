@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Diagnostics;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.Common;
 using Microsoft.Extensions.Logging;
@@ -9,15 +8,19 @@ namespace BetterGenshinImpact.GameTask.Common.Map.MiniMap;
 
 public class MiniMapPreprocessor : IDisposable
 {
-    private static readonly MaskCalculator _maskCalculator = new();
-    private static readonly CameraOrientationCalculator _coCalculator = new();
-    
+    private const int StandardMiniMapSize = 212;
+    private readonly MaskCalculator _maskCalculator = new();
+    private readonly CameraOrientationCalculator _coCalculator = new();
+    private bool _disposed;
+
     public (float, float) PredictRotationWithConfidence(Mat miniMap)
     {
-        var (src, mask) = _maskCalculator.Process1(miniMap);
+        bool useNew = CameraOrientationCalculator.UseNewAlgorithm;
+        using var normalized = NormalizeForNewAlgorithm(miniMap, useNew);
+        var (src, mask) = _maskCalculator.Process1(normalized ?? miniMap);
         using (src)
         {
-            return _coCalculator.PredictRotation(src, mask);
+            return _coCalculator.PredictRotation(src, mask, useNew);
         }
     }
 
@@ -28,11 +31,12 @@ public class MiniMapPreprocessor : IDisposable
 
     public (Mat, Mat) GetMiniMapAndMask(Mat miniMap)
     {
-        //Debug.WriteLine($"输入图片尺寸为{miniMap.Size()} 类型为 {miniMap.Type()}");
-        var (src, mask) = _maskCalculator.Process1(miniMap);
+        bool useNew = CameraOrientationCalculator.UseNewAlgorithm;
+        using var normalized = NormalizeForNewAlgorithm(miniMap, useNew);
+        var (src, mask) = _maskCalculator.Process1(normalized ?? miniMap);
         using (src)
         {
-            var (angle, confidence) = _coCalculator.PredictRotation(src, mask);
+            var (angle, confidence) = _coCalculator.PredictRotation(src, mask, useNew);
             // [小地图诊断] 朝向角度置信度过低，通常意味着小地图被技能特效/UI 遮挡或渲染未稳定，
             // 会连带拖垮后续模板匹配（匹配方向错位）。只在偏低时打，避免刷屏。
             if (AutoPathing.MiniMapPositionDiagnostics.Enabled && confidence < 0.5)
@@ -45,8 +49,35 @@ public class MiniMapPreprocessor : IDisposable
         }
     }
 
+    internal static Mat? NormalizeForNewAlgorithm(Mat miniMap, bool useNew)
+    {
+        // 保留原版算法的中心裁剪；尺寸归一化仅用于新版。
+        if (!useNew || (miniMap.Width == StandardMiniMapSize && miniMap.Height == StandardMiniMapSize))
+        {
+            return null;
+        }
+
+        var resized = new Mat();
+        try
+        {
+            Cv2.Resize(miniMap, resized, new Size(StandardMiniMapSize, StandardMiniMapSize), 0, 0, InterpolationFlags.Linear);
+            return resized;
+        }
+        catch
+        {
+            resized.Dispose();
+            throw;
+        }
+    }
+
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         _coCalculator.Dispose();
         _maskCalculator.Dispose();
     }
