@@ -5,6 +5,7 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Simulator;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
@@ -17,9 +18,28 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 
 public partial class PathExecutor
 {
+    private sealed class TrustedPositionRecoveryException : RetryException
+    {
+        public TrustedPositionRecoveryException() : base("小地图可信定位恢复失败，按路线异常处理") { }
+    }
+
     private TrustedMiniMapPosition? _routePositionScope;
+    internal Func<string?>? ResolvePositionRendezvousSyncId { get; set; }
+    internal string? PositionRendezvousSyncId { get; private set; }
     // 战斗回点会另建 executor，不能用实例上的 MultiplayerCoordinator 判定该场景。
     internal TrustedMiniMapPosition? ReturnPositionScope { get; set; }
+
+    private static async Task<bool> WaitForPathSyncAsync(MultiplayerCoordinator coordinator, string syncId, long progress, System.Threading.CancellationToken ct)
+    {
+        while (true)
+        {
+            try { return await coordinator.WaitForAllPlayers(syncId, ct, progress); }
+            catch (PositionRendezvousRedirectException)
+            {
+                await HandleCollectiveSkipAsync(coordinator, false, progress, _ => Task.CompletedTask, ct);
+            }
+        }
+    }
 
     private TrustedMiniMapPosition? GetRoutePositionScope(WaypointForTrack waypoint)
     {
@@ -124,7 +144,7 @@ public partial class PathExecutor
             if (await TryRecoverPathEnvironmentAsync(ct))
                 throw new RetryNoCountException("环境恢复后重试当前路线段，不消耗重试次数");
             // HandledException 会被路线层视为正常结束，不能用于定位失败。
-            throw new RetryException("小地图可信定位恢复失败，按路线异常处理");
+            throw new TrustedPositionRecoveryException();
         }
         return (default, (int)elapsed.ElapsedMilliseconds);
 

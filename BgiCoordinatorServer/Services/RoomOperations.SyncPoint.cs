@@ -57,6 +57,7 @@ public sealed partial class RoomOperations
         var (room, roomCode) = _roomManager.GetRoomByConnectionId(ctx.ConnectionId);
         if (room == null || roomCode == null) return;
         if (await TryReportStandbyRoundEndAsync(ctx, room, syncPointId)) return;
+        if (await TryReportPositionRendezvousArrivalAsync(ctx, room, roomCode, syncPointId, -1)) return;
         lock (room)
             if (!room.AllowsRouteReport(ctx.ConnectionId)) return;
         ObservePhase(room, roomCode, "sync.reportArrival");
@@ -94,6 +95,7 @@ public sealed partial class RoomOperations
         var (room, roomCode) = _roomManager.GetRoomByConnectionId(ctx.ConnectionId);
         if (room == null || roomCode == null) return;
         if (await TryReportStandbyRoundEndAsync(ctx, room, syncPointId)) return;
+        if (await TryReportPositionRendezvousArrivalAsync(ctx, room, roomCode, syncPointId, -1)) return;
         lock (room)
             if (!room.AllowsRouteReport(ctx.ConnectionId)) return;
         ObservePhase(room, roomCode, "sync.reportArrival");
@@ -197,6 +199,7 @@ public sealed partial class RoomOperations
         var (room, roomCode) = _roomManager.GetRoomByConnectionId(ctx.ConnectionId);
         if (room == null || roomCode == null) return;
         if (await TryReportStandbyRoundEndAsync(ctx, room, syncId)) return;
+        if (await TryReportPositionRendezvousArrivalAsync(ctx, room, roomCode, syncId, syncProgress)) return;
         lock (room)
             if (!room.AllowsRouteReport(ctx.ConnectionId)) return;
         ObservePhase(room, roomCode, "sync.waitForAllPlayers");
@@ -443,6 +446,7 @@ public sealed partial class RoomOperations
         foreach (var kvp in room.ArrivalSets)
         {
             var sid = kvp.Key;
+            if (room.ActiveCollectiveSkip?.PositionRendezvousSyncId == sid) continue;
             var arrivals = kvp.Value;
             long sp = -1;
             if (sid != "route_sync_done")
@@ -624,7 +628,8 @@ public sealed partial class RoomOperations
     /// </summary>
     private bool IsCollectiveStuckLocked(Room room)
     {
-        if (!room.HasActiveRouteExecution || room.BlocksRecoverySensitiveAdvance) return false;
+        if (!room.HasActiveRouteExecution || room.BlocksRecoverySensitiveAdvance
+            || room.ActiveCollectiveSkip?.PositionRendezvousSyncId != null) return false;
         if (room.RerunExecution?.BlocksLegacyAdvancement == true) return false;
         if (room.HostConfig?.EnableMutualWaitCollectiveSkip != true) return false;
         // route-anchor 激活时由路线边界锚点统一推进路线，旧集体跳段不再介入卡死判定（阶段 6 隔离）
@@ -1051,6 +1056,8 @@ public sealed partial class RoomOperations
 
                 var active = room.ActiveCollectiveSkip;
                 if (active is not { Phase: CollectiveSkipPhase.Requested }) return;
+                if (active.PositionRendezvousSyncId != null
+                    && (room.CoordinatedAbortBroadcasted || !room.IsStarted)) return;
                 if (room.IsHostReconnecting)
                 {
                     ArmCollectiveSkipApplyRetryTimerLocked(room, roomCode, active.SkipId);
@@ -1072,6 +1079,8 @@ public sealed partial class RoomOperations
                 }
                 else
                 {
+                    // 定位恢复集合不能在重播耗尽时降回会接受抢报的普通同步点。
+                    if (active.PositionRendezvousSyncId != null) return;
                     exhausted = true;
                     _logger.LogError(
                         "[CollectiveSkip] 活动跳段 {SkipId} 重播 {N} 次仍未收齐 Applied（等待 {Elapsed:F0}s），清除活动跳段：房间={RoomCode}, 已回报={Applied}/{Required}, 失败={Failed}",
@@ -1139,6 +1148,7 @@ public sealed partial class RoomOperations
             {
                 if (!room.AllowsRouteReport(ctx.ConnectionId)) return;
                 var active = room.ActiveCollectiveSkip;
+                if (active?.PositionRendezvousSyncId != null) return;
                 if (active == null)
                 {
                     _logger.LogInformation("[CollectiveSkip] 收到 Applied 但当前无活动跳段，忽略：房间={RoomCode}, skipId={SkipId}, 连接={ConnId}",

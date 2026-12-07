@@ -117,6 +117,7 @@ public static class GatewayProtocol
         public const string AnomalyMemberStatusChanged = "anomaly.memberStatusChanged";
         public const string AnomalyReportMemberProgress = "anomaly.reportMemberProgress";
         public const string AnomalyRouteSkipped = "anomaly.routeSkipped";
+        public const string AnomalyReportWaitPoint = "anomaly.reportWaitPoint";
         public const string AnomalyWaitPointReached = "anomaly.waitPointReached";
         public const string AnomalyFightingStatusChanged = "anomaly.fightingStatusChanged";
 

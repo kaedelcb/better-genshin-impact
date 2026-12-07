@@ -20,6 +20,7 @@ public class RouteExecutionResult
     /// </summary>
     public bool SkipRouteRequested { get; set; }
     public int? InterruptedFightTargetRoute { get; set; }
+    internal string? PositionRendezvousSyncId { get; set; }
 
     /// <summary>
     /// 本线路已产生当前轮末重跑标记。该标记与 SkipRouteRequested 分离：

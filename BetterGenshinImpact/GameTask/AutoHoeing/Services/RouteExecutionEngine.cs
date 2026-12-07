@@ -312,7 +312,8 @@ public class RouteExecutionEngine
     /// 执行单条路线，并发启动所有子任务
     /// </summary>
     public async Task<RouteExecutionResult> ExecuteRoute(
-        RouteInfo route, CancellationToken ct, int currentJsonRouteIndex = 0, string? rerunSyncIdSuffix = null, CooperativeRouteContext? cooperativeContext = null)
+        RouteInfo route, CancellationToken ct, int currentJsonRouteIndex = 0, string? rerunSyncIdSuffix = null,
+        CooperativeRouteContext? cooperativeContext = null, Func<string?>? resolvePositionRendezvousSyncId = null)
     {
         var result = new RouteExecutionResult();
         var previousCooperativeContext = _coordinator?.ActiveCooperativeContext;
@@ -374,6 +375,7 @@ public class RouteExecutionEngine
                     executor.SkipRevivalFightPointId = -1;   // v3：每条线路入口复位待跳过战斗点
                     executor.PartyConfig = _partyConfig;
                     executor.CurrentJsonRouteIndex = currentJsonRouteIndex;
+                    executor.ResolvePositionRendezvousSyncId = resolvePositionRendezvousSyncId;
                     // 轮末统一重跑：透传同步点 ID 隔离后缀（multiplayer-hoeing-rerun-sync-isolation）。
                     // null（首次执行）时 executor 不追加后缀，syncId 与历史行为逐字节一致。
                     executor.RerunSyncIdSuffix = rerunSyncIdSuffix;
@@ -430,6 +432,7 @@ public class RouteExecutionEngine
                             skipRouteRequested = true;
                             skipRouteReason = executor.SkipRouteReason;
                             result.InterruptedFightTargetRoute = executor.InterruptedFightTargetRoute;
+                            result.PositionRendezvousSyncId = executor.PositionRendezvousSyncId;
                             pathingFullyCompleted = false; // 跳过的路线不算完整完成
                             Logger.LogInformation("[联机] 路线 {Name} 被标记为跳过: {Reason}", route.FileName, skipRouteReason);
                         }

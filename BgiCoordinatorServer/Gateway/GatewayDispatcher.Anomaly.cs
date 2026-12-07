@@ -1,3 +1,5 @@
+using BgiCoordinatorServer.Services;
+
 namespace BgiCoordinatorServer.Gateway;
 
 /// <summary>路由表注册：异常协调/重对齐族（anomaly.* 共 11 条，与旧方法一一对应）。</summary>
@@ -7,10 +9,12 @@ public sealed partial class GatewayDispatcher
     {
         _commands[GatewayProtocol.Names.AnomalyReportWaitPoint] = async (env, ctx) =>
         {
-            await _ops.WaitPointReportAsync(ctx,
-                GetString(env, "routeId"),
-                GetString(env, "syncPointId"),
-                GetInt(env, "worldRound"));
+            var routeId = GetString(env, "routeId");
+            var syncId = GetString(env, "syncPointId");
+            var round = GetInt(env, "worldRound");
+            if (routeId.StartsWith(RoomOperations.PositionRendezvousPrefix, StringComparison.Ordinal))
+                return new { ack = await _ops.RequestPositionRendezvousAsync(ctx, routeId, syncId, round) };
+            await _ops.WaitPointReportAsync(ctx, routeId, syncId, round);
             return new { ack = true };
         };
 

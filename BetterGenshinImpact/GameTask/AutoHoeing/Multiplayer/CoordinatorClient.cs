@@ -2614,10 +2614,31 @@ public partial class CoordinatorClient : IAsyncDisposable
     /// 由调用方（MultiplayerCoordinator.WaitForAllPlayers）终止未确认的联机会话。
     /// 进程内 API 变化，不影响 subscribe-before-action / 匹配逻辑 / SignalR 协议。
     /// </summary>
-    public async Task<bool> WaitForAllPlayersAsync(string syncId, CancellationToken ct, long syncProgress = -1, bool wasFastReported = false)
+    internal static readonly TimeSpan StrictSyncBudget = TimeSpan.FromSeconds(120);
+
+    internal async Task RequestPositionRendezvousAsync(int routeIndex, string syncId, int round, CancellationToken ct)
+    {
+        await WaitForBusinessReadyAsync(ct);
+        if (_gateway == null) return;
+        await _gateway.SendCommandFireAndForgetAsync(GatewayProtocol.Names.AnomalyReportWaitPoint,
+            new { routeId = $"{CollectiveSkipRequest.PositionRendezvousPrefix}{routeIndex}", syncPointId = syncId, worldRound = round }, null, ct);
+    }
+
+    public Task<bool> WaitForAllPlayersAsync(string syncId, CancellationToken ct, long syncProgress = -1, bool wasFastReported = false)
+        => WaitForAllPlayersAsync(syncId, ct, syncProgress, wasFastReported, null, null);
+
+    internal async Task<bool> WaitForAllPlayersAsync(string syncId, CancellationToken ct, long syncProgress,
+        bool wasFastReported, Func<bool>? shouldRedirect, TimeSpan? remainingBudget)
     {
         ct.ThrowIfCancellationRequested();
-        using var linkedCts = CreateRpcBudget(ct, _testStrictWaitBudget ?? TimeSpan.FromSeconds(120));
+        var waitBudget = remainingBudget ?? _testStrictWaitBudget ?? StrictSyncBudget;
+        using var linkedCts = CreateRpcBudget(ct, waitBudget);
+        void CheckRendezvousRedirect()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (shouldRedirect?.Invoke() == true) throw new PositionRendezvousRedirectException();
+        }
+        CheckRendezvousRedirect();
         if (_gateway == null) return false;
 
         // 使用与 SyncBarrier 相同的模式：先订阅事件，再发送动作，本地等待
@@ -2674,7 +2695,9 @@ public partial class CoordinatorClient : IAsyncDisposable
             if (probe == tcs.Task && tcs.Task.IsCompletedSuccessfully)
             {
                 linkedCts.Token.ThrowIfCancellationRequested();
+                CheckRendezvousRedirect();
                 await WaitForBusinessReadyAsync(linkedCts.Token);
+                CheckRendezvousRedirect();
                 if (wasFastReported)
                     _logger.LogInformation("[联机][FastSync] 提前上报后已收到同步点 {SyncId} 的放行通知，本机继续", syncId);
                 else
@@ -2705,6 +2728,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 }
                 // 5 秒到了还没收到 AllArrived → 重试上报
                 linkedCts.Token.ThrowIfCancellationRequested();
+                CheckRendezvousRedirect();
                 await WaitForBusinessReadyAsync(linkedCts.Token);
                 _logger.LogDebug("[联机] 等待中，重试上报到达: {SyncId}", syncId);
                 await SendArrivalAsync();
@@ -2714,9 +2738,11 @@ public partial class CoordinatorClient : IAsyncDisposable
             var arrived = await tcs.Task;
             linkedCts.Token.ThrowIfCancellationRequested();
             await WaitForBusinessReadyAsync(linkedCts.Token);
+            CheckRendezvousRedirect();
             _logger.LogInformation("[联机] 已收到同步点 {SyncId} 的放行通知，本机继续", syncId);
             return arrived;
         }
+        catch (PositionRendezvousRedirectException) { throw; }
         catch (OperationCanceledException)
         {
             if (ct.IsCancellationRequested || _lifetimeCts.IsCancellationRequested)

@@ -2550,6 +2550,9 @@ public partial class AutoHoeingTask : ISoloTask
                 TotalRounds = totalRounds,
                 HostPlayerName = roundHostPlayer.PlayerName,
             };
+            // 初始房间的服务端轮次是 0；切房才调用 ResetForNewWorldRound(round + 1)。
+            if (_multiplayerCoordinator != null)
+                _multiplayerCoordinator.PositionRendezvousRound = round > 0 || switchBeforeFirstRound ? round + 1 : 0;
             if (_hostWorldRoom) await RunHostWorldAsync(accountName, groupTags, amIHost, roundContext);
             else await RunSingleWorldCoreAsync(accountName, groupTags, roundContext);
             if (_expCapStopTriggered && _hostWorldRoom)
@@ -4369,8 +4372,12 @@ public partial class AutoHoeingTask : ISoloTask
             {
                 if (_executionEngine != null)
                 {
-                    var execResult = await _executionEngine.ExecuteRoute(route, _ct, cooperativePlan?.Manifest.OriginalIndex ?? currentRouteIndex,
-                        cooperativeContext: cooperativePlan == null ? null : cooperative!.Session!.CreateContext(cooperativePlan, false));
+                    var executionIndex = cooperativePlan?.Manifest.OriginalIndex ?? currentRouteIndex;
+                    var execResult = await _executionEngine.ExecuteRoute(route, _ct, executionIndex,
+                        cooperativeContext: cooperativePlan == null ? null : cooperative!.Session!.CreateContext(cooperativePlan, false),
+                        resolvePositionRendezvousSyncId: executionIndex == currentRouteIndex && routeIndex == currentRouteIndex
+                            && routeIndex + 1 < groupRoutes.Count
+                            ? () => GetPositionRendezvousSyncId(groupRoutes[routeIndex + 1]) : null);
                     if (cooperative != null)
                     {
                         EnsureCooperativeExecutionAllowed();
@@ -4388,6 +4395,13 @@ public partial class AutoHoeingTask : ISoloTask
                     // 联机模式：检测路线跳过（需求 1）
                     if (execResult.SkipRouteRequested && _multiplayerCoordinator != null && _coordinatorClientRef != null)
                     {
+                        if (execResult.PositionRendezvousSyncId is { } rendezvousSyncId)
+                        {
+                            _logger.LogWarning("[定位恢复] 路线 {Route} 未完整执行，等待原房间集合指令：{SyncId}", route.FileName, rendezvousSyncId);
+                            await _multiplayerCoordinator.RequestPositionRendezvousAsync(currentRouteIndex, rendezvousSyncId, _ct);
+                            skippedCount++;
+                            continue; // 下一条执行实际传送并等待同一个同步点，不给本条写 CD。
+                        }
                         if (execResult.InterruptedFightTargetRoute is int target)
                         {
                             _ct.ThrowIfCancellationRequested();
@@ -6093,6 +6107,23 @@ public partial class AutoHoeingTask : ISoloTask
         {
             _logger.LogError(ex, "[联机] 获取当前世界轮次时发生异常");
             return 1; // 异常时返回默认值
+        }
+    }
+
+    private string? GetPositionRendezvousSyncId(RouteInfo nextRoute)
+    {
+        try
+        {
+            var task = PathingTask.BuildFromFilePath(nextRoute.FullPath);
+            // 只接普通自动同步，手动变体的逻辑 ID 不是文件名，沿用其既有恢复路径。
+            return task != null && !PathingTaskHelper.IsManualMode(task) && task.Positions.FirstOrDefault()?.Type == "teleport"
+                && string.Equals(task.FileName, nextRoute.FileName, StringComparison.Ordinal)
+                ? $"{nextRoute.FileName}_tp_0_0" : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "[定位恢复] 无法确认下一条首个传送点：{Route}", nextRoute.FileName);
+            return null;
         }
     }
 

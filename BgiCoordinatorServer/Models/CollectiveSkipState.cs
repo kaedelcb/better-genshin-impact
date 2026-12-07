@@ -35,6 +35,9 @@ public sealed class CollectiveSkipState
     /// <summary>目标进度（下一条路线起点，编码 路线×1e6 + 段×1e3 + 路点）。</summary>
     public long TargetProgress { get; set; }
 
+    // 定位恢复集合使用传送完成上报，而不是普通跳段 Applied，作为放行依据。
+    internal string? PositionRendezvousSyncId { get; init; }
+
     /// <summary>必须回报 Applied 的连接集合（创建时被判定为落后的在线玩家）。</summary>
     public HashSet<string> RequiredConnectionIds { get; set; } = [];
 

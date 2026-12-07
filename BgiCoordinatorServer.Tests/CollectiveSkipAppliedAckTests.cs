@@ -91,6 +91,71 @@ public class CollectiveSkipAppliedAckTests
         return result;
     }
 
+    private const string PositionTarget = "F050.json_tp_0_0";
+    private const string PositionSource = "position-rendezvous:2";
+
+    private static (GatewayTestHarness Harness, Room Room) PositionRendezvousRoom()
+    {
+        var (h, _, room) = StuckRoom();
+        room.IsStarted = true;
+        room.CurrentWorldRound = 1;
+        room.HostRouteList = ["F041.json", "F042.json", "F046.json", "F050.json"];
+        room.HostRouteListUploaded = true;
+        return (h, room);
+    }
+
+    [Fact]
+    public async Task PositionRendezvous_UsesOneCommand_AndOnlyReleasesAfterStrictArrivals()
+    {
+        var (h, room) = PositionRendezvousRoom();
+        Assert.True(await h.Ops.RequestPositionRendezvousAsync(Ctx("conn-1"), PositionSource, PositionTarget, 1));
+        var active = room.ActiveCollectiveSkip;
+        Assert.NotNull(active);
+        Assert.True(await h.Ops.RequestPositionRendezvousAsync(Ctx("conn-1"), PositionSource, PositionTarget, 1));
+        var command = Assert.Single(GroupEvents(h, "sync.requestSkipToProgress"));
+        Assert.Equal(3_000_000L, PayloadLong(command, "targetProgress"));
+        Assert.Same(active, room.ActiveCollectiveSkip);
+        await h.Ops.ReportCollectiveSkipAppliedAsync(Ctx("conn-3"), PayloadString(command, "skipId"), 3_000_000, true, "");
+        await h.Ops.ReportArrivalWithExpectedCountAsync(Ctx("conn-3"), PositionTarget, 1);
+        await h.Ops.WaitForAllPlayersAsync(Ctx("conn-3"), PositionTarget, -1);
+        await h.Ops.WaitForAllPlayersAsync(Ctx("conn-1"), PositionTarget, 3_000_000);
+        await h.Ops.WaitForAllPlayersAsync(Ctx("conn-2"), PositionTarget, 3_000_000);
+        Assert.DoesNotContain(PositionTarget, room.BroadcastedSyncIds);
+
+        await h.Ops.WaitForAllPlayersAsync(Ctx("conn-3"), PositionTarget, 3_000_000);
+        Assert.Contains(PositionTarget, room.BroadcastedSyncIds);
+        Assert.Null(room.ActiveCollectiveSkip);
+        Assert.Single(GroupEvents(h, "sync.allArrived"));
+    }
+
+    [Fact]
+    public async Task PositionRendezvous_RejectsStaleOrInvalidTarget_AndDoesNotPullBackAnAdvancedPeer()
+    {
+        var (h, room) = PositionRendezvousRoom();
+        Assert.False(await h.Ops.RequestPositionRendezvousAsync(Ctx("conn-1"), PositionSource, PositionTarget, 0));
+        Assert.False(await h.Ops.RequestPositionRendezvousAsync(Ctx("conn-1"), PositionSource, "F046.json_tp_0_0", 1));
+        room.Players.Single(p => p.ConnectionId == "conn-3").CurrentProgress = 3_000_001;
+        Assert.False(await h.Ops.RequestPositionRendezvousAsync(Ctx("conn-1"), PositionSource, PositionTarget, 1));
+        Assert.Empty(GroupEvents(h, "sync.requestSkipToProgress"));
+    }
+
+    [Fact]
+    public async Task PositionRendezvous_NoWeakReleaseAfterRetryBudgetOrRoomStop()
+    {
+        var (h, room) = PositionRendezvousRoom();
+        Assert.True(await h.Ops.RequestPositionRendezvousAsync(Ctx("conn-1"), PositionSource, PositionTarget, 1));
+        room.ActiveCollectiveSkip!.BroadcastCount = 3;
+        await h.Ops.EvaluateCollectiveSkipApplyTimeoutAsync(room, room.Code);
+        await h.Ops.ReportArrivalWithExpectedCountAsync(Ctx("conn-1"), PositionTarget, 1);
+        Assert.DoesNotContain(PositionTarget, room.BroadcastedSyncIds);
+        await h.Ops.ReportCoordinatedAbortAsync(Ctx("conn-1"), "manual-stop", "uid-1");
+        foreach (var conn in new[] { "conn-1", "conn-2", "conn-3" })
+            await h.Ops.WaitForAllPlayersAsync(Ctx(conn), PositionTarget, 3_000_000);
+        Assert.DoesNotContain(PositionTarget, room.BroadcastedSyncIds);
+        Assert.False(await h.Ops.RequestPositionRendezvousAsync(Ctx("conn-1"), PositionSource, PositionTarget, 1));
+        Assert.Single(GroupEvents(h, "sync.requestSkipToProgress"));
+    }
+
     private static string PayloadString(GatewayEnvelope env, string key)
         => env.Payload?[key]?.GetValue<string>() ?? "";
 

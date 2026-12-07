@@ -642,10 +642,15 @@ public partial class PathExecutor
 
         if (request.TargetProgress >= 0 && currentProgress >= request.TargetProgress)
         {
-            await coordinator.ReportCollectiveSkipAppliedAsync(true, currentProgress, "already-at-target");
+            if (!request.IsPositionRendezvous)
+                await coordinator.ReportCollectiveSkipAppliedAsync(true, currentProgress, "already-at-target");
             token.ThrowIfCancellationRequested();
             return;
         }
+
+        // 定位恢复由服务端指定整条目标路线；不逐段跳、也不先绕去神像。
+        if (request.IsPositionRendezvous)
+            throw new CollectiveSkipRetryException("[联机] 定位恢复，前往原房间集合路线", request.TargetProgress, request.SkipId);
 
         // 已中断的旧战斗不再绕去神像；目标路线自行传送，到达后才确认。
         // 真实复苏仍由战后优先级更高的 RecoverFightRevivalAsync 处理。
@@ -1221,7 +1226,7 @@ public partial class PathExecutor
                                     {
                                         var progress = ComputeProgress(CurWaypoints.Item1, CurWaypoint.Item1);
                                         Logger.LogInformation("[联机] 传送完成，检测到服务端指令的统一等待点 {SyncId}，强制等待", pendingPoint.SyncPointId);
-                                        _ = await MultiplayerCoordinator.WaitForAllPlayers(pendingPoint.SyncPointId, ct, progress);
+                                        _ = await WaitForPathSyncAsync(MultiplayerCoordinator, pendingPoint.SyncPointId, progress, ct);
                                         Logger.LogInformation("[联机] 服务端指令等待点同步完成，继续前进，syncId={SyncId}", pendingPoint.SyncPointId);
                                         MultiplayerCoordinator.ClearPendingWaitPoint();
                                     }
@@ -1240,7 +1245,7 @@ public partial class PathExecutor
                                         if (isAbnormalWaitingPoint)
                                         {
                                             Logger.LogInformation("[联机] 传送完成，进入异常等待点 {SyncId}，强制等待，进度={P}", tpSyncId, tpProgress);
-                                            _ = await MultiplayerCoordinator.WaitForAllPlayers(tpSyncId, ct, tpProgress);
+                                            _ = await WaitForPathSyncAsync(MultiplayerCoordinator, tpSyncId, tpProgress, ct);
                                             Logger.LogInformation("[联机] 异常等待点同步完成，继续前进，syncId={SyncId}", tpSyncId);
                                         }
                                         // 正常同步点：统一等待（传送必等待默认启用）
@@ -1288,7 +1293,7 @@ public partial class PathExecutor
                                              }
                                              else
                                              {
-                                                 waitCompleted = await MultiplayerCoordinator.WaitForAllPlayers(tpSyncId, ct, tpProgress);
+                                                 waitCompleted = await WaitForPathSyncAsync(MultiplayerCoordinator, tpSyncId, tpProgress, ct);
                                              }
                                             if (waitCompleted)
                                             {
@@ -1409,7 +1414,7 @@ public partial class PathExecutor
                                 if (CooperativeContext?.IsReplay == true)
                                     await CooperativeContext.WaitAsync(__fastSyncId, ct);
                                 else
-                                    _ = await MultiplayerCoordinator.WaitForAllPlayers(__fastSyncId, ct, progress);
+                                    _ = await WaitForPathSyncAsync(MultiplayerCoordinator, __fastSyncId, progress, ct);
                                 Logger.LogInformation("[联机] 集合完成，继续前进，syncId={SyncId}", __fastSyncId);
                             }
 
@@ -1977,7 +1982,7 @@ public partial class PathExecutor
                     await CheckMultiplayerBoundaryAsync();
                     if (!TaskContext.Instance().Config.TpConfig.UseOfficialTeleport
                         && NetworkRecoveryVersion != networkRecoveryVersion
-                        && retryException.GetType() == typeof(RetryException)
+                        && (retryException.GetType() == typeof(RetryException) || retryException is TrustedPositionRecoveryException)
                         && !_cooperativeRecoveryPending)
                     {
                         ct.ThrowIfCancellationRequested();
@@ -2029,14 +2034,15 @@ public partial class PathExecutor
                         }
 
                         ct.ThrowIfCancellationRequested();
-                        if (collectiveSkip.InterruptedFightHandoff)
+                        bool positionRendezvous = collectiveSkip.SkipId.StartsWith(CollectiveSkipRequest.PositionRendezvousPrefix, StringComparison.Ordinal);
+                        if (collectiveSkip.InterruptedFightHandoff || positionRendezvous)
                         {
                             // 目标是服务端给出的路线起点，可能不在下一条。交给拥有路线表的外层选择，
                             // 不把旧路线写成完成，也不在选中/传送前回报已到达。
                             SkipRouteRequested = true;
                             InterruptedFightTargetRoute = checked((int)(collectiveSkip.TargetProgress / 1_000_000));
-                            SkipRouteReason = "集体跳段：中断旧战斗，前往目标路线";
-                            Logger.LogWarning("[联机][集体跳段] 中断战斗，转交目标路线：skipId={Id}, target={Target}", collectiveSkip.SkipId, collectiveSkip.TargetProgress);
+                            SkipRouteReason = positionRendezvous ? "定位恢复：前往原房间集合路线" : "集体跳段：中断旧战斗，前往目标路线";
+                            Logger.LogWarning("[联机][集体跳段] {Reason}：skipId={Id}, target={Target}", SkipRouteReason, collectiveSkip.SkipId, collectiveSkip.TargetProgress);
                             break;
                         }
 
@@ -2202,6 +2208,17 @@ public partial class PathExecutor
                     // 联机模式：同步点后异常 → 上报 Reviving + 目标进度 → 不重试 → 跳到下一段线路
                     if (_syncPointReached && MultiplayerCoordinator != null)
                     {
+                        if (retryException is TrustedPositionRecoveryException && nextSegmentIdx == waypointsList.Count
+                            && CooperativeContext?.IsReplay != true && MultiplayerCoordinator.CanRequestPositionRendezvous(CurrentJsonRouteIndex)
+                            && ResolvePositionRendezvousSyncId?.Invoke() is { } rendezvousSyncId)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            if (CooperativeContext != null) await CooperativeContext.ReportBypassAsync(CurWaypoints.Item1, true, ct);
+                            PositionRendezvousSyncId = rendezvousSyncId;
+                            SkipRouteRequested = true;
+                            SkipRouteReason = "最后一段定位恢复失败，等待服务端组织下一条集合";
+                            break;
+                        }
                         Logger.LogWarning("[联机] 同步点后异常：上报 Reviving，目标进度={Target}，跳到下一段，原因: {Msg}",
                             targetProgress, retryException.Message);
                         try

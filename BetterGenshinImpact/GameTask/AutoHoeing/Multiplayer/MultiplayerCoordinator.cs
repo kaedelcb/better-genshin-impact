@@ -19,7 +19,7 @@ namespace BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer;
 /// 整合了路线同步、异常状态管理、等待点状态跟踪等功能，
 /// 替代了之前分散在多个文件中的协调机制。
 /// </summary>
-public class MultiplayerCoordinator : IAsyncDisposable
+public partial class MultiplayerCoordinator : IAsyncDisposable
 {
     private readonly ILogger<MultiplayerCoordinator> _logger = App.GetLogger<MultiplayerCoordinator>();
     private readonly CoordinatorClient _client;
@@ -254,6 +254,7 @@ public class MultiplayerCoordinator : IAsyncDisposable
     private void OnCollectiveSkipRequested(CollectiveSkipRequest request)
     {
         if (request == null) return;
+        if (request.IsPositionRendezvous && !CanAcceptPositionRendezvous(request)) return;
 
         // 锚点模式激活 → 旧集体跳段完全让位：不登记、不置信号位、不唤醒等待。
         // 理由：两者都会移动成员（旧机制跳段 + 锚点 Pull 跳路线），同时生效正是"走散"的成因；
@@ -281,6 +282,9 @@ public class MultiplayerCoordinator : IAsyncDisposable
             else
             {
                 _pendingCollectiveSkip = request;
+                _remoteSkipTargetProgress = request.TargetProgress;
+                RemoteSkipGate.TargetProgress = request.TargetProgress;
+                Interlocked.Exchange(ref _remoteSkipRequested, 1);
                 accepted = true;
             }
         }
@@ -293,10 +297,6 @@ public class MultiplayerCoordinator : IAsyncDisposable
             return;
         }
 
-        _remoteSkipTargetProgress = request.TargetProgress;
-        RemoteSkipGate.TargetProgress = request.TargetProgress;
-        // Interlocked.Exchange 保证写入对所有线程立即可见
-        Interlocked.Exchange(ref _remoteSkipRequested, 1);
         _logger.LogWarning("[联机] 已收到全队跳段指令 {SkipId}，将在下一个可跳段的位置处理，目标进度 {Target}",
             request.SkipId, request.TargetProgress);
 
@@ -348,15 +348,13 @@ public class MultiplayerCoordinator : IAsyncDisposable
     /// </summary>
     public bool TryConsumeCollectiveSkip(out CollectiveSkipRequest? request)
     {
-        var prev = Interlocked.Exchange(ref _remoteSkipRequested, 0);
-        if (prev != 1)
-        {
-            request = null;
-            return false;
-        }
-
         lock (_collectiveSkipLock)
         {
+            if (Interlocked.Exchange(ref _remoteSkipRequested, 0) != 1)
+            {
+                request = null;
+                return false;
+            }
             // 待消费请求优先；缺失时（理论上不会）用缓存的 targetProgress 兜底，保证不会空手放行
             request = _pendingCollectiveSkip ?? new CollectiveSkipRequest
             {
@@ -367,9 +365,8 @@ public class MultiplayerCoordinator : IAsyncDisposable
             _activeCollectiveSkip = request;
             _awaitFightSkipBoundary = false;
             if (request.HasSkipId) _handledCollectiveSkipIds.TryAdd(request.SkipId, 0);
+            _remoteSkipTargetProgress = -1;
         }
-
-        _remoteSkipTargetProgress = -1;
         return true;
     }
 
@@ -634,6 +631,8 @@ public class MultiplayerCoordinator : IAsyncDisposable
         _consecutiveSyncTimeoutCount = 0;
         _consecutiveSkipCount = 0;
         _skipNextSyncPoint = false;
+        _positionRendezvousWait = null;
+        PositionRendezvousRound = -1;
         IsExitTriggered = false;
         Interlocked.Exchange(ref _stopRequested, 0);
         _stopNotification = null;
@@ -786,9 +785,12 @@ public class MultiplayerCoordinator : IAsyncDisposable
         ct.ThrowIfCancellationRequested();
         try
         {
+            var remaining = GetPositionRendezvousRemaining(syncId);
+            if (remaining == TimeSpan.Zero) throw new TimeoutException("定位恢复集合已用完同步预算");
             bool confirmed = await _client.WaitForAllPlayersAsync(syncId, ct, syncProgress,
-                _fastReportedSyncIds.ContainsKey(syncId));
+                _fastReportedSyncIds.ContainsKey(syncId), () => HasPositionRendezvousAhead(syncProgress), remaining);
             ct.ThrowIfCancellationRequested();
+            if (confirmed) CompletePositionRendezvous(syncId, syncProgress);
             if (IsExitTriggered)
             {
                 try { StopCts?.Cancel(); } catch (ObjectDisposedException) { }
@@ -798,6 +800,7 @@ public class MultiplayerCoordinator : IAsyncDisposable
                 throw new MultiplayerSessionFailedException($"同步点未确认放行: {syncId}");
             return true;
         }
+        catch (PositionRendezvousRedirectException) { throw; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {

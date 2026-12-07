@@ -189,6 +189,26 @@ public sealed class CollectiveSkipExecutionTests : IDisposable
     }
 
     [Fact]
+    public async Task PositionRendezvous_IgnoresOldRound_AndHandsOffWithoutStatueOrEarlyReceipt()
+    {
+        Assert.True(await _client.JoinRoomAsync(FightRoom, "member"));
+        await using var coordinator = new MultiplayerCoordinator(_client, new SyncPointResolver(), new AutoHoeingConfig())
+        {
+            ExecutableRouteCount = 84,
+            PositionRendezvousRound = 2,
+        };
+        RequestSkip("position-rendezvous:1:old", room: FightRoom);
+        Assert.False(coordinator.TryConsumeCollectiveSkip(out _));
+
+        RequestSkip("position-rendezvous:2:new", room: FightRoom);
+        var skip = await Assert.ThrowsAsync<PathExecutor.CollectiveSkipRetryException>(() =>
+            PathExecutor.HandleCollectiveSkipAsync(coordinator, false, 44_000_000,
+                _ => throw new InvalidOperationException("定位恢复不应先回神像"), CancellationToken.None));
+        Assert.Equal(TargetProgress, skip.TargetProgress);
+        Assert.Empty(_appliedReports);
+    }
+
+    [Fact]
     public async Task LateFighterLeavesOldFight_AndOnlyAcknowledgesAtTargetBoundary()
     {
         using var route = new CancellationTokenSource();

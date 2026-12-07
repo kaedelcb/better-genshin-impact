@@ -52,6 +52,33 @@ public class MultiplayerCoordinatorWaitForAllPlayersTest : IDisposable
         _client.DisposeAsync().AsTask().Wait();
     }
 
+    [Fact]
+    public async Task PositionRendezvous_LeavesOldStrictWaitWithoutReportingAnotherArrival()
+    {
+        _client._testWaitRetryIntervalMs = 1;
+        bool moveToRendezvous = false;
+        _gateway._testSendOverride = (_, env, _) =>
+        {
+            _sentEnvelopes.Add(env);
+            moveToRendezvous = true;
+            return Task.CompletedTask;
+        };
+
+        await Assert.ThrowsAsync<PositionRendezvousRedirectException>(() => _client.WaitForAllPlayersAsync(
+            SyncId, CancellationToken.None, 2_000_000, false, () => moveToRendezvous, TimeSpan.FromSeconds(2)));
+        Assert.Single(_sentEnvelopes);
+    }
+
+    [Fact]
+    public async Task PositionRendezvous_ManualStopWinsOverRedirect()
+    {
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _client.WaitForAllPlayersAsync(
+            SyncId, stop.Token, 2_000_000, false, () => true, TimeSpan.FromSeconds(2)));
+        Assert.Empty(_sentEnvelopes);
+    }
+
     private MultiplayerCoordinator CreateCoordinator()
     {
         var resolver = new SyncPointResolver();
