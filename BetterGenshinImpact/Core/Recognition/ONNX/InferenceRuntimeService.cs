@@ -228,14 +228,14 @@ public sealed class InferenceRuntimeService(
                              $"失败环节：{stage}\r\n失败原因：{userReason}\r\n\r\n" +
                              "软件仍可正常使用。你可以继续使用 CPU，或在首页的“硬件加速设置”中选择其他设备后重试。";
             var cpu = ResolvedInferenceRuntime.Cpu(Config.Cpu.CpuThreads, Config.PaddleOcrCpu.ToOptions(),
-                loader.RuntimeDirectory);
+                loader.RuntimeDirectory, Config.CpuLowUsageOptimization);
             Volatile.Write(ref _published, new(cpu, true));
         }
         if (IsMainInstance) configService.Save();
     }
 
     public void Apply(InferenceDeviceType engine, InferenceEngineSettings settings, bool cpuOcr, int cpuThreads,
-        PaddleOcrCpuOptions? paddleOcrCpu = null)
+        PaddleOcrCpuOptions? paddleOcrCpu = null, bool? cpuLowUsageOptimization = null)
     {
         if (!Enum.IsDefined(engine) || string.IsNullOrWhiteSpace(settings.DeviceId) || cpuThreads < 0 || cpuThreads > Environment.ProcessorCount)
             throw new ArgumentException("推理设置不符合预期。");
@@ -252,6 +252,7 @@ public sealed class InferenceRuntimeService(
             config.Cpu.CpuThreads = cpuThreads;
             if (paddleOcrCpu != null) config.PaddleOcrCpu = PaddleOcrCpuConfig.FromOptions(paddleOcrCpu);
             config.CpuOcr = cpuOcr;
+            if (cpuLowUsageOptimization.HasValue) config.CpuLowUsageOptimization = cpuLowUsageOptimization.Value;
             config.InferenceDevice = engine;
             config.FormatVersion = 1;
             config.ValidationState = InferenceValidationState.PendingRestart;

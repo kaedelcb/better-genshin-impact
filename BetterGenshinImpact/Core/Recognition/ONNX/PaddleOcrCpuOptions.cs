@@ -20,7 +20,7 @@ public sealed record PaddleOcrCpuOptions
     public int RecognitionThreads { get; init; } = Math.Min(2, Environment.ProcessorCount);
     public int InterOpThreads { get; init; } = 1;
     public bool ParallelExecution { get; init; }
-    public bool AllowSpinning { get; init; }
+    public bool AllowSpinning { get; init; } = true;
 
     public bool IsValid => Enum.IsDefined(Mode)
         && DetectionThreads >= 0 && DetectionThreads <= Environment.ProcessorCount
@@ -35,34 +35,40 @@ public sealed record PaddleOcrCpuOptions
         InterOpThreads = Math.Clamp(InterOpThreads, 0, Environment.ProcessorCount)
     };
 
-    public PaddleOcrCpuThreadOptions? Resolve(bool detection, int? processorCount = null)
+    public PaddleOcrCpuThreadOptions? Resolve(bool detection, int? processorCount = null, bool lowUsageOptimization = false)
     {
         var count = Math.Max(1, processorCount ?? Environment.ProcessorCount);
         var intraOp = Mode switch
         {
-            // 高核数机器下限制 Det/Rec 线程上限为 2~4，避免多线程抢占和自旋消耗。
-            PaddleOcrCpuMode.GameplayPriority => Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count)),
+            // 开启低占用优化后，Det/Rec 在 GameplayPriority 下均收敛到 2~4 线程并关闭自旋；否则保持原版逻辑。
+            PaddleOcrCpuMode.GameplayPriority when lowUsageOptimization =>
+                Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count)),
+            PaddleOcrCpuMode.GameplayPriority => detection
+                ? Math.Clamp(count / 2, Math.Min(2, count), count)
+                : Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count)),
             PaddleOcrCpuMode.Custom => Math.Clamp(detection ? DetectionThreads : RecognitionThreads, 0, count),
             _ => -1
         };
         if (intraOp < 0) return null;
         var parallel = Mode == PaddleOcrCpuMode.Custom && ParallelExecution;
-        return new(intraOp, parallel ? Math.Clamp(InterOpThreads, 0, count) : 1, parallel, AllowSpinning);
+        var allowSpinning = Mode == PaddleOcrCpuMode.GameplayPriority && lowUsageOptimization ? false : AllowSpinning;
+        return new(intraOp, parallel ? Math.Clamp(InterOpThreads, 0, count) : 1, parallel, allowSpinning);
     }
 
-    public string Describe(int inheritedThreads)
+    public string Describe(int inheritedThreads, bool lowUsageOptimization = false)
     {
         static string Threads(int count) => count == 0 ? "自动（ORT 默认）" : count.ToString();
         if (Mode == PaddleOcrCpuMode.RuntimeAuto) return "OCR 使用 ONNX Runtime 自动调度";
-        var det = Resolve(true);
-        var rec = Resolve(false);
+        var det = Resolve(true, lowUsageOptimization: lowUsageOptimization);
+        var rec = Resolve(false, lowUsageOptimization: lowUsageOptimization);
         if (det == null || rec == null)
         {
-            var count = Math.Max(1, Environment.ProcessorCount);
-            var effective = inheritedThreads > 0
-                ? inheritedThreads.ToString()
-                : $"自动（{Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count))} 线程，关闭自旋）";
-            return $"OCR 跟随全局线程设置：{effective}";
+            if (lowUsageOptimization && inheritedThreads <= 0)
+            {
+                var count = Math.Max(1, Environment.ProcessorCount);
+                return $"OCR 跟随全局线程设置：自动（{Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count))} 线程，关闭自旋）";
+            }
+            return $"OCR 跟随全局线程设置：{Threads(inheritedThreads)}";
         }
         var mode = Mode == PaddleOcrCpuMode.GameplayPriority ? "游戏流畅优先" : "自定义设置";
         return $"OCR {mode} · 文本检测 {Threads(det.IntraOpThreads)} / 文字识别 {Threads(rec.IntraOpThreads)} · "
