@@ -18,7 +18,9 @@ python -X utf8 tools/coordinator-deploy/deploy.py --check
 
 ## 定时自动更新
 
-发布工作台中打开「服务器部署 → 定时部署」，选择本地分支和执行时间。可以在同一窗口查看计划状态、关闭计划或打开最近日志。
+发布工作台中打开「服务器部署 → 定时部署」，选择本地分支和执行时间。主界面会直接显示当前计划。可以在设置窗口查看状态、关闭计划、打开最近日志或查看历史。计划任务运行 `%LOCALAPPDATA%\BetterGI\CoordinatorDeploy\tool` 下的稳定副本，工作台更新后仍可执行；再次保存计划会刷新这份副本。
+
+每次定时运行都会在 `%LOCALAPPDATA%\BetterGI\CoordinatorDeploy\runs\` 下保留一份带时间的日志，并把结果（已部署、跳过、推迟、失败）追加到 `history.jsonl`。最近一次运行仍写入 `last-scheduled-run.log`。工作台最小化后会缩到托盘，双击托盘图标恢复。
 
 也可以在仓库根目录运行以下命令，按 Windows 本机时区注册每日定时任务。示例使用本机时间 `04:30` 和本地分支 `main-OldTeaBag-B192`，按需替换。任务由当前 Windows 账户执行，届时电脑需处于唤醒状态且该账户已登录，发布工作台可以关闭。
 
