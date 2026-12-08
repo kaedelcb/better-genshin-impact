@@ -231,11 +231,42 @@ public sealed class BgiOnnxSessionFactory
     {
         var isPaddleOcr = model.Name.StartsWith("PpOcrDet", StringComparison.Ordinal)
                           || model.Name.StartsWith("PpOcrRec", StringComparison.Ordinal);
-        // “ONNX Runtime 自动调度”需要跳过通用 CPU 线程数；新建 SessionOptions 的 0 即 ORT 原生默认值。
+
+        if (cpuOnly && !isPaddleOcr)
+        {
+            sessionOptions.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
+            sessionOptions.InterOpNumThreads = 1;
+            sessionOptions.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+            sessionOptions.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
+
+            sessionOptions.IntraOpNumThreads = IsLightweightSingleThreadModel(model)
+                ? 1
+                : ResolveDefaultCpuThreads();
+            return;
+        }
+
+        // “ONNX Runtime 自动调度”需要跳过通用 CPU 线程数；其余纯 CPU 模式收敛默认上限并禁用自旋。
         if (!cpuOnly || !isPaddleOcr || Runtime.PaddleOcrCpu.Mode != PaddleOcrCpuMode.RuntimeAuto)
-            sessionOptions.IntraOpNumThreads = Runtime.CpuThreads;
+        {
+            sessionOptions.IntraOpNumThreads = ResolveDefaultCpuThreads();
+            if (cpuOnly && Runtime.PaddleOcrCpu.Mode == PaddleOcrCpuMode.FollowGlobal)
+            {
+                sessionOptions.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
+                sessionOptions.InterOpNumThreads = 1;
+                sessionOptions.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+                sessionOptions.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
+            }
+        }
         ConfigurePaddleOcrCpu(sessionOptions, model, cpuOnly);
     }
+
+    private int ResolveDefaultCpuThreads() =>
+        Runtime.CpuThreads > 0
+            ? Runtime.CpuThreads
+            : Math.Clamp(Environment.ProcessorCount / 4, 2, 4);
+
+    private static bool IsLightweightSingleThreadModel(BgiOnnxModel model) =>
+        model.Name is "BgiAvatarSide" or "BgiQClassify" or "BgiEClassify" or "YapModelTraining";
 
     /// <summary>只覆盖 PPOCR 纯 CPU 会话；GPU 会话的 CPU 兜底与其他模型仍使用全局设置。</summary>
     internal void ConfigurePaddleOcrCpu(SessionOptions sessionOptions, BgiOnnxModel model, bool cpuOnly)

@@ -20,7 +20,7 @@ public sealed record PaddleOcrCpuOptions
     public int RecognitionThreads { get; init; } = Math.Min(2, Environment.ProcessorCount);
     public int InterOpThreads { get; init; } = 1;
     public bool ParallelExecution { get; init; }
-    public bool AllowSpinning { get; init; } = true;
+    public bool AllowSpinning { get; init; }
 
     public bool IsValid => Enum.IsDefined(Mode)
         && DetectionThreads >= 0 && DetectionThreads <= Environment.ProcessorCount
@@ -40,9 +40,9 @@ public sealed record PaddleOcrCpuOptions
         var count = Math.Max(1, processorCount ?? Environment.ProcessorCount);
         var intraOp = Mode switch
         {
-            // PR #3722：Det 用一半线程，Rec 用四分之一并限制在 2~4。
-            // 小于两个可用逻辑处理器时，不能为了满足下限而超额创建线程。
-            PaddleOcrCpuMode.GameplayPriority => detection ? Math.Clamp(count / 2, Math.Min(2, count), count)
+            // 高核数机器下限制 Det/Rec 线程上限为 2~4，避免多线程抢占和自旋消耗。
+            PaddleOcrCpuMode.GameplayPriority => detection
+                ? Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count))
                 : Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count)),
             PaddleOcrCpuMode.Custom => Math.Clamp(detection ? DetectionThreads : RecognitionThreads, 0, count),
             _ => -1

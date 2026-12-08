@@ -38,4 +38,55 @@ public sealed class PaddleOcrCpuOptionsTests
             Assert.Equal(mode, options.ExecutionMode);
         }
     }
+
+    [Fact]
+    public void GameplayPriority_CapsDetAndRecThreadsAndDisablesSpinningByDefault()
+    {
+        var defaults = new PaddleOcrCpuOptions();
+        var configDefaults = new PaddleOcrCpuConfig();
+        Assert.False(defaults.AllowSpinning);
+        Assert.False(configDefaults.AllowSpinning);
+
+        var det = defaults.Resolve(true, 32);
+        var rec = defaults.Resolve(false, 32);
+        Assert.NotNull(det);
+        Assert.NotNull(rec);
+        Assert.Equal(4, det.IntraOpThreads);
+        Assert.Equal(4, rec.IntraOpThreads);
+        Assert.Equal(1, det.InterOpThreads);
+        Assert.False(det.AllowSpinning);
+    }
+
+    [Fact]
+    public void ConfigureCpuSessionOptions_RestrictsLightweightModelsAndDefaultZeroThreads()
+    {
+        var factory = new BgiOnnxSessionFactory(NullLogger<BgiOnnxFactory>.Instance,
+            ResolvedInferenceRuntime.Cpu(0, new PaddleOcrCpuOptions { Mode = PaddleOcrCpuMode.FollowGlobal }));
+
+        foreach (var model in new[]
+                 {
+                     BgiOnnxModel.BgiAvatarSide,
+                     BgiOnnxModel.BgiQClassify,
+                     BgiOnnxModel.BgiEClassify,
+                     BgiOnnxModel.YapModelTraining
+                 })
+        {
+            using var options = new SessionOptions();
+            factory.ConfigureCpuSessionOptions(options, model, true);
+            Assert.Equal(1, options.IntraOpNumThreads);
+            Assert.Equal(1, options.InterOpNumThreads);
+            Assert.Equal(ExecutionMode.ORT_SEQUENTIAL, options.ExecutionMode);
+        }
+
+        var expectedDefaultCap = Math.Clamp(Environment.ProcessorCount / 4, 2, 4);
+        using var worldOptions = new SessionOptions();
+        factory.ConfigureCpuSessionOptions(worldOptions, BgiOnnxModel.BgiWorld, true);
+        Assert.Equal(expectedDefaultCap, worldOptions.IntraOpNumThreads);
+        Assert.Equal(1, worldOptions.InterOpNumThreads);
+
+        using var ocrDetOptions = new SessionOptions();
+        factory.ConfigureCpuSessionOptions(ocrDetOptions, BgiOnnxModel.PaddleOcrDetV5, true);
+        Assert.Equal(expectedDefaultCap, ocrDetOptions.IntraOpNumThreads);
+        Assert.Equal(1, ocrDetOptions.InterOpNumThreads);
+    }
 }
