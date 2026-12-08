@@ -109,6 +109,8 @@ public partial class CommandExecutor
     private readonly SemaphoreSlim _taskStartEnsureGate = new(1, 1);
     internal Func<bool?>? TaskStartBgiPresenceProbeOverride { get; set; }
     internal Func<bool>? TaskStartBgiLaunchOverride { get; set; }
+    /// <summary>[夹具接缝] BGI 未运行时助手本地关闭游戏的动作覆盖；生产为 null，结束本会话游戏进程。</summary>
+    internal Func<CommandResult>? LocalGameCloseOverride { get; set; }
     internal TimeSpan? TaskStartReadyTimeoutForTest { get; set; }
 
     /// <summary>[夹具接缝] 仅供票据/纪元回归测试预置旧状态，不参与生产调用。</summary>
@@ -1899,6 +1901,73 @@ public partial class CommandExecutor
         }
     }
 
+    /// <summary>本会话 BGI 进程是否存在：true/false；枚举不完整返回 null（按 BGI 可能在运行处理）。</summary>
+    private bool? ProbeCurrentSessionBgiPresence()
+    {
+        if (TaskStartBgiPresenceProbeOverride is { } probe) return probe();
+        if (!BgiProcessMonitor.TryGetCurrentSessionBgiProcessesStrict(out var processes, out _)) return null;
+        try { return processes.Length > 0; }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
+
+    /// <summary>
+    /// BGI 不在运行时由助手关闭游戏：与 BGI 的 SystemControl.CloseGameProcesses 同口径，
+    /// 仅当前 Windows 会话；先请求关闭主窗口，5 秒未退出再结束进程。
+    /// </summary>
+    private CommandResult CloseLocalGameProcesses()
+    {
+        var session = Process.GetCurrentProcess().SessionId;
+        var targets = new List<Process>();
+        try
+        {
+            foreach (var name in LocalGameProcessNames)
+            {
+                foreach (var p in Process.GetProcessesByName(name))
+                {
+                    try
+                    {
+                        if (p.SessionId == session) { targets.Add(p); continue; }
+                    }
+                    catch (InvalidOperationException) { }
+                    p.Dispose();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            foreach (var p in targets) p.Dispose();
+            return new CommandResult { Status = "failed", Message = $"关闭游戏失败：枚举游戏进程出错 {ex.Message}" };
+        }
+        if (targets.Count == 0)
+            return new CommandResult { Status = "success", Message = "游戏未在运行，无需关闭" };
+
+        var failed = 0;
+        foreach (var p in targets)
+        {
+            try
+            {
+                p.CloseMainWindow();
+                if (!p.WaitForExit(5000))
+                {
+                    p.Kill();
+                    p.WaitForExit(5000);
+                }
+            }
+            catch (InvalidOperationException) { } // 进程已退出
+            catch (Exception ex)
+            {
+                failed++;
+                Log($"[任务策略] 结束游戏进程（PID {p.Id}）失败：{ex.Message}");
+            }
+            finally { p.Dispose(); }
+        }
+        return failed == 0
+            ? new CommandResult { Status = "success", Message = "已关闭游戏（BGI 未运行，由助手直接关闭）" }
+            : new CommandResult { Status = "failed", Message = $"关闭游戏失败：{failed}/{targets.Count} 个游戏进程未能结束" };
+    }
+
+    private static readonly string[] LocalGameProcessNames = ["YuanShen", "GenshinImpact"];
+
     /// <summary>设置任务启用状态：IPC 发 config.set_task_enabled</summary>
     private async Task<CommandResult> SetTaskEnabledAsync(string groupName, string configName, int taskIndex, string? taskId, bool enabled)
     {
@@ -3175,6 +3244,12 @@ public partial class CommandExecutor
     /// </summary>
     private async Task<CommandResult> CloseGameWithKeyPolicyAsync()
     {
+        // BGI 已确认不在本会话运行：没有任务可中断，由助手直接关闭本会话游戏（不再依赖 BGI 代关）。
+        if (ProbeCurrentSessionBgiPresence() == false)
+        {
+            Log("[任务策略] 本会话 BGI 未运行，关闭游戏键由助手直接关闭本会话游戏");
+            return LocalGameCloseOverride?.Invoke() ?? CloseLocalGameProcesses();
+        }
         var status = await QueryTaskStatusAsync();
         if (status is null)
             return new CommandResult { Status = "failed", ErrorCode = "status_unknown", Message = "BGI 任务状态未确认，关闭游戏未执行" };

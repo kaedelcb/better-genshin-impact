@@ -240,4 +240,42 @@ public sealed class CommandExecutorColdStartTests : IAsyncLifetime
         Assert.Equal(1, starts);
         Assert.Equal(2, _bgi.CountOf("task.start"));
     }
+
+    [Fact]
+    public async Task CloseGame_BgiNotRunning_AssistantClosesGameWithoutIpc()
+    {
+        using var monitor = new BgiProcessMonitor("unused");
+        var localCloses = 0;
+        var executor = new CommandExecutor(monitor, "unused")
+        {
+            TaskStartBgiPresenceProbeOverride = () => false,
+            TaskStatusQueryOverride = _ => throw new Xunit.Sdk.XunitException("BGI 未运行时不得查询任务状态"),
+            LocalGameCloseOverride = () => { localCloses++; return new CommandResult { Status = "success" }; },
+        };
+
+        var result = await executor.ExecuteAsync(new RemoteCommand { Cmd = "close_game" });
+
+        Assert.Equal("success", result.Status);
+        Assert.Equal(1, localCloses);
+        Assert.Empty(_bgi.Received);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(null)]
+    public async Task CloseGame_BgiRunningOrUnknown_KeepsBgiPathAndDoesNotCloseLocally(bool? present)
+    {
+        using var monitor = new BgiProcessMonitor("unused");
+        _bgi.Start();
+        var executor = new CommandExecutor(monitor, "unused")
+        {
+            TaskStartBgiPresenceProbeOverride = () => present,
+            LocalGameCloseOverride = () => throw new Xunit.Sdk.XunitException("BGI 在运行或未确认时不得由助手直接关闭游戏"),
+        };
+
+        var result = await executor.ExecuteAsync(new RemoteCommand { Cmd = "close_game" }).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal("success", result.Status);
+        Assert.Equal(1, _bgi.CountOf("action.close_game"));
+    }
 }
