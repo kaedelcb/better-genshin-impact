@@ -447,7 +447,9 @@ public partial class MainViewModel
 
     // A confirmed registration belongs to the current online intent, not to a disposable
     // IPC/control connection. Replays can wait for fresh observations without aborting peers.
-    private async Task<(BgiEpoch? Epoch, long? StopVersion, bool Pending)> CheckRoomOnlineContinuationAsync(
+    // 人工与任务完成优先：只有用户已停止/取消/离开该房间才拒绝；仅是原登记核对不上时返回 Fresh，
+    // 由调用方记 LOG 后按当前 BGI 重新准备（与手动开锄相同），不沿用原进程身份和停止版本。
+    private async Task<(BgiEpoch? Epoch, long? StopVersion, bool Pending, bool Fresh)> CheckRoomOnlineContinuationAsync(
         int generation, OnlineIntentLifecycle.RoomChainOrigin origin)
     {
         var log = _roomOnlineLogs.GetValue(origin, static _ => new());
@@ -459,68 +461,76 @@ public partial class MainViewModel
             static string ProcessLabel(BgiEpoch? process) => process is null ? "未核验" : $"PID={process.ProcessId} / 启动标记={process.StartTicksUtc}";
             AddLog($"[切房上线] {fact}{detail}（请求ID={log.RequestId ?? "未提供"}，上线代次={generation}，原 BGI {ProcessLabel(origin.Epoch)}，本次握手的 BGI {ProcessLabel(observed)}）");
         }
-        bool StillRegistered()
+        (BgiEpoch?, long?, bool, bool) Fresh(string reason)
         {
-            string reason;
-            if (origin.Registration is not { } registration) reason = "本次上线没有已确认登记";
-            else if (registration.Uid != _config?.PlayerUid) reason = "本机玩家与上线登记不一致";
-            else if (!string.Equals(registration.BgiPath, _config?.BgiPath, StringComparison.OrdinalIgnoreCase)) reason = "本机 BGI 路径与上线登记不一致";
-            else if (registration.ControlContext != CurrentControlContext()) reason = "登记所属控制房间或身份已改变";
-            else if (_intentLifecycle.ArmedOnlineGeneration != generation
+            LogCheck("未核对上原上线登记（" + reason + "），按人工与任务完成优先照常开锄，由当前 BGI 重新准备");
+            return (null, null, false, true);
+        }
+        // null = 登记仍有效；true = 用户已停止/取消/离开（拒绝）；false = 仅核对不上（照常开锄）。
+        bool? Check(out string reason)
+        {
+            var registration = origin.Registration;
+            if (_intentLifecycle.ArmedOnlineGeneration != generation
                 || !ReferenceEquals(origin, _intentLifecycle.GetRoomChainOrigin(generation))) reason = "本机上线意图已取消或改变";
             else if (origin.TailStopGeneration is { } tailStop && tailStop != Volatile.Read(ref _tailSwitchStopGeneration)) reason = "末步切房上线已停止";
-            else return true;
+            else if (registration is not null && registration.ControlContext != CurrentControlContext()) reason = "登记所属控制房间或身份已改变";
+            else if (registration is not null && registration.Uid != _config?.PlayerUid) reason = "本机玩家与上线登记不一致";
+            else if (registration is null) { reason = "本次上线没有已确认登记"; return false; }
+            else if (!string.Equals(registration.BgiPath, _config?.BgiPath, StringComparison.OrdinalIgnoreCase))
+            { reason = "本机 BGI 路径与上线登记不一致"; return false; }
+            else { reason = ""; return null; }
+            return true;
+        }
+        (BgiEpoch?, long?, bool, bool)? Settle()
+        {
+            var stopped = Check(out var reason);
+            if (stopped is null) return null;
+            if (stopped == false) return Fresh(reason);
             LogCheck("未接续上线登记。" + reason);
-            return false;
+            return default((BgiEpoch?, long?, bool, bool));
         }
 
         if (origin.RegistrationInFlight && origin.Registration is null)
         {
             LogCheck("目标房间的上线登记回执仍在核对，等待后再检查开锄");
-            return (null, null, true);
+            return (null, null, true, false);
         }
-        if (!StillRegistered()) return default;
+        if (Settle() is { } settled) return settled;
         if (GetAssistantRoomIdentity() is null || _externalClient is not { State: BgiExternalLinkState.Ready, ServerEpoch: { } epoch } peer)
         {
             LogCheck("保留上线登记，等待房间及 BGI 连接恢复");
-            return (null, null, true);
+            return (null, null, true, false);
         }
         observed = epoch;
         var sameProcess = CoordinatedBatchLoop.SameEpoch(origin.Epoch, epoch);
         if (!sameProcess)
         {
             if (origin.Registration?.AllowBgiRestart != true)
-            {
-                LogCheck("原上线类型不支持 BGI 进程替换，未接续");
-                return default;
-            }
+                return Fresh("原上线类型不支持 BGI 进程替换");
             if (CommandExecutor.ProbeOriginalBgiProcess(origin.Epoch) != false)
             {
                 LogCheck("原 BGI 尚未确认退出，等待执行进程身份恢复");
-                return (null, null, true);
+                return (null, null, true, false);
             }
         }
         var binding = InspectTaskCenterClientBinding();
         if (!ReferenceEquals(peer, binding.Client))
         {
             LogCheck("本次 BGI 执行身份暂未确认，保留上线登记。", binding.Failure);
-            return (null, null, true);
+            return (null, null, true, false);
         }
         if (!peer.HasCapability("execution.manualStopFence.v1"))
-        {
-            LogCheck("当前 BGI 不支持手动停止状态查询，不能接续此登记");
-            return default;
-        }
+            return Fresh("当前 BGI 不支持手动停止状态查询");
         try
         {
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(4));
             var stop = await peer.ReadStateContinuationStopVersionAsync(epoch, budget.Token);
-            if (!StillRegistered()) return default;
+            if (Settle() is { } changed) return changed;
             if (stop is null || GetAssistantRoomIdentity() is null || !ReferenceEquals(peer, GetBoundTaskCenterClient())
                 || !CoordinatedBatchLoop.SameEpoch(epoch, peer.ServerEpoch))
             {
                 LogCheck("当前连接或停止状态暂未确认，保留上线登记并继续等待");
-                return (null, null, true);
+                return (null, null, true, false);
             }
             var expectedStop = sameProcess ? origin.StopVersion : 0L;
             if (stop != expectedStop)
@@ -530,13 +540,13 @@ public partial class MainViewModel
             }
             LogCheck(sameProcess ? "原 BGI 停止状态未变化，使用恢复后的连接继续开锄"
                 : "原 BGI 已退出，新 BGI 身份及停止状态已确认，继续开锄");
-            return (epoch, stop, false);
+            return (epoch, stop, false, false);
         }
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or System.IO.IOException or BgiNotSentException or JsonException)
         {
-            var pending = StillRegistered();
-            if (pending) LogCheck("查询当前 BGI 停止版本时中断，保留上线登记。", ex.GetType().Name);
-            return (null, null, pending);
+            if (Settle() is { } changed) return changed;
+            LogCheck("查询当前 BGI 停止版本时中断，保留上线登记。", ex.GetType().Name);
+            return (null, null, true, false);
         }
     }
 

@@ -515,6 +515,7 @@ public partial class MainViewModel
         OnlineIntentLifecycle.RoomChainOrigin? incomingRoomChain = null;
         BgiEpoch? continuedEpoch = null;
         long? continuedStopVersion = null;
+        var freshRoomChain = false;
         OnlineIntentLifecycle.OrchestrationOrigin? incomingOrigin = null;
         RoomOrchestrationExecutionRecord? incomingAuthority = null;
         if (verifyRoomOrchestrationOnline && start.IntentGenerations.TryGetValue(uid, out var onlineGeneration))
@@ -527,7 +528,8 @@ public partial class MainViewModel
                 if (continuation.Pending) return;
                 continuedEpoch = continuation.Epoch;
                 continuedStopVersion = continuation.StopVersion;
-                if (continuedEpoch is null)
+                freshRoomChain = continuation.Fresh;
+                if (continuedEpoch is null && !freshRoomChain)
                 {
                     // A replay may have admitted this batch while this callback awaited IPC.
                     lock (_batchGate)
@@ -599,7 +601,8 @@ public partial class MainViewModel
                         : OnlineHoeingBatch.Restore(recovered);
                     if (recovered is null && incomingAuthority is not null)
                         candidate.FreezeIncomingRoomOrchestrationAuthority(incomingAuthority.IntentId, incomingAuthority.Epoch, incomingAuthority.StopVersion);
-                    if (recovered is null && incomingRoomChain is not null)
+                    // 原登记核对不上时不冻结旧进程身份/停止版本，准备阶段按当前 BGI 重新读取（同手动开锄）。
+                    if (recovered is null && incomingRoomChain is not null && !freshRoomChain)
                     {
                         candidate.ExecutionEpoch = continuedEpoch ?? incomingRoomChain.Epoch;
                         candidate.StateContinuationStopVersion = continuedStopVersion ?? incomingRoomChain.StopVersion;
