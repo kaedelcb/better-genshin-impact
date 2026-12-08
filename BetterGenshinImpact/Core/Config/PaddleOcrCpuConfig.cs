@@ -12,7 +12,7 @@ public partial class PaddleOcrCpuConfig : ObservableObject
     [ObservableProperty] private int _recognitionThreads = Math.Min(2, Environment.ProcessorCount);
     [ObservableProperty] private int _interOpThreads = 1;
     [ObservableProperty] private bool _parallelExecution;
-    [ObservableProperty] private bool _allowSpinning = true;
+    [ObservableProperty] private bool _allowSpinning;
 
     public PaddleOcrCpuOptions ToOptions() => new()
     {
