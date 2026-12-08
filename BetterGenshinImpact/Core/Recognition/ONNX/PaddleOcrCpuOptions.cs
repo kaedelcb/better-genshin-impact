@@ -41,9 +41,7 @@ public sealed record PaddleOcrCpuOptions
         var intraOp = Mode switch
         {
             // 高核数机器下限制 Det/Rec 线程上限为 2~4，避免多线程抢占和自旋消耗。
-            PaddleOcrCpuMode.GameplayPriority => detection
-                ? Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count))
-                : Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count)),
+            PaddleOcrCpuMode.GameplayPriority => Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count)),
             PaddleOcrCpuMode.Custom => Math.Clamp(detection ? DetectionThreads : RecognitionThreads, 0, count),
             _ => -1
         };
@@ -58,7 +56,14 @@ public sealed record PaddleOcrCpuOptions
         if (Mode == PaddleOcrCpuMode.RuntimeAuto) return "OCR 使用 ONNX Runtime 自动调度";
         var det = Resolve(true);
         var rec = Resolve(false);
-        if (det == null || rec == null) return $"OCR 跟随全局线程设置：{Threads(inheritedThreads)}";
+        if (det == null || rec == null)
+        {
+            var count = Math.Max(1, Environment.ProcessorCount);
+            var effective = inheritedThreads > 0
+                ? inheritedThreads.ToString()
+                : $"自动（{Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count))} 线程，关闭自旋）";
+            return $"OCR 跟随全局线程设置：{effective}";
+        }
         var mode = Mode == PaddleOcrCpuMode.GameplayPriority ? "游戏流畅优先" : "自定义设置";
         return $"OCR {mode} · 文本检测 {Threads(det.IntraOpThreads)} / 文字识别 {Threads(rec.IntraOpThreads)} · "
             + (det.ParallelExecution ? $"节点并行 {Threads(det.InterOpThreads)}" : "节点顺序执行")

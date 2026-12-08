@@ -56,10 +56,10 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
         : "当前选择让 OCR 跟随其他引擎；以下参数会保存，在 PPOCR 使用纯 CPU 时生效。";
     public string OcrCpuModeHint => $"当前可用逻辑处理器数：{Environment.ProcessorCount}。" + (PaddleOcrCpu.Mode switch
     {
-        PaddleOcrCpuMode.GameplayPriority => "文本检测使用逻辑处理器数的一半；文字识别使用四分之一并限制在 2～4 个线程。两个模型均顺序执行节点，在降低 OCR CPU 峰值的同时保留必要性能。",
+        PaddleOcrCpuMode.GameplayPriority => "文本检测与文字识别均使用逻辑处理器数的四分之一并限制在 2～4 个线程。两个模型均顺序执行节点且默认关闭自旋，在降低 OCR CPU 峰值的同时保留必要性能。",
         PaddleOcrCpuMode.Custom => "可分别配置文本检测和文字识别的计算线程。0 表示由 ONNX Runtime 自动选择；模型节点线程数仅在开启节点并行时生效。",
         PaddleOcrCpuMode.RuntimeAuto => "不指定 OCR 的线程数、执行方式和线程等待策略，完全交给 ONNX Runtime 调度；CPU 卡片中的全局线程数不会用于 OCR。",
-        _ => "OCR 与其他 CPU 模型使用相同的全局线程数；全局线程数为 0 时由 ONNX Runtime 自动选择。"
+        _ => "OCR 与其他 CPU 模型使用相同的全局线程数；全局线程数为 0 时按逻辑处理器数的四分之一限制在 2～4 个线程并关闭自旋。"
     });
     public string CurrentRuntimeText => _runtime.Current.Description;
     public string CurrentEngineName => _runtime.Current.Engine == InferenceDeviceType.Cpu ? "CPU" : _runtime.Current.Engine.ToString();

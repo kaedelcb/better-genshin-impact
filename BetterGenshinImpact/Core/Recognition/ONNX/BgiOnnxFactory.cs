@@ -10,14 +10,45 @@ using Microsoft.ML.OnnxRuntime;
 namespace BetterGenshinImpact.Core.Recognition.ONNX;
 
 /// <summary>从当前已解析运行时创建会话。每次调用只读取一次 Current，已有会话不会受后续回退影响。</summary>
-public sealed class BgiOnnxFactory(ILogger<BgiOnnxFactory> logger, InferenceRuntimeService runtime)
+public sealed class BgiOnnxFactory(ILogger<BgiOnnxFactory> logger, InferenceRuntimeService runtime) : IDisposable
 {
+    private sealed class SharedPredictorEntry(ResolvedInferenceRuntime boundRuntime, BgiYoloPredictor predictor)
+    {
+        public ResolvedInferenceRuntime BoundRuntime { get; } = boundRuntime;
+        public BgiYoloPredictor Predictor { get; } = predictor;
+    }
+
+    private readonly object _sharedLock = new();
+    private readonly Dictionary<BgiOnnxModel, SharedPredictorEntry> _sharedYoloPredictors = new();
+    private bool _disposed;
+
     internal BgiOnnxSessionFactory ForCurrentRuntime() => new(logger, runtime.Current);
 
     internal BgiOnnxSessionFactory ForRuntime(ResolvedInferenceRuntime resolvedRuntime) => new(logger, resolvedRuntime);
 
     public BgiYoloPredictor CreateYoloPredictor(BgiOnnxModel model)
         => ForCurrentRuntime().CreateYoloPredictor(model);
+
+    /// <summary>
+    /// 在锁内执行共享 YOLO 预测器推理：首次创建失败不缓存异常，运行时回退后自动重建并释放旧会话。
+    /// </summary>
+    public T RunWithSharedYoloPredictor<T>(BgiOnnxModel model, Func<BgiYoloPredictor, T> action)
+    {
+        lock (_sharedLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var current = runtime.Current;
+            if (!_sharedYoloPredictors.TryGetValue(model, out var entry)
+                || !ReferenceEquals(entry.BoundRuntime, current))
+            {
+                var created = ForRuntime(current).CreateYoloPredictor(model);
+                entry?.Predictor.Dispose();
+                entry = new SharedPredictorEntry(current, created);
+                _sharedYoloPredictors[model] = entry;
+            }
+            return action(entry.Predictor);
+        }
+    }
 
     public InferenceSession CreateInferenceSession(BgiOnnxModel model, bool ocr = false)
         => ForCurrentRuntime().CreateInferenceSession(model, ocr);
@@ -27,9 +58,27 @@ public sealed class BgiOnnxFactory(ILogger<BgiOnnxFactory> logger, InferenceRunt
         Action<SessionOptions>? configure = null)
     {
         using var options = new SessionOptions();
+        options.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
+        options.InterOpNumThreads = 1;
+        options.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+        options.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
         configure?.Invoke(options);
         options.AppendExecutionProvider_CPU();
         return new InferenceSession(model.ModalPath, options);
+    }
+
+    public void Dispose()
+    {
+        lock (_sharedLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            foreach (var entry in _sharedYoloPredictors.Values)
+            {
+                entry.Predictor.Dispose();
+            }
+            _sharedYoloPredictors.Clear();
+        }
     }
 }
 
@@ -248,7 +297,7 @@ public sealed class BgiOnnxSessionFactory
         // “ONNX Runtime 自动调度”需要跳过通用 CPU 线程数；其余纯 CPU 模式收敛默认上限并禁用自旋。
         if (!cpuOnly || !isPaddleOcr || Runtime.PaddleOcrCpu.Mode != PaddleOcrCpuMode.RuntimeAuto)
         {
-            sessionOptions.IntraOpNumThreads = ResolveDefaultCpuThreads();
+            sessionOptions.IntraOpNumThreads = cpuOnly ? ResolveDefaultCpuThreads() : Runtime.CpuThreads;
             if (cpuOnly && Runtime.PaddleOcrCpu.Mode == PaddleOcrCpuMode.FollowGlobal)
             {
                 sessionOptions.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
@@ -260,11 +309,15 @@ public sealed class BgiOnnxSessionFactory
         ConfigurePaddleOcrCpu(sessionOptions, model, cpuOnly);
     }
 
-    private int ResolveDefaultCpuThreads() =>
-        Runtime.CpuThreads > 0
+    internal int ResolveDefaultCpuThreads(int? processorCount = null)
+    {
+        var count = Math.Max(1, processorCount ?? Environment.ProcessorCount);
+        return Runtime.CpuThreads > 0
             ? Runtime.CpuThreads
-            : Math.Clamp(Environment.ProcessorCount / 4, 2, 4);
+            : Math.Clamp(count / 4, Math.Min(2, count), Math.Min(4, count));
+    }
 
+    // 纯 CPU 下此类轻量分类模型固定使用 1 线程（覆盖 Runtime.CpuThreads），避免小图推理多线程同步开销。
     private static bool IsLightweightSingleThreadModel(BgiOnnxModel model) =>
         model.Name is "BgiAvatarSide" or "BgiQClassify" or "BgiEClassify" or "YapModelTraining";
 
