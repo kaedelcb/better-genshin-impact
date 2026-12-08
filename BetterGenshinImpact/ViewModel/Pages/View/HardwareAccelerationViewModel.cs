@@ -50,16 +50,20 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
     public PaddleOcrCpuConfig PaddleOcrCpu { get; }
     public bool IsOcrCpuCustom => PaddleOcrCpu.Mode == PaddleOcrCpuMode.Custom;
     public bool IsOcrCpuConfigured => PaddleOcrCpu.Mode is PaddleOcrCpuMode.GameplayPriority or PaddleOcrCpuMode.Custom;
-    public string OcrCpuPreview => PaddleOcrCpu.ToOptions().Describe(CpuThreads);
+    public string OcrCpuPreview => PaddleOcrCpu.ToOptions().Describe(CpuThreads, CpuLowUsageOptimization);
     public string OcrCpuApplicability => ForceCpuOcr || SelectedEngine?.IsCpu == true
         ? "应用并重启后用于 PPOCR 的 CPU 检测和识别会话。"
         : "当前选择让 OCR 跟随其他引擎；以下参数会保存，在 PPOCR 使用纯 CPU 时生效。";
     public string OcrCpuModeHint => $"当前可用逻辑处理器数：{Environment.ProcessorCount}。" + (PaddleOcrCpu.Mode switch
     {
-        PaddleOcrCpuMode.GameplayPriority => "文本检测与文字识别均使用逻辑处理器数的四分之一并限制在 2～4 个线程。两个模型均顺序执行节点且默认关闭自旋，在降低 OCR CPU 峰值的同时保留必要性能。",
+        PaddleOcrCpuMode.GameplayPriority => CpuLowUsageOptimization
+            ? "已启用纯 CPU 低占用优化：文本检测与文字识别均使用逻辑处理器数的四分之一并限制在 2～4 个线程，且强制关闭自旋，在降低 OCR CPU 峰值的同时保留必要性能。"
+            : "文本检测使用逻辑处理器数的一半；文字识别使用四分之一并限制在 2～4 个线程。两个模型均顺序执行节点，在降低 OCR CPU 峰值的同时保留必要性能。",
         PaddleOcrCpuMode.Custom => "可分别配置文本检测和文字识别的计算线程。0 表示由 ONNX Runtime 自动选择；模型节点线程数仅在开启节点并行时生效。",
         PaddleOcrCpuMode.RuntimeAuto => "不指定 OCR 的线程数、执行方式和线程等待策略，完全交给 ONNX Runtime 调度；CPU 卡片中的全局线程数不会用于 OCR。",
-        _ => "OCR 与其他 CPU 模型使用相同的全局线程数；全局线程数为 0 时按逻辑处理器数的四分之一限制在 2～4 个线程并关闭自旋。"
+        _ => CpuLowUsageOptimization
+            ? "OCR 与其他 CPU 模型使用相同的全局线程数；全局线程数为 0 时按逻辑处理器数的四分之一限制在 2～4 个线程并关闭自旋。"
+            : "OCR 与其他 CPU 模型使用相同的全局线程数；全局线程数为 0 时由 ONNX Runtime 自动选择。"
     });
     public string CurrentRuntimeText => _runtime.Current.Description;
     public string CurrentEngineName => _runtime.Current.Engine == InferenceDeviceType.Cpu ? "CPU" : _runtime.Current.Engine.ToString();
@@ -112,12 +116,14 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
                 var saved = Config.GetEngineSettings(Config.InferenceDevice);
                 return SelectedEngine.Engine != Config.InferenceDevice || SelectedEngine.SelectedDevice.Id != saved.DeviceId
                     || ForceCpuOcr != Config.CpuOcr || CpuThreads != Config.Cpu.CpuThreads
+                    || CpuLowUsageOptimization != Config.CpuLowUsageOptimization
                     || PaddleOcrCpu.ToOptions() != Config.PaddleOcrCpu.ToOptions()
                     || (SelectedEngine.SupportsCache && SelectedEngine.Settings.EnableModelCache != saved.EnableModelCache);
             }
             var current = _runtime.Current;
             return SelectedEngine.Engine != current.Engine || SelectedEngine.SelectedDevice.Id != current.Device.Id
                 || ForceCpuOcr != current.CpuOcr || CpuThreads != current.CpuThreads
+                || CpuLowUsageOptimization != current.CpuLowUsageOptimization
                 || PaddleOcrCpu.ToOptions() != current.PaddleOcrCpu
                 || (SelectedEngine.SupportsCache && SelectedEngine.Settings.EnableModelCache != current.EnableModelCache)
                 || (!SelectedEngine.IsCpu && !string.Equals(SelectedEngine.RuntimeDirectory, current.RuntimeDirectory, StringComparison.OrdinalIgnoreCase));
@@ -130,6 +136,7 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
     [ObservableProperty] private InferenceEngineCardViewModel? _selectedEngine;
     [ObservableProperty] private bool _forceCpuOcr;
     [ObservableProperty] private int _cpuThreads;
+    [ObservableProperty] private bool _cpuLowUsageOptimization;
     [ObservableProperty] private bool _isOcrAdvancedExpanded;
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasOperationMessage))] private string _progressText = "";
@@ -153,6 +160,7 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
         _interaction = interaction;
         _forceCpuOcr = Config.CpuOcr;
         _cpuThreads = Config.Cpu.CpuThreads;
+        _cpuLowUsageOptimization = Config.CpuLowUsageOptimization;
         PaddleOcrCpu = PaddleOcrCpuConfig.FromOptions(Config.PaddleOcrCpu.ToOptions());
         _isOcrAdvancedExpanded = false;
         PaddleOcrCpu.PropertyChanged += OcrCpuSettingsChanged;
@@ -189,6 +197,12 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
     }
     partial void OnForceCpuOcrChanged(bool value) => RefreshAvailability();
     partial void OnCpuThreadsChanged(int value) => RefreshAvailability();
+    partial void OnCpuLowUsageOptimizationChanged(bool value)
+    {
+        OnPropertyChanged(nameof(OcrCpuPreview));
+        OnPropertyChanged(nameof(OcrCpuModeHint));
+        RefreshAvailability();
+    }
     private void OcrCpuSettingsChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(PaddleOcrCpuConfig.Mode) && PaddleOcrCpu.Mode == PaddleOcrCpuMode.Custom)
@@ -323,7 +337,7 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
         await RunAsync(async token =>
         {
             ProgressText = "正在保存推理设置…";
-            if (HasDraftChanges) _runtime.Apply(SelectedEngine.Engine, SelectedEngine.Settings, ForceCpuOcr, CpuThreads, PaddleOcrCpu.ToOptions());
+            if (HasDraftChanges) _runtime.Apply(SelectedEngine.Engine, SelectedEngine.Settings, ForceCpuOcr, CpuThreads, PaddleOcrCpu.ToOptions(), CpuLowUsageOptimization);
             ProgressText = "设置已保存，等待重启生效。";
             await OfferRestartAsync();
         });
@@ -334,7 +348,7 @@ public partial class HardwareAccelerationViewModel : ObservableObject, IViewMode
     {
         if (IsBusy) return;
         SelectedEngine = Engines.First(card => card.IsCpu);
-        ForceCpuOcr = true; CpuThreads = 0;
+        ForceCpuOcr = true; CpuThreads = 0; CpuLowUsageOptimization = false;
         var defaults = new PaddleOcrCpuOptions().Normalize();
         PaddleOcrCpu.Mode = defaults.Mode;
         PaddleOcrCpu.DetectionThreads = defaults.DetectionThreads;

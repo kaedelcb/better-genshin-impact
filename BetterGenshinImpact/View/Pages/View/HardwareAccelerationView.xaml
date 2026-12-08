@@ -182,6 +182,16 @@
                                       SelectedValue="{Binding CpuThreads, Mode=TwoWay}" IsEnabled="{Binding CanInteract}" VerticalAlignment="Center"
                                       AutomationProperties.Name="通用 CPU 推理线程数" />
                         </Grid>
+                        <Separator Margin="0,14,0,12" BorderThickness="0,1,0,0" />
+                        <DockPanel>
+                            <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding CpuLowUsageOptimization, Mode=TwoWay}" IsEnabled="{Binding CanInteract}" VerticalAlignment="Center"
+                                             AutomationProperties.Name="纯 CPU 低占用优化" />
+                            <StackPanel>
+                                <TextBlock Text="纯 CPU 低占用优化" FontWeight="SemiBold" />
+                                <TextBlock Text="默认关闭以保持原版调度。开启后纯 CPU 推理将默认限制在 2～4 线程、轻量分类模型固定单线程并关闭自旋等待，可大幅降低 CPU 占用（应用并重启后生效）。"
+                                           TextWrapping="Wrap" Margin="0,4,16,0" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </DockPanel>
                     </StackPanel>
                 </Border>
                 <ui:CardExpander Margin="0,12,0,0" ContentPadding="0"

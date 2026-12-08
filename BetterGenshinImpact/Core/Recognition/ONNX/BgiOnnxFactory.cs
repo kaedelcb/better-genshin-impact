@@ -58,10 +58,6 @@ public sealed class BgiOnnxFactory(ILogger<BgiOnnxFactory> logger, InferenceRunt
         Action<SessionOptions>? configure = null)
     {
         using var options = new SessionOptions();
-        options.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
-        options.InterOpNumThreads = 1;
-        options.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
-        options.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
         configure?.Invoke(options);
         options.AppendExecutionProvider_CPU();
         return new InferenceSession(model.ModalPath, options);
@@ -281,6 +277,16 @@ public sealed class BgiOnnxSessionFactory
         var isPaddleOcr = model.Name.StartsWith("PpOcrDet", StringComparison.Ordinal)
                           || model.Name.StartsWith("PpOcrRec", StringComparison.Ordinal);
 
+        if (!Runtime.CpuLowUsageOptimization)
+        {
+            if (!cpuOnly || !isPaddleOcr || Runtime.PaddleOcrCpu.Mode != PaddleOcrCpuMode.RuntimeAuto)
+            {
+                sessionOptions.IntraOpNumThreads = Runtime.CpuThreads;
+            }
+            ConfigurePaddleOcrCpu(sessionOptions, model, cpuOnly);
+            return;
+        }
+
         if (cpuOnly && !isPaddleOcr)
         {
             sessionOptions.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
@@ -332,7 +338,7 @@ public sealed class BgiOnnxSessionFactory
             _logger.LogInformation("[ONNX]OCR CPU 线程策略，模型 {Model}，使用 ONNX Runtime 自动调度", model.Name);
             return;
         }
-        var options = Runtime.PaddleOcrCpu.Resolve(detection);
+        var options = Runtime.PaddleOcrCpu.Resolve(detection, lowUsageOptimization: Runtime.CpuLowUsageOptimization);
         if (options == null) return;
         sessionOptions.IntraOpNumThreads = options.IntraOpThreads;
         sessionOptions.InterOpNumThreads = options.InterOpThreads;

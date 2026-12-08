@@ -57,6 +57,7 @@ public partial class HardwareAccelerationConfig : ObservableObject
         DirectML = new(); OpenVINO = new(); Cuda = new(); TensorRT = new();
         InferenceDevice = InferenceDeviceType.Cpu;
         CpuOcr = true;
+        CpuLowUsageOptimization = false;
         ValidationState = InferenceValidationState.None;
         VerifiedSignature = "";
     }
@@ -87,6 +88,12 @@ public partial class HardwareAccelerationConfig : ObservableObject
     /// </summary>
     [ObservableProperty]
     private bool _cpuOcr = true;
+
+    /// <summary>
+    /// 是否启用纯 CPU 低占用优化（默认关闭以保持原版调度；开启后限制纯 CPU 默认线程并关闭自旋）。
+    /// </summary>
+    [ObservableProperty]
+    private bool _cpuLowUsageOptimization;
 
     #region 已移除参数的源注释（不读取、不保存，也不参与新推理设置）
     // 强制指定gpu设备,默认为0(使用默认设备)

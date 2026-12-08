@@ -18,13 +18,14 @@ public sealed record ResolvedInferenceRuntime(
     int CpuThreads, bool EnableModelCache, string RuntimeDirectory)
 {
     public PaddleOcrCpuOptions PaddleOcrCpu { get; init; } = new();
+    public bool CpuLowUsageOptimization { get; init; }
     public static InferenceDeviceInfo CpuDevice { get; } = new("CPU", "处理器", 0, "CPU");
     public static string ModelCacheDirectory => Global.Absolute(Path.Combine("Cache", "Inference"));
     public string Description => $"{(Engine == InferenceDeviceType.Cpu ? "CPU" : Engine.ToString())} · {Device.Name}";
     public string OcrDescription => (CpuOcr ? "CPU（强制 OCR 使用 CPU）" : Description)
-        + (CpuOcr || Engine == InferenceDeviceType.Cpu ? " · " + PaddleOcrCpu.Describe(CpuThreads) : "");
+        + (CpuOcr || Engine == InferenceDeviceType.Cpu ? " · " + PaddleOcrCpu.Describe(CpuThreads, CpuLowUsageOptimization) : "");
     public string Fingerprint => InferenceRuntimeFingerprint.Compute(Engine, Device.Id, CpuOcr, CpuThreads,
-        EnableModelCache, PaddleOcrCpu);
+        EnableModelCache, PaddleOcrCpu, CpuLowUsageOptimization);
 
     private string CacheFingerprint => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         $"engine-cache-v1|{Engine}|{Device.Id}|{OnnxRuntimeLoader.RequiredVersion}|CUDA12.8|cuDNN9.8|TensorRT10.8")));
@@ -49,12 +50,16 @@ public sealed record ResolvedInferenceRuntime(
         return new(engine, device, config.CpuOcr, config.Cpu.CpuThreads,
             engine is InferenceDeviceType.OpenVINO or InferenceDeviceType.TensorRT
             && config.GetEngineSettings(engine).EnableModelCache,
-            runtimeDirectory) { PaddleOcrCpu = config.PaddleOcrCpu.ToOptions() };
+            runtimeDirectory)
+        {
+            PaddleOcrCpu = config.PaddleOcrCpu.ToOptions(),
+            CpuLowUsageOptimization = config.CpuLowUsageOptimization
+        };
     }
 
     public static ResolvedInferenceRuntime Cpu(int threads = 0, PaddleOcrCpuOptions? paddleOcrCpu = null,
-        string runtimeDirectory = "") => new(InferenceDeviceType.Cpu, CpuDevice, true, threads, false,
-        runtimeDirectory) { PaddleOcrCpu = paddleOcrCpu ?? new() };
+        string runtimeDirectory = "", bool cpuLowUsageOptimization = false) => new(InferenceDeviceType.Cpu, CpuDevice, true, threads, false,
+        runtimeDirectory) { PaddleOcrCpu = paddleOcrCpu ?? new(), CpuLowUsageOptimization = cpuLowUsageOptimization };
 }
 
 /// <summary>只描述会影响验证结果的配置指纹，不要求构造完整、已解析的运行时。</summary>
@@ -66,13 +71,13 @@ public static class InferenceRuntimeFingerprint
         var enableModelCache = engine is InferenceDeviceType.OpenVINO or InferenceDeviceType.TensorRT
                                && settings.EnableModelCache;
         return Compute(engine, settings.DeviceId, config.CpuOcr, config.Cpu.CpuThreads, enableModelCache,
-            config.PaddleOcrCpu.ToOptions());
+            config.PaddleOcrCpu.ToOptions(), config.CpuLowUsageOptimization);
     }
 
     public static string Compute(InferenceDeviceType engine, string deviceId, bool cpuOcr, int cpuThreads,
-        bool enableModelCache, PaddleOcrCpuOptions paddleOcrCpu)
+        bool enableModelCache, PaddleOcrCpuOptions paddleOcrCpu, bool cpuLowUsageOptimization = false)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            $"{engine}|{deviceId}|{cpuOcr}|{cpuThreads}|{enableModelCache}|{OnnxRuntimeLoader.RequiredVersion}{paddleOcrCpu.SignatureSuffix}")));
+            $"{engine}|{deviceId}|{cpuOcr}|{cpuThreads}|{enableModelCache}|{OnnxRuntimeLoader.RequiredVersion}{paddleOcrCpu.SignatureSuffix}|lowcpu={cpuLowUsageOptimization}")));
 }
 
 public static class InferenceTestImages
