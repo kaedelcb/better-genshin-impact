@@ -6,6 +6,7 @@ root=$2
 health_url=$3
 revision=$4
 digest=$5
+base=${6:-}
 project=bgi-coordinator
 service=coordinator
 image=bgi-coordinator-coordinator
@@ -63,15 +64,91 @@ if [[ $mode == check ]]; then
     exit 0
 fi
 
-[[ $mode == deploy && $revision =~ ^[a-f0-9]{40}$ && $digest =~ ^[a-f0-9]{64}$ ]] ||
-    fail "部署参数无效。"
+if [[ $mode == scheduled-revision ]]; then
+    inspect_target
+    say "$old_revision"
+    exit 0
+fi
+
+[[ $revision =~ ^[a-f0-9]{40}$ && $digest =~ ^[a-f0-9]{64}$ ]] || fail "部署参数无效。"
+[[ $mode == deploy || ( $mode == scheduled && $base =~ ^[a-f0-9]{40}$ ) ]] || fail "部署模式无效。"
+
+schedule_deferred() { say "[推迟] $*"; exit 75; }
+lock_deployment() {
+    if ! flock -n -x 9; then
+        [[ $mode != scheduled ]] || schedule_deferred "已有部署正在执行。"
+        fail "已有部署正在执行，请等它结束。"
+    fi
+}
+
+require_idle_rooms() {
+    local status=0
+    # Use the current container's admin credential only on the server's loopback interface.
+    python3 -I -B - "$health_url" <<'PY' || status=$?
+import http.cookiejar
+import json
+import os
+import sys
+import urllib.request
+
+
+def boolean(value):
+    if type(value) is not bool:
+        raise ValueError("invalid task status")
+    return value
+
+
+def entries(value):
+    if not isinstance(value, list):
+        raise ValueError("invalid room or member list")
+    return value
+
+
+origin = sys.argv[1].rsplit('/', 1)[0]
+client = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+)
+try:
+    request = urllib.request.Request(
+        origin + '/api/admin/login',
+        data=json.dumps({'password': os.environ['ADMIN_MONITOR_PASSWORD']}).encode(),
+        headers={'Content-Type': 'application/json'},
+    )
+    with client.open(request, timeout=10) as response:
+        if response.status != 204:
+            raise ValueError("login not confirmed")
+    with client.open(origin + '/api/admin/rooms', timeout=10) as response:
+        snapshot = json.load(response)
+    # A started game room can be waiting for its members to reconnect.
+    task_rooms = [snapshot[key] for key in ('startedRoomCount', 'disconnectedRoomCount')]
+    if any(type(count) is not int or count < 0 for count in task_rooms):
+        raise ValueError("invalid active room count")
+    active = [boolean(room['autoHoeingRunning']) for room in entries(snapshot['controlRooms'])]
+    for room in snapshot['controlRooms']:
+        active.extend(boolean(member['autoHoeingRunning']) for member in entries(room['members']))
+except (OSError, ValueError, TypeError, KeyError):
+    sys.exit(1)
+sys.exit(75 if any(task_rooms) or any(active) else 0)
+PY
+    [[ $status != 75 ]] || schedule_deferred "房间还有运行中的任务。"
+    [[ $status == 0 ]] || fail "无法确认房间空闲状态，现网未切换。"
+}
+
 # Lock the deployment directory itself; checking the server never creates a file.
 exec 9<.
-flock -n -x 9 || fail "已有部署正在执行，请等它结束。"
+lock_deployment
 inspect_target
 if [[ $old_revision == "$revision" ]]; then
     say "[通过] 此提交已在运行，服务正常，无需重启。"
     exit 0
+fi
+if [[ $mode == scheduled ]]; then
+    [[ $old_revision == "$base" ]] || schedule_deferred "现网版本已变化，下次重新比较。"
+    command -v python3 >/dev/null || fail "服务器缺少 python3，无法检查房间状态。"
+    require_idle_rooms
+    # Let manual deployment take the shared lock while the candidate builds.
+    flock -u 9
 fi
 
 work=$(mktemp -d /tmp/bgi-coordinator-deploy.XXXXXXXX)
@@ -136,8 +213,15 @@ docker build --build-arg "SOURCE_REVISION=$revision" --label "org.opencontainers
     --tag "$candidate" "$work/source" </dev/null || fail "镜像构建失败，现网未切换。"
 new_image=$(image_format '{{.Id}}' "$candidate")
 [[ $new_image =~ ^sha256:[[:xdigit:]]{64}$ ]] || fail "无法确认新镜像，现网未切换。"
+if [[ $mode == scheduled ]]; then
+    lock_deployment
+    [[ $(current_container) == "$container" ]] || schedule_deferred "构建期间现网版本已变化，下次重新比较。"
+fi
 [[ $(current_container) == "$container" ]] && check_config && health ||
     fail "构建期间容器、配置或健康状态发生变化，现网未切换。"
+if [[ $mode == scheduled ]]; then
+    require_idle_rooms
+fi
 
 say "[3/4] 切换协调服务"
 docker image tag "$old_image" "$previous"

@@ -15,3 +15,27 @@ python -X utf8 tools/coordinator-deploy/deploy.py --check
 ```
 
 如果换电脑，需先配置名为 `bgi-coordinator` 的 SSH 连接及密钥，核对并登记服务器主机指纹。脚本使用现有 SSH 凭据，不保存服务器密码。
+
+## 定时自动更新
+
+发布工作台中打开「服务器部署 → 定时部署」，选择本地分支和执行时间。可以在同一窗口查看计划状态、关闭计划或打开最近日志。
+
+也可以在仓库根目录运行以下命令，按 Windows 本机时区注册每日定时任务。示例使用本机时间 `04:30` 和本地分支 `main-OldTeaBag-B192`，按需替换。任务由当前 Windows 账户执行，届时电脑需处于唤醒状态且该账户已登录，发布工作台可以关闭。
+
+```powershell
+python -B -X utf8 tools/coordinator-deploy/schedule.py enable --at 04:30 --branch main-OldTeaBag-B192
+```
+
+任务比较该本地分支的最新提交和现网镜像标注的提交，不自动拉取远端或切换分支。只有确认分支接续现网提交且 `BgiCoordinatorServer` 源码有变化才构建。构建前和切换前均核对房间任务，忙碌或等待重连时每隔 15 分钟重试，最多等待两小时。房间状态无法确认或版本无法比较时，日志会记录失败原因。手动部署可以在定时候选镜像构建期间继续进行，定时任务会在切换前重新检查现网。
+
+查看开关、下次执行时间、上次结果和日志路径：
+
+```powershell
+python -B -X utf8 tools/coordinator-deploy/schedule.py status
+```
+
+停止未来触发和等待中的重试，已经进入部署的尝试可以完成：
+
+```powershell
+python -B -X utf8 tools/coordinator-deploy/schedule.py disable
+```
