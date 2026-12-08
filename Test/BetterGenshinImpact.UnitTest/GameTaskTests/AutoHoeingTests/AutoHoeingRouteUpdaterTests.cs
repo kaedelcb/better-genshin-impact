@@ -590,6 +590,36 @@ public sealed class AutoHoeingRouteUpdaterTests
         => Assert.Equal("https://www.autobgi.cn/", AutoHoeingRouteUpdater.RequireServerUri(
             AutoHoeingRouteUpdater.ResolveServerAddress(BetterGenshinImpact.GameTask.AutoHoeing.CoordinatorServerAddress.RecommendedAddress)).ToString());
 
+    [Theory]
+    [InlineData("http://121.4.78.52:8080", "http://121.4.78.52:8080/")]
+    [InlineData("http://121.4.78.52:8080/hub", "http://121.4.78.52:8080/")]
+    [InlineData(" https://routes.example.org:8443/ ", "https://routes.example.org:8443/")]
+    [InlineData("http://kelekele.autobgi.cn:8080", "http://kelekele.autobgi.cn:8080/")]
+    public void ExplicitRouteDownloadAddressKeepsSchemeHostAndPort(string address, string expected)
+    {
+        var (selected, exact) = AutoHoeingRouteUpdater.SelectDownloadAddress(address, "https://autohoeing.autobgi.cn");
+        Assert.True(exact);
+        Assert.Equal(expected, AutoHoeingRouteUpdater.RequireExactServerUri(selected).AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void EmptyRouteDownloadAddressFallsBackToCoordinatorAddress(string? address)
+    {
+        var (selected, exact) = AutoHoeingRouteUpdater.SelectDownloadAddress(address, "http://121.4.78.52:8080");
+        Assert.False(exact);
+        Assert.Equal("https://www.autobgi.cn/", AutoHoeingRouteUpdater.RequireServerUri(selected).AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("ftp://example.com")]
+    [InlineData("http://user:secret@121.4.78.52:8080")]
+    [InlineData("http://121.4.78.52:8080/?x=1")]
+    public void UnsafeExplicitRouteDownloadAddressIsRejected(string address)
+        => Assert.Throws<InvalidDataException>(() => AutoHoeingRouteUpdater.RequireExactServerUri(address));
+
     [Fact]
     public async Task ManifestIdentityAndPathEscapeAreRejectedWithoutTouchingOutsideFiles()
     {

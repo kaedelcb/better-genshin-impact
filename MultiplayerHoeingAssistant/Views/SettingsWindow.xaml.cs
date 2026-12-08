@@ -40,6 +40,11 @@ public partial class SettingsWindow : Window
 
         _originalServerUrl = config.GetRoomServerUrl(room);
         ServerUrlBox.Text = _originalServerUrl;
+        // 已统一时说明此处不生效（醒目颜色），未统一时说明可以去 BGI 统一设置
+        var unifiedServer = UnifiedRoomServer.Current();
+        UnifiedServerHint.Text = UnifiedRoomServer.Hint(unifiedServer);
+        if (unifiedServer is not null)
+            UnifiedServerHint.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC2, 0x7C, 0x0E));
         if (room is not null)
         {
             ServerUrlLabel.Text = "本机房间的服务器地址";

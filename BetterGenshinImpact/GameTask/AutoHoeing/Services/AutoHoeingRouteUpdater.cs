@@ -106,7 +106,7 @@ public sealed class AutoHoeingRouteUpdater(HttpClient http, string managedRoot, 
     }
 
     public async Task<string> EnsureAsync(string serverAddress, string? packageId, CancellationToken ct,
-        bool forceRepair = false, Lease? lease = null, bool allowInstall = true)
+        bool forceRepair = false, Lease? lease = null, bool allowInstall = true, bool exactServerAddress = false)
     {
         ct.ThrowIfCancellationRequested();
         if (!string.IsNullOrEmpty(packageId) && !RoutePackageArchive.IsValidId(packageId))
@@ -119,7 +119,7 @@ public sealed class AutoHoeingRouteUpdater(HttpClient http, string managedRoot, 
             if (local != null && (string.IsNullOrEmpty(packageId) || packageId == local)) return local;
             throw new InvalidDataException("自动更新线路已关闭，本地没有完整的所需线路包");
         }
-        var server = RequireServerUri(serverAddress);
+        var server = exactServerAddress ? RequireExactServerUri(serverAddress) : RequireServerUri(serverAddress);
         if (!lease.IsAlive || !string.Equals(lease.Root, _root, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("线路租约不属于本受管根或已经释放");
         await lease.Gate.WaitAsync(ct);
@@ -227,6 +227,27 @@ public sealed class AutoHoeingRouteUpdater(HttpClient http, string managedRoot, 
             ? text : OfficialServerAddress;
     }
 
+    /// <summary>
+    /// 选择线路下载地址：用户填了有效的线路下载地址就原样使用（exact=true，不改协议、主机和端口）；
+    /// 没填则沿用协调服务器地址，由 RequireServerUri 推导。
+    /// </summary>
+    public static (string Address, bool Exact) SelectDownloadAddress(string? routeDownloadUrl, string? coordinatorServerUrl)
+        => CoordinatorServerAddress.IsConfigured(routeDownloadUrl)
+            ? (routeDownloadUrl!.Trim(), true)
+            : (ResolveServerAddress(coordinatorServerUrl), false);
+
+    /// <summary>用户明确填写的线路下载地址：校验后保持协议、主机（域名或 IP）和端口，去掉旧格式 /hub 尾巴。</summary>
+    public static Uri RequireExactServerUri(string address)
+    {
+        var text = (address ?? "").Trim().TrimEnd('/');
+        if (text.EndsWith("/hub", StringComparison.OrdinalIgnoreCase)) text = text[..^4].TrimEnd('/');
+        if (!Uri.TryCreate(text + "/", UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host)
+            || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            throw new InvalidDataException("线路下载地址无效，请填写 http:// 或 https:// 开头的域名或 IP 地址（如 http://121.4.78.52:8080）。");
+        return uri;
+    }
+
     public static Uri RequireServerUri(string address)
     {
         var text = (address ?? "").Trim().TrimEnd('/');
@@ -260,7 +281,7 @@ public sealed class AutoHoeingRouteUpdater(HttpClient http, string managedRoot, 
         var text = error.ToString();
         if (text.Contains("SSL", StringComparison.OrdinalIgnoreCase) || text.Contains("TLS", StringComparison.OrdinalIgnoreCase)
             || error.InnerException is System.Security.Authentication.AuthenticationException)
-            return new InvalidDataException("无法和线路服务 " + server.Host + " 建立 HTTPS 连接（证书与地址不符），请检查联机设置里的协调服务器地址（官方：" + CoordinatorServerAddress.RecommendedAddress + "）。", error);
+            return new InvalidDataException("无法和线路服务 " + server.Host + " 建立 HTTPS 连接（证书与地址不符），请检查联机设置里的线路下载地址或协调服务器地址（官方：" + CoordinatorServerAddress.RecommendedAddress + "；也可把线路下载地址填成 http://121.4.78.52:8080）。", error);
         return error;
     }
 

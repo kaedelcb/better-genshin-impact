@@ -157,6 +157,16 @@ public partial class MultiplayerHoeingSettingsViewModel : ObservableObject
     /// <summary>本机是否允许自动下载线路。成员同时受当前房主的更新设置约束。</summary>
     [ObservableProperty] private bool _autoUpdateRoutes = true;
 
+    /// <summary>本机线路下载地址；留空沿用协调服务器地址推导。可填 IP/HTTP，如 http://121.4.78.52:8080。</summary>
+    [ObservableProperty] private string _routeDownloadUrl = "";
+    private readonly bool _groupHadRouteDownloadUrl;
+
+    /// <summary>地址框下方说明（打开设置时读取）：已统一时提示此处不生效，未统一时提示可在 BGI 设置里统一填写。</summary>
+    public string UnifiedHoeingServerHint { get; } = BetterGenshinImpact.GameTask.AutoHoeing.OnlineServerConfig.Hint(
+        BetterGenshinImpact.GameTask.AutoHoeing.OnlineServerConfig.Current?.HoeingTaskServerUrl, "锄地一条龙任务服务器");
+    public string UnifiedRouteDownloadHint { get; } = BetterGenshinImpact.GameTask.AutoHoeing.OnlineServerConfig.Hint(
+        BetterGenshinImpact.GameTask.AutoHoeing.OnlineServerConfig.Current?.RouteDownloadServerUrl, "线路下载服务器");
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsBuiltinOnlineMode))]
     [NotifyPropertyChangedFor(nameof(ShowManualRoute))]
@@ -295,6 +305,8 @@ public partial class MultiplayerHoeingSettingsViewModel : ObservableObject
 
         _debugMode = GetBool("debugMode", g.DebugMode);
         _autoUpdateRoutes = GetBool("autoUpdateRoutes", g.AutoUpdateRoutes);
+        _routeDownloadUrl = GetStr("routeDownloadUrl", g.RouteDownloadUrl);
+        _groupHadRouteDownloadUrl = settings.ContainsKey("routeDownloadUrl");
         _routeModeSelection = RouteModeDecisions.MapUseFixedToRouteMode(GetBool("useFixedDebugRoutes", g.UseFixedDebugRoutes));
         _fixedDebugRoutePath = GetStr("fixedDebugRoutePath", g.FixedDebugRoutePath);
         _groupIndex = RouteModeDecisions.ResolveSelectedOrDefault(groupOptions, GetStr("groupIndex", groupDefault), groupDefault);
@@ -384,6 +396,10 @@ public partial class MultiplayerHoeingSettingsViewModel : ObservableObject
 
         settings["debugMode"] = DebugMode;
         settings["autoUpdateRoutes"] = AutoUpdateRoutes;
+        // 留空且配置组原来没填时不写入，继续跟随设置页的线路下载地址
+        var routeDownloadUrl = RouteDownloadUrl?.Trim() ?? "";
+        if (routeDownloadUrl.Length > 0 || _groupHadRouteDownloadUrl)
+            settings["routeDownloadUrl"] = routeDownloadUrl;
         settings["useFixedDebugRoutes"] = RouteModeDecisions.MapRouteModeToUseFixed(RouteModeSelection);
         settings["fixedDebugRoutePath"] = FixedDebugRoutePath;
         settings["multiWorldEnabled"] = MultiWorldEnabled;

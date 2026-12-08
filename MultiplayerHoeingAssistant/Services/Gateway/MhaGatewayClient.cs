@@ -87,6 +87,9 @@ public sealed class MhaGatewayClient : IAsyncDisposable
             await DisposeConnectionAsync();
         }
 
+        // BGI「联机服务器设置」填了助手房间服务器时，所有房间连接统一走该地址（不改写助手配置）。
+        baseUrl = UnifiedRoomServer.Apply(baseUrl);
+
         _connection = new HubConnectionBuilder()
             .WithUrl(BuildGatewayUrl(baseUrl), options =>
             {

@@ -6864,6 +6864,24 @@
                             <ui:TextBox Grid.Column="1" Width="220" Margin="0,0,36,0"
                                        Text="{Binding Config.AutoHoeingConfig.CoordinatorServerUrl, Mode=TwoWay}" />
                         </Grid>
+                        <ui:TextBlock Margin="0,-4,36,8"
+                                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{Binding Config.OnlineServerConfig.HoeingTaskServerHint}"
+                                      TextWrapping="Wrap" />
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                <ui:TextBlock Text="线路下载地址" />
+                                <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}" Text="留空沿用服务器地址；可填域名或 IP，如 http://121.4.78.52:8080" />
+                            </StackPanel>
+                            <ui:TextBox Grid.Column="1" Width="220" Margin="0,0,36,0"
+                                       PlaceholderText="留空沿用服务器地址"
+                                       Text="{Binding Config.AutoHoeingConfig.RouteDownloadUrl, Mode=TwoWay}" />
+                        </Grid>
+                        <ui:TextBlock Margin="0,-4,36,8"
+                                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{Binding Config.OnlineServerConfig.RouteDownloadServerHint}"
+                                      TextWrapping="Wrap" />
 
                         <!-- 玩家名称 + UID -->
                         <Grid Margin="0,0,0,12">

@@ -95,6 +95,10 @@
                     <ui:TextBox Margin="0,0,0,8"
                                 PlaceholderText="协调服务器地址"
                                 Text="{Binding CoordinatorServerUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <ui:TextBlock Margin="0,-4,0,8"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{Binding UnifiedHoeingServerHint}"
+                                  TextWrapping="Wrap" />
                     <Grid Margin="0,0,0,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -556,6 +560,18 @@
                     <ui:ToggleSwitch Margin="0,8,0,0"
                                      Content="自动下载线路整包（关闭或更新失败时使用本地线路）"
                                      IsChecked="{Binding AutoUpdateRoutes, Mode=TwoWay}" />
+                    <ui:TextBlock Margin="0,8,0,2" Text="线路下载地址" />
+                    <ui:TextBlock Margin="0,0,0,2"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="留空沿用服务器地址；可填域名或 IP，如 http://121.4.78.52:8080，只影响本机下载线路"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBox Margin="0,0,0,4"
+                                PlaceholderText="留空沿用服务器地址"
+                                Text="{Binding RouteDownloadUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <ui:TextBlock Margin="0,0,0,4"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{Binding UnifiedRouteDownloadHint}"
+                                  TextWrapping="Wrap" />
                     <ui:ToggleSwitch Margin="0,8,0,0"
                                      Content="调试模式（跳过路线一致性验证）"
                                      IsChecked="{Binding DebugMode, Mode=TwoWay}" />

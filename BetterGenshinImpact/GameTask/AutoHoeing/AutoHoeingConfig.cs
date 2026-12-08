@@ -258,6 +258,13 @@ public partial class AutoHoeingConfig : ObservableObject
     private bool _autoUpdateRoutes = true;
 
     /// <summary>
+    /// 线路下载地址。填写后线路整包按此地址原样下载（支持 http/https、域名或 IP、端口，如 http://121.4.78.52:8080）；
+    /// 留空则沿用协调服务器地址推导（官方地址走 https://www.autobgi.cn）。只影响本机下载，不改联机地址。
+    /// </summary>
+    [ObservableProperty]
+    private string _routeDownloadUrl = "";
+
+    /// <summary>
     /// 玩家名称，联机时显示给其他玩家
     /// </summary>
     [ObservableProperty]

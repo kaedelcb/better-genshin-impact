@@ -229,6 +229,7 @@
                         <TextBox x:Name="RoomNoteBox" MaxLength="256" ToolTip="可记录房间成员名称等信息"/>
                         <Label Content="助手控制服务器地址" Target="{Binding ElementName=ServerBox}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
                         <TextBox x:Name="ServerBox"/>
+                        <TextBlock x:Name="UnifiedServerHint" Foreground="{StaticResource RoomMuted}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         <Grid Margin="0,11,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                             <StackPanel Margin="0,0,6,0">

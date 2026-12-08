@@ -68,6 +68,11 @@ public partial class AssistantRoomProfilesWindow : Window
         UpdateLocalMarkers();
         DpiAwarenessController.Initialize(this);
         InitializeComponent();
+        // 已统一时说明各房间的服务器地址暂不生效（醒目颜色），未统一时说明可以去 BGI 统一设置
+        var unifiedServer = UnifiedRoomServer.Current();
+        UnifiedServerHint.Text = UnifiedRoomServer.Hint(unifiedServer);
+        if (unifiedServer is not null)
+            UnifiedServerHint.Foreground = (System.Windows.Media.Brush)FindResource("RoomWarning");
         CopyRoomBookButton.Visibility = _exportRoomBook is null ? Visibility.Collapsed : Visibility.Visible;
         PasteRoomBookButton.Visibility = _mergeRoomBook is null ? Visibility.Collapsed : Visibility.Visible;
         ManageRoomsButton.Visibility = _listManagedRooms is null || _deleteManagedRoom is null ? Visibility.Collapsed : Visibility.Visible;

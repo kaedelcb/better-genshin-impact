@@ -22,8 +22,12 @@ public sealed class AutoHoeingRouteUpdateTask : ISoloTask
 
     public async Task Start(CancellationToken ct)
     {
-        // 读设置页的协调服务器地址；官方 IP/域名会由线路更新器改走 https://www.autobgi.cn。
-        await CreateUpdater().EnsureAsync(AutoHoeingRouteUpdater.ResolveServerAddress(TaskContext.Instance().Config.AutoHoeingConfig.CoordinatorServerUrl), null, ct);
+        // 统一线路下载地址 > 设置页线路下载地址（原样使用，可填 IP/HTTP）> 按（统一后的）任务服务器地址推导。
+        var config = TaskContext.Instance().Config.AutoHoeingConfig;
+        var (address, exact) = AutoHoeingRouteUpdater.SelectDownloadAddress(
+            OnlineServerConfig.EffectiveRouteDownloadServer(config.RouteDownloadUrl),
+            OnlineServerConfig.EffectiveHoeingTaskServer(config.CoordinatorServerUrl));
+        await CreateUpdater().EnsureAsync(address, null, ct, exactServerAddress: exact);
         ct.ThrowIfCancellationRequested();
     }
 }

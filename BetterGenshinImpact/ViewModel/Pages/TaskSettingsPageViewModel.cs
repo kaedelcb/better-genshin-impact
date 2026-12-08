@@ -1085,7 +1085,7 @@ public partial class TaskSettingsPageViewModel : ViewModel
     private async Task OnCreateRoom()
     {
         var config = Config.AutoHoeingConfig;
-        var serverUrl = BetterGenshinImpact.GameTask.AutoHoeing.CoordinatorServerAddress.Effective(config.CoordinatorServerUrl);
+        var serverUrl = BetterGenshinImpact.GameTask.AutoHoeing.OnlineServerConfig.EffectiveHoeingTaskServer(config.CoordinatorServerUrl);
         // 清理旧连接
         UnsubscribeClientEvents();
         if (_coordinatorClient != null)
@@ -1133,7 +1133,7 @@ public partial class TaskSettingsPageViewModel : ViewModel
             Toast.Warning("请先输入房间码");
             return;
         }
-        var serverUrl = BetterGenshinImpact.GameTask.AutoHoeing.CoordinatorServerAddress.Effective(config.CoordinatorServerUrl);
+        var serverUrl = BetterGenshinImpact.GameTask.AutoHoeing.OnlineServerConfig.EffectiveHoeingTaskServer(config.CoordinatorServerUrl);
         // 清理旧连接
         UnsubscribeClientEvents();
         if (_coordinatorClient != null)
@@ -1298,7 +1298,7 @@ public partial class TaskSettingsPageViewModel : ViewModel
     private async Task OnBrowseRooms()
     {
         var config = Config.AutoHoeingConfig;
-        var serverUrl = BetterGenshinImpact.GameTask.AutoHoeing.CoordinatorServerAddress.Effective(config.CoordinatorServerUrl);
+        var serverUrl = BetterGenshinImpact.GameTask.AutoHoeing.OnlineServerConfig.EffectiveHoeingTaskServer(config.CoordinatorServerUrl);
         var client = new BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer.CoordinatorClient();
         var connected = await client.ConnectAsync(serverUrl, CancellationToken.None);
         if (!connected)

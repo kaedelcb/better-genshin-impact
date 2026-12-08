@@ -1054,7 +1054,8 @@ public partial class AutoHoeingTask : ISoloTask
             _coordinatorClientRef = client;
             // 隐藏服务器地址前半部分
             // 只在本次连接使用归一后的地址，不写回 _config（未用配置组时它就是全局配置，写回会触发保存 config.json）
-            var serverUrl = CoordinatorServerAddress.Effective(_config.CoordinatorServerUrl);
+            // BGI「联机服务器设置」填了锄地任务服务器就统一使用它，否则用配置组/设置页地址
+            var serverUrl = OnlineServerConfig.EffectiveHoeingTaskServer(_config.CoordinatorServerUrl);
             var maskedUrl = MaskServerUrl(serverUrl);
             _logger.LogInformation("[联机] 本机作为{Role}连接协调服务器 {Url}，目标 {Expected} 人（含房主）",
                 _config.MultiplayerRole == "member" ? "成员" : "房主", maskedUrl, _config.ExpectedPlayerCount);
@@ -5084,11 +5085,15 @@ public partial class AutoHoeingTask : ISoloTask
                 var downloadToken = downloadBudget.Token;
                 try
                 {
+                    // 统一线路下载地址 > 本机线路下载地址 > 按（统一后的）任务服务器地址推导；填写的地址原样使用（可填 IP/HTTP）。
+                    var (routeAddress, exactRouteAddress) = AutoHoeingRouteUpdater.SelectDownloadAddress(
+                        OnlineServerConfig.EffectiveRouteDownloadServer(_config.RouteDownloadUrl),
+                        OnlineServerConfig.EffectiveHoeingTaskServer(_config.CoordinatorServerUrl));
                     installed = UpdateHoeingRoutes != null
                         ? await UpdateHoeingRoutes(pin, forceRepair, downloadToken)
                         : await EnsureRouteUpdaterLease().EnsureAsync(
-                            AutoHoeingRouteUpdater.ResolveServerAddress(_config.CoordinatorServerUrl), pin, downloadToken,
-                            forceRepair, _routePackageLease);
+                            routeAddress, pin, downloadToken,
+                            forceRepair, _routePackageLease, exactServerAddress: exactRouteAddress);
                     token.ThrowIfCancellationRequested();
                     if (!NexusBGI.RoutePackages.RoutePackageArchive.IsValidId(installed) || (pin != null && installed != pin))
                         throw new InvalidDataException("安装器未确认目标线路包");
@@ -5690,6 +5695,7 @@ public partial class AutoHoeingTask : ISoloTask
             _config.GuardUnexecutedRouteThreshold = Multiplayer.HoeingGuardDecisions.ClampThreshold(
                 Get("guardUnexecutedRouteThreshold", _config.GuardUnexecutedRouteThreshold));
             _config.AutoUpdateRoutes = Get("autoUpdateRoutes", _config.AutoUpdateRoutes);
+            _config.RouteDownloadUrl = Get("routeDownloadUrl", _config.RouteDownloadUrl);
 
             // === 按周期吃食物（multiplayer-hoeing-auto-eat-food-by-period，纯本地）===
             _config.MedicineFoodSlot1 = Get("medicineFoodSlot1", _config.MedicineFoodSlot1);

@@ -116,6 +116,67 @@
             </ui:CardControl.Header>
         </ui:CardControl>
 
+        <!--  联机服务器设置：三项默认留空；填写后运行时统一覆盖各处对应地址，不改写原配置  -->
+        <ui:CardExpander Margin="0,0,0,12"
+                         ContentPadding="0"
+                         Icon="{ui:SymbolIcon Server24}">
+            <ui:CardExpander.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body" Text="{i18n:T 联机服务器设置}" TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 默认留空。填写后统一所有对应的服务器地址，不用再到每个配置组、助手房间里一个个填；清空即恢复各处原来的地址}"
+                                  TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardExpander.Header>
+            <StackPanel Margin="16,8,52,12">
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
+                        <ui:TextBlock Text="{i18n:T NexusBGI助手房间服务器}" />
+                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{i18n:T 助手所有房间（本机房间、切房、观战、日志房间）都连接此地址，助手里各房间的地址不再生效；如 http://121.4.78.52:8080}"
+                                      TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ui:TextBox Grid.Column="1" Width="260"
+                                PlaceholderText="{i18n:T 留空使用助手自己的设置}"
+                                Text="{Binding Config.OnlineServerConfig.AssistantRoomServerUrl, Mode=TwoWay}" />
+                </Grid>
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
+                        <ui:TextBlock Text="{i18n:T 锄地一条龙任务服务器}" />
+                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{i18n:T 覆盖锄地一条龙设置页和所有配置组里的服务器地址，联机开锄、建房、查房都使用此地址}"
+                                      TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ui:TextBox Grid.Column="1" Width="260"
+                                PlaceholderText="{i18n:T 留空使用各配置组自己的地址}"
+                                Text="{Binding Config.OnlineServerConfig.HoeingTaskServerUrl, Mode=TwoWay}" />
+                </Grid>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
+                        <ui:TextBlock Text="{i18n:T 线路下载服务器}" />
+                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                      Text="{i18n:T 覆盖设置页和所有配置组里的线路下载地址，原样使用，可填域名或 IP；留空时按锄地任务服务器推导}"
+                                      TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ui:TextBox Grid.Column="1" Width="260"
+                                PlaceholderText="{i18n:T 留空使用各配置组自己的地址}"
+                                Text="{Binding Config.OnlineServerConfig.RouteDownloadServerUrl, Mode=TwoWay}" />
+                </Grid>
+            </StackPanel>
+        </ui:CardExpander>
+
 
         <ui:CardExpander Margin="0,0,0,12"
                          ContentPadding="0"

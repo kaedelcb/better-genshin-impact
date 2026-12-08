@@ -144,7 +144,10 @@ public sealed class RoutePackageHttpTests
     {
         using var data = new RoutePackageTestData();
         await using var http = new InMemoryPipeline(data);
-        Assert.Equal(400, (await http.Send("GET", "/api/hoeing-routes/policy", secure: false)).Status);
+        // 客户端线路只读接口允许明文 HTTP（IP:8080 直接下载）；管理和上传入口仍拒绝明文。
+        Assert.NotEqual(400, (await http.Send("GET", "/api/hoeing-routes/policy", secure: false)).Status);
+        Assert.Equal(400, (await http.Send("POST", "/api/hoeing-routes/policy", secure: false)).Status);
+        Assert.Equal(400, (await http.Send("GET", "/api/admin/routes", secure: false)).Status);
         Assert.Equal(400, (await http.Send("GET", "/routes/upload/", secure: false)).Status);
         Assert.Equal(400, (await http.Send("GET", "/ADMIN/ROUTES/", secure: false)).Status);
         // An ordinary unrelated endpoint is not intercepted by the route-package boundary.

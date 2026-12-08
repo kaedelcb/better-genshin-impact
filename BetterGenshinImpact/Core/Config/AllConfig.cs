@@ -257,6 +257,11 @@ public partial class AllConfig : ObservableObject
     public AutoHoeingConfig AutoHoeingConfig { get; set; } = new();
 
     /// <summary>
+    /// 联机服务器设置（统一助手房间、锄地任务、线路下载三类服务器地址；默认留空不生效）
+    /// </summary>
+    public BetterGenshinImpact.GameTask.AutoHoeing.OnlineServerConfig OnlineServerConfig { get; set; } = new();
+
+    /// <summary>
     /// 技能 CD 提示
     /// </summary>
     public SkillCdConfig SkillCdConfig { get; set; } = new();

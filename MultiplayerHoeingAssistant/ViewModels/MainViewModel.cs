@@ -291,6 +291,8 @@ public partial class MainViewModel : INotifyPropertyChanged
     {
         _configManager = new AssistConfigManager();
         _config = _configManager.Load();
+        // 助手所有房间连接读取 BGI「联机服务器设置」里的统一房间服务器地址（按当前 BGI 路径查找 User\config.json）
+        MultiplayerHoeingAssistant.Services.UnifiedRoomServer.BgiPathProvider = () => _config?.BgiPath;
         _cacheManager = new MemberConfigCacheManager();
 
         // 配置加载完成后刷新设置页绑定（否则 UI 初次绑定时 _config 为 null，控件显示未选/未读状态）

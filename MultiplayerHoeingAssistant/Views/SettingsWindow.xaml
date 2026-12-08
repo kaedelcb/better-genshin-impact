@@ -42,6 +42,7 @@
                 <LineBreak/>
                 <Run Text="示例：http://your-server.com:8080（Docker 部署）或 http://localhost:5000（本地直连）"/>
             </TextBlock>
+            <TextBlock x:Name="UnifiedServerHint" TextWrapping="Wrap" FontSize="10" Foreground="#8E8E93" Margin="0,2,0,0"/>
 
             <!-- 绕过系统代理 -->
             <CheckBox x:Name="BypassSystemProxyCheckBox" IsChecked="False" Margin="0,10,0,0" Cursor="Hand">

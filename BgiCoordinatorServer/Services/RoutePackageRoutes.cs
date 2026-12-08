@@ -23,7 +23,11 @@ public static class RoutePackageRoutes
                 || normalizedPath.Equals("/routes/upload", StringComparison.OrdinalIgnoreCase);
             if (!routeApi && !routePage) { await next(context); return; }
             NoStore(context);
-            if (!IsSecure(context))
+            // 客户端线路下载只读接口（GET/HEAD）也允许明文 HTTP，方便用 IP:8080 直接下载；
+            // 包内容仍由清单里的 SHA-256 逐包、逐文件校验。管理页、上传和发布仍只允许 HTTPS。
+            var publicRead = path.StartsWithSegments("/api/hoeing-routes")
+                && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method));
+            if (!publicRead && !IsSecure(context))
             {
                 context.Response.StatusCode = 400;
                 await context.Response.WriteAsJsonAsync(new { error = "线路包服务只允许 HTTPS（本机 loopback 开发除外）。" });
