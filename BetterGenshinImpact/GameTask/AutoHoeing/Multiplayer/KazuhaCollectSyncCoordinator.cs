@@ -257,10 +257,11 @@ public sealed class KazuhaCollectSyncCoordinator : IDisposable
     /// 收紧为 WaypointForTrack，让万叶玩家 onBeforeHoldE hook 闭包能直接拿到 MapName/MapMatchMethod
     /// 调用 Navigation.GetPosition；类型协变兼容（PathExecutor 传入的就是 WaypointForTrack 实例）。
     /// </summary>
-    public async Task WaitAtFightPointAsync(WaypointForTrack fightPointWaypoint, Task<PreparationResult>? prepTask, CancellationToken ct)
+    public async Task WaitAtFightPointAsync(WaypointForTrack fightPointWaypoint, Task<PreparationResult>? prepTask, CancellationToken ct,
+        bool returnArrived = true)
     {
         ResetForNextCycle();
-        CurrentState = KazuhaCollectState.AtFightPoint;
+        if (returnArrived) CurrentState = KazuhaCollectState.AtFightPoint;
 
         // 启用门控：!IsEnabled（即 IsConnected==false，因为 EnableKazuhaSync==false 时 PathExecutor 已经不调用本方法）
         // → 用 KazuhaSyncWaitSeconds 作为统一兜底等待（Open Q5: 保留兜底 Delay，时长由 KazuhaSyncWaitSeconds 接管）
@@ -298,13 +299,13 @@ public sealed class KazuhaCollectSyncCoordinator : IDisposable
         {
             if (IsCurrentPlayerKazuha)
             {
-                await RunAsKazuhaAsync(fightPointWaypoint, syncKey, prepTask, ct);
+                await RunAsKazuhaAsync(fightPointWaypoint, syncKey, prepTask, ct, returnArrived);
             }
             else
             {
                 // 非万叶玩家分支不消费 prepTask；BeginPreparationAsync 内部第一行 gate 已对
                 // !IsCurrentPlayerKazuha 立即返回 PreparationResult.Skipped，无副作用。
-                await WaitAsNonKazuhaAsync(syncKey, ct);
+                await WaitAsNonKazuhaAsync(syncKey, ct, returnArrived);
             }
         }
         catch (OperationCanceledException)
@@ -325,10 +326,11 @@ public sealed class KazuhaCollectSyncCoordinator : IDisposable
     /// - BC3+BC4: 消费 prepTask（已与 MoveCloseTo 并行执行）：成功时走 KazuhaCollectExecutor 快速路径
     ///   (assumeAlreadySwitched=true + preselectedKazuha)；任意失败/兜底回退原"串行 GetCombatScenes + 自切人"路径。
     /// </summary>
-    private async Task RunAsKazuhaAsync(WaypointForTrack fightPointWaypoint, string syncKey, Task<PreparationResult>? prepTask, CancellationToken ct)
+    private async Task RunAsKazuhaAsync(WaypointForTrack fightPointWaypoint, string syncKey, Task<PreparationResult>? prepTask, CancellationToken ct, bool returnArrived)
     {
         var maskedUid = AutoPartyTask.MaskUid(_client.PlayerUid);
-        _logger.LogInformation("[联机][聚物] 万叶玩家 {Uid} 到达战斗点，立即执行聚物 (syncKey={Key})", maskedUid, syncKey);
+        _logger.LogInformation("[联机][聚物] 万叶玩家 {Uid} {Arrival}，执行聚物 (syncKey={Key})", maskedUid,
+            returnArrived ? "到达战斗点" : "未确认到达，按原流程兜底", syncKey);
 
         CurrentState = KazuhaCollectState.Collecting;
         // multiplayer-kazuha-collect-point-broadcast: 删除原"在此处广播 Started 0-参"调用，
@@ -525,7 +527,7 @@ public sealed class KazuhaCollectSyncCoordinator : IDisposable
     /// 普通玩家分支：subscribe-before-action 订阅 Finished/Skipped → 上报 AtFightPoint
     /// → 等待终态事件 → 任意终态后统一停 KazuhaSyncWaitSeconds 秒后离开（不再做 elapsedMs 补足计算）。
     /// </summary>
-    private async Task WaitAsNonKazuhaAsync(string syncKey, CancellationToken ct)
+    private async Task WaitAsNonKazuhaAsync(string syncKey, CancellationToken ct, bool returnArrived)
     {
         // hoeing-kazuha-collect-drop-terminal-signal: 砍终态信号闭环。
         // 二段精接近由 PathExecutor 在调用本方法之前完成（依赖 KazuhaCollectStarted 坐标广播，与终态无关）。
@@ -546,14 +548,14 @@ public sealed class KazuhaCollectSyncCoordinator : IDisposable
         if (bufferRemainMs > 0)
         {
             _logger.LogInformation(
-                "[联机][聚物] 非万叶玩家 {Uid} 二段完成，收到坐标已过 {Elapsed:F0}ms，补足缓冲 {Buffer}ms 后再停留 (syncKey={Key})",
-                maskedUid, elapsedMs, bufferRemainMs, syncKey);
+                "[联机][聚物] 非万叶玩家 {Uid} {Arrival}，收到坐标已过 {Elapsed:F0}ms，补足缓冲 {Buffer}ms 后再停留 (syncKey={Key})",
+                maskedUid, returnArrived ? "二段完成" : "回点未确认到达", elapsedMs, bufferRemainMs, syncKey);
             await Task.Delay(bufferRemainMs, ct);
         }
 
         var waitMs = KazuhaCollectSyncDecisions.ComputePostSecondApproachWaitMs(_config);
-        _logger.LogInformation("[联机][聚物] 非万叶玩家 {Uid} 二段完成，统一停留 {Ms}ms 后离开 (syncKey={Key})",
-            maskedUid, waitMs, syncKey);
+        _logger.LogInformation("[联机][聚物] 非万叶玩家 {Uid} {Arrival}，统一停留 {Ms}ms 后离开 (syncKey={Key})",
+            maskedUid, returnArrived ? "二段完成" : "回点未确认到达（仅兜底等待）", waitMs, syncKey);
         await Task.Delay(waitMs, ct);
         CurrentState = KazuhaCollectState.Finished;
     }

@@ -50,6 +50,80 @@ public class TrustedMiniMapPositionTests
     }
 
     [Fact]
+    public async Task PostFightRecoveryContinuesAfterThreeMisses()
+    {
+        var scope = new TrustedMiniMapPosition("Teyvat", "template", Seed, 50, isPostFightReturn: true);
+        var recovered = new Point2f(Seed.X + 3, Seed.Y);
+        long elapsed = 0;
+        int attempts = 0;
+        var result = await PathExecutor.RetryTrustedMovementAsync(false, () => elapsed, () =>
+        {
+            elapsed += 100;
+            var sample = ++attempts < 5 ? default : recovered;
+            return Task.FromResult(Read(scope, sample, default, frameIdentity: attempts));
+        }, scope.IsPostFightReturn);
+        Assert.Equal(5, attempts);
+        Assert.Equal(recovered, result);
+    }
+
+    [Fact]
+    public async Task PostFightRecoveryUsesTenSecondBudgetAndSupportsCancellation()
+    {
+        long elapsed = 0;
+        int attempts = 0;
+        var result = await PathExecutor.RetryTrustedMovementAsync(false, () => elapsed, () =>
+        {
+            elapsed += 1000;
+            attempts++;
+            return Task.FromResult(default(Point2f));
+        }, isPostFightReturn: true);
+        Assert.Equal(10, attempts);
+        Assert.Equal(default, result);
+        attempts = 0;
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            PathExecutor.RetryTrustedMovementAsync(false, () => 0, () =>
+            {
+                if (++attempts == 4) throw new OperationCanceledException();
+                return Task.FromResult(default(Point2f));
+            }, isPostFightReturn: true));
+        Assert.Equal(4, attempts);
+    }
+
+    [Fact]
+    public void PostFightCanConfirmOutsideOriginalRadiusWithoutAcceptingRemoteOrDuplicateFrame()
+    {
+        var scope = new TrustedMiniMapPosition("Teyvat", "template", Seed, 50, isPostFightReturn: true);
+        var nearEdge = new Point2f(Seed.X + 43, Seed.Y);
+        var outside = new Point2f(Seed.X + 55, Seed.Y);
+        var remote = new Point2f(Seed.X + 250, Seed.Y);
+        Assert.Equal(nearEdge, Read(scope, nearEdge, default, frameIdentity: 1));
+        Assert.Equal(default, Read(scope, outside, outside, frameIdentity: 2));
+        Assert.Equal(default, Read(scope, outside, outside, frameIdentity: 2));
+        Assert.Equal(nearEdge, scope.Anchor);
+        Assert.Equal(outside, Read(scope, default, outside, frameIdentity: 3));
+        Assert.Equal(default, Read(scope, remote, remote, frameIdentity: 4));
+        Assert.Equal(default, Read(scope, remote, remote, frameIdentity: 5));
+        Assert.Equal(outside, scope.Anchor);
+        var returning = new Point2f(Seed.X + 52, Seed.Y);
+        Assert.Equal(returning, Read(scope, returning, default, frameIdentity: 6));
+        Assert.Equal(nearEdge, Read(scope, nearEdge, default, frameIdentity: 7));
+    }
+
+    [Fact]
+    public void PostFightRejectsDisagreeingOutsideCandidatesAndClearsOnUiLoss()
+    {
+        var scope = new TrustedMiniMapPosition("Teyvat", "template", Seed, 50, isPostFightReturn: true);
+        var first = new Point2f(Seed.X + 60, Seed.Y);
+        var second = new Point2f(Seed.X - 60, Seed.Y);
+        Assert.Equal(default, Read(scope, first, default, frameIdentity: 1));
+        Assert.Equal(default, Read(scope, second, default, frameIdentity: 2));
+        Assert.Equal(default, Read(scope, second, second, ready: false, frameIdentity: 3));
+        Assert.Equal(default, Read(scope, second, second, frameIdentity: 4));
+        Assert.Equal(Seed, scope.Anchor);
+        Assert.Equal(second, Read(scope, second, default, frameIdentity: 5));
+    }
+
+    [Fact]
     public async Task RouteRecoveryRespectsInterruption()
     {
         int attempts = 0;

@@ -48,8 +48,9 @@ public class Navigation
     }
 
     internal static Point2f GetTrustedPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
-        Point2f anchor, Func<Point2f, bool> isUsable, Action? beforeGlobal, bool allowGlobal, CancellationToken token)
-        => _instance.GetTrustedPosition(imageRegion, mapName, mapMatchMethod, anchor, isUsable, beforeGlobal, allowGlobal, token);
+        Point2f anchor, Func<Point2f, bool> isUsable, Action? beforeGlobal, bool allowGlobal, CancellationToken token,
+        Action<string>? reportFailure = null)
+        => _instance.GetTrustedPosition(imageRegion, mapName, mapMatchMethod, anchor, isUsable, beforeGlobal, allowGlobal, token, reportFailure);
 
     internal static Point2f Relocalize(ImageRegion imageRegion, string mapName, string mapMatchMethod,
         Point2f anchor, Func<Point2f, bool> isUsable)

@@ -203,10 +203,15 @@ public class NavigationInstance
 
     // 联机移动专用：搜索种子不是实测位置；拒绝的候选、锁超时和异常都不写入导航缓存。
     internal Point2f GetTrustedPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
-        Point2f anchor, Func<Point2f, bool> isUsable, Action? beforeGlobal, bool allowGlobal, CancellationToken token)
+        Point2f anchor, Func<Point2f, bool> isUsable, Action? beforeGlobal, bool allowGlobal, CancellationToken token,
+        Action<string>? reportFailure = null)
     {
         token.ThrowIfCancellationRequested();
-        if (!Monitor.TryEnter(GetPositionLock, GetPositionLockTimeoutMs)) return default;
+        if (!Monitor.TryEnter(GetPositionLock, GetPositionLockTimeoutMs))
+        {
+            reportFailure?.Invoke("定位锁等待超时");
+            return default;
+        }
         try
         {
             using var colorMat = new Mat(imageRegion.SrcMat, MapAssets.Get(imageRegion).MimiMapRect);
@@ -246,6 +251,7 @@ public class NavigationInstance
         catch (Exception ex)
         {
             TaskControl.Logger.LogDebug(ex, "[小地图诊断] 可信定位异常，本帧不使用历史坐标");
+            reportFailure?.Invoke($"匹配异常：{ex.GetType().Name}");
             return default;
         }
         finally

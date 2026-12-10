@@ -28,10 +28,12 @@ internal sealed class TrustedMiniMapPosition
     private Point2f _pendingLocal;
     private Point2f _pendingGlobal;
 
-    internal TrustedMiniMapPosition(WaypointForTrack waypoint, Point2f seed, double? returnRadius = null, bool allowDistantInitial = false)
-        : this(waypoint.MapName, waypoint.MapMatchMethod, seed, returnRadius, allowDistantInitial) { }
+    internal TrustedMiniMapPosition(WaypointForTrack waypoint, Point2f seed, double? returnRadius = null, bool allowDistantInitial = false,
+        bool isPostFightReturn = false)
+        : this(waypoint.MapName, waypoint.MapMatchMethod, seed, returnRadius, allowDistantInitial, isPostFightReturn) { }
 
-    internal TrustedMiniMapPosition(string mapName, string matchMethod, Point2f seed, double? returnRadius = null, bool allowDistantInitial = false)
+    internal TrustedMiniMapPosition(string mapName, string matchMethod, Point2f seed, double? returnRadius = null, bool allowDistantInitial = false,
+        bool isPostFightReturn = false)
     {
         _mapName = mapName;
         _matchMethod = matchMethod;
@@ -39,10 +41,16 @@ internal sealed class TrustedMiniMapPosition
         _anchor = seed;
         _returnRadius = returnRadius;
         _allowDistantInitial = allowDistantInitial;
+        IsPostFightReturn = isPostFightReturn;
     }
 
-    internal static TrustedMiniMapPosition ForReturn(WaypointForTrack waypoint, double radius)
-        => new(waypoint, new Point2f((float)waypoint.X, (float)waypoint.Y), radius);
+    internal static TrustedMiniMapPosition ForReturn(WaypointForTrack waypoint, double radius, bool isPostFightReturn = false)
+        => new(waypoint, new Point2f((float)waypoint.X, (float)waypoint.Y), radius, isPostFightReturn: isPostFightReturn);
+
+    internal bool IsPostFightReturn { get; }
+    // 战后粗接近、两段精接近共享一次失识恢复结果，耗尽后不重复开启同一恢复窗口。
+    internal bool RecoveryExhausted { get; set; }
+    internal string LastFailureReason { get; private set; } = string.Empty;
 
     internal bool Matches(WaypointForTrack waypoint) =>
         _mapName == waypoint.MapName && _matchMethod == waypoint.MapMatchMethod;
@@ -57,7 +65,8 @@ internal sealed class TrustedMiniMapPosition
     {
         token.ThrowIfCancellationRequested();
         var position = Sample(Bv.IsInMainUi(frame), NavigationInstance.GlobalMatchJumpGuardThreshold,
-            (anchor, accept) => Navigation.GetTrustedPosition(frame, _mapName, _matchMethod, anchor, accept, stopOnLoss, allowGlobal, token),
+            (anchor, accept) => Navigation.GetTrustedPosition(frame, _mapName, _matchMethod, anchor, accept, stopOnLoss, allowGlobal, token,
+                IsPostFightReturn ? reason => LastFailureReason = reason : null),
             frame.CaptureFrameIdentity);
         token.ThrowIfCancellationRequested();
         if (position == default) stopOnLoss?.Invoke();
@@ -88,25 +97,46 @@ internal sealed class TrustedMiniMapPosition
     {
         if (!screenReady || !IsValid(_anchor))
         {
+            LastFailureReason = screenReady ? "锚点无效" : "主界面不可见";
             _pendingLocal = _pendingGlobal = default;
             return default;
         }
         // WGC 可以多次返回同一原始帧；绝不能把它算作第二次确认。
-        if (frameIdentity.HasValue && frameIdentity == _lastFrameIdentity) return default;
+        if (frameIdentity.HasValue && frameIdentity == _lastFrameIdentity)
+        {
+            LastFailureReason = "重复截图帧";
+            return default;
+        }
         _lastFrameIdentity = frameIdentity;
+        LastFailureReason = "未匹配到有效坐标";
 
         Point2f nextLocal = default, nextGlobal = default;
         var radius = _returnRadius is double r && double.IsFinite(r) && r >= 0 ? r : (double?)null;
         var recoveryRange = radius.HasValue ? Math.Max(RouteRecoveryRange, 2 * radius.Value) : RouteRecoveryRange;
         bool Accept(Point2f candidate)
         {
-            if (!IsValid(candidate) || (radius.HasValue && candidate.DistanceTo(_seed) > radius.Value)) return false;
+            if (!IsValid(candidate)) return false;
+            var seedDistance = candidate.DistanceTo(_seed);
+            bool outsideReturn = radius.HasValue && seedDistance > radius.Value;
+            // 仅战后回点允许在既有恢复范围内确认真实偏离；不放开远处匹配，也不改变战斗中回点。
+            if (outsideReturn && (!IsPostFightReturn || seedDistance > recoveryRange))
+            {
+                if (IsPostFightReturn) LastFailureReason = $"候选距原战斗点 {seedDistance:F1}，超过允许恢复范围 {recoveryRange:F1}";
+                return false;
+            }
             var jump = candidate.DistanceTo(_anchor);
             bool distantInitial = !_hasAccepted && _allowDistantInitial && !radius.HasValue;
-            if (jump > recoveryRange && !distantInitial) return false;
-            if (jump <= recoveryRange && (!(jumpThreshold > 0) || jump <= jumpThreshold)) return true;
+            if (jump > recoveryRange && !distantInitial)
+            {
+                if (IsPostFightReturn) LastFailureReason = $"候选距可信锚点 {jump:F1}，超过恢复范围 {recoveryRange:F1}";
+                return false;
+            }
+            // 首次越过原回点范围需跨帧确认；已确认在外侧后允许连续小位移返回。
+            bool needsOutsideConfirmation = outsideReturn && (!_hasAccepted || _anchor.DistanceTo(_seed) <= radius!.Value || jump > ConfirmationRange);
+            if (!needsOutsideConfirmation && jump <= recoveryRange && (!(jumpThreshold > 0) || jump <= jumpThreshold)) return true;
             if ((IsValid(_pendingLocal) && candidate.DistanceTo(_pendingLocal) <= ConfirmationRange) ||
                 (IsValid(_pendingGlobal) && candidate.DistanceTo(_pendingGlobal) <= ConfirmationRange)) return true;
+            if (IsPostFightReturn) LastFailureReason = $"候选 ({candidate.X:F1},{candidate.Y:F1}) 待独立帧确认，距战斗点 {seedDistance:F1}，跳变 {jump:F1}";
             if (nextLocal == default) nextLocal = candidate;
             else if (nextLocal.DistanceTo(candidate) > ConfirmationRange) nextGlobal = candidate;
             return false;

@@ -96,10 +96,10 @@ public partial class PathExecutor
     }
 
     internal static async Task<Point2f> RetryTrustedMovementAsync(bool isPoint, Func<long> elapsedMilliseconds,
-        Func<Task<Point2f>> tryRead)
+        Func<Task<Point2f>> tryRead, bool isPostFightReturn = false)
     {
         int budgetMs = isPoint ? 20000 : 10000;
-        for (int attempt = 0; elapsedMilliseconds() < budgetMs && (isPoint || attempt < 3); attempt++)
+        for (int attempt = 0; elapsedMilliseconds() < budgetMs && (isPoint || isPostFightReturn || attempt < 3); attempt++)
         {
             var position = await tryRead();
             if (position != default) return position;
@@ -127,9 +127,10 @@ public partial class PathExecutor
         Logger.LogDebug("[联机][小地图] 定位不可用，停止移动，在参考点 ({X:F1},{Y:F1}) 附近恢复",
             scope.Anchor.X, scope.Anchor.Y);
         if (isPoint && !Bv.IsInMainUi(frame)) await ResolveAnomalies(frame);
-        // 正常路线优先恢复当前位置，而不是三帧失识就触发复苏/跳段。
-        // 从开始恢复计时；可选战斗回点仍沿用原三次/10秒预算。
-        var recovery = isPoint ? Stopwatch.StartNew() : elapsed;
+        // 正常路线和战后回点按时间窗口恢复，战斗中回点仍沿用原三次/10秒预算。
+        var recovery = isPoint || scope.IsPostFightReturn ? Stopwatch.StartNew() : elapsed;
+        if (scope.IsPostFightReturn)
+            Logger.LogDebug("[联机][小地图] 战后回点首帧失识：{Reason}", scope.LastFailureReason);
         position = await RetryTrustedMovementAsync(isPoint, () => recovery.ElapsedMilliseconds, async () =>
         {
             await CheckMovementInterruptionAsync(isPoint);
@@ -138,8 +139,10 @@ public partial class PathExecutor
             EndJudgment(fresh);
             var candidate = scope.Read(fresh, StopUntrustedMovement, token: ct);
             await CheckMovementInterruptionAsync(isPoint);
+            if (scope.IsPostFightReturn && candidate == default)
+                Logger.LogDebug("[联机][小地图] 战后回点重试：{Reason}", scope.LastFailureReason);
             return candidate;
-        });
+        }, scope.IsPostFightReturn);
         if (position != default)
         {
             Observe(position);
@@ -148,6 +151,11 @@ public partial class PathExecutor
         }
 
         StopUntrustedMovement();
+        if (scope.IsPostFightReturn)
+        {
+            scope.RecoveryExhausted = true;
+            Logger.LogWarning("[联机][小地图] 战后回点恢复预算耗尽，停止剩余回点移动：{Reason}", scope.LastFailureReason);
+        }
         Logger.LogWarning("[联机][小地图] 定位恢复失败，结束本轮移动（路线={IsPoint}）", isPoint);
         if (isPoint)
         {

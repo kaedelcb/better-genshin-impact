@@ -1753,7 +1753,7 @@ public partial class PathExecutor
                                                 // 战后聚物：战斗点仅作搜索种子，测距、粗接近、两段精接近共享已验证锚点。
                                                 var __hoeingCfg = TaskContext.Instance().Config.AutoHoeingConfig;
                                                 var __returnPosition = TrustedMiniMapPosition.ForReturn(waypoint,
-                                                    __hoeingCfg.KazuhaReturnAbnormalCoordThreshold);
+                                                    __hoeingCfg.KazuhaReturnAbnormalCoordThreshold, isPostFightReturn: true);
                                                 var prepTask = MultiplayerCoordinator.KazuhaCollectSync.BeginPreparationAsync(ct);
                                                 var currentPos = await __returnPosition.ReadWithRetryAsync(() => CaptureToRectArea(),
                                                     int.MaxValue, __hoeingCfg.KazuhaReturnPreDistanceZeroRetryTimeoutMs, ct);
@@ -1782,6 +1782,7 @@ public partial class PathExecutor
                                                 // multiplayer-kazuha-collect-point-broadcast: 非万叶玩家"等聚物点广播"与第一段并行。
                                                 // ...（守卫四重 + 5s 超时见原注释）
                                                 // 预定位为零仍保留原精接近兜底；每一步都须重新得到可信坐标才能移动。
+                                                bool __returnArrived = false;
                                                 {
                                                     var ks = MultiplayerCoordinator.KazuhaCollectSync;
                                                     // kazuha-collect-synckey-rerun-isolation：与协调器侧同源追加 RerunSyncIdSuffix，
@@ -1790,22 +1791,24 @@ public partial class PathExecutor
                                                         ? KazuhaSyncKeyBuilder.BuildSyncKey(MultiplayerCoordinator.CurrentRouteIndex, 0, 0, RerunSyncIdSuffix)
                                                         : KazuhaSyncKeyBuilder.BuildSyncKey(MultiplayerCoordinator.CurrentRouteIndex, waypoint.X, waypoint.Y, RerunSyncIdSuffix);
                                                     Task<bool>? collectPointWaitTask = null;
-                                                    if (ks != null && !ks.IsCurrentPlayerKazuha)
+                                                    if (ks != null && !ks.IsCurrentPlayerKazuha && !__returnPosition.RecoveryExhausted)
                                                     {
                                                         collectPointWaitTask = ks.TryWaitForCollectPointAsync(collectPointSyncKey, timeoutMs: 5000, ct);
                                                     }
 
                                                     // 后台定时任务每 500ms 检测一次，覆盖整个回点流程，此处无需额外调用
 
-                                                    await MoveCloseToCore(null, waypoint, closeDistance: 2.0, tailDelayMs: 0, maxSteps: 5, escapeClimbOnReturn: true, trustedPosition: __returnPosition);
+                                                    if (!__returnPosition.RecoveryExhausted)
+                                                        __returnArrived = await MoveCloseToCore(null, waypoint, closeDistance: 2.0, tailDelayMs: 0, maxSteps: 5, escapeClimbOnReturn: true, trustedPosition: __returnPosition);
 
                                                     // 第一段走完，await 后台 wait task 看是否拿到广播 → 拿到则二段精接近聚物点。
                                                     // 超时未到 → 退化到第二段精接近"战斗点"（与原 spec closeDistance:1.0 单段路径等价的体验）。
                                                     // 任意失败：catch + LogWarning，不让二段失败传播到主流程，继续 WaitAtFightPointAsync 兜底。
                                                     try
                                                     {
-                                                        if (ks != null && !ks.IsCurrentPlayerKazuha && collectPointWaitTask != null)
+                                                        if (ks != null && !ks.IsCurrentPlayerKazuha && collectPointWaitTask != null && !__returnPosition.RecoveryExhausted)
                                                         {
+                                                            __returnArrived = false; // 二段目标不同，必须重新确认到达。
                                                             var got = await collectPointWaitTask;
                                                             double tx, ty;
                                                             if (got && ks.TryGetCollectPointForCurrent(collectPointSyncKey, out var cx, out var cy))
@@ -1844,7 +1847,7 @@ public partial class PathExecutor
                                                             // multiplayer-kazuha-collect-point-broadcast: 二段 maxSteps 改为可配置（KazuhaSecondApproachMaxSteps）。
                                                             var cfgMaxSteps = TaskContext.Instance().Config.AutoHoeingConfig.KazuhaSecondApproachMaxSteps;
                                                             var maxSteps = cfgMaxSteps >= 1 && cfgMaxSteps <= 30 ? cfgMaxSteps : 6;
-                                                            await MoveCloseToCore(null, tmp, closeDistance: 0.5, tailDelayMs: 0, maxSteps: maxSteps, escapeClimbOnReturn: true, trustedPosition: __returnPosition);
+                                                            __returnArrived = await MoveCloseToCore(null, tmp, closeDistance: 0.5, tailDelayMs: 0, maxSteps: maxSteps, escapeClimbOnReturn: true, trustedPosition: __returnPosition);
                                                         }
                                                     }
                                                     catch (OperationCanceledException) { throw; }
@@ -1855,9 +1858,13 @@ public partial class PathExecutor
                                                 }
 
                                                 // multiplayer-kazuha-collect-sync: 走"万叶分支 / 普通成员分支"的同步流程
-                                                // 始终执行（放弃移动也要 join 全队同步，由其内部兜底接管恢复）。
-                                                Logger.LogInformation("[联机] 回点移动结束，进入聚物同步流程");
-                                                await MultiplayerCoordinator.KazuhaCollectSync.WaitAtFightPointAsync(waypoint, prepTask, ct);
+                                                // 放弃回点也保留必要同步流程，但不把结束移动视为实际到达。
+                                                ct.ThrowIfCancellationRequested();
+                                                if (!__returnArrived)
+                                                    Logger.LogWarning("[联机] 战后回点未确认到达，仅继续聚物兜底流程，不代表回点成功");
+                                                else
+                                                    Logger.LogInformation("[联机] 回点已确认到达，进入聚物同步流程");
+                                                await MultiplayerCoordinator.KazuhaCollectSync.WaitAtFightPointAsync(waypoint, prepTask, ct, __returnArrived);
 
                                                 // 回点流程结束，取消后台定时检测任务
                                                 if (_mavuikaDismountCts != null)
@@ -4415,7 +4422,7 @@ public partial class PathExecutor
         => MoveCloseToCore(null, waypoint, closeDistance, tailDelayMs, maxSteps, fastSyncId, fastSyncWaypoint,
             escapeClimbOnReturn, guardJumpOnReturn);
 
-    private async Task MoveCloseToCore(Action<Point2f>? observePickupPosition, WaypointForTrack waypoint,
+    private async Task<bool> MoveCloseToCore(Action<Point2f>? observePickupPosition, WaypointForTrack waypoint,
         double closeDistance = 2.0, int? tailDelayMs = null, int maxSteps = 25, string? fastSyncId = null,
         WaypointForTrack? fastSyncWaypoint = null, bool escapeClimbOnReturn = false, bool guardJumpOnReturn = false,
         PickupWaypointProgress? arrivalPickup = null, TrustedMiniMapPosition? trustedPosition = null)
@@ -4455,6 +4462,7 @@ public partial class PathExecutor
         }
 
         var stepsTaken = 0;
+        bool arrived = false;
         while (!ct.IsCancellationRequested)
         {
             stepsTaken++;
@@ -4487,7 +4495,7 @@ public partial class PathExecutor
                 using var fresh = escapedClimb ? CaptureToRectArea() : null;
                 (position, _) = await ReadTrustedMovementAsync(trustedPosition, fresh ?? screen, waypoint,
                     isRouteMovement, observePickupPosition);
-                if (position == default) return;
+                if (position == default) return false;
             }
             var distance = Navigation.GetDistance(waypoint, position);
 
@@ -4545,6 +4553,7 @@ public partial class PathExecutor
 
             if (MoveCloseToDecisions.ShouldStop(distance, closeDistance))
             {
+                arrived = true;
                 Logger.LogDebug("已到达路径点");
                 break;
             }
@@ -4571,6 +4580,7 @@ public partial class PathExecutor
             else
                 await arrivalPickup.WaitForArrivalTailAsync(tail, ct, Delay);
         }
+        return arrived;
     }
 
     private async Task BeforeMoveCloseToTarget(WaypointForTrack waypoint)
