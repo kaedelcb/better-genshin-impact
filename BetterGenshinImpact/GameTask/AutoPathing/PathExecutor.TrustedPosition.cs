@@ -95,6 +95,18 @@ public partial class PathExecutor
             }, ct);
     }
 
+    internal static async Task<Point2f> RetryTrustedMovementAsync(bool isPoint, Func<long> elapsedMilliseconds,
+        Func<Task<Point2f>> tryRead)
+    {
+        int budgetMs = isPoint ? 20000 : 10000;
+        for (int attempt = 0; elapsedMilliseconds() < budgetMs && (isPoint || attempt < 3); attempt++)
+        {
+            var position = await tryRead();
+            if (position != default) return position;
+        }
+        return default;
+    }
+
     private async Task<(Point2f point, int additionalTimeInMs)> ReadTrustedMovementAsync(
         TrustedMiniMapPosition scope, ImageRegion frame, WaypointForTrack waypoint, bool isPoint,
         Action<Point2f>? observePickupPosition)
@@ -115,21 +127,24 @@ public partial class PathExecutor
         Logger.LogDebug("[联机][小地图] 定位不可用，停止移动，在参考点 ({X:F1},{Y:F1}) 附近恢复",
             scope.Anchor.X, scope.Anchor.Y);
         if (isPoint && !Bv.IsInMainUi(frame)) await ResolveAnomalies(frame);
-        // 同步匹配无法在中途取消，但每次匹配前后检查命令，不叠加多层重试。
-        for (int attempt = 0; attempt < 3 && elapsed.ElapsedMilliseconds < 10000; attempt++)
+        // 正常路线优先恢复当前位置，而不是三帧失识就触发复苏/跳段。
+        // 从开始恢复计时；可选战斗回点仍沿用原三次/10秒预算。
+        var recovery = isPoint ? Stopwatch.StartNew() : elapsed;
+        position = await RetryTrustedMovementAsync(isPoint, () => recovery.ElapsedMilliseconds, async () =>
         {
             await CheckMovementInterruptionAsync(isPoint);
             await Delay(100, ct);
             using var fresh = CaptureToRectArea();
             EndJudgment(fresh);
-            position = scope.Read(fresh, StopUntrustedMovement, token: ct);
+            var candidate = scope.Read(fresh, StopUntrustedMovement, token: ct);
             await CheckMovementInterruptionAsync(isPoint);
-            if (position != default)
-            {
-                Observe(position);
-                Logger.LogInformation("[联机][小地图] 重新定位成功 ({X:F1},{Y:F1})，耗时 {Ms}ms", position.X, position.Y, elapsed.ElapsedMilliseconds);
-                return (position, (int)elapsed.ElapsedMilliseconds);
-            }
+            return candidate;
+        });
+        if (position != default)
+        {
+            Observe(position);
+            Logger.LogInformation("[联机][小地图] 重新定位成功 ({X:F1},{Y:F1})，耗时 {Ms}ms", position.X, position.Y, elapsed.ElapsedMilliseconds);
+            return (position, (int)elapsed.ElapsedMilliseconds);
         }
 
         StopUntrustedMovement();

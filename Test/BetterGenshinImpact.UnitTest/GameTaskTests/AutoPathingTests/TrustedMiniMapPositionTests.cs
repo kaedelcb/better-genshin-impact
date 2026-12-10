@@ -15,6 +15,54 @@ public class TrustedMiniMapPositionTests
             anchor, p => p == Global ? global : local, accept, 0, out _), frameIdentity);
 
     [Fact]
+    public async Task RouteRecoveryContinuesAfterThreeMissesAndUsesFreshPosition()
+    {
+        var scope = Create();
+        var recovered = new Point2f(Seed.X + 3, Seed.Y);
+        int attempts = 0;
+        long elapsed = 0;
+        var result = await PathExecutor.RetryTrustedMovementAsync(true, () => elapsed, () =>
+        {
+            elapsed += 100;
+            var sample = ++attempts < 5 ? default : recovered;
+            return Task.FromResult(Read(scope, sample, default, frameIdentity: attempts));
+        });
+        Assert.Equal(5, attempts);
+        Assert.Equal(recovered, result);
+        Assert.Equal(recovered, scope.Anchor);
+    }
+
+    [Theory]
+    [InlineData(true, 20)]
+    [InlineData(false, 3)]
+    public async Task PersistentLossUsesRouteTimeBudgetButKeepsReturnAttemptLimit(bool isPoint, int expectedAttempts)
+    {
+        long elapsed = 0;
+        int attempts = 0;
+        var result = await PathExecutor.RetryTrustedMovementAsync(isPoint, () => elapsed, () =>
+        {
+            attempts++;
+            elapsed += 1000;
+            return Task.FromResult(default(Point2f));
+        });
+        Assert.Equal(expectedAttempts, attempts);
+        Assert.Equal(default, result);
+    }
+
+    [Fact]
+    public async Task RouteRecoveryRespectsInterruption()
+    {
+        int attempts = 0;
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            PathExecutor.RetryTrustedMovementAsync(true, () => 0, () =>
+            {
+                if (++attempts == 4) throw new OperationCanceledException();
+                return Task.FromResult(default(Point2f));
+            }));
+        Assert.Equal(4, attempts);
+    }
+
+    [Fact]
     public void NormalLocalFrameDoesNotSearchGlobally()
     {
         var scope = Create();
