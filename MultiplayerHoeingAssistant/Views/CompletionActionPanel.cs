@@ -19,6 +19,7 @@ internal sealed class CompletionActionPanel
     private IReadOnlyList<string> _groups;
     private IReadOnlyList<string> _oneClicks;
     private readonly bool _supported;
+    private readonly bool _waitingTaskOnly;
     private const string RoomCatalogUnavailable = "未取得该成员执行端的房间档案。请确认助手已更新并在线，重新打开绑定，或在执行端本机设置。";
     private readonly bool _canEditRoomSwitch;
     private readonly TaskConflictPolicySettings _initialSettings;
@@ -40,6 +41,7 @@ internal sealed class CompletionActionPanel
     private long _request;
 
     internal StackPanel Root { get; } = new() { Margin = new Thickness(0, 10, 0, 0) };
+    internal TextBlock DescriptionBlock { get; }
     internal ComboBox PolicyCombo { get; }
     internal ComboBox ActionCombo { get; }
     internal ComboBox RoomTargetCombo { get; }
@@ -76,9 +78,10 @@ internal sealed class CompletionActionPanel
         Func<string, string, string, Task<CompletionTargetCatalog?>> loadCatalog, bool supported = true,
         Func<ComboBox>? createCombo = null,
         Func<string, string, string, CancellationToken, Task<CompletionTargetCatalog?>>? refreshCatalog = null,
-        IReadOnlyList<RoomSwitchCompletion>? roomSwitchChoices = null)
+        IReadOnlyList<RoomSwitchCompletion>? roomSwitchChoices = null, bool waitingTaskOnly = false)
     {
         _groups = groups;
+        _waitingTaskOnly = waitingTaskOnly;
         _oneClicks = oneClicks;
         _loadCatalog = loadCatalog;
         _refreshCatalog = refreshCatalog;
@@ -102,13 +105,15 @@ internal sealed class CompletionActionPanel
             Background = new SolidColorBrush(Color.FromArgb(0xCC, 0x26, 0x23, 0x4E)),
             Padding = new Thickness(10, 8, 10, 10), Child = inner
         });
-        inner.Children.Add(Text("完成后动作", gold, 12));
-        inner.Children.Add(Text(description, dim));
+        inner.Children.Add(Text(waitingTaskOnly ? "等待期间任务" : "完成后动作", gold, 12));
+        DescriptionBlock = Text(description, dim);
+        inner.Children.Add(DescriptionBlock);
         PolicyCombo = Combo();
-        PolicyCombo.ItemsSource = new[] { "恢复任务", "执行动作" };
+        PolicyCombo.ItemsSource = waitingTaskOnly ? new[] { "不执行额外任务", "执行指定任务" } : new[] { "恢复任务", "执行动作" };
         inner.Children.Add(PolicyCombo);
         ActionCombo = Combo();
         ActionCombo.ItemsSource = new[] { "停止", "执行指定任务", "切换助手房间" };
+        if (waitingTaskOnly) ActionCombo.Visibility = Visibility.Collapsed;
         _layer2Panel.Children.Add(ActionCombo);
         _roomSwitchPanel.Children.Add(Text("目标助手房间", gold, 12));
         RoomTargetCombo = Combo();
@@ -224,8 +229,9 @@ internal sealed class CompletionActionPanel
         _specifiedPanel.Children.Add(PriorityBox);
         _layer2Panel.Children.Add(_specifiedPanel);
         inner.Children.Add(_layer2Panel);
-        PolicyCombo.SelectedIndex = settings.RoomSwitch != null || settings.Policy != TaskConflictPolicy.Resume ? 1 : 0;
-        ActionCombo.SelectedIndex = settings.RoomSwitch != null ? 2 : settings.Policy == TaskConflictPolicy.RunSpecified ? 1 : 0;
+        PolicyCombo.SelectedIndex = waitingTaskOnly ? settings.Policy == TaskConflictPolicy.RunSpecified ? 1 : 0
+            : settings.RoomSwitch != null || settings.Policy != TaskConflictPolicy.Resume ? 1 : 0;
+        ActionCombo.SelectedIndex = waitingTaskOnly ? 1 : settings.RoomSwitch != null ? 2 : settings.Policy == TaskConflictPolicy.RunSpecified ? 1 : 0;
         TypeCombo.SelectedIndex = settings.SpecifiedTaskType switch { "onedragon" => 1, "workflow" => 2, _ => 0 };
         SetNames(settings.SpecifiedTaskName);
         StartModeCombo.SelectedIndex = settings.SpecifiedStartMode switch { "beginning" => 0, "node" => 1, _ => -1 };
@@ -315,9 +321,10 @@ internal sealed class CompletionActionPanel
     private string Name => Type == "workflow" ? (NameCombo.SelectedItem as WorkflowChoice)?.Label ?? _workflowName : NameCombo.Text.Trim();
     private string WorkflowId => Type == "workflow" ? (NameCombo.SelectedItem as WorkflowChoice)?.Id ?? _workflowId : "";
     private (string Type, string Key) TargetIdentity => (Type, Type == "workflow" ? WorkflowId : Name);
-    private TaskConflictPolicy Policy => PolicyCombo.SelectedIndex != 1 ? TaskConflictPolicy.Resume
+    private TaskConflictPolicy Policy => _waitingTaskOnly ? PolicyCombo.SelectedIndex == 1 ? TaskConflictPolicy.RunSpecified : TaskConflictPolicy.Stop
+        : PolicyCombo.SelectedIndex != 1 ? TaskConflictPolicy.Resume
         : ActionCombo.SelectedIndex == 1 ? TaskConflictPolicy.RunSpecified : TaskConflictPolicy.Stop;
-    private bool IsRoomSwitch => PolicyCombo.SelectedIndex == 1 && ActionCombo.SelectedIndex == 2;
+    private bool IsRoomSwitch => !_waitingTaskOnly && PolicyCombo.SelectedIndex == 1 && ActionCombo.SelectedIndex == 2;
     private bool HasSpecifiedTask => Policy == TaskConflictPolicy.RunSpecified || IsRoomSwitch && AfterSwitchCombo.SelectedIndex == 1;
     private bool CanEditSpecifiedTask => _supported && HasSpecifiedTask && (!IsRoomSwitch || _canEditRoomSwitch);
 

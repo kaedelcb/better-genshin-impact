@@ -1,4 +1,6 @@
+using System.Text.Json.Serialization;
 using BgiCoordinatorServer.Models;
+using Mistletoe.Shared;
 
 namespace BgiCoordinatorServer.Services;
 
@@ -15,26 +17,52 @@ public sealed record RoomMonitorSnapshot(
     List<RoomMonitorControlRoom> ControlRooms)
 {
     public bool ControlRoomNotesUnavailable { get; init; }
+    public bool PurchaseDataUnavailable { get; init; }
 
     public static RoomMonitorSnapshot Create(RoomManager manager, DateTime utcNow, TimeSpan onlineTimeout,
-        RoomHoeingHistory? history = null, IReadOnlyDictionary<string, string>? notes = null)
+        RoomHoeingHistory? history = null, IReadOnlyDictionary<string, string>? notes = null,
+        ControlRoomAuth? auth = null, IReadOnlyDictionary<string, PurchaseRoomView>? purchaseRooms = null)
     {
+        // 已连接/有备注/今日记录仍按原规则展示；历史团购由历史页查看，不累积进实时列表。
+        var today = RoomLogArchive.GetDate(utcNow);
+        var visiblePurchases = purchaseRooms?.Where(pair => !string.IsNullOrEmpty(pair.Value.BatchId)
+                && (!pair.Value.Ended || (pair.Value.BatchEndedAtUtc ?? pair.Value.BatchStartedAtUtc) is not DateTime recorded
+                    || RoomLogArchive.GetDate(recorded) == today))
+            .Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
         // 助手先加入控制房间；游戏锄地房间通常到真正开锄时才创建。
         var controlRooms = manager.GetControlRoomMonitorRooms()
-            .Where(room => room.OnlineCount > 0 || notes?.ContainsKey(room.Code) == true)
+            .Where(room => room.OnlineCount > 0 || notes?.ContainsKey(room.Code) == true
+                || visiblePurchases?.Contains(room.Code) == true)
             .ToList();
-        // 有备注或今日发生过锄地的助手房间在重启后也可查询。
+        // 有备注、今日锄地记录或当前/今日团购批次的助手房间在离线后也可查询。
         var savedCodes = history?.GetTodayRoomCodes(utcNow) ?? [];
         var visibleCodes = controlRooms.Select(room => room.Code).ToHashSet(StringComparer.Ordinal);
-        foreach (var code in savedCodes.Concat(notes?.Keys ?? []))
+        foreach (var code in savedCodes.Concat(notes?.Keys ?? []).Concat(visiblePurchases ?? []))
             if (visibleCodes.Add(code))
                 controlRooms.Add(new RoomMonitorControlRoom(code, 0, 0, false, null, []));
+        if (auth is not null || purchaseRooms is not null)
+        {
+            Dictionary<string, RegisteredControlRoom>? registrations = null;
+            controlRooms = controlRooms.Select(room =>
+            {
+                var purchase = purchaseRooms?.GetValueOrDefault(room.Code);
+                var settings = auth is not null ? auth.GetPurchaseRoom(room.Code).Settings : null;
+                if (purchase is null && settings is null) return room;
+                if (auth is not null) registrations ??= auth.ReadRegistrations().ToDictionary(item => item.RoomCode, StringComparer.Ordinal);
+                var registration = registrations?.GetValueOrDefault(room.Code);
+                // 当前登记用途与历史批次分开：改绑后已结清的团购批次不会改变当前锄地用途。
+                var isPurchase = settings is not null || purchase is not null && (registration is null ||
+                    !purchase.Ended && !string.IsNullOrEmpty(purchase.BatchId));
+                return isPurchase ? CreatePurchaseRoom(manager, room, registration, settings, purchase)
+                    : room with { Purchase = purchase };
+            }).ToList();
+        }
         if (history is not null)
         {
             controlRooms = controlRooms.Select(room =>
             {
                 var day = history.ReadToday(room.Code, utcNow);
-                if (room.Members.Count == 0)
+                if (room.Members.Count == 0 && room.Purpose != "purchase")
                 {
                     var members = day.Runs.SelectMany(run => run.Members)
                         .GroupBy(member => member.Uid, StringComparer.Ordinal)
@@ -99,6 +127,48 @@ public sealed record RoomMonitorSnapshot(
             controlRooms);
     }
 
+    private static RoomMonitorControlRoom CreatePurchaseRoom(RoomManager manager, RoomMonitorControlRoom room,
+        RegisteredControlRoom? registration, PurchaseRoomSettings? settings, PurchaseRoomView? purchase)
+    {
+        var states = purchase?.Members.ToDictionary(member => member.Uid, StringComparer.Ordinal)
+            ?? new Dictionary<string, PurchaseMemberView>(StringComparer.Ordinal);
+        var names = registration?.Members.ToDictionary(member => member.Uid, member => member.Name, StringComparer.Ordinal)
+            ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        var members = room.Members.ToList();
+        var presentUids = members.Select(member => member.Uid).ToHashSet(StringComparer.Ordinal);
+        // 登记角色及本批次结果包括尚未上线、已经切房或已离线的成员；补入的成员不是在线连接。
+        foreach (var uid in states.Keys.Concat(settings is not null ? names.Keys : Enumerable.Empty<string>()))
+            if (presentUids.Add(uid))
+                members.Add(new RoomMonitorControlMember(names.GetValueOrDefault(uid) ?? "", uid,
+                    false, false, null, null, null));
+
+        var players = manager.GetControlRoomPlayers("CTRL_" + room.Code)
+            .Where(player => player.Online && !string.IsNullOrEmpty(player.ConnectionId)).ToArray();
+        members = members.Select(member =>
+        {
+            var state = states.GetValueOrDefault(member.Uid);
+            if (state is null && settings is not null && names.ContainsKey(member.Uid))
+            {
+                var role = settings.HolderUids.Contains(member.Uid, StringComparer.Ordinal) ? "holder"
+                    : settings.HolderUids.Count == 3 ? "main" : "unknown";
+                state = new PurchaseMemberView(member.Uid, role, "idle");
+            }
+            // 本机任务与团购轮次互不代替；未取得任务状态时不将默认 false 当作空闲。
+            var player = member.Online ? players.FirstOrDefault(p => p.PlayerUid == member.Uid) : null;
+            var taskKnown = player is not null && (player.TaskStatusAvailable == true || player.BgiStatus == "stopped");
+            return member with
+            {
+                Purchase = state,
+                TaskRunning = taskKnown ? player!.TaskRunning : null,
+                TaskPaused = taskKnown ? player!.TaskPaused : null,
+                CurrentTaskName = taskKnown ? player!.CurrentTaskName : null,
+                CurrentTaskGroupName = taskKnown ? player!.CurrentTaskGroupName : null
+            };
+        }).ToList();
+        return room with { Purpose = "purchase", Purchase = purchase, PurchaseSettings = settings,
+            Members = members, MemberCount = members.Count };
+    }
+
     private static RoomMonitorMember CreateMember(Room room, PlayerInfo player, DateTime utcNow,
         TimeSpan onlineTimeout, int? totalRoutes)
     {
@@ -153,6 +223,32 @@ public sealed record RoomMonitorControlRoom(
 {
     public RoomHoeingDay? TodayHoeing { get; init; }
     public string? Note { get; init; }
+    public string Purpose { get; init; } = "hoeing";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PurchaseRoomSettings? PurchaseSettings { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PurchaseRoomView? Purchase { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RoomMonitorPurchaseSummary? PurchaseSummary => RoomMonitorPurchaseSummary.Create(Purchase);
+}
+
+public sealed record RoomMonitorPurchaseSummary(int MainCount, int SettledCount, int CompletedCount,
+    int SkippedCount, int AbnormalCount, int CancelledCount)
+{
+    public int PendingCount => MainCount - SettledCount;
+
+    internal static RoomMonitorPurchaseSummary? Create(PurchaseRoomView? purchase)
+    {
+        if (purchase is null || string.IsNullOrEmpty(purchase.BatchId)) return null;
+        var mains = purchase.Members.Where(member => member.Role == "main").ToArray();
+        var completed = mains.Count(member => member.State == nameof(ArtifactsGroupPurchaseOutcome.Succeeded));
+        var skipped = mains.Count(member => member.State == nameof(ArtifactsGroupPurchaseOutcome.SkippedWholesaleB));
+        var abnormal = mains.Count(member => member.State is nameof(ArtifactsGroupPurchaseOutcome.Partial)
+            or nameof(ArtifactsGroupPurchaseOutcome.Failed) or nameof(ArtifactsGroupPurchaseOutcome.NotExecuted));
+        var cancelled = mains.Count(member => member.State == nameof(ArtifactsGroupPurchaseOutcome.Cancelled));
+        // 只汇总权威成员终态；结清人数不反推占位组释放、整房批次完成或个人采集成功。
+        return new(mains.Length, completed + skipped + abnormal + cancelled, completed, skipped, abnormal, cancelled);
+    }
 }
 
 public sealed record RoomMonitorControlMember(
@@ -162,4 +258,16 @@ public sealed record RoomMonitorControlMember(
     bool AutoHoeingRunning,
     string? RouteDisplay,
     string? Progress,
-    DateTime? LastHeartbeatUtc);
+    DateTime? LastHeartbeatUtc)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PurchaseMemberView? Purchase { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TaskRunning { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TaskPaused { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CurrentTaskName { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CurrentTaskGroupName { get; init; }
+}

@@ -435,6 +435,22 @@ public sealed class OnlineIntentLifecycle
         return changed;
     }
 
+    // 团购跨进程恢复只恢复自己已保存的、未撤回的上线代次；保活仍使用原上报路径。
+    internal void RestoreArtifactsPurchaseIntent(int generation)
+    {
+        string? transition = null;
+        lock (_gate)
+        {
+            if (generation <= 0 || _state != OnlineIntentState.Idle || _activeCoordinatedBatchId is not null) return;
+            _armedIntentGeneration = generation;
+            _localOnlineGeneration = Math.Max(_localOnlineGeneration, generation);
+            _pendingOnlineReportGen = generation;
+            _onlineMode = "command";
+            transition = TransitionLocked(OnlineIntentState.Armed, $"接续团购上线 generation={generation}");
+        }
+        if (transition != null) _log(transition);
+    }
+
     internal int? ArmedOnlineGeneration
     {
         get { lock (_gate) return _state == OnlineIntentState.Armed && _armedIntentGeneration > 0 ? _armedIntentGeneration : null; }

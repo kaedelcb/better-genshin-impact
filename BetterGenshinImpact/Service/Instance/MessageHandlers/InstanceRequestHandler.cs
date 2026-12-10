@@ -943,6 +943,7 @@ internal sealed class InstanceRequestHandler
         var dispatch = Application.Current!.Dispatcher.InvokeAsync(async () =>
         {
             using var coordinatedHoeing = CreateCoordinatedHoeingScope(executionRequest, jobId);
+            using var artifactsGroupPurchasing = BetterGenshinImpact.Service.ExternalInterface.ArtifactsGroupPurchasingIpc.Enter(executionRequest);
             void FinishCoordinated(BetterGenshinImpact.GameTask.TaskRunResult result, OperationCanceledException? cancellation = null)
             {
                 var recoveredExit = result == BetterGenshinImpact.GameTask.TaskRunResult.Cancelled
@@ -1511,7 +1512,8 @@ internal sealed class InstanceRequestHandler
                                 var pStatus = project.TryGetProperty("status", out var statusEl)
                                     ? statusEl.GetString() ?? "Enabled" : "Enabled";
                                 tasks.Add(pName);
-                                tasksWithStatus.Add(new { name = pName, index = pIndex, status = pStatus });
+                                var pType = project.TryGetProperty("type", out var typeEl) ? typeEl.GetString() : null;
+                                tasksWithStatus.Add(new { name = pName, index = pIndex, status = pStatus, type = pType });
                             }
                         }
                         configGroupTasks[name] = tasks;

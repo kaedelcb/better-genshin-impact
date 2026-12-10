@@ -1621,6 +1621,9 @@
                                                             </StackPanel>
                                                         </Grid>
 
+                                                        <TextBlock Text="{Binding ArtifactsPurchaseStatus}" FontSize="11" TextWrapping="Wrap"
+                                                                   Foreground="{StaticResource GoldText}" Margin="0,4,0,0"
+                                                                   Visibility="{Binding IsArtifactsPurchaseMember, Converter={StaticResource BoolToVis}}"/>
                                                         <!-- 操作栏（文字按钮，融入卡片） -->
                                                         <Grid Margin="0,4,0,0">
                                                             <Grid.ColumnDefinitions>
@@ -1628,9 +1631,16 @@
                                                                 <ColumnDefinition Width="Auto"/>
                                                             </Grid.ColumnDefinitions>
                                                             <StackPanel Orientation="Horizontal" Grid.Column="0">
-                                                                <Button Content="🔗 锄地" Style="{StaticResource TextAction}"
-                                                                        Command="{Binding DataContext.BindHoeingGroupCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                <Button Command="{Binding DataContext.BindHoeingGroupCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                         CommandParameter="{Binding}" Margin="0,0,2,0" FontSize="11">
+                                                                    <Button.Style>
+                                                                        <Style TargetType="Button" BasedOn="{StaticResource TextAction}">
+                                                                            <Setter Property="Content" Value="🔗 锄地"/>
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding IsArtifactsPurchaseMember}" Value="True"><Setter Property="Content" Value="团购"/></DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </Button.Style>
                                                                     <Button.ToolTip>
                                                                         <ToolTip DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}" MaxWidth="460">
                                                                             <StackPanel>
@@ -1857,6 +1867,8 @@
                                         <TextBlock Text="快捷指令" Style="{StaticResource SectionTitle}"/>
                                         <Border Height="1" Background="#40D4AF37" VerticalAlignment="Center" Margin="64,0,0,0"/>
                                     </Grid>
+                                    <TextBlock Text="{Binding ArtifactsPurchaseSummary}" Foreground="{StaticResource GoldText}" FontSize="11" TextWrapping="Wrap"
+                                               Margin="0,0,0,8" Visibility="{Binding IsArtifactsPurchaseRoom, Converter={StaticResource BoolToVis}}"/>
                                     <Grid x:Name="QuickCommandsGrid" IsEnabled="{Binding CanOperateDisplayedRoom}">
                                         <Grid.Style>
                                             <Style TargetType="Grid">
@@ -1871,7 +1883,13 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
-                                        <Button Grid.Column="0" Content="一键锄地" Style="{StaticResource BtnGhost}" Command="{Binding QuickHoeingCommand}" Padding="8,5" Margin="0,0,4,0"/>
+                                        <Button Grid.Column="0" Content="一键锄地" Command="{Binding QuickHoeingCommand}" Padding="8,5" Margin="0,0,4,0">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource BtnGhost}">
+                                                    <Style.Triggers><DataTrigger Binding="{Binding IsArtifactsPurchaseRoom}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
                                         <Button Grid.Column="1" Content="传奇" Style="{StaticResource BtnGhost}" Command="{Binding QuickLegendCommand}" Padding="8,5" Margin="4,0"/>
                                         <Button Grid.Column="2" Content="次数盾" Style="{StaticResource BtnGhost}" Command="{Binding QuickShieldCommand}" Padding="8,5" Margin="4,0"/>
                                         <Button Grid.Column="3" Content="精英" Style="{StaticResource BtnGhost}" Command="{Binding QuickEliteCommand}" Padding="8,5" Margin="4,0"/>

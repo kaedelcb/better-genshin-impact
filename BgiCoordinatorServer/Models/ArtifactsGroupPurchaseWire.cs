@@ -1,0 +1,54 @@
+using System;
+using System.Collections.Generic;
+
+namespace Mistletoe.Shared;
+
+// 团购在现有控制房间中的增量数据。数字枚举与 BGI 原生任务的报告一致。
+public enum PurchasePhase
+{
+    HostReady, Joining, Positioning, Positioned, Recovering, LeftWorld, Collecting,
+    RouteStarted, RouteCompleted, ReleaseRequested, Releasing, Released,
+    IndependentCleanup, Completed, Partial, Failed, Cancelled
+}
+
+public sealed record PurchaseRoomSettings(List<string> HolderUids, int MainOnlineWaitSeconds = 180,
+    int FinalOnlineWaitSeconds = 3600, int HolderPreparationWaitSeconds = 3600,
+    int GatheringRecoveryWaitSeconds = 1200);
+
+public sealed record PurchaseMember(string Uid, int Seat, PurchasePhase Phase,
+    bool WasPositioned = false, bool RegionInvalid = false, bool ReleaseRequested = false, bool Released = false);
+
+public sealed record PurchaseSnapshot(bool HostReady, IReadOnlyList<PurchaseMember> Members,
+    bool CollectionTimedOut = false, IReadOnlyList<string>? CompletedRoutes = null,
+    IReadOnlyList<string>? UnconfirmedRoutes = null);
+
+public sealed record PurchaseContext(string RoundId, string LocalUid, string HostUid,
+    IReadOnlyDictionary<string, string> MemberNames);
+
+public sealed record PurchaseReport(PurchasePhase Phase, int Seat = 0, string? MemberUid = null,
+    string? Route = null, string? Reason = null);
+
+public sealed record PurchaseEvent(string RoundId, string Kind, PurchaseReport? Report = null,
+    string? Reason = null);
+
+public sealed record PurchaseInstruction(string Id, string Kind, string RoundId, PurchaseContext? Context = null,
+    string? Reason = null);
+
+public sealed record PurchaseRoundView(string RoundId, PurchaseSnapshot Snapshot);
+
+public sealed record PurchaseMemberView(string Uid, string Role, string State, string? Reason = null,
+    string? Wholesale = null, bool CompletionActionRequested = false, string? CurrentTask = null);
+
+public sealed record PurchaseRoomView(string? BatchId, string? CurrentHostUid, bool Ended,
+    IReadOnlyList<PurchaseMemberView> Members, DateTime? WaitUntilUtc = null, string? WaitReason = null,
+    DateTime? BatchStartedAtUtc = null, string? CurrentRoundId = null, DateTime? BatchEndedAtUtc = null);
+
+public sealed record PurchaseHistoryEntry(string RoomCode, PurchaseRoomView View, DateTime EndedAtUtc);
+
+public sealed record PurchaseSyncRequest(string RoomCode, bool Binding, bool OnlineReady,
+    int OnlineGeneration, string? BulkRoute = null, PurchaseRoomSettings? Settings = null,
+    IReadOnlyList<PurchaseEvent>? Events = null, IReadOnlyList<string>? Acknowledged = null, bool BindingKnown = false);
+
+public sealed record PurchaseSyncReply(bool IsPurchaseRoom, PurchaseRoomSettings? Settings,
+    PurchaseRoomView? View, IReadOnlyList<PurchaseInstruction> Instructions,
+    IReadOnlyList<PurchaseRoundView> Rounds);

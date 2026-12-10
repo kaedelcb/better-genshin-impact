@@ -908,6 +908,103 @@ public class AutoPartyTask
         return false;
     }
 
+    /// <summary>
+    /// 团购等待期间处理一次本轮成员申请，不消费锄地协调器人数、立即开锄或全员同步状态。
+    /// 仍复用已有的 F2 / Y、申请者 OCR、名单唯一归属与模板兜底。
+    /// </summary>
+    internal async Task AcceptGroupPurchasingMemberAsync(IReadOnlyDictionary<string, string> memberNames,
+        IReadOnlyList<string> waitingUids, CancellationToken ct)
+    {
+        if (waitingUids.Count == 0) return;
+        var players = memberNames.Select(pair => (PlayerUid: pair.Key, PlayerName: pair.Value)).ToArray();
+        var whitelist = memberNames.Values.Where(name => !string.IsNullOrWhiteSpace(name)).ToArray();
+        bool CanAccept(string name, Mat? roi)
+        {
+            // 已有锄地调用保持旧行为；团购模板采用实际 CaptureToRectArea 的 <=1080P 坐标。
+            if (TaskContext.Instance().SystemInfo.AssetScale != TaskContext.Instance().SystemInfo.ScaleTo1080PRatio)
+            {
+                var (captureName, captureRoi) = CaptureApplicantRoi(useCaptureScale: true);
+                using (captureRoi) return MatchApplicant(captureName, captureRoi);
+            }
+            return MatchApplicant(name, roi);
+        }
+        bool MatchApplicant(string name, Mat? roi)
+        {
+            if (WhitelistMatchDecisions.ConfirmBatchApplicant(name, whitelist, waitingUids, players)) return true;
+            return TemplateMatchTryMatch(roi, out var template)
+                && WhitelistMatchDecisions.ConfirmBatchTemplateMatch(template, whitelist, waitingUids, players);
+        }
+
+        var returnMain = new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask();
+        await returnMain.Start(ct, token => WaitForResourceUpdateAsync(token));
+        if (!await WaitForMainUi(ct, 10) || !await OpenCoOpScreen(ct, whitelist, CanAccept)) return;
+        try
+        {
+            using var screen = CaptureToRectArea();
+            if (!IsCoOpScreen(screen)) return;
+            using var popup = screen.Find(ConfirmBtnRo);
+            if (!popup.IsExist())
+            {
+                InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_Y);
+                await Delay(500, ct);
+            }
+            using var current = CaptureToRectArea();
+            using var confirmation = current.Find(ConfirmBtnRo);
+            if (!confirmation.IsExist()) return;
+            var (name, roi) = CaptureApplicantRoi(useCaptureScale: true);
+            using (roi)
+            {
+                if (!MatchApplicant(name, roi)) return;
+            }
+            ClickConfirmButton();
+            await Delay(300, ct);
+            if (await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero) ClickConfirmButton();
+            await Delay(700, ct);
+        }
+        finally
+        {
+            // 人工停止后不再向游戏发送收尾输入。
+            ct.ThrowIfCancellationRequested();
+            await returnMain.Start(ct, token => WaitForResourceUpdateAsync(token));
+        }
+    }
+
+    /// <summary>
+    /// 团购访客在定位占位前复核目标世界。沿用 F2 玩家行识别的宽高与间距，
+    /// 房主位于 2P 上一行；只在确认为多人游戏页面后读取，不能把任意访客 HUD 当作目标房主。
+    /// 不可识别返回 null，由调用方重试；true/false 分别为已核对目标/已核对其他本轮成员是房主。
+    /// </summary>
+    internal async Task<bool?> VerifyGroupPurchasingHostAsync(string hostUid,
+        IReadOnlyDictionary<string, string> memberNames, CancellationToken ct)
+    {
+        var returnMain = new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask();
+        await returnMain.Start(ct, token => WaitForResourceUpdateAsync(token));
+        if (!await WaitForMainUi(ct, 10)) return null;
+        // 访客不需要自动同意其他人进入自己的世界。
+        if (!await OpenCoOpScreen(ct, canAccept: (_, _) => false)) return null;
+        try
+        {
+            await Delay(300, ct);
+            using var frame = CaptureToRectArea();
+            if (!IsCoOpScreen(frame)) return null;
+            var scale = TaskContext.Instance().SystemInfo.AssetScale;
+            var firstRowY = PlayerNameY1080P[0] - (PlayerNameY1080P[1] - PlayerNameY1080P[0]);
+            using var row = frame.DeriveCrop((int)(PlayerNameX * scale), (int)(firstRowY * scale),
+                (int)(PlayerNameW * scale), (int)(PlayerNameH * scale));
+            var name = OcrFactory.Paddle.Ocr(row.SrcMat)?.Trim();
+            var names = memberNames.Values.Where(value => !string.IsNullOrWhiteSpace(value)).ToArray();
+            var roster = memberNames.Select(pair => (PlayerUid: pair.Key, PlayerName: pair.Value)).ToArray();
+            if (WhitelistMatchDecisions.ConfirmBatchApplicant(name, names, [hostUid], roster)) return true;
+            var otherUids = memberNames.Keys.Where(uid => uid != hostUid).ToArray();
+            return WhitelistMatchDecisions.ConfirmBatchApplicant(name, names, otherUids, roster) ? false : null;
+        }
+        finally
+        {
+            ct.ThrowIfCancellationRequested();
+            await returnMain.Start(ct, token => WaitForResourceUpdateAsync(token));
+        }
+    }
+
     /// <summary>打开 F2 多人游戏界面，重试 3 次。每次重试间隙检测申请弹窗并处理。</summary>
     private async Task<bool> OpenCoOpScreen(CancellationToken ct, string[]? whitelist = null,
         Func<string, Mat?, bool>? canAccept = null)
@@ -1145,12 +1242,13 @@ public class AutoPartyTask
     /// 输出 text（OCR 玩家名，空串=识别失败/无文本）与 roi（灰度转化前的原图 ROI Mat，调用方负责 using）。
     /// 单帧同时产出 text 与 roi，供弹窗块"白名单未命中时对同一 ROI 做模板匹配兜底"复用，避免重复截图。
     /// </summary>
-    private (string Text, Mat? Roi) CaptureApplicantRoi()
+    private (string Text, Mat? Roi) CaptureApplicantRoi(bool useCaptureScale = false)
     {
         try
         {
             using var ra = CaptureToRectArea();
-            var scale = TaskContext.Instance().SystemInfo.ScaleTo1080PRatio;
+            var systemInfo = TaskContext.Instance().SystemInfo;
+            var scale = useCaptureScale ? systemInfo.AssetScale : systemInfo.ScaleTo1080PRatio;
             var x = (int)(ApplicantNameRoiX1080P * scale);
             var y = (int)(ApplicantNameRoiY1080P * scale);
             var w = (int)(ApplicantNameRoiW1080P * scale);

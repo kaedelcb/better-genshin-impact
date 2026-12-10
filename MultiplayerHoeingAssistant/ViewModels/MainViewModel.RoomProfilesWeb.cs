@@ -151,12 +151,16 @@ public partial class MainViewModel
             preserveRoomCode = RoomBookTransfer.UsesExactRoomCode(profile),
             hasPassword = !string.IsNullOrEmpty(active ? config.ControlRoomPassword : profile.Password),
             isLocalRoom = local, isActiveRoom = active, canRemove = localKnown && !local && !active,
-            canEditCredentials = !local && !active
+            canEditCredentials = !local && !active,
+            isArtifactsPurchase = profile.ArtifactsPurchaseGroup != null || profile.ArtifactsPurchaseSettings != null,
+            purchaseSettings = profile.ArtifactsPurchaseSettings,
+            purchaseWaitingTask = profile.ArtifactsPurchaseWaitingTask
         };
     }
 
     private sealed record WebRoomDraft(string? ProfileId, string? Name, string? Note, string? ServerUrl, string? RoomCode,
-        string? Password, List<string>? MemberUids, int ExpectedPlayers);
+        string? Password, List<string>? MemberUids, int ExpectedPlayers,
+        Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null, TaskConflictPolicySettings? PurchaseWaitingTask = null);
 
     private static List<string> NormalizeWebRoomUids(IEnumerable<string>? members)
     {
@@ -198,7 +202,8 @@ public partial class MainViewModel
                         canSwitch = CanStartWebRoomSwitch(config), standaloneMode = IsStandaloneMode,
                         activeRoomConfirmed = ActiveRoomProfile is not null && GetAssistantRoomIdentity() is not null,
                         switchPending = RoomSwitchHasPendingRequest, switchBlocked = RoomSwitchBlocksRoomOperations,
-                        switchOperationId = VisibleWebSwitchId(context.Prefixes)
+                        switchOperationId = VisibleWebSwitchId(context.Prefixes),
+                        purchaseView = _purchaseView
                     }, RoomProfilesWebRevision(config));
                 case "room.profiles.legacyCode":
                 {
@@ -222,7 +227,7 @@ public partial class MainViewModel
                     if (string.IsNullOrEmpty(password) && selected is not null)
                         password = selected.Id == config.ActiveRoomProfileId ? config.ControlRoomPassword : selected.Password;
                     var draft = new AssistantRoomDraft(edit.Name, edit.Note ?? "", edit.ServerUrl, edit.RoomCode, password ?? "",
-                        NormalizeWebRoomUids(edit.MemberUids), edit.ExpectedPlayers);
+                        NormalizeWebRoomUids(edit.MemberUids), edit.ExpectedPlayers, edit.PurchaseSettings, edit.PurchaseWaitingTask);
                     var saved = await SaveAssistantRoomProfileAsync(config, selected, draft, create, request.ExpectedRevision, context.StillAuthorized);
                     return RemoteCenterReply.Ok(ProjectWebRoomProfile(config, saved), RoomProfilesWebRevision(config), "房间档案已保存");
                 }

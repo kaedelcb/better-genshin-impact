@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../../BgiCoordinatorServer/wwwroot/admin-mo
 // needing a browser. Rendering is observed separately; these checks concern stale data.
 function harness(mode = 'live') {
     let now = 0, nextTimer = 0;
-    const timers = new Map(), elements = new Map(), requests = [], clipboard = [];
+    const timers = new Map(), elements = new Map(), requests = [], clipboard = [], logRequests = [];
     const element = id => {
         if (!elements.has(id)) elements.set(id, {
             value: id === 'historyDate' ? '2026-10-29' : '', textContent: '', hidden: false,
@@ -24,7 +24,9 @@ function harness(mode = 'live') {
         return id;
     };
     const context = vm.createContext({
-        document: { getElementById: element },
+        document: { getElementById: element, createElement() { return { listeners: {}, addEventListener(type, callback) { this.listeners[type] = callback; } }; } },
+        openLogs(code, date, selection, label) { logRequests.push({ code, date, selection, label }); },
+        setLogRange(start, end) { logRequests.push({ start, end }); },
         navigator: { clipboard: { async writeText(text) { clipboard.push(text); } } },
         fetch(url, options) {
             return new Promise((resolve, reject) => requests.push({
@@ -40,17 +42,19 @@ function harness(mode = 'live') {
     vm.runInContext(source, context, { filename: 'admin-monitor-ui.js' });
     vm.runInContext(`
         view = ${JSON.stringify(mode)};
+        function beijingMinute(time = Date.parse('2026-10-29T04:00:00Z')) { return new Date(time + 8 * 3600000).toISOString().slice(0, 16); }
         globalThis.renderCount = 0;
         render = () => { globalThis.renderCount++; };
         globalThis.api = {
-            load, loadDaily, saveRoomNote, copyRoomCode,
+            load, loadDaily, saveRoomNote, copyRoomCode, liveFilter, entries, purchaseHistoryLogButton,
+            purchaseRoomState, purchaseHostText, purchaseSummaryText, purchaseStateText, purchaseMemberNotes, currentTaskText,
             editRoom(code) { activeNoteCode = code; },
             seedHistory(data) { dailySnapshot = data; selected.history = 'history:OLD001'; },
             inspect() { return { snapshot, dailySnapshot, historyLoading, liveLoading, selectedHistory: selected.history, renderCount }; }
         };
     `, context);
     return {
-        api: context.api, requests, element, clipboard,
+        api: context.api, requests, element, clipboard, logRequests,
         setDate(value) { element('historyDate').value = value; },
         advance(milliseconds) {
             now += milliseconds;
@@ -62,6 +66,90 @@ function harness(mode = 'live') {
 const liveData = count => ({ capturedAtUtc: '2026-10-29T01:00:00Z', connectedControlRoomCount: count,
     connectedControlMemberCount: count * 4, totalRoomCount: count, startedRoomCount: 1, controlRooms: [], rooms: [] });
 const historyData = date => ({ date, dates: [date], rooms: [], unlinkedRooms: [], warnings: [] });
+
+function purchaseRoom(ended = false) {
+    const members = [
+        { uid: 'A', name: '主号甲', online: false, purchase: { uid: 'A', role: 'main', state: ended ? 'Succeeded' : 'Finishing', wholesale: 'A' } },
+        { uid: 'B', name: '主号乙', online: true, taskRunning: true, currentTaskName: '等待期间普通任务', purchase: { uid: 'B', role: 'main', state: ended ? 'Succeeded' : 'Waiting', wholesale: 'A' } },
+        { uid: 'C', name: '主号丙', online: true, taskRunning: null, purchase: { uid: 'C', role: 'main', state: ended ? 'Failed' : 'Collecting' } },
+        { uid: 'D', name: '主号丁', online: false, purchase: { uid: 'D', role: 'main', state: 'SkippedWholesaleB', wholesale: 'B', completionActionRequested: true } },
+        { uid: 'X', name: '小号甲', online: true, purchase: { uid: 'X', role: 'holder', state: 'Positioned' } }
+    ];
+    return { purpose: 'purchase', onlineCount: 3, members, autoHoeingRunning: true, // Busy UI must not borrow this legacy hoeing flag.
+        purchase: { batchId: 'batch', ended, batchStartedAtUtc: '2026-10-29T01:00:00Z', currentHostUid: ended ? null : 'C',
+            currentRoundId: ended ? null : 'batch:2', members: members.map(m => m.purchase) },
+        purchaseSummary: ended ? { mainCount: 4, settledCount: 4, completedCount: 2, skippedCount: 1, abnormalCount: 1, cancelledCount: 0, pendingCount: 0 }
+            : { mainCount: 4, settledCount: 1, completedCount: 0, skippedCount: 1, abnormalCount: 0, cancelledCount: 0, pendingCount: 3 } };
+}
+
+test('purchase card keeps the current holder-group host distinct from prior cleanup and skipped members', () => {
+    const { api } = harness(), room = purchaseRoom();
+    assert.deepEqual(Array.from(api.purchaseRoomState(room)), ['占位组服务中', 'running']);
+    assert.match(api.purchaseHostText(room), /主号丙.*第 2 轮/);
+    assert.equal(api.purchaseStateText(room.members[0].purchase), '独立收尾');
+    assert.equal(api.purchaseStateText(room.members[3].purchase), '无需团购（批发B）');
+    assert.match(api.purchaseSummaryText(room), /主号结清 1 \/ 4.*实际完成 0.*批发B跳过 1/);
+    assert.equal(api.currentTaskText(room.members[1]), '等待期间普通任务');
+    assert.equal(api.currentTaskText(room.members[2]), '任务状态待确认');
+    assert.equal(api.currentTaskText(room.members[0]), '—');
+    assert.deepEqual(Array.from(api.purchaseMemberNotes(room.members[3].purchase)), ['批发收尾：额外B', '后动作已请求']);
+    const ended = purchaseRoom(true);
+    assert.deepEqual(Array.from(api.purchaseRoomState(ended)), ['批次已结清', 'finished']);
+    assert.match(api.purchaseSummaryText(ended), /实际完成 2.*批发B跳过 1.*异常\/未执行 1/);
+});
+
+test('purpose and purchase status filters preserve existing control/world and hoeing semantics', () => {
+    const h = harness(), old = { type: 'control', room: { autoHoeingRunning: true, onlineCount: 1 } },
+        world = { type: 'game', room: { status: 'started', onlineCount: 1 } },
+        purchase = { type: 'control', room: purchaseRoom() }, ended = { type: 'control', room: purchaseRoom(true) };
+    const choose = (type, filter) => { h.element('roomType').value = type; h.element('filter').value = filter; };
+    const matching = (...entries) => entries.filter(entry => h.api.liveFilter(entry));
+    choose('control', 'all');
+    assert.deepEqual(matching(old, world, purchase), [old, purchase]);
+    choose('game', 'all');
+    assert.deepEqual(matching(old, world, purchase), [world]);
+    choose('hoeing', 'all');
+    assert.deepEqual(matching(old, world, purchase), [old, world]);
+    choose('purchase', 'all');
+    assert.deepEqual(matching(old, world, purchase, ended), [purchase, ended]);
+    choose('all', 'started');
+    assert.deepEqual(matching(old, world, purchase, ended), [old, world]);
+    choose('all', 'purchaseActive');
+    assert.deepEqual(matching(old, world, purchase, ended), [purchase]);
+    choose('all', 'purchaseEnded');
+    assert.deepEqual(matching(old, world, purchase, ended), [ended]);
+    choose('all', 'today');
+    assert.deepEqual(matching(purchase, ended), [purchase, ended]);
+    ended.room.purchase.batchStartedAtUtc = '2026-10-28T01:00:00Z';
+    assert.deepEqual(matching(purchase, ended), [purchase]);
+    ended.room.purchase.batchEndedAtUtc = '2026-10-29T03:00:00Z';
+    assert.deepEqual(matching(purchase, ended), [purchase, ended]);
+});
+
+test('purchase history keeps its own room/batch selection even when the same code has hoeing history', () => {
+    const h = harness('history');
+    const old = { code: 'TEAM01', hoeing: { runs: [{ id: 'old-run', members: [{ uid: 'old-user' }] }] }, worlds: [] };
+    const purchase = { code: 'TEAM01', batches: [{ view: { ...purchaseRoom(true).purchase, batchId: 'purchase-batch' }, endedAtUtc: '2026-10-29T03:00:00Z' }] };
+    h.api.seedHistory({ ...historyData('2026-10-29'), rooms: [old], purchaseRooms: [purchase], unlinkedRooms: ['OTHER1'] });
+    const keys = () => Array.from(h.api.entries(), entry => entry.key);
+    assert.deepEqual(keys(), ['history:TEAM01', 'purchase-history:TEAM01', 'unlinked']);
+    h.element('search').value = 'purchase-batch';
+    assert.deepEqual(keys(), ['purchase-history:TEAM01']);
+    h.element('search').value = 'old-user';
+    assert.deepEqual(keys(), ['history:TEAM01']);
+});
+
+test('purchase history opens the actual Beijing batch time range as direct room logs, not a hoeing world batch', () => {
+    const h = harness('history');
+    const batch = { view: { batchId: 'purchase-batch', batchStartedAtUtc: '2026-10-28T15:50:00Z' }, endedAtUtc: '2026-10-28T16:15:00Z' };
+    const button = h.api.purchaseHistoryLogButton('TEAM01', '2026-10-29', batch);
+    button.listeners.click();
+    assert.equal(h.logRequests[0].code, 'TEAM01');
+    assert.equal(h.logRequests[0].selection.direct, true);
+    assert.equal('batch' in h.logRequests[0].selection, false);
+    assert.match(h.logRequests[0].label, /非单一批次过滤/);
+    assert.deepEqual(h.logRequests[1], { start: '2026-10-28T23:50', end: '2026-10-29T00:15' });
+});
 
 test('a live response taking twelve seconds survives the ten-second poll', async () => {
     const h = harness(), first = h.api.load();

@@ -174,6 +174,10 @@ public sealed partial class GatewayDispatcher
                 GetBool(env, "isOnlineReady"), GetString(env, "roomCode", env.RoomCode ?? ""));
         };
 
+        _commands["control.artifactsPurchase.sync"] = (env, ctx) => Task.FromResult<object?>(
+            Get<Mistletoe.Shared.PurchaseSyncRequest>(env, "request") is { } request
+                ? _ops.SyncArtifactsPurchase(ctx, request) : new Mistletoe.Shared.PurchaseSyncReply(false, null, null, [], []));
+
         _commands[GatewayProtocol.Names.ControlClearOnlineHistory] = async (env, ctx) =>
         {
             var cleared = await _ops.ClearOnlineHistoryAsync(ctx, GetString(env, "targetUid"));

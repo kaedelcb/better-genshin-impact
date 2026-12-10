@@ -224,6 +224,7 @@ public partial class MainViewModel
     {
         lock (_batchGate)
             if (_activeBatch is { IsAlive: true } || _pendingCoordinatedBegin is not null) return true;
+        if (HasPurchaseExecutionResponsibility()) return true;
         if (_commandExecutor?.TakeoverTicketSnapshot is not null) return true;
         TaskCenterHost? host;
         lock (_taskCenterHostGate) host = _taskCenterHost;
@@ -234,6 +235,7 @@ public partial class MainViewModel
     {
         // A later reconnection to the same profile must not replay the departed session's intent.
         _intentLifecycle.ChangeAssistantRoom();
+        ResetPurchaseRoomAfterDeparture();
         _workflowOnlineOrigin = null;
         if (sourceKey is not null) RevokeRoomOrchestrationOnline("已离开原房间", departed: sourceKey);
     }
@@ -320,6 +322,7 @@ public partial class MainViewModel
             if (verifySource is not null) await verifySource(token);
             token.ThrowIfCancellationRequested();
             if (source?.Id == target.Id) return new(true, false, "已在目标房间", identity);
+            if (orchestration is null) await CancelPurchaseForNewManualWorkAsync(includeWaiting: true);
             if (preemptSourceBatch && old is { SupportsPriorityRoomSwitch: false })
             {
                 if (AssistantRoomHasBatch()) return new(false, false, "原房间服务器不支持优先切房，请更新协调服务器；未停止旧任务");
@@ -967,6 +970,27 @@ public partial class MainViewModel
                 throw new RoomProfileEditRejectedException(ConfigTransferBlockedMessage);
             using var transfer = lease;
             var validated = ValidateAssistantRoomDraft(config, selected, draft, create);
+            if (draft.PurchaseWaitingTask is { } waiting)
+            {
+                if (selected?.ArtifactsPurchaseGroup == null && selected?.ArtifactsPurchaseSettings == null)
+                    throw new RoomProfileEditRejectedException("只有已识别的团购房间可以设置等待期间任务");
+                if (waiting.RoomSwitch != null || waiting.Policy is not (TaskConflictPolicy.Stop or TaskConflictPolicy.RunSpecified))
+                    throw new RoomProfileEditRejectedException("等待期间请选择无任务、配置组、一条龙或计划表");
+                if (waiting.Policy == TaskConflictPolicy.RunSpecified && CompletionTargetCatalogService.ValidateShape(waiting) is { } error)
+                    throw new RoomProfileEditRejectedException(error);
+            }
+            if (draft.PurchaseSettings is { } purchaseSettings)
+            {
+                if (!validated.Active || selected?.ArtifactsPurchaseGroup == null && selected?.ArtifactsPurchaseSettings == null)
+                    throw new RoomProfileEditRejectedException("请先切到实际已识别的团购房间再保存共享设置");
+                if (purchaseSettings.HolderUids.Distinct(StringComparer.Ordinal).Count() != 3
+                    || purchaseSettings.HolderUids.Any(uid => !draft.MemberUids.Contains(uid))
+                    || new[] { purchaseSettings.MainOnlineWaitSeconds, purchaseSettings.FinalOnlineWaitSeconds,
+                        purchaseSettings.HolderPreparationWaitSeconds, purchaseSettings.GatheringRecoveryWaitSeconds }.Any(v => v < 0))
+                    throw new RoomProfileEditRejectedException("请核对三名固定占位小号和四项等待秒数");
+                await SavePurchaseRoomSettingsAsync(purchaseSettings);
+                VerifyEditable();
+            }
             if (create)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
@@ -1001,6 +1025,8 @@ public partial class MainViewModel
                 var (label, server, code, active, index) = ValidateAssistantRoomDraft(config, selected, draft, create: false);
                 profile = selected is null ? new AssistantRoomProfile { Id = Guid.NewGuid().ToString("N") }
                     : JsonSerializer.Deserialize<AssistantRoomProfile>(JsonSerializer.Serialize(selected))!;
+                profile.ArtifactsPurchaseSettings = selected?.ArtifactsPurchaseSettings;
+                if (draft.PurchaseWaitingTask != null) profile.ArtifactsPurchaseWaitingTask = draft.PurchaseWaitingTask;
                 if (selected is not null && (!RoomServerAddress.Same(config.GetRoomServerUrl(selected), server) || selected.RoomCode != code))
                 {
                     profile.ScheduledOnlineLastFireDate = null;

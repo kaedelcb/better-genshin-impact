@@ -37,6 +37,8 @@ public partial class MainViewModel
         public bool ResultAcknowledged { get; init; }
         public DateTimeOffset UpdatedAt { get; init; } = DateTimeOffset.UtcNow;
         public long Revision { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool IsArtifactsPurchase { get; init; }
         public RoomSwitchCompletion Target => Policy.RoomSwitch!;
     }
 
@@ -181,7 +183,14 @@ public partial class MainViewModel
         var record = new RoomOrchestrationExecutionRecord(source, batch.BatchId, batch.Generation, intentId,
             batch.Policy, batch.ExecutionEpoch!, batch.StateContinuationStopVersion!.Value, batch.CompletionIntentTimestamp,
             batch.RoomReleaseBoundaryUtc, batch.ControlContext, identity);
-        if (CompletionPolicyFields.ValidateRoomSwitch(config, config.ActiveRoomProfileId, batch.Policy) is { } invalid)
+        return ReserveRoomOrchestrationCompletion(config, owner, record);
+    }
+
+    private RoomOrchestrationIntent? ReserveRoomOrchestrationCompletion(AssistConfig config, CommandExecutor owner, RoomOrchestrationExecutionRecord record)
+    {
+        var target = record.Target;
+        var intentId = record.IntentId;
+        if (CompletionPolicyFields.ValidateRoomSwitch(config, config.ActiveRoomProfileId, record.Policy) is { } invalid)
         {
             PublishRoomOrchestrationTransition(record with { SwitchState = "failed", PostState = target.HasPostAction ? "cancelled" : "none", Message = invalid }, begin: true);
             return null;
@@ -267,7 +276,7 @@ public partial class MainViewModel
             || (afterSwitch ? !IsRoomOrchestrationTargetCurrent(record) || record.TargetIdentity != GetAssistantRoomIdentity()
                 : config.ActiveRoomProfileId != record.Source.ProfileId || !RoomServerAddress.Same(config.ServerUrl, record.Source.ServerUrl)
                   || RoomCode != record.Source.RoomCode || record.SourceContext != CurrentControlContext()
-                  || record.Generation <= ReadCoordinatedResetFence()
+                  || !record.IsArtifactsPurchase && record.Generation <= ReadCoordinatedResetFence()
                   || !_changingAssistantRoom && record.SourceIdentity != GetAssistantRoomIdentity()))
             throw new OperationCanceledException("已冻结的源/目标房间或控制身份已改变", ct);
         if (AssistantRoomHasBatch() || _intentLifecycle.IsOnlineReady)

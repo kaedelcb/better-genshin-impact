@@ -8,7 +8,7 @@ const expandedRooms = new Set();
 
 function readFilters() {
   return Object.fromEntries(Object.entries({ q: byId('roomSearch').value.trim(), status: byId('roomStatus').value,
-    owner: byId('roomOwner').value, sort: byId('roomSort').value, pageSize: byId('pageSize').value }).filter(([, value]) => value));
+    purpose: byId('roomPurpose').value, owner: byId('roomOwner').value, sort: byId('roomSort').value, pageSize: byId('pageSize').value }).filter(([, value]) => value));
 }
 let pendingAction = null, submitting = false;
 
@@ -64,9 +64,9 @@ function textNode(tag, value, className) {
 
 function renderRoom(room) {
   const row = document.createElement('tr');
-  const code = room.roomCode;
+  const code = room.roomCode, purchase = room.purpose === 'purchase';
   const roomCell = cell(row, '');
-  roomCell.append(textNode('strong', code, 'room-code'));
+  roomCell.append(textNode('strong', code, 'room-code'), textNode('span', purchase ? '狗粮团购' : '联机锄地', 'pill'));
   if (room.note) roomCell.append(textNode('small', room.note, 'muted room-note'));
   const creatorCell = cell(row, '');
   if (room.creatorUid) {
@@ -83,18 +83,32 @@ function renderRoom(room) {
     const firstNamed = room.members.find(member => member.name);
     details.append(textNode('summary', firstNamed ? `${firstNamed.name} · ${room.members.length} 人` : `${room.members.length} 位登记成员`));
     const list = document.createElement('ul');
+    const settings = room.purchaseSettings, holderUids = settings?.holderUids || [];
+    const activeBatch = room.purchase?.batchId && !room.purchase.ended;
     for (const member of room.members) {
       const item = document.createElement('li');
       item.append(textNode('span', member.name || '昵称未记录'), textNode('small', `UID ${member.uid}`, 'muted'));
+      if (purchase) {
+        const configuredRole = holderUids.includes(member.uid) ? '占位小号' : holderUids.length === 3 ? '主号' : '待设置';
+        const role = activeBatch ? room.purchase.members.find(m => m.uid === member.uid)?.role : null;
+        if (settings) item.append(textNode('small', `登记角色：${configuredRole}`, 'muted'));
+        if (role) item.append(textNode('small', `本批角色：${role === 'holder' ? '占位小号' : role === 'main' ? '主号' : '待确认'}`, 'muted'));
+      }
       list.append(item);
     }
     details.append(list);
+    if (purchase && settings) details.append(textNode('p', `登记等待（秒）：主号 ${settings.mainOnlineWaitSeconds} · 最终 ${settings.finalOnlineWaitSeconds} · 占位准备 ${settings.holderPreparationWaitSeconds} · 集合恢复 ${settings.gatheringRecoveryWaitSeconds}`, 'history-note'));
     details.addEventListener('toggle', () => details.open ? expandedRooms.add(code) : expandedRooms.delete(code));
     membersCell.append(details);
   } else {
     membersCell.append(textNode('span', '名单未记录', 'muted'));
   }
-  cell(row, '').append(textNode('span', room.busy ? '使用中' : '空闲', `room-status ${room.busy ? 'busy' : 'idle'}`));
+  const statusCell = cell(row, '');
+  statusCell.append(textNode('span', room.busy ? '使用中' : '空闲', `room-status ${room.busy ? 'busy' : 'idle'}`));
+  if (room.purchase?.batchId) {
+    statusCell.append(textNode('small', room.purchase.ended ? '最近团购批次已结清' : '团购批次未结清', 'muted owner-state'));
+    if (room.purchase.currentHostUid) statusCell.append(textNode('small', `当班主号 ${room.purchase.currentHostUid}`, 'muted owner-state'));
+  } else if (purchase) statusCell.append(textNode('small', '暂无团购批次上报', 'muted owner-state'));
   const menu = document.createElement('details');
   menu.className = 'room-action-menu';
   const label = textNode('summary', '管理');
@@ -210,7 +224,7 @@ function applyFilters() {
   loadRooms();
 }
 byId('searchForm').addEventListener('submit', event => { event.preventDefault(); applyFilters(); });
-for (const id of ['roomStatus', 'roomOwner', 'roomSort', 'pageSize']) byId(id).addEventListener('change', applyFilters);
+for (const id of ['roomPurpose', 'roomStatus', 'roomOwner', 'roomSort', 'pageSize']) byId(id).addEventListener('change', applyFilters);
 byId('resetFilters').addEventListener('click', () => { byId('searchForm').reset(); applyFilters(); });
 byId('refreshRooms').addEventListener('click', () => { notice(''); loadRooms(); });
 byId('previousPage').addEventListener('click', () => { if (page > 1) { page--; loadRooms(); } });

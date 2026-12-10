@@ -196,6 +196,7 @@ public sealed partial class RoomOperations
                         }
                     }
                     _roomManager.DisarmOnlineEvents(group, disarm.Distinct(StringComparer.Ordinal).ToArray());
+                    if (IsPurchaseRoom(group)) StopPurchaseTargets(group, command.Target);
                 }
 
                 // 决定在线投递和缓存时与就绪/离房共锁，避免两条路径都漏掉刚就绪的成员。
@@ -554,7 +555,11 @@ public sealed partial class RoomOperations
             // 通知的故障不改变在此连接上已落定的业务受理结果。
             try
             {
-                if (isOnlineReady) await TryStartRoundAsync(group);
+                if (!IsPurchaseRoom(group))
+                {
+                    if (isOnlineReady) await TryStartRoundAsync(group);
+                }
+                else if (!isOnlineReady) WithdrawPurchaseMember(group, ctx.ConnectionId);
                 await BroadcastControlRoomPlayersAsync(group, forceFull: false);
             }
             catch (Exception ex) { _logger.LogWarning(ex, "控制房间 {Group} 上线结果通知失败", group); }
@@ -627,6 +632,7 @@ public sealed partial class RoomOperations
             }
             if (expired) await BroadcastControlRoomPlayersAsync(group, forceFull: false);
         }
+        ScanPurchaseWaits();
     }
 
     /// <summary>客户端确认收到 AllReadyConfirm。由客户端收到 AllReadyConfirm 事件后调用。</summary>

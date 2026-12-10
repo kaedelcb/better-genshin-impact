@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>联机锄地 · 房间管理</title>
+  <title>助手房间 · 房间管理</title>
   <link rel="stylesheet" href="/admin-monitor.css?v=20261119-inline-room-note">
   <link rel="stylesheet" href="/admin-room-management.css?v=20261201">
   <link rel="stylesheet" href="/admin-sidebar.css?v=20261205">
-  <script defer src="/admin-room-management.js?v=20261201"></script>
+  <script defer src="/admin-room-management.js?v=20261211-purchase"></script>
 </head>
 <body>
 <div class="app admin-shell">
@@ -34,6 +34,7 @@
     <section id="roomsPanel" class="management-panel" aria-label="服务器房间登记">
       <form id="searchForm" class="management-toolbar">
         <label class="management-search">搜索房间<input id="roomSearch" type="search" maxlength="128" placeholder="房号、成员昵称、UID 或备注"></label>
+        <label>业务用途<select id="roomPurpose"><option value="">全部用途</option><option value="hoeing">联机锄地</option><option value="purchase">狗粮团购</option></select></label>
         <label>房间状态<select id="roomStatus"><option value="">全部状态</option><option value="idle">仅空闲</option><option value="busy">仅使用中</option></select></label>
         <label>房主绑定<select id="roomOwner"><option value="">全部房主</option><option value="bound">已绑定</option><option value="unbound">待绑定</option><option value="unknown">创建者未记录</option></select></label>
         <label>排序<select id="roomSort"><option value="code">按房号</option><option value="idle">空闲优先</option><option value="busy">使用中优先</option><option value="members">成员多优先</option></select></label>
@@ -46,7 +47,7 @@
         <button id="refreshRooms" type="button">刷新列表</button>
       </div>
       <div class="management-table-wrap" tabindex="0" aria-label="房间登记列表">
-        <table class="management-table"><thead><tr><th scope="col">房间</th><th scope="col">创建者</th><th scope="col">成员名单</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="roomRows"></tbody></table>
+        <table class="management-table"><thead><tr><th scope="col">房间 / 用途</th><th scope="col">创建者</th><th scope="col">成员名单</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="roomRows"></tbody></table>
         <p id="roomsEmpty" class="management-empty muted" hidden>没有匹配的房间。试试清空搜索或重置筛选。</p>
       </div>
       <div class="management-pagination"><span id="pageStatus" class="muted"></span><button id="previousPage" type="button">上一页</button><button id="nextPage" type="button">下一页</button></div>

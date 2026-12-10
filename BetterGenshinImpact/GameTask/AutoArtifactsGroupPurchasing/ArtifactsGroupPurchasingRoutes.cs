@@ -1,0 +1,121 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Newtonsoft.Json.Linq;
+using BetterGenshinImpact.Service.I18n;
+
+namespace BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
+
+internal sealed record ArtifactsGroupPurchasingSettings(string P1EndingRoute, bool RunExtra, bool RunExtraSnezhnaya)
+{
+    internal static readonly string[] P1Routes = ["枫丹高塔", "茶叶", "清籁丸", "风息花"];
+
+    internal static ArtifactsGroupPurchasingSettings Read(Dictionary<string, object?>? settings)
+    {
+        object? Get(string name) => settings?.GetValueOrDefault(name) switch
+        {
+            JsonElement { ValueKind: JsonValueKind.String } e => e.GetString(),
+            JsonElement { ValueKind: JsonValueKind.True } => true,
+            JsonElement { ValueKind: JsonValueKind.False } => false,
+            JValue value => value.Value,
+            var value => value
+        };
+        bool Flag(string name) => Get(name) switch
+        {
+            bool flag => flag,
+            string text => bool.TryParse(text, out var flag) && flag,
+            _ => false
+        };
+        var route = Get("p1EndingRoute") as string;
+        return new(P1Routes.Contains(route, StringComparer.Ordinal) ? route! : P1Routes[0],
+            Flag("runExtra"), Flag("runExtraSnezhnaya"));
+    }
+
+    internal static List<SoloTaskSettingItem> Definitions() =>
+    [
+        new() { Name = "p1EndingRoute", Label = I18nService.Instance.Translate("1P收尾路线"), Type = "select", DefaultValue = P1Routes[0], Options = [.. P1Routes] },
+        new() { Name = "runExtra", Label = I18nService.Instance.Translate("运行额外路线"), Type = "bool", DefaultValue = false },
+        new() { Name = "runExtraSnezhnaya", Label = I18nService.Instance.Translate("运行至冬罐罐路线"), Type = "bool", DefaultValue = false }
+    ];
+}
+
+internal sealed record ArtifactsGroupPurchasingPoint(double X, double Y)
+{
+    // 原 JS assets/info.json 中的站位要求使用 <=20 的原神地图坐标距离。
+    public bool IsNear(double x, double y) => double.IsFinite(x) && double.IsFinite(y)
+        && (x - X) * (x - X) + (y - Y) * (y - Y) <= 20 * 20;
+}
+
+/// <summary>只消费现有订阅包中的路线、锚点及模板，不读取原匹配信息、也不执行 JS。</summary>
+internal sealed class ArtifactsGroupPurchasingRoutes(string assetsDirectory)
+{
+    public string AssetsDirectory { get; } = assetsDirectory;
+    public string RouteDirectory { get; } = Path.Combine(assetsDirectory, "ArtifactsPath");
+    public static string RegionForSeat(int seat) => seat switch
+    {
+        2 => "度假村", 3 => "智障厅", 4 => "踏鞴砂",
+        _ => throw new ArgumentOutOfRangeException(nameof(seat))
+    };
+
+    public string Folder(string region, string stage) => Path.Combine(RouteDirectory, region, stage);
+    public string RouteId(string path) => Path.GetRelativePath(RouteDirectory, path).Replace('\\', '/');
+
+    public IReadOnlyList<string> Files(string region, string stage)
+    {
+        var folder = Folder(region, stage);
+        return Directory.Exists(folder)
+            ? Directory.EnumerateFiles(folder, "*.json", SearchOption.AllDirectories)
+                .OrderBy(path => IsHandoffRoute(path))
+                .ThenBy(path => Path.GetRelativePath(folder, path), StringComparer.Ordinal).ToArray()
+            : [];
+    }
+
+    // 现有包三个区域的前执行末尾各有一条 9999...T人点 单点传送路线。
+    // 它不是狗粮数量统计，而是原路线明确提供的交接点；不能在前一条路线结束时提前释放。
+    public static bool IsHandoffRoute(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path);
+        return name.StartsWith("9999", StringComparison.Ordinal) && name.EndsWith("T人点", StringComparison.Ordinal);
+    }
+
+    public ArtifactsGroupPurchasingPoint ReadAnchor(int seat)
+    {
+        var region = RegionForSeat(seat);
+        var path = Path.Combine(AssetsDirectory, "info.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        foreach (var item in document.RootElement.EnumerateArray())
+        {
+            if (item.GetProperty("name").GetString() != region) continue;
+            var position = item.GetProperty("position");
+            return new(position.GetProperty("x").GetDouble(), position.GetProperty("y").GetDouble());
+        }
+        throw new InvalidDataException($"{path} 中缺少 {region} 的占位锚点");
+    }
+}
+
+internal enum ArtifactsGroupPurchasingAvailability { Waiting, Ready, Invalidated, Released, Failed }
+
+internal static class ArtifactsGroupPurchasingDecisions
+{
+    internal static ArtifactsGroupPurchasingAvailability Availability(ArtifactsGroupPurchasingMember? member)
+    {
+        if (member is null) return ArtifactsGroupPurchasingAvailability.Waiting;
+        // 真实离世（不是通信中断）且尚未交接时，该区域失效；不可由重连覆盖。
+        if (member.RegionInvalid || member.WasPositioned && !member.ReleaseRequested
+            && (member.Phase == ArtifactsGroupPurchasingPhase.LeftWorld || member.Released))
+            return ArtifactsGroupPurchasingAvailability.Invalidated;
+        // 未曾真正到位的成员即使已经退出，也不能让集合成功或运行该区域后执行。
+        if (!member.WasPositioned && (member.Released || member.ReleaseRequested))
+            return ArtifactsGroupPurchasingAvailability.Failed;
+        if (member.ReleaseRequested || member.Released)
+            return ArtifactsGroupPurchasingAvailability.Released;
+        return member.Phase switch
+        {
+            ArtifactsGroupPurchasingPhase.Positioned when member.Seat is >= 2 and <= 4 => ArtifactsGroupPurchasingAvailability.Ready,
+            ArtifactsGroupPurchasingPhase.Failed => ArtifactsGroupPurchasingAvailability.Failed,
+            _ => ArtifactsGroupPurchasingAvailability.Waiting
+        };
+    }
+}

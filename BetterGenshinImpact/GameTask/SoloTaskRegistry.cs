@@ -1,4 +1,5 @@
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
 using BetterGenshinImpact.GameTask.AutoFriendship;
 using BetterGenshinImpact.GameTask.AutoHoeing;
 using BetterGenshinImpact.GameTask.AutoSwitchRoles;
@@ -20,6 +21,7 @@ public static class SoloTaskRegistry
     public static readonly List<string> AvailableTasks =
     [
         "锄地一条龙（联机）",
+        AutoArtifactsGroupPurchasingTask.TaskName,
         "好感任务自动完成",
         "OCR切换武器",
         "配对界面切换角色",
@@ -38,6 +40,7 @@ public static class SoloTaskRegistry
         {
             // 新显示名 + 旧名（向后兼容：旧配置组已保存的任务名仍为"锄地一条龙"）
             "锄地一条龙（联机）" or "锄地一条龙" => new AutoHoeingTask(partyConfig, settings, groupName),
+            AutoArtifactsGroupPurchasingTask.TaskName => new AutoArtifactsGroupPurchasingTask(partyConfig, settings),
             "好感任务自动完成" => new AutoFriendshipTask(TaskContext.Instance().Config.AutoFriendshipConfig, partyConfig, settings, partyConfig?.AutoFightConfig),
             "OCR切换武器" => new OcrSwitchWeaponTask(partyConfig, settings, groupName),
             "配对界面切换角色" => new AutoSwitchRolesTask(partyConfig, settings, groupName),
@@ -56,6 +59,7 @@ public static class SoloTaskRegistry
         return taskName switch
         {
             "锄地一条龙（联机）" or "锄地一条龙" => AutoHoeingTask.GetSettingDefinitions(),
+            AutoArtifactsGroupPurchasingTask.TaskName => AutoArtifactsGroupPurchasingTask.GetSettingDefinitions(),
             "好感任务自动完成" => AutoFriendshipTask.GetSettingDefinitions(),
             "OCR切换武器" => OcrSwitchWeaponTask.GetSettingDefinitions(),
             "配对界面切换角色" => AutoSwitchRolesTask.GetSettingDefinitions(),

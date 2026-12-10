@@ -465,6 +465,7 @@ public partial class ScriptService : IScriptService
 
 
                         var roomActionFailed = false;
+                        var purchaseIncomplete = false;
                         for (var i = 0; i < exeProject.RunNum; i++)
                         {
                             try
@@ -526,6 +527,8 @@ public partial class ScriptService : IScriptService
                             catch (Exception e)
                             {
                                 roomActionFailed |= e is RoomActionHandoffException;
+                                // 团购按用户确认的异常结清仍继续其他项目及助手后动作，不触发全局异常重启。
+                                purchaseIncomplete |= e is BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingIncompleteException;
                                 scope.Observe(TaskRunResult.Failed);
                                 _logger.LogDebug(e, "执行脚本时发生异常");
                                 _logger.LogError("执行脚本时发生异常: {Msg}", e.Message);
@@ -562,7 +565,7 @@ public partial class ScriptService : IScriptService
                                 }
 
                                 // 本机房间信号未确认时只终止链路，不能触发跨进程自动重试。
-                                if (taskProgress.CurrentScriptGroupProjectInfo.Status == 2 && !roomActionFailed)
+                                if (taskProgress.CurrentScriptGroupProjectInfo.Status == 2 && !roomActionFailed && !purchaseIncomplete)
                                 {
                                     taskProgress.ConsecutiveFailureCount++;
                                 }
@@ -573,7 +576,7 @@ public partial class ScriptService : IScriptService
 
                             //异常达到一次次数，重启bgi
                             var autoconfig = TaskContext.Instance().Config.OtherConfig.AutoRestartConfig;
-                            if (!roomActionFailed && autoconfig.Enabled && taskProgress.ConsecutiveFailureCount >= autoconfig.FailureCount)
+                            if (!roomActionFailed && !purchaseIncomplete && autoconfig.Enabled && taskProgress.ConsecutiveFailureCount >= autoconfig.FailureCount)
                             {
                                 _logger.LogInformation("调度器任务出现未预期的异常，自动重启bgi");
                                 Notify.Event(NotificationEvent.GroupEnd).Error("调度器任务出现未预期的异常，自动重启bgi");
@@ -771,7 +774,10 @@ public partial class ScriptService : IScriptService
                 var hasSettingsBeforeRun = project.JsScriptSettingsObject != null;
                 try
                 {
+                    ArtifactBulkEndingRoute.Begin(project);
                     await project.Run();
+                    if (!CancellationContext.Instance.Cts.IsCancellationRequested)
+                        ArtifactBulkEndingRoute.Complete(project);
                 }
                 finally
                 {

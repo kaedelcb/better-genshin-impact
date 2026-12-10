@@ -146,11 +146,76 @@ function route(room) {
   const min = Math.min(...numbers), max = Math.max(...numbers);
   return `第 ${min}${min === max ? '' : '–' + max} / ${room.totalRoutes} 条`;
 }
-function memberSummary(members) {
+function isPurchaseRoom(room) { return room.purpose === 'purchase'; }
+function purposeLabel(room) { return isPurchaseRoom(room) ? '狗粮团购' : room.purpose === 'unknown' ? '用途未确认' : '联机锄地'; }
+function hasPurchaseBatch(room) { return Boolean(room.purchase?.batchId); }
+function purchaseActive(room) { return hasPurchaseBatch(room) && !room.purchase.ended; }
+function liveRoomActive(entry) {
+  return entry.type === 'game' ? entry.room.status === 'started' :
+    isPurchaseRoom(entry.room) ? purchaseActive(entry.room) : entry.room.autoHoeingRunning;
+}
+const purchaseStateLabels = {
+  Waiting: '轮候/待上线', Preparing: '准备团购', Gathering: '集合', Collecting: '团购采集中',
+  Finishing: '独立收尾', Ending: '结清处理中', Succeeded: '已完成', Partial: '部分完成', Failed: '异常失败',
+  SkippedWholesaleB: '无需团购（批发B）', NotExecuted: '未执行', Cancelled: '已取消',
+  Reserved: '本轮预留', Positioned: '实际到位', Recovering: '恢复占位', Releasing: '退队/释放中', Released: '本轮已释放',
+  waiting: '等待服务', offline: '未报名/已撤回', idle: '尚未开始'
+};
+function purchaseRoleText(member) { return member?.role === 'main' ? '主号' : member?.role === 'holder' ? '占位小号' : '角色待确认'; }
+function purchaseStateText(member) { return purchaseStateLabels[member?.state] || '状态待确认'; }
+function purchaseReasonText(reason) {
+  return ({ wholesale_extra_b: '当天批发采用收尾额外B', manual_stop: '人工停止',
+    holders_preparation_timeout: '等待小号准备超时', gathering_recovery_timeout: '集合恢复超时',
+    final_online_wait_timeout: '最后等待主号上线超时', region_invalid: '部分占位区域不可用' })[reason] || reason || '';
+}
+function purchaseMemberNotes(member) {
+  const notes = [];
+  if (member?.role === 'main' && member.wholesale) notes.push(({ A: '批发收尾：额外A', B: '批发收尾：额外B', Unknown: '批发收尾未确认' })[member.wholesale] || member.wholesale);
+  if (member?.completionActionRequested) notes.push('后动作已请求');
+  const reason = purchaseReasonText(member?.reason);
+  if (reason) notes.push(reason);
+  return notes;
+}
+function purchaseRoomState(room) {
+  if (!hasPurchaseBatch(room)) return ['团购批次待上报', 'waiting'];
+  if (room.purchase.ended) return ['批次已结清', 'finished'];
+  if (room.purchase.waitReason) return ['团购等待', 'waiting'];
+  if (room.purchase.currentHostUid) return ['占位组服务中', 'running'];
+  if (room.purchase.members.some(member => member.state === 'Finishing')) return ['独立收尾中', 'running'];
+  return ['团购未结清', 'preparing'];
+}
+function purchaseSummaryText(room) {
+  const s = room.purchaseSummary;
+  if (!s) return '暂无团购批次';
+  return `主号结清 ${s.settledCount} / ${s.mainCount} · 实际完成 ${s.completedCount} · 批发B跳过 ${s.skippedCount} · 异常/未执行 ${s.abnormalCount} · 取消 ${s.cancelledCount} · 未结清 ${s.pendingCount}`;
+}
+function purchaseHostText(room) {
+  if (!hasPurchaseBatch(room)) return '';
+  const uid = room.purchase.currentHostUid;
+  if (!uid) return '占位组：当前无当班主号';
+  const name = room.members.find(member => member.uid === uid)?.name;
+  const roundId = room.purchase.currentRoundId || '';
+  const roundNumber = roundId.startsWith(room.purchase.batchId + ':') ? roundId.slice(room.purchase.batchId.length + 1) : '';
+  return `占位组服务主号：${name && name !== uid ? `${name}（${uid}）` : uid}` + (/^\d+$/.test(roundNumber) ? ` · 第 ${roundNumber} 轮` : '');
+}
+function purchaseWaitText(room) {
+  const p = room.purchase;
+  if (!p?.waitReason) return '';
+  return p.waitReason + (p.waitUntilUtc ? ' · 等待截止 ' + new Date(p.waitUntilUtc).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '');
+}
+function currentTaskText(member) {
+  if (!member.online) return '—';
+  if (member.taskRunning == null) return '任务状态待确认';
+  if (!member.taskRunning) return '未运行任务';
+  const task = [...new Set([member.currentTaskGroupName, member.currentTaskName].filter(Boolean))].join(' / ') || '执行中（名称未上报）';
+  return task + (member.taskPaused ? '（暂停）' : '');
+}
+function memberSummary(members, purchase = false) {
   const list = node('div', 'member-summary');
   for (const m of members || []) {
     const state = m.reconnecting ? 'reconnecting' : m.online ? '' : 'offline';
-    list.append(node('span', 'member-chip ' + state, (m.name || m.uid || '未命名') +
+    const role = purchase ? ` · ${purchaseRoleText(m.purchase)} · ${purchaseStateText(m.purchase)}` : '';
+    list.append(node('span', 'member-chip ' + state, (m.name || m.uid || '未命名') + role +
       (m.reconnecting ? '（重连中）' : m.online ? '' : '（离线）')));
   }
   return list;
@@ -186,6 +251,44 @@ function memberTable(members, game, totalRoutes) {
     body.append(row);
   }
   table.append(thead, body); wrap.append(table); return wrap;
+}
+function purchaseMemberTable(members) {
+  const wrap = node('div', 'table-wrap'), table = node('table', 'member-table'), head = node('tr'), thead = node('thead'), body = node('tbody');
+  for (const text of ['成员', '连接', '团购角色', '团购状态', '当前本机任务', '最近心跳']) {
+    const th = node('th', '', text); th.scope = 'col'; head.append(th);
+  }
+  thead.append(head);
+  for (const m of members) {
+    const row = node('tr'), name = node('td'), state = node('td');
+    name.append(cell(m.name || m.uid || '未命名', 'UID ' + (m.uid || '未上报')));
+    state.append(node('div', 'value', purchaseStateText(m.purchase)));
+    for (const note of purchaseMemberNotes(m.purchase)) state.append(node('span', 'sub', note));
+    row.append(name, node('td', '', m.online ? '在线' : '离线'), node('td', '', purchaseRoleText(m.purchase)), state,
+      node('td', '', currentTaskText(m)), node('td', '', heartbeat(m.lastHeartbeatUtc)));
+    body.append(row);
+  }
+  table.append(thead, body); wrap.append(table); return wrap;
+}
+function purchaseBatchDetails(room, historical = false) {
+  const section = node('div');
+  if (!hasPurchaseBatch(room)) {
+    section.append(node('p', 'history-note', '暂无已上报的团购批次。'));
+    return section;
+  }
+  const p = room.purchase;
+  section.append(node('div', 'batch-code', '批次 ID：' + p.batchId));
+  if (p.batchStartedAtUtc) section.append(node('p', 'history-note', '批次开始：' + new Date(p.batchStartedAtUtc).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })));
+  if (p.batchEndedAtUtc) section.append(node('p', 'history-note', '批次结清：' + new Date(p.batchEndedAtUtc).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })));
+  if (p.currentRoundId) section.append(node('div', 'batch-code', '当前轮次 ID：' + p.currentRoundId));
+  if (historical) {
+    section.append(node('p', 'history-note', purchaseSummaryText(room)));
+    for (const state of p.members) {
+      const name = room.members.find(m => m.uid === state.uid)?.name || state.uid;
+      section.append(node('p', 'history-note', [name, purchaseRoleText(state), purchaseStateText(state), ...purchaseMemberNotes(state)].join(' · ')));
+    }
+  }
+  section.append(node('p', 'history-note', '按助手房间号查看、下载已记录的团购日志，可在下载窗口选择时段。日志范围为房间自身日志，不表示已筛选单一批次。'));
+  return section;
 }
 function batchDetails(code, day, worlds = [], scope = 'history') {
   const section = node('div');
@@ -239,36 +342,55 @@ function entryMatches(entry, query) {
   if (entry.type === 'unlinked') return !query || dailySnapshot.unlinkedRooms.some(code => matches(code, query));
   if (entry.type === 'history') return !query || matches(r.code, query) || r.worlds.some(w => [w.code, w.batchId, w.hostName, w.hostUid].some(v => matches(v, query))) ||
     r.hoeing.runs.some(run => matches(run.id, query) || run.members.some(m => matches(m.name, query) || matches(m.uid, query)));
-  return !query || matches(r.code, query) || matches(r.note, query) || matches(r.hostName, query) || r.members.some(m => matches(m.name, query) || matches(m.uid, query));
+  if (entry.type === 'purchase-history') return !query || matches(r.code, query) || r.batches.some(batch =>
+    matches(batch.view.batchId, query) || matches(batch.view.currentRoundId, query) || batch.view.members.some(m => matches(m.uid, query)));
+  return !query || matches(r.code, query) || matches(r.note, query) || matches(r.hostName, query) || matches(r.purchase?.batchId, query) ||
+    r.members.some(m => matches(m.name, query) || matches(m.uid, query)) ||
+    !!r.purchase?.members?.some(m => matches(m.uid, query));
 }
+function happenedToday(time) { return !!time && beijingMinute(Date.parse(time)).slice(0, 10) === beijingMinute().slice(0, 10); }
 function liveFilter(entry) {
   const type = $('roomType').value, filter = $('filter').value, r = entry.room;
-  if (type !== 'all' && entry.type !== type) return false;
+  const purchase = entry.type === 'control' && isPurchaseRoom(r);
+  if (type === 'purchase') { if (!purchase) return false; }
+  else if (type === 'hoeing') { if (purchase || r.purpose === 'unknown') return false; }
+  else if (type !== 'all' && entry.type !== type) return false;
   return filter === 'all' || filter === 'connected' && r.onlineCount > 0 || filter === 'disconnected' && r.onlineCount === 0 ||
-    filter === 'started' && (entry.type === 'control' ? r.autoHoeingRunning : r.status === 'started') ||
+    filter === 'started' && !purchase && (entry.type === 'control' ? r.autoHoeingRunning : r.status === 'started') ||
     filter === 'waiting' && entry.type === 'game' && r.status === 'waiting' || filter === 'finished' && entry.type === 'game' && r.status === 'finished' ||
-    filter === 'today' && (entry.type === 'control' ? r.todayHoeing?.runs?.length > 0 : !!r.startedAtUtc &&
-      new Date(Date.parse(r.startedAtUtc) + 8 * 3600000).toISOString().slice(0, 10) === beijingMinute().slice(0, 10));
+    filter === 'purchaseActive' && purchase && purchaseActive(r) ||
+    filter === 'purchaseEnded' && entry.type === 'control' && hasPurchaseBatch(r) && r.purchase.ended ||
+    filter === 'today' && (entry.type === 'control' ? r.todayHoeing?.runs?.length > 0 || purchaseActive(r) ||
+      happenedToday(r.purchase?.batchStartedAtUtc) || happenedToday(r.purchase?.batchEndedAtUtc) : happenedToday(r.startedAtUtc));
 }
 function entries() {
   const query = $('search').value.trim().toLowerCase();
   if (view === 'live') return liveEntries().filter(entry => liveFilter(entry) && entryMatches(entry, query));
   if (!dailySnapshot || dailySnapshot.date !== $('historyDate').value) return [];
   return [...dailySnapshot.rooms.map(room => ({ key: 'history:' + room.code, type: 'history', code: room.code, room })),
+    ...(dailySnapshot.purchaseRooms || []).map(room => ({ key: 'purchase-history:' + room.code, type: 'purchase-history', code: room.code, room })),
     ...(dailySnapshot.unlinkedRooms.length ? [{ key: 'unlinked', type: 'unlinked', code: '其他已保存房间' }] : [])].filter(entry => entryMatches(entry, query));
 }
 function option(entry) {
   const button = node('button', 'room-option'); button.type = 'button'; button.dataset.key = entry.key;
   button.setAttribute('aria-pressed', String(selected[view] === entry.key));
   const top = node('div', 'room-option-top'); top.append(node('strong', entry.type === 'unlinked' ? '' : 'mono', entry.code)); const r = entry.room;
-  if (entry.type === 'control') top.append(pill(r.autoHoeingRunning ? '锄地中' : r.onlineCount ? '已连接' : '无人在线', r.onlineCount ? 'connected' : 'disconnected'));
+  if (entry.type === 'control') {
+    if (isPurchaseRoom(r)) top.append(pill(...purchaseRoomState(r)));
+    else top.append(pill(r.autoHoeingRunning ? '锄地中' : r.onlineCount ? '已连接' : '无人在线', r.onlineCount ? 'connected' : 'disconnected'));
+  }
   else if (entry.type === 'game') top.append(pill(labels[r.status] || '未知', r.status));
+  else if (entry.type === 'purchase-history') top.append(pill('狗粮团购'));
   else top.append(pill(entry.type === 'unlinked' ? dailySnapshot.unlinkedRooms.length + ' 个' : r.worlds.length + ' 个世界'));
   button.append(top, node('span', 'sub', entry.type === 'unlinked' ? '归属未确认，按房间号查询' : entry.type === 'history' ?
-    r.hoeing.runs.length + ' 次批次记录' : `${entry.type === 'control' ? '助手' : '世界'}房间 · 在线 ${r.onlineCount} / ${r.memberCount}`));
+    r.hoeing.runs.length + ' 次锄地批次记录' : entry.type === 'purchase-history' ? r.batches.length + ' 个团购批次' :
+    `${entry.type === 'control' ? '助手房间 · ' + purposeLabel(r) : '世界房间'} · 在线 ${r.onlineCount} / ${r.memberCount}`));
   if (r) {
     if (entry.type === 'control' && r.note) button.append(roomNoteText(r.note));
-    const names = entry.type === 'history' ? r.hoeing.runs.flatMap(run => run.members) : r.members;
+    if (entry.type === 'control' && isPurchaseRoom(r) && hasPurchaseBatch(r))
+      button.append(node('span', 'sub', purchaseSummaryText(r)), node('span', 'sub', purchaseHostText(r)));
+    const names = entry.type === 'history' ? r.hoeing.runs.flatMap(run => run.members) :
+      entry.type === 'purchase-history' ? r.batches.flatMap(batch => batch.view.members) : r.members;
     button.append(node('span', 'sub', [...new Set(names.map(m => m.name || m.uid))].join('、') || '未记录成员'));
   }
   button.addEventListener('click', () => { selected[view] = entry.key; unlinkedPage = 0; render(); if (matchMedia('(max-width:760px)').matches) $('detail').focus({ preventScroll: true }); });
@@ -315,25 +437,30 @@ function renderOverview() {
   const active = document.activeElement;
   const focusKey = active?.closest('.overview-card')?.dataset.key;
   const focusAction = active?.dataset.roomAction;
-  items.sort((a,b)=>Number(b.type==='control'?b.room.autoHoeingRunning:b.room.status==='started')-Number(a.type==='control'?a.room.autoHoeingRunning:a.room.status==='started'));
+  items.sort((a,b)=>Number(liveRoomActive(b))-Number(liveRoomActive(a)));
   box.replaceChildren(); $('overviewCount').textContent = `${items.length} 个`;
   if (!items.length) {
     box.append(node('div', 'empty', snapshot ? '没有符合条件的房间' : '正在读取房间…'));
     return;
   }
   for (const entry of items) {
-    const r = entry.room, game = entry.type === 'game', running = game ? r.status === 'started' : r.autoHoeingRunning;
+    const r = entry.room, game = entry.type === 'game', purchase = !game && isPurchaseRoom(r), running = liveRoomActive(entry);
     const card = node('article', 'overview-card' + (running ? ' running' : ''));
     card.dataset.key = entry.key;
     const top = node('div', 'overview-card-top');
-    top.append(roomCodeTitle('h3', r, !game), pill(game ? (labels[r.status] || '未知') : running ? '锄地中' :
-      r.onlineCount ? '在线 · 未锄地' : '无人在线', game ? r.status : running ? 'running' : r.onlineCount ? '' : 'disconnected'));
+    top.append(roomCodeTitle('h3', r, !game), purchase ? pill(...purchaseRoomState(r)) : pill(game ? (labels[r.status] || '未知') : running ? '锄地中' :
+      r.onlineCount ? (r.purpose === 'unknown' ? '在线 · 用途未确认' : '在线 · 未锄地') : '无人在线', game ? r.status : running ? 'running' : r.onlineCount ? '' : 'disconnected'));
     const meta = node('div', 'overview-card-meta');
-    meta.append(node('span', 'history-note', `${game ? '世界' : '助手'}房间 · 在线 ${r.onlineCount} / ${r.memberCount}`));
+    meta.append(node('span', 'history-note', `${game ? '世界房间' : '助手房间 · ' + purposeLabel(r)} · 在线 ${r.onlineCount} / ${r.memberCount}`));
     if (!game) meta.append(roomNoteButton(r, true));
     card.append(top, meta);
-    card.append(memberSummary(r.members), node('div', 'history-note', game ?
-      (r.worldRound ? `世界轮次 ${r.worldRound} · ` : '') + `线路 ${route(r)}` : cardHoeing(r.todayHoeing)));
+    card.append(memberSummary(r.members, purchase), node('div', 'history-note', game ?
+      (r.worldRound ? `世界轮次 ${r.worldRound} · ` : '') + `线路 ${route(r)}` : purchase ? purchaseSummaryText(r) : cardHoeing(r.todayHoeing)));
+    if (purchase) {
+      const host = purchaseHostText(r), wait = purchaseWaitText(r);
+      if (host) card.append(node('div', 'history-note', host));
+      if (wait) card.append(node('div', 'history-note', wait));
+    } else if (!game && hasPurchaseBatch(r)) card.append(node('div', 'history-note', '最近团购批次（历史） · ' + purchaseSummaryText(r)));
     const open = action('查看详情', () => {
       selected.live = entry.key; liveDetailOpen = true; render();
       $('detail').focus({ preventScroll: true });
@@ -354,7 +481,7 @@ function render() {
   $('hoeingSummary').hidden = !summary; $('liveMetrics').hidden = summary;
   if (summary) { $('workbench').hidden = true; $('liveOverview').hidden = true; $('viewHeading').hidden = true; return; }
   const overview=view==='live'&&!liveDetailOpen;$('liveOverview').hidden=!overview;$('workbench').hidden=overview;$('backToOverview').hidden=view!=='live'||overview;$('viewHeading').hidden=overview;
-  if(view==='live'){$('viewTitle').textContent=overview?'实时房间':'房间详情';$('viewHint').textContent=overview?'查看全部房间和当前锄地状态':'选择左侧房间，在右侧查看状态与成员';}
+  if(view==='live'){$('viewTitle').textContent=overview?'实时房间':'房间详情';$('viewHint').textContent=overview?'查看全部房间及锄地/团购状态':'选择左侧房间，在右侧查看状态与成员';}
   if(overview){renderOverview();return;}
   const list = $('rooms'), detail = $('detail'), listScroll = list.scrollTop, detailScroll = detail.scrollTop, items = entries();
   // 刷新时房间消失不偷偷换成另一个房间；筛选或主动选择时才重置。
@@ -381,6 +508,7 @@ function render() {
     detail.append(empty);
   } else if (entry.type === 'unlinked') renderUnlinked(detail);
   else if (entry.type === 'history') renderHistory(detail, entry.room);
+  else if (entry.type === 'purchase-history') renderPurchaseHistory(detail, entry.room);
   else renderLive(detail, entry);
   list.scrollTop = listScroll; detail.scrollTop = detailScroll;
   revealSelection();
@@ -396,15 +524,34 @@ function revealSelection() {
     list.scrollTop += inner.top - outer.top - Math.max(0, (list.clientHeight - inner.height) / 2);
 }
 function renderLive(panel, entry) {
-  const room = entry.room, game = entry.type === 'game', top = node('div', 'detail-top'), title = node('div'), buttons = node('div', 'detail-actions');
-  const state = pill(game ? (labels[room.status] || '未知') : room.autoHoeingRunning ? '有成员锄地中' :
+  const room = entry.room, game = entry.type === 'game', purchase = !game && isPurchaseRoom(room), top = node('div', 'detail-top'), title = node('div'), buttons = node('div', 'detail-actions');
+  const state = purchase ? pill(...purchaseRoomState(room)) : pill(game ? (labels[room.status] || '未知') : room.autoHoeingRunning ? '有成员锄地中' :
     room.onlineCount ? '已连接' : '无人在线', game ? room.status : room.onlineCount ? 'connected' : 'disconnected'), titleRow = node('div', 'detail-title');
   titleRow.append(roomCodeTitle('h2', room, !game), state);
-  title.append(node('div', 'detail-eyebrow', game ? '当前游戏世界房间' : '当前助手房间'), titleRow);
+  title.append(node('div', 'detail-eyebrow', game ? '当前游戏世界房间' : '当前助手房间 · ' + purposeLabel(room)), titleRow);
   if (!game && room.note) title.append(roomNoteText(room.note));
-  buttons.append(logButton(game ? '下载世界房间日志' : '下载助手自身日志', room.code, beijingMinute().slice(0, 10)));
-  if (!game) buttons.append(roomNoteButton(room), action('历史与日志', () => showHistoryFor(room.code), 'button compact'));
+  buttons.append(logButton(game ? '下载世界房间日志' : purchase ? '查看/下载助手日志' : '下载助手自身日志', room.code, beijingMinute().slice(0, 10)));
+  if (!game) {
+    buttons.append(roomNoteButton(room));
+    if (purchase) buttons.append(action('团购历史', () => showHistoryFor(room.code, true,
+      room.purchase?.batchEndedAtUtc ? beijingMinute(Date.parse(room.purchase.batchEndedAtUtc)).slice(0, 10) : undefined), 'button compact'));
+    else buttons.append(action('历史与日志', () => showHistoryFor(room.code), 'button compact'));
+  }
   top.append(title, buttons); panel.append(top);
+  if (purchase) {
+    panel.append(summaryLine([`在线 ${room.onlineCount} / ${room.memberCount}`, `最近状态 ${heartbeat(room.lastHeartbeatUtc)}`]),
+      node('p', 'history-note', purchaseSummaryText(room)));
+    const host = purchaseHostText(room), wait = purchaseWaitText(room);
+    if (host) panel.append(node('p', 'history-note', host));
+    if (wait) panel.append(node('p', 'history-note', wait));
+    panel.append(memberSummary(room.members, true), heading('团购角色、个人状态与本机任务'));
+    if (room.members.length) panel.append(purchaseMemberTable(room.members));
+    else panel.append(node('p', 'history-note', '暂无已保存的成员信息。'));
+    panel.append(heading('团购批次与日志'), purchaseBatchDetails(room));
+    if (room.todayHoeing?.runs?.length) panel.append(heading('今日锄地记录（独立历史）', action('查看锄地历史', () => showHistoryFor(room.code), 'text-button')),
+      node('p', 'history-note', AdminHoeingHistory.overview(room.todayHoeing)), batchDetails(room.code, room.todayHoeing, [], 'live'));
+    return;
+  }
   panel.append(summaryLine(game ? [`在线 ${room.onlineCount} / ${room.memberCount}`, room.worldRound ? `世界轮次 ${room.worldRound}` : '世界轮次未记录',
     `线路 ${route(room)}`, room.startedAtUtc ? '开锄 ' + duration(room.startedAtUtc) : '尚未开锄'] :
     [`在线 ${room.onlineCount} / ${room.memberCount}`, `最近状态 ${heartbeat(room.lastHeartbeatUtc)}`, AdminHoeingHistory.headline(room.todayHoeing)]),
@@ -417,10 +564,11 @@ function renderLive(panel, entry) {
   }
   panel.append(heading('今日锄地记录', action('查看全部历史', () => showHistoryFor(room.code), 'text-button')),
     node('p', 'history-note', AdminHoeingHistory.overview(room.todayHoeing)), batchDetails(room.code, room.todayHoeing, [], 'live'));
+  if (hasPurchaseBatch(room)) panel.append(heading('最近团购批次（独立历史）'), purchaseBatchDetails(room, true));
 }
 function renderHistory(panel, room) {
   const top = node('div', 'detail-top'), title = node('div');
-  title.append(node('div', 'detail-eyebrow', dailySnapshot.date + ' · 助手房间历史'), node('h2', 'mono', room.code));
+  title.append(node('div', 'detail-eyebrow', dailySnapshot.date + ' · 联机锄地助手房间历史'), node('h2', 'mono', room.code));
   top.append(title, logButton('下载助手自身日志', room.code, dailySnapshot.date));
   panel.append(top, summaryLine([`${room.hoeing.runs.length} 次批次记录`, `${room.worlds.length} 个已关联世界房间`]),
     node('p', 'history-note', '这里只表示所选日期的已保存记录，不代表房间当前在线。'));
@@ -430,6 +578,34 @@ function renderHistory(panel, room) {
     const line = node('div', 'member-summary'); for (const m of members) line.append(node('span', 'member-chip offline', m.name || m.uid)); panel.append(line);
   }
   panel.append(heading('锄地批次与世界房间'), batchDetails(room.code, room.hoeing, room.worlds));
+}
+function purchaseHistoryLogButton(code, date, batch) {
+  return action('按此批次时段查看房间日志', () => {
+    const started = batch.view.batchStartedAtUtc;
+    openLogs(code, date, { direct: true }, started ? '房间自身日志（预设批次时段，非单一批次过滤）' : '房间自身日志（批次开始时间未记录，按日期查询）');
+    if (started) setLogRange(beijingMinute(Date.parse(started)), batch.endedAtUtc ? beijingMinute(Date.parse(batch.endedAtUtc)) : beijingMinute());
+  }, 'button compact');
+}
+function renderPurchaseHistory(panel, room) {
+  const date = dailySnapshot.date, top = node('div', 'detail-top'), title = node('div');
+  title.append(node('div', 'detail-eyebrow', date + ' · 狗粮团购房间历史'), node('h2', 'mono', room.code));
+  top.append(title, logButton('查看/下载助手日志', room.code, date));
+  panel.append(top, summaryLine([`${room.batches.length} 个团购批次`]),
+    node('p', 'history-note', '按北京时间结清日归集已保存批次；今天另外显示当前未结清批次。历史成员结果不代表其当前连接或本机任务。'));
+  for (const batch of room.batches) {
+    const viewRoom = { purchase: batch.view, purchaseSummary: batch.summary, members: batch.view.members };
+    const key = 'purchase-history:' + room.code + ':' + date + ':' + batch.view.batchId;
+    const details = node('details', 'batch'), summary = node('summary'), first = node('div', 'batch-title'), body = node('div', 'batch-body');
+    details.dataset.key = key;
+    details.open = openBatches.get(key) ?? room.batches.length === 1;
+    first.append(node('strong', '', '团购批次'), pill(...purchaseRoomState(viewRoom)));
+    summary.append(first, node('div', 'history-note', `开始 ${AdminHoeingHistory.time(batch.view.batchStartedAtUtc, date)} · ${batch.endedAtUtc ? '结清 ' + AdminHoeingHistory.time(batch.endedAtUtc, date) : '当前未结清'}`));
+    summary.append(node('div', 'history-note', purchaseSummaryText(viewRoom)));
+    body.append(purchaseBatchDetails(viewRoom, true), purchaseHistoryLogButton(room.code, date, batch));
+    details.append(summary, body);
+    details.addEventListener('toggle', () => { if (details.isConnected) openBatches.set(key, details.open); });
+    panel.append(details);
+  }
 }
 function renderUnlinked(panel) {
   const query = $('search').value.trim().toLowerCase(), codes = dailySnapshot.unlinkedRooms.filter(code => !query || matches(code, query)), size = 20;
@@ -457,13 +633,13 @@ function setView(next) {
   if (view === 'summary') { render(); loadSummary(); return; }
   $('historyControls').hidden = view !== 'history'; $('liveFilters').hidden = view !== 'live';
   $('viewTitle').textContent = view === 'history' ? '历史与日志' : '实时房间';
-  $('viewHint').textContent = view === 'history' ? '先选日期和助手房间，再查看批次与世界日志' : '选择左侧房间，在右侧查看状态与成员';
+  $('viewHint').textContent = view === 'history' ? '先选日期和助手房间，再查看锄地/团购批次与日志' : '选择左侧房间，在右侧查看状态与成员';
   $('directoryTitle').textContent = view === 'history' ? '已保存房间' : '当前房间';
   $('search').placeholder = view === 'history' ? '房间号、成员或批次 ID' : '搜索房间号、备注、昵称或 UID'; render();
   if (view === 'history') { if (!archiveLoaded) loadArchive(); if (!dailySnapshot || dailySnapshot.date !== $('historyDate').value) loadDaily(); }
 }
-function showHistoryFor(code) {
-  $('historyDate').value = beijingMinute().slice(0, 10); selected.history = 'history:' + code; queries.history = '';
+function showHistoryFor(code, purchase = false, date = beijingMinute().slice(0, 10)) {
+  $('historyDate').value = date; selected.history = (purchase ? 'purchase-history:' : 'history:') + code; queries.history = '';
   setView('history'); $('search').value = ''; render();
 }
 async function loadDaily() {
@@ -488,7 +664,7 @@ async function loadDaily() {
     if (request !== historyRequest || date !== $('historyDate').value) return;
     dailySnapshot = data; $('historyDates').replaceChildren(new Option('选择已有记录日期', ''));
     for (const day of data.dates) $('historyDates').add(new Option(day, day)); $('historyDates').value = date;
-    if (view === 'history') { $('viewHint').textContent = '按日期选择助手房间，展开批次查看世界日志'; render(); }
+    if (view === 'history') { $('viewHint').textContent = '按日期选择助手房间，展开锄地/团购批次查看日志'; render(); }
   } catch { if (request === historyRequest && view === 'history') $('viewHint').textContent = '历史读取失败或超时，当前内容可能已过期；仍可输入房间号查询'; }
   finally { clearTimeout(timeout); if (request === historyRequest) { historyLoading = false; historyDateLoading = null; if (view === 'history') render(); } }
 }
@@ -505,8 +681,11 @@ async function load() {
     $('totalRooms').textContent = data.totalRoomCount; $('startedRooms').textContent = data.startedRoomCount;
     if (view === 'live') render();
     $('updated').textContent = '更新于 ' + new Date(data.capturedAtUtc).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
-    $('notice').hidden = !data.controlRoomNotesUnavailable;
-    if (data.controlRoomNotesUnavailable) $('notice').textContent = '助手房间备注暂不可读取，请刷新重试。';
+    const notices = [];
+    if (data.controlRoomNotesUnavailable) notices.push('助手房间备注暂不可读取，请刷新重试。');
+    if (data.purchaseDataUnavailable) notices.push('房间用途和团购数据暂不可读取，请刷新重试。');
+    $('notice').hidden = notices.length === 0;
+    $('notice').textContent = notices.join(' ');
   } catch {
     if (request === liveRequest) { $('notice').hidden = false; $('notice').textContent = '无法取得最新状态，当前内容可能已过期。请刷新重试。'; $('updated').textContent = '连接失败'; }
   } finally {

@@ -102,6 +102,7 @@
   <ItemGroup>
     <Compile Include="..\BgiCoordinatorServer\Services\OpenSourceInfo.cs" Link="Services\Shared\OpenSourceInfo.cs" />
     <Compile Include="..\BgiCoordinatorServer\Models\DesktopControlContracts.cs" Link="Models\DesktopControlContracts.cs" />
+    <Compile Include="..\BgiCoordinatorServer\Models\ArtifactsGroupPurchaseWire.cs" Link="Models\ArtifactsGroupPurchaseWire.cs" />
     <Compile Include="..\Mistletoe.Shared\ContinuousCliCommandRelay.cs" Link="Services\Shared\ContinuousCliCommandRelay.cs" />
     <Compile Include="..\Mistletoe.Shared\CoordinatedStopSignal.cs" Link="Services\Shared\CoordinatedStopSignal.cs" />
     <Compile Include="..\Mistletoe.Shared\AssistantRoomPickerPipe.cs" Link="Services\Shared\AssistantRoomPickerPipe.cs" />

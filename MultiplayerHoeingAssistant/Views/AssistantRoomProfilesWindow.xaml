@@ -248,11 +248,32 @@
                                 <Label Content="成员 UID（逗号分隔）" Target="{Binding ElementName=MemberUidsBox}" Style="{StaticResource RoomFormLabel}"/>
                                 <TextBox x:Name="MemberUidsBox" TextWrapping="Wrap" MinHeight="48" VerticalContentAlignment="Top"/>
                             </StackPanel>
-                            <StackPanel Grid.Column="1">
+                            <StackPanel x:Name="ExpectedHoeingCountPanel" Grid.Column="1">
                                 <Label Content="预期开锄人数" Target="{Binding ElementName=ExpectedCountBox}" Style="{StaticResource RoomFormLabel}"/>
                                 <ComboBox x:Name="ExpectedCountBox" Style="{StaticResource GoldComboBox}" Height="33"/>
                             </StackPanel>
                         </Grid>
+                        <Border x:Name="PurchaseSettingsPanel" Visibility="Collapsed" Background="{StaticResource RoomSurface}"
+                                BorderBrush="{StaticResource RoomEdge}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,12,0,0">
+                            <StackPanel>
+                                <TextBlock Text="狗粮团购 · 房间共享设置" Foreground="{StaticResource GoldText}" FontWeight="SemiBold"/>
+                                <TextBlock Text="选择三个固定占位小号，其他四个主号沿服务器登记成员顺序轮换。" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,5,0,8"/>
+                                <Label Content="占位小号 1" Target="{Binding ElementName=PurchaseHolder1}" Style="{StaticResource RoomFormLabel}"/>
+                                <ComboBox x:Name="PurchaseHolder1" Style="{StaticResource GoldComboBox}" Height="33"/>
+                                <Label Content="占位小号 2" Target="{Binding ElementName=PurchaseHolder2}" Style="{StaticResource RoomFormLabel}" Margin="0,8,0,5"/>
+                                <ComboBox x:Name="PurchaseHolder2" Style="{StaticResource GoldComboBox}" Height="33"/>
+                                <Label Content="占位小号 3" Target="{Binding ElementName=PurchaseHolder3}" Style="{StaticResource RoomFormLabel}" Margin="0,8,0,5"/>
+                                <ComboBox x:Name="PurchaseHolder3" Style="{StaticResource GoldComboBox}" Height="33"/>
+                                <Label Content="主号未上线顺延等待（秒）" Target="{Binding ElementName=PurchaseMainWait}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
+                                <TextBox x:Name="PurchaseMainWait"/>
+                                <Label Content="主号最终上线等待（秒）" Target="{Binding ElementName=PurchaseFinalWait}" Style="{StaticResource RoomFormLabel}" Margin="0,8,0,5"/>
+                                <TextBox x:Name="PurchaseFinalWait"/>
+                                <Label Content="小号准备上线等待（秒）" Target="{Binding ElementName=PurchaseHolderWait}" Style="{StaticResource RoomFormLabel}" Margin="0,8,0,5"/>
+                                <TextBox x:Name="PurchaseHolderWait"/>
+                                <Label Content="集合阶段小号恢复等待（秒）" Target="{Binding ElementName=PurchaseGatheringWait}" Style="{StaticResource RoomFormLabel}" Margin="0,8,0,5"/>
+                                <TextBox x:Name="PurchaseGatheringWait"/>
+                            </StackPanel>
+                        </Border>
                         <Border x:Name="HoeingDetails" Background="{StaticResource RoomSurface}" BorderBrush="{StaticResource RoomEdge}"
                                 BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,12,0,0">
                             <StackPanel>

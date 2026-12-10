@@ -564,14 +564,18 @@ public sealed partial class TaskCenterHost
             && ProbeOriginalBgiProcess(epoch.ProcessId, epoch.StartTicksUtc) == false;
 
     public async Task<HostActionResult> StartWorkflowAsync(string workflowId, string? entryNodeId = null, string? expectedRevision = null,
-        string? stopAfterNodeId = null)
+        string? stopAfterNodeId = null, string? purchaseIntentId = null, CancellationToken purchaseCancellation = default)
     {
-        RoomOrchestrationNewIntent?.Invoke("用户启动新计划表");
+        if (purchaseIntentId == null) RoomOrchestrationNewIntent?.Invoke("用户启动新计划表");
+        if (purchaseCancellation.IsCancellationRequested) return HostActionResult.Unavailable("团购原任务意图已撤回");
         using var authorityScope = EnterExecutionAuthorityScope();
         using var configurationOperation = TryBeginConfigurationOperation();
         if (configurationOperation is null) return HostActionResult.Unavailable("配置迁移尚未结束，暂停新的执行");
         var explicitIntentTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
-        var explicitIntentId = Guid.NewGuid().ToString("N");
+        var explicitIntentId = purchaseIntentId ?? Guid.NewGuid().ToString("N");
+        if (purchaseIntentId != null && _runs.List().Any(run => run.WorkflowId == workflowId
+                && run.StopAuthority?.IntentId == purchaseIntentId))
+            return HostActionResult.Registered("本次团购指定计划已受理，沿原运行继续");
         // R4.9 I2：关闭/能力预检先于恢复屏障（恢复扫描会写运行文件，监控端不得先产生副作用）
         lock (_gate)
         {
@@ -621,6 +625,7 @@ public sealed partial class TaskCenterHost
             return HostActionResult.Unavailable("任务中心宿主正在退出，启动已取消（未发送任何任务）");
         }
 
+        if (purchaseCancellation.IsCancellationRequested) return HostActionResult.Unavailable("团购原任务意图已撤回");
         lock (_gate)
             if (ValidateManagedFlowSnapshot(workflowId, snapshot.Revision) is { } staleFlow)
                 return HostActionResult.Unavailable(staleFlow);

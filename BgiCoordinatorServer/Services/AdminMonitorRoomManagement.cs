@@ -36,19 +36,20 @@ public static partial class AdminMonitorRoutes
         api.MapGet("/csrf", (HttpContext context, RoutePackageAccess access) =>
             Results.Json(new { token = access.IssueCsrf(context.User) }));
 
-        api.MapGet("/rooms", (string? q, int? page, int? pageSize, string? status, string? owner, string? sort,
+        api.MapGet("/rooms", (string? q, int? page, int? pageSize, string? status, string? owner, string? sort, string? purpose,
             RoomOperations rooms, AdminControlRoomNotes noteStore) =>
         {
             var query = q?.Trim() ?? "";
             if (query.Length > 128 || pageSize is not (null or 10 or 20 or 40)
                 || status is not (null or "idle" or "busy") || owner is not (null or "bound" or "unbound" or "unknown")
-                || sort is not (null or "code" or "idle" or "busy" or "members"))
+                || sort is not (null or "code" or "idle" or "busy" or "members")
+                || purpose is not (null or "hoeing" or "purchase"))
                 return Results.Problem("搜索内容或筛选条件无效。", statusCode: 400);
             IReadOnlyDictionary<string, string>? notes = null;
             try { notes = noteStore.Read(); }
             catch (Exception ex) when (IsNotesStorageError(ex))
             { app.Logger.LogWarning(ex, "房间管理无法读取备注"); }
-            return Results.Json(rooms.SearchRegisteredControlRooms(query, page ?? 1, pageSize ?? 20, status, owner, sort, notes));
+            return Results.Json(rooms.SearchRegisteredControlRooms(query, page ?? 1, pageSize ?? 20, status, owner, sort, notes, purpose));
         });
 
         api.MapPut("/rooms/{code}/owner", (string code, OwnerBindingRequest request, ControlRoomAuth auth) =>

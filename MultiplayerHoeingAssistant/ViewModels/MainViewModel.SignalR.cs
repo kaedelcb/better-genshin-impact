@@ -99,6 +99,7 @@ public partial class MainViewModel
         if (roomChanged && changed)
         {
             _intentLifecycle.ChangeAssistantRoom(suppressScheduledOnline: true);
+            ResetPurchaseRoomAfterDeparture();
             AddLog("本机房间已变化，原房间的上线状态已清除。");
         }
         NotifyRoomProfiles();
@@ -300,6 +301,7 @@ public partial class MainViewModel
         var client = new SignalRClient();
         client.ControlContext = CurrentControlContext();
         client.CoordinateRoomJoin = CoordinateControlRoomJoinAsync;
+        client.PrepareArtifactsPurchaseOnline = PrepareArtifactsPurchaseOnlineAsync;
         client.CoordinateBatchUpdate = CoordinateBatchUpdateAsync;
         client.RemainingBatchRecoveryBudget = () =>
         {

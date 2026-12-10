@@ -637,7 +637,8 @@ public sealed partial class BgiExternalClient : IDisposable
         // R3 原生身份：一条龙起点为字符串任务 ID（组内游标仍走 startFromIndex）
         string? startFromTaskId = null, string? hoeingBatchId = null,
         IReadOnlyList<string>? hoeingParticipantUids = null, bool retainUntilAcknowledged = false,
-        long? expectedStopVersion = null, Action? onWriting = null)
+        long? expectedStopVersion = null, Action? onWriting = null,
+        Mistletoe.Shared.PurchaseContext? artifactsGroupPurchasing = null)
     {
         var payload = new Dictionary<string, object?>
         {
@@ -648,6 +649,7 @@ public sealed partial class BgiExternalClient : IDisposable
             ["bgiEpoch"] = bgiEpoch, ["expiresAtUtc"] = expiresAtUtc,
         };
         if (preempt) payload["preempt"] = true;
+        if (artifactsGroupPurchasing != null) payload["artifactsGroupPurchasing"] = artifactsGroupPurchasing;
         // 协调身份按字段是否存在校验；普通启动必须省略这些字段，不能发送 null 占位。
         // 显式误传批次身份仍交给 BGI 拒绝，避免悄悄降为普通任务。
         if (coordinatedHoeing || hoeingBatchId != null || hoeingParticipantUids != null)

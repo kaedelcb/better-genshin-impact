@@ -8,7 +8,8 @@ using MultiplayerHoeingAssistant.Services;
 namespace MultiplayerHoeingAssistant.Views;
 
 internal sealed record AssistantRoomDraft(string Name, string Note, string ServerUrl, string RoomCode, string Password,
-    List<string> MemberUids, int ExpectedPlayers)
+    List<string> MemberUids, int ExpectedPlayers, Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null,
+    TaskConflictPolicySettings? PurchaseWaitingTask = null)
 {
     internal static List<string> ParseMemberUids(string text) => text
         .Split([',', '，', ' ', '\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
@@ -38,7 +39,7 @@ public partial class AssistantRoomProfilesWindow : Window
     {
         public string MemberSummary => Members is { Count: > 0 } ? $"{Members.Count} 位登记成员" : "名单未记录";
     }
-    private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected);
+    private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected, string Purchase);
     private EditorFields? _savedEditorFields;
     private string _calculatedRoomCode = "";
     private bool _preserveRoomCode;
@@ -133,6 +134,23 @@ public partial class AssistantRoomProfilesWindow : Window
         if (room is null || string.IsNullOrWhiteSpace(room.RoomCode))
             UpdateLegacyRoomCode(AssistantRoomDraft.ParseMemberUids(MemberUidsBox.Text));
         ExpectedCountBox.SelectedItem = Math.Clamp(room?.ExpectedHoeingPlayers ?? 4, 1, 4);
+        var purchase = room != null && (room.ArtifactsPurchaseGroup != null || room.ArtifactsPurchaseSettings != null);
+        ExpectedHoeingCountPanel.Visibility = purchase ? Visibility.Collapsed : Visibility.Visible;
+        PurchaseSettingsPanel.Visibility = purchase && active ? Visibility.Visible : Visibility.Collapsed;
+        if (purchase && room != null)
+        {
+            var settings = room.ArtifactsPurchaseSettings ?? new Mistletoe.Shared.PurchaseRoomSettings([]);
+            var holders = new[] { PurchaseHolder1, PurchaseHolder2, PurchaseHolder3 };
+            for (var i = 0; i < holders.Length; i++)
+            {
+                holders[i].ItemsSource = room.TeamUids;
+                holders[i].SelectedItem = settings.HolderUids.ElementAtOrDefault(i);
+            }
+            PurchaseMainWait.Text = settings.MainOnlineWaitSeconds.ToString();
+            PurchaseFinalWait.Text = settings.FinalOnlineWaitSeconds.ToString();
+            PurchaseHolderWait.Text = settings.HolderPreparationWaitSeconds.ToString();
+            PurchaseGatheringWait.Text = settings.GatheringRecoveryWaitSeconds.ToString();
+        }
         RoomPasswordBox.IsEnabled = !active && !local;
         SaveProfileButton.Content = room is null ? "保存已有房间" : "保存档案";
         CreateRoomButton.Visibility = room is null ? Visibility.Visible : Visibility.Collapsed;
@@ -145,7 +163,9 @@ public partial class AssistantRoomProfilesWindow : Window
                 + (room.ScheduledOnlineRequiresConfirmation ? "（待确认）" : "");
             var completion = DescribeCompletion(room);
             var shortcuts = room.QuickCommands.Count(pair => !string.IsNullOrWhiteSpace(pair.Value));
-            HoeingSummary.Text = $"绑定项目：{bindings}\n定时上线：{scheduled}　　完成后：{completion}\n快捷指令：已设置 {shortcuts} 项";
+            HoeingSummary.Text = (purchase ? "狗粮团购\n" : "") + $"绑定项目：{bindings}\n定时上线：{scheduled}　　完成后：{completion}\n快捷指令：已设置 {shortcuts} 项";
+            if (purchase && room.ArtifactsPurchaseWaitingTask is { Policy: TaskConflictPolicy.RunSpecified } waiting)
+                HoeingSummary.Text += "\n等待期间任务：" + waiting.SpecifiedTaskName;
         }
         _savedEditorFields = ReadEditorFields();
         UpdateTransferButtons();
@@ -188,8 +208,14 @@ public partial class AssistantRoomProfilesWindow : Window
         RoomCodeBox.Text = _calculatedRoomCode;
     }
 
+    private string ReadPurchaseEditor() => PurchaseSettingsPanel.Visibility != Visibility.Visible ? "" : string.Join('|', new[]
+    {
+        PurchaseHolder1.SelectedItem as string ?? "", PurchaseHolder2.SelectedItem as string ?? "", PurchaseHolder3.SelectedItem as string ?? "",
+        PurchaseMainWait.Text, PurchaseFinalWait.Text, PurchaseHolderWait.Text, PurchaseGatheringWait.Text
+    });
+
     private EditorFields ReadEditorFields() => new(RoomNameBox.Text, RoomNoteBox.Text, ServerBox.Text, RoomCodeBox.Text,
-        RoomPasswordBox.Password, MemberUidsBox.Text, ExpectedCountBox.SelectedItem ?? 4);
+        RoomPasswordBox.Password, MemberUidsBox.Text, ExpectedCountBox.SelectedItem ?? 4, ReadPurchaseEditor());
 
     private bool HasUnsavedEditorChanges => _savedEditorFields != ReadEditorFields();
 
@@ -434,8 +460,22 @@ public partial class AssistantRoomProfilesWindow : Window
             return;
         }
         var selected = ProfilesList.SelectedItem as AssistantRoomProfile;
+        Mistletoe.Shared.PurchaseRoomSettings? purchaseSettings = null;
+        if (PurchaseSettingsPanel.Visibility == Visibility.Visible && ReadPurchaseEditor() != _savedEditorFields?.Purchase)
+        {
+            var holders = new[] { PurchaseHolder1.SelectedItem, PurchaseHolder2.SelectedItem, PurchaseHolder3.SelectedItem }.OfType<string>()
+                .Distinct(StringComparer.Ordinal).ToList();
+            if (holders.Count != 3)
+            { ShowResult("请选择三个不同的固定占位小号。"); return; }
+            if (!int.TryParse(PurchaseMainWait.Text, out var mainWait) || mainWait < 0
+                || !int.TryParse(PurchaseFinalWait.Text, out var finalWait) || finalWait < 0
+                || !int.TryParse(PurchaseHolderWait.Text, out var holderWait) || holderWait < 0
+                || !int.TryParse(PurchaseGatheringWait.Text, out var gatheringWait) || gatheringWait < 0)
+            { ShowResult("团购等待时间请填写非负整数（秒）。"); return; }
+            purchaseSettings = new(holders, mainWait, finalWait, holderWait, gatheringWait);
+        }
         var draft = new AssistantRoomDraft(RoomNameBox.Text, RoomNoteBox.Text, ServerBox.Text, create ? "" : RoomCodeBox.Text, RoomPasswordBox.Password,
-            memberUids, ExpectedCountBox.SelectedItem is int players ? players : 4);
+            memberUids, ExpectedCountBox.SelectedItem is int players ? players : 4, purchaseSettings);
         _saving = true;
         try
         {

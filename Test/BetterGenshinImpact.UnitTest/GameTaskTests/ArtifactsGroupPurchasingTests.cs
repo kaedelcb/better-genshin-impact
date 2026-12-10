@@ -1,0 +1,369 @@
+using System.Text.Json;
+using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
+using Microsoft.Extensions.Logging.Abstractions;
+using Phase = BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingPhase;
+
+namespace BetterGenshinImpact.UnitTest.GameTaskTests;
+
+public sealed class ArtifactsGroupPurchasingTests : IDisposable
+{
+    private readonly string _assets = Path.Combine(Path.GetTempPath(), "bgi-group-purchase-test-" + Guid.NewGuid().ToString("N"));
+    private static readonly IReadOnlyDictionary<string, string> Names = new Dictionary<string, string>
+    {
+        ["host"] = "主号", ["x"] = "小号甲", ["y"] = "小号乙", ["z"] = "小号丙"
+    };
+    private static ArtifactsGroupPurchasingContext Context(string uid = "host") => new("round-1", uid, "host", Names);
+    private static ArtifactsGroupPurchasingMember[] Positioned() =>
+    [
+        new("x", 2, Phase.Positioned, WasPositioned: true),
+        new("y", 3, Phase.Positioned, WasPositioned: true),
+        new("z", 4, Phase.Positioned, WasPositioned: true)
+    ];
+
+    [Fact]
+    public void SoloTaskRegistry_OnlyAddsNativeGroupPurchasingWithOriginalDefaults()
+    {
+        Assert.Contains(AutoArtifactsGroupPurchasingTask.TaskName, SoloTaskRegistry.AvailableTasks);
+        Assert.IsType<AutoArtifactsGroupPurchasingTask>(SoloTaskRegistry.CreateTask("狗粮团购", null));
+        var definitions = SoloTaskRegistry.GetSettingItems("狗粮团购");
+        var route = Assert.Single(definitions.Where(item => item.Name == "p1EndingRoute"));
+        Assert.Equal("枫丹高塔", route.DefaultValue);
+        Assert.Equal(new[] { "枫丹高塔", "茶叶", "清籁丸", "风息花" }, route.Options);
+        Assert.All(definitions.Where(item => item.Type == "bool"), item => Assert.Equal(false, item.DefaultValue));
+        Assert.Equal(3, definitions.Count);
+        Assert.Equal(new ArtifactsGroupPurchasingSettings("枫丹高塔", false, false), ArtifactsGroupPurchasingSettings.Read(null));
+    }
+
+    [Fact]
+    public void SerializedSettings_KeepFourRouteChoicesAndIndependentExtras()
+    {
+        var values = JsonSerializer.Deserialize<Dictionary<string, object?>>("""
+            {"p1EndingRoute":"风息花","runExtra":false,"runExtraSnezhnaya":true}
+            """);
+        Assert.Equal(new ArtifactsGroupPurchasingSettings("风息花", false, true), ArtifactsGroupPurchasingSettings.Read(values));
+        Assert.Equal(new ArtifactsGroupPurchasingSettings("茶叶", true, false), ArtifactsGroupPurchasingSettings.Read(new()
+        {
+            ["p1EndingRoute"] = "茶叶", ["runExtra"] = true
+        }));
+    }
+
+    [Fact]
+    public void RouteSources_UseActualPackageFoldersAndHandoffFileLast()
+    {
+        var routes = CreateRoutes();
+        CreateFile("度假村", "前执行", "030.json");
+        var files = routes.Files("度假村", "前执行");
+        Assert.Equal(new[] { "度假村/前执行/001.json", "度假村/前执行/030.json", "度假村/前执行/9999度假村T人点.json" },
+            files.Select(routes.RouteId));
+        Assert.True(ArtifactsGroupPurchasingRoutes.IsHandoffRoute(files[^1]));
+        Assert.Equal(new ArtifactsGroupPurchasingPoint(14031, 440), routes.ReadAnchor(2));
+        Assert.True(routes.ReadAnchor(2).IsNear(14031, 460));
+        Assert.False(routes.ReadAnchor(2).IsNear(14031, 461));
+    }
+
+    [Fact]
+    public async Task HostReleasesEachRealSeatAfterHandoff_AndRunsPostRoutesWithoutWaitingForOldSlots()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned()), timeline);
+        var game = new Game(routes, timeline, observedSeat: 1);
+        var runner = Runner(Context(), routes, channel, game, new("枫丹高塔", true, true));
+        var result = await runner.RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Completed, result.Phase);
+        Assert.Equal(0, game.AcceptCalls);
+        foreach (var (uid, area) in new[] { ("x", "度假村"), ("y", "智障厅"), ("z", "踏鞴砂") })
+        {
+            AssertBefore(timeline, $"route:{area}/前执行/001.json:True:False", $"route:{area}/前执行/9999{area}T人点.json:False:True");
+            AssertBefore(timeline, $"route:{area}/前执行/9999{area}T人点.json:False:True", $"release:{uid}");
+            AssertBefore(timeline, $"release:{uid}", $"route:{area}/后执行/001.json:True:False");
+        }
+        AssertBefore(timeline, "release:z", "IndependentCleanup");
+        AssertBefore(timeline, "IndependentCleanup", "route:踏鞴砂/后执行/001.json:True:False");
+        AssertBefore(timeline, "leave", "route:额外/前执行/001.json:True:False");
+        AssertBefore(timeline, "route:额外/前执行/001.json:True:False", "route:额外/至冬/001.json:True:False");
+        Assert.All(channel.Snapshot.Members, member => Assert.False(member.Released)); // 助手另核执行槽，不是主号后执行屏障
+        Assert.DoesNotContain(timeline, entry => entry.Contains("route:茶叶/", StringComparison.Ordinal)
+            || entry.Contains("route:清籁丸/", StringComparison.Ordinal) || entry.Contains("route:风息花/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task HostSkipsActuallyLostRegion_ButDoesNotSkipOtherRoutesOrIndependentExtras()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var members = Positioned();
+        members[0] = members[0] with { Phase = Phase.LeftWorld, RegionInvalid = true, Released = true };
+        var result = await Runner(Context(), routes, new Channel(new(true, members), timeline), new Game(routes, timeline, 1),
+            new("茶叶", false, true)).RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Partial, result.Phase);
+        Assert.Contains("度假村", result.Reason);
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:度假村/", StringComparison.Ordinal));
+        Assert.Contains("route:茶叶/前执行/001.json:True:False", timeline);
+        Assert.Contains("route:智障厅/后执行/001.json:True:False", timeline);
+        Assert.Contains("route:踏鞴砂/后执行/001.json:True:False", timeline);
+        Assert.Contains("route:额外/至冬/001.json:True:False", timeline);
+        Assert.DoesNotContain("route:额外/前执行/001.json:True:False", timeline);
+    }
+
+    [Fact]
+    public async Task GatheringTimeout_IsPartialAndLeavesWithoutPretendingToCollect()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var members = Positioned();
+        members[1] = new("y", 0, Phase.Recovering);
+        var channel = new Channel(new(true, members, CollectionTimedOut: true), timeline);
+        var result = await Runner(Context(), routes, channel, new(routes, timeline, 1)).RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Partial, result.Phase);
+        Assert.Contains("release:x", timeline);
+        Assert.Contains("release:y", timeline);
+        Assert.Contains("release:z", timeline);
+        Assert.Contains("leave", timeline);
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FailedHandoff_DoesNotStartThatRegionPostRoutes_ButReleasesAndContinues()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned()), timeline);
+        var game = new Game(routes, timeline, 1)
+        {
+            Execute = (path, _, _) => path.Contains("度假村", StringComparison.Ordinal) && ArtifactsGroupPurchasingRoutes.IsHandoffRoute(path)
+                ? new(false, Reason: "交接点资源无法完成") : new(true)
+        };
+        var result = await Runner(Context(), routes, channel, game).RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Partial, result.Phase);
+        Assert.DoesNotContain("route:度假村/后执行/001.json:True:False", timeline);
+        Assert.Contains("release:x", timeline);
+        Assert.Contains("route:智障厅/后执行/001.json:True:False", timeline);
+    }
+
+    [Fact]
+    public async Task Resume_DoesNotRepeatCompletedOrUnconfirmedCollectionRoutes()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned(), CompletedRoutes: ["枫丹高塔/前执行/001.json"],
+            UnconfirmedRoutes: ["度假村/前执行/001.json"]), timeline);
+        var result = await Runner(Context(), routes, channel, new(routes, timeline, 1)).RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Partial, result.Phase);
+        Assert.DoesNotContain("route:枫丹高塔/前执行/001.json:True:False", timeline);
+        Assert.DoesNotContain("route:度假村/前执行/001.json:True:False", timeline);
+        Assert.Contains("route:智障厅/后执行/001.json:True:False", timeline);
+    }
+
+    [Fact]
+    public async Task PlaceholderRepairsConfirmedDrift_NoPickup_AndOnlyLeavesOnRelease()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned()), timeline);
+        var game = new Game(routes, timeline, 2) { Positions = new([false, true]) };
+        channel.OnReport = report =>
+        {
+            if (report.Phase == Phase.Positioned) channel.RequestRelease("x");
+        };
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Completed, result.Phase);
+        AssertBefore(timeline, "route:度假村/占位/001.json:False:False", "Positioned");
+        AssertBefore(timeline, "Positioned", "leave");
+        AssertBefore(timeline, "leave", "Released");
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:", StringComparison.Ordinal) && entry.EndsWith(":True:False"));
+        Assert.Equal(0, game.JoinCalls);
+    }
+
+    [Fact]
+    public async Task PlaceholderRetriesJoinBeforePositioning_ThenUsesObservedSeatRatherThanRoomOrder()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var members = Positioned();
+        members[0] = new("x", 0, Phase.Joining);
+        var channel = new Channel(new(true, members), timeline);
+        channel.OnReport = report =>
+        {
+            if (report.Phase == Phase.Positioned) channel.RequestRelease("x");
+        };
+        var game = new Game(routes, timeline, 0) { JoinResults = new([false, true]) };
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Completed, result.Phase);
+        Assert.Equal(2, game.JoinCalls);
+        Assert.Contains("route:度假村/占位/001.json:False:False", timeline);
+        Assert.Equal(2, channel.Snapshot.Members.Single(member => member.Uid == "x").Seat);
+    }
+
+    [Fact]
+    public async Task PlaceholderContinuesLocalObservationDuringTemporaryCommunicationLoss()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned()), timeline) { UnknownReadNumber = 2 };
+        channel.OnReport = report => { if (report.Phase == Phase.Positioned) channel.RequestRelease("x"); };
+        var game = new Game(routes, timeline, 2);
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Completed, result.Phase);
+        AssertBefore(timeline, "unknown", "Positioned");
+        AssertBefore(timeline, "Positioned", "Released");
+        Assert.DoesNotContain("LeftWorld", timeline);
+        Assert.Equal(0, game.JoinCalls);
+    }
+
+    [Fact]
+    public async Task PreviouslyPositionedPlaceholderThatReallyLeaves_NeverRejoinsThatInvalidRegion()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var game = new Game(routes, timeline, 0);
+        var result = await Runner(Context("x"), routes, new Channel(new(true, Positioned()), timeline), game)
+            .RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Partial, result.Phase);
+        AssertBefore(timeline, "LeftWorld", "Released");
+        Assert.Equal(0, game.JoinCalls);
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ManualCancellation_DoesNotAutomaticallyLeaveOrRejoinFromOldIntent()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        using var stop = new CancellationTokenSource();
+        var channel = new Channel(new(true, Positioned()), timeline);
+        channel.OnReport = report => { if (report.Phase == Phase.Positioned) stop.Cancel(); };
+        var game = new Game(routes, timeline, 2);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Runner(Context("x"), routes, channel, game).RunAsync(stop.Token));
+        Assert.DoesNotContain("leave", timeline);
+        Assert.Equal(0, game.JoinCalls);
+    }
+
+    [Fact]
+    public void UnknownOrReleasedWithoutPositionProof_IsNotReady()
+    {
+        Assert.Equal(ArtifactsGroupPurchasingAvailability.Waiting,
+            ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.Recovering, WasPositioned: true)));
+        Assert.Equal(ArtifactsGroupPurchasingAvailability.Invalidated,
+            ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.LeftWorld, WasPositioned: true)));
+        Assert.Equal(ArtifactsGroupPurchasingAvailability.Failed,
+            ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.Released, Released: true)));
+        Assert.Equal(ArtifactsGroupPurchasingAvailability.Released,
+            ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.Released, WasPositioned: true, ReleaseRequested: true, Released: true)));
+    }
+
+    private ArtifactsGroupPurchasingRunner Runner(ArtifactsGroupPurchasingContext context, ArtifactsGroupPurchasingRoutes routes,
+        Channel channel, Game game, ArtifactsGroupPurchasingSettings? settings = null)
+        => new(context, channel, routes, settings ?? ArtifactsGroupPurchasingSettings.Read(null), game, NullLogger.Instance, TimeSpan.FromMilliseconds(1));
+
+    private ArtifactsGroupPurchasingRoutes CreateRoutes()
+    {
+        Directory.CreateDirectory(_assets);
+        File.WriteAllText(Path.Combine(_assets, "info.json"), """
+            [{"name":"度假村","position":{"x":14031,"y":440}},{"name":"智障厅","position":{"x":5319,"y":-2330}},{"name":"踏鞴砂","position":{"x":-3354,"y":-3578}}]
+            """);
+        foreach (var area in ArtifactsGroupPurchasingSettings.P1Routes) CreateFile(area, "前执行", "001.json");
+        foreach (var area in new[] { "度假村", "智障厅", "踏鞴砂" })
+        {
+            CreateFile(area, "前执行", "001.json");
+            CreateFile(area, "前执行", $"9999{area}T人点.json");
+            CreateFile(area, "后执行", "001.json");
+            CreateFile(area, "占位", "001.json");
+        }
+        CreateFile("额外", "前执行", "001.json");
+        CreateFile("额外", "至冬", "001.json");
+        return new(_assets);
+    }
+
+    private void CreateFile(string area, string phase, string name)
+    {
+        var dir = Path.Combine(_assets, "ArtifactsPath", area, phase);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, name), "{}"); // runner 测试使用游戏操作替身，不把此测试文件假作原生地图路线
+    }
+
+    private static void AssertBefore(List<string> events, string first, string second)
+    {
+        Assert.True(events.Contains(first) && events.Contains(second) && events.IndexOf(first) < events.IndexOf(second),
+            $"Expected {first} before {second}; actual: {string.Join(", ", events)}");
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_assets)) Directory.Delete(_assets, true);
+    }
+
+    private sealed class Channel(ArtifactsGroupPurchasingSnapshot initial, List<string> timeline) : IArtifactsGroupPurchasingChannel
+    {
+        public ArtifactsGroupPurchasingSnapshot Snapshot { get; private set; } = initial;
+        public Action<ArtifactsGroupPurchasingReport>? OnReport { get; set; }
+        public int? UnknownReadNumber { get; init; }
+        private int _reads;
+        public Task<ArtifactsGroupPurchasingSnapshot?> ReadAsync(ArtifactsGroupPurchasingContext context, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (++_reads == UnknownReadNumber)
+            {
+                timeline.Add("unknown");
+                return Task.FromResult<ArtifactsGroupPurchasingSnapshot?>(null);
+            }
+            return Task.FromResult<ArtifactsGroupPurchasingSnapshot?>(Snapshot);
+        }
+        public Task ReportAsync(ArtifactsGroupPurchasingContext context, ArtifactsGroupPurchasingReport report, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (report.Phase == Phase.ReleaseRequested && report.MemberUid is { } uid)
+            {
+                timeline.Add($"release:{uid}");
+                RequestRelease(uid);
+            }
+            else timeline.Add(report.Phase.ToString());
+            if (!context.IsHost && report.Phase is (Phase.Positioning or Phase.Positioned) && report.Seat is >= 2 and <= 4)
+            {
+                Snapshot = Snapshot with
+                {
+                    Members = Snapshot.Members.Select(member => member.Uid != context.LocalUid ? member : member with
+                    {
+                        Seat = report.Seat, Phase = report.Phase, WasPositioned = member.WasPositioned || report.Phase == Phase.Positioned
+                    }).ToArray()
+                };
+            }
+            OnReport?.Invoke(report);
+            return Task.CompletedTask;
+        }
+        public void RequestRelease(string uid) => Snapshot = Snapshot with
+        {
+            Members = Snapshot.Members.Select(member => member.Uid == uid ? member with { ReleaseRequested = true } : member).ToArray()
+        };
+    }
+
+    private sealed class Game(ArtifactsGroupPurchasingRoutes routes, List<string> timeline, int observedSeat) : IArtifactsGroupPurchasingGame
+    {
+        private int _seat = observedSeat;
+        public int JoinCalls { get; private set; }
+        public int AcceptCalls { get; private set; }
+        public Queue<bool?> Positions { get; init; } = new();
+        public Queue<bool> JoinResults { get; init; } = new();
+        public Func<string, bool, bool, ArtifactsGroupPurchasingRouteResult>? Execute { get; init; }
+        public Task<int?> ObserveSeatAsync(CancellationToken ct) => Task.FromResult<int?>(_seat);
+        public Task<bool> PrepareTeamAsync(CancellationToken ct) => Task.FromResult(true);
+        public Task AcceptMembersAsync(IReadOnlyList<string> waitingUids, CancellationToken ct) { AcceptCalls++; return Task.CompletedTask; }
+        public Task<bool> JoinAsync(CancellationToken ct)
+        {
+            JoinCalls++;
+            var joined = !JoinResults.TryDequeue(out var result) || result;
+            if (joined) _seat = 2;
+            return Task.FromResult(joined);
+        }
+        public Task<bool?> VerifyHostAsync(CancellationToken ct) => Task.FromResult<bool?>(true);
+        public Task<bool?> IsAtAsync(ArtifactsGroupPurchasingPoint point, CancellationToken ct)
+            => Task.FromResult(Positions.TryDequeue(out var result) ? result : true);
+        public Task<ArtifactsGroupPurchasingRouteResult> RunRouteAsync(string path, bool collect, bool verifyHandoff, CancellationToken ct)
+        {
+            timeline.Add($"route:{routes.RouteId(path)}:{collect}:{verifyHandoff}");
+            return Task.FromResult(Execute?.Invoke(path, collect, verifyHandoff) ?? new(true));
+        }
+        public Task<bool> LeaveAsync(CancellationToken ct) { timeline.Add("leave"); _seat = 0; return Task.FromResult(true); }
+    }
+}

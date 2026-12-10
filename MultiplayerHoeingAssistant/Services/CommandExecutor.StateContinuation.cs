@@ -74,7 +74,7 @@ public partial class CommandExecutor
             RestoreCoordinatedTakeover(ticket, epoch);
     }
 
-    private void RestoreCoordinatedTakeover(string ticket, BgiEpoch epoch)
+    internal void RestoreCoordinatedTakeover(string ticket, BgiEpoch epoch)
     {
         lock (_resetStateGate)
         {

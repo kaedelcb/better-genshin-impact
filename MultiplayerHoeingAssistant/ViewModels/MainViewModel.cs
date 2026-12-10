@@ -1513,6 +1513,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             Application.Current?.Dispatcher.BeginInvoke(new Action(NotifyRemoteUpdateStateChanged));
         // [离线优先] 单机模式/刷新重建窗口 signalRClient 为 null：跳过上报，采集结果已落 LatestLocalStatus
         if (signalRClient == null || !ReferenceEquals(signalRClient, _signalRClient) || RoomSwitchBlocksRoomOperations) return;
+        ObserveOnlineTask(PollArtifactsPurchaseRoomAsync(signalRClient, configGroupTasksWithStatus), "团购房间状态刷新");
         try
         {
             await signalRClient.ReportControlStatusAsync(status);
@@ -3216,6 +3217,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         CancelPendingCoordinatedBegin();
         var roomClient = _signalRClient;
         var onlineGeneration = _intentLifecycle.ArmedOnlineGeneration;
+        CancelArtifactsPurchaseIntent();
         CancelWaitingAssistantRoomSwitch();
         CancelRoomOrchestrationPending("本机清除上线或重置", revokeOnline: true);
         // 清除当前上线及挂起补报；仅“清除上线”置手动抑制，状态重置保留未来定时的原有决定。
@@ -3311,6 +3313,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             }
             CancelWaitingAssistantRoomSwitch();
             CancelRoomOrchestrationPending("本机状态重置", revokeOnline: true);
+            CancelArtifactsPurchaseIntent();
             CancelPendingCoordinatedBegin();
             _intentLifecycle.OnResetCleared();
             _intentLifecycle.SealBaselineAfterManualClear(int.MaxValue);
@@ -3843,6 +3846,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         // 只在编辑本执行端时查本机 BGI；远程卡片使用所选执行端上报的名称。
         List<string> allGroups = [];
         List<string> allOneClicks = [];
+        Dictionary<string, List<object>> purchaseTaskDefinitions = editsLocal ? LatestLocalStatus?.ConfigGroupTasksWithStatus ?? []
+            : bindingMember?.ConfigGroupTasksWithStatus ?? [];
         if (editsLocal)
         {
             try
@@ -3852,6 +3857,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 if (resp is { Success: true } && !string.IsNullOrEmpty(resp.Data))
                 {
                     var data = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(resp.Data);
+                    purchaseTaskDefinitions = ParseConfigListData(data).ConfigGroupTasksWithStatus;
                     if (data.TryGetProperty("configGroups", out var groups) && groups.ValueKind == System.Text.Json.JsonValueKind.Array)
                     {
                         foreach (var g in groups.EnumerateArray()) allGroups.Add(g.GetString() ?? "");
@@ -4036,13 +4042,14 @@ public partial class MainViewModel : INotifyPropertyChanged
             Padding = new System.Windows.Thickness(8, 6, 8, 6),
             Margin = new System.Windows.Thickness(0, 0, 0, 8)
         };
-        bindingRuleHint.Child = new System.Windows.Controls.TextBlock
+        var bindingRuleText = new System.Windows.Controls.TextBlock
         {
             Text = "每个人绑定的任务数量和顺序必须一致，名称可以不同；不一致时无法开始。统一调整数量时可强制保存，再逐个修改其他成员。",
             FontSize = 10.5,
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF0, 0xDC, 0xA0)),
             TextWrapping = System.Windows.TextWrapping.Wrap
         };
+        bindingRuleHint.Child = bindingRuleText;
         scrollContent.Children.Add(bindingRuleHint);
 
         // ========== 已选配置组列表（带排序） ==========
@@ -4095,6 +4102,9 @@ public partial class MainViewModel : INotifyPropertyChanged
         var currentSelected = new System.Collections.ObjectModel.ObservableCollection<string>(
             rawSelected.Select((n, i) => PrefixSelected(n, savedTypes.Length > i ? savedTypes[i] : null)));
         var initialSelection = currentSelected.ToArray();
+        string? SelectedPurchaseGroup() => ArtifactsPurchaseBinding.FindGroup(
+            currentSelected.Where(s => s.StartsWith("[配置]", StringComparison.Ordinal)).Select(s => s[4..]).ToArray(),
+            null, purchaseTaskDefinitions);
         var expectedBindingRevision = OnlineHoeingBindingRevision(rawSelected, savedTypes);
 
         // 先声明可选列表框（供 RefreshAvailableList 使用）
@@ -4415,6 +4425,32 @@ public partial class MainViewModel : INotifyPropertyChanged
         // summary, explicitly as unconfirmed, rather than a misleading disabled editor.
         if (policyPullFailed) completionPanel.Root.Visibility = Visibility.Collapsed;
         scrollContent.Children.Add(completionPanel.Root);
+        CompletionActionPanel? waitingPanel = null;
+        var ordinaryBindingHint = bindingRuleText.Text;
+        var ordinaryCompletionHint = completionPanel.DescriptionBlock.Text;
+        void RefreshPurchaseBindingControls()
+        {
+            var purchase = SelectedPurchaseGroup() != null;
+            titleLabel.Text = window.Title = purchase ? "绑定狗粮团购配置组" : "绑定联机锄地配置组";
+            bindingRuleText.Text = purchase ? "已从配置组内的原生狗粮团购任务识别房间用途。共享主号/小号和等待设置可在管理房间中调整。" : ordinaryBindingHint;
+            completionPanel.DescriptionBlock.Text = purchase && editsLocal ? "主号个人配置组结清（包括批发B跳过及业务超时）后执行；占位小号等全批结清。" : ordinaryCompletionHint;
+            if (purchase && editsLocal && _config?.ActiveRoomProfile?.ArtifactsPurchaseSettings?.HolderUids.Contains(_config.PlayerUid) != true)
+            {
+                if (waitingPanel == null)
+                {
+                    waitingPanel = new CompletionActionPanel(_config?.ActiveRoomProfile?.ArtifactsPurchaseWaitingTask ?? new TaskConflictPolicySettings(),
+                        allGroups, allOneClicks, "本机主号上线但未轮到时执行；已有普通任务则继续原任务，轮到时按正常接管处理。",
+                        (type, name, workflowId) => GetCompletionTargetCatalogService().LoadAsync(type, name, workflowId),
+                        createCombo: () => NewDarkCombo(), refreshCatalog: (type, name, workflowId, ct) => RefreshCompletionCatalogAsync(type, name, workflowId, ct),
+                        waitingTaskOnly: true);
+                    scrollContent.Children.Add(waitingPanel.Root);
+                }
+                waitingPanel.Root.Visibility = Visibility.Visible;
+            }
+            else if (waitingPanel != null) waitingPanel.Root.Visibility = Visibility.Collapsed;
+        }
+        currentSelected.CollectionChanged += (_, _) => RefreshPurchaseBindingControls();
+        RefreshPurchaseBindingControls();
 
         // 未确认执行端当前配置时只提示重读，不提供默认值覆盖入口。
         var policyWarnBox = new System.Windows.Controls.Border
@@ -4557,7 +4593,8 @@ public partial class MainViewModel : INotifyPropertyChanged
                 : Members
                     .Where(m => m.Online && m.PlayerUid != bindingTargetUid && m.BgiStatus != "observer")
                     .Select(m => (m.PlayerName, m.OnlineReady, m.OnlineHoeingGroupNames, m.OnlineHoeingGroupTypes));
-            foreach (var other in peerBindings.Where(_ => bindingChanged))
+            var purchaseGroup = ArtifactsPurchaseBinding.FindGroup(names, types, purchaseTaskDefinitions);
+            foreach (var other in peerBindings.Where(_ => bindingChanged && purchaseGroup == null))
             {
                 var otherNames = other.GroupNames ?? [];
                 if (otherNames.Count == 0)
@@ -4607,17 +4644,30 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
             var completionDesc = completion == null ? null : CoordinatedCompletionAction.FromSettings(completion).Description;
+            TaskConflictPolicySettings? purchaseWaiting = null;
+            if (purchaseGroup != null && editsLocal && waitingPanel?.Root.Visibility == Visibility.Visible)
+            {
+                if (!waitingPanel.TryGetChanges(out purchaseWaiting, out var waitingError))
+                { MessageBox.Show(waitingError, "等待期间任务无法保存", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+                if (purchaseWaiting?.Policy == TaskConflictPolicy.RunSpecified
+                    && await GetCompletionTargetCatalogService().ValidateAsync(purchaseWaiting) is { } invalidWaiting)
+                { MessageBox.Show(invalidWaiting, "等待期间任务无法保存", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+            }
 
             if (editsLocal)
             {
                 try
                 {
-                    if (bindingChanged || completion != null)
+                    if (bindingChanged || completion != null || purchaseWaiting != null)
                     {
                         SaveOnlineHoeingRoomFields(bindingChanged ? names : null, bindingChanged ? types : null,
-                            completion, editBaseline);
-                        if (bindingChanged) AddLog($"已绑定联机锄地配置组（按顺序执行）: {string.Join(" → ", names)}");
-                        if (completion != null) AddLog($"已保存上线锄地「完成后动作」: {completionDesc}");
+                            completion, editBaseline, updateArtifactsPurchaseBinding: bindingChanged, artifactsPurchaseGroup: purchaseGroup,
+                            purchaseWaitingTask: purchaseWaiting);
+                        if (bindingChanged) AddLog(purchaseGroup != null
+                            ? $"已绑定狗粮团购配置组: {string.Join(" → ", names)}"
+                            : $"已绑定联机锄地配置组（按顺序执行）: {string.Join(" → ", names)}");
+                        if (completion != null) AddLog($"已保存{(purchaseGroup != null ? "团购" : "上线锄地")}「完成后动作」: {completionDesc}");
+                        if (purchaseWaiting != null) AddLog("[狗粮团购] 已保存本机等待期间任务");
                         _ = ReportStatusAsync();
                     }
                     window.Close();
@@ -4839,6 +4889,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         // 停止全部业务定时器（状态上报 10s / 首次连接失败重试 10s / 定时上线 30s / 恢复原任务 10s / [冷却倒计时] 防抖倒计时 1s）
         _statusTimer?.Dispose();
         _statusTimer = null;
+        _purchaseTimer?.Dispose();
+        _purchaseTimer = null;
         _retryTimer?.Dispose();
         _retryTimer = null;
         _onlineTimer?.Dispose();
@@ -6206,7 +6258,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             _commandExecutor = new CommandExecutor(_processMonitor, _config.BgiPath, () => _externalClient,
                 AddLog, () =>
                 {
-                    if (HasLocalCoordinatedExecutionResponsibility) return true;
+                    if (HasLocalCoordinatedExecutionResponsibility || HasPurchaseExecutionResponsibility()) return true;
                     if (HasReleasedLocalCoordinatedBatch) return false;
                     TaskCenterHost? host;
                     lock (_taskCenterHostGate) host = _taskCenterHost;
@@ -6643,7 +6695,8 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// <summary>只修改本次编辑的字段，活动档案及运行字段作为一次落盘事务确认。</summary>
     private void SaveOnlineHoeingRoomFields(List<string>? names, List<string>? types,
         TaskConflictPolicySettings? completion, OnlineHoeingEditBaseline? baseline = null, bool allowObserverMirror = false,
-        string? expectedBindingRevision = null)
+        string? expectedBindingRevision = null, bool updateArtifactsPurchaseBinding = false,
+        string? artifactsPurchaseGroup = null, TaskConflictPolicySettings? purchaseWaitingTask = null)
     {
         // 本机编辑器、远程策略与远程绑定使用同一同步提交点，不能在读回前发布半份新策略。
         if (_disposing || _onlineHoeingCommitDispatcher is { HasShutdownStarted: true })
@@ -6651,7 +6704,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         if (_onlineHoeingCommitDispatcher is { } dispatcher && !dispatcher.CheckAccess())
         {
             dispatcher.Invoke(() => SaveOnlineHoeingRoomFields(names, types, completion, baseline, allowObserverMirror,
-                expectedBindingRevision));
+                expectedBindingRevision, updateArtifactsPurchaseBinding, artifactsPurchaseGroup, purchaseWaitingTask));
             return;
         }
         lock (_onlineHoeingRoomSaveGate)
@@ -6707,6 +6760,16 @@ public partial class MainViewModel : INotifyPropertyChanged
                 candidate.OnlineHoeingGroupIndex = 0;
             }
             if (completion != null) CompletionPolicyFields.Apply(candidate, completion);
+            if (names != null && !updateArtifactsPurchaseBinding && !current.ObserverMode)
+            {
+                artifactsPurchaseGroup = ArtifactsPurchaseBinding.FindGroup(names, types, LatestLocalStatus?.ConfigGroupTasksWithStatus);
+                updateArtifactsPurchaseBinding = true;
+            }
+            if (candidate.ActiveRoomProfile is { } purchaseProfile)
+            {
+                if (updateArtifactsPurchaseBinding) purchaseProfile.ArtifactsPurchaseGroup = artifactsPurchaseGroup;
+                if (purchaseWaitingTask != null) purchaseProfile.ArtifactsPurchaseWaitingTask = purchaseWaitingTask;
+            }
             if (!_configManager.TrySave(candidate, expectedRaw)) throw new IOException("房间配置保存失败或已被更新，原运行配置未修改。");
             var saved = JsonSerializer.Deserialize<AssistConfig>(_configManager.ReadRawJson(),
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
@@ -6747,6 +6810,8 @@ public partial class MainViewModel : INotifyPropertyChanged
                     active.OnlineHoeingGroupIndex = current.OnlineHoeingGroupIndex;
                 }
                 if (completion != null) active.CaptureCompletion(current);
+                if (updateArtifactsPurchaseBinding) active.ArtifactsPurchaseGroup = artifactsPurchaseGroup;
+                if (purchaseWaitingTask != null) active.ArtifactsPurchaseWaitingTask = purchaseWaitingTask;
             }
         }
         // Update only the confirmed local card fields; no spectator connection or selection changes.
@@ -7467,6 +7532,8 @@ public partial class MainViewModel : INotifyPropertyChanged
     private async Task ExecuteQuickHoeingAsync()
     {
         if (!CanOperateDisplayedRoom) return;
+        if (IsArtifactsPurchaseRoom || CurrentPurchaseGroup != null)
+        { AddLog("狗粮团购按主号上线和房间轮值开始，不使用一键锄地。"); return; }
         if (!TryEnterConfigTransferOperation("quick_hoeing", out var transferOperation))
         {
             AddLog(ConfigTransferBlockedMessage); return;
@@ -8228,6 +8295,14 @@ public class MemberViewModel : INotifyPropertyChanged
 
     private string _playerName = "";
     public string PlayerName { get => _playerName; set { if (_playerName != value) { _playerName = value; OnPropertyChanged(); } } }
+
+    private string _artifactsPurchaseStatus = "";
+    public string ArtifactsPurchaseStatus
+    {
+        get => _artifactsPurchaseStatus;
+        set { if (_artifactsPurchaseStatus == value) return; _artifactsPurchaseStatus = value; OnPropertyChanged(); OnPropertyChanged(nameof(IsArtifactsPurchaseMember)); }
+    }
+    public bool IsArtifactsPurchaseMember => _artifactsPurchaseStatus.Length > 0;
 
     private bool _online;
     public bool Online

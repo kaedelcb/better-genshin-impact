@@ -259,6 +259,8 @@ public sealed partial class RoomOperations
                             return new(false, true, "本机在原房间的上线意图仍在等待开批");
                         if (bgiPrioritySwitch && _controlBatches.TryGetValue(group, out var batch))
                             batch.RecordBgiRoomDeparture(session.PlayerUid, session.ClientInstanceId);
+                        if ((withdrawOnlineIntent || bgiPrioritySwitch) && IsPurchaseRoom(group))
+                            WithdrawPurchaseMember(group, ctx.ConnectionId);
                     }
                     // Removing this connection also disarms its waiting intent under the batch admission lock.
                     DetachControlRoomMember(group, ctx.ConnectionId);

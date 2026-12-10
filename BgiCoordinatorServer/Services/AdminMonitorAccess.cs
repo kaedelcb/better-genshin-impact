@@ -4,6 +4,7 @@ using System.Text;
 using System.Globalization;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Mistletoe.Shared;
 
 namespace BgiCoordinatorServer.Services;
 
@@ -37,6 +38,10 @@ public static partial class AdminMonitorRoutes
 {
     private sealed record LoginRequest(string? Password);
     private sealed record RoomNoteRequest(string? Note);
+    private sealed record AdminPurchaseHistoryBatch(PurchaseRoomView View, DateTime? EndedAtUtc)
+    {
+        public RoomMonitorPurchaseSummary? Summary => RoomMonitorPurchaseSummary.Create(View);
+    }
 
     private static bool IsNotesStorageError(Exception exception) =>
         exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException;
@@ -90,7 +95,7 @@ public static partial class AdminMonitorRoutes
         }).RequireAuthorization();
 
         app.MapGet("/api/admin/rooms", (HttpContext context, RoomManager manager, RoomHoeingHistory history,
-            AdminControlRoomNotes store) =>
+            AdminControlRoomNotes store, RoomOperations rooms, ControlRoomAuth auth) =>
         {
             NoStore(context);
             IReadOnlyDictionary<string, string>? notes = null;
@@ -98,12 +103,23 @@ public static partial class AdminMonitorRoutes
             catch (Exception exception) when (IsNotesStorageError(exception))
             { app.Logger.LogWarning(exception, "无法读取助手房间备注"); }
 
-            return Results.Json(RoomMonitorSnapshot.Create(manager, DateTime.UtcNow,
-                TimeSpan.FromSeconds(playerTimeoutSeconds), history, notes) with { ControlRoomNotesUnavailable = notes is null });
+            var now = DateTime.UtcNow;
+            var timeout = TimeSpan.FromSeconds(playerTimeoutSeconds);
+            RoomMonitorSnapshot snapshot;
+            try { snapshot = RoomMonitorSnapshot.Create(manager, now, timeout, history, notes, auth, rooms.GetPurchaseRoomViews()); }
+            catch (Exception exception) when (IsNotesStorageError(exception))
+            {
+                // 团购台账/登记不可读时仍保留原监控入口，不把未知用途视为已确认的锄地用途。
+                app.Logger.LogWarning(exception, "无法读取团购房间展示数据");
+                snapshot = RoomMonitorSnapshot.Create(manager, now, timeout, history, notes);
+                snapshot = snapshot with { PurchaseDataUnavailable = true,
+                    ControlRooms = snapshot.ControlRooms.Select(room => room with { Purpose = "unknown" }).ToList() };
+            }
+            return Results.Json(snapshot with { ControlRoomNotesUnavailable = notes is null });
         }).RequireAuthorization();
 
         app.MapPut("/api/admin/control-rooms/{code}/note", (string code, RoomNoteRequest request, HttpContext context,
-            RoomManager manager, RoomHoeingHistory history, AdminControlRoomNotes store) =>
+            RoomManager manager, RoomHoeingHistory history, AdminControlRoomNotes store, RoomOperations rooms) =>
         {
             NoStore(context);
             if (!AdminControlRoomNotes.IsRoomCode(code))
@@ -115,6 +131,7 @@ public static partial class AdminMonitorRoutes
                 history.GetTodayRoomCodes(DateTime.UtcNow).Contains(code, StringComparer.Ordinal);
             try
             {
+                knownRoom = knownRoom || rooms.IsPurchaseRoom("CTRL_" + code) || rooms.GetPurchaseRoomViews().ContainsKey(code);
                 return store.TrySet(code, note!, knownRoom)
                     ? Results.Json(new { note })
                     : Results.Problem("找不到此助手房间，请刷新房间列表。", statusCode: 404);
@@ -153,14 +170,50 @@ public static partial class AdminMonitorRoutes
         }).RequireAuthorization();
 
         app.MapGet("/api/admin/logs/cards", (string? date, HttpContext context,
-            RoomLogArchive archive, RoomHoeingHistory history) =>
+            RoomLogArchive archive, RoomHoeingHistory history, ControlRoomAuth auth, RoomOperations rooms) =>
         {
             NoStore(context);
-            var day = RoomLogArchive.GetDate(DateTime.UtcNow);
+            var now = DateTime.UtcNow;
+            var today = RoomLogArchive.GetDate(now);
+            var day = today;
             if (date is not null && !DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
                     DateTimeStyles.None, out day))
                 return Results.Problem("请选择有效日期（北京时间）。", statusCode: 400);
-            try { return Results.Json(archive.GetCards(day, DateTime.UtcNow, history)); }
+            try
+            {
+                var cards = archive.GetCards(day, now, history);
+                var warnings = cards.Warnings.ToList();
+                var dates = cards.Dates.ToHashSet(StringComparer.Ordinal);
+                var purchases = new List<(string Code, AdminPurchaseHistoryBatch Batch)>();
+                try
+                {
+                    purchases.AddRange(auth.ReadPurchaseHistory(day).Select(entry =>
+                        (entry.RoomCode, new AdminPurchaseHistoryBatch(entry.View, entry.EndedAtUtc))));
+                    if (day == today)
+                    {
+                        foreach (var (code, view) in rooms.GetPurchaseRoomViews())
+                        {
+                            if (string.IsNullOrEmpty(view.BatchId) || view.Ended && (view.BatchEndedAtUtc is not DateTime end || RoomLogArchive.GetDate(end) != day)) continue;
+                            if (!purchases.Any(entry => entry.Code == code && entry.Batch.View.BatchId == view.BatchId))
+                                purchases.Add((code, new AdminPurchaseHistoryBatch(view, view.Ended ? view.BatchEndedAtUtc : null)));
+                        }
+                    }
+                    foreach (var purchaseDate in auth.ReadPurchaseHistoryDates()) dates.Add(purchaseDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                }
+                catch (Exception exception) when (IsNotesStorageError(exception))
+                {
+                    app.Logger.LogWarning(exception, "无法读取团购历史展示数据");
+                    warnings.Add("团购历史暂不可读取，锄地与房间日志仍可查询。");
+                }
+                var purchaseRooms = purchases.GroupBy(entry => entry.Code, StringComparer.Ordinal)
+                    .OrderBy(group => group.Key, StringComparer.Ordinal)
+                    .Select(group => new { Code = group.Key, Batches = group.Select(entry => entry.Batch)
+                        .OrderByDescending(batch => batch.EndedAtUtc ?? DateTime.MaxValue).ToArray() }).ToArray();
+                var purchaseCodes = purchaseRooms.Select(room => room.Code).ToHashSet(StringComparer.Ordinal);
+                // 团购按结清日保存，今日另显示当前未结清批次；不伪造世界日志或锄地批次。
+                return Results.Json(new { cards.Date, Dates = dates.OrderDescending(StringComparer.Ordinal).ToArray(), cards.Rooms, PurchaseRooms = purchaseRooms,
+                    UnlinkedRooms = cards.UnlinkedRooms.Where(code => !purchaseCodes.Contains(code)).ToArray(), Warnings = warnings });
+            }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             { return Results.Problem("房间历史索引读取失败，可输入房间号直接下载。", statusCode: 503); }
         }).RequireAuthorization();

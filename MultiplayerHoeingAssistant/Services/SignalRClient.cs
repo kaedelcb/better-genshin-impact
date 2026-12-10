@@ -50,6 +50,8 @@ public class SignalRClient : IAsyncDisposable
     internal bool JoinAttempted { get; private set; }
     internal string ControlContext { get; set; } = "";
     internal Func<SignalRClient, Func<CancellationToken, Task>, CancellationToken, Task>? CoordinateRoomJoin { get; set; }
+    // 全部旧上线入口（含切房直登）共享此接点，先同步真实团购用途，原房间继续走原上线协议。
+    internal Func<SignalRClient, int, bool, CancellationToken, Task<bool>>? PrepareArtifactsPurchaseOnline { get; set; }
     internal Func<SignalRClient, Func<CancellationToken, Task<CoordinatedBatchSnapshot>>,
         CancellationToken, Task<CoordinatedBatchSnapshot>>? CoordinateBatchUpdate { get; set; }
     internal Func<TimeSpan?>? RemainingBatchRecoveryBudget { get; set; }
@@ -937,6 +939,26 @@ public class SignalRClient : IAsyncDisposable
         }
     }
 
+    private bool _artifactsPurchaseUnsupported;
+
+    internal async Task<Mistletoe.Shared.PurchaseSyncReply?> SyncArtifactsPurchaseAsync(Mistletoe.Shared.PurchaseSyncRequest request,
+        CancellationToken ct = default)
+    {
+        if (_artifactsPurchaseUnsupported || _gateway is not { IsConnected: true } gateway || !IsControlRoomReady || request.RoomCode != _roomCode)
+            return null;
+        try
+        {
+            var reply = await gateway.InvokeCommandAsync("control.artifactsPurchase.sync", new { request }, ct: ct);
+            return reply.DeserializePayload<Mistletoe.Shared.PurchaseSyncReply>();
+        }
+        catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
+        {
+            // 旧服务端上的普通锄地仍然照常；团购会由其原报名前置返回待重试。
+            _artifactsPurchaseUnsupported = true;
+            return null;
+        }
+    }
+
     /// <summary>上报上线事件（带 generation 代序号，供服务端状态机边沿检测）。
     /// 返回 false = 事件未送达服务端（网关未就绪/未连接/调用失败），调用方据此挂起待补报——
     /// 此前静默丢弃是"命令上线偶发不上线"的根因之一（失败后客户端已自认已上线，不再重试）。</summary>
@@ -950,6 +972,8 @@ public class SignalRClient : IAsyncDisposable
         }
         try
         {
+            if (PrepareArtifactsPurchaseOnline is { } prepare && !await prepare(this, generation, isOnlineReady, CancellationToken.None))
+                return false;
             var reply = await _gateway.InvokeCommandAsync(GatewayProtocol.Names.ControlReportOnlineEvent,
                 new { roomCode = _roomCode, generation, isOnlineReady });
             return reply.Payload?["success"]?.GetValue<bool>() ?? reply.Payload?["ack"]?.GetValue<bool>() == true;
@@ -969,6 +993,8 @@ public class SignalRClient : IAsyncDisposable
         var gateway = _gateway;
         var connectionId = gateway?.ConnectionId;
         if (gateway is null || connectionId is null || !IsControlRoomReady || originalContext != DesktopControlContext) return;
+        if (PrepareArtifactsPurchaseOnline is { } prepare)
+            await prepare(this, generation, false, ct);
         var reply = await gateway.InvokeCommandAsync(GatewayProtocol.Names.ControlReportOnlineEvent,
             new { roomCode = _roomCode, generation, isOnlineReady = false, expectedConnectionId = connectionId }, ct: ct);
         if (originalContext != DesktopControlContext || reply.Payload?["success"]?.GetValue<bool>() != true)
@@ -995,6 +1021,9 @@ public class SignalRClient : IAsyncDisposable
         send.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
+            if (PrepareArtifactsPurchaseOnline is { } prepare && !await prepare(this, generation, true, send.Token))
+                return false;
+            RequireOriginalConnection();
             var reply = await gateway.InvokeCommandAsync(GatewayProtocol.Names.ControlReportOnlineEvent,
                 new { roomCode = room, generation, isOnlineReady = true, expectedConnectionId = connectionId }, ct: send.Token);
             RequireOriginalConnection();

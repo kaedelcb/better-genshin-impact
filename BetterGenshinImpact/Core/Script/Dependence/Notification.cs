@@ -67,6 +67,8 @@ public class Notification
     /// <param name="message">通知消息</param>
     public void Send(string message)
     {
+        // 批发收尾结论源于JS自身的当日总结；本地业务观察不要求发送外部通知。
+        ArtifactBulkEndingRoute.Observe(RunnerContext.Instance.CurrentScriptProject, message);
         if (!CheckNotificationPermission())
         {
             _logger.LogWarning("JS 通知关闭，消息被拦截: " + message);

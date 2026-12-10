@@ -75,6 +75,13 @@ internal sealed class ExternalInterfaceSession
                     if (!_helloCompleted)
                         return InstanceIpcEnvelope.Failure(request, "room_action_handshake_required", "房间信号需要先在本连接完成 ext.hello");
                     return HandleRoomAction(request, SessionId, cancellationToken);
+                case "ext.artifactsGroupPurchasing.exchange":
+                case "ext.artifactsGroupPurchasing.bulkRoute":
+                    if (!_helloCompleted)
+                        return InstanceIpcEnvelope.Failure(request, "handshake_required", "团购状态需要先完成 ext.hello");
+                    return request.Operation == "ext.artifactsGroupPurchasing.exchange"
+                        ? ArtifactsGroupPurchasingIpc.Exchange(request)
+                        : ArtifactsGroupPurchasingIpc.BulkRoute(request);
                 case ExternalInterfaceOperations.EventSubscribe:
                     return await ExternalInterfaceEventPlane.HandleSubscribeAsync(this, request, cancellationToken)
                         .ConfigureAwait(false);

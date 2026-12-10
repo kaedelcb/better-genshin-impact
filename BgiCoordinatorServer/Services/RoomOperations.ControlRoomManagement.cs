@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using BgiCoordinatorServer.Gateway;
+using Mistletoe.Shared;
 
 namespace BgiCoordinatorServer.Services;
 
@@ -73,16 +75,32 @@ public sealed partial class RoomOperations
         bool Busy, RoomHoeingMember[] Members, string? Note = null)
     {
         public int MemberCount => Members.Length;
+        // 仅后台列表填充这些展示字段，原成员/房主管理协议保持原样。
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Purpose { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public PurchaseRoomSettings? PurchaseSettings { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public PurchaseRoomView? Purchase { get; init; }
     }
 
     internal sealed record RoomRegistrationPage(RoomRegistrationView[] Rooms, int Page, int Pages, int Total, int AllCount);
 
     internal RoomRegistrationPage SearchRegisteredControlRooms(string query, int page, int pageSize,
-        string? status, string? owner, string? sort, IReadOnlyDictionary<string, string>? notes = null)
+        string? status, string? owner, string? sort, IReadOnlyDictionary<string, string>? notes = null, string? purpose = null)
     {
         var registrations = _controlRoomAuth.ReadRegistrations();
-        var views = DescribeRegisteredRooms(registrations).Select(room => room with { Note = notes?.GetValueOrDefault(room.RoomCode) });
+        var purchases = GetPurchaseRoomViews();
+        var views = DescribeRegisteredRooms(registrations).Select(room =>
+        {
+            var settings = _controlRoomAuth.GetPurchaseRoom(room.RoomCode).Settings;
+            var purchase = purchases.GetValueOrDefault(room.RoomCode);
+            return room with { Note = notes?.GetValueOrDefault(room.RoomCode),
+                Purpose = settings is not null || purchase is { Ended: false } && !string.IsNullOrEmpty(purchase.BatchId)
+                    ? "purchase" : "hoeing", PurchaseSettings = settings, Purchase = purchase };
+        });
         var matches = views.Where(room => (status is null || room.Busy == (status == "busy"))
+            && (purpose is null || room.Purpose == purpose)
             && (owner switch { "bound" => room.OwnerBound, "unbound" => room.CreatorUid is not null && !room.OwnerBound,
                 "unknown" => room.CreatorUid is null, _ => true })
             && (query.Length == 0 || Matches(room.RoomCode, query) || Matches(room.CreatorUid, query)
@@ -151,7 +169,8 @@ public sealed partial class RoomOperations
         return _joiningControlRooms.Any(join => join.Group == group)
             || _controlRoomSessions.Values.Any(session => session.Group == group && session.Stage != ControlRoomStage.Left)
             || (_controlBatches.TryGetValue(group, out var batch) && !batch.IsTerminal)
-            || _roomManager.GetControlRoomPlayers(group).Any(player => RoomManager.HasLiveOnlineIntent(player, _roomManager.ControlUtcNow));
+            || _roomManager.GetControlRoomPlayers(group).Any(player => RoomManager.HasLiveOnlineIntent(player, _roomManager.ControlUtcNow))
+            || PurchaseRoomBusy(group);
     }
 
     private static bool ValidOwnerOperation(string action, string uid, string code) => ControlRoomAuth.IsMemberUid(uid)

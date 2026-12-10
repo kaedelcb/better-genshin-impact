@@ -1,0 +1,109 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Mistletoe.Shared;
+using MultiplayerHoeingAssistant.Models;
+
+namespace MultiplayerHoeingAssistant.Services;
+
+// 团购需要保留原上线代次、当前轮请求键和本机已处理回执。不是新任务中心：
+// 配置组由原 BGI 作业登记观察，计划由原 TaskCenter 接管和恢复。
+internal sealed class ArtifactsPurchaseLocalState
+{
+    public int? OnlineGeneration { get; set; } // null=尚未自动上线；0=已人工撤回/本批已结清
+    public int LastGeneration { get; set; }
+    public string? BulkRoute { get; set; }
+    public bool BulkRouteChecked { get; set; }
+    public string? CompletedBatchId { get; set; }
+    public HashSet<string> Handled { get; set; } = new(StringComparer.Ordinal);
+    public HashSet<string> PendingAcknowledgements { get; set; } = new(StringComparer.Ordinal);
+    private readonly object _ackGate = new();
+    internal bool IsHandled(string id) { lock (_ackGate) return Handled.Contains(id); }
+    internal string[] PendingAcks() { lock (_ackGate) return PendingAcknowledgements.ToArray(); }
+    internal void AcksDelivered(IEnumerable<string> ids) { lock (_ackGate) PendingAcknowledgements.ExceptWith(ids); }
+    internal void MarkHandled(string id)
+    {
+        lock (_ackGate)
+        {
+            Handled.Add(id);
+            PendingAcknowledgements.Add(id);
+        }
+    }
+    public ArtifactsPurchaseLocalRound? Round { get; set; }
+    public PurchaseInstruction? Waiting { get; set; }
+    public PurchaseInstruction? Completion { get; set; }
+    public string? Ticket { get; set; }
+    public BgiEpoch? Epoch { get; set; }
+    public int TakeoverGeneration { get; set; }
+    public long? StopVersion { get; set; }
+    public string? ManagedRunId { get; set; }
+    public string? SuspendedRawData { get; set; }
+    public string? ResumeJobId { get; set; }
+    public bool SendGateClosed { get; set; }
+    public bool TakeoverPrepared { get; set; }
+    public bool TakeoverReady { get; set; }
+    public bool TakeoverReleased { get; set; }
+    public TaskConflictPolicySettings? Policy { get; set; }
+
+    [JsonIgnore] internal string Identity { get; set; } = "";
+    [JsonIgnore] internal bool IsPurchaseRoom { get; set; }
+    [JsonIgnore] internal volatile bool Revoked;
+    [JsonIgnore] internal CancellationTokenSource Lifetime { get; set; } = new();
+    [JsonIgnore] internal bool GateAttached { get; set; }
+    [JsonIgnore] internal Task<bool>? CompletionLaunch { get; set; }
+    [JsonIgnore] internal Task<bool>? WaitingLaunch { get; set; }
+    [JsonIgnore] internal CancellationTokenSource? WaitingCancellation { get; set; }
+
+    private static string StatePath(string identity) => Path.Combine(AssistantDataDirectory.Root,
+        "artifacts-purchase-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)))[..32] + ".json");
+
+    internal static ArtifactsPurchaseLocalState Load(string identity)
+    {
+        var path = StatePath(identity);
+        var state = File.Exists(path) ? JsonSerializer.Deserialize<ArtifactsPurchaseLocalState>(File.ReadAllText(path)) : null;
+        state ??= new();
+        state.Identity = identity;
+        state.Revoked = state.OnlineGeneration == 0 && state.CompletedBatchId == null;
+        return state;
+    }
+
+    private string? _lastSaved;
+
+    // 本机记录保存失败不阻断能继续的游戏执行；同一进程仍保留事实，下一轮同步补写。
+    internal bool Save()
+    {
+        lock (_ackGate)
+        {
+            var json = JsonSerializer.Serialize(this);
+            if (json == _lastSaved) return true;
+            if (!LocalPeerSyncService.WriteFileAtomic(StatePath(Identity), json)) return false;
+            _lastSaved = json;
+            return true;
+        }
+    }
+}
+
+internal sealed class ArtifactsPurchaseLocalRound
+{
+    public required PurchaseContext Context { get; init; }
+    public required string Group { get; init; }
+    public string InstructionId { get; init; } = "";
+    public string Key => "purchase/" + Context.RoundId + "/" + Context.LocalUid + "/" + InstructionId + "/" + Epoch?.StartTicksUtc;
+    public BgiEpoch? Epoch { get; set; }
+    public string? JobId { get; set; }
+    public bool Submitted { get; set; }
+    public bool EverSubmitted { get; set; }
+    public bool NativeStarted { get; set; }
+    public bool EndRequested { get; set; }
+    public long AcknowledgedSequence { get; set; }
+    public PurchaseSnapshot Snapshot { get; set; } = new(false, []);
+    [JsonIgnore] public DateTime SnapshotAtUtc { get; set; }
+    [JsonIgnore] internal DateTime AppliedSnapshotAtUtc { get; set; }
+    public PurchasePhase? NativeTerminal { get; set; }
+    public string? TerminalKind { get; set; }
+    public string? TerminalReason { get; set; }
+    [JsonIgnore] public bool IsHolder => Context.LocalUid != Context.HostUid;
+}
+
+internal sealed record ArtifactsPurchaseSequencedReport(long Sequence, PurchaseReport Report);
+internal sealed record ArtifactsPurchaseExchange(bool Active, IReadOnlyList<ArtifactsPurchaseSequencedReport>? Reports);

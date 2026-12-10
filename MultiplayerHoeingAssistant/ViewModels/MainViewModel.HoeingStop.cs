@@ -113,6 +113,7 @@ public partial class MainViewModel
         try
         {
             CancelRoomOrchestrationPending("本机全停止", revokeOnline: true);
+            CancelArtifactsPurchaseIntent();
             _intentLifecycle.OnManualCleared();
             _intentLifecycle.SealBaselineAfterManualClear(int.MaxValue);
             _resumeTimeoutTimer?.Dispose();
@@ -200,7 +201,10 @@ public partial class MainViewModel
             return new CommandResult { ErrorCode = "stop_in_progress", Message = "正在完成停止，本次启动未发送" };
         if (IsAllStop(command)) return await ExecuteAllStopAsync(command);
         if (command.Cmd is ("start_group" or "start_oneclick" or "start_bgi" or "hotkey_execute"))
+        {
             NoteRoomOrchestrationNewIntent("有更新的本机任务指令");
+            await CancelPurchaseForNewManualWorkAsync();
+        }
         if (command.Cmd != "stop")
             return _commandExecutor is not null
                 ? await _commandExecutor.ExecuteAsync(command)
@@ -239,6 +243,7 @@ public partial class MainViewModel
         try
         {
             CancelRoomOrchestrationPending("本机停止", revokeOnline: true);
+            CancelArtifactsPurchaseIntent();
             return _commandExecutor is not null
                 ? await _commandExecutor.ExecuteAsync(command)
                 : new CommandResult { Message = "本机执行器不可用" };

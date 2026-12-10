@@ -508,8 +508,25 @@ public sealed partial class TaskCenterHost
         if (batch.ManagedRunId is { } managed && _runs.Load(managed) is { } savedIntent
             && (savedIntent.StopRequested || IsExecutionUnavailable(savedIntent)))
         { batch.Cancel(); return null; }
+        return await RestorePriorityPlanFromReceiptAsync(batch.Generation, batch.ManagedRunId, ticket, currentEpoch,
+            batch.Policy, batch.SuspendedRawData).ConfigureAwait(false);
+    }
+
+    // 团购使用相同的原计划交接记录和恢复观察，不创建另一类计划接管。
+    internal async Task<string?> RestoreArtifactsPurchasePlanAsync(int generation, string runId, string ticket,
+        BgiEpoch epoch, TaskConflictPolicySettings policy, string? receipt)
+    {
+        var current = _onlineEpochProvider?.Invoke() ?? _clientAccessor()?.ServerEpoch;
+        if (!ViewModels.CoordinatedBatchLoop.SameEpoch(epoch, current)) return null;
+        await EnsureRecoveredAsync().ConfigureAwait(false);
+        return await RestorePriorityPlanFromReceiptAsync(generation, runId, ticket, current, policy, receipt).ConfigureAwait(false);
+    }
+
+    private async Task<string?> RestorePriorityPlanFromReceiptAsync(int generation, string? managedRunId, string ticket,
+        BgiEpoch? currentEpoch, TaskConflictPolicySettings? policy, string? receiptJson)
+    {
         string? wire = null;
-        if (batch.SuspendedRawData is { } raw)
+        if (receiptJson is { } raw)
         {
             try
             {
@@ -520,35 +537,35 @@ public sealed partial class TaskCenterHost
             catch (JsonException) { return null; }
         }
         var matches = _runs.List().Where(run => !run.StopRequested && !IsExecutionUnavailable(run)
-            && (batch.ManagedRunId is null || run.RunId == batch.ManagedRunId)
+            && (managedRunId is null || run.RunId == managedRunId)
             && run.OnlineHoeingHandoff is { StateContinuation: true, PriorityRecovery: true } h
-            && h.Generation == batch.Generation && h.Epoch == WorkflowStopAuthority.Epoch(currentEpoch)
+            && h.Generation == generation && h.Epoch == WorkflowStopAuthority.Epoch(currentEpoch)
             && (h.Ticket == ticket || h.Ticket is null && Guid.TryParse(wire, out var originalWire)
                 && Guid.TryParse(run.WireRunId, out var savedWire) && originalWire == savedWire)).ToArray();
         if (matches.Length != 1) return null;
         var original = matches[0];
         var handoff = original.OnlineHoeingHandoff!;
-        if (batch.Policy?.Policy == TaskConflictPolicy.Resume && handoff.Phase is not
+        if (policy?.Policy == TaskConflictPolicy.Resume && handoff.Phase is not
             ("preparedGap" or "gap" or "prepared" or "suspended" or "parked" or "resumeRequested" or "resumeAccepted" or "observing" or "terminal"))
             return null;
-        if (handoff.Ticket is null && !ConfirmOnlineHoeingSuspendForRun(original.RunId, batch.Generation,
-                ticket, batch.SuspendedRawData)) return null;
+        if (handoff.Ticket is null && !ConfirmOnlineHoeingSuspendForRun(original.RunId, generation,
+                ticket, receiptJson)) return null;
         lock (_gate)
         {
             TaskCenterDriveAuthority.VerifyCurrent();
-            if (_shutdown || _manualResetActive != 0 || _onlineHoeingGeneration > batch.Generation
-                || _onlineHoeingGeneration == batch.Generation && _onlineHoeingRunId is { } other && other != original.RunId)
+            if (_shutdown || _manualResetActive != 0 || _onlineHoeingGeneration > generation
+                || _onlineHoeingGeneration == generation && _onlineHoeingRunId is { } other && other != original.RunId)
                 return null;
-            _onlineHoeingGeneration = batch.Generation;
+            _onlineHoeingGeneration = generation;
             _onlineHoeingRunId = original.RunId;
-            _stateContinuationRuns[original.RunId] = batch.Generation;
-            if (batch.Policy?.Policy != TaskConflictPolicy.Resume || handoff.Phase is "preparedGap" or "gap"
+            _stateContinuationRuns[original.RunId] = generation;
+            if (policy?.Policy != TaskConflictPolicy.Resume || handoff.Phase is "preparedGap" or "gap"
                 || _drives.ContainsKey(original.WorkflowId) || _reservedWorkflows.Contains(original.WorkflowId))
                 return original.RunId;
             if (!_runs.UpdateMergingIf(original.RunId, latest =>
             {
                 if (latest.StopRequested || latest.OnlineHoeingHandoff is not { } held
-                    || held.Generation != batch.Generation || held.Ticket != ticket || latest.WireRunId != original.WireRunId)
+                    || held.Generation != generation || held.Ticket != ticket || latest.WireRunId != original.WireRunId)
                     return false;
                 latest.State = held.Phase is "observing" or "terminal"
                     ? WorkflowRunState.Running : WorkflowRunState.OnlineHoeingParking;
