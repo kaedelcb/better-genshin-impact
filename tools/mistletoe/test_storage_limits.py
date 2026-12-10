@@ -254,6 +254,40 @@ class ReservationSizingTests(unittest.TestCase):
             release.set(); thread.join(10)
         self.assertFalse(thread.is_alive()); self.assertFalse(errors)
 
+    def test_live_isolated_measurement_tolerates_disappearing_build_entries(self):
+        with s.IsolatedSession(self.root,reserve_bytes=4096) as guard:
+            out=guard.temporary_output()
+            guard.write(out/'stable.log',b'keep')
+            temporary=out/'compiler.hak~'; temporary.write_bytes(b'temporary')
+            directory=out/'temporary-dir'; directory.mkdir()
+            original_lstat=Path.lstat; original_scandir=os.scandir
+            def disappear_file(path,*args,**kwargs):
+                if path==temporary: temporary.unlink()
+                return original_lstat(path,*args,**kwargs)
+            def disappear_directory(path):
+                if Path(path)==directory: directory.rmdir()
+                return original_scandir(path)
+            with patch.object(Path,'lstat',disappear_file), patch.object(os,'scandir',disappear_directory):
+                self.assertEqual(guard.check(measure=True),4)
+            self.assertFalse(temporary.exists()); self.assertFalse(directory.exists())
+            self.assertEqual((out/'stable.log').read_bytes(),b'keep')
+
+    def test_disappearance_tolerance_is_only_for_live_measurement(self):
+        out=self.root/'output'; out.mkdir()
+        temporary=out/'compiler.hak~'; temporary.write_bytes(b'temporary')
+        original_lstat=Path.lstat
+        def disappear(path,*args,**kwargs):
+            if path==temporary: temporary.unlink()
+            return original_lstat(path,*args,**kwargs)
+        with patch.object(Path,'lstat',disappear), self.assertRaises(FileNotFoundError):
+            list(s.files_under(out))  # Cleanup enumeration must remain strict.
+        temporary.write_bytes(b'temporary')
+        def denied(path,*args,**kwargs):
+            if path==temporary: raise PermissionError('access denied')
+            return original_lstat(path,*args,**kwargs)
+        with patch.object(Path,'lstat',denied), self.assertRaises(PermissionError):
+            s.size([out],volatile=True)
+
     def test_crashed_isolated_owner_preserves_uncertain_job_and_settles_no_start(self):
         repo=self.root/'repo'; repo.mkdir()
         subprocess.run(['git','init','-q',str(repo)],check=True)

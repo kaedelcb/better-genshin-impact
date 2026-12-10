@@ -31,21 +31,31 @@ def regular_tree(root):
                     'storage link/reparse forbidden: '+str(p))
     return root
 
-def files_under(root):
+def files_under(root, *, volatile=False):
     root = regular_tree(root)
     if not root.exists(): return
     stack = [root]
     while stack:
-        p = stack.pop(); s = p.lstat()
+        p = stack.pop()
+        try: s = p.lstat()
+        except FileNotFoundError:
+            # Running compilers can unlink temporary files after enumeration.
+            # Only live measurement may skip paths that no longer occupy space.
+            if volatile: continue
+            raise
         require(not stat.S_ISLNK(s.st_mode) and not getattr(s,'st_file_attributes',0)&1024,
                 'storage link/reparse forbidden: '+str(p))
         if stat.S_ISDIR(s.st_mode):
-            with os.scandir(p) as entries: stack.extend(Path(e.path) for e in entries)
+            try:
+                with os.scandir(p) as entries: stack.extend(Path(e.path) for e in entries)
+            except FileNotFoundError:
+                if volatile: continue
+                raise
         else:
             require(stat.S_ISREG(s.st_mode), 'irregular storage object')
             yield p, s
 
-def size(roots):
+def size(roots, *, volatile=False):
     seen = set(); total = 0
     # Historical sessions frequently register the same output or its children.
     # Validate every requested path, but walk each subtree only once.
@@ -55,7 +65,7 @@ def size(roots):
         if not any(root.is_relative_to(parent) for parent in covering):
             covering.append(root)
     for root in covering:
-        for _, s in files_under(root):
+        for _, s in files_under(root,volatile=volatile):
             key = (s.st_dev,s.st_ino)
             if key not in seen: total += s.st_size; seen.add(key)
     return total
@@ -499,7 +509,7 @@ class IsolatedSession(Session):
     def check(self,additional=0,measure=False,location=None):
         require(type(additional) is int and additional>=0,'invalid storage reservation bytes')
         if location is not None: self.track(location)
-        measured=size(self.roots)
+        measured=size(self.roots,volatile=True)
         if measure: self.written=max(self.written,measured)
         used=max(self.written,measured); required=used+additional
         require(required<=self.policy['operation_bytes'],'storage operation budget exceeded')
