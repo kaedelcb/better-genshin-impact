@@ -38,6 +38,19 @@ public sealed class RemoteLogRoomHistoryStoreTests
         Assert.Equal("updated-secret", reloaded.GetPassword(server, "room-1"));
         Assert.Equal("other-server-secret", reloaded.GetPassword("http://localhost:49124", "room-1"));
 
+        // 切换地址不会隐藏或改写旧记录，同房间号在不同服务器仍是独立条目。
+        var beforeRead = File.ReadAllBytes(path);
+        var all = reloaded.GetAllRooms("http://localhost:49124/hub");
+        Assert.Equal(4, all.Count);
+        Assert.True(all[0].IsCurrentServer);
+        Assert.Equal("http://localhost:49124", all[0].ServerUrl);
+        Assert.All(all.Skip(1), entry => Assert.False(entry.IsCurrentServer));
+        Assert.Equal(2, all.Count(entry => entry.RoomCode == "room-1"));
+        Assert.Contains("其他服务器", all[1].DisplayName);
+        Assert.Equal(4, reloaded.GetAllRooms("http://localhost:49125").Count);
+        Assert.All(reloaded.GetAllRooms(""), entry => Assert.False(entry.IsCurrentServer));
+        Assert.Equal(beforeRead, File.ReadAllBytes(path));
+
         reloaded.Forget(server, "room-2");
         var afterDelete = new RemoteLogRoomHistoryStore(path);
         Assert.Equal(2, afterDelete.GetRooms(server).Count);

@@ -15,6 +15,14 @@ public sealed partial class LogBrowserViewModel
     public bool IsConnectingLogRoom => _roomConnectCts != null;
     public bool CanReturnToOwnLogRoom => IsAssistedLogRoom || IsConnectingLogRoom;
     public string LogRoomServerUrl => _mainVm.Config?.ServerUrl ?? "";
+    internal string AssistedLogRoomServerUrl
+    {
+        get
+        {
+            var server = UnifiedRoomServer.Apply(LogRoomServerUrl);
+            return RoomServerAddress.TryNormalize(server, out var normalized) ? normalized : server;
+        }
+    }
     public string LogRoomLabel => _assistedRoom is { } room
         ? $"协助房间：{room.RoomCode} · {room.ServerUrl}" : "本房间";
     private SignalRClient? LogClient => _assistedRoom?.Client ?? _mainVm.SignalR;
@@ -40,7 +48,7 @@ public sealed partial class LogBrowserViewModel
     /// <summary>连接成功才替换当前日志来源；失败、取消保留原房间。连接记录由弹窗在成功后保存。</summary>
     public Task<bool> ConnectAssistedLogRoomAsync(string roomCode, string password,
         CancellationToken cancellationToken = default)
-        => ConnectAssistedLogRoomAsync(LogRoomServerUrl, roomCode, password, cancellationToken);
+        => ConnectAssistedLogRoomAsync(AssistedLogRoomServerUrl, roomCode, password, cancellationToken);
 
     internal async Task<bool> ConnectAssistedLogRoomAsync(string serverUrl, string roomCode, string password,
         CancellationToken cancellationToken)

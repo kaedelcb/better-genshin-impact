@@ -79,7 +79,8 @@ public sealed class MhaGatewayClient : IAsyncDisposable
     /// WebSocketsTransport 同理），所以 HTTP 协商走 HttpMessageHandlerFactory 置 UseProxy=false，
     /// WebSocket 走 WebSocketConfiguration 置 Options.Proxy=null。
     /// </summary>
-    public async Task ConnectAsync(string baseUrl, bool bypassSystemProxy = false, CancellationToken ct = default)
+    public async Task ConnectAsync(string baseUrl, bool bypassSystemProxy = false, CancellationToken ct = default,
+        bool useUnifiedRoomServer = true)
     {
         // 重建前必须释放旧实例（避免双连接并发收发）
         if (_connection != null)
@@ -88,7 +89,7 @@ public sealed class MhaGatewayClient : IAsyncDisposable
         }
 
         // BGI「联机服务器设置」填了助手房间服务器时，所有房间连接统一走该地址（不改写助手配置）。
-        baseUrl = UnifiedRoomServer.Apply(baseUrl);
+        if (useUnifiedRoomServer) baseUrl = UnifiedRoomServer.Apply(baseUrl);
 
         _connection = new HubConnectionBuilder()
             .WithUrl(BuildGatewayUrl(baseUrl), options =>

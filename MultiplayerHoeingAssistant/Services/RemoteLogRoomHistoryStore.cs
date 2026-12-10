@@ -24,7 +24,16 @@ public sealed class RemoteLogRoomHistoryStore
     {
         var server = NormalizeServer(serverUrl);
         return Read().Where(r => r.ServerUrl == server).OrderByDescending(r => r.LastUsedUtc)
-            .Select(r => new RemoteLogRoomHistoryEntry(r.RoomCode, r.LastUsedUtc, r.Note)).ToList();
+            .Select(r => new RemoteLogRoomHistoryEntry(r.RoomCode, r.LastUsedUtc, r.Note, r.ServerUrl)).ToList();
+    }
+
+    /// <summary>展示全部历史，当前服务器优先；其他服务器的记录仍保留原身份。</summary>
+    public IReadOnlyList<RemoteLogRoomHistoryEntry> GetAllRooms(string serverUrl)
+    {
+        var server = RoomServerAddress.TryNormalize(serverUrl, out var normalized) ? NormalizeServer(normalized) : null;
+        return Read().OrderByDescending(r => r.ServerUrl == server).ThenByDescending(r => r.LastUsedUtc)
+            .Select(r => new RemoteLogRoomHistoryEntry(r.RoomCode, r.LastUsedUtc, r.Note, r.ServerUrl,
+                r.ServerUrl == server)).ToList();
     }
 
     public string? GetPassword(string serverUrl, string roomCode)
@@ -114,7 +123,9 @@ public sealed class RemoteLogRoomHistoryStore
     private sealed record StoredRoom(string ServerUrl, string RoomCode, string ProtectedPassword, DateTimeOffset LastUsedUtc, string? Note = null);
 }
 
-public sealed record RemoteLogRoomHistoryEntry(string RoomCode, DateTimeOffset LastUsedUtc, string? Note = null)
+public sealed record RemoteLogRoomHistoryEntry(string RoomCode, DateTimeOffset LastUsedUtc, string? Note = null,
+    string ServerUrl = "", bool IsCurrentServer = true)
 {
-    public string DisplayName => string.IsNullOrWhiteSpace(Note) ? RoomCode : $"{RoomCode} · {Note}";
+    public string DisplayName => (string.IsNullOrWhiteSpace(Note) ? RoomCode : $"{RoomCode} · {Note}")
+        + (IsCurrentServer ? "" : $"（其他服务器：{ServerUrl}）");
 }

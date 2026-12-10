@@ -404,6 +404,34 @@ public sealed partial class RemoteLogRoomTests
             var history = new RemoteLogRoomHistoryStore();
             Assert.Equal(crossServerNote, history.GetRooms(url).Single(entry => entry.RoomCode == ownRoom).Note);
             Assert.Empty(history.GetRooms(nextUrl));
+
+            // 新服务器尚无记录时，旧房间仍显示，但不会自动把旧服务器的密码发往新服务器。
+            var changedServerDialog = await OpenDialogAsync((Button)remotePopup.FindName("AssistLogRoomButton"));
+            var changedHistory = (ComboBox)changedServerDialog.FindName("HistoryRoomsBox");
+            Assert.Equal(2, changedHistory.Items.Count);
+            Assert.All(changedHistory.Items.Cast<RemoteLogRoomHistoryEntry>(), entry => Assert.False(entry.IsCurrentServer));
+            Assert.Empty(((PasswordBox)changedServerDialog.FindName("RoomPasswordBox")).Password);
+            changedServerDialog.Close();
+
+            history.Remember(nextUrl, ownRoom, password, "新服务器备注");
+            changedServerDialog = await OpenDialogAsync((Button)remotePopup.FindName("AssistLogRoomButton"));
+            changedHistory = (ComboBox)changedServerDialog.FindName("HistoryRoomsBox");
+            Assert.Equal(3, changedHistory.Items.Count);
+            Assert.True(Assert.IsType<RemoteLogRoomHistoryEntry>(changedHistory.SelectedItem).IsCurrentServer);
+            Assert.Equal(password, ((PasswordBox)changedServerDialog.FindName("RoomPasswordBox")).Password);
+            changedHistory.SelectedItem = changedHistory.Items.Cast<RemoteLogRoomHistoryEntry>()
+                .Single(entry => entry.RoomCode == ownRoom && !entry.IsCurrentServer);
+            Assert.Empty(((PasswordBox)changedServerDialog.FindName("RoomPasswordBox")).Password);
+            Assert.Equal(crossServerNote, ((TextBox)changedServerDialog.FindName("RoomNoteBox")).Text);
+            ((TextBox)changedServerDialog.FindName("RoomNoteBox")).Text = "旧服务器备注";
+            Invoke((Button)changedServerDialog.FindName("SaveNoteButton"));
+            await Until(() => history.GetRooms(url).Single(entry => entry.RoomCode == ownRoom).Note == "旧服务器备注");
+            Assert.Equal("新服务器备注", history.GetRooms(nextUrl).Single().Note);
+            Invoke((Button)changedServerDialog.FindName("DeleteHistoryButton"));
+            await Until(() => changedHistory.Items.Count == 2);
+            Assert.Null(history.GetPassword(url, ownRoom));
+            Assert.Equal(password, history.GetPassword(nextUrl, ownRoom));
+            changedServerDialog.Close();
             browser.ReturnToOwnLogRoom();
             browser.SelectedRemoteMember = browser.RemoteMembers.Single(entry => entry.Uid == "peer");
             browser.FetchRemoteFilesCommand.Execute(null);

@@ -87,7 +87,7 @@
                 <ComboBox x:Name="HistoryRoomsBox" TextSearch.TextPath="DisplayName" Height="30"
                           SelectionChanged="HistoryRooms_SelectionChanged" AutomationProperties.Name="已记录房间"
                           Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
-                          ToolTip="选择曾协助过的房间，自动填入备注、房间号和密码">
+                          ToolTip="显示所有服务器的房间记录，当前服务器优先；仅自动填入当前服务器的密码">
                     <ComboBox.ItemTemplate>
                         <DataTemplate>
                             <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"
