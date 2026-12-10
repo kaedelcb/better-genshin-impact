@@ -6,27 +6,31 @@ using MultiplayerHoeingAssistant.Services;
 namespace MultiplayerHoeingAssistant.Views;
 
 public sealed record QuickHoeingConfirmationMember(string Uid, string Name, string Bindings,
-    CoordinatedCompletionAction? CompletionAction);
+    CoordinatedCompletionAction? CompletionAction, string? PurchaseBulkRoute = null, string? PurchaseWaitingTask = null,
+    string? PurchaseCompletionDescription = null);
 
 /// <summary>仅选择本次是否复用“绑定”中的动作，不创建或保存另一份动作配置。</summary>
 public sealed class QuickHoeingConfirmationWindow : Window
 {
     private readonly IReadOnlyDictionary<string, CoordinatedCompletionAction> _displayedActions;
+    private readonly Dictionary<string, (TextBlock Binding, TextBlock Bulk, TextBlock Waiting, TextBlock Completion)> _purchaseRows = new(StringComparer.Ordinal);
     public bool Confirmed { get; private set; }
     public bool UseCompletionActions => CompletionOption.IsEnabled && CompletionOption.IsChecked == true;
+    public bool UseWaitingTasks => WaitingOption?.IsChecked == true;
     internal IReadOnlyDictionary<string, CoordinatedCompletionAction>? ConfirmedCompletionActions { get; private set; }
     internal CheckBox CompletionOption { get; }
+    internal CheckBox? WaitingOption { get; }
     internal Button ConfirmButton { get; }
 
     public QuickHoeingConfirmationWindow(IReadOnlyList<QuickHoeingConfirmationMember> members,
-        bool supportsCompletionChoice)
+        bool supportsCompletionChoice, bool isPurchase = false)
     {
         _displayedActions = members.GroupBy(m => m.Uid, StringComparer.Ordinal)
             .Where(g => g.Count() == 1 && g.First().CompletionAction != null)
             .ToDictionary(g => g.Key, g => g.First().CompletionAction!, StringComparer.Ordinal);
-        Title = "确认下发一键锄地";
+        Title = isPurchase ? "确认下发狗粮团购" : "确认下发一键锄地";
         Width = 620;
-        Height = Math.Min(300 + members.Count * 86, 690);
+        Height = Math.Min((isPurchase ? 330 : 300) + members.Count * (isPurchase ? 116 : 86), 690);
         MaxHeight = Math.Max(350, SystemParameters.WorkArea.Height - 48);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.NoResize;
@@ -37,27 +41,62 @@ public sealed class QuickHoeingConfirmationWindow : Window
         var grid = new Grid { Margin = new Thickness(20) };
         foreach (var size in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto })
             grid.RowDefinitions.Add(new RowDefinition { Height = size });
-        grid.Children.Add(Text($"确认对 {members.Count} 个成员下发「一键锄地」？", 15, Brush(0xE8, 0xC9, 0x6D)));
+        grid.Children.Add(Text(isPurchase ? $"确认安排 {members.Count} 个主号与三个固定占位小号执行狗粮团购？"
+            : $"确认对 {members.Count} 个成员下发「一键锄地」？", 15, Brush(0xE8, 0xC9, 0x6D)));
 
         var list = new StackPanel();
         foreach (var member in members)
         {
             var row = new StackPanel { Margin = new Thickness(0, 0, 0, 14), Tag = member.Uid };
             row.Children.Add(Text(member.Name, 13, Brush(0xF4, 0xF2, 0xFA)));
-            row.Children.Add(Text("绑定任务：" + (member.Bindings.Length == 0 ? "未绑定" : member.Bindings), 12, Brush(0xB8, 0xB1, 0xD4)));
-            row.Children.Add(Text("锄地后动作：" + (member.CompletionAction?.Description ?? "尚未上报（需更新该成员助手）"),
-                12, Brush(0xE8, 0xC9, 0x6D)));
+            if (isPurchase)
+            {
+                var binding = Text("", 12, Brush(0xB8, 0xB1, 0xD4));
+                var bulk = Text("", 12, Brush(0xF4, 0xF2, 0xFA));
+                var waiting = Text("", 12, Brush(0xB8, 0xB1, 0xD4));
+                var completion = Text("", 12, Brush(0xE8, 0xC9, 0x6D));
+                _purchaseRows[member.Uid] = (binding, bulk, waiting, completion);
+                foreach (var part in new[] { binding, bulk, waiting, completion }) row.Children.Add(part);
+                UpdatePurchaseMember(member);
+            }
+            else
+            {
+                row.Children.Add(Text("绑定任务：" + (member.Bindings.Length == 0 ? "未绑定" : member.Bindings), 12, Brush(0xB8, 0xB1, 0xD4)));
+                row.Children.Add(Text("锄地后动作：" + (member.CompletionAction?.Description ?? "尚未上报（需更新该成员助手）"),
+                    12, Brush(0xE8, 0xC9, 0x6D)));
+            }
             list.Children.Add(row);
         }
         var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 16, 0, 8) };
         Grid.SetRow(scroll, 1);
         grid.Children.Add(scroll);
 
-        var options = new CompletionActionChoicePanel(supportsCompletionChoice,
-            members.Select(m => _displayedActions.GetValueOrDefault(m.Uid)).ToArray());
-        CompletionOption = options.CompletionOption;
-        Grid.SetRow(options, 2);
-        grid.Children.Add(options);
+        if (isPurchase)
+        {
+            var options = new StackPanel();
+            CheckBox Choice(string label) => new()
+            {
+                Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
+                IsChecked = false, Foreground = Brush(0xF4, 0xF2, 0xFA), FontSize = 13, Margin = new Thickness(0, 6, 0, 4)
+            };
+            WaitingOption = Choice("执行各主号在“绑定”中设置的等待期间任务");
+            CompletionOption = Choice("执行各参与成员在“绑定”中设置的完成后动作");
+            options.Children.Add(WaitingOption);
+            options.Children.Add(CompletionOption);
+            options.Children.Add(Text("等待不勾选：不额外启动任务；已有任务继续。完成后不勾选：本次团购结束后停止；三个小号按实际队列最后一项的选择处理。",
+                12, Brush(0xB8, 0xB1, 0xD4)));
+            options.Children.Add(Text("今日批发收尾标记仅供参考，不影响人工团购。本次选项不修改原绑定。", 12, Brush(0xB8, 0xB1, 0xD4)));
+            Grid.SetRow(options, 2);
+            grid.Children.Add(options);
+        }
+        else
+        {
+            var options = new CompletionActionChoicePanel(supportsCompletionChoice,
+                members.Select(m => _displayedActions.GetValueOrDefault(m.Uid)).ToArray());
+            CompletionOption = options.CompletionOption;
+            Grid.SetRow(options, 2);
+            grid.Children.Add(options);
+        }
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
         var cancel = new Button { Content = "取消", Width = 90, Height = 32, Margin = new Thickness(0, 0, 8, 0), IsCancel = true };
@@ -65,7 +104,7 @@ public sealed class QuickHoeingConfirmationWindow : Window
             Background = Brush(0xE8, 0xC9, 0x6D), Foreground = Brush(0x3A, 0x2F, 0x16) };
         ConfirmButton.Click += (_, _) =>
         {
-            ConfirmedCompletionActions = UseCompletionActions ? _displayedActions : null;
+            ConfirmedCompletionActions = !isPurchase && UseCompletionActions ? _displayedActions : null;
             Confirmed = true;
             DialogResult = true;
         };
@@ -74,6 +113,15 @@ public sealed class QuickHoeingConfirmationWindow : Window
         Grid.SetRow(buttons, 3);
         grid.Children.Add(buttons);
         Content = grid;
+    }
+
+    internal void UpdatePurchaseMember(QuickHoeingConfirmationMember member)
+    {
+        if (!_purchaseRows.TryGetValue(member.Uid, out var row)) return;
+        row.Binding.Text = "绑定团购组：" + (member.Bindings.Length == 0 ? "未绑定" : member.Bindings);
+        row.Bulk.Text = "今日批发：" + (member.PurchaseBulkRoute ?? "无法判定");
+        row.Waiting.Text = "等待期间任务：" + (member.PurchaseWaitingTask ?? "尚未上报");
+        row.Completion.Text = "完成后动作：" + (member.PurchaseCompletionDescription ?? ArtifactsPurchaseBinding.CompletionDescription(member.CompletionAction));
     }
 
     // Both manual confirmation dialogs keep their content scrollable and buttons visible on the owner's screen.

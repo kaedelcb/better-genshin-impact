@@ -4,14 +4,15 @@ namespace BgiCoordinatorServer.Services;
 
 public sealed partial class ControlRoomAuth
 {
-    internal (string[] Uids, PurchaseRoomSettings? Settings) GetPurchaseRoom(string code)
+    internal (string[] Uids, PurchaseRoomSettings? Settings, bool ExplicitlyDisabled) GetPurchaseRoom(string code)
     {
         lock (_gate)
         {
             var rooms = Load();
             return rooms.TryGetValue(code, out var registration) && !registration.Deleted
-                ? (registration.AllowedUids.ToArray(), registration.PurchaseSettings)
-                : ([], null);
+                ? (registration.AllowedUids.ToArray(), registration.PurchaseEnabled == false ? null : registration.PurchaseSettings,
+                    registration.PurchaseEnabled == false)
+                : ([], null, false);
         }
     }
 
@@ -31,12 +32,14 @@ public sealed partial class ControlRoomAuth
 
     private string PurchaseHistoryRoot => Path.Combine(Path.GetDirectoryName(_path!)!, "purchase-history");
 
-    internal void SavePurchaseHistory(PurchaseHistoryEntry entry)
+    internal void SavePurchaseHistory(PurchaseHistoryEntry entry,
+        IReadOnlyList<ArtifactsGroupPurchaseMainSnapshot>? previousMains = null)
     {
         if (_path == null || !IsRoomCode(entry.RoomCode) || !Guid.TryParseExact(entry.View.BatchId, "N", out _)) return;
         var file = Path.Combine(PurchaseHistoryRoot,
             $"{RoomLogArchive.GetDate(entry.EndedAtUtc):yyyy-MM-dd}-{entry.RoomCode}-{entry.View.BatchId}.json");
-        if (!File.Exists(file)) SaveFile(file, entry);
+        if (!File.Exists(file))
+            SaveFile(file, new { entry.RoomCode, entry.View, entry.EndedAtUtc, PreviousMains = previousMains ?? [] });
     }
 
     internal IReadOnlyList<PurchaseHistoryEntry> ReadPurchaseHistory(DateOnly date)
@@ -69,10 +72,12 @@ public sealed partial class ControlRoomAuth
         {
             var rooms = Load();
             if (!rooms.TryGetValue(code, out var registration) || registration.Deleted) return null;
-            var next = binding ? settings ?? registration.PurchaseSettings ?? new PurchaseRoomSettings([]) : null;
-            if (settings is null && next == registration.PurchaseSettings) return next;
-            SaveRegistration(rooms, code, registration with { PurchaseSettings = next });
-            return next;
+            // 兼容旧登记：没有 PurchaseEnabled 字段时，已有设置即表示团购用途。
+            var next = settings ?? registration.PurchaseSettings ?? (binding ? new PurchaseRoomSettings([]) : null);
+            var wasEnabled = registration.PurchaseEnabled ?? (registration.PurchaseSettings != null);
+            if (settings is not null || wasEnabled != binding)
+                SaveRegistration(rooms, code, registration with { PurchaseSettings = next, PurchaseEnabled = binding });
+            return binding ? next : null;
         }
     }
 }

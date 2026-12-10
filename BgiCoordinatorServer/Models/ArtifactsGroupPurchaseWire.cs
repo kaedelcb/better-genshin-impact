@@ -32,7 +32,12 @@ public sealed record PurchaseEvent(string RoundId, string Kind, PurchaseReport? 
     string? Reason = null);
 
 public sealed record PurchaseInstruction(string Id, string Kind, string RoundId, PurchaseContext? Context = null,
-    string? Reason = null);
+    string? Reason = null, bool? RunCompletionAction = null);
+
+// 手工快捷指令只决定本次队列目标/选项，不修改房间绑定。
+public sealed record PurchaseManualRequest(string RoomCode, IReadOnlyList<string> MainUids,
+    bool RunWaitingTask = false, bool RunCompletionAction = false);
+public sealed record PurchaseManualReply(bool Accepted, string? Reason = null);
 
 public sealed record PurchaseRoundView(string RoundId, PurchaseSnapshot Snapshot);
 

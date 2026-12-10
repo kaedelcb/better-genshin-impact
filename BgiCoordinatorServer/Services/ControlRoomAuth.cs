@@ -24,7 +24,9 @@ public sealed partial class ControlRoomAuth
     private sealed record Registration(string? CreatorUid, string[] AllowedUids, string Salt, string PasswordHash,
         string? OwnerPublicKey = null, bool Deleted = false, Dictionary<string, string>? MemberNames = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null);
+        Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        bool? PurchaseEnabled = null);
 
     internal (string RoomCode, string Reason) Create(string password, string playerUid, IReadOnlyList<string> allowedUids,
         string ownerPublicKey = "")

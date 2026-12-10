@@ -20,7 +20,10 @@ public partial class MainViewModel
     private string? PurchaseBindingRevision() => PurchaseIdentity() is { } identity && _config is { } config
         ? identity + "\n" + OnlineHoeingBindingRevision(config.OnlineHoeingGroupNames ?? [], config.OnlineHoeingGroupTypes ?? []) : null;
     public bool IsArtifactsPurchaseRoom => _isArtifactsPurchaseRoom;
-    public string ArtifactsPurchaseSummary => _isArtifactsPurchaseRoom ? ArtifactsPurchaseBinding.Describe(_purchaseView) : "";
+    public string ArtifactsPurchaseSummary => !_isArtifactsPurchaseRoom ? ""
+        : CurrentPurchaseSettings?.HolderUids.Count != 3 ? "狗粮团购 · 请在管理房间中设置三个占位小号"
+        : ArtifactsPurchaseBinding.Describe(_purchaseView);
+    private PurchaseRoomSettings? CurrentPurchaseSettings => _config?.ActiveRoomProfile?.ArtifactsPurchaseSettings;
 
     private string? PurchaseIdentity() => _config is { ActiveRoomProfile: { } profile, ObserverMode: false } config
         && !IsStandaloneMode ? JsonSerializer.Serialize(new { profile.Id, config.ServerUrl, RoomCode, config.PlayerUid, config.ClientInstanceId }) : null;
@@ -154,7 +157,7 @@ public partial class MainViewModel
     {
         var changed = _isArtifactsPurchaseRoom != reply.IsPurchaseRoom || reply.IsPurchaseRoom;
         _isArtifactsPurchaseRoom = reply.IsPurchaseRoom;
-        _purchaseView = reply.View;
+        _purchaseView = reply.IsPurchaseRoom ? reply.View : null;
         if (_config?.ActiveRoomProfile is { } profile)
         {
             profile.ArtifactsPurchaseSettings = reply.IsPurchaseRoom ? reply.Settings : null;
@@ -163,18 +166,12 @@ public partial class MainViewModel
         }
         if (reply.IsPurchaseRoom) EnsurePurchaseTimer();
         if (!changed) return;
-        System.Windows.Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
+        InvokeOnUiThread(() =>
         {
-            foreach (var member in Members)
-            {
-                var purchaseMember = _purchaseView?.Members.FirstOrDefault(m => m.Uid == member.PlayerUid);
-                member.ArtifactsPurchaseStatus = purchaseMember == null ? ""
-                    : ArtifactsPurchaseBinding.RoleText(purchaseMember.Role) + " · " + ArtifactsPurchaseBinding.StateText(purchaseMember.State)
-                        + (string.IsNullOrEmpty(purchaseMember.Reason) ? "" : " · " + purchaseMember.Reason);
-            }
+            RefreshPurchaseMembers();
             OnPropertyChanged(nameof(IsArtifactsPurchaseRoom));
             OnPropertyChanged(nameof(ArtifactsPurchaseSummary));
-        }));
+        });
     }
 
     private async Task RefreshPurchaseMonitorRoomAsync(SignalRClient client, bool waitForCurrent = false)
@@ -198,7 +195,7 @@ public partial class MainViewModel
         // 监控端只同步房间用途、共享配置和展示状态；不能进入本机报名或任务执行分支。
         if (IsObserverMode) { await RefreshPurchaseMonitorRoomAsync(client); return; }
         if (!PurchaseClientCurrent(client) || !await _purchaseGate.WaitAsync(0)) return;
-        int autoOnline = 0;
+        int reportOnline = 0;
         try
         {
             using var maintenance = TaskCenterDriveAuthority.EnterHostMaintenance();
@@ -226,6 +223,18 @@ public partial class MainViewModel
             {
                 if (state.IsHandled(instruction.Id) || instruction.Kind == "BatchCompleted")
                     state.MarkHandled(instruction.Id);
+                else if (instruction.Kind == "ManualOnline")
+                {
+                    // 人工快捷是目标执行端的新意图（包括已撤回或已结清后补跑）。旧轮真实清理尚未结束则保留指令待取。
+                    if (RoomSwitchHasPendingRequest || Volatile.Read(ref _ordinaryStopInProgress) != 0
+                        || reply.Instructions.Any(i => i.Kind == "CompletionAction" && !state.IsHandled(i.Id))) continue;
+                    var generation = state.AcceptManualOnline(instruction, _intentLifecycle);
+                    if (generation > 0)
+                    {
+                        reportOnline = generation;
+                        AddLog("[狗粮团购] 已受理人工团购上线请求，等待本房间派工");
+                    }
+                }
                 else if (state.Revoked)
                 {
                     // 撤回先于未受理的派工；未启动的本机作业不存在占位执行占用。
@@ -244,15 +253,15 @@ public partial class MainViewModel
                 && !_intentLifecycle.IsOnlineReady
                 && !RoomSwitchHasPendingRequest && Volatile.Read(ref _ordinaryStopInProgress) == 0)
             {
-                autoOnline = _intentLifecycle.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
-                if (autoOnline > 0)
+                reportOnline = _intentLifecycle.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
+                if (reportOnline > 0)
                 {
-                    state.LastGeneration = autoOnline;
-                    state.OnlineGeneration = autoOnline;
+                    state.LastGeneration = reportOnline;
+                    state.OnlineGeneration = reportOnline;
                     state.CompletedBatchId = null;
                     if (state.Lifetime.IsCancellationRequested) state.Lifetime = new CancellationTokenSource();
                     state.Revoked = false;
-                    _intentLifecycle.NoteReportPending(autoOnline);
+                    _intentLifecycle.NoteReportPending(reportOnline);
                     SavePurchaseState(state);
                     AddLog("[狗粮团购] 本机为占位小号，已自动上线待命");
                 }
@@ -276,7 +285,8 @@ public partial class MainViewModel
         finally
         {
             _purchaseGate.Release();
-            if (autoOnline > 0) ObserveOnlineTask(ReportOnlineEventTrackedAsync(autoOnline), "团购小号自动上线");
+            if (reportOnline > 0) ObserveOnlineTask(ReportOnlineEventTrackedAsync(reportOnline,
+                GetRoomOrchestrationOnlineOrigin(reportOnline)?.IntentId), "团购本机上线");
         }
     }
 
@@ -428,6 +438,12 @@ public partial class MainViewModel
 
     private void AcceptPurchaseInstructions(ArtifactsPurchaseLocalState state, PurchaseSyncReply reply)
     {
+        // 人工再次指定待执行主号时可关闭等待任务。仅停止继续派发已撤回的等待请求，正在运行的普通任务保持运行。
+        if (state.Waiting is { } waiting && !reply.Instructions.Any(i => i.Id == waiting.Id))
+        {
+            state.Waiting = null;
+            state.WaitingLaunch = null;
+        }
         var startInReply = reply.Instructions.Any(i => i.Kind == "StartRound" && !state.IsHandled(i.Id));
         var completionInReply = reply.Instructions.Any(i => i.Kind == "CompletionAction" && !state.IsHandled(i.Id));
         foreach (var instruction in reply.Instructions)
@@ -809,7 +825,7 @@ public partial class MainViewModel
     private async Task ApplyPurchaseCompletionAsync(SignalRClient client, ArtifactsPurchaseLocalState state)
     {
         if (state.Completion is not { } instruction || state.Revoked || state.Identity != PurchaseIdentity()) return;
-        var policy = state.Policy ?? SnapshotOnlineHoeingPolicy();
+        var policy = ArtifactsPurchaseLocalState.CompletionPolicy(instruction, state.Policy ?? SnapshotOnlineHoeingPolicy());
         var epoch = state.Epoch ?? GetBoundTaskCenterClient()?.ServerEpoch;
         if (state.StopVersion is { } fence && epoch != null && GetBoundTaskCenterClient() is { } peer)
         {
@@ -852,7 +868,9 @@ public partial class MainViewModel
             { ObservePurchaseError("完成后切房接续暂未受理，将继续核对"); return; }
         }
         state.OnlineGeneration = 0;
-        state.CompletedBatchId = _purchaseView?.BatchId;
+        // 结清指令属于实际旧批次，不由当前房间视图或后来编辑的角色决定。
+        state.CompletedBatchId = string.IsNullOrEmpty(instruction.RoundId)
+            ? _purchaseView?.BatchId : instruction.RoundId.Split(':')[0];
         _intentLifecycle.RevokeArmedIntent(generation, "团购个人任务已结清");
         state.MarkHandled(instruction.Id);
         state.Completion = null;
@@ -976,11 +994,12 @@ public partial class MainViewModel
         _purchaseState = null;
         _isArtifactsPurchaseRoom = false;
         _purchaseView = null;
-        System.Windows.Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
+        InvokeOnUiThread(() =>
         {
+            RefreshPurchaseMembers();
             OnPropertyChanged(nameof(IsArtifactsPurchaseRoom));
             OnPropertyChanged(nameof(ArtifactsPurchaseSummary));
-        }));
+        });
     }
 
     private async Task SavePurchaseRoomSettingsAsync(PurchaseRoomSettings settings)

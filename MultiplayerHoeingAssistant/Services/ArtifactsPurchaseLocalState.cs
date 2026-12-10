@@ -45,6 +45,33 @@ internal sealed class ArtifactsPurchaseLocalState
     public bool TakeoverReleased { get; set; }
     public TaskConflictPolicySettings? Policy { get; set; }
 
+    // 新的人工上线指令允许解除旧撤回；仍保持现有已上线代次，不重复启动原轮次。
+    internal int AcceptManualOnline(PurchaseInstruction instruction, OnlineIntentLifecycle intents)
+    {
+        if (IsHandled(instruction.Id) || Round != null || Completion != null || Ticket != null || SendGateClosed) return 0;
+        var generation = intents.ArmedOnlineGeneration ?? intents.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
+        if (generation <= 0) return 0;
+        if (LastGeneration != generation || Revoked)
+        {
+            BulkRoute = null;
+            BulkRouteChecked = false;
+            Policy = null;
+            WaitingLaunch = null;
+            CompletionLaunch = null;
+        }
+        LastGeneration = generation;
+        OnlineGeneration = generation;
+        CompletedBatchId = null;
+        if (Lifetime.IsCancellationRequested) Lifetime = new CancellationTokenSource();
+        Revoked = false;
+        intents.NoteReportPending(generation);
+        MarkHandled(instruction.Id);
+        return generation;
+    }
+
+    internal static TaskConflictPolicySettings CompletionPolicy(PurchaseInstruction instruction, TaskConflictPolicySettings binding)
+        => instruction.RunCompletionAction == false ? new() { Policy = TaskConflictPolicy.Stop } : binding;
+
     [JsonIgnore] internal string Identity { get; set; } = "";
     [JsonIgnore] internal bool IsPurchaseRoom { get; set; }
     [JsonIgnore] internal volatile bool Revoked;

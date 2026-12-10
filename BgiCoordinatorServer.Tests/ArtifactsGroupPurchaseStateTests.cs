@@ -374,6 +374,182 @@ public class ArtifactsGroupPurchaseStateTests
         One(Event(s, r, "z", EventKind.HolderPositioned, 6, seat: 3), ActionKind.BeginCollecting);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void ManualBatchOnlyRunsSelectedMainsInRoomOrderAndIgnoresWholesaleB(int count)
+    {
+        var s = Ready();
+        var selected = MainUids.TakeLast(count).ToArray();
+        var request = s.RequestManual(selected.Reverse(), false, false, At(1), MainUids.Concat(HolderUids));
+        One(request, ActionKind.BatchStarted);
+        Assert.Equal(selected, request.Where(a => a.Kind == ActionKind.ManualOnline).Select(a => a.Uid));
+        Assert.DoesNotContain(request, a => a.Kind == ActionKind.StartRound);
+        Assert.Equal(selected, s.Snapshot().PendingQueue);
+        foreach (var uid in MainUids.Except(selected))
+            Assert.Empty(s.Register(uid, Wholesale.A, At(2)));
+        foreach (var uid in selected.Reverse())
+        {
+            var registration = s.Register(uid, Wholesale.B, At(2));
+            Assert.DoesNotContain(registration, a => a.Kind is ActionKind.StartWaitingTask or ActionKind.CompletionAction);
+        }
+        foreach (var uid in selected)
+        {
+            var round = Round(s);
+            Assert.Equal(uid, s.Snapshot().CurrentRound!.MainUid);
+            Assert.True(Main(s, uid).Manual);
+            Gather(s, round, uid, 3);
+            var release = ReleaseAll(s, round, uid, 4);
+            Assert.Empty(CompletionTargets(release));
+            var done = Event(s, round, uid, EventKind.HostSucceeded, 5);
+            Assert.Equal(uid == selected[^1] ? new[] { uid }.Concat(HolderUids).Order().ToArray() : new[] { uid }, CompletionTargets(done));
+            Assert.All(done.Where(a => a.Kind == ActionKind.CompletionAction), a => Assert.Equal(false, a.RunCompletionAction));
+        }
+        Assert.True(s.IsTerminal);
+        Assert.Equal(count, s.Snapshot().RoundsStarted);
+        Assert.All(s.Snapshot().Mains.Where(m => !selected.Contains(m.Uid)), m =>
+        {
+            Assert.False(m.Participating);
+            Assert.False(m.Registered);
+            Assert.Equal(Outcome.None, m.Outcome);
+            Assert.False(m.CompletionActionRequested);
+        });
+    }
+
+    [Fact]
+    public void ManualPriorityPreservesOccupyingMainAndExistingQueueWhileUpdatingWaitingChoiceOnce()
+    {
+        var s = Ready();
+        var a = One(s.Register("a", Wholesale.A, At(0)), ActionKind.StartRound).RoundId;
+        s.Register("d", Wholesale.A, At(1));
+        s.RequestManual(["c"], false, false, At(2));
+        Assert.Empty(s.Register("c", Wholesale.B, At(3)));
+        s.RequestManual(["b"], false, false, At(4));
+        s.Register("b", Wholesale.A, At(5));
+        var updated = s.RequestManual(["c"], true, true, At(6));
+        Assert.Equal("c", One(updated, ActionKind.StartWaitingTask).Uid);
+        Assert.DoesNotContain(s.RequestManual(["c"], true, true, At(7)), x => x.Kind == ActionKind.StartWaitingTask);
+        Assert.Empty(s.RequestManual(["a"], true, true, At(7))); // 当前占位任务不重启、不改本次自动策略。
+        Assert.Equal(a, Round(s));
+        Assert.False(Main(s, "a").Manual);
+        Assert.Equal(new[] { "c", "b", "d" }, s.Snapshot().PendingQueue);
+        Gather(s, a, "a", 8);
+        var c = One(ReleaseAll(s, a, "a", 9), ActionKind.StartRound);
+        Assert.Equal("c", c.MainUid);
+        Assert.Equal(MainPhase.Finishing, Main(s, "a").Phase);
+        Assert.Null(One(Event(s, a, "a", EventKind.HostSucceeded, 10), ActionKind.CompletionAction).RunCompletionAction);
+        Gather(s, c.RoundId, "c", 11);
+        var b = One(ReleaseAll(s, c.RoundId, "c", 12), ActionKind.StartRound);
+        Assert.Equal("b", b.MainUid);
+        Assert.Equal(true, One(Event(s, c.RoundId, "c", EventKind.HostSucceeded, 13), ActionKind.CompletionAction).RunCompletionAction);
+        Gather(s, b.RoundId, "b", 14);
+        var d = One(ReleaseAll(s, b.RoundId, "b", 15), ActionKind.StartRound);
+        Assert.Equal("d", d.MainUid);
+        Assert.Equal(false, One(Event(s, b.RoundId, "b", EventKind.HostSucceeded, 16), ActionKind.CompletionAction).RunCompletionAction);
+        Gather(s, d.RoundId, "d", 17);
+        ReleaseAll(s, d.RoundId, "d", 18);
+        var done = Event(s, d.RoundId, "d", EventKind.HostSucceeded, 19);
+        Assert.Equal(new[] { "d", "x", "y", "z" }, CompletionTargets(done));
+        Assert.All(done.Where(x => x.Kind == ActionKind.CompletionAction), x => Assert.Null(x.RunCompletionAction));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LastActualRoundDeterminesHolderCompletionEvenWhenPreviousMainFinishesLater(bool lastChoice)
+    {
+        var s = Ready();
+        s.RequestManual(["a", "b"], false, !lastChoice, At(0));
+        s.RequestManual(["b"], false, lastChoice, At(1));
+        var a = One(s.Register("a", Wholesale.A, At(2)), ActionKind.StartRound).RoundId;
+        s.Register("b", Wholesale.B, At(2));
+        Gather(s, a, "a", 3);
+        var b = One(ReleaseAll(s, a, "a", 4), ActionKind.StartRound).RoundId;
+        Gather(s, b, "b", 5);
+        ReleaseAll(s, b, "b", 6);
+        var bDone = Event(s, b, "b", EventKind.HostSucceeded, 7);
+        Assert.Equal(lastChoice, One(bDone, ActionKind.CompletionAction).RunCompletionAction);
+        Assert.False(s.IsTerminal);
+        s = ArtifactsGroupPurchaseState.Restore(s.Snapshot());
+        var aDone = Event(s, a, "a", EventKind.HostSucceeded, 8);
+        Assert.Equal(!lastChoice, aDone.Single(x => x.Kind == ActionKind.CompletionAction && x.Uid == "a").RunCompletionAction);
+        Assert.All(aDone.Where(x => x.Kind == ActionKind.CompletionAction && HolderUids.Contains(x.Uid)),
+            x => Assert.Equal(lastChoice, x.RunCompletionAction));
+        Assert.Equal(new[] { "a", "x", "y", "z" }, CompletionTargets(aDone));
+        Assert.True(s.IsTerminal);
+        Assert.Empty(s.Tick(At(9)));
+    }
+
+    [Fact]
+    public void ExplicitMakeupAllocatesNewRoundAndRetainsOldSettledResultWithoutDuplicatingWork()
+    {
+        var s = Ready();
+        s.RequestManual(["a", "b"], false, true, At(0));
+        var a = One(s.Register("a", Wholesale.A, At(1)), ActionKind.StartRound).RoundId;
+        s.Register("b", Wholesale.A, At(1));
+        Gather(s, a, "a", 2);
+        var b = One(ReleaseAll(s, a, "a", 3), ActionKind.StartRound).RoundId;
+        Event(s, a, "a", EventKind.HostSucceeded, 4);
+        var request = s.RequestManual(["a"], false, false, At(5));
+        One(request, ActionKind.ManualOnline);
+        Assert.DoesNotContain(request, x => x.Kind == ActionKind.StartRound);
+        s.RequestManual(["a"], false, false, At(6));
+        var old = Assert.Single(s.Snapshot().PreviousMains);
+        Assert.Equal(a, old.RoundId);
+        Assert.Equal(Outcome.Succeeded, old.Outcome);
+        Assert.Equal(old, Assert.Single(ArtifactsGroupPurchaseState.Restore(s.Snapshot()).Snapshot().PreviousMains));
+        Assert.Equal(new[] { "a" }, s.Snapshot().PendingQueue);
+        Assert.False(Main(s, "a").Registered);
+        s.Register("a", Wholesale.B, At(7));
+        Gather(s, b, "b", 8);
+        var makeup = One(ReleaseAll(s, b, "b", 9), ActionKind.StartRound);
+        Assert.Equal("a", makeup.MainUid);
+        Assert.NotEqual(a, makeup.RoundId);
+        Assert.Empty(Event(s, a, "a", EventKind.HostFailed, 10));
+        Assert.Equal(MainPhase.Preparing, Main(s, "a").Phase);
+        Assert.Equal(Outcome.Succeeded, Assert.Single(s.Snapshot().PreviousMains).Outcome);
+        Event(s, b, "b", EventKind.HostSucceeded, 11);
+        Gather(s, makeup.RoundId, "a", 12);
+        ReleaseAll(s, makeup.RoundId, "a", 13);
+        var done = Event(s, makeup.RoundId, "a", EventKind.HostSucceeded, 14);
+        Assert.All(done.Where(x => x.Kind == ActionKind.CompletionAction), x => Assert.Equal(false, x.RunCompletionAction));
+        Assert.True(s.IsTerminal);
+    }
+
+    [Fact]
+    public void AcceptedManualTargetsKeepOriginalWaitAndRecoveryRulesWithoutWaitingForUnselectedMains()
+    {
+        var s = Ready(new(MainOnlineWaitSeconds: 2, FinalOnlineWaitSeconds: 10));
+        s.RequestManual(["b", "d"], false, false, At(0));
+        var b = One(s.Register("b", Wholesale.B, At(1)), ActionKind.StartRound).RoundId;
+        s.Register("d", Wholesale.A, At(1));
+        s.SetAvailable("d", false, At(2));
+        Gather(s, b, "b", 3);
+        ReleaseAll(s, b, "b", 4);
+        Event(s, b, "b", EventKind.HostSucceeded, 5);
+        Assert.Equal(At(6), s.Snapshot().MainOnlineDeadline);
+        One(s.Tick(At(6)), ActionKind.Log);
+        Assert.Equal(At(16), s.Snapshot().FinalOnlineDeadline);
+        Assert.Equal("d", One(s.SetAvailable("d", true, At(7)), ActionKind.StartRound).MainUid);
+        Assert.All(s.Snapshot().Mains.Where(m => !m.Participating), m => Assert.Equal(Outcome.None, m.Outcome));
+    }
+
+    [Fact]
+    public void ManualPreparationTimeoutConcludesSelectedScopeWithRequestedReleasePolicy()
+    {
+        var s = Create(new(HolderPreparationWaitSeconds: 2));
+        s.RequestManual(["b"], true, false, At(0));
+        s.Register("b", Wholesale.B, At(1));
+        Assert.Equal(At(3), s.Snapshot().HolderPreparationDeadline);
+        var done = s.Tick(At(3));
+        Assert.Equal(new[] { "b", "x", "y", "z" }, CompletionTargets(done));
+        Assert.All(done.Where(x => x.Kind == ActionKind.CompletionAction), x => Assert.Equal(false, x.RunCompletionAction));
+        Assert.Equal(Outcome.NotExecuted, Main(s, "b").Outcome);
+        Assert.True(s.IsTerminal);
+        Assert.All(s.Snapshot().Mains.Where(m => !m.Participating), m => Assert.Equal(Outcome.None, m.Outcome));
+    }
+
     [Fact]
     public void EditedRoomWaitPreservesStartAndManualPriorityCanSelectOnlineMainImmediately()
     {

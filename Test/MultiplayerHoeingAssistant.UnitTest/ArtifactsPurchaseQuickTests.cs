@@ -1,0 +1,216 @@
+using System.Reflection;
+using System.Text.Json;
+using Mistletoe.Shared;
+using MultiplayerHoeingAssistant.Models;
+using MultiplayerHoeingAssistant.Services;
+using MultiplayerHoeingAssistant.ViewModels;
+using Xunit;
+
+namespace MultiplayerHoeingAssistant.UnitTest;
+
+[Collection("MultiRoomWpf")]
+public sealed class ArtifactsPurchaseQuickTests
+{
+    private static readonly string[] RoomUids = ["main-b", "holder-2", "main-a", "main-d", "holder-1", "main-c", "holder-3"];
+    private static readonly PurchaseRoomSettings Settings = new(["holder-1", "holder-2", "holder-3"]);
+
+    private static (MainViewModel Vm, AssistConfig Config) Fixture()
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var room = new AssistantRoomProfile { Id = "purchase", RoomCode = "ROOM-A", TeamUids = [.. RoomUids] };
+        var config = new AssistConfig
+        {
+            PlayerUid = RoomUids[0], ClientInstanceId = "executor-instance", TeamUids = [.. RoomUids],
+            RoomProfiles = [room], ActiveRoomProfileId = room.Id
+        };
+        var vm = new MainViewModel();
+        typeof(MainViewModel).GetField("_config", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, config);
+        return (vm, config);
+    }
+
+    private static void Publish(MainViewModel vm, PurchaseSyncReply reply)
+    {
+        typeof(MainViewModel).GetMethod("PublishPurchaseRoom", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, [reply]);
+        // No live server or BGI required for the UI snapshot test.
+        (typeof(MainViewModel).GetField("_purchaseTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm) as Timer)?.Dispose();
+        vm.RebuildDisplayedMembers();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void OneClickUsesOnlyCheckedOnlineMainsInConfiguredOrderAndSingleButtonIgnoresSelection(int count)
+    {
+        var (vm, _) = Fixture();
+        var mainUids = ArtifactsPurchaseBinding.MainUids(RoomUids, Settings);
+        var selected = mainUids.Take(count).ToArray();
+        foreach (var uid in RoomUids.Reverse())
+            vm.Members.Add(new() { PlayerUid = uid, Online = true, IsSelected = selected.Contains(uid) || Settings.HolderUids.Contains(uid), PlayerName = uid + "昵称" });
+        Publish(vm, new(true, Settings, null, [], []));
+        Assert.Equal(new[] { "main-b", "main-a", "main-d", "main-c" }, mainUids);
+        Assert.Equal(selected, vm.GetManualPurchaseTargets().Select(m => m.PlayerUid));
+        Assert.Equal(mainUids, vm.PurchaseMainShortcuts.Select(m => m.Uid));
+        Assert.All(vm.PurchaseMainShortcuts, m => Assert.Equal(m.Uid + "昵称", m.Name));
+        Assert.Equal("main-c", Assert.Single(vm.GetManualPurchaseTargets("main-c")).PlayerUid);
+        Assert.Empty(vm.GetManualPurchaseTargets("holder-1"));
+        vm.Members.Single(m => m.PlayerUid == "main-b").Online = false;
+        vm.RebuildDisplayedMembers();
+        Assert.False(vm.PurchaseMainShortcuts.Single(m => m.Uid == "main-b").Online);
+        Assert.Empty(vm.GetManualPurchaseTargets("main-b"));
+        Assert.DoesNotContain(vm.GetManualPurchaseTargets(), m => m.PlayerUid == "main-b");
+    }
+
+    [Fact]
+    public void PurposeAndRolesAreDisplayedWithoutADispatchedRoundAndClearOnOrdinaryBinding()
+    {
+        var (vm, config) = Fixture();
+        var main = new MemberViewModel { PlayerUid = "main-b", Online = true, PlayerName = "主号昵称" };
+        vm.Members.Add(main);
+        Publish(vm, new(true, Settings, null, [], []));
+        Assert.True(vm.IsArtifactsPurchaseRoom);
+        Assert.True(main.IsArtifactsPurchaseMember);
+        Assert.StartsWith("主号", main.ArtifactsPurchaseStatus);
+        Assert.Equal("main-c", vm.PurchaseMainShortcuts.Single(m => m.Uid == "main-c").Name); // 尚未上报昵称/完全离线
+        var holder = new MemberViewModel { PlayerUid = "holder-1" };
+        vm.Members.Add(holder); // 后到成员不能等下一次轮次才能显示团购
+        Assert.True(holder.IsArtifactsPurchaseMember);
+        Assert.StartsWith("占位小号", holder.ArtifactsPurchaseStatus);
+        var otherRoom = new MemberViewModel { PlayerUid = main.PlayerUid, IsActiveRoomMember = false };
+        vm.DisplayedMembers.Add(otherRoom);
+
+        var changedSettings = new PurchaseRoomSettings(["main-c", "holder-2", "holder-3"]);
+        Publish(vm, new(true, changedSettings, null, [], []));
+        Assert.False(otherRoom.IsArtifactsPurchaseMember);
+        Assert.Empty(otherRoom.ArtifactsPurchaseStatus);
+        Assert.StartsWith("主号", holder.ArtifactsPurchaseStatus);
+        Assert.Contains(vm.PurchaseMainShortcuts, m => m.Uid == "holder-1");
+        var oldRound = new PurchaseRoomView("old-batch", null, true, [new("main-b", "main", "completed")]);
+        Publish(vm, new(false, null, oldRound, [], []));
+        Assert.False(vm.IsArtifactsPurchaseRoom);
+        Assert.False(main.IsArtifactsPurchaseMember);
+        Assert.Empty(main.ArtifactsPurchaseStatus);
+        Assert.Empty(vm.PurchaseMainShortcuts);
+        Assert.Empty(vm.GetManualPurchaseTargets());
+        Publish(vm, new(true, changedSettings, null, [], []));
+        Assert.Equal(changedSettings, config.ActiveRoomProfile!.ArtifactsPurchaseSettings);
+        Assert.DoesNotContain("完成", main.ArtifactsPurchaseStatus);
+    }
+
+    [Fact]
+    public void NewManualOnlineCanRearmARevokedMainAndDoesNotRepeatTheSameInstruction()
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var intent = new OnlineIntentLifecycle(_ => { });
+        intent.RestoreArtifactsPurchaseIntent(20);
+        intent.RevokeArmedIntent(20, "旧轮已撤回");
+        var state = new ArtifactsPurchaseLocalState { LastGeneration = 20, OnlineGeneration = 0, Revoked = true, BulkRoute = "B", BulkRouteChecked = true };
+        state.Lifetime.Cancel();
+        var instruction = new PurchaseInstruction("manual-1", "ManualOnline", "");
+        var generation = state.AcceptManualOnline(instruction, intent);
+        Assert.True(generation > 20);
+        Assert.Equal(generation, intent.ArmedOnlineGeneration);
+        Assert.Equal(generation, state.OnlineGeneration);
+        Assert.False(state.Revoked);
+        Assert.False(state.Lifetime.IsCancellationRequested);
+        Assert.False(state.BulkRouteChecked);
+        Assert.Null(state.BulkRoute);
+        Assert.Contains(instruction.Id, state.PendingAcks());
+        Assert.Equal(0, state.AcceptManualOnline(instruction, intent));
+        // 尚未执行时再次指定，由服务端改队列选项；本端沿已武装上线意图，不新起代次。
+        Assert.Equal(generation, state.AcceptManualOnline(instruction with { Id = "manual-update" }, intent));
+        var oldCompletion = new PurchaseInstruction("complete-old", "CompletionAction", "old", RunCompletionAction: false);
+        state.Completion = oldCompletion;
+        Assert.Equal(0, state.AcceptManualOnline(instruction with { Id = "manual-next" }, intent));
+        Assert.False(state.IsHandled("manual-next"));
+        state.Completion = null;
+        intent.RevokeArmedIntent(generation, "旧轮已结束");
+        Assert.True(state.AcceptManualOnline(instruction with { Id = "manual-next" }, intent) > generation);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CompletionChoiceUsesOriginalBindingOrStopWithoutMutatingIt(bool? runCompletion)
+    {
+        var saved = new TaskConflictPolicySettings { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "group", SpecifiedTaskName = "原完成后任务" };
+        var instruction = new PurchaseInstruction("complete", "CompletionAction", "round", RunCompletionAction: runCompletion);
+        var chosen = ArtifactsPurchaseLocalState.CompletionPolicy(instruction, saved);
+        if (runCompletion == false)
+        {
+            Assert.Equal(TaskConflictPolicy.Stop, chosen.Policy);
+            Assert.Null(chosen.RoomSwitch);
+            Assert.Empty(chosen.SpecifiedTaskName);
+        }
+        else Assert.Same(saved, chosen);
+        Assert.Equal(TaskConflictPolicy.RunSpecified, saved.Policy);
+        Assert.Equal("原完成后任务", saved.SpecifiedTaskName);
+    }
+
+    [Theory]
+    [InlineData("holder-1", "old-batch")]
+    [InlineData("main-b", "old-batch:2")]
+    public async Task FinishingAnOlderBatchDoesNotMarkTheNewBatchCompleted(string uid, string roundId)
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = uid;
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        Publish(vm, new(true, Settings, new("new-batch", "main-a", false, []), [], []));
+        var identity = (string)typeof(MainViewModel).GetMethod("PurchaseIdentity", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, [])!;
+        var intent = (OnlineIntentLifecycle)typeof(MainViewModel).GetField("_intentLifecycle", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm)!;
+        intent.RestoreArtifactsPurchaseIntent(42);
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = identity, OnlineGeneration = 42, LastGeneration = 42,
+            // RunCompletionAction=false 无须执行端的原完成动作或 BGI；沿原结清退出即可。
+            Completion = new("old-completion", "CompletionAction", roundId, RunCompletionAction: false),
+            Policy = new() { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskName = "不应自动启动" }
+        };
+        var apply = typeof(MainViewModel).GetMethod("ApplyPurchaseCompletionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await (Task)apply.Invoke(vm, [new SignalRClient(), state])!;
+        Assert.Null(state.Completion);
+        Assert.Equal(0, state.OnlineGeneration);
+        Assert.Equal("old-batch", state.CompletedBatchId);
+        Assert.Null(intent.ArmedOnlineGeneration);
+        Assert.Contains("old-completion", state.PendingAcks());
+    }
+
+    [Fact]
+    public async Task ManualConfirmationPullIsDirectedAndOptionalAndUnknownTodayRouteDoesNotChangeBinding()
+    {
+        var (vm, config) = Fixture();
+        var profile = config.ActiveRoomProfile!;
+        profile.ArtifactsPurchaseGroup = "本房原团购组";
+        config.OnlineHoeingGroupNames = [profile.ArtifactsPurchaseGroup];
+        config.OnlineHoeingGroupTypes = ["group"];
+        config.OnlineHoeingCompletionPolicy = "resume";
+        profile.ArtifactsPurchaseWaitingTask = new() { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskName = "原等待任务" };
+        var original = JsonSerializer.Serialize(config);
+        var target = MemberBindingTarget.ForExecutor(config) with { ProfileId = "" };
+        var requests = new List<RemoteCommand>();
+        TaskPolicySyncService sync = null!;
+        sync = new(async request =>
+        {
+            requests.Add(request);
+            var reply = await vm.HandleTaskPolicyPullAsync(request);
+            Assert.NotNull(reply);
+            Assert.True(sync.TryComplete(request.CommandId, reply));
+            return true;
+        }, () => "controller", () => "监控端");
+        var normal = Assert.IsType<Dictionary<string, string>>(await sync.PullMemberAsync(target.Uid, target));
+        Assert.False(normal.ContainsKey(TaskPolicySyncService.PurchaseBulkRouteField));
+        Assert.False(requests[0].Params!.ContainsKey(TaskPolicySyncService.ReadPurchaseBulkRouteField));
+        var result = Assert.IsType<Dictionary<string, string>>(await sync.PullMemberAsync(target.Uid, target, readPurchaseBulkRoute: true));
+        Assert.Equal("true", requests[1].Params![TaskPolicySyncService.ReadPurchaseBulkRouteField]);
+        Assert.Equal(target.Uid, Assert.Single(requests[1].Target!));
+        Assert.False(requests[1].Params!.ContainsKey("ensureBgiReady"));
+        Assert.Equal("无法判定", ArtifactsPurchaseBinding.BulkRouteText(result[TaskPolicySyncService.PurchaseBulkRouteField]));
+        Assert.Equal("收尾额外A", ArtifactsPurchaseBinding.BulkRouteText("A"));
+        Assert.Equal("收尾额外B", ArtifactsPurchaseBinding.BulkRouteText("B"));
+        Assert.Equal(profile.ArtifactsPurchaseGroup, result["artifactsPurchaseGroup"]);
+        Assert.Equal("恢复原任务", result[TaskPolicySyncService.PurchaseCompletionDescriptionField]);
+        Assert.Equal("原等待任务", JsonSerializer.Deserialize<TaskConflictPolicySettings>(result[TaskPolicySyncService.PurchaseWaitingTaskField])!.SpecifiedTaskName);
+        Assert.Equal(original, JsonSerializer.Serialize(config));
+    }
+}

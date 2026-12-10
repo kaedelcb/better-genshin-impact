@@ -1637,14 +1637,14 @@
                                                                         <Style TargetType="Button" BasedOn="{StaticResource TextAction}">
                                                                             <Setter Property="Content" Value="🔗 锄地"/>
                                                                             <Style.Triggers>
-                                                                                <DataTrigger Binding="{Binding IsArtifactsPurchaseMember}" Value="True"><Setter Property="Content" Value="团购"/></DataTrigger>
+                                                                                <DataTrigger Binding="{Binding IsArtifactsPurchaseMember}" Value="True"><Setter Property="Content" Value="🔗 团购"/></DataTrigger>
                                                                             </Style.Triggers>
                                                                         </Style>
                                                                     </Button.Style>
                                                                     <Button.ToolTip>
                                                                         <ToolTip DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}" MaxWidth="460">
                                                                             <StackPanel>
-                                                                                <TextBlock Text="绑定联机锄地配置组（所有人可编辑）" TextWrapping="Wrap"/>
+                                                                                <TextBlock Text="{Binding OnlineBindingToolTip}" TextWrapping="Wrap"/>
                                                                                 <TextBlock Text="{Binding HoeingCompletionAction.Description, StringFormat='完成后：{0}', FallbackValue='完成后动作尚未确认', TargetNullValue='完成后动作尚未确认'}"
                                                                                            TextWrapping="Wrap" Margin="0,3,0,0"/>
                                                                             </StackPanel>
@@ -1764,6 +1764,7 @@
                                                             <DockPanel.Style>
                                                                 <Style TargetType="DockPanel">
                                                                     <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsArtifactsPurchaseMember}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                                                                         <DataTrigger Binding="{Binding HoeingStartMessage}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                                                                         <DataTrigger Binding="{Binding HoeingStartMessage}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                                                                     </Style.Triggers>
@@ -1873,6 +1874,9 @@
                                         <Grid.Style>
                                             <Style TargetType="Grid">
                                                 <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsArtifactsPurchaseRoom}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
                                                     <DataTrigger Binding="{Binding CanOperateDisplayedRoom}" Value="False">
                                                         <Setter Property="Opacity" Value="0.45"/>
                                                         <Setter Property="ToolTip" Value="正在查看其他房间，底部批量快捷指令仅作用于当前登录房间；单张成员卡片可直接远控"/>
@@ -1895,6 +1899,37 @@
                                         <Button Grid.Column="3" Content="精英" Style="{StaticResource BtnGhost}" Command="{Binding QuickEliteCommand}" Padding="8,5" Margin="4,0"/>
                                         <Button Grid.Column="4" Content="小怪" Style="{StaticResource BtnGhost}" Command="{Binding QuickMultiCommand}" Padding="8,5" Margin="4,0"/>
                                         <Button Grid.Column="5" Content="自定义" Style="{StaticResource BtnGhost}" Command="{Binding QuickCustomCommand}" Padding="8,5" Margin="4,0,0,0"/>
+                                    </Grid>
+                                    <Grid Visibility="{Binding IsArtifactsPurchaseRoom, Converter={StaticResource BoolToVis}}" IsEnabled="{Binding CanOperateDisplayedRoom}">
+                                        <Grid.Style>
+                                            <Style TargetType="Grid">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding CanOperateDisplayedRoom}" Value="False">
+                                                        <Setter Property="Opacity" Value="0.45"/>
+                                                        <Setter Property="ToolTip" Value="正在查看其他房间，底部批量快捷指令仅作用于当前登录房间"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Grid.Style>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/><ColumnDefinition Width="4*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button Content="一键团购" Style="{StaticResource BtnGhost}" Command="{Binding QuickPurchaseCommand}"
+                                                Padding="8,5" Margin="0,0,4,0" ToolTip="安排勾选且在线的主号"/>
+                                        <ItemsControl Grid.Column="1" ItemsSource="{Binding PurchaseMainShortcuts}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Style="{StaticResource BtnGhost}" Command="{Binding DataContext.QuickPurchaseCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            CommandParameter="{Binding Uid}" IsEnabled="{Binding Online}" Padding="8,5" Margin="4,0"
+                                                            ToolTip="{Binding Name}" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="{Binding Name}">
+                                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
                                     </Grid>
                                 </StackPanel>
                             </Border>

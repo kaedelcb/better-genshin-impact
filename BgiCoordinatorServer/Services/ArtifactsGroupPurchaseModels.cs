@@ -47,7 +47,8 @@ public enum ArtifactsGroupPurchaseActionKind
     StopHolder,
     CompletionAction,
     BatchCompleted,
-    Log
+    Log,
+    ManualOnline
 }
 
 /// <summary>
@@ -60,10 +61,16 @@ public sealed record ArtifactsGroupPurchaseAction(ArtifactsGroupPurchaseActionKi
     string Reason = "", ArtifactsGroupPurchaseOutcome Outcome = ArtifactsGroupPurchaseOutcome.None)
 {
     public IReadOnlyList<string> HolderUids { get; init; } = [];
+    public bool? RunCompletionAction { get; init; }
 }
 
 public sealed record ArtifactsGroupPurchaseMainSnapshot(string Uid)
 {
+    // 自动批默认全体四主参与，以兼容原在途台账；手工开批只标记明确指定的主号。
+    public bool Participating { get; init; } = true;
+    public bool Manual { get; init; }
+    public bool RunWaitingTask { get; init; }
+    public bool RunCompletionAction { get; init; }
     public bool Registered { get; init; }
     public bool Available { get; init; }
     public ArtifactsGroupPurchaseWholesale Wholesale { get; init; }
@@ -113,6 +120,9 @@ public sealed record ArtifactsGroupPurchaseSnapshot
     public string ClosingReason { get; init; } = "";
     public ArtifactsGroupPurchaseWaitSettings Waits { get; init; } = new();
     public IReadOnlyList<ArtifactsGroupPurchaseMainSnapshot> Mains { get; init; } = [];
+    // 同批已结清主号明确补跑时保留旧终态；Mains 始终是当前各主号的实际工作项。
+    public IReadOnlyList<ArtifactsGroupPurchaseMainSnapshot> PreviousMains { get; init; } = [];
+    public bool? LastRoundRunCompletionAction { get; init; }
     public IReadOnlyList<ArtifactsGroupPurchaseHolderSnapshot> Holders { get; init; } = [];
     public IReadOnlyList<string> PendingQueue { get; init; } = [];
     public ArtifactsGroupPurchaseRoundSnapshot? CurrentRound { get; init; }

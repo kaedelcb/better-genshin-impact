@@ -2073,11 +2073,13 @@ public partial class MainViewModel : INotifyPropertyChanged
         }
         var policySnapshot = SnapshotOnlineHoeingPolicy();
         var replyParams = CompletionPolicyFields.Parameters(policySnapshot);
+        var readPurchaseBulkRoute = GetRemoteParam(cmd.Params, TaskPolicySyncService.ReadPurchaseBulkRouteField) == "true";
         // 只在明确寻址到本执行端、首次读取或保存前复核时返回可选去向；不发送档案密码或本机路径。
-        if (binding != null && GetRemoteParam(cmd.Params, "catalogType") == null)
+        if ((binding != null || readPurchaseBulkRoute) && GetRemoteParam(cmd.Params, "catalogType") == null)
         {
-            replyParams[MemberBindingTarget.ChoicesField] = JsonSerializer.Serialize(RoomSwitchCompletion.Choices(_config!, binding.ProfileId));
-            if (_config!.ActiveRoomProfile is { } profile)
+            if (binding != null)
+                replyParams[MemberBindingTarget.ChoicesField] = JsonSerializer.Serialize(RoomSwitchCompletion.Choices(_config!, binding.ProfileId));
+            if (_config?.ActiveRoomProfile is { } profile)
             {
                 replyParams[TaskPolicySyncService.PurchaseWaitingTaskField] = JsonSerializer.Serialize(profile.ArtifactsPurchaseWaitingTask);
                 replyParams["artifactsPurchaseGroup"] = ArtifactsPurchaseBinding.FindGroup(_config.OnlineHoeingGroupNames,
@@ -2087,6 +2089,16 @@ public partial class MainViewModel : INotifyPropertyChanged
         if (policySnapshot.RoomSwitch != null)
             replyParams["roomSwitchDescription"] = CoordinatedCompletionAction.FromSettings(policySnapshot, _config).Description;
         replyParams["ok"] = "true"; // 配置快照读取成功；目录是否就绪仅由 catalog.Target/Error 表达。
+        if (readPurchaseBulkRoute && GetRemoteParam(cmd.Params, "catalogType") == null && _config is { ObserverMode: false } executionConfig)
+        {
+            // 只在人工团购确认窗口读取执行端的当日记录；不启动 BGI，也不使用之前团购报名中的A/B缓存。
+            var identity = MemberBindingTarget.ForExecutor(executionConfig);
+            replyParams[TaskPolicySyncService.PurchaseBulkRouteField] = await ReadTodayPurchaseBulkRouteAsync(executionConfig.PlayerUid) ?? "";
+            if (_config is not { ObserverMode: false } current || MemberBindingTarget.ForExecutor(current) != identity)
+                return TaskPolicyReply(cmd, "task_policy.data", new() { ["ok"] = "false", ["message"] = "读取期间执行端或房间已变化。" });
+            replyParams[TaskPolicySyncService.PurchaseCompletionDescriptionField] = ArtifactsPurchaseBinding.CompletionDescription(CoordinatedCompletionAction.FromSettings(policySnapshot, executionConfig));
+            return TaskPolicyReply(cmd, "task_policy.data", replyParams, binding);
+        }
         if (binding != null && GetRemoteParam(cmd.Params, "catalogType") == null
             && GetRemoteParam(cmd.Params, "memberBindingSettingsOnly") == "true")
             return TaskPolicyReply(cmd, "task_policy.data", replyParams, binding); // 打开绑定和保存前复核不必等待旧任务的 BGI 目录。
@@ -8385,13 +8397,25 @@ public class MemberViewModel : INotifyPropertyChanged
     private string _playerName = "";
     public string PlayerName { get => _playerName; set { if (_playerName != value) { _playerName = value; OnPropertyChanged(); } } }
 
+    private bool _isArtifactsPurchaseMember;
+    public bool IsArtifactsPurchaseMember
+    {
+        get => _isArtifactsPurchaseMember;
+        set
+        {
+            if (_isArtifactsPurchaseMember == value) return;
+            _isArtifactsPurchaseMember = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(OnlineBindingToolTip));
+        }
+    }
+    public string OnlineBindingToolTip => IsArtifactsPurchaseMember ? "绑定狗粮团购配置组（所有人可编辑）" : "绑定联机锄地配置组（所有人可编辑）";
     private string _artifactsPurchaseStatus = "";
     public string ArtifactsPurchaseStatus
     {
         get => _artifactsPurchaseStatus;
-        set { if (_artifactsPurchaseStatus == value) return; _artifactsPurchaseStatus = value; OnPropertyChanged(); OnPropertyChanged(nameof(IsArtifactsPurchaseMember)); }
+        set { if (_artifactsPurchaseStatus == value) return; _artifactsPurchaseStatus = value; OnPropertyChanged(); }
     }
-    public bool IsArtifactsPurchaseMember => _artifactsPurchaseStatus.Length > 0;
 
     private bool _online;
     public bool Online

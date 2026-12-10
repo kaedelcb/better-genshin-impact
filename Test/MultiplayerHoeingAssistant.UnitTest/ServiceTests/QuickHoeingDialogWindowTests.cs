@@ -79,6 +79,7 @@ public sealed class QuickHoeingDialogWindowTests
                     Assert.False(missing.CompletionOption.IsEnabled);
                     missing.Close();
                     AssertQuickCommandBindingDialogs(app);
+                    AssertQuickPurchaseDialogChoices();
                     done.TrySetResult();
                 }
                 catch (Exception error) { done.TrySetException(error); }
@@ -237,6 +238,56 @@ public sealed class QuickHoeingDialogWindowTests
             dialog.Close();
         }
         owner.Close();
+    }
+
+    private static void AssertQuickPurchaseDialogChoices()
+    {
+        QuickHoeingConfirmationMember[] members =
+        [
+            new("a", "主号甲", "团购组A", new("resume", "group", "", 0), "读取中…", "等待任务甲"),
+            new("b", "主号乙", "团购组B", new("stop", "group", "", 0), "读取中…", "无（待命）"),
+            new("c", "主号丙", "未绑定或尚未确认", null, "无法判定", "尚未上报")
+        ];
+        foreach (var (waiting, completion) in new[] { (false, false), (true, false), (false, true), (true, true) })
+        {
+            var dialog = new QuickHoeingConfirmationWindow(members, supportsCompletionChoice: true, isPurchase: true);
+            Prepare(dialog);
+            Assert.False(dialog.UseWaitingTasks);
+            Assert.False(dialog.UseCompletionActions);
+            Assert.True(dialog.WaitingOption!.IsEnabled);
+            Assert.True(dialog.CompletionOption.IsEnabled); // 未知批发标记或未上报动作不拦截手工启动
+            Exception? failure = null;
+            dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                try
+                {
+                    dialog.UpdatePurchaseMember(members[0] with { PurchaseBulkRoute = "收尾额外A" });
+                    dialog.UpdatePurchaseMember(members[1] with { PurchaseBulkRoute = "收尾额外B" });
+                    dialog.WaitingOption.IsChecked = waiting;
+                    dialog.CompletionOption.IsChecked = completion;
+                    dialog.UpdateLayout();
+                    var text = All<TextBlock>(dialog).Select(t => t.Text).ToArray();
+                    Assert.Contains("今日批发：收尾额外A", text);
+                    Assert.Contains("今日批发：收尾额外B", text);
+                    Assert.Contains("今日批发：无法判定", text);
+                    Assert.Contains("绑定团购组：团购组A", text);
+                    Assert.Contains("等待期间任务：等待任务甲", text);
+                    Assert.Contains("完成后动作：恢复原任务", text);
+                    Assert.Contains("完成后动作：团购后停止", text);
+                    Assert.True(dialog.ConfirmButton.IsVisible && dialog.ConfirmButton.ActualHeight > 0);
+                    var confirm = dialog.ConfirmButton.TransformToAncestor(dialog).Transform(new Point());
+                    Assert.True(confirm.Y + dialog.ConfirmButton.ActualHeight <= dialog.ActualHeight);
+                    dialog.ConfirmButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                catch (Exception error) { failure = error; dialog.Close(); }
+            }));
+            var result = dialog.ShowDialog();
+            if (failure != null) throw failure;
+            Assert.True(result);
+            Assert.True(dialog.Confirmed);
+            Assert.Equal(waiting, dialog.UseWaitingTasks);
+            Assert.Equal(completion, dialog.UseCompletionActions);
+        }
     }
 
     private static void Prepare(Window dialog)

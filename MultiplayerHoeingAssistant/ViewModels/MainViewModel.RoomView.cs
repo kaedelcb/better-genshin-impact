@@ -306,6 +306,7 @@ public partial class MainViewModel
             return;
         }
 
+        RefreshPurchaseMembers();
         var profiles = _config?.RoomProfiles;
         var activeProfile = ActiveRoomProfile;
         var activeId = activeProfile?.Id ?? "";

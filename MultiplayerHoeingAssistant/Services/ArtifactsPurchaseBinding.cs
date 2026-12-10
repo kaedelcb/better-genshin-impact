@@ -67,6 +67,30 @@ internal static class ArtifactsPurchaseBinding
             + (view.Members.Count == 0 ? "" : "\n" + string.Join("；", view.Members.Select(m => $"{m.Uid} {RoleText(m.Role)}：{StateText(m.State)}" + (string.IsNullOrEmpty(m.Reason) ? "" : "（" + m.Reason + "）"))));
     }
 
+    internal static string[] MainUids(IReadOnlyList<string>? roomUids, PurchaseRoomSettings? settings)
+        => settings?.HolderUids.Count == 3 && roomUids != null
+            ? roomUids.Where(uid => !settings.HolderUids.Contains(uid, StringComparer.Ordinal)).ToArray() : [];
+
+    internal static string DescribeMember(string uid, PurchaseRoomSettings? settings, PurchaseRoomView? view)
+    {
+        // 有实际轮次时使用该轮冻结的角色；未建批或本批不参与时使用当前共享角色。
+        var member = view?.Members.FirstOrDefault(m => m.Uid == uid);
+        if (member != null)
+            return RoleText(member.Role) + " · " + StateText(member.State)
+                + (string.IsNullOrEmpty(member.Reason) ? "" : " · " + member.Reason);
+        if (settings?.HolderUids.Count != 3) return "等待配置占位小号";
+        var role = settings.HolderUids.Contains(uid, StringComparer.Ordinal) ? "占位小号" : "主号";
+        return role + " · 待同步";
+    }
+
+    internal static string CompletionDescription(CoordinatedCompletionAction? action)
+        => action?.Description switch { "锄完停止" => "团购后停止", { } description => description, _ => "尚未上报" };
+
+    internal static string BulkRouteText(string? route) => route switch
+    {
+        "A" => "收尾额外A", "B" => "收尾额外B", _ => "无法判定"
+    };
+
     internal static string RoleText(string role) => role.ToLowerInvariant() switch
     {
         "holder" => "占位小号", "main" => "主号", _ => role
@@ -74,7 +98,7 @@ internal static class ArtifactsPurchaseBinding
 
     internal static string StateText(string state) => state.ToLowerInvariant() switch
     {
-        "waiting" => "等待", "preparing" => "准备", "gathering" => "集合", "collecting" => "采集",
+        "idle" => "待命", "offline" => "未上线", "waiting" => "等待", "preparing" => "准备", "gathering" => "集合", "collecting" => "采集",
         "finishing" or "independentcleanup" => "独立收尾", "positioned" => "已占位", "released" => "已释放",
         "recovering" => "恢复中", "releasing" => "正在退队", "succeeded" or "completed" => "已完成",
         "skippedwholesaleb" or "skippedb" => "无需团购（批发B）", "notexecuted" => "本批未执行",

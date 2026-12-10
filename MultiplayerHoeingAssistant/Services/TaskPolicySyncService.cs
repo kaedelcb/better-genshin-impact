@@ -14,6 +14,9 @@ public class TaskPolicySyncService
 {
     // 以 JSON 字符串携带本房间个人等待策略；字段缺失=旧端不支持，字符串 null=尚未配置。
     internal const string PurchaseWaitingTaskField = "artifactsPurchaseWaitingTask";
+    internal const string ReadPurchaseBulkRouteField = "readArtifactsPurchaseBulkRoute";
+    internal const string PurchaseBulkRouteField = "artifactsPurchaseBulkRoute";
+    internal const string PurchaseCompletionDescriptionField = "artifactsPurchaseCompletionDescription";
     /// <summary>pull 回复（task_policy.data）超时。</summary>
     private static readonly TimeSpan PullTimeout = TimeSpan.FromSeconds(8);
     /// <summary>显式目录刷新覆盖执行端共享确保门的 150 秒冷启动预算。</summary>
@@ -69,12 +72,13 @@ public class TaskPolicySyncService
 
     internal async Task<Dictionary<string, string>?> PullMemberAsync(string targetUid, MemberBindingTarget? member,
         string? catalogType = null, string? catalogName = null, string? catalogWorkflowId = null,
-        CancellationToken cancellationToken = default, bool ensureBgiReady = false)
+        CancellationToken cancellationToken = default, bool ensureBgiReady = false, bool readPurchaseBulkRoute = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (member != null && member.Uid != targetUid) return null;
         var parameters = new Dictionary<string, object>();
-        if (member?.HasIdentity == true && catalogType == null) parameters["memberBindingSettingsOnly"] = "true";
+        if ((member?.HasIdentity == true || readPurchaseBulkRoute) && catalogType == null) parameters["memberBindingSettingsOnly"] = "true";
+        if (readPurchaseBulkRoute) parameters[ReadPurchaseBulkRouteField] = "true";
         if (catalogType != null) parameters["catalogType"] = catalogType;
         if (catalogName != null) parameters["catalogName"] = catalogName;
         if (catalogWorkflowId != null) parameters["catalogWorkflowId"] = catalogWorkflowId;

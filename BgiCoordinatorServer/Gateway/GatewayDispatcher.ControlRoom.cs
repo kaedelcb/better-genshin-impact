@@ -177,6 +177,9 @@ public sealed partial class GatewayDispatcher
         _commands["control.artifactsPurchase.sync"] = (env, ctx) => Task.FromResult<object?>(
             Get<Mistletoe.Shared.PurchaseSyncRequest>(env, "request") is { } request
                 ? _ops.SyncArtifactsPurchase(ctx, request) : new Mistletoe.Shared.PurchaseSyncReply(false, null, null, [], []));
+        _commands["control.artifactsPurchase.manual"] = (env, ctx) => Task.FromResult<object?>(
+            Get<Mistletoe.Shared.PurchaseManualRequest>(env, "request") is { } manual
+                ? _ops.RequestManualArtifactsPurchase(ctx, manual) : new Mistletoe.Shared.PurchaseManualReply(false, "缺少团购手工请求"));
 
         _commands[GatewayProtocol.Names.ControlClearOnlineHistory] = async (env, ctx) =>
         {
