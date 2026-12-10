@@ -10,9 +10,9 @@
 python -B tools/mistletoe/validate_command.py --root . -- dotnet test Test/MultiplayerHoeingAssistant.UnitTest/MultiplayerHoeingAssistant.UnitTest.csproj --artifacts-path "{artifacts}" -p:DeployToBgiTools=false
 ```
 
-入口调用已有 Windows Job Object 执行器，保留命令、退出码、标准输出、标准错误和进程终态。非零退出码仍是失败，不因清理成功变成通过。验证的整个多命令流程也可在一个 `Session` 中使用 `guard.temporary_output()`，待后续检查全部完成后再退出 Session。
+入口调用已有 Windows Job Object 执行器，保留命令、退出码、标准输出、标准错误和进程终态。非零退出码仍是失败，不因清理成功变成通过。自 2026-12-10 起，该入口使用 `IsolatedSession`，已知规模可用 `--reserve-bytes <字节数>` 明确初始预约。整个独占输出的多命令流程也可在 `IsolatedSession(root, purpose, reserve_bytes=...)` 中使用 `guard.temporary_output()`，所有外部命令必须经 `process_runner.run` 登记与监管，不另起未受控子进程；待后续检查全部完成后再退出。隔离验证不同 nonce 目录可真实并行，预约、更新和结算使用短时共享账本锁；共享输出的旧 Session 仍然独占。
 
-正常终止（包括已确认进程结束的失败）后，Session 自动回收上述独占输出中的 `.dll`、`.pdb`、`.exe`；另外回收 MSBuild `*.FileListAbsolute.txt` 明确登记且位于输出 bin/obj 下的模型、编译资源和复制的图片/本机库等资源。生成清单保留并绑定 SHA256；`.deps.json` 中 runtimeTargets/native 明确列出的本机库和跨平台包也可回收。未列入这些清单的图片、模型或压缩包不自动删除。日志、JSON、TRX、源码、截图、配置、User/data 子目录和受 Git 跟踪文件保留。进程终态未知，或恢复标记缺少同一 Job 的零进程终态证明时不清理。同一验证请求和 Job 已有 active_processes=0 的清理证明时，可以回收明确登记的产物，但原异常、恢复标记和失败状态完整保留，不授权恢复执行或改成成功。文件锁阻挡的项保留待回收清单；后续 Session 在计算配额前自动重试已登记清单。异常退出但已由原锁恢复逻辑确认终态的临时输出，也会在下一 Session 补做回收。
+正常终止（包括已确认进程结束的失败）后，Session 自动回收上述独占输出中的 `.dll`、`.pdb`、`.exe`；另外回收 MSBuild `*.FileListAbsolute.txt` 明确登记且位于输出 bin/obj 下的模型、编译资源和复制的图片/本机库等资源。生成清单保留并绑定 SHA256；`.deps.json` 中 runtimeTargets/native 明确列出的本机库和跨平台包也可回收。未列入这些清单的图片、模型或压缩包不自动删除。日志、JSON、TRX、源码、截图、配置、User/data 子目录和受 Git 跟踪文件保留。进程终态未知，或恢复标记缺少同一 Job 的零进程终态证明时不清理。同一验证请求和 Job 已有 active_processes=0 的清理证明时，可以回收明确登记的产物，但原异常、恢复标记和失败状态完整保留，不授权恢复执行或改成成功。文件锁阻挡的项保留待回收清单；无其他活动预约时，后续 Session 在计算配额前自动重试已登记清单。当前隔离任务已确认终态后，仍持有自身预约，因而可以在不持共享账本锁的情况下回收独占输出；其他任务不能回收该范围。异常退出但已证明终态或未启动进程的临时输出，会在后续无活动预约时补做回收。
 
 这不是任意 bin/obj 的通用清空器。普通 `track()`、产品运行目录、源码快照和收据绑定输出不自动降级为临时目录。已有脚本要使用 `temporary_output()` 或上述入口才有收尾回收；无法安全分类的旧资料不会仅因过期被删除。
 
@@ -34,7 +34,7 @@ python -B tools/mistletoe/storage_limits.py --root . --reclaim-pending
 - 普通隔离构建/测试继续使用 `validate_command.py`，默认复用 NuGet 自己的现有依赖缓存，不为每次验证复制整份包库。MSBuild 生成清单明确登记的 obj 中间文件（如 `.g.cs`、`.baml`、`.cache`）也纳入回收；未登记源码、日志、JSON、TRX、User/data 保留。
 - 已登记的 `prepared-local-feed-verification` 独占离线 NuGet 缓存，在结束或下一次 Session 预约前核每个 restore Job 的零进程终态和明确的本地包源。仅当缓存归档与原包源的独立归档字节一致时，逐文件核归档成员内容并回收相同副本；原包源、修改过的文件、元数据及保护路径保留。没有匹配源或终态证据时不删除，不将该规则泛化到其他 `packages` 或共享 NuGet 目录。
 - 回收记录和原失败状态保留，下一次预约前持共享锁处理已批准的回收计划，再按现存文件计量。回收结果在预约失败时也持久化。不以历史预约总量作为占用。
-- `python -B tools/mistletoe/storage_limits.py --root . --status` 只读报告实际受管字节、额度、磁盘余量和写者/恢复标记；活跃写者存在时是瞬时读数，不代表可独占容量。`--reclaim-pending` 在共享锁内补做已知终态产物与上述离线缓存的回收并报告净减少量。活跃写者不能抢锁，待其正常结束再处理；恢复状态未知不执行删除。真正的额度异常会报告实际占用、请求量、上限和剩余量。
+- `python -B tools/mistletoe/storage_limits.py --root . --status` 只读报告实际终态保留字节、活动/未知预约额度与身份、扣除预约的剩余额度、磁盘余量和短时写者/恢复标记；活跃写者存在时是瞬时读数，不代表可独占容量。`--reclaim-pending` 在无活动预约的共享锁内补做已知终态产物与上述离线缓存的回收并报告净减少量。不得抢现有长锁或回收活动/未知范围。真正的额度异常会报告保留量、活动预约、请求量和上限。
 - 发布源码快照可能包括未提交修改，现有发布脚本只在其输入仍可验证时删除；历史快照不能仅凭已完成或存在 Git 提交就整目录回收。对已登记的 `local-release-package`，要求每个 Job 的零进程终态、明确的构建源码提交及其 Git 文件列表；只回收快照内具体 bin/obj 目录由 MSBuild 清单明确证明的生成文件，并排除原提交及当前索引中的文件、保护路径、未登记文件和收据绑定输出。保留原始源码、日志、最终发布包及其他证据。
 
 2026-11-01 补齐：不再遗漏 MSBuild 生成清单中的资源副本和旧测试配置输出。只读硬链接删除标志参考 [Microsoft 文件处置说明](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex)，本机测试确认保留链接的内容及属性不变。

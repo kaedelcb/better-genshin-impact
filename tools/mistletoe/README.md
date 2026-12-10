@@ -18,7 +18,7 @@
 
 生成材料经现有 storage_limits.Session，根策略以 `_workflow/storage-policy.json` 为准。普通 Session 默认预约 4 MiB（不超过根单次上限），已知规模用 `Session(root, purpose, reserve_bytes=2*1024**2)` 明确预约。`operation_bytes` 是上限，不能提高上限或新建预算域绕限制；旧的进入前降低该字段的写法继续兼容。可选完整快照/执行捕获入口显式保留原额度，嵌套调用沿用外层额度；普通备份不触发完整协议。复用已有产物，不复制整树。
 
-同 Git common-dir 共享账本与锁；不按 PID/时间抢锁，未知进程或残锁先核真实身份/终态。保护 User、第三方 JS、失败、已引用证据和唯一成果。共享锁及 Job 监测不是 OS 硬配额；任意外部写入仍有能力边界。
+同 Git common-dir 共享账本、累计预约及锁。隔离构建/测试用 `validate_command.py` 的 `{artifacts}` 或 `IsolatedSession` 的 `temporary_output()`，单独预约并在子进程执行期间释放账本锁；已知规模用 `--reserve-bytes` 或 `reserve_bytes`。仅共享路径的旧 Session 维持独占；并行工作树使用同版工具，不抢现有长锁或删除活动/未知预约范围。保护 User、第三方 JS、失败、已引用证据和唯一成果。共享锁及 Job 监测不是 OS 硬配额；任意外部写入仍有能力边界。
 
 Serena 未纳管缓存入口保持原限制，普通文件/rg是适用替代。[存储限制](../../Docs/design/mistletoe-storage-limits.md)用于确实生成材料时的协议说明，不是每次读文档的前置任务。
 

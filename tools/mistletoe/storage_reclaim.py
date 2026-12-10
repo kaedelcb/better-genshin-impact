@@ -151,12 +151,39 @@ def generated_resources(output, files):
     return result
 
 
-def prepare(root, control, paths, reason, *, release=None):
+def protect_active(control, paths, *, owner=None):
+    """A live/uncertain isolated reservation protects its entire nonce directory."""
+    from review_support import load
+    import storage_limits as storage
+    ledger=control/'ledger.json'
+    if owner:
+        guard=storage.ACTIVE.get()
+        require(isinstance(guard,storage.IsolatedSession) and guard.id==owner and not guard.process_unknown
+                and not unresolved_recovery(guard.entry)
+                and all(str(p) in guard.entry.get('temporary_outputs',[]) for p in paths),
+                'isolated cleanup needs current owner and terminal proof')
+    if not ledger.exists(): return
+    from contextlib import nullcontext
+    # Owner cleanup runs outside the short lock; all maintenance callers already
+    # hold it. Snapshot active leases before hashing / removing owned files.
+    with (storage.ledger_lock(control,transaction=True) if owner else nullcontext()):
+        for entry in storage.active_entries(load(ledger)):
+            if not entry.get('isolated'): continue  # Legacy cleanup holds the exclusive lock.
+            namespace=Path(entry['namespace'])
+            for path in paths:
+                path=Path(path)
+                if path.is_relative_to(namespace) or namespace.is_relative_to(path):
+                    require(owner==entry['id'] and entry['state']=='reserved' and entry['owner_pid']==os.getpid()
+                            and path.is_relative_to(namespace), 'cleanup overlaps active or uncertain isolated validation')
+
+
+def prepare(root, control, paths, reason, *, release=None, owner=None):
     """Freeze exact generated binary identities before removing anything. No directory deletion."""
     import storage_limits as storage
     require(bool(reason.strip()), 'cleanup reason required')
     snapshot, snapshot_index = release[1:] if release else (None, set())
     outputs = [output_path(root, p, release_snapshot=snapshot) for p in paths]
+    protect_active(control,outputs,owner=owner)
     indexed = tracked(root)
     records = {}
     output_files = {output: list(storage.files_under(output)) for output in outputs}
@@ -370,7 +397,7 @@ def prepare_nuget_cache(root, control, entry):
     return value
 
 
-def apply(control, value):
+def apply(control, value, *, owner=None):
     import storage_limits as storage
     root = Path(value['root'])
     require(storage.control_dir(root) == control, 'cleanup domain mismatch')
@@ -386,6 +413,7 @@ def apply(control, value):
             return value
         snapshot,snapshot_index=verified
     outputs = [output_path(root, p, release_snapshot=snapshot) for p in value['outputs']]
+    protect_active(control,outputs,owner=owner)
     checked_manifests = {}
     cache_feed = None
     if value.get('kind') == 'nuget-cache':

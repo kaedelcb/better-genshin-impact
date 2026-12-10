@@ -203,15 +203,27 @@ def git_identity(root, scopes):
     return result
 
 @contextmanager
-def lock(directory):
+def lock(directory, *, transaction=False):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     p = directory / 'writer.lock'
     require(not (directory / 'recovery-required.json').exists(), 'process recovery required before writes')
     lock_value={'pid': os.getpid(), 'nonce': uuid.uuid4().hex,
                 'recovery': 'Do not remove until process creation identity and descendants are checked; retain evidence.'}
+    if transaction:
+        lock_value['transaction']=True
+
+    def acquire():
+        if transaction:
+            # A ledger transaction can run inside ACTIVE. Do not recursively
+            # register its own control file as a user artifact.
+            with p.open('xb') as stream:
+                stream.write(encode(lock_value)); stream.flush(); os.fsync(stream.fileno())
+        else:
+            publish(p, lock_value)
+
     try:
-        publish(p, lock_value)
+        acquire()
     except FileExistsError:
         # A crashed writer used to leave every later session blocked forever.
         # Recover only when the recorded owner is definitely gone and there is no
@@ -222,10 +234,10 @@ def lock(directory):
             if owner_alive or (directory/'inflight.json').exists() or (directory/'recovery-required.json').exists():
                 raise Blocked('batch locked; active or uncertain writer remains')
             ledger_path=directory/'ledger.json'
-            if ledger_path.exists():
+            if ledger_path.exists() and not stale.get('transaction'):
                 ledger=load(ledger_path); changed=False
                 for entry in ledger.get('entries',[]):
-                    if entry.get('state')=='reserved':
+                    if entry.get('state')=='reserved' and not entry.get('isolated'):
                         entry['state']='failed'
                         entry['failure']='stale writer lock recovered: owner process absent and no inflight/recovery marker'
                         entry['stale_owner_pid']=stale_pid
@@ -237,9 +249,9 @@ def lock(directory):
                     os.replace(tmp,ledger_path)
             archived=directory/('writer.lock.stale.'+str(stale_pid)+'.'+str(stale.get('nonce','unknown'))+'.json')
             os.replace(p,archived)
-            publish(p,lock_value)
+            acquire()
         except FileNotFoundError:
-            publish(p,lock_value)
+            acquire()
         except Blocked:
             raise
         except Exception as ex:

@@ -345,6 +345,75 @@ class ReclamationTests(unittest.TestCase):
             self.assertEqual(load(records/'result.json')['exit_code'],code)
             self.assertIn('real runner',(records/'validation-stdout.log').read_text())
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows Job Object entry')
+    def test_parallel_worktree_validations_hold_independent_quota_and_cleanup(self):
+        import time
+        import validate_command
+        self.root.joinpath('fixture').write_text('fixture')
+        subprocess.run(['git','-C',str(self.root),'add','fixture'],check=True)
+        subprocess.run(['git','-C',str(self.root),'-c','user.name=fixture','-c','user.email=fixture@example.invalid',
+                        'commit','-qm','fixture'],check=True)
+        with tempfile.TemporaryDirectory() as sibling:
+            other=Path(sibling)/'worktree'
+            subprocess.run(['git','-C',str(self.root),'worktree','add','--detach',str(other)],check=True,capture_output=True)
+            (self.root/'_workflow/storage-policy.json').write_bytes(encode(
+                dict(operation_bytes=65536,retained_bytes=2*65536,min_free_bytes=1)))
+            script=str(Path(validate_command.__file__).resolve())
+            child="""from pathlib import Path
+import sys,time
+p=Path(sys.argv[1]); (p/'test.dll').write_bytes(b'generated'); (p/'ready.log').write_text('ready')
+for i in range(400):
+    if (p/'release.log').exists(): break
+    time.sleep(.05)
+else: sys.exit(9)
+"""
+            procs=[]
+            def start(root):
+                proc=subprocess.Popen([sys.executable,'-B',script,'--root',str(root),'--timeout','25',
+                    '--reserve-bytes','65536','--',sys.executable,'-c',child,'{artifacts}'],
+                    stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                procs.append(proc); return proc
+            def ready(root,proc):
+                deadline=time.monotonic()+10
+                while time.monotonic()<deadline:
+                    paths=list((root/'Build/validation-runs').glob('*/artifacts/ready.log'))
+                    if paths: return paths[0].parent
+                    if proc.poll() is not None: self.fail(str(proc.communicate()))
+                    time.sleep(.05)
+                self.fail('validation never reached its child barrier')
+            def finish(proc):
+                stdout,stderr=proc.communicate(timeout=15)
+                self.assertEqual(proc.returncode,0,(stdout,stderr))
+            try:
+                a=start(self.root); out_a=ready(self.root,a)
+                b=start(other); out_b=ready(other,b)
+                self.assertIsNone(a.poll()); self.assertIsNone(b.poll())
+                control=s.control_dir(self.root)
+                with s.ledger_lock(control,transaction=True):
+                    entries=s.active_entries(s.read_ledger(control))
+                    self.assertEqual(len(entries),2)
+                    self.assertEqual(sum(e['reserved_bytes'] for e in entries),2*65536)
+                    with self.assertRaisesRegex(Blocked,'overlaps active'):
+                        reclaim.prepare(self.root,control,[out_a],'must not delete live output')
+                with self.assertRaisesRegex(Blocked,r'retained\+reserved'):
+                    with s.IsolatedSession(self.root,reserve_bytes=1): pass
+                (out_a/'release.log').write_text('continue'); finish(a)
+                self.assertFalse((out_a/'test.dll').exists())
+                self.assertTrue((out_b/'test.dll').exists()); self.assertIsNone(b.poll())
+                (out_b/'release.log').write_text('continue'); finish(b)
+                self.assertFalse((out_b/'test.dll').exists())
+                entries=load(control/'ledger.json')['entries']
+                self.assertEqual([e['state'] for e in entries],['retained','retained'])
+                self.assertTrue(all(e.get('reclamation_id') for e in entries))
+            finally:
+                # Release only this fixture's children, even after an assertion.
+                for root in (self.root,other):
+                    for marker in (root/'Build/validation-runs').glob('*/artifacts/ready.log'):
+                        marker.with_name('release.log').write_text('continue')
+                for proc in procs:
+                    if proc.poll() is None: proc.communicate(timeout=30)
+                subprocess.run(['git','-C',str(self.root),'worktree','remove','--force',str(other)],check=True,capture_output=True)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows terminated job proof')
     def test_actual_timeout_reclaims_payload_and_keeps_failure_markers(self):
         import validate_command

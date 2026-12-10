@@ -228,6 +228,66 @@ class ReservationSizingTests(unittest.TestCase):
         self.assertTrue((self.root/'keep').exists())
         self.assertTrue(list(control.glob('writer.lock.stale.999999.dead.json')))
 
+    def test_isolated_growth_and_disk_budget_include_other_reservations(self):
+        import threading
+        self.set_policy(4096,6144)
+        started=threading.Event(); release=threading.Event(); errors=[]
+        def peer():
+            try:
+                with s.IsolatedSession(self.root,reserve_bytes=4096):
+                    started.set(); release.wait(10)
+            except BaseException as ex: errors.append(ex); started.set()
+        thread=threading.Thread(target=peer); thread.start()
+        try:
+            self.assertTrue(started.wait(5)); self.assertFalse(errors)
+            with patch.object(s.shutil,'disk_usage',return_value=type('Usage',(),{'free':6144})()):
+                with self.assertRaisesRegex(Blocked,'free-space'):
+                    with s.IsolatedSession(self.root,reserve_bytes=2048): pass
+            with s.IsolatedSession(self.root,reserve_bytes=2048) as guard:
+                out=guard.temporary_output()
+                guard.write(out/'within.log',b'x'*2048)
+                with self.assertRaisesRegex(Blocked,r'retained\+reserved'):
+                    guard.write(out/'excess.log',b'x')
+                self.assertFalse((out/'excess.log').exists())
+                self.assertEqual(guard.limit,2048)
+        finally:
+            release.set(); thread.join(10)
+        self.assertFalse(thread.is_alive()); self.assertFalse(errors)
+
+    def test_crashed_isolated_owner_preserves_uncertain_job_and_settles_no_start(self):
+        repo=self.root/'repo'; repo.mkdir()
+        subprocess.run(['git','init','-q',str(repo)],check=True)
+        policy=repo/'_workflow/storage-policy.json'; policy.parent.mkdir()
+        policy.write_bytes(encode(dict(operation_bytes=65536,retained_bytes=131072,min_free_bytes=1)))
+        script="""import sys,os
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import storage_limits as s
+from review_support import encode
+with s.IsolatedSession(sys.argv[2],reserve_bytes=32768) as guard:
+    out=guard.temporary_output(); guard.write(out/'file.dll',b'generated')
+    if sys.argv[3]=='unknown':
+        recovery=out.parent/'records/recovery'
+        guard.entry['recovery_directories']=[str(recovery)]; guard.save()
+        guard.write(recovery/'inflight.json',encode({'job':'unknown','request':'missing'}))
+    os._exit(0)
+"""
+        args=[sys.executable,'-B','-c',script,str(Path(s.__file__).parent),str(repo)]
+        control=s.control_dir(repo)
+        subprocess.run([*args,'no-start'],check=True)
+        first=load(control/'ledger.json')['entries'][0]
+        self.assertEqual(first['state'],'reserved')
+        with s.IsolatedSession(repo,reserve_bytes=1): pass
+        first=load(control/'ledger.json')['entries'][0]
+        self.assertEqual(first['state'],'failed')
+        self.assertFalse((Path(first['temporary_outputs'][0])/'file.dll').exists())
+        subprocess.run([*args,'unknown'],check=True)
+        with self.assertRaisesRegex(Blocked,'process recovery required'):
+            with s.IsolatedSession(repo,reserve_bytes=1): pass
+        last=load(control/'ledger.json')['entries'][-1]
+        self.assertEqual(last['state'],'unknown')
+        self.assertTrue((Path(last['temporary_outputs'][0])/'file.dll').exists())
+
     def test_invalid_request_has_no_reservation_side_effects(self):
         control=s.control_dir(self.root)
         for value in [True,False,0,-1,1.5,'2',4097]:

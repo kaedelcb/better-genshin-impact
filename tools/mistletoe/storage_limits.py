@@ -11,8 +11,9 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import time
 import uuid
-from review_support import Blocked, encode, load, lock, require, sha
+from review_support import Blocked, encode, load, lock, require, sha, _process_alive
 
 GIB = 1024 ** 3
 DEFAULT_RESERVATION_BYTES = 4 * 1024 ** 2
@@ -74,6 +75,44 @@ def policy(root):
     require(value['retained_bytes']>=value['operation_bytes'], 'storage total smaller than operation')
     return value
 
+@contextmanager
+def ledger_lock(control, *, transaction=False):
+    """Serialize ledger replacement and stale-lock recovery, never the isolated child."""
+    control=regular_tree(control)
+    control.mkdir(parents=True, exist_ok=True)
+    gate=regular_tree(control/'ledger.lock')
+    with gate.open('a+b') as stream:
+        if os.name=='nt':
+            import msvcrt
+            def acquire():
+                stream.seek(0); msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            def release():
+                stream.seek(0); msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            def acquire(): fcntl.flock(stream, fcntl.LOCK_EX|fcntl.LOCK_NB)
+            def release(): fcntl.flock(stream, fcntl.LOCK_UN)
+        deadline=time.monotonic()+(30 if transaction else 0)
+        while True:
+            try:
+                acquire(); break
+            except OSError:
+                require(time.monotonic()<deadline, 'storage ledger locked; active transaction or exclusive writer remains')
+                time.sleep(.05)
+        try:
+            with lock(control,transaction=transaction): yield
+        finally:
+            release()
+
+
+def reservation_marker(entry):
+    return {k:entry[k] for k in ('id','purpose','reserved_bytes')}
+
+
+def active_entries(ledger):
+    return [e for e in ledger['entries'] if e.get('state') in {'reserved','unknown'}]
+
+
 def validate_ledger(control,ledger):
     require(ledger.get('version')==1 and ledger.get('domain')==str(control)
             and isinstance(ledger.get('entries'),list),'storage ledger damaged')
@@ -87,10 +126,63 @@ def validate_ledger(control,ledger):
         markers[p.stem]=marker
     require(set(markers)==set(ids),'storage ledger reservation history missing or reset')
     for e in entries:
-        require(markers[e['id']]=={'id':e['id'],'purpose':e['purpose'],'reserved_bytes':e['reserved_bytes']},
-                'storage reservation ownership drift')
-        require(e.get('state') in {'retained','failed','cleaned'} and isinstance(e.get('roots'),list),
-                'unresolved storage reservation')
+        require(markers[e['id']]==reservation_marker(e), 'storage reservation ownership drift')
+        states={'retained','failed','cleaned'}
+        if e.get('isolated') is True:
+            states.update({'reserved','unknown'})
+            namespace=regular_tree(e['namespace'])
+            require(namespace.name==e['id'] and namespace.parent.name=='validation-runs'
+                    and namespace.parent.parent.name=='Build' and e['roots']==[str(namespace)]
+                    and type(e['owner_pid']) is int and e['owner_pid']>0,
+                    'isolated reservation ownership drift')
+        require(e.get('state') in states and isinstance(e.get('roots'),list), 'unresolved storage reservation')
+
+
+def recover_isolated(ledger):
+    """Only a dead owner and terminal/no-start evidence can settle its reservation."""
+    import storage_reclaim
+    for entry in active_entries(ledger):
+        if entry.get('isolated') and not _process_alive(entry['owner_pid']):
+            markers=any((Path(d)/name).exists() for d in entry.get('recovery_directories',[])
+                        for name in ('inflight.json','recovery-required.json'))
+            uncertain=storage_reclaim.unresolved_recovery(entry) or (entry['state']=='unknown' and not markers)
+            entry['state']='unknown' if uncertain else 'failed'
+            entry['failure']='isolated validation owner exited without settlement'
+            if not uncertain: entry['actual_retained_bytes']=size(entry['roots'])
+
+
+def read_ledger(control):
+    ledger=control/'ledger.json'
+    if ledger.exists():
+        value=load(ledger)
+    else:
+        require(not (control/'initialized.json').exists(), 'missing initialized storage ledger')
+        value=dict(version=1,domain=str(control),entries=[])
+    validate_ledger(control,value)
+    return value
+
+
+def save_ledger(control,ledger):
+    p=regular_tree(control/'ledger.json'); tmp=regular_tree(control/(uuid.uuid4().hex+'.tmp'))
+    with tmp.open('xb') as f: f.write(encode(ledger)); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp,p)
+
+
+def write_reservation(control,entry,*,replace=False):
+    marker=regular_tree(control/'reservations'/(entry['id']+'.json'))
+    marker.parent.mkdir(parents=True,exist_ok=True)
+    tmp=regular_tree(control/(entry['id']+'.reservation.tmp')) if replace else marker
+    with tmp.open('xb') as f:
+        f.write(encode(reservation_marker(entry))); f.flush(); os.fsync(f.fileno())
+    if replace: os.replace(tmp,marker)
+
+
+def recover_terminal(root,control,ledger):
+    import storage_reclaim
+    storage_reclaim.recover_outputs(root,control,ledger)
+    storage_reclaim.pending(root,control)
+    storage_reclaim.recover_nuget_caches(root,control,ledger)
+    storage_reclaim.recover_release_builds(root,control,ledger)
 
 class Session:
     def __init__(self, root, purpose, *, reserve_bytes=None):
@@ -114,21 +206,15 @@ class Session:
         require(type(requested) is int and 0<requested<=ceiling,
                 'storage reservation must be positive integer bytes within operation ceiling')
         self.limit=requested
-        self.lock=lock(self.control); self.lock.__enter__()
+        self.lock=ledger_lock(self.control); self.lock.__enter__()
         try:
-            ledger=self.control/'ledger.json'
-            if ledger.exists():
-                self.ledger=load(ledger)
-            else:
-                require(not (self.control/'initialized.json').exists(), 'missing initialized storage ledger')
-                self.ledger=dict(version=1,domain=str(self.control),entries=[])
-            validate_ledger(self.control,self.ledger)
-            import storage_reclaim
+            self.ledger=read_ledger(self.control)
             before=encode(self.ledger)
-            storage_reclaim.recover_outputs(self.root, self.control, self.ledger)
-            storage_reclaim.pending(self.root, self.control)
-            storage_reclaim.recover_nuget_caches(self.root, self.control, self.ledger)
-            storage_reclaim.recover_release_builds(self.root, self.control, self.ledger)
+            recover_isolated(self.ledger)
+            if encode(self.ledger)!=before: self.save()
+            require(not active_entries(self.ledger), 'storage domain locked; isolated validation active or uncertain')
+            before=encode(self.ledger)
+            recover_terminal(self.root,self.control,self.ledger)
             # Reclamation is useful even when the next requested operation still
             # cannot fit. Persist its evidence before the budget decision.
             if encode(self.ledger)!=before:
@@ -319,6 +405,156 @@ class Session:
             finally:
                 ACTIVE.reset(self.token); self.lock.__exit__(kind,error,tb)
 
+class IsolatedSession(Session):
+    """Concurrent validation: only the fresh nonce directory is writable.
+
+    The ledger lock protects admission, reservation changes and settlement. The
+    live reservation protects the entire namespace during child execution and
+    the owner's cleanup; unrelated legacy operations remain exclusive.
+    """
+    def __init__(self,root,purpose='isolated-validation',*,reserve_bytes=None):
+        super().__init__(root,purpose,reserve_bytes=reserve_bytes)
+        self.namespace=regular_tree(self.root/'Build'/'validation-runs'/self.id)
+        self.roots=[str(self.namespace)]
+
+    def _budget(self,ledger,required):
+        others=[e for e in ledger['entries'] if e['id']!=self.id]
+        retained=size([p for e in others if e['state'] not in {'reserved','unknown'} for p in e['roots']])
+        reserved=sum(e['reserved_bytes'] for e in active_entries({'entries':others}))
+        require(retained+reserved+required<=self.policy['retained_bytes'],
+                'storage retained+reserved budget exceeded: '
+                f'retained={retained} bytes, active_reserved={reserved} bytes, requested={required} bytes, '
+                f'limit={self.policy["retained_bytes"]} bytes')
+        return self.policy['retained_bytes']-retained-reserved
+
+    def _disk(self,ledger,required,measured):
+        # Charge other writers' complete reservations conservatively: their
+        # outputs may be shrinking/regrowing between independent samples.
+        reserved=sum(e['reserved_bytes'] for e in active_entries(ledger) if e['id']!=self.id)
+        require(shutil.disk_usage(self.root).free>=self.policy['min_free_bytes']+
+                reserved+max(0,required-measured), 'storage free-space reserve insufficient')
+
+    def __enter__(self):
+        require(ACTIVE.get() is None,'storage domain locked; nested entry must use operation wrapper')
+        ceiling=self.policy['operation_bytes']
+        require(type(ceiling) is int and 0<ceiling<=self._operation_ceiling,'invalid storage operation ceiling')
+        requested=self.reserve_bytes
+        if requested is None:
+            requested=ceiling if ceiling!=self._operation_ceiling else min(DEFAULT_RESERVATION_BYTES,ceiling)
+        require(type(requested) is int and 0<requested<=ceiling,
+                'storage reservation must be positive integer bytes within operation ceiling')
+        self.limit=requested
+        with ledger_lock(self.control,transaction=True):
+            ledger=read_ledger(self.control)
+            before=encode(ledger)
+            recover_isolated(ledger)
+            if encode(ledger)!=before: save_ledger(self.control,ledger)
+            if not active_entries(ledger):
+                before=encode(ledger)
+                recover_terminal(self.root,self.control,ledger)
+                if encode(ledger)!=before: save_ledger(self.control,ledger)
+            require(not any(e['state']=='unknown' for e in active_entries(ledger)),
+                    'storage isolated process recovery required before writes')
+            require(len(ledger['entries'])<4096,'storage ledger entry limit reached; audited maintenance required')
+            require(not self.namespace.exists(), 'isolated validation namespace already exists')
+            require(not any(self.namespace.is_relative_to(Path(p)) or Path(p).is_relative_to(self.namespace)
+                            for e in ledger['entries'] for p in e['roots']), 'isolated validation namespace overlaps tracked output')
+            self._budget(ledger,requested)
+            self._disk(ledger,requested,0)
+            self.entry=dict(id=self.id,purpose=self.purpose,state='reserved',reserved_bytes=requested,
+                            roots=self.roots[:],cleanup_eligible=False,isolated=True,
+                            owner_pid=os.getpid(),namespace=str(self.namespace))
+            write_reservation(self.control,self.entry)
+            ledger['entries'].append(self.entry); save_ledger(self.control,ledger)
+            init=self.control/'initialized.json'
+            if not init.exists(): init.write_bytes(encode({'version':1,'domain':str(self.control)}))
+        self.token=ACTIVE.set(self)
+        return self
+
+    def _own_entry(self,ledger):
+        entry=next((e for e in ledger['entries'] if e['id']==self.id),None)
+        require(entry is not None and entry['state']=='reserved' and entry.get('isolated') is True
+                and entry['owner_pid']==os.getpid() and entry['namespace']==str(self.namespace),
+                'isolated reservation ownership lost')
+        require(load(self.control/'reservations'/(self.id+'.json'))==reservation_marker(entry),
+                'storage reservation ownership drift')
+        return entry
+
+    def _replace_entry(self,ledger):
+        previous=self._own_entry(ledger)
+        ledger['entries'][ledger['entries'].index(previous)]=self.entry.copy()
+
+    def save(self):
+        with ledger_lock(self.control,transaction=True):
+            ledger=load(self.control/'ledger.json')
+            self._replace_entry(ledger); save_ledger(self.control,ledger)
+
+    def track(self,p):
+        p=regular_tree(p)
+        require(p.is_relative_to(self.namespace),'isolated validation output must remain in its own namespace')
+
+    def scratch(self):
+        raise Blocked('isolated validation cannot use shared scratch')
+
+    def check(self,additional=0,measure=False,location=None):
+        require(type(additional) is int and additional>=0,'invalid storage reservation bytes')
+        if location is not None: self.track(location)
+        measured=size(self.roots)
+        if measure: self.written=max(self.written,measured)
+        used=max(self.written,measured); required=used+additional
+        require(required<=self.policy['operation_bytes'],'storage operation budget exceeded')
+        if required>self.limit:
+            with ledger_lock(self.control,transaction=True):
+                ledger=read_ledger(self.control)
+                previous=self._own_entry(ledger)
+                available=self._budget(ledger,required)
+                # Grow in bounded steps to avoid rescanning all retained paths
+                # for every small build write. Never exceed available budget.
+                limit=max(required,min(self.limit*2,self.policy['operation_bytes'],available))
+                try: self._disk(ledger,limit,measured)
+                except Blocked:
+                    self._disk(ledger,required,measured); limit=required
+                self.limit=limit; self.entry['reserved_bytes']=limit
+                write_reservation(self.control,self.entry,replace=True)
+                ledger['entries'][ledger['entries'].index(previous)]=self.entry.copy()
+                save_ledger(self.control,ledger)
+        else:
+            # Read the latest reservations under a short lock (also avoids
+            # holding a Windows file handle across another writer's replace).
+            with ledger_lock(self.control,transaction=True):
+                ledger=load(self.control/'ledger.json')
+                self._own_entry(ledger)
+                self._disk(ledger,self.limit,measured)
+        return used
+
+    def __exit__(self,kind,error,tb):
+        import storage_reclaim
+        try:
+            failure=None
+            if kind is None:
+                try: self.check(measure=True)
+                except BaseException as ex: failure=ex
+            terminal=not self.process_unknown and not storage_reclaim.unresolved_recovery(self.entry)
+            self.entry['state']=('failed' if kind or failure else 'retained') if terminal else 'unknown'
+            if failure: self.entry['failure']=str(failure)
+            self.entry['actual_retained_bytes']=size(self.roots)
+            # Keep the reservation live until cleanup finishes; no expensive
+            # hashing or binary unlinks under the global ledger lock.
+            if terminal and self.entry.get('temporary_outputs'):
+                try:
+                    plan=storage_reclaim.prepare(self.root,self.control,self.entry['temporary_outputs'],
+                        'finished isolated validation '+self.id,owner=self.id)
+                    storage_reclaim.apply(self.control,plan,owner=self.id)
+                    self.entry['reclamation_id']=plan['id']
+                    self.entry['released_unique_bytes']=plan['released_unique_bytes']
+                except (OSError,Blocked) as ex:
+                    self.entry['cleanup_pending_reason']=str(ex)
+            self.save()
+            if failure: raise failure
+        finally:
+            ACTIVE.reset(self.token)
+
+
 def operation(purpose,root_argument=0,request=False,*,reserve_full_limit=False):
     def decorate(fn):
         @wraps(fn)
@@ -385,9 +621,11 @@ def failure_record(p,value):
 def prune_scratch(root,entry_id):
     """Only explicit unpublished scratch. Evidence and failed artifacts cannot downgrade."""
     control=control_dir(root)
-    with lock(control):
-        ledger=load(control/'ledger.json')
-        validate_ledger(control,ledger)
+    with ledger_lock(control):
+        ledger=read_ledger(control)
+        before=encode(ledger); recover_isolated(ledger)
+        if encode(ledger)!=before: save_ledger(control,ledger)
+        require(not active_entries(ledger), 'storage cleanup blocked by active or uncertain isolated validation')
         matches=[e for e in ledger['entries'] if e['id']==entry_id]
         require(len(matches)==1,'unknown storage entry')
         e=matches[0]
@@ -420,9 +658,14 @@ if __name__=='__main__':
         guard=Session(a.root,'status')
         ledger_path=guard.control/'ledger.json'
         entries=load(ledger_path)['entries'] if ledger_path.exists() else []
-        retained=size([p for e in entries for p in e['roots']])
+        active=active_entries({'entries':entries})
+        retained=size([p for e in entries if e not in active for p in e['roots']])
+        reserved=sum(e['reserved_bytes'] for e in active)
         print(json.dumps(dict(policy=guard.policy, retained_bytes=retained,
-            available_bytes=max(0,guard.policy['retained_bytes']-retained),
+            active_reserved_bytes=reserved,
+            active_reservations=[dict(id=e['id'],state=e['state'],owner_pid=e.get('owner_pid'),
+                                   reserved_bytes=e['reserved_bytes'],namespace=e.get('namespace')) for e in active],
+            available_bytes=max(0,guard.policy['retained_bytes']-retained-reserved),
             disk_free_bytes=shutil.disk_usage(guard.root).free, entries=len(entries),
             writer_lock=(guard.control/'writer.lock').exists(),
             recovery_required=(guard.control/'recovery-required.json').exists(),
@@ -432,9 +675,11 @@ if __name__=='__main__':
     else:
         import storage_reclaim
         root=Path(a.root).resolve(); control=control_dir(root)
-        with lock(control):
-            ledger=load(control/'ledger.json')
-            validate_ledger(control, ledger)
+        with ledger_lock(control):
+            ledger=read_ledger(control)
+            before=encode(ledger); recover_isolated(ledger)
+            if encode(ledger)!=before: save_ledger(control,ledger)
+            require(not active_entries(ledger), 'storage cleanup blocked by active or uncertain isolated validation')
             if a.reclaim_pending:
                 roots=[p for e in ledger['entries'] for p in e['roots']]
                 baseline=size(roots)

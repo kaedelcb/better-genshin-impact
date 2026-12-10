@@ -86,6 +86,14 @@ def run(argv, *, cwd, env, directory, recovery_directory, phase, timeout, input_
     inflight = recovery_directory / 'inflight.json'
     proc = None
     try:
+        guard=storage.ACTIVE.get()
+        if isinstance(guard,storage.IsolatedSession):
+            # Register the unique recovery location durably before any helper
+            # can spawn. A dead owner then cannot be mistaken for a terminal job.
+            guard.track(directory); guard.track(recovery_directory)
+            recovery_dirs=guard.entry.setdefault('recovery_directories',[])
+            if str(recovery_directory) not in recovery_dirs:
+                recovery_dirs.append(str(recovery_directory)); guard.save()
         storage.write(stdin_file,input_bytes)
         publish(request_file, {'argv': argv, 'cwd': str(cwd), 'job': job.name,
                 'stdin': str(stdin_file), 'stdout': str(stdout_file), 'stderr': str(stderr_file), 'outcome': str(outcome)})
