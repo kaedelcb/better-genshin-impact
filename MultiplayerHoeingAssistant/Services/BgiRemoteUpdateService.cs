@@ -94,15 +94,30 @@ public static class BgiRemoteUpdateService
 
     internal static async Task<BgiUpdateSourceResult> FetchCnbAsync(HttpClient client, Uri versionUrl, CancellationToken ct)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(12));
-        var cancel = timeout.Token;
-        var version = (await client.GetStringAsync(versionUrl, cancel).ConfigureAwait(false)).Trim();
-        if (version.Length > 160 || !TryParseName($"BetterGI_v{version}.7z", out var name))
-            return new([], "autoBGI源没有返回有效的茶包版版本号。");
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            var cancel = timeout.Token;
+            var version = (await client.GetStringAsync(versionUrl, cancel).ConfigureAwait(false)).Trim();
+            if (version.Length > 160 || !TryParseName($"BetterGI_v{version}.7z", out var name))
+                return new([], "autoBGI源没有返回有效的茶包版版本号。");
 
-        // CNB 的下载地址固定不变；HEAD 在发布入口可能没有 ETag，读取开头 64 字节来识别实际附件。
-        var packageUrl = new Uri(versionUrl, CnbPackageFile);
+            return await ProbeCnbPackageAsync(client, new Uri(versionUrl, CnbPackageFile), name!, cancel).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        {
+            // 原 CNB 仓库被冻结时，使用 AutoBGI 发行版中列出的茶包镜像；仍执行 autoBGI 安装包校验。
+            var mirror = await FetchCnbMirrorAsync(client, BgiUpdateSources.CnbMirrorEndpoint, ct, pinArtifact: true).ConfigureAwait(false);
+            return mirror.Packages.Count > 0
+                ? mirror with { Message = "autoBGI 原源不可用，已通过 CNB 茶包镜像获取安装包。" }
+                : mirror;
+        }
+    }
+
+    private static async Task<BgiUpdateSourceResult> ProbeCnbPackageAsync(HttpClient client, Uri packageUrl, BgiArchiveName name, CancellationToken cancel)
+    {
+        // HEAD 在发布入口可能没有 ETag，读取开头 64 字节来识别实际附件。
         using var request = new HttpRequestMessage(HttpMethod.Get, packageUrl);
         request.Headers.Range = new RangeHeaderValue(0, 63);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
@@ -114,7 +129,7 @@ public static class BgiRemoteUpdateService
         if (!await HasSevenZipSignatureAsync(body, cancel).ConfigureAwait(false))
             return new([], "autoBGI源返回的文件不是茶包版 7z 安装包。");
 
-        return new([new(name!.FileName, packageUrl.AbsoluteUri, range.Length,
+        return new([new(name.FileName, packageUrl.AbsoluteUri, range.Length,
             response.Content.Headers.LastModified?.UtcDateTime, name, CnbArtifactTag: tag.Tag)]);
     }
 
@@ -122,7 +137,7 @@ public static class BgiRemoteUpdateService
     /// 第三方镜像仓库：/releases/latest 会跳转到 /releases/tag/&lt;标签&gt;，标签即版本号；
     /// 附件固定为 releases/download/&lt;标签&gt;/BetterGI_v&lt;标签&gt;.7z。镜像不提供哈希，靠 7z 签名与大小校验。
     /// </summary>
-    internal static async Task<BgiUpdateSourceResult> FetchCnbMirrorAsync(HttpClient client, Uri latestUrl, CancellationToken ct)
+    internal static async Task<BgiUpdateSourceResult> FetchCnbMirrorAsync(HttpClient client, Uri latestUrl, CancellationToken ct, bool pinArtifact = false)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(12));
@@ -139,6 +154,9 @@ public static class BgiRemoteUpdateService
             return new([], "CNB 镜像的最新发布不是有效的茶包版版本。");
 
         var packageUrl = new Uri($"{BgiUpdateSources.CnbMirrorRepository}/-/releases/download/{tag}/{name!.FileName}");
+        if (pinArtifact)
+            return await ProbeCnbPackageAsync(client, packageUrl, name, cancel).ConfigureAwait(false);
+
         using var head = new HttpRequestMessage(HttpMethod.Head, packageUrl);
         using var response = await client.SendAsync(head, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();

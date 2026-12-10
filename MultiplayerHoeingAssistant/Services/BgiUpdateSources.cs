@@ -26,7 +26,7 @@ public static class BgiUpdateSources
     private static readonly Uri GitHubEndpoint = new(GitHubApi + "/releases?per_page=15");
     public const string CnbMirrorId = "cnb-mirror";
     internal const string CnbMirrorRepository = "https://cnb.cool/asdbr/BetterGI_LCB";
-    private static readonly Uri CnbMirrorEndpoint = new(CnbMirrorRepository + "/-/releases/latest");
+    internal static readonly Uri CnbMirrorEndpoint = new(CnbMirrorRepository + "/-/releases/latest");
     private static readonly Uri CnbEndpoint =new("https://cnb.cool/wjdsg/wjdsg-bgi/-/releases/download/wjdsg-bgi/runForVersion.txt");
 
     public static List<BgiUpdateSource> List(AssistConfig? config, IEnumerable<BgiCustomUpdateSource>? custom = null)

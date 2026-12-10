@@ -30,6 +30,60 @@ public class BgiRemoteUpdateServiceTests
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.Forbidden, true)]
+    [InlineData(HttpStatusCode.NotFound, true)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    public async Task Cnb_UnavailableOriginalUsesVersionedMirrorAndRequiresStrongETag(HttpStatusCode status, bool strongTag)
+    {
+        var source = BgiUpdateSources.List(new AssistConfig()).Single(s => s.Kind == BgiUpdateSourceKind.Cnb);
+        using var client = new HttpClient(new CnbFallbackResponse(status, strongTag));
+        var result = await BgiRemoteUpdateService.FetchCnbAsync(client, source.Endpoint!, CancellationToken.None);
+        if (!strongTag)
+        {
+            Assert.Empty(result.Packages);
+            Assert.Contains("无法确认当前安装包", result.Message);
+            return;
+        }
+
+        var package = Assert.Single(result.Packages);
+        Assert.Equal("BetterGI_v0.67.2+lcb.23.2-NexusBGI-fix20.7z", package.FileName);
+        Assert.Equal("https://cnb.cool/asdbr/BetterGI_LCB/-/releases/download/0.67.2+lcb.23.2-NexusBGI-fix20/BetterGI_v0.67.2+lcb.23.2-NexusBGI-fix20.7z", package.Url);
+        Assert.Equal(526990025L, package.SizeBytes);
+        Assert.Equal("\"selected\"", package.CnbArtifactTag);
+        Assert.Contains("CNB 茶包镜像", result.Message);
+    }
+
+    private sealed class CnbFallbackResponse(HttpStatusCode status, bool strongTag) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/runForVersion.txt", StringComparison.Ordinal))
+                return Task.FromResult(new HttpResponseMessage(status));
+            if (path.EndsWith("/releases/latest", StringComparison.Ordinal))
+            {
+                Assert.Equal(BgiUpdateSources.CnbMirrorEndpoint, request.RequestUri);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    RequestMessage = new HttpRequestMessage(HttpMethod.Get,
+                        "https://cnb.cool/asdbr/BetterGI_LCB/-/releases/tag/0.67.2%2Blcb.23.2-NexusBGI-fix20")
+                });
+            }
+
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.EndsWith("/BetterGI_v0.67.2+lcb.23.2-NexusBGI-fix20.7z", path);
+            Assert.Equal("bytes=0-63", request.Headers.Range?.ToString());
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])
+            };
+            response.Headers.ETag = new EntityTagHeaderValue("\"selected\"", isWeak: !strongTag);
+            response.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, 63, 526990025);
+            return Task.FromResult(response);
+        }
+    }
+
+    [Theory]
     [InlineData("\"replaced\"", "安装包已变动")]
     [InlineData("\"selected\"", "与所选版本不符")]
     public async Task Cnb_DownloadRejectsChangedAttachmentOrWrongPackageWithoutReplacingSavedFile(string servedTag, string error)
