@@ -52,6 +52,56 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
     }
 
     [Fact]
+    public async Task AuthenticatedMonitorReadsAndSavesSharedPurchaseSettingsWithoutBecomingAnExecutor()
+    {
+        var (h, code, clients) = await Room();
+        var monitor = GatewayHandlerContext.V3(Guid.NewGuid().ToString("N"));
+        await h.Dispatcher.DispatchAsync(monitor, GatewayTestHarness.HelloEnvelope());
+        var joined = await Command<ControlRoomPlayersResult>(h, monitor, "control.joinRoom", new
+        {
+            roomCode = code, playerUid = Uids[0], playerName = Uids[0], password = Password,
+            allowedUids = Uids, requireReady = true, isRemote = true, clientInstanceId = monitor.ConnectionId
+        });
+        Assert.True(joined.Success);
+        var ready = await Command<ControlRoomPlayersResult>(h, monitor, "control.readyRoom",
+            new { status = new ControlStatus { RoomCode = code, PlayerUid = Uids[0] } });
+        Assert.True(ready.Success);
+        Task<PurchaseSyncReply> Sync(GatewayHandlerContext ctx, PurchaseSyncRequest request) =>
+            Command<PurchaseSyncReply>(h, ctx, "control.artifactsPurchase.sync", new { request });
+        Assert.False((await Sync(monitor, new(code, false, false, 0))).IsPurchaseRoom);
+        var settings = new PurchaseRoomSettings(Uids.Skip(4).ToList());
+        // 原成员状态目录已经有实际原生任务，但团购专用同步尚未到达。
+        var status = new ControlStatus { RoomCode = code, PlayerUid = Uids[0], BgiStatus = "running",
+            OnlineHoeingGroupNames = ["联机测试"], OnlineHoeingGroupTypes = ["group"],
+            ConfigGroupTasksWithStatus = new() { ["联机测试"] = [new { name = "狗粮团购", type = "SoloTask" }] } };
+        var report = await h.Dispatcher.DispatchAsync(clients[Uids[0]], new GatewayEnvelope
+        {
+            Name = "control.reportStatus", Type = GatewayProtocol.MessageTypes.Command, RequestId = Guid.NewGuid().ToString("N"),
+            Payload = GatewayEnvelope.ToPayload(new { status })
+        });
+        Assert.Null(GatewayTestHarness.ErrorCode(report));
+        var observed = await Sync(monitor, new(code, false, false, 0));
+        Assert.True(observed.IsPurchaseRoom);
+        Assert.Equal(3600, observed.Settings!.HolderPreparationWaitSeconds);
+        Assert.Empty(observed.Instructions);
+        var edited = settings with { MainOnlineWaitSeconds = 90, FinalOnlineWaitSeconds = 3000,
+            HolderPreparationWaitSeconds = 2400, GatheringRecoveryWaitSeconds = 900 };
+        var saved = await Sync(monitor, new(code, false, false, 0, Settings: edited));
+        Assert.True(saved.IsPurchaseRoom);
+        Assert.Equal(900, saved.Settings!.GatheringRecoveryWaitSeconds);
+        Assert.Empty(saved.Instructions);
+        Assert.Empty(saved.Rounds);
+        var executor = await Sync(clients[Uids[0]], new(code, true, false, 0));
+        Assert.Equal(90, executor.Settings!.MainOnlineWaitSeconds);
+        Assert.Equal(3000, executor.Settings.FinalOnlineWaitSeconds);
+        Assert.Equal(2400, executor.Settings.HolderPreparationWaitSeconds);
+        Assert.Equal(900, executor.Settings.GatheringRecoveryWaitSeconds);
+        Assert.Equal(settings.HolderUids, executor.Settings.HolderUids);
+        Assert.True(string.IsNullOrEmpty(executor.View?.BatchId));
+        Assert.Equal(7, h.RoomManager.GetControlRoomPlayers("CTRL_" + code).Count);
+    }
+
+    [Fact]
     public async Task FourParticipantsAndEarlyHolderHandoffDoNotWaitForPreviousMainCompletion()
     {
         var (h, code, clients) = await Room();

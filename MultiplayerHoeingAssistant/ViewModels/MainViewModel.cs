@@ -2055,8 +2055,8 @@ public partial class MainViewModel : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 处理 task_policy.pull：对方请求拉取本机上线锄地「完成后动作」配置。
-    /// 回 task_policy.data（Params 全 string）：policy/specifiedType/specifiedName。
+    /// 处理 task_policy.pull：读取本机完成后动作；成员卡定向读取同时回传本房间的团购等待期间任务。
+    /// 回 task_policy.data（Params 全 string）。
     /// </summary>
     internal async Task<RemoteCommand?> HandleTaskPolicyPullAsync(RemoteCommand cmd)
     {
@@ -2075,7 +2075,15 @@ public partial class MainViewModel : INotifyPropertyChanged
         var replyParams = CompletionPolicyFields.Parameters(policySnapshot);
         // 只在明确寻址到本执行端、首次读取或保存前复核时返回可选去向；不发送档案密码或本机路径。
         if (binding != null && GetRemoteParam(cmd.Params, "catalogType") == null)
+        {
             replyParams[MemberBindingTarget.ChoicesField] = JsonSerializer.Serialize(RoomSwitchCompletion.Choices(_config!, binding.ProfileId));
+            if (_config!.ActiveRoomProfile is { } profile)
+            {
+                replyParams[TaskPolicySyncService.PurchaseWaitingTaskField] = JsonSerializer.Serialize(profile.ArtifactsPurchaseWaitingTask);
+                replyParams["artifactsPurchaseGroup"] = ArtifactsPurchaseBinding.FindGroup(_config.OnlineHoeingGroupNames,
+                    _config.OnlineHoeingGroupTypes, LatestLocalStatus?.ConfigGroupTasksWithStatus, profile.ArtifactsPurchaseGroup) ?? "";
+            }
+        }
         if (policySnapshot.RoomSwitch != null)
             replyParams["roomSwitchDescription"] = CoordinatedCompletionAction.FromSettings(policySnapshot, _config).Description;
         replyParams["ok"] = "true"; // 配置快照读取成功；目录是否就绪仅由 catalog.Target/Error 表达。
@@ -2134,8 +2142,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 处理 task_policy.push：对方回传编辑后的上线锄地「完成后动作」配置。
-    /// policy/specifiedType/specifiedName 存在时落 AssistConfig 并保存（持久化，重启保留）。
+    /// 处理 task_policy.push：保存本房间已编辑的完成后动作及/或团购等待期间任务。
     /// 回 task_policy.push_result（ok/message 全 string）。
     /// </summary>
     internal async Task<RemoteCommand> HandleTaskPolicyPushAsync(RemoteCommand cmd)
@@ -2143,6 +2150,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         var ok = false;
         var message = "无可应用字段（参数为空或非法）";
         var version = GetRemoteParam(cmd.Params, "completionStartVersion");
+        var editsWaiting = cmd.Params?.ContainsKey(TaskPolicySyncService.PurchaseWaitingTaskField) == true;
+        var editsCompletion = !editsWaiting || cmd.Params?.ContainsKey("policy") == true;
         MemberBindingTarget? binding = null;
         try
         {
@@ -2154,44 +2163,68 @@ public partial class MainViewModel : INotifyPropertyChanged
             var name = GetRemoteParam(cmd.Params, "specifiedName");
             if (_config == null || _configManager == null || _config.ObserverMode)
                 throw new InvalidOperationException("本机执行端配置存储未就绪。");
-            if (policy is not ("resume" or "stop" or "runSpecified" or "switchRoom")) throw new InvalidOperationException("未知完成后动作。");
+            if (editsCompletion && policy is not ("resume" or "stop" or "runSpecified" or "switchRoom")) throw new InvalidOperationException("未知完成后动作。");
             var expectedRevision = GetRemoteParam(cmd.Params, "expectedCompletionRevision");
             if (policy == "switchRoom" && (binding == null || version != CompletionTargetCatalogService.Version || string.IsNullOrEmpty(expectedRevision)))
                 throw new InvalidOperationException("请先从此成员的执行端重新读取房间和完成动作，再保存切房设置。");
+            if (editsWaiting && (binding == null || _config.ActiveRoomProfile == null
+                || version != CompletionTargetCatalogService.Version || string.IsNullOrEmpty(expectedRevision)))
+                throw new InvalidOperationException("请先读取本执行端的来源房间及等待期间任务，再保存设置。");
             var before = CompletionPolicyFields.Parameters(current);
-            if ((current.RoomSwitch != null || expectedRevision != null) &&
-                expectedRevision != TaskPolicySyncService.CompletionEditRevision(key => before.GetValueOrDefault(key)?.ToString()))
-                throw new InvalidOperationException("完成动作已变化或未经确认，请重新读取后保存。");
-            if (type is not ("group" or "onedragon" or "workflow") || name == null) throw new InvalidOperationException("指定任务类型或名称不合法。");
-            if (!int.TryParse(GetRemoteParam(cmd.Params, "specifiedPriority"), System.Globalization.NumberStyles.Integer,
-                    System.Globalization.CultureInfo.InvariantCulture, out var priority)) throw new InvalidOperationException("任务优先级必须是 32 位整数。");
-            if (version != null && version != "1") throw new InvalidOperationException("不支持的执行起点协议版本。");
-            var fields = new[] { "specifiedStartMode", "specifiedStartTaskId", "specifiedStartTaskName", "specifiedConfigRevision", "specifiedWorkflowId" };
-            if (version == "1" && fields.Any(f => GetRemoteParam(cmd.Params, f) == null)) throw new InvalidOperationException("执行起点参数不完整，未保存任何字段。");
-            if (version == null && (type == "workflow" || current.SpecifiedStartMode != "default" || current.SpecifiedTaskType == "workflow"
-                    || fields.Any(f => GetRemoteParam(cmd.Params, f) != null)))
-                throw new InvalidOperationException("旧端不支持计划表或执行起点，请升级后重试。");
-            var candidate = new TaskConflictPolicySettings
+            if (editsWaiting) before[TaskPolicySyncService.PurchaseWaitingTaskField] = baseline.PurchaseWaitingTaskJson;
+            if ((editsCompletion && current.RoomSwitch != null || expectedRevision != null) &&
+                expectedRevision != TaskPolicySyncService.CompletionEditRevision(key => before.GetValueOrDefault(key)?.ToString(), editsCompletion, editsWaiting))
+                throw new InvalidOperationException(editsWaiting ? "等待期间任务或完成动作已变化，请重新读取后保存。"
+                    : "完成动作已变化或未经确认，请重新读取后保存。");
+            TaskConflictPolicySettings? candidate = null;
+            if (editsCompletion)
             {
-                Policy = PolicyFromString(policy), RoomSwitch = CompletionPolicyFields.RoomSwitchFromParameters(k => GetRemoteParam(cmd.Params, k)),
-                SpecifiedTaskType = type, SpecifiedTaskName = name, SpecifiedTaskPriority = priority,
-                SpecifiedStartMode = GetRemoteParam(cmd.Params, "specifiedStartMode") ?? "default",
-                SpecifiedStartTaskId = GetRemoteParam(cmd.Params, "specifiedStartTaskId") ?? "",
-                SpecifiedStartTaskName = GetRemoteParam(cmd.Params, "specifiedStartTaskName") ?? "",
-                SpecifiedConfigRevision = GetRemoteParam(cmd.Params, "specifiedConfigRevision") ?? "",
-                SpecifiedWorkflowId = GetRemoteParam(cmd.Params, "specifiedWorkflowId") ?? ""
-            };
-            if (candidate.SpecifiedStartMode is not ("default" or "beginning" or "node"))
-                throw new InvalidOperationException("未知执行起点。");
-            if (candidate.HasSpecifiedTask && version == CompletionTargetCatalogService.Version
-                && candidate.SpecifiedStartMode is not ("beginning" or "node"))
-                throw new InvalidOperationException("新设置必须明确选择从头或从某个任务开始。");
-            if (CompletionPolicyFields.ValidateRoomSwitch(_config, baseline.ProfileId, candidate) is { } roomError)
-                throw new InvalidOperationException(roomError);
-            // 仅指定任务查执行端目录；切房后待命/直接上线不依赖 BGI 任务，也不触发启动。
-            var validation = candidate.HasSpecifiedTask ? await GetCompletionTargetCatalogService().ValidateAsync(
-                candidate.RoomSwitch == null ? candidate : candidate.PostSwitchTask()) : null;
-            if (validation != null) throw new InvalidOperationException(validation);
+                if (type is not ("group" or "onedragon" or "workflow") || name == null) throw new InvalidOperationException("指定任务类型或名称不合法。");
+                if (!int.TryParse(GetRemoteParam(cmd.Params, "specifiedPriority"), System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out var priority)) throw new InvalidOperationException("任务优先级必须是 32 位整数。");
+                if (version != null && version != "1") throw new InvalidOperationException("不支持的执行起点协议版本。");
+                var fields = new[] { "specifiedStartMode", "specifiedStartTaskId", "specifiedStartTaskName", "specifiedConfigRevision", "specifiedWorkflowId" };
+                if (version == "1" && fields.Any(f => GetRemoteParam(cmd.Params, f) == null)) throw new InvalidOperationException("执行起点参数不完整，未保存任何字段。");
+                if (version == null && (type == "workflow" || current.SpecifiedStartMode != "default" || current.SpecifiedTaskType == "workflow"
+                        || fields.Any(f => GetRemoteParam(cmd.Params, f) != null)))
+                    throw new InvalidOperationException("旧端不支持计划表或执行起点，请升级后重试。");
+                candidate = new TaskConflictPolicySettings
+                {
+                    Policy = PolicyFromString(policy), RoomSwitch = CompletionPolicyFields.RoomSwitchFromParameters(k => GetRemoteParam(cmd.Params, k)),
+                    SpecifiedTaskType = type, SpecifiedTaskName = name, SpecifiedTaskPriority = priority,
+                    SpecifiedStartMode = GetRemoteParam(cmd.Params, "specifiedStartMode") ?? "default",
+                    SpecifiedStartTaskId = GetRemoteParam(cmd.Params, "specifiedStartTaskId") ?? "",
+                    SpecifiedStartTaskName = GetRemoteParam(cmd.Params, "specifiedStartTaskName") ?? "",
+                    SpecifiedConfigRevision = GetRemoteParam(cmd.Params, "specifiedConfigRevision") ?? "",
+                    SpecifiedWorkflowId = GetRemoteParam(cmd.Params, "specifiedWorkflowId") ?? ""
+                };
+                if (candidate.SpecifiedStartMode is not ("default" or "beginning" or "node"))
+                    throw new InvalidOperationException("未知执行起点。");
+                if (candidate.HasSpecifiedTask && version == CompletionTargetCatalogService.Version
+                    && candidate.SpecifiedStartMode is not ("beginning" or "node"))
+                    throw new InvalidOperationException("新设置必须明确选择从头或从某个任务开始。");
+                if (CompletionPolicyFields.ValidateRoomSwitch(_config, baseline.ProfileId, candidate) is { } roomError)
+                    throw new InvalidOperationException(roomError);
+                // 仅指定任务查执行端目录；切房后待命/直接上线不依赖 BGI 任务，也不触发启动。
+                var validation = candidate.HasSpecifiedTask ? await GetCompletionTargetCatalogService().ValidateAsync(
+                    candidate.RoomSwitch == null ? candidate : candidate.PostSwitchTask()) : null;
+                if (validation != null) throw new InvalidOperationException(validation);
+            }
+            TaskConflictPolicySettings? purchaseWaitingTask = null;
+            if (editsWaiting)
+            {
+                purchaseWaitingTask = JsonSerializer.Deserialize<TaskConflictPolicySettings>(GetRemoteParam(cmd.Params, TaskPolicySyncService.PurchaseWaitingTaskField) ?? "null");
+                if (purchaseWaitingTask == null || purchaseWaitingTask.RoomSwitch != null
+                    || purchaseWaitingTask.Policy is not (TaskConflictPolicy.Stop or TaskConflictPolicy.RunSpecified))
+                    throw new InvalidOperationException("未知团购等待期间任务设置。");
+                if (purchaseWaitingTask.Policy == TaskConflictPolicy.RunSpecified)
+                {
+                    if (purchaseWaitingTask.SpecifiedStartMode is not ("beginning" or "node"))
+                        throw new InvalidOperationException("等待期间任务必须明确选择执行起点。");
+                    if (await GetCompletionTargetCatalogService().ValidateAsync(purchaseWaitingTask) is { } waitingError)
+                        throw new InvalidOperationException(waitingError);
+                }
+            }
             List<string>? names = null, types = null;
             var bindingRevision = GetRemoteParam(cmd.Params, "expectedBindingRevision");
             if (cmd.Params?.ContainsKey("memberBindingNames") == true || cmd.Params?.ContainsKey("memberBindingTypes") == true || bindingRevision != null)
@@ -2204,9 +2237,11 @@ public partial class MainViewModel : INotifyPropertyChanged
                 if (!layout.IsValid || types == null || types.Count != names?.Count)
                     throw new InvalidOperationException("绑定名单或类型无效，未保存任何字段。" + string.Join("；", layout.Errors));
             }
-            SaveOnlineHoeingRoomFields(names, types, candidate, baseline, expectedBindingRevision: bindingRevision);
+            SaveOnlineHoeingRoomFields(names, types, candidate, baseline, expectedBindingRevision: bindingRevision,
+                purchaseWaitingTask: purchaseWaitingTask);
             ok = true;
-            message = "已应用上线锄地完成后动作（已持久化）";
+            message = editsWaiting ? "已应用狗粮团购" + (editsCompletion ? "完成后动作及" : "") + "等待期间任务（已持久化）"
+                : "已应用上线锄地完成后动作（已持久化）";
             _ = ReportStatusAsync();
         }
         catch (Exception ex) { message = ex.Message; }
@@ -2215,6 +2250,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         var saved = ok ? CaptureOnlineHoeingEdit() : null;
         var result = saved != null ? CompletionPolicyFields.Parameters(saved.Completion)
             : new Dictionary<string, object> { ["completionStartVersion"] = CompletionTargetCatalogService.Version };
+        if (saved != null && editsWaiting)
+            result[TaskPolicySyncService.PurchaseWaitingTaskField] = saved.PurchaseWaitingTaskJson;
         if (saved != null && cmd.Params?.ContainsKey("memberBindingNames") == true)
         {
             result["memberBindingNames"] = JsonSerializer.Serialize(saved.Names);
@@ -3883,6 +3920,10 @@ public partial class MainViewModel : INotifyPropertyChanged
         // 历史上初始值直接读本机镜像导致监控端打开自己的绑定弹窗恒显示"恢复执行"（本次回归根因）。
         // 路由依据：pull 只投执行端连接（FR-3，监控端不收执行类命令），回复按 47116892 双投回监控端。
         var initialCompletion = editsLocal ? editBaseline.Completion : new TaskConflictPolicySettings();
+        var confirmedPurchaseGroup = editsLocal ? _config?.ActiveRoomProfile?.ArtifactsPurchaseGroup : null;
+        var initialPurchaseWaiting = editsLocal
+            ? JsonSerializer.Deserialize<TaskConflictPolicySettings>(editBaseline.PurchaseWaitingTaskJson) ?? new TaskConflictPolicySettings()
+            : null;
         IReadOnlyDictionary<string, object>? remoteCompletionBaseline = null;
         string? remoteSwitchDescription = null;
         var completionStartSupported = true;
@@ -3903,6 +3944,12 @@ public partial class MainViewModel : INotifyPropertyChanged
                     {
                         bindingTarget = bindingTarget.AdoptRoomChoices(pulled, out var remoteChoices);
                         switchChoices = remoteChoices;
+                        confirmedPurchaseGroup = pulled.GetValueOrDefault("artifactsPurchaseGroup");
+                        if (bindingTarget.ProfileId.Length > 0 && pulled.GetValueOrDefault(TaskPolicySyncService.PurchaseWaitingTaskField) is { } waitingJson)
+                        {
+                            try { initialPurchaseWaiting = JsonSerializer.Deserialize<TaskConflictPolicySettings>(waitingJson) ?? new TaskConflictPolicySettings(); }
+                            catch (JsonException) { AddLog($"{policyPullDesc} 的等待期间任务配置暂无法读取，请重新打开绑定。"); }
+                        }
                     }
                     remoteCompletionBaseline = pulled.ToDictionary(p => p.Key, p => (object)p.Value, StringComparer.Ordinal);
                     remoteSwitchDescription = pulled.GetValueOrDefault("roomSwitchDescription");
@@ -4102,9 +4149,18 @@ public partial class MainViewModel : INotifyPropertyChanged
         var currentSelected = new System.Collections.ObjectModel.ObservableCollection<string>(
             rawSelected.Select((n, i) => PrefixSelected(n, savedTypes.Length > i ? savedTypes[i] : null)));
         var initialSelection = currentSelected.ToArray();
-        string? SelectedPurchaseGroup() => ArtifactsPurchaseBinding.FindGroup(
-            currentSelected.Where(s => s.StartsWith("[配置]", StringComparison.Ordinal)).Select(s => s[4..]).ToArray(),
-            null, purchaseTaskDefinitions);
+        var purchaseRoomProfile = isOtherRoom ? _config?.RoomProfiles.FirstOrDefault(p => p.Id == otherSession!.ProfileId) : _config?.ActiveRoomProfile;
+        string[] SelectedGroupNames() => currentSelected.Where(s => !s.StartsWith("[一条龙]", StringComparison.Ordinal))
+            .Select(s => s.StartsWith("[配置]", StringComparison.Ordinal) ? s[4..] : s).ToArray();
+        bool IsPurchaseSelection()
+        {
+            var groupNames = SelectedGroupNames();
+            if (ArtifactsPurchaseBinding.FindGroup(groupNames, null, purchaseTaskDefinitions, confirmedPurchaseGroup) != null) return true;
+            // 只有未修改的原绑定且类型暂不可读时，用已确认房间用途维持界面；不把房名/新组名当作任务类型。
+            return groupNames.Length > 0 && !ArtifactsPurchaseBinding.ResolveGroup(groupNames, null, purchaseTaskDefinitions).Known
+                && currentSelected.SequenceEqual(initialSelection)
+                && (purchaseRoomProfile?.ArtifactsPurchaseSettings != null || !isOtherRoom && IsArtifactsPurchaseRoom);
+        }
         var expectedBindingRevision = OnlineHoeingBindingRevision(rawSelected, savedTypes);
 
         // 先声明可选列表框（供 RefreshAvailableList 使用）
@@ -4377,77 +4433,94 @@ public partial class MainViewModel : INotifyPropertyChanged
         availableBorder.Child = availableInnerPanel;
         scrollContent.Children.Add(availableBorder);
 
-        // ========== 完成后动作（上线锄地打断的原任务如何处置；全员就绪触发上线锄地固定打断，此处只配完成后动作）==========
+        // 完成动作和等待期间任务共用被编辑执行端的目录，监控端不查本机任务。
+        async Task<CompletionTargetCatalog?> LoadBindingCatalogAsync(string type, string name, string workflowId)
+        {
+            if (editsLocal) return await GetCompletionTargetCatalogService().LoadAsync(type, name, workflowId);
+            var data = await PullMemberPolicyAsync(type, name, workflowId);
+            if (data?.GetValueOrDefault("completionStartVersion") != CompletionTargetCatalogService.Version)
+                return new CompletionTargetCatalog([], null, "执行端未确认执行起点协议，请更新并重新打开绑定。");
+            var json = data.GetValueOrDefault("catalog");
+            return string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<CompletionTargetCatalog>(json);
+        }
+        async Task<CompletionTargetCatalog?> RefreshBindingCatalogAsync(string type, string name, string workflowId, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            CompletionTargetCatalog catalog;
+            if (editsLocal)
+                catalog = await RefreshCompletionCatalogAsync(type, name, workflowId, ct);
+            else
+            {
+                var data = await PullMemberPolicyAsync(type, name, workflowId, ct, refresh: true);
+                ct.ThrowIfCancellationRequested();
+                if (data?.GetValueOrDefault("completionStartVersion") != CompletionTargetCatalogService.Version)
+                    return new CompletionTargetCatalog([], null, "执行端未确认目录刷新，请确认目标成员在线并重试。");
+                var json = data.GetValueOrDefault("catalog");
+                catalog = (string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<CompletionTargetCatalog>(json))
+                    ?? new CompletionTargetCatalog([], null, "执行端未返回任务目录，未确认刷新成功。");
+            }
+            ct.ThrowIfCancellationRequested();
+            catalog = CompletionTargetCatalogService.ValidateExplicitRefreshCatalog(type, catalog);
+            // 与完成动作面板使用同一份新目录；绑定项的可选列表和保存校验不能仍用旧缓存。
+            if (catalog.ConfigGroups is { } groups && catalog.OneClickConfigs is { } oneClicks)
+            {
+                allGroups = groups.ToList();
+                allOneClicks = oneClicks.ToList();
+                RefreshAvailableList();
+            }
+            return catalog;
+        }
+        var completionScopeHint = (!editsLocal && !policyPullFailed && switchChoices == null ? "\n未取得可编辑的房间目录；请确认执行端已更新并重新打开绑定。" : "")
+            + (string.IsNullOrWhiteSpace(remoteSwitchDescription) ? "" : "\n执行端当前已保存：" + remoteSwitchDescription);
         var completionPanel = new CompletionActionPanel(
             initialCompletion, allGroups, allOneClicks,
             "全员就绪触发上线锄地时会打断当前任务。" + (editsLocal
                 ? "此处设置本机锄地正常完成后的动作。目标房间来自本机已保存的档案。"
                 : $"此处设置 {policyPullDesc} 锄地正常完成后的动作。房间和任务来自该成员的执行端，保存至该执行端。")
-                + (!editsLocal && !policyPullFailed && switchChoices == null ? "\n未取得可编辑的房间目录；请确认执行端已更新并重新打开绑定。" : "")
-                + (string.IsNullOrWhiteSpace(remoteSwitchDescription) ? "" : "\n执行端当前已保存：" + remoteSwitchDescription),
-            async (type, name, workflowId) =>
-            {
-                if (editsLocal) return await GetCompletionTargetCatalogService().LoadAsync(type, name, workflowId);
-                var data = await PullMemberPolicyAsync(type, name, workflowId);
-                if (data?.GetValueOrDefault("completionStartVersion") != CompletionTargetCatalogService.Version)
-                    return new CompletionTargetCatalog([], null, "执行端未确认执行起点协议，请更新并重新打开绑定。");
-                var json = data.GetValueOrDefault("catalog");
-                return string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<CompletionTargetCatalog>(json);
-            }, completionStartSupported, () => NewDarkCombo(),
-            refreshCatalog: async (type, name, workflowId, ct) =>
-            {
-                ct.ThrowIfCancellationRequested();
-                CompletionTargetCatalog catalog;
-                if (editsLocal)
-                    catalog = await RefreshCompletionCatalogAsync(type, name, workflowId, ct);
-                else
-                {
-                    var data = await PullMemberPolicyAsync(type, name, workflowId, ct, refresh: true);
-                    ct.ThrowIfCancellationRequested();
-                    if (data?.GetValueOrDefault("completionStartVersion") != CompletionTargetCatalogService.Version)
-                        return new CompletionTargetCatalog([], null, "执行端未确认目录刷新，请确认目标成员在线并重试。");
-                    var json = data.GetValueOrDefault("catalog");
-                    catalog = (string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<CompletionTargetCatalog>(json))
-                        ?? new CompletionTargetCatalog([], null, "执行端未返回任务目录，未确认刷新成功。");
-                }
-                ct.ThrowIfCancellationRequested();
-                catalog = CompletionTargetCatalogService.ValidateExplicitRefreshCatalog(type, catalog);
-                // 与完成动作面板使用同一份新目录；绑定项的可选列表和保存校验不能仍用旧缓存。
-                if (catalog.ConfigGroups is { } groups && catalog.OneClickConfigs is { } oneClicks)
-                {
-                    allGroups = groups.ToList();
-                    allOneClicks = oneClicks.ToList();
-                    RefreshAvailableList();
-                }
-                return catalog;
-            }, roomSwitchChoices: switchChoices);
+                + completionScopeHint,
+            LoadBindingCatalogAsync, completionStartSupported, () => NewDarkCombo(),
+            refreshCatalog: RefreshBindingCatalogAsync, roomSwitchChoices: switchChoices);
         // A failed pull does not establish a default Stop/Resume. Show the last reported
         // summary, explicitly as unconfirmed, rather than a misleading disabled editor.
         if (policyPullFailed) completionPanel.Root.Visibility = Visibility.Collapsed;
         scrollContent.Children.Add(completionPanel.Root);
         CompletionActionPanel? waitingPanel = null;
+        var waitingUnavailable = new TextBlock
+        {
+            Text = "未取得该执行端的等待期间任务配置，请确认助手已更新且在线，然后重新打开绑定。",
+            FontSize = 11, Foreground = new System.Windows.Media.SolidColorBrush(dim),
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed
+        };
+        scrollContent.Children.Add(waitingUnavailable);
+        // 角色以绑定所来源的房间已有共享设置为准；未同步角色时仍允许设置主号任务。
         var ordinaryBindingHint = bindingRuleText.Text;
         var ordinaryCompletionHint = completionPanel.DescriptionBlock.Text;
         void RefreshPurchaseBindingControls()
         {
-            var purchase = SelectedPurchaseGroup() != null;
+            var purchase = IsPurchaseSelection();
             titleLabel.Text = window.Title = purchase ? "绑定狗粮团购配置组" : "绑定联机锄地配置组";
-            bindingRuleText.Text = purchase ? "已从配置组内的原生狗粮团购任务识别房间用途。共享主号/小号和等待设置可在管理房间中调整。" : ordinaryBindingHint;
-            completionPanel.DescriptionBlock.Text = purchase && editsLocal ? "主号个人配置组结清（包括批发B跳过及业务超时）后执行；占位小号等全批结清。" : ordinaryCompletionHint;
-            if (purchase && editsLocal && _config?.ActiveRoomProfile?.ArtifactsPurchaseSettings?.HolderUids.Contains(_config.PlayerUid) != true)
+            bindingRuleText.Text = purchase ? "已从配置组内的原生狗粮团购任务识别房间用途。共享主号/小号和时间参数可在管理房间中调整。" : ordinaryBindingHint;
+            completionPanel.DescriptionBlock.Text = purchase
+                ? "主号个人配置组结清（包括批发B跳过及业务超时）后执行；占位小号等全批结清。"
+                    + (editsLocal ? "" : $"\n此处设置 {policyPullDesc} 的团购完成后动作。房间和任务来自该成员的执行端，保存至该执行端。")
+                    + completionScopeHint
+                : ordinaryCompletionHint;
+            var showWaiting = purchase && purchaseRoomProfile?.ArtifactsPurchaseSettings?.HolderUids.Contains(bindingTargetUid) != true;
+            if (showWaiting && initialPurchaseWaiting != null)
             {
                 if (waitingPanel == null)
                 {
-                    waitingPanel = new CompletionActionPanel(_config?.ActiveRoomProfile?.ArtifactsPurchaseWaitingTask ?? new TaskConflictPolicySettings(),
-                        allGroups, allOneClicks, "本机主号上线但未轮到时执行；已有普通任务则继续原任务，轮到时按正常接管处理。",
-                        (type, name, workflowId) => GetCompletionTargetCatalogService().LoadAsync(type, name, workflowId),
-                        createCombo: () => NewDarkCombo(), refreshCatalog: (type, name, workflowId, ct) => RefreshCompletionCatalogAsync(type, name, workflowId, ct),
+                    waitingPanel = new CompletionActionPanel(initialPurchaseWaiting,
+                        allGroups, allOneClicks, (editsLocal ? "本机主号" : "所选主号") + "上线但未轮到时执行；已有普通任务则继续原任务，轮到时按正常接管处理。"
+                            + (editsLocal ? "" : "\n任务来自该成员的执行端，设置保存至该执行端的本房间档案。"),
+                        LoadBindingCatalogAsync, createCombo: () => NewDarkCombo(), refreshCatalog: RefreshBindingCatalogAsync,
                         waitingTaskOnly: true);
                     scrollContent.Children.Add(waitingPanel.Root);
                 }
                 waitingPanel.Root.Visibility = Visibility.Visible;
             }
             else if (waitingPanel != null) waitingPanel.Root.Visibility = Visibility.Collapsed;
+            waitingUnavailable.Visibility = showWaiting && initialPurchaseWaiting == null ? Visibility.Visible : Visibility.Collapsed;
         }
         currentSelected.CollectionChanged += (_, _) => RefreshPurchaseBindingControls();
         RefreshPurchaseBindingControls();
@@ -4593,8 +4666,9 @@ public partial class MainViewModel : INotifyPropertyChanged
                 : Members
                     .Where(m => m.Online && m.PlayerUid != bindingTargetUid && m.BgiStatus != "observer")
                     .Select(m => (m.PlayerName, m.OnlineReady, m.OnlineHoeingGroupNames, m.OnlineHoeingGroupTypes));
-            var purchaseGroup = ArtifactsPurchaseBinding.FindGroup(names, types, purchaseTaskDefinitions);
-            foreach (var other in peerBindings.Where(_ => bindingChanged && purchaseGroup == null))
+            var purchaseGroup = ArtifactsPurchaseBinding.FindGroup(names, types, purchaseTaskDefinitions, confirmedPurchaseGroup);
+            var purchaseSelection = purchaseGroup != null || IsPurchaseSelection();
+            foreach (var other in peerBindings.Where(_ => bindingChanged && !purchaseSelection))
             {
                 var otherNames = other.GroupNames ?? [];
                 if (otherNames.Count == 0)
@@ -4645,11 +4719,11 @@ public partial class MainViewModel : INotifyPropertyChanged
             }
             var completionDesc = completion == null ? null : CoordinatedCompletionAction.FromSettings(completion).Description;
             TaskConflictPolicySettings? purchaseWaiting = null;
-            if (purchaseGroup != null && editsLocal && waitingPanel?.Root.Visibility == Visibility.Visible)
+            if (purchaseSelection && waitingPanel?.Root.Visibility == Visibility.Visible)
             {
                 if (!waitingPanel.TryGetChanges(out purchaseWaiting, out var waitingError))
                 { MessageBox.Show(waitingError, "等待期间任务无法保存", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-                if (purchaseWaiting?.Policy == TaskConflictPolicy.RunSpecified
+                if (editsLocal && purchaseWaiting?.Policy == TaskConflictPolicy.RunSpecified
                     && await GetCompletionTargetCatalogService().ValidateAsync(purchaseWaiting) is { } invalidWaiting)
                 { MessageBox.Show(invalidWaiting, "等待期间任务无法保存", MessageBoxButton.OK, MessageBoxImage.Information); return; }
             }
@@ -4666,7 +4740,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                         if (bindingChanged) AddLog(purchaseGroup != null
                             ? $"已绑定狗粮团购配置组: {string.Join(" → ", names)}"
                             : $"已绑定联机锄地配置组（按顺序执行）: {string.Join(" → ", names)}");
-                        if (completion != null) AddLog($"已保存{(purchaseGroup != null ? "团购" : "上线锄地")}「完成后动作」: {completionDesc}");
+                        if (completion != null) AddLog($"已保存{(purchaseSelection ? "团购" : "上线锄地")}「完成后动作」: {completionDesc}");
                         if (purchaseWaiting != null) AddLog("[狗粮团购] 已保存本机等待期间任务");
                         _ = ReportStatusAsync();
                     }
@@ -4686,7 +4760,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 return;
             }
             var pushName = isOtherRoom ? $"「{otherRoomLabel}」的 {policyPullDesc}" : policyPullDesc;
-            var combined = bindingChanged && completion != null && bindingTarget is { ProfileId.Length: > 0 };
+            var combined = bindingChanged && (completion != null || purchaseWaiting != null) && bindingTarget is { ProfileId.Length: > 0 };
             scrollContent.IsEnabled = cancelBtn.IsEnabled = saveBtn.IsEnabled = false;
             try
             {
@@ -4711,22 +4785,27 @@ public partial class MainViewModel : INotifyPropertyChanged
                     else await _signalRClient!.SendRemoteCommandAsync(command);
                     AddLog($"已向 {pushName} 发送绑定名单（尚未确认执行端保存）：{string.Join(" → ", names)}");
                 }
-                if (completion != null)
+                if (completion != null || purchaseWaiting != null)
                 {
-                    var parameters = CompletionPolicyFields.Parameters(completion);
+                    var parameters = completion != null ? CompletionPolicyFields.Parameters(completion)
+                        : new Dictionary<string, object> { ["completionStartVersion"] = CompletionTargetCatalogService.Version };
+                    if (purchaseWaiting != null)
+                        parameters[TaskPolicySyncService.PurchaseWaitingTaskField] = JsonSerializer.Serialize(purchaseWaiting);
                     if (combined)
                     {
-                        // 同时编辑名单和动作，在执行端一次核对、落盘；切房目标失效时不能先改半份绑定。
+                        // 同时编辑名单和任务策略，在执行端一次核对、落盘；不能先改半份绑定。
                         parameters["memberBindingNames"] = JsonSerializer.Serialize(names);
                         parameters["memberBindingTypes"] = JsonSerializer.Serialize(types);
                         parameters["expectedBindingRevision"] = expectedBindingRevision;
                     }
-                    AddLog($"正在向 {pushName} 回传上线锄地「完成后动作」：{completionDesc}");
+                    if (completion != null) AddLog($"正在向 {pushName} 回传{(purchaseGroup != null ? "狗粮团购" : "上线锄地")}「完成后动作」：{completionDesc}");
+                    if (purchaseWaiting != null) AddLog($"正在向 {pushName} 回传狗粮团购等待期间任务");
                     var result = await policySync!.PushMemberAsync(bindingTargetUid, bindingTarget, parameters, remoteCompletionBaseline);
                     if (result is not { ok: true }) throw new InvalidOperationException(result?.message ?? "执行端保存未确认，请重新打开绑定核对。");
-                    AddLog($"{pushName} 已确认保存：{completionDesc}");
-                    // 旧的普通动作继续镜像；房间档案 ID 属于执行端，绝不写入监控端同名或碰巧同 ID 的档案。
-                    if (isSelf && _config?.ObserverMode == true && completion.RoomSwitch == null
+                    if (completion != null) AddLog($"{pushName} 已确认保存：{completionDesc}");
+                    if (purchaseWaiting != null) AddLog($"{pushName} 已确认保存等待期间任务");
+                    // 旧的普通动作继续镜像；房间档案和个人等待任务绝不写入监控端的档案。
+                    if (completion != null && isSelf && _config?.ObserverMode == true && completion.RoomSwitch == null
                         && initialCompletion.RoomSwitch == null && editBaseline.Completion.RoomSwitch == null)
                     {
                         try { SaveOnlineHoeingRoomFields(null, null, completion, editBaseline, allowObserverMirror: true); }
@@ -6660,7 +6739,8 @@ public partial class MainViewModel : INotifyPropertyChanged
     }
 
     private sealed record OnlineHoeingEditBaseline(string ProfileId, string Server, string RoomCode,
-        string Uid, string InstanceId, bool ObserverMode, string BgiPath, string[] Names, string[] Types, TaskConflictPolicySettings Completion)
+        string Uid, string InstanceId, bool ObserverMode, string BgiPath, string[] Names, string[] Types,
+        TaskConflictPolicySettings Completion, string PurchaseWaitingTaskJson)
     {
         public bool MatchesIdentity(AssistConfig? config) => config != null && config.ActiveRoomProfileId == ProfileId
             && config.EffectiveRoomCode == RoomCode && RoomServerAddress.Same(config.ServerUrl, Server)
@@ -6674,7 +6754,8 @@ public partial class MainViewModel : INotifyPropertyChanged
             var config = _config ?? throw new InvalidOperationException("本机配置未就绪。");
             return new(config.ActiveRoomProfileId, config.ServerUrl, config.EffectiveRoomCode, config.PlayerUid, config.ClientInstanceId,
                 config.ObserverMode, config.BgiPath, config.OnlineHoeingGroupNames?.ToArray() ?? [],
-                config.OnlineHoeingGroupTypes?.ToArray() ?? [], CompletionPolicyFields.Snapshot(config));
+                config.OnlineHoeingGroupTypes?.ToArray() ?? [], CompletionPolicyFields.Snapshot(config),
+                JsonSerializer.Serialize(config.ActiveRoomProfile?.ArtifactsPurchaseWaitingTask));
         }
     }
 
@@ -6719,6 +6800,9 @@ public partial class MainViewModel : INotifyPropertyChanged
             var current = _config;
             if (current.ObserverMode && !allowObserverMirror)
                 throw new InvalidOperationException("遥控端不能直接修改本机执行端配置。");
+            if (purchaseWaitingTask != null && current.ActiveRoomProfile == null)
+                throw new InvalidOperationException("未确认等待期间任务的房间档案，未保存。");
+            var editsSpecifiedTask = completion?.HasSpecifiedTask == true || purchaseWaitingTask?.HasSpecifiedTask == true;
             if (expectedBindingRevision != null && expectedBindingRevision != OnlineHoeingBindingRevision(
                 current.OnlineHoeingGroupNames ?? [], current.OnlineHoeingGroupTypes ?? []))
                 throw new InvalidOperationException("执行端绑定已变化，请重新打开窗口。");
@@ -6730,10 +6814,11 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (baseline != null)
             {
                 if (!baseline.MatchesIdentity(current)
-                    || (names != null || completion?.HasSpecifiedTask == true) && baseline.BgiPath != current.BgiPath
+                    || (names != null || editsSpecifiedTask) && baseline.BgiPath != current.BgiPath
                     || names != null && (!baseline.Names.SequenceEqual(current.OnlineHoeingGroupNames ?? [])
                         || !baseline.Types.SequenceEqual(current.OnlineHoeingGroupTypes ?? []))
-                    || completion != null && !SameCompletion(baseline.Completion, CompletionPolicyFields.Snapshot(current)))
+                    || completion != null && !SameCompletion(baseline.Completion, CompletionPolicyFields.Snapshot(current))
+                    || purchaseWaitingTask != null && baseline.PurchaseWaitingTaskJson != JsonSerializer.Serialize(current.ActiveRoomProfile?.ArtifactsPurchaseWaitingTask))
                     throw new InvalidOperationException("房间或正在编辑的配置已变化，请重新打开后保存。");
             }
             if (completion != null && CompletionPolicyFields.ValidateRoomSwitch(current, current.ActiveRoomProfileId, completion) is { } error)
@@ -6746,10 +6831,12 @@ public partial class MainViewModel : INotifyPropertyChanged
                 || candidate.EffectiveRoomCode != current.EffectiveRoomCode
                 || !RoomServerAddress.Same(candidate.ServerUrl, current.ServerUrl)
                 || candidate.PlayerUid != current.PlayerUid || candidate.ClientInstanceId != current.ClientInstanceId || candidate.ObserverMode != current.ObserverMode
-                || (names != null || completion?.HasSpecifiedTask == true) && candidate.BgiPath != current.BgiPath
+                || (names != null || editsSpecifiedTask) && candidate.BgiPath != current.BgiPath
                 || names != null && (!(candidate.OnlineHoeingGroupNames ?? []).SequenceEqual(current.OnlineHoeingGroupNames ?? [])
                     || !(candidate.OnlineHoeingGroupTypes ?? []).SequenceEqual(current.OnlineHoeingGroupTypes ?? []))
-                || completion != null && !SameCompletion(CompletionPolicyFields.Snapshot(candidate), CompletionPolicyFields.Snapshot(current)))
+                || completion != null && !SameCompletion(CompletionPolicyFields.Snapshot(candidate), CompletionPolicyFields.Snapshot(current))
+                || purchaseWaitingTask != null && (candidate.ActiveRoomProfile == null || JsonSerializer.Serialize(candidate.ActiveRoomProfile.ArtifactsPurchaseWaitingTask)
+                    != JsonSerializer.Serialize(current.ActiveRoomProfile?.ArtifactsPurchaseWaitingTask)))
                 throw new InvalidOperationException("盘面房间身份或正在编辑的字段已变化，请重新读取后保存。");
             if (completion != null && CompletionPolicyFields.ValidateRoomSwitch(candidate, candidate.ActiveRoomProfileId, completion) is { } diskError)
                 throw new InvalidOperationException(diskError);
@@ -6762,7 +6849,8 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (completion != null) CompletionPolicyFields.Apply(candidate, completion);
             if (names != null && !updateArtifactsPurchaseBinding && !current.ObserverMode)
             {
-                artifactsPurchaseGroup = ArtifactsPurchaseBinding.FindGroup(names, types, LatestLocalStatus?.ConfigGroupTasksWithStatus);
+                artifactsPurchaseGroup = ArtifactsPurchaseBinding.FindGroup(names, types, LatestLocalStatus?.ConfigGroupTasksWithStatus,
+                    current.ActiveRoomProfile?.ArtifactsPurchaseGroup);
                 updateArtifactsPurchaseBinding = true;
             }
             if (candidate.ActiveRoomProfile is { } purchaseProfile)
@@ -6791,7 +6879,8 @@ public partial class MainViewModel : INotifyPropertyChanged
                     || actualProfile.Id != profile.Id || actualProfile.RoomCode != profile.RoomCode
                     || !RoomServerAddress.Same(saved.GetRoomServerUrl(actualProfile), candidate.GetRoomServerUrl(profile))
                     || !HasExpectedBindings(actualProfile.OnlineHoeingGroupNames, actualProfile.OnlineHoeingGroupTypes, actualProfile.OnlineHoeingGroupIndex)
-                    || !HasExpectedProfileCompletion(actualProfile)))
+                    || !HasExpectedProfileCompletion(actualProfile)
+                    || purchaseWaitingTask != null && JsonSerializer.Serialize(actualProfile.ArtifactsPurchaseWaitingTask) != JsonSerializer.Serialize(purchaseWaitingTask)))
                 throw new IOException("房间配置写入结果未确认，请重新读取核对。");
             if (names != null)
             {

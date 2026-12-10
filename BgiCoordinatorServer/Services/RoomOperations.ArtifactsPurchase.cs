@@ -93,7 +93,7 @@ public sealed partial class RoomOperations
         {
             var group = _roomManager.GetControlRoomGroup(ctx.ConnectionId);
             if (group == null || group != "CTRL_" + request.RoomCode)
-                return new(false, null, null, [], []);
+                return SyncPurchaseMonitor(ctx, request);
             var players = _roomManager.GetControlRoomPlayers(group);
             var player = players.SingleOrDefault(p => p.Online && p.ConnectionId == ctx.ConnectionId);
             if (player == null) return new(false, null, null, [], []);
@@ -168,6 +168,59 @@ public sealed partial class RoomOperations
                     }
                 }).ToArray());
         }
+    }
+
+    // 监控端沿现有已认证的房间监控连接读取用途和共享设置，只处理显式设置保存，
+    // 不进入执行端报名、作业回报、指令消费或派工路径。
+    private PurchaseSyncReply SyncPurchaseMonitor(GatewayHandlerContext ctx, PurchaseSyncRequest request)
+    {
+        var group = "CTRL_" + request.RoomCode;
+        var uid = _roomManager.GetRemoteUidByConnectionId(group, ctx.ConnectionId);
+        if (uid == null || !_roomManager.IsRemoteConnection(group, ctx.ConnectionId))
+            return new(false, null, null, [], []);
+        var registration = _controlRoomAuth.GetPurchaseRoom(request.RoomCode);
+        if (!ControlRoomAuth.IsMemberUid(uid) || !registration.Uids.Contains(uid, StringComparer.Ordinal))
+            return new(false, null, null, [], []);
+        var players = _roomManager.GetControlRoomPlayers(group);
+        // 绑定目录已随原成员状态上报时即可确认用途，不等待执行端稍后的团购同步。
+        var settings = registration.Settings;
+        if (settings == null && players.Any(HasActualPurchaseBinding))
+            settings = _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, null);
+        if (settings == null) return new(false, null, null, [], []);
+        var runtime = GetPurchaseRuntime(group);
+        if (request.Settings is { } edited)
+        {
+            settings = _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, edited) ?? settings;
+            if (runtime != null && !runtime.State.IsTerminal)
+            {
+                var waits = new ArtifactsGroupPurchaseWaitSettings(settings.MainOnlineWaitSeconds, settings.FinalOnlineWaitSeconds,
+                    settings.HolderPreparationWaitSeconds, settings.GatheringRecoveryWaitSeconds);
+                ApplyPurchaseActions(group, runtime, runtime.State.UpdateWaitSettings(waits, _roomManager.ControlUtcNow), players);
+                PersistPurchaseRoom(group, runtime);
+            }
+        }
+        return new(true, settings, runtime == null ? null : PurchaseView(runtime, players), [], []);
+    }
+
+    private static bool HasActualPurchaseBinding(BgiCoordinatorServer.Models.ControlRoomPlayer player)
+    {
+        if (!player.Online) return false;
+        var names = player.OnlineHoeingGroupNames;
+        var types = player.OnlineHoeingGroupTypes;
+        for (var i = 0; i < names.Count; i++)
+        {
+            if (types.Count > 0 && (i >= types.Count || types[i] != "group")) continue;
+            if (!player.ConfigGroupTasksWithStatus.TryGetValue(names[i], out var tasks)) continue;
+            foreach (var item in tasks)
+            {
+                var task = item is JsonElement element ? element : JsonSerializer.SerializeToElement(item, PurchaseJson);
+                if (task.ValueKind == JsonValueKind.Object
+                    && task.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.ValueEquals("狗粮团购")
+                    && task.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.ValueEquals("SoloTask"))
+                    return true;
+            }
+        }
+        return false;
     }
 
     private void StopPurchaseTargets(string group, IEnumerable<string> targets)

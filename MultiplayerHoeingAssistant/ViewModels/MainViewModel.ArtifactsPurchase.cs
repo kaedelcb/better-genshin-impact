@@ -28,9 +28,11 @@ public partial class MainViewModel
     private string? CurrentPurchaseGroup => _config?.ActiveRoomProfile?.ArtifactsPurchaseGroup is { } group
         && _config.OnlineHoeingGroupNames?.Contains(group, StringComparer.Ordinal) == true ? group : null;
 
-    private bool PurchaseClientCurrent(SignalRClient client) => !_disposing && IsExecutorMode && !IsStandaloneMode
+    private bool PurchaseRoomConnectionCurrent(SignalRClient client) => !_disposing && !IsStandaloneMode
         && !RoomSwitchBlocksRoomOperations && ReferenceEquals(client, _signalRClient) && client.IsControlRoomReady
         && client.CurrentRoomCode == RoomCode;
+
+    private bool PurchaseClientCurrent(SignalRClient client) => IsExecutorMode && PurchaseRoomConnectionCurrent(client);
 
     private void ObservePurchaseError(string message)
     {
@@ -72,13 +74,13 @@ public partial class MainViewModel
         if (_config?.ActiveRoomProfile is not { } profile) return;
         var names = _config.OnlineHoeingGroupNames ?? [];
         var types = _config.OnlineHoeingGroupTypes ?? [];
-        var found = ArtifactsPurchaseBinding.FindGroup(names, types, tasks);
-        var known = names.Count > 0 && names.Where((_, index) => types.Count == 0 || index < types.Count && types[index] == "group").All(tasks.ContainsKey);
-        if (found != null || known)
+        var (found, known) = ArtifactsPurchaseBinding.ResolveGroup(names, types, tasks);
+        if (known)
         {
             profile.ArtifactsPurchaseGroup = found;
             _purchaseBindingKnown = PurchaseBindingRevision();
         }
+        else _purchaseBindingKnown = null; // 不把缺少实际任务类型的旧缓存作为普通锄地的确认。
     }
 
     private async Task RefreshActualPurchaseBindingAsync()
@@ -153,7 +155,12 @@ public partial class MainViewModel
         var changed = _isArtifactsPurchaseRoom != reply.IsPurchaseRoom || reply.IsPurchaseRoom;
         _isArtifactsPurchaseRoom = reply.IsPurchaseRoom;
         _purchaseView = reply.View;
-        if (_config?.ActiveRoomProfile is { } profile) profile.ArtifactsPurchaseSettings = reply.IsPurchaseRoom ? reply.Settings : null;
+        if (_config?.ActiveRoomProfile is { } profile)
+        {
+            profile.ArtifactsPurchaseSettings = reply.IsPurchaseRoom ? reply.Settings : null;
+            // 监控端以服务端当前房间用途为准，不沿用曾切到执行模式的本机识别缓存。
+            if (IsObserverMode && !reply.IsPurchaseRoom) profile.ArtifactsPurchaseGroup = null;
+        }
         if (reply.IsPurchaseRoom) EnsurePurchaseTimer();
         if (!changed) return;
         System.Windows.Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
@@ -170,8 +177,26 @@ public partial class MainViewModel
         }));
     }
 
+    private async Task RefreshPurchaseMonitorRoomAsync(SignalRClient client, bool waitForCurrent = false)
+    {
+        if (!IsObserverMode || !PurchaseRoomConnectionCurrent(client)) return;
+        if (waitForCurrent) await _purchaseGate.WaitAsync();
+        else if (!await _purchaseGate.WaitAsync(0)) return;
+        try
+        {
+            if (!IsObserverMode || !PurchaseRoomConnectionCurrent(client)) return;
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var reply = await client.SyncArtifactsPurchaseAsync(new(RoomCode, false, false, 0), budget.Token);
+            if (reply != null && IsObserverMode && PurchaseRoomConnectionCurrent(client)) PublishPurchaseRoom(reply);
+        }
+        catch (Exception ex) { ObservePurchaseError("监控团购房间状态暂不可读：" + ex.Message); }
+        finally { _purchaseGate.Release(); }
+    }
+
     private async Task PollArtifactsPurchaseRoomAsync(SignalRClient client, IReadOnlyDictionary<string, List<object>>? tasks = null)
     {
+        // 监控端只同步房间用途、共享配置和展示状态；不能进入本机报名或任务执行分支。
+        if (IsObserverMode) { await RefreshPurchaseMonitorRoomAsync(client); return; }
         if (!PurchaseClientCurrent(client) || !await _purchaseGate.WaitAsync(0)) return;
         int autoOnline = 0;
         try
@@ -960,10 +985,19 @@ public partial class MainViewModel
 
     private async Task SavePurchaseRoomSettingsAsync(PurchaseRoomSettings settings)
     {
-        if (_signalRClient is not { } client || !PurchaseClientCurrent(client)) throw new IOException("请先连接该团购房间再保存共享角色和等待设置。");
+        if (_signalRClient is not { } client || !PurchaseRoomConnectionCurrent(client)) throw new IOException("请先连接该团购房间再保存共享角色和等待设置。");
         await _purchaseGate.WaitAsync();
         try
         {
+            if (IsObserverMode)
+            {
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var monitorReply = await client.SyncArtifactsPurchaseAsync(new(RoomCode, false, false, 0, Settings: settings), budget.Token);
+                if (monitorReply?.IsPurchaseRoom != true || monitorReply.Settings == null
+                    || !PurchaseRoomConnectionCurrent(client)) throw new IOException("服务端未确认团购房间设置保存。");
+                PublishPurchaseRoom(monitorReply);
+                return;
+            }
             var state = GetPurchaseState(create: true);
             var ready = _intentLifecycle.ArmedOnlineGeneration;
             var reply = await ExchangePurchaseAsync(client, state, ready.HasValue && state?.Revoked != true,

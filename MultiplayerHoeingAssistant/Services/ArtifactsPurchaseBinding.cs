@@ -6,23 +6,43 @@ namespace MultiplayerHoeingAssistant.Services;
 /// <summary>仅从绑定的配置组内实际原生任务识别团购；组名、JS 名、等待任务均不作为依据。</summary>
 internal static class ArtifactsPurchaseBinding
 {
-    internal static string? FindGroup(IReadOnlyList<string>? names, IReadOnlyList<string>? types,
+    // 目录缺失、旧缓存缺 type 与实际普通绑定不是同一个结论。
+    internal static (string? Group, bool Known) ResolveGroup(IReadOnlyList<string>? names, IReadOnlyList<string>? types,
         IReadOnlyDictionary<string, List<object>>? tasks)
     {
-        if (names is null || tasks is null) return null;
+        if (names is null || names.Count == 0 || tasks is null) return (null, false);
+        var known = true;
         for (var i = 0; i < names.Count; i++)
         {
-            if (types is { Count: > 0 } && (i >= types.Count || types[i] != "group")) continue;
-            if (!tasks.TryGetValue(names[i], out var entries)) continue;
+            if (types is { Count: > 0 })
+            {
+                if (i >= types.Count) { known = false; continue; }
+                if (types[i] != "group") { if (types[i] != "onedragon") known = false; continue; }
+            }
+            if (!tasks.TryGetValue(names[i], out var entries) || entries.Count == 0) { known = false; continue; }
             foreach (var item in entries)
             {
                 var task = item is JsonElement element ? element : JsonSerializer.SerializeToElement(item, Gateway.GatewayJson.Options);
-                if (task.ValueKind == JsonValueKind.Object
-                    && task.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.ValueEquals("狗粮团购")
-                    && task.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.ValueEquals("SoloTask"))
-                    return names[i];
+                if (task.ValueKind != JsonValueKind.Object
+                    || !task.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String
+                    || !task.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String
+                    || string.IsNullOrEmpty(type.GetString()))
+                { known = false; continue; }
+                if (name.ValueEquals("狗粮团购") && type.ValueEquals("SoloTask")) return (names[i], true);
             }
         }
+        return (null, known);
+    }
+
+    internal static string? FindGroup(IReadOnlyList<string>? names, IReadOnlyList<string>? types,
+        IReadOnlyDictionary<string, List<object>>? tasks, string? confirmedGroup = null)
+    {
+        var result = ResolveGroup(names, types, tasks);
+        if (result.Known || confirmedGroup == null || names == null) return result.Group;
+        // 只在原绑定的实际类型暂不可读时保留已确认身份；不凭组名判断新绑定。
+        for (var i = 0; i < names.Count; i++)
+            if (names[i] == confirmedGroup && (types is not { Count: > 0 } || i < types.Count && types[i] == "group"))
+                return confirmedGroup;
         return null;
     }
 

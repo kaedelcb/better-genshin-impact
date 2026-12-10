@@ -4,14 +4,16 @@ using MultiplayerHoeingAssistant.Models;
 namespace MultiplayerHoeingAssistant.Services;
 
 /// <summary>
-/// 上线锄地「完成后动作」远程互改通道（模式复刻 RemoteConfigEditService，服务器零改动）：
-/// 发起方发 task_policy.pull → 等 task_policy.data（拉取对方上线锄地持久化配置 policy/specifiedType/specifiedName/specifiedPriority）；
-/// 编辑后发 task_policy.push → 等 task_policy.push_result（对方应用：落 AssistConfig 并保存）。
+/// 完成后动作及狗粮团购主号等待期间任务的远程互改通道（复用 RemoteConfigEditService 的模式）：
+/// 发起方发 task_policy.pull → 等 task_policy.data（拉取执行端当前房间设置）；
+/// 编辑后发 task_policy.push → 等 task_policy.push_result（对方应用并持久化）。
 /// 等待回复用 ConcurrentDictionary 按 CommandId 关联，由 MainViewModel.OnRemoteCommand 调 TryComplete 喂入。
 /// Params 值一律 string（取值兼容 string/JsonElement，用 GetStringParam 写法）。
 /// </summary>
 public class TaskPolicySyncService
 {
+    // 以 JSON 字符串携带本房间个人等待策略；字段缺失=旧端不支持，字符串 null=尚未配置。
+    internal const string PurchaseWaitingTaskField = "artifactsPurchaseWaitingTask";
     /// <summary>pull 回复（task_policy.data）超时。</summary>
     private static readonly TimeSpan PullTimeout = TimeSpan.FromSeconds(8);
     /// <summary>显式目录刷新覆盖执行端共享确保门的 150 秒冷启动预算。</summary>
@@ -113,12 +115,17 @@ public class TaskPolicySyncService
         Dictionary<string, object> prms, IReadOnlyDictionary<string, object>? expectedCompletion)
     {
         var room = CompletionPolicyFields.RoomSwitchFromParameters(k => GetStringParam(prms, k));
+        var editsWaiting = prms.ContainsKey(PurchaseWaitingTaskField);
+        var editsCompletion = !editsWaiting || prms.ContainsKey("policy");
         if (member != null && member.Uid != targetUid || room != null && (member is not { HasIdentity: true, ProfileId.Length: > 0 }
             || !room.IsValid || room.SourceProfileId != member.ProfileId || room.SourceRoomCode != member.RoomCode || expectedCompletion == null))
             return (false, "未确认所选成员的执行端和源房间，未发送设置；请重新打开绑定");
+        if (editsWaiting && (member is not { HasIdentity: true, ProfileId.Length: > 0 }
+            || expectedCompletion?.ContainsKey(PurchaseWaitingTaskField) != true))
+            return (false, "未读取执行端本房间的等待期间任务，未发送设置；请重新打开绑定");
         var expectedRevision = expectedCompletion == null ? null : CompletionEditRevision(
-            k => expectedCompletion.GetValueOrDefault(k)?.ToString());
-        var usesStartFields = GetStringParam(prms, "completionStartVersion") != null
+            k => expectedCompletion.GetValueOrDefault(k)?.ToString(), editsCompletion, editsWaiting);
+        var usesStartFields = editsWaiting || GetStringParam(prms, "completionStartVersion") != null
             || GetStringParam(prms, "specifiedType") == "workflow"
             || prms.Keys.Any(k => k is "specifiedStartMode" or "specifiedStartTaskId" or "specifiedStartTaskName" or "specifiedConfigRevision" or "specifiedWorkflowId");
         if (usesStartFields && (GetStringParam(prms, "completionStartVersion") != CompletionTargetCatalogService.Version
@@ -139,9 +146,12 @@ public class TaskPolicySyncService
                     && RoomServerAddress.Same(c.TargetServerUrl, room.TargetServerUrl)) != true)
                     return (false, "执行端的源或目标房间已变化，未发送设置；请重新打开绑定");
             }
-            if ((current.GetValueOrDefault("policy") == "switchRoom" || expectedRevision != null)
-                && expectedRevision != CompletionEditRevision(k => current.GetValueOrDefault(k)))
-                return (false, "执行端的完成后动作已变化或未经确认，未发送设置；请重新打开绑定");
+            if (editsWaiting && !current.ContainsKey(PurchaseWaitingTaskField))
+                return (false, "执行端未确认等待期间任务设置，未发送；请更新执行端并重新打开绑定");
+            if ((editsCompletion && current.GetValueOrDefault("policy") == "switchRoom" || expectedRevision != null)
+                && expectedRevision != CompletionEditRevision(k => current.GetValueOrDefault(k), editsCompletion, editsWaiting))
+                return (false, editsWaiting ? "执行端等待期间任务或完成后动作已变化，请重新打开绑定。"
+                    : "执行端的完成后动作已变化或未经确认，未发送设置；请重新打开绑定");
         }
         var parameters = new Dictionary<string, object>(prms);
         if (expectedRevision != null) parameters["expectedCompletionRevision"] = expectedRevision;
@@ -156,17 +166,32 @@ public class TaskPolicySyncService
                 return (false, "对方未确认起点协议版本，未证明已保存；请更新执行端并重新读取配置");
             if (GetStringParam(reply.Params, "ok") == "true"
                 && push.Params!.Any(pair => pair.Key is not ("expectedCompletionRevision" or "expectedBindingRevision")
-                    && GetStringParam(reply.Params, pair.Key) != GetStringParam(push.Params, pair.Key)))
+                    && !SameSavedField(pair.Key, GetStringParam(push.Params, pair.Key), GetStringParam(reply.Params, pair.Key))))
                 return (false, "对方未完整确认保存值，请重新读取配置核对；未更新本机镜像");
         }
         return (GetStringParam(reply.Params, "ok") == "true", GetStringParam(reply.Params, "message") ?? "");
     }
 
-    /// <summary>同版完成动作编辑的读取修订，包括无效目标，避免按普通停止覆盖新配置。</summary>
-    internal static string CompletionEditRevision(Func<string, string?> get)
+    private static bool SameSavedField(string key, string? expected, string? actual)
     {
-        var fields = CompletionPolicyFields.Parameters(new TaskConflictPolicySettings()).Keys
-            .OrderBy(k => k, StringComparer.Ordinal).Select(k => new[] { k, get(k) ?? "" }).ToArray();
+        if (expected == actual) return true;
+        if (key is not ("memberBindingNames" or "memberBindingTypes") || expected == null || actual == null) return false;
+        // 绑定列表的 JSON 转义/空白可能不同，确认实际名称与顺序，而非序列化字符串外观。
+        try
+        {
+            var requested = System.Text.Json.JsonSerializer.Deserialize<string[]>(expected);
+            var saved = System.Text.Json.JsonSerializer.Deserialize<string[]>(actual);
+            return requested != null && saved != null && requested.SequenceEqual(saved, StringComparer.Ordinal);
+        }
+        catch (System.Text.Json.JsonException) { return false; }
+    }
+
+    /// <summary>沿用任务策略的读取修订；仅纳入本次编辑的完成动作/等待任务。</summary>
+    internal static string CompletionEditRevision(Func<string, string?> get, bool editsCompletion = true, bool editsWaiting = false)
+    {
+        IEnumerable<string> keys = editsCompletion ? CompletionPolicyFields.Parameters(new TaskConflictPolicySettings()).Keys : [];
+        if (editsWaiting) keys = keys.Append(PurchaseWaitingTaskField);
+        var fields = keys.OrderBy(k => k, StringComparer.Ordinal).Select(k => new[] { k, get(k) ?? "" }).ToArray();
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(fields)));
     }

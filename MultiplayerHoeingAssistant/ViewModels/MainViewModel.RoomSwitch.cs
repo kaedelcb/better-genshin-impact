@@ -813,13 +813,16 @@ public partial class MainViewModel
             throw new RoomProfileEditRejectedException("房间档案已变化，请重新读取后修改");
     }
 
-    private Task EditAssistantRoomsAsync()
+    private async Task EditAssistantRoomsAsync()
     {
         using var roomEffect = TryEnterAssistantRoomEffect();
         if (roomEffect is null || RoomSwitchHasPendingRequest || !CanEditConfiguration
-            || _config is not { } config || _configManager is null) return Task.CompletedTask;
+            || _config is not { } config || _configManager is null) return;
         config.FillLegacyRoomServerUrls();
         config.EnsureLocalRoomProfile();
+        if (IsObserverMode && _signalRClient is { } client)
+            await RefreshPurchaseMonitorRoomAsync(client, waitForCurrent: true);
+        if (!ReferenceEquals(config, _config)) return;
         var window = new AssistantRoomProfilesWindow(config.RoomProfiles.ToList(), config.ActiveRoomProfileId, () => config.LocalRoomProfileId,
             config.ServerUrl, config.PlayerUid,
             (selected, draft, create) => SaveAssistantRoomProfileAsync(config, selected, draft, create),
@@ -840,7 +843,6 @@ public partial class MainViewModel
             })
         { Owner = Application.Current.MainWindow, DataContext = this };
         window.ShowDialog();
-        return Task.CompletedTask;
     }
 
     internal static AssistantRoomCredential[] SavedCredentialsForServer(AssistConfig config, string server)

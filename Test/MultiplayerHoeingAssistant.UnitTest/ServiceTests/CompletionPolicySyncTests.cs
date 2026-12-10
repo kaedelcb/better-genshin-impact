@@ -81,6 +81,48 @@ public sealed class CompletionPolicySyncTests
         Assert.Equal(new[] { "task_policy.pull", "task_policy.pull" }, commands);
     }
 
+    [Theory]
+    [InlineData("unsupported", 0)]
+    [InlineData("replaced", 0)]
+    [InlineData("missingEcho", 1)]
+    public async Task WaitingTaskWriteRequiresThatRoomReadAndExactSavedValue(string response, int expectedWrites)
+    {
+        var member = new MemberBindingTarget("executor", "instance", "machine", "ROOM-A", "profile-a");
+        var reads = 0;
+        var writes = 0;
+        TaskPolicySyncService sync = null!;
+        sync = new(cmd =>
+        {
+            var writing = cmd.Cmd == "task_policy.push";
+            var data = writing ? new Dictionary<string, object>(cmd.Params!)
+                : CompletionPolicyFields.Parameters(new() { Policy = TaskConflictPolicy.Resume });
+            if (writing)
+            {
+                writes++;
+                if (response == "missingEcho") data.Remove(TaskPolicySyncService.PurchaseWaitingTaskField);
+            }
+            else if (++reads == 1 ? response != "unsupported" : response != "replaced")
+                data[TaskPolicySyncService.PurchaseWaitingTaskField] = "null";
+            data["ok"] = "true";
+            var reply = new RemoteCommand
+            {
+                Cmd = writing ? "task_policy.push_result" : "task_policy.data", RoomCode = member.RoomCode,
+                SenderUid = member.Uid, Target = [cmd.SenderUid], Params = data
+            };
+            member.StampReply(reply);
+            Assert.True(sync.TryComplete(cmd.CommandId, reply));
+            return Task.FromResult(true);
+        }, () => "controller", () => "监控端");
+        var read = Assert.IsType<Dictionary<string, string>>(await sync.PullMemberAsync(member.Uid, member));
+        var result = await sync.PushMemberAsync(member.Uid, member, new()
+        {
+            ["completionStartVersion"] = CompletionTargetCatalogService.Version,
+            [TaskPolicySyncService.PurchaseWaitingTaskField] = System.Text.Json.JsonSerializer.Serialize(Settings())
+        }, read.ToDictionary(p => p.Key, p => (object)p.Value));
+        Assert.False(result!.Value.ok);
+        Assert.Equal(expectedWrites, writes);
+    }
+
     [Fact]
     public async Task CatalogQueriesCarryAllTargetSelectorsWithoutChangingSavedSettings()
     {

@@ -277,8 +277,9 @@ public partial class MainViewModel
     internal string? GetRoomOrchestrationLayoutConflict(string profileId, RoomOrchestrationBinding[]? bindings)
     {
         if (bindings is null || !TryReadRoomOrchestrationPeers(profileId, out var peers)) return null;
+        var confirmedPurchaseGroup = _config?.RoomProfiles.FirstOrDefault(p => p.Id == profileId)?.ArtifactsPurchaseGroup;
         if (ArtifactsPurchaseBinding.FindGroup(bindings.Select(b => b.Name).ToArray(), bindings.Select(b => b.Type).ToArray(),
-            LatestLocalStatus?.ConfigGroupTasksWithStatus) != null) return null;
+            LatestLocalStatus?.ConfigGroupTasksWithStatus, confirmedPurchaseGroup) != null) return null;
         var expected = OnlineHoeingBindingValidator.Validate(bindings.Select(b => b.Name).ToArray(), bindings.Select(b => b.Type).ToArray());
         foreach (var peer in peers)
         {
@@ -359,7 +360,8 @@ public partial class MainViewModel
 
                 ApplyChangedRoomFields(disk, profileId, changes, fireDate);
                 var purchaseGroup = changes.Bindings == null ? null : ArtifactsPurchaseBinding.FindGroup(
-                    changes.Bindings.Select(b => b.Name).ToArray(), changes.Bindings.Select(b => b.Type).ToArray(), LatestLocalStatus?.ConfigGroupTasksWithStatus);
+                    changes.Bindings.Select(b => b.Name).ToArray(), changes.Bindings.Select(b => b.Type).ToArray(),
+                    LatestLocalStatus?.ConfigGroupTasksWithStatus, OrchestrationProfile(disk, profileId).ArtifactsPurchaseGroup);
                 if (changes.Bindings != null) OrchestrationProfile(disk, profileId).ArtifactsPurchaseGroup = purchaseGroup;
                 writeAttempted = true;
                 if (!manager.TrySave(disk, expectedRaw))

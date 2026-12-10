@@ -84,6 +84,96 @@ public sealed class MemberBindingRoomSwitchTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CardLoadsAndSavesWaitingTaskToItsExecutorRoom(bool combined)
+    {
+        using var f = new Executor();
+        // 等待任务单独修改不得重新验证或覆盖已经保存的旧完成动作。
+        CompletionPolicyFields.Apply(f.Config, new TaskConflictPolicySettings
+        {
+            Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "workflow", SpecifiedTaskName = "旧完成任务",
+            SpecifiedWorkflowId = "old-completion", SpecifiedStartMode = "default"
+        });
+        var oldCompletion = JsonSerializer.Serialize(CompletionPolicyFields.Snapshot(f.Config));
+        var oldWaiting = combined ? new TaskConflictPolicySettings
+        {
+            Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "onedragon", SpecifiedTaskName = "旧等待任务",
+            SpecifiedStartMode = "beginning", SpecifiedConfigRevision = "old-waiting"
+        } : null;
+        f.Config.ActiveRoomProfile!.ArtifactsPurchaseWaitingTask = oldWaiting;
+        f.Config.RoomProfiles[1].ArtifactsPurchaseWaitingTask = new() { Policy = TaskConflictPolicy.Stop, SpecifiedTaskName = "另一房间等待任务" };
+        Assert.True(f.Manager.TrySave(f.Config));
+        var inactiveWaiting = JsonSerializer.Serialize(f.Config.RoomProfiles[1].ArtifactsPurchaseWaitingTask);
+        var store = new WorkflowStore(WorkflowStore.DefaultFlowsDir());
+        var workflow = new WorkflowDocument { Name = "团购等待计划", Nodes = [new() { NodeId = "end", Kind = "control.end" }] };
+        var revision = store.Save(workflow, null);
+        try
+        {
+            var target = f.Target with { ProfileId = "" };
+            TaskPolicySyncService sync = null!;
+            sync = new(async cmd =>
+            {
+                var reply = cmd.Cmd == "task_policy.pull" ? await f.Vm.HandleTaskPolicyPullAsync(cmd)
+                    : await f.Vm.HandleTaskPolicyPushAsync(cmd);
+                Assert.True(sync.TryComplete(cmd.CommandId, Assert.IsType<RemoteCommand>(reply)));
+                return true;
+            }, () => "controller", () => "监控端");
+            var read = Assert.IsType<Dictionary<string, string>>(await sync.PullMemberAsync(target.Uid, target));
+            Assert.Equal(JsonSerializer.Serialize(oldWaiting), read[TaskPolicySyncService.PurchaseWaitingTaskField]);
+            target = target.AdoptRoomChoices(read, out _);
+            Assert.Equal(f.Config.ActiveRoomProfileId, target.ProfileId);
+            // 计划表目录经过同一成员定向通道，普通读取没有 BGI 启动请求。
+            var directory = Assert.IsType<Dictionary<string, string>>(await sync.PullMemberAsync(target.Uid, target,
+                "workflow", workflow.Name, workflow.WorkflowId));
+            var catalog = Assert.IsType<CompletionTargetCatalog>(JsonSerializer.Deserialize<CompletionTargetCatalog>(directory["catalog"]));
+            Assert.Equal(revision, catalog.Target!.Revision);
+            Assert.Equal(workflow.WorkflowId, catalog.Target.WorkflowId);
+            var node = Assert.Single(catalog.Target.Nodes);
+            var waiting = new TaskConflictPolicySettings
+            {
+                Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "workflow", SpecifiedTaskName = workflow.Name,
+                SpecifiedWorkflowId = workflow.WorkflowId!, SpecifiedStartMode = "node", SpecifiedStartTaskId = node.TaskId,
+                SpecifiedStartTaskName = node.Name, SpecifiedConfigRevision = revision, SpecifiedTaskPriority = 17
+            };
+            var fields = combined ? CompletionPolicyFields.Parameters(new() { Policy = TaskConflictPolicy.Stop })
+                : new Dictionary<string, object> { ["completionStartVersion"] = CompletionTargetCatalogService.Version };
+            fields[TaskPolicySyncService.PurchaseWaitingTaskField] = JsonSerializer.Serialize(waiting);
+            if (combined)
+            {
+                fields["memberBindingNames"] = "[\"新绑定\"]";
+                fields["memberBindingTypes"] = "[\"group\"]";
+                fields["expectedBindingRevision"] = MainViewModel.OnlineHoeingBindingRevision(["旧的一条龙"], ["onedragon"]);
+            }
+            var result = await sync.PushMemberAsync(target.Uid, target, fields, read.ToDictionary(p => p.Key, p => (object)p.Value));
+            Assert.True(result is { ok: true }, result?.message);
+            var saved = JsonSerializer.Deserialize<AssistConfig>(f.Manager.ReadRawJson())!;
+            Assert.Equal(JsonSerializer.Serialize(waiting), JsonSerializer.Serialize(saved.ActiveRoomProfile!.ArtifactsPurchaseWaitingTask));
+            Assert.Equal(JsonSerializer.Serialize(waiting), JsonSerializer.Serialize(f.Config.ActiveRoomProfile!.ArtifactsPurchaseWaitingTask));
+            Assert.Equal(inactiveWaiting, JsonSerializer.Serialize(saved.RoomProfiles[1].ArtifactsPurchaseWaitingTask));
+            Assert.Equal(combined ? "stop" : "runSpecified", saved.OnlineHoeingCompletionPolicy);
+            Assert.Equal(combined ? "新绑定" : "旧的一条龙", Assert.Single(saved.OnlineHoeingGroupNames));
+            if (!combined) Assert.Equal(oldCompletion, JsonSerializer.Serialize(CompletionPolicyFields.Snapshot(saved)));
+            var reopened = Assert.IsType<Dictionary<string, string>>(await sync.PullMemberAsync(target.Uid, target));
+            Assert.Equal(JsonSerializer.Serialize(waiting), reopened[TaskPolicySyncService.PurchaseWaitingTaskField]);
+            // 清除等待期间执行不依赖任务目录，也不改变另一个动作或另一房间。
+            waiting.Policy = TaskConflictPolicy.Stop;
+            var disable = new Dictionary<string, object>
+            {
+                ["completionStartVersion"] = CompletionTargetCatalogService.Version,
+                [TaskPolicySyncService.PurchaseWaitingTaskField] = JsonSerializer.Serialize(waiting)
+            };
+            var stopped = await sync.PushMemberAsync(target.Uid, target, disable, reopened.ToDictionary(p => p.Key, p => (object)p.Value));
+            Assert.True(stopped is { ok: true }, stopped?.message);
+            var disabled = JsonSerializer.Deserialize<AssistConfig>(f.Manager.ReadRawJson())!;
+            Assert.Equal(TaskConflictPolicy.Stop, disabled.ActiveRoomProfile!.ArtifactsPurchaseWaitingTask!.Policy);
+            Assert.Equal(saved.OnlineHoeingCompletionPolicy, disabled.OnlineHoeingCompletionPolicy);
+            Assert.Equal(inactiveWaiting, JsonSerializer.Serialize(disabled.RoomProfiles[1].ArtifactsPurchaseWaitingTask));
+        }
+        finally { File.Delete(Path.Combine(store.RootDirectory, workflow.WorkflowId + ".flow.json")); }
+    }
+
+    [Theory]
     [InlineData("instance")]
     [InlineData("machine")]
     [InlineData("source-profile")]

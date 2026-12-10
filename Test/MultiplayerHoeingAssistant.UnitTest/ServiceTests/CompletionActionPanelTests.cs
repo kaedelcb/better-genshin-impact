@@ -165,6 +165,38 @@ public sealed class CompletionActionPanelTests
     [InlineData("group")]
     [InlineData("onedragon")]
     [InlineData("workflow")]
+    public Task WaitingTaskPanelEditsAllThreeCatalogTargetsAndCanDisableExtraExecution(string type) => OnSta(async () =>
+    {
+        var editor = new CompletionActionPanel(Settings(type, "node-c", "rev-1"), ["收尾"], ["收尾"], "等待期间任务",
+            (kind, name, id) =>
+            {
+                Assert.Equal(type, kind);
+                Assert.Equal(type == "workflow" ? "wf-finish" : "", id);
+                return Task.FromResult<CompletionTargetCatalog?>(Catalog(kind, name, id));
+            }, waitingTaskOnly: true);
+        await editor.CatalogLoadTask;
+        Assert.Equal(new[] { "不执行额外任务", "执行指定任务" }, editor.PolicyCombo.ItemsSource.Cast<string>().ToArray());
+        Assert.Equal(Visibility.Collapsed, editor.ActionCombo.Visibility);
+        Assert.True(editor.TryGetChanges(out var unchanged, out var error), error);
+        Assert.Null(unchanged);
+        editor.PriorityBox.Text = "17";
+        Assert.True(editor.TryGetChanges(out var edited, out error), error);
+        Assert.Equal(TaskConflictPolicy.RunSpecified, edited!.Policy);
+        Assert.Equal(type, edited.SpecifiedTaskType);
+        Assert.Equal("node-c", edited.SpecifiedStartTaskId);
+        Assert.Equal("rev-1", edited.SpecifiedConfigRevision);
+        Assert.Equal(17, edited.SpecifiedTaskPriority);
+        Assert.Null(edited.RoomSwitch);
+        editor.PolicyCombo.SelectedIndex = 0;
+        Assert.True(editor.TryGetChanges(out var noExtraTask, out error), error);
+        Assert.Equal(TaskConflictPolicy.Stop, noExtraTask!.Policy);
+        Assert.Null(noExtraTask.RoomSwitch);
+    });
+
+    [Theory]
+    [InlineData("group")]
+    [InlineData("onedragon")]
+    [InlineData("workflow")]
     public Task OnlyExplicitRefreshUsesStartupCapableLoaderAndKeepsConfirmedSelection(string type) => OnSta(async () =>
     {
         var reads = 0;
