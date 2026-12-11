@@ -10,7 +10,10 @@ using Mistletoe.Shared;
 
 namespace MultiplayerHoeingAssistant.Services;
 
-internal sealed record LocalHostAction(string Id, string Name, string Path, string Arguments, bool Batch);
+internal sealed record LocalHostAction(string Id, string Name, string Path, string Arguments, bool Batch)
+{
+    public override string ToString() => Name;
+}
 internal sealed record LocalHostSettings(string Server, string Name, string DeviceId, string Token,
     IReadOnlyList<LocalHostAction> Actions, Dictionary<string, DateTimeOffset>? CooldownUntil = null);
 
@@ -28,7 +31,7 @@ internal sealed class HostLaunchAgent : IDisposable
     private Task? _polling;
 
     public event Action<string>? StatusChanged;
-    public event Action<string>? ActionResult;
+    public event Action<string, string>? ActionCompleted;
     public string? LoadError { get; }
     public LocalHostSettings Settings { get { lock (_gate) return _settings; } }
     public bool Paused { get { lock (_gate) return _paused; } set { lock (_gate) _paused = value; } }
@@ -165,8 +168,10 @@ internal sealed class HostLaunchAgent : IDisposable
             StatusChanged?.Invoke(_paused ? "已暂停接收启动动作" : "设备在线 · 连接协调服务器");
             if (next?.Job is { } job)
             {
-                if (_paused || job.Pacing is { Bypass: false } paced && IsCooling(paced.Group))
-                    _receipt = new(job.RequestId, false, Retryable: !_paused);
+                if (_paused)
+                    _receipt = new(job.RequestId, false, Retryable: true, Deferred: true);
+                else if (job.Pacing is { Bypass: false } paced && IsCooling(paced.Group))
+                    _receipt = new(job.RequestId, false, Retryable: true);
                 else Execute(job);
                 return true; // Acknowledge immediately, rather than adding the polling interval to the launch spacing.
             }
@@ -174,12 +179,23 @@ internal sealed class HostLaunchAgent : IDisposable
         }
     }
 
-    private void Execute(HostLaunchJob job)
+    // 本机试启动与正式接令复用同一份已保存动作。试启动不提交房间回执。
+    internal void TestAction(string id)
     {
+        lock (_gate)
+        {
+            var result = Launch(id, test: true);
+            ActionCompleted?.Invoke(id, result.Message);
+        }
+    }
+
+    private (bool Started, bool Retryable, string Message) Launch(string id, bool test = false)
+    {
+        var action = _settings.Actions.FirstOrDefault(a => a.Id == id);
+        if (action is null) return (false, false, "未找到已保存的动作，请刷新后重试。");
         try
         {
-            var action = _settings.Actions.FirstOrDefault(a => a.Id == job.ActionId);
-            if (action is null || !ValidExtension(action) || !Path.IsPathFullyQualified(action.Path) || !File.Exists(action.Path)
+            if (!ValidExtension(action) || !Path.IsPathFullyQualified(action.Path) || !File.Exists(action.Path)
                 || action.Batch && action.Path.Contains('%')) throw new FileNotFoundException();
             var start = new ProcessStartInfo
             {
@@ -190,35 +206,39 @@ internal sealed class HostLaunchAgent : IDisposable
                 CreateNoWindow = action.Batch
             };
             using var process = Process.Start(start) ?? throw new InvalidOperationException();
-            _receipt = new(job.RequestId, true);
-            if (job.Pacing is { Group.Length: > 0, IntervalSeconds: > 0 and <= 3600 } pacing)
-            {
-                var now = DateTimeOffset.UtcNow;
-                _cooldowns[pacing.Group] = (Stopwatch.GetTimestamp(), TimeSpan.FromSeconds(pacing.IntervalSeconds));
-                var until = (_settings.CooldownUntil ?? []).Where(entry => entry.Value > now)
-                    .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
-                until[pacing.Group] = now.AddSeconds(pacing.IntervalSeconds);
-                var updated = _settings with { CooldownUntil = until };
-                try { Save(updated); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    _settings = updated;
-                    ActionResult?.Invoke("启动已发起，本机时间记录写入失败；本次间隔仍有效。");
-                    return;
-                }
-            }
-            ActionResult?.Invoke($"已发起「{action.Name}」。小号是否上线请看团购房。");
+            return (true, false, test ? $"已发起「{action.Name}」试启动，请在本机确认。"
+                : $"已发起「{action.Name}」，请在团购房间确认小号上线。");
         }
         catch (Win32Exception e)
         {
-            _receipt = new(job.RequestId, false, Retryable: e.NativeErrorCode is 32 or 33 or 170 or 1237);
-            ActionResult?.Invoke($"无法启动本机程序，Windows 错误 {e.NativeErrorCode}。");
+            return (false, e.NativeErrorCode is 32 or 33 or 170 or 1237, $"「{action.Name}」启动失败，Windows 错误 {e.NativeErrorCode}。");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
-            _receipt = new(job.RequestId, false);
-            ActionResult?.Invoke("本机动作未执行，请检查文件路径和权限。");
+            return (false, false, $"「{action.Name}」未执行，请检查文件路径和权限。");
         }
+    }
+
+    private void Execute(HostLaunchJob job)
+    {
+        var result = Launch(job.ActionId);
+        _receipt = new(job.RequestId, result.Started, result.Retryable);
+        if (result.Started && job.Pacing is { Group.Length: > 0, IntervalSeconds: > 0 and <= 3600 } pacing)
+        {
+            var now = DateTimeOffset.UtcNow;
+            _cooldowns[pacing.Group] = (Stopwatch.GetTimestamp(), TimeSpan.FromSeconds(pacing.IntervalSeconds));
+            var until = (_settings.CooldownUntil ?? []).Where(entry => entry.Value > now)
+                .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
+            until[pacing.Group] = now.AddSeconds(pacing.IntervalSeconds);
+            var updated = _settings with { CooldownUntil = until };
+            try { Save(updated); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                _settings = updated;
+                result.Message += " 本机时间记录写入失败，本次间隔仍有效。";
+            }
+        }
+        ActionCompleted?.Invoke(job.ActionId, result.Message);
     }
 
     public void Dispose()

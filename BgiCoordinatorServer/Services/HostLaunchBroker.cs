@@ -29,16 +29,20 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
     private sealed class DeviceRuntime
     {
         public DateTimeOffset Seen;
+        public bool Paused;
         public Dictionary<string, DateTimeOffset> NextStarts { get; } = new(StringComparer.Ordinal);
         public IReadOnlyList<HostLaunchActionInfo> Actions = [];
     }
-    private sealed class Work(Target target, bool manual, DateTimeOffset now)
+    private sealed class Work(Target target, bool manual, DateTimeOffset now, bool followRoom)
     {
+        // 仅团购自动需求由房间在线事实决定是否继续等待。一次性请求仍有有效期。
+        public bool FollowRoom { get; set; } = followRoom;
         public Target Target { get; } = target;
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
         public bool Manual { get; set; } = manual;
         public HostLaunchPolicy? Pacing { get; set; }
         public DateTimeOffset Enqueued { get; } = now;
+        public DateTimeOffset Expires { get; set; } = now + QueueLifetime;
         public DateTimeOffset Changed { get; set; } = now;
         public DateTimeOffset ReservedUntil { get; set; }
         public int Attempts { get; set; }
@@ -129,10 +133,11 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
             var settings = ReadSettings(scope);
             foreach (var (key, work) in _work.Where(k => k.Key.Scope == scope && k.Key.Caller == PurchaseCaller).ToArray())
             {
-                Refresh(work, _clock.GetUtcNow());
                 var targetStillNeeded = !online.Contains(key.Target) && holders.Contains(key.Target);
-                var eligible = targetStillNeeded && settings.Bindings.Any(b => ToTarget(b) == work.Target)
-                    && (work.Manual || settings.Automatic && hasMain);
+                var stillBound = targetStillNeeded && settings.Bindings.Any(b => ToTarget(b) == work.Target);
+                Refresh(work, _clock.GetUtcNow());
+                work.FollowRoom &= stillBound && settings.Automatic && hasMain;
+                var eligible = stillBound && (work.Manual || work.FollowRoom);
                 if (work.Status == "dispatching")
                 {
                     // Keep the lease for the receipt, but changing demand must not allow an automatic replay.
@@ -160,19 +165,32 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
                 if (!IsKey(target.DeviceId) || !IsKey(target.ActionId)
                     || Load().Devices.GetValueOrDefault(target.DeviceId)?.Scope != scope) continue;
                 var key = (scope, caller, target.Key);
+                var followRoom = caller == PurchaseCaller && !manual;
                 if (_work.TryGetValue(key, out var existing))
                 {
                     Refresh(existing, now);
-                    if (existing.Status == "dispatching" || existing.Status == "queued" && existing.Target == target)
+                    if (existing.Status == "dispatching") continue;
+                    if (existing.Target == target)
                     {
-                        if (manual) existing.Manual = true;
-                        if (existing.Status == "queued" && pacing?.Bypass == true) existing.Pacing = pacing;
-                        continue;
+                        if (existing.Status == "queued")
+                        {
+                            if (manual)
+                            {
+                                existing.Manual = true;
+                                existing.Expires = now + QueueLifetime;
+                            }
+                            existing.FollowRoom |= followRoom;
+                            if (pacing?.Bypass == true) existing.Pacing = pacing;
+                            continue;
+                        }
+                        // 「启动全部」只补缺。尚在等上线或回执不明时，只有单号明确重启才可覆盖。
+                        var bulk = caller == PurchaseCaller && pacing?.Bypass != true;
+                        if (bulk && existing.Status == "unknown") continue;
+                        if ((!manual || bulk) && existing.Status is "started" or "unknown"
+                            && now - existing.Changed < TimeSpan.FromMinutes(3)) continue;
                     }
-                    if (!manual && existing.Target == target && existing.Status is "started" or "unknown"
-                        && now - existing.Changed < TimeSpan.FromMinutes(3)) continue;
                 }
-                _work[key] = new(target, manual, now) { Pacing = pacing };
+                _work[key] = new(target, manual, now, followRoom) { Pacing = pacing };
             }
         }
     }
@@ -188,7 +206,14 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
     private static void Refresh(Work work, DateTimeOffset now)
     {
         if (work.Status == "dispatching" && now - work.Changed >= DeliveryWindow) work.Status = "unknown";
-        if (work.Status == "queued" && now - work.Enqueued >= QueueLifetime) work.Status = "expired";
+        if (work.Status != "queued" || now < work.Expires) return;
+        if (!work.FollowRoom) work.Status = "expired";
+        else if (work.Manual)
+        {
+            // 手动插队到期后，仍有效的团购自动需求按正常间隔执行。
+            work.Manual = false;
+            work.Pacing = HolderPacing;
+        }
     }
 
     internal HolderLaunchRoomReply View(string scope, IReadOnlyCollection<string> holders, IReadOnlySet<string> online)
@@ -200,7 +225,8 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
             var devices = Load().Devices.Values.Where(d => d.Scope == scope).Select(d =>
             {
                 var state = DeviceState(d.Id);
-                return new HolderLaunchDevice(d.Id, d.Name, now - state.Seen < TimeSpan.FromSeconds(15), state.Actions);
+                var connected = now - state.Seen < TimeSpan.FromSeconds(15);
+                return new HolderLaunchDevice(d.Id, d.Name, connected, state.Actions, connected && state.Paused);
             }).ToArray();
             foreach (var (_, work) in _work.Where(w => w.Key.Scope == scope && w.Key.Caller == PurchaseCaller)) Refresh(work, now);
             var rows = holders.Select(uid =>
@@ -211,8 +237,8 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
                 if (binding is null) return new HolderLaunchRow(uid, "unbound");
                 if (work is not null && work.Target == ToTarget(binding) && work.Status != "queued")
                     return new(uid, work.Status == "started" && now - work.Changed >= TimeSpan.FromMinutes(3) ? "notOnline" : work.Status);
-                if (!devices.Any(d => d.Id == binding.DeviceId && d.Online)) return new(uid, "deviceOffline");
-                if (work is null || work.Target != ToTarget(binding)) return new(uid, "offline");
+                if (work is null || work.Target != ToTarget(binding))
+                    return new(uid, devices.Any(d => d.Id == binding.DeviceId && d.Online) ? "offline" : "deviceOffline");
                 var wait = work.Pacing is { Bypass: false } pacing
                     ? DeviceState(binding.DeviceId).NextStarts.GetValueOrDefault(pacing.Group) : default;
                 return new(uid, "queued", wait > now ? wait : null);
@@ -239,6 +265,7 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
             var now = _clock.GetUtcNow();
             var state = DeviceState(id);
             state.Seen = now;
+            state.Paused = !poll.CanStart;
             state.Actions = poll.Actions.Where(a => a is not null && IsKey(a.Id) && a.Name is { Length: >= 1 and <= 64 })
                 .DistinctBy(a => a.Id).ToArray();
             var jobs = _work.Where(w => w.Key.Scope == device.Scope && w.Value.Target.DeviceId == id).Select(w => w.Value).ToArray();
@@ -246,9 +273,14 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
             if (poll.Receipt is { } receipt && jobs.FirstOrDefault(w => w.Id == receipt.RequestId && w.Status is "dispatching" or "unknown") is { } handled)
             {
                 handled.Changed = now;
-                handled.Status = receipt.Started ? "started"
-                    : receipt.Retryable && handled.RetryAllowed && handled.Attempts < 2 ? "queued" : "failed";
-                if (handled.Status == "queued") handled.Id = Guid.NewGuid().ToString("N");
+                if (!receipt.Started && receipt.Deferred) handled.Attempts--;
+                var retry = handled.RetryAllowed && (receipt.Deferred || receipt.Retryable && handled.Attempts < 2);
+                handled.Status = receipt.Started ? "started" : retry ? "queued" : "failed";
+                if (handled.Status == "queued")
+                {
+                    handled.Id = Guid.NewGuid().ToString("N");
+                    Refresh(handled, now);
+                }
                 if (receipt.Started && handled.Pacing is { } used) state.NextStarts[used.Group] = now.AddSeconds(used.IntervalSeconds);
                 else if (!receipt.Started && handled.Pacing is { Bypass: false } failed
                     && state.NextStarts.GetValueOrDefault(failed.Group) == handled.ReservedUntil)

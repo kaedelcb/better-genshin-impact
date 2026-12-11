@@ -7,7 +7,7 @@ namespace BgiCoordinatorServer.Services;
 public sealed partial class RoomOperations
 {
     private readonly HostLaunchBroker? _hostLaunch;
-    private readonly Dictionary<string, string> _holderLaunchMainPresent = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Scope, HashSet<string> Mains)> _holderLaunchPresence = new(StringComparer.Ordinal);
 
     private void ObserveHolderLaunch(string group)
     {
@@ -48,16 +48,19 @@ public sealed partial class RoomOperations
         var reg = _controlRoomAuth.GetPurchaseRoom(room);
         var online = players.Where(p => p.Online && !string.IsNullOrEmpty(p.ConnectionId)).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal);
         var holders = Array.Empty<string>();
-        var hasMain = false;
+        var present = new HashSet<string>(StringComparer.Ordinal);
         if (reg.Settings is { } settings && TryPurchaseRoles(reg.Uids, settings, out var mains, out var selected))
         {
             holders = selected;
-            hasMain = mains.Any(online.Contains) && launcher.ReadSettings(scope).Automatic;
+            if (launcher.ReadSettings(scope).Automatic) present.UnionWith(mains.Where(online.Contains));
         }
-        var entered = hasMain && _holderLaunchMainPresent.GetValueOrDefault(room) != scope;
+        // 只认新入房的正式主号。广播、设备轮询和其他主号离开均不重复触发。
+        var hasMain = present.Count != 0;
+        var entered = hasMain && (!_holderLaunchPresence.TryGetValue(room, out var previous)
+            || previous.Scope != scope || !present.IsSubsetOf(previous.Mains));
         // 免进房保存不派发任务。刚启用时不补发，原本已启用时把尚未处理的入场留给正常广播。
-        if (!hasMain) _holderLaunchMainPresent.Remove(room);
-        else if (automaticBeforeMemberEdit != true) _holderLaunchMainPresent[room] = scope;
+        if (!hasMain) _holderLaunchPresence.Remove(room);
+        else if (automaticBeforeMemberEdit != true) _holderLaunchPresence[room] = (scope, present);
         launcher.Observe(scope, holders, online, hasMain, automaticBeforeMemberEdit is null && (entered || force));
     }
 

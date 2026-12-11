@@ -118,6 +118,38 @@ public sealed class HolderLaunchRoomIntegrationTests
     }
 
     [Fact]
+    public async Task LaterMainEnteringStartsMissingHolderButRepeatedPresenceDoesNot()
+    {
+        var directory = Directory.CreateTempSubdirectory("holder-main-join-");
+        try
+        {
+            var auth = new ControlRoomAuth();
+            var broker = new HostLaunchBroker(Path.Combine(directory.FullName, "launch.json"));
+            var h = new GatewayTestHarness(controlRoomAuth: auth, hostLaunch: broker);
+            string[] uids = ["10001", "10002", "10003", "10004", "10005", "10006", "10007"];
+            const string password = "fixture-password";
+            var room = auth.Create(password, uids[0], uids, roomType: ControlRoomType.Purchase).RoomCode;
+            auth.UpdatePurchaseRoom(room, true, new([.. uids[4..]]));
+            var scope = auth.GetHostLaunchScope(room)!;
+            var device = broker.Pair(new(broker.MakePairCode(scope), "测试宿主"))!;
+            var action = new HostLaunchActionInfo(Guid.NewGuid().ToString("N"), "E");
+            Assert.True(broker.SetSettings(scope, new(true, [new(uids[4], device.DeviceId, action.Id)]), uids[4..]));
+            HostLaunchJob? Poll() => broker.Poll(device.DeviceId, device.Token, new([action], null, true))!.Job;
+
+            var holder = await Client(h);
+            await Join(h, holder, room, uids[4], password, uids, remote: false);
+            await Join(h, await Client(h), room, uids[0], password, uids, remote: false);
+            Assert.Null(Poll()); // A 入房时 E 已在线。
+            h.RoomManager.RemoveFromControlRoom("CTRL_" + room, holder.ConnectionId);
+            Assert.True(h.Ops.RefreshHolderLaunch(scope));
+            Assert.Null(Poll()); // 只有 E 离房，不应强制拉回。
+            await Join(h, await Client(h), room, uids[1], password, uids, remote: false);
+            Assert.Equal(action.Id, Assert.IsType<HostLaunchJob>(Poll()).ActionId);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void RecreatedRoomRejectsThePreviousDeviceScopeEvenWithTheSameRoomCode()
     {
         var directory = Directory.CreateTempSubdirectory("holder-launch-scope-");

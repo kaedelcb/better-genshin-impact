@@ -1,140 +1,272 @@
 <Window x:Class="MultiplayerHoeingAssistant.Views.HostLauncherWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="小号启动器" Width="640" Height="656" MinWidth="520" MinHeight="440"
-        MaxHeight="820" WindowStartupLocation="CenterScreen" Background="#191735" Foreground="#F4F2FA"
+        Title="小号启动器" Width="736" Height="656" MinWidth="480" MinHeight="400"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanResize"
+        Background="#191735" Foreground="#F4F2FA"
         FontFamily="pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei"
-        FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True">
+        FontSize="13" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0" ResizeBorderThickness="5" GlassFrameThickness="0"/>
+    </WindowChrome.WindowChrome>
     <Window.Resources>
+        <SolidColorBrush x:Key="LaunchSurface" Color="#26234E"/>
+        <SolidColorBrush x:Key="LaunchEdge" Color="#476B659C"/>
         <SolidColorBrush x:Key="LaunchMuted" Color="#C2BCD9"/>
-        <SolidColorBrush x:Key="LaunchBorder" Color="#6D638F"/>
+        <SolidColorBrush x:Key="LaunchWarning" Color="#F3B29E"/>
+        <LinearGradientBrush x:Key="LaunchGradient" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#EFD68A" Offset="0"/><GradientStop Color="#D4AF37" Offset="1"/>
+        </LinearGradientBrush>
         <Style x:Key="LaunchCard" TargetType="Border">
-            <Setter Property="Background" Value="#26234E"/>
-            <Setter Property="BorderBrush" Value="#476B659C"/>
+            <Setter Property="Background" Value="{StaticResource LaunchSurface}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource LaunchEdge}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="8"/>
             <Setter Property="Padding" Value="16"/>
         </Style>
         <Style x:Key="LaunchHint" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="Foreground" Value="{StaticResource LaunchMuted}"/>
+            <Setter Property="LineHeight" Value="18"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="LineHeight" Value="20"/>
+        </Style>
+        <Style x:Key="LaunchFeedback" TargetType="TextBlock" BasedOn="{StaticResource LaunchHint}">
+            <Setter Property="Foreground" Value="{StaticResource LaunchWarning}"/>
+            <Setter Property="Margin" Value="0,8,0,0"/>
+            <Setter Property="AutomationProperties.LiveSetting" Value="Polite"/>
+            <Style.Triggers>
+                <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="LaunchFocus">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-3" BorderThickness="2" BorderBrush="{DynamicResource GoldText}" CornerRadius="9"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style TargetType="Label">
             <Setter Property="Foreground" Value="#DBD7EB"/>
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="Padding" Value="0"/>
-            <Setter Property="Margin" Value="0,6,0,4"/>
+            <Setter Property="Margin" Value="0,0,0,5"/>
         </Style>
         <Style TargetType="TextBox">
             <Setter Property="Background" Value="#171630"/>
             <Setter Property="Foreground" Value="#F4F2FA"/>
             <Setter Property="CaretBrush" Value="{DynamicResource GoldText}"/>
-            <Setter Property="BorderBrush" Value="{StaticResource LaunchBorder}"/>
+            <Setter Property="BorderBrush" Value="#6D638F"/>
             <Setter Property="MinHeight" Value="34"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="Padding" Value="8,2"/>
-        </Style>
-        <Style TargetType="CheckBox">
-            <Setter Property="Foreground" Value="#DBD7EB"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-        </Style>
-        <Style x:Key="LaunchButton" TargetType="Button">
-            <Setter Property="Background" Value="#34305E"/>
-            <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
-            <Setter Property="BorderBrush" Value="{StaticResource LaunchBorder}"/>
-            <Setter Property="MinHeight" Value="34"/>
-            <Setter Property="Padding" Value="12,4"/>
-            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Padding" Value="9,5"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="Button">
+                    <ControlTemplate TargetType="TextBox">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="7">
+                            <ScrollViewer x:Name="PART_ContentHost"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="LaunchButton" TargetType="ButtonBase">
+            <Setter Property="Background" Value="#2E6E6EB4"/>
+            <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource LaunchEdge}"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource LaunchFocus}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ButtonBase">
                         <Border x:Name="Face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                BorderThickness="1" CornerRadius="7" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Gold}"/><Setter TargetName="Face" Property="BorderThickness" Value="2"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
                             <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.8"/></Trigger>
-                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.5"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.45"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
         <Style x:Key="LaunchPrimary" TargetType="Button" BasedOn="{StaticResource LaunchButton}">
-            <Setter Property="Background" Value="{DynamicResource GoldText}"/>
-            <Setter Property="Foreground" Value="#211A2D"/>
+            <Setter Property="Background" Value="{StaticResource LaunchGradient}"/>
+            <Setter Property="Foreground" Value="#302511"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Gold}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="MinWidth" Value="92"/>
         </Style>
     </Window.Resources>
-    <DockPanel Margin="24,20,24,16">
-        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14">
-            <TextBlock Text="小号启动器" FontSize="24" FontWeight="SemiBold"/>
-            <TextBlock Style="{StaticResource LaunchHint}" Margin="0,5,0,0" Text="连接协调服务器，按房间请求执行这台电脑上已保存的启动动作。"/>
-        </StackPanel>
-        <Grid DockPanel.Dock="Bottom" Margin="0,12,0,0">
-            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel>
-                <TextBlock x:Name="ConnectionStatus" Style="{StaticResource LaunchHint}" AutomationProperties.LiveSetting="Polite" Text="尚未配对"/>
-                <TextBlock x:Name="LastAction" Style="{StaticResource LaunchHint}" Foreground="{DynamicResource GoldText}"/>
-            </StackPanel>
-            <CheckBox Grid.Column="1" x:Name="PauseBox" Margin="16,0,0,0" Content="暂停接令" Click="PauseClick"/>
-        </Grid>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Margin="0,0,5,0">
-                <Border Style="{StaticResource LaunchCard}" Margin="0,0,0,12">
-                    <StackPanel>
-                        <TextBlock Text="连接设备" FontSize="16" FontWeight="SemiBold"/>
-                        <Label Target="{Binding ElementName=ServerBox}" Content="协调服务器地址"/>
-                        <TextBox x:Name="ServerBox" AutomationProperties.Name="协调服务器地址"/>
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                            <StackPanel><Label Target="{Binding ElementName=NameBox}" Content="房间里显示的设备名"/><TextBox x:Name="NameBox" MaxLength="64"/></StackPanel>
-                            <StackPanel Grid.Column="2"><Label Target="{Binding ElementName=CodeBox}" Content="房间生成的配对码"/><TextBox x:Name="CodeBox" MaxLength="32"/></StackPanel>
-                        </Grid>
-                        <DockPanel>
-                            <Button DockPanel.Dock="Right" x:Name="PairButton" Style="{StaticResource LaunchButton}" Content="配对此电脑" Click="PairClick"/>
-                            <CheckBox x:Name="AutoRunBox" Content="随当前 Windows 用户登录启动" Click="AutoRunClick" Margin="0,0,12,0"/>
-                        </DockPanel>
+    <Border BorderBrush="{DynamicResource GoldLine}" BorderThickness="1">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border Background="{StaticResource LaunchSurface}" BorderBrush="{StaticResource LaunchEdge}" BorderThickness="0,0,0,1"
+                    Padding="16,9" MouseLeftButtonDown="DragHeader">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button x:Name="ExitButton" Content="退出" Style="{StaticResource LaunchButton}" Click="ExitClick"
+                                ToolTip="退出小号启动器并停止接令" MinWidth="60"/>
+                        <Button x:Name="MinimizeButton" Style="{StaticResource LaunchButton}" Click="MinimizeClick" Margin="12,0,6,0"
+                                AutomationProperties.Name="最小化" ToolTip="最小化">
+                            <Path Data="M 0,5 H 11" Stroke="{DynamicResource GoldText}" StrokeThickness="1.5"/>
+                        </Button>
+                        <Button x:Name="CloseButton" Style="{StaticResource LaunchButton}" Click="CloseClick"
+                                AutomationProperties.Name="{Binding ToolTip, RelativeSource={RelativeSource Self}}" ToolTip="关闭并退出">
+                            <Path Data="M 0,0 L 10,10 M 10,0 L 0,10" Stroke="{DynamicResource GoldText}" StrokeThickness="1.5"/>
+                        </Button>
                     </StackPanel>
-                </Border>
-                <Border Style="{StaticResource LaunchCard}">
+                    <TextBlock Text="小号启动器" Foreground="{DynamicResource GoldText}" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+            </Border>
+            <StackPanel Grid.Row="1" Margin="18,14,18,0">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" x:Name="PairToggle" Style="{StaticResource LaunchButton}" MinWidth="92"
+                            Margin="12,0,0,0" VerticalAlignment="Center" Content="重新配对" Click="TogglePairClick"/>
                     <StackPanel>
-                        <TextBlock Text="本机启动动作" FontSize="16" FontWeight="SemiBold"/>
-                        <TextBlock Style="{StaticResource LaunchHint}" Text="给每个小号保存一个动作。自动启动或「启动全部」同机间隔 1 分钟；手动启动单个小号可跳过。" Margin="0,4,0,9"/>
-                        <DockPanel>
-                            <Button DockPanel.Dock="Right" Margin="8,0,0,0" Style="{StaticResource LaunchButton}" Content="新增" Click="NewClick"/>
-                            <ComboBox x:Name="ActionList" Style="{DynamicResource GoldComboBox}" MinHeight="34"
-                                      AutomationProperties.Name="已保存的启动动作" DisplayMemberPath="Name" SelectionChanged="ActionChanged"/>
+                        <TextBlock x:Name="DeviceName" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                        <TextBlock x:Name="ConnectionStatus" Style="{StaticResource LaunchHint}" Margin="0,3,0,0"
+                                   AutomationProperties.LiveSetting="Polite" Text="尚未配对"/>
+                    </StackPanel>
+                </DockPanel>
+                <TextBlock x:Name="LoadStatus" Style="{StaticResource LaunchFeedback}"/>
+            </StackPanel>
+            <ScrollViewer x:Name="BodyScroll" Grid.Row="2" Style="{DynamicResource GoldScrollViewer}" Margin="14,8,8,8" Padding="4"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel>
+                    <Border x:Name="PairPanel" Style="{StaticResource LaunchCard}" Margin="0,0,0,16">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource LaunchHint}" Margin="0,0,0,10"
+                                       Text="在助手中连接团购房间，打开「团购共享」→「启动设置」，复制服务器地址并生成配对码。"/>
+                            <Grid x:Name="PairFields">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <Label Target="{Binding ElementName=ServerBox}" Content="协调服务器地址"/>
+                                    <TextBox x:Name="ServerBox" AutomationProperties.Name="协调服务器地址"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <Label Target="{Binding ElementName=NameBox}" Content="设备名"/>
+                                    <TextBox x:Name="NameBox" MaxLength="64"/>
+                                </StackPanel>
+                            </Grid>
+                            <Label Target="{Binding ElementName=CodeBox}" Content="房间配对码" Margin="0,10,0,5"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBox x:Name="CodeBox" MaxLength="32"/>
+                                <Button Grid.Column="1" x:Name="PairButton" Style="{StaticResource LaunchPrimary}" Margin="12,0,0,0"
+                                        Content="配对此电脑" Click="PairClick"/>
+                            </Grid>
+                            <TextBlock x:Name="PairStatus" Style="{StaticResource LaunchFeedback}"/>
+                        </StackPanel>
+                    </Border>
+                    <StackPanel x:Name="ListPanel">
+                        <DockPanel Margin="0,0,0,10">
+                            <Button DockPanel.Dock="Right" x:Name="NewButton" Style="{StaticResource LaunchPrimary}" Content="新增动作" Click="NewClick"/>
+                            <TextBlock Text="本机启动动作" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         </DockPanel>
-                        <Grid>
-                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="144"/></Grid.ColumnDefinitions>
-                            <StackPanel><Label Target="{Binding ElementName=ActionName}" Content="动作名称"/><TextBox x:Name="ActionName" MaxLength="64"/></StackPanel>
-                            <StackPanel Grid.Column="2"><Label Target="{Binding ElementName=ActionType}" Content="启动方式"/>
-                                <ComboBox x:Name="ActionType" Style="{DynamicResource GoldComboBox}" MinHeight="34" SelectedIndex="0" SelectionChanged="TypeChanged">
-                                    <ComboBoxItem Content="直接运行 EXE"/><ComboBoxItem Content="运行 BAT"/>
-                                </ComboBox>
+                        <ItemsControl x:Name="ActionList" AutomationProperties.Name="已保存的本机启动动作">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource LaunchCard}" Padding="12,10" Margin="0,0,0,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <DockPanel>
+                                                    <Border DockPanel.Dock="Left" Background="#201E3E" CornerRadius="4" MinWidth="44" Padding="6,2" Margin="0,0,8,0">
+                                                        <TextBlock Text="{Binding Method}" FontSize="12" Foreground="{DynamicResource GoldText}" HorizontalAlignment="Center"/>
+                                                    </Border>
+                                                    <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" FontWeight="SemiBold" FontSize="14"
+                                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                </DockPanel>
+                                                <TextBlock Text="{Binding LastResult}" ToolTip="{Binding LastResult}" Style="{StaticResource LaunchHint}"
+                                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                <Button x:Name="TestButton" Style="{StaticResource LaunchButton}" Content="试启动" Click="TestClick"
+                                                        AutomationProperties.Name="{Binding Name, StringFormat='试启动 {0}'}"/>
+                                                <Button x:Name="EditButton" Style="{StaticResource LaunchButton}" Content="编辑" Click="EditClick" Margin="8,0,0,0"
+                                                        AutomationProperties.Name="{Binding Name, StringFormat='编辑 {0}'}"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Border Style="{StaticResource LaunchCard}" x:Name="EmptyActions" Padding="12,26">
+                            <TextBlock Text="为每个小号新增一个动作，试启动成功后再到团购房间绑定。" Style="{StaticResource LaunchHint}" TextAlignment="Center"/>
+                        </Border>
+                    </StackPanel>
+                    <Border x:Name="EditorPanel" Visibility="Collapsed" Style="{StaticResource LaunchCard}">
+                        <StackPanel>
+                            <TextBlock x:Name="EditorTitle" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                            <Grid Margin="0,14,0,0">
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <Label Target="{Binding ElementName=ActionName}" Content="动作名称"/>
+                                    <TextBox x:Name="ActionName" MaxLength="64"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <Label Target="{Binding ElementName=ActionType}" Content="启动方式"/>
+                                    <ComboBox x:Name="ActionType" Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
+                                              Height="34" FocusVisualStyle="{StaticResource LaunchFocus}" SelectionChanged="TypeChanged">
+                                        <ComboBoxItem Content="可执行程序 EXE"/><ComboBoxItem Content="远程桌面 RDP"/><ComboBoxItem Content="批处理 BAT"/>
+                                    </ComboBox>
+                                </StackPanel>
+                            </Grid>
+                            <Label x:Name="PathLabel" Target="{Binding ElementName=ActionPath}" Margin="0,10,0,5"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBox x:Name="ActionPath" AutomationProperties.LabeledBy="{Binding ElementName=PathLabel}"/>
+                                <Button Grid.Column="1" x:Name="BrowseButton" Margin="8,0,0,0" Style="{StaticResource LaunchButton}" Content="选择文件" Click="BrowseClick"/>
+                            </Grid>
+                            <TextBlock x:Name="EditStatus" Style="{StaticResource LaunchFeedback}"/>
+                            <StackPanel x:Name="ArgumentsPanel" Margin="0,10,0,0">
+                                <Label Target="{Binding ElementName=ActionArgs}" Content="启动参数（可选）"/>
+                                <TextBox x:Name="ActionArgs"/>
                             </StackPanel>
-                        </Grid>
-                        <Label Target="{Binding ElementName=ActionPath}" Content="本机文件路径"/>
-                        <DockPanel><Button DockPanel.Dock="Right" Margin="8,0,0,0" Style="{StaticResource LaunchButton}" Content="选择文件" Click="BrowseClick"/>
-                            <TextBox x:Name="ActionPath" AutomationProperties.Name="启动动作的本机文件路径"/>
-                        </DockPanel>
-                        <StackPanel x:Name="ArgumentsPanel">
-                            <Label Target="{Binding ElementName=ActionArgs}" Content="启动参数（可选）"/>
-                            <DockPanel>
-                                <Button DockPanel.Dock="Right" Margin="8,0,0,0" Style="{StaticResource LaunchButton}" Content="使用 .rdp 文件" Click="BrowseRdpClick"/>
-                                <TextBox x:Name="ActionArgs" ToolTip="带空格的文件路径请使用双引号，例如远程桌面 .rdp 文件。"/>
-                            </DockPanel>
+                            <Grid Margin="0,16,0,0">
+                                <Button x:Name="RemoveButton" Content="移除动作" Style="{StaticResource LaunchButton}" Click="RemoveClick"
+                                        Foreground="{StaticResource LaunchWarning}" HorizontalAlignment="Left"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button x:Name="CancelButton" Style="{StaticResource LaunchButton}" Content="取消" Click="CancelClick" Margin="0,0,8,0"/>
+                                    <Button x:Name="SaveButton" Style="{StaticResource LaunchPrimary}" Content="保存动作" Click="SaveClick"/>
+                                </StackPanel>
+                            </Grid>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-                            <Button x:Name="RemoveButton" Style="{StaticResource LaunchButton}" Content="移除动作" Margin="0,0,8,0" Click="RemoveClick"/>
-                            <Button Style="{StaticResource LaunchPrimary}" Content="保存动作" Click="SaveClick"/>
-                        </StackPanel>
-                    </StackPanel>
-                </Border>
-                <TextBlock x:Name="EditStatus" Margin="0,10,0,0" Style="{StaticResource LaunchHint}" Foreground="{DynamicResource GoldText}" AutomationProperties.LiveSetting="Polite"/>
-            </StackPanel>
-        </ScrollViewer>
-    </DockPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+            <Border Grid.Row="3" BorderBrush="{StaticResource LaunchEdge}" BorderThickness="0,1,0,0" Background="#201E3E" Padding="18,10,18,12">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <CheckBox x:Name="AutoRunBox" Content="随当前 Windows 用户登录启动" Click="AutoRunClick" VerticalAlignment="Center"
+                                  HorizontalAlignment="Left" VerticalContentAlignment="Center" Foreground="#DBD7EB" FocusVisualStyle="{StaticResource LaunchFocus}" Cursor="Hand"/>
+                        <CheckBox Grid.Column="1" x:Name="PauseBox" Style="{StaticResource LaunchButton}" MinWidth="92" Margin="12,0,0,0"
+                                  Content="暂停接令" Checked="PauseChanged" Unchecked="PauseChanged"/>
+                    </Grid>
+                    <TextBlock x:Name="AutoRunStatus" Style="{StaticResource LaunchFeedback}"/>
+                    <DockPanel Margin="0,8,0,0">
+                        <TextBlock DockPanel.Dock="Left" Text="最近结果" Style="{StaticResource LaunchHint}" Margin="0,0,12,0"/>
+                        <TextBlock x:Name="LastAction" Text="暂无记录" Style="{StaticResource LaunchHint}" Foreground="{DynamicResource GoldText}"
+                                   AutomationProperties.LiveSetting="Polite" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Border>
 </Window>

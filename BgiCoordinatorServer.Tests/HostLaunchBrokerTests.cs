@@ -10,6 +10,9 @@ public sealed class HostLaunchBrokerTests : IDisposable
     private const string FirstUid = "100000001";
     private const string SecondUid = "100000002";
     private const string ThirdUid = "100000003";
+    private const string MainUid = "100000004";
+    private static readonly string[] PurchaseHolders = [FirstUid, SecondUid, ThirdUid];
+    private static readonly IReadOnlySet<string> MainOnline = new HashSet<string> { MainUid };
     private static readonly IReadOnlySet<string> NobodyOnline = new HashSet<string>();
     private static readonly HostLaunchActionInfo FirstAction = new("00000000000000000000000000000001", "First holder");
     private static readonly HostLaunchActionInfo SecondAction = new("00000000000000000000000000000002", "Second holder");
@@ -199,6 +202,126 @@ public sealed class HostLaunchBrokerTests : IDisposable
         restarted.Observe(Room, holders, NobodyOnline, hasMain: true, seedAutomatic: true);
         var next = Assert.IsType<HostLaunchNext>(restarted.Poll(device.DeviceId, device.Token, new([FirstAction], null, true)));
         Assert.Equal(FirstAction.Id, Assert.IsType<HostLaunchJob>(next.Job).ActionId);
+    }
+
+    [Fact]
+    public void StartAllSkipsStartedHolderUntilExplicitSingleRestart()
+    {
+        var device = Pair();
+        Configure(automatic: false, Bind(FirstUid, device, FirstAction), Bind(SecondUid, device, SecondAction));
+        _broker.StartHolders(Room, PurchaseHolders, MainOnline, FirstUid);
+        var first = TakeJob(device, FirstAction);
+        Assert.Null(PollJob(device, new(first.RequestId, Started: true)));
+
+        _broker.StartHolders(Room, PurchaseHolders, MainOnline, uid: null);
+        var rows = _broker.View(Room, PurchaseHolders, MainOnline).Rows!;
+        Assert.Equal("started", Assert.Single(rows, row => row.Uid == FirstUid).Status);
+        _clock.AdvanceSeconds(59);
+        Assert.Null(PollJob(device));
+        _clock.AdvanceSeconds(1);
+        var second = TakeJob(device, SecondAction);
+        Assert.False(second.Pacing!.Bypass);
+        Assert.Null(PollJob(device, new(second.RequestId, Started: true)));
+
+        _broker.StartHolders(Room, PurchaseHolders, MainOnline, FirstUid);
+        var restart = TakeJob(device, FirstAction);
+        Assert.True(restart.Pacing!.Bypass);
+        Assert.NotEqual(first.RequestId, restart.RequestId);
+    }
+
+    [Fact]
+    public void PausingDuringDispatchDefersWithoutConsumingSpacingOrRetry()
+    {
+        var device = QueueAutomaticHolder();
+        var dispatched = TakeJob(device, FirstAction);
+        PollPaused(device, new(dispatched.RequestId, Started: false, Deferred: true));
+        var paused = Assert.Single(_broker.View(Room, PurchaseHolders, MainOnline).Devices!);
+        Assert.True(paused.Online);
+        Assert.True(paused.Paused);
+
+        var resumed = TakeJob(device, FirstAction);
+        Assert.False(Assert.Single(_broker.View(Room, PurchaseHolders, MainOnline).Devices!).Paused);
+        var retry = Assert.IsType<HostLaunchJob>(PollJob(device, new(resumed.RequestId, Started: false, Retryable: true)));
+        Assert.Equal(FirstAction.Id, retry.ActionId);
+        Assert.Null(PollJob(device, new(retry.RequestId, Started: false, Retryable: true)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UndispatchedAutomaticLaunchSurvivesElevenMinutesOfflineOrPaused(bool paused)
+    {
+        var device = QueueAutomaticHolder();
+        for (var elapsed = 0; elapsed < 11 * 60; elapsed += 10)
+        {
+            if (paused) PollPaused(device);
+            _clock.AdvanceSeconds(10);
+        }
+
+        _broker.Observe(Room, PurchaseHolders, MainOnline, hasMain: true, seedAutomatic: false);
+        TakeJob(device, FirstAction);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LongPendingAutomaticLaunchIsDroppedWhenMainLeavesOrHolderComesOnline(bool mainLeft)
+    {
+        var device = QueueAutomaticHolder();
+        _clock.AdvanceSeconds(11 * 60);
+        var online = mainLeft ? NobodyOnline : new HashSet<string> { MainUid, FirstUid };
+        _broker.Observe(Room, PurchaseHolders, online, hasMain: !mainLeft, seedAutomatic: false);
+        Assert.Null(PollJob(device));
+    }
+
+    [Fact]
+    public void FreshSingleStartSurvivesEndOfLongAutomaticDemand()
+    {
+        var device = QueueAutomaticHolder();
+        _clock.AdvanceSeconds(11 * 60);
+        _broker.StartHolders(Room, PurchaseHolders, MainOnline, FirstUid);
+        _broker.Observe(Room, PurchaseHolders, NobodyOnline, hasMain: false, seedAutomatic: false);
+
+        Assert.True(TakeJob(device, FirstAction).Pacing!.Bypass);
+    }
+
+    [Fact]
+    public void ExpiredSingleStartLeavesAutomaticDemandWithNormalSpacing()
+    {
+        var device = QueueAutomaticHolder();
+        _broker.StartHolders(Room, PurchaseHolders, MainOnline, FirstUid);
+        _clock.AdvanceSeconds(11 * 60);
+        _broker.Observe(Room, PurchaseHolders, MainOnline, hasMain: true, seedAutomatic: false);
+
+        Assert.False(TakeJob(device, FirstAction).Pacing!.Bypass);
+    }
+
+    [Fact]
+    public void StandaloneManualLaunchStillExpiresWhileDeviceIsOffline()
+    {
+        var device = Pair();
+        Configure(automatic: false, Bind(FirstUid, device, FirstAction));
+        _broker.StartHolders(Room, PurchaseHolders, MainOnline, FirstUid);
+        _clock.AdvanceSeconds(11 * 60);
+
+        Assert.Null(PollJob(device));
+        var rows = _broker.View(Room, PurchaseHolders, MainOnline).Rows!;
+        Assert.Equal("expired", Assert.Single(rows, row => row.Uid == FirstUid).Status);
+    }
+
+    private HostLaunchPairReply QueueAutomaticHolder()
+    {
+        var device = Pair();
+        Configure(automatic: true, Bind(FirstUid, device, FirstAction));
+        Assert.Null(PollJob(device));
+        _broker.Observe(Room, PurchaseHolders, MainOnline, hasMain: true, seedAutomatic: true);
+        return device;
+    }
+
+    private void PollPaused(HostLaunchPairReply device, HostLaunchReceipt? receipt = null)
+    {
+        var reply = _broker.Poll(device.DeviceId, device.Token, new(Actions, receipt, CanStart: false));
+        Assert.Null(Assert.IsType<HostLaunchNext>(reply).Job);
     }
 
     private HostLaunchPairReply Pair(string name = "Host") =>

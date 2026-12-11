@@ -27,6 +27,27 @@ public partial class HolderLaunchCard : UserControl
     private TextBlock? _pendingFeedback;
     private bool _hasCurrentView;
     private bool? _savedAutomatic;
+    private DateTimeOffset? _codeExpires;
+    public static readonly DependencyProperty SettingsVisibilityProperty = DependencyProperty.Register(
+        nameof(SettingsVisibility), typeof(Visibility), typeof(HolderLaunchCard), new PropertyMetadata(Visibility.Collapsed));
+    public Visibility SettingsVisibility
+    {
+        get => (Visibility)GetValue(SettingsVisibilityProperty);
+        private set => SetValue(SettingsVisibilityProperty, value);
+    }
+
+    private void ShowSettings(bool open)
+    {
+        SettingsVisibility = SettingsPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        SettingsButton.Content = open ? "收起设置" : "启动设置";
+    }
+
+    private void SettingsClick(object sender, RoutedEventArgs e)
+    {
+        ShowSettings(SettingsVisibility != Visibility.Visible);
+        UpdateControls();
+        SettingsButton.BringIntoView();
+    }
 
     public HolderLaunchCard(string roomCode, string serverUrl,
         Func<HolderLaunchRoomRequest, CancellationToken, Task<HolderLaunchRoomReply>> invoke,
@@ -78,6 +99,11 @@ public partial class HolderLaunchCard : UserControl
     {
         var now = DateTimeOffset.UtcNow;
         foreach (var row in _rows) row.RefreshStatus(now);
+        if (_codeExpires <= now)
+        {
+            DisplayPairCode(null);
+            SetMessage(PairStatus, "配对码已过期，需要配对时请重新生成。");
+        }
         if (_request is null && Environment.TickCount64 >= _pollAfter)
             _ = ExchangeAsync("read");
     }
@@ -164,9 +190,19 @@ public partial class HolderLaunchCard : UserControl
         }
 
         var confirmedSave = operation == "save";
+        if (_savedAutomatic is null) ShowSettings(!rows.Any(row => settings.Bindings.Any(b => b.Uid == row.Uid)));
+        if (confirmedSave && settings.Bindings.Count != 0) ShowSettings(false);
         if (confirmedSave || _savedAutomatic is null || AutomaticLaunch.IsChecked == _savedAutomatic)
             AutomaticLaunch.IsChecked = settings.Automatic;
         _savedAutomatic = settings.Automatic;
+        var boundIds = settings.Bindings.Where(b => rows.Any(r => r.Uid == b.Uid)).Select(b => b.DeviceId).ToHashSet();
+        var hosts = devices.Where(d => boundIds.Contains(d.Id)).ToArray();
+        var ready = hosts.Count(d => d.Online && !d.Paused);
+        var paused = hosts.Count(d => d.Online && d.Paused);
+        var summary = settings.Automatic ? "自动启动已开启" : "自动启动已关闭";
+        summary += boundIds.Count == 0 ? "  ·  尚未绑定启动器" : $"  ·  {ready}/{boundIds.Count} 台可接令";
+        if (paused > 0) summary += $"  ·  {paused} 台已暂停";
+        SetMessage(SummaryText, summary);
 
         var nextRows = new List<HolderEditor>(rows.Count);
         var now = DateTimeOffset.UtcNow;
@@ -205,6 +241,7 @@ public partial class HolderLaunchCard : UserControl
 
     private void DisplayPairCode(string? code)
     {
+        _codeExpires = string.IsNullOrWhiteSpace(code) ? null : DateTimeOffset.UtcNow.AddMinutes(10);
         PairCodeBox.Text = code ?? "";
         PairCodeBox.Visibility = CopyPairButton.Visibility = string.IsNullOrWhiteSpace(code)
             ? Visibility.Collapsed : Visibility.Visible;
@@ -231,11 +268,14 @@ public partial class HolderLaunchCard : UserControl
         var editable = _hasCurrentView && !requestInProgress;
         var dirtyBindings = _rows.Any(row => row.IsDirty);
         var dirty = dirtyBindings || _savedAutomatic is { } automatic && AutomaticLaunch.IsChecked != automatic;
+        SettingsButton.IsEnabled = !requestInProgress;
+        SaveButton.Visibility = SettingsVisibility == Visibility.Visible || dirty ? Visibility.Visible : Visibility.Collapsed;
+        PairHint.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
         AutomaticLaunch.IsEnabled = HolderRows.IsEnabled = editable;
         PairButton.IsEnabled = connected && editable;
         RefreshButton.IsEnabled = !requestInProgress;
         SaveButton.IsEnabled = editable && dirty;
-        StartAllButton.IsEnabled = connected && editable && !dirtyBindings && _rows.Any(row => row.CanStart);
+        StartAllButton.IsEnabled = connected && editable && !dirtyBindings && _rows.Any(row => row.CanStartInBulk);
         DirtyStatus.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -320,7 +360,32 @@ public partial class HolderLaunchCard : UserControl
         public bool HasDevice => _deviceId.Length > 0;
         public bool NeedsAction => HasDevice && _actionId.Length == 0;
         public bool IsDirty => _deviceId != (_saved?.DeviceId ?? "") || _actionId != (_saved?.ActionId ?? "");
+        private HolderLaunchDevice? BoundDevice => _devices.FirstOrDefault(d => d.Id == _saved?.DeviceId);
+        private bool CanReceive => BoundDevice is { Online: true, Paused: false };
+        public bool IsOnline => _reported?.Status == "online";
+        public bool NeedsAttention => _reported?.Status is "notOnline" or "missingAction" or "failed" or "unknown" or "expired"
+            || _saved is not null && !IsOnline && !CanReceive;
+        public string HostLabel => _saved is null ? "未绑定" : BoundDevice is { } d ? DeviceLabel(d) : "启动器离线";
         public bool CanStart => _saved is not null && !IsDirty && _reported is { Status: not ("online" or "unbound" or "dispatching") };
+        public bool CanStartInBulk => CanStart && _reported?.Status is not ("started" or "unknown");
+        public string StartLabel => _reported?.Status switch
+        {
+            "online" => "已上线",
+            "dispatching" => "派发中",
+            "started" or "unknown" or "notOnline" => "重新启动",
+            "queued" when CanReceive => "立即启动",
+            "queued" => "优先启动",
+            "failed" or "expired" or "missingAction" => "重试",
+            _ when _saved is not null && !CanReceive => "排队启动",
+            _ => "启动"
+        };
+        public string StartDescription => $"{Title} · {StartLabel}" + (_reported?.Status switch
+        {
+            "started" or "unknown" => "。程序可能已运行，点击会重新发起。",
+            "queued" when !CanReceive => "。等待启动器恢复接令后优先执行。",
+            "queued" => "。跳过本机的一分钟间隔。",
+            _ => ""
+        });
         public HolderLaunchBinding? DraftBinding => HasDevice && !NeedsAction ? new(Uid, _deviceId, _actionId) : null;
 
         public Choice? SelectedDevice
@@ -363,6 +428,11 @@ public partial class HolderLaunchCard : UserControl
             _reported = reported;
             _devices = devices;
             SetProperty(ref _title, string.IsNullOrWhiteSpace(title) ? Uid : title, nameof(Title));
+            OnPropertyChanged(nameof(HostLabel));
+            OnPropertyChanged(nameof(IsOnline));
+            OnPropertyChanged(nameof(NeedsAttention));
+            OnPropertyChanged(nameof(StartLabel));
+            OnPropertyChanged(nameof(StartDescription));
             RefreshChoices();
             RefreshStatus(now);
         }
@@ -397,7 +467,8 @@ public partial class HolderLaunchCard : UserControl
         private string DeviceLabel(HolderLaunchDevice device)
         {
             var name = ChoiceName(device.Name, device.Id, _devices.Count(d => d.Name == device.Name) > 1);
-            return $"{name} · {(device.Online ? "在线" : "离线")}";
+            var state = !device.Online ? "离线" : device.Paused ? "已暂停" : "在线";
+            return $"{name} · {state}";
         }
 
         private static string ChoiceName(string name, string id, bool duplicate) => duplicate ? $"{name}（{ShortId(id)}）" : name;
@@ -409,8 +480,11 @@ public partial class HolderLaunchCard : UserControl
             {
                 "online" => "小号已上线",
                 "unbound" => "未绑定启动动作",
+                "offline" when BoundDevice?.Paused == true => "启动器已暂停接令",
                 "offline" => "小号离线，等待启动",
                 "deviceOffline" => "启动器离线",
+                "queued" when BoundDevice?.Paused == true => "已排队，等待启动器恢复接令",
+                "queued" when !CanReceive => "已排队，等待启动器重新连接",
                 "queued" when _reported?.EarliestStart is { } earliest && earliest > now
                     => $"已排队 · 最早 {Math.Ceiling((earliest - now).TotalSeconds):0} 秒后可启动",
                 "queued" => "已排队，等待宿主领取",

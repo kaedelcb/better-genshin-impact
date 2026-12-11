@@ -21,21 +21,21 @@
                 <StackPanel Margin="16,12,16,16">
                     <TextBlock Text="1. 在宿主电脑打开启动器" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
                     <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,8"
-                               Text="在运行小号的电脑上打开助手安装目录，双击「小号启动器.exe」。不需要登录任何团购账号。若工具需要交互桌面，只需让运行启动器的 Windows 用户保持登录，不必预先登录各小号会话。"/>
+                               Text="在运行小号的电脑上打开助手安装目录，双击「小号启动器.exe」。启动器无需助手账号。让运行它的 Windows 用户保持登录，可收进托盘。退出启动器会停止接令。"/>
                     <Button Content="打开当前助手文件夹" Style="{DynamicResource RoomAction}" Click="OpenFolderClick"
                             HorizontalAlignment="Left" Margin="0,0,0,12"/>
 
                     <TextBlock Text="2. 配对启动器" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
                     <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,12"
-                               Text="复制团购房间的服务器地址并生成配对码，在启动器中填写服务器地址、设备名称和配对码。每台设备单独生成配对码，配对码可在 10 分钟内使用一次。"/>
+                               Text="连接目标团购房间，展开「启动设置」，复制服务器地址并生成配对码。在启动器中填写地址、设备名和配对码。跨电脑请使用宿主可访问的 HTTPS 地址。每台设备单独生成，10 分钟内有效，仅可使用一次。"/>
 
                     <TextBlock Text="3. 配置并绑定动作" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
                     <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,12"
-                               Text="在启动器中为每个小号选择本机 EXE 并填写所需启动参数，或选择 BAT 文件。回到团购房间刷新，逐行选择宿主设备和动作，再点击「保存启动设置」。"/>
+                               Text="为每个小号点一次「新增动作」。可选 EXE 并填参数、直接选择 .rdp 文件，或使用 BAT。保存后可在本机「试启动」。各 Windows 用户登录后仍需自动打开对应助手。回房间在「启动设置」逐行选择设备和动作，点「保存启动设置」。"/>
 
                     <TextBlock Text="4. 先手动验证" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
                     <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,0"
-                               Text="先点一个小号的「启动」，在宿主确认程序已打开，再看房间里小号是否上线。自动启动和「启动全部」同机间隔至少 1 分钟；单点一个小号可跳过间隔。不同宿主独立执行。"/>
+                               Text="连接房间后，单点「启动」并确认小号已上线。单号操作可跳过间隔，「重新启动」会再次发起程序。自动启动和「启动全部」在同一台设备上至少间隔 1 分钟，不同设备互不等待。"/>
                 </StackPanel>
             </ScrollViewer>
             <Border Grid.Row="2" BorderBrush="{DynamicResource RoomEdge}" BorderThickness="0,1,0,0" Padding="16,8">
