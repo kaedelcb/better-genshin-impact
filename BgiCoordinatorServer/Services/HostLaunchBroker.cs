@@ -121,6 +121,9 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
                 rooms[device.Scope] = settings with { Bindings = settings.Bindings.Where(b => b.DeviceId != id).ToArray() };
             Save(current with { Devices = devices, Rooms = rooms });
             _runtime.Remove(id);
+            var state = State(device.Scope);
+            foreach (var entry in state.Runs.Where(p => p.Value.Binding.DeviceId == id).ToArray()) state.Runs.Remove(entry.Key);
+            SaveActivity();
             foreach (var key in _work.Where(w => w.Value.Target.DeviceId == id).Select(w => w.Key).ToArray())
                 _work.Remove(key);
             return true;
@@ -145,6 +148,13 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
                 || bindings.Select(b => (b.DeviceId, b.ActionId)).Distinct().Count() != bindings.Count) return false;
             var rooms = new Dictionary<string, HolderLaunchSettings>(current.Rooms, StringComparer.Ordinal) { [scope] = settings };
             Save(current with { Rooms = rooms });
+            var runs = State(scope).Runs;
+            foreach (var entry in runs.Where(p => !Current(p.Value, settings)).ToArray())
+            {
+                Supersede(scope, entry.Value);
+                runs.Remove(entry.Key);
+            }
+            SaveActivity();
             return true;
         }
     }
@@ -305,23 +315,28 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
                     handled.Id = Guid.NewGuid().ToString("N");
                     Refresh(handled, now);
                 }
+                TrackDeviceWork(device.Scope, handled);
                 if (receipt.Started && handled.Pacing is { } used) state.NextStarts[used.Group] = now.AddSeconds(used.IntervalSeconds);
                 else if (!receipt.Started && handled.Pacing is { Bypass: false } failed
                     && state.NextStarts.GetValueOrDefault(failed.Group) == handled.ReservedUntil)
                     state.NextStarts.Remove(failed.Group); // No actual launch, so unrelated targets need not wait.
             }
-            if (!poll.CanStart || jobs.Any(w => w.Status == "dispatching")) return new(null, RoomCode(device.Scope));
+            var available = poll.CanStart && !jobs.Any(w => w.Status == "dispatching");
+            if (ProcessClose(device, state, poll, available) is { } close) return new(close, RoomCode(device.Scope));
+            if (!available) return new(null, RoomCode(device.Scope));
             foreach (var job in jobs.Where(w => w.Status == "queued").OrderByDescending(w => w.Pacing?.Bypass == true)
                 .ThenByDescending(w => w.Manual).ThenBy(w => w.Attempts).ThenBy(w => w.Enqueued))
             {
                 if (job.Pacing is { Bypass: false, IntervalSeconds: > 0 } pacing && (state.NextStarts.GetValueOrDefault(pacing.Group) > now
                     || poll.CoolingGroups?.Contains(pacing.Group) == true)) continue;
                 job.Changed = now;
-                if (!state.Actions.Any(a => a.Id == job.Target.ActionId)) { job.Status = "missingAction"; continue; }
+                if (!state.Actions.Any(a => a.Id == job.Target.ActionId && (string.IsNullOrEmpty(a.Uid) || a.Uid == job.Target.Key)))
+                { job.Status = "missingAction"; TrackDeviceWork(device.Scope, job); continue; }
                 job.Status = "dispatching";
                 job.Attempts++;
                 if (job.Pacing is { Bypass: false, IntervalSeconds: > 0 } reserved)
                     state.NextStarts[reserved.Group] = job.ReservedUntil = now.AddSeconds(reserved.IntervalSeconds) + DeliveryWindow;
+                TrackDeviceWork(device.Scope, job);
                 return new(new(job.Id, job.Target.ActionId, job.Pacing, Uid: job.Target.Key,
                     RoomCode: RoomCode(device.Scope), LeaseId: job.Id), RoomCode(device.Scope));
             }

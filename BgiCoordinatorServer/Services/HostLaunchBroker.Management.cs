@@ -1,0 +1,201 @@
+using System.Text.Json;
+using Mistletoe.Shared;
+
+namespace BgiCoordinatorServer.Services;
+
+public sealed partial class HostLaunchBroker
+{
+    // 设备任务有短期派发编号。成员请求跨重试保持不变，旧房迟到回执不能改变新房状态。
+    private sealed class MemberRun
+    {
+        public required HolderLaunchBinding Binding { get; init; }
+        public required HolderInstruction Instruction { get; set; }
+        public required DateTimeOffset Changed { get; set; }
+        public DateTimeOffset? StartedAt { get; set; }
+        public string Status { get; set; } = "queued";
+        public string? Lease { get; set; }
+        public bool Suppressed { get; set; }
+        public bool FollowPresence { get; set; }
+        public bool Bypass { get; set; }
+        public string? Detail { get; set; }
+    }
+
+    private sealed class Activity
+    {
+        public Dictionary<string, MemberRun> Runs { get; init; } = [];
+        public Dictionary<string, DateTimeOffset> Events { get; init; } = [];
+    }
+
+    private Dictionary<string, Activity>? _activities;
+    private string ActivityFile => path + ".activity";
+    private Activity State(string scope)
+    {
+        _activities ??= File.Exists(ActivityFile)
+            ? JsonSerializer.Deserialize<Dictionary<string, Activity>>(File.ReadAllText(ActivityFile)) ?? throw new IOException("小号状态文件为空")
+            : new();
+        if (!_activities.TryGetValue(scope, out var state)) _activities.Add(scope, state = new());
+        return state;
+    }
+
+    private void SaveActivity()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(ActivityFile)!);
+        var temp = ActivityFile + ".writing";
+        File.WriteAllText(temp, JsonSerializer.Serialize(_activities));
+        File.Move(temp, ActivityFile, true);
+    }
+
+    private static bool Current(MemberRun run, HolderLaunchSettings settings) => settings.Bindings.Contains(run.Binding);
+    private static bool Pending(MemberRun run) => run.Status is "queued" or "dispatching" or "started" or "waitingIdle" or "stopping" or "closeQueued" or "closing";
+    private static bool SameEnvironment(MemberRun a, HolderLaunchBinding b) => a.Binding.Uid == b.Uid && a.Binding.ActionId == b.ActionId;
+
+    private void Supersede(string scope, MemberRun run, string status = "cancelled")
+    {
+        _work.Remove((scope, PurchaseCaller, run.Binding.Uid));
+        run.Status = status;
+        run.Detail = null;
+        run.Changed = _clock.GetUtcNow();
+    }
+
+    // A room can request work only for its own bindings. The independent launcher never receives a program or password.
+    internal void Request(string scope, IReadOnlyCollection<string> targets, IReadOnlySet<string> online,
+        string operation, bool automatic, bool single, bool followPresence = false, bool newCycle = false,
+        IReadOnlySet<string>? elsewhere = null)
+    {
+        lock (_gate)
+        {
+            var settings = ReadSettings(scope);
+            var state = State(scope);
+            var now = _clock.GetUtcNow();
+            var changed = false;
+            foreach (var binding in settings.Bindings.Where(b => targets.Contains(b.Uid)))
+            {
+                var uid = binding.Uid;
+                var run = state.Runs.GetValueOrDefault(uid);
+                if (run?.Binding != binding) run = null;
+                if (operation is "cancelStart" or "cancelStop")
+                {
+                    if (run != null && Pending(run) && run.Instruction.Operation == (operation == "cancelStart" ? "start" : "stop"))
+                    {
+                        Supersede(scope, run);
+                        run.Suppressed = operation == "cancelStart";
+                        changed = true;
+                    }
+                    continue;
+                }
+                if (automatic && run?.Suppressed == true && !newCycle) continue;
+                if (automatic && run is { Instruction.Automatic: false } && Pending(run)) continue;
+                var activeHere = online.Contains(uid);
+                var activeElsewhere = elsewhere?.Contains(uid) == true;
+                if (operation == "start")
+                {
+                    if (automatic && activeHere && run?.Instruction.Operation != "stop") continue;
+                    if (automatic && run?.Status is "waitingIdle" or "stopping" or "closeQueued" or "closing") continue;
+                    var bypass = !automatic && single;
+                    var key = (scope, PurchaseCaller, uid);
+                    if (run is { Instruction.Operation: "start" } && !run.Suppressed)
+                    {
+                        if (run.Status == "dispatching" || run.Status == "unknown" && !bypass
+                            || run.Status == "started" && !bypass && now - run.Changed < TimeSpan.FromMinutes(3)) continue;
+                        if (run.Status == "queued" && _work.ContainsKey(key))
+                        {
+                            if (automatic) continue;
+                            Enqueue(scope, PurchaseCaller, [ToTarget(binding)], true, Pacing(settings) with { Bypass = bypass });
+                            run.Instruction = run.Instruction with { Automatic = false };
+                            run.Bypass |= bypass;
+                            run.Changed = now;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    if (run != null) Supersede(scope, run);
+                    foreach (var (oldScope, old) in _activities!)
+                    {
+                        if (oldScope == scope || !old.Runs.TryGetValue(uid, out var other) || !SameEnvironment(other, binding)) continue;
+                        Supersede(oldScope, other, "stale");
+                        other.Suppressed = true;
+                        other.Lease = null;
+                        other.StartedAt = null;
+                    }
+                    var instruction = new HolderInstruction(Secret(), "start", uid, RoomCode(scope), settings.StopMode,
+                        automatic, false, settings.AutoReady);
+                    // 已在另一房间运行的小号由该助手读取待切房请求，避免重复启动本机多用户。
+                    state.Runs[uid] = new MemberRun { Binding = binding, Instruction = instruction, Changed = now,
+                        StartedAt = activeHere || activeElsewhere ? run?.StartedAt ?? now : null,
+                        Status = activeHere || activeElsewhere ? "started" : "queued", Lease = activeHere ? run?.Lease : null,
+                        FollowPresence = followPresence, Bypass = bypass };
+                    if (!activeHere && !activeElsewhere)
+                        Enqueue(scope, PurchaseCaller, [ToTarget(binding)], !followPresence, Pacing(settings) with { Bypass = bypass });
+                    changed = true;
+                }
+                else if (operation == "stop")
+                {
+                    if (activeElsewhere || run?.Status == "stale" && !activeHere) continue;
+                    if (run is { Instruction.Operation: "stop" } && (Pending(run) || !activeHere && run.Status is "stopped" or "closed")) continue;
+                    if (automatic && !activeHere && run?.Status is not ("queued" or "started" or "dispatching")) continue;
+                    var queuedOnly = run?.Status == "queued" && !activeHere;
+                    if (run != null) Supersede(scope, run);
+                    var mode = settings.StopMode;
+                    var device = DeviceState(binding.DeviceId);
+                    var action = device.Actions.FirstOrDefault(a => a.Id == binding.ActionId && a.Uid == uid);
+                    var session = mode == "session" && !queuedOnly;
+                    var custom = session && action?.CloseKind == "custom" && device.SupportsManagement && run?.Lease != null;
+                    var stop = new MemberRun { Binding = binding, Changed = now, Lease = run?.Lease,
+                        StartedAt = run?.StartedAt, Suppressed = true, Status = "stopping",
+                        Instruction = new(Secret(), "stop", uid, RoomCode(scope), mode, automatic, automatic && settings.WaitForIdle,
+                            false, custom ? run!.Lease : null) };
+                    if (queuedOnly || !activeHere && mode == "offline" && run?.Lease == null) stop.Status = "stopped";
+                    else if (session && !custom && !(action?.CloseKind == "session" && device.SupportsManagement))
+                    {
+                        stop.Status = "failed";
+                        stop.Detail = "未确认本次启动归属或本机关闭授权，请检查小号启动器的关闭设置";
+                    }
+                    else if (!activeHere && custom && !automatic) stop.Status = "closeQueued";
+                    state.Runs[uid] = stop;
+                    changed = true;
+                }
+            }
+            if (changed) SaveActivity();
+        }
+    }
+
+    internal HolderInstruction? InstructionFor(string scope, string uid, bool peek)
+    {
+        lock (_gate)
+        {
+            var run = State(scope).Runs.GetValueOrDefault(uid);
+            if (run == null || !Current(run, ReadSettings(scope))) return null;
+            if (run.Instruction.Operation == "start" && run.Status is "dispatching" or "started" or "unknown"
+                && _clock.GetUtcNow() - run.Changed < QueueLifetime) return run.Instruction;
+            if (!peek && run.Status is "waitingIdle" or "stopping") return run.Instruction;
+            return null;
+        }
+    }
+
+    internal bool Report(string scope, string uid, string? id, string? result)
+    {
+        lock (_gate)
+        {
+            var run = State(scope).Runs.GetValueOrDefault(uid);
+            if (run == null || id != run.Instruction.Id || !Current(run, ReadSettings(scope))) return false;
+            if (run.Status is "closed" or "stopped" or "closeQueued" or "closing" or "closeSent" or "online")
+                return result == (run.Status == "online" ? "ready" : run.Status == "closeSent" ? "closeSent" : "stopped");
+            if (InstructionFor(scope, uid, false) is not { } instruction) return false;
+            var next = result switch
+            {
+                "ready" when instruction.Operation == "start" => "online",
+                "busy" when instruction.Operation == "stop" => "waitingIdle",
+                "stopped" when instruction.Operation == "stop" => instruction.LeaseId != null ? "closeQueued" : "stopped",
+                "closeSent" when instruction is { Operation: "stop", Mode: "session", LeaseId: null } => "closeSent",
+                "stale" => "stale", "failed" => "failed", _ => null
+            };
+            if (next == null) return false;
+            if (run.Status == next) return true;
+            run.Status = next;
+            run.Changed = _clock.GetUtcNow();
+            if (next == "online") run.StartedAt ??= run.Changed;
+            SaveActivity();
+            return true;
+        }
+    }
+}

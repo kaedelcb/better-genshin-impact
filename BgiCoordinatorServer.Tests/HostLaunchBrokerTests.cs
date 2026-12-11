@@ -345,6 +345,62 @@ public sealed class HostLaunchBrokerTests : IDisposable
         TakeJob(device, SecondAction);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CloseRequiresCurrentOwnerAndCapableDevice(bool updated)
+    {
+        var device = Pair();
+        var action = FirstAction with { Uid = FirstUid, CloseKind = "custom" };
+        var settings = new HolderLaunchSettings(true, [Bind(FirstUid, device, action)], StopMode: "session");
+        Assert.True(_broker.SetSettings(Room, settings, PurchaseHolders));
+        HostLaunchJob? Receive(bool modern, HostLaunchReceipt? receipt = null) => _broker.Poll(device.DeviceId,
+            device.Token, new([action], receipt, true, SupportsManagement: modern))!.Job;
+        _broker.Request(Room, [FirstUid], NobodyOnline, "start", false, true);
+        var start = Assert.IsType<HostLaunchJob>(Receive(true));
+        Assert.Null(Receive(true, new(start.RequestId, true)));
+        var original = _broker.InstructionFor(Room, FirstUid, true)!;
+        Assert.True(_broker.Report(Room, FirstUid, original.Id, "ready"));
+        _broker.Request(Room, [FirstUid], new HashSet<string> { FirstUid }, "stop", false, true);
+        var stop = _broker.InstructionFor(Room, FirstUid, false)!;
+        Assert.Null(_broker.InstructionFor(Room, FirstUid, true));
+        Assert.False(_broker.Report(Room, FirstUid, original.Id, "stopped"));
+        Assert.True(_broker.Report(Room, FirstUid, stop.Id, "stopped"));
+        Assert.Null(Receive(false)); // 老启动器会把收到的任何作业当成启动。
+        if (!updated)
+        {
+            _broker.Request(Room, [FirstUid], NobodyOnline, "start", false, true);
+            Assert.Equal("start", Receive(true)!.Operation);
+            Assert.False(_broker.Report(Room, FirstUid, stop.Id, "stopped"));
+            return;
+        }
+        var close = Assert.IsType<HostLaunchJob>(Receive(true));
+        Assert.Equal("close", close.Operation);
+        Assert.Equal(start.LeaseId, close.LeaseId);
+        Assert.Null(Receive(true, new(close.RequestId, true, Result: "closeSent")));
+        Assert.Equal("closeSent", _broker.ManagedView(Room, PurchaseHolders, NobodyOnline, NobodyOnline, false).Rows![0].Status);
+        _broker.Request(Room, [FirstUid], NobodyOnline, "start", true, false);
+        Assert.Null(Receive(true));
+    }
+
+    [Fact]
+    public void RestartAndLateReceiptsCannotReplayDispatchedStartOrFollowAHolderIntoAnotherRoom()
+    {
+        var device = Pair();
+        Configure(true, Bind(FirstUid, device, FirstAction));
+        _broker.Request(Room, [FirstUid], NobodyOnline, "start", false, true);
+        var job = TakeJob(device, FirstAction);
+        var restarted = new HostLaunchBroker(RegistryPath, _clock);
+        restarted.Reconcile(Room, PurchaseHolders, NobodyOnline, NobodyOnline, NobodyOnline, false);
+        Assert.Null(restarted.Poll(device.DeviceId, device.Token, new(Actions, null, true))!.Job);
+        restarted.Request(Room, [FirstUid], MainOnline, "stop", false, true);
+        var stop = restarted.InstructionFor(Room, FirstUid, false)!;
+        restarted.Reconcile(Room, PurchaseHolders, NobodyOnline, new HashSet<string> { FirstUid }, NobodyOnline, false);
+        Assert.Null(restarted.InstructionFor(Room, FirstUid, false));
+        Assert.False(restarted.Report(Room, FirstUid, stop.Id, "stopped"));
+        Assert.Null(restarted.Poll(device.DeviceId, device.Token, new(Actions, new(job.RequestId, true), true))!.Job);
+    }
+
     private HostLaunchPairReply QueueAutomaticHolder()
     {
         var device = Pair();

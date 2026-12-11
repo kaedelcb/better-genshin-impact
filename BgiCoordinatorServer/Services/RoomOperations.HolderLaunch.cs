@@ -1,5 +1,4 @@
 using BgiCoordinatorServer.Gateway;
-using BgiCoordinatorServer.Models;
 using Mistletoe.Shared;
 
 namespace BgiCoordinatorServer.Services;
@@ -7,67 +6,111 @@ namespace BgiCoordinatorServer.Services;
 public sealed partial class RoomOperations
 {
     private readonly HostLaunchBroker? _hostLaunch;
-    private readonly Dictionary<string, (string Scope, HashSet<string> Mains)> _holderLaunchPresence = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<int, HashSet<string>>> _holderLaunchPresence = new(StringComparer.Ordinal);
+    private sealed record HolderRoom(string Code, string Scope, bool Hoeing, string[] Members, string[] Holders,
+        HolderLaunchSettings Settings, HashSet<string> Online, HashSet<string> Ready)
+    {
+        public string[] Candidates => Hoeing ? Members : Holders;
+        public string[] Mains => Members.Except(Holders).ToArray();
+    }
+
+    // 调用方持有 _batchGate。旧团购请求不能被隐式解释成管理普通锄地成员。
+    private HolderRoom? ReadHolderRoom(string code, string scope)
+    {
+        var reg = _controlRoomAuth.GetPurchaseRoom(code);
+        var settings = _hostLaunch!.ReadSettings(scope);
+        string[] holders;
+        if (reg.Settings != null)
+        {
+            if (!TryPurchaseRoles(reg.Uids, reg.Settings, out _, out holders)) return null;
+            if (settings.HolderUids != null) settings = new(false, []);
+        }
+        else
+        {
+            holders = (settings.HolderUids ?? []).Intersect(reg.Uids).ToArray();
+            if (settings.HolderUids == null) settings = new(false, [], []);
+        }
+        settings = settings with { Bindings = settings.Bindings.Where(b => holders.Contains(b.Uid)).ToArray() };
+        var connected = _roomManager.GetControlRoomPlayers("CTRL_" + code)
+            .Where(p => p.Online && !string.IsNullOrEmpty(p.ConnectionId)).ToList();
+        return new(code, scope, reg.Settings == null, reg.Uids, holders, settings,
+            connected.Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal),
+            connected.Where(p => RoomManager.HasLiveOnlineIntent(p, _roomManager.ControlUtcNow)).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal));
+    }
+
+    private HashSet<string> Elsewhere(HolderRoom room) => _roomManager.GetAllControlRoomGroups()
+        .Where(g => g != "CTRL_" + room.Code).SelectMany(_roomManager.GetControlRoomPlayers)
+        .Where(p => p.Online && !string.IsNullOrEmpty(p.ConnectionId) && room.Holders.Contains(p.PlayerUid))
+        .Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal);
 
     private void ObserveHolderLaunch(string group)
     {
-        if (_hostLaunch is not { } launcher || !group.StartsWith("CTRL_", StringComparison.Ordinal)) return;
+        if (_hostLaunch == null || !group.StartsWith("CTRL_", StringComparison.Ordinal)) return;
         try
         {
-            var room = group[5..];
-            // Recheck after taking the admission lock. Publication snapshots may have been superseded by a new join.
             lock (_batchGate)
-            {
-                if (_controlRoomAuth.GetHostLaunchScope(room) is not { } scope || !launcher.IsConfigured(scope)) return;
-                UpdateHolderLaunchPresence(launcher, room, scope, _roomManager.GetControlRoomPlayers(group));
-            }
+                if (_controlRoomAuth.GetHostLaunchScope(group[5..]) is { } scope && _hostLaunch.IsConfigured(scope))
+                    RefreshHolderLaunch(scope);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        {
-            _logger.LogWarning(ex, "小号启动配置读取失败，不影响原房间流程");
-        }
+        catch (Exception ex) { _logger.LogWarning(ex, "小号管理观察失败，不影响原房间流程"); }
     }
 
     internal bool RefreshHolderLaunch(string scope)
     {
         var separator = scope.IndexOf(':');
-        if (_hostLaunch is not { } launcher || separator <= 0) return false;
-        var room = scope[..separator];
+        if (_hostLaunch == null || separator <= 0) return false;
+        var code = scope[..separator];
         lock (_batchGate)
         {
-            if (_controlRoomAuth.GetHostLaunchScope(room) != scope) return false;
-            if (launcher.IsConfigured(scope))
-                UpdateHolderLaunchPresence(launcher, room, scope, _roomManager.GetControlRoomPlayers("CTRL_" + room));
+            if (_controlRoomAuth.GetHostLaunchScope(code) != scope) return false;
+            if (!_hostLaunch.IsConfigured(scope)) return true;
+            if (ReadHolderRoom(code, scope) is { } room) ObserveHolders(room);
+            else _hostLaunch.Reconcile(scope, [], new HashSet<string>(), new HashSet<string>(), new HashSet<string>(), false);
             return true;
         }
     }
 
-    private void UpdateHolderLaunchPresence(HostLaunchBroker launcher, string room, string scope, IReadOnlyList<ControlRoomPlayer> players,
-        bool force = false, bool? automaticBeforeMemberEdit = null)
+    private void ObserveHolders(HolderRoom room, bool seed = true, bool force = false)
     {
-        var reg = _controlRoomAuth.GetPurchaseRoom(room);
-        var online = players.Where(p => p.Online && !string.IsNullOrEmpty(p.ConnectionId)).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal);
-        var holders = Array.Empty<string>();
-        var present = new HashSet<string>(StringComparer.Ordinal);
-        if (reg.Settings is { } settings && TryPurchaseRoles(reg.Uids, settings, out var mains, out var selected))
-        {
-            holders = selected;
-            if (launcher.ReadSettings(scope).Automatic) present.UnionWith(mains.Where(online.Contains));
-        }
-        // 只认新入房的正式主号。广播、设备轮询和其他主号离开均不重复触发。
-        var hasMain = present.Count != 0;
-        var entered = hasMain && (!_holderLaunchPresence.TryGetValue(room, out var previous)
-            || previous.Scope != scope || !present.IsSubsetOf(previous.Mains));
-        // 免进房保存不派发任务。刚启用时不补发，原本已启用时把尚未处理的入场留给正常广播。
-        if (!hasMain) _holderLaunchPresence.Remove(room);
-        else if (automaticBeforeMemberEdit != true) _holderLaunchPresence[room] = (scope, present);
-        launcher.Observe(scope, holders, online, hasMain, automaticBeforeMemberEdit is null && (entered || force));
+        var broker = _hostLaunch!;
+        var demand = new HashSet<string>();
+        var newlyNeeded = new HashSet<string>();
+        var configured = room.Settings;
+        var rules = configured.Rules ?? [new HolderRule(room.Hoeing ? "ready" : "joined", "start")];
+        var previous = _holderLaunchPresence.GetValueOrDefault(room.Scope);
+        var active = new Dictionary<int, HashSet<string>>();
+        if (configured.Automatic)
+            for (var i = 0; i < rules.Count; i++)
+            {
+                var rule = rules[i];
+                if (rule.Operation != "start" || rule.When is not ("joined" or "ready")) continue;
+                var members = rule.Members is { Count: > 0 } ? rule.Members.Intersect(room.Mains).ToArray() : room.Mains;
+                var present = members.Intersect(rule.When == "ready" ? room.Ready : room.Online).ToHashSet();
+                if (present.Count == 0 || present.Count < (rule.Count == 0 ? members.Length : rule.Count)) continue;
+                active[i] = present;
+                var targets = rule.Targets is { Count: > 0 } ? room.Holders.Intersect(rule.Targets).ToArray() : room.Holders;
+                demand.UnionWith(targets);
+                if (force || previous == null || !previous.TryGetValue(i, out var old) || !present.IsSubsetOf(old))
+                    newlyNeeded.UnionWith(targets.Except(room.Online));
+            }
+        _holderLaunchPresence[room.Scope] = active;
+        var elsewhere = room.Holders.Length == 0 ? new HashSet<string>() : Elsewhere(room);
+        broker.Observe(room.Scope, room.Holders, room.Online, demand.Count > 0, false);
+        var cycle = seed && previous is { Count: 0 } && active.Count != 0 && !HolderBatchActive(room);
+        broker.Reconcile(room.Scope, room.Holders, room.Online, elsewhere, demand, cycle);
+        if (seed && newlyNeeded.Count != 0)
+            broker.Request(room.Scope, newlyNeeded, room.Online, "start", true, false, followPresence: true, elsewhere: elsewhere);
     }
+
+    private bool HolderBatchActive(HolderRoom room) => room.Hoeing
+        ? _controlBatches.GetValueOrDefault("CTRL_" + room.Code) is { IsTerminal: false }
+        : PurchaseRoomBusy("CTRL_" + room.Code);
 
     internal HolderLaunchRoomReply ManageMemberHolderLaunch(string uid, string password, HolderLaunchRoomRequest? request)
     {
-        if (request is not { Operation: "read" or "save" } || string.IsNullOrWhiteSpace(request.RoomCode))
-            return new(Message: "档案仅支持查看和保存启动设置", Accepted: false);
+        if (request == null || string.IsNullOrWhiteSpace(request.RoomCode)
+            || request.Operation is not ("read" or "save") && !(request.Managed && request.Operation == "peek"))
+            return new(Message: "档案仅支持查看和保存小号设置", Accepted: false);
         var member = _controlRoomAuth.ReadMemberRegistration(request.RoomCode, uid, password);
         lock (_batchGate)
         {
@@ -82,42 +125,71 @@ public sealed partial class RoomOperations
 
     private HolderLaunchRoomReply ManageHolderLaunch(GatewayHandlerContext? ctx, HolderLaunchRoomRequest request, string? memberUid)
     {
-        if (_hostLaunch is not { } launcher) return new(Message: "服务端未启用小号启动", Accepted: false);
+        static HolderLaunchRoomReply Reject(string reason) => new(Message: reason, Accepted: false, SupportsManagement: true);
+        if (_hostLaunch is not { } broker) return Reject("服务端未启用小号管理");
         lock (_batchGate)
         {
-            var room = request.RoomCode;
-            if (string.IsNullOrWhiteSpace(room)) return new(Message: "未指定团购房间", Accepted: false);
-            var group = "CTRL_" + room;
-            var players = _roomManager.GetControlRoomPlayers(group);
-            var reg = _controlRoomAuth.GetPurchaseRoom(room);
-            var sender = ctx is null ? memberUid : players.FirstOrDefault(p => p.Online && p.ConnectionId == ctx.ConnectionId)?.PlayerUid
-                ?? _roomManager.GetRemoteUidByConnectionId(group, ctx.ConnectionId);
-            if (!ControlRoomAuth.IsMemberUid(sender) || !reg.Uids.Contains(sender, StringComparer.Ordinal))
-                return new(Message: "请先连接此团购房间", Accepted: false);
-            if (_controlRoomAuth.GetHostLaunchScope(room) is not { } scope || reg.Settings is not { } settings
-                || !TryPurchaseRoles(reg.Uids, settings, out _, out var holders))
-                return new(Message: "请先保存团购房间的三个占位小号", Accepted: false);
-            var online = players.Where(p => p.Online && !string.IsNullOrEmpty(p.ConnectionId)).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal);
+            var code = request.RoomCode;
+            if (string.IsNullOrWhiteSpace(code) || _controlRoomAuth.GetHostLaunchScope(code) is not { } scope) return Reject("未找到指定房间");
+            var group = "CTRL_" + code;
+            var executor = ctx == null ? null : _roomManager.GetControlRoomPlayers(group).FirstOrDefault(p => p.Online && p.ConnectionId == ctx.ConnectionId);
+            var sender = ctx == null ? memberUid : executor?.PlayerUid ?? _roomManager.GetRemoteUidByConnectionId(group, ctx.ConnectionId);
+            if (sender == null || !ControlRoomAuth.IsMemberUid(sender) || !_controlRoomAuth.GetPurchaseRoom(code).Uids.Contains(sender))
+                return Reject("请先连接此房间");
+            if (request.Operation is "sync" or "peek" && !_hostLaunch.IsConfigured(scope))
+                return new(SupportsManagement: true);
+            if (ReadHolderRoom(code, scope) is not { } room) return Reject("请先保存团购房间的三个占位小号");
+            if (!request.Managed && room.Hoeing) return Reject("请更新助手后管理锄地房小号");
+            HolderLaunchRoomReply View() => broker.ManagedView(scope, room.Candidates, room.Online, room.Ready, room.Hoeing)
+                with { Settings = room.Settings };
             switch (request.Operation)
             {
+                case "peek" when ctx == null && request.Managed:
+                case "sync" when executor != null && request.Managed:
+                    var instruction = room.Holders.Contains(sender) ? broker.InstructionFor(scope, sender, ctx == null) : null;
+                    if (instruction is { Operation: "stop", Automatic: true, WaitForIdle: true } && HolderBatchActive(room)) instruction = null;
+                    return new(IsHoeing: room.Hoeing, Instruction: instruction, SupportsManagement: true);
+                case "report" when executor != null && request.Managed && room.Holders.Contains(sender):
+                    return new(Accepted: broker.Report(scope, sender, request.RequestId, request.Result), SupportsManagement: true);
                 case "read":
-                    if (ctx is not null) UpdateHolderLaunchPresence(launcher, room, scope, players);
-                    return launcher.View(scope, holders, online);
-                case "pair":
-                    return launcher.View(scope, holders, online) with { PairCode = launcher.MakePairCode(scope) };
+                    if (ctx != null && broker.IsConfigured(scope)) ObserveHolders(room);
+                    return View();
+                case "pair" when ctx != null:
+                    return View() with { PairCode = broker.MakePairCode(scope) };
                 case "save" when request.Settings is { } edited:
-                    bool? wasAutomatic = ctx is null ? launcher.ReadSettings(scope).Automatic : null;
-                    if (!launcher.SetSettings(scope, edited, holders))
-                        return new(Message: "启动动作绑定无效，或同一动作绑定了多个小号", Accepted: false);
-                    UpdateHolderLaunchPresence(launcher, room, scope, players, force: true, automaticBeforeMemberEdit: wasAutomatic);
-                    return launcher.View(scope, holders, online) with { Message = "小号启动设置已保存" };
-                case "start" when request.Uid is null || holders.Contains(request.Uid):
-                    UpdateHolderLaunchPresence(launcher, room, scope, players);
-                    launcher.StartHolders(scope, holders, online, request.Uid);
-                    return launcher.View(scope, holders, online);
-                default:
-                    return new(Message: "未识别的小号启动操作", Accepted: false);
+                    var selected = room.Hoeing ? edited.HolderUids ?? [] : room.Holders;
+                    if (selected.Count > room.Members.Length || selected.Distinct().Count() != selected.Count
+                        || selected.Except(room.Members).Any()) return Reject("小号必须从本房间的登记成员中选择");
+                    if (!request.Managed) edited = room.Settings with { Automatic = edited.Automatic, Bindings = edited.Bindings };
+                    edited = edited with { HolderUids = room.Hoeing ? selected : null, IntervalSeconds = room.Hoeing ? edited.IntervalSeconds : 60 };
+                    if (edited.StopMode is not ("offline" or "game" or "bgi" or "assistant" or "session")
+                        || !ValidHolderRules(edited, selected, room.Members) || !broker.SetSettings(scope, edited, selected))
+                        return Reject("小号、设备动作或自动化规则无效，请检查设置");
+                    room = ReadHolderRoom(code, scope)!;
+                    ObserveHolders(room, seed: ctx != null, force: ctx != null && !request.Managed);
+                    return View() with { Message = "小号管理设置已保存" };
+                case "start" when ctx != null:
+                case "stop" or "cancelStart" or "cancelStop" when ctx != null && request.Managed:
+                    var bound = room.Settings.Bindings.Select(b => b.Uid).ToArray();
+                    if (request.Uid != null && request.Uids != null || request.Uids is { Count: 0 or > 64 }) return Reject("无效的目标选择");
+                    var targets = request.Uid != null ? new[] { request.Uid } : request.Uids?.Distinct().ToArray() ?? bound;
+                    if (targets.Length == 0 || targets.Except(bound).Any()) return Reject("请选择本房间已绑定的小号");
+                    ObserveHolders(room);
+                    var other = Elsewhere(room);
+                    if (request.Operation == "stop" && targets.All(other.Contains)) return Reject("目标正在其他房间，不执行原房间下线");
+                    broker.Request(scope, targets, room.Online, request.Operation, false, targets.Length == 1 && (request.Uid != null || request.Uids != null), elsewhere: other);
+                    return View() with { Message = "已受理小号操作，请查看各小号状态" };
+                default: return Reject("当前连接不支持此小号操作");
             }
         }
     }
+
+    private static bool ValidHolderRules(HolderLaunchSettings settings, IReadOnlyList<string> holders, string[] members) =>
+        settings.Rules == null || settings.Rules.Count <= 48 && settings.Rules.All(r => r != null
+            && r.Operation is "start" or "stop" && r.When is "joined" or "ready" or "time" or "batch" or "absent" or "uptime" or "taskStart" or "taskSuccess" or "taskEnd"
+            && r.Count is >= 0 and <= 64 && r.Minutes is >= 0 and <= 525600 && r.Days is >= 1 and <= 127
+            && (r.When != "time" || TimeOnly.TryParseExact(r.Time, "HH:mm", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out _)) && r.TaskName is not { Length: > 256 }
+            && (r.Members == null || r.Members.Count <= 64 && !r.Members.Except(members).Any())
+            && (r.Targets == null || r.Targets.Count <= 64 && !r.Targets.Except(holders).Any()));
 }

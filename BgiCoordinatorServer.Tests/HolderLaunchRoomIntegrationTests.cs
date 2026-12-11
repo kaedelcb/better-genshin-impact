@@ -176,6 +176,51 @@ public sealed class HolderLaunchRoomIntegrationTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task HoeingWaitsForIntentAndOnlyTheSelectedClientCanReportReady()
+    {
+        var directory = Directory.CreateTempSubdirectory("holder-hoeing-");
+        try
+        {
+            var auth = new ControlRoomAuth();
+            var broker = new HostLaunchBroker(Path.Combine(directory.FullName, "launch.json"));
+            var h = new GatewayTestHarness(controlRoomAuth: auth, hostLaunch: broker);
+            string[] ids = ["11001", "11002", "11003"];
+            const string password = "fixture-password";
+            var room = auth.Create(password, ids[0], ids, roomType: ControlRoomType.Hoeing).RoomCode;
+            var owner = await Client(h);
+            await Join(h, owner, room, ids[0], password, ids, false);
+            var view = await HolderOp(h, owner, new(room, Managed: true));
+            Assert.True(view.IsHoeing && view.SupportsManagement);
+            Assert.Equal(ids, view.Rows!.Select(r => r.Uid));
+            var pair = await HolderOp(h, owner, new(room, "pair", Managed: true));
+            var device = broker.Pair(new(pair.PairCode!, "主机"))!;
+            var action = new HostLaunchActionInfo(Guid.NewGuid().ToString("N"), "C");
+            var binding = new HolderLaunchBinding(ids[2], device.DeviceId, action.Id);
+            var settings = new HolderLaunchSettings(true, [binding], [ids[2]]);
+            Assert.True((await HolderOp(h, owner, new(room, "save", settings, Managed: true))).Accepted);
+            Assert.False((await HolderOp(h, owner, new(room, "start", Uid: ids[1], Managed: true))).Accepted);
+            HostLaunchJob? Poll(HostLaunchReceipt? receipt = null) => broker.Poll(device.DeviceId, device.Token, new([action], receipt, true))!.Job;
+            Assert.Null(Poll());
+            Assert.True((await h.Ops.ReportOnlineEventAsync(owner, 1, true, room)).Success);
+            var job = Assert.IsType<HostLaunchJob>(Poll());
+            Assert.Equal(ids[2], job.Uid);
+            Assert.Null(Poll(new(job.RequestId, true)));
+            var client = await Client(h);
+            await Join(h, client, room, ids[2], password, ids, false);
+            var instruction = (await HolderOp(h, client, new(room, "sync", Managed: true))).Instruction!;
+            Assert.True(instruction.AutoReady);
+            Assert.Null((await HolderOp(h, owner, new(room, "sync", Managed: true))).Instruction);
+            var request = new HolderLaunchRoomRequest(room, "report", RequestId: instruction.Id, Result: "ready", Managed: true);
+            Assert.False((await HolderOp(h, owner, request)).Accepted);
+            Assert.True((await h.Ops.ReportOnlineEventAsync(client, 1, true, room)).Success);
+            Assert.True((await HolderOp(h, client, request)).Accepted);
+            Assert.True((await HolderOp(h, owner, new(room, Managed: true))).Rows!.Single(r => r.Uid == ids[2]).Ready);
+            Assert.Null(Poll());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private static async Task<GatewayHandlerContext> Client(GatewayTestHarness h)
     {
         var ctx = GatewayHandlerContext.V3(Guid.NewGuid().ToString("N"));
