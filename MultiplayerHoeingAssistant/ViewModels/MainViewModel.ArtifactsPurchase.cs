@@ -28,8 +28,9 @@ public partial class MainViewModel
     private string? PurchaseIdentity() => _config is { ActiveRoomProfile: { } profile, ObserverMode: false } config
         && !IsStandaloneMode ? JsonSerializer.Serialize(new { profile.Id, config.ServerUrl, RoomCode, config.PlayerUid, config.ClientInstanceId }) : null;
 
-    private string? CurrentPurchaseGroup => _config?.ActiveRoomProfile?.ArtifactsPurchaseGroup is { } group
+    private string? ActualPurchaseGroup => _config?.ActiveRoomProfile?.ArtifactsPurchaseGroup is { } group
         && _config.OnlineHoeingGroupNames?.Contains(group, StringComparer.Ordinal) == true ? group : null;
+    private string? CurrentPurchaseGroup => _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Hoeing ? null : ActualPurchaseGroup;
 
     private bool PurchaseRoomConnectionCurrent(SignalRClient client) => !_disposing && !IsStandaloneMode
         && !RoomSwitchBlocksRoomOperations && ReferenceEquals(client, _signalRClient) && client.IsControlRoomReady
@@ -106,8 +107,9 @@ public partial class MainViewModel
         {
             if (!PurchaseClientCurrent(client)) return CurrentPurchaseGroup == null && !_isArtifactsPurchaseRoom;
             if (online) await RefreshActualPurchaseBindingAsync();
-            var binding = CurrentPurchaseGroup != null;
-            var state = GetPurchaseState(binding || _isArtifactsPurchaseRoom);
+            var binding = ActualPurchaseGroup != null;
+            var state = GetPurchaseState(CurrentPurchaseGroup != null || _isArtifactsPurchaseRoom
+                || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Purchase);
             if (state != null && online && _intentLifecycle.ArmedOnlineGeneration != generation) return false;
             if (state != null)
             {
@@ -132,7 +134,9 @@ public partial class MainViewModel
             // 先识别房间用途再发原上线事件。团购 RPC 未确认时只保留原报名待补报；普通房不受新增通道影响。
             var reply = await ExchangePurchaseAsync(client, state, online && _intentLifecycle.ArmedOnlineGeneration == generation,
                 generation, settings: null, deliverRoundReports: false, ct);
-            return binding ? reply?.IsPurchaseRoom == true : reply != null || state?.IsPurchaseRoom != true;
+            if (reply?.RoomType == ControlRoomType.Hoeing) return true;
+            return binding || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Purchase
+                ? reply?.IsPurchaseRoom == true : reply != null || state?.IsPurchaseRoom != true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -154,7 +158,7 @@ public partial class MainViewModel
     }
 
     // 监控端只记忆房间用途和共享设置，轮次及执行授权仍来自实时同步。
-    private sealed record PurchaseMonitorMemory(bool IsPurchaseRoom, PurchaseRoomSettings? Settings);
+    private sealed record PurchaseMonitorMemory(bool IsPurchaseRoom, PurchaseRoomSettings? Settings, string? RoomType = null);
     private string? _purchaseMonitorMemoryPath;
     private PurchaseMonitorMemory? _purchaseMonitorMemory;
     private string? _purchaseMonitorSavedJson;
@@ -204,11 +208,16 @@ public partial class MainViewModel
 
     private void PublishPurchaseRoom(PurchaseSyncReply reply)
     {
+        var previousType = _config?.ActiveRoomProfile?.RoomType;
+        if (_config?.ActiveRoomProfile is { } active && ControlRoomType.IsValid(reply.RoomType))
+            active.RoomType = reply.RoomType;
         if (IsObserverMode)
         {
             RestorePurchaseMonitorMemory();
             // 旧服务端或尚未识别用途的房间也会返回 false；只有明确确认才覆盖记忆。
-            if (!reply.IsPurchaseRoom && !reply.RoomPurposeConfirmed)
+            var returnedToAuto = reply.RoomType == ControlRoomType.Auto
+                && (previousType == ControlRoomType.Purchase || _purchaseMonitorMemory?.RoomType == ControlRoomType.Purchase);
+            if (!reply.IsPurchaseRoom && !reply.RoomPurposeConfirmed && !returnedToAuto)
             {
                 if (_isArtifactsPurchaseRoom) ApplyPurchaseRoom(true, CurrentPurchaseSettings, null);
                 return;
@@ -216,7 +225,7 @@ public partial class MainViewModel
             _purchaseMonitorRestored = false;
             if (!reply.IsPurchaseRoom && _config?.ActiveRoomProfile is { } profile)
                 profile.ArtifactsPurchaseGroup = null;
-            _purchaseMonitorMemory = new(reply.IsPurchaseRoom, reply.IsPurchaseRoom ? reply.Settings ?? CurrentPurchaseSettings : null);
+            _purchaseMonitorMemory = new(reply.IsPurchaseRoom, reply.IsPurchaseRoom ? reply.Settings ?? CurrentPurchaseSettings : null, reply.RoomType);
             ApplyPurchaseRoom(reply.IsPurchaseRoom, _purchaseMonitorMemory.Settings, reply.View);
             if (_purchaseMonitorMemoryPath is { } path)
             {
@@ -290,7 +299,8 @@ public partial class MainViewModel
             using var maintenance = TaskCenterDriveAuthority.EnterHostMaintenance();
             if (!PurchaseClientCurrent(client)) return;
             if (tasks != null) UpdateActualPurchaseBinding(tasks);
-            var state = GetPurchaseState(CurrentPurchaseGroup != null || _isArtifactsPurchaseRoom);
+            var state = GetPurchaseState(CurrentPurchaseGroup != null || _isArtifactsPurchaseRoom
+                || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Purchase);
             if (state is { Revoked: false } && _intentLifecycle.ArmedOnlineGeneration is { } armed && state.LastGeneration != armed)
             {
                 state.OnlineGeneration = state.LastGeneration = armed;
@@ -382,13 +392,14 @@ public partial class MainViewModel
     private async Task<PurchaseSyncReply?> ExchangePurchaseAsync(SignalRClient client, ArtifactsPurchaseLocalState? state,
         bool online, int generation, PurchaseRoomSettings? settings, bool deliverRoundReports, CancellationToken ct)
     {
-        var binding = CurrentPurchaseGroup != null;
+        // 仍上报实际绑定，避免别处改回自动后，本机旧的手动类型缓存屏蔽识别证据。
+        var binding = ActualPurchaseGroup != null;
         var events = new List<PurchaseEvent>();
         var round = state?.Round;
         var sequence = round?.AcknowledgedSequence ?? 0;
         var terminalSent = false;
-        var ext = binding || round != null ? GetBoundTaskCenterClient() : null;
-        if (binding && online && state != null && !state.BulkRouteChecked
+        var ext = CurrentPurchaseGroup != null || round != null ? GetBoundTaskCenterClient() : null;
+        if (CurrentPurchaseGroup != null && online && state != null && !state.BulkRouteChecked
             && _config?.ActiveRoomProfile?.ArtifactsPurchaseSettings?.HolderUids.Contains(_config.PlayerUid) != true)
         {
             state.BulkRouteChecked = true;
@@ -480,7 +491,8 @@ public partial class MainViewModel
             BindingKnown: binding || _purchaseBindingKnown != null && _purchaseBindingKnown == PurchaseBindingRevision()), ct);
         if (reply == null || !PurchaseClientCurrent(client)) return null;
         PublishPurchaseRoom(reply);
-        if (!reply.IsPurchaseRoom && !binding && state is { Round: null, Ticket: null, SendGateClosed: false })
+        if (!reply.IsPurchaseRoom && (!binding || reply.RoomType == ControlRoomType.Hoeing)
+            && state is { Round: null, Ticket: null, SendGateClosed: false })
         {
             // 已按实际普通绑定切回原用途，不能将这次普通上线保存成未来团购报名。
             state.OnlineGeneration = null;

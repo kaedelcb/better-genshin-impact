@@ -190,7 +190,8 @@ internal static class LocalBrowserHeaderLayout
                     Id = "new", Name = draft.Name, RoomCode = "NEW123", TeamUids = draft.MemberUids, Password = draft.Password, ServerUrl = draft.ServerUrl
                 });
             }, _ => { }, null, null, readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false,
-                [new("111111111", "机器备注"), new("222222222", "上报成员")], GameNicknames: new Dictionary<string, string> { ["111111111"] = "房间昵称" })))
+                [new("111111111", "机器备注"), new("222222222", "上报成员")], GameNicknames: new Dictionary<string, string> { ["111111111"] = "房间昵称" },
+                RoomType: code == target.RoomCode ? "hoeing" : "auto")))
         { Owner = owner, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
         try
         {
@@ -198,6 +199,9 @@ internal static class LocalBrowserHeaderLayout
             var profiles = (ListBox)dialog.FindName("ProfilesList");
             profiles.SelectedItem = target;
             var rows = (ItemsControl)dialog.FindName("NicknameRows");
+            var roomType = (ComboBox)dialog.FindName("RoomTypeBox");
+            if (roomType.Items.Count != 3 || roomType.SelectedValue as string != "hoeing")
+                throw new InvalidOperationException("管理已有房间时应读取服务器类型，并提供三种选项");
             TextBox Row(int index)
             {
                 dialog.UpdateLayout();
@@ -214,9 +218,14 @@ internal static class LocalBrowserHeaderLayout
             name.SetCurrentValue(TextBox.TextProperty, "游戏成员");
             name.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
             Click(dialog, "SaveProfileButton");
-            if (saved?.GameNicknames is not { Count: 1 } names || names.GetValueOrDefault("222222222") != "游戏成员" || created)
-                throw new InvalidOperationException("保存已有房间应发送修改的昵称，不重复覆盖其他成员");
+            if (saved?.GameNicknames is not { Count: 1 } names || names.GetValueOrDefault("222222222") != "游戏成员" || created || saved.RoomType != null)
+                throw new InvalidOperationException("保存已有房间应只发送修改的昵称，不覆盖原房间类型");
+            roomType.SelectedValue = "purchase";
+            Click(dialog, "SaveProfileButton");
+            if (created || saved?.RoomType != "purchase") throw new InvalidOperationException("管理房间应携带手动选择的类型");
             Click(dialog, "NewProfileButton");
+            if (roomType.SelectedValue as string != "auto") throw new InvalidOperationException("新房间默认自动类型");
+            roomType.SelectedValue = "purchase";
             ((TextBox)dialog.FindName("RoomNameBox")).Text = "新团购房";
             ((TextBox)dialog.FindName("MemberUidsBox")).Text = "111111111,222222222";
             ((PasswordBox)dialog.FindName("RoomPasswordBox")).Password = "fixture";
@@ -224,9 +233,9 @@ internal static class LocalBrowserHeaderLayout
             name.SetCurrentValue(TextBox.TextProperty, "新昵称");
             name.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
             Click(dialog, "CreateRoomButton");
-            if (!created || saved?.GameNicknames?.GetValueOrDefault("222222222") != "新昵称")
-                throw new InvalidOperationException("建房应同时携带游戏昵称");
-            Console.WriteLine("PASS: room nickname prefill, per-UID editing, existing room save and creation.");
+            if (!created || saved?.GameNicknames?.GetValueOrDefault("222222222") != "新昵称" || saved.RoomType != "purchase")
+                throw new InvalidOperationException("建房应同时携带游戏昵称和房间类型");
+            Console.WriteLine("PASS: room nickname and room type editing, default auto, existing room save and creation.");
         }
         finally { dialog.Close(); }
     }

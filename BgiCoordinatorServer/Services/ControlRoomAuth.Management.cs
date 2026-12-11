@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace BgiCoordinatorServer.Services;
 
 internal sealed record RegisteredControlRoom(string RoomCode, string? CreatorUid, bool OwnerBound, RoomHoeingMember[] Members,
-    IReadOnlyDictionary<string, string>? GameNicknames = null);
+    IReadOnlyDictionary<string, string>? GameNicknames = null, string RoomType = Mistletoe.Shared.ControlRoomType.Auto);
 internal sealed record ControlRoomManagementResult(bool Success, string Reason = "");
 
 public sealed partial class ControlRoomAuth
@@ -64,7 +64,8 @@ public sealed partial class ControlRoomAuth
     private static RegisteredControlRoom DescribeRegistration(string code, Registration room) =>
         new(code, room.CreatorUid, room.OwnerPublicKey is not null,
             room.AllowedUids.Select(uid => new RoomHoeingMember(uid, room.MemberNames?.GetValueOrDefault(uid) ?? "")).ToArray(),
-            room.GameNicknames is null ? new Dictionary<string, string>(StringComparer.Ordinal) : new Dictionary<string, string>(room.GameNicknames, StringComparer.Ordinal));
+            room.GameNicknames is null ? new Dictionary<string, string>(StringComparer.Ordinal) : new Dictionary<string, string>(room.GameNicknames, StringComparer.Ordinal),
+            room.RoomType ?? Mistletoe.Shared.ControlRoomType.Auto);
 
     internal RegisteredControlRoom? ReadMemberRegistration(string code, string uid, string password)
     {

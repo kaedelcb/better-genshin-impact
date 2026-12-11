@@ -227,6 +227,13 @@
                         <TextBox x:Name="RoomNameBox" MaxLength="64"/>
                         <Label Content="备注" Target="{Binding ElementName=RoomNoteBox}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
                         <TextBox x:Name="RoomNoteBox" MaxLength="256" ToolTip="可记录房间成员名称等信息"/>
+                        <Label Content="房间类型" Target="{Binding ElementName=RoomTypeBox}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
+                        <ComboBox x:Name="RoomTypeBox" Style="{StaticResource GoldComboBox}" Height="33" SelectedValuePath="Tag">
+                            <ComboBoxItem Content="自动（默认）" Tag="auto"/>
+                            <ComboBoxItem Content="锄地" Tag="hoeing"/>
+                            <ComboBoxItem Content="团购" Tag="purchase"/>
+                        </ComboBox>
+                        <TextBlock Text="手动类型优先于自动识别，由服务器统一保存。" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         <Label Content="助手控制服务器地址" Target="{Binding ElementName=ServerBox}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
                         <TextBox x:Name="ServerBox"/>
                         <TextBlock x:Name="UnifiedServerHint" Foreground="{StaticResource RoomMuted}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>

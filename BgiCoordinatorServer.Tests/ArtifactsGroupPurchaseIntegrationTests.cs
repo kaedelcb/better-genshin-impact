@@ -13,7 +13,7 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
     private static readonly string[] Uids = ["10001", "10002", "10003", "10004", "10005", "10006", "10007"];
 
     private static async Task<(GatewayTestHarness Harness, string Code, Dictionary<string, GatewayHandlerContext> Clients)> Room(
-        Dictionary<string, string>? gameNicknames = null, ControlRoomAuth? auth = null)
+        Dictionary<string, string>? gameNicknames = null, ControlRoomAuth? auth = null, string? roomType = null)
     {
         var h = new GatewayTestHarness(controlRoomAuth: auth);
         var clients = new Dictionary<string, GatewayHandlerContext>();
@@ -24,8 +24,9 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
             clients[uid] = ctx;
         }
         var created = await Command<ControlRoomCreateResult>(h, clients[Uids[0]], "control.createRoom",
-            new { playerUid = Uids[0], password = Password, allowedUids = Uids, gameNicknames });
+            new { playerUid = Uids[0], password = Password, allowedUids = Uids, gameNicknames, roomType });
         Assert.True(created.Success);
+        Assert.Equal(roomType ?? ControlRoomType.Auto, created.RoomType);
         if (gameNicknames != null) Assert.True(created.NicknamesSaved);
         var code = created.RoomCode;
         foreach (var uid in Uids)
@@ -74,6 +75,60 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
             new { status = new ControlStatus { RoomCode = code, PlayerUid = Uids[0] } });
         Assert.True(ready.Success);
         return monitor;
+    }
+
+    [Theory]
+    [InlineData(ControlRoomType.Auto, false, true)]
+    [InlineData(ControlRoomType.Hoeing, false, false)]
+    [InlineData(ControlRoomType.Purchase, true, true)]
+    public async Task CreatedRoomTypeControlsBothMonitorAndExecutor(string type, bool initiallyPurchase, bool afterBinding)
+    {
+        var (h, code, clients) = await Room(roomType: type);
+        var monitor = await JoinMonitor(h, code);
+        var initial = await Sync(h, monitor, new(code, false, false, 0));
+        Assert.Equal(type, initial.RoomType);
+        Assert.Equal(initiallyPurchase, initial.IsPurchaseRoom);
+        var knownOrdinary = await Sync(h, clients[Uids[0]], new(code, false, false, 0, BindingKnown: true));
+        Assert.Equal(initiallyPurchase, knownOrdinary.IsPurchaseRoom);
+        var bound = await Sync(h, clients[Uids[0]], new(code, true, false, 0));
+        Assert.Equal(type, bound.RoomType);
+        Assert.Equal(afterBinding, bound.IsPurchaseRoom);
+        var observed = await Sync(h, monitor, new(code, false, false, 0));
+        Assert.Equal(type, observed.RoomType);
+        Assert.Equal(afterBinding, observed.IsPurchaseRoom);
+        if (type == ControlRoomType.Hoeing) Assert.True(observed.RoomPurposeConfirmed);
+    }
+
+    [Fact]
+    public async Task EditingTypeOverridesRecognitionAndReturningToAutoPreservesSharedSettings()
+    {
+        var (h, code, clients) = await Room();
+        var member = clients[Uids[0]];
+        var monitor = await JoinMonitor(h, code);
+        var settings = new PurchaseRoomSettings(Uids.Skip(4).ToList(), 90, 3000, 2400, 900);
+        await Sync(h, member, new(code, true, false, 0, Settings: settings));
+        Task<ControlRoomManagementResult> Change(string roomType, string password = Password) =>
+            Command<ControlRoomManagementResult>(h, member, "control.roomMemberType",
+                new { playerUid = Uids[0], roomCode = code, password, roomType });
+        Assert.False((await Change(ControlRoomType.Hoeing, "incorrect")).Success);
+        Assert.True((await Change(ControlRoomType.Hoeing)).Success);
+        Assert.False((await Sync(h, member, new(code, true, false, 0))).IsPurchaseRoom);
+        Assert.False((await Sync(h, monitor, new(code, false, false, 0))).IsPurchaseRoom);
+        Assert.Equal(ControlRoomType.Hoeing, Assert.Single(h.Ops.SearchRegisteredControlRooms(code, 1, 10, null, null, null, purpose: "hoeing").Rooms).RoomType);
+        Assert.True(h.Ops.ChangeRegisteredRoomType(code, ControlRoomType.Purchase).Success);
+        Assert.Equal(ControlRoomType.Purchase, Assert.Single(h.Ops.SearchRegisteredControlRooms(code, 1, 10, null, null, null, purpose: "purchase").Rooms).RoomType);
+        var forced = await Sync(h, member, new(code, false, false, 0, BindingKnown: true));
+        Assert.True(forced.IsPurchaseRoom);
+        Assert.Equal(settings.HolderUids, forced.Settings!.HolderUids);
+        Assert.Equal(900, forced.Settings.GatheringRecoveryWaitSeconds);
+        Assert.True((await Change(ControlRoomType.Auto)).Success);
+        Assert.False((await Sync(h, monitor, new(code, false, false, 0))).IsPurchaseRoom);
+        var automatic = await Sync(h, member, new(code, true, false, 0));
+        Assert.True(automatic.IsPurchaseRoom);
+        Assert.Equal(ControlRoomType.Auto, automatic.RoomType);
+        Assert.Equal(90, automatic.Settings!.MainOnlineWaitSeconds);
+        await Sync(h, member, new(code, true, true, 1));
+        Assert.False((await Change(ControlRoomType.Hoeing)).Success);
     }
 
     [Fact]
@@ -195,7 +250,20 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
             Assert.Equal(10, restored.FinalOnlineWaitSeconds);
             Assert.Equal(30, restored.HolderPreparationWaitSeconds);
             Assert.Equal(40, restored.GatheringRecoveryWaitSeconds);
-            Assert.NotNull(new ControlRoomAuth(root).GetPurchaseRoom(code).Settings);
+            var manual = new ControlRoomAuth(root);
+            Assert.NotNull(manual.GetPurchaseRoom(code).Settings);
+            Assert.True(manual.SetRoomType(code, ControlRoomType.Hoeing, () => false).Success);
+            manual = new ControlRoomAuth(root);
+            Assert.Equal(ControlRoomType.Hoeing, manual.GetPurchaseRoom(code).RoomType);
+            Assert.Null(manual.UpdatePurchaseRoom(code, true, null));
+            Assert.True(manual.SetRoomType(code, ControlRoomType.Purchase, () => false).Success);
+            manual = new ControlRoomAuth(root);
+            Assert.Equal(ControlRoomType.Purchase, manual.GetPurchaseRoom(code).RoomType);
+            Assert.Equal(settings.HolderUids, manual.GetPurchaseRoom(code).Settings!.HolderUids);
+            Assert.True(manual.SetRoomType(code, ControlRoomType.Auto, () => false).Success);
+            manual = new ControlRoomAuth(root);
+            Assert.Null(manual.GetPurchaseRoom(code).Settings);
+            Assert.Equal(40, manual.UpdatePurchaseRoom(code, true, null)!.GatheringRecoveryWaitSeconds);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }

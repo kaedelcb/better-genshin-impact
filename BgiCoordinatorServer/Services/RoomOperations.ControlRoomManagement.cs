@@ -67,6 +67,31 @@ public sealed partial class RoomOperations
         lock (_batchGate) return _controlRoomAuth.SaveGameNicknames(code, uid, edits);
     }
 
+    internal ControlRoomManagementResult SaveMemberRoomType(string code, string uid, string password, string roomType)
+    {
+        if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
+            return new(false, "未确认登记成员身份，请核对房号和入房密码");
+        return ChangeRegisteredRoomType(code, roomType, uid);
+    }
+
+    internal ControlRoomManagementResult ChangeRegisteredRoomType(string code, string roomType, string? memberUid = null)
+    {
+        lock (_batchGate)
+        {
+            var group = "CTRL_" + code;
+            var previous = _controlRoomAuth.GetPurchaseRoom(code);
+            var result = _controlRoomAuth.SetRoomType(code, roomType, () =>
+                (_controlBatches.TryGetValue(group, out var batch) && !batch.IsTerminal)
+                || PurchaseRoomBusy(group)
+                || _roomManager.GetControlRoomPlayers(group).Any(player => player.Online && player.AutoHoeingRunning
+                    || RoomManager.HasLiveOnlineIntent(player, _roomManager.ControlUtcNow)), memberUid);
+            if (result.Success && previous.RoomType != roomType && previous.Settings == null
+                && _controlRoomAuth.GetPurchaseRoom(code).Settings is { } settings)
+                CurrentPurchaseRuntime(group, previous.Uids, settings, purposeChanged: true);
+            return result;
+        }
+    }
+
     internal ControlRoomManagementResult DeleteMemberControlRoom(string code, string uid, string password)
     {
         if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
@@ -85,6 +110,7 @@ public sealed partial class RoomOperations
     {
         public int MemberCount => Members.Length;
         public IReadOnlyDictionary<string, string>? GameNicknames { get; init; }
+        public string RoomType { get; init; } = ControlRoomType.Auto;
         // 仅后台列表填充这些展示字段，原成员/房主管理协议保持原样。
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Purpose { get; init; }
@@ -146,7 +172,7 @@ public sealed partial class RoomOperations
                     member.Name.Length > 0 ? member.Name : names?.GetValueOrDefault(member.Uid) ?? "" };
             }).ToArray();
             return new RoomRegistrationView(room.RoomCode, room.CreatorUid, members.FirstOrDefault(member => member.Uid == room.CreatorUid)?.Name,
-                room.OwnerBound, busy, members) { GameNicknames = room.GameNicknames };
+                room.OwnerBound, busy, members) { GameNicknames = room.GameNicknames, RoomType = room.RoomType };
         }).ToArray();
     }
 

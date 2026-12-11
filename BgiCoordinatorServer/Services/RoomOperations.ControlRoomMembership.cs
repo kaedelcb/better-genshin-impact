@@ -24,7 +24,7 @@ public sealed partial class RoomOperations
         _controlConnectionGates[StringComparer.Ordinal.GetHashCode(connectionId) & 63];
 
     public ControlRoomCreateResult CreateControlRoom(GatewayHandlerContext ctx, string password, string playerUid,
-        IReadOnlyList<string> allowedUids, string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null)
+        IReadOnlyList<string> allowedUids, string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null, string? roomType = null)
     {
         lock (_batchGate)
         {
@@ -35,8 +35,9 @@ public sealed partial class RoomOperations
         }
         try
         {
-            var (roomCode, reason) = _controlRoomAuth.Create(password, playerUid, allowedUids, ownerPublicKey, gameNicknames);
-            return new(roomCode.Length > 0, roomCode, reason, gameNicknames != null && roomCode.Length > 0 ? true : null);
+            var (roomCode, reason) = _controlRoomAuth.Create(password, playerUid, allowedUids, ownerPublicKey, gameNicknames, roomType);
+            return new(roomCode.Length > 0, roomCode, reason, gameNicknames != null && roomCode.Length > 0 ? true : null,
+                roomCode.Length > 0 ? roomType ?? Mistletoe.Shared.ControlRoomType.Auto : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {

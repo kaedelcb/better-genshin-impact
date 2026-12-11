@@ -3,6 +3,7 @@ namespace BgiCoordinatorServer.Services;
 public static partial class AdminMonitorRoutes
 {
     private sealed record OwnerBindingRequest(string? CreatorUid, string? PublicKey);
+    private sealed record RoomTypeRequest(string? RoomType);
 
     public static void MapAdminRoomManagement(this WebApplication app)
     {
@@ -60,6 +61,14 @@ public static partial class AdminMonitorRoutes
             app.Logger.LogInformation("管理员绑定助手房间 {RoomCode} 的房主管理编号，创建者 {CreatorUid}", code, request.CreatorUid);
             return Results.NoContent();
         }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2048));
+
+        api.MapPut("/rooms/{code}/type", (string code, RoomTypeRequest request, RoomOperations rooms) =>
+        {
+            if (!ControlRoomAuth.IsRoomCode(code) || !Mistletoe.Shared.ControlRoomType.IsValid(request.RoomType))
+                return Results.Problem("房间号或类型无效。", statusCode: 400);
+            var result = rooms.ChangeRegisteredRoomType(code, request.RoomType!);
+            return result.Success ? Results.NoContent() : Results.Problem(result.Reason, statusCode: 409);
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(1024));
 
         api.MapDelete("/rooms/{code}", (string code, RoomOperations rooms) =>
         {

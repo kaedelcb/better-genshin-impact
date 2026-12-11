@@ -19,7 +19,7 @@
     const policyReplies = { 'task_policy.pull': 'task_policy.data', 'task_policy.push': 'task_policy.push_result' };
     // 本人管理仍走原执行端授权；仅转发明确的房间档案/编排请求，不借房间密码扩大本人权限。
     const ownerOperations = new Set(['web.identity', 'web.authorize', 'operation.get', 'room.profiles.get',
-        'room.profiles.legacyCode', 'room.profiles.save', 'room.profiles.create', 'room.profiles.remove',
+        'room.profiles.type', 'room.profiles.legacyCode', 'room.profiles.save', 'room.profiles.create', 'room.profiles.remove',
         'room.switch.start', 'room.switch.status', 'room.switch.cancel', 'room.switch.recheck',
         'room.orchestration.get', 'room.orchestration.edit', 'room.orchestration.layout',
         'room.orchestration.names', 'room.orchestration.catalog', 'room.orchestration.save', 'room.orchestration.cancel']);

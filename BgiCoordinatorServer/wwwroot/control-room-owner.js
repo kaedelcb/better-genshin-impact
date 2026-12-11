@@ -168,12 +168,24 @@
             const suppliedMax=pick(data,'maxProfiles'), maxProfiles=Number.isInteger(suppliedMax)&&suppliedMax>0?suppliedMax:5;
             host.innerHTML=`<div class="room-owner-profiles ${mobileEditing?'room-owner-editing':''}"><section class="panel room-owner-list"><h3>房间档案</h3><p class="note">执行端独立保存 · ${rooms.length}/${maxProfiles}</p>${rooms.map(r=>`<button type="button" class="room-owner-item ${pick(r,'id')===selected?'selected':''}" data-profile="${e(pick(r,'id'))}"><b>${e(pick(r,'name'))}</b><small>${e(pick(r,'roomCode'))} · ${e(pick(r,'serverUrl'))}</small><small>${pick(r,'isActiveRoom')?(pick(data,'activeRoomConfirmed')?'当前登录 · ':'活动档案（连接待核对） · '):''}${pick(r,'isLocalRoom')?'本机房间':''}</small></button>`).join('')}<button type="button" class="btn btn-secondary" data-add ${!ready||rooms.length>=maxProfiles?'disabled':''}>＋ 添加房间</button></section><form class="panel room-owner-form"><button type="button" class="btn btn-secondary room-owner-back" data-profile-back>‹ 房间列表</button><h3>${room?'编辑房间':'添加房间'}</h3><label>档案名称<input name="name" required maxlength="64" value="${e(p('name')||'')}"></label><label>备注<input name="note" value="${e(p('note')||'')}"></label><label>服务器地址<input name="serverUrl" required type="url" ${locked?'readonly':''} value="${e(p('serverUrl')||pick(data,'defaultServerUrl')||'')}"></label><label>房间号<input name="roomCode" maxlength="${p('preserveRoomCode')?128:6}" ${locked?'readonly':''} value="${e(p('roomCode')||'')}"></label><label>房间密码<input name="password" type="password" autocomplete="new-password" maxlength="128" ${locked?'disabled':''} placeholder="${room?'留空保留原密码':'请输入房间密码'}"></label><label>成员 UID（逗号分隔）<input name="memberUids" ${locked?'readonly':''} value="${e((p('memberUids')||[pick(data,'playerUid')]).filter(Boolean).join(', '))}"></label><label>预期开锄人数<select name="expectedPlayers">${[1,2,3,4].map(n=>`<option ${n===(p('expectedPlayers')||4)?'selected':''}>${n}</option>`).join('')}</select></label><p class="note">${locked?'本机/当前房间的服务器与凭据在本机设置中维护。':'已有房间填写房号；新建房间由服务器发号。'}</p><div class="room-owner-actions"><button type="submit" class="btn btn-primary" ${!ready?'disabled':''}>${room?'保存档案':'保存已有房间'}</button>${!room?`<button type="button" class="btn btn-secondary" data-create ${!ready||!pick(data,'canCreate')?'disabled':''}>建房并保存</button>`:''}${room&&p('canRemove')?'<button class="btn btn-secondary danger" type="button" data-remove>移除本机档案</button>':''}${room&&p('id')!==active?'<button type="button" class="btn btn-secondary" data-switch>切换执行端房间</button>':''}</div></form></div>`;
             const form=host.querySelector('form');
-            let purchaseSettingsTouched=false,purchaseWaitingTouched=false;
+            let purchaseSettingsTouched=false,purchaseWaitingTouched=false, roomTypeTouched=false, purchaseBox=null;
             const purchase=!!p('isArtifactsPurchase');
+            const typeLabel=document.createElement('label');typeLabel.textContent='房间类型';
+            const roomType=document.createElement('select');roomType.name='roomType';
+            for(const [value,label] of [['auto','自动（默认）'],['hoeing','锄地'],['purchase','团购']])roomType.add(new Option(label,value));
+            roomType.value=['auto','hoeing','purchase'].includes(p('roomType'))?p('roomType'):'auto';
+            typeLabel.append(roomType);form.elements.expectedPlayers.closest('label').before(typeLabel);
+            const typeHint=document.createElement('p');typeHint.className='note';typeHint.textContent='手动类型优先于自动识别，由服务器统一保存。';typeLabel.after(typeHint);
+            function updateType(){
+                const selectedPurchase=roomType.value==='purchase'||roomType.value==='auto'&&purchase;
+                form.elements.expectedPlayers.closest('label').hidden=selectedPurchase;
+                if(purchaseBox)purchaseBox.hidden=!selectedPurchase;
+            }
+            roomType.addEventListener('change',()=>{roomTypeTouched=true;dirty=true;updateType();});
             if(purchase){
                 const ps=p('purchaseSettings')||{}, waiting=p('purchaseWaitingTask')||{};
                 const writable=ready&&!!p('isActiveRoom');
-                const box=document.createElement('section');box.className='panel';
+                const box=purchaseBox=document.createElement('section');box.className='panel';
                 box.innerHTML=`<h3>狗粮团购房间设置</h3><p class="note">主号按成员 UID 填写顺序轮换。小号及等待时间由房间共享。</p><label>占位小号 UID（逗号分隔）<input name="purchaseHolders" value="${e((pick(ps,'holderUids')||[]).join(', '))}"></label><label>主号未上线顺延（秒）<input type="number" min="0" name="purchaseMainSeconds" value="${e(pick(ps,'mainOnlineWaitSeconds')??180)}"></label><label>主号最终等待（分钟）<input type="number" min="0" name="purchaseFinalMinutes" value="${e((pick(ps,'finalOnlineWaitSeconds')??3600)/60)}"></label><label>小号准备等待（分钟）<input type="number" min="0" name="purchasePrepareMinutes" value="${e((pick(ps,'holderPreparationWaitSeconds')??3600)/60)}"></label><label>集合恢复等待（分钟）<input type="number" min="0" name="purchaseGatherMinutes" value="${e((pick(ps,'gatheringRecoveryWaitSeconds')??1200)/60)}"></label><label>等待期间任务<select name="purchaseWaitType"><option value="none">不执行任务</option><option value="group">配置组</option><option value="onedragon">一条龙</option><option value="workflow">计划表</option></select></label><label>指定任务<select name="purchaseWaitName"></select></label>`;
                 form.insertBefore(box,form.querySelector('.room-owner-actions'));
                 const type=box.querySelector('[name=purchaseWaitType]'),name=box.querySelector('[name=purchaseWaitName]');
@@ -205,6 +217,14 @@
                     const view=pick(data,'purchaseView'),summary=document.createElement('p');summary.className='note';summary.textContent='团购批次：'+(pick(view,'ended')?'已结清':pick(view,'currentHostUid')?'当前占位组服务 '+pick(view,'currentHostUid'):'等待轮次');box.append(summary);
                 }
             }
+            updateType();
+            if(pick(data,'standaloneMode'))roomType.disabled=true;
+            else if(room&&ready&&p('hasPassword'))void adapter.read('room.profiles.type',p('id')).then(reply=>{
+                if(!form.isConnected||roomTypeTouched||saving)return;
+                const mode=pick(reply.data,'roomType');
+                if(['auto','hoeing','purchase'].includes(mode)){roomType.value=mode;updateType();}
+                else typeHint.textContent='暂未确认服务器类型，手动更改需要服务器支持。';
+            }).catch(()=>{if(form.isConnected)typeHint.textContent='暂未确认服务器类型，手动更改需要服务器支持。';});
             const changeSelection=id=>{if(saving||dirty&&!confirm('放弃尚未保存的修改？'))return;selected=id;dirty=false;mobileEditing=true;draw();};
             form.querySelector('[data-profile-back]').onclick=()=>{if(saving||dirty&&!confirm('放弃尚未保存的修改？'))return;mobileEditing=false;dirty=false;draw();};
             host.querySelectorAll('[data-profile]').forEach(b=>b.onclick=()=>changeSelection(b.dataset.profile));
@@ -233,8 +253,9 @@
                 catch(error){message(error.message);}finally{saving=false;buttons.forEach(b=>{if(b.isConnected)b.disabled=!adapter.ready()||!!adapter.pending();});}
             }
             function payload(create){const f=new FormData(form);const result={profileId:selected||undefined,name:String(f.get('name')||''),note:String(f.get('note')||''),serverUrl:String(f.get('serverUrl')||''),roomCode:create?'':String(f.get('roomCode')||''),password:String(f.get('password')||''),memberUids:String(f.get('memberUids')||'').split(/[,，\s]+/).filter(Boolean),expectedPlayers:Number(f.get('expectedPlayers'))};
-                if(purchase&&purchaseSettingsTouched){result.purchaseSettings={holderUids:String(f.get('purchaseHolders')||'').split(/[,，\s]+/).filter(Boolean),mainOnlineWaitSeconds:Number(f.get('purchaseMainSeconds')),finalOnlineWaitSeconds:Math.round(Number(f.get('purchaseFinalMinutes'))*60),holderPreparationWaitSeconds:Math.round(Number(f.get('purchasePrepareMinutes'))*60),gatheringRecoveryWaitSeconds:Math.round(Number(f.get('purchaseGatherMinutes'))*60)};}
-                if(purchase&&purchaseWaitingTouched){const type=String(f.get('purchaseWaitType')||'none'),target=String(f.get('purchaseWaitName')||''),label=form.elements.purchaseWaitName?.selectedOptions?.[0]?.text||'';
+                if(create||roomTypeTouched)result.roomType=roomType.value;
+                if(purchase&&roomType.value!=='hoeing'&&purchaseSettingsTouched){result.purchaseSettings={holderUids:String(f.get('purchaseHolders')||'').split(/[,，\s]+/).filter(Boolean),mainOnlineWaitSeconds:Number(f.get('purchaseMainSeconds')),finalOnlineWaitSeconds:Math.round(Number(f.get('purchaseFinalMinutes'))*60),holderPreparationWaitSeconds:Math.round(Number(f.get('purchasePrepareMinutes'))*60),gatheringRecoveryWaitSeconds:Math.round(Number(f.get('purchaseGatherMinutes'))*60)};}
+                if(purchase&&roomType.value!=='hoeing'&&purchaseWaitingTouched){const type=String(f.get('purchaseWaitType')||'none'),target=String(f.get('purchaseWaitName')||''),label=form.elements.purchaseWaitName?.selectedOptions?.[0]?.text||'';
                     result.purchaseWaitingTask=type==='none'?{policy:1}:{policy:2,specifiedTaskType:type,specifiedTaskName:type==='workflow'?label:target,specifiedWorkflowId:type==='workflow'?target:'',specifiedStartMode:'default'};}
                 return result;}
             form.onsubmit=ev=>{ev.preventDefault();submit('room.profiles.save',payload(false));};

@@ -30,7 +30,7 @@ function mtBgiCatalogReceiptPrefix(identity = mt.identity) {
 function mtRoomOperation(operation) { return operation.startsWith('room.profiles.') || operation.startsWith('room.switch.') || operation.startsWith('room.orchestration.'); }
 function mtRoomOperationKind(operation) { return operation.startsWith('room.profiles.') ? 'profiles' : operation.startsWith('room.switch.') ? 'switch' : 'orchestration'; }
 function mtRoomRead(operation, payload) {
-    return ['room.profiles.get','room.profiles.legacyCode','room.switch.status','room.orchestration.get','room.orchestration.edit','room.orchestration.layout'].includes(operation)
+    return ['room.profiles.get','room.profiles.type','room.profiles.legacyCode','room.switch.status','room.orchestration.get','room.orchestration.edit','room.orchestration.layout'].includes(operation)
         || ['room.orchestration.names','room.orchestration.catalog'].includes(operation) && !(payload?.ExplicitRefresh ?? payload?.explicitRefresh);
 }
 function mtDurable(operation, payload) {

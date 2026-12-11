@@ -150,21 +150,24 @@ public sealed partial class RoomOperations
             if (player == null) return new(false, null, null, [], []);
             var uid = player.PlayerUid;
             var registration = _controlRoomAuth.GetPurchaseRoom(request.RoomCode);
-            if (!request.Binding && registration.Settings == null) return new(false, null, null, [], []);
-            if (!request.Binding && request.BindingKnown && request.Settings == null && !PurchaseRoomBusy(group))
+            PurchaseSyncReply Ordinary(bool confirmed) => new(false, null, null, [], [],
+                RoomPurposeConfirmed: confirmed, RoomType: registration.RoomType);
+            if (registration.RoomType == ControlRoomType.Hoeing) return Ordinary(true);
+            if (!request.Binding && registration.Settings == null) return Ordinary(registration.ExplicitlyDisabled);
+            if (registration.RoomType == ControlRoomType.Auto && !request.Binding && request.BindingKnown
+                && request.Settings == null && !PurchaseRoomBusy(group))
             {
-                // 实际绑定改回普通任务时自动恢复原房间用途，历史批次仍独立保存。
+                // 只有自动模式的实际绑定变化可以改变当前用途。
                 _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, false, null);
-                return new(false, null, null, [], []);
+                return Ordinary(true);
             }
-            // 房间正常绑定由用户保证；仅在实际绑定识别/明确设置时更新共享用途。
             var settings = request.Binding || request.Settings != null
                 ? _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, request.Settings)
                 : registration.Settings;
-            if (settings == null) return new(false, null, null, [], []);
+            if (settings == null) return Ordinary(registration.ExplicitlyDisabled);
             var runtime = CurrentPurchaseRuntime(group, registration.Uids, settings,
                 purposeChanged: registration.Settings == null, rolesEdited: PurchaseRolesEdited(registration.Settings, settings));
-            if (runtime == null) return new(true, settings, null, [], []);
+            if (runtime == null) return new(true, settings, null, [], [], RoomPurposeConfirmed: true, RoomType: registration.RoomType);
             var now = _roomManager.ControlUtcNow;
             var waits = PurchaseWaits(settings);
             var acknowledged = request.Acknowledged ?? [];
@@ -222,7 +225,7 @@ public sealed partial class RoomOperations
                         CompletedRoutes = runtime.CompletedRoutes.GetValueOrDefault(view.RoundId + ":" + uid),
                         UnconfirmedRoutes = runtime.RunningRoutes.GetValueOrDefault(view.RoundId + ":" + uid)
                     }
-                }).ToArray());
+                }).ToArray(), RoomPurposeConfirmed: true, RoomType: registration.RoomType);
         }
     }
 
@@ -275,7 +278,8 @@ public sealed partial class RoomOperations
         var settings = registration.Settings;
         if (settings == null && !registration.ExplicitlyDisabled && players.Any(HasActualPurchaseBinding))
             settings = _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, null);
-        if (settings == null) return new(false, null, null, [], [], RoomPurposeConfirmed: registration.ExplicitlyDisabled);
+        if (settings == null) return new(false, null, null, [], [], RoomPurposeConfirmed: registration.ExplicitlyDisabled,
+            RoomType: registration.RoomType);
         if (request.Settings is { } edited)
             settings = _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, edited) ?? settings;
         var runtime = CurrentPurchaseRuntime(group, registration.Uids, settings,
@@ -285,7 +289,8 @@ public sealed partial class RoomOperations
             ApplyPurchaseActions(group, runtime, runtime.State.UpdateWaitSettings(PurchaseWaits(settings), _roomManager.ControlUtcNow), players);
             PersistPurchaseRoom(group, runtime);
         }
-        return new(true, settings, runtime == null ? null : PurchaseView(runtime, players), [], [], RoomPurposeConfirmed: true);
+        return new(true, settings, runtime == null ? null : PurchaseView(runtime, players), [], [], RoomPurposeConfirmed: true,
+            RoomType: registration.RoomType);
     }
 
     private static bool HasActualPurchaseBinding(BgiCoordinatorServer.Models.ControlRoomPlayer player)

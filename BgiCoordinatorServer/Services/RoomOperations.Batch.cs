@@ -62,6 +62,9 @@ public sealed partial class RoomOperations
             var senderUid = _roomManager.GetUidByConnectionId(group, ctx.ConnectionId)
                 ?? _roomManager.GetRemoteUidByConnectionId(group, ctx.ConnectionId)
                 ?? throw new InvalidOperationException("batch_identity_required");
+            if (quickCommandKey.Length == 0 && group.StartsWith("CTRL_", StringComparison.Ordinal)
+                && _controlRoomAuth.GetPurchaseRoom(group[5..]).RoomType == Mistletoe.Shared.ControlRoomType.Purchase)
+                throw new InvalidOperationException("hoeing_room_type_purchase");
             _roomManager.ExpireOnlineIntents(group, _roomManager.ControlUtcNow);
             batch = BeginCoordinatedBatch(group, "manual", senderUid + "\0" + requestId,
                 requestId, targetUids, null, expiresAtUtc, out created, out superseded, useCompletionActions, quickCommandKey,

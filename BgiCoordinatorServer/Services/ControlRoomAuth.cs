@@ -28,13 +28,16 @@ public sealed partial class ControlRoomAuth
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         bool? PurchaseEnabled = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        Dictionary<string, string>? GameNicknames = null);
+        Dictionary<string, string>? GameNicknames = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? RoomType = null);
 
     internal (string RoomCode, string Reason) Create(string password, string playerUid, IReadOnlyList<string> allowedUids,
-        string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null)
+        string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null, string? roomType = null)
     {
         if (!IsMemberUid(playerUid) || !IsPassword(password) || !IsRoster(allowedUids, playerUid))
             return ("", "房间密码或成员 UID 无效");
+        if (roomType != null && !Mistletoe.Shared.ControlRoomType.IsValid(roomType)) return ("", "房间类型无效");
         if (gameNicknames != null && !ValidNicknameEdits(allowedUids, gameNicknames))
             return ("", "游戏昵称或对应成员 UID 无效");
         var ownerKey = ownerPublicKey.Length == 0 ? null : NormalizePublicKey(ownerPublicKey);
@@ -56,6 +59,7 @@ public sealed partial class ControlRoomAuth
             SaveRegistration(rooms, roomCode, NewRegistration(playerUid, allowedUids, password) with
             {
                 OwnerPublicKey = ownerKey,
+                RoomType = roomType,
                 GameNicknames = gameNicknames?.Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
                     .ToDictionary(pair => pair.Key, pair => pair.Value.Trim(), StringComparer.Ordinal)
             });
@@ -164,6 +168,7 @@ public sealed partial class ControlRoomAuth
         && room.AllowedUids is { Length: <= 64 } && room.AllowedUids.All(IsUid)
         && (room.MemberNames is null || room.MemberNames.Count <= room.AllowedUids.Length
             && room.MemberNames.All(pair => room.AllowedUids.Contains(pair.Key, StringComparer.Ordinal) && IsRecordedMemberName(pair.Value)))
+        && (room.RoomType == null || Mistletoe.Shared.ControlRoomType.IsValid(room.RoomType))
         && (room.GameNicknames is null || room.GameNicknames.Count <= room.AllowedUids.Length
             && room.GameNicknames.All(pair => room.AllowedUids.Contains(pair.Key, StringComparer.Ordinal) && IsRecordedMemberName(pair.Value)))
         && (room.Deleted

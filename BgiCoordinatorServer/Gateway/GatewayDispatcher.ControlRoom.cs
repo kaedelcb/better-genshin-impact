@@ -7,7 +7,8 @@ public sealed partial class GatewayDispatcher
     {
         _commands[GatewayProtocol.Names.ControlCreateRoom] = (env, ctx) => Task.FromResult<object?>(
             _ops.CreateControlRoom(ctx, GetString(env, "password"), GetString(env, "playerUid"),
-                GetStringList(env, "allowedUids") ?? [], GetString(env, "ownerPublicKey"), Get<Dictionary<string, string>>(env, "gameNicknames")));
+                GetStringList(env, "allowedUids") ?? [], GetString(env, "ownerPublicKey"), Get<Dictionary<string, string>>(env, "gameNicknames"),
+                Get<string>(env, "roomType")));
 
         _queries[GatewayProtocol.Names.ControlRoomOwnerChallenge] = (env, ctx) => Task.FromResult<object?>(
             _ops.GetRoomOwnerChallenge(ctx, GetString(env, "action"), GetString(env, "playerUid"), GetString(env, "roomCode")));
@@ -23,6 +24,8 @@ public sealed partial class GatewayDispatcher
         _commands[GatewayProtocol.Names.ControlRoomMemberNicknames] = (env, _) => Task.FromResult<object?>(
             _ops.SaveMemberGameNicknames(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password"),
                 Get<Dictionary<string, string>>(env, "gameNicknames")));
+        _commands[GatewayProtocol.Names.ControlRoomMemberType] = (env, _) => Task.FromResult<object?>(
+            _ops.SaveMemberRoomType(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password"), GetString(env, "roomType")));
         _commands[GatewayProtocol.Names.ControlRoomMemberDelete] = (env, _) => Task.FromResult<object?>(
             _ops.DeleteMemberControlRoom(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password")));
 
@@ -98,6 +101,10 @@ public sealed partial class GatewayDispatcher
                     GetStringList(env, "targetUids") ?? [], expiry, GetBool(env, "useCompletionActions"),
                     GetString(env, "quickCommandKey"),
                     Get<Dictionary<string, Services.CoordinatedCompletionAction>>(env, "confirmedCompletionActions"));
+            }
+            catch (InvalidOperationException ex) when (ex.Message == "hoeing_room_type_purchase")
+            {
+                return new { error = new { code = GatewayProtocol.ErrorCodes.BadRequest, message = "当前为团购房间，请使用团购上线或快捷指令。" } };
             }
             catch (InvalidOperationException ex) when (ex.Message.StartsWith("hoeing_completion_action_changed:", StringComparison.Ordinal)
                 || ex.Message.StartsWith("hoeing_completion_action_invalid:", StringComparison.Ordinal))

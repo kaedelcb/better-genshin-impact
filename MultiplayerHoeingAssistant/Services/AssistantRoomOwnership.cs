@@ -8,7 +8,7 @@ namespace MultiplayerHoeingAssistant.Services;
 
 internal sealed record OwnedAssistantRoomMember(string Uid, string Name);
 internal sealed record OwnedAssistantRoom(string RoomCode, bool Busy, IReadOnlyList<OwnedAssistantRoomMember>? Members = null,
-    bool ViaMembership = false, IReadOnlyDictionary<string, string>? GameNicknames = null);
+    bool ViaMembership = false, IReadOnlyDictionary<string, string>? GameNicknames = null, string? RoomType = null);
 internal sealed record ManagedAssistantRoomList(IReadOnlyList<OwnedAssistantRoom> Rooms, string Notice = "");
 internal sealed record AssistantRoomCredential(string RoomCode, string Password);
 
@@ -71,7 +71,8 @@ internal static class AssistantRoomOwnership
             member?["uid"]?.GetValue<string>() ?? "", member?["name"]?.GetValue<string>() ?? "")).ToArray();
         var nicknames = (room?["gameNicknames"] as JsonObject)?.ToDictionary(pair => pair.Key,
             pair => pair.Value?.GetValue<string>() ?? "", StringComparer.Ordinal);
-        return new(code, busy, members, viaMembership, nicknames);
+        var type = room?["roomType"]?.GetValue<string>();
+        return new(code, busy, members, viaMembership, nicknames, Mistletoe.Shared.ControlRoomType.IsValid(type) ? type : null);
     }
 
     internal static async Task<OwnedAssistantRoom> ReadMemberRoomAsync(string server, string uid, string code,
@@ -103,6 +104,21 @@ internal static class AssistantRoomOwnership
         }
         catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
         { throw new InvalidOperationException("此服务器尚未支持房间游戏昵称设置。", ex); }
+    }
+
+    internal static async Task SaveRoomTypeAsync(string server, string uid, string code, string password, bool bypassProxy, string roomType)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using var gateway = new MhaGatewayClient();
+        await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
+        try
+        {
+            var reply = await gateway.InvokeCommandAsync("control.roomMemberType",
+                new { playerUid = uid, roomCode = code, password, roomType }, ct: timeout.Token);
+            RequireSuccess(reply);
+        }
+        catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
+        { throw new InvalidOperationException("此服务器尚未支持手动房间类型，请先更新服务器。", ex); }
     }
 
     internal static async Task DeleteAsync(string server, string uid, string code, bool bypassProxy, string? memberPassword)

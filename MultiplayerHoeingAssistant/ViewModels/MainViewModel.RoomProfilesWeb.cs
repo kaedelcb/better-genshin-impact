@@ -60,7 +60,7 @@ public partial class MainViewModel
         || IsStartupBgiCatalogOperation(operation);
 
     private static bool IsSupportedOwnerRoomOperation(string operation) => operation is
-        "room.profiles.get" or "room.profiles.legacyCode" or "room.profiles.save" or "room.profiles.create" or "room.profiles.remove"
+        "room.profiles.get" or "room.profiles.type" or "room.profiles.legacyCode" or "room.profiles.save" or "room.profiles.create" or "room.profiles.remove"
         or "room.switch.start" or "room.switch.status" or "room.switch.cancel" or "room.switch.recheck"
         or "room.orchestration.get" or "room.orchestration.edit" or "room.orchestration.names" or "room.orchestration.catalog"
         or "room.orchestration.layout" or "room.orchestration.save" or "room.orchestration.cancel"
@@ -152,7 +152,8 @@ public partial class MainViewModel
             hasPassword = !string.IsNullOrEmpty(active ? config.ControlRoomPassword : profile.Password),
             isLocalRoom = local, isActiveRoom = active, canRemove = localKnown && !local && !active,
             canEditCredentials = !local && !active,
-            isArtifactsPurchase = profile.ArtifactsPurchaseGroup != null || profile.ArtifactsPurchaseSettings != null,
+            roomType = profile.RoomType ?? Mistletoe.Shared.ControlRoomType.Auto,
+            isArtifactsPurchase = profile.IsPurchaseRoom,
             purchaseSettings = profile.ArtifactsPurchaseSettings,
             purchaseWaitingTask = profile.ArtifactsPurchaseWaitingTask
         };
@@ -160,7 +161,8 @@ public partial class MainViewModel
 
     private sealed record WebRoomDraft(string? ProfileId, string? Name, string? Note, string? ServerUrl, string? RoomCode,
         string? Password, List<string>? MemberUids, int ExpectedPlayers,
-        Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null, TaskConflictPolicySettings? PurchaseWaitingTask = null);
+        Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null, TaskConflictPolicySettings? PurchaseWaitingTask = null,
+        string? RoomType = null);
 
     private static List<string> NormalizeWebRoomUids(IEnumerable<string>? members)
     {
@@ -205,6 +207,19 @@ public partial class MainViewModel
                         switchOperationId = VisibleWebSwitchId(context.Prefixes),
                         purchaseView = _purchaseView
                     }, RoomProfilesWebRevision(config));
+                case "room.profiles.type":
+                {
+                    var profile = ResolveWebRoomProfile(config, Decode<string>(request.PayloadJson));
+                    var active = profile.Id == config.ActiveRoomProfileId;
+                    var server = UnifiedRoomServer.Apply(active ? config.ServerUrl : config.GetRoomServerUrl(profile));
+                    var password = active ? config.ControlRoomPassword : profile.Password;
+                    if (config.StandaloneMode || string.IsNullOrEmpty(password)) return RemoteCenterReply.Rejected("请先确认房间凭据");
+                    var room = await AssistantRoomOwnership.ReadMemberRoomAsync(server, config.PlayerUid, profile.RoomCode,
+                        password, config.BypassSystemProxy, CancellationToken.None);
+                    if (!context.StillAuthorized() || !ReferenceEquals(config, _config) || !config.RoomProfiles.Contains(profile))
+                        return RemoteCenterReply.Rejected("执行端或房间档案已变化，请重新读取");
+                    return RemoteCenterReply.Ok(new { roomType = room.RoomType });
+                }
                 case "room.profiles.legacyCode":
                 {
                     var uids = NormalizeWebRoomUids(Decode<List<string>>(request.PayloadJson));
@@ -227,7 +242,8 @@ public partial class MainViewModel
                     if (string.IsNullOrEmpty(password) && selected is not null)
                         password = selected.Id == config.ActiveRoomProfileId ? config.ControlRoomPassword : selected.Password;
                     var draft = new AssistantRoomDraft(edit.Name, edit.Note ?? "", edit.ServerUrl, edit.RoomCode, password ?? "",
-                        NormalizeWebRoomUids(edit.MemberUids), edit.ExpectedPlayers, edit.PurchaseSettings, edit.PurchaseWaitingTask);
+                        NormalizeWebRoomUids(edit.MemberUids), edit.ExpectedPlayers, edit.PurchaseSettings, edit.PurchaseWaitingTask,
+                        RoomType: edit.RoomType);
                     var saved = await SaveAssistantRoomProfileAsync(config, selected, draft, create, request.ExpectedRevision, context.StillAuthorized);
                     return RemoteCenterReply.Ok(ProjectWebRoomProfile(config, saved), RoomProfilesWebRevision(config), "房间档案已保存");
                 }

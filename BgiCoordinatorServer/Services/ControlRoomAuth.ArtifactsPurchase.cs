@@ -4,15 +4,36 @@ namespace BgiCoordinatorServer.Services;
 
 public sealed partial class ControlRoomAuth
 {
-    internal (string[] Uids, PurchaseRoomSettings? Settings, bool ExplicitlyDisabled) GetPurchaseRoom(string code)
+    private static bool AutoPurchaseEnabled(Registration registration) => registration.PurchaseEnabled
+        ?? (registration.RoomType == null && registration.PurchaseSettings != null);
+
+    internal (string[] Uids, PurchaseRoomSettings? Settings, bool ExplicitlyDisabled, string RoomType) GetPurchaseRoom(string code)
     {
         lock (_gate)
         {
+            if (!Load().TryGetValue(code, out var registration) || registration.Deleted)
+                return ([], null, false, ControlRoomType.Auto);
+            var type = registration.RoomType ?? ControlRoomType.Auto;
+            var enabled = type == ControlRoomType.Purchase || type == ControlRoomType.Auto && AutoPurchaseEnabled(registration);
+            return (registration.AllowedUids.ToArray(), enabled ? registration.PurchaseSettings ?? new PurchaseRoomSettings([]) : null,
+                type == ControlRoomType.Hoeing || type == ControlRoomType.Auto && registration.PurchaseEnabled == false, type);
+        }
+    }
+
+    internal ControlRoomManagementResult SetRoomType(string code, string? roomType, Func<bool> isRunning, string? memberUid = null)
+    {
+        if (!ControlRoomType.IsValid(roomType)) return new(false, "房间类型无效");
+        lock (_gate)
+        {
             var rooms = Load();
-            return rooms.TryGetValue(code, out var registration) && !registration.Deleted
-                ? (registration.AllowedUids.ToArray(), registration.PurchaseEnabled == false ? null : registration.PurchaseSettings,
-                    registration.PurchaseEnabled == false)
-                : ([], null, false);
+            if (!rooms.TryGetValue(code, out var room) || room.Deleted
+                || memberUid != null && !IsRegisteredMember(room, memberUid))
+                return new(false, "未确认房间登记或成员身份");
+            if ((room.RoomType ?? ControlRoomType.Auto) == roomType) return new(true);
+            if (isRunning()) return new(false, "房间仍有上线意图或未结束的任务，请先结束本轮再修改类型");
+            // 改回自动时重新识别，不将手动选择或上次识别当作新的证据；保留角色及等待时间。
+            SaveRegistration(rooms, code, room with { RoomType = roomType, PurchaseEnabled = null });
+            return new(true);
         }
     }
 
@@ -72,10 +93,15 @@ public sealed partial class ControlRoomAuth
         {
             var rooms = Load();
             if (!rooms.TryGetValue(code, out var registration) || registration.Deleted) return null;
-            // 兼容旧登记：没有 PurchaseEnabled 字段时，已有设置即表示团购用途。
+            if (registration.RoomType == ControlRoomType.Hoeing) return null;
+            if (registration.RoomType == ControlRoomType.Purchase)
+            {
+                if (settings != null) SaveRegistration(rooms, code, registration with { PurchaseSettings = settings });
+                return settings ?? registration.PurchaseSettings ?? new PurchaseRoomSettings([]);
+            }
+            // 自动模式保持原识别及设置记忆；只有旧登记在缺少标记时按旧设置推断。
             var next = settings ?? registration.PurchaseSettings ?? (binding ? new PurchaseRoomSettings([]) : null);
-            var wasEnabled = registration.PurchaseEnabled ?? (registration.PurchaseSettings != null);
-            if (settings is not null || wasEnabled != binding)
+            if (settings is not null || AutoPurchaseEnabled(registration) != binding)
                 SaveRegistration(rooms, code, registration with { PurchaseSettings = next, PurchaseEnabled = binding });
             return binding ? next : null;
         }

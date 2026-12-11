@@ -67,6 +67,8 @@ function renderRoom(room) {
   const code = room.roomCode, purchase = room.purpose === 'purchase';
   const roomCell = cell(row, '');
   roomCell.append(textNode('strong', code, 'room-code'), textNode('span', purchase ? '狗粮团购' : '联机锄地', 'pill'));
+  const modeNames = { auto: '自动', hoeing: '锄地', purchase: '团购' };
+  roomCell.append(textNode('small', `类型设置：${modeNames[room.roomType] || '自动'}`, 'muted'));
   if (room.note) roomCell.append(textNode('small', room.note, 'muted room-note'));
   const creatorCell = cell(row, '');
   if (room.creatorUid) {
@@ -126,6 +128,17 @@ function renderRoom(room) {
       success: `房间 ${code} 的房主管理编号已绑定。`, refresh: loadRooms
     }));
   }
+  const typeSelect = document.createElement('select');
+  typeSelect.setAttribute('aria-label', `房间 ${code} 类型`);
+  for (const [value, label] of Object.entries(modeNames)) typeSelect.add(new Option(label, value));
+  typeSelect.value = modeNames[room.roomType] ? room.roomType : 'auto';
+  actions.append(typeSelect);
+  actionButton(actions, '保存类型', () => {
+    const roomType = typeSelect.value;
+    confirmAction({ title: `设置房间 ${code} 类型`, description: `设置为${modeNames[roomType]}。只在房间无上线意图、无未结束任务时生效。`,
+      button: '保存类型', run: () => mutate(`/rooms/${encodeURIComponent(code)}/type`, 'PUT', { roomType }),
+      success: `房间 ${code} 的类型已保存。`, refresh: loadRooms });
+  });
   actionButton(actions, '删除登记', () => confirmAction({
     title: `删除房间 ${code}`,
     description: '删除后成员将无法加入，服务器将保留历史日志。',

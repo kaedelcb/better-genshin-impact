@@ -11,6 +11,15 @@ public enum PurchasePhase
     IndependentCleanup, Completed, Partial, Failed, Cancelled
 }
 
+// 手动类型是房间登记属性，与实际任务绑定识别结果分开。
+public static class ControlRoomType
+{
+    public const string Auto = "auto";
+    public const string Hoeing = "hoeing";
+    public const string Purchase = "purchase";
+    public static bool IsValid(string? value) => value is Auto or Hoeing or Purchase;
+}
+
 public sealed record PurchaseRoomSettings(List<string> HolderUids, int MainOnlineWaitSeconds = 180,
     int FinalOnlineWaitSeconds = 3600, int HolderPreparationWaitSeconds = 3600,
     int GatheringRecoveryWaitSeconds = 1200);
@@ -57,4 +66,4 @@ public sealed record PurchaseSyncRequest(string RoomCode, bool Binding, bool Onl
 // 监控端 false 只有在 RoomPurposeConfirmed 为 true 时才表示已确认普通房间；旧回执缺省仍为未知。
 public sealed record PurchaseSyncReply(bool IsPurchaseRoom, PurchaseRoomSettings? Settings,
     PurchaseRoomView? View, IReadOnlyList<PurchaseInstruction> Instructions,
-    IReadOnlyList<PurchaseRoundView> Rounds, bool RoomPurposeConfirmed = false);
+    IReadOnlyList<PurchaseRoundView> Rounds, bool RoomPurposeConfirmed = false, string? RoomType = null);

@@ -579,6 +579,7 @@ public sealed partial class RoomOperations
         lock (_batchGate)
         {
             var now = _roomManager.ControlUtcNow;
+            if (IsPurchaseRoom(group)) return;
             _roomManager.ExpireOnlineIntents(group, now);
             if (!_roomManager.CheckAndTransition(group, now, out intentGeneration)) return;
             var players = _roomManager.GetCoordinatedStartPlayers(group)

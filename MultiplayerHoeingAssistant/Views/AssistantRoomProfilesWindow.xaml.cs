@@ -9,7 +9,8 @@ namespace MultiplayerHoeingAssistant.Views;
 
 internal sealed record AssistantRoomDraft(string Name, string Note, string ServerUrl, string RoomCode, string Password,
     List<string> MemberUids, int ExpectedPlayers, Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null,
-    TaskConflictPolicySettings? PurchaseWaitingTask = null, IReadOnlyDictionary<string, string>? GameNicknames = null)
+    TaskConflictPolicySettings? PurchaseWaitingTask = null, IReadOnlyDictionary<string, string>? GameNicknames = null,
+    string? RoomType = null)
 {
     internal static List<string> ParseMemberUids(string text) => text
         .Split([',', '，', ' ', '\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
@@ -51,7 +52,9 @@ public partial class AssistantRoomProfilesWindow : Window
         public string ReportedName { get; set; } = "";
     }
     private List<NicknameRow> _nicknameRows = [];
-    private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected, string Purchase, string Nicknames);
+    private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected, string Purchase, string Nicknames, string RoomType);
+    private string SelectedRoomType => RoomTypeBox.SelectedValue as string ?? Mistletoe.Shared.ControlRoomType.Auto;
+    private bool _roomTypeTouched;
     private EditorFields? _savedEditorFields;
     private string _calculatedRoomCode = "";
     private bool _preserveRoomCode;
@@ -93,6 +96,13 @@ public partial class AssistantRoomProfilesWindow : Window
         ManageRoomsButton.Visibility = _listManagedRooms is null || _deleteManagedRoom is null ? Visibility.Collapsed : Visibility.Visible;
         ManagedUidText.Text = "本机 UID " + _selfUid;
         ExpectedCountBox.ItemsSource = new[] { 1, 2, 3, 4 };
+        RoomTypeBox.IsEnabled = _readNicknames != null;
+        RoomTypeBox.SelectionChanged += (_, _) =>
+        {
+            if (_filling) return;
+            _roomTypeTouched = true;
+            UpdateRoomTypePanels(ProfilesList.SelectedItem as AssistantRoomProfile);
+        };
         GameNicknamesPanel.Visibility = _readNicknames is null ? Visibility.Collapsed : Visibility.Visible;
         MemberUidsBox.TextChanged += (_, _) =>
         {
@@ -147,8 +157,13 @@ public partial class AssistantRoomProfilesWindow : Window
         RoomCodeBox.Text = room?.RoomCode ?? "";
         RoomPasswordBox.Password = room?.Password ?? "";
         _filling = true;
-        try { MemberUidsBox.Text = room is null ? _selfUid : string.Join(", ", room.TeamUids); }
+        try
+        {
+            MemberUidsBox.Text = room is null ? _selfUid : string.Join(", ", room.TeamUids);
+            RoomTypeBox.SelectedValue = Mistletoe.Shared.ControlRoomType.IsValid(room?.RoomType) ? room!.RoomType : Mistletoe.Shared.ControlRoomType.Auto;
+        }
         finally { _filling = false; }
+        _roomTypeTouched = false;
         var uids = AssistantRoomDraft.ParseMemberUids(MemberUidsBox.Text);
         if (room is null || string.IsNullOrWhiteSpace(room.RoomCode))
             UpdateLegacyRoomCode(uids);
@@ -160,9 +175,8 @@ public partial class AssistantRoomProfilesWindow : Window
         ReadNicknamesButton.IsEnabled = true;
         NicknameStatus.Text = "";
         ExpectedCountBox.SelectedItem = Math.Clamp(room?.ExpectedHoeingPlayers ?? 4, 1, 4);
-        var purchase = room != null && (room.ArtifactsPurchaseGroup != null || room.ArtifactsPurchaseSettings != null);
-        ExpectedHoeingCountPanel.Visibility = purchase ? Visibility.Collapsed : Visibility.Visible;
-        PurchaseSettingsPanel.Visibility = purchase && active ? Visibility.Visible : Visibility.Collapsed;
+        var purchase = room?.IsPurchaseRoom == true;
+        UpdateRoomTypePanels(room);
         if (purchase && room != null)
         {
             var settings = room.ArtifactsPurchaseSettings ?? new Mistletoe.Shared.PurchaseRoomSettings([]);
@@ -198,6 +212,16 @@ public partial class AssistantRoomProfilesWindow : Window
         ShowResult("");
         if (room != null && _readNicknames != null && CurrentNicknameTarget() != null)
             _ = ReadNicknamesAsync();
+    }
+
+    private void UpdateRoomTypePanels(AssistantRoomProfile? room)
+    {
+        var purchase = SelectedRoomType == Mistletoe.Shared.ControlRoomType.Purchase
+            || SelectedRoomType == Mistletoe.Shared.ControlRoomType.Auto && room?.IsPurchaseRoom == true;
+        ExpectedHoeingCountPanel.Visibility = purchase ? Visibility.Collapsed : Visibility.Visible;
+        // 首次选团购先保存类型，再编辑已生效的共享角色设置。
+        PurchaseSettingsPanel.Visibility = purchase && room?.IsPurchaseRoom == true && room.Id == _activeId
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private string DescribeCompletion(AssistantRoomProfile room)
@@ -275,6 +299,17 @@ public partial class AssistantRoomProfilesWindow : Window
         {
             var room = await _readNicknames(target.Server, target.RoomCode, target.Password, query.Token);
             if (_nicknameQuery != query || CurrentNicknameTarget() != target) return;
+            if (!_roomTypeTouched && Mistletoe.Shared.ControlRoomType.IsValid(room.RoomType))
+            {
+                var previousPurchase = ReadPurchaseEditor();
+                _filling = true;
+                try { RoomTypeBox.SelectedValue = room.RoomType; }
+                finally { _filling = false; }
+                UpdateRoomTypePanels(ProfilesList.SelectedItem as AssistantRoomProfile);
+                if (_savedEditorFields is { } savedType)
+                    _savedEditorFields = savedType with { RoomType = SelectedRoomType,
+                        Purchase = previousPurchase == savedType.Purchase ? ReadPurchaseEditor() : savedType.Purchase };
+            }
             var hadEdits = _nicknameRows.Any(row => row.Nickname != row.LoadedNickname);
             var suggestions = (room.Members ?? []).ToDictionary(member => member.Uid, member => member.Name, StringComparer.Ordinal);
             foreach (var row in _nicknameRows)
@@ -310,7 +345,7 @@ public partial class AssistantRoomProfilesWindow : Window
     private string ReadNicknameEditor() => string.Join('\n', _nicknameRows.Select(row => row.Uid + ":" + row.Nickname));
 
     private EditorFields ReadEditorFields() => new(RoomNameBox.Text, RoomNoteBox.Text, ServerBox.Text, RoomCodeBox.Text,
-        RoomPasswordBox.Password, MemberUidsBox.Text, ExpectedCountBox.SelectedItem ?? 4, ReadPurchaseEditor(), ReadNicknameEditor());
+        RoomPasswordBox.Password, MemberUidsBox.Text, ExpectedCountBox.SelectedItem ?? 4, ReadPurchaseEditor(), ReadNicknameEditor(), SelectedRoomType);
 
     private bool HasUnsavedEditorChanges => _savedEditorFields != ReadEditorFields();
 
@@ -579,7 +614,8 @@ public partial class AssistantRoomProfilesWindow : Window
         ReadNicknamesButton.IsEnabled = true;
         var draft = new AssistantRoomDraft(RoomNameBox.Text, RoomNoteBox.Text, ServerBox.Text, create ? "" : RoomCodeBox.Text, RoomPasswordBox.Password,
             memberUids, ExpectedCountBox.SelectedItem is int players ? players : 4, purchaseSettings,
-            GameNicknames: nicknames.Count > 0 ? nicknames : null);
+            GameNicknames: nicknames.Count > 0 ? nicknames : null,
+            RoomType: create || _roomTypeTouched ? SelectedRoomType : null);
         _saving = true;
         try
         {

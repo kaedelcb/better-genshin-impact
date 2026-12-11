@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Views;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
@@ -977,13 +978,15 @@ public partial class MainViewModel
                 throw new RoomProfileEditRejectedException(ConfigTransferBlockedMessage);
             using var transfer = lease;
             var validated = ValidateAssistantRoomDraft(config, selected, draft, create);
+            if (draft.RoomType != null && (!ControlRoomType.IsValid(draft.RoomType) || config.StandaloneMode))
+                throw new RoomProfileEditRejectedException("房间类型无效，联网模式才能设置共享类型");
             if (draft.GameNicknames is { } nicknames && (config.StandaloneMode || nicknames.Any(pair =>
                     !draft.MemberUids.Contains(pair.Key, StringComparer.Ordinal) || pair.Value is not { Length: <= 128 } || pair.Value.Any(char.IsControl))))
                 throw new RoomProfileEditRejectedException("请核对房间成员 UID 和游戏昵称，联网模式才能保存共享昵称。");
             if (draft.PurchaseWaitingTask is { } waiting)
             {
-                if (selected?.ArtifactsPurchaseGroup == null && selected?.ArtifactsPurchaseSettings == null)
-                    throw new RoomProfileEditRejectedException("只有已识别的团购房间可以设置等待期间任务");
+                if (selected?.IsPurchaseRoom != true)
+                    throw new RoomProfileEditRejectedException("只有团购房间可以设置等待期间任务");
                 if (waiting.RoomSwitch != null || waiting.Policy is not (TaskConflictPolicy.Stop or TaskConflictPolicy.RunSpecified))
                     throw new RoomProfileEditRejectedException("等待期间请选择无任务、配置组、一条龙或计划表");
                 if (waiting.Policy == TaskConflictPolicy.RunSpecified && CompletionTargetCatalogService.ValidateShape(waiting) is { } error)
@@ -991,8 +994,8 @@ public partial class MainViewModel
             }
             if (draft.PurchaseSettings is { } purchaseSettings)
             {
-                if (!validated.Active || selected?.ArtifactsPurchaseGroup == null && selected?.ArtifactsPurchaseSettings == null)
-                    throw new RoomProfileEditRejectedException("请先切到实际已识别的团购房间再保存共享设置");
+                if (!validated.Active || selected?.IsPurchaseRoom != true)
+                    throw new RoomProfileEditRejectedException("请先切到团购房间再保存共享设置");
                 if (purchaseSettings.HolderUids.Distinct(StringComparer.Ordinal).Count() != 3
                     || purchaseSettings.HolderUids.Any(uid => !draft.MemberUids.Contains(uid))
                     || new[] { purchaseSettings.MainOnlineWaitSeconds, purchaseSettings.FinalOnlineWaitSeconds,
@@ -1013,7 +1016,8 @@ public partial class MainViewModel
                 var reply = await gateway.InvokeCommandAsync("control.createRoom", new
                 {
                     password = draft.Password, playerUid = config.PlayerUid, allowedUids = draft.MemberUids,
-                    ownerPublicKey = AssistantRoomOwnership.GetManagementId(), gameNicknames = draft.GameNicknames
+                    ownerPublicKey = AssistantRoomOwnership.GetManagementId(), gameNicknames = draft.GameNicknames,
+                    roomType = draft.RoomType ?? ControlRoomType.Auto
                 }, ct: timeout.Token);
                 if (reply.Payload?["success"]?.GetValue<bool>() == false)
                     throw new RoomProfileEditRejectedException(reply.GetString("reason", "服务器拒绝建房"), "服务器拒绝建房，请核对服务器及建房条件");
@@ -1026,11 +1030,20 @@ public partial class MainViewModel
                 draft = draft with { RoomCode = code };
                 if (draft.GameNicknames is { Count: > 0 } && reply.Payload?["nicknamesSaved"]?.GetValue<bool>() != true)
                     throw new IOException("服务器已创建房间，但未确认保存游戏昵称，请更新服务器后重新设置。");
+                if (draft.RoomType is ControlRoomType.Hoeing or ControlRoomType.Purchase && reply.GetString("roomType") != draft.RoomType)
+                    throw new IOException("服务器已创建房间，但未确认手动房间类型，请更新服务器后重新设置。");
             }
             else if (draft.GameNicknames is { Count: > 0 } edits)
             {
                 await AssistantRoomOwnership.SaveGameNicknamesAsync(validated.Server, config.PlayerUid, validated.Code,
                     draft.Password, config.BypassSystemProxy, edits);
+                VerifyEditable();
+            }
+
+            if (!create && draft.RoomType is { } roomType)
+            {
+                await AssistantRoomOwnership.SaveRoomTypeAsync(UnifiedRoomServer.Apply(validated.Server), config.PlayerUid, validated.Code,
+                    draft.Password, config.BypassSystemProxy, roomType);
                 VerifyEditable();
             }
 
@@ -1050,6 +1063,10 @@ public partial class MainViewModel
                     profile.ScheduledOnlineLastFireDate = null;
                     profile.ScheduledOnlineRequiresConfirmation = !string.IsNullOrEmpty(profile.ScheduledOnlineTime);
                 }
+                if (draft.RoomType != null) profile.RoomType = draft.RoomType;
+                else if (create) profile.RoomType = ControlRoomType.Auto;
+                else if (selected is not null && (!RoomServerAddress.Same(config.GetRoomServerUrl(selected), server) || selected.RoomCode != code))
+                    profile.RoomType = null;
                 profile.Name = label;
                 profile.Note = draft.Note;
                 profile.ServerUrl = active ? config.ServerUrl : server;
@@ -1077,7 +1094,12 @@ public partial class MainViewModel
             // server room. The operation receipt is unknown if its final snapshot cannot be read.
             createdRoomCode = null;
             NotifyRoomProfiles();
-            if (profile.Id == config.ActiveRoomProfileId) ObserveOnlineTask(ReportStatusAsync(), "更新当前房间人数");
+            if (profile.Id == config.ActiveRoomProfileId)
+            {
+                if (draft.RoomType != null && _signalRClient is { } client)
+                    await PollArtifactsPurchaseRoomAsync(client);
+                ObserveOnlineTask(ReportStatusAsync(), "更新当前房间人数");
+            }
             return profile;
         }
         catch (Exception ex) when (createdRoomCode is not null)

@@ -53,6 +53,14 @@ public sealed class AssistantRoomProfile
     public int OnlineHoeingGroupIndex { get; set; }
 
     // 本机房间独立设置。组名是实际 config.list 识别后的缓存，不是房间类型选择。
+    [JsonPropertyName("roomType")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RoomType { get; set; }
+
+    [JsonIgnore]
+    public bool IsPurchaseRoom => RoomType == Mistletoe.Shared.ControlRoomType.Purchase
+        || RoomType != Mistletoe.Shared.ControlRoomType.Hoeing && (ArtifactsPurchaseGroup != null || ArtifactsPurchaseSettings != null);
+
     [JsonPropertyName("artifactsPurchaseGroup")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ArtifactsPurchaseGroup { get; set; }
