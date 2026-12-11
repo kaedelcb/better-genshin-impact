@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows;
+using MultiplayerHoeingAssistant.Helpers;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.Views;
@@ -18,6 +19,20 @@ public partial class MainViewModel
     private readonly object _otherRoomPolicySyncGate = new();
     private readonly List<TaskPolicySyncService> _otherRoomPolicySyncs = [];
     private int _spectatorAvatarCursor;
+    private HoeingPagePerfLog? _hoeingPagePerfLog;
+
+    internal void EnableHoeingPagePerfLog()
+    {
+        _hoeingPagePerfLog ??= HoeingPagePerfLog.Start();
+        UpdateHoeingPagePerfView();
+    }
+
+    private void UpdateHoeingPagePerfView()
+    {
+        _hoeingPagePerfLog?.SetView(
+            CurrentPage == AppPage.Home ? IsShowingRoomOrchestration ? "orchestration" : "hoeing" : CurrentPage.ToString(),
+            RoomViewConfig?.RoomProfiles is not { Count: > 0 } ? "current" : IsViewingAllRooms ? "all" : IsViewingActiveRoom ? "current" : "readonly");
+    }
 
     /// <summary>测试注入用工厂：未设置时使用真实 SignalR 旁观连接。</summary>
     internal Func<AssistantRoomProfile, string, bool, IRoomSpectatorSession>? RoomSpectatorFactory { get; set; }
@@ -166,6 +181,7 @@ public partial class MainViewModel
 
     private void NotifyRoomViewProperties()
     {
+        UpdateHoeingPagePerfView();
         OnPropertyChanged(nameof(ViewedRoomProfileId));
         OnPropertyChanged(nameof(IsViewingAllRooms));
         OnPropertyChanged(nameof(ViewedRoomProfile));
@@ -288,6 +304,7 @@ public partial class MainViewModel
         {
             if (_disposing) return;
             if (!_roomSpectators.TryGetValue(profileId, out var current) || !ReferenceEquals(current, session)) return;
+            _hoeingPagePerfLog?.RecordSpectatorChange();
             RebuildDisplayedMembers();
         }
 
@@ -306,6 +323,8 @@ public partial class MainViewModel
             return;
         }
 
+        var perfLog = _hoeingPagePerfLog;
+        var perfStart = perfLog?.Timestamp() ?? 0;
         RefreshPurchaseMembers();
         var profiles = _config?.RoomProfiles;
         var activeProfile = ActiveRoomProfile;
@@ -387,6 +406,7 @@ public partial class MainViewModel
 
         ReconcileDisplayedMembers(desired);
         OnPropertyChanged(nameof(RoomViewNoticeText));
+        perfLog?.RecordRebuild(perfStart, DisplayedMembers.Count, _roomSpectators.Count);
     }
 
     private List<MemberViewModel> BuildSpectatorMembersForProfile(AssistantRoomProfile profile, bool showRoomLabel)

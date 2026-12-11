@@ -195,6 +195,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             if (_currentPage == value) return;
             _currentPage = value;
+            UpdateHoeingPagePerfView();
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsShowingSettings));
         }
@@ -4945,6 +4946,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     public void Shutdown()
     {
         _disposing = true; // R4.8 二轮（阻断4）：此后的日志回调跳过 UI 派发，避免与退出路径等待互等
+        Interlocked.Exchange(ref _hoeingPagePerfLog, null)?.Dispose();
         StopAllRoomSpectators();
         StopRoomOrchestrationMonitor();
         CancelWaitingAssistantRoomSwitch();
@@ -5161,6 +5163,8 @@ public partial class MainViewModel : INotifyPropertyChanged
             Application.Current.Dispatcher.Invoke(() =>
             {
                 if (!AcceptAssistantRoomMembers(client, update)) return;
+                var perfLog = _hoeingPagePerfLog;
+                var perfStart = perfLog?.Timestamp() ?? 0;
                 // 单成员合并/新增：已存在按 uid 原地逐字段更新，不存在则轮换头像新增到末尾。
                 void UpsertMember(ControlRoomPlayer np)
                 {
@@ -5316,6 +5320,8 @@ public partial class MainViewModel : INotifyPropertyChanged
                 // 让 DodocoViewModel 重新评估日志订阅（离线退订 / 上线重订）。
                 RebuildDisplayedMembers();
                 MemberOnlineChanged?.Invoke();
+                perfLog?.RecordMemberUpdate(perfStart, update.Full,
+                    (update.Full ? update.Players : update.Changed)?.Count ?? 0, update.Removed?.Count ?? 0);
             });
         };
 
