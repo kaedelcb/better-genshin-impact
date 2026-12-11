@@ -36,6 +36,6 @@ public class OfficialTeleportReviveButtonTests
     {
         var ct = new CancellationToken(canceled: true);
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            new BlessingOfTheWelkinMoonTask().Start(ct, ignoreTimeWindow: true));
+            new BlessingOfTheWelkinMoonTask().Start(ct));
     }
 }

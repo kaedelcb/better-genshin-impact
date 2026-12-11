@@ -17,14 +17,13 @@ public class BlessingOfTheWelkinMoonTask
 {
     public string Name => "自动点击空月祝福";
 
-    /// <param name="ignoreTimeWindow">连续开图失败时额外检测月卡，不受时间限制。</param>
-    public async Task Start(CancellationToken ct, bool ignoreTimeWindow = false)
+    public async Task Start(CancellationToken ct)
     {
         try
         {
             ct.ThrowIfCancellationRequested();
             var t = ServerTimeHelper.GetServerTimeNow().AddMinutes(5);
-            if (ignoreTimeWindow || (t.Hour == 4 && t.Minute < 10))
+            if (t.Hour == 4 && t.Minute < 10)
             {
                 using var ra = CaptureToRectArea();
                 if (Bv.IsInBlessingOfTheWelkinMoon(ra) || ra.Find(ElementRecognition.Get("Primogem", ra)).IsExist())
