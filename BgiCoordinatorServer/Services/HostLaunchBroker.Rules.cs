@@ -24,7 +24,7 @@ public sealed partial class HostLaunchBroker
         lock (_gate)
         {
             var settings = ReadSettings(scope);
-            if (settings.Rules is not { Count: > 0 } rules) return;
+            if (settings.EffectiveRules() is not { Count: > 0 } rules) return;
             var state = State(scope);
             var now = _clock.GetUtcNow();
             var local = now.ToOffset(TimeSpan.FromHours(8));
@@ -45,7 +45,7 @@ public sealed partial class HostLaunchBroker
                 var delay = 0;
                 if (evt != null)
                 {
-                    if (rule.Members is { Count: > 0 } && !(participants?.Intersect(rule.Members).Any() ?? false)) continue;
+                    if (!(participants?.Intersect(triggerMembers).Any() ?? false)) continue;
                     if (rule.When == "batch" && batchEnd) delay = rule.Minutes;
                     else if (rule.TaskType != evt.Type || !string.IsNullOrWhiteSpace(rule.TaskName) && rule.TaskName != evt.Name
                              || !(rule.When == "taskStart" && evt.Phase == "start" || rule.When == "taskSuccess" && evt.Phase == "success"
@@ -104,7 +104,8 @@ public sealed partial class HostLaunchBroker
                     continue;
                 state.Delayed.Remove(due);
                 dirty = true;
-                Request(scope, [due.Uid], online, rule.Operation, true, false, newCycle: rule.When == "time" && rule.Operation == "start",
+                Request(scope, [due.Uid], online, rule.Operation, true, false, newCycle: rule.Operation == "start" && (rule.When == "time"
+                        || run?.Instruction is { Operation: "stop", Automatic: true } && rule.When is "taskStart" or "taskSuccess" or "taskEnd" or "batch"),
                     elsewhere: elsewhere);
             }
             if (dirty) SaveActivity();

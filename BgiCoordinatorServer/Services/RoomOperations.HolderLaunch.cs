@@ -35,7 +35,7 @@ public sealed partial class RoomOperations
             .Where(p => p.Online && !string.IsNullOrEmpty(p.ConnectionId)).ToList();
         return new(code, scope, reg.Settings == null, reg.Uids, holders, settings,
             connected.Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal),
-            connected.Where(p => RoomManager.HasLiveOnlineIntent(p, _roomManager.ControlUtcNow)).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal));
+            connected.Where(p => reg.Settings == null ? RoomManager.HasLiveOnlineIntent(p, _roomManager.ControlUtcNow) : p.OnlineReady).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal));
     }
 
     private HashSet<string> Elsewhere(HolderRoom room) => _roomManager.GetAllControlRoomGroups()
@@ -77,28 +77,28 @@ public sealed partial class RoomOperations
         var newlyNeeded = new HashSet<string>();
         var toStop = new HashSet<string>();
         var configured = room.Settings;
-        var rules = configured.Rules ?? [new HolderRule(room.Hoeing ? "ready" : "joined", "start")];
+        var rules = configured.EffectiveRules() ?? [new HolderRule(room.Hoeing ? "ready" : "joined", "start")];
         var previous = _holderLaunchPresence.GetValueOrDefault(room.Scope);
         var active = new Dictionary<int, HashSet<string>>();
         for (var i = 0; i < rules.Count; i++)
+        {
+            var rule = rules[i];
+            if (rule.When is not ("joined" or "ready") || rule.Operation == "start" && !configured.Automatic) continue;
+            var members = rule.Members is { Count: > 0 } ? rule.Members.Intersect(room.Mains).ToArray() : room.Mains;
+            var present = members.Intersect(rule.When == "ready" ? room.Ready : room.Online).ToHashSet();
+            if (present.Count == 0 || present.Count < (rule.Count == 0 ? members.Length : rule.Count)) continue;
+            active[i] = present;
+            var targets = rule.Targets is { Count: > 0 } ? room.Holders.Intersect(rule.Targets).ToArray() : room.Holders;
+            if (rule.Operation == "stop")
             {
-                var rule = rules[i];
-                if (rule.When is not ("joined" or "ready") || rule.Operation == "start" && !configured.Automatic) continue;
-                var members = rule.Members is { Count: > 0 } ? rule.Members.Intersect(room.Mains).ToArray() : room.Mains;
-                var present = members.Intersect(rule.When == "ready" ? room.Ready : room.Online).ToHashSet();
-                if (present.Count == 0 || present.Count < (rule.Count == 0 ? members.Length : rule.Count)) continue;
-                active[i] = present;
-                var targets = rule.Targets is { Count: > 0 } ? room.Holders.Intersect(rule.Targets).ToArray() : room.Holders;
-                if (rule.Operation == "stop")
-                {
-                    if (previous != null && (!previous.TryGetValue(i, out var prior) || !present.IsSubsetOf(prior)))
-                        toStop.UnionWith(targets);
-                    continue;
-                }
-                demand.UnionWith(targets);
-                if (force || previous == null || !previous.TryGetValue(i, out var old) || !present.IsSubsetOf(old))
-                    newlyNeeded.UnionWith(targets.Except(room.Online));
+                if (previous != null && (!previous.TryGetValue(i, out var prior) || !present.IsSubsetOf(prior)))
+                    toStop.UnionWith(targets);
+                continue;
             }
+            demand.UnionWith(targets);
+            if (force || previous == null || !previous.TryGetValue(i, out var old) || !present.IsSubsetOf(old))
+                newlyNeeded.UnionWith(targets.Except(room.Online));
+        }
         _holderLaunchPresence[room.Scope] = active;
         var elsewhere = room.Holders.Length == 0 ? new HashSet<string>() : Elsewhere(room);
         broker.Observe(room.Scope, room.Holders, room.Online, demand.Count > 0, false);
@@ -194,7 +194,7 @@ public sealed partial class RoomOperations
                     ObserveHolders(room);
                     var other = Elsewhere(room);
                     if (request.Operation == "stop" && targets.All(other.Contains)) return Reject("目标正在其他房间，不执行原房间下线");
-                    broker.Request(scope, targets, room.Online, request.Operation, false, targets.Length == 1 && (request.Uid != null || request.Uids != null), elsewhere: other);
+                    broker.Request(scope, targets, room.Online, request.Operation, false, request.Uid != null, elsewhere: other);
                     return View() with { Message = "已受理小号操作，请查看各小号状态" };
                 default: return Reject("当前连接不支持此小号操作");
             }
@@ -202,7 +202,10 @@ public sealed partial class RoomOperations
     }
 
     private static bool ValidHolderRules(HolderLaunchSettings settings, IReadOnlyList<string> holders, string[] members) =>
-        settings.Rules == null || settings.Rules.Count <= 48 && settings.Rules.All(r => r != null
+        settings.Rules == null || settings.Rules.Count <= 48
+            && (settings.DisabledRules == null || settings.DisabledRules.Count <= settings.Rules.Count
+                && settings.DisabledRules.All(i => i >= 0 && i < settings.Rules.Count))
+            && settings.Rules.All(r => r != null
             && r.Operation is "start" or "stop" && r.When is "joined" or "ready" or "time" or "batch" or "absent" or "uptime" or "taskStart" or "taskSuccess" or "taskEnd"
             && (!r.When.StartsWith("task", StringComparison.Ordinal) || r.TaskType is "group" or "dragon" or "workflow" or "hoeing" or "purchase")
             && r.Count is >= 0 and <= 64 && r.Minutes is >= 0 and <= 525600 && r.Days is >= 1 and <= 127

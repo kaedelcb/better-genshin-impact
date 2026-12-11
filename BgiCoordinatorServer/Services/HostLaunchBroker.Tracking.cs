@@ -4,11 +4,6 @@ namespace BgiCoordinatorServer.Services;
 
 public sealed partial class HostLaunchBroker
 {
-    internal bool HasLiveRequest(string scope, string uid)
-    {
-        lock (_gate) return State(scope).Runs.TryGetValue(uid, out var run) && Pending(run);
-    }
-
     internal void Reconcile(string scope, IReadOnlyCollection<string> holders, IReadOnlySet<string> online,
         IReadOnlySet<string> elsewhere, IReadOnlySet<string> demand, bool resumeCycle)
     {
@@ -32,7 +27,12 @@ public sealed partial class HostLaunchBroker
                 if (resumeCycle && run.Suppressed && !Pending(run)) { run.Suppressed = false; changed = true; }
                 if (run.Instruction.Operation == "stop")
                 {
-                    if (elsewhere.Contains(uid) && Pending(run)) { Supersede(scope, run, "stale"); changed = true; }
+                    if (elsewhere.Contains(uid) && (Pending(run) || run.AwaitDeparture))
+                    { Supersede(scope, run, "stale"); run.AwaitDeparture = false; changed = true; }
+                    else if (run.AwaitDeparture && !here)
+                    { run.AwaitDeparture = false; changed = true; }
+                    else if (run.AwaitDeparture && now - run.Changed >= QueueLifetime)
+                    { run.AwaitDeparture = false; run.Status = "unknown"; changed = true; }
                     else if (run.Status == "closing" && now - run.Changed >= DeliveryWindow)
                     { run.Status = "unknown"; changed = true; }
                     else if (run.Status is "stopping" or "closeQueued" && now - run.Changed >= QueueLifetime)
@@ -68,8 +68,10 @@ public sealed partial class HostLaunchBroker
                 }
                 if (run.Status == "dispatching" && now - run.Changed >= DeliveryWindow)
                 { run.Status = "unknown"; changed = true; }
+                if (run.Status == "started" && here && !run.Instruction.AutoReady)
+                { run.Status = "connected"; changed = true; }
                 if (run.Status == "started" && now - run.Changed >= QueueLifetime)
-                { run.Status = here ? "online" : "notOnline"; changed = true; }
+                { run.Status = "notOnline"; run.Detail = here ? "助手已连接，未确认报名" : "尚未确认连接目标房间"; changed = true; }
                 if (_work.TryGetValue(key, out var job) && job.Status == "expired" && !here && run.Status == "queued")
                 { run.Status = "expired"; changed = true; }
             }
@@ -111,7 +113,7 @@ public sealed partial class HostLaunchBroker
             }
         }
         if (!canDispatch || room.Runs.Values.Any(r => r.Binding.DeviceId == device.Id && r.Status == "closing")) return null;
-        foreach (var run in room.Runs.Values.Where(r => r.Binding.DeviceId == device.Id && r.Status == "closeQueued"))
+        foreach (var run in room.Runs.Values.Where(r => r.Binding.DeviceId == device.Id && r.Status == "closeQueued" && !r.AwaitDeparture))
         {
             var i = run.Instruction;
             if (i.LeaseId == null || !Current(run, ReadSettings(device.Scope)) || !runtime.Actions.Any(a =>
@@ -135,17 +137,19 @@ public sealed partial class HostLaunchBroker
             var rows = view.Rows!.Select(row =>
             {
                 var here = online.Contains(row.Uid);
-                var registered = here && (!hoeing || !view.Settings!.AutoReady || ready.Contains(row.Uid));
+                var registered = here && ready.Contains(row.Uid);
                 if (!state.Runs.TryGetValue(row.Uid, out var run) || !Current(run, view.Settings!))
                     return row with { Ready = registered };
                 var stop = run.Instruction.Operation == "stop";
-                var status = stop || run.Status is "stale" or "failed" or "cancelled" or "expired" ? run.Status : row.Status;
+                var status = stop || run.Status is "stale" or "failed" or "cancelled" or "expired" or "notOnline" ? run.Status : row.Status;
                 if (!stop && !here && run.Status is "unknown" or "started" or "notOnline" && row.Status is "offline" or "deviceOffline")
                     status = run.Status;
                 if (!stop && !here && run.Status == "started" && _clock.GetUtcNow() - run.Changed >= TimeSpan.FromMinutes(3))
                     status = "notOnline";
-                if (stop && here && status is "stopped" or "closed" && ready.Contains(row.Uid)) status = "online";
-                var detail = run.Detail ?? (!stop && here && !registered && run.Status != "online" ? "助手已连接，等待锄地报名" : null);
+                if (stop && run.AwaitDeparture && here) status = "stopping";
+                else if (stop && here && status is "stopped" or "closed" && ready.Contains(row.Uid)) status = "online";
+                var detail = run.Detail ?? (!stop && here && !registered && run.Status != "online" && run.Instruction.AutoReady
+                    ? (hoeing ? "助手已连接，等待锄地报名" : "助手已连接，等待团购报名") : null);
                 return row with { Status = status, Detail = detail, RequestId = run.Instruction.Id,
                     Ready = registered || here && !stop && run.Status == "online" };
             }).ToArray();

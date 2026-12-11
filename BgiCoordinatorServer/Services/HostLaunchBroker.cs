@@ -148,7 +148,20 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
                 || bindings.Select(b => (b.DeviceId, b.ActionId)).Distinct().Count() != bindings.Count) return false;
             var rooms = new Dictionary<string, HolderLaunchSettings>(current.Rooms, StringComparer.Ordinal) { [scope] = settings };
             Save(current with { Rooms = rooms });
-            var runs = State(scope).Runs;
+            var activity = State(scope);
+            var runs = activity.Runs;
+            var activeRules = settings.EffectiveRules() ?? [];
+            activity.Delayed.RemoveAll(d => !activeRules.Any(r => RuleId(r) == d.Rule));
+            foreach (var run in runs.Values.Where(r => r.Instruction is { Automatic: true, Operation: "stop" }
+                         && r.Status is "stopping" or "waitingIdle" or "closeQueued"))
+            {
+                if (settings.StopMode != run.Instruction.Mode || !activeRules.Any(r => r.Operation == "stop"
+                    && (r.Targets is not { Count: > 0 } || r.Targets.Contains(run.Binding.Uid))))
+                {
+                    Supersede(scope, run);
+                    run.Suppressed = false;
+                }
+            }
             foreach (var entry in runs.Where(p => !Current(p.Value, settings)).ToArray())
             {
                 Supersede(scope, entry.Value);
@@ -309,7 +322,7 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
                 handled.Changed = now;
                 if (!receipt.Started && receipt.Deferred) handled.Attempts--;
                 var retry = handled.RetryAllowed && (receipt.Deferred || receipt.Retryable && handled.Attempts < 2);
-                handled.Status = receipt.Started ? "started" : retry ? "queued" : "failed";
+                handled.Status = receipt.Started ? "started" : retry ? "queued" : receipt.Result == "stale" ? "stale" : "failed";
                 if (handled.Status == "queued")
                 {
                     handled.Id = Guid.NewGuid().ToString("N");

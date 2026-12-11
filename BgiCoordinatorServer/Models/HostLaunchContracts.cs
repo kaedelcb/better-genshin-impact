@@ -21,14 +21,19 @@ public sealed record HolderRule(string When, string Operation, IReadOnlyList<str
     string? TaskName = null, IReadOnlyList<string>? Targets = null);
 public sealed record HolderLaunchSettings(bool Automatic, IReadOnlyList<HolderLaunchBinding> Bindings,
     IReadOnlyList<string>? HolderUids = null, bool AutoReady = true, int IntervalSeconds = 60,
-    string StopMode = "offline", bool WaitForIdle = true, IReadOnlyList<HolderRule>? Rules = null);
+    string StopMode = "offline", bool WaitForIdle = true, IReadOnlyList<HolderRule>? Rules = null,
+    IReadOnlyList<int>? DisabledRules = null, bool? AutoStop = null)
+{
+    public IReadOnlyList<HolderRule>? EffectiveRules() => Rules?.Where((r, index) =>
+        DisabledRules?.Contains(index) != true && (r.Operation != "stop" || AutoStop != false)).ToArray();
+}
 public sealed record HolderLaunchDevice(string Id, string Name, bool Online, IReadOnlyList<HostLaunchActionInfo> Actions,
     bool Paused = false, bool SupportsManagement = false);
 public sealed record HolderLaunchRow(string Uid, string Status, DateTimeOffset? EarliestStart = null,
     string? RequestId = null, string? Detail = null, bool Ready = false);
 // Id 是本次用户意图，和设备一次派发的 RequestId 分开。LeaseId 只关联本次启动过的本机环境。
 public sealed record HolderInstruction(string Id, string Operation, string Uid, string RoomCode, string Mode,
-    bool Automatic, bool WaitForIdle, bool AutoReady, string? LeaseId = null);
+    bool Automatic, bool WaitForIdle, bool AutoReady, string? LeaseId = null, HolderLaunchBinding? Binding = null);
 public sealed record HolderLaunchRoomRequest(string RoomCode, string Operation = "read", HolderLaunchSettings? Settings = null,
     string? Uid = null, IReadOnlyList<string>? Uids = null, string? RequestId = null, string? Result = null, bool Managed = false,
     HolderTaskEvent? TaskEvent = null);

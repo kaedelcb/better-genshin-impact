@@ -17,6 +17,7 @@ public sealed partial class HostLaunchBroker
         public bool Suppressed { get; set; }
         public bool FollowPresence { get; set; }
         public bool Bypass { get; set; }
+        public bool AwaitDeparture { get; set; }
         public string? Detail { get; set; }
     }
 
@@ -54,6 +55,7 @@ public sealed partial class HostLaunchBroker
     {
         _work.Remove((scope, PurchaseCaller, run.Binding.Uid));
         run.Status = status;
+        run.AwaitDeparture = false;
         run.Detail = null;
         run.Changed = _clock.GetUtcNow();
     }
@@ -85,6 +87,9 @@ public sealed partial class HostLaunchBroker
                     continue;
                 }
                 if (automatic && run?.Suppressed == true && !newCycle) continue;
+                if (automatic && operation == "start" && _activities!.Any(p => p.Key != scope
+                    && p.Value.Runs.TryGetValue(uid, out var prior) && SameEnvironment(prior, binding)
+                    && !prior.Instruction.Automatic && (Pending(prior) || prior.Suppressed && prior.Status != "stale" && !newCycle))) continue;
                 if (automatic && run is { Instruction.Automatic: false } && Pending(run)
                     && !(operation == "stop" && online.Contains(uid) && run.Instruction.Operation == "start")) continue;
                 var activeHere = online.Contains(uid);
@@ -123,7 +128,7 @@ public sealed partial class HostLaunchBroker
                         automatic, false, settings.AutoReady);
                     // 已在另一房间运行的小号由该助手读取待切房请求，避免重复启动本机多用户。
                     state.Runs[uid] = new MemberRun { Binding = binding, Instruction = instruction, Changed = now,
-                        StartedAt = activeHere || activeElsewhere ? run?.StartedAt ?? now : null,
+                        StartedAt = activeHere || activeElsewhere ? (automatic ? run?.StartedAt ?? now : now) : null,
                         Status = activeHere || activeElsewhere ? "started" : "queued", Lease = activeHere ? run?.Lease : null,
                         FollowPresence = followPresence, Bypass = bypass };
                     if (!activeHere && !activeElsewhere)
@@ -137,6 +142,7 @@ public sealed partial class HostLaunchBroker
                         || !activeHere && run.Status is "stopped" or "closed")) continue;
                     if (automatic && !activeHere && run?.Status is not ("queued" or "started" or "dispatching")) continue;
                     var queuedOnly = run?.Status == "queued" && !activeHere;
+                    var alreadyOffline = !activeHere && run?.Status is not ("started" or "dispatching" or "unknown");
                     if (run != null) Supersede(scope, run);
                     var mode = settings.StopMode;
                     var device = DeviceState(binding.DeviceId);
@@ -146,8 +152,8 @@ public sealed partial class HostLaunchBroker
                     var stop = new MemberRun { Binding = binding, Changed = now, Lease = run?.Lease,
                         StartedAt = run?.StartedAt, Suppressed = true, Status = "stopping",
                         Instruction = new(Secret(), "stop", uid, RoomCode(scope), mode, automatic, automatic && settings.WaitForIdle,
-                            false, custom ? run!.Lease : null) };
-                    if (queuedOnly || !activeHere && mode == "offline" && run?.Lease == null) stop.Status = "stopped";
+                            false, custom ? run!.Lease : null, binding) };
+                    if (queuedOnly || alreadyOffline && mode == "offline") stop.Status = "stopped";
                     else if (session && !custom && !(action?.CloseKind == "session" && device.SupportsManagement))
                     {
                         stop.Status = "failed";
@@ -194,6 +200,8 @@ public sealed partial class HostLaunchBroker
             };
             if (next == null) return false;
             if (run.Status == next) return true;
+            // 宿主关闭要等小号的实际控制连接退出，收到助手“已收尾”并不代表助手已退出。
+            run.AwaitDeparture = next == "closeQueued" || next == "stopped" && instruction.Mode == "assistant";
             run.Status = next;
             run.Changed = _clock.GetUtcNow();
             if (next == "online") run.StartedAt ??= run.Changed;

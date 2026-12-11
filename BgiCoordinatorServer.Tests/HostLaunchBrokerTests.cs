@@ -366,6 +366,8 @@ public sealed class HostLaunchBrokerTests : IDisposable
         Assert.Null(_broker.InstructionFor(Room, FirstUid, true));
         Assert.False(_broker.Report(Room, FirstUid, original.Id, "stopped"));
         Assert.True(_broker.Report(Room, FirstUid, stop.Id, "stopped"));
+        Assert.Null(Receive(true)); // 助手尚未退出，不得仅凭收尾回执就发起关闭。
+        _broker.Reconcile(Room, PurchaseHolders, NobodyOnline, NobodyOnline, NobodyOnline, false);
         Assert.Null(Receive(false)); // 老启动器会把收到的任何作业当成启动。
         if (!updated)
         {
@@ -473,6 +475,111 @@ public sealed class HostLaunchBrokerTests : IDisposable
         _broker.Request(Room, [FirstUid], alone, "cancelStop", false, true);
         Assert.False(_broker.Report(Room, FirstUid, stop.Id, "stopped"));
         Assert.Null(_broker.InstructionFor(Room, FirstUid, false));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ConnectionAloneNeverFulfilsAReadyWaitEvenAfterTenMinutes(bool hoeing)
+    {
+        var device = Pair();
+        Configure(false, Bind(FirstUid, device, FirstAction));
+        var connected = new HashSet<string> { FirstUid };
+        _broker.Request(Room, [FirstUid], connected, "start", false, true);
+        HolderLaunchRow Read() => _broker.ManagedView(Room, [FirstUid], connected, NobodyOnline, hoeing).Rows!.Single();
+        Assert.False(Read().Ready);
+        _clock.AdvanceSeconds(601);
+        _broker.Reconcile(Room, [FirstUid], connected, NobodyOnline, NobodyOnline, false);
+        Assert.False(Read().Ready);
+        Assert.Equal("notOnline", Read().Status);
+    }
+
+    [Fact]
+    public void OtherRoomsAutomationCannotSupersedePendingManualStop()
+    {
+        var device = Pair();
+        var second = _broker.Pair(new(_broker.MakePairCode("22222:separate"), "同一宿主"))!;
+        Configure(true, Bind(FirstUid, device, FirstAction));
+        Assert.True(_broker.SetSettings("22222:separate", new(true, [Bind(FirstUid, second, FirstAction)]), [FirstUid]));
+        _broker.Request(Room, [FirstUid], new HashSet<string> { FirstUid }, "stop", false, true);
+        var stop = _broker.InstructionFor(Room, FirstUid, false);
+        Assert.NotNull(stop);
+        _broker.Request("22222:separate", [FirstUid], NobodyOnline, "start", true, false, newCycle: true);
+        Assert.Equal(stop, _broker.InstructionFor(Room, FirstUid, false));
+        Assert.Null(PollJob(second));
+    }
+
+    [Fact]
+    public void ANewTaskRunCanStartAfterAutomaticStopAndManualStartResetsUptime()
+    {
+        var device = Pair();
+        var settings = new HolderLaunchSettings(true, [Bind(FirstUid, device, FirstAction)], Rules:
+            [new("taskStart", "start", TaskType: "group"), new("uptime", "stop", Minutes: 1)]);
+        Assert.True(_broker.SetSettings(Room, settings, PurchaseHolders));
+        var connected = new HashSet<string> { FirstUid };
+        void ManualStart()
+        {
+            _broker.Request(Room, [FirstUid], connected, "start", false, true);
+            var current = _broker.InstructionFor(Room, FirstUid, false)!;
+            Assert.True(_broker.Report(Room, FirstUid, current.Id, "ready"));
+        }
+        ManualStart();
+        _clock.AdvanceSeconds(61);
+        _broker.Evaluate(Room, PurchaseHolders, [MainUid], connected, NobodyOnline);
+        var pending = _broker.InstructionFor(Room, FirstUid, false)!;
+        Assert.Equal("stop", pending.Operation);
+        ManualStart();
+        _broker.Evaluate(Room, PurchaseHolders, [MainUid], connected, NobodyOnline);
+        Assert.Null(_broker.InstructionFor(Room, FirstUid, false));
+        _clock.AdvanceSeconds(61);
+        _broker.Evaluate(Room, PurchaseHolders, [MainUid], connected, NobodyOnline);
+        var stop = _broker.InstructionFor(Room, FirstUid, false)!;
+        Assert.True(_broker.Report(Room, FirstUid, stop.Id, "stopped"));
+        _broker.Evaluate(Room, PurchaseHolders, [MainUid], NobodyOnline, NobodyOnline, new("group", "准备", "run-2", "start"), [MainUid]);
+        TakeJob(device, FirstAction);
+    }
+
+    [Fact]
+    public void DisabledRulesAreRetainedAndNeverPerformOrReplayPendingStops()
+    {
+        var device = Pair();
+        var online = new HashSet<string> { FirstUid, MainUid };
+        HolderRule[] rules = [new("batch", "stop", Minutes: 2), new("taskSuccess", "stop", TaskType: "group")];
+        var settings = new HolderLaunchSettings(false, [Bind(FirstUid, device, FirstAction)], Rules: rules, DisabledRules: [1]);
+        Assert.True(_broker.SetSettings(Room, settings, PurchaseHolders));
+        _broker.Evaluate(Room, PurchaseHolders, [MainUid], online, NobodyOnline, new("group", "准备", "g", "success"), [MainUid]);
+        Assert.Null(_broker.InstructionFor(Room, FirstUid, false));
+        _broker.Evaluate(Room, PurchaseHolders, [MainUid], online, NobodyOnline, new("purchase", "团购", "p", "success"), [MainUid], true);
+        Assert.True(_broker.SetSettings(Room, settings with { AutoStop = false }, PurchaseHolders));
+        var restarted = new HostLaunchBroker(RegistryPath, _clock);
+        Assert.Equal(2, restarted.ReadSettings(Room).Rules!.Count);
+        Assert.Empty(restarted.ReadSettings(Room).EffectiveRules()!);
+        _clock.AdvanceSeconds(130);
+        Assert.True(restarted.SetSettings(Room, settings, PurchaseHolders));
+        restarted.Evaluate(Room, PurchaseHolders, [MainUid], online, NobodyOnline);
+        Assert.Null(restarted.InstructionFor(Room, FirstUid, false));
+    }
+
+    [Fact]
+    public void ManualCancelClearsTheCloseWaitingForAssistantExit()
+    {
+        var device = Pair();
+        var action = FirstAction with { Uid = FirstUid, CloseKind = "custom" };
+        var settings = new HolderLaunchSettings(false, [Bind(FirstUid, device, action)], StopMode: "session");
+        Assert.True(_broker.SetSettings(Room, settings, PurchaseHolders));
+        HostLaunchJob? Poll(HostLaunchReceipt? receipt = null) => _broker.Poll(device.DeviceId, device.Token,
+            new([action], receipt, true, SupportsManagement: true))!.Job;
+        _broker.Request(Room, [FirstUid], NobodyOnline, "start", false, true);
+        var started = Assert.IsType<HostLaunchJob>(Poll());
+        Assert.Null(Poll(new(started.RequestId, true)));
+        var here = new HashSet<string> { FirstUid };
+        _broker.Request(Room, [FirstUid], here, "stop", false, true);
+        var instruction = _broker.InstructionFor(Room, FirstUid, false)!;
+        Assert.True(_broker.Report(Room, FirstUid, instruction.Id, "stopped"));
+        _broker.Request(Room, [FirstUid], here, "cancelStop", false, true);
+        Assert.Equal("cancelled", _broker.ManagedView(Room, [FirstUid], here, NobodyOnline, false).Rows!.Single().Status);
+        _broker.Reconcile(Room, PurchaseHolders, NobodyOnline, NobodyOnline, NobodyOnline, false);
+        Assert.Null(Poll());
     }
 
     private HostLaunchPairReply QueueAutomaticHolder()
