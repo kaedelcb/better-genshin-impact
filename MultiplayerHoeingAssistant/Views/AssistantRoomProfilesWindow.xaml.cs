@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using MultiplayerHoeingAssistant.Helpers;
 using MultiplayerHoeingAssistant.Models;
@@ -55,6 +57,8 @@ public partial class AssistantRoomProfilesWindow : Window
     private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected, string Purchase, string Nicknames, string RoomType);
     private string SelectedRoomType => RoomTypeBox.SelectedValue as string ?? Mistletoe.Shared.ControlRoomType.Auto;
     private bool _roomTypeTouched;
+    private bool _canEditPurchaseSettings;
+    private bool _roomSidebarExpanded;
     private EditorFields? _savedEditorFields;
     private string _calculatedRoomCode = "";
     private bool _preserveRoomCode;
@@ -86,6 +90,15 @@ public partial class AssistantRoomProfilesWindow : Window
         UpdateLocalMarkers();
         DpiAwarenessController.Initialize(this);
         InitializeComponent();
+        // 同一个侧栏移入 Popup 时仍读此窗口的连接状态，不依赖视觉树中的 Window 祖先。
+        ProfileSidebar.SetBinding(DataContextProperty, new Binding(nameof(DataContext)) { Source = this });
+        RoomSidebarPopup.CustomPopupPlacementCallback = PlaceExpandedRoomSidebar;
+        RoomSidebarPopup.Closed += (_, _) => { if (!RoomSidebarPopup.IsOpen) SetRoomSidebarExpanded(false); };
+        Deactivated += (_, _) => SetRoomSidebarExpanded(false);
+        LocationChanged += (_, _) => SetRoomSidebarExpanded(false);
+        SizeChanged += (_, _) => SetRoomSidebarExpanded(false);
+        ProfileEditorView.GotKeyboardFocus += CloseSidebarOverEditor;
+        ProfileEditorView.PreviewMouseDown += CloseSidebarOverEditor;
         // 已统一时说明各房间的服务器地址暂不生效（醒目颜色），未统一时说明可以去 BGI 统一设置
         var unifiedServer = UnifiedRoomServer.Current();
         UnifiedServerHint.Text = UnifiedRoomServer.Hint(unifiedServer);
@@ -118,6 +131,57 @@ public partial class AssistantRoomProfilesWindow : Window
         Closing += (_, e) => { if (_saving) e.Cancel = true; };
         Closed += (_, _) => { CancelManagedQuery(); _nicknameQuery?.Cancel(); _nicknameQuery = null; };
     }
+
+    private static CustomPopupPlacement[] PlaceExpandedRoomSidebar(Size popupSize, Size targetSize, Point offset) =>
+    [
+        new(new Point(targetSize.Width - popupSize.Width, 0), PopupPrimaryAxis.Horizontal),
+        new(new Point(0, 0), PopupPrimaryAxis.Horizontal)
+    ];
+
+    private void ToggleRoomSidebarClick(object sender, RoutedEventArgs e) => SetRoomSidebarExpanded(!_roomSidebarExpanded, focusToggle: true);
+
+    private void SetRoomSidebarExpanded(bool expanded, bool focusToggle = false)
+    {
+        if (_roomSidebarExpanded == expanded) return;
+        _roomSidebarExpanded = expanded;
+        ProfilesList.Tag = expanded;
+        ExpandRoomSidebarButton.Content = expanded ? "收起" : "展开";
+        ExpandRoomSidebarButton.ToolTip = expanded ? "收起房间档案（Esc）" : "向左展开房间档案";
+        if (expanded)
+        {
+            InlineRoomSidebarHost.Children.Remove(ProfileSidebar);
+            ExpandedRoomSidebarHost.Children.Add(ProfileSidebar);
+            RoomSidebarPopup.IsOpen = true;
+        }
+        else
+        {
+            RoomSidebarPopup.IsOpen = false;
+            ExpandedRoomSidebarHost.Children.Remove(ProfileSidebar);
+            InlineRoomSidebarHost.Children.Add(ProfileSidebar);
+        }
+        if (!focusToggle) return;
+        ProfileSidebar.UpdateLayout();
+        ExpandRoomSidebarButton.Focus();
+    }
+
+    private void CloseSidebarOverEditor(object sender, RoutedEventArgs e)
+    {
+        if (!RoomSidebarPopup.IsOpen || PresentationSource.FromVisual(RoomSidebarFlyout) is null) return;
+        // 贴近屏幕左边时，展开区会临时覆盖编辑区的一部分。让已经获得焦点的表单重新露出来。
+        var popupRight = RoomSidebarFlyout.PointToScreen(new Point(RoomSidebarFlyout.ActualWidth, 0)).X;
+        var editorLeft = ProfileEditorView.PointToScreen(new Point()).X;
+        if (popupRight > editorLeft) SetRoomSidebarExpanded(false);
+    }
+
+    private bool TryCloseExpandedRoomSidebar(KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || !_roomSidebarExpanded) return false;
+        e.Handled = true;
+        SetRoomSidebarExpanded(false, focusToggle: true);
+        return true;
+    }
+
+    private void ExpandedSidebarPreviewKeyDown(object sender, KeyEventArgs e) => TryCloseExpandedRoomSidebar(e);
 
     private void ProfileChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -192,20 +256,7 @@ public partial class AssistantRoomProfilesWindow : Window
         ExpectedCountBox.SelectedItem = Math.Clamp(room?.ExpectedHoeingPlayers ?? 4, 1, 4);
         var purchase = room?.IsPurchaseRoom == true;
         UpdateRoomTypePanels(room);
-        if (purchase && room != null)
-        {
-            var settings = room.ArtifactsPurchaseSettings ?? new Mistletoe.Shared.PurchaseRoomSettings([]);
-            var holders = new[] { PurchaseHolder1, PurchaseHolder2, PurchaseHolder3 };
-            for (var i = 0; i < holders.Length; i++)
-            {
-                holders[i].ItemsSource = room.TeamUids;
-                holders[i].SelectedItem = settings.HolderUids.ElementAtOrDefault(i);
-            }
-            PurchaseMainWait.Text = settings.MainOnlineWaitSeconds.ToString();
-            PurchaseFinalWait.Text = settings.FinalOnlineWaitSeconds.ToString();
-            PurchaseHolderWait.Text = settings.HolderPreparationWaitSeconds.ToString();
-            PurchaseGatheringWait.Text = settings.GatheringRecoveryWaitSeconds.ToString();
-        }
+        LoadPurchaseSettings(room, active);
         RoomPasswordBox.IsEnabled = !active && !local;
         SaveProfileButton.Content = room is null ? "保存已有房间" : "保存档案";
         CreateRoomButton.Visibility = room is null ? Visibility.Visible : Visibility.Collapsed;
@@ -236,15 +287,38 @@ public partial class AssistantRoomProfilesWindow : Window
             || SelectedRoomType == Mistletoe.Shared.ControlRoomType.Auto && room?.IsPurchaseRoom == true;
         ExpectedHoeingCountPanel.Visibility = purchase ? Visibility.Collapsed : Visibility.Visible;
         GameNicknamesPanel.Visibility = purchase && _readNicknames != null ? Visibility.Visible : Visibility.Collapsed;
-        // 首次选团购先保存类型，再编辑已生效的共享角色设置。
-        PurchaseSettingsPanel.Visibility = purchase && room?.IsPurchaseRoom == true && room.Id == _activeId
-            ? Visibility.Visible : Visibility.Collapsed;
-        SetEditorTabVisibility(PurchaseTab, PurchaseSettingsPanel.Visibility);
-        PurchaseSettingsHint.Visibility = purchase && PurchaseSettingsPanel.Visibility != Visibility.Visible
-            ? Visibility.Visible : Visibility.Collapsed;
-        PurchaseSettingsHint.Text = room is null
-            ? "要设置固定占位和四项等待时间：先保存房间，到耕地机页切入这间房，再打开本窗口的「狗粮团购 · 房间共享设置」。"
-            : "固定占位和四项等待时间：在耕地机页切到这间团购房，再打开本窗口的「狗粮团购 · 房间共享设置」。";
+        // 分区常驻；只有当前已生效的团购房间可以编辑并提交共享设置。
+        _canEditPurchaseSettings = purchase && room?.IsPurchaseRoom == true && room.Id == _activeId;
+        PurchaseMainWait.IsReadOnly = PurchaseFinalWait.IsReadOnly =
+            PurchaseHolderWait.IsReadOnly = PurchaseGatheringWait.IsReadOnly = !_canEditPurchaseSettings;
+        PurchaseSettingsHint.Visibility = purchase && !_canEditPurchaseSettings ? Visibility.Visible : Visibility.Collapsed;
+        PurchaseSettingsHint.Text = room is null || !room.IsPurchaseRoom
+            ? "要编辑固定占位和等待时间，请先保存团购房间，再到耕地机页切入该房间。"
+            : "可在「团购共享」查看固定占位和等待时间；到耕地机页切入该房间后可编辑。";
+        PurchaseSettingsStatus.Visibility = _canEditPurchaseSettings ? Visibility.Collapsed : Visibility.Visible;
+        PurchaseSettingsStatus.Text = room is null ? "新房间尚未保存，没有可查看的共享设置。"
+            : room.IsPurchaseRoom && !purchase ? "房间类型已选为非团购；这组参数不会随本次保存提交。"
+            : room.IsPurchaseRoom && room.ArtifactsPurchaseSettings is not null ? "只读预览：这里显示档案中已有的共享设置。切入该团购房间后可编辑。"
+            : room.IsPurchaseRoom ? "尚无已读取的共享设置。切入该团购房间后可查看并编辑。"
+            : purchase ? "当前档案尚未保存为团购房间。先保存类型，再切入该房间后编辑。"
+            : "该房间不是团购房间；以下参数仅在团购房间使用。";
+    }
+
+    private void LoadPurchaseSettings(AssistantRoomProfile? room, bool active)
+    {
+        var purchase = room?.IsPurchaseRoom == true;
+        var settings = purchase ? room!.ArtifactsPurchaseSettings : null;
+        if (purchase && active) settings ??= new Mistletoe.Shared.PurchaseRoomSettings([]);
+        var holders = new[] { PurchaseHolder1, PurchaseHolder2, PurchaseHolder3 };
+        for (var i = 0; i < holders.Length; i++)
+        {
+            holders[i].ItemsSource = purchase && active ? room!.TeamUids : settings?.HolderUids;
+            holders[i].SelectedItem = settings?.HolderUids.ElementAtOrDefault(i);
+        }
+        PurchaseMainWait.Text = settings?.MainOnlineWaitSeconds.ToString() ?? "—";
+        PurchaseFinalWait.Text = settings?.FinalOnlineWaitSeconds.ToString() ?? "—";
+        PurchaseHolderWait.Text = settings?.HolderPreparationWaitSeconds.ToString() ?? "—";
+        PurchaseGatheringWait.Text = settings?.GatheringRecoveryWaitSeconds.ToString() ?? "—";
     }
 
     private string DescribeCompletion(AssistantRoomProfile room)
@@ -283,7 +357,7 @@ public partial class AssistantRoomProfilesWindow : Window
         RoomCodeBox.Text = _calculatedRoomCode;
     }
 
-    private string ReadPurchaseEditor() => PurchaseSettingsPanel.Visibility != Visibility.Visible ? "" : string.Join('|', new[]
+    private string ReadPurchaseEditor() => !_canEditPurchaseSettings ? "" : string.Join('|', new[]
     {
         PurchaseHolder1.SelectedItem as string ?? "", PurchaseHolder2.SelectedItem as string ?? "", PurchaseHolder3.SelectedItem as string ?? "",
         PurchaseMainWait.Text, PurchaseFinalWait.Text, PurchaseHolderWait.Text, PurchaseGatheringWait.Text
@@ -402,6 +476,7 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private void SetManagedView(bool open)
     {
+        if (open) SetRoomSidebarExpanded(false);
         ManagedRooms.Visibility = ManagedRoomActions.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         ProfileSidebar.Visibility = ProfileEditorView.Visibility = ProfileActions.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         UpdateTransferButtons();
@@ -590,7 +665,7 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private void RoomWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Escape || RoomBookSelection.Visibility != Visibility.Visible) return;
+        if (e.Key != Key.Escape || TryCloseExpandedRoomSidebar(e) || RoomBookSelection.Visibility != Visibility.Visible) return;
         e.Handled = true;
         CancelRoomBookSelection();
     }
@@ -603,6 +678,7 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private void SetRoomBookSelectionView(bool open)
     {
+        if (open) SetRoomSidebarExpanded(false);
         RoomBookSelection.Visibility = RoomBookSelectionActions.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         ProfileSidebar.Visibility = ProfileEditorView.Visibility = ProfileActions.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         if (open) RoomBookSelectionList.Focus();
@@ -675,7 +751,7 @@ public partial class AssistantRoomProfilesWindow : Window
         }
         var selected = ProfilesList.SelectedItem as AssistantRoomProfile;
         Mistletoe.Shared.PurchaseRoomSettings? purchaseSettings = null;
-        if (PurchaseSettingsPanel.Visibility == Visibility.Visible && ReadPurchaseEditor() != _savedEditorFields?.Purchase)
+        if (_canEditPurchaseSettings && ReadPurchaseEditor() != _savedEditorFields?.Purchase)
         {
             var holders = new[] { PurchaseHolder1.SelectedItem, PurchaseHolder2.SelectedItem, PurchaseHolder3.SelectedItem }.OfType<string>()
                 .Distinct(StringComparer.Ordinal).ToList();

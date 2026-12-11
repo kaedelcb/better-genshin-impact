@@ -81,6 +81,11 @@ internal static class LocalBrowserHeaderLayout
             AssertRoomEditorTabs(window);
             return 0;
         }
+        if (args is ["--room-sidebar-flyout"])
+        {
+            AssertExpandedRoomSidebar(window);
+            return 0;
+        }
         // 本机网页入口已移到设置页，顶栏只保留设置与退出。
         if (window.FindName("HeaderLocalWebButton") != null) throw new InvalidOperationException("顶栏不应再出现本机网页按钮");
         var notifyRooms = typeof(MainViewModel).GetMethod("NotifyRoomProfiles", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -341,13 +346,21 @@ internal static class LocalBrowserHeaderLayout
             ArtifactsPurchaseSettings = new(uids.Skip(4).ToList(), 60, 120, 45, 90) };
         var normal = new AssistantRoomProfile { Id = "normal", Name = "常用锄地队", RoomCode = "TEAM01",
             ServerUrl = purchase.ServerUrl, RoomType = "hoeing", TeamUids = [uids[0]], Password = "fixture" };
+        var preview = new AssistantRoomProfile { Id = "preview", Name = "另一团购房", RoomCode = "BUY002",
+            ServerUrl = purchase.ServerUrl, RoomType = "purchase", TeamUids = uids, Password = "fixture",
+            ArtifactsPurchaseSettings = new(uids.Take(3).ToList(), 180, 3600, 3600, 1200) };
+        var unread = new AssistantRoomProfile { Id = "unread", Name = "未读取的团购房", RoomCode = "BUY003",
+            ServerUrl = purchase.ServerUrl, RoomType = "purchase", TeamUids = uids, Password = "fixture" };
         AssistantRoomDraft? draft = null;
-        var dialog = new AssistantRoomProfilesWindow([normal, purchase], purchase.Id, () => normal.Id, purchase.ServerUrl, uids[0],
+        var dialog = new AssistantRoomProfilesWindow([normal, purchase, preview, unread], purchase.Id, () => normal.Id, purchase.ServerUrl, uids[0],
             (selected, edit, create) => { draft = edit; return Task.FromResult((selected!, (string?)null)); },
-            _ => throw new InvalidOperationException("验证不应移除档案"), null, null,
+            _ => throw new InvalidOperationException("验证不应移除档案"), _ => throw new InvalidOperationException("验证不应复制房间簿"),
+            _ => throw new InvalidOperationException("验证不应合并房间簿"),
+            (_, _) => throw new InvalidOperationException("打开档案或查看共享设置不应发起房主查询"),
+            (_, _, _) => throw new InvalidOperationException("验证不应删除服务器房间"),
             readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false, code == "BUY001" ? roster : [],
                 GameNicknames: code == "BUY001" ? new Dictionary<string, string> { [uids[0]] = "晨光队友", [uids[1]] = "远山来信", [uids[6]] = "云间车站" } : null,
-                RoomType: code == "BUY001" ? "purchase" : "hoeing")))
+                RoomType: code == "TEAM01" ? "hoeing" : "purchase")))
         { Owner = owner, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
         try
         {
@@ -359,8 +372,32 @@ internal static class LocalBrowserHeaderLayout
             var share = Get<TabItem>("PurchaseTab"); var online = Get<TabItem>("OnlineTab");
             var note = Get<TextBox>("RoomNoteBox"); var wait = Get<TextBox>("PurchaseGatheringWait");
             var status = Get<TextBlock>("ResultText"); var save = Get<Button>("SaveProfileButton");
+            var sharePanel = Get<Border>("PurchaseSettingsPanel");
+            var shareStatus = Get<TextBlock>("PurchaseSettingsStatus");
+            var holders = Enumerable.Range(1, 3).Select(i => Get<ComboBox>($"PurchaseHolder{i}")).ToArray();
+            var book = Get<Expander>("RoomBookExpander"); var manage = Get<Button>("ManageRoomsButton");
+            Rect Bounds(FrameworkElement element) => element.TransformToAncestor(dialog).TransformBounds(new Rect(element.RenderSize));
+            void AssertSidebarAlignment()
+            {
+                dialog.UpdateLayout();
+                var header = (ToggleButton)book.Template.FindName("RoomBookHeader", book);
+                var manageLabel = FindChild<TextBlock>(manage)!;
+                var bookLabel = FindChild<TextBlock>(header)!;
+                var manageFace = (Border)manage.Template.FindName("Face", manage);
+                var bookFace = (Border)header.Template.FindName("BookFace", header);
+                if (!manage.IsVisible || !header.IsVisible || manageLabel.Text != "我的房间" || bookLabel.Text != "房间簿"
+                    || Math.Abs(Bounds(manageLabel).Left - Bounds(bookLabel).Left) > 1
+                    || Math.Abs(Bounds(manage).Height - Bounds(header).Height) > 1
+                    || manageFace.Padding != bookFace.Padding || !Equals(manageFace.Background, bookFace.Background))
+                    throw new InvalidOperationException("同窗侧栏入口的文字基线、行高和表现应一致");
+            }
             if (tabs.SelectedItem != connection || !note.IsVisible || !share.IsVisible || !online.IsVisible)
                 throw new InvalidOperationException("当前团购房应显示四个分区并从档案与连接打开");
+            AssertSidebarAlignment();
+            book.IsExpanded = true;
+            AssertSidebarAlignment();
+            CaptureRoomPanel(dialog, "room-profile-sidebar-expanded.png", 1);
+            book.IsExpanded = false;
             note.Text = "未保存备注";
             tabs.SelectedItem = members;
             var rows = Get<ItemsControl>("NicknameRows");
@@ -422,6 +459,12 @@ internal static class LocalBrowserHeaderLayout
                 throw new InvalidOperationException("选中页签的金色及半粗字重不应传给正文");
             CaptureRoomPanel(dialog, "room-profile-online.png", 1);
             tabs.SelectedItem = share;
+            dialog.UpdateLayout();
+            if (wait.IsReadOnly || !sharePanel.IsVisible || shareStatus.IsVisible || holders.Any(box => !box.IsVisible || !box.IsEnabled)
+                || holders.Max(box => box.ActualWidth) - holders.Min(box => box.ActualWidth) > 1
+                || holders.Any(box => Math.Abs(box.ActualHeight - wait.ActualHeight) > 1)
+                || !ReferenceEquals(share.FocusVisualStyle, dialog.FindResource("RoomTabFocusVisual")))
+                throw new InvalidOperationException("当前团购房须可编辑；占位控件等宽，输入行高一致，页签保留独立焦点样式");
             CaptureRoomPanel(dialog, "room-profile-purchase.png", 1);
             dialog.Width = dialog.MinWidth;
             dialog.Height = dialog.MinHeight;
@@ -446,22 +489,249 @@ internal static class LocalBrowserHeaderLayout
             if (draft?.Note != "未保存备注" || draft.PurchaseSettings?.GatheringRecoveryWaitSeconds != 91
                 || !draft.PurchaseSettings.HolderUids.SequenceEqual(uids.Skip(4)))
                 throw new InvalidOperationException("保存须同时读取其他分区原有的草稿字段");
+            dialog.Width = 700;
+            dialog.Height = 654;
             tabs.SelectedItem = share;
-            Get<ListBox>("ProfilesList").SelectedItem = normal;
-            if (tabs.SelectedItem != connection || share.Visibility != Visibility.Collapsed || !online.IsVisible)
-                throw new InvalidOperationException("切到普通房间不能停在隐藏的团购分区");
+            var profiles = Get<ListBox>("ProfilesList");
+            void AssertReadOnly(string expectedWait, string expectedHolder, string expectedStatus)
+            {
+                dialog.UpdateLayout();
+                var holderValue = ((Grid)holders[0].Parent).Children.OfType<Border>().Single();
+                if (tabs.SelectedItem != share || !share.IsVisible || !sharePanel.IsVisible || !wait.IsReadOnly
+                    || wait.Text != expectedWait || !shareStatus.IsVisible || !shareStatus.Text.Contains(expectedStatus)
+                    || holders.Any(box => box.IsVisible || box.IsEnabled) || !holderValue.IsVisible
+                    || ((TextBlock)holderValue.Child).Text != expectedHolder)
+                    throw new InvalidOperationException("团购分区须常驻，只读时应展示本档案的设置或空值，不得沿用上一房间的设置");
+            }
+            profiles.SelectedItem = preview;
+            AssertReadOnly("1200", uids[0], "只读预览");
+            CaptureRoomPanel(dialog, "room-profile-purchase-preview.png", 1);
+            // 即使控件值被程序改写，只读预览也不能把共享参数发给保存回调。
+            draft = null;
+            wait.Text = "999";
+            Click("SaveProfileButton");
+            if (draft is null || draft.PurchaseSettings is not null)
+                throw new InvalidOperationException("保存非当前房间档案不能提交团购共享参数");
+            profiles.SelectedItem = unread;
+            AssertReadOnly("—", "—", "尚无已读取");
+            profiles.SelectedItem = normal;
+            AssertReadOnly("—", "—", "不是团购房间");
+            CaptureRoomPanel(dialog, "room-profile-purchase-normal.png", 1);
             tabs.SelectedItem = online;
             Click("NewProfileButton");
             if (tabs.SelectedItem != connection || online.Visibility != Visibility.Collapsed || !Get<Button>("CreateRoomButton").IsVisible)
                 throw new InvalidOperationException("添加房间应打开档案与连接并保留建房入口");
+            tabs.SelectedItem = share;
+            AssertReadOnly("—", "—", "尚未保存");
             Get<TextBox>("ServerBox").Text = "invalid";
             tabs.SelectedItem = members;
             Click("SaveProfileButton");
             if (tabs.SelectedItem != connection || !status.Text.Contains("服务器地址"))
                 throw new InvalidOperationException("从成员分区保存时，连接参数错误应回到档案与连接");
-            Console.WriteLine("PASS: four room profile tabs preserve cross-tab edits and validation; 570/700/920 DIP nickname tables keep mixed-language names and full UIDs readable without truncation.");
+            Console.WriteLine("PASS: grouped sidebar alignment; persistent purchase tab in active, cached, unread, normal and new room states; only active rooms submit shared settings; nickname layout and cross-tab validation remain intact.");
         }
         finally { dialog.Close(); }
+    }
+
+    private static void AssertExpandedRoomSidebar(Window owner)
+    {
+        const string server = "https://room.example.test";
+        var active = new AssistantRoomProfile { Id = "active", Name = "常用锄地队", RoomCode = "TEAM01", ServerUrl = server, TeamUids = ["111111111"] };
+        var other = new AssistantRoomProfile { Id = "other", Name = "周末团购", RoomCode = "BUY001", ServerUrl = server, RoomType = "purchase" };
+        var third = new AssistantRoomProfile { Id = "third", Name = "未读取的团购房", RoomCode = "IMPORTED-Room-12048", ServerUrl = server, RoomType = "purchase" };
+        var managedQueries = 0;
+        var workArea = SystemParameters.WorkArea;
+        var dialog = new AssistantRoomProfilesWindow([active, other, third], active.Id, () => active.Id, server, "111111111",
+            (_, _, _) => throw new InvalidOperationException("侧栏展开或选中档案不应保存"),
+            _ => throw new InvalidOperationException("侧栏展开不应移除档案"),
+            _ => throw new InvalidOperationException("验证不应访问真实剪贴板"), null,
+            (_, _) => { managedQueries++; return Task.FromResult(new ManagedAssistantRoomList([])); }, (_, _, _) => throw new InvalidOperationException("验证不应删除房间"))
+        {
+            Owner = owner, DataContext = new { IsConnected = true },
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = workArea.Left + 176, Top = workArea.Top + 8,
+            Width = Math.Min(700, workArea.Width - 180), Height = Math.Min(654, workArea.Height - 16)
+        };
+        Exception? sidebarFailure = null;
+        dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            try { CheckSidebar(); }
+            catch (Exception ex) { sidebarFailure = ex; }
+            finally { dialog.Close(); }
+        }));
+        dialog.ShowDialog();
+        if (sidebarFailure is not null) throw sidebarFailure;
+
+        void CheckSidebar()
+        {
+            T Get<T>(string name) where T : FrameworkElement => (T)dialog.FindName(name);
+            void Click(string name) => Get<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            void Layout()
+            {
+                dialog.UpdateLayout();
+                dialog.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(() => { }));
+                dialog.UpdateLayout();
+            }
+            static Rect ScreenBounds(FrameworkElement view) => new(view.PointToScreen(new Point()), view.PointToScreen(new Point(view.ActualWidth, view.ActualHeight)));
+            var inline = Get<Grid>("InlineRoomSidebarHost"); var expanded = Get<Grid>("ExpandedRoomSidebarHost");
+            var popup = Get<Popup>("RoomSidebarPopup"); var flyout = Get<Border>("RoomSidebarFlyout");
+            var sidebar = Get<DockPanel>("ProfileSidebar"); var editor = Get<Grid>("ProfileEditorView");
+            var list = Get<ListBox>("ProfilesList"); var note = Get<TextBox>("RoomNoteBox"); var toggle = Get<Button>("ExpandRoomSidebarButton");
+            var collapseCount = 0;
+            void AssertCollapsed()
+            {
+                Layout();
+                if (popup.IsOpen || !inline.Children.Contains(sidebar) || expanded.Children.Count != 0 || !Equals(toggle.Content, "展开"))
+                    throw new InvalidOperationException("收起后必须回到同一个内嵌侧栏");
+                collapseCount++;
+            }
+            void AssertEditorStays(Rect before)
+            {
+                if (ScreenBounds(editor) != before) throw new InvalidOperationException("展开区不得移动或缩窄右侧表单");
+            }
+            AssertCollapsed();
+            note.Text = "未保存备注";
+            var roomBook = Get<Expander>("RoomBookExpander");
+            var editorBefore = ScreenBounds(editor);
+            var railBefore = ScreenBounds(inline);
+            var originalItem = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(active);
+            var oldRowHeight = originalItem.ActualHeight;
+            var oldMarker = RoomMarker(list, active);
+            var keyboardActive = dialog.IsActive;
+            TextBlock CodeCell()
+            {
+                var item = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(third);
+                var presenter = FindChild<ContentPresenter>(item)!;
+                return (TextBlock)presenter.ContentTemplate.FindName("RoomRowCode", presenter);
+            }
+            var inlineCode = CodeCell();
+            var fullCode = new TextBlock { Text = inlineCode.Text, FontFamily = inlineCode.FontFamily,
+                FontSize = inlineCode.FontSize, FontWeight = inlineCode.FontWeight };
+            TextOptions.SetTextFormattingMode(fullCode, TextOptions.GetTextFormattingMode(inlineCode));
+            fullCode.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var minCodeWidth = Math.Min(inlineCode.ActualWidth, fullCode.DesiredSize.Width);
+            void AssertFitsPrimaryWorkArea(Rect popupRect)
+            {
+                var dpi = VisualTreeHelper.GetDpi(dialog);
+                var dialogOrigin = dialog.PointToScreen(new Point());
+                var left = dialogOrigin.X + (workArea.Left - dialog.Left) * dpi.DpiScaleX;
+                var top = dialogOrigin.Y + (workArea.Top - dialog.Top) * dpi.DpiScaleY;
+                if (popupRect.Left < left - 4 || popupRect.Top < top - 4
+                    || popupRect.Right > left + workArea.Width * dpi.DpiScaleX + 4
+                    || popupRect.Bottom > top + workArea.Height * dpi.DpiScaleY + 4)
+                    throw new InvalidOperationException($"侧栏不得超出当前主屏工作区：{popupRect}");
+            }
+            if (oldMarker.Text != "连接中房间 · 不可删除") throw new InvalidOperationException("默认的完整房间状态不可缩写");
+            CaptureRoomPanel(dialog, "room-sidebar-inline.png", 1);
+            Click("ExpandRoomSidebarButton");
+            Layout();
+            if (!popup.IsOpen || !expanded.Children.Contains(sidebar) || !Equals(toggle.Content, "收起") || !ReferenceEquals(list.SelectedItem, active))
+                throw new InvalidOperationException("展开须复用原列表且不能改变选中档案");
+            var opened = ScreenBounds(flyout);
+            if (opened.Left >= railBefore.Left - 70 || Math.Abs(opened.Right - railBefore.Right) > 4 || Math.Abs(opened.Top - railBefore.Top) > 4)
+                throw new InvalidOperationException($"有空间应优先向左加宽：inline={railBefore}, flyout={opened}");
+            AssertEditorStays(editorBefore);
+            AssertFitsPrimaryWorkArea(opened);
+            if (CodeCell().ActualWidth + 1 < minCodeWidth) throw new InvalidOperationException("展开后不应截断原本能完整显示的房号");
+            if (keyboardActive && (!dialog.IsActive || !toggle.IsKeyboardFocused))
+                throw new InvalidOperationException("激活的模态窗口展开后应保持激活，且键盘焦点位于展开按钮");
+            var compactItem = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(active);
+            var compactMarker = RoomMarker(list, active);
+            if (note.Text != "未保存备注" || compactItem.ActualHeight >= oldRowHeight - 12 || compactMarker.Text != "连接中"
+                || !Equals(compactMarker.ToolTip, "连接中房间 · 不可删除"))
+                throw new InvalidOperationException("展开应压缩房间卡片为两行、保留连接状态和原编辑内容");
+            CaptureRoomSidebarFlyout(dialog, flyout, "room-sidebar-left-expanded.png");
+
+            var keySource = PresentationSource.FromVisual(toggle) ?? throw new InvalidOperationException("展开按钮未连接 WPF 渲染源");
+            var escape = new KeyEventArgs(Keyboard.PrimaryDevice, keySource, Environment.TickCount, Key.Escape)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            toggle.RaiseEvent(escape);
+            AssertCollapsed();
+            if (!escape.Handled || note.Text != "未保存备注" || !dialog.IsVisible || !ReferenceEquals(list.SelectedItem, active)
+                || keyboardActive && !toggle.IsKeyboardFocused)
+                throw new InvalidOperationException("Esc 应先收起，不关闭窗口或丢失草稿");
+
+            Click("ExpandRoomSidebarButton");
+            Layout();
+            list.SelectedItem = other;
+            Layout();
+            if (!popup.IsOpen || !ReferenceEquals(list.SelectedItem, other) || !active.IsActiveRoom || other.IsActiveRoom)
+                throw new InvalidOperationException("展开时可选其他档案但不能改变实际当前房间");
+            note.Text = "另一间房的未保存备注";
+            roomBook.IsExpanded = true;
+            Layout();
+            Click("SelectRoomBookButton");
+            AssertCollapsed();
+            if (!Get<Grid>("RoomBookSelection").IsVisible) throw new InvalidOperationException("展开时仍可进入复制所选房间");
+            Click("CancelRoomBookSelectionButton");
+            if (!roomBook.IsExpanded || !note.IsVisible || note.Text != "另一间房的未保存备注")
+                throw new InvalidOperationException("返回编辑时应保留房间簿状态和草稿");
+            Click("ExpandRoomSidebarButton");
+            Layout();
+            Click("ManageRoomsButton");
+            AssertCollapsed();
+            if (managedQueries != 1 || !Get<Grid>("ManagedRooms").IsVisible)
+                throw new InvalidOperationException("只有点击我的房间才查询，且应先收起侧栏");
+            Click("BackToProfilesButton");
+            if (note.Text != "另一间房的未保存备注") throw new InvalidOperationException("我的房间返回后不得重置编辑");
+            roomBook.IsExpanded = false;
+
+            dialog.Left = workArea.Left + 1;
+            dialog.Top = workArea.Bottom - dialog.Height - 4;
+            Layout();
+            editorBefore = ScreenBounds(editor);
+            railBefore = ScreenBounds(inline);
+            Click("ExpandRoomSidebarButton");
+            Layout();
+            opened = ScreenBounds(flyout);
+            if (!popup.IsOpen || opened.Left < ScreenBounds(dialog).Left - 4 || opened.Right <= railBefore.Right + 20)
+                throw new InvalidOperationException($"贴屏时应改为窗内浮出：inline={railBefore}, flyout={opened}");
+            AssertEditorStays(editorBefore);
+            AssertFitsPrimaryWorkArea(opened);
+            CaptureRoomSidebarFlyout(dialog, flyout, "room-sidebar-edge-fallback.png");
+            editor.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = Mouse.PreviewMouseDownEvent });
+            AssertCollapsed();
+            Click("ExpandRoomSidebarButton");
+            Layout();
+            note.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, Environment.TickCount, toggle, note)
+                { RoutedEvent = Keyboard.GotKeyboardFocusEvent });
+            AssertCollapsed();
+            if (note.Text != "另一间房的未保存备注" || !ReferenceEquals(list.SelectedItem, other))
+                throw new InvalidOperationException("回到表单焦点或贴边展开不得丢失草稿和选择");
+            Click("ExpandRoomSidebarButton");
+            Layout();
+            dialog.Left += 20;
+            AssertCollapsed();
+            if (collapseCount < 7) throw new InvalidOperationException("缺少展开区退出路径的验证");
+            Console.WriteLine("PASS: modal left flyout and screen-edge fallback; editor bounds, draft, selected and connected room preserved; Escape, managed/copy navigation and window move return the same sidebar.");
+            Console.WriteLine(keyboardActive ? "PASS: modal activation and keyboard focus survive expand and Escape." : "LIMITATION: desktop did not activate the test window; routed Escape was checked without foreground focus.");
+        }
+    }
+
+    private static void CaptureRoomSidebarFlyout(Window dialog, FrameworkElement flyout, string fileName)
+    {
+        if (Environment.GetEnvironmentVariable("ROOM_PANEL_SNAPSHOT_DIR") is not { Length: > 0 } directory) return;
+        var content = (FrameworkElement)dialog.Content;
+        var screenOffset = flyout.PointToScreen(new Point()) - content.PointToScreen(new Point());
+        var dpi = VisualTreeHelper.GetDpi(content);
+        var flyoutOffset = new Point(screenOffset.X / dpi.DpiScaleX, screenOffset.Y / dpi.DpiScaleY);
+        var left = Math.Min(0, flyoutOffset.X); var top = Math.Min(0, flyoutOffset.Y);
+        var width = Math.Max(content.ActualWidth, flyoutOffset.X + flyout.ActualWidth) - left;
+        var height = Math.Max(content.ActualHeight, flyoutOffset.Y + flyout.ActualHeight) - top;
+        var visual = new DrawingVisual();
+        using (var drawing = visual.RenderOpen())
+        {
+            var dialogBounds = new Rect(new Point(-left, -top), content.RenderSize);
+            drawing.DrawRectangle(dialog.Background, null, dialogBounds);
+            drawing.DrawRectangle(new VisualBrush(content), null, dialogBounds);
+            drawing.DrawRectangle(new VisualBrush(flyout), null, new Rect(new Point(flyoutOffset.X - left, flyoutOffset.Y - top), flyout.RenderSize));
+        }
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(width), (int)Math.Ceiling(height), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        using var file = System.IO.File.Create(System.IO.Path.Combine(directory, fileName));
+        png.Save(file);
     }
 
     private static void AssertOwnedRoomsPanel(Application application, Window owner, AssistantRoomProfile current, AssistantRoomProfile target)
