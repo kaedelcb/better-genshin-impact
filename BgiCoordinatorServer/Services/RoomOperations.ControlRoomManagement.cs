@@ -46,9 +46,12 @@ public sealed partial class RoomOperations
     internal ControlRoomManagementResult DeleteOwnedControlRoom(GatewayHandlerContext ctx, string uid, string code,
         string key, string challenge, string signature)
     {
-        var ownerKey = VerifyRoomOwner(ctx, "delete", uid, code, key, challenge, signature);
-        if (ownerKey is null) return new(false, "房主管理凭证无效或已过期");
-        lock (_batchGate) return _controlRoomAuth.Delete(code, () => ControlRoomBusy(code), uid, ownerKey);
+        lock (_batchGate)
+        {
+            var ownerKey = VerifyRoomOwner(ctx, "delete", uid, code, key, challenge, signature);
+            return ownerKey is null ? new(false, "房主管理凭证无效或已过期")
+                : _controlRoomAuth.Delete(code, () => ControlRoomBusy(code), uid, ownerKey);
+        }
     }
 
     internal object GetMemberControlRoom(string code, string uid, string password)
@@ -62,16 +65,22 @@ public sealed partial class RoomOperations
         Dictionary<string, string>? edits)
     {
         if (edits == null) return new(false, "未填写游戏昵称名单");
-        if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
-            return new(false, "未确认登记成员身份，请核对房号和入房密码");
-        lock (_batchGate) return _controlRoomAuth.SaveGameNicknames(code, uid, edits);
+        lock (_batchGate)
+        {
+            if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
+                return new(false, "未确认登记成员身份，请核对房号和入房密码");
+            return _controlRoomAuth.SaveGameNicknames(code, uid, edits);
+        }
     }
 
     internal ControlRoomManagementResult SaveMemberRoomType(string code, string uid, string password, string roomType)
     {
-        if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
-            return new(false, "未确认登记成员身份，请核对房号和入房密码");
-        return ChangeRegisteredRoomType(code, roomType, uid);
+        lock (_batchGate)
+        {
+            if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
+                return new(false, "未确认登记成员身份，请核对房号和入房密码");
+            return ChangeRegisteredRoomType(code, roomType, uid);
+        }
     }
 
     internal ControlRoomManagementResult ChangeRegisteredRoomType(string code, string roomType, string? memberUid = null)
@@ -94,10 +103,12 @@ public sealed partial class RoomOperations
 
     internal ControlRoomManagementResult DeleteMemberControlRoom(string code, string uid, string password)
     {
-        if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
-            return new(false, "未确认登记成员身份或房间已注销，请刷新后核对");
-        // Room codes and passwords are immutable. Recheck active registration, membership and ban at deletion time.
-        lock (_batchGate) return _controlRoomAuth.Delete(code, () => ControlRoomBusy(code), verifiedMemberUid: uid);
+        lock (_batchGate)
+        {
+            if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
+                return new(false, "未确认登记成员身份或房间已注销，请刷新后核对");
+            return _controlRoomAuth.Delete(code, () => ControlRoomBusy(code), verifiedMemberUid: uid);
+        }
     }
 
     internal ControlRoomManagementResult DeleteRegisteredControlRoom(string code)
@@ -216,7 +227,7 @@ public sealed partial class RoomOperations
 
     private string OwnerChallenge(GatewayHandlerContext ctx, string action, string uid, string code, long window)
         => Convert.ToHexString(HMACSHA256.HashData(_roomOwnerChallengeKey,
-            Encoding.UTF8.GetBytes($"{ctx.ConnectionId}\n{window}\n{action}\n{uid}\n{code}")));
+            Encoding.UTF8.GetBytes($"{ctx.ConnectionId}\n{window}\n{action}\n{uid}\n{code}\n{(action == "delete" ? _controlRoomAuth.GetRegistrationVersion(code) : "")}")));
 
     private string? VerifyRoomOwner(GatewayHandlerContext ctx, string action, string uid, string code,
         string publicKey, string challenge, string signature)

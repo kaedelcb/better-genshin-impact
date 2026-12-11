@@ -230,7 +230,7 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         try
         {
             var auth = new ControlRoomAuth(root);
-            var (code, _) = auth.Create(Password, Uids[0], Uids);
+            var code = auth.Create(Password, Uids[0], Uids).RoomCode;
             var settings = new PurchaseRoomSettings(Uids.Skip(4).ToList(), 9, 10, 30, 40);
             auth.UpdatePurchaseRoom(code, true, settings);
             // 旧登记只保存 purchaseSettings，缺少新的用途字段。

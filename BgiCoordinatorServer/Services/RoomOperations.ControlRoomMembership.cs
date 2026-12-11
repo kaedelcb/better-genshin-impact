@@ -26,18 +26,18 @@ public sealed partial class RoomOperations
     public ControlRoomCreateResult CreateControlRoom(GatewayHandlerContext ctx, string password, string playerUid,
         IReadOnlyList<string> allowedUids, string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null, string? roomType = null)
     {
-        lock (_batchGate)
-        {
-            if (_controlRoomSessions.TryGetValue(ctx.ConnectionId, out var session)
-                && (session.Stage != ControlRoomStage.Ready || session.PlayerUid != playerUid
-                    || !IsInControlRoomOrRemote(ctx, session.Group)))
-                return new(false, Reason: "当前连接身份不能登记房间");
-        }
         try
         {
-            var (roomCode, reason) = _controlRoomAuth.Create(password, playerUid, allowedUids, ownerPublicKey, gameNicknames, roomType);
-            return new(roomCode.Length > 0, roomCode, reason, gameNicknames != null && roomCode.Length > 0 ? true : null,
-                roomCode.Length > 0 ? roomType ?? Mistletoe.Shared.ControlRoomType.Auto : null);
+            lock (_batchGate)
+            {
+                if (_controlRoomSessions.TryGetValue(ctx.ConnectionId, out var session)
+                    && (session.Stage != ControlRoomStage.Ready || session.PlayerUid != playerUid
+                        || !IsInControlRoomOrRemote(ctx, session.Group)))
+                    return new(false, Reason: "当前连接身份不能登记房间");
+                var result = _controlRoomAuth.Create(password, playerUid, allowedUids, ownerPublicKey, gameNicknames, roomType);
+                if (result.Rebuilt) _purchaseRooms.Remove("CTRL_" + result.RoomCode);
+                return result;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {

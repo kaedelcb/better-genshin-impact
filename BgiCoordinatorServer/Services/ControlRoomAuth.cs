@@ -1,5 +1,8 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using BgiCoordinatorServer.Models;
+using Mistletoe.Shared;
 
 namespace BgiCoordinatorServer.Services;
 
@@ -7,7 +10,6 @@ namespace BgiCoordinatorServer.Services;
 public sealed partial class ControlRoomAuth
 {
     public const int DefaultMaxRoomsPerUid = 30;
-    private const string CodeCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     private const int PasswordIterations = 100_000;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string? _path;
@@ -30,41 +32,76 @@ public sealed partial class ControlRoomAuth
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         Dictionary<string, string>? GameNicknames = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string? RoomType = null);
+        string? RoomType = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? DeletedRosterHash = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool Rebuilt = false);
 
-    internal (string RoomCode, string Reason) Create(string password, string playerUid, IReadOnlyList<string> allowedUids,
+    private static string RosterHash(IEnumerable<string> roster)
+    {
+        var ordered = roster.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        // Match the assistant's UID algorithm. A legacy gateway identifier containing a comma needs an unambiguous encoding.
+        var input = ordered.Any(uid => uid.Contains(',')) ? "\n" + JsonSerializer.Serialize(ordered) : string.Join(",", ordered);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input)));
+    }
+
+    internal ControlRoomCreateResult Create(string password, string playerUid, IReadOnlyList<string> allowedUids,
         string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null, string? roomType = null)
     {
-        if (!IsMemberUid(playerUid) || !IsPassword(password) || !IsRoster(allowedUids, playerUid))
-            return ("", "房间密码或成员 UID 无效");
-        if (roomType != null && !Mistletoe.Shared.ControlRoomType.IsValid(roomType)) return ("", "房间类型无效");
+        if (!IsMemberUid(playerUid) || !IsPassword(password) || !IsRoster(allowedUids, playerUid) || allowedUids.Count == 0)
+            return new(false, Reason: "房间密码或成员 UID 无效");
+        if (roomType != null && !ControlRoomType.IsValid(roomType)) return new(false, Reason: "房间类型无效");
         if (gameNicknames != null && !ValidNicknameEdits(allowedUids, gameNicknames))
-            return ("", "游戏昵称或对应成员 UID 无效");
+            return new(false, Reason: "游戏昵称或对应成员 UID 无效");
         var ownerKey = ownerPublicKey.Length == 0 ? null : NormalizePublicKey(ownerPublicKey);
-        if (ownerPublicKey.Length > 0 && ownerKey is null) return ("", "房主管理编号无效");
+        if (ownerPublicKey.Length > 0 && ownerKey is null) return new(false, Reason: "房主管理编号无效");
+        var rosterHash = RosterHash(allowedUids);
+        var roomCode = rosterHash[..6];
         lock (_gate)
         {
-            if (LoadBlockedUids().Contains(playerUid)) return ("", BlockedUidReason);
+            if (LoadBlockedUids().Contains(playerUid)) return new(false, Reason: BlockedUidReason);
             var rooms = Load();
-            if (rooms.Values.Count(room => !room.Deleted && room.CreatorUid == playerUid) >= _maxRoomsPerUid)
-                return ("", $"该 UID 已达到创建房间上限（{_maxRoomsPerUid}）");
-            var code = new char[6];
-            string roomCode;
-            do
+            var roster = allowedUids.ToHashSet(StringComparer.Ordinal);
+            if (rooms.TryGetValue(roomCode, out var prior))
             {
-                for (var i = 0; i < code.Length; i++) code[i] = CodeCharacters[RandomNumberGenerator.GetInt32(CodeCharacters.Length)];
-                roomCode = new string(code);
-                // 原助手房号是 6 位哈希前缀（十六进制），升级前未登记的旧房也不会被新号占用。
-            } while (roomCode.All(char.IsAsciiHexDigit) || rooms.ContainsKey(roomCode));
-            SaveRegistration(rooms, roomCode, NewRegistration(playerUid, allowedUids, password) with
+                if (!prior.Deleted)
+                {
+                    if (prior.AllowedUids.Length != 0 && !roster.SetEquals(prior.AllowedUids))
+                        return new(false, Reason: "算出的房间号已被另一份成员名单使用，未改动原房间");
+                    return ExistingReceipt(roomCode, prior);
+                }
+                if (prior.DeletedRosterHash is { } deletedHash && deletedHash != rosterHash)
+                    return new(false, Reason: "算出的房间号属于另一份成员名单，未改动原登记");
+            }
+            else
+            {
+                // Reuse a unique registration from before fixed numbering instead of stranding its users.
+                var oldRooms = rooms.Where(pair => !pair.Value.Deleted && roster.SetEquals(pair.Value.AllowedUids)).Take(2).ToArray();
+                if (oldRooms.Length == 1) return ExistingReceipt(oldRooms[0].Key, oldRooms[0].Value);
+                if (oldRooms.Length > 1)
+                    return new(false, Reason: "旧版本用这份成员名单建过多个房间。请填写队友正在用的房号，点「保存已有房间」。");
+            }
+            if (prior is null && rooms.Values.Count(room => !room.Deleted && room.CreatorUid == playerUid) >= _maxRoomsPerUid)
+                return new(false, Reason: $"该 UID 已达到创建房间上限（{_maxRoomsPerUid}）");
+            var registration = NewRegistration(playerUid, allowedUids, password) with
             {
                 OwnerPublicKey = ownerKey,
                 RoomType = roomType,
                 GameNicknames = gameNicknames?.Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
-                    .ToDictionary(pair => pair.Key, pair => pair.Value.Trim(), StringComparer.Ordinal)
-            });
-            return (roomCode, "");
+                    .ToDictionary(pair => pair.Key, pair => pair.Value.Trim(), StringComparer.Ordinal),
+                Rebuilt = prior is not null
+            };
+            SaveRegistration(rooms, roomCode, registration);
+            return Receipt(roomCode, registration) with { Rebuilt = registration.Rebuilt };
         }
+
+        ControlRoomCreateResult ExistingReceipt(string code, Registration registration) => PasswordMatches(registration, password)
+            ? Receipt(code, registration) : new(false, Reason: "请输入队友正在使用的房间密码，原房间设置未改动");
+
+        ControlRoomCreateResult Receipt(string code, Registration registration) => new(true, code,
+            NicknamesSaved: gameNicknames?.All(pair => (registration.GameNicknames?.GetValueOrDefault(pair.Key) ?? "") == pair.Value.Trim()),
+            RoomType: registration.RoomType ?? ControlRoomType.Auto);
     }
 
     internal ControlRoomAuthResult Authenticate(string roomCode, string password, string playerUid,
@@ -171,8 +208,9 @@ public sealed partial class ControlRoomAuth
         && (room.RoomType == null || Mistletoe.Shared.ControlRoomType.IsValid(room.RoomType))
         && (room.GameNicknames is null || room.GameNicknames.Count <= room.AllowedUids.Length
             && room.GameNicknames.All(pair => room.AllowedUids.Contains(pair.Key, StringComparer.Ordinal) && IsRecordedMemberName(pair.Value)))
+        && (room.DeletedRosterHash is null || room.Deleted && room.DeletedRosterHash.Length == 64 && room.DeletedRosterHash.All(char.IsAsciiHexDigit))
         && (room.Deleted
-            ? room.AllowedUids.Length == 0 && room.Salt == "" && room.PasswordHash == ""
+            ? room.AllowedUids.Length == 0 && (room.Salt == "" || room.Salt is { Length: 32 } && room.Salt.All(char.IsAsciiHexDigit)) && room.PasswordHash == ""
             : room.Salt is { Length: 32 } && room.Salt.All(char.IsAsciiHexDigit)
                 && room.PasswordHash is { Length: 64 } && room.PasswordHash.All(char.IsAsciiHexDigit));
 }

@@ -798,7 +798,7 @@ public partial class MainViewModel
     }
 
     private sealed class RoomProfileCreateIncompleteException(string roomCode, Exception inner)
-        : IOException("房间已创建（" + roomCode + "），但档案未能保存。请用房间号添加已有房间。", inner)
+        : IOException($"服务器已确认房间 {roomCode}。{(inner is RoomProfileEditRejectedException ? inner.Message : "本机档案未能保存。")}请重试保存原房间。", inner)
     {
         public string RoomCode { get; } = roomCode;
     }
@@ -907,7 +907,7 @@ public partial class MainViewModel
     }
 
     private (string Label, string Server, string Code, bool Active, int Index) ValidateAssistantRoomDraft(
-        AssistConfig config, AssistantRoomProfile? selected, AssistantRoomDraft draft, bool create)
+        AssistConfig config, AssistantRoomProfile? selected, AssistantRoomDraft draft, bool create, bool confirmedCreation = false)
     {
         var label = draft.Name.Trim();
         if (label.Length is 0 or > 64 || config.RoomProfiles.Any(p => p != selected
@@ -924,14 +924,26 @@ public partial class MainViewModel
         var index = selected is null ? -1 : config.RoomProfiles.IndexOf(selected);
         if (selected is not null && index < 0)
             throw new RoomProfileEditRejectedException("该档案已被移除或更新");
+        if (create)
+        {
+            if (code.Length != 0 || config.StandaloneMode)
+                throw new RoomProfileEditRejectedException("请在联网模式按完整成员 UID 建房");
+            if (selected is null && config.RoomProfiles.Count >= RoomBookTransfer.MaxProfiles)
+                throw new RoomProfileEditRejectedException($"本机最多保存 {RoomBookTransfer.MaxProfiles} 个房间档案");
+            if (!AssistantRoomDraft.HasValidMemberUids(uids, config.PlayerUid))
+                throw new RoomProfileEditRejectedException("请填写有效的成员 UID，并将本机玩家的 UID 加入名单");
+            if (string.IsNullOrWhiteSpace(draft.Password) || draft.Password.Length > 128)
+                throw new RoomProfileEditRejectedException("请填写房间密码，最多 128 个字符");
+            return (label, server, code, active, index);
+        }
         if (selected is not null && selected.Id == EffectiveLocalRoomProfileId(config)
-            && (create || selected.RoomCode != code || !RoomServerAddress.Same(config.GetRoomServerUrl(selected), server)
-                || draft.Password != selected.Password || !uids.SequenceEqual(selected.TeamUids, StringComparer.Ordinal)))
+            && (selected.RoomCode != code || !RoomServerAddress.Same(config.GetRoomServerUrl(selected), server)
+                || !confirmedCreation && draft.Password != selected.Password || !uids.SequenceEqual(selected.TeamUids, StringComparer.Ordinal)))
             throw new RoomProfileEditRejectedException("本机房间凭据和成员请在本机设置中修改");
         if (active)
         {
-            if (create || selected!.RoomCode != code || !RoomServerAddress.Same(config.ServerUrl, server)
-                || draft.Password != config.ControlRoomPassword || !uids.SequenceEqual(config.TeamUids, StringComparer.Ordinal))
+            if (selected!.RoomCode != code || !RoomServerAddress.Same(config.ServerUrl, server)
+                || !confirmedCreation && draft.Password != config.ControlRoomPassword || !uids.SequenceEqual(config.TeamUids, StringComparer.Ordinal))
                 throw new RoomProfileEditRejectedException("不能在这里改变正在使用的服务器或入房凭据，可添加另一个房间档案后切换");
             if (draft.ExpectedPlayers != config.ExpectedHoeingPlayers && (AssistantRoomHasBatch() || _intentLifecycle.IsOnlineReady))
                 throw new RoomProfileEditRejectedException("当前房间正在等待开锄或执行任务，请等本轮结束再修改开锄人数");
@@ -944,25 +956,19 @@ public partial class MainViewModel
                 throw new RoomProfileEditRejectedException("请填写有效的成员 UID，并将本机玩家的 UID 加入名单");
             if (string.IsNullOrWhiteSpace(draft.Password) || draft.Password.Length > 128)
                 throw new RoomProfileEditRejectedException("请填写房间密码，最多 128 个字符");
-            if (create)
-            {
-                if (selected is not null || code.Length != 0 || config.StandaloneMode)
-                    throw new RoomProfileEditRejectedException("请在联网模式添加新档案，并将房间号留空后建房");
-            }
-            else
-            {
-                if (exactCode ? !RoomBookTransfer.IsValidRoomCode(code) : code.Length != 6 || code.Any(c => !char.IsAsciiLetterOrDigit(c)))
-                    throw new RoomProfileEditRejectedException(exactCode ? "房间号须为 1–128 位字母、数字、下划线或短横线" : "请输入服务器上的 6 位房间号");
-                if (config.RoomProfiles.Any(p => p != selected && p.RoomCode == code && RoomServerAddress.Same(config.GetRoomServerUrl(p), server)))
-                    throw new RoomProfileEditRejectedException("此服务器上的这个房间已保存，请编辑已有档案");
-            }
+            if (exactCode ? !RoomBookTransfer.IsValidRoomCode(code) : code.Length != 6 || code.Any(c => !char.IsAsciiLetterOrDigit(c)))
+                throw new RoomProfileEditRejectedException(exactCode ? "房间号须为 1–128 位字母、数字、下划线或短横线" : "请输入服务器上的 6 位房间号");
+            if (config.RoomProfiles.Any(p => p != selected && p.RoomCode == code && RoomServerAddress.Same(config.GetRoomServerUrl(p), server)))
+                throw new RoomProfileEditRejectedException("此服务器上的这个房间已保存，请编辑已有档案");
         }
         return (label, server, code, active, index);
     }
 
-    private async Task<AssistantRoomProfile> SaveAssistantRoomProfileAsync(AssistConfig config, AssistantRoomProfile? selected,
+    private async Task<(AssistantRoomProfile Profile, string? Notice)> SaveAssistantRoomProfileAsync(AssistConfig config, AssistantRoomProfile? selected,
         AssistantRoomDraft draft, bool create, string? expectedRevision = null, Func<bool>? stillAuthorized = null)
     {
+        AssistantRoomProfile? FindSavedRoom(string code) => config.RoomProfiles.FirstOrDefault(p => p.RoomCode == code
+            && RoomServerAddress.Same(config.GetRoomServerUrl(p), draft.ServerUrl));
         void VerifyEditable()
         {
             if (stillAuthorized?.Invoke() == false)
@@ -971,13 +977,17 @@ public partial class MainViewModel
         }
         if (!_roomProfileEditGate.Wait(0)) throw new RoomProfileEditRejectedException("另一个房间档案正在保存，请稍后重新读取");
         string? createdRoomCode = null;
+        string? notice = null;
         try
         {
             VerifyEditable();
             if (!TryEnterConfigTransferOperation("room_profile_edit", out var lease))
                 throw new RoomProfileEditRejectedException(ConfigTransferBlockedMessage);
             using var transfer = lease;
-            var validated = ValidateAssistantRoomDraft(config, selected, draft, create);
+            if (create && selected is not null)
+                throw new RoomProfileEditRejectedException("请从「添加房间」发起建房");
+            var existing = create ? FindSavedRoom(AssistConfigManager.GenerateControlRoomCode(draft.MemberUids)) : null;
+            var validated = ValidateAssistantRoomDraft(config, existing ?? selected, draft, create);
             if (draft.RoomType != null && (!ControlRoomType.IsValid(draft.RoomType) || config.StandaloneMode))
                 throw new RoomProfileEditRejectedException("房间类型无效，联网模式才能设置共享类型");
             if (draft.GameNicknames is { } nicknames && (config.StandaloneMode || nicknames.Any(pair =>
@@ -1008,11 +1018,10 @@ public partial class MainViewModel
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
                 await using var gateway = new MhaGatewayClient();
-                await gateway.ConnectAsync(validated.Server, config.BypassSystemProxy, timeout.Token);
+                await gateway.ConnectAsync(UnifiedRoomServer.Apply(validated.Server), config.BypassSystemProxy, timeout.Token);
                 VerifyEditable();
-                // The connection may have suspended the UI; check ownership, limits and the edited
-                // revision again before sending the server-side mutation, not only at final save.
-                ValidateAssistantRoomDraft(config, selected, draft, create: true);
+                // Recheck the same form after connecting, before sending the server write.
+                ValidateAssistantRoomDraft(config, existing, draft, create: true);
                 var reply = await gateway.InvokeCommandAsync("control.createRoom", new
                 {
                     password = draft.Password, playerUid = config.PlayerUid, allowedUids = draft.MemberUids,
@@ -1027,11 +1036,19 @@ public partial class MainViewModel
                 if (code.Length != 6 || code.Any(c => !char.IsAsciiLetterOrDigit(c)))
                     throw new IOException("服务器确认建房，但未返回有效房间号，请核对后再操作");
                 createdRoomCode = code;
-                draft = draft with { RoomCode = code };
-                if (draft.GameNicknames is { Count: > 0 } && reply.Payload?["nicknamesSaved"]?.GetValue<bool>() != true)
-                    throw new IOException("服务器已创建房间，但未确认保存游戏昵称，请更新服务器后重新设置。");
-                if (draft.RoomType is ControlRoomType.Hoeing or ControlRoomType.Purchase && reply.GetString("roomType") != draft.RoomType)
-                    throw new IOException("服务器已创建房间，但未确认手动房间类型，请更新服务器后重新设置。");
+                selected = FindSavedRoom(code);
+                var actualType = reply.GetString("roomType");
+                if (draft.RoomType is ControlRoomType.Hoeing or ControlRoomType.Purchase && actualType != draft.RoomType)
+                    notice = "未应用表单中的房间类型，以服务器为准。";
+                if (draft.GameNicknames is { Count: > 0 } && reply.Payload?["nicknamesSaved"]?.ToJsonString() != "true")
+                    notice += "未应用表单中的游戏昵称，以服务器为准。";
+                draft = draft with { RoomCode = code, RoomType = ControlRoomType.IsValid(actualType) ? actualType : null };
+                if (selected is not null)
+                {
+                    // Refresh confirmed credentials without replacing the user's existing local bindings.
+                    draft = draft with { Name = selected.Name, Note = selected.Note, MemberUids = selected.TeamUids,
+                        ExpectedPlayers = selected.ExpectedHoeingPlayers };
+                }
             }
             else if (draft.GameNicknames is { Count: > 0 } edits)
             {
@@ -1048,12 +1065,13 @@ public partial class MainViewModel
             }
 
             AssistantRoomProfile profile;
+            bool reconnectWithSavedPassword;
             lock (_batchGate)
             {
                 // Revalidate after async creation and commit active expected-player changes under
                 // the same gate used for batch admission. Clone the latest profile, not an old draft.
                 VerifyEditable();
-                var (label, server, code, active, index) = ValidateAssistantRoomDraft(config, selected, draft, create: false);
+                var (label, server, code, active, index) = ValidateAssistantRoomDraft(config, selected, draft, create: false, confirmedCreation: create);
                 profile = selected is null ? new AssistantRoomProfile { Id = Guid.NewGuid().ToString("N") }
                     : JsonSerializer.Deserialize<AssistantRoomProfile>(JsonSerializer.Serialize(selected))!;
                 profile.ArtifactsPurchaseSettings = selected?.ArtifactsPurchaseSettings;
@@ -1075,18 +1093,25 @@ public partial class MainViewModel
                 profile.TeamUids = [.. draft.MemberUids];
                 profile.ExpectedHoeingPlayers = draft.ExpectedPlayers;
                 var previousCount = config.ExpectedHoeingPlayers;
+                var previousPassword = config.ControlRoomPassword;
+                reconnectWithSavedPassword = active && create && previousPassword != draft.Password;
                 var previousLocalId = config.LocalRoomProfileId;
                 var firstRoom = selected is null && config.RoomProfiles.Count == 0 && string.IsNullOrEmpty(previousLocalId);
                 if (index >= 0) config.RoomProfiles[index] = profile;
                 else config.RoomProfiles.Add(profile);
                 if (firstRoom) config.LocalRoomProfileId = profile.Id;
-                if (active) config.ExpectedHoeingPlayers = draft.ExpectedPlayers;
+                if (active)
+                {
+                    config.ExpectedHoeingPlayers = draft.ExpectedPlayers;
+                    if (create) config.ControlRoomPassword = draft.Password;
+                }
                 if (!_configManager!.TrySave(config))
                 {
                     if (selected is not null) config.RoomProfiles[index] = selected;
                     else config.RoomProfiles.Remove(profile);
                     config.LocalRoomProfileId = previousLocalId;
                     config.ExpectedHoeingPlayers = previousCount;
+                    config.ControlRoomPassword = previousPassword;
                     throw new RoomProfileEditRejectedException("档案未能保存，原设置保留");
                 }
             }
@@ -1094,13 +1119,15 @@ public partial class MainViewModel
             // server room. The operation receipt is unknown if its final snapshot cannot be read.
             createdRoomCode = null;
             NotifyRoomProfiles();
-            if (profile.Id == config.ActiveRoomProfileId)
+            if (reconnectWithSavedPassword)
+                ObserveOnlineTask(RefreshAsync(), "使用已确认的房间密码重新连接");
+            else if (profile.Id == config.ActiveRoomProfileId)
             {
                 if (draft.RoomType != null && _signalRClient is { } client)
                     await PollArtifactsPurchaseRoomAsync(client);
                 ObserveOnlineTask(ReportStatusAsync(), "更新当前房间人数");
             }
-            return profile;
+            return (profile, notice);
         }
         catch (Exception ex) when (createdRoomCode is not null)
         { throw new RoomProfileCreateIncompleteException(createdRoomCode, ex); }

@@ -185,10 +185,11 @@ internal static class LocalBrowserHeaderLayout
             {
                 saved = draft;
                 created = create;
-                return Task.FromResult(selected ?? new AssistantRoomProfile
+                return Task.FromResult<(AssistantRoomProfile, string?)>((selected ?? new AssistantRoomProfile
                 {
-                    Id = "new", Name = draft.Name, RoomCode = "NEW123", TeamUids = draft.MemberUids, Password = draft.Password, ServerUrl = draft.ServerUrl
-                });
+                    Id = "new", Name = draft.Name, RoomCode = AssistConfigManager.GenerateControlRoomCode(draft.MemberUids),
+                    TeamUids = draft.MemberUids, Password = draft.Password, ServerUrl = draft.ServerUrl
+                }, null));
             }, _ => { }, null, null, readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false,
                 [new("111111111", "机器备注"), new("222222222", "上报成员")], GameNicknames: new Dictionary<string, string> { ["111111111"] = "房间昵称" },
                 RoomType: code == target.RoomCode ? "purchase" : "auto")))
@@ -240,6 +241,9 @@ internal static class LocalBrowserHeaderLayout
                 throw new InvalidOperationException("新房间默认自动且未识别团购时应隐藏白名单");
             roomType.SelectedValue = "purchase";
             if (nicknamePanel.Visibility != Visibility.Visible) throw new InvalidOperationException("手动建团购房应显示白名单");
+            if (dialog.FindName("PurchaseSettingsHint") is not TextBlock { Visibility: Visibility.Visible } hint
+                || !hint.Text.Contains("等待时间") || !hint.Text.Contains("耕地机页"))
+                throw new InvalidOperationException("新团购房未显示等待时间设置入口");
             ((TextBox)dialog.FindName("RoomNameBox")).Text = "新团购房";
             ((TextBox)dialog.FindName("MemberUidsBox")).Text = "111111111,222222222";
             ((PasswordBox)dialog.FindName("RoomPasswordBox")).Password = "fixture";

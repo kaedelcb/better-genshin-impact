@@ -91,19 +91,21 @@ public sealed class ControlRoomSwitchTests
             Assert.True((await Join(first, firstConnection, oldCode, "10001", ["10002", "10001"])).Success);
             var issued = new HashSet<string>(StringComparer.Ordinal);
             var creator = await Connect(first);
+            Assert.Equal(oldCode, (await Create(first, creator, "10001", ["10002", "10001"])).RoomCode);
             for (var i = 0; i < ControlRoomAuth.DefaultMaxRoomsPerUid; i++)
             {
-                var created = await Create(first, creator, "10001", ["10001", "10002"]);
+                string[] roster = ["10001", "10002", (20000 + i).ToString()];
+                var created = await Create(first, creator, "10001", roster);
                 Assert.True(created.Success);
-                Assert.Matches("^[A-Z0-9]{6}$", created.RoomCode);
-                Assert.Contains(created.RoomCode, c => !char.IsAsciiHexDigit(c));
+                Assert.Equal(RoomLogContext.ComputeControlCode(roster), created.RoomCode);
                 Assert.True(issued.Add(created.RoomCode));
             }
             Assert.DoesNotContain(Password, File.ReadAllText(Path.Combine(root, "registry.json")), StringComparison.Ordinal);
 
             var restarted = new GatewayTestHarness(controlRoomAuth: new ControlRoomAuth(root));
             var fresh = await Connect(restarted);
-            Assert.False((await Create(restarted, fresh, "10001", ["10001", "10002"])).Success);
+            Assert.Equal(oldCode, (await Create(restarted, fresh, "10002", ["10002", "10001"])).RoomCode);
+            Assert.False((await Create(restarted, fresh, "10001", ["10001", "99999"])).Success);
             Assert.True((await Create(restarted, fresh, "10002", ["10002"])).Success);
             foreach (var code in issued.Append(oldCode))
                 Assert.True((await Access(restarted, fresh, code, "10002")).Success);
@@ -117,7 +119,34 @@ public sealed class ControlRoomSwitchTests
     }
 
     [Fact]
-    public async Task OwnerCanDeleteOnlyBoundIdleRoomsAndRetiredCodeCannotReturnAfterRestart()
+    public void ExistingNonDerivedCodeIsReusedWithoutChangingItsRegistration()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "control-registry-previous-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string oldCode = "OLD123";
+            string[] roster = ["10001", "10002"];
+            var auth = new ControlRoomAuth(root);
+            var created = auth.Create(Password, roster[0], roster, roomType: "hoeing");
+            var path = Path.Combine(root, "registry.json");
+            // Model a registration made by the previous random-number version.
+            var registry = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+            registry[oldCode] = registry[created.RoomCode]!.DeepClone();
+            registry.Remove(created.RoomCode);
+            File.WriteAllText(path, registry.ToJsonString());
+
+            var reopened = new ControlRoomAuth(root);
+            var reused = reopened.Create(Password, roster[1], roster.Reverse().ToArray(), roomType: "purchase");
+            Assert.True(reused.Success);
+            Assert.Equal(oldCode, reused.RoomCode);
+            Assert.Equal("hoeing", reused.RoomType);
+            Assert.Single(reopened.ReadRegistrations());
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task OwnerCanDeleteOnlyBoundIdleRoomsAndOnlyExplicitCreateRebuildsTheSameCode()
     {
         const string uid = "10001";
         var root = Path.Combine(Path.GetTempPath(), "control-registry-owner-" + Guid.NewGuid().ToString("N"));
@@ -176,10 +205,39 @@ public sealed class ControlRoomSwitchTests
             var restarted = new GatewayTestHarness(controlRoomAuth: restartedAuth);
             Assert.Equal(ControlRoomAuthResult.RoomNotFound, restartedAuth.Authenticate(room, Password, uid, [uid], allowLegacyCreate: true));
             Assert.Empty(restartedAuth.ReadRegistrations(uid));
-            var created = await Command(restarted, await Connect(restarted), GatewayProtocol.Names.ControlCreateRoom,
-                new { playerUid = uid, password = Password, allowedUids = new[] { uid }, ownerPublicKey = ownerKey });
-            Assert.True(Payload<ControlRoomCreateResult>(created).Success);
+            var reconnected = await Connect(restarted);
+            var staleDelete = await ProofOn(restarted, reconnected);
+            const string newPassword = "fixture-rebuilt-password";
+            object Rebuild(string password, string type, string nickname) => new
+            {
+                playerUid = uid, password, allowedUids = new[] { "10002", uid }, ownerPublicKey = ownerKey,
+                roomType = type, gameNicknames = new Dictionary<string, string> { [uid] = nickname }
+            };
+            var rebuilt = Payload<ControlRoomCreateResult>(await Command(restarted, reconnected, GatewayProtocol.Names.ControlCreateRoom,
+                Rebuild(newPassword, "purchase", "重建昵称")));
+            Assert.True(rebuilt.Success);
+            Assert.Equal(room, rebuilt.RoomCode);
+            Assert.Equal("purchase", rebuilt.RoomType);
+            Assert.True(rebuilt.NicknamesSaved);
+            Assert.False(Payload<ControlRoomManagementResult>(await Command(restarted, reconnected, GatewayProtocol.Names.ControlRoomOwnerDelete, staleDelete)).Success);
+            Assert.False((await Access(restarted, reconnected, room, uid)).Success);
+            var repeated = Payload<ControlRoomCreateResult>(await Command(restarted, reconnected, GatewayProtocol.Names.ControlCreateRoom,
+                Rebuild(newPassword, "hoeing", "不应覆盖")));
+            Assert.Equal(room, repeated.RoomCode);
+            Assert.Equal("purchase", repeated.RoomType);
+            Assert.False(repeated.NicknamesSaved);
+            Assert.Equal("重建昵称", restartedAuth.ReadGameNicknames(room)[uid]);
             Assert.Single(restartedAuth.ReadRegistrations(uid, ownerKey));
+            Assert.True((await Join(restarted, reconnected, room, uid, password: newPassword)).Success);
+
+            async Task<object> ProofOn(GatewayTestHarness harness, GatewayHandlerContext ctx)
+            {
+                var response = await Query(harness, ctx, GatewayProtocol.Names.ControlRoomOwnerChallenge,
+                    new { action = "delete", playerUid = uid, roomCode = room });
+                var challenge = response.Payload!["challenge"]!.GetValue<string>();
+                return new { playerUid = uid, roomCode = room, challenge, ownerPublicKey = ownerKey,
+                    signature = Convert.ToBase64String(owner.SignData(Encoding.UTF8.GetBytes($"delete\n{uid}\n{room}\n{challenge}"), HashAlgorithmName.SHA256)) };
+            }
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
@@ -673,7 +731,8 @@ public sealed class ControlRoomSwitchTests
         var h = new GatewayTestHarness();
         var old = await Connect(h); var next = await Connect(h);
         var a = (await Create(h, old, "uid", ["uid"])).RoomCode;
-        var b = (await Create(h, next, "uid", ["uid"])).RoomCode;
+        var b = (await Create(h, next, "uid", ["uid", "next-peer"])).RoomCode;
+        Assert.NotEqual(a, b);
         Assert.True((await Join(h, old, a, "uid")).Success);
         Assert.True((await Ready(h, old, Status(a, "uid"))).Success);
         Assert.True((await Join(h, next, b, "uid")).Success);

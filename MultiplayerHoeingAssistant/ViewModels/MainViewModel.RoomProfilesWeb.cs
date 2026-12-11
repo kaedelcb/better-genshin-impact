@@ -244,8 +244,8 @@ public partial class MainViewModel
                     var draft = new AssistantRoomDraft(edit.Name, edit.Note ?? "", edit.ServerUrl, edit.RoomCode, password ?? "",
                         NormalizeWebRoomUids(edit.MemberUids), edit.ExpectedPlayers, edit.PurchaseSettings, edit.PurchaseWaitingTask,
                         RoomType: edit.RoomType);
-                    var saved = await SaveAssistantRoomProfileAsync(config, selected, draft, create, request.ExpectedRevision, context.StillAuthorized);
-                    return RemoteCenterReply.Ok(ProjectWebRoomProfile(config, saved), RoomProfilesWebRevision(config), "房间档案已保存");
+                    var (saved, notice) = await SaveAssistantRoomProfileAsync(config, selected, draft, create, request.ExpectedRevision, context.StillAuthorized);
+                    return RemoteCenterReply.Ok(ProjectWebRoomProfile(config, saved), RoomProfilesWebRevision(config), "房间档案已保存。" + notice);
                 }
                 case "room.profiles.remove":
                 {

@@ -27,7 +27,7 @@ public partial class AssistantRoomProfilesWindow : Window
     private readonly Func<string> _localId;
     private readonly string _defaultServer;
     private readonly string _selfUid;
-    private readonly Func<AssistantRoomProfile?, AssistantRoomDraft, bool, Task<AssistantRoomProfile>> _save;
+    private readonly Func<AssistantRoomProfile?, AssistantRoomDraft, bool, Task<(AssistantRoomProfile Profile, string? Notice)>> _save;
     private readonly Action<AssistantRoomProfile> _remove;
     private readonly Func<string>? _exportRoomBook;
     private readonly Func<string, RoomBookMergeResult>? _mergeRoomBook;
@@ -62,11 +62,11 @@ public partial class AssistantRoomProfilesWindow : Window
     private bool _saving;
 
     internal AssistantRoomProfilesWindow(IReadOnlyList<AssistantRoomProfile> profiles, string activeId, Func<string> localId, string server, string selfUid,
-        Func<AssistantRoomProfile?, AssistantRoomDraft, bool, Task<AssistantRoomProfile>> save, Action<AssistantRoomProfile> remove)
+        Func<AssistantRoomProfile?, AssistantRoomDraft, bool, Task<(AssistantRoomProfile Profile, string? Notice)>> save, Action<AssistantRoomProfile> remove)
         : this(profiles, activeId, localId, server, selfUid, save, remove, null, null) { }
 
     internal AssistantRoomProfilesWindow(IReadOnlyList<AssistantRoomProfile> profiles, string activeId, Func<string> localId, string server, string selfUid,
-        Func<AssistantRoomProfile?, AssistantRoomDraft, bool, Task<AssistantRoomProfile>> save, Action<AssistantRoomProfile> remove,
+        Func<AssistantRoomProfile?, AssistantRoomDraft, bool, Task<(AssistantRoomProfile Profile, string? Notice)>> save, Action<AssistantRoomProfile> remove,
         Func<string>? exportRoomBook, Func<string, RoomBookMergeResult>? mergeRoomBook,
         Func<string, CancellationToken, Task<ManagedAssistantRoomList>>? listManagedRooms = null, Func<string, string, bool, Task>? deleteManagedRoom = null,
         Func<string, string, string, CancellationToken, Task<OwnedAssistantRoom>>? readNicknames = null)
@@ -137,7 +137,7 @@ public partial class AssistantRoomProfilesWindow : Window
         var local = room is not null && room.Id == _localId();
         var localKnown = _profiles.Count(p => p.Id == _localId()) == 1 && !string.IsNullOrEmpty(_localId());
         EditorTitle.Text = room is null ? "添加房间" : local ? "本机房间" : active ? "当前房间" : "编辑房间";
-        EditorHint.Text = room is null ? "填写完整成员 UID 可自动填入旧房间号。新建房间由服务器分配号码。"
+        EditorHint.Text = room is null ? "建房按完整成员 UID 算出固定房号。原房仍在时，填原密码即可保存原房，不改共享设置。"
             : local ? "本机房间不可删除。服务器地址、房间凭据和成员可在设置页面中的「本机设置」中修改。"
             : active ? "当前房间不可删除，可在这里修改名称、备注或调整人数。"
             : room.NeedsRoomPassword ? "需填写密码。请使用本机玩家的正常入房密码和成员 UID（包含本机玩家），保存后才能连接。"
@@ -153,7 +153,7 @@ public partial class AssistantRoomProfilesWindow : Window
         RoomCodeBox.MaxLength = _preserveRoomCode ? 128 : 6;
         RoomCodeBox.CharacterCasing = _preserveRoomCode ? CharacterCasing.Normal : CharacterCasing.Upper;
         RoomCodeBox.ToolTip = _preserveRoomCode ? "已保存的房间号区分大小写；修改成员不会重新计算房间号。"
-            : "修改成员 UID 时自动计算旧房间号；服务器分配的房间号可手动填写。";
+            : "建房按完整成员 UID 计算固定号；保存已有房间也可以填写队友给的房号。";
         RoomCodeBox.Text = room?.RoomCode ?? "";
         RoomPasswordBox.Password = room?.Password ?? "";
         _filling = true;
@@ -223,6 +223,11 @@ public partial class AssistantRoomProfilesWindow : Window
         // 首次选团购先保存类型，再编辑已生效的共享角色设置。
         PurchaseSettingsPanel.Visibility = purchase && room?.IsPurchaseRoom == true && room.Id == _activeId
             ? Visibility.Visible : Visibility.Collapsed;
+        PurchaseSettingsHint.Visibility = purchase && PurchaseSettingsPanel.Visibility != Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
+        PurchaseSettingsHint.Text = room is null
+            ? "要设置固定占位和四项等待时间：先保存房间，到耕地机页切入这间房，再打开本窗口的「狗粮团购 · 房间共享设置」。"
+            : "固定占位和四项等待时间：在耕地机页切到这间团购房，再打开本窗口的「狗粮团购 · 房间共享设置」。";
     }
 
     private string DescribeCompletion(AssistantRoomProfile room)
@@ -623,12 +628,12 @@ public partial class AssistantRoomProfilesWindow : Window
             NewProfileButton.IsEnabled = ProfilesList.IsEnabled = Editor.IsEnabled = SaveProfileButton.IsEnabled = CreateRoomButton.IsEnabled = RemoveProfileButton.IsEnabled = false;
             UpdateTransferButtons();
             ShowResult(create ? "正在向目标服务器建房…" : "正在保存档案…");
-            var saved = await _save(selected, draft, create);
-            var index = selected is null ? -1 : _profiles.IndexOf(selected);
+            var (saved, notice) = await _save(selected, draft, create);
+            var index = _profiles.FindIndex(profile => profile.Id == saved.Id);
             if (index < 0) _profiles.Add(saved);
             else _profiles[index] = saved;
             RefreshProfiles(saved);
-            ShowResult("档案已保存。");
+            ShowResult($"房间 {saved.RoomCode} 的本机档案已保存。" + notice);
         }
         catch (Exception ex) { ShowResult(ex.Message); }
         finally

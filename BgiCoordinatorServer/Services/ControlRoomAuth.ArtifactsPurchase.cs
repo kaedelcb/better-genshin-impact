@@ -37,18 +37,27 @@ public sealed partial class ControlRoomAuth
         }
     }
 
-    internal PurchaseSavedRoom? ReadPurchaseState(string code)
+    private string? PurchaseStatePath(string code)
     {
         if (_path == null || !IsRoomCode(code)) return null;
-        var file = Path.Combine(Path.GetDirectoryName(_path)!, $"{code}.purchase.json");
+        lock (_gate)
+        {
+            // A rebuilt room keeps the old reports, but never resumes the deleted room's last batch.
+            var suffix = Load().GetValueOrDefault(code) is { Rebuilt: true } room ? "." + room.Salt : "";
+            return Path.Combine(Path.GetDirectoryName(_path)!, $"{code}{suffix}.purchase.json");
+        }
+    }
+
+    internal PurchaseSavedRoom? ReadPurchaseState(string code)
+    {
+        var file = PurchaseStatePath(code);
         if (!File.Exists(file)) return null;
-        return System.Text.Json.JsonSerializer.Deserialize<PurchaseSavedRoom>(File.ReadAllText(file), JsonOptions);
+        return System.Text.Json.JsonSerializer.Deserialize<PurchaseSavedRoom>(File.ReadAllText(file!), JsonOptions);
     }
 
     internal void SavePurchaseState(string code, PurchaseSavedRoom state)
     {
-        if (_path == null || !IsRoomCode(code)) return;
-        SaveFile(Path.Combine(Path.GetDirectoryName(_path)!, $"{code}.purchase.json"), state);
+        if (PurchaseStatePath(code) is { } file) SaveFile(file, state);
     }
 
     private string PurchaseHistoryRoot => Path.Combine(Path.GetDirectoryName(_path!)!, "purchase-history");

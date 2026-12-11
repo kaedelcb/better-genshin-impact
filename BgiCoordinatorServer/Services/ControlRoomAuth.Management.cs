@@ -145,6 +145,11 @@ public sealed partial class ControlRoomAuth
         }
     }
 
+    internal string GetRegistrationVersion(string code)
+    {
+        lock (_gate) return Load().GetValueOrDefault(code)?.Salt ?? "";
+    }
+
     internal ControlRoomManagementResult Delete(string code, Func<bool> isBusy,
         string? creatorUid = null, string? ownerPublicKey = null, string? verifiedMemberUid = null)
     {
@@ -157,8 +162,9 @@ public sealed partial class ControlRoomAuth
                 return new(false, "没有可删除的房间登记");
             if (room.Deleted) return new(true);
             if (isBusy()) return new(false, "房间仍有连接、入房请求或未结束的任务，请稍后重试");
-            // Keep the code retired across restarts, including old clients that can claim unregistered codes.
-            SaveRegistration(rooms, code, room with { AllowedUids = [], Salt = "", PasswordHash = "", MemberNames = null, GameNicknames = null, Deleted = true });
+            // Only explicit creation may reuse this code. Keep a roster digest to distinguish a short-code collision.
+            SaveRegistration(rooms, code, room with { AllowedUids = [], PasswordHash = "", MemberNames = null, GameNicknames = null,
+                Deleted = true, DeletedRosterHash = room.AllowedUids.Length == 0 ? null : RosterHash(room.AllowedUids) });
             return new(true);
         }
     }
