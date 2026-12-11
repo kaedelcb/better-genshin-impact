@@ -41,9 +41,9 @@ internal sealed record ArtifactsGroupPurchasingSettings(string P1EndingRoute, bo
     [
         new() { Name = "partyName", Label = I18nService.Instance.Translate("联机队伍名称"), Type = "text", DefaultValue = string.Empty },
         new() { Name = "startAvatarName", Label = I18nService.Instance.Translate("联机起始角色名称"), Type = "text", DefaultValue = DefaultStartAvatarName },
-        new() { Name = "p1EndingRoute", Label = I18nService.Instance.Translate("1P收尾路线"), Type = "select", DefaultValue = P1Routes[0], Options = [.. P1Routes] },
-        new() { Name = "runExtra", Label = I18nService.Instance.Translate("运行额外路线"), Type = "bool", DefaultValue = false },
-        new() { Name = "runExtraSnezhnaya", Label = I18nService.Instance.Translate("运行至冬罐罐路线"), Type = "bool", DefaultValue = false }
+        new() { Name = "p1EndingRoute", Label = I18nService.Instance.Translate("1P 主号先跑的路线"), Type = "select", DefaultValue = P1Routes[0], Options = [.. P1Routes] },
+        new() { Name = "runExtra", Label = I18nService.Instance.Translate("回单人后加跑普通额外路线"), Type = "bool", DefaultValue = false },
+        new() { Name = "runExtraSnezhnaya", Label = I18nService.Instance.Translate("回单人后加跑至冬罐罐路线"), Type = "bool", DefaultValue = false }
     ];
 }
 

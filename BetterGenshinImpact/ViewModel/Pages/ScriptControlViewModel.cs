@@ -4,12 +4,14 @@ using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.Core.Script.Project;
 using BetterGenshinImpact.Core.Script.Utils;
 using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
 using BetterGenshinImpact.GameTask.AutoOnline;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.LogParse;
 using BetterGenshinImpact.GameTask.TaskProgress;
 using BetterGenshinImpact.Helpers.Ui;
 using BetterGenshinImpact.Model;
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.View.Controls.Webview;
@@ -1926,6 +1928,16 @@ public partial class ScriptControlViewModel : ViewModel
         }
 
         var stackPanel = new StackPanel { Margin = new Thickness(10) };
+        if (item.Name == AutoArtifactsGroupPurchasingTask.TaskName)
+        {
+            stackPanel.Children.Add(new TextBlock
+            {
+                Text = I18nService.Instance.Translate("以下设置仅在担任 1P 主号时生效。占位小号无需设置，保持默认即可。"),
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 240,
+                HorizontalAlignment = HorizontalAlignment.Left
+            });
+        }
 
         var controls = new Dictionary<string, FrameworkElement>();
         foreach (var setting in settingItems)
