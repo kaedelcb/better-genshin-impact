@@ -4107,7 +4107,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         };
         var bindingRuleText = new System.Windows.Controls.TextBlock
         {
-            Text = "每个人绑定的任务数量和顺序必须一致，名称可以不同；不一致时无法开始。统一调整数量时可强制保存，再逐个修改其他成员。",
+            Text = "配置组须包含「锄地一条龙」任务，各成员绑定数量和顺序须一致。",
             FontSize = 10.5,
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF0, 0xDC, 0xA0)),
             TextWrapping = System.Windows.TextWrapping.Wrap
@@ -4515,7 +4515,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             var purchase = IsPurchaseSelection();
             titleLabel.Text = window.Title = purchase ? "绑定狗粮团购配置组" : "绑定联机锄地配置组";
-            bindingRuleText.Text = purchase ? "已从配置组内的原生狗粮团购任务识别房间用途。共享主号/小号和时间参数可在管理房间中调整。" : ordinaryBindingHint;
+            bindingRuleText.Text = purchase ? "配置组须包含「狗粮团购」任务。" : ordinaryBindingHint;
             completionPanel.DescriptionBlock.Text = purchase
                 ? "主号个人配置组结清（包括批发B跳过及业务超时）后执行；占位小号等全批结清。"
                     + (editsLocal ? "" : $"\n此处设置 {policyPullDesc} 的团购完成后动作。房间和任务来自该成员的执行端，保存至该执行端。")
