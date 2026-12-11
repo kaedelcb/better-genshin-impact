@@ -937,38 +937,43 @@ public class AutoPartyTask
         bool MatchApplicant(string name, Mat? roi)
             => TryConfirmBatchApplicant(name, roi, whitelist, waitingUids, players);
 
-        var returnMain = new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask();
-        await returnMain.Start(ct, token => WaitForResourceUpdateAsync(token));
-        if (!await WaitForMainUi(ct, 10) || !await OpenCoOpScreen(ct, whitelist, CanAccept)) return;
-        try
+        await WaitForResourceUpdateAsync(ct);
+        // 放人轮询保留 F2；席位复核和路线入口会按需返回主界面。
+        bool alreadyInCoOpScreen;
+        using (var screen = CaptureToRectArea())
         {
-            using var screen = CaptureToRectArea();
-            if (!IsCoOpScreen(screen)) return;
+            alreadyInCoOpScreen = IsCoOpScreen(screen);
+            if (!alreadyInCoOpScreen)
+            {
+                if (!Bv.IsInMainUi(screen))
+                    await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask()
+                        .Start(ct, token => WaitForResourceUpdateAsync(token));
+                if (!await WaitForMainUi(ct, 10) || !await OpenCoOpScreen(ct, whitelist, CanAccept)) return;
+            }
+        }
+
+        using (var screen = CaptureToRectArea())
+        {
+            if (!alreadyInCoOpScreen && !IsCoOpScreen(screen)) return;
             using var popup = screen.Find(ConfirmBtnRo);
             if (!popup.IsExist())
             {
                 InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_Y);
                 await Delay(500, ct);
             }
-            using var current = CaptureToRectArea();
-            using var confirmation = current.Find(ConfirmBtnRo);
-            if (!confirmation.IsExist()) return;
-            var (name, roi) = CaptureApplicantRoi(useCaptureScale: true);
-            using (roi)
-            {
-                if (!MatchApplicant(name, roi)) return;
-            }
-            ClickConfirmButton();
-            await Delay(300, ct);
-            if (await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero) ClickConfirmButton();
-            await Delay(700, ct);
         }
-        finally
+        using var current = CaptureToRectArea();
+        using var confirmation = current.Find(ConfirmBtnRo);
+        if (!confirmation.IsExist()) return;
+        var (name, roi) = CaptureApplicantRoi(useCaptureScale: true);
+        using (roi)
         {
-            // 人工停止后不再向游戏发送收尾输入。
-            ct.ThrowIfCancellationRequested();
-            await returnMain.Start(ct, token => WaitForResourceUpdateAsync(token));
+            if (!MatchApplicant(name, roi)) return;
         }
+        ClickConfirmButton();
+        await Delay(300, ct);
+        if (await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero) ClickConfirmButton();
+        await Delay(700, ct);
     }
 
     /// <summary>
