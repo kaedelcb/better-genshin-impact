@@ -95,6 +95,44 @@ public sealed class RoomBookTransferTests
         Assert.Equal(before, JsonSerializer.Serialize(config));
     }
 
+    [Fact]
+    public void ExportSelected_OnlySharesSelectedRooms_AndMergeKeepsExistingRoomWithSameIdentity()
+    {
+        var source = Configuration();
+        var active = source.RoomProfiles[0];
+        var other = source.RoomProfiles[1];
+        active.Name = "Shared home";
+        source.RoomProfiles.Add(new AssistantRoomProfile
+        {
+            Id = "unselected", Name = "Unselected room", ServerUrl = "https://unselected.example.test", RoomCode = "OTHER1"
+        });
+
+        var text = RoomBookTransfer.Export(source, [other.Id, active.Id]);
+        Assert.Equal(new[] { "Shared home", "Other" }, RoomBookTransfer.Parse(text).Select(room => room.Name));
+        Assert.DoesNotContain("unselected", text, StringComparison.OrdinalIgnoreCase);
+
+        var receiver = Configuration();
+        receiver.RoomProfiles.RemoveAt(1);
+        var existing = Assert.Single(receiver.RoomProfiles);
+        var before = JsonSerializer.Serialize(existing);
+        var result = RoomBookTransfer.Merge(receiver, text, additions => Assert.Single(additions).ServerUrl == other.ServerUrl);
+        Assert.Equal(1, result.ImportedCount);
+        Assert.Equal(1, result.SkippedCount);
+        Assert.Equal(2, result.Profiles.Count);
+        Assert.Same(existing, result.Profiles[0]);
+        Assert.Equal(before, JsonSerializer.Serialize(existing));
+        Assert.Equal(existing.RoomCode, result.Profiles[1].RoomCode);
+        Assert.Equal(other.ServerUrl, result.Profiles[1].ServerUrl);
+    }
+
+    [Fact]
+    public void ExportSelected_RejectsEmptyOrStaleSelection()
+    {
+        var config = Configuration();
+        Assert.Throws<InvalidDataException>(() => RoomBookTransfer.Export(config, []));
+        Assert.Throws<InvalidOperationException>(() => RoomBookTransfer.Export(config, [config.RoomProfiles[0].Id, "missing"]));
+    }
+
     [Theory]
     [InlineData("\"note\":\"note\"", "\"note\":\"note\",\"password\":\"never-import\"")]
     [InlineData("\"note\":\"note\"", "\"note\":\"note\",\"name\":\"duplicate-field\"")]

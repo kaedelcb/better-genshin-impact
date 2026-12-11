@@ -29,7 +29,7 @@ public partial class AssistantRoomProfilesWindow : Window
     private readonly string _selfUid;
     private readonly Func<AssistantRoomProfile?, AssistantRoomDraft, bool, Task<(AssistantRoomProfile Profile, string? Notice)>> _save;
     private readonly Action<AssistantRoomProfile> _remove;
-    private readonly Func<string>? _exportRoomBook;
+    private readonly Func<IReadOnlyCollection<string>?, string>? _exportRoomBook;
     private readonly Func<string, RoomBookMergeResult>? _mergeRoomBook;
     private readonly Func<string, CancellationToken, Task<ManagedAssistantRoomList>>? _listManagedRooms;
     private CancellationTokenSource? _managedQuery;
@@ -67,7 +67,7 @@ public partial class AssistantRoomProfilesWindow : Window
 
     internal AssistantRoomProfilesWindow(IReadOnlyList<AssistantRoomProfile> profiles, string activeId, Func<string> localId, string server, string selfUid,
         Func<AssistantRoomProfile?, AssistantRoomDraft, bool, Task<(AssistantRoomProfile Profile, string? Notice)>> save, Action<AssistantRoomProfile> remove,
-        Func<string>? exportRoomBook, Func<string, RoomBookMergeResult>? mergeRoomBook,
+        Func<IReadOnlyCollection<string>?, string>? exportRoomBook, Func<string, RoomBookMergeResult>? mergeRoomBook,
         Func<string, CancellationToken, Task<ManagedAssistantRoomList>>? listManagedRooms = null, Func<string, string, bool, Task>? deleteManagedRoom = null,
         Func<string, string, string, CancellationToken, Task<OwnedAssistantRoom>>? readNicknames = null)
     {
@@ -91,7 +91,7 @@ public partial class AssistantRoomProfilesWindow : Window
         UnifiedServerHint.Text = UnifiedRoomServer.Hint(unifiedServer);
         if (unifiedServer is not null)
             UnifiedServerHint.Foreground = (System.Windows.Media.Brush)FindResource("RoomWarning");
-        CopyRoomBookButton.Visibility = _exportRoomBook is null ? Visibility.Collapsed : Visibility.Visible;
+        CopyRoomBookButton.Visibility = SelectRoomBookButton.Visibility = _exportRoomBook is null ? Visibility.Collapsed : Visibility.Visible;
         PasteRoomBookButton.Visibility = _mergeRoomBook is null ? Visibility.Collapsed : Visibility.Visible;
         ManageRoomsButton.Visibility = _listManagedRooms is null || _deleteManagedRoom is null ? Visibility.Collapsed : Visibility.Visible;
         ManagedUidText.Text = "本机 UID " + _selfUid;
@@ -361,6 +361,7 @@ public partial class AssistantRoomProfilesWindow : Window
         var editing = !_saving && ManagedRooms.Visibility != Visibility.Visible;
         NewProfileButton.IsEnabled = editing && _profiles.Count < RoomBookTransfer.MaxProfiles;
         CopyRoomBookButton.IsEnabled = editing && _exportRoomBook is not null;
+        SelectRoomBookButton.IsEnabled = CopyRoomBookButton.IsEnabled && _profiles.Count > 0;
         PasteRoomBookButton.IsEnabled = editing && _mergeRoomBook is not null;
         ManageRoomsButton.IsEnabled = !_saving;
     }
@@ -542,16 +543,76 @@ public partial class AssistantRoomProfilesWindow : Window
         catch (Exception ex) { ShowResult("复制房主管理编号失败：" + ex.Message); }
     }
 
-    private void CopyRoomBookClick(object sender, RoutedEventArgs e)
+    private void CopyRoomBookClick(object sender, RoutedEventArgs e) => CopyRoomBook(null);
+
+    private void SelectRoomBookClick(object sender, RoutedEventArgs e)
     {
-        if (_saving || _exportRoomBook is null) return;
+        if (!SelectRoomBookButton.IsEnabled) return;
+        RoomBookSelectionList.ItemsSource = _profiles;
+        UpdateRoomBookSelectionCount();
+        ShowResult("");
+        SetRoomBookSelectionView(open: true);
+    }
+
+    private void RoomBookSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateRoomBookSelectionCount();
+
+    private void UpdateRoomBookSelectionCount()
+    {
+        var count = RoomBookSelectionList.SelectedItems.Count;
+        RoomBookSelectionCount.Text = $"已选 {count} 个房间";
+        ConfirmRoomBookSelectionButton.IsEnabled = count > 0;
+    }
+
+    private void ConfirmRoomBookSelectionClick(object sender, RoutedEventArgs e)
+    {
+        var ids = RoomBookSelectionList.SelectedItems.Cast<AssistantRoomProfile>().Select(profile => profile.Id).ToArray();
+        if (ids.Length > 0 && CopyRoomBook(ids)) SetRoomBookSelectionView(open: false);
+    }
+
+    private void CancelRoomBookSelectionClick(object sender, RoutedEventArgs e) => CancelRoomBookSelection();
+
+    private void RoomWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || RoomBookSelection.Visibility != Visibility.Visible) return;
+        e.Handled = true;
+        CancelRoomBookSelection();
+    }
+
+    private void CancelRoomBookSelection()
+    {
+        SetRoomBookSelectionView(open: false);
+        ShowResult("");
+    }
+
+    private void SetRoomBookSelectionView(bool open)
+    {
+        RoomBookSelection.Visibility = RoomBookSelectionActions.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        ProfileSidebar.Visibility = ProfileEditorScroll.Visibility = ProfileActions.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        if (open) RoomBookSelectionList.Focus();
+        else
+        {
+            RoomBookSelectionList.UnselectAll();
+            RoomBookSelectionList.ItemsSource = null;
+            SelectRoomBookButton.Focus();
+        }
+    }
+
+    private bool CopyRoomBook(IReadOnlyCollection<string>? profileIds)
+    {
+        if (_saving || _exportRoomBook is null) return false;
         try
         {
-            Clipboard.SetText(_exportRoomBook());
-            ShowResult("已复制全部已保存房间资料（不含密码和任务设置）。" +
+            Clipboard.SetText(_exportRoomBook(profileIds));
+            var count = profileIds is null ? "全部已保存的" : $"所选的 {profileIds.Count} 个";
+            ShowResult($"已复制{count}房间资料（不含密码和任务设置）。" +
                 (HasUnsavedEditorChanges ? "当前编辑尚未保存，未包含在复制内容中。" : "可到另一台助手或网页的房间管理中粘贴。"));
+            return true;
         }
-        catch (Exception ex) { ShowResult("复制房间簿失败：" + ex.Message); }
+        catch (Exception ex)
+        {
+            ShowResult("复制房间簿失败：" + ex.Message);
+            return false;
+        }
     }
 
     private void PasteRoomBookClick(object sender, RoutedEventArgs e)

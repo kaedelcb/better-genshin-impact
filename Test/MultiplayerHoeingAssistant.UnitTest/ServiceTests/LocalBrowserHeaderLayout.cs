@@ -70,6 +70,11 @@ internal static class LocalBrowserHeaderLayout
             AssertRoomNicknameEditor(window, currentRoom, targetRoom);
             return 0;
         }
+        if (args is ["--room-book-selection"])
+        {
+            AssertRoomBookSelection(window, currentRoom, targetRoom);
+            return 0;
+        }
         // 本机网页入口已移到设置页，顶栏只保留设置与退出。
         if (window.FindName("HeaderLocalWebButton") != null) throw new InvalidOperationException("顶栏不应再出现本机网页按钮");
         var notifyRooms = typeof(MainViewModel).GetMethod("NotifyRoomProfiles", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -174,6 +179,55 @@ internal static class LocalBrowserHeaderLayout
     catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     finally { application.Shutdown(); }
     return 0;
+    }
+
+    private static void AssertRoomBookSelection(Window owner, AssistantRoomProfile current, AssistantRoomProfile target)
+    {
+        var third = new AssistantRoomProfile { Id = "third", Name = "第三个档案", RoomCode = "ROOM03", ServerUrl = target.ServerUrl };
+        List<string[]?> requests = [];
+        var dialog = new AssistantRoomProfilesWindow([current, target, third], current.Id, () => current.Id,
+            current.ServerUrl, "111111111", (_, _, _) => throw new InvalidOperationException("复制不应保存档案"), _ => { },
+            ids =>
+            {
+                requests.Add(ids?.ToArray());
+                throw new InvalidOperationException("测试到达导出入口");
+            }, null)
+        { Owner = owner, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        try
+        {
+            dialog.Show();
+            var editor = (TextBox)dialog.FindName("RoomNameBox");
+            var list = (ListBox)dialog.FindName("RoomBookSelectionList");
+            var count = (TextBlock)dialog.FindName("RoomBookSelectionCount");
+            var confirm = (Button)dialog.FindName("ConfirmRoomBookSelectionButton");
+            void Click(string name) => ((Button)dialog.FindName(name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            editor.Text = "未保存的编辑";
+            Click("SelectRoomBookButton");
+            if (list.Items.Count != 3 || list.SelectedItems.Count != 0 || confirm.IsEnabled || editor.IsVisible)
+                throw new InvalidOperationException("多选初始状态须显示全部已保存房间，且没有默认勾选");
+            list.SelectedItems.Add(current);
+            list.SelectedItems.Add(third);
+            dialog.UpdateLayout();
+            var selectedRow = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(current);
+            if (count.Text != "已选 2 个房间" || !confirm.IsEnabled || FindChild<System.Windows.Shapes.Path>(selectedRow)?.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("房间勾选状态、计数及复制按钮应同步");
+            Click("ConfirmRoomBookSelectionButton");
+            if (requests.Count != 1 || requests[0] is not { } selected || !selected.SequenceEqual(new[] { current.Id, third.Id }) || !list.IsVisible)
+                throw new InvalidOperationException("多选须仅传递勾选档案，导出失败后保留选择");
+            Click("CancelRoomBookSelectionButton");
+            if (requests.Count != 1 || !editor.IsVisible || editor.Text != "未保存的编辑")
+                throw new InvalidOperationException("取消选择须回到原编辑并保留草稿");
+            Click("SelectRoomBookButton");
+            if (list.SelectedItems.Count != 0 || confirm.IsEnabled)
+                throw new InvalidOperationException("重新打开多选须重新勾选");
+            Click("CancelRoomBookSelectionButton");
+            Click("CopyRoomBookButton");
+            if (requests.Count != 2 || requests[1] is not null)
+                throw new InvalidOperationException("复制全部须走不限制选择的导出入口");
+            Console.WriteLine("PASS: room book actions use independent multi-selection, reflect checked rows, and preserve the editor draft.");
+        }
+        finally { dialog.Close(); }
     }
 
     private static void AssertRoomNicknameEditor(Window owner, AssistantRoomProfile current, AssistantRoomProfile target)

@@ -29,11 +29,23 @@ internal static class RoomBookTransfer
     };
     private sealed record RoomBookDocument(string Kind, int Version, IReadOnlyList<RoomBookEntry> Rooms);
 
-    internal static string Export(AssistConfig config)
+    internal static string Export(AssistConfig config, IReadOnlyCollection<string>? profileIds = null)
     {
-        CheckCount(config.RoomProfiles.Count);
+        IReadOnlyList<AssistantRoomProfile> profiles = config.RoomProfiles;
+        if (profileIds is not null)
+        {
+            var selectedIds = profileIds.ToHashSet(StringComparer.Ordinal);
+            if (selectedIds.Count == 0) throw new InvalidDataException("请至少选择一个房间。");
+
+            var selected = profiles.Where(profile => profile is not null && selectedIds.Contains(profile.Id)).ToArray();
+            if (selected.Length != selectedIds.Count || !selectedIds.SetEquals(selected.Select(profile => profile.Id)))
+                throw new InvalidOperationException("所选房间档案已变化，请重新打开房间档案后选择。");
+            profiles = selected;
+        }
+
+        CheckCount(profiles.Count);
         var active = config.ActiveRoomProfile;
-        var entries = config.RoomProfiles.Select(profile =>
+        var entries = profiles.Select(profile =>
         {
             if (profile is null) throw new InvalidDataException("本机房间档案不完整，请先核对。");
             var isActive = ReferenceEquals(active, profile);

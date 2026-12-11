@@ -5,7 +5,7 @@
         WindowStartupLocation="CenterOwner" WindowStyle="None" ResizeMode="CanResize"
         ShowInTaskbar="False" Background="#191735" Foreground="#F4F2FA"
         FontFamily="pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei"
-        FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True">
+        FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True" PreviewKeyDown="RoomWindowPreviewKeyDown">
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0" ResizeBorderThickness="5" GlassFrameThickness="0"/>
     </WindowChrome.WindowChrome>
@@ -160,8 +160,10 @@
                                 Click="ManageRoomsClick" Margin="0,0,0,10"/>
                     </StackPanel>
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,6,0,10">
-                        <Button x:Name="CopyRoomBookButton" Content="复制房间簿" Click="CopyRoomBookClick" Style="{StaticResource RoomAction}" Margin="0,0,0,6"
+                        <Button x:Name="CopyRoomBookButton" Content="复制全部房间" Click="CopyRoomBookClick" Style="{StaticResource RoomAction}" Margin="0,0,0,6"
                                 ToolTip="复制全部已保存房间的资料，不含密码及任务设置。未保存的编辑不包含在内。"/>
+                        <Button x:Name="SelectRoomBookButton" Content="复制所选房间…" Click="SelectRoomBookClick" Style="{StaticResource RoomAction}" Margin="0,0,0,6"
+                                ToolTip="勾选一个或多个已保存房间，只复制勾选的房间资料。"/>
                         <Button x:Name="PasteRoomBookButton" Content="粘贴并合并房间簿" Click="PasteRoomBookClick" Style="{StaticResource RoomAction}"
                                 ToolTip="从剪贴板读取房间簿，仅添加未保存的房间，不修改原档案或登录房间。"/>
                     </StackPanel>
@@ -315,6 +317,56 @@
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
+                <Grid x:Name="RoomBookSelection" Grid.ColumnSpan="2" Margin="0,0,0,12" Visibility="Collapsed">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <StackPanel Margin="0,0,0,12">
+                        <TextBlock Text="选择要复制的房间" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
+                        <TextBlock Text="可勾选多个已保存的房间。复制内容不含密码和任务设置。"
+                                   Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <ListBox x:Name="RoomBookSelectionList" Grid.Row="1" SelectionMode="Multiple" Style="{StaticResource RoomList}"
+                             SelectionChanged="RoomBookSelectionChanged" AutomationProperties.Name="要复制的房间">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem" BasedOn="{StaticResource RoomProfileRow}">
+                                <Setter Property="AutomationProperties.Name">
+                                    <Setter.Value>
+                                        <MultiBinding StringFormat="{}{0}，{1}，{2}">
+                                            <Binding Path="Name"/><Binding Path="RoomCode"/><Binding Path="ServerUrl"/>
+                                        </MultiBinding>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <Border Width="16" Height="16" CornerRadius="3" BorderThickness="1" BorderBrush="{StaticResource GoldLine}"
+                                            VerticalAlignment="Center" Margin="0,0,10,0" IsHitTestVisible="False">
+                                        <Path Data="M 1,5 L 4,8 L 10,2" Stroke="{StaticResource GoldText}" StrokeThickness="2"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Path.Style>
+                                                <Style TargetType="Path">
+                                                    <Setter Property="Visibility" Value="Hidden"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Path.Style>
+                                        </Path>
+                                    </Border>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding RoomCode}" Foreground="{StaticResource GoldText}" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding ServerUrl}" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
                 <Grid x:Name="ManagedRooms" Grid.ColumnSpan="2" Margin="0,0,0,12" Visibility="Collapsed">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <DockPanel Margin="0,0,0,16">
@@ -400,6 +452,16 @@
                                 Click="SaveProfileClick" IsDefault="True"/>
                         <Button x:Name="CreateRoomButton" DockPanel.Dock="Right" Content="建房并保存" Style="{StaticResource RoomAction}"
                                 Click="CreateRoomClick" Margin="0,0,8,0"/>
+                    </DockPanel>
+                    <DockPanel x:Name="RoomBookSelectionActions" Grid.Row="1" LastChildFill="False" Visibility="Collapsed">
+                        <TextBlock x:Name="RoomBookSelectionCount" VerticalAlignment="Center" Foreground="{StaticResource RoomMuted}"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="CancelRoomBookSelectionButton" Content="取消" Style="{StaticResource RoomAction}"
+                                    Click="CancelRoomBookSelectionClick" Margin="0,0,8,0"/>
+                            <Button x:Name="ConfirmRoomBookSelectionButton" Content="复制所选房间"
+                                    Style="{StaticResource RoomMainAction}" Click="ConfirmRoomBookSelectionClick" IsEnabled="False"/>
+                        </StackPanel>
                     </DockPanel>
                     <DockPanel x:Name="ManagedRoomActions" Grid.Row="1" LastChildFill="False" Visibility="Collapsed">
                         <Button Content="复制房主管理编号" Style="{StaticResource RoomAction}" Click="CopyManagementIdClick"

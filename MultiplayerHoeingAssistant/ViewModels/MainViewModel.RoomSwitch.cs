@@ -829,7 +829,7 @@ public partial class MainViewModel
             config.ServerUrl, config.PlayerUid,
             (selected, draft, create) => SaveAssistantRoomProfileAsync(config, selected, draft, create),
             selected => RemoveAssistantRoomProfile(config, selected),
-            () => ExportAssistantRoomBook(config), text => MergeAssistantRoomBook(config, text),
+            profileIds => ExportAssistantRoomBook(config, profileIds), text => MergeAssistantRoomBook(config, text),
             config.StandaloneMode ? null : (server, ct) =>
             {
                 VerifyAssistantRoomProfileEditable(config);
@@ -864,7 +864,7 @@ public partial class MainViewModel
             .Take(RoomBookTransfer.MaxRoomBookEntries).ToArray();
     }
 
-    private string ExportAssistantRoomBook(AssistConfig config)
+    private string ExportAssistantRoomBook(AssistConfig config, IReadOnlyCollection<string>? profileIds)
     {
         if (!_roomProfileEditGate.Wait(0)) throw new RoomProfileEditRejectedException("另一个房间档案正在保存，请稍后重新读取");
         try
@@ -874,7 +874,7 @@ public partial class MainViewModel
                 throw new RoomProfileEditRejectedException(ConfigTransferBlockedMessage);
             using var transfer = operation;
             using var writing = _configManager!.AcquireWriteGate();
-            return RoomBookTransfer.Export(config);
+            return RoomBookTransfer.Export(config, profileIds);
         }
         finally { _roomProfileEditGate.Release(); }
     }
