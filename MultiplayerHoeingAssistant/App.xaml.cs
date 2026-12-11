@@ -36,9 +36,30 @@ public partial class App : Application
     private bool _startContinuousPlanFromArguments;
     private string? _continuousPlanFromArguments;
     internal static StartupLaunchIntent LaunchIntent { get; private set; }
+    private Mutex? _hostLauncherMutex;
+    private bool _hostLauncherMode;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        if (string.Equals(System.IO.Path.GetFileName(Environment.ProcessPath), HostLaunchAgent.Executable, StringComparison.OrdinalIgnoreCase))
+        {
+            _hostLauncherMode = true;
+            // An independent device instance; never initializes an assistant account or takes its mutex.
+            var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
+            _hostLauncherMutex = new Mutex(initiallyOwned: true, $@"Global\NexusBGI_HostLauncher_{sid}", out var first);
+            if (!first)
+            {
+                MessageBox.Show("小号启动器已在此 Windows 用户下运行。", "小号启动器");
+                Shutdown();
+                return;
+            }
+            ShutdownMode = ShutdownMode.OnMainWindowClose;
+            DpiAwarenessController.EnsureDpiAware();
+            MainWindow = new HostLauncherWindow();
+            MainWindow.Show();
+            return;
+        }
+
         // 跨用户启动短进程只处理一次性启动请求，不触碰该用户的助手单例、配置或自动启动流程。
         if (WindowsUserProgramLauncher.IsHelperInvocation(e.Args))
         {
@@ -365,6 +386,12 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        if (_hostLauncherMode)
+        {
+            _hostLauncherMutex?.Dispose();
+            base.OnExit(e);
+            return;
+        }
         CancelWindowShow();
         // A deliberate application exit must not be mistaken for a crash by the surviving BGI.
         try { _mainViewModel?.PreserveCoordinatedIntentOnAssistantExit(); }

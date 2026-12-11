@@ -184,6 +184,10 @@ public sealed partial class GatewayDispatcher
                 GetBool(env, "isOnlineReady"), GetString(env, "roomCode", env.RoomCode ?? ""));
         };
 
+        _commands["control.holderLaunch"] = (env, ctx) => Task.FromResult<object?>(
+            Get<Mistletoe.Shared.HolderLaunchRoomRequest>(env, "request") is { } launch
+                ? _ops.ManageHolderLaunch(ctx, launch) : new Mistletoe.Shared.HolderLaunchRoomReply(Accepted: false));
+
         _commands["control.artifactsPurchase.sync"] = (env, ctx) => Task.FromResult<object?>(
             Get<Mistletoe.Shared.PurchaseSyncRequest>(env, "request") is { } request
                 ? _ops.SyncArtifactsPurchase(ctx, request) : new Mistletoe.Shared.PurchaseSyncReply(false, null, null, [], []));

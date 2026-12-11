@@ -33,6 +33,8 @@ var controlRoomCap = int.TryParse(builder.Configuration["CONTROL_ROOM_MAX_PER_UI
     ? cap : ControlRoomAuth.DefaultMaxRoomsPerUid;
 builder.Services.AddSingleton(new ControlRoomAuth(string.IsNullOrWhiteSpace(controlRoomRoot)
     ? Path.Combine(resolvedRoomLogRoot, "control-rooms") : controlRoomRoot, controlRoomCap));
+builder.Services.AddSingleton(new HostLaunchBroker(Path.Combine(string.IsNullOrWhiteSpace(controlRoomRoot)
+    ? Path.Combine(resolvedRoomLogRoot, "control-rooms") : controlRoomRoot, "host-launch.json")));
 var roomLogArchive = new RoomLogArchive(resolvedRoomLogRoot);
 builder.Services.AddSingleton(new RoomHoeingHistory(Path.Combine(resolvedRoomLogRoot, "hoeing-history")));
 builder.Services.AddSingleton(new AdminControlRoomNotes(resolvedRoomLogRoot));
@@ -224,6 +226,18 @@ if (Directory.Exists(bgiUpdateRoot))
 // 保留 /hub 与 /gateway 两个传输入口；锄地均由 RoomOperations 核验精确新版及线路 pin。
 app.MapHub<CoordinatorHub>("/hub");
 app.MapHub<GatewayHub>("/gateway");
+app.MapPost("/api/host-launch/pair", (Mistletoe.Shared.HostLaunchPairRequest request, HostLaunchBroker broker)
+    => broker.Pair(request) is { } reply ? Results.Ok(reply) : Results.BadRequest());
+app.MapPost("/api/host-launch/{id}/poll", (string id, Mistletoe.Shared.HostLaunchPoll poll,
+    HttpRequest request, HostLaunchBroker broker, RoomOperations rooms) =>
+{
+    var authorization = request.Headers.Authorization.ToString();
+    if (!authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) return Results.Unauthorized();
+    var token = authorization[7..];
+    if (broker.AuthenticatedScope(id, token) is not { } scope || !rooms.RefreshHolderLaunch(scope))
+        return Results.Unauthorized();
+    return broker.Poll(id, token, poll) is { } reply ? Results.Ok(reply) : Results.Unauthorized();
+});
 app.MapAdminMonitor(playerTimeoutSeconds);
 app.MapAdminRoomManagement();
 app.MapRoutePackages();

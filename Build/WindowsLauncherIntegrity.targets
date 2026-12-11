@@ -24,7 +24,8 @@ public sealed class NormalizeWindowsLauncherIntegrity : Task
             var name = Path.GetFileName(path);
             if (!string.Equals(name, "BetterGI.exe", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "MultiplayerHoeingAssistant.exe", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "NexusBGI.Startup.exe", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(name, "NexusBGI.Startup.exe", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(name, "小号启动器.exe", StringComparison.OrdinalIgnoreCase))
             {
                 Log.LogError("拒绝修改非产品启动文件的完整性标签：{0}", path);
                 return false;

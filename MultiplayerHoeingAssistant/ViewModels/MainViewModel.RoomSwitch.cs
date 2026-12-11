@@ -848,6 +848,25 @@ public partial class MainViewModel
                 return AssistantRoomOwnership.ReadMemberRoomAsync(server, config.PlayerUid, code, password, config.BypassSystemProxy, ct);
             })
         { Owner = Application.Current.MainWindow, DataContext = this };
+        if (config.ActiveRoomProfile is { } profile && window.PurchaseSettingsPanel.Parent is System.Windows.Controls.Panel purchasePage)
+        {
+            var card = new HolderLaunchCard(profile.RoomCode, UnifiedRoomServer.Apply(config.ServerUrl),
+                (request, ct) => _signalRClient is { } authority && ReferenceEquals(config, _config)
+                    ? authority.ManageHolderLaunchAsync(request, ct)
+                    : Task.FromResult(new Mistletoe.Shared.HolderLaunchRoomReply(Message: "请先连接此团购房间。", Accepted: false)),
+                uid => Members.FirstOrDefault(m => m.PlayerUid == uid)?.PlayerName ?? uid);
+            void UpdateLaunchCardVisibility()
+            {
+                card.Visibility = window.ProfilesList.SelectedItem is AssistantRoomProfile selected
+                    && selected.Id == profile.Id && selected.IsPurchaseRoom
+                    && window.RoomTypeBox.SelectedValue as string != Mistletoe.Shared.ControlRoomType.Hoeing
+                    ? Visibility.Visible : Visibility.Collapsed;
+            }
+            window.ProfilesList.SelectionChanged += (_, e) => { if (e.Source == window.ProfilesList) UpdateLaunchCardVisibility(); };
+            window.RoomTypeBox.SelectionChanged += (_, _) => UpdateLaunchCardVisibility();
+            UpdateLaunchCardVisibility();
+            purchasePage.Children.Add(card);
+        }
         window.ShowDialog();
     }
 

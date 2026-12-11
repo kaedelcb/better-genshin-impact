@@ -70,6 +70,16 @@
   </ItemGroup>
 
   <!-- 缂栬瘧鍚庤嚜鍔ㄩ儴缃插埌 BGI 杈撳嚭鐩綍涓嬬殑 Tools\MultiplayerHoeingAssistant锛堝惈甯?x64 骞冲彴鐩綍鐨勭敤鎴疯繍琛岃矾寰勶級銆?       鍔╂墜杩涚▼杩愯涓細閿佷綇閮ㄧ讲鐩爣锛屾鏃跺彲鐢?-p:DeployToBgiTools=false 璺宠繃閮ㄧ讲浠呭畬鎴愮紪璇戦獙璇併€?-->
+  <!-- Both executable names use the same WPF runtime files; the launcher enters before assistant initialization. -->
+  <Target Name="CopyHostLauncherAppHost" AfterTargets="CopyFilesToOutputDirectory" BeforeTargets="DeployAssistantToBgiTools"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(UseAppHost)' != 'false'">
+    <Copy SourceFiles="$(TargetDir)$(AssemblyName).exe" DestinationFiles="$(TargetDir)小号启动器.exe" SkipUnchangedFiles="true" />
+    <NormalizeWindowsLauncherIntegrity Files="$(TargetDir)小号启动器.exe" Condition="'$(OS)' == 'Windows_NT'" />
+  </Target>
+  <Target Name="CopyPublishedHostLauncher" AfterTargets="Publish" Condition="'$(UseAppHost)' != 'false'">
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName).exe" DestinationFiles="$(PublishDir)小号启动器.exe" SkipUnchangedFiles="true" />
+    <NormalizeWindowsLauncherIntegrity Files="$(PublishDir)小号启动器.exe" Condition="'$(OS)' == 'Windows_NT'" />
+  </Target>
   <Target Name="DeployAssistantToBgiTools" AfterTargets="Build" Condition="'$(DeployToBgiTools)' != 'false'">
     <Message Text="DeployAssistantToBgiTools: 閮ㄧ讲鍔╂墜鍒?BGI Tools 鐩綍" Importance="high" />
     <ItemGroup>
@@ -103,6 +113,7 @@
     <Compile Include="..\BgiCoordinatorServer\Services\OpenSourceInfo.cs" Link="Services\Shared\OpenSourceInfo.cs" />
     <Compile Include="..\BgiCoordinatorServer\Models\DesktopControlContracts.cs" Link="Models\DesktopControlContracts.cs" />
     <Compile Include="..\BgiCoordinatorServer\Models\ArtifactsGroupPurchaseWire.cs" Link="Models\ArtifactsGroupPurchaseWire.cs" />
+    <Compile Include="..\BgiCoordinatorServer\Models\HostLaunchContracts.cs" Link="Models\HostLaunchContracts.cs" />
     <Compile Include="..\Mistletoe.Shared\ContinuousCliCommandRelay.cs" Link="Services\Shared\ContinuousCliCommandRelay.cs" />
     <Compile Include="..\Mistletoe.Shared\CoordinatedStopSignal.cs" Link="Services\Shared\CoordinatedStopSignal.cs" />
     <Compile Include="..\Mistletoe.Shared\AssistantRoomPickerPipe.cs" Link="Services\Shared\AssistantRoomPickerPipe.cs" />

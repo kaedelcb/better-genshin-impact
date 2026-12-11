@@ -42,8 +42,10 @@ public sealed partial class RoomOperations
         TimeProvider? worldPlanTimeProvider = null,
         TimeProvider? screenshotTimeProvider = null,
         RoutePackagePolicy? routePackagePolicy = null,
-        ControlRoomAuth? controlRoomAuth = null)
+        ControlRoomAuth? controlRoomAuth = null,
+        HostLaunchBroker? hostLaunch = null)
     {
+        _hostLaunch = hostLaunch;
         _controlRoomAuth = controlRoomAuth ?? new();
         _routePackagePolicy = routePackagePolicy;
         _roomManager = roomManager;

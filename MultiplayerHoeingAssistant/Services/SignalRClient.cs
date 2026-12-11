@@ -267,6 +267,7 @@ public class SignalRClient : IAsyncDisposable
         _logSubscribeUnsupported = false; // 同上：日志订阅能力标记
         _logFileUnsupported = false;    // 同上：远程日志下载能力标记
         _commandResultUnsupported = false; // 同上：远端任务回执能力标记
+        _holderLaunchUnsupported = false;
 
         await EstablishAsync(serverUrl, roomCode, password, playerUid, playerName, teamUids, isRemote,
             bypassSystemProxy, cancellationToken, useUnifiedRoomServer);
@@ -956,6 +957,27 @@ public class SignalRClient : IAsyncDisposable
             // 旧服务端上的普通锄地仍然照常；团购会由其原报名前置返回待重试。
             _artifactsPurchaseUnsupported = true;
             return null;
+        }
+    }
+
+    private bool _holderLaunchUnsupported;
+
+    internal async Task<Mistletoe.Shared.HolderLaunchRoomReply> ManageHolderLaunchAsync(Mistletoe.Shared.HolderLaunchRoomRequest request,
+        CancellationToken ct)
+    {
+        if (_holderLaunchUnsupported) return new(Message: "当前服务器不支持小号启动；可继续手动打开小号助手。", Accepted: false);
+        if (_gateway is not { IsConnected: true } gateway || !IsControlRoomReady || request.RoomCode != _roomCode)
+            return new(Message: "请先连接此团购房间。", Accepted: false);
+        try
+        {
+            var reply = await gateway.InvokeCommandAsync("control.holderLaunch", new { request }, ct: ct);
+            return reply.DeserializePayload<Mistletoe.Shared.HolderLaunchRoomReply>()
+                ?? new(Message: "服务器未确认小号启动请求。", Accepted: false);
+        }
+        catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
+        {
+            _holderLaunchUnsupported = true;
+            return new(Message: "当前服务器不支持小号启动；可继续手动打开小号助手。", Accepted: false);
         }
     }
 

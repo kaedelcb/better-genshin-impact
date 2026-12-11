@@ -1,0 +1,274 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Mistletoe.Shared;
+
+namespace BgiCoordinatorServer.Services;
+
+/// <summary>Executes no commands itself. Callers own their authorization and business completion rules.</summary>
+public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
+{
+    private readonly object _gate = new();
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    // Only the purchase adapter below selects this policy. Device transport accepts optional pacing.
+    private const string PurchaseCaller = "purchase-holder";
+    private static readonly HostLaunchPolicy HolderPacing = new(PurchaseCaller, 60);
+    private static readonly TimeSpan DeliveryWindow = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan QueueLifetime = TimeSpan.FromMinutes(10);
+    private static string Secret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+    private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private static bool IsKey(string? value) => Guid.TryParseExact(value, "N", out _);
+    private readonly Dictionary<string, (string Scope, DateTimeOffset Expires)> _codes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DeviceRuntime> _runtime = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Scope, string Caller, string Target), Work> _work = [];
+    internal sealed record Target(string Key, string DeviceId, string ActionId);
+    private Registry? _registry;
+
+    private sealed record Device(string Id, string Scope, string Name, string TokenHash);
+    private sealed record Registry(Dictionary<string, Device> Devices, Dictionary<string, HolderLaunchSettings> Rooms);
+    private sealed class DeviceRuntime
+    {
+        public DateTimeOffset Seen;
+        public Dictionary<string, DateTimeOffset> NextStarts { get; } = new(StringComparer.Ordinal);
+        public IReadOnlyList<HostLaunchActionInfo> Actions = [];
+    }
+    private sealed class Work(Target target, bool manual, DateTimeOffset now)
+    {
+        public Target Target { get; } = target;
+        public string Id { get; set; } = Guid.NewGuid().ToString("N");
+        public bool Manual { get; set; } = manual;
+        public HostLaunchPolicy? Pacing { get; set; }
+        public DateTimeOffset Enqueued { get; } = now;
+        public DateTimeOffset Changed { get; set; } = now;
+        public DateTimeOffset ReservedUntil { get; set; }
+        public int Attempts { get; set; }
+        public bool RetryAllowed { get; set; } = true;
+        public string Status { get; set; } = "queued";
+    }
+
+    private Registry Load() => _registry ??= File.Exists(path)
+        ? JsonSerializer.Deserialize<Registry>(File.ReadAllText(path)) ?? throw new IOException("启动器配置为空")
+        : new Registry(new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+
+    private void Save(Registry next)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temp = path + ".writing";
+        File.WriteAllText(temp, JsonSerializer.Serialize(next));
+        File.Move(temp, path, overwrite: true);
+        _registry = next;
+    }
+
+    private DeviceRuntime DeviceState(string id)
+    {
+        if (!_runtime.TryGetValue(id, out var state)) _runtime[id] = state = new();
+        return state;
+    }
+
+    internal bool IsConfigured(string scope)
+    {
+        lock (_gate) return Load().Rooms.ContainsKey(scope);
+    }
+
+    internal string MakePairCode(string scope)
+    {
+        lock (_gate)
+        {
+            var now = _clock.GetUtcNow();
+            foreach (var key in _codes.Where(p => p.Value.Expires <= now || p.Value.Scope == scope).Select(p => p.Key).ToArray())
+                _codes.Remove(key);
+            var code = Secret();
+            _codes.Add(code, (scope, now.AddMinutes(10)));
+            return code;
+        }
+    }
+
+    public HostLaunchPairReply? Pair(HostLaunchPairRequest request)
+    {
+        if (request.Code is not { Length: 32 } || request.Name?.Trim() is not { Length: >= 1 and <= 64 } name) return null;
+        lock (_gate)
+        {
+            if (!_codes.TryGetValue(request.Code, out var pair) || pair.Expires <= _clock.GetUtcNow()) return null;
+            var current = Load();
+            if (current.Devices.Values.Count(d => d.Scope == pair.Scope) >= 20) return null;
+            var id = Guid.NewGuid().ToString("N");
+            var token = Secret() + Secret();
+            var devices = new Dictionary<string, Device>(current.Devices, StringComparer.Ordinal)
+                { [id] = new(id, pair.Scope, name, Hash(token)) };
+            Save(current with { Devices = devices });
+            _codes.Remove(request.Code);
+            return new(id, token);
+        }
+    }
+
+    internal HolderLaunchSettings ReadSettings(string scope)
+    {
+        lock (_gate) return Load().Rooms.GetValueOrDefault(scope) ?? new(false, []);
+    }
+
+    internal bool SetSettings(string scope, HolderLaunchSettings settings, IReadOnlyCollection<string> holderUids)
+    {
+        if (settings.Bindings is not { Count: <= 3 } bindings) return false;
+        lock (_gate)
+        {
+            var current = Load();
+            if (bindings.Any(b => b is null || !holderUids.Contains(b.Uid) || !IsKey(b.DeviceId) || !IsKey(b.ActionId)
+                    || current.Devices.GetValueOrDefault(b.DeviceId)?.Scope != scope)
+                || bindings.Select(b => b.Uid).Distinct().Count() != bindings.Count
+                || bindings.Select(b => (b.DeviceId, b.ActionId)).Distinct().Count() != bindings.Count) return false;
+            var rooms = new Dictionary<string, HolderLaunchSettings>(current.Rooms, StringComparer.Ordinal) { [scope] = settings };
+            Save(current with { Rooms = rooms });
+            return true;
+        }
+    }
+
+    internal void Observe(string scope, IReadOnlyCollection<string> holders, IReadOnlySet<string> online, bool hasMain, bool seedAutomatic)
+    {
+        lock (_gate)
+        {
+            var settings = ReadSettings(scope);
+            foreach (var (key, work) in _work.Where(k => k.Key.Scope == scope && k.Key.Caller == PurchaseCaller).ToArray())
+            {
+                Refresh(work, _clock.GetUtcNow());
+                var targetStillNeeded = !online.Contains(key.Target) && holders.Contains(key.Target);
+                var eligible = targetStillNeeded && settings.Bindings.Any(b => ToTarget(b) == work.Target)
+                    && (work.Manual || settings.Automatic && hasMain);
+                if (work.Status == "dispatching")
+                {
+                    // Keep the lease for the receipt, but changing demand must not allow an automatic replay.
+                    work.RetryAllowed &= eligible;
+                    continue;
+                }
+                if (!targetStillNeeded || work.Status == "queued" && !eligible) _work.Remove(key);
+            }
+            if (seedAutomatic && hasMain && settings.Automatic)
+                Enqueue(scope, PurchaseCaller, settings.Bindings.Where(b => holders.Contains(b.Uid) && !online.Contains(b.Uid))
+                    .Select(ToTarget), manual: false, HolderPacing);
+        }
+    }
+
+    private static Target ToTarget(HolderLaunchBinding binding) => new(binding.Uid, binding.DeviceId, binding.ActionId);
+
+    // Caller names keep business keys separate; callers must authorize the scope before invoking this API.
+    internal void Enqueue(string scope, string caller, IEnumerable<Target> targets, bool manual, HostLaunchPolicy? pacing = null)
+    {
+        lock (_gate)
+        {
+            var now = _clock.GetUtcNow();
+            foreach (var target in targets)
+            {
+                if (!IsKey(target.DeviceId) || !IsKey(target.ActionId)
+                    || Load().Devices.GetValueOrDefault(target.DeviceId)?.Scope != scope) continue;
+                var key = (scope, caller, target.Key);
+                if (_work.TryGetValue(key, out var existing))
+                {
+                    Refresh(existing, now);
+                    if (existing.Status == "dispatching" || existing.Status == "queued" && existing.Target == target)
+                    {
+                        if (manual) existing.Manual = true;
+                        if (existing.Status == "queued" && pacing?.Bypass == true) existing.Pacing = pacing;
+                        continue;
+                    }
+                    if (!manual && existing.Target == target && existing.Status is "started" or "unknown"
+                        && now - existing.Changed < TimeSpan.FromMinutes(3)) continue;
+                }
+                _work[key] = new(target, manual, now) { Pacing = pacing };
+            }
+        }
+    }
+
+    internal void StartHolders(string scope, IReadOnlyCollection<string> holders, IReadOnlySet<string> online, string? uid)
+    {
+        lock (_gate)
+            Enqueue(scope, PurchaseCaller, ReadSettings(scope).Bindings.Where(b => holders.Contains(b.Uid)
+                && !online.Contains(b.Uid) && (uid is null || uid == b.Uid)).Select(ToTarget), manual: true,
+                uid is null ? HolderPacing : HolderPacing with { Bypass = true });
+    }
+
+    private static void Refresh(Work work, DateTimeOffset now)
+    {
+        if (work.Status == "dispatching" && now - work.Changed >= DeliveryWindow) work.Status = "unknown";
+        if (work.Status == "queued" && now - work.Enqueued >= QueueLifetime) work.Status = "expired";
+    }
+
+    internal HolderLaunchRoomReply View(string scope, IReadOnlyCollection<string> holders, IReadOnlySet<string> online)
+    {
+        lock (_gate)
+        {
+            var now = _clock.GetUtcNow();
+            var settings = ReadSettings(scope);
+            var devices = Load().Devices.Values.Where(d => d.Scope == scope).Select(d =>
+            {
+                var state = DeviceState(d.Id);
+                return new HolderLaunchDevice(d.Id, d.Name, now - state.Seen < TimeSpan.FromSeconds(15), state.Actions);
+            }).ToArray();
+            foreach (var (_, work) in _work.Where(w => w.Key.Scope == scope && w.Key.Caller == PurchaseCaller)) Refresh(work, now);
+            var rows = holders.Select(uid =>
+            {
+                var binding = settings.Bindings.FirstOrDefault(b => b.Uid == uid);
+                var work = _work.GetValueOrDefault((scope, PurchaseCaller, uid));
+                if (online.Contains(uid)) return new HolderLaunchRow(uid, "online");
+                if (binding is null) return new HolderLaunchRow(uid, "unbound");
+                if (work is not null && work.Target == ToTarget(binding) && work.Status != "queued")
+                    return new(uid, work.Status == "started" && now - work.Changed >= TimeSpan.FromMinutes(3) ? "notOnline" : work.Status);
+                if (!devices.Any(d => d.Id == binding.DeviceId && d.Online)) return new(uid, "deviceOffline");
+                if (work is null || work.Target != ToTarget(binding)) return new(uid, "offline");
+                var wait = work.Pacing is { Bypass: false } pacing
+                    ? DeviceState(binding.DeviceId).NextStarts.GetValueOrDefault(pacing.Group) : default;
+                return new(uid, "queued", wait > now ? wait : null);
+            }).ToArray();
+            return new(settings, devices, rows);
+        }
+    }
+
+    private Device? Authenticate(string id, string token) => IsKey(id) && token is { Length: 64 }
+        && Load().Devices.TryGetValue(id, out var device) && CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(device.TokenHash), Encoding.ASCII.GetBytes(Hash(token))) ? device : null;
+
+    internal string? AuthenticatedScope(string id, string token)
+    {
+        lock (_gate) return Authenticate(id, token)?.Scope;
+    }
+
+    public HostLaunchNext? Poll(string id, string token, HostLaunchPoll poll)
+    {
+        if (!IsKey(id) || token is not { Length: 64 } || poll.Actions is not { Count: <= 40 }) return null;
+        lock (_gate)
+        {
+            if (Authenticate(id, token) is not { } device) return null;
+            var now = _clock.GetUtcNow();
+            var state = DeviceState(id);
+            state.Seen = now;
+            state.Actions = poll.Actions.Where(a => a is not null && IsKey(a.Id) && a.Name is { Length: >= 1 and <= 64 })
+                .DistinctBy(a => a.Id).ToArray();
+            var jobs = _work.Where(w => w.Key.Scope == device.Scope && w.Value.Target.DeviceId == id).Select(w => w.Value).ToArray();
+            foreach (var work in jobs) Refresh(work, now);
+            if (poll.Receipt is { } receipt && jobs.FirstOrDefault(w => w.Id == receipt.RequestId && w.Status is "dispatching" or "unknown") is { } handled)
+            {
+                handled.Changed = now;
+                handled.Status = receipt.Started ? "started"
+                    : receipt.Retryable && handled.RetryAllowed && handled.Attempts < 2 ? "queued" : "failed";
+                if (handled.Status == "queued") handled.Id = Guid.NewGuid().ToString("N");
+                if (receipt.Started && handled.Pacing is { } used) state.NextStarts[used.Group] = now.AddSeconds(used.IntervalSeconds);
+                else if (!receipt.Started && handled.Pacing is { Bypass: false } failed
+                    && state.NextStarts.GetValueOrDefault(failed.Group) == handled.ReservedUntil)
+                    state.NextStarts.Remove(failed.Group); // No actual launch, so unrelated targets need not wait.
+            }
+            if (!poll.CanStart || jobs.Any(w => w.Status == "dispatching")) return new(null);
+            foreach (var job in jobs.Where(w => w.Status == "queued").OrderByDescending(w => w.Pacing?.Bypass == true)
+                .ThenByDescending(w => w.Manual).ThenBy(w => w.Attempts).ThenBy(w => w.Enqueued))
+            {
+                if (job.Pacing is { Bypass: false } pacing && (state.NextStarts.GetValueOrDefault(pacing.Group) > now
+                    || poll.CoolingGroups?.Contains(pacing.Group) == true)) continue;
+                job.Changed = now;
+                if (!state.Actions.Any(a => a.Id == job.Target.ActionId)) { job.Status = "missingAction"; continue; }
+                job.Status = "dispatching";
+                job.Attempts++;
+                if (job.Pacing is { Bypass: false } reserved)
+                    state.NextStarts[reserved.Group] = job.ReservedUntil = now.AddSeconds(reserved.IntervalSeconds) + DeliveryWindow;
+                return new(new(job.Id, job.Target.ActionId, job.Pacing));
+            }
+            return new(null);
+        }
+    }
+}

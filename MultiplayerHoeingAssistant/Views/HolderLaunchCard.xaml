@@ -1,0 +1,103 @@
+<UserControl x:Class="MultiplayerHoeingAssistant.Views.HolderLaunchCard"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             AutomationProperties.Name="占位小号启动" Margin="0,8,0,0">
+    <Border Background="{DynamicResource RoomSurface}" BorderBrush="{DynamicResource RoomEdge}"
+            BorderThickness="1" CornerRadius="8" Padding="10">
+        <StackPanel>
+            <DockPanel Margin="0,0,0,8">
+                <Button DockPanel.Dock="Right" Content="使用帮助" Style="{DynamicResource RoomAction}"
+                        Click="HelpClick" Margin="8,0,0,0"/>
+                <TextBlock Text="占位小号启动" Style="{DynamicResource RoomSectionHeading}"
+                           Foreground="{DynamicResource GoldText}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </DockPanel>
+
+            <CheckBox x:Name="AutomaticLaunch" IsEnabled="False" Click="AutomaticClick" MinHeight="28"
+                      Foreground="{DynamicResource RoomInk}" FocusVisualStyle="{DynamicResource RoomFocusVisual}"
+                      AutomationProperties.Name="主号上线时自动启动已绑定的离线小号" Margin="0,0,0,8">
+                <TextBlock Text="主号上线时自动启动已绑定的离线小号" TextWrapping="Wrap"/>
+            </CheckBox>
+            <TextBlock Text="自动启动和「启动全部」同机间隔 1 分钟；单独点某个小号可跳过。"
+                       Style="{DynamicResource RoomHelperText}" Margin="0,0,0,8"/>
+
+            <WrapPanel>
+                <Button x:Name="PairButton" Content="生成配对码" Style="{DynamicResource RoomAction}"
+                        Click="PairClick" IsEnabled="False" Margin="0,0,8,8"/>
+                <Button x:Name="CopyServerButton" Content="复制服务器地址" Style="{DynamicResource RoomAction}"
+                        Click="CopyServerClick" Margin="0,0,8,8"/>
+                <Button x:Name="CopyPairButton" Content="复制配对码" Style="{DynamicResource RoomAction}"
+                        Click="CopyPairClick" Visibility="Collapsed" Margin="0,0,0,8"/>
+            </WrapPanel>
+            <TextBox x:Name="PairCodeBox" IsReadOnly="True" Visibility="Collapsed" FontFamily="Consolas"
+                     AutomationProperties.Name="配对码" Margin="0,0,0,8"/>
+            <TextBlock x:Name="PairStatus" Style="{DynamicResource RoomHelperText}"
+                       AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" Margin="0,0,0,8"/>
+            <TextBlock x:Name="ReadStatus" Style="{DynamicResource RoomHelperText}"
+                       AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" Margin="0,0,0,8"/>
+
+            <ItemsControl x:Name="HolderRows" IsEnabled="False" KeyboardNavigation.TabNavigation="Continue">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border BorderBrush="{DynamicResource RoomEdge}" BorderThickness="0,1,0,0" Padding="0,8">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <Button DockPanel.Dock="Right" Content="启动" Style="{DynamicResource RoomAction}"
+                                            Click="StartHolderClick" IsEnabled="{Binding CanStart}" VerticalAlignment="Center"
+                                            AutomationProperties.Name="{Binding Title, StringFormat={}启动 {0}}" Margin="8,0,0,0"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Title}" Foreground="{DynamicResource RoomInk}"
+                                                   FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding StatusText}" Style="{DynamicResource RoomHelperText}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <Label Content="宿主设备" Target="{Binding ElementName=DeviceBox}"
+                                               Style="{DynamicResource RoomFormLabel}"/>
+                                        <ComboBox x:Name="DeviceBox" Style="{DynamicResource GoldComboBox}"
+                                                  ItemContainerStyle="{DynamicResource GoldComboItem}"
+                                                  FocusVisualStyle="{DynamicResource RoomFocusVisual}" Height="33"
+                                                  ItemsSource="{Binding DeviceChoices}"
+                                                  SelectedItem="{Binding SelectedDevice, Mode=TwoWay}"
+                                                  AutomationProperties.Name="{Binding Title, StringFormat={}{0} 的宿主设备}"
+                                                  ToolTip="{Binding SelectedDevice.Label}"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <Label Content="启动动作" Target="{Binding ElementName=ActionBox}"
+                                               Style="{DynamicResource RoomFormLabel}"/>
+                                        <ComboBox x:Name="ActionBox" Style="{DynamicResource GoldComboBox}"
+                                                  ItemContainerStyle="{DynamicResource GoldComboItem}"
+                                                  FocusVisualStyle="{DynamicResource RoomFocusVisual}" Height="33"
+                                                  ItemsSource="{Binding ActionChoices}"
+                                                  SelectedItem="{Binding SelectedAction, Mode=TwoWay}"
+                                                  IsEnabled="{Binding HasDevice}"
+                                                  AutomationProperties.Name="{Binding Title, StringFormat={}{0} 的启动动作}"
+                                                  ToolTip="{Binding SelectedAction.Label}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <TextBlock x:Name="DirtyStatus" Text="启动设置有未保存的更改。" Style="{DynamicResource RoomHelperText}"
+                       Foreground="{DynamicResource GoldText}" Visibility="Collapsed" Margin="0,0,0,8"/>
+            <WrapPanel>
+                <Button x:Name="RefreshButton" Content="刷新" Style="{DynamicResource RoomAction}"
+                        Click="RefreshClick" Margin="0,0,8,0"/>
+                <Button x:Name="StartAllButton" Content="启动全部" Style="{DynamicResource RoomAction}"
+                        Click="StartAllClick" IsEnabled="False" Margin="0,0,8,0"/>
+                <Button x:Name="SaveButton" Content="保存启动设置" Style="{DynamicResource RoomMainAction}"
+                        Click="SaveClick" IsEnabled="False"/>
+            </WrapPanel>
+            <TextBlock x:Name="ActionStatus" Style="{DynamicResource RoomHelperText}"
+                       AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" Margin="0,8,0,0"/>
+        </StackPanel>
+    </Border>
+</UserControl>
