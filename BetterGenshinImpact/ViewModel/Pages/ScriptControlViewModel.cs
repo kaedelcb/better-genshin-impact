@@ -44,6 +44,7 @@ using System.Windows.Threading;
 using Wpf.Ui;
 using Wpf.Ui.Controls;
 using Wpf.Ui.Violeta.Controls;
+using Border = System.Windows.Controls.Border;
 using Button = Wpf.Ui.Controls.Button;
 using MessageBoxButton = System.Windows.MessageBoxButton;
 using MessageBoxResult = Wpf.Ui.Controls.MessageBoxResult;
@@ -1927,28 +1928,34 @@ public partial class ScriptControlViewModel : ViewModel
             return;
         }
 
+        var isArtifactsPurchase = item.Name == AutoArtifactsGroupPurchasingTask.TaskName;
         var stackPanel = new StackPanel { Margin = new Thickness(10) };
-        if (item.Name == AutoArtifactsGroupPurchasingTask.TaskName)
+        StackPanel? extraRoutes = null;
+        if (isArtifactsPurchase)
         {
-            stackPanel.Children.Add(new TextBlock
+            stackPanel.MaxWidth = 400;
+            var hint = new TextBlock
             {
                 Text = I18nService.Instance.Translate("以下设置仅在担任 1P 主号时生效。占位小号无需设置，保持默认即可。"),
                 TextWrapping = TextWrapping.Wrap,
-                MaxWidth = 240,
-                HorizontalAlignment = HorizontalAlignment.Left
-            });
+                FontSize = 13
+            };
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+            stackPanel.Children.Add(CreatePurchaseCard(hint, new Thickness(0, 0, 0, 8)));
         }
 
         var controls = new Dictionary<string, FrameworkElement>();
         foreach (var setting in settingItems)
         {
+            var inlineCheckbox = isArtifactsPurchase && setting.Type == "bool";
             var label = new TextBlock
             {
                 Text = setting.Label,
-                Margin = new Thickness(0, 8, 0, 2),
-                FontSize = 14
+                Margin = isArtifactsPurchase ? new Thickness(0, 8, 0, 4) : new Thickness(0, 8, 0, 2),
+                FontSize = 14,
+                TextWrapping = isArtifactsPurchase ? TextWrapping.Wrap : TextWrapping.NoWrap
             };
-            stackPanel.Children.Add(label);
+            if (!inlineCheckbox) stackPanel.Children.Add(label);
 
             // 获取当前值：优先用覆盖值，否则用默认值
             object? currentValue = item.SoloTaskSettingsObject.TryGetValue(setting.Name, out var ov)
@@ -1973,7 +1980,24 @@ public partial class ScriptControlViewModel : ViewModel
                     IsChecked = currentValue is true or "True" or "true",
                     Margin = new Thickness(0, 0, 0, 4)
                 };
-                stackPanel.Children.Add(check);
+                if (inlineCheckbox)
+                {
+                    if (extraRoutes is null)
+                    {
+                        extraRoutes = new StackPanel();
+                        stackPanel.Children.Add(CreatePurchaseCard(extraRoutes, new Thickness(0, 12, 0, 0)));
+                    }
+                    label.Margin = new Thickness(0);
+                    check.Content = label;
+                    check.MinHeight = 36;
+                    check.Margin = new Thickness(0);
+                    System.Windows.Automation.AutomationProperties.SetName(check, setting.Label);
+                    extraRoutes.Children.Add(check);
+                }
+                else
+                {
+                    stackPanel.Children.Add(check);
+                }
                 controls[setting.Name] = check;
             }
             else if (setting.Type == "number")
@@ -2013,6 +2037,9 @@ public partial class ScriptControlViewModel : ViewModel
                 stackPanel.Children.Add(textBox);
                 controls[setting.Name] = textBox;
             }
+
+            if (isArtifactsPurchase && !inlineCheckbox)
+                System.Windows.Automation.AutomationProperties.SetLabeledBy(controls[setting.Name], label);
         }
 
         var dialog = new Wpf.Ui.Controls.MessageBox
@@ -2060,6 +2087,21 @@ public partial class ScriptControlViewModel : ViewModel
                 });
             }
         });
+
+        static Border CreatePurchaseCard(UIElement content, Thickness margin)
+        {
+            var card = new Border
+            {
+                Child = content,
+                Margin = margin,
+                Padding = new Thickness(12, 8, 12, 8),
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1)
+            };
+            card.SetResourceReference(Border.BackgroundProperty, "ControlFillColorDefaultBrush");
+            card.SetResourceReference(Border.BorderBrushProperty, "ControlStrokeColorDefaultBrush");
+            return card;
+        }
     }
 
     private async Task ShowAssistantRoomSettingsDialogAsync(ScriptGroupProject item)

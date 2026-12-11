@@ -88,6 +88,8 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         AssertBefore(timeline, "IndependentCleanup", "route:踏鞴砂/后执行/001.json:True:False");
         AssertBefore(timeline, "leave", "route:额外/前执行/001.json:True:False");
         AssertBefore(timeline, "route:额外/前执行/001.json:True:False", "route:额外/至冬/001.json:True:False");
+        AssertBefore(timeline, "rewards:1", "route:枫丹高塔/前执行/001.json:True:False");
+        AssertBefore(timeline, "route:额外/至冬/001.json:True:False", "rewards:2");
         Assert.All(channel.Snapshot.Members, member => Assert.False(member.Released)); // 助手另核执行槽，不是主号后执行屏障
         Assert.DoesNotContain(timeline, entry => entry.Contains("route:茶叶/", StringComparison.Ordinal)
             || entry.Contains("route:清籁丸/", StringComparison.Ordinal) || entry.Contains("route:风息花/", StringComparison.Ordinal));
@@ -196,15 +198,17 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         var routes = CreateRoutes();
         var timeline = new List<string>();
         var channel = new Channel(new(true, Positioned()), timeline);
-        var game = new Game(routes, timeline, 2) { Positions = new([false, true]) };
-        channel.OnReport = report =>
+        var game = new Game(routes, timeline, 2)
         {
-            if (report.Phase == Phase.Positioned) channel.RequestRelease("x");
+            Positions = new([false, true]),
+            OnHandbookOpened = () => channel.RequestRelease("x")
         };
-        var result = await Runner(Context("x"), routes, channel, game).RunAsync(CancellationToken.None);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(timeout.Token);
         Assert.Equal(Phase.Completed, result.Phase);
         AssertBefore(timeline, "route:度假村/占位/001.json:False:False", "Positioned");
-        AssertBefore(timeline, "Positioned", "leave");
+        AssertBefore(timeline, "Positioned", "handbook");
+        AssertBefore(timeline, "handbook", "leave");
         AssertBefore(timeline, "leave", "Released");
         Assert.DoesNotContain(timeline, entry => entry.StartsWith("avatar:", StringComparison.Ordinal));
         Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:", StringComparison.Ordinal) && entry.EndsWith(":True:False"));
@@ -271,6 +275,7 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         channel.OnReport = report => { if (report.Phase == Phase.Positioned) stop.Cancel(); };
         var game = new Game(routes, timeline, 2);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Runner(Context("x"), routes, channel, game).RunAsync(stop.Token));
+        Assert.DoesNotContain("handbook", timeline);
         Assert.DoesNotContain("leave", timeline);
         Assert.Equal(0, game.JoinCalls);
     }
@@ -376,6 +381,8 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
     private sealed class Game(ArtifactsGroupPurchasingRoutes routes, List<string> timeline, int observedSeat) : IArtifactsGroupPurchasingGame
     {
         private int _seat = observedSeat;
+        private int _rewardReads;
+        public Action? OnHandbookOpened { get; init; }
         public int JoinCalls { get; private set; }
         public int AcceptCalls { get; private set; }
         public Queue<bool?> Positions { get; init; } = new();
@@ -400,6 +407,18 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         public Task<bool?> VerifyHostAsync(CancellationToken ct) => Task.FromResult<bool?>(true);
         public Task<bool?> IsAtAsync(ArtifactsGroupPurchasingPoint point, CancellationToken ct)
             => Task.FromResult(Positions.TryDequeue(out var result) ? result : true);
+        public Task<bool> OpenHandbookForRestAsync(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            timeline.Add("handbook");
+            OnHandbookOpened?.Invoke();
+            return Task.FromResult(true);
+        }
+        public Task<ArtifactsGroupPurchasingRewards> ReadRewardsAsync(CancellationToken ct)
+        {
+            timeline.Add($"rewards:{++_rewardReads}");
+            return Task.FromResult(new ArtifactsGroupPurchasingRewards(100L * _rewardReads, null));
+        }
         public Task<ArtifactsGroupPurchasingRouteResult> RunRouteAsync(string path, bool collect, bool verifyHandoff, CancellationToken ct)
         {
             timeline.Add($"route:{routes.RouteId(path)}:{collect}:{verifyHandoff}");

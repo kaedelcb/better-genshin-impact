@@ -1,6 +1,8 @@
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Recognition;
+using BetterGenshinImpact.Core.Simulator;
+using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Config;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
@@ -38,6 +40,8 @@ internal interface IArtifactsGroupPurchasingGame
     Task<bool> JoinAsync(CancellationToken ct);
     Task<bool?> VerifyHostAsync(CancellationToken ct);
     Task<bool?> IsAtAsync(ArtifactsGroupPurchasingPoint point, CancellationToken ct);
+    Task<bool> OpenHandbookForRestAsync(CancellationToken ct);
+    Task<ArtifactsGroupPurchasingRewards> ReadRewardsAsync(CancellationToken ct);
     Task<ArtifactsGroupPurchasingRouteResult> RunRouteAsync(string path, bool collect, bool verifyHandoff, CancellationToken ct);
     Task<bool> LeaveAsync(CancellationToken ct);
 }
@@ -47,6 +51,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
 {
     private readonly ArtifactsGroupPurchasingContext _context;
     private readonly PathingPartyConfig? _partyConfig;
+    private readonly string _recognitionPath;
     private readonly AutoPartyTask _party = new();
     private readonly AnomalyDetector _anomaly = new();
     private readonly NavigationInstance _navigation = new();
@@ -61,7 +66,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
     {
         _context = context;
         _partyConfig = partyConfig;
-        var recognitionPath = Path.Combine(routes.AssetsDirectory, "RecognitionObject");
+        var recognitionPath = _recognitionPath = Path.Combine(routes.AssetsDirectory, "RecognitionObject");
         // 原 JS 的 0P~4P 小地图旁本机席位图标；没有匹配时是未知，不用连接顺序猜测。
         var scale = TaskContext.Instance().SystemInfo.AssetScale; // CaptureToRectArea 已将更高分辨率缩为 1080P
         try
@@ -221,6 +226,40 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
 
     public Task<bool?> IsAtAsync(ArtifactsGroupPurchasingPoint point, CancellationToken ct)
         => Task.FromResult(ObservePosition(point, "Teyvat", TaskContext.Instance().Config.PathingConditionConfig.MapMatchingMethod, ct));
+
+    public async Task<bool> OpenHandbookForRestAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            using (var frame = CaptureToRectArea())
+            {
+                if (!Bv.IsInMainUi(frame)) return false;
+            }
+            InputHub.Foreground.SimulateAction(GIActions.OpenAdventurerHandbook);
+            await Delay(700, ct);
+            using var opened = CaptureToRectArea();
+            return !Bv.IsInMainUi(opened);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            Logger.LogDebug(ex, "[狗粮团购] 未能打开冒险之证，继续普通占位");
+            return false;
+        }
+    }
+
+    public async Task<ArtifactsGroupPurchasingRewards> ReadRewardsAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await new ArtifactsGroupPurchasingRewardReader(_recognitionPath).ReadAsync(ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "[狗粮团购] 未能读取背包收益");
+            return default;
+        }
+    }
 
     private bool? ObservePosition(ArtifactsGroupPurchasingPoint point, string mapName, string matchingMethod, CancellationToken ct)
     {

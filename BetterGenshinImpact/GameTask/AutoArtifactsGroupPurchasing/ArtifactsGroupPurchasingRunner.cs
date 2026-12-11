@@ -68,6 +68,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         _unconfirmedRoutes.UnionWith(snapshot.UnconfirmedRoutes ?? []);
         foreach (var member in snapshot.Members.Where(m => m.ReleaseRequested)) _releaseRequests.Add(member.Uid);
         var startAvatarPrepared = false;
+        ArtifactsGroupPurchasingRewards? rewardsBefore = null;
         // 独立收尾重接时不要求已释放的小号再集合。
         if (_placeholderUids.Any(uid => !_releaseRequests.Contains(uid) && Member(snapshot, uid)?.Released != true))
         {
@@ -76,6 +77,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 await PrepareTeamOnceAsync(ct, settings.PartyName);
                 await PrepareStartAvatarAsync(ct);
                 startAvatarPrepared = true;
+                rewardsBefore = await game.ReadRewardsAsync(ct);
             }
             await ReportAsync(ArtifactsGroupPurchasingPhase.HostReady, ct);
             _hostReady = true;
@@ -90,6 +92,11 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         else _hostReady = true;
 
         if (!startAvatarPrepared) await PrepareStartAvatarAsync(ct);
+        if (rewardsBefore is null)
+        {
+            await WaitForOwnWorldAsync(ct);
+            rewardsBefore = await game.ReadRewardsAsync(ct);
+        }
         await ReportAsync(ArtifactsGroupPurchasingPhase.Collecting, ct);
         await RunHostFolderAsync(settings.P1EndingRoute, "前执行", null, ct);
 
@@ -153,7 +160,14 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         await WaitForSoloAsync(ct);
         if (settings.RunExtra) await RunHostFolderAsync("额外", "前执行", null, ct);
         if (settings.RunExtraSnezhnaya) await RunHostFolderAsync("额外", "至冬", null, ct);
+        var rewardsAfter = await game.ReadRewardsAsync(ct);
+        logger.LogInformation("[狗粮团购] 本次执行收益估算：狗粮经验 {Experience}，摩拉 {Mora}",
+            FormatGain(rewardsBefore.Value.ArtifactExperience, rewardsAfter.ArtifactExperience),
+            FormatGain(rewardsBefore.Value.Mora, rewardsAfter.Mora));
     }
+
+    private static string FormatGain(long? before, long? after)
+        => before is { } start && after is { } end && end >= start ? (end - start).ToString("N0") : "未能确认";
 
     private async Task PrepareStartAvatarAsync(CancellationToken ct)
     {
@@ -319,6 +333,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         _placeholderWorldInUse = local?.Seat is >= 2 and <= 4;
         ArtifactsGroupPurchasingPoint? anchor = null;
         IReadOnlyList<string>? positioningFiles = null;
+        long nextStandingCheckAt = 0;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -337,12 +352,14 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                     return;
                 }
             }
-            if (!hostReady && !verifiedHost && !wasPositioned)
+            if ((!hostReady && !verifiedHost && !wasPositioned) || Environment.TickCount64 < nextStandingCheckAt)
             {
+                // 开书期间仍按原频率读取释放指令，不为游戏画面复验拖延退队。
                 await PauseAsync(ct);
                 continue;
             }
 
+            // 复验恢复主界面，使真实离开、失位和识别暂未知继续走原有分支。
             var actual = await game.ObserveSeatAsync(ct);
             if (actual is null)
             {
@@ -417,8 +434,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             var atPosition = await game.IsAtAsync(anchor, ct);
             if (atPosition == true && wasPositioned)
             {
-                await ReportAsync(ArtifactsGroupPurchasingPhase.Positioned, ct);
-                await PauseAsync(ct);
+                await RestAtPositionAsync();
                 continue;
             }
             if (wasPositioned && atPosition is null)
@@ -449,9 +465,18 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             if (positioned && await game.ObserveSeatAsync(ct) is >= 2 and <= 4 && await game.IsAtAsync(anchor, ct) == true)
             {
                 wasPositioned = true;
-                await ReportAsync(ArtifactsGroupPurchasingPhase.Positioned, ct);
+                await RestAtPositionAsync();
+                continue;
             }
-            else await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "占位终点尚未确认");
+            await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "占位终点尚未确认");
+            await PauseAsync(ct);
+        }
+
+        async Task RestAtPositionAsync()
+        {
+            await ReportAsync(ArtifactsGroupPurchasingPhase.Positioned, ct);
+            if (await game.OpenHandbookForRestAsync(ct))
+                nextStandingCheckAt = Environment.TickCount64 + 15_000;
             await PauseAsync(ct);
         }
 
