@@ -75,6 +75,12 @@ internal static class LocalBrowserHeaderLayout
             AssertRoomBookSelection(window, currentRoom, targetRoom);
             return 0;
         }
+        if (args is ["--room-profiles-layout"])
+        {
+            AssertRoomProfilesEditor(application, vm, currentRoom, targetRoom);
+            AssertRoomEditorTabs(window);
+            return 0;
+        }
         // 本机网页入口已移到设置页，顶栏只保留设置与退出。
         if (window.FindName("HeaderLocalWebButton") != null) throw new InvalidOperationException("顶栏不应再出现本机网页按钮");
         var notifyRooms = typeof(MainViewModel).GetMethod("NotifyRoomProfiles", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -202,6 +208,13 @@ internal static class LocalBrowserHeaderLayout
             var confirm = (Button)dialog.FindName("ConfirmRoomBookSelectionButton");
             void Click(string name) => ((Button)dialog.FindName(name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
+            var roomBook = (Expander)dialog.FindName("RoomBookExpander");
+            var select = (Button)dialog.FindName("SelectRoomBookButton");
+            dialog.UpdateLayout();
+            if (!roomBook.IsVisible || select.IsVisible) throw new InvalidOperationException("房间簿操作应默认折叠");
+            roomBook.IsExpanded = true;
+            dialog.UpdateLayout();
+            if (!select.IsVisible) throw new InvalidOperationException("展开房间簿后应可访问多选复制");
             editor.Text = "未保存的编辑";
             Click("SelectRoomBookButton");
             if (list.Items.Count != 3 || list.SelectedItems.Count != 0 || confirm.IsEnabled || editor.IsVisible)
@@ -260,8 +273,10 @@ internal static class LocalBrowserHeaderLayout
             var roomType = (ComboBox)dialog.FindName("RoomTypeBox");
             if (roomType.Items.Count != 3 || roomType.SelectedValue as string != "purchase" || nicknamePanel.Visibility != Visibility.Visible)
                 throw new InvalidOperationException("读取已有团购房间类型后应显示游戏昵称白名单");
+            var tabs = (TabControl)dialog.FindName("EditorTabs");
             TextBox Row(int index)
             {
+                tabs.SelectedItem = dialog.FindName("MembersTab");
                 dialog.UpdateLayout();
                 var presenter = (ContentPresenter)rows.ItemContainerGenerator.ContainerFromIndex(index);
                 presenter.ApplyTemplate();
@@ -275,6 +290,7 @@ internal static class LocalBrowserHeaderLayout
             var name = Row(1);
             name.SetCurrentValue(TextBox.TextProperty, "游戏成员");
             name.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+            tabs.SelectedItem = dialog.FindName("ConnectionTab");
             Click(dialog, "SaveProfileButton");
             if (saved?.GameNicknames is not { Count: 1 } names || names.GetValueOrDefault("222222222") != "游戏成员" || created || saved.RoomType != null)
                 throw new InvalidOperationException("保存已有房间应只发送修改的昵称，不覆盖原房间类型");
@@ -308,6 +324,75 @@ internal static class LocalBrowserHeaderLayout
             if (!created || saved?.GameNicknames?.GetValueOrDefault("222222222") != "新昵称" || saved.RoomType != "purchase")
                 throw new InvalidOperationException("建房应同时携带游戏昵称和房间类型");
             Console.WriteLine("PASS: nickname whitelist only in manual/auto purchase rooms, hidden in ordinary/hoeing rooms, existing save and creation.");
+        }
+        finally { dialog.Close(); }
+    }
+
+    private static void AssertRoomEditorTabs(Window owner)
+    {
+        var uids = Enumerable.Range(1, 7).Select(i => $"11111111{i}").ToList();
+        var purchase = new AssistantRoomProfile { Id = "purchase", Name = "周末团购", RoomCode = "BUY001",
+            ServerUrl = "https://rooms.example.test", RoomType = "purchase", TeamUids = uids, Password = "fixture",
+            ArtifactsPurchaseSettings = new(uids.Skip(4).ToList(), 60, 120, 45, 90) };
+        var normal = new AssistantRoomProfile { Id = "normal", Name = "常用锄地队", RoomCode = "TEAM01",
+            ServerUrl = purchase.ServerUrl, RoomType = "hoeing", TeamUids = [uids[0]], Password = "fixture" };
+        AssistantRoomDraft? draft = null;
+        var dialog = new AssistantRoomProfilesWindow([normal, purchase], purchase.Id, () => normal.Id, purchase.ServerUrl, uids[0],
+            (selected, edit, create) => { draft = edit; return Task.FromResult((selected!, (string?)null)); },
+            _ => throw new InvalidOperationException("验证不应移除档案"), null, null,
+            readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false, [], RoomType: code == "BUY001" ? "purchase" : "hoeing")))
+        { Owner = owner, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        try
+        {
+            dialog.Show();
+            T Get<T>(string name) where T : FrameworkElement => (T)dialog.FindName(name);
+            void Click(string name) => Get<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var tabs = Get<TabControl>("EditorTabs");
+            var connection = Get<TabItem>("ConnectionTab"); var members = Get<TabItem>("MembersTab");
+            var share = Get<TabItem>("PurchaseTab"); var online = Get<TabItem>("OnlineTab");
+            var note = Get<TextBox>("RoomNoteBox"); var wait = Get<TextBox>("PurchaseGatheringWait");
+            var status = Get<TextBlock>("ResultText"); var save = Get<Button>("SaveProfileButton");
+            if (tabs.SelectedItem != connection || !note.IsVisible || !share.IsVisible || !online.IsVisible)
+                throw new InvalidOperationException("当前团购房应显示四个分区并从档案与连接打开");
+            note.Text = "未保存备注";
+            tabs.SelectedItem = share;
+            dialog.Width = dialog.MinWidth;
+            dialog.Height = dialog.MinHeight;
+            dialog.UpdateLayout();
+            wait.BringIntoView();
+            dialog.UpdateLayout();
+            var waitBounds = wait.TransformToAncestor(dialog).TransformBounds(new Rect(wait.RenderSize));
+            var saveBounds = save.TransformToAncestor(dialog).TransformBounds(new Rect(save.RenderSize));
+            if (!wait.IsVisible || waitBounds.Width <= 0 || waitBounds.Bottom > saveBounds.Top || saveBounds.Right > dialog.ActualWidth)
+                throw new InvalidOperationException("最小窗口的最后一个等待时间与保存按钮不得重叠");
+            CaptureRoomPanel(dialog, "room-profile-purchase-min.png", 1);
+            wait.Text = "-1";
+            tabs.SelectedItem = members;
+            Click("SaveProfileButton");
+            if (draft is not null || tabs.SelectedItem != share || !status.Text.Contains("非负整数"))
+                throw new InvalidOperationException("从其他分区保存时，等待时间错误应回到团购分区且不得调用保存");
+            wait.Text = "91";
+            tabs.SelectedItem = members;
+            dialog.UpdateLayout();
+            CaptureRoomPanel(dialog, "room-profile-members-min.png", 1);
+            Click("SaveProfileButton");
+            if (draft?.Note != "未保存备注" || draft.PurchaseSettings?.GatheringRecoveryWaitSeconds != 91
+                || !draft.PurchaseSettings.HolderUids.SequenceEqual(uids.Skip(4)))
+                throw new InvalidOperationException("保存须同时读取其他分区原有的草稿字段");
+            tabs.SelectedItem = share;
+            Get<ListBox>("ProfilesList").SelectedItem = normal;
+            if (tabs.SelectedItem != connection || share.Visibility != Visibility.Collapsed || !online.IsVisible)
+                throw new InvalidOperationException("切到普通房间不能停在隐藏的团购分区");
+            tabs.SelectedItem = online;
+            Click("NewProfileButton");
+            if (tabs.SelectedItem != connection || online.Visibility != Visibility.Collapsed || !Get<Button>("CreateRoomButton").IsVisible)
+                throw new InvalidOperationException("添加房间应打开档案与连接并保留建房入口");
+            Get<TextBox>("ServerBox").Text = "invalid";
+            tabs.SelectedItem = members;
+            Click("SaveProfileButton");
+            if (tabs.SelectedItem != connection || !status.Text.Contains("服务器地址"))
+                throw new InvalidOperationException("从成员分区保存时，连接参数错误应回到档案与连接");
+            Console.WriteLine("PASS: four room profile tabs preserve cross-tab edits and validation, with protected state and reachable save at minimum size.");
         }
         finally { dialog.Close(); }
     }

@@ -93,6 +93,7 @@ public partial class AssistantRoomProfilesWindow : Window
             UnifiedServerHint.Foreground = (System.Windows.Media.Brush)FindResource("RoomWarning");
         CopyRoomBookButton.Visibility = SelectRoomBookButton.Visibility = _exportRoomBook is null ? Visibility.Collapsed : Visibility.Visible;
         PasteRoomBookButton.Visibility = _mergeRoomBook is null ? Visibility.Collapsed : Visibility.Visible;
+        RoomBookExpander.Visibility = _exportRoomBook is null && _mergeRoomBook is null ? Visibility.Collapsed : Visibility.Visible;
         ManageRoomsButton.Visibility = _listManagedRooms is null || _deleteManagedRoom is null ? Visibility.Collapsed : Visibility.Visible;
         ManagedUidText.Text = "本机 UID " + _selfUid;
         ExpectedCountBox.ItemsSource = new[] { 1, 2, 3, 4 };
@@ -128,7 +129,21 @@ public partial class AssistantRoomProfilesWindow : Window
         if (_saving) return;
         ProfilesList.SelectedIndex = -1;
         Fill(null);
-        RoomNameBox.Focus();
+        FocusConnectionField(RoomNameBox);
+    }
+
+    private void FocusConnectionField(Control field)
+    {
+        EditorTabs.SelectedItem = ConnectionTab;
+        EditorTabs.UpdateLayout();
+        field.Focus();
+    }
+
+    private void SetEditorTabVisibility(TabItem tab, Visibility visibility)
+    {
+        if (visibility == Visibility.Collapsed && ReferenceEquals(EditorTabs.SelectedItem, tab))
+            EditorTabs.SelectedItem = ConnectionTab;
+        tab.Visibility = visibility;
     }
 
     private void Fill(AssistantRoomProfile? room)
@@ -196,6 +211,7 @@ public partial class AssistantRoomProfilesWindow : Window
         CreateRoomButton.Visibility = room is null ? Visibility.Visible : Visibility.Collapsed;
         RemoveProfileButton.Visibility = room is not null && !active && !local && localKnown ? Visibility.Visible : Visibility.Collapsed;
         HoeingDetails.Visibility = room is null ? Visibility.Collapsed : Visibility.Visible;
+        SetEditorTabVisibility(OnlineTab, HoeingDetails.Visibility);
         if (room is not null)
         {
             var bindings = room.OnlineHoeingGroupNames.Count == 0 ? "未绑定" : string.Join("、", room.OnlineHoeingGroupNames);
@@ -223,6 +239,7 @@ public partial class AssistantRoomProfilesWindow : Window
         // 首次选团购先保存类型，再编辑已生效的共享角色设置。
         PurchaseSettingsPanel.Visibility = purchase && room?.IsPurchaseRoom == true && room.Id == _activeId
             ? Visibility.Visible : Visibility.Collapsed;
+        SetEditorTabVisibility(PurchaseTab, PurchaseSettingsPanel.Visibility);
         PurchaseSettingsHint.Visibility = purchase && PurchaseSettingsPanel.Visibility != Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
         PurchaseSettingsHint.Text = room is null
@@ -386,7 +403,7 @@ public partial class AssistantRoomProfilesWindow : Window
     private void SetManagedView(bool open)
     {
         ManagedRooms.Visibility = ManagedRoomActions.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        ProfileSidebar.Visibility = ProfileEditorScroll.Visibility = ProfileActions.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        ProfileSidebar.Visibility = ProfileEditorView.Visibility = ProfileActions.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         UpdateTransferButtons();
         ShowResult("");
     }
@@ -587,7 +604,7 @@ public partial class AssistantRoomProfilesWindow : Window
     private void SetRoomBookSelectionView(bool open)
     {
         RoomBookSelection.Visibility = RoomBookSelectionActions.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        ProfileSidebar.Visibility = ProfileEditorScroll.Visibility = ProfileActions.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        ProfileSidebar.Visibility = ProfileEditorView.Visibility = ProfileActions.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         if (open) RoomBookSelectionList.Focus();
         else
         {
@@ -646,14 +663,14 @@ public partial class AssistantRoomProfilesWindow : Window
         if (!RoomServerAddress.TryNormalize(ServerBox.Text, out _))
         {
             ShowResult("服务器地址需要填写有效的 http:// 或 https:// 地址，不能带账号、查询参数或片段。");
-            ServerBox.Focus();
+            FocusConnectionField(ServerBox);
             return;
         }
         var memberUids = AssistantRoomDraft.ParseMemberUids(MemberUidsBox.Text);
         if (create && RoomCodeBox.Text.Trim() != _calculatedRoomCode && !string.IsNullOrWhiteSpace(RoomCodeBox.Text))
         {
             ShowResult("已填写现有房间号，请点「保存已有房间」。");
-            RoomCodeBox.Focus();
+            FocusConnectionField(RoomCodeBox);
             return;
         }
         var selected = ProfilesList.SelectedItem as AssistantRoomProfile;
@@ -663,19 +680,31 @@ public partial class AssistantRoomProfilesWindow : Window
             var holders = new[] { PurchaseHolder1.SelectedItem, PurchaseHolder2.SelectedItem, PurchaseHolder3.SelectedItem }.OfType<string>()
                 .Distinct(StringComparer.Ordinal).ToList();
             if (holders.Count != 3)
-            { ShowResult("请选择三个不同的固定占位小号。"); return; }
+            {
+                EditorTabs.SelectedItem = PurchaseTab;
+                ShowResult("请选择三个不同的固定占位小号。");
+                return;
+            }
             if (!int.TryParse(PurchaseMainWait.Text, out var mainWait) || mainWait < 0
                 || !int.TryParse(PurchaseFinalWait.Text, out var finalWait) || finalWait < 0
                 || !int.TryParse(PurchaseHolderWait.Text, out var holderWait) || holderWait < 0
                 || !int.TryParse(PurchaseGatheringWait.Text, out var gatheringWait) || gatheringWait < 0)
-            { ShowResult("团购等待时间请填写非负整数（秒）。"); return; }
+            {
+                EditorTabs.SelectedItem = PurchaseTab;
+                ShowResult("团购等待时间请填写非负整数（秒）。");
+                return;
+            }
             purchaseSettings = new(holders, mainWait, finalWait, holderWait, gatheringWait);
         }
         var nicknames = _nicknameRows.Where(row => GameNicknamesPanel.Visibility == Visibility.Visible
                 && (create ? !string.IsNullOrWhiteSpace(row.Nickname) : row.Nickname.Trim() != row.LoadedNickname))
             .ToDictionary(row => row.Uid, row => row.Nickname.Trim(), StringComparer.Ordinal);
         if (nicknames.Count > 0 && !create && _loadedNicknameTarget is { } loaded && CurrentNicknameTarget() != loaded)
-        { ShowResult("房间凭据已变化，请重新读取服务器昵称后保存。"); return; }
+        {
+            EditorTabs.SelectedItem = MembersTab;
+            ShowResult("房间凭据已变化，请重新读取服务器昵称后保存。");
+            return;
+        }
         _nicknameQuery?.Cancel();
         _nicknameQuery = null;
         ReadNicknamesButton.IsEnabled = true;

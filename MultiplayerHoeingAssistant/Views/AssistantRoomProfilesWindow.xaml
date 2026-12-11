@@ -135,6 +135,89 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="RoomSectionTab" TargetType="TabItem">
+            <Setter Property="Foreground" Value="{StaticResource RoomMuted}"/>
+            <Setter Property="Padding" Value="9,7"/>
+            <Setter Property="MinHeight" Value="34"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource RoomFocusVisual}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="Underline" Background="Transparent" BorderThickness="0,0,0,2" BorderBrush="Transparent"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Underline" Property="Background" Value="{StaticResource RoomSurface}"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource GoldText}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                <Setter TargetName="Underline" Property="BorderBrush" Value="{StaticResource Gold}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="RoomEditorTabs" TargetType="TabControl">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabControl">
+                        <Grid KeyboardNavigation.TabNavigation="Local">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                            <Border BorderBrush="{StaticResource RoomEdge}" BorderThickness="0,0,0,1">
+                                <TabPanel IsItemsHost="True" KeyboardNavigation.TabNavigation="Once"/>
+                            </Border>
+                            <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Row="1" ContentSource="SelectedContent"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="RoomEditorSectionScroll" TargetType="ScrollViewer" BasedOn="{StaticResource GoldScrollViewer}">
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="Margin" Value="0,8,0,0"/>
+        </Style>
+        <Style x:Key="RoomBookActions" TargetType="Expander">
+            <Setter Property="Foreground" Value="{StaticResource GoldText}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Expander">
+                        <StackPanel>
+                            <ToggleButton Content="{TemplateBinding Header}" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"
+                                          FocusVisualStyle="{StaticResource RoomFocusVisual}" Foreground="{TemplateBinding Foreground}" Cursor="Hand">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="BookFace" Background="{StaticResource RoomSurface}" BorderBrush="{StaticResource RoomEdge}"
+                                                BorderThickness="1" CornerRadius="7" Padding="10,6" MinHeight="32">
+                                            <DockPanel>
+                                                <Path x:Name="BookArrow" DockPanel.Dock="Right" Width="8" Height="4" Stretch="Fill" VerticalAlignment="Center"
+                                                      Data="M 0,0 L 4,4 L 8,0" Stroke="{StaticResource GoldText}" StrokeThickness="1.2"/>
+                                                <ContentPresenter VerticalAlignment="Center"/>
+                                            </DockPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="BookArrow" Property="Data" Value="M 0,4 L 4,0 L 8,4"/>
+                                            </Trigger>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="BookFace" Property="BorderBrush" Value="{StaticResource Gold}"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="BookItems" Margin="0,6,0,0" Visibility="Collapsed"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True"><Setter TargetName="BookItems" Property="Visibility" Value="Visible"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Border BorderBrush="{StaticResource GoldLine}" BorderThickness="1">
@@ -151,22 +234,28 @@
                 </DockPanel>
             </Border>
             <Grid Grid.Row="1" Margin="16,14,16,0">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="172"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                <DockPanel x:Name="ProfileSidebar" Margin="0,0,14,0">
-                    <StackPanel DockPanel.Dock="Top">
-                        <Button x:Name="NewProfileButton" Content="添加房间" Style="{StaticResource RoomAction}" Click="NewProfileClick" Margin="0,0,0,6"/>
-                        <TextBlock x:Name="RoomBookCountText" Foreground="{StaticResource RoomMuted}" FontSize="11" Margin="0,0,0,10"/>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="174"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <DockPanel x:Name="ProfileSidebar" Margin="0,0,14,0" LastChildFill="True">
+                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <TextBlock Text="已保存房间" Foreground="{StaticResource GoldText}" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="RoomBookCountText" Foreground="{StaticResource RoomMuted}" FontSize="11" Margin="0,1,0,0"/>
+                    </StackPanel>
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,10">
                         <Button x:Name="ManageRoomsButton" Content="我的房间" Style="{StaticResource RoomAction}"
-                                Click="ManageRoomsClick" Margin="0,0,0,10"/>
+                                Click="ManageRoomsClick" Margin="0,0,0,6"/>
+                        <Expander x:Name="RoomBookExpander" Header="房间簿" Style="{StaticResource RoomBookActions}">
+                            <StackPanel>
+                                <Button x:Name="CopyRoomBookButton" Content="复制全部房间" Click="CopyRoomBookClick" Style="{StaticResource RoomAction}" Margin="0,0,0,6"
+                                        ToolTip="复制全部已保存房间的资料，不含密码及任务设置。未保存的编辑不包含在内。"/>
+                                <Button x:Name="SelectRoomBookButton" Content="复制所选房间…" Click="SelectRoomBookClick" Style="{StaticResource RoomAction}" Margin="0,0,0,6"
+                                        ToolTip="勾选一个或多个已保存房间，只复制勾选的房间资料。"/>
+                                <Button x:Name="PasteRoomBookButton" Content="粘贴并合并房间簿" Click="PasteRoomBookClick" Style="{StaticResource RoomAction}"
+                                        ToolTip="从剪贴板读取房间簿，仅添加未保存的房间，不修改原档案或登录房间。"/>
+                            </StackPanel>
+                        </Expander>
                     </StackPanel>
-                    <StackPanel DockPanel.Dock="Bottom" Margin="0,6,0,10">
-                        <Button x:Name="CopyRoomBookButton" Content="复制全部房间" Click="CopyRoomBookClick" Style="{StaticResource RoomAction}" Margin="0,0,0,6"
-                                ToolTip="复制全部已保存房间的资料，不含密码及任务设置。未保存的编辑不包含在内。"/>
-                        <Button x:Name="SelectRoomBookButton" Content="复制所选房间…" Click="SelectRoomBookClick" Style="{StaticResource RoomAction}" Margin="0,0,0,6"
-                                ToolTip="勾选一个或多个已保存房间，只复制勾选的房间资料。"/>
-                        <Button x:Name="PasteRoomBookButton" Content="粘贴并合并房间簿" Click="PasteRoomBookClick" Style="{StaticResource RoomAction}"
-                                ToolTip="从剪贴板读取房间簿，仅添加未保存的房间，不修改原档案或登录房间。"/>
-                    </StackPanel>
+                    <Button DockPanel.Dock="Bottom" x:Name="NewProfileButton" Content="添加房间" Style="{StaticResource RoomAction}"
+                            Click="NewProfileClick" Margin="0,4,0,0"/>
                     <ListBox x:Name="ProfilesList" Style="{StaticResource RoomList}"
                              ItemContainerStyle="{StaticResource RoomProfileRow}" SelectionChanged="ProfileChanged"
                              AutomationProperties.Name="已保存房间">
@@ -221,109 +310,182 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
                 </DockPanel>
-                <ScrollViewer x:Name="ProfileEditorScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource GoldScrollViewer}">
-                    <StackPanel x:Name="Editor" Margin="0,0,10,5">
-                        <TextBlock x:Name="EditorTitle" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
-                        <TextBlock x:Name="EditorHint" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,12"/>
-                        <Label Content="档案名称" Target="{Binding ElementName=RoomNameBox}" Style="{StaticResource RoomFormLabel}"/>
-                        <TextBox x:Name="RoomNameBox" MaxLength="64"/>
-                        <Label Content="备注" Target="{Binding ElementName=RoomNoteBox}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
-                        <TextBox x:Name="RoomNoteBox" MaxLength="256" ToolTip="可记录房间成员名称等信息"/>
-                        <Label Content="房间类型" Target="{Binding ElementName=RoomTypeBox}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
-                        <ComboBox x:Name="RoomTypeBox" Style="{StaticResource GoldComboBox}" Height="33" SelectedValuePath="Tag">
-                            <ComboBoxItem Content="自动（默认）" Tag="auto"/>
-                            <ComboBoxItem Content="锄地" Tag="hoeing"/>
-                            <ComboBoxItem Content="团购" Tag="purchase"/>
-                        </ComboBox>
-                        <TextBlock Text="房间类型、团购昵称、固定占位和等待时间保存在服务器，连接后从服务器读取，不用重填。绑定、定时和完成后动作只保存在本机档案。" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                        <TextBlock x:Name="PurchaseSettingsHint" Visibility="Collapsed" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                        <Label Content="助手控制服务器地址" Target="{Binding ElementName=ServerBox}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
-                        <TextBox x:Name="ServerBox"/>
-                        <TextBlock x:Name="UnifiedServerHint" Foreground="{StaticResource RoomMuted}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                        <Grid Margin="0,11,0,0">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                            <StackPanel Margin="0,0,6,0">
-                                <Label Content="房间号" Target="{Binding ElementName=RoomCodeBox}" Style="{StaticResource RoomFormLabel}"/>
-                                <TextBox x:Name="RoomCodeBox" MaxLength="6" CharacterCasing="Upper"
-                                         ToolTip="建房按完整成员 UID 计算固定号，也可以输入已知的房号来保存已有房间。"/>
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Margin="6,0,0,0">
-                                <Label Content="房间密码" Target="{Binding ElementName=RoomPasswordBox}" Style="{StaticResource RoomFormLabel}"/>
-                                <PasswordBox x:Name="RoomPasswordBox" MaxLength="128"/>
-                            </StackPanel>
-                        </Grid>
-                        <Grid Margin="0,11,0,0">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="102"/></Grid.ColumnDefinitions>
-                            <StackPanel Margin="0,0,12,0">
-                                <Label Content="成员 UID（逗号分隔）" Target="{Binding ElementName=MemberUidsBox}" Style="{StaticResource RoomFormLabel}"/>
-                                <TextBox x:Name="MemberUidsBox" TextWrapping="Wrap" MinHeight="48" VerticalContentAlignment="Top"/>
-                            </StackPanel>
-                            <StackPanel x:Name="ExpectedHoeingCountPanel" Grid.Column="1">
-                                <Label Content="预期开锄人数" Target="{Binding ElementName=ExpectedCountBox}" Style="{StaticResource RoomFormLabel}"/>
-                                <ComboBox x:Name="ExpectedCountBox" Style="{StaticResource GoldComboBox}" Height="33"/>
-                            </StackPanel>
-                        </Grid>
-                        <StackPanel x:Name="GameNicknamesPanel" Margin="0,12,0,0">
-                            <DockPanel>
-                                <Button x:Name="ReadNicknamesButton" DockPanel.Dock="Right" Content="读取并预填昵称" Style="{StaticResource RoomAction}" Click="ReadNicknamesClick" Margin="8,0,0,0"/>
-                                <TextBlock Text="游戏昵称白名单" Foreground="{StaticResource GoldText}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                            </DockPanel>
-                            <TextBlock Text="按 UID 填写游戏内昵称，供团购放人使用。房间成员共享；留空沿用助手上报的名称。" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,6"/>
-                            <ItemsControl x:Name="NicknameRows">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Grid Margin="0,2">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="120"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                            <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
-                                                <TextBlock Text="{Binding Uid}" Foreground="{StaticResource GoldText}"/>
-                                                <TextBlock Text="{Binding ReportedName}" Foreground="{StaticResource RoomMuted}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTip="{Binding ReportedName}"/>
-                                            </StackPanel>
-                                            <TextBox Grid.Column="1" Text="{Binding Nickname, UpdateSourceTrigger=PropertyChanged}" MaxLength="128" AutomationProperties.Name="{Binding Uid, StringFormat=UID {0} 游戏昵称}"/>
-                                        </Grid>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <TextBlock x:Name="NicknameStatus" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                <Grid x:Name="ProfileEditorView" Grid.Column="1" Margin="0,0,0,8">
+                    <Grid x:Name="Editor">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                        <StackPanel Margin="0,0,0,6">
+                            <TextBlock Text="{Binding SelectedItem.Name, ElementName=ProfilesList, TargetNullValue=添加房间, FallbackValue=添加房间}"
+                                       Foreground="{StaticResource GoldText}" FontSize="21" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding SelectedItem.Name, ElementName=ProfilesList}"/>
+                            <TextBlock x:Name="EditorTitle" Foreground="{StaticResource GoldText}" FontSize="12" Margin="0,3,0,0"/>
+                            <TextBlock x:Name="EditorHint" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                         </StackPanel>
-                        <Border x:Name="PurchaseSettingsPanel" Visibility="Collapsed" Background="{StaticResource RoomSurface}"
-                                BorderBrush="{StaticResource RoomEdge}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,12,0,0">
-                            <StackPanel>
-                                <TextBlock Text="狗粮团购 · 房间共享设置" Foreground="{StaticResource GoldText}" FontWeight="SemiBold"/>
-                                <TextBlock Text="选择三个固定占位小号，其他四个主号沿服务器登记成员顺序轮换。" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,5,0,8"/>
-                                <Label Content="占位小号 1" Target="{Binding ElementName=PurchaseHolder1}" Style="{StaticResource RoomFormLabel}"/>
-                                <ComboBox x:Name="PurchaseHolder1" Style="{StaticResource GoldComboBox}" Height="33"/>
-                                <Label Content="占位小号 2" Target="{Binding ElementName=PurchaseHolder2}" Style="{StaticResource RoomFormLabel}" Margin="0,8,0,5"/>
-                                <ComboBox x:Name="PurchaseHolder2" Style="{StaticResource GoldComboBox}" Height="33"/>
-                                <Label Content="占位小号 3" Target="{Binding ElementName=PurchaseHolder3}" Style="{StaticResource RoomFormLabel}" Margin="0,8,0,5"/>
-                                <ComboBox x:Name="PurchaseHolder3" Style="{StaticResource GoldComboBox}" Height="33"/>
-                                <Label Content="主号未上线顺延等待（秒）" Target="{Binding ElementName=PurchaseMainWait}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
-                                <TextBox x:Name="PurchaseMainWait"/>
-                                <Label Content="主号最终上线等待（秒）" Target="{Binding ElementName=PurchaseFinalWait}" Style="{StaticResource RoomFormLabel}" Margin="0,8,0,5"/>
-                                <TextBox x:Name="PurchaseFinalWait"/>
-                                <Label Content="小号准备上线等待（秒）" Target="{Binding ElementName=PurchaseHolderWait}" Style="{StaticResource RoomFormLabel}" Margin="0,8,0,5"/>
-                                <TextBox x:Name="PurchaseHolderWait"/>
-                                <Label Content="集合阶段小号恢复等待（秒）" Target="{Binding ElementName=PurchaseGatheringWait}" Style="{StaticResource RoomFormLabel}" Margin="0,8,0,5"/>
-                                <TextBox x:Name="PurchaseGatheringWait"/>
-                            </StackPanel>
-                        </Border>
-                        <Border x:Name="HoeingDetails" Background="{StaticResource RoomSurface}" BorderBrush="{StaticResource RoomEdge}"
-                                BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,12,0,0">
-                            <StackPanel>
-                                <TextBlock Text="房间的联机设置" Foreground="{StaticResource GoldText}" FontWeight="SemiBold"/>
-                                <TextBlock x:Name="HoeingSummary" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" FontSize="11" Margin="0,5,0,0" LineHeight="17"/>
-                                <TextBlock Text="绑定、定时、完成后动作和快捷指令，切到此房间后可在耕地机页修改。" FontSize="11"
-                                           Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-                </ScrollViewer>
+                        <TabControl x:Name="EditorTabs" Grid.Row="1" Style="{StaticResource RoomEditorTabs}" AutomationProperties.Name="房间档案分区">
+                            <TabItem x:Name="ConnectionTab" Header="档案与连接" Style="{StaticResource RoomSectionTab}">
+                                <ScrollViewer Style="{StaticResource RoomEditorSectionScroll}">
+                                    <StackPanel Margin="0,0,8,4">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <StackPanel Margin="0,0,6,0">
+                                                <Label Content="档案名称" Target="{Binding ElementName=RoomNameBox}" Style="{StaticResource RoomFormLabel}"/>
+                                                <TextBox x:Name="RoomNameBox" MaxLength="64"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                                <Label Content="房间类型" Target="{Binding ElementName=RoomTypeBox}" Style="{StaticResource RoomFormLabel}"/>
+                                                <ComboBox x:Name="RoomTypeBox" Style="{StaticResource GoldComboBox}" Height="33" SelectedValuePath="Tag">
+                                                    <ComboBoxItem Content="自动（默认）" Tag="auto"/>
+                                                    <ComboBoxItem Content="锄地" Tag="hoeing"/>
+                                                    <ComboBoxItem Content="团购" Tag="purchase"/>
+                                                </ComboBox>
+                                            </StackPanel>
+                                        </Grid>
+                                        <Label Content="备注" Target="{Binding ElementName=RoomNoteBox}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
+                                        <TextBox x:Name="RoomNoteBox" MaxLength="256" ToolTip="可记录房间成员名称等信息"/>
+                                        <TextBlock Text="房间类型、团购昵称、固定占位和等待时间保存在服务器，连接后从服务器读取，不用重填。绑定、定时和完成后动作只保存在本机档案。" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                        <TextBlock x:Name="PurchaseSettingsHint" Visibility="Collapsed" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                        <Label Content="助手控制服务器地址" Target="{Binding ElementName=ServerBox}" Style="{StaticResource RoomFormLabel}" Margin="0,11,0,5"/>
+                                        <TextBox x:Name="ServerBox"/>
+                                        <TextBlock x:Name="UnifiedServerHint" Foreground="{StaticResource RoomMuted}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                        <Grid Margin="0,11,0,0">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <StackPanel Margin="0,0,6,0">
+                                                <Label Content="房间号" Target="{Binding ElementName=RoomCodeBox}" Style="{StaticResource RoomFormLabel}"/>
+                                                <TextBox x:Name="RoomCodeBox" MaxLength="6" CharacterCasing="Upper"
+                                                         ToolTip="建房按完整成员 UID 计算固定号，也可以输入已知的房号来保存已有房间。"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                                <Label Content="房间密码" Target="{Binding ElementName=RoomPasswordBox}" Style="{StaticResource RoomFormLabel}"/>
+                                                <PasswordBox x:Name="RoomPasswordBox" MaxLength="128"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                            <TabItem x:Name="MembersTab" Header="成员与昵称" Style="{StaticResource RoomSectionTab}">
+                                <ScrollViewer Style="{StaticResource RoomEditorSectionScroll}">
+                                    <StackPanel Margin="0,0,8,4">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <StackPanel Margin="0,0,12,0">
+                                                <Label Content="成员 UID（逗号分隔）" Target="{Binding ElementName=MemberUidsBox}" Style="{StaticResource RoomFormLabel}"/>
+                                                <TextBox x:Name="MemberUidsBox" TextWrapping="Wrap" MinHeight="48" VerticalContentAlignment="Top"/>
+                                            </StackPanel>
+                                            <StackPanel x:Name="ExpectedHoeingCountPanel" Grid.Column="1" Width="102">
+                                                <Label Content="预期开锄人数" Target="{Binding ElementName=ExpectedCountBox}" Style="{StaticResource RoomFormLabel}"/>
+                                                <ComboBox x:Name="ExpectedCountBox" Style="{StaticResource GoldComboBox}" Height="33"/>
+                                            </StackPanel>
+                                        </Grid>
+                                        <StackPanel x:Name="GameNicknamesPanel" Margin="0,12,0,0">
+                                            <DockPanel>
+                                                <Button x:Name="ReadNicknamesButton" DockPanel.Dock="Right" Content="读取并预填昵称" Style="{StaticResource RoomAction}" Click="ReadNicknamesClick" Margin="8,0,0,0"/>
+                                                <TextBlock Text="游戏昵称白名单" Foreground="{StaticResource GoldText}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            </DockPanel>
+                                            <TextBlock Text="按 UID 填写游戏内昵称，供团购放人使用。房间成员共享；留空沿用助手上报的名称。" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,6"/>
+                                            <Grid Background="{StaticResource RoomSurface}">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="104"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="成员 UID" Margin="6,5" Foreground="{StaticResource RoomMuted}"/>
+                                                <TextBlock Grid.Column="1" Text="上报名称" Margin="6,5" Foreground="{StaticResource RoomMuted}"/>
+                                                <TextBlock Grid.Column="2" Text="白名单昵称" Margin="6,5" Foreground="{StaticResource RoomMuted}"/>
+                                            </Grid>
+                                            <ItemsControl x:Name="NicknameRows">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid Margin="0,2">
+                                                            <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="104"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                            <TextBlock Text="{Binding Uid}" VerticalAlignment="Center" Margin="6,0" Foreground="{StaticResource GoldText}"
+                                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Uid}"/>
+                                                            <TextBox Grid.Column="2" Text="{Binding Nickname, UpdateSourceTrigger=PropertyChanged}" MaxLength="128" AutomationProperties.Name="{Binding Uid, StringFormat=UID {0} 游戏昵称}"/>
+                                                            <TextBlock Grid.Column="1" Text="{Binding ReportedName}" VerticalAlignment="Center" Margin="6,0"
+                                                                       Foreground="{StaticResource RoomMuted}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ReportedName}"/>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <TextBlock x:Name="NicknameStatus" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                            <TabItem x:Name="PurchaseTab" Header="团购共享" Style="{StaticResource RoomSectionTab}" Visibility="Collapsed">
+                                <ScrollViewer Style="{StaticResource RoomEditorSectionScroll}">
+                                    <StackPanel Margin="0,0,8,4">
+                                        <Border x:Name="PurchaseSettingsPanel" Visibility="Collapsed" Background="{StaticResource RoomSurface}"
+                                                BorderBrush="{StaticResource RoomEdge}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0">
+                                            <StackPanel>
+                                                <TextBlock Text="狗粮团购 · 房间共享设置" Foreground="{StaticResource GoldText}" FontWeight="SemiBold"/>
+                                                <TextBlock Text="选择三个固定占位小号，其他四个主号沿服务器登记成员顺序轮换。" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,5,0,8"/>
+                                                <UniformGrid Columns="3" Margin="0,2,0,0">
+                                                    <StackPanel Margin="0,0,0,0">
+                                                        <Label Content="占位小号 1" Target="{Binding ElementName=PurchaseHolder1}" Style="{StaticResource RoomFormLabel}"/>
+                                                        <ComboBox x:Name="PurchaseHolder1" Style="{StaticResource GoldComboBox}" Height="33"/>
+                                                    </StackPanel>
+                                                    <StackPanel Margin="6,0,0,0">
+                                                        <Label Content="占位小号 2" Target="{Binding ElementName=PurchaseHolder2}" Style="{StaticResource RoomFormLabel}"/>
+                                                        <ComboBox x:Name="PurchaseHolder2" Style="{StaticResource GoldComboBox}" Height="33"/>
+                                                    </StackPanel>
+                                                    <StackPanel Margin="6,0,0,0">
+                                                        <Label Content="占位小号 3" Target="{Binding ElementName=PurchaseHolder3}" Style="{StaticResource RoomFormLabel}"/>
+                                                        <ComboBox x:Name="PurchaseHolder3" Style="{StaticResource GoldComboBox}" Height="33"/>
+                                                    </StackPanel>
+                                                </UniformGrid>
+                                                <TextBlock Text="等待时间" Foreground="{StaticResource GoldText}" FontWeight="SemiBold" Margin="0,12,0,5"/>
+                                                <Grid Margin="0,0,0,8">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                                    <Label Grid.Column="0" Target="{Binding ElementName=PurchaseMainWait}" Style="{StaticResource RoomFormLabel}">
+                                                        <TextBlock Text="主号未上线顺延等待（秒）" TextWrapping="Wrap"/>
+                                                    </Label>
+                                                    <TextBox Grid.Column="0" Grid.Row="1" x:Name="PurchaseMainWait" AutomationProperties.Name="主号未上线顺延等待（秒）"/>
+                                                    <Label Grid.Column="2" Target="{Binding ElementName=PurchaseFinalWait}" Style="{StaticResource RoomFormLabel}">
+                                                        <TextBlock Text="主号最终上线等待（秒）" TextWrapping="Wrap"/>
+                                                    </Label>
+                                                    <TextBox Grid.Column="2" Grid.Row="1" x:Name="PurchaseFinalWait" AutomationProperties.Name="主号最终上线等待（秒）"/>
+                                                </Grid>
+                                                <Grid Margin="0,0,0,8">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                                    <Label Grid.Column="0" Target="{Binding ElementName=PurchaseHolderWait}" Style="{StaticResource RoomFormLabel}">
+                                                        <TextBlock Text="小号准备上线等待（秒）" TextWrapping="Wrap"/>
+                                                    </Label>
+                                                    <TextBox Grid.Column="0" Grid.Row="1" x:Name="PurchaseHolderWait" AutomationProperties.Name="小号准备上线等待（秒）"/>
+                                                    <Label Grid.Column="2" Target="{Binding ElementName=PurchaseGatheringWait}" Style="{StaticResource RoomFormLabel}">
+                                                        <TextBlock Text="集合阶段小号恢复等待（秒）" TextWrapping="Wrap"/>
+                                                    </Label>
+                                                    <TextBox Grid.Column="2" Grid.Row="1" x:Name="PurchaseGatheringWait" AutomationProperties.Name="集合阶段小号恢复等待（秒）"/>
+                                                </Grid>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                            <TabItem x:Name="OnlineTab" Header="联机设置" Style="{StaticResource RoomSectionTab}" Visibility="Collapsed">
+                                <ScrollViewer Style="{StaticResource RoomEditorSectionScroll}">
+                                    <StackPanel Margin="0,0,8,4">
+                                        <Border x:Name="HoeingDetails" Background="{StaticResource RoomSurface}" BorderBrush="{StaticResource RoomEdge}"
+                                                BorderThickness="1" CornerRadius="8" Padding="10" Margin="0">
+                                            <StackPanel>
+                                                <TextBlock Text="房间的联机设置" Foreground="{StaticResource GoldText}" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="HoeingSummary" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" FontSize="11" Margin="0,5,0,0" LineHeight="17"/>
+                                                <TextBlock Text="绑定、定时、完成后动作和快捷指令，切到此房间后可在耕地机页修改。" FontSize="11"
+                                                           Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                        </TabControl>
+                    </Grid>
+                </Grid>
                 <Grid x:Name="RoomBookSelection" Grid.ColumnSpan="2" Margin="0,0,0,12" Visibility="Collapsed">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                    <StackPanel Margin="0,0,0,12">
-                        <TextBlock Text="选择要复制的房间" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
-                        <TextBlock Text="可勾选多个已保存的房间。复制内容不含密码和任务设置。"
-                                   Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                    </StackPanel>
+                    <Border Background="{StaticResource RoomSurface}" BorderBrush="{StaticResource RoomEdge}"
+                            BorderThickness="1" CornerRadius="7" Padding="12,8" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Text="选择要复制的房间" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
+                            <TextBlock Text="可勾选多个已保存的房间。复制内容不含密码和任务设置。"
+                                       Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </Border>
                     <ListBox x:Name="RoomBookSelectionList" Grid.Row="1" SelectionMode="Multiple" Style="{StaticResource RoomList}"
                              SelectionChanged="RoomBookSelectionChanged" AutomationProperties.Name="要复制的房间">
                         <ListBox.ItemContainerStyle>
@@ -369,14 +531,17 @@
                 </Grid>
                 <Grid x:Name="ManagedRooms" Grid.ColumnSpan="2" Margin="0,0,0,12" Visibility="Collapsed">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                    <DockPanel Margin="0,0,0,16">
-                        <Button x:Name="BackToProfilesButton" DockPanel.Dock="Right" Content="返回房间档案" Style="{StaticResource RoomAction}"
+                    <Border Background="{StaticResource RoomSurface}" BorderBrush="{StaticResource RoomEdge}"
+                            BorderThickness="1" CornerRadius="7" Padding="12,8" Margin="0,0,0,10">
+                        <DockPanel>
+                            <Button x:Name="BackToProfilesButton" DockPanel.Dock="Right" Content="返回房间档案" Style="{StaticResource RoomAction}"
                                 Click="BackToProfilesClick" VerticalAlignment="Center" Margin="12,0,0,0"/>
-                        <StackPanel>
-                            <TextBlock Text="我的房间" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
-                            <TextBlock x:Name="ManagedUidText" Foreground="{StaticResource RoomMuted}" Margin="0,4,0,0"/>
-                        </StackPanel>
-                    </DockPanel>
+                            <StackPanel>
+                                <TextBlock Text="我的房间" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource GoldText}"/>
+                                <TextBlock x:Name="ManagedUidText" Foreground="{StaticResource RoomMuted}" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
                     <StackPanel Grid.Row="1" Margin="0,0,0,16">
                         <Label Content="助手控制服务器地址" Target="{Binding ElementName=ManagedServerBox}" Style="{StaticResource RoomFormLabel}"/>
                         <Grid>
