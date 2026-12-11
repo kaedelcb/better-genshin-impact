@@ -6376,10 +6376,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         _config.ObserverMode = targetObserver;
         _configManager?.Save(_config);
         ApplyModeRuntime(targetObserver);
-        OnPropertyChanged(nameof(IsObserverMode));
-        OnPropertyChanged(nameof(IsExecutorMode));
-        NotifyRoomOrchestrationModeProperties();
-        foreach (var member in Members) member.IsObserverMode = IsObserverMode;
+        NotifyModeBindings();
         AddLog($"已切换为{modeName}模式，正在重建连接...");
         await RefreshAsync();
     }
@@ -6983,6 +6980,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// <summary>模式派生属性通知：_config 加载/替换后调用，驱动依赖 ObserverMode 的 UI 显隐。</summary>
     private void NotifyModeBindings()
     {
+        RestorePurchaseMonitorMemory();
         OnPropertyChanged(nameof(IsObserverMode));
         OnPropertyChanged(nameof(IsExecutorMode));
         NotifyRoomOrchestrationModeProperties();

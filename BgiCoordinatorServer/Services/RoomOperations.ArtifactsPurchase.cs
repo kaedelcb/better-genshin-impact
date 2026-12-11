@@ -273,7 +273,7 @@ public sealed partial class RoomOperations
         var settings = registration.Settings;
         if (settings == null && !registration.ExplicitlyDisabled && players.Any(HasActualPurchaseBinding))
             settings = _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, null);
-        if (settings == null) return new(false, null, null, [], []);
+        if (settings == null) return new(false, null, null, [], [], RoomPurposeConfirmed: registration.ExplicitlyDisabled);
         if (request.Settings is { } edited)
             settings = _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, edited) ?? settings;
         var runtime = CurrentPurchaseRuntime(group, registration.Uids, settings,
@@ -283,7 +283,7 @@ public sealed partial class RoomOperations
             ApplyPurchaseActions(group, runtime, runtime.State.UpdateWaitSettings(PurchaseWaits(settings), _roomManager.ControlUtcNow), players);
             PersistPurchaseRoom(group, runtime);
         }
-        return new(true, settings, runtime == null ? null : PurchaseView(runtime, players), [], []);
+        return new(true, settings, runtime == null ? null : PurchaseView(runtime, players), [], [], RoomPurposeConfirmed: true);
     }
 
     private static bool HasActualPurchaseBinding(BgiCoordinatorServer.Models.ControlRoomPlayer player)

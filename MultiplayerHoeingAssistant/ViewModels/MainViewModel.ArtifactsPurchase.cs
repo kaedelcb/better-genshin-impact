@@ -153,18 +153,93 @@ public partial class MainViewModel
         if (Interlocked.CompareExchange(ref _purchaseTimer, timer, null) != null) timer.Dispose();
     }
 
+    // 监控端只记忆房间用途和共享设置，轮次及执行授权仍来自实时同步。
+    private sealed record PurchaseMonitorMemory(bool IsPurchaseRoom, PurchaseRoomSettings? Settings);
+    private string? _purchaseMonitorMemoryPath;
+    private PurchaseMonitorMemory? _purchaseMonitorMemory;
+    private string? _purchaseMonitorSavedJson;
+    private bool _purchaseMonitorRestored;
+
+    private void RestorePurchaseMonitorMemory()
+    {
+        if (!IsObserverMode)
+        {
+            if (_purchaseMonitorRestored) ApplyPurchaseRoom(false, null, null);
+            ClearPurchaseMonitorMemory();
+            return;
+        }
+        if (_config?.ActiveRoomProfile is not { } profile || string.IsNullOrEmpty(RoomCode)
+            || profile.RoomCode != RoomCode || !RoomServerAddress.TryNormalize(_config.ServerUrl, out var server)) return;
+        var identity = server + "\n" + RoomCode;
+        var path = Path.Combine(AssistantDataDirectory.Root, "artifacts-purchase-monitor-"
+            + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity))) + ".json");
+        if (_purchaseMonitorMemoryPath == path)
+        {
+            if (_purchaseMonitorMemory is { IsPurchaseRoom: true } remembered && profile.ArtifactsPurchaseSettings == null)
+                ApplyPurchaseRoom(true, remembered.Settings, _purchaseView);
+            return;
+        }
+        ClearPurchaseMonitorMemory();
+        _purchaseMonitorMemoryPath = path;
+        try
+        {
+            if (File.Exists(path) && JsonSerializer.Deserialize<PurchaseMonitorMemory>(File.ReadAllText(path)) is { } memory)
+            {
+                _purchaseMonitorMemory = memory;
+                _purchaseMonitorSavedJson = JsonSerializer.Serialize(memory);
+                _purchaseMonitorRestored = true;
+                ApplyPurchaseRoom(memory.IsPurchaseRoom, memory.Settings, null);
+            }
+        }
+        catch (Exception ex) { ObservePurchaseError("监控房间用途记忆暂不可读：" + ex.Message); }
+    }
+
+    private void ClearPurchaseMonitorMemory()
+    {
+        _purchaseMonitorMemoryPath = null;
+        _purchaseMonitorMemory = null;
+        _purchaseMonitorSavedJson = null;
+        _purchaseMonitorRestored = false;
+    }
+
     private void PublishPurchaseRoom(PurchaseSyncReply reply)
     {
-        var changed = _isArtifactsPurchaseRoom != reply.IsPurchaseRoom || reply.IsPurchaseRoom;
-        _isArtifactsPurchaseRoom = reply.IsPurchaseRoom;
-        _purchaseView = reply.IsPurchaseRoom ? reply.View : null;
-        if (_config?.ActiveRoomProfile is { } profile)
+        if (IsObserverMode)
         {
-            profile.ArtifactsPurchaseSettings = reply.IsPurchaseRoom ? reply.Settings : null;
-            // 监控端以服务端当前房间用途为准，不沿用曾切到执行模式的本机识别缓存。
-            if (IsObserverMode && !reply.IsPurchaseRoom) profile.ArtifactsPurchaseGroup = null;
+            RestorePurchaseMonitorMemory();
+            // 旧服务端或尚未识别用途的房间也会返回 false；只有明确确认才覆盖记忆。
+            if (!reply.IsPurchaseRoom && !reply.RoomPurposeConfirmed)
+            {
+                if (_isArtifactsPurchaseRoom) ApplyPurchaseRoom(true, CurrentPurchaseSettings, null);
+                return;
+            }
+            _purchaseMonitorRestored = false;
+            if (!reply.IsPurchaseRoom && _config?.ActiveRoomProfile is { } profile)
+                profile.ArtifactsPurchaseGroup = null;
+            _purchaseMonitorMemory = new(reply.IsPurchaseRoom, reply.IsPurchaseRoom ? reply.Settings ?? CurrentPurchaseSettings : null);
+            ApplyPurchaseRoom(reply.IsPurchaseRoom, _purchaseMonitorMemory.Settings, reply.View);
+            if (_purchaseMonitorMemoryPath is { } path)
+            {
+                var json = JsonSerializer.Serialize(_purchaseMonitorMemory);
+                if (json != _purchaseMonitorSavedJson)
+                {
+                    if (LocalPeerSyncService.WriteFileAtomic(path, json)) _purchaseMonitorSavedJson = json;
+                    else ObservePurchaseError("监控房间用途记忆暂未保存，稍后同步时补写");
+                }
+            }
+            return;
         }
-        if (reply.IsPurchaseRoom) EnsurePurchaseTimer();
+        ApplyPurchaseRoom(reply.IsPurchaseRoom, reply.Settings, reply.View);
+    }
+
+    private void ApplyPurchaseRoom(bool purchase, PurchaseRoomSettings? settings, PurchaseRoomView? view)
+    {
+        var changed = _isArtifactsPurchaseRoom != purchase || purchase;
+        _isArtifactsPurchaseRoom = purchase;
+        _purchaseView = purchase ? view : null;
+        if (_config?.ActiveRoomProfile is { } profile)
+            profile.ArtifactsPurchaseSettings = purchase ? settings : null;
+        if (purchase) EnsurePurchaseTimer();
         if (!changed) return;
         InvokeOnUiThread(() =>
         {
@@ -172,6 +247,19 @@ public partial class MainViewModel
             OnPropertyChanged(nameof(IsArtifactsPurchaseRoom));
             OnPropertyChanged(nameof(ArtifactsPurchaseSummary));
         });
+    }
+
+    private async Task<bool> PublishPurchaseMonitorReplyAsync(SignalRClient client, string context, PurchaseSyncReply reply)
+    {
+        bool Apply()
+        {
+            if (!IsObserverMode || !PurchaseRoomConnectionCurrent(client) || CurrentControlContext() != context) return false;
+            PublishPurchaseRoom(reply);
+            return true;
+        }
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) return Apply();
+        return await dispatcher.InvokeAsync(Apply);
     }
 
     private async Task RefreshPurchaseMonitorRoomAsync(SignalRClient client, bool waitForCurrent = false)
@@ -182,9 +270,10 @@ public partial class MainViewModel
         try
         {
             if (!IsObserverMode || !PurchaseRoomConnectionCurrent(client)) return;
+            var context = CurrentControlContext();
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var reply = await client.SyncArtifactsPurchaseAsync(new(RoomCode, false, false, 0), budget.Token);
-            if (reply != null && IsObserverMode && PurchaseRoomConnectionCurrent(client)) PublishPurchaseRoom(reply);
+            if (reply != null) await PublishPurchaseMonitorReplyAsync(client, context, reply);
         }
         catch (Exception ex) { ObservePurchaseError("监控团购房间状态暂不可读：" + ex.Message); }
         finally { _purchaseGate.Release(); }
@@ -992,6 +1081,7 @@ public partial class MainViewModel
             SavePurchaseState(state);
         }
         _purchaseState = null;
+        ClearPurchaseMonitorMemory();
         _isArtifactsPurchaseRoom = false;
         _purchaseView = null;
         InvokeOnUiThread(() =>
@@ -1010,11 +1100,12 @@ public partial class MainViewModel
         {
             if (IsObserverMode)
             {
+                var context = CurrentControlContext();
                 using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
                 var monitorReply = await client.SyncArtifactsPurchaseAsync(new(RoomCode, false, false, 0, Settings: settings), budget.Token);
                 if (monitorReply?.IsPurchaseRoom != true || monitorReply.Settings == null
-                    || !PurchaseRoomConnectionCurrent(client)) throw new IOException("服务端未确认团购房间设置保存。");
-                PublishPurchaseRoom(monitorReply);
+                    || !await PublishPurchaseMonitorReplyAsync(client, context, monitorReply))
+                    throw new IOException("服务端未确认团购房间设置保存。");
                 return;
             }
             var state = GetPurchaseState(create: true);

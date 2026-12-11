@@ -98,6 +98,72 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Fact]
+    public void MonitorRestoresRoomPurposeAcrossRestartAndUnknownRepliesUntilExplicitOrdinaryConfirmation()
+    {
+        var roomCode = Guid.NewGuid().ToString("N");
+        const string server = "https://purchase-memory.example.test";
+        (MainViewModel Vm, AssistConfig Config) Monitor(string room, string address = server)
+        {
+            var (vm, config) = Fixture();
+            config.ObserverMode = true;
+            config.ServerUrl = address;
+            config.ActiveRoomProfile!.RoomCode = room;
+            config.ActiveRoomProfile.ServerUrl = address;
+            vm.RoomCode = room;
+            vm.Members.Add(new() { PlayerUid = "main-b", PlayerName = "主号", Online = false });
+            typeof(MainViewModel).GetMethod("NotifyRoomProfilesCore", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, [false]);
+            (typeof(MainViewModel).GetField("_purchaseTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm) as Timer)?.Dispose();
+            return (vm, config);
+        }
+
+        var (first, _) = Monitor(roomCode);
+        Assert.False(first.IsArtifactsPurchaseRoom);
+        Publish(first, new(true, Settings, new("old-batch", "main-b", true, []), [], []));
+        var (restarted, config) = Monitor(roomCode);
+        Assert.True(restarted.IsArtifactsPurchaseRoom);
+        Assert.True(Assert.Single(restarted.Members).IsArtifactsPurchaseMember);
+        Assert.Equal("狗粮团购 · 待同步", restarted.ArtifactsPurchaseSummary);
+        Assert.Equal(4, restarted.PurchaseMainShortcuts.Count);
+        Assert.All(restarted.PurchaseMainShortcuts, m => Assert.False(m.Online));
+        Assert.Empty(restarted.GetManualPurchaseTargets());
+        Publish(restarted, new(false, null, null, [], [])); // 未识别或旧服务端的布尔回执
+        Assert.True(restarted.IsArtifactsPurchaseRoom);
+        Assert.Equal(Settings.HolderUids, config.ActiveRoomProfile!.ArtifactsPurchaseSettings!.HolderUids);
+        Assert.False(Monitor(roomCode + "-other").Vm.IsArtifactsPurchaseRoom);
+        Assert.False(Monitor(roomCode, "https://another.example.test").Vm.IsArtifactsPurchaseRoom);
+        var original = config.ActiveRoomProfile;
+        var other = new AssistantRoomProfile { Id = "other", RoomCode = roomCode + "-other", ServerUrl = server };
+        config.RoomProfiles.Add(other);
+        void SwitchTo(AssistantRoomProfile target)
+        {
+            typeof(MainViewModel).GetMethod("ResetPurchaseRoomAfterDeparture", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(restarted, null);
+            config.ActiveRoomProfileId = target.Id;
+            restarted.RoomCode = target.RoomCode;
+            typeof(MainViewModel).GetMethod("NotifyRoomProfilesCore", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(restarted, [false]);
+        }
+        SwitchTo(other);
+        Assert.False(restarted.IsArtifactsPurchaseRoom);
+        SwitchTo(original!);
+        Assert.True(restarted.IsArtifactsPurchaseRoom);
+
+        // 缓存恢复仅用于监控端，切回执行模式仍由本机绑定和实时同步确认。
+        var (executor, executorConfig) = Monitor(roomCode);
+        executorConfig.ObserverMode = false;
+        typeof(MainViewModel).GetMethod("NotifyModeBindings", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(executor, null);
+        Assert.False(executor.IsArtifactsPurchaseRoom);
+        Assert.Null(executorConfig.ActiveRoomProfile!.ArtifactsPurchaseSettings);
+
+        var changed = Settings with { HolderUids = ["main-c", "holder-2", "holder-3"] };
+        Publish(restarted, new(true, changed, null, [], [], RoomPurposeConfirmed: true));
+        Assert.Contains(restarted.PurchaseMainShortcuts, m => m.Uid == "holder-1");
+        Publish(restarted, new(false, null, null, [], [], RoomPurposeConfirmed: true));
+        Assert.False(restarted.IsArtifactsPurchaseRoom);
+        Assert.False(Assert.Single(restarted.Members).IsArtifactsPurchaseMember);
+        Assert.Empty(restarted.PurchaseMainShortcuts);
+        Assert.False(Monitor(roomCode).Vm.IsArtifactsPurchaseRoom);
+    }
+
+    [Fact]
     public void NewManualOnlineCanRearmARevokedMainAndDoesNotRepeatTheSameInstruction()
     {
         Assert.True(AssistantDataDirectory.IsExplicit);

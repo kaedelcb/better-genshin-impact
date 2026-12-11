@@ -81,7 +81,9 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         var monitor = await JoinMonitor(h, code);
         Task<PurchaseSyncReply> Sync(GatewayHandlerContext ctx, PurchaseSyncRequest request) =>
             Command<PurchaseSyncReply>(h, ctx, "control.artifactsPurchase.sync", new { request });
-        Assert.False((await Sync(monitor, new(code, false, false, 0))).IsPurchaseRoom);
+        var unknown = await Sync(monitor, new(code, false, false, 0));
+        Assert.False(unknown.IsPurchaseRoom);
+        Assert.False(unknown.RoomPurposeConfirmed);
         var settings = new PurchaseRoomSettings(Uids.Skip(4).ToList());
         // 原成员状态目录已经有实际原生任务，但团购专用同步尚未到达。
         var status = new ControlStatus { RoomCode = code, PlayerUid = Uids[0], BgiStatus = "running",
@@ -95,6 +97,7 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.Null(GatewayTestHarness.ErrorCode(report));
         var observed = await Sync(monitor, new(code, false, false, 0));
         Assert.True(observed.IsPurchaseRoom);
+        Assert.True(observed.RoomPurposeConfirmed);
         Assert.Equal(3600, observed.Settings!.HolderPreparationWaitSeconds);
         Assert.Empty(observed.Instructions);
         var edited = settings with { MainOnlineWaitSeconds = 90, FinalOnlineWaitSeconds = 3000,
@@ -112,6 +115,13 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.Equal(settings.HolderUids, executor.Settings.HolderUids);
         Assert.True(string.IsNullOrEmpty(executor.View?.BatchId));
         Assert.Equal(7, h.RoomManager.GetControlRoomPlayers("CTRL_" + code).Count);
+        foreach (var client in clients.Values)
+            h.RoomManager.RemoveFromControlRoom("CTRL_" + code, client.ConnectionId);
+        var alone = await Sync(await JoinMonitor(h, code), new(code, false, false, 0));
+        Assert.True(alone.IsPurchaseRoom);
+        Assert.True(alone.RoomPurposeConfirmed);
+        Assert.Equal(edited.HolderUids, alone.Settings!.HolderUids);
+        Assert.Equal(900, alone.Settings.GatheringRecoveryWaitSeconds);
     }
 
     [Fact]
@@ -138,7 +148,9 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
                 ConfigGroupTasksWithStatus = new() { ["团购旧目录"] = [new { name = "狗粮团购", type = "SoloTask" }] } }
         });
         Assert.False((await Sync(h, clients[Uids[0]], new(code, false, false, 1, BindingKnown: true))).IsPurchaseRoom);
-        Assert.False((await Sync(h, monitor, new(code, false, false, 0))).IsPurchaseRoom);
+        var ordinary = await Sync(h, monitor, new(code, false, false, 0));
+        Assert.False(ordinary.IsPurchaseRoom);
+        Assert.True(ordinary.RoomPurposeConfirmed);
         var rebound = await Sync(h, clients[Uids[0]], new(code, true, false, 0));
         var observed = await Sync(h, monitor, new(code, false, false, 0));
         Assert.True(rebound.IsPurchaseRoom);

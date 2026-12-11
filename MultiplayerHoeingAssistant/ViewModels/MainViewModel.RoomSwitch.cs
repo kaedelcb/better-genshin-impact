@@ -146,6 +146,7 @@ public partial class MainViewModel
                     room.IsActiveRoom = !string.IsNullOrEmpty(activeId) && string.Equals(room.Id, activeId, StringComparison.Ordinal);
             }
         }
+        RestorePurchaseMonitorMemory();
         Interlocked.Increment(ref _roomSwitchChoicesVersion);
         OnPropertyChanged(nameof(RoomSwitchChoices));
         OnPropertyChanged(nameof(ActiveRoomProfile));

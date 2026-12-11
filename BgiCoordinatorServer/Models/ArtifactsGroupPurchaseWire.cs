@@ -54,6 +54,7 @@ public sealed record PurchaseSyncRequest(string RoomCode, bool Binding, bool Onl
     int OnlineGeneration, string? BulkRoute = null, PurchaseRoomSettings? Settings = null,
     IReadOnlyList<PurchaseEvent>? Events = null, IReadOnlyList<string>? Acknowledged = null, bool BindingKnown = false);
 
+// 监控端 false 只有在 RoomPurposeConfirmed 为 true 时才表示已确认普通房间；旧回执缺省仍为未知。
 public sealed record PurchaseSyncReply(bool IsPurchaseRoom, PurchaseRoomSettings? Settings,
     PurchaseRoomView? View, IReadOnlyList<PurchaseInstruction> Instructions,
-    IReadOnlyList<PurchaseRoundView> Rounds);
+    IReadOnlyList<PurchaseRoundView> Rounds, bool RoomPurposeConfirmed = false);
