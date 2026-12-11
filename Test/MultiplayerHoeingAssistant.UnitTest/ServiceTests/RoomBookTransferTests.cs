@@ -96,7 +96,7 @@ public sealed class RoomBookTransferTests
     }
 
     [Fact]
-    public void ExportSelected_OnlySharesSelectedRooms_AndMergeKeepsExistingRoomWithSameIdentity()
+    public void ExportSelected_OnlySharesSelectedRooms_AndMergeSkipsExistingRoomCodeAcrossServers()
     {
         var source = Configuration();
         var active = source.RoomProfiles[0];
@@ -115,14 +115,13 @@ public sealed class RoomBookTransferTests
         receiver.RoomProfiles.RemoveAt(1);
         var existing = Assert.Single(receiver.RoomProfiles);
         var before = JsonSerializer.Serialize(existing);
-        var result = RoomBookTransfer.Merge(receiver, text, additions => Assert.Single(additions).ServerUrl == other.ServerUrl);
-        Assert.Equal(1, result.ImportedCount);
-        Assert.Equal(1, result.SkippedCount);
-        Assert.Equal(2, result.Profiles.Count);
-        Assert.Same(existing, result.Profiles[0]);
+        Assert.Equal(existing.RoomCode, other.RoomCode);
+        Assert.NotEqual(existing.ServerUrl, other.ServerUrl);
+        var result = RoomBookTransfer.Merge(receiver, text, _ => throw new Exception("unexpected write"));
+        Assert.Equal(0, result.ImportedCount);
+        Assert.Equal(2, result.SkippedCount);
+        Assert.Same(existing, Assert.Single(result.Profiles));
         Assert.Equal(before, JsonSerializer.Serialize(existing));
-        Assert.Equal(existing.RoomCode, result.Profiles[1].RoomCode);
-        Assert.Equal(other.ServerUrl, result.Profiles[1].ServerUrl);
     }
 
     [Fact]
@@ -343,19 +342,19 @@ public sealed class RoomBookTransferTests
         var vm = new MainViewModel();
         var validate = typeof(MainViewModel).GetMethod("ValidateAssistantRoomDraft", Flags)!;
         var draft = new AssistantRoomDraft(target.Name, target.Note, target.ServerUrl, target.RoomCode, "", ["123456789"], 3);
-        var rejected = Assert.Throws<TargetInvocationException>(() => validate.Invoke(vm, [config, target, draft, false]));
+        var rejected = Assert.Throws<TargetInvocationException>(() => validate.Invoke(vm, [config, target, draft, false, false]));
         Assert.Contains("密码", rejected.InnerException!.Message);
         draft = draft with { Password = "normal-room-password", MemberUids = ["111111111"] };
-        rejected = Assert.Throws<TargetInvocationException>(() => validate.Invoke(vm, [config, target, draft, false]));
+        rejected = Assert.Throws<TargetInvocationException>(() => validate.Invoke(vm, [config, target, draft, false, false]));
         Assert.Contains("UID", rejected.InnerException!.Message);
         draft = draft with { MemberUids = ["123456789", "111111111"] };
-        var result = ((string Label, string Server, string Code, bool Active, int Index))validate.Invoke(vm, [config, target, draft, false])!;
+        var result = ((string Label, string Server, string Code, bool Active, int Index))validate.Invoke(vm, [config, target, draft, false, false])!;
         Assert.Equal("existing_Room-7", result.Code);
         // New ordinary profiles still require a six-character room number (and a unique name).
         var normalDraft = draft with { Name = "new ordinary" };
-        rejected = Assert.Throws<TargetInvocationException>(() => validate.Invoke(vm, [config, null, normalDraft, false]));
+        rejected = Assert.Throws<TargetInvocationException>(() => validate.Invoke(vm, [config, null, normalDraft, false, false]));
         Assert.Contains("6 位", rejected.InnerException!.Message);
-        result = ((string Label, string Server, string Code, bool Active, int Index))validate.Invoke(vm, [config, null, normalDraft with { RoomCode = "abcd12" }, false])!;
+        result = ((string Label, string Server, string Code, bool Active, int Index))validate.Invoke(vm, [config, null, normalDraft with { RoomCode = "abcd12" }, false, false])!;
         Assert.Equal("ABCD12", result.Code);
     }
 
@@ -383,15 +382,19 @@ public sealed class RoomBookTransferTests
             var connectionAttempts = 0;
             vm.RoomSpectatorFactory = (_, _, _) => { connectionAttempts++; throw new InvalidOperationException("unexpected connection"); };
             var merge = typeof(MainViewModel).GetMethod("MergeAssistantRoomBook", Flags)!;
+            var text = Book(RoomEntry("Duplicate local room", "https://another.example.test", vm.RoomCode), Entry,
+                RoomEntry("Duplicate imported room", "https://another.example.test", "existing_Room-7"));
             var beforeSave = manager.ReadRawJson();
             manager.SetConfigTransferActive(true);
-            Assert.Throws<TargetInvocationException>(() => merge.Invoke(vm, [config, Book(Entry)]));
+            Assert.Throws<TargetInvocationException>(() => merge.Invoke(vm, [config, text]));
             Assert.Equal(2, config.RoomProfiles.Count);
             Assert.Equal(beforeSave, manager.ReadRawJson());
             manager.SetConfigTransferActive(false);
             var active = config.ActiveRoomProfile;
-            var profiles = (RoomBookMergeResult)merge.Invoke(vm, [config, Book(Entry)])!;
+            var profiles = (RoomBookMergeResult)merge.Invoke(vm, [config, text])!;
             Assert.Equal(1, profiles.ImportedCount);
+            Assert.Equal(2, profiles.SkippedCount);
+            Assert.Equal(3, profiles.Profiles.Count);
             Assert.Equal(0, connectionAttempts);
             Assert.Same(active, config.ActiveRoomProfile);
             Assert.Equal(config.ActiveRoomProfile!.RoomCode, vm.RoomCode);

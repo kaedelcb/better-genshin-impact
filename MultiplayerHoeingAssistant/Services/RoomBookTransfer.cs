@@ -105,15 +105,12 @@ internal static class RoomBookTransfer
         var original = config.RoomProfiles;
         var names = new HashSet<string>(original.Where(p => p is not null).Select(p => p.Name?.Trim() ?? ""), StringComparer.OrdinalIgnoreCase);
         var ids = new HashSet<string>(original.Where(p => p is not null).Select(p => p.Id), StringComparer.Ordinal);
-        var known = new HashSet<(string Server, string Code)>();
-        foreach (var profile in original)
-            if (profile is not null && TryNormalizeServer(EffectiveServer(config, profile), out var server))
-                known.Add((server, profile.RoomCode));
+        var roomCodes = original.Where(p => p is not null).Select(p => p.RoomCode).ToHashSet(StringComparer.Ordinal);
 
         var added = new List<AssistantRoomProfile>();
         foreach (var entry in entries)
         {
-            if (!known.Add((entry.ServerUrl, entry.RoomCode))) continue;
+            if (!roomCodes.Add(entry.RoomCode)) continue;
             string id;
             do { id = Guid.NewGuid().ToString("N"); } while (!ids.Add(id));
             added.Add(new AssistantRoomProfile
