@@ -191,17 +191,20 @@ internal static class LocalBrowserHeaderLayout
                 });
             }, _ => { }, null, null, readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false,
                 [new("111111111", "机器备注"), new("222222222", "上报成员")], GameNicknames: new Dictionary<string, string> { ["111111111"] = "房间昵称" },
-                RoomType: code == target.RoomCode ? "hoeing" : "auto")))
+                RoomType: code == target.RoomCode ? "purchase" : "auto")))
         { Owner = owner, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
         try
         {
             dialog.Show();
             var profiles = (ListBox)dialog.FindName("ProfilesList");
+            var nicknamePanel = (FrameworkElement)dialog.FindName("GameNicknamesPanel");
+            if (nicknamePanel.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("普通自动房间不应显示团购昵称白名单");
             profiles.SelectedItem = target;
             var rows = (ItemsControl)dialog.FindName("NicknameRows");
             var roomType = (ComboBox)dialog.FindName("RoomTypeBox");
-            if (roomType.Items.Count != 3 || roomType.SelectedValue as string != "hoeing")
-                throw new InvalidOperationException("管理已有房间时应读取服务器类型，并提供三种选项");
+            if (roomType.Items.Count != 3 || roomType.SelectedValue as string != "purchase" || nicknamePanel.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("读取已有团购房间类型后应显示游戏昵称白名单");
             TextBox Row(int index)
             {
                 dialog.UpdateLayout();
@@ -220,12 +223,23 @@ internal static class LocalBrowserHeaderLayout
             Click(dialog, "SaveProfileButton");
             if (saved?.GameNicknames is not { Count: 1 } names || names.GetValueOrDefault("222222222") != "游戏成员" || created || saved.RoomType != null)
                 throw new InvalidOperationException("保存已有房间应只发送修改的昵称，不覆盖原房间类型");
-            roomType.SelectedValue = "purchase";
+            name = Row(1);
+            name.SetCurrentValue(TextBox.TextProperty, "不应保存的昵称");
+            name.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+            roomType.SelectedValue = "hoeing";
+            if (nicknamePanel.Visibility != Visibility.Collapsed) throw new InvalidOperationException("手动锄地房间不应显示团购昵称白名单");
             Click(dialog, "SaveProfileButton");
-            if (created || saved?.RoomType != "purchase") throw new InvalidOperationException("管理房间应携带手动选择的类型");
+            if (created || saved?.RoomType != "hoeing" || saved.GameNicknames != null)
+                throw new InvalidOperationException("锄地房间只保存类型，不应提交隐藏的团购昵称");
+            current.ArtifactsPurchaseGroup = "已识别团购";
+            profiles.SelectedItem = current;
+            if (roomType.SelectedValue as string != "auto" || nicknamePanel.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("自动识别为团购的房间应显示白名单");
             Click(dialog, "NewProfileButton");
-            if (roomType.SelectedValue as string != "auto") throw new InvalidOperationException("新房间默认自动类型");
+            if (roomType.SelectedValue as string != "auto" || nicknamePanel.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("新房间默认自动且未识别团购时应隐藏白名单");
             roomType.SelectedValue = "purchase";
+            if (nicknamePanel.Visibility != Visibility.Visible) throw new InvalidOperationException("手动建团购房应显示白名单");
             ((TextBox)dialog.FindName("RoomNameBox")).Text = "新团购房";
             ((TextBox)dialog.FindName("MemberUidsBox")).Text = "111111111,222222222";
             ((PasswordBox)dialog.FindName("RoomPasswordBox")).Password = "fixture";
@@ -235,7 +249,7 @@ internal static class LocalBrowserHeaderLayout
             Click(dialog, "CreateRoomButton");
             if (!created || saved?.GameNicknames?.GetValueOrDefault("222222222") != "新昵称" || saved.RoomType != "purchase")
                 throw new InvalidOperationException("建房应同时携带游戏昵称和房间类型");
-            Console.WriteLine("PASS: room nickname and room type editing, default auto, existing room save and creation.");
+            Console.WriteLine("PASS: nickname whitelist only in manual/auto purchase rooms, hidden in ordinary/hoeing rooms, existing save and creation.");
         }
         finally { dialog.Close(); }
     }

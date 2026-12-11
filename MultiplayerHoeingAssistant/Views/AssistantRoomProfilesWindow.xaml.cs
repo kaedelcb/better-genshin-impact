@@ -103,7 +103,7 @@ public partial class AssistantRoomProfilesWindow : Window
             _roomTypeTouched = true;
             UpdateRoomTypePanels(ProfilesList.SelectedItem as AssistantRoomProfile);
         };
-        GameNicknamesPanel.Visibility = _readNicknames is null ? Visibility.Collapsed : Visibility.Visible;
+        GameNicknamesPanel.Visibility = Visibility.Collapsed;
         MemberUidsBox.TextChanged += (_, _) =>
         {
             if (_filling) return;
@@ -219,6 +219,7 @@ public partial class AssistantRoomProfilesWindow : Window
         var purchase = SelectedRoomType == Mistletoe.Shared.ControlRoomType.Purchase
             || SelectedRoomType == Mistletoe.Shared.ControlRoomType.Auto && room?.IsPurchaseRoom == true;
         ExpectedHoeingCountPanel.Visibility = purchase ? Visibility.Collapsed : Visibility.Visible;
+        GameNicknamesPanel.Visibility = purchase && _readNicknames != null ? Visibility.Visible : Visibility.Collapsed;
         // 首次选团购先保存类型，再编辑已生效的共享角色设置。
         PurchaseSettingsPanel.Visibility = purchase && room?.IsPurchaseRoom == true && room.Id == _activeId
             ? Visibility.Visible : Visibility.Collapsed;
@@ -604,8 +605,8 @@ public partial class AssistantRoomProfilesWindow : Window
             { ShowResult("团购等待时间请填写非负整数（秒）。"); return; }
             purchaseSettings = new(holders, mainWait, finalWait, holderWait, gatheringWait);
         }
-        var nicknames = _nicknameRows.Where(row => create ? !string.IsNullOrWhiteSpace(row.Nickname)
-                : row.Nickname.Trim() != row.LoadedNickname)
+        var nicknames = _nicknameRows.Where(row => GameNicknamesPanel.Visibility == Visibility.Visible
+                && (create ? !string.IsNullOrWhiteSpace(row.Nickname) : row.Nickname.Trim() != row.LoadedNickname))
             .ToDictionary(row => row.Uid, row => row.Nickname.Trim(), StringComparer.Ordinal);
         if (nicknames.Count > 0 && !create && _loadedNicknameTarget is { } loaded && CurrentNicknameTarget() != loaded)
         { ShowResult("房间凭据已变化，请重新读取服务器昵称后保存。"); return; }
