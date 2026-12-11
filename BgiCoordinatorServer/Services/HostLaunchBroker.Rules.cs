@@ -1,0 +1,113 @@
+using System.Globalization;
+using System.Text.Json;
+using Mistletoe.Shared;
+
+namespace BgiCoordinatorServer.Services;
+
+public sealed partial class HostLaunchBroker
+{
+    internal string[] TimedRooms()
+    {
+        lock (_gate) return Load().Rooms.Where(pair => pair.Value.Rules is { Count: > 0 })
+            .Select(pair => pair.Key).ToArray();
+    }
+
+    // 一个事件只消费一次，延迟动作保留触发时的目标和请求编号，不能应用到后来的同名任务。
+    private sealed record DueAction(string Key, string Rule, string Uid, string? PreviousId, DateTimeOffset At);
+
+    private static string RuleId(HolderRule rule) => Hash(JsonSerializer.Serialize(rule));
+
+    internal void Evaluate(string scope, IReadOnlyList<string> holders, IReadOnlyList<string> mains,
+        IReadOnlySet<string> online, IReadOnlySet<string> elsewhere, HolderTaskEvent? evt = null,
+        IReadOnlyCollection<string>? participants = null, bool batchEnd = false)
+    {
+        lock (_gate)
+        {
+            var settings = ReadSettings(scope);
+            if (settings.Rules is not { Count: > 0 } rules) return;
+            var state = State(scope);
+            var now = _clock.GetUtcNow();
+            var local = now.ToOffset(TimeSpan.FromHours(8));
+            var dirty = false;
+            var eligible = settings.Bindings.Where(b => holders.Contains(b.Uid)).Select(b => b.Uid).ToArray();
+            foreach (var expired in state.Events.Where(e => now - e.Value > TimeSpan.FromDays(8) && !e.Key.StartsWith("present/"))
+                         .Select(e => e.Key).ToArray()) dirty |= state.Events.Remove(expired);
+            foreach (var rule in rules)
+            {
+                if (rule.Operation == "start" && !settings.Automatic) continue;
+                var targets = rule.Targets is { Count: > 0 } ? eligible.Intersect(rule.Targets).ToArray() : eligible;
+                if (targets.Length == 0) continue;
+                var ruleId = RuleId(rule);
+                var triggerMembers = rule.Members is { Count: > 0 } ? rule.Members : mains;
+                var present = triggerMembers.Any(online.Contains);
+                var presenceKey = "present/" + ruleId;
+                string? occurrence = null;
+                var delay = 0;
+                if (evt != null)
+                {
+                    if (rule.Members is { Count: > 0 } && !(participants?.Intersect(rule.Members).Any() ?? false)) continue;
+                    if (rule.When == "batch" && batchEnd) delay = rule.Minutes;
+                    else if (rule.TaskType != evt.Type || !string.IsNullOrWhiteSpace(rule.TaskName) && rule.TaskName != evt.Name
+                             || !(rule.When == "taskStart" && evt.Phase == "start" || rule.When == "taskSuccess" && evt.Phase == "success"
+                                 || rule.When == "taskEnd" && evt.Phase is "success" or "failed")) continue;
+                    occurrence = evt.Type + "/" + evt.RunId + "/" + evt.Phase;
+                }
+                else if (rule.When == "time")
+                {
+                    if ((rule.Days & (1 << (((int)local.DayOfWeek + 6) % 7))) == 0 ||
+                        local.ToString("HH:mm", CultureInfo.InvariantCulture) != rule.Time) continue;
+                    occurrence = local.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+                }
+                else if (rule.When == "absent")
+                {
+                    // 从真实在线转为全部离开才开始计时；从未有主号在线的空房不执行关闭。
+                    if (present)
+                    {
+                        if (!state.Events.TryGetValue(presenceKey, out var at) || at != DateTimeOffset.MaxValue)
+                        { state.Events[presenceKey] = DateTimeOffset.MaxValue; dirty = true; }
+                        continue;
+                    }
+                    if (triggerMembers.Count == 0 || !state.Events.TryGetValue(presenceKey, out var left)) continue;
+                    if (left == DateTimeOffset.MaxValue)
+                    { state.Events[presenceKey] = left = now; dirty = true; }
+                    if (now < left.AddMinutes(rule.Minutes)) continue;
+                    occurrence = left.UtcTicks.ToString(CultureInfo.InvariantCulture);
+                    state.Events.Remove(presenceKey);
+                    dirty = true;
+                }
+                else if (rule.When != "uptime") continue;
+                foreach (var uid in targets)
+                {
+                    var current = state.Runs.GetValueOrDefault(uid);
+                    if (rule.When == "uptime")
+                    {
+                        if (current?.StartedAt is not { } since || current.Instruction.Operation != "start"
+                            || now - since < TimeSpan.FromMinutes(rule.Minutes)) continue;
+                        occurrence = current.Instruction.Id;
+                    }
+                    if (occurrence == null) continue;
+                    var key = ruleId + "/" + uid + "/" + occurrence;
+                    if (!state.Events.TryAdd(key, now)) continue;
+                    dirty = true;
+                    state.Delayed.Add(new(key, ruleId, uid, current?.Instruction.Id, now.AddMinutes(delay)));
+                }
+            }
+            foreach (var due in state.Delayed.ToArray())
+            {
+                var rule = rules.FirstOrDefault(r => RuleId(r) == due.Rule);
+                var run = state.Runs.GetValueOrDefault(due.Uid);
+                if (rule == null || !eligible.Contains(due.Uid) || rule.Operation == "start" && !settings.Automatic
+                    || run?.Instruction.Id != due.PreviousId)
+                { dirty |= state.Delayed.Remove(due); continue; }
+                if (now < due.At) continue;
+                if (rule.Operation == "stop" && run is { Instruction.Operation: "start", Status: "started" or "dispatching" } && !online.Contains(due.Uid))
+                    continue;
+                state.Delayed.Remove(due);
+                dirty = true;
+                Request(scope, [due.Uid], online, rule.Operation, true, false, newCycle: rule.When == "time" && rule.Operation == "start",
+                    elsewhere: elsewhere);
+            }
+            if (dirty) SaveActivity();
+        }
+    }
+}

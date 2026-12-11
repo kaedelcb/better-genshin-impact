@@ -433,7 +433,11 @@ public sealed partial class RoomOperations
         foreach (var action in actions)
         {
             LogPurchase(group, action.RoundId, action.Uid, $"{action.Kind} 批次={action.BatchId}: {action.Reason}");
-            if (action.Kind == ActionKind.BatchStarted) runtime.BatchStartedAtUtc = _roomManager.ControlUtcNow;
+            if (action.Kind == ActionKind.BatchStarted)
+            {
+                runtime.BatchStartedAtUtc = _roomManager.ControlUtcNow;
+                ObserveHolderPurchase(group, runtime.State.Snapshot(), false);
+            }
             if (action.Kind == ActionKind.ManualOnline)
             {
                 if (!HasPurchaseInstruction(runtime, action.Uid, "ManualOnline"))
@@ -472,6 +476,7 @@ public sealed partial class RoomOperations
                 foreach (var uid in snapshot.Mains.Where(m => m.Participating).Select(m => m.Uid).Concat(snapshot.Holders.Select(h => h.Uid)))
                     AddPurchaseInstruction(runtime, uid, "BatchCompleted", "", reason: action.Reason);
                 runtime.BatchEndedAtUtc = _roomManager.ControlUtcNow;
+                if (action.Reason != "manual_stop") ObserveHolderPurchase(group, snapshot, true);
                 try { _controlRoomAuth.SavePurchaseHistory(new(group[5..], PurchaseView(runtime, players), runtime.BatchEndedAtUtc.Value), snapshot.PreviousMains); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
                 { _logger.LogWarning(ex, "团购房间 {Room} 历史保存失败，不影响任务结清", group); }

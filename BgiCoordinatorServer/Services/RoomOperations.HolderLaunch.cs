@@ -75,20 +75,26 @@ public sealed partial class RoomOperations
         var broker = _hostLaunch!;
         var demand = new HashSet<string>();
         var newlyNeeded = new HashSet<string>();
+        var toStop = new HashSet<string>();
         var configured = room.Settings;
         var rules = configured.Rules ?? [new HolderRule(room.Hoeing ? "ready" : "joined", "start")];
         var previous = _holderLaunchPresence.GetValueOrDefault(room.Scope);
         var active = new Dictionary<int, HashSet<string>>();
-        if (configured.Automatic)
-            for (var i = 0; i < rules.Count; i++)
+        for (var i = 0; i < rules.Count; i++)
             {
                 var rule = rules[i];
-                if (rule.Operation != "start" || rule.When is not ("joined" or "ready")) continue;
+                if (rule.When is not ("joined" or "ready") || rule.Operation == "start" && !configured.Automatic) continue;
                 var members = rule.Members is { Count: > 0 } ? rule.Members.Intersect(room.Mains).ToArray() : room.Mains;
                 var present = members.Intersect(rule.When == "ready" ? room.Ready : room.Online).ToHashSet();
                 if (present.Count == 0 || present.Count < (rule.Count == 0 ? members.Length : rule.Count)) continue;
                 active[i] = present;
                 var targets = rule.Targets is { Count: > 0 } ? room.Holders.Intersect(rule.Targets).ToArray() : room.Holders;
+                if (rule.Operation == "stop")
+                {
+                    if (previous != null && (!previous.TryGetValue(i, out var prior) || !present.IsSubsetOf(prior)))
+                        toStop.UnionWith(targets);
+                    continue;
+                }
                 demand.UnionWith(targets);
                 if (force || previous == null || !previous.TryGetValue(i, out var old) || !present.IsSubsetOf(old))
                     newlyNeeded.UnionWith(targets.Except(room.Online));
@@ -100,6 +106,10 @@ public sealed partial class RoomOperations
         broker.Reconcile(room.Scope, room.Holders, room.Online, elsewhere, demand, cycle);
         if (seed && newlyNeeded.Count != 0)
             broker.Request(room.Scope, newlyNeeded, room.Online, "start", true, false, followPresence: true, elsewhere: elsewhere);
+        if (seed && toStop.Count > 0)
+            broker.Request(room.Scope, toStop, room.Online, "stop", true, false, elsewhere: elsewhere);
+        if (seed && configured.Rules is { Count: > 0 })
+            broker.Evaluate(room.Scope, room.Holders, room.Mains, room.Online, elsewhere);
     }
 
     private bool HolderBatchActive(HolderRoom room) => room.Hoeing
@@ -136,7 +146,7 @@ public sealed partial class RoomOperations
             var sender = ctx == null ? memberUid : executor?.PlayerUid ?? _roomManager.GetRemoteUidByConnectionId(group, ctx.ConnectionId);
             if (sender == null || !ControlRoomAuth.IsMemberUid(sender) || !_controlRoomAuth.GetPurchaseRoom(code).Uids.Contains(sender))
                 return Reject("请先连接此房间");
-            if (request.Operation is "sync" or "peek" && !_hostLaunch.IsConfigured(scope))
+            if (request.Operation is "sync" or "peek" or "task" && !_hostLaunch.IsConfigured(scope))
                 return new(SupportsManagement: true);
             if (ReadHolderRoom(code, scope) is not { } room) return Reject("请先保存团购房间的三个占位小号");
             if (!request.Managed && room.Hoeing) return Reject("请更新助手后管理锄地房小号");
@@ -151,6 +161,13 @@ public sealed partial class RoomOperations
                     return new(IsHoeing: room.Hoeing, Instruction: instruction, SupportsManagement: true);
                 case "report" when executor != null && request.Managed && room.Holders.Contains(sender):
                     return new(Accepted: broker.Report(scope, sender, request.RequestId, request.Result), SupportsManagement: true);
+                case "task" when executor != null && request.Managed && request.TaskEvent is
+                    { Type: "group" or "dragon" or "workflow", Phase: "start" or "success" or "failed",
+                        RunId.Length: > 0 and <= 128, Name.Length: > 0 and <= 256 } task:
+                    if (room.Settings.Rules is { Count: > 0 })
+                        broker.Evaluate(scope, room.Holders, room.Mains, room.Online, Elsewhere(room),
+                            task with { RunId = sender + "/" + task.RunId }, [sender]);
+                    return new(SupportsManagement: true);
                 case "read":
                     if (ctx != null && broker.IsConfigured(scope)) ObserveHolders(room);
                     return View();
@@ -187,6 +204,7 @@ public sealed partial class RoomOperations
     private static bool ValidHolderRules(HolderLaunchSettings settings, IReadOnlyList<string> holders, string[] members) =>
         settings.Rules == null || settings.Rules.Count <= 48 && settings.Rules.All(r => r != null
             && r.Operation is "start" or "stop" && r.When is "joined" or "ready" or "time" or "batch" or "absent" or "uptime" or "taskStart" or "taskSuccess" or "taskEnd"
+            && (!r.When.StartsWith("task", StringComparison.Ordinal) || r.TaskType is "group" or "dragon" or "workflow" or "hoeing" or "purchase")
             && r.Count is >= 0 and <= 64 && r.Minutes is >= 0 and <= 525600 && r.Days is >= 1 and <= 127
             && (r.When != "time" || TimeOnly.TryParseExact(r.Time, "HH:mm", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out _)) && r.TaskName is not { Length: > 256 }

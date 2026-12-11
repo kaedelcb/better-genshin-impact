@@ -68,6 +68,8 @@ public sealed partial class RoomOperations
 
     private void ObserveHoeingBatch(string group, CoordinatedBatchSnapshot snapshot)
     {
+        if (snapshot.QuickCommandKey.Length == 0)
+            ObserveHolderBatch(group, snapshot);
         if (_hoeingHistory is null) return;
         try
         {

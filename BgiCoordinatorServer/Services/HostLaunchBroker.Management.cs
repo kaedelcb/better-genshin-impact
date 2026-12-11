@@ -24,6 +24,7 @@ public sealed partial class HostLaunchBroker
     {
         public Dictionary<string, MemberRun> Runs { get; init; } = [];
         public Dictionary<string, DateTimeOffset> Events { get; init; } = [];
+        public List<DueAction> Delayed { get; init; } = [];
     }
 
     private Dictionary<string, Activity>? _activities;
@@ -84,7 +85,8 @@ public sealed partial class HostLaunchBroker
                     continue;
                 }
                 if (automatic && run?.Suppressed == true && !newCycle) continue;
-                if (automatic && run is { Instruction.Automatic: false } && Pending(run)) continue;
+                if (automatic && run is { Instruction.Automatic: false } && Pending(run)
+                    && !(operation == "stop" && online.Contains(uid) && run.Instruction.Operation == "start")) continue;
                 var activeHere = online.Contains(uid);
                 var activeElsewhere = elsewhere?.Contains(uid) == true;
                 if (operation == "start")
@@ -131,7 +133,8 @@ public sealed partial class HostLaunchBroker
                 else if (operation == "stop")
                 {
                     if (activeElsewhere || run?.Status == "stale" && !activeHere) continue;
-                    if (run is { Instruction.Operation: "stop" } && (Pending(run) || !activeHere && run.Status is "stopped" or "closed")) continue;
+                    if (run is { Instruction.Operation: "stop" } && (Pending(run) && !(run.Instruction.Automatic && !automatic && run.Status is "waitingIdle" or "stopping")
+                        || !activeHere && run.Status is "stopped" or "closed")) continue;
                     if (automatic && !activeHere && run?.Status is not ("queued" or "started" or "dispatching")) continue;
                     var queuedOnly = run?.Status == "queued" && !activeHere;
                     if (run != null) Supersede(scope, run);

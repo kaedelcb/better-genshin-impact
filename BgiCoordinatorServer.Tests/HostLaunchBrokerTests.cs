@@ -401,6 +401,80 @@ public sealed class HostLaunchBrokerTests : IDisposable
         Assert.Null(restarted.Poll(device.DeviceId, device.Token, new(Actions, new(job.RequestId, true), true))!.Job);
     }
 
+    [Fact]
+    public void BeijingScheduleWorksWithoutPlayersAndDoesNotReplayAfterRestart()
+    {
+        var device = Pair();
+        var rule = new HolderRule("time", "start", Time: "08:01", Days: 8); // 2026-01-01 是周四
+        var settings = new HolderLaunchSettings(true, [Bind(FirstUid, device, FirstAction)], Rules: [rule]);
+        Assert.True(_broker.SetSettings(Room, settings, PurchaseHolders));
+        void Tick(HostLaunchBroker broker) => broker.Evaluate(Room, PurchaseHolders, [MainUid], NobodyOnline, NobodyOnline);
+        Tick(_broker);
+        Assert.Null(PollJob(device));
+        _clock.AdvanceSeconds(60);
+        Tick(_broker);
+        var job = TakeJob(device, FirstAction);
+        Assert.False(job.Pacing!.Bypass);
+        Assert.Null(PollJob(device, new(job.RequestId, true)));
+        var restarted = new HostLaunchBroker(RegistryPath, _clock);
+        Tick(restarted);
+        Assert.Null(restarted.Poll(device.DeviceId, device.Token, new(Actions, null, true))!.Job);
+    }
+
+    [Theory]
+    [InlineData("group")]
+    [InlineData("dragon")]
+    [InlineData("workflow")]
+    public void NamedTaskMatchesOnlySelectedMemberAndSuccessOnce(string kind)
+    {
+        var device = Pair();
+        var rule = new HolderRule("taskSuccess", "start", [MainUid], TaskType: kind, TaskName: "准备", Targets: [FirstUid]);
+        Assert.True(_broker.SetSettings(Room, new(true, [Bind(FirstUid, device, FirstAction), Bind(SecondUid, device, SecondAction)], Rules: [rule]), PurchaseHolders));
+        void Event(string who, string phase) => _broker.Evaluate(Room, PurchaseHolders, [MainUid], MainOnline, NobodyOnline,
+            new(kind, "准备", "run-1", phase), [who]);
+        Event("12345", "success");
+        Event(MainUid, "failed");
+        Assert.Null(PollJob(device));
+        Event(MainUid, "success");
+        var job = TakeJob(device, FirstAction);
+        Assert.Null(PollJob(device, new(job.RequestId, true)));
+        _clock.AdvanceSeconds(300);
+        Event(MainUid, "success");
+        Assert.Null(PollJob(device));
+    }
+
+    [Fact]
+    public void DelayedBatchStopIsScopedToOriginalRunAndReconnectCancelsAbsenceTimer()
+    {
+        var device = Pair();
+        var online = new HashSet<string> { MainUid, FirstUid };
+        var alone = new HashSet<string> { FirstUid };
+        HolderRule[] rules = [new("batch", "stop", Minutes: 2), new("absent", "stop", Minutes: 3)];
+        Assert.True(_broker.SetSettings(Room, new(false, [Bind(FirstUid, device, FirstAction)], Rules: rules), PurchaseHolders));
+        void Tick(IReadOnlySet<string> present) => _broker.Evaluate(Room, PurchaseHolders, [MainUid], present, NobodyOnline);
+        Tick(online);
+        _broker.Evaluate(Room, PurchaseHolders, [MainUid], online, NobodyOnline, new("purchase", "狗粮团购", "original", "success"), [MainUid], true);
+        Tick(alone);
+        _clock.AdvanceSeconds(90);
+        _broker.Request(Room, [FirstUid], online, "start", false, true);
+        var start = _broker.InstructionFor(Room, FirstUid, false)!;
+        Assert.True(_broker.Report(Room, FirstUid, start.Id, "ready"));
+        Tick(online);
+        _clock.AdvanceSeconds(100);
+        Tick(online);
+        Assert.Null(_broker.InstructionFor(Room, FirstUid, false));
+        Tick(alone);
+        _clock.AdvanceSeconds(180);
+        Tick(alone);
+        var stop = _broker.InstructionFor(Room, FirstUid, false)!;
+        Assert.True(stop.Automatic && stop.WaitForIdle);
+        Assert.Equal("stop", stop.Operation);
+        Assert.True(_broker.Report(Room, FirstUid, stop.Id, "busy"));
+        _broker.Request(Room, [FirstUid], alone, "cancelStop", false, true);
+        Assert.False(_broker.Report(Room, FirstUid, stop.Id, "stopped"));
+        Assert.Null(_broker.InstructionFor(Room, FirstUid, false));
+    }
+
     private HostLaunchPairReply QueueAutomaticHolder()
     {
         var device = Pair();

@@ -96,6 +96,7 @@ builder.Services.AddSingleton<RoomPhaseObserver>();
 builder.Services.AddSingleton<BgiCoordinatorServer.Services.IClientCapabilityLookup,
     BgiCoordinatorServer.Services.GatewayCapabilityLookup>();
 builder.Services.AddSingleton<RoomOperations>();
+builder.Services.AddHostedService<HolderScheduleService>();
 builder.Services.AddSingleton<GatewayDispatcher>();
 builder.Services.AddSignalR(options =>
 {
