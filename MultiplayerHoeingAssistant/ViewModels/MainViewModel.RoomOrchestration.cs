@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Windows;
 using System.Windows.Controls;
+using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.Views;
@@ -21,15 +23,21 @@ internal sealed record RoomOrchestrationBinding(string Name, string Type)
 
 internal sealed record RoomOrchestrationEditSnapshot(RoomOrchestrationRoomKey Key, string Name, string BgiPath,
     string[] Names, string[] Types, int ExpectedPlayers, string Schedule, bool ScheduleRequiresConfirmation,
-    bool ScheduleSuppressed, TaskConflictPolicySettings Completion, Dictionary<string, string> QuickCommands);
+    bool ScheduleSuppressed, TaskConflictPolicySettings Completion, Dictionary<string, string> QuickCommands)
+{
+    [JsonIgnore] public bool CanEditPurchaseWaitingTask { get; init; }
+    [JsonIgnore] public string PurchaseWaitingTaskJson { get; init; } = "null";
+}
 
 /// <summary>Null means that the editor did not change the corresponding field. An empty schedule explicitly disables it.</summary>
 internal sealed record RoomOrchestrationEditChanges(RoomOrchestrationBinding[]? Bindings = null,
     int? ExpectedPlayers = null, string? Schedule = null, TaskConflictPolicySettings? Completion = null,
     IReadOnlyDictionary<string, string>? QuickCommands = null)
 {
+    [JsonIgnore] public TaskConflictPolicySettings? PurchaseWaitingTask { get; init; }
+
     internal bool IsEmpty => Bindings is null && ExpectedPlayers is null && Schedule is null
-        && Completion is null && QuickCommands is not { Count: > 0 };
+        && Completion is null && QuickCommands is not { Count: > 0 } && PurchaseWaitingTask is null;
 }
 
 internal sealed record RoomOrchestrationNameCatalog(IReadOnlyList<string> Groups, IReadOnlyList<string> OneClicks);
@@ -172,7 +180,12 @@ public partial class MainViewModel
             (active ? config.ScheduledOnlineTime : profile.ScheduledOnlineTime) ?? "",
             active ? config.ScheduledOnlineRequiresConfirmation : profile.ScheduledOnlineRequiresConfirmation,
             suppressed, CompletionPolicyFields.SnapshotForProfile(config, profileId),
-            new Dictionary<string, string>((active ? config.QuickCommands : profile.QuickCommands) ?? new()));
+            new Dictionary<string, string>((active ? config.QuickCommands : profile.QuickCommands) ?? new()))
+        {
+            CanEditPurchaseWaitingTask = profile.IsPurchaseRoom
+                && profile.ArtifactsPurchaseSettings?.HolderUids.Contains(config.PlayerUid) != true,
+            PurchaseWaitingTaskJson = JsonSerializer.Serialize(profile.ArtifactsPurchaseWaitingTask)
+        };
     }
 
     private bool IsScheduleSuppressed(AssistConfig config, string profileId) => profileId == config.ActiveRoomProfileId
@@ -341,6 +354,9 @@ public partial class MainViewModel
                     throw new InvalidOperationException("本机执行模式或活动档案已变化，请重新打开编辑器。");
                 var currentFields = CaptureRoomFields(current, profileId, IsScheduleSuppressed(current, profileId));
                 var diskFields = CaptureRoomFields(disk, profileId, currentFields.ScheduleSuppressed);
+                if (changes.PurchaseWaitingTask is not null && (!opened.CanEditPurchaseWaitingTask
+                    || !currentFields.CanEditPurchaseWaitingTask || OrchestrationProfile(disk, profileId).RoomType == ControlRoomType.Hoeing))
+                    throw new InvalidOperationException("只有团购主号可以设置等待期间任务，请重新核对房间和成员角色。");
                 ValidateChangedFields(opened, currentFields, changes);
                 ValidateChangedFields(opened, diskFields, changes);
                 active = current.ActiveRoomProfileId == profileId;
@@ -416,13 +432,14 @@ public partial class MainViewModel
         RoomOrchestrationEditChanges changes)
     {
         if (opened.Key != latest.Key || ((changes.Bindings is not null || changes.Completion?.HasSpecifiedTask == true
-            || changes.QuickCommands is { Count: > 0 }) && opened.BgiPath != latest.BgiPath))
+            || changes.PurchaseWaitingTask?.HasSpecifiedTask == true || changes.QuickCommands is { Count: > 0 }) && opened.BgiPath != latest.BgiPath))
             throw new InvalidOperationException("房间身份或本机任务目录已变化，请重新打开编辑器。");
         if (changes.Bindings is not null && (!opened.Names.SequenceEqual(latest.Names) || !opened.Types.SequenceEqual(latest.Types))
             || changes.ExpectedPlayers.HasValue && opened.ExpectedPlayers != latest.ExpectedPlayers
             || changes.Schedule is not null && (opened.Schedule != latest.Schedule
                 || opened.ScheduleRequiresConfirmation != latest.ScheduleRequiresConfirmation || opened.ScheduleSuppressed != latest.ScheduleSuppressed)
             || changes.Completion is not null && !SameCompletion(opened.Completion, latest.Completion)
+            || changes.PurchaseWaitingTask is not null && opened.PurchaseWaitingTaskJson != latest.PurchaseWaitingTaskJson
             || changes.QuickCommands is { } quick && quick.Keys.Any(k => opened.QuickCommands.GetValueOrDefault(k, "") != latest.QuickCommands.GetValueOrDefault(k, "")))
             throw new InvalidOperationException("本房间的相关配置已由另一路更新，本次未覆盖，请重新打开编辑器核对。");
     }
@@ -459,6 +476,18 @@ public partial class MainViewModel
         if (changes.Completion is { HasSpecifiedTask: true } completion && CompletionTargetCatalogService.ValidateShape(
             completion.RoomSwitch?.RunAfterSwitch == true ? completion.PostSwitchTask() : completion) is { } shapeError)
             throw new InvalidOperationException(shapeError);
+        if (changes.PurchaseWaitingTask is { } waiting)
+        {
+            if (waiting.RoomSwitch is not null || waiting.Policy is not (TaskConflictPolicy.Stop or TaskConflictPolicy.RunSpecified))
+                throw new InvalidOperationException("等待期间请选择不执行额外任务或执行指定任务。");
+            if (waiting.Policy == TaskConflictPolicy.RunSpecified)
+            {
+                if (waiting.SpecifiedStartMode is not ("beginning" or "node"))
+                    throw new InvalidOperationException("等待期间任务必须明确选择执行起点。");
+                if (CompletionTargetCatalogService.ValidateShape(waiting) is { } waitingError)
+                    throw new InvalidOperationException(waitingError);
+            }
+        }
     }
 
     private static void ApplyChangedRoomFields(AssistConfig config, string profileId, RoomOrchestrationEditChanges changes, DateTime? fireDate)
@@ -502,6 +531,7 @@ public partial class MainViewModel
             if (active) config.QuickCommands = new(target);
         }
         if (changes.Completion is { } completion) CompletionPolicyFields.ApplyForProfile(config, profileId, completion);
+        if (changes.PurchaseWaitingTask is { } waiting) profile.ArtifactsPurchaseWaitingTask = waiting;
     }
 
     internal RoomOrchestrationPresentation GetRoomOrchestrationPresentation()

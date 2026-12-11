@@ -361,6 +361,7 @@ public sealed class MultiRoomReadOnlyViewWindowTests
                         var manager = new AssistConfigManager();
                         Assert.True(manager.TrySave(testConfig));
                         typeof(MainViewModel).GetField("_configManager", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, manager);
+                        await VerifyPurchaseWaitingEditorAsync(vm, window, manager, fifth);
                         var otherRoomEdit = vm.ReadRoomOrchestrationEdit(secondRoom.Id);
                         var activeBindingBefore = testConfig.OnlineHoeingGroupNames.ToArray();
                         // A waiting switch and ordinary read/command effects may live for a long
@@ -633,6 +634,50 @@ public sealed class MultiRoomReadOnlyViewWindowTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    private static async Task VerifyPurchaseWaitingEditorAsync(MainViewModel vm, Window owner, AssistConfigManager manager,
+        AssistantRoomProfile room)
+    {
+        var config = vm.Config!;
+        Assert.False(vm.ReadRoomOrchestrationEdit(room.Id).CanEditPurchaseWaitingTask);
+        room.RoomType = Mistletoe.Shared.ControlRoomType.Purchase;
+        room.ArtifactsPurchaseSettings = new([config.PlayerUid]);
+        Assert.False(vm.ReadRoomOrchestrationEdit(room.Id).CanEditPurchaseWaitingTask);
+        room.ArtifactsPurchaseSettings = null;
+        room.ArtifactsPurchaseWaitingTask = new()
+        {
+            Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskName = "日常准备", SpecifiedStartMode = "beginning"
+        };
+        Assert.True(manager.TrySave(config));
+        var opened = vm.ReadRoomOrchestrationEdit(room.Id);
+        Exception? dialogFailure = null;
+        owner.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            var editor = Application.Current.Windows.OfType<RoomOrchestrationEditorWindow>().SingleOrDefault();
+            try
+            {
+                Assert.NotNull(editor);
+                Assert.Contains(FindVisualChildren<TextBlock>(editor), label => label.Text == "等待期间任务");
+                var policy = Assert.Single(FindVisualChildren<ComboBox>(editor).Where(combo =>
+                    Equals(combo.Items.Cast<object>().FirstOrDefault(), "不执行额外任务")));
+                Assert.Equal("执行指定任务", policy.SelectedItem);
+                policy.SelectedIndex = 0;
+                Assert.Single(FindVisualChildren<Button>(editor).Where(button => Equals(button.Content, "保存")))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            catch (Exception ex) { dialogFailure = ex; }
+            finally { if (editor?.IsVisible == true) editor.Close(); }
+        }));
+        await vm.EditRoomOrchestrationAsync(room.Id, owner);
+        if (dialogFailure is not null) throw dialogFailure;
+
+        var saved = manager.Load();
+        Assert.Equal(config.ActiveRoomProfileId, saved.ActiveRoomProfileId);
+        Assert.Equal(TaskConflictPolicy.Stop, saved.RoomProfiles.Single(profile => profile.Id == room.Id).ArtifactsPurchaseWaitingTask?.Policy);
+        Assert.Equal(TaskConflictPolicy.Resume, vm.ReadRoomOrchestrationEdit(room.Id).Completion.Policy);
+        Assert.Throws<InvalidOperationException>(() => vm.CommitRoomOrchestrationEdit(opened,
+            new RoomOrchestrationEditChanges { PurchaseWaitingTask = new() }, null));
     }
 
     private static IEnumerable<T> FindVisualChildren<T>(DependencyObject root) where T : DependencyObject

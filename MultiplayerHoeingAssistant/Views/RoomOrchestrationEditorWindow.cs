@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -31,6 +32,7 @@ internal sealed class RoomOrchestrationEditorWindow : Window
     private readonly ObservableCollection<RoomOrchestrationBinding> _selected;
     private readonly Dictionary<string, string> _quickCommands;
     private readonly CompletionActionPanel _completionPanel;
+    private readonly CompletionActionPanel? _waitingPanel;
     private readonly StackPanel _body = new();
     private readonly TextBox _peopleBox;
     private readonly TextBox _scheduleBox;
@@ -177,6 +179,16 @@ internal sealed class RoomOrchestrationEditorWindow : Window
             createCombo: () => createCombo(0), refreshCatalog: (type, name, workflowId, ct) =>
                 ReadCompletionAsync(type, name, workflowId, true, ct), roomSwitchChoices: switchChoices);
         _body.Children.Add(_completionPanel.Root);
+        if (_remote is null && opened.CanEditPurchaseWaitingTask)
+        {
+            var waiting = JsonSerializer.Deserialize<TaskConflictPolicySettings>(opened.PurchaseWaitingTaskJson) ?? new();
+            _waitingPanel = new CompletionActionPanel(waiting, [], [],
+                "本机主号上线但未轮到时执行；已有普通任务则继续原任务，轮到时按正常接管处理。",
+                (type, name, workflowId) => ReadCompletionAsync(type, name, workflowId, false, _closedToken),
+                createCombo: () => createCombo(0), refreshCatalog: (type, name, workflowId, ct) =>
+                    ReadCompletionAsync(type, name, workflowId, true, ct), waitingTaskOnly: true);
+            _body.Children.Add(_waitingPanel.Root);
+        }
 
         var quickPanel = new StackPanel();
         _body.Children.Add(Section(quickPanel));
@@ -279,7 +291,11 @@ internal sealed class RoomOrchestrationEditorWindow : Window
             var result = await ReadNamesAsync(explicitRefresh, _closedToken);
             if (_closed || revision != _catalogRequest) return;
             InstallNames(result);
-            if (updateCompletionPanel) await _completionPanel.RefreshCatalogAsync();
+            if (updateCompletionPanel)
+            {
+                await _completionPanel.RefreshCatalogAsync();
+                if (!_closed && _waitingPanel is not null) await _waitingPanel.RefreshCatalogAsync();
+            }
         }
         catch (OperationCanceledException) when (_closedToken.IsCancellationRequested) { }
         catch (Exception ex)
@@ -399,6 +415,11 @@ internal sealed class RoomOrchestrationEditorWindow : Window
                     ? _vm.ValidateRoomOrchestrationCompletionAsync(completion, _closedToken)
                     : _remote.ValidateCompletion(completion, _closedToken)) is { } targetError)
                 throw new InvalidOperationException(targetError);
+            TaskConflictPolicySettings? waiting = null;
+            if (_waitingPanel is not null && !_waitingPanel.TryGetChanges(out waiting, out var waitingError))
+                throw new InvalidOperationException("等待期间任务：" + (waitingError ?? "尚未确认。"));
+            if (waiting?.HasSpecifiedTask == true && await _vm.ValidateRoomOrchestrationCompletionAsync(waiting, _closedToken) is { } waitingTargetError)
+                throw new InvalidOperationException("等待期间任务：" + waitingTargetError);
             // The same fresh directory populates the visible candidates and validates the changed
             // references. Completion-only, count-only or schedule-only edits do not require it.
             if (bindings is not null || quick.Values.Any(v => v.Length != 0))
@@ -417,7 +438,7 @@ internal sealed class RoomOrchestrationEditorWindow : Window
             if (conflict is not null && MessageBox.Show(this, conflict + $"\n\n若正在逐个调整所有成员的绑定，可以确认继续保存{DirectoryOwner}配置。未统一前仍不能开始联机批次。\n是否继续保存？",
                 "绑定结构不一致", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             _closedToken.ThrowIfCancellationRequested();
-            var changes = new RoomOrchestrationEditChanges(bindings, players, schedule, completion, quick);
+            var changes = new RoomOrchestrationEditChanges(bindings, players, schedule, completion, quick) { PurchaseWaitingTask = waiting };
             if (_remote is null) _vm.CommitRoomOrchestrationEdit(_opened, changes, _names, conflict);
             else await _remote.Save(changes, _names, conflict, _closedToken);
             DialogResult = true;
