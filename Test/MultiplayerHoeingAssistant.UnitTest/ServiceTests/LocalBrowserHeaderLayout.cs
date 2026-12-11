@@ -65,6 +65,11 @@ internal static class LocalBrowserHeaderLayout
             AssertOwnedRoomsPanel(application, window, currentRoom, targetRoom);
             return 0;
         }
+        if (args is ["--room-nicknames"])
+        {
+            AssertRoomNicknameEditor(window, currentRoom, targetRoom);
+            return 0;
+        }
         // 本机网页入口已移到设置页，顶栏只保留设置与退出。
         if (window.FindName("HeaderLocalWebButton") != null) throw new InvalidOperationException("顶栏不应再出现本机网页按钮");
         var notifyRooms = typeof(MainViewModel).GetMethod("NotifyRoomProfiles", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -169,6 +174,61 @@ internal static class LocalBrowserHeaderLayout
     catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     finally { application.Shutdown(); }
     return 0;
+    }
+
+    private static void AssertRoomNicknameEditor(Window owner, AssistantRoomProfile current, AssistantRoomProfile target)
+    {
+        AssistantRoomDraft? saved = null;
+        bool created = false;
+        var dialog = new AssistantRoomProfilesWindow([current, target], current.Id, () => current.Id, current.ServerUrl, "111111111",
+            (selected, draft, create) =>
+            {
+                saved = draft;
+                created = create;
+                return Task.FromResult(selected ?? new AssistantRoomProfile
+                {
+                    Id = "new", Name = draft.Name, RoomCode = "NEW123", TeamUids = draft.MemberUids, Password = draft.Password, ServerUrl = draft.ServerUrl
+                });
+            }, _ => { }, null, null, readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false,
+                [new("111111111", "机器备注"), new("222222222", "上报成员")], GameNicknames: new Dictionary<string, string> { ["111111111"] = "房间昵称" })))
+        { Owner = owner, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        try
+        {
+            dialog.Show();
+            var profiles = (ListBox)dialog.FindName("ProfilesList");
+            profiles.SelectedItem = target;
+            var rows = (ItemsControl)dialog.FindName("NicknameRows");
+            TextBox Row(int index)
+            {
+                dialog.UpdateLayout();
+                var presenter = (ContentPresenter)rows.ItemContainerGenerator.ContainerFromIndex(index);
+                presenter.ApplyTemplate();
+                return (TextBox)((Grid)VisualTreeHelper.GetChild(presenter, 0)).Children[1];
+            }
+            static void Click(AssistantRoomProfilesWindow room, string name) => ((Button)room.FindName(name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (rows.Items.Count != 3 || Row(0).Text != "房间昵称" || Row(1).Text != "")
+                throw new InvalidOperationException("房间应预读显式昵称并显示每个 UID 的独立输入框");
+            Click(dialog, "ReadNicknamesButton");
+            if (Row(1).Text != "上报成员") throw new InvalidOperationException("应预填未配置成员的上报名称");
+            var name = Row(1);
+            name.SetCurrentValue(TextBox.TextProperty, "游戏成员");
+            name.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+            Click(dialog, "SaveProfileButton");
+            if (saved?.GameNicknames is not { Count: 1 } names || names.GetValueOrDefault("222222222") != "游戏成员" || created)
+                throw new InvalidOperationException("保存已有房间应发送修改的昵称，不重复覆盖其他成员");
+            Click(dialog, "NewProfileButton");
+            ((TextBox)dialog.FindName("RoomNameBox")).Text = "新团购房";
+            ((TextBox)dialog.FindName("MemberUidsBox")).Text = "111111111,222222222";
+            ((PasswordBox)dialog.FindName("RoomPasswordBox")).Password = "fixture";
+            name = Row(1);
+            name.SetCurrentValue(TextBox.TextProperty, "新昵称");
+            name.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+            Click(dialog, "CreateRoomButton");
+            if (!created || saved?.GameNicknames?.GetValueOrDefault("222222222") != "新昵称")
+                throw new InvalidOperationException("建房应同时携带游戏昵称");
+            Console.WriteLine("PASS: room nickname prefill, per-UID editing, existing room save and creation.");
+        }
+        finally { dialog.Close(); }
     }
 
     private static void AssertOwnedRoomsPanel(Application application, Window owner, AssistantRoomProfile current, AssistantRoomProfile target)

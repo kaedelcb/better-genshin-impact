@@ -8,7 +8,7 @@ namespace MultiplayerHoeingAssistant.Services;
 
 internal sealed record OwnedAssistantRoomMember(string Uid, string Name);
 internal sealed record OwnedAssistantRoom(string RoomCode, bool Busy, IReadOnlyList<OwnedAssistantRoomMember>? Members = null,
-    bool ViaMembership = false);
+    bool ViaMembership = false, IReadOnlyDictionary<string, string>? GameNicknames = null);
 internal sealed record ManagedAssistantRoomList(IReadOnlyList<OwnedAssistantRoom> Rooms, string Notice = "");
 internal sealed record AssistantRoomCredential(string RoomCode, string Password);
 
@@ -69,7 +69,40 @@ internal static class AssistantRoomOwnership
             throw new IOException("服务器返回的房间登记不完整");
         var members = (room?["members"] as JsonArray)?.Select(member => new OwnedAssistantRoomMember(
             member?["uid"]?.GetValue<string>() ?? "", member?["name"]?.GetValue<string>() ?? "")).ToArray();
-        return new(code, busy, members, viaMembership);
+        var nicknames = (room?["gameNicknames"] as JsonObject)?.ToDictionary(pair => pair.Key,
+            pair => pair.Value?.GetValue<string>() ?? "", StringComparer.Ordinal);
+        return new(code, busy, members, viaMembership, nicknames);
+    }
+
+    internal static async Task<OwnedAssistantRoom> ReadMemberRoomAsync(string server, string uid, string code,
+        string password, bool bypassProxy, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        await using var gateway = new MhaGatewayClient();
+        await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
+        var reply = await gateway.QueryAsync("control.roomMemberGet", new { playerUid = uid, roomCode = code, password }, ct: timeout.Token);
+        RequireSuccess(reply);
+        var room = ReadRoom(reply.Payload?["room"], viaMembership: true);
+        if (room.RoomCode != code) throw new IOException("服务器返回了不同的房间，请刷新后核对。");
+        if (room.GameNicknames == null) throw new InvalidOperationException("此服务器尚未支持房间游戏昵称设置。");
+        return room;
+    }
+
+    internal static async Task SaveGameNicknamesAsync(string server, string uid, string code, string password,
+        bool bypassProxy, IReadOnlyDictionary<string, string> edits)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using var gateway = new MhaGatewayClient();
+        await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
+        try
+        {
+            var reply = await gateway.InvokeCommandAsync("control.roomMemberNicknames",
+                new { playerUid = uid, roomCode = code, password, gameNicknames = edits }, ct: timeout.Token);
+            RequireSuccess(reply);
+        }
+        catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
+        { throw new InvalidOperationException("此服务器尚未支持房间游戏昵称设置。", ex); }
     }
 
     internal static async Task DeleteAsync(string server, string uid, string code, bool bypassProxy, string? memberPassword)

@@ -16,7 +16,8 @@ internal sealed record PurchaseSavedRoom(ArtifactsGroupPurchaseSnapshot State,
     HashSet<string> ReleasedReports,
     Dictionary<string, List<string>> CompletedRoutes,
     Dictionary<string, List<string>> RunningRoutes, DateTime? BatchStartedAtUtc = null,
-    Dictionary<string, PurchaseReport>? TerminalReports = null, DateTime? BatchEndedAtUtc = null);
+    Dictionary<string, PurchaseReport>? TerminalReports = null, DateTime? BatchEndedAtUtc = null,
+    Dictionary<string, string>? CurrentRoundNames = null);
 
 public sealed partial class RoomOperations
 {
@@ -32,15 +33,16 @@ public sealed partial class RoomOperations
         public Dictionary<string, PurchaseReport> TerminalReports = new(StringComparer.Ordinal);
         public DateTime? BatchStartedAtUtc;
         public DateTime? BatchEndedAtUtc;
+        public Dictionary<string, string>? CurrentRoundNames;
         public string? LastSaved;
         public PurchaseSavedRoom Save() => new(State.Snapshot(), Instructions, Rounds, Generations,
-            ReleasedReports, CompletedRoutes, RunningRoutes, BatchStartedAtUtc, TerminalReports, BatchEndedAtUtc);
+            ReleasedReports, CompletedRoutes, RunningRoutes, BatchStartedAtUtc, TerminalReports, BatchEndedAtUtc, CurrentRoundNames);
         public static PurchaseRoomRuntime Restore(PurchaseSavedRoom saved) => new(ArtifactsGroupPurchaseState.Restore(saved.State))
         {
             Instructions = saved.Instructions, Rounds = saved.Rounds, Generations = saved.Generations,
             ReleasedReports = saved.ReleasedReports, CompletedRoutes = saved.CompletedRoutes, RunningRoutes = saved.RunningRoutes,
             BatchStartedAtUtc = saved.BatchStartedAtUtc, TerminalReports = saved.TerminalReports ?? new(StringComparer.Ordinal),
-            BatchEndedAtUtc = saved.BatchEndedAtUtc
+            BatchEndedAtUtc = saved.BatchEndedAtUtc, CurrentRoundNames = saved.CurrentRoundNames
         };
     }
 
@@ -428,7 +430,7 @@ public sealed partial class RoomOperations
             else if (action.Kind == ActionKind.StartRound)
             {
                 var uids = new[] { action.MainUid }.Concat(action.HolderUids).ToArray();
-                var names = uids.ToDictionary(u => u, u => players.FirstOrDefault(p => p.PlayerUid == u)?.PlayerName ?? u);
+                var names = runtime.CurrentRoundNames = PurchaseRoundNames(group, uids, players);
                 foreach (var member in uids)
                     AddPurchaseInstruction(runtime, member, "StartRound", action.RoundId, new(action.RoundId, member, action.MainUid, names));
             }
@@ -437,7 +439,7 @@ public sealed partial class RoomOperations
                 runtime.ReleasedReports.Remove(action.RoundId + ":" + action.Uid);
                 runtime.TerminalReports.Remove(action.RoundId + ":" + action.Uid);
                 var holders = runtime.State.Snapshot().CurrentRound?.Holders.Select(h => h.Uid) ?? [];
-                var names = new[] { action.MainUid }.Concat(holders).ToDictionary(u => u, u => players.FirstOrDefault(p => p.PlayerUid == u)?.PlayerName ?? u);
+                var names = runtime.CurrentRoundNames ??= PurchaseRoundNames(group, new[] { action.MainUid }.Concat(holders), players);
                 AddPurchaseInstruction(runtime, action.Uid, "StartRound", action.RoundId, new(action.RoundId, action.Uid, action.MainUid, names));
             }
             else if (action.Kind == ActionKind.StartWaitingTask)
@@ -469,6 +471,14 @@ public sealed partial class RoomOperations
                 pending.RemoveAll(i => i.Kind == "ManualOnline" && main.Phase == MainPhase.Settled
                     || i.Kind == "WaitingTask" && (!main.RunWaitingTask || main.Phase == MainPhase.Settled));
         RefreshPurchaseRound(runtime);
+    }
+
+    private Dictionary<string, string> PurchaseRoundNames(string group, IEnumerable<string> uids,
+        List<BgiCoordinatorServer.Models.ControlRoomPlayer> players)
+    {
+        var configured = _controlRoomAuth.ReadGameNicknames(group[5..]);
+        return uids.ToDictionary(uid => uid, uid => configured.GetValueOrDefault(uid)
+            ?? players.FirstOrDefault(player => player.PlayerUid == uid)?.PlayerName ?? uid, StringComparer.Ordinal);
     }
 
     private static void AddPurchaseInstruction(PurchaseRoomRuntime runtime, string uid, string kind, string roundId,

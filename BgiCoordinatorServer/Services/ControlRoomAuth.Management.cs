@@ -4,7 +4,8 @@ using System.Text.Json;
 
 namespace BgiCoordinatorServer.Services;
 
-internal sealed record RegisteredControlRoom(string RoomCode, string? CreatorUid, bool OwnerBound, RoomHoeingMember[] Members);
+internal sealed record RegisteredControlRoom(string RoomCode, string? CreatorUid, bool OwnerBound, RoomHoeingMember[] Members,
+    IReadOnlyDictionary<string, string>? GameNicknames = null);
 internal sealed record ControlRoomManagementResult(bool Success, string Reason = "");
 
 public sealed partial class ControlRoomAuth
@@ -62,7 +63,8 @@ public sealed partial class ControlRoomAuth
 
     private static RegisteredControlRoom DescribeRegistration(string code, Registration room) =>
         new(code, room.CreatorUid, room.OwnerPublicKey is not null,
-            room.AllowedUids.Select(uid => new RoomHoeingMember(uid, room.MemberNames?.GetValueOrDefault(uid) ?? "")).ToArray());
+            room.AllowedUids.Select(uid => new RoomHoeingMember(uid, room.MemberNames?.GetValueOrDefault(uid) ?? "")).ToArray(),
+            room.GameNicknames is null ? new Dictionary<string, string>(StringComparer.Ordinal) : new Dictionary<string, string>(room.GameNicknames, StringComparer.Ordinal));
 
     internal RegisteredControlRoom? ReadMemberRegistration(string code, string uid, string password)
     {
@@ -96,6 +98,38 @@ public sealed partial class ControlRoomAuth
 
     internal static bool IsRecordedMemberName(string? name) => name is { Length: > 0 and <= 128 } && !name.Any(char.IsControl);
 
+    // Empty values remove an explicit name. Other edits must refer to registered UIDs.
+    private static bool ValidNicknameEdits(IReadOnlyList<string> roster, IReadOnlyDictionary<string, string> edits) =>
+        edits.Count <= roster.Count && edits.All(pair => roster.Contains(pair.Key, StringComparer.Ordinal)
+            && pair.Value is { Length: <= 128 } && !pair.Value.Any(char.IsControl));
+
+    internal ControlRoomManagementResult SaveGameNicknames(string code, string uid, IReadOnlyDictionary<string, string> edits)
+    {
+        lock (_gate)
+        {
+            var rooms = Load();
+            if (!rooms.TryGetValue(code, out var room) || !IsRegisteredMember(room, uid))
+                return new(false, "未确认登记成员身份");
+            if (!ValidNicknameEdits(room.AllowedUids, edits)) return new(false, "游戏昵称或对应成员 UID 无效");
+            var names = room.GameNicknames is null ? new Dictionary<string, string>(StringComparer.Ordinal) : new(room.GameNicknames, StringComparer.Ordinal);
+            foreach (var (memberUid, value) in edits)
+            {
+                if (string.IsNullOrWhiteSpace(value)) names.Remove(memberUid);
+                else names[memberUid] = value.Trim();
+            }
+            SaveRegistration(rooms, code, room with { GameNicknames = names });
+            return new(true);
+        }
+    }
+
+    internal IReadOnlyDictionary<string, string> ReadGameNicknames(string code)
+    {
+        lock (_gate)
+            return Load().TryGetValue(code, out var room) && !room.Deleted && room.GameNicknames != null
+                ? new Dictionary<string, string>(room.GameNicknames, StringComparer.Ordinal)
+                : new Dictionary<string, string>(StringComparer.Ordinal);
+    }
+
     internal ControlRoomManagementResult BindOwner(string code, string creatorUid, string publicKey)
     {
         var key = NormalizePublicKey(publicKey);
@@ -123,7 +157,7 @@ public sealed partial class ControlRoomAuth
             if (room.Deleted) return new(true);
             if (isBusy()) return new(false, "房间仍有连接、入房请求或未结束的任务，请稍后重试");
             // Keep the code retired across restarts, including old clients that can claim unregistered codes.
-            SaveRegistration(rooms, code, room with { AllowedUids = [], Salt = "", PasswordHash = "", MemberNames = null, Deleted = true });
+            SaveRegistration(rooms, code, room with { AllowedUids = [], Salt = "", PasswordHash = "", MemberNames = null, GameNicknames = null, Deleted = true });
             return new(true);
         }
     }

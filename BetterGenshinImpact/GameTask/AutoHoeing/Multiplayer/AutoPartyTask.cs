@@ -886,6 +886,12 @@ public class AutoPartyTask
         var players = (client.CurrentPlayerList ?? [])
             .Select(player => (player.PlayerUid, player.PlayerName))
             .ToArray();
+        return TryConfirmBatchApplicant(applicant, applicantRoi, configured, batchRoster, players);
+    }
+
+    private bool TryConfirmBatchApplicant(string? applicant, Mat? applicantRoi, string[]? configured,
+        IReadOnlyList<string> batchRoster, IReadOnlyList<(string PlayerUid, string PlayerName)> players)
+    {
         if (WhitelistMatchDecisions.ConfirmBatchApplicant(applicant, configured, batchRoster, players))
         {
             _logger.LogInformation("[自动组队-房主] 批次申请者核对通过: OCR={Name}", applicant);
@@ -929,11 +935,7 @@ public class AutoPartyTask
             return MatchApplicant(name, roi);
         }
         bool MatchApplicant(string name, Mat? roi)
-        {
-            if (WhitelistMatchDecisions.ConfirmBatchApplicant(name, whitelist, waitingUids, players)) return true;
-            return TemplateMatchTryMatch(roi, out var template)
-                && WhitelistMatchDecisions.ConfirmBatchTemplateMatch(template, whitelist, waitingUids, players);
-        }
+            => TryConfirmBatchApplicant(name, roi, whitelist, waitingUids, players);
 
         var returnMain = new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask();
         await returnMain.Start(ct, token => WaitForResourceUpdateAsync(token));

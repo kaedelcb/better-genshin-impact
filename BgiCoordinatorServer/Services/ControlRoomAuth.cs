@@ -26,13 +26,17 @@ public sealed partial class ControlRoomAuth
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        bool? PurchaseEnabled = null);
+        bool? PurchaseEnabled = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        Dictionary<string, string>? GameNicknames = null);
 
     internal (string RoomCode, string Reason) Create(string password, string playerUid, IReadOnlyList<string> allowedUids,
-        string ownerPublicKey = "")
+        string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null)
     {
         if (!IsMemberUid(playerUid) || !IsPassword(password) || !IsRoster(allowedUids, playerUid))
             return ("", "房间密码或成员 UID 无效");
+        if (gameNicknames != null && !ValidNicknameEdits(allowedUids, gameNicknames))
+            return ("", "游戏昵称或对应成员 UID 无效");
         var ownerKey = ownerPublicKey.Length == 0 ? null : NormalizePublicKey(ownerPublicKey);
         if (ownerPublicKey.Length > 0 && ownerKey is null) return ("", "房主管理编号无效");
         lock (_gate)
@@ -49,7 +53,12 @@ public sealed partial class ControlRoomAuth
                 roomCode = new string(code);
                 // 原助手房号是 6 位哈希前缀（十六进制），升级前未登记的旧房也不会被新号占用。
             } while (roomCode.All(char.IsAsciiHexDigit) || rooms.ContainsKey(roomCode));
-            SaveRegistration(rooms, roomCode, NewRegistration(playerUid, allowedUids, password) with { OwnerPublicKey = ownerKey });
+            SaveRegistration(rooms, roomCode, NewRegistration(playerUid, allowedUids, password) with
+            {
+                OwnerPublicKey = ownerKey,
+                GameNicknames = gameNicknames?.Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
+                    .ToDictionary(pair => pair.Key, pair => pair.Value.Trim(), StringComparer.Ordinal)
+            });
             return (roomCode, "");
         }
     }
@@ -155,6 +164,8 @@ public sealed partial class ControlRoomAuth
         && room.AllowedUids is { Length: <= 64 } && room.AllowedUids.All(IsUid)
         && (room.MemberNames is null || room.MemberNames.Count <= room.AllowedUids.Length
             && room.MemberNames.All(pair => room.AllowedUids.Contains(pair.Key, StringComparer.Ordinal) && IsRecordedMemberName(pair.Value)))
+        && (room.GameNicknames is null || room.GameNicknames.Count <= room.AllowedUids.Length
+            && room.GameNicknames.All(pair => room.AllowedUids.Contains(pair.Key, StringComparer.Ordinal) && IsRecordedMemberName(pair.Value)))
         && (room.Deleted
             ? room.AllowedUids.Length == 0 && room.Salt == "" && room.PasswordHash == ""
             : room.Salt is { Length: 32 } && room.Salt.All(char.IsAsciiHexDigit)

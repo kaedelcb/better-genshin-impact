@@ -9,7 +9,7 @@ namespace MultiplayerHoeingAssistant.Views;
 
 internal sealed record AssistantRoomDraft(string Name, string Note, string ServerUrl, string RoomCode, string Password,
     List<string> MemberUids, int ExpectedPlayers, Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null,
-    TaskConflictPolicySettings? PurchaseWaitingTask = null)
+    TaskConflictPolicySettings? PurchaseWaitingTask = null, IReadOnlyDictionary<string, string>? GameNicknames = null)
 {
     internal static List<string> ParseMemberUids(string text) => text
         .Split([',', '，', ' ', '\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
@@ -39,7 +39,19 @@ public partial class AssistantRoomProfilesWindow : Window
     {
         public string MemberSummary => Members is { Count: > 0 } ? $"{Members.Count} 位登记成员" : "名单未记录";
     }
-    private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected, string Purchase);
+    private readonly Func<string, string, string, CancellationToken, Task<OwnedAssistantRoom>>? _readNicknames;
+    private CancellationTokenSource? _nicknameQuery;
+    private sealed record NicknameTarget(string Server, string RoomCode, string Password);
+    private NicknameTarget? _loadedNicknameTarget;
+    private sealed class NicknameRow(string uid)
+    {
+        public string Uid { get; } = uid;
+        public string Nickname { get; set; } = "";
+        public string LoadedNickname { get; set; } = "";
+        public string ReportedName { get; set; } = "";
+    }
+    private List<NicknameRow> _nicknameRows = [];
+    private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected, string Purchase, string Nicknames);
     private EditorFields? _savedEditorFields;
     private string _calculatedRoomCode = "";
     private bool _preserveRoomCode;
@@ -53,7 +65,8 @@ public partial class AssistantRoomProfilesWindow : Window
     internal AssistantRoomProfilesWindow(IReadOnlyList<AssistantRoomProfile> profiles, string activeId, Func<string> localId, string server, string selfUid,
         Func<AssistantRoomProfile?, AssistantRoomDraft, bool, Task<AssistantRoomProfile>> save, Action<AssistantRoomProfile> remove,
         Func<string>? exportRoomBook, Func<string, RoomBookMergeResult>? mergeRoomBook,
-        Func<string, CancellationToken, Task<ManagedAssistantRoomList>>? listManagedRooms = null, Func<string, string, bool, Task>? deleteManagedRoom = null)
+        Func<string, CancellationToken, Task<ManagedAssistantRoomList>>? listManagedRooms = null, Func<string, string, bool, Task>? deleteManagedRoom = null,
+        Func<string, string, string, CancellationToken, Task<OwnedAssistantRoom>>? readNicknames = null)
     {
         _activeId = activeId;
         _localId = localId;
@@ -65,6 +78,7 @@ public partial class AssistantRoomProfilesWindow : Window
         _mergeRoomBook = mergeRoomBook;
         _listManagedRooms = listManagedRooms;
         _deleteManagedRoom = deleteManagedRoom;
+        _readNicknames = readNicknames;
         _profiles = profiles.ToList();
         UpdateLocalMarkers();
         DpiAwarenessController.Initialize(this);
@@ -79,15 +93,19 @@ public partial class AssistantRoomProfilesWindow : Window
         ManageRoomsButton.Visibility = _listManagedRooms is null || _deleteManagedRoom is null ? Visibility.Collapsed : Visibility.Visible;
         ManagedUidText.Text = "本机 UID " + _selfUid;
         ExpectedCountBox.ItemsSource = new[] { 1, 2, 3, 4 };
+        GameNicknamesPanel.Visibility = _readNicknames is null ? Visibility.Collapsed : Visibility.Visible;
         MemberUidsBox.TextChanged += (_, _) =>
         {
-            if (!_filling) UpdateLegacyRoomCode(AssistantRoomDraft.ParseMemberUids(MemberUidsBox.Text));
+            if (_filling) return;
+            var uids = AssistantRoomDraft.ParseMemberUids(MemberUidsBox.Text);
+            UpdateLegacyRoomCode(uids);
+            UpdateNicknameRows(uids);
         };
         ProfilesList.ItemsSource = _profiles.ToList();
         ProfilesList.SelectedItem = _profiles.FirstOrDefault(p => p.Id == activeId) ?? _profiles.FirstOrDefault();
-        Fill(ProfilesList.SelectedItem as AssistantRoomProfile);
+        if (ProfilesList.SelectedItem is null) Fill(null);
         Closing += (_, e) => { if (_saving) e.Cancel = true; };
-        Closed += (_, _) => CancelManagedQuery();
+        Closed += (_, _) => { CancelManagedQuery(); _nicknameQuery?.Cancel(); _nicknameQuery = null; };
     }
 
     private void ProfileChanged(object sender, SelectionChangedEventArgs e)
@@ -131,8 +149,16 @@ public partial class AssistantRoomProfilesWindow : Window
         _filling = true;
         try { MemberUidsBox.Text = room is null ? _selfUid : string.Join(", ", room.TeamUids); }
         finally { _filling = false; }
+        var uids = AssistantRoomDraft.ParseMemberUids(MemberUidsBox.Text);
         if (room is null || string.IsNullOrWhiteSpace(room.RoomCode))
-            UpdateLegacyRoomCode(AssistantRoomDraft.ParseMemberUids(MemberUidsBox.Text));
+            UpdateLegacyRoomCode(uids);
+        _nicknameQuery?.Cancel();
+        _nicknameQuery = null;
+        _loadedNicknameTarget = null;
+        _nicknameRows = [];
+        UpdateNicknameRows(uids);
+        ReadNicknamesButton.IsEnabled = true;
+        NicknameStatus.Text = "";
         ExpectedCountBox.SelectedItem = Math.Clamp(room?.ExpectedHoeingPlayers ?? 4, 1, 4);
         var purchase = room != null && (room.ArtifactsPurchaseGroup != null || room.ArtifactsPurchaseSettings != null);
         ExpectedHoeingCountPanel.Visibility = purchase ? Visibility.Collapsed : Visibility.Visible;
@@ -170,6 +196,8 @@ public partial class AssistantRoomProfilesWindow : Window
         _savedEditorFields = ReadEditorFields();
         UpdateTransferButtons();
         ShowResult("");
+        if (room != null && _readNicknames != null && CurrentNicknameTarget() != null)
+            _ = ReadNicknamesAsync();
     }
 
     private string DescribeCompletion(AssistantRoomProfile room)
@@ -214,8 +242,75 @@ public partial class AssistantRoomProfilesWindow : Window
         PurchaseMainWait.Text, PurchaseFinalWait.Text, PurchaseHolderWait.Text, PurchaseGatheringWait.Text
     });
 
+    private void UpdateNicknameRows(IReadOnlyList<string> uids)
+    {
+        var previous = _nicknameRows.ToDictionary(row => row.Uid, StringComparer.Ordinal);
+        _nicknameRows = uids.Select(uid => previous.GetValueOrDefault(uid) ?? new NicknameRow(uid)).ToList();
+        NicknameRows.ItemsSource = _nicknameRows;
+    }
+
+    private NicknameTarget? CurrentNicknameTarget()
+    {
+        var code = _preserveRoomCode ? RoomCodeBox.Text.Trim() : RoomCodeBox.Text.Trim().ToUpperInvariant();
+        return RoomBookTransfer.IsValidRoomCode(code) && !string.IsNullOrWhiteSpace(RoomPasswordBox.Password)
+            && RoomServerAddress.TryNormalize(UnifiedRoomServer.Apply(ServerBox.Text), out var server)
+            ? new(server, code, RoomPasswordBox.Password) : null;
+    }
+
+    private async void ReadNicknamesClick(object sender, RoutedEventArgs e) => await ReadNicknamesAsync(prefill: true);
+
+    private async Task ReadNicknamesAsync(bool prefill = false)
+    {
+        if (_readNicknames == null || _nicknameQuery != null) return;
+        if (CurrentNicknameTarget() is not { } target)
+        {
+            NicknameStatus.Text = "请先填写已有房间的服务器、房间号和密码。";
+            return;
+        }
+        using var query = new CancellationTokenSource();
+        _nicknameQuery = query;
+        ReadNicknamesButton.IsEnabled = false;
+        NicknameStatus.Text = "正在读取服务器成员昵称…";
+        try
+        {
+            var room = await _readNicknames(target.Server, target.RoomCode, target.Password, query.Token);
+            if (_nicknameQuery != query || CurrentNicknameTarget() != target) return;
+            var hadEdits = _nicknameRows.Any(row => row.Nickname != row.LoadedNickname);
+            var suggestions = (room.Members ?? []).ToDictionary(member => member.Uid, member => member.Name, StringComparer.Ordinal);
+            foreach (var row in _nicknameRows)
+            {
+                var configured = room.GameNicknames?.GetValueOrDefault(row.Uid) ?? "";
+                var suggested = suggestions.GetValueOrDefault(row.Uid) ?? "";
+                if (row.Nickname == row.LoadedNickname)
+                    row.Nickname = prefill && configured.Length == 0 ? suggested : configured;
+                row.LoadedNickname = configured;
+                row.ReportedName = suggested.Length > 0 ? "上报：" + suggested : "";
+            }
+            _loadedNicknameTarget = target;
+            NicknameRows.ItemsSource = null;
+            NicknameRows.ItemsSource = _nicknameRows;
+            if (!hadEdits && !prefill && _savedEditorFields is { } saved)
+                _savedEditorFields = saved with { Nicknames = ReadNicknameEditor() };
+            NicknameStatus.Text = prefill ? "已预填未设置的昵称，请核对游戏内名称后保存。" : "已读取共享昵称。可参考上报名称，也可点击按钮预填。";
+        }
+        catch (Exception ex)
+        {
+            if (_nicknameQuery == query) NicknameStatus.Text = "暂未读取昵称：" + ex.Message;
+        }
+        finally
+        {
+            if (_nicknameQuery == query)
+            {
+                _nicknameQuery = null;
+                ReadNicknamesButton.IsEnabled = true;
+            }
+        }
+    }
+
+    private string ReadNicknameEditor() => string.Join('\n', _nicknameRows.Select(row => row.Uid + ":" + row.Nickname));
+
     private EditorFields ReadEditorFields() => new(RoomNameBox.Text, RoomNoteBox.Text, ServerBox.Text, RoomCodeBox.Text,
-        RoomPasswordBox.Password, MemberUidsBox.Text, ExpectedCountBox.SelectedItem ?? 4, ReadPurchaseEditor());
+        RoomPasswordBox.Password, MemberUidsBox.Text, ExpectedCountBox.SelectedItem ?? 4, ReadPurchaseEditor(), ReadNicknameEditor());
 
     private bool HasUnsavedEditorChanges => _savedEditorFields != ReadEditorFields();
 
@@ -474,8 +569,17 @@ public partial class AssistantRoomProfilesWindow : Window
             { ShowResult("团购等待时间请填写非负整数（秒）。"); return; }
             purchaseSettings = new(holders, mainWait, finalWait, holderWait, gatheringWait);
         }
+        var nicknames = _nicknameRows.Where(row => create ? !string.IsNullOrWhiteSpace(row.Nickname)
+                : row.Nickname.Trim() != row.LoadedNickname)
+            .ToDictionary(row => row.Uid, row => row.Nickname.Trim(), StringComparer.Ordinal);
+        if (nicknames.Count > 0 && !create && _loadedNicknameTarget is { } loaded && CurrentNicknameTarget() != loaded)
+        { ShowResult("房间凭据已变化，请重新读取服务器昵称后保存。"); return; }
+        _nicknameQuery?.Cancel();
+        _nicknameQuery = null;
+        ReadNicknamesButton.IsEnabled = true;
         var draft = new AssistantRoomDraft(RoomNameBox.Text, RoomNoteBox.Text, ServerBox.Text, create ? "" : RoomCodeBox.Text, RoomPasswordBox.Password,
-            memberUids, ExpectedCountBox.SelectedItem is int players ? players : 4, purchaseSettings);
+            memberUids, ExpectedCountBox.SelectedItem is int players ? players : 4, purchaseSettings,
+            GameNicknames: nicknames.Count > 0 ? nicknames : null);
         _saving = true;
         try
         {

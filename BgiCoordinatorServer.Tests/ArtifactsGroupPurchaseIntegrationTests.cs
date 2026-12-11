@@ -12,9 +12,10 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
     private const string Password = "fixture-purchase";
     private static readonly string[] Uids = ["10001", "10002", "10003", "10004", "10005", "10006", "10007"];
 
-    private static async Task<(GatewayTestHarness Harness, string Code, Dictionary<string, GatewayHandlerContext> Clients)> Room()
+    private static async Task<(GatewayTestHarness Harness, string Code, Dictionary<string, GatewayHandlerContext> Clients)> Room(
+        Dictionary<string, string>? gameNicknames = null, ControlRoomAuth? auth = null)
     {
-        var h = new GatewayTestHarness();
+        var h = new GatewayTestHarness(controlRoomAuth: auth);
         var clients = new Dictionary<string, GatewayHandlerContext>();
         foreach (var uid in Uids)
         {
@@ -23,8 +24,9 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
             clients[uid] = ctx;
         }
         var created = await Command<ControlRoomCreateResult>(h, clients[Uids[0]], "control.createRoom",
-            new { playerUid = Uids[0], password = Password, allowedUids = Uids });
+            new { playerUid = Uids[0], password = Password, allowedUids = Uids, gameNicknames });
         Assert.True(created.Success);
+        if (gameNicknames != null) Assert.True(created.NicknamesSaved);
         var code = created.RoomCode;
         foreach (var uid in Uids)
         {
@@ -328,9 +330,48 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
     }
 
     [Fact]
+    public async Task RoomGameNicknamesPersistAndUseAuthenticatedRosterEdits()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "purchase-nicknames-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var auth = new ControlRoomAuth(root);
+            var (h, code, clients) = await Room(new() { [Uids[0]] = "主号原名", [Uids[4]] = "小号原名" }, auth);
+            auth.RememberMemberName(code, Uids[4], "机器备注");
+            var editor = clients[Uids[1]];
+            async Task<RoomOperations.RoomRegistrationView> Read()
+            {
+                var reply = await h.Dispatcher.QueryAsync(editor, new GatewayEnvelope
+                {
+                    Name = "control.roomMemberGet", Type = GatewayProtocol.MessageTypes.Query, RequestId = Guid.NewGuid().ToString("N"),
+                    Payload = GatewayEnvelope.ToPayload(new { roomCode = code, playerUid = Uids[1], password = Password })
+                });
+                Assert.Null(GatewayTestHarness.ErrorCode(reply));
+                Assert.True(reply.Payload!["success"]!.GetValue<bool>());
+                return reply.Payload!["room"]!.Deserialize<RoomOperations.RoomRegistrationView>(GatewayJson.Options)!;
+            }
+            Task<ControlRoomManagementResult> Save(Dictionary<string, string> gameNicknames, string uid, string password) =>
+                Command<ControlRoomManagementResult>(h, editor, "control.roomMemberNicknames", new { roomCode = code, playerUid = uid, password, gameNicknames });
+            var initial = await Read();
+            Assert.Equal("小号原名", initial.GameNicknames![Uids[4]]);
+            Assert.False((await Save(new() { [Uids[4]] = "错误" }, Uids[1], "wrong")).Success);
+            Assert.False((await Save(new() { [Uids[4]] = "错误" }, "99999", Password)).Success);
+            Assert.False((await Save(new() { ["99999"] = "名单外" }, Uids[1], Password)).Success);
+            Assert.True((await Save(new() { [Uids[4]] = "小号新名", [Uids[5]] = "另一位小号" }, Uids[1], Password)).Success);
+            Assert.True((await Save(new() { [Uids[0]] = "" }, Uids[1], Password)).Success);
+            var saved = (await Read()).GameNicknames!;
+            Assert.False(saved.ContainsKey(Uids[0]));
+            Assert.Equal("小号新名", saved[Uids[4]]);
+            Assert.Equal("另一位小号", saved[Uids[5]]);
+            Assert.Equal(saved.OrderBy(p => p.Key), new ControlRoomAuth(root).ReadGameNicknames(code).OrderBy(p => p.Key));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task FourParticipantsAndEarlyHolderHandoffDoNotWaitForPreviousMainCompletion()
     {
-        var (h, code, clients) = await Room();
+        var (h, code, clients) = await Room(new() { [Uids[0]] = "主号昵称", [Uids[4]] = "占位昵称" });
         var settings = new PurchaseRoomSettings(Uids.Skip(4).ToList());
         Task<PurchaseSyncReply> Sync(string uid, bool ready = true, PurchaseEvent[]? events = null,
             PurchaseRoomSettings? configure = null, string? route = "A", string[]? ack = null) =>
@@ -346,6 +387,17 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         var start = Assert.Single(first.Instructions.Where(i => i.Kind == "StartRound"));
         Assert.Equal(Uids[0], start.Context!.HostUid);
         Assert.Equal(4, start.Context.MemberNames.Count);
+        Assert.Equal("主号昵称", start.Context.MemberNames[Uids[0]]);
+        Assert.Equal("占位昵称", start.Context.MemberNames[Uids[4]]);
+        Assert.Equal(Uids[5], start.Context.MemberNames[Uids[5]]); // 旧房间未配置昵称的兼容行为
+        var edit = await Command<ControlRoomManagementResult>(h, clients[Uids[1]], "control.roomMemberNicknames", new
+        {
+            roomCode = code, playerUid = Uids[1], password = Password,
+            gameNicknames = new Dictionary<string, string> { [Uids[4]] = "占位新名", [Uids[1]] = "第二主号" }
+        });
+        Assert.True(edit.Success);
+        var holderStart = Assert.Single((await Sync(holders[0])).Instructions.Where(i => i.Kind == "StartRound"));
+        Assert.Equal("占位昵称", holderStart.Context!.MemberNames[Uids[4]]);
         var round = start.RoundId;
         // 真实已有上线入口不得在团购房创建锄地同步批次。
         var online = await Command<ControlRoomResult>(h, clients[Uids[0]], "control.reportOnlineEvent",
@@ -368,6 +420,8 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         var second = await Sync(Uids[1]);
         var secondStart = Assert.Single(second.Instructions.Where(i => i.Kind == "StartRound"));
         Assert.NotEqual(round, secondStart.RoundId);
+        Assert.Equal("第二主号", secondStart.Context!.MemberNames[Uids[1]]);
+        Assert.Equal("占位新名", secondStart.Context.MemberNames[Uids[4]]);
         Assert.Equal(Uids[1], second.View!.CurrentHostUid);
         Assert.Equal("Finishing", second.View.Members.Single(m => m.Uid == Uids[0]).State);
         var firstDone = await Sync(Uids[0], events: [new(round, "groupCompleted")]);

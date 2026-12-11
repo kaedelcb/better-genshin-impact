@@ -253,6 +253,28 @@
                                 <ComboBox x:Name="ExpectedCountBox" Style="{StaticResource GoldComboBox}" Height="33"/>
                             </StackPanel>
                         </Grid>
+                        <StackPanel x:Name="GameNicknamesPanel" Margin="0,12,0,0">
+                            <DockPanel>
+                                <Button x:Name="ReadNicknamesButton" DockPanel.Dock="Right" Content="读取并预填昵称" Style="{StaticResource RoomAction}" Click="ReadNicknamesClick" Margin="8,0,0,0"/>
+                                <TextBlock Text="游戏昵称白名单" Foreground="{StaticResource GoldText}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <TextBlock Text="按 UID 填写游戏内昵称，供团购放人使用。房间成员共享；留空沿用助手上报的名称。" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,6"/>
+                            <ItemsControl x:Name="NicknameRows">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,2">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="120"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                                                <TextBlock Text="{Binding Uid}" Foreground="{StaticResource GoldText}"/>
+                                                <TextBlock Text="{Binding ReportedName}" Foreground="{StaticResource RoomMuted}" FontSize="10" TextTrimming="CharacterEllipsis" ToolTip="{Binding ReportedName}"/>
+                                            </StackPanel>
+                                            <TextBox Grid.Column="1" Text="{Binding Nickname, UpdateSourceTrigger=PropertyChanged}" MaxLength="128" AutomationProperties.Name="{Binding Uid, StringFormat=UID {0} 游戏昵称}"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="NicknameStatus" Foreground="{StaticResource RoomMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        </StackPanel>
                         <Border x:Name="PurchaseSettingsPanel" Visibility="Collapsed" Background="{StaticResource RoomSurface}"
                                 BorderBrush="{StaticResource RoomEdge}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,12,0,0">
                             <StackPanel>

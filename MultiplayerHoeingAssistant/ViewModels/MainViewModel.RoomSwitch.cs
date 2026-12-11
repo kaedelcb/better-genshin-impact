@@ -841,6 +841,10 @@ public partial class MainViewModel
                 var password = viaMembership ? SavedCredentialsForServer(config, server).FirstOrDefault(credential => credential.RoomCode == code)?.Password
                     ?? throw new RoomProfileEditRejectedException("此房间的本机凭据已变化，请重新查询") : null;
                 return AssistantRoomOwnership.DeleteAsync(server, config.PlayerUid, code, config.BypassSystemProxy, password);
+            }, config.StandaloneMode ? null : (server, code, password, ct) =>
+            {
+                VerifyAssistantRoomProfileEditable(config);
+                return AssistantRoomOwnership.ReadMemberRoomAsync(server, config.PlayerUid, code, password, config.BypassSystemProxy, ct);
             })
         { Owner = Application.Current.MainWindow, DataContext = this };
         window.ShowDialog();
@@ -973,6 +977,9 @@ public partial class MainViewModel
                 throw new RoomProfileEditRejectedException(ConfigTransferBlockedMessage);
             using var transfer = lease;
             var validated = ValidateAssistantRoomDraft(config, selected, draft, create);
+            if (draft.GameNicknames is { } nicknames && (config.StandaloneMode || nicknames.Any(pair =>
+                    !draft.MemberUids.Contains(pair.Key, StringComparer.Ordinal) || pair.Value is not { Length: <= 128 } || pair.Value.Any(char.IsControl))))
+                throw new RoomProfileEditRejectedException("请核对房间成员 UID 和游戏昵称，联网模式才能保存共享昵称。");
             if (draft.PurchaseWaitingTask is { } waiting)
             {
                 if (selected?.ArtifactsPurchaseGroup == null && selected?.ArtifactsPurchaseSettings == null)
@@ -1006,7 +1013,7 @@ public partial class MainViewModel
                 var reply = await gateway.InvokeCommandAsync("control.createRoom", new
                 {
                     password = draft.Password, playerUid = config.PlayerUid, allowedUids = draft.MemberUids,
-                    ownerPublicKey = AssistantRoomOwnership.GetManagementId()
+                    ownerPublicKey = AssistantRoomOwnership.GetManagementId(), gameNicknames = draft.GameNicknames
                 }, ct: timeout.Token);
                 if (reply.Payload?["success"]?.GetValue<bool>() == false)
                     throw new RoomProfileEditRejectedException(reply.GetString("reason", "服务器拒绝建房"), "服务器拒绝建房，请核对服务器及建房条件");
@@ -1017,6 +1024,14 @@ public partial class MainViewModel
                     throw new IOException("服务器确认建房，但未返回有效房间号，请核对后再操作");
                 createdRoomCode = code;
                 draft = draft with { RoomCode = code };
+                if (draft.GameNicknames is { Count: > 0 } && reply.Payload?["nicknamesSaved"]?.GetValue<bool>() != true)
+                    throw new IOException("服务器已创建房间，但未确认保存游戏昵称，请更新服务器后重新设置。");
+            }
+            else if (draft.GameNicknames is { Count: > 0 } edits)
+            {
+                await AssistantRoomOwnership.SaveGameNicknamesAsync(validated.Server, config.PlayerUid, validated.Code,
+                    draft.Password, config.BypassSystemProxy, edits);
+                VerifyEditable();
             }
 
             AssistantRoomProfile profile;

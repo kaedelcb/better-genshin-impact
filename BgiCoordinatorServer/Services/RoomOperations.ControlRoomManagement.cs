@@ -58,6 +58,15 @@ public sealed partial class RoomOperations
         return new { success = true, room = DescribeRegisteredRooms([room]).Single() };
     }
 
+    internal ControlRoomManagementResult SaveMemberGameNicknames(string code, string uid, string password,
+        Dictionary<string, string>? edits)
+    {
+        if (edits == null) return new(false, "未填写游戏昵称名单");
+        if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
+            return new(false, "未确认登记成员身份，请核对房号和入房密码");
+        lock (_batchGate) return _controlRoomAuth.SaveGameNicknames(code, uid, edits);
+    }
+
     internal ControlRoomManagementResult DeleteMemberControlRoom(string code, string uid, string password)
     {
         if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
@@ -75,6 +84,7 @@ public sealed partial class RoomOperations
         bool Busy, RoomHoeingMember[] Members, string? Note = null)
     {
         public int MemberCount => Members.Length;
+        public IReadOnlyDictionary<string, string>? GameNicknames { get; init; }
         // 仅后台列表填充这些展示字段，原成员/房主管理协议保持原样。
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Purpose { get; init; }
@@ -136,7 +146,7 @@ public sealed partial class RoomOperations
                     member.Name.Length > 0 ? member.Name : names?.GetValueOrDefault(member.Uid) ?? "" };
             }).ToArray();
             return new RoomRegistrationView(room.RoomCode, room.CreatorUid, members.FirstOrDefault(member => member.Uid == room.CreatorUid)?.Name,
-                room.OwnerBound, busy, members);
+                room.OwnerBound, busy, members) { GameNicknames = room.GameNicknames };
         }).ToArray();
     }
 
