@@ -67,11 +67,16 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         _completedRoutes.UnionWith(snapshot.CompletedRoutes ?? []);
         _unconfirmedRoutes.UnionWith(snapshot.UnconfirmedRoutes ?? []);
         foreach (var member in snapshot.Members.Where(m => m.ReleaseRequested)) _releaseRequests.Add(member.Uid);
+        var startAvatarPrepared = false;
         // 独立收尾重接时不要求已释放的小号再集合。
         if (_placeholderUids.Any(uid => !_releaseRequests.Contains(uid) && Member(snapshot, uid)?.Released != true))
         {
             if (await WaitForOwnWorldAsync(ct) == 0 && !snapshot.HostReady)
-                await PrepareTeamOnceAsync(ct);
+            {
+                await PrepareTeamOnceAsync(ct, settings.PartyName);
+                await PrepareStartAvatarAsync(ct);
+                startAvatarPrepared = true;
+            }
             await ReportAsync(ArtifactsGroupPurchasingPhase.HostReady, ct);
             _hostReady = true;
             if (!await GatherAsync(ct))
@@ -84,6 +89,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         }
         else _hostReady = true;
 
+        if (!startAvatarPrepared) await PrepareStartAvatarAsync(ct);
         await ReportAsync(ArtifactsGroupPurchasingPhase.Collecting, ct);
         await RunHostFolderAsync(settings.P1EndingRoute, "前执行", null, ct);
 
@@ -147,6 +153,13 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         await WaitForSoloAsync(ct);
         if (settings.RunExtra) await RunHostFolderAsync("额外", "前执行", null, ct);
         if (settings.RunExtraSnezhnaya) await RunHostFolderAsync("额外", "至冬", null, ct);
+    }
+
+    private async Task PrepareStartAvatarAsync(CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(settings.StartAvatarName)) return;
+        await WaitForOwnWorldAsync(ct);
+        game.SwitchToAvatarIfPresent(settings.StartAvatarName, ct);
     }
 
     private async Task<bool> GatherAsync(CancellationToken ct)
@@ -486,11 +499,11 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         }
     }
 
-    private async Task PrepareTeamOnceAsync(CancellationToken ct)
+    private async Task PrepareTeamOnceAsync(CancellationToken ct, string? partyName = null)
     {
         if (_teamPrepared) return;
         _teamPrepared = true;
-        if (!await game.PrepareTeamAsync(ct)) Incomplete("配置组队伍未能确认切换，保留当前角色继续可执行路线");
+        if (!await game.PrepareTeamAsync(partyName, ct)) Incomplete("未能确认切换到指定队伍，保留当前队伍继续可执行路线");
     }
 
     private async Task WaitForSoloAsync(CancellationToken ct)

@@ -1,6 +1,9 @@
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Recognition;
+using BetterGenshinImpact.GameTask.AutoFight;
+using BetterGenshinImpact.GameTask.AutoFight.Config;
+using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer;
 using BetterGenshinImpact.GameTask.AutoHoeing.Services;
 using BetterGenshinImpact.GameTask.AutoPathing;
@@ -29,7 +32,8 @@ internal sealed record ArtifactsGroupPurchasingRouteResult(bool Completed, bool 
 internal interface IArtifactsGroupPurchasingGame
 {
     Task<int?> ObserveSeatAsync(CancellationToken ct);
-    Task<bool> PrepareTeamAsync(CancellationToken ct);
+    Task<bool> PrepareTeamAsync(string? partyName, CancellationToken ct);
+    void SwitchToAvatarIfPresent(string avatarName, CancellationToken ct);
     Task AcceptMembersAsync(IReadOnlyList<string> waitingUids, CancellationToken ct);
     Task<bool> JoinAsync(CancellationToken ct);
     Task<bool?> VerifyHostAsync(CancellationToken ct);
@@ -136,28 +140,61 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
         return seat;
     }
 
-    public async Task<bool> PrepareTeamAsync(CancellationToken ct)
+    public async Task<bool> PrepareTeamAsync(string? partyName, CancellationToken ct)
     {
-        if (_partyConfig is not { Enabled: true } config || string.IsNullOrWhiteSpace(config.PartyName)) return true;
+        if (string.IsNullOrWhiteSpace(partyName))
+            partyName = _partyConfig is { Enabled: true } ? _partyConfig.PartyName : null;
+        if (string.IsNullOrWhiteSpace(partyName)) return true;
+
+        var visitStatue = _partyConfig is { Enabled: true, IsVisitStatueBeforeSwitchParty: true };
         try
         {
-            if (config.IsVisitStatueBeforeSwitchParty)
+            if (visitStatue)
                 await new TpTask(ct).TpToStatueOfTheSeven(requireLoadingScreen: true);
             bool switched;
-            try { switched = await new SwitchPartyTask().Start(config.PartyName, ct); }
-            catch (PartySetupFailedException) when (!config.IsVisitStatueBeforeSwitchParty)
+            try { switched = await new SwitchPartyTask().Start(partyName, ct); }
+            catch (PartySetupFailedException) when (!visitStatue)
             {
                 await new TpTask(ct).TpToStatueOfTheSeven(requireLoadingScreen: true);
-                switched = await new SwitchPartyTask().Start(config.PartyName, ct);
+                switched = await new SwitchPartyTask().Start(partyName, ct);
             }
-            if (switched) RunnerContext.Instance.PartyName = config.PartyName;
+            if (switched) RunnerContext.Instance.PartyName = partyName;
             RunnerContext.Instance.ClearCombatScenes();
             return switched;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OperationCanceledException)
         {
-            Logger.LogWarning(ex, "[狗粮团购] 切换配置组队伍失败，保留当前队伍");
+            Logger.LogWarning(ex, "[狗粮团购] 切换队伍 {Party} 失败，保留当前队伍", partyName);
             return false;
+        }
+    }
+
+    public void SwitchToAvatarIfPresent(string avatarName, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            using var frame = CaptureToRectArea();
+            if (!Bv.IsInMainUi(frame)) return;
+
+            // 识别当前出战位，避免读取全局战斗配置里的固定队伍名单。
+            using var combatScenes = new CombatScenes();
+            combatScenes.InitializeTeam(frame, new AutoFightConfig());
+            ct.ThrowIfCancellationRequested();
+            var name = DefaultAutoFightConfig.CombatAvatarAliasToNameMap.GetValueOrDefault(avatarName, avatarName);
+            if (!combatScenes.CheckTeamInitialized() || combatScenes.SelectAvatar(name) is not { } avatar)
+            {
+                Logger.LogInformation("[狗粮团购] 当前队伍未识别到 {Avatar}，保留当前角色", name);
+                return;
+            }
+
+            combatScenes.BeforeTask(ct);
+            avatar.Switch();
+            ct.ThrowIfCancellationRequested();
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            Logger.LogWarning(ex, "[狗粮团购] 主号识别队伍或切换角色 {Avatar} 时出错，继续采集", avatarName);
         }
     }
 

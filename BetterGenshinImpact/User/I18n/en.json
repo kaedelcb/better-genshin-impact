@@ -4,6 +4,8 @@
   "(实验性功能) 战斗时按下方设置的间隔尝试靠近或旋转寻找敌人。": "(Experimental) During combat, periodically move closer or rotate to search for enemies using the interval below.",
   "(建议配合1秒左右“更快检测结束战斗”) 打开队伍界面检测战斗结束前，先检测敌人，判断是否需靠近敌或旋转寻找敌人。(Q前检查：释放Q技能前检测是否结束战斗。尝试面敌：开战寻敌，战斗尝试面向敌人)": "(Recommended with ~1s “Faster End-of-Combat Detection”) Before opening the party screen to check if combat has ended, detect enemies first and decide whether to move closer or rotate to find them. (Pre-Burst check: check if combat has ended before using Elemental Burst. Face enemy: search at combat start and try to face enemies during combat.)",
   "+ 添加条件": "+ Add Condition",
+  "联机队伍名称": "Co-op party name",
+  "联机起始角色名称": "Co-op starting character name",
   "0命玛薇卡酌情勾选，节约夜魂值": "Optional for C0 Mavuika to save Nightsoul points",
   "6命玛薇卡可选，每次上车后前若干次跳飞改为冲刺跳飞，速度更快，夜魂值消耗更高，推荐3次": "Optional for C6 Mavuika: after mounting, convert the first few jump-flies into sprint jump-flies. Faster, but uses more Nightsoul points. 3 times recommended.",
   "AI推理设备设置": "AI Inference Device",

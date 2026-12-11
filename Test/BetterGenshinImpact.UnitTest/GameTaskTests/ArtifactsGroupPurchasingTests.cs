@@ -31,7 +31,9 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.Equal("枫丹高塔", route.DefaultValue);
         Assert.Equal(new[] { "枫丹高塔", "茶叶", "清籁丸", "风息花" }, route.Options);
         Assert.All(definitions.Where(item => item.Type == "bool"), item => Assert.Equal(false, item.DefaultValue));
-        Assert.Equal(3, definitions.Count);
+        Assert.Equal(string.Empty, Assert.Single(definitions, item => item.Name == "partyName").DefaultValue);
+        Assert.Equal("枫原万叶", Assert.Single(definitions, item => item.Name == "startAvatarName").DefaultValue);
+        Assert.Equal(5, definitions.Count);
         Assert.Equal(new ArtifactsGroupPurchasingSettings("枫丹高塔", false, false), ArtifactsGroupPurchasingSettings.Read(null));
     }
 
@@ -39,12 +41,12 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
     public void SerializedSettings_KeepFourRouteChoicesAndIndependentExtras()
     {
         var values = JsonSerializer.Deserialize<Dictionary<string, object?>>("""
-            {"p1EndingRoute":"风息花","runExtra":false,"runExtraSnezhnaya":true}
+            {"p1EndingRoute":"风息花","runExtra":false,"runExtraSnezhnaya":true,"partyName":" 狗粮队 ","startAvatarName":" 钟离 "}
             """);
-        Assert.Equal(new ArtifactsGroupPurchasingSettings("风息花", false, true), ArtifactsGroupPurchasingSettings.Read(values));
-        Assert.Equal(new ArtifactsGroupPurchasingSettings("茶叶", true, false), ArtifactsGroupPurchasingSettings.Read(new()
+        Assert.Equal(new ArtifactsGroupPurchasingSettings("风息花", false, true, "狗粮队", "钟离"), ArtifactsGroupPurchasingSettings.Read(values));
+        Assert.Equal(new ArtifactsGroupPurchasingSettings("茶叶", true, false, "", ""), ArtifactsGroupPurchasingSettings.Read(new()
         {
-            ["p1EndingRoute"] = "茶叶", ["runExtra"] = true
+            ["p1EndingRoute"] = "茶叶", ["runExtra"] = true, ["startAvatarName"] = " "
         }));
     }
 
@@ -73,6 +75,9 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         var result = await runner.RunAsync(CancellationToken.None);
         Assert.Equal(Phase.Completed, result.Phase);
         Assert.Equal(0, game.AcceptCalls);
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("team:", StringComparison.Ordinal));
+        Assert.Single(timeline, entry => entry == "avatar:枫原万叶");
+        AssertBefore(timeline, "avatar:枫原万叶", "route:枫丹高塔/前执行/001.json:True:False");
         foreach (var (uid, area) in new[] { ("x", "度假村"), ("y", "智障厅"), ("z", "踏鞴砂") })
         {
             AssertBefore(timeline, $"route:{area}/前执行/001.json:True:False", $"route:{area}/前执行/9999{area}T人点.json:False:True");
@@ -86,6 +91,35 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.All(channel.Snapshot.Members, member => Assert.False(member.Released)); // 助手另核执行槽，不是主号后执行屏障
         Assert.DoesNotContain(timeline, entry => entry.Contains("route:茶叶/", StringComparison.Ordinal)
             || entry.Contains("route:清籁丸/", StringComparison.Ordinal) || entry.Contains("route:风息花/", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("钟离")]
+    [InlineData("")]
+    public async Task HostPreparesConfiguredPartyAndOptionalAvatarBeforeInvitingHolders(string avatarName)
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(false, Positioned()), timeline);
+        var game = new Game(routes, timeline, observedSeat: 0);
+        channel.OnReport = report =>
+        {
+            if (report.Phase == Phase.HostReady) game.SetSeat(1);
+        };
+        var settings = new ArtifactsGroupPurchasingSettings("枫丹高塔", false, false, "狗粮队", avatarName);
+
+        var result = await Runner(Context(), routes, channel, game, settings).RunAsync(CancellationToken.None);
+
+        Assert.Equal(Phase.Completed, result.Phase);
+        AssertBefore(timeline, "team:狗粮队", "HostReady");
+        if (avatarName.Length == 0)
+            Assert.DoesNotContain(timeline, entry => entry.StartsWith("avatar:", StringComparison.Ordinal));
+        else
+        {
+            Assert.Single(timeline, entry => entry == $"avatar:{avatarName}");
+            AssertBefore(timeline, "team:狗粮队", $"avatar:{avatarName}");
+            AssertBefore(timeline, $"avatar:{avatarName}", "HostReady");
+        }
     }
 
     [Fact]
@@ -172,6 +206,7 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         AssertBefore(timeline, "route:度假村/占位/001.json:False:False", "Positioned");
         AssertBefore(timeline, "Positioned", "leave");
         AssertBefore(timeline, "leave", "Released");
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("avatar:", StringComparison.Ordinal));
         Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:", StringComparison.Ordinal) && entry.EndsWith(":True:False"));
         Assert.Equal(0, game.JoinCalls);
     }
@@ -347,7 +382,13 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         public Queue<bool> JoinResults { get; init; } = new();
         public Func<string, bool, bool, ArtifactsGroupPurchasingRouteResult>? Execute { get; init; }
         public Task<int?> ObserveSeatAsync(CancellationToken ct) => Task.FromResult<int?>(_seat);
-        public Task<bool> PrepareTeamAsync(CancellationToken ct) => Task.FromResult(true);
+        public void SetSeat(int seat) => _seat = seat;
+        public Task<bool> PrepareTeamAsync(string? partyName, CancellationToken ct)
+        {
+            timeline.Add($"team:{partyName}");
+            return Task.FromResult(true);
+        }
+        public void SwitchToAvatarIfPresent(string avatarName, CancellationToken ct) => timeline.Add($"avatar:{avatarName}");
         public Task AcceptMembersAsync(IReadOnlyList<string> waitingUids, CancellationToken ct) { AcceptCalls++; return Task.CompletedTask; }
         public Task<bool> JoinAsync(CancellationToken ct)
         {

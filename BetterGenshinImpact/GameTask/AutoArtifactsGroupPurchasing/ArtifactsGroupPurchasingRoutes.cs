@@ -8,8 +8,10 @@ using BetterGenshinImpact.Service.I18n;
 
 namespace BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
 
-internal sealed record ArtifactsGroupPurchasingSettings(string P1EndingRoute, bool RunExtra, bool RunExtraSnezhnaya)
+internal sealed record ArtifactsGroupPurchasingSettings(string P1EndingRoute, bool RunExtra, bool RunExtraSnezhnaya,
+    string PartyName = "", string StartAvatarName = ArtifactsGroupPurchasingSettings.DefaultStartAvatarName)
 {
+    internal const string DefaultStartAvatarName = "枫原万叶";
     internal static readonly string[] P1Routes = ["枫丹高塔", "茶叶", "清籁丸", "风息花"];
 
     internal static ArtifactsGroupPurchasingSettings Read(Dictionary<string, object?>? settings)
@@ -30,11 +32,15 @@ internal sealed record ArtifactsGroupPurchasingSettings(string P1EndingRoute, bo
         };
         var route = Get("p1EndingRoute") as string;
         return new(P1Routes.Contains(route, StringComparer.Ordinal) ? route! : P1Routes[0],
-            Flag("runExtra"), Flag("runExtraSnezhnaya"));
+            Flag("runExtra"), Flag("runExtraSnezhnaya"),
+            (Get("partyName") as string)?.Trim() ?? string.Empty,
+            (Get("startAvatarName") as string)?.Trim() ?? DefaultStartAvatarName);
     }
 
     internal static List<SoloTaskSettingItem> Definitions() =>
     [
+        new() { Name = "partyName", Label = I18nService.Instance.Translate("联机队伍名称"), Type = "text", DefaultValue = string.Empty },
+        new() { Name = "startAvatarName", Label = I18nService.Instance.Translate("联机起始角色名称"), Type = "text", DefaultValue = DefaultStartAvatarName },
         new() { Name = "p1EndingRoute", Label = I18nService.Instance.Translate("1P收尾路线"), Type = "select", DefaultValue = P1Routes[0], Options = [.. P1Routes] },
         new() { Name = "runExtra", Label = I18nService.Instance.Translate("运行额外路线"), Type = "bool", DefaultValue = false },
         new() { Name = "runExtraSnezhnaya", Label = I18nService.Instance.Translate("运行至冬罐罐路线"), Type = "bool", DefaultValue = false }
