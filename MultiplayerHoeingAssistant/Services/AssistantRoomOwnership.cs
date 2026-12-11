@@ -1,14 +1,17 @@
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Services.Gateway;
 
 namespace MultiplayerHoeingAssistant.Services;
 
 internal sealed record OwnedAssistantRoomMember(string Uid, string Name);
 internal sealed record OwnedAssistantRoom(string RoomCode, bool Busy, IReadOnlyList<OwnedAssistantRoomMember>? Members = null,
-    bool ViaMembership = false, IReadOnlyDictionary<string, string>? GameNicknames = null, string? RoomType = null);
+    bool ViaMembership = false, IReadOnlyDictionary<string, string>? GameNicknames = null, string? RoomType = null,
+    bool SupportsPurchaseSettings = false, PurchaseRoomSettings? PurchaseSettings = null);
 internal sealed record ManagedAssistantRoomList(IReadOnlyList<OwnedAssistantRoom> Rooms, string Notice = "");
 internal sealed record AssistantRoomCredential(string RoomCode, string Password);
 
@@ -81,13 +84,51 @@ internal static class AssistantRoomOwnership
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(12));
         await using var gateway = new MhaGatewayClient();
-        await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
+        // 调用方已解析统一地址，读取和后续保存必须指向同一台服务器。
+        await gateway.ConnectAsync(server, bypassProxy, timeout.Token, useUnifiedRoomServer: false);
         var reply = await gateway.QueryAsync("control.roomMemberGet", new { playerUid = uid, roomCode = code, password }, ct: timeout.Token);
         RequireSuccess(reply);
         var room = ReadRoom(reply.Payload?["room"], viaMembership: true);
         if (room.RoomCode != code) throw new IOException("服务器返回了不同的房间，请刷新后核对。");
         if (room.GameNicknames == null) throw new InvalidOperationException("此服务器尚未支持房间游戏昵称设置。");
-        return room;
+        var supported = reply.Payload?["supportsPurchaseSettings"]?.GetValue<bool>() == true;
+        var settings = supported ? reply.Payload?["room"]?["purchaseSettings"]?.Deserialize<PurchaseRoomSettings>(GatewayJson.Options) : null;
+        return room with { SupportsPurchaseSettings = supported, PurchaseSettings = settings };
+    }
+
+    internal static async Task SaveMemberPurchaseAsync(string server, string uid, string code, string password,
+        bool bypassProxy, PurchaseRoomSettings settings, Action verifyTarget)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using var gateway = new MhaGatewayClient();
+        await gateway.ConnectAsync(server, bypassProxy, timeout.Token, useUnifiedRoomServer: false);
+        verifyTarget();
+        try
+        {
+            var reply = await gateway.InvokeCommandAsync("control.roomMemberPurchase",
+                new { playerUid = uid, roomCode = code, password, settings }, ct: timeout.Token);
+            RequireSuccess(reply);
+        }
+        catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
+        { throw new InvalidOperationException("请更新协调服务器后再保存团购设置。", ex); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or System.Net.Http.HttpRequestException)
+        { throw new IOException("团购设置保存结果待确认，请重新读取档案。", ex); }
+    }
+
+    internal static async Task<HolderLaunchRoomReply> MemberHolderLaunchAsync(string server, string uid, string password,
+        bool bypassProxy, HolderLaunchRoomRequest request, Action verifyTarget, CancellationToken ct)
+    {
+        await using var gateway = new MhaGatewayClient();
+        await gateway.ConnectAsync(server, bypassProxy, ct, useUnifiedRoomServer: false);
+        ct.ThrowIfCancellationRequested();
+        verifyTarget();
+        try
+        {
+            var reply = await gateway.InvokeCommandAsync("control.roomMemberHolderLaunch", new { playerUid = uid, password, request }, ct: ct);
+            return reply.DeserializePayload<HolderLaunchRoomReply>() ?? new(Message: "服务器未确认小号启动设置。", Accepted: false);
+        }
+        catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
+        { return new(Message: "请更新协调服务器后再管理小号启动设置。", Accepted: false); }
     }
 
     internal static async Task SaveGameNicknamesAsync(string server, string uid, string code, string password,

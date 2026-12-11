@@ -10,6 +10,68 @@ namespace BgiCoordinatorServer.Tests;
 public sealed class HolderLaunchRoomIntegrationTests
 {
     [Fact]
+    public async Task MemberEditsAnotherRoomWithoutJoiningItOrLaunchingHolders()
+    {
+        var directory = Directory.CreateTempSubdirectory("member-settings-");
+        try
+        {
+            var auth = new ControlRoomAuth();
+            var broker = new HostLaunchBroker(Path.Combine(directory.FullName, "launch.json"));
+            var h = new GatewayTestHarness(controlRoomAuth: auth, hostLaunch: broker);
+            string[] uids = ["10001", "10002", "10003", "10004", "10005", "10006", "10007"];
+            const string password = "fixture-password";
+            var uid = uids[0];
+            var a = auth.Create(password, uid, [uid, "10008"], roomType: ControlRoomType.Hoeing).RoomCode;
+            var b = auth.Create(password, uid, uids, roomType: ControlRoomType.Purchase).RoomCode;
+            var editor = await Client(h);
+            await Join(h, editor, a, uid, password, [uid, "10008"], remote: false);
+            Task<ControlRoomManagementResult> Save(string roomCode, PurchaseRoomSettings settings, string playerUid, string pass) =>
+                Command<ControlRoomManagementResult>(h, editor, "control.roomMemberPurchase", new { roomCode, playerUid, password = pass, settings });
+            Task<HolderLaunchRoomReply> Launch(HolderLaunchRoomRequest request, string pass = password) =>
+                Command<HolderLaunchRoomReply>(h, editor, "control.roomMemberHolderLaunch", new { playerUid = uid, password = pass, request });
+            var settings = new PurchaseRoomSettings([.. uids[4..]], 12, 34, 56, 78);
+            Assert.False((await Save(a, settings, uid, password)).Success);
+            Assert.False((await Save(b, settings, "99999", password)).Success);
+            Assert.False((await Save(b, settings, uid, "wrong")).Success);
+            Assert.False((await Save(b, settings with { MainOnlineWaitSeconds = -1 }, uid, password)).Success);
+            Assert.False((await Save(b, settings with { HolderUids = [uid, uid, uid] }, uid, password)).Success);
+            Assert.True((await Save(b, settings, uid, password)).Success);
+            var reply = await h.Dispatcher.QueryAsync(editor, new GatewayEnvelope
+            {
+                Name = "control.roomMemberGet", Type = GatewayProtocol.MessageTypes.Query, RequestId = Guid.NewGuid().ToString("N"),
+                Payload = GatewayEnvelope.ToPayload(new { roomCode = b, playerUid = uid, password })
+            });
+            Assert.True(reply.Payload!["supportsPurchaseSettings"]!.GetValue<bool>());
+            var saved = reply.Payload["room"]!["purchaseSettings"]!.Deserialize<PurchaseRoomSettings>(GatewayJson.Options)!;
+            Assert.Equal(settings.HolderUids, saved.HolderUids);
+            Assert.Equal(settings, saved with { HolderUids = settings.HolderUids });
+            Assert.Empty(h.RoomManager.GetControlRoomPlayers("CTRL_" + b));
+            Assert.Null(h.RoomManager.GetRemoteUidByConnectionId("CTRL_" + b, editor.ConnectionId));
+            Assert.Null(auth.GetPurchaseRoom(a).Settings);
+            Assert.Equal(editor.ConnectionId, Assert.Single(h.RoomManager.GetControlRoomPlayers("CTRL_" + a)).ConnectionId);
+            Assert.False((await Launch(new(b), "wrong")).Accepted);
+            Assert.False((await Launch(new(a))).Accepted);
+            Assert.False((await Launch(new(b, "pair"))).Accepted);
+            Assert.False((await Launch(new(b, "start"))).Accepted);
+            Assert.Equal(3, (await Launch(new(b))).Rows!.Count);
+            var scope = auth.GetHostLaunchScope(b)!;
+            var device = broker.Pair(new(broker.MakePairCode(scope), "测试设备"))!;
+            var action = new HostLaunchActionInfo(Guid.NewGuid().ToString("N"), "测试动作");
+            var bindings = new HolderLaunchSettings(true, [new(uids[4], device.DeviceId, action.Id)]);
+            var main = await Client(h);
+            await Join(h, main, b, uids[1], password, uids, remote: false);
+            Assert.True((await Launch(new(b, "save", bindings))).Accepted);
+            var view = await Launch(new(b));
+            Assert.True(view.Settings!.Automatic);
+            Assert.Equal(bindings.Bindings[0], Assert.Single(view.Settings.Bindings));
+            Assert.True(h.Ops.RefreshHolderLaunch(scope));
+            Assert.Null(broker.Poll(device.DeviceId, device.Token, new([action], null, true))!.Job);
+            Assert.Equal(main.ConnectionId, Assert.Single(h.RoomManager.GetControlRoomPlayers("CTRL_" + b)).ConnectionId);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task ObserverDoesNotTriggerButMainJoiningReadyDoesWithoutOnlineIntentOrHoeing()
     {
         var directory = Directory.CreateTempSubdirectory("holder-launch-room-");

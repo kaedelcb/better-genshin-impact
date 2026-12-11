@@ -43,7 +43,7 @@ public sealed partial class RoomOperations
     }
 
     private void UpdateHolderLaunchPresence(HostLaunchBroker launcher, string room, string scope, IReadOnlyList<ControlRoomPlayer> players,
-        bool force = false)
+        bool force = false, bool? automaticBeforeMemberEdit = null)
     {
         var reg = _controlRoomAuth.GetPurchaseRoom(room);
         var online = players.Where(p => p.Online && !string.IsNullOrEmpty(p.ConnectionId)).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal);
@@ -55,12 +55,29 @@ public sealed partial class RoomOperations
             hasMain = mains.Any(online.Contains) && launcher.ReadSettings(scope).Automatic;
         }
         var entered = hasMain && _holderLaunchMainPresent.GetValueOrDefault(room) != scope;
-        if (hasMain) _holderLaunchMainPresent[room] = scope;
-        else _holderLaunchMainPresent.Remove(room);
-        launcher.Observe(scope, holders, online, hasMain, entered || force);
+        // 免进房保存不派发任务。刚启用时不补发，原本已启用时把尚未处理的入场留给正常广播。
+        if (!hasMain) _holderLaunchMainPresent.Remove(room);
+        else if (automaticBeforeMemberEdit != true) _holderLaunchMainPresent[room] = scope;
+        launcher.Observe(scope, holders, online, hasMain, automaticBeforeMemberEdit is null && (entered || force));
     }
 
-    internal HolderLaunchRoomReply ManageHolderLaunch(GatewayHandlerContext ctx, HolderLaunchRoomRequest request)
+    internal HolderLaunchRoomReply ManageMemberHolderLaunch(string uid, string password, HolderLaunchRoomRequest? request)
+    {
+        if (request is not { Operation: "read" or "save" } || string.IsNullOrWhiteSpace(request.RoomCode))
+            return new(Message: "档案仅支持查看和保存启动设置", Accepted: false);
+        var member = _controlRoomAuth.ReadMemberRegistration(request.RoomCode, uid, password);
+        lock (_batchGate)
+        {
+            if (!_controlRoomAuth.IsCurrentMember(member, uid))
+                return new(Message: "未确认登记成员身份，请核对房号和入房密码", Accepted: false);
+            return ManageHolderLaunch(null, request, uid);
+        }
+    }
+
+    internal HolderLaunchRoomReply ManageHolderLaunch(GatewayHandlerContext ctx, HolderLaunchRoomRequest request) =>
+        ManageHolderLaunch(ctx, request, null);
+
+    private HolderLaunchRoomReply ManageHolderLaunch(GatewayHandlerContext? ctx, HolderLaunchRoomRequest request, string? memberUid)
     {
         if (_hostLaunch is not { } launcher) return new(Message: "服务端未启用小号启动", Accepted: false);
         lock (_batchGate)
@@ -70,7 +87,7 @@ public sealed partial class RoomOperations
             var group = "CTRL_" + room;
             var players = _roomManager.GetControlRoomPlayers(group);
             var reg = _controlRoomAuth.GetPurchaseRoom(room);
-            var sender = players.FirstOrDefault(p => p.Online && p.ConnectionId == ctx.ConnectionId)?.PlayerUid
+            var sender = ctx is null ? memberUid : players.FirstOrDefault(p => p.Online && p.ConnectionId == ctx.ConnectionId)?.PlayerUid
                 ?? _roomManager.GetRemoteUidByConnectionId(group, ctx.ConnectionId);
             if (!ControlRoomAuth.IsMemberUid(sender) || !reg.Uids.Contains(sender, StringComparer.Ordinal))
                 return new(Message: "请先连接此团购房间", Accepted: false);
@@ -81,14 +98,15 @@ public sealed partial class RoomOperations
             switch (request.Operation)
             {
                 case "read":
-                    UpdateHolderLaunchPresence(launcher, room, scope, players);
+                    if (ctx is not null) UpdateHolderLaunchPresence(launcher, room, scope, players);
                     return launcher.View(scope, holders, online);
                 case "pair":
                     return launcher.View(scope, holders, online) with { PairCode = launcher.MakePairCode(scope) };
                 case "save" when request.Settings is { } edited:
+                    bool? wasAutomatic = ctx is null ? launcher.ReadSettings(scope).Automatic : null;
                     if (!launcher.SetSettings(scope, edited, holders))
                         return new(Message: "启动动作绑定无效，或同一动作绑定了多个小号", Accepted: false);
-                    UpdateHolderLaunchPresence(launcher, room, scope, players, force: true);
+                    UpdateHolderLaunchPresence(launcher, room, scope, players, force: true, automaticBeforeMemberEdit: wasAutomatic);
                     return launcher.View(scope, holders, online) with { Message = "小号启动设置已保存" };
                 case "start" when request.Uid is null || holders.Contains(request.Uid):
                     UpdateHolderLaunchPresence(launcher, room, scope, players);

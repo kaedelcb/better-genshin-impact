@@ -79,6 +79,7 @@ internal static class LocalBrowserHeaderLayout
         {
             AssertRoomProfilesEditor(application, vm, currentRoom, targetRoom);
             AssertRoomEditorTabs(window);
+            AssertSelectedPurchaseRoom(window);
             return 0;
         }
         if (args is ["--room-sidebar-flyout"])
@@ -272,13 +273,15 @@ internal static class LocalBrowserHeaderLayout
             dialog.Show();
             var profiles = (ListBox)dialog.FindName("ProfilesList");
             var nicknamePanel = (FrameworkElement)dialog.FindName("GameNicknamesPanel");
-            if (nicknamePanel.Visibility != Visibility.Collapsed)
-                throw new InvalidOperationException("普通自动房间不应显示团购昵称白名单");
+            var purchaseTab = (TabItem)dialog.FindName("PurchaseTab");
+            if (nicknamePanel.Visibility != Visibility.Collapsed || purchaseTab.Visibility != Visibility.Collapsed)
+                throw new InvalidOperationException("普通自动房间不应显示团购页和昵称白名单");
             profiles.SelectedItem = target;
             var rows = (ItemsControl)dialog.FindName("NicknameRows");
             var roomType = (ComboBox)dialog.FindName("RoomTypeBox");
-            if (roomType.Items.Count != 3 || roomType.SelectedValue as string != "purchase" || nicknamePanel.Visibility != Visibility.Visible)
-                throw new InvalidOperationException("读取已有团购房间类型后应显示游戏昵称白名单");
+            if (roomType.Items.Count != 3 || roomType.SelectedValue as string != "purchase"
+                || nicknamePanel.Visibility != Visibility.Visible || purchaseTab.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("读取已有团购房间类型后应显示团购页和游戏昵称白名单");
             var tabs = (TabControl)dialog.FindName("EditorTabs");
             TextBox Row(int index)
             {
@@ -310,15 +313,15 @@ internal static class LocalBrowserHeaderLayout
                 throw new InvalidOperationException("锄地房间只保存类型，不应提交隐藏的团购昵称");
             current.ArtifactsPurchaseGroup = "已识别团购";
             profiles.SelectedItem = current;
-            if (roomType.SelectedValue as string != "auto" || nicknamePanel.Visibility != Visibility.Visible)
-                throw new InvalidOperationException("自动识别为团购的房间应显示白名单");
+            if (roomType.SelectedValue as string != "auto" || nicknamePanel.Visibility != Visibility.Visible || purchaseTab.Visibility != Visibility.Visible)
+                throw new InvalidOperationException("自动识别为团购的房间应显示团购页和白名单");
             Click(dialog, "NewProfileButton");
             if (roomType.SelectedValue as string != "auto" || nicknamePanel.Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("新房间默认自动且未识别团购时应隐藏白名单");
             roomType.SelectedValue = "purchase";
             if (nicknamePanel.Visibility != Visibility.Visible) throw new InvalidOperationException("手动建团购房应显示白名单");
             if (dialog.FindName("PurchaseSettingsHint") is not TextBlock { Visibility: Visibility.Visible } hint
-                || !hint.Text.Contains("等待时间") || !hint.Text.Contains("耕地机页"))
+                || !hint.Text.Contains("等待时间") || hint.Text.Contains("切入"))
                 throw new InvalidOperationException("新团购房未显示等待时间设置入口");
             ((TextBox)dialog.FindName("RoomNameBox")).Text = "新团购房";
             ((TextBox)dialog.FindName("MemberUidsBox")).Text = "111111111,222222222";
@@ -339,8 +342,8 @@ internal static class LocalBrowserHeaderLayout
         var uids = Enumerable.Range(1, 7).Select(i => $"11111111{i}").ToList();
         uids[6] = "1234567890123456";
         string[] reported = ["AriaWind、晨光小队", "远山来信与港口灯塔", "长昵称也应该在最窄的窗口完整显示", "MoonlightWithoutSpaces_2026_混排名", "小云", "", "云间车站"];
-        var roster = uids.Zip(reported).Where(pair => pair.Second.Length > 0)
-            .Select(pair => new OwnedAssistantRoomMember(pair.First, pair.Second)).ToArray();
+        // 未上报昵称的成员仍在服务器登记名单中，也可以是固定占位小号。
+        var roster = uids.Zip(reported).Select(pair => new OwnedAssistantRoomMember(pair.First, pair.Second)).ToArray();
         var purchase = new AssistantRoomProfile { Id = "purchase", Name = "周末团购", RoomCode = "BUY001",
             ServerUrl = "https://rooms.example.test", RoomType = "purchase", TeamUids = uids, Password = "fixture",
             ArtifactsPurchaseSettings = new(uids.Skip(4).ToList(), 60, 120, 45, 90) };
@@ -360,7 +363,8 @@ internal static class LocalBrowserHeaderLayout
             (_, _, _) => throw new InvalidOperationException("验证不应删除服务器房间"),
             readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false, code == "BUY001" ? roster : [],
                 GameNicknames: code == "BUY001" ? new Dictionary<string, string> { [uids[0]] = "晨光队友", [uids[1]] = "远山来信", [uids[6]] = "云间车站" } : null,
-                RoomType: code == "TEAM01" ? "hoeing" : "purchase")))
+                RoomType: code == "TEAM01" ? "hoeing" : "purchase", SupportsPurchaseSettings: code == "BUY001",
+                PurchaseSettings: code == "BUY001" ? purchase.ArtifactsPurchaseSettings : null)))
         { Owner = owner, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
         try
         {
@@ -501,10 +505,10 @@ internal static class LocalBrowserHeaderLayout
                     || wait.Text != expectedWait || !shareStatus.IsVisible || !shareStatus.Text.Contains(expectedStatus)
                     || holders.Any(box => box.IsVisible || box.IsEnabled) || !holderValue.IsVisible
                     || ((TextBlock)holderValue.Child).Text != expectedHolder)
-                    throw new InvalidOperationException("团购分区须常驻，只读时应展示本档案的设置或空值，不得沿用上一房间的设置");
+                    throw new InvalidOperationException("团购房只读时应展示本档案的设置或空值，不得沿用上一房间的设置");
             }
             profiles.SelectedItem = preview;
-            AssertReadOnly("1200", uids[0], "只读预览");
+            AssertReadOnly("—", "—", "请更新协调服务器");
             CaptureRoomPanel(dialog, "room-profile-purchase-preview.png", 1);
             // 即使控件值被程序改写，只读预览也不能把共享参数发给保存回调。
             draft = null;
@@ -513,22 +517,135 @@ internal static class LocalBrowserHeaderLayout
             if (draft is null || draft.PurchaseSettings is not null)
                 throw new InvalidOperationException("保存非当前房间档案不能提交团购共享参数");
             profiles.SelectedItem = unread;
-            AssertReadOnly("—", "—", "尚无已读取");
+            AssertReadOnly("—", "—", "请更新协调服务器");
+            void AssertPurchaseHidden()
+            {
+                dialog.UpdateLayout();
+                if (tabs.SelectedItem != connection || share.Visibility != Visibility.Collapsed || sharePanel.IsVisible
+                    || Get<TextBlock>("PurchaseSettingsHint").IsVisible)
+                    throw new InvalidOperationException("离开团购房时应回到档案与连接并隐藏团购页及提示");
+            }
             profiles.SelectedItem = normal;
-            AssertReadOnly("—", "—", "不是团购房间");
+            AssertPurchaseHidden();
             CaptureRoomPanel(dialog, "room-profile-purchase-normal.png", 1);
+            profiles.SelectedItem = purchase;
+            tabs.SelectedItem = share;
+            wait.Text = "999";
+            Get<ComboBox>("RoomTypeBox").SelectedValue = "hoeing";
+            AssertPurchaseHidden();
+            draft = null;
+            Click("SaveProfileButton");
+            if (draft?.RoomType != "hoeing" || draft.PurchaseSettings is not null)
+                throw new InvalidOperationException("改为锄地房时不得提交已隐藏的等待时间");
             tabs.SelectedItem = online;
             Click("NewProfileButton");
-            if (tabs.SelectedItem != connection || online.Visibility != Visibility.Collapsed || !Get<Button>("CreateRoomButton").IsVisible)
+            AssertPurchaseHidden();
+            if (online.Visibility != Visibility.Collapsed || !Get<Button>("CreateRoomButton").IsVisible)
                 throw new InvalidOperationException("添加房间应打开档案与连接并保留建房入口");
+            Get<ComboBox>("RoomTypeBox").SelectedValue = "purchase";
             tabs.SelectedItem = share;
-            AssertReadOnly("—", "—", "尚未保存");
+            AssertReadOnly("—", "—", "保存团购房间后");
             Get<TextBox>("ServerBox").Text = "invalid";
             tabs.SelectedItem = members;
             Click("SaveProfileButton");
             if (tabs.SelectedItem != connection || !status.Text.Contains("服务器地址"))
                 throw new InvalidOperationException("从成员分区保存时，连接参数错误应回到档案与连接");
-            Console.WriteLine("PASS: grouped sidebar alignment; persistent purchase tab in active, cached, unread, normal and new room states; only active rooms submit shared settings; nickname layout and cross-tab validation remain intact.");
+            Console.WriteLine("PASS: grouped sidebar alignment; purchase tab follows the selected room type; hidden purchase edits are excluded from save; nickname layout and cross-tab validation remain intact.");
+        }
+        finally { dialog.Close(); }
+    }
+
+    private static void AssertSelectedPurchaseRoom(Window owner)
+    {
+        const string server = "https://b.example.test";
+        var uids = Enumerable.Range(1, 7).Select(i => $"11111111{i}").ToList();
+        var a = new AssistantRoomProfile { Id = "a", Name = "锄地队", RoomCode = "TEAM01", RoomType = "hoeing",
+            ServerUrl = "https://a.example.test", Password = "fixture-a", TeamUids = [uids[0]] };
+        var b = new AssistantRoomProfile { Id = "b", Name = "周末团购", RoomCode = "BUY002", RoomType = "auto",
+            ServerUrl = server, Password = "fixture-b", TeamUids = uids };
+        var c = new AssistantRoomProfile { Id = "c", Name = "另一团购房", RoomCode = "BUY003", RoomType = "purchase",
+            ServerUrl = server, Password = "fixture-c", TeamUids = uids };
+        var late = new TaskCompletionSource<OwnedAssistantRoom>();
+        var retry = false;
+        var settings = new Mistletoe.Shared.PurchaseRoomSettings(uids.Skip(4).ToList(), 31, 62, 93, 124);
+        var roster = uids.Select((id, i) => new OwnedAssistantRoomMember(id, $"队友 {i + 1}")).ToArray();
+        var launch = new Mistletoe.Shared.HolderLaunchSettings(false, []);
+        var calls = new List<string>();
+        AssistantRoomDraft? draft = null;
+        var dialog = new AssistantRoomProfilesWindow([a, b, c], a.Id, () => a.Id, a.ServerUrl, uids[0],
+            (selected, edit, _) =>
+            {
+                if (selected != b || edit.RoomCode != b.RoomCode || edit.Password != b.Password) throw new InvalidOperationException("保存目标错误");
+                draft = edit;
+                settings = edit.PurchaseSettings ?? settings;
+                return Task.FromResult((b, (string?)null));
+            }, _ => throw new InvalidOperationException(), null, null,
+            readNicknames: (url, code, pass, _) => code == c.RoomCode ? (retry ? Task.FromException<OwnedAssistantRoom>(new InvalidOperationException("未确认登记成员身份")) : late.Task)
+                : code == a.RoomCode ? Task.FromResult(new OwnedAssistantRoom(code, false, RoomType: "hoeing", SupportsPurchaseSettings: true))
+                : code == b.RoomCode && RoomServerAddress.Same(url, server) && pass == b.Password
+                    ? Task.FromResult(new OwnedAssistantRoom(code, false, roster, RoomType: "auto", SupportsPurchaseSettings: true, PurchaseSettings: settings))
+                    : throw new InvalidOperationException("查询目标错误"),
+            createLaunchCard: (profile, url, info) => new HolderLaunchCard(profile.RoomCode, url, (request, _) =>
+            {
+                calls.Add(request.Operation);
+                if (profile != b || request.RoomCode != b.RoomCode || !RoomServerAddress.Same(url, server)) throw new InvalidOperationException("启动卡目标错误");
+                if (request.Settings != null) launch = request.Settings;
+                return Task.FromResult(new Mistletoe.Shared.HolderLaunchRoomReply(launch, [new("device", "书房电脑", true, [new("app", "占位助手")])],
+                    settings.HolderUids.Select(uid => new Mistletoe.Shared.HolderLaunchRow(uid, "unbound")).ToArray()));
+            }, id => info!.Members!.Single(m => m.Uid == id).Name, () => false))
+        { Owner = owner, DataContext = new { IsConnected = true }, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        try
+        {
+            dialog.Show();
+            T Get<T>(string name) where T : FrameworkElement => (T)dialog.FindName(name);
+            void Layout() { dialog.UpdateLayout(); dialog.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle); dialog.UpdateLayout(); }
+            var list = Get<ListBox>("ProfilesList");
+            var tab = Get<TabItem>("PurchaseTab");
+            var wait = Get<TextBox>("PurchaseMainWait");
+            list.SelectedItem = c;
+            list.SelectedItem = b;
+            Get<TabControl>("EditorTabs").SelectedItem = tab;
+            Layout();
+            if (!a.IsActiveRoom || b.IsActiveRoom || !tab.IsVisible || wait.IsReadOnly || wait.Text != "31"
+                || Get<TextBox>("PurchaseFinalWait").Text != "62" || Get<TextBox>("PurchaseHolderWait").Text != "93"
+                || Get<TextBox>("PurchaseGatheringWait").Text != "124" || Get<ComboBox>("PurchaseHolder1").SelectedItem as string != uids[4])
+                throw new InvalidOperationException("未切入的自动团购档案必须读取自己的占位及四项等待时间");
+            var card = (HolderLaunchCard)Get<ContentControl>("HolderLaunchHost").Content;
+            if (!card.IsVisible || !calls.SequenceEqual(["read"]) || ((ItemsControl)card.FindName("HolderRows")).Items.Count != 3
+                || ((Button)card.FindName("PairButton")).IsVisible || ((Button)card.FindName("StartAllButton")).IsVisible)
+                throw new InvalidOperationException("未连接档案须可读启动信息且不提供配对、启动操作");
+            CaptureRoomPanel(dialog, "room-selected-purchase.png", 1);
+            wait.Text = "47";
+            late.SetResult(new OwnedAssistantRoom(c.RoomCode, false, RoomType: "hoeing", SupportsPurchaseSettings: true));
+            Layout();
+            if (!tab.IsVisible || wait.Text != "47" || list.SelectedItem != b) throw new InvalidOperationException("迟到回执覆盖了当前草稿");
+            var automatic = (CheckBox)card.FindName("AutomaticLaunch");
+            automatic.IsChecked = true;
+            automatic.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var saveLaunch = (Button)card.FindName("SaveButton");
+            saveLaunch.BringIntoView();
+            Layout();
+            CaptureRoomPanel(dialog, "room-selected-launch.png", 1);
+            Get<Button>("SaveProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (draft != null || !saveLaunch.IsEnabled) throw new InvalidOperationException("档案保存不得丢弃启动配置草稿");
+            saveLaunch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!launch.Automatic || !calls.SequenceEqual(["read", "save"])) throw new InvalidOperationException("未保存目标房间的启动设置");
+            Get<Button>("SaveProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (draft?.PurchaseSettings?.MainOnlineWaitSeconds != 47 || !RoomServerAddress.Same(draft.MemberPurchaseServer!, server)
+                || !a.IsActiveRoom || b.IsActiveRoom || a.ArtifactsPurchaseSettings != null)
+                throw new InvalidOperationException("团购设置保存未锁定 B 房或修改了 A 房");
+            Get<PasswordBox>("RoomPasswordBox").Password = "changed";
+            Layout();
+            if (!wait.IsReadOnly || Get<ContentControl>("HolderLaunchHost").Content != null)
+                throw new InvalidOperationException("编辑凭据后不应沿用旧房间的共享设置");
+            retry = true;
+            list.SelectedItem = c;
+            Get<TabControl>("EditorTabs").SelectedItem = tab;
+            Layout();
+            if (!wait.IsReadOnly || wait.Text != "—" || !Get<TextBlock>("PurchaseSettingsStatus").Text.Contains("未确认登记成员身份")
+                || !Get<Button>("RetryPurchaseButton").IsVisible || Get<ContentControl>("HolderLaunchHost").Content != null)
+                throw new InvalidOperationException("查询失败应允许重试且不得显示上一房间的值");
+            Console.WriteLine("PASS: selected unvisited B while A stays active, actual waits, holder launch read/save, stale response, credential change and rejected read.");
         }
         finally { dialog.Close(); }
     }
@@ -625,7 +742,7 @@ internal static class LocalBrowserHeaderLayout
             Click("ExpandRoomSidebarButton");
             Layout();
             if (!popup.IsOpen || !expanded.Children.Contains(sidebar) || !Equals(toggle.Content, "收起") || !ReferenceEquals(list.SelectedItem, active))
-                throw new InvalidOperationException("展开须复用原列表且不能改变选中档案");
+                throw new InvalidOperationException($"展开须复用原列表且不能改变选中档案。打开={popup.IsOpen}，侧栏={expanded.Children.Contains(sidebar)}，按钮={toggle.Content}，选中原档案={ReferenceEquals(list.SelectedItem, active)}，激活={keyboardActive}→{dialog.IsActive}");
             var opened = ScreenBounds(flyout);
             if (opened.Left >= railBefore.Left - 70 || Math.Abs(opened.Right - railBefore.Right) > 4 || Math.Abs(opened.Top - railBefore.Top) > 4)
                 throw new InvalidOperationException($"有空间应优先向左加宽：inline={railBefore}, flyout={opened}");

@@ -521,7 +521,7 @@
                                         </Grid>
                                         <Border Background="{StaticResource RoomReadOnlySurface}" CornerRadius="6" Padding="10,8" Margin="0,12,0,0">
                                             <StackPanel>
-                                                <TextBlock Text="房间类型、团购昵称、固定占位和等待时间保存在服务器，连接后从服务器读取，不用重填。绑定、定时和完成后动作只保存在本机档案。"
+                                                <TextBlock Text="房间类型与成员信息由服务器提供。绑定、定时和完成后动作仅保存在本机。"
                                                            Style="{StaticResource RoomHelperText}"/>
                                                 <TextBlock x:Name="PurchaseSettingsHint" Visibility="Collapsed" Style="{StaticResource RoomHelperText}" Margin="0,4,0,0"/>
                                             </StackPanel>
@@ -585,7 +585,11 @@
                                         <Border x:Name="PurchaseSettingsPanel" Background="{StaticResource RoomSurface}"
                                                 BorderBrush="{StaticResource RoomEdge}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0">
                                             <StackPanel>
-                                                <TextBlock Text="狗粮团购 · 房间共享设置" Style="{StaticResource RoomSectionHeading}"/>
+                                                <DockPanel>
+                                                    <Button x:Name="RetryPurchaseButton" DockPanel.Dock="Right" Content="重新读取" Click="RetryPurchaseClick"
+                                                            Style="{StaticResource RoomAction}" Visibility="Collapsed" Margin="8,0,0,0"/>
+                                                    <TextBlock Text="固定占位与等待时间" Style="{StaticResource RoomSectionHeading}" VerticalAlignment="Center"/>
+                                                </DockPanel>
                                                 <TextBlock Text="选择三个固定占位小号，其他四个主号沿服务器登记成员顺序轮换。" Style="{StaticResource RoomHelperText}" Margin="0,4,0,8"/>
                                                 <TextBlock x:Name="PurchaseSettingsStatus" Style="{StaticResource RoomHelperText}" Visibility="Collapsed" Margin="0,0,0,8"/>
                                                 <Grid Margin="0,2,0,0">
@@ -654,6 +658,7 @@
                                                 </Grid>
                                             </StackPanel>
                                         </Border>
+                                        <ContentControl x:Name="HolderLaunchHost" Focusable="False" HorizontalContentAlignment="Stretch"/>
                                     </StackPanel>
                                 </ScrollViewer>
                             </TabItem>

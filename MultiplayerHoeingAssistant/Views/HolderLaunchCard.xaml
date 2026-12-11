@@ -9,7 +9,7 @@
                 <Button DockPanel.Dock="Right" Content="使用帮助" Style="{DynamicResource RoomAction}"
                         Click="HelpClick" Margin="8,0,0,0"/>
                 <TextBlock Text="占位小号启动" Style="{DynamicResource RoomSectionHeading}"
-                           Foreground="{DynamicResource GoldText}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                           VerticalAlignment="Center" TextWrapping="Wrap"/>
             </DockPanel>
 
             <CheckBox x:Name="AutomaticLaunch" IsEnabled="False" Click="AutomaticClick" MinHeight="28"
@@ -17,7 +17,7 @@
                       AutomationProperties.Name="主号上线时自动启动已绑定的离线小号" Margin="0,0,0,8">
                 <TextBlock Text="主号上线时自动启动已绑定的离线小号" TextWrapping="Wrap"/>
             </CheckBox>
-            <TextBlock Text="自动启动和「启动全部」同机间隔 1 分钟；单独点某个小号可跳过。"
+            <TextBlock x:Name="LaunchHint" Text="自动启动和「启动全部」同机间隔 1 分钟。单独启动可跳过间隔。"
                        Style="{DynamicResource RoomHelperText}" Margin="0,0,0,8"/>
 
             <WrapPanel>
@@ -35,14 +35,15 @@
             <TextBlock x:Name="ReadStatus" Style="{DynamicResource RoomHelperText}"
                        AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" Margin="0,0,0,8"/>
 
-            <ItemsControl x:Name="HolderRows" IsEnabled="False" KeyboardNavigation.TabNavigation="Continue">
+            <ItemsControl x:Name="HolderRows" Tag="{Binding Visibility, ElementName=StartAllButton}" IsEnabled="False" KeyboardNavigation.TabNavigation="Continue">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
                         <Border BorderBrush="{DynamicResource RoomEdge}" BorderThickness="0,1,0,0" Padding="0,8">
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,8">
                                     <Button DockPanel.Dock="Right" Content="启动" Style="{DynamicResource RoomAction}"
-                                            Click="StartHolderClick" IsEnabled="{Binding CanStart}" VerticalAlignment="Center"
+                                            Click="StartHolderClick" IsEnabled="{Binding CanStart}"
+                                            Visibility="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}" VerticalAlignment="Center"
                                             AutomationProperties.Name="{Binding Title, StringFormat={}启动 {0}}" Margin="8,0,0,0"/>
                                     <StackPanel VerticalAlignment="Center">
                                         <TextBlock Text="{Binding Title}" Foreground="{DynamicResource RoomInk}"
@@ -86,14 +87,14 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
 
-            <TextBlock x:Name="DirtyStatus" Text="启动设置有未保存的更改。" Style="{DynamicResource RoomHelperText}"
+            <TextBlock x:Name="DirtyStatus" Text="请单独保存启动设置，底部的「保存档案」不包含此项。" Style="{DynamicResource RoomHelperText}"
                        Foreground="{DynamicResource GoldText}" Visibility="Collapsed" Margin="0,0,0,8"/>
             <WrapPanel>
                 <Button x:Name="RefreshButton" Content="刷新" Style="{DynamicResource RoomAction}"
                         Click="RefreshClick" Margin="0,0,8,0"/>
                 <Button x:Name="StartAllButton" Content="启动全部" Style="{DynamicResource RoomAction}"
                         Click="StartAllClick" IsEnabled="False" Margin="0,0,8,0"/>
-                <Button x:Name="SaveButton" Content="保存启动设置" Style="{DynamicResource RoomMainAction}"
+                <Button x:Name="SaveButton" Content="保存启动设置" Style="{DynamicResource RoomAction}"
                         Click="SaveClick" IsEnabled="False"/>
             </WrapPanel>
             <TextBlock x:Name="ActionStatus" Style="{DynamicResource RoomHelperText}"

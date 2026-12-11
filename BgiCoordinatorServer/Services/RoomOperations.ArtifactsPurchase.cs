@@ -282,15 +282,22 @@ public sealed partial class RoomOperations
             RoomType: registration.RoomType);
         if (request.Settings is { } edited)
             settings = _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, edited) ?? settings;
-        var runtime = CurrentPurchaseRuntime(group, registration.Uids, settings,
-            purposeChanged: registration.Settings == null, rolesEdited: PurchaseRolesEdited(registration.Settings, settings));
-        if (runtime != null && !runtime.State.IsTerminal && request.Settings != null)
+        var runtime = ApplyMonitorPurchaseSettings(group, registration.Uids, registration.Settings, settings, players, request.Settings != null);
+        return new(true, settings, runtime == null ? null : PurchaseView(runtime, players), [], [], RoomPurposeConfirmed: true,
+            RoomType: registration.RoomType);
+    }
+
+    private PurchaseRoomRuntime? ApplyMonitorPurchaseSettings(string group, string[] uids, PurchaseRoomSettings? previous,
+        PurchaseRoomSettings settings, List<BgiCoordinatorServer.Models.ControlRoomPlayer> players, bool edited)
+    {
+        var runtime = CurrentPurchaseRuntime(group, uids, settings,
+            purposeChanged: previous == null, rolesEdited: PurchaseRolesEdited(previous, settings));
+        if (runtime != null && !runtime.State.IsTerminal && edited)
         {
             ApplyPurchaseActions(group, runtime, runtime.State.UpdateWaitSettings(PurchaseWaits(settings), _roomManager.ControlUtcNow), players);
             PersistPurchaseRoom(group, runtime);
         }
-        return new(true, settings, runtime == null ? null : PurchaseView(runtime, players), [], [], RoomPurposeConfirmed: true,
-            RoomType: registration.RoomType);
+        return runtime;
     }
 
     private static bool HasActualPurchaseBinding(BgiCoordinatorServer.Models.ControlRoomPlayer player)

@@ -13,6 +13,8 @@ public partial class HolderLaunchCard : UserControl
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
     private const int PollIntervalMilliseconds = 5000;
 
+    private readonly Func<bool> _connected;
+    internal bool HasPendingChanges => DirtyStatus.Visibility == Visibility.Visible || _pendingFeedback != null;
     private readonly string _roomCode;
     private readonly string _serverUrl;
     private readonly Func<HolderLaunchRoomRequest, CancellationToken, Task<HolderLaunchRoomReply>> _invoke;
@@ -28,8 +30,9 @@ public partial class HolderLaunchCard : UserControl
 
     public HolderLaunchCard(string roomCode, string serverUrl,
         Func<HolderLaunchRoomRequest, CancellationToken, Task<HolderLaunchRoomReply>> invoke,
-        Func<string, string> displayName)
+        Func<string, string> displayName, Func<bool>? connected = null)
     {
+        _connected = connected ?? (() => true);
         _roomCode = roomCode;
         _serverUrl = serverUrl.Trim();
         _invoke = invoke;
@@ -220,14 +223,19 @@ public partial class HolderLaunchCard : UserControl
 
     private void UpdateControls()
     {
+        var connected = _connected();
+        StartAllButton.Visibility = PairButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+        LaunchHint.Text = connected ? "自动启动和「启动全部」同机间隔 1 分钟。单独启动可跳过间隔。"
+            : "可直接修改启动设置。生成配对码和手动启动需要连接此房间。";
         var requestInProgress = _pendingFeedback is not null;
         var editable = _hasCurrentView && !requestInProgress;
         var dirtyBindings = _rows.Any(row => row.IsDirty);
         var dirty = dirtyBindings || _savedAutomatic is { } automatic && AutomaticLaunch.IsChecked != automatic;
-        AutomaticLaunch.IsEnabled = HolderRows.IsEnabled = PairButton.IsEnabled = editable;
+        AutomaticLaunch.IsEnabled = HolderRows.IsEnabled = editable;
+        PairButton.IsEnabled = connected && editable;
         RefreshButton.IsEnabled = !requestInProgress;
         SaveButton.IsEnabled = editable && dirty;
-        StartAllButton.IsEnabled = editable && !dirtyBindings && _rows.Any(row => row.CanStart);
+        StartAllButton.IsEnabled = connected && editable && !dirtyBindings && _rows.Any(row => row.CanStart);
         DirtyStatus.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
     }
 

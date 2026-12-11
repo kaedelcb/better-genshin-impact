@@ -846,29 +846,40 @@ public partial class MainViewModel
             {
                 VerifyAssistantRoomProfileEditable(config);
                 return AssistantRoomOwnership.ReadMemberRoomAsync(server, config.PlayerUid, code, password, config.BypassSystemProxy, ct);
+            }, config.StandaloneMode ? null : (profile, server, info) =>
+            {
+                var code = profile.RoomCode;
+                var password = profile.Password;
+                var uid = config.PlayerUid;
+                bool Connected() => ReferenceEquals(config.ActiveRoomProfile, profile) && _signalRClient is { } client
+                    && PurchaseRoomConnectionCurrent(client) && client.CurrentRoomCode == code
+                    && RoomServerAddress.Same(UnifiedRoomServer.Apply(client.CurrentServerUrl), server);
+                var memberAccess = info?.SupportsPurchaseSettings == true;
+                if (!memberAccess && !Connected()) return null;
+                void VerifyTarget()
+                {
+                    VerifyAssistantRoomProfileEditable(config);
+                    if (uid != config.PlayerUid || !MatchesSavedPurchaseRoom(config, profile, server, code, password))
+                        throw new RoomProfileEditRejectedException("房间档案已变化，请重新读取后修改");
+                }
+                return new HolderLaunchCard(code, server, (request, ct) =>
+                {
+                    VerifyTarget();
+                    if (memberAccess && (request.Operation == "read" || request.Operation == "save" && !Connected()))
+                        return AssistantRoomOwnership.MemberHolderLaunchAsync(server, uid, password, config.BypassSystemProxy, request, VerifyTarget, ct);
+                    return Connected() && _signalRClient is { } authority
+                        ? authority.ManageHolderLaunchAsync(request, ct)
+                        : Task.FromResult(new HolderLaunchRoomReply(Message: "请先连接此团购房间。", Accepted: false));
+                }, id => info?.Members?.FirstOrDefault(m => m.Uid == id)?.Name ?? id, Connected);
             })
         { Owner = Application.Current.MainWindow, DataContext = this };
-        if (config.ActiveRoomProfile is { } profile && window.PurchaseSettingsPanel.Parent is System.Windows.Controls.Panel purchasePage)
-        {
-            var card = new HolderLaunchCard(profile.RoomCode, UnifiedRoomServer.Apply(config.ServerUrl),
-                (request, ct) => _signalRClient is { } authority && ReferenceEquals(config, _config)
-                    ? authority.ManageHolderLaunchAsync(request, ct)
-                    : Task.FromResult(new Mistletoe.Shared.HolderLaunchRoomReply(Message: "请先连接此团购房间。", Accepted: false)),
-                uid => Members.FirstOrDefault(m => m.PlayerUid == uid)?.PlayerName ?? uid);
-            void UpdateLaunchCardVisibility()
-            {
-                card.Visibility = window.ProfilesList.SelectedItem is AssistantRoomProfile selected
-                    && selected.Id == profile.Id && selected.IsPurchaseRoom
-                    && window.RoomTypeBox.SelectedValue as string != Mistletoe.Shared.ControlRoomType.Hoeing
-                    ? Visibility.Visible : Visibility.Collapsed;
-            }
-            window.ProfilesList.SelectionChanged += (_, e) => { if (e.Source == window.ProfilesList) UpdateLaunchCardVisibility(); };
-            window.RoomTypeBox.SelectionChanged += (_, _) => UpdateLaunchCardVisibility();
-            UpdateLaunchCardVisibility();
-            purchasePage.Children.Add(card);
-        }
         window.ShowDialog();
     }
+
+    private static bool MatchesSavedPurchaseRoom(AssistConfig config, AssistantRoomProfile profile, string server, string code, string password) =>
+        !config.StandaloneMode && config.RoomProfiles.Contains(profile) && config.RoomProfiles.Count(p => p.Id == profile.Id) == 1
+        && profile.RoomCode == code && profile.Password == password && !string.IsNullOrWhiteSpace(password)
+        && RoomServerAddress.Same(UnifiedRoomServer.Apply(config.GetRoomServerUrl(profile)), server);
 
     internal static AssistantRoomCredential[] SavedCredentialsForServer(AssistConfig config, string server)
     {
@@ -996,6 +1007,7 @@ public partial class MainViewModel
         }
         if (!_roomProfileEditGate.Wait(0)) throw new RoomProfileEditRejectedException("另一个房间档案正在保存，请稍后重新读取");
         string? createdRoomCode = null;
+        bool memberPurchaseSaved = false;
         string? notice = null;
         try
         {
@@ -1023,14 +1035,32 @@ public partial class MainViewModel
             }
             if (draft.PurchaseSettings is { } purchaseSettings)
             {
-                if (!validated.Active || selected?.IsPurchaseRoom != true)
+                if (draft.MemberPurchaseServer is null && (!validated.Active || selected?.IsPurchaseRoom != true))
                     throw new RoomProfileEditRejectedException("请先切到团购房间再保存共享设置");
                 if (purchaseSettings.HolderUids.Distinct(StringComparer.Ordinal).Count() != 3
-                    || purchaseSettings.HolderUids.Any(uid => !draft.MemberUids.Contains(uid))
+                    // 免进房编辑使用本次查询的服务器登记名单，写入时由服务器重新核对。
+                    || draft.MemberPurchaseServer is null && purchaseSettings.HolderUids.Any(uid => !draft.MemberUids.Contains(uid))
                     || new[] { purchaseSettings.MainOnlineWaitSeconds, purchaseSettings.FinalOnlineWaitSeconds,
                         purchaseSettings.HolderPreparationWaitSeconds, purchaseSettings.GatheringRecoveryWaitSeconds }.Any(v => v < 0))
                     throw new RoomProfileEditRejectedException("请核对三名固定占位小号和四项等待秒数");
-                await SavePurchaseRoomSettingsAsync(purchaseSettings);
+                if (draft.MemberPurchaseServer is { } target)
+                {
+                    var uid = config.PlayerUid;
+                    void VerifyTarget()
+                    {
+                        VerifyEditable();
+                        if (create || selected == null || uid != config.PlayerUid || draft.RoomType == ControlRoomType.Hoeing
+                            || !RoomServerAddress.Same(UnifiedRoomServer.Apply(validated.Server), target)
+                            || !MatchesSavedPurchaseRoom(config, selected, target, validated.Code, draft.Password))
+                            throw new RoomProfileEditRejectedException("团购档案已变化，请先保存档案再重新读取共享设置");
+                    }
+                    VerifyTarget();
+                    await AssistantRoomOwnership.SaveMemberPurchaseAsync(target, uid, validated.Code, draft.Password,
+                        config.BypassSystemProxy, purchaseSettings, VerifyTarget);
+                    memberPurchaseSaved = true;
+                    VerifyTarget();
+                }
+                else await SavePurchaseRoomSettingsAsync(purchaseSettings);
                 VerifyEditable();
             }
             if (create)
@@ -1093,7 +1123,7 @@ public partial class MainViewModel
                 var (label, server, code, active, index) = ValidateAssistantRoomDraft(config, selected, draft, create: false, confirmedCreation: create);
                 profile = selected is null ? new AssistantRoomProfile { Id = Guid.NewGuid().ToString("N") }
                     : JsonSerializer.Deserialize<AssistantRoomProfile>(JsonSerializer.Serialize(selected))!;
-                profile.ArtifactsPurchaseSettings = selected?.ArtifactsPurchaseSettings;
+                profile.ArtifactsPurchaseSettings = draft.PurchaseSettings ?? selected?.ArtifactsPurchaseSettings;
                 if (draft.PurchaseWaitingTask != null) profile.ArtifactsPurchaseWaitingTask = draft.PurchaseWaitingTask;
                 if (selected is not null && (!RoomServerAddress.Same(config.GetRoomServerUrl(selected), server) || selected.RoomCode != code))
                 {
@@ -1148,6 +1178,8 @@ public partial class MainViewModel
             }
             return (profile, notice);
         }
+        catch (Exception ex) when (memberPurchaseSaved)
+        { throw new IOException("团购设置已保存，其他档案修改未完全确认，请重新读取。" + ex.Message, ex); }
         catch (Exception ex) when (createdRoomCode is not null)
         { throw new RoomProfileCreateIncompleteException(createdRoomCode, ex); }
         finally { _roomProfileEditGate.Release(); }

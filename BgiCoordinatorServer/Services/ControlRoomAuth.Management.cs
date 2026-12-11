@@ -5,7 +5,11 @@ using System.Text.Json;
 namespace BgiCoordinatorServer.Services;
 
 internal sealed record RegisteredControlRoom(string RoomCode, string? CreatorUid, bool OwnerBound, RoomHoeingMember[] Members,
-    IReadOnlyDictionary<string, string>? GameNicknames = null, string RoomType = Mistletoe.Shared.ControlRoomType.Auto);
+    IReadOnlyDictionary<string, string>? GameNicknames = null, string RoomType = Mistletoe.Shared.ControlRoomType.Auto)
+{
+    internal string? RegistrationSalt { get; init; }
+    internal Mistletoe.Shared.PurchaseRoomSettings? MemberPurchaseSettings { get; init; }
+}
 internal sealed record ControlRoomManagementResult(bool Success, string Reason = "");
 
 public sealed partial class ControlRoomAuth
@@ -76,7 +80,20 @@ public sealed partial class ControlRoomAuth
             if (!Load().TryGetValue(code, out room) || !IsRegisteredMember(room, uid)) return null;
         }
         // The password derivation must not block room admission or hold the registration lock.
-        return PasswordMatches(room, password) ? DescribeRegistration(code, room) : null;
+        if (!PasswordMatches(room, password)) return null;
+        lock (_gate)
+        {
+            if (!Load().TryGetValue(code, out var current) || current.Salt != room.Salt || !IsRegisteredMember(current, uid)) return null;
+            return DescribeRegistration(code, current) with { RegistrationSalt = current.Salt, MemberPurchaseSettings = GetPurchaseRoom(code).Settings };
+        }
+    }
+
+    // 密码校验在批次锁外完成。进入写入区后再核对注销重建、成员和禁用状态。
+    internal bool IsCurrentMember(RegisteredControlRoom? member, string uid)
+    {
+        lock (_gate)
+            return member != null && Load().TryGetValue(member.RoomCode, out var current)
+                && current.Salt == member.RegistrationSalt && IsRegisteredMember(current, uid);
     }
 
     private bool IsRegisteredMember(Registration room, string uid) => !room.Deleted

@@ -166,6 +166,8 @@ public static class GatewayProtocol
         public const string ControlRoomOwnerList = "control.roomOwnerList";
         public const string ControlRoomOwnerDelete = "control.roomOwnerDelete";
         public const string ControlRoomMemberGet = "control.roomMemberGet";
+        public const string ControlRoomMemberPurchase = "control.roomMemberPurchase";
+        public const string ControlRoomMemberHolderLaunch = "control.roomMemberHolderLaunch";
         public const string ControlRoomMemberNicknames = "control.roomMemberNicknames";
         public const string ControlRoomMemberType = "control.roomMemberType";
         public const string ControlRoomMemberDelete = "control.roomMemberDelete";

@@ -58,7 +58,28 @@ public sealed partial class RoomOperations
     {
         var room = _controlRoomAuth.ReadMemberRegistration(code, uid, password);
         if (room is null) return new ControlRoomManagementResult(false, "未确认登记成员身份，请核对房号和入房密码");
-        return new { success = true, room = DescribeRegisteredRooms([room]).Single() };
+        var view = DescribeRegisteredRooms([room]).Single() with { PurchaseSettings = room.MemberPurchaseSettings };
+        return new { success = true, room = view, supportsPurchaseSettings = true };
+    }
+
+    internal ControlRoomManagementResult SaveMemberPurchaseSettings(string code, string uid, string password, PurchaseRoomSettings? settings)
+    {
+        if (settings?.HolderUids is not { Count: 3 } || settings.MainOnlineWaitSeconds < 0 || settings.FinalOnlineWaitSeconds < 0
+            || settings.HolderPreparationWaitSeconds < 0 || settings.GatheringRecoveryWaitSeconds < 0)
+            return new(false, "请核对三个固定占位小号和四项等待秒数");
+        var member = _controlRoomAuth.ReadMemberRegistration(code, uid, password);
+        lock (_batchGate)
+        {
+            if (!_controlRoomAuth.IsCurrentMember(member, uid)) return new(false, "未确认登记成员身份，请核对房号和入房密码");
+            var reg = _controlRoomAuth.GetPurchaseRoom(code);
+            if (reg.Settings is null) return new(false, "该房间当前不是团购房间，请重新读取档案");
+            if (!TryPurchaseRoles(reg.Uids, settings, out _, out _)) return new(false, "请从七名登记成员中选择三个不同的占位小号");
+            var saved = _controlRoomAuth.UpdatePurchaseRoom(code, true, settings);
+            if (saved is null) return new(false, "未保存团购设置，请重新读取档案");
+            var group = "CTRL_" + code;
+            ApplyMonitorPurchaseSettings(group, reg.Uids, reg.Settings, saved, _roomManager.GetControlRoomPlayers(group), edited: true);
+            return new(true);
+        }
     }
 
     internal ControlRoomManagementResult SaveMemberGameNicknames(string code, string uid, string password,
@@ -122,7 +143,7 @@ public sealed partial class RoomOperations
         public int MemberCount => Members.Length;
         public IReadOnlyDictionary<string, string>? GameNicknames { get; init; }
         public string RoomType { get; init; } = ControlRoomType.Auto;
-        // 仅后台列表填充这些展示字段，原成员/房主管理协议保持原样。
+        // 成员查询只额外返回本房的共享设置，运行状态和用途说明仅用于后台列表。
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Purpose { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
