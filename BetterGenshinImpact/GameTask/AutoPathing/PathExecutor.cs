@@ -863,6 +863,7 @@ public partial class PathExecutor
                     Waypoint? nextWaypoint = null;
                     double? nextDdistance = null;
                     var last2Waypoints = false;
+                    Point2f teleportOrigin = default; // 仅本次尝试中实际完成的联机传送可用于原地转向。
                     WaypointForTrack? pickupJumpFrom = null;
                     using var pickupWindow = new PickupWaypointApproachWindow();
                     for (var waypointIndex = 0; waypointIndex < waypoints.Count; waypointIndex++)
@@ -1092,6 +1093,7 @@ public partial class PathExecutor
                                 try
                                 {
                                     await HandleTeleportWaypoint(waypoint, fastSyncId: __tpFastSyncId);
+                                    teleportOrigin = prePosition;
                                 }
                                 catch (TaskCanceledException) { throw; }
                                 catch (NormalEndException) { throw; }
@@ -1326,6 +1328,7 @@ public partial class PathExecutor
                         }
                         else
                         {
+                            var orientationOrigin = TakeTeleportOrientationOrigin(ref teleportOrigin, waypoint);
                             await BeforeMoveToTarget(waypoint);
 
                             // Path不用走得很近，Target需要接近，但都需要先移动到对应位置
@@ -1342,7 +1345,7 @@ public partial class PathExecutor
                                 {
                                     last2Waypoints = false;
                                     // Logger.LogWarning("战斗后节点较近！！-1222");
-                                    await FaceTo(waypoint);
+                                    await FaceTo(waypoint, orientationOrigin);
                                 }
                                 // await FaceTo(waypoint);
                             }
@@ -3414,12 +3417,17 @@ public partial class PathExecutor
         }
     }
 
-    public async Task FaceTo(WaypointForTrack waypoint)
+    public Task FaceTo(WaypointForTrack waypoint) => FaceTo(waypoint, default);
+
+    private async Task FaceTo(WaypointForTrack waypoint, Point2f teleportOrigin)
     {
         Point2f position;
         using (var screen = CaptureToRectArea())
         {
-            position = await GetPosition(screen, waypoint);
+            if (teleportOrigin != default && ReturnPositionScope == null && GetRoutePositionScope(waypoint) is { } scope)
+                (position, _) = await ReadTrustedMovementAsync(scope, screen, waypoint, true, null, teleportOrigin);
+            else
+                position = await GetPosition(screen, waypoint);
         }
 
         // 零坐标防呆（Requirement 4）：开启且本帧 (0,0)（识别失败）时，用上一帧有效坐标算朝向，

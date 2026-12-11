@@ -1,4 +1,5 @@
 using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
@@ -13,6 +14,39 @@ public class TrustedMiniMapPositionTests
     private static Point2f Read(TrustedMiniMapPosition scope, Point2f local, Point2f global, bool ready = true, long? frameIdentity = null)
         => scope.Sample(ready, 50, (anchor, accept) => NavigationInstance.MatchRecoveryPosition(
             anchor, p => p == Global ? global : local, accept, 0, out _), frameIdentity);
+
+    [Theory]
+    [InlineData(false)] // D014：传送 → 脚本朝向点
+    [InlineData(true)]  // D015：传送 → 日志朝向点 → 脚本朝向点
+    public void TeleportOriginSurvivesLogButExpiresAtScript(bool logFirst)
+    {
+        var origin = Seed;
+        var script = new Waypoint { Type = "orientation", Action = "combat_script" };
+        if (logFirst)
+        {
+            var log = new Waypoint { Type = "orientation", Action = "log_output" };
+            Assert.Equal(Seed, PathExecutor.TakeTeleportOrientationOrigin(ref origin, log));
+        }
+        Assert.Equal(Seed, PathExecutor.TakeTeleportOrientationOrigin(ref origin, script));
+        Assert.Equal(default, PathExecutor.TakeTeleportOrientationOrigin(ref origin, script));
+    }
+
+    [Theory]
+    [InlineData("path", null)]
+    [InlineData("target", null)]
+    [InlineData("path", "combat_script")]
+    [InlineData("actionOnly", "combat_script")]
+    [InlineData("orientation", "fight")]
+    [InlineData("orientation", "up_down_grab_leaf")]
+    public void MovementOrOtherActionsInvalidateTeleportOrigin(string type, string? action)
+    {
+        var origin = Seed;
+        var turn = new Waypoint { Type = "orientation" };
+        Assert.Equal(Seed, PathExecutor.TakeTeleportOrientationOrigin(ref origin, turn));
+        var point = new Waypoint { Type = type, Action = action };
+        Assert.Equal(default, PathExecutor.TakeTeleportOrientationOrigin(ref origin, point));
+        Assert.Equal(default, PathExecutor.TakeTeleportOrientationOrigin(ref origin, turn));
+    }
 
     [Fact]
     public async Task RouteRecoveryContinuesAfterThreeMissesAndUsesFreshPosition()

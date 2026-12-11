@@ -107,9 +107,22 @@ public partial class PathExecutor
         return default;
     }
 
+    // 传送后纯转向、输出日志都不会移动人物。脚本点可借用一次，执行脚本或其他动作前即失效。
+    internal static Point2f TakeTeleportOrientationOrigin(ref Point2f origin, Waypoint point)
+    {
+        if (origin == default) return default;
+        bool orientation = point.Type == WaypointType.Orientation.Code;
+        if (orientation && (string.IsNullOrEmpty(point.Action) || point.Action == ActionEnum.LogOutput.Code))
+            return origin;
+
+        var current = origin;
+        origin = default;
+        return orientation && point.Action == ActionEnum.CombatScript.Code ? current : default;
+    }
+
     private async Task<(Point2f point, int additionalTimeInMs)> ReadTrustedMovementAsync(
         TrustedMiniMapPosition scope, ImageRegion frame, WaypointForTrack waypoint, bool isPoint,
-        Action<Point2f>? observePickupPosition)
+        Action<Point2f>? observePickupPosition, Point2f teleportOrigin = default)
     {
         var elapsed = Stopwatch.StartNew();
         await CheckMovementInterruptionAsync(isPoint);
@@ -120,6 +133,16 @@ public partial class PathExecutor
         {
             Observe(position);
             return (position, 0);
+        }
+
+        // 只给原地转向计算角度，不进入 Observe，也不把传送坐标当成小地图实测结果。
+        if (TrustedMiniMapPosition.IsValid(teleportOrigin) && teleportOrigin == prePosition
+            && _prePositionMapKey == $"{waypoint.MapName}|{waypoint.MapMatchMethod}"
+            && !GetPositionAndTimeSuspendFlag && Bv.IsInMainUi(frame))
+        {
+            Logger.LogDebug("[联机][小地图] 传送后原地转向未定位，使用本次传送点 ({X:F1},{Y:F1}) 计算朝向",
+                teleportOrigin.X, teleportOrigin.Y);
+            return (teleportOrigin, 0);
         }
 
         // 保留可信锚点；不将旧坐标当作当前位置，不在循环内自动重新按 W。
