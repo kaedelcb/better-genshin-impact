@@ -228,6 +228,12 @@ app.MapHub<CoordinatorHub>("/hub");
 app.MapHub<GatewayHub>("/gateway");
 app.MapPost("/api/host-launch/pair", (Mistletoe.Shared.HostLaunchPairRequest request, HostLaunchBroker broker)
     => broker.Pair(request) is { } reply ? Results.Ok(reply) : Results.BadRequest());
+app.MapPost("/api/host-launch/{id}/unpair", (string id, HttpRequest request, HostLaunchBroker broker) =>
+{
+    var authorization = request.Headers.Authorization.ToString();
+    return authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && broker.Unpair(id, authorization[7..])
+        ? Results.NoContent() : Results.Unauthorized();
+});
 app.MapPost("/api/host-launch/{id}/poll", (string id, Mistletoe.Shared.HostLaunchPoll poll,
     HttpRequest request, HostLaunchBroker broker, RoomOperations rooms) =>
 {

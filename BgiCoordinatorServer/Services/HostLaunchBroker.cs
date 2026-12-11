@@ -6,13 +6,13 @@ using Mistletoe.Shared;
 namespace BgiCoordinatorServer.Services;
 
 /// <summary>Executes no commands itself. Callers own their authorization and business completion rules.</summary>
-public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
+public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = null)
 {
     private readonly object _gate = new();
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    // Only the purchase adapter below selects this policy. Device transport accepts optional pacing.
+    // 同机游戏启动共用冷却组，其他动作可不传节流策略。
     private const string PurchaseCaller = "purchase-holder";
-    private static readonly HostLaunchPolicy HolderPacing = new(PurchaseCaller, 60);
+    private static HostLaunchPolicy Pacing(HolderLaunchSettings settings) => new(PurchaseCaller, settings.IntervalSeconds);
     private static readonly TimeSpan DeliveryWindow = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan QueueLifetime = TimeSpan.FromMinutes(10);
     private static string Secret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
@@ -30,6 +30,7 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
     {
         public DateTimeOffset Seen;
         public bool Paused;
+        public bool SupportsManagement;
         public Dictionary<string, DateTimeOffset> NextStarts { get; } = new(StringComparer.Ordinal);
         public IReadOnlyList<HostLaunchActionInfo> Actions = [];
     }
@@ -101,7 +102,28 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
                 { [id] = new(id, pair.Scope, name, Hash(token)) };
             Save(current with { Devices = devices });
             _codes.Remove(request.Code);
-            return new(id, token);
+            return new(id, token, RoomCode(pair.Scope));
+        }
+    }
+
+    private static string RoomCode(string scope) => scope.Split(':', 2)[0];
+
+    internal bool Unpair(string id, string token)
+    {
+        lock (_gate)
+        {
+            if (Authenticate(id, token) is not { } device) return false;
+            var current = Load();
+            var devices = new Dictionary<string, Device>(current.Devices, StringComparer.Ordinal);
+            devices.Remove(id);
+            var rooms = new Dictionary<string, HolderLaunchSettings>(current.Rooms, StringComparer.Ordinal);
+            if (rooms.TryGetValue(device.Scope, out var settings))
+                rooms[device.Scope] = settings with { Bindings = settings.Bindings.Where(b => b.DeviceId != id).ToArray() };
+            Save(current with { Devices = devices, Rooms = rooms });
+            _runtime.Remove(id);
+            foreach (var key in _work.Where(w => w.Value.Target.DeviceId == id).Select(w => w.Key).ToArray())
+                _work.Remove(key);
+            return true;
         }
     }
 
@@ -112,7 +134,8 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
 
     internal bool SetSettings(string scope, HolderLaunchSettings settings, IReadOnlyCollection<string> holderUids)
     {
-        if (settings.Bindings is not { Count: <= 3 } bindings) return false;
+        if (settings.Bindings is not { Count: <= 64 } bindings || bindings.Count > holderUids.Count
+            || settings.IntervalSeconds is < 0 or > 3600) return false;
         lock (_gate)
         {
             var current = Load();
@@ -148,7 +171,7 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
             }
             if (seedAutomatic && hasMain && settings.Automatic)
                 Enqueue(scope, PurchaseCaller, settings.Bindings.Where(b => holders.Contains(b.Uid) && !online.Contains(b.Uid))
-                    .Select(ToTarget), manual: false, HolderPacing);
+                    .Select(ToTarget), manual: false, Pacing(settings));
         }
     }
 
@@ -200,7 +223,7 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
         lock (_gate)
             Enqueue(scope, PurchaseCaller, ReadSettings(scope).Bindings.Where(b => holders.Contains(b.Uid)
                 && !online.Contains(b.Uid) && (uid is null || uid == b.Uid)).Select(ToTarget), manual: true,
-                uid is null ? HolderPacing : HolderPacing with { Bypass = true });
+                Pacing(ReadSettings(scope)) with { Bypass = uid is not null });
     }
 
     private static void Refresh(Work work, DateTimeOffset now)
@@ -212,7 +235,7 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
         {
             // 手动插队到期后，仍有效的团购自动需求按正常间隔执行。
             work.Manual = false;
-            work.Pacing = HolderPacing;
+            if (work.Pacing is { } pacing) work.Pacing = pacing with { Bypass = false };
         }
     }
 
@@ -226,7 +249,7 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
             {
                 var state = DeviceState(d.Id);
                 var connected = now - state.Seen < TimeSpan.FromSeconds(15);
-                return new HolderLaunchDevice(d.Id, d.Name, connected, state.Actions, connected && state.Paused);
+                return new HolderLaunchDevice(d.Id, d.Name, connected, state.Actions, connected && state.Paused, state.SupportsManagement);
             }).ToArray();
             foreach (var (_, work) in _work.Where(w => w.Key.Scope == scope && w.Key.Caller == PurchaseCaller)) Refresh(work, now);
             var rows = holders.Select(uid =>
@@ -266,6 +289,7 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
             var state = DeviceState(id);
             state.Seen = now;
             state.Paused = !poll.CanStart;
+            state.SupportsManagement = poll.SupportsManagement;
             state.Actions = poll.Actions.Where(a => a is not null && IsKey(a.Id) && a.Name is { Length: >= 1 and <= 64 })
                 .DistinctBy(a => a.Id).ToArray();
             var jobs = _work.Where(w => w.Key.Scope == device.Scope && w.Value.Target.DeviceId == id).Select(w => w.Value).ToArray();
@@ -286,21 +310,22 @@ public sealed class HostLaunchBroker(string path, TimeProvider? clock = null)
                     && state.NextStarts.GetValueOrDefault(failed.Group) == handled.ReservedUntil)
                     state.NextStarts.Remove(failed.Group); // No actual launch, so unrelated targets need not wait.
             }
-            if (!poll.CanStart || jobs.Any(w => w.Status == "dispatching")) return new(null);
+            if (!poll.CanStart || jobs.Any(w => w.Status == "dispatching")) return new(null, RoomCode(device.Scope));
             foreach (var job in jobs.Where(w => w.Status == "queued").OrderByDescending(w => w.Pacing?.Bypass == true)
                 .ThenByDescending(w => w.Manual).ThenBy(w => w.Attempts).ThenBy(w => w.Enqueued))
             {
-                if (job.Pacing is { Bypass: false } pacing && (state.NextStarts.GetValueOrDefault(pacing.Group) > now
+                if (job.Pacing is { Bypass: false, IntervalSeconds: > 0 } pacing && (state.NextStarts.GetValueOrDefault(pacing.Group) > now
                     || poll.CoolingGroups?.Contains(pacing.Group) == true)) continue;
                 job.Changed = now;
                 if (!state.Actions.Any(a => a.Id == job.Target.ActionId)) { job.Status = "missingAction"; continue; }
                 job.Status = "dispatching";
                 job.Attempts++;
-                if (job.Pacing is { Bypass: false } reserved)
+                if (job.Pacing is { Bypass: false, IntervalSeconds: > 0 } reserved)
                     state.NextStarts[reserved.Group] = job.ReservedUntil = now.AddSeconds(reserved.IntervalSeconds) + DeliveryWindow;
-                return new(new(job.Id, job.Target.ActionId, job.Pacing));
+                return new(new(job.Id, job.Target.ActionId, job.Pacing, Uid: job.Target.Key,
+                    RoomCode: RoomCode(device.Scope), LeaseId: job.Id), RoomCode(device.Scope));
             }
-            return new(null);
+            return new(null, RoomCode(device.Scope));
         }
     }
 }

@@ -309,6 +309,42 @@ public sealed class HostLaunchBrokerTests : IDisposable
         Assert.Equal("expired", Assert.Single(rows, row => row.Uid == FirstUid).Status);
     }
 
+    [Fact]
+    public void RemovingOnePairPreservesTheOtherRoomAndRejectsOldPolls()
+    {
+        var first = Pair();
+        var second = _broker.Pair(new(_broker.MakePairCode("22222:separate"), "Host"))!;
+        Assert.Equal("22222", second.RoomCode);
+        Configure(false, Bind(FirstUid, first, FirstAction));
+        Assert.True(_broker.SetSettings("22222:separate", new(false, [Bind(FirstUid, second, FirstAction)]), [FirstUid]));
+        Assert.False(_broker.Unpair(first.DeviceId, second.Token));
+        Assert.True(_broker.Unpair(first.DeviceId, first.Token));
+        var restarted = new HostLaunchBroker(RegistryPath, _clock);
+        Assert.Null(restarted.Poll(first.DeviceId, first.Token, new(Actions, null, true)));
+        Assert.Empty(restarted.ReadSettings(Room).Bindings);
+        Assert.Single(restarted.ReadSettings("22222:separate").Bindings);
+        Assert.Equal(second.RoomCode, restarted.Poll(second.DeviceId, second.Token, new(Actions, null, true))!.RoomCode);
+    }
+
+    [Fact]
+    public void ConfiguredIntervalAndDeviceManagementAbilityAreIndependent()
+    {
+        var device = Pair();
+        var settings = new HolderLaunchSettings(true, [Bind(FirstUid, device, FirstAction), Bind(SecondUid, device, SecondAction)], IntervalSeconds: 15);
+        Assert.True(_broker.SetSettings(Room, settings, PurchaseHolders));
+        _broker.StartHolders(Room, PurchaseHolders, MainOnline, null);
+        var job = TakeJob(device, FirstAction);
+        Assert.Equal(15, job.Pacing!.IntervalSeconds);
+        Assert.Equal(FirstUid, job.Uid);
+        Assert.False(Assert.Single(_broker.View(Room, PurchaseHolders, MainOnline).Devices!).SupportsManagement);
+        Assert.Null(_broker.Poll(device.DeviceId, device.Token, new(Actions, new(job.RequestId, true), true, SupportsManagement: true))!.Job);
+        Assert.True(Assert.Single(_broker.View(Room, PurchaseHolders, MainOnline).Devices!).SupportsManagement);
+        _clock.AdvanceSeconds(14);
+        Assert.Null(PollJob(device));
+        _clock.AdvanceSeconds(1);
+        TakeJob(device, SecondAction);
+    }
+
     private HostLaunchPairReply QueueAutomaticHolder()
     {
         var device = Pair();
