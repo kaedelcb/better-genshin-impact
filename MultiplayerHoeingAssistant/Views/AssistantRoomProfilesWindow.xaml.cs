@@ -63,6 +63,13 @@ public partial class AssistantRoomProfilesWindow : Window
     private bool _roomTypeTouched;
     private bool _canEditPurchaseSettings;
     private bool _roomSidebarExpanded;
+    public static readonly DependencyProperty IsCompactProperty = DependencyProperty.Register(
+        nameof(IsCompact), typeof(bool), typeof(AssistantRoomProfilesWindow));
+    public bool IsCompact
+    {
+        get => (bool)GetValue(IsCompactProperty);
+        private set => SetValue(IsCompactProperty, value);
+    }
     private EditorFields? _savedEditorFields;
     private string _calculatedRoomCode = "";
     private bool _preserveRoomCode;
@@ -103,7 +110,12 @@ public partial class AssistantRoomProfilesWindow : Window
         RoomSidebarPopup.Closed += (_, _) => { if (!RoomSidebarPopup.IsOpen) SetRoomSidebarExpanded(false); };
         Deactivated += (_, _) => SetRoomSidebarExpanded(false);
         LocationChanged += (_, _) => SetRoomSidebarExpanded(false);
-        SizeChanged += (_, _) => SetRoomSidebarExpanded(false);
+        SizeChanged += (_, _) =>
+        {
+            SetRoomSidebarExpanded(false);
+            UpdateEditorWidth();
+        };
+        UpdateEditorWidth();
         ProfileEditorView.GotKeyboardFocus += CloseSidebarOverEditor;
         ProfileEditorView.PreviewMouseDown += CloseSidebarOverEditor;
         // 已统一时说明各房间的服务器地址暂不生效（醒目颜色），未统一时说明可以去 BGI 统一设置
@@ -140,6 +152,20 @@ public partial class AssistantRoomProfilesWindow : Window
         if (ProfilesList.SelectedItem is null) Fill(null);
         Closing += (_, e) => { if (_saving || !CanDiscardLaunchChanges()) e.Cancel = true; };
         Closed += (_, _) => { CancelManagedQuery(); _nicknameQuery?.Cancel(); _nicknameQuery = null; };
+    }
+
+    // 同一组输入控件换行显示，不重建选择、绑定或草稿。
+    private void UpdateEditorWidth()
+    {
+        var compact = (ActualWidth > 0 ? ActualWidth : Width) < 694;
+        if (IsCompact == compact) return;
+        IsCompact = compact;
+        SidebarColumn.Width = new GridLength(compact ? 166 : 184);
+        ProfileEditorView.Margin = compact ? new Thickness(12, 8, 6, 6) : new Thickness(16, 12, 10, 8);
+        HolderGrid.Columns = compact ? 1 : 3;
+        NicknameColumnHeadings.ColumnDefinitions[0].Width = new GridLength(compact ? 0 : 128);
+        UidHeading.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        NameHeading.Text = compact ? "上报名称 / 成员 UID" : "上报名称";
     }
 
     private static CustomPopupPlacement[] PlaceExpandedRoomSidebar(Size popupSize, Size targetSize, Point offset) =>
@@ -238,7 +264,7 @@ public partial class AssistantRoomProfilesWindow : Window
         var active = room is not null && room.Id == _activeId;
         var local = room is not null && room.Id == _localId();
         var localKnown = _profiles.Count(p => p.Id == _localId()) == 1 && !string.IsNullOrEmpty(_localId());
-        EditorTitle.Text = room is null ? "添加房间" : local ? "本机房间" : active ? "当前房间" : "编辑房间";
+        ProtectedHint.Text = local ? "本机档案不可移除" : active ? "当前房间不可移除" : "";
         EditorHint.Text = room is null ? "建房按完整成员 UID 算出固定房号。原房仍在时，填原密码即可保存原房，不改共享设置。"
             : local ? "本机房间不可删除。服务器地址、房间凭据和成员可在设置页面中的「本机设置」中修改。"
             : active ? "当前房间不可删除，可在这里修改名称、备注或调整人数。"
@@ -281,8 +307,8 @@ public partial class AssistantRoomProfilesWindow : Window
         ReadNicknamesButton.IsEnabled = RetryPurchaseButton.IsEnabled = true;
         NicknameStatus.Text = "";
         ExpectedCountBox.SelectedItem = Math.Clamp(room?.ExpectedHoeingPlayers ?? 4, 1, 4);
-        var purchase = room?.IsPurchaseRoom == true;
         UpdateRoomTypePanels(room);
+        MemberUidsExpander.IsExpanded = room is null || GameNicknamesPanel.Visibility != Visibility.Visible;
         LoadPurchaseSettings(null, null);
         RoomPasswordBox.IsEnabled = !active && !local;
         SaveProfileButton.Content = room is null ? "保存已有房间" : "保存档案";
@@ -295,11 +321,11 @@ public partial class AssistantRoomProfilesWindow : Window
             var bindings = room.OnlineHoeingGroupNames.Count == 0 ? "未绑定" : string.Join("、", room.OnlineHoeingGroupNames);
             var scheduled = string.IsNullOrWhiteSpace(room.ScheduledOnlineTime) ? "未设置" : room.ScheduledOnlineTime
                 + (room.ScheduledOnlineRequiresConfirmation ? "（待确认）" : "");
-            var completion = DescribeCompletion(room);
             var shortcuts = room.QuickCommands.Count(pair => !string.IsNullOrWhiteSpace(pair.Value));
-            HoeingSummary.Text = (purchase ? "狗粮团购\n" : "") + $"绑定项目：{bindings}\n定时上线：{scheduled}　　完成后：{completion}\n快捷指令：已设置 {shortcuts} 项";
-            if (purchase && room.ArtifactsPurchaseWaitingTask is { Policy: TaskConflictPolicy.RunSpecified } waiting)
-                HoeingSummary.Text += "\n等待期间任务：" + waiting.SpecifiedTaskName;
+            HoeingSummary.Text = bindings;
+            OnlineSchedule.Text = scheduled;
+            CompletionAction.Text = DescribeCompletion(room);
+            ShortcutCount.Text = $"已设置 {shortcuts} 项";
         }
         _savedEditorFields = ReadEditorFields();
         UpdateTransferButtons();
@@ -332,6 +358,17 @@ public partial class AssistantRoomProfilesWindow : Window
         var purchase = SelectedRoomType == Mistletoe.Shared.ControlRoomType.Purchase
             || SelectedRoomType == Mistletoe.Shared.ControlRoomType.Auto
                 && (confirmed ? _memberRoom!.PurchaseSettings != null : room?.IsPurchaseRoom == true);
+        var kind = purchase ? "团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "锄地" : "自动";
+        var role = room is null ? "新档案" : room.IsActiveRoom ? "当前房间" : room.IsLocalRoom ? "本机房间" : "正在编辑";
+        EditorTitle.Text = $"{role} · {kind}";
+        RoomPurpose.Text = purchase ? "狗粮团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "联机锄地" : "自动识别";
+        WaitingTaskRow.Visibility = Visibility.Collapsed;
+        if (purchase && room?.ArtifactsPurchaseWaitingTask is { Policy: TaskConflictPolicy.RunSpecified } waiting)
+        {
+            WaitingTask.Text = waiting.SpecifiedTaskName;
+            WaitingTaskRow.Visibility = Visibility.Visible;
+        }
+        if (!purchase) MemberUidsExpander.IsExpanded = true;
         ExpectedHoeingCountPanel.Visibility = purchase ? Visibility.Collapsed : Visibility.Visible;
         GameNicknamesPanel.Visibility = purchase && _readNicknames != null ? Visibility.Visible : Visibility.Collapsed;
         SetEditorTabVisibility(PurchaseTab, purchase ? Visibility.Visible : Visibility.Collapsed);
@@ -413,6 +450,7 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private void UpdateNicknameRows(IReadOnlyList<string> uids)
     {
+        MemberCount.Text = $"{uids.Count} 人 · " + (MemberUidsBox.IsReadOnly ? "只读" : "逗号分隔");
         var previous = _nicknameRows.ToDictionary(row => row.Uid, StringComparer.Ordinal);
         _nicknameRows = uids.Select(uid => previous.GetValueOrDefault(uid) ?? new NicknameRow(uid)).ToList();
         NicknameRows.ItemsSource = _nicknameRows;
@@ -525,7 +563,9 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private void UpdateTransferButtons()
     {
-        RoomBookCountText.Text = $"已保存 {_profiles.Count} / {RoomBookTransfer.MaxProfiles} 个房间";
+        ActiveRoomName.Text = _profiles.FirstOrDefault(p => p.IsActiveRoom)?.Name ?? "";
+        RoomBookCountText.Text = $"{_profiles.Count}/{RoomBookTransfer.MaxProfiles}";
+        RoomBookCountText.ToolTip = $"已保存 {_profiles.Count} / {RoomBookTransfer.MaxProfiles} 个房间";
         var editing = !_saving && ManagedRooms.Visibility != Visibility.Visible;
         NewProfileButton.IsEnabled = editing && _profiles.Count < RoomBookTransfer.MaxProfiles;
         CopyRoomBookButton.IsEnabled = editing && _exportRoomBook is not null;
@@ -679,14 +719,14 @@ public partial class AssistantRoomProfilesWindow : Window
                 "删除服务器房间", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         _saving = true;
         ManagedRooms.IsEnabled = ManagedRoomActions.IsEnabled = false;
-        ShowResult($"正在删除房间 {room.RoomCode}…");
+        ShowResult($"正在删除房间 {room.RoomCode}…", "RoomMuted");
         try
         {
             await _deleteManagedRoom(server, room.RoomCode, room.ViaMembership);
             var remaining = ManagedRoomList.Items.OfType<ManagedRoomRow>().Where(row => row.RoomCode != room.RoomCode).ToArray();
             if (remaining.Length == 0) ShowNoManagedRooms();
             else ShowManagedRooms(remaining);
-            ShowResult($"服务器房间 {room.RoomCode} 已删除。本机档案和历史日志已保留。");
+            ShowResult($"服务器房间 {room.RoomCode} 已删除。本机档案和历史日志已保留。", "RoomSuccess");
         }
         catch (Exception ex) { ShowResult(ex.Message); }
         finally
@@ -707,7 +747,7 @@ public partial class AssistantRoomProfilesWindow : Window
         try
         {
             Clipboard.SetText(AssistantRoomOwnership.GetManagementId());
-            ShowResult("已复制房主管理编号，可交给管理员绑定旧房。");
+            ShowResult("已复制房主管理编号，可交给管理员绑定旧房。", "RoomSuccess");
         }
         catch (Exception ex) { ShowResult("复制房主管理编号失败：" + ex.Message); }
     }
@@ -740,11 +780,28 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private void CancelRoomBookSelectionClick(object sender, RoutedEventArgs e) => CancelRoomBookSelection();
 
+    private void OpenLaunchSettingsClick(object sender, RoutedEventArgs e)
+    {
+        if (HolderLaunchHost.Content is HolderLaunchCard card)
+        {
+            card.NavigateSettings(true);
+            card.SettingsButton.Focus();
+        }
+    }
+
     private void RoomWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Escape || TryCloseExpandedRoomSidebar(e) || RoomBookSelection.Visibility != Visibility.Visible) return;
+        if (e.Key != Key.Escape || TryCloseExpandedRoomSidebar(e)) return;
+        if (RoomBookSelection.IsVisible) CancelRoomBookSelection();
+        else if (ManagedRooms.IsVisible) BackToProfilesClick(this, e);
+        else if (HolderLaunchHost is { IsVisible: true, Content: HolderLaunchCard { SettingsVisibility: Visibility.Visible } card }
+            && Keyboard.FocusedElement is not ComboBox { IsDropDownOpen: true })
+        {
+            card.NavigateSettings(false);
+            card.SettingsButton.Focus();
+        }
+        else return;
         e.Handled = true;
-        CancelRoomBookSelection();
     }
 
     private void CancelRoomBookSelection()
@@ -775,7 +832,7 @@ public partial class AssistantRoomProfilesWindow : Window
             Clipboard.SetText(_exportRoomBook(profileIds));
             var count = profileIds is null ? "全部已保存的" : $"所选的 {profileIds.Count} 个";
             ShowResult($"已复制{count}房间资料（不含密码和任务设置）。" +
-                (HasUnsavedEditorChanges ? "当前编辑尚未保存，未包含在复制内容中。" : "可到另一台助手或网页的房间管理中粘贴。"));
+                (HasUnsavedEditorChanges ? "当前编辑尚未保存，未包含在复制内容中。" : "可到另一台助手或网页的房间管理中粘贴。"), "RoomSuccess");
             return true;
         }
         catch (Exception ex)
@@ -802,7 +859,7 @@ public partial class AssistantRoomProfilesWindow : Window
             _profiles.AddRange(result.Profiles);
             RefreshProfiles(_profiles.FirstOrDefault(p => p.Id == selected));
             ShowResult($"已合并 {result.ImportedCount} 个房间，跳过重复 {result.SkippedCount} 个。原档案不变。"
-                + (result.ImportedCount > 0 ? "新档案需填写密码及本机入房资料；未切换或登录任何新房间。" : ""));
+                + (result.ImportedCount > 0 ? "新档案需填写密码及本机入房资料；未切换或登录任何新房间。" : ""), "RoomSuccess");
         }
         catch (Exception ex) { ShowResult("房间簿未能合并：" + ex.Message); }
     }
@@ -816,7 +873,8 @@ public partial class AssistantRoomProfilesWindow : Window
         if (HolderLaunchHost is { Visibility: Visibility.Visible, Content: HolderLaunchCard { HasPendingChanges: true } card })
         {
             EditorTabs.SelectedItem = PurchaseTab;
-            card.BringIntoView();
+            card.NavigateSettings(true);
+            card.SaveButton.BringIntoView();
             ShowResult("启动设置尚未保存完成，请先在小号启动卡片中保存。");
             return;
         }
@@ -849,6 +907,8 @@ public partial class AssistantRoomProfilesWindow : Window
                 && holders.Any(uid => info.Members?.Any(member => member.Uid == uid) != true))
             {
                 EditorTabs.SelectedItem = PurchaseTab;
+                (HolderLaunchHost.Content as HolderLaunchCard)?.NavigateSettings(false);
+                PurchaseScroll.ScrollToTop();
                 ShowResult("请选择三个不同的固定占位小号。");
                 return;
             }
@@ -858,7 +918,14 @@ public partial class AssistantRoomProfilesWindow : Window
                 || !int.TryParse(PurchaseGatheringWait.Text, out var gatheringWait) || gatheringWait < 0)
             {
                 EditorTabs.SelectedItem = PurchaseTab;
+                (HolderLaunchHost.Content as HolderLaunchCard)?.NavigateSettings(false);
+                PurchaseScroll.ScrollToTop();
                 ShowResult("团购等待时间请填写非负整数（秒）。");
+                EditorTabs.UpdateLayout();
+                var invalid = new[] { PurchaseMainWait, PurchaseFinalWait, PurchaseHolderWait, PurchaseGatheringWait }
+                    .First(box => !int.TryParse(box.Text, out var seconds) || seconds < 0);
+                invalid.Focus();
+                invalid.BringIntoView();
                 return;
             }
             purchaseSettings = new(holders, mainWait, finalWait, holderWait, gatheringWait);
@@ -885,13 +952,13 @@ public partial class AssistantRoomProfilesWindow : Window
         {
             NewProfileButton.IsEnabled = ProfilesList.IsEnabled = Editor.IsEnabled = SaveProfileButton.IsEnabled = CreateRoomButton.IsEnabled = RemoveProfileButton.IsEnabled = false;
             UpdateTransferButtons();
-            ShowResult(create ? "正在向目标服务器建房…" : "正在保存档案…");
+            ShowResult(create ? "正在向目标服务器建房…" : "正在保存档案…", "RoomMuted");
             var (saved, notice) = await _save(selected, draft, create);
             var index = _profiles.FindIndex(profile => profile.Id == saved.Id);
             if (index < 0) _profiles.Add(saved);
             else _profiles[index] = saved;
             RefreshProfiles(saved);
-            ShowResult((purchaseSettings == null ? $"房间 {saved.RoomCode} 的本机档案已保存。" : $"房间 {saved.RoomCode} 的档案和团购设置已保存。") + notice);
+            ShowResult((purchaseSettings == null ? $"房间 {saved.RoomCode} 的本机档案已保存。" : $"房间 {saved.RoomCode} 的档案和团购设置已保存。") + notice, string.IsNullOrEmpty(notice) ? "RoomSuccess" : "RoomWarning");
         }
         catch (Exception ex)
         {
@@ -918,7 +985,7 @@ public partial class AssistantRoomProfilesWindow : Window
             _remove(room);
             _profiles.Remove(room);
             RefreshProfiles(_profiles.FirstOrDefault(p => p.Id == _activeId) ?? _profiles.FirstOrDefault());
-            ShowResult("档案已移除。");
+            ShowResult("档案已移除。", "RoomSuccess");
         }
         catch (Exception ex) { ShowResult(ex.Message); }
     }
@@ -943,8 +1010,9 @@ public partial class AssistantRoomProfilesWindow : Window
         if (selected is null) Fill(null);
     }
 
-    private void ShowResult(string text)
+    private void ShowResult(string text, string brush = "RoomWarning")
     {
+        ResultText.Foreground = (System.Windows.Media.Brush)FindResource(brush);
         ResultText.Text = text;
         ResultText.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }

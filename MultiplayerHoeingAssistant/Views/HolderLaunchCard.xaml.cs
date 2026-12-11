@@ -14,6 +14,7 @@ public partial class HolderLaunchCard : UserControl
     private const int PollIntervalMilliseconds = 5000;
 
     private readonly Func<bool> _connected;
+    public Button SettingsToggle => SettingsButton;
     internal bool HasPendingChanges => DirtyStatus.Visibility == Visibility.Visible || _pendingFeedback != null;
     private readonly string _roomCode;
     private readonly string _serverUrl;
@@ -39,13 +40,21 @@ public partial class HolderLaunchCard : UserControl
     private void ShowSettings(bool open)
     {
         SettingsVisibility = SettingsPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        SettingsButton.Content = open ? "收起设置" : "启动设置";
+        SettingsButton.Content = open ? "返回团购共享" : "启动设置";
+        SaveButton.SetResourceReference(StyleProperty, open ? "RoomMainAction" : "RoomAction");
     }
 
     private void SettingsClick(object sender, RoutedEventArgs e)
     {
-        ShowSettings(SettingsVisibility != Visibility.Visible);
+        NavigateSettings(SettingsVisibility != Visibility.Visible);
+    }
+
+    internal void NavigateSettings(bool open)
+    {
+        if (!SettingsButton.IsEnabled) return;
+        ShowSettings(open);
         UpdateControls();
+        UpdateLayout();
         SettingsButton.BringIntoView();
     }
 
@@ -190,7 +199,6 @@ public partial class HolderLaunchCard : UserControl
         }
 
         var confirmedSave = operation == "save";
-        if (_savedAutomatic is null) ShowSettings(!rows.Any(row => settings.Bindings.Any(b => b.Uid == row.Uid)));
         if (confirmedSave && settings.Bindings.Count != 0) ShowSettings(false);
         if (confirmedSave || _savedAutomatic is null || AutomaticLaunch.IsChecked == _savedAutomatic)
             AutomaticLaunch.IsChecked = settings.Automatic;
