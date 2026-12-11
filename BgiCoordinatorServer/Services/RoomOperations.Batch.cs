@@ -216,7 +216,9 @@ public sealed partial class RoomOperations
         var batch = new CoordinatedBatchState(generation, uids, DateTime.UtcNow, source, requestId,
             bindings, intentGenerations, instances, useCompletionActions, quickCommandKey, stateContinuation: true,
             priorityRecovery: selected.All(p => _capabilityLookup?.Supports(p.ConnectionId,
-                GatewayProtocol.HoeingPriorityRecoveryCapability) == true), confirmedCompletionActions: actions);
+                GatewayProtocol.HoeingPriorityRecoveryCapability) == true), confirmedCompletionActions: actions,
+            earlyHoeingCompletion: selected.All(p => _capabilityLookup?.Supports(p.ConnectionId,
+                GatewayProtocol.EarlyHoeingCompletionCapability) == true));
         // The same lock also guards registration. The old batch can only yield after
         // the new request is fully validated and before any old preparation is allowed.
         if (old is { IsTerminal: false })

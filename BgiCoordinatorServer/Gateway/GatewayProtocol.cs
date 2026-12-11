@@ -16,6 +16,7 @@ public static class GatewayProtocol
     public const string HoeingStartCapability = "hoeing.start.v2";
     public const string HoeingStateContinuationCapability = "hoeing.stateContinuation.v1";
     public const string HoeingPriorityRecoveryCapability = "hoeing.priorityRecovery.v1";
+    public const string EarlyHoeingCompletionCapability = "hoeing.earlyCompletion.v1";
     public const string WorldPlanCapability = "hoeing.worldPlan.v2";
     public const string HostProvidesWorldCapability = "hoeing.playerStandby.v3";
     public const string CoordinatedStandbyCapability = "hoeing.coordinatedStandby.v1";
@@ -27,7 +28,7 @@ public static class GatewayProtocol
 
     /// <summary>服务端能力清单（§4.4：能力缺省即不支持）。只列本切片真实实现的。</summary>
     public static readonly string[] ServerCapabilities =
-        ["gateway.envelope.v3", RerunProtocol.Capability, BetterGenshinImpact.Shared.RouteAnchor.RouteAnchorProtocol.Capability, HoeingStartCapability, CompletionChoiceCapability, QuickCommandCompletionCapability, LocalFinishCapability, LocalTaskFailureCapability, PriorityRoomSwitchCapability, HoeingStateContinuationCapability, HoeingPriorityRecoveryCapability, WorldPlanCapability, HostProvidesWorldCapability, CoordinatedStandbyCapability];
+        ["gateway.envelope.v3", RerunProtocol.Capability, BetterGenshinImpact.Shared.RouteAnchor.RouteAnchorProtocol.Capability, HoeingStartCapability, CompletionChoiceCapability, QuickCommandCompletionCapability, LocalFinishCapability, LocalTaskFailureCapability, PriorityRoomSwitchCapability, HoeingStateContinuationCapability, HoeingPriorityRecoveryCapability, EarlyHoeingCompletionCapability, WorldPlanCapability, HostProvidesWorldCapability, CoordinatedStandbyCapability];
 
     public static class MessageTypes
     {

@@ -11,6 +11,7 @@ internal sealed record CoordinatedRecoveryProgress(int Index, int Attempt, strin
     string Result, string Reason, BatchItemState? ItemState, string? JobId, int CompletedNative)
 {
     public BgiEpoch? ItemEpoch { get; init; }
+    public bool HoeingFinished { get; init; }
 }
 
 internal sealed record RoomOrchestrationBindingEvidence(int Index, int Attempt, string JobId, string RequestKey,

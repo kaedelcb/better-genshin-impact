@@ -216,7 +216,7 @@ public sealed class OnlineHoeingBatch
                 && state.Reason is "" or "shared_recovery"
                 && state.Members.Count == Start.ParticipantUids.Count
                 && new HashSet<string>(state.Members.Select(m => m.Uid), StringComparer.Ordinal).SetEquals(Start.ParticipantUids)
-                && state.Members.All(m => m.Result == "succeeded");
+                && state.Members.All(m => m.Result == "succeeded" || m.HoeingFinished);
             _roomCleaned = _roomTeamSucceeded && state.Members.Any(m => m.Uid == SelfUid && m.Stage == "cleaned");
             if (state.Phase == "aborted") _roomSwitchRevoked = true;
         }

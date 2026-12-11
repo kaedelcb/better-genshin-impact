@@ -23,6 +23,7 @@ public sealed record CoordinatedBatchSnapshot(string BatchId, int Generation, in
     public IReadOnlyList<CoordinatedHoeingMember> Members { get; init; } = [];
     public bool StateContinuation { get; init; }
     public bool PriorityRecovery { get; init; }
+    public bool EarlyHoeingCompletion { get; init; }
     public bool UseCompletionActions { get; init; }
     public bool CleanupComplete { get; init; }
 
@@ -36,6 +37,7 @@ public sealed record CoordinatedHoeingBinding(string Name, string Type);
 public sealed record CoordinatedHoeingMember(string Uid, string Stage, string Reason)
 {
     public string Result { get; init; } = "";
+    public bool HoeingFinished { get; init; }
 }
 
 public sealed record CoordinatedBatchResetResult

@@ -9,6 +9,7 @@ public static class GatewayProtocol
 {
     public const string LocalTaskFailureCapability = "hoeing.localTaskFailure.v1";
     public const string HoeingPriorityRecoveryCapability = "hoeing.priorityRecovery.v1";
+    public const string EarlyHoeingCompletionCapability = "hoeing.earlyCompletion.v1";
     public const string PriorityRoomSwitchCapability = "control.priorityRoomSwitch.v1";
     public const string LocalFinishCapability = "hoeing.localFinish.v1";
     public const string QuickCommandCompletionCapability = "hoeing.quickCommandCompletion.v1";

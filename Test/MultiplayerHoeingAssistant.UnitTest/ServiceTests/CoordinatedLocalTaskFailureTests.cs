@@ -385,6 +385,130 @@ public sealed class CoordinatedLocalTaskFailureTests
         Assert.False(CoordinatedBatchLoop.ConfirmsLocalTaskExit(wrong, jobId, epoch, "original", true));
     }
 
+    [Theory]
+    [InlineData("succeeded")]
+    [InlineData("failed")]
+    [InlineData("stop")]
+    public async Task FinalHoeingReleasesTheIdlePeerWhileTheOriginalGroupStillOwnsItsMachine(string tailOutcome)
+    {
+        var epoch = new BgiEpoch { ProcessId = 17, StartTicksUtc = 170 };
+        var server = new Authority(47, ["self", "peer"], DateTime.UtcNow,
+            bindings: new Dictionary<string, IReadOnlyList<AuthorityBinding>>
+            {
+                ["self"] = [new("elite", "group")], ["peer"] = [new("elite", "group")]
+            }, priorityRecovery: true, earlyHoeingCompletion: true);
+        var self = new OnlineHoeingBatch(Client(server.Snapshot()), "self", new());
+        var peer = new OnlineHoeingBatch(Client(server.Snapshot()), "peer", new());
+        var peerFinishedBinding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var peerFinalized = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tailFinalized = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lastHoeingFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tailExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tailCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var incompletePlanObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var plannedEvidence = new CoordinatedHoeingEvidence { PlannedNativeCount = 2, Started = 2, Completed = 2 };
+
+        Task<bool> Run(OnlineHoeingBatch batch, bool hasTail, TaskCompletionSource finalized)
+        {
+            var job = Guid.NewGuid().ToString("N");
+            var submitted = false;
+            return new CoordinatedBatchLoop(batch, new()
+            {
+                Prepare = _ => Task.CompletedTask,
+                Takeover = _ => { batch.TakeoverTicket = "ticket"; return Task.CompletedTask; },
+                Exchange = (stage, result, reason, index, attempt, ct) =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    lock (server)
+                    {
+                        var state = server.Apply(batch.SelfUid, batch.Token, batch.BatchId, "group", index, attempt,
+                            result, DateTime.UtcNow, stage, reason);
+                        if (!hasTail && result == "succeeded") peerFinishedBinding.TrySetResult();
+                        return Task.FromResult(Client(state));
+                    }
+                },
+                ReadJobs = _ => Task.FromResult<BgiJobListSnapshot?>(new() { Epoch = epoch }),
+                ReadBoundEpoch = () => epoch,
+                ResolveOriginal = (key, _) =>
+                {
+                    var cancelled = hasTail && tailCancelled.Task.IsCompleted;
+                    var exited = !hasTail || tailExited.Task.IsCompleted || cancelled;
+                    var failed = exited && hasTail && tailOutcome == "failed";
+                    var evidence = plannedEvidence;
+                    if (hasTail && !lastHoeingFinished.Task.IsCompleted)
+                    {
+                        evidence = evidence with { Completed = 1, Active = 1 };
+                        if (submitted) incompletePlanObserved.TrySetResult();
+                    }
+                    return Task.FromResult<BgiTaskQueueStatus?>(new()
+                    {
+                        TaskHandle = submitted ? job : null, Epoch = epoch, IdempotencyKey = key,
+                        Status = !submitted ? "not_found" : cancelled ? "queueCancelled"
+                            : failed ? "failed" : exited ? "completed" : "running",
+                        ErrorCode = failed ? "task_start_failed" : null, Cancelled = cancelled,
+                        ExecutionExitConfirmed = exited,
+                        HoeingEvidence = exited ? evidence with
+                        {
+                            Sealed = true, JobResult = cancelled ? "Cancelled" : failed ? "Failed" : "Ran"
+                        } : evidence,
+                    });
+                },
+                ReadTerminal = (_, _) => throw new InvalidOperationException("Use the retained job"),
+                Submit = (_, _, _) =>
+                {
+                    Assert.False(submitted);
+                    submitted = true;
+                    return Task.FromResult(new BgiTaskSubmitResult { Success = true, Status = "queued", TaskHandle = job });
+                },
+                Acknowledge = (_, _, _, _) => Task.FromResult(true),
+                CancelOwned = (_, _) => { Assert.True(hasTail); tailCancelled.TrySetResult(); return Task.CompletedTask; },
+                ReleaseTicket = (_, _, _) => Task.FromResult(true),
+                FinalizeLocal = (_, _) => { finalized.TrySetResult(); return Task.CompletedTask; },
+                RequireFinishEvidence = true,
+                RequireLocalTaskFailureIsolation = true,
+                PollInterval = TimeSpan.FromMilliseconds(2),
+                CleanupTimeout = TimeSpan.FromSeconds(1),
+            }).RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        var waitingForTail = Run(self, hasTail: true, tailFinalized);
+        var waitingForPeer = Run(peer, hasTail: false, peerFinalized);
+        await Task.WhenAll(peerFinishedBinding.Task, incompletePlanObserved.Task).WaitAsync(TimeSpan.FromSeconds(3));
+        lock (server) Assert.Equal("running", server.Phase);
+        Assert.False(peerFinalized.Task.IsCompleted);
+
+        lastHoeingFinished.SetResult();
+        await peerFinalized.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(await waitingForPeer);
+        Assert.False(tailFinalized.Task.IsCompleted);
+        lock (server)
+        {
+            var state = server.Snapshot();
+            Assert.Equal("completed", state.Phase);
+            Assert.False(state.CleanupComplete);
+            Assert.Contains(state.Members, member => member.Uid == "self" && member.HoeingFinished && member.Result == "");
+            if (tailOutcome == "stop") server.Abort("user_stop_all");
+        }
+
+        if (tailOutcome == "stop")
+        {
+            Assert.False(await waitingForTail);
+            Assert.True(self.IsCancellationRequested);
+            Assert.True(tailCancelled.Task.IsCompleted);
+            Assert.False(tailFinalized.Task.IsCompleted);
+        }
+        else
+        {
+            tailExited.SetResult();
+            Assert.True(await waitingForTail);
+            Assert.True(tailFinalized.Task.IsCompleted);
+            Assert.Equal(tailOutcome == "failed", self.LocalTasksFailed);
+            lock (server)
+                Assert.Contains(server.Snapshot().Members, member => member.Uid == "self"
+                    && member.Result == (tailOutcome == "failed" ? "local_tasks_failed" : "succeeded"));
+        }
+    }
+
     private static CoordinatedHoeingEvidence AllNativeSucceeded() =>
         new() { Started = 1, Completed = 1, Sealed = true, JobResult = "Failed", Revision = 3 };
     private static BgiTaskQueueStatus Failed(CoordinatedHoeingEvidence evidence) =>

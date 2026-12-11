@@ -212,6 +212,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
     private bool _retryStopDeferredForGameRecovery;
     private bool _physicalCleanupConfirmed;
     private int _completedNative;
+    private bool _hoeingFinished;
     private DateTime? _observationUnavailableSince;
     private long? _observationUnavailableTimestamp;
     private CoordinatedBatchSnapshot? _lastObservedTeam;
@@ -230,7 +231,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
     private void SaveProgress()
     {
         batch.RecoveryProgress = new(_index, _attempt, _stage, _result, _reason,
-            _item?.State, _item?.JobId, _completedNative) { ItemEpoch = _epoch };
+            _item?.State, _item?.JobId, _completedNative) { ItemEpoch = _epoch, HoeingFinished = _hoeingFinished };
         batch.PersistRecovery?.Invoke();
     }
 
@@ -239,6 +240,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
         if (!batch.RestoredFromRecovery || batch.RecoveryProgress is not { } saved) return;
         _index = saved.Index; _attempt = saved.Attempt; _stage = saved.Stage;
         _result = saved.Result; _reason = saved.Reason; _completedNative = saved.CompletedNative;
+        _hoeingFinished = saved.HoeingFinished;
         _epoch = saved.ItemEpoch ?? batch.ProcessRecoveryPreviousEpoch ?? batch.ExecutionEpoch;
         if ((saved.ItemState is not null || batch.TakenOver) && _index >= 0 && _index < batch.Bindings.Count)
         {
@@ -284,7 +286,12 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
         if (timeout <= TimeSpan.Zero) throw new TimeoutException("原批次控制连接等待预算已耗尽");
         bound.CancelAfter(timeout);
         SaveProgress();
-        var snapshot = await io.Exchange(_stage, _result, _reason, _index, _attempt, bound.Token);
+        var reportHoeing = _hoeingFinished && !batch.IsCancellationRequested
+            && _result is "" or "local_tasks_failed"
+            && _lastObservedTeam?.Phase is not ("stopping" or "completed" or "aborted")
+            && !RoomRecordedHoeing(_lastObservedTeam);
+        var snapshot = await io.Exchange(_stage, reportHoeing ? "hoeing_finished" : _result,
+            _reason, _index, _attempt, bound.Token);
         var start = batch.Start!;
         if (snapshot.Protocol != "hoeing.start.v2" || snapshot.BatchId != batch.BatchId
             || snapshot.Generation != batch.Generation || snapshot.Revision < _revision
@@ -384,7 +391,8 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 {
                     var remaining = RemainingContactBudget();
                     if (remaining <= TimeSpan.Zero) throw;
-                    if (ContinueByState && _lastObservedTeam is { Phase: "running" or "stopping" } last
+                    if (ContinueByState && _lastObservedTeam is { } last
+                        && (last.Phase is "running" or "stopping" || IsFinishedRoomWithLocalTail(last))
                         && _item?.State == BatchItemState.Submitted)
                     {
                         // A lost control link cannot erase BGI execution facts, nor authorize another send.
@@ -456,8 +464,15 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 }
                 if (team.Phase == "completed")
                 {
-                    if (_item?.State != BatchItemState.TerminalConfirmed || !(_result == "succeeded" || ContinueByState && _result == "local_tasks_failed")
-                        || team.Index != batch.Bindings.Count || !batch.TakenOver)
+                    if (team.Index != batch.Bindings.Count || !batch.TakenOver)
+                        throw new InvalidOperationException("服务端完成与本端执行身份不一致");
+                    if (_item?.State == BatchItemState.Submitted && IsFinishedRoomWithLocalTail(team))
+                    {
+                        await ObserveItemAsync(team, ct, allowSubmit: false);
+                        await Task.Delay(io.PollInterval, ct);
+                        continue; // Keep the original BGI job until its tail exits.
+                    }
+                    if (_item?.State != BatchItemState.TerminalConfirmed || !(_result == "succeeded" || ContinueByState && _result == "local_tasks_failed"))
                         throw new InvalidOperationException("服务端完成与本端任务终态不一致");
                     batch.CoordinatedSucceeded = true;
                     if (!await ObserveLocalFinalizationAsync(publishStatus: true))
@@ -547,14 +562,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 else if (team.Phase is "running" or "stopping")
                 {
                     if (!batch.TakenOver) throw new InvalidOperationException("本端接管未确认，禁止业务项起步");
-                    try { await RunItemAsync(team, ct); }
-                    catch (BgiStateContinuationStoppedException) { batch.Cancel(); throw; }
-                    catch (Exception ex) when (ContinueByState && !batch.IsCancellationRequested
-                        && ex is not ControlContextRevokedException
-                        && ex is IOException or TimeoutException or OperationCanceledException or System.Text.Json.JsonException)
-                    {
-                        ObservationUnavailable("原任务观察暂不可用：" + ex.Message);
-                    }
+                    await ObserveItemAsync(team, ct);
                     if (batch.LocalCompletionReady && !batch.PriorityRecoveryEnabled)
                         await ObserveLocalFinalizationAsync(publishStatus: true);
                 }
@@ -632,10 +640,30 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
     private string GameBatchIdentity() => batch.PriorityRecoveryEnabled
         ? $"{batch.BatchId}/{_index}/{_attempt}" : batch.BatchId;
 
+    private bool RoomRecordedHoeing(CoordinatedBatchSnapshot? team) => team is { EarlyHoeingCompletion: true }
+        && team.Attempt == _attempt && (team.Index == _index || team.Phase == "completed" && team.Index == _index + 1)
+        && team.Members.Any(m => m.Uid == batch.SelfUid && m.HoeingFinished);
+
+    private bool IsFinishedRoomWithLocalTail(CoordinatedBatchSnapshot team) => team.Phase == "completed"
+        && RoomRecordedHoeing(team);
+
+    private async Task ObserveItemAsync(CoordinatedBatchSnapshot team, CancellationToken ct, bool allowSubmit = true)
+    {
+        try { await RunItemAsync(team, ct, allowSubmit); }
+        catch (BgiStateContinuationStoppedException) { batch.Cancel(); throw; }
+        catch (Exception ex) when (ContinueByState && !batch.IsCancellationRequested
+            && ex is not ControlContextRevokedException
+            && ex is IOException or TimeoutException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            ObservationUnavailable("原任务观察暂不可用：" + ex.Message);
+        }
+    }
+
     private async Task RunItemAsync(CoordinatedBatchSnapshot team, CancellationToken ct, bool allowSubmit = true)
     {
+        var waitingForTail = IsFinishedRoomWithLocalTail(team);
         if (batch.PriorityRecoveryEnabled && OriginalProcessExited()
-            && team.Index == _index && team.Attempt == _attempt)
+            && (waitingForTail || team.Index == _index && team.Attempt == _attempt))
         {
             if (_item?.State != BatchItemState.TerminalConfirmed)
             {
@@ -643,15 +671,27 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 _item ??= new(lost.Name, lost.Type == "onedragon")
                     { RequestKey = RequestKey(batch.BatchId, batch.SelfUid, _index, _attempt) };
                 _item.State = BatchItemState.TerminalConfirmed;
-                _result = "failed";
-                _reason = "原 BGI 的 PID 与启动时间已确认退出，等待全队退出当前项后共同恢复";
-                io.ItemStatus(_index, "unknown", _reason);
+                if ((waitingForTail || team.Phase == "running" && _hoeingFinished) && _item.JobId is { } jobId)
+                {
+                    _result = "local_tasks_failed";
+                    _reason = "联机锄地已完成，原 BGI 在后续普通任务期间退出";
+                    batch.RecordLocalTasksFailure(_epoch!, _reason, _index, _attempt, jobId, _item.RequestKey);
+                    batch.MarkCurrentBindingSucceeded();
+                    batch.MarkLocalFinishedWithTaskErrors(_epoch!);
+                    io.ItemStatus(_index, "failed", _reason);
+                }
+                else
+                {
+                    _result = "failed";
+                    _reason = "原 BGI 的 PID 与启动时间已确认退出，等待全队退出当前项后共同恢复";
+                    io.ItemStatus(_index, "unknown", _reason);
+                }
                 batch.SetControlItemSubmitted(false);
                 SaveProgress();
             }
             return;
         }
-        if (team.Index != _index || team.Attempt != _attempt)
+        if (!waitingForTail && (team.Index != _index || team.Attempt != _attempt))
         {
             if (batch.LocalCompletionReady && !batch.PriorityRecoveryEnabled)
                 throw new InvalidOperationException("本端最后一项已完成并进入收尾，不重放旧批次");
@@ -680,6 +720,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             _index = team.Index; _attempt = team.Attempt;
             io.ItemStatus(_index, "pending", recovery ? "等待共同恢复的新尝试" : "等待本项执行");
             _item = null; _result = ""; _reason = ""; _cancelSent = false; _completedNative = 0;
+            _hoeingFinished = false;
             _retryStopDeferredForGameRecovery = false;
             batch.SetControlItemSubmitted(false);
             batch.MarkCurrentBindingStarted();
@@ -693,7 +734,8 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 State = batch.PriorityRecoveryEnabled ? BatchItemState.Submitted : BatchItemState.PendingSubmit };
         if (_item.State == BatchItemState.TerminalConfirmed && _result.Length > 0)
             return; // Already observed terminal evidence survives a later disconnect or BGI restart.
-        io.Status(team.Phase, $"第 {_index + 1}/{batch.Bindings.Count} 项：{binding.Name}（恢复 {_attempt} 次）");
+        if (waitingForTail) io.Status("running", "全队锄地已完成，本机仍在运行配置组后续任务");
+        else io.Status(team.Phase, $"第 {_index + 1}/{batch.Bindings.Count} 项：{binding.Name}（恢复 {_attempt} 次）");
         using var rpc = CancellationTokenSource.CreateLinkedTokenSource(ct);
         rpc.CancelAfter(TimeSpan.FromSeconds(10));
         var jobs = await ReadJobsForObservationAsync(rpc.Token);
@@ -790,7 +832,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 return;
             }
             // Projection identities are also required for per-task state and room-switch authorization.
-            var exact = terminal?.TaskHandle is { } handle && SameJob(handle, _item.JobId)
+            var exact = terminal.TaskHandle is { } handle && SameJob(handle, _item.JobId)
                 && terminal.IdempotencyKey == _item.RequestKey && SameEpoch(_epoch, terminal.Epoch);
             if (batch.Policy?.RoomSwitch is not null && !exact)
             {
@@ -801,14 +843,20 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 io.ItemStatus(_index, terminal.Status == "running" ? "running" : "queued",
                     $"作业 {_item.JobId}（尝试 {_attempt + 1}）");
             if (terminal.HoeingEvidence is { IsValid: true } evidence)
+            {
                 _completedNative = Math.Max(_completedNative, evidence.Completed);
-            var localTasksCancellation = !batch.IsCancellationRequested && !_cancelSent && team.Phase == "running"
+                if (team is { Phase: "running", EarlyHoeingCompletion: true } && exact && !_item.IsOneDragon
+                    && _index == batch.Bindings.Count - 1 && evidence.AllPlannedHoeingCompleted)
+                    _hoeingFinished = true;
+            }
+            var localTasksCancellation = !batch.IsCancellationRequested && !_cancelSent
+                && (team.Phase == "running" || waitingForTail)
                 && terminal.HoeingEvidence?.IsLocalTasksCancellation(terminal) == true;
             var localTasksFailure = io.RequireLocalTaskFailureIsolation
                 && (terminal.HoeingEvidence?.IsLocalTasksFailure(terminal) == true || localTasksCancellation);
             if (ContinueByState && terminal.HoeingEvidence?.PlannedNativeCount is { } planned
                 && terminal.HoeingEvidence.Completed < planned) localTasksFailure = false;
-            if (localTasksFailure)
+            if (localTasksFailure && !((waitingForTail || _hoeingFinished) && exact && terminal.ExecutionExitConfirmed))
             {
                 bool? identityConfirmed = null;
                 var confirm = localTasksCancellation ? io.ConfirmLocalTasksCancellation : io.ConfirmLocalTasksFailure;

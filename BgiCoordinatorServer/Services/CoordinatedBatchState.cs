@@ -53,6 +53,7 @@ public sealed record CoordinatedBatchBinding(string Name, string Type);
 public sealed record CoordinatedBatchMemberSnapshot(string Uid, string Stage, string Reason)
 {
     public string Result { get; init; } = "";
+    public bool HoeingFinished { get; init; }
     public bool CompletionWaitReleased { get; init; }
 }
 
@@ -74,6 +75,7 @@ public sealed record CoordinatedBatchSnapshot(string BatchId, int Generation, in
     public bool UseCompletionActions { get; init; }
     public bool StateContinuation { get; init; }
     public bool PriorityRecovery { get; init; }
+    public bool EarlyHoeingCompletion { get; init; }
     public bool CleanupComplete { get; init; }
 }
 
@@ -99,6 +101,7 @@ public sealed class CoordinatedBatchState
         public string Stage = "pending";
         public string Reason = "";
         public bool HadLocalTaskError;
+        public bool HoeingFinished;
         public bool CompletionWaitReleased;
         public bool DepartedForBgiSwitch;
         public string ResetId = "";
@@ -114,6 +117,7 @@ public sealed class CoordinatedBatchState
     private DateTime _phaseStarted;
     private string? _layout;
     private int _count;
+    private bool _completedWithRunningTail;
     private readonly IReadOnlyDictionary<string, IReadOnlyList<CoordinatedBatchBinding>> _bindings;
     private readonly IReadOnlyDictionary<string, int> _intentGenerations;
     private readonly IReadOnlyDictionary<string, string> _executorInstances;
@@ -126,6 +130,7 @@ public sealed class CoordinatedBatchState
     public bool UseCompletionActions { get; }
     public bool StateContinuation { get; }
     public bool PriorityRecovery { get; }
+    public bool EarlyHoeingCompletion { get; }
     public int Index { get; private set; }
     public int Attempt { get; private set; }
     public long Revision { get; private set; }
@@ -157,7 +162,7 @@ public sealed class CoordinatedBatchState
         IReadOnlyDictionary<string, int>? intentGenerations = null,
         IReadOnlyDictionary<string, string>? executorInstances = null,
         bool useCompletionActions = false, string quickCommandKey = "", bool stateContinuation = false, bool priorityRecovery = false,
-        IReadOnlyDictionary<string, CoordinatedCompletionAction>? confirmedCompletionActions = null)
+        IReadOnlyDictionary<string, CoordinatedCompletionAction>? confirmedCompletionActions = null, bool earlyHoeingCompletion = false)
     {
         Generation = generation;
         Source = source;
@@ -166,6 +171,7 @@ public sealed class CoordinatedBatchState
         UseCompletionActions = useCompletionActions;
         StateContinuation = stateContinuation || priorityRecovery;
         PriorityRecovery = priorityRecovery;
+        EarlyHoeingCompletion = earlyHoeingCompletion && priorityRecovery && quickCommandKey.Length == 0;
         _created = _phaseStarted = now;
         _members = uids.Distinct(StringComparer.Ordinal).ToDictionary(u => u, _ => new Member(now), StringComparer.Ordinal);
         if (_members.Count is < 1 or > 4 || _members.Keys.Any(string.IsNullOrWhiteSpace))
@@ -221,8 +227,9 @@ public sealed class CoordinatedBatchState
         UseCompletionActions = UseCompletionActions,
         StateContinuation = StateContinuation,
         PriorityRecovery = PriorityRecovery,
+        EarlyHoeingCompletion = EarlyHoeingCompletion,
         Members = _members.Select(p => new CoordinatedBatchMemberSnapshot(p.Key, p.Value.Stage, p.Value.Reason)
-        { Result = p.Value.Result, CompletionWaitReleased = p.Value.CompletionWaitReleased }).ToArray(),
+        { Result = p.Value.Result, HoeingFinished = p.Value.HoeingFinished, CompletionWaitReleased = p.Value.CompletionWaitReleased }).ToArray(),
         MissingRegistrationUids = Reason == "registration_timeout"
             ? _members.Where(p => p.Value.Token.Length == 0).Select(p => p.Key).ToArray() : [],
         CleanupComplete = IsTerminal,
@@ -230,7 +237,9 @@ public sealed class CoordinatedBatchState
 
     public void Abort(string reason)
     {
-        if (ExecutionEnded) return;
+        // Some final groups may still be running after the hoeing barrier opens.
+        if (ExecutionEnded && !(Phase == "completed" && _completedWithRunningTail && !IsTerminal
+            && reason is "user_stop_all" or "manual_reset")) return;
         Phase = "aborted";
         Reason = reason;
         // 未登记成员没有获得接管权；迟到通知只能读到终态，不能再执行准备或接管。
@@ -281,6 +290,7 @@ public sealed class CoordinatedBatchState
         if (Phase != "completed" || !_members.TryGetValue(uid, out var member))
             return false;
         if (member.Stage == "cleaned") return true;
+        if (member.HoeingFinished && !HasEndedCurrentItem(member)) return false;
         if (!member.CompletionWaitReleased)
         {
             member.CompletionWaitReleased = true;
@@ -331,7 +341,7 @@ public sealed class CoordinatedBatchState
         if (batchId != BatchId) throw new InvalidOperationException("batch_identity");
         if (member.Token.Length > 0 && member.Token != token) throw new InvalidOperationException("batch_participant_token_mismatch");
         if (reason.Length > 512) throw new InvalidOperationException("batch_reason");
-        if (result is not ("" or "succeeded" or "failed" or "stopped" or "cancelled" or "unknown" or "preparation_failed" or "takeover_failed" or "local_failed" or "local_tasks_failed"))
+        if (result is not ("" or "succeeded" or "failed" or "stopped" or "cancelled" or "unknown" or "preparation_failed" or "takeover_failed" or "local_failed" or "local_tasks_failed" or "hoeing_finished"))
             throw new InvalidOperationException("batch_result");
         if (stage == "roomSwitchCleaned")
         {
@@ -351,6 +361,15 @@ public sealed class CoordinatedBatchState
         CheckTimeout(now);
         if (ExecutionEnded)
         {
+            // The final binding may report its actual exit after teammates have started their own follow-up.
+            if (Phase == "completed" && member.Token == token && member.HoeingFinished
+                && index == Index - 1 && attempt == Attempt && !HasEndedCurrentItem(member)
+                && result is "succeeded" or "local_tasks_failed")
+            {
+                member.Result = result;
+                member.Reason = reason;
+                Revision++;
+            }
             if (stage == "cleaned" && !member.ResetCleanupPending && member.Token == token && member.Stage != "cleaned")
             { member.Stage = "cleaned"; Revision++; }
             return Snapshot();
@@ -441,7 +460,17 @@ public sealed class CoordinatedBatchState
         }
         // 旧项/旧attempt回执不能污染后继项。重复准备消息也不能回退状态。
         if (index != Index || attempt != Attempt) return Snapshot();
-        if (result.Length > 0)
+        if (result == "hoeing_finished")
+        {
+            if (!EarlyHoeingCompletion || Index != _count - 1 || _bindings[uid][Index].Type != "group")
+                throw new InvalidOperationException("batch_hoeing_finish_not_authorized");
+            if (Phase == "running" && !member.HoeingFinished)
+            {
+                member.HoeingFinished = true;
+                Revision++;
+            }
+        }
+        else if (result.Length > 0)
         {
             if (StateContinuation && member.Result == "unknown")
             { member.Result = ""; member.Reason = ""; }
@@ -450,7 +479,11 @@ public sealed class CoordinatedBatchState
             if (result == "stopped" && Phase != "stopping") { Abort("unexpected_stop"); return Snapshot(); }
             if (result == "local_tasks_failed" && member.Result != result) Revision++;
             member.Result = result;
-            if (result == "local_tasks_failed") { member.Reason = reason; member.HadLocalTaskError = true; }
+            if (result == "local_tasks_failed")
+            {
+                member.Reason = reason;
+                if (!member.HoeingFinished) member.HadLocalTaskError = true;
+            }
             if (result == "failed" && Phase == "running")
             {
                 if (!PriorityRecovery && _members.Values.Any(HasEndedCurrentItem))
@@ -462,7 +495,7 @@ public sealed class CoordinatedBatchState
                 SetPhase("stopping", now);
             }
         }
-        if (Phase == "running" && _members.Values.All(HasEndedCurrentItem))
+        if (Phase == "running" && _members.Values.All(m => HasEndedCurrentItem(m) || m.HoeingFinished))
         {
             var localFailures = _members.Where(p => p.Value.Result == "local_tasks_failed").Select(p => p.Key).ToArray();
             if (localFailures.Length > 0 && !StateContinuation)
@@ -472,8 +505,9 @@ public sealed class CoordinatedBatchState
                 Abort("local_tasks_failed:" + string.Join(",", localFailures));
                 return Snapshot();
             }
+            _completedWithRunningTail = Index == _count - 1 && !_members.Values.All(HasEndedCurrentItem);
             Index++;
-            Attempt = 0;
+            if (!_completedWithRunningTail) Attempt = 0;
             if (Index < _count)
                 foreach (var m in _members.Values) m.Result = "";
             if (StateContinuation && Index == _count)
@@ -495,7 +529,11 @@ public sealed class CoordinatedBatchState
             else
             {
                 Attempt++;
-                foreach (var m in _members.Values) m.Result = "";
+                foreach (var m in _members.Values)
+                {
+                    m.Result = "";
+                    m.HoeingFinished = false;
+                }
                 Reason = "shared_recovery";
                 SetPhase("running", now);
             }

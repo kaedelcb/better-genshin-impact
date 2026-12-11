@@ -22,10 +22,11 @@ public sealed record CoordinatedHoeingEvidence
         && !terminal.Cancelled && IsValid && Sealed && JobResult == "Failed"
         && Started == Completed && Completed > 0 && Failed == 0 && Cancelled == 0 && Active == 0;
 
+    public bool AllPlannedHoeingCompleted => IsValid && PlannedNativeCount is > 0
+        && PlannedNativeCount == Started && Started == Completed && Failed == 0 && Cancelled == 0 && Active == 0;
+
     /// <summary>A cancelled tail cannot cancel peers after every frozen native task has completed.</summary>
-    public bool IsLocalTasksCancellation(BgiTaskQueueStatus terminal) => IsValid && Sealed
-        && PlannedNativeCount is > 0 && PlannedNativeCount == Started && Started == Completed
-        && Failed == 0 && Cancelled == 0 && Active == 0
+    public bool IsLocalTasksCancellation(BgiTaskQueueStatus terminal) => Sealed && AllPlannedHoeingCompleted
         && ((terminal.Status == "completed" && terminal.Cancelled && JobResult == "Cancelled")
             || (terminal.Status == "failed" && JobResult == "Preempted"));
 

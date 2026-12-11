@@ -25,7 +25,8 @@ public sealed class MhaGatewayClient : IAsyncDisposable
     internal string[]? AdvertisedCapabilitiesForTest { get; init; }
     internal static string[] DefaultCapabilities => ["hoeing.start.v2", GatewayProtocol.CompletionChoiceCapability,
         GatewayProtocol.QuickCommandCompletionCapability, GatewayProtocol.LocalFinishCapability,
-        GatewayProtocol.LocalTaskFailureCapability, GatewayProtocol.HoeingPriorityRecoveryCapability];
+        GatewayProtocol.LocalTaskFailureCapability, GatewayProtocol.HoeingPriorityRecoveryCapability,
+        GatewayProtocol.EarlyHoeingCompletionCapability];
 
     /// <summary>evt 信封到达（服务器 → 客户端广播/定向）。在 SignalR 回调线程触发，订阅方不得外抛异常。</summary>
     public event Action<GatewayEnvelope>? EnvelopeReceived;
