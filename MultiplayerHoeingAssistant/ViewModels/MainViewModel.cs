@@ -3266,7 +3266,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         CancelPendingCoordinatedBegin();
         var roomClient = _signalRClient;
         var onlineGeneration = _intentLifecycle.ArmedOnlineGeneration;
-        CancelArtifactsPurchaseIntent();
+        CancelArtifactsPurchaseIntent(fromReset: preserveScheduledOnline);
         CancelWaitingAssistantRoomSwitch();
         CancelRoomOrchestrationPending("本机清除上线或重置", revokeOnline: true);
         // 清除当前上线及挂起补报；仅“清除上线”置手动抑制，状态重置保留未来定时的原有决定。
@@ -3362,7 +3362,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             }
             CancelWaitingAssistantRoomSwitch();
             CancelRoomOrchestrationPending("本机状态重置", revokeOnline: true);
-            CancelArtifactsPurchaseIntent();
+            var purchaseReset = CancelArtifactsPurchaseIntent();
             CancelPendingCoordinatedBegin();
             _intentLifecycle.OnResetCleared();
             _intentLifecycle.SealBaselineAfterManualClear(int.MaxValue);
@@ -3416,7 +3416,10 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
             if (result.Status == "success")
+            {
                 CompleteLocalManualReset(batchToWait, expectedBatchId);
+                QueuePurchaseHolderOnlineAfterReset(purchaseReset);
+            }
             AddLog(result.Status == "success"
                 ? $"[状态重置] 本机执行状态已收口：{result.Message}"
                 : $"[状态重置] 本机执行状态未完全收口：{result.Message}");

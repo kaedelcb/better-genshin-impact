@@ -195,6 +195,57 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Theory]
+    [InlineData("holder-1", false, false, true)]
+    [InlineData("main-b", false, false, false)]
+    [InlineData("holder-1", true, false, false)]
+    [InlineData("holder-1", false, true, false)]
+    public void ResetRearmsOnlyHoldersWithoutALaterWithdrawal(string uid, bool clearDuringReset, bool clearAfterReset, bool shouldRearm)
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = uid;
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        config.ServerUrl = "https://purchase-reset.example.test";
+        config.ActiveRoomProfile!.ArtifactsPurchaseGroup = "团购配置组";
+        config.OnlineHoeingGroupNames = ["团购配置组"];
+        vm.RoomCode = config.ActiveRoomProfile.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var identity = (string)typeof(MainViewModel).GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!;
+        var intent = (OnlineIntentLifecycle)typeof(MainViewModel).GetField("_intentLifecycle", flags)!.GetValue(vm)!;
+        var originalGeneration = intent.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
+        var state = new ArtifactsPurchaseLocalState { Identity = identity, OnlineGeneration = originalGeneration, LastGeneration = originalGeneration };
+        typeof(MainViewModel).GetField("_purchaseState", flags)!.SetValue(vm, state);
+        var cancel = typeof(MainViewModel).GetMethod("CancelArtifactsPurchaseIntent", flags)!;
+        var reset = cancel.Invoke(vm, [false]);
+        var rearm = typeof(MainViewModel).GetMethod("TryAutoOnlinePurchaseHolder", flags)!;
+        var reply = new PurchaseSyncReply(true, Settings, null, [], []);
+        int Poll() => (int)rearm.Invoke(vm, [state, reply])!;
+        Assert.Equal(0, Poll()); // 尚未确认复位成功。
+
+        if (clearDuringReset) cancel.Invoke(vm, [false]);
+        cancel.Invoke(vm, [true]); // 重置流程最后再次清除旧上线状态。
+        typeof(MainViewModel).GetMethod("QueuePurchaseHolderOnlineAfterReset", flags)!.Invoke(vm, [reset]);
+        if (clearAfterReset) cancel.Invoke(vm, [false]);
+        state.Ticket = "old-takeover";
+        Assert.Equal(0, Poll());
+        state.Ticket = null;
+
+        var generation = Poll();
+        if (shouldRearm)
+        {
+            Assert.True(generation > originalGeneration);
+            Assert.Equal(generation, intent.ArmedOnlineGeneration);
+            Assert.False(state.Revoked);
+        }
+        else
+        {
+            Assert.Equal(0, generation);
+            Assert.Null(intent.ArmedOnlineGeneration);
+            Assert.True(state.Revoked);
+        }
+        Assert.Equal(0, Poll());
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData(true)]
     [InlineData(false)]

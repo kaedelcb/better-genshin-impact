@@ -11,6 +11,9 @@ namespace MultiplayerHoeingAssistant.ViewModels;
 public partial class MainViewModel
 {
     private readonly SemaphoreSlim _purchaseGate = new(1, 1);
+    private readonly object _purchaseOnlineGate = new();
+    private int _purchaseOnlineCancellationVersion;
+    private ArtifactsPurchaseLocalState? _purchaseHolderOnlineAfterReset;
     private ArtifactsPurchaseLocalState? _purchaseState;
     private Timer? _purchaseTimer;
     private string? _purchaseLastError;
@@ -345,26 +348,8 @@ public partial class MainViewModel
                 }
             }
             SavePurchaseState(state);
-            // 小号只在本房首次进入（或恢复未结清代次）自动报名；显式下线与批次结束保留在本机记录中。
-            if (CurrentPurchaseGroup != null && reply.Settings?.HolderUids.Contains(_config!.PlayerUid, StringComparer.Ordinal) == true
-                && (state.OnlineGeneration == null || !state.Revoked && state.CompletedBatchId != null
-                    && reply.View is { Ended: false, BatchId: { Length: > 0 } batchId } && state.CompletedBatchId != batchId)
-                && !_intentLifecycle.IsOnlineReady
-                && !RoomSwitchHasPendingRequest && Volatile.Read(ref _ordinaryStopInProgress) == 0)
-            {
-                reportOnline = _intentLifecycle.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
-                if (reportOnline > 0)
-                {
-                    state.LastGeneration = reportOnline;
-                    state.OnlineGeneration = reportOnline;
-                    state.CompletedBatchId = null;
-                    if (state.Lifetime.IsCancellationRequested) state.Lifetime = new CancellationTokenSource();
-                    state.Revoked = false;
-                    _intentLifecycle.NoteReportPending(reportOnline);
-                    SavePurchaseState(state);
-                    AddLog("[狗粮团购] 本机为占位小号，已自动上线待命");
-                }
-            }
+            var holderGeneration = TryAutoOnlinePurchaseHolder(state, reply);
+            if (holderGeneration > 0) reportOnline = holderGeneration;
             // 首次/切房直接上线回执尚未提交完成时不在这条回调里抢占原任务。
             if (ready is null || state.LastGeneration != ready.Value || state.Revoked)
             {
@@ -387,6 +372,58 @@ public partial class MainViewModel
             if (reportOnline > 0) ObserveOnlineTask(ReportOnlineEventTrackedAsync(reportOnline,
                 GetRoomOrchestrationOnlineOrigin(reportOnline)?.IntentId), "团购本机上线");
         }
+    }
+
+    private int TryAutoOnlinePurchaseHolder(ArtifactsPurchaseLocalState state, PurchaseSyncReply reply)
+    {
+        if (reply.Settings is not { } settings) return 0;
+        bool afterReset;
+        int version;
+        lock (_purchaseOnlineGate)
+        {
+            afterReset = ReferenceEquals(_purchaseHolderOnlineAfterReset, state);
+            if (!settings.HolderUids.Contains(_config!.PlayerUid, StringComparer.Ordinal))
+            {
+                if (afterReset) _purchaseHolderOnlineAfterReset = null;
+                return 0;
+            }
+            version = _purchaseOnlineCancellationVersion;
+        }
+
+        // 重置撤回的旧轮仍走正常结清。只有本机清理结束后才能建立新一代上线意图。
+        var resetReady = afterReset && state.Revoked && state.Round == null && state.Ticket == null && !state.SendGateClosed;
+        var nextBatch = !state.Revoked && state.CompletedBatchId != null
+            && reply.View is { Ended: false, BatchId: { Length: > 0 } batchId } && state.CompletedBatchId != batchId;
+        if ((!resetReady && state.OnlineGeneration != null && !nextBatch) || CurrentPurchaseGroup == null
+            || state.Identity != PurchaseIdentity() || _intentLifecycle.IsOnlineReady
+            || RoomSwitchHasPendingRequest || Volatile.Read(ref _ordinaryStopInProgress) != 0) return 0;
+
+        var generation = _intentLifecycle.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
+        if (generation <= 0) return 0;
+        bool accepted;
+        lock (_purchaseOnlineGate)
+        {
+            accepted = version == _purchaseOnlineCancellationVersion && state.Identity == PurchaseIdentity()
+                && _intentLifecycle.ArmedOnlineGeneration == generation && !RoomSwitchHasPendingRequest
+                && Volatile.Read(ref _ordinaryStopInProgress) == 0;
+            if (accepted)
+            {
+                if (afterReset) _purchaseHolderOnlineAfterReset = null;
+                state.OnlineGeneration = state.LastGeneration = generation;
+                state.CompletedBatchId = null;
+                if (state.Lifetime.IsCancellationRequested) state.Lifetime = new CancellationTokenSource();
+                state.Revoked = false;
+                _intentLifecycle.NoteReportPending(generation);
+            }
+        }
+        if (!accepted)
+        {
+            _intentLifecycle.RevokeArmedIntent(generation, "小号上线前收到新的停止或切房请求");
+            return 0;
+        }
+        SavePurchaseState(state);
+        AddLog(afterReset ? "[狗粮团购] 状态重置完成，正在重新登记占位小号上线" : "[狗粮团购] 本机为占位小号，已自动上线待命");
+        return generation;
     }
 
     private async Task<PurchaseSyncReply?> ExchangePurchaseAsync(SignalRClient client, ArtifactsPurchaseLocalState? state,
@@ -1059,13 +1096,34 @@ public partial class MainViewModel
         finally { _purchaseGate.Release(); }
     }
 
-    private void CancelArtifactsPurchaseIntent(bool activeOnly = false)
+    private (ArtifactsPurchaseLocalState? State, int Version) CancelArtifactsPurchaseIntent(bool fromReset = false)
     {
+        int version;
+        lock (_purchaseOnlineGate)
+        {
+            if (!fromReset)
+            {
+                _purchaseHolderOnlineAfterReset = null;
+                _purchaseOnlineCancellationVersion++;
+            }
+            version = _purchaseOnlineCancellationVersion;
+        }
         var state = GetPurchaseState(CurrentPurchaseGroup != null || _isArtifactsPurchaseRoom);
-        if (state == null || state.Identity != PurchaseIdentity()
-            || activeOnly && state.Round == null && state.Completion == null && state.Ticket == null) return;
+        if (state == null || state.Identity != PurchaseIdentity()) return (null, version);
         RevokePurchaseState(state);
         if (_signalRClient is { } client) ObserveOnlineTask(PollArtifactsPurchaseRoomAsync(client), "团购人工撤回");
+        return (state, version);
+    }
+
+    private void QueuePurchaseHolderOnlineAfterReset((ArtifactsPurchaseLocalState? State, int Version) reset)
+    {
+        lock (_purchaseOnlineGate)
+        {
+            // 重置期间收到的新停止或清除上线优先，换房后也不能沿用旧房的复位请求。
+            if (reset.Version == _purchaseOnlineCancellationVersion && reset.State is { } state
+                && ReferenceEquals(_purchaseState, state) && state.Identity == PurchaseIdentity())
+                _purchaseHolderOnlineAfterReset = state;
+        }
     }
 
     private async Task FinishRevokedPurchaseAsync(ArtifactsPurchaseLocalState state)
