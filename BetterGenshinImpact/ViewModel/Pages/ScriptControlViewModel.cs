@@ -1931,23 +1931,39 @@ public partial class ScriptControlViewModel : ViewModel
         var isArtifactsPurchase = item.Name == AutoArtifactsGroupPurchasingTask.TaskName;
         var stackPanel = new StackPanel { Margin = new Thickness(10) };
         StackPanel? extraRoutes = null;
+        StackPanel? pickupFields = null;
+        System.Windows.Controls.Grid? partyFields = null;
         if (isArtifactsPurchase)
         {
+            stackPanel.MinWidth = 352;
             stackPanel.MaxWidth = 400;
+            var hintText = I18nService.Instance.Translate("仅主号（1P）生效，小号无需设置。");
             var hint = new TextBlock
             {
-                Text = I18nService.Instance.Translate("以下设置仅在担任 1P 主号时生效。占位小号无需设置，保持默认即可。"),
-                TextWrapping = TextWrapping.Wrap,
+                Text = hintText,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = hintText,
                 FontSize = 13
             };
             hint.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
-            stackPanel.Children.Add(CreatePurchaseCard(hint, new Thickness(0, 0, 0, 8)));
+            stackPanel.Children.Add(CreatePurchaseCard(hint, new Thickness(0, 0, 0, 4)));
+
+            partyFields = new System.Windows.Controls.Grid();
+            partyFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            partyFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            partyFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            partyFields.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            partyFields.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            stackPanel.Children.Add(partyFields);
         }
 
         var controls = new Dictionary<string, FrameworkElement>();
         foreach (var setting in settingItems)
         {
             var inlineCheckbox = isArtifactsPurchase && setting.Type == "bool";
+            var inPartyRow = isArtifactsPurchase && setting.Name is "partyName" or "startAvatarName";
+            var pickupOption = isArtifactsPurchase
+                ? ArtifactsGroupPurchasingPickupSettings.Options.FirstOrDefault(option => option.Name == setting.Name) : null;
             var label = new TextBlock
             {
                 Text = setting.Label,
@@ -1955,7 +1971,7 @@ public partial class ScriptControlViewModel : ViewModel
                 FontSize = 14,
                 TextWrapping = isArtifactsPurchase ? TextWrapping.Wrap : TextWrapping.NoWrap
             };
-            if (!inlineCheckbox) stackPanel.Children.Add(label);
+            if (!inlineCheckbox && !inPartyRow && pickupOption is null) stackPanel.Children.Add(label);
 
             // 获取当前值：优先用覆盖值，否则用默认值
             object? currentValue = item.SoloTaskSettingsObject.TryGetValue(setting.Name, out var ov)
@@ -2010,21 +2026,46 @@ public partial class ScriptControlViewModel : ViewModel
                     Margin = new Thickness(0, 0, 0, 4)
                 };
 
-                // 尝试从当前值设置（使用 DefaultValue 作为 fallback）
-                double parsedValue;
-                if (currentValue is double d2)
-                    parsedValue = d2;
-                else if (currentValue is int i2)
-                    parsedValue = i2;
-                else if (currentValue is long l2)
-                    parsedValue = l2;
-                else if (double.TryParse(currentValue?.ToString(), out var parsed2))
-                    parsedValue = parsed2;
-                else
-                    parsedValue = Convert.ToDouble(setting.DefaultValue);
-                numberBox.Value = parsedValue;
+                if (pickupOption is not null)
+                {
+                    if (pickupFields is null)
+                    {
+                        pickupFields = new StackPanel { Margin = new Thickness(12, 4, 12, 12) };
+                        stackPanel.Children.Add(new System.Windows.Controls.Expander
+                        {
+                            Header = I18nService.Instance.Translate("高级拾取设置"),
+                            Content = pickupFields,
+                            Margin = new Thickness(0, 12, 0, 0)
+                        });
+                    }
 
-                stackPanel.Children.Add(numberBox);
+                    numberBox.Minimum = pickupOption.Minimum;
+                    numberBox.Maximum = pickupOption.Maximum;
+                    numberBox.SmallChange = pickupOption.Step;
+                    numberBox.Value = pickupOption.Read(currentValue);
+                    numberBox.Width = 112;
+                    numberBox.Margin = new Thickness(0);
+                    label.VerticalAlignment = VerticalAlignment.Center;
+                    label.Margin = new Thickness(0, 0, 12, 0);
+                    var row = new System.Windows.Controls.Grid { Margin = new Thickness(0, 8, 0, 0) };
+                    row.ColumnDefinitions.Add(new ColumnDefinition());
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    System.Windows.Controls.Grid.SetColumn(numberBox, 1);
+                    row.Children.Add(label);
+                    row.Children.Add(numberBox);
+                    pickupFields.Children.Add(row);
+                }
+                else
+                {
+                    numberBox.Value = currentValue switch
+                    {
+                        double d => d,
+                        int i => i,
+                        long l => l,
+                        _ => double.TryParse(currentValue?.ToString(), out var parsed) ? parsed : Convert.ToDouble(setting.DefaultValue)
+                    };
+                    stackPanel.Children.Add(numberBox);
+                }
                 controls[setting.Name] = numberBox;
             }
             else
@@ -2034,7 +2075,20 @@ public partial class ScriptControlViewModel : ViewModel
                     Text = currentValue?.ToString() ?? "",
                     Margin = new Thickness(0, 0, 0, 4)
                 };
-                stackPanel.Children.Add(textBox);
+                if (inPartyRow && partyFields is not null)
+                {
+                    var column = setting.Name == "partyName" ? 0 : 2;
+                    System.Windows.Controls.Grid.SetColumn(label, column);
+                    System.Windows.Controls.Grid.SetColumn(textBox, column);
+                    System.Windows.Controls.Grid.SetRow(textBox, 1);
+                    label.VerticalAlignment = VerticalAlignment.Bottom;
+                    partyFields.Children.Add(label);
+                    partyFields.Children.Add(textBox);
+                }
+                else
+                {
+                    stackPanel.Children.Add(textBox);
+                }
                 controls[setting.Name] = textBox;
             }
 

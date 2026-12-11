@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -13,6 +14,7 @@ internal sealed record ArtifactsGroupPurchasingSettings(string P1EndingRoute, bo
 {
     internal const string DefaultStartAvatarName = "枫原万叶";
     internal static readonly string[] P1Routes = ["枫丹高塔", "茶叶", "清籁丸", "风息花"];
+    internal ArtifactsGroupPurchasingPickupSettings Pickup { get; init; } = ArtifactsGroupPurchasingPickupSettings.Read(_ => null);
 
     internal static ArtifactsGroupPurchasingSettings Read(Dictionary<string, object?>? settings)
     {
@@ -34,7 +36,8 @@ internal sealed record ArtifactsGroupPurchasingSettings(string P1EndingRoute, bo
         return new(P1Routes.Contains(route, StringComparer.Ordinal) ? route! : P1Routes[0],
             Flag("runExtra"), Flag("runExtraSnezhnaya"),
             (Get("partyName") as string)?.Trim() ?? string.Empty,
-            (Get("startAvatarName") as string)?.Trim() ?? DefaultStartAvatarName);
+            (Get("startAvatarName") as string)?.Trim() ?? DefaultStartAvatarName)
+        { Pickup = ArtifactsGroupPurchasingPickupSettings.Read(Get) };
     }
 
     internal static List<SoloTaskSettingItem> Definitions() =>
@@ -43,8 +46,36 @@ internal sealed record ArtifactsGroupPurchasingSettings(string P1EndingRoute, bo
         new() { Name = "startAvatarName", Label = I18nService.Instance.Translate("联机起始角色名称"), Type = "text", DefaultValue = DefaultStartAvatarName },
         new() { Name = "p1EndingRoute", Label = I18nService.Instance.Translate("1P 主号先跑的路线"), Type = "select", DefaultValue = P1Routes[0], Options = [.. P1Routes] },
         new() { Name = "runExtra", Label = I18nService.Instance.Translate("回单人后加跑普通额外路线"), Type = "bool", DefaultValue = false },
-        new() { Name = "runExtraSnezhnaya", Label = I18nService.Instance.Translate("回单人后加跑至冬罐罐路线"), Type = "bool", DefaultValue = false }
+        new() { Name = "runExtraSnezhnaya", Label = I18nService.Instance.Translate("回单人后加跑至冬罐罐路线"), Type = "bool", DefaultValue = false },
+        .. ArtifactsGroupPurchasingPickupSettings.Options.Select(option => new SoloTaskSettingItem
+        {
+            Name = option.Name, Label = I18nService.Instance.Translate(option.Label), Type = "number", DefaultValue = option.DefaultValue
+        })
     ];
+}
+
+internal sealed record ArtifactsGroupPurchasingPickupSettings(double MatchThreshold, int ScanDelayMs, int InteractionDelayMs)
+{
+    internal sealed record NumberOption(string Name, string Label, double DefaultValue, double Minimum, double Maximum, double Step, int Decimals)
+    {
+        internal double Read(object? value)
+        {
+            const NumberStyles style = NumberStyles.Float;
+            var text = Convert.ToString(value is JValue j ? j.Value : value, CultureInfo.InvariantCulture);
+            return (double.TryParse(text, style, CultureInfo.InvariantCulture, out var number)
+                    || double.TryParse(text, style, CultureInfo.CurrentCulture, out number)) && double.IsFinite(number)
+                ? Math.Round(Math.Clamp(number, Minimum, Maximum), Decimals, MidpointRounding.AwayFromZero)
+                : DefaultValue;
+        }
+    }
+
+    private static readonly NumberOption Match = new("pickupMatchThreshold", "拾取匹配阈值", 0.90, 0.5, 1.0, 0.01, 2);
+    private static readonly NumberOption Scan = new("pickupScanDelayMs", "空扫等待（毫秒）", 50, 16, 1_000, 10, 0);
+    private static readonly NumberOption Interaction = new("pickupInteractionDelayMs", "按 F 后等待（毫秒）", 100, 60, 2_000, 10, 0);
+    internal static IReadOnlyList<NumberOption> Options { get; } = [Match, Scan, Interaction];
+
+    internal static ArtifactsGroupPurchasingPickupSettings Read(Func<string, object?> get) =>
+        new(Match.Read(get(Match.Name)), (int)Scan.Read(get(Scan.Name)), (int)Interaction.Read(get(Interaction.Name)));
 }
 
 internal sealed record ArtifactsGroupPurchasingPoint(double X, double Y)

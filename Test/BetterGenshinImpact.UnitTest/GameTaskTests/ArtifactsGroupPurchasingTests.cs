@@ -33,8 +33,11 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.All(definitions.Where(item => item.Type == "bool"), item => Assert.Equal(false, item.DefaultValue));
         Assert.Equal(string.Empty, Assert.Single(definitions, item => item.Name == "partyName").DefaultValue);
         Assert.Equal("枫原万叶", Assert.Single(definitions, item => item.Name == "startAvatarName").DefaultValue);
-        Assert.Equal(5, definitions.Count);
-        Assert.Equal(new ArtifactsGroupPurchasingSettings("枫丹高塔", false, false), ArtifactsGroupPurchasingSettings.Read(null));
+        Assert.Equal(8, definitions.Count);
+        Assert.Equal(new[] { 0.90, 50.0, 100.0 }, definitions.Where(item => item.Type == "number").Select(item => Assert.IsType<double>(item.DefaultValue)));
+        var defaults = ArtifactsGroupPurchasingSettings.Read(null);
+        Assert.Equal(new ArtifactsGroupPurchasingSettings("枫丹高塔", false, false), defaults);
+        Assert.Equal(new ArtifactsGroupPurchasingPickupSettings(0.90, 50, 100), defaults.Pickup);
     }
 
     [Fact]
@@ -48,6 +51,17 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         {
             ["p1EndingRoute"] = "茶叶", ["runExtra"] = true, ["startAvatarName"] = " "
         }));
+    }
+
+    [Theory]
+    [InlineData("{\"pickupMatchThreshold\":0.94,\"pickupScanDelayMs\":72,\"pickupInteractionDelayMs\":145}", 0.94, 72, 145)]
+    [InlineData("{\"pickupMatchThreshold\":\"1.4\",\"pickupScanDelayMs\":0,\"pickupInteractionDelayMs\":3000}", 1.0, 16, 2000)]
+    [InlineData("{\"pickupMatchThreshold\":\"NaN\",\"pickupScanDelayMs\":null,\"pickupInteractionDelayMs\":\"invalid\"}", 0.90, 50, 100)]
+    public void SerializedPickupSettings_UseOverridesAndKeepSafeFallbacks(string json, double threshold, int scanDelay, int interactionDelay)
+    {
+        var stored = JsonSerializer.Deserialize<Dictionary<string, object?>>(json);
+        Assert.Equal(new ArtifactsGroupPurchasingPickupSettings(threshold, scanDelay, interactionDelay),
+            ArtifactsGroupPurchasingSettings.Read(stored).Pickup);
     }
 
     [Fact]

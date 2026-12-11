@@ -40,7 +40,7 @@ public sealed class AutoArtifactsGroupPurchasingTask(PathingPartyConfig? partyCo
             await ExpectedUidGate.VerifyOrThrowAsync(context.LocalUid, ct);
             Logger.LogInformation("[狗粮团购] 开始当前轮 {Round} 的{Role}任务，外部资源 {Path}",
                 context.RoundId, context.IsHost ? "主号" : "占位", resources.AssetsDirectory);
-            using var game = new ArtifactsGroupPurchasingGame(context, resources, partyConfig);
+            using var game = new ArtifactsGroupPurchasingGame(context, resources, partyConfig, _settings.Pickup);
             result = await new ArtifactsGroupPurchasingRunner(context, scope.Channel, resources, _settings, game, Logger).RunAsync(ct);
             ct.ThrowIfCancellationRequested();
         }

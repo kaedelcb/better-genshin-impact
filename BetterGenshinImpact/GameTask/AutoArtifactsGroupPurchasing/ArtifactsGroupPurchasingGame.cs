@@ -57,15 +57,17 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
     private readonly NavigationInstance _navigation = new();
     private readonly Dictionary<int, RecognitionObject> _seatTemplates = new();
     private readonly TemplatePickupService? _pickup;
+    private readonly ArtifactsGroupPurchasingPickupSettings _pickupSettings;
     private readonly RecognitionObject? _pickupIcon;
     private readonly RecognitionObject? _scrollIcon;
     private readonly bool _pickupReady;
 
     public ArtifactsGroupPurchasingGame(ArtifactsGroupPurchasingContext context, ArtifactsGroupPurchasingRoutes routes,
-        PathingPartyConfig? partyConfig)
+        PathingPartyConfig? partyConfig, ArtifactsGroupPurchasingPickupSettings pickupSettings)
     {
         _context = context;
         _partyConfig = partyConfig;
+        _pickupSettings = pickupSettings;
         var recognitionPath = _recognitionPath = Path.Combine(routes.AssetsDirectory, "RecognitionObject");
         // 原 JS 的 0P~4P 小地图旁本机席位图标；没有匹配时是未知，不用连接顺序猜测。
         var scale = TaskContext.Instance().SystemInfo.AssetScale; // CaptureToRectArea 已将更高分辨率缩为 1080P
@@ -95,6 +97,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
                     _pickupIcon = LoadTemplate(iconPath, 1102, 335, 34, 400, .95);
                     _scrollIcon = LoadTemplate(Path.Combine(routes.AssetsDirectory, "拾取滚轮.png"), 1017, 496, 512, 85, .8);
                     _pickup.LoadTemplates(routes.AssetsDirectory, "狗粮和怪物材料");
+                    foreach (var item in _pickup.TargetItems) item.Ro.Threshold = _pickupSettings.MatchThreshold;
                     _pickupReady = _pickupIcon is not null && _scrollIcon is not null
                         && new[] { "调查", "冒险家", "幸运儿", "游医" }.All(name => _pickup.TargetItems.Any(item => item.ItemName == name));
                 }
@@ -455,7 +458,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
                         InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_F);
                         previousItem = item;
                         previousY = center;
-                        await Task.Delay(100, ct); // 给游戏及截图响应时间
+                        await Task.Delay(_pickupSettings.InteractionDelayMs, ct); // 给游戏及截图响应时间
                         continue;
                     }
                     previousItem = null;
@@ -467,7 +470,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
                     InputHub.Foreground.Mouse.VerticalScroll(down ? -1 : 1);
                 }
                 loggedError = false;
-                await Task.Delay(50, ct);
+                await Task.Delay(_pickupSettings.ScanDelayMs, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) when (!ct.IsCancellationRequested)
