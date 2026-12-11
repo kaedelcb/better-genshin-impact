@@ -225,6 +225,7 @@ internal static class LocalBrowserHeaderLayout
             var selectedRow = (ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(current);
             if (count.Text != "已选 2 个房间" || !confirm.IsEnabled || FindChild<System.Windows.Shapes.Path>(selectedRow)?.Visibility != Visibility.Visible)
                 throw new InvalidOperationException("房间勾选状态、计数及复制按钮应同步");
+            CaptureRoomPanel(dialog, "room-profile-book.png", 1);
             Click("ConfirmRoomBookSelectionButton");
             if (requests.Count != 1 || requests[0] is not { } selected || !selected.SequenceEqual(new[] { current.Id, third.Id }) || !list.IsVisible)
                 throw new InvalidOperationException("多选须仅传递勾选档案，导出失败后保留选择");
@@ -331,6 +332,10 @@ internal static class LocalBrowserHeaderLayout
     private static void AssertRoomEditorTabs(Window owner)
     {
         var uids = Enumerable.Range(1, 7).Select(i => $"11111111{i}").ToList();
+        uids[6] = "1234567890123456";
+        string[] reported = ["AriaWind、晨光小队", "远山来信与港口灯塔", "长昵称也应该在最窄的窗口完整显示", "MoonlightWithoutSpaces_2026_混排名", "小云", "", "云间车站"];
+        var roster = uids.Zip(reported).Where(pair => pair.Second.Length > 0)
+            .Select(pair => new OwnedAssistantRoomMember(pair.First, pair.Second)).ToArray();
         var purchase = new AssistantRoomProfile { Id = "purchase", Name = "周末团购", RoomCode = "BUY001",
             ServerUrl = "https://rooms.example.test", RoomType = "purchase", TeamUids = uids, Password = "fixture",
             ArtifactsPurchaseSettings = new(uids.Skip(4).ToList(), 60, 120, 45, 90) };
@@ -340,7 +345,9 @@ internal static class LocalBrowserHeaderLayout
         var dialog = new AssistantRoomProfilesWindow([normal, purchase], purchase.Id, () => normal.Id, purchase.ServerUrl, uids[0],
             (selected, edit, create) => { draft = edit; return Task.FromResult((selected!, (string?)null)); },
             _ => throw new InvalidOperationException("验证不应移除档案"), null, null,
-            readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false, [], RoomType: code == "BUY001" ? "purchase" : "hoeing")))
+            readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false, code == "BUY001" ? roster : [],
+                GameNicknames: code == "BUY001" ? new Dictionary<string, string> { [uids[0]] = "晨光队友", [uids[1]] = "远山来信", [uids[6]] = "云间车站" } : null,
+                RoomType: code == "BUY001" ? "purchase" : "hoeing")))
         { Owner = owner, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
         try
         {
@@ -355,7 +362,67 @@ internal static class LocalBrowserHeaderLayout
             if (tabs.SelectedItem != connection || !note.IsVisible || !share.IsVisible || !online.IsVisible)
                 throw new InvalidOperationException("当前团购房应显示四个分区并从档案与连接打开");
             note.Text = "未保存备注";
+            tabs.SelectedItem = members;
+            var rows = Get<ItemsControl>("NicknameRows");
+            var headings = Get<Grid>("NicknameColumnHeadings");
+            var scroll = (ScrollViewer)members.Content;
+            var narrowReportWidth = 0.0;
+            foreach (var (width, height) in new[] { (570d, 490d), (700d, 654d), (920d, 700d) })
+            {
+                dialog.Width = width;
+                dialog.Height = height;
+                dialog.UpdateLayout();
+                scroll.ScrollToTop();
+                dialog.UpdateLayout();
+                if (width == 570)
+                {
+                    var headingTop = headings.TransformToAncestor(scroll).Transform(new Point()).Y;
+                    scroll.ScrollToVerticalOffset(headingTop + scroll.VerticalOffset);
+                    dialog.UpdateLayout();
+                }
+                for (var i = 0; i < reported.Length; i++)
+                {
+                    var presenter = (ContentPresenter)rows.ItemContainerGenerator.ContainerFromIndex(i);
+                    var grid = (Grid)VisualTreeHelper.GetChild(presenter, 0);
+                    var uid = grid.Children.OfType<TextBlock>().Single(block => Grid.GetColumn(block) == 0);
+                    var report = grid.Children.OfType<TextBlock>().Single(block => Grid.GetColumn(block) == 1);
+                    var editor = grid.Children.OfType<TextBox>().Single();
+                    if (uid.Text != uids[i] || report.Text != reported[i] || editor.IsReadOnly || !editor.IsEnabled
+                        || report.FontWeight != FontWeights.Normal || editor.FontWeight != FontWeights.Normal
+                        || editor.ActualWidth < 100 || editor.ActualWidth > 174 || report.ActualWidth < editor.ActualWidth
+                        || headings.ColumnDefinitions.Zip(grid.ColumnDefinitions).Any(pair => Math.Abs(pair.First.ActualWidth - pair.Second.ActualWidth) > 1))
+                        throw new InvalidOperationException($"{width} DIP：昵称表第 {i + 1} 行的字段、编辑宽度或列对齐异常");
+                    foreach (var cell in new[] { uid, report })
+                    {
+                        var probe = new TextBlock { Text = cell.Text, FontFamily = cell.FontFamily, FontSize = cell.FontSize,
+                            FontWeight = cell.FontWeight, TextWrapping = TextWrapping.Wrap };
+                        TextOptions.SetTextFormattingMode(probe, TextOptions.GetTextFormattingMode(cell));
+                        probe.Measure(new Size(cell.ActualWidth, double.PositiveInfinity));
+                        if (cell.TextTrimming != TextTrimming.None || cell.TextWrapping != TextWrapping.Wrap
+                            || cell.ActualHeight + 1 < probe.DesiredSize.Height)
+                            throw new InvalidOperationException($"{width} DIP：昵称表第 {i + 1} 行不能完整显示文本");
+                    }
+                    if (i == 2 && width == 570)
+                    {
+                        narrowReportWidth = report.ActualWidth;
+                        if (report.ActualHeight < report.FontSize * 2) throw new InvalidOperationException("窄窗口长上报名称须换行");
+                    }
+                    if (i == 2 && width == 920 && report.ActualWidth <= narrowReportWidth + 80)
+                        throw new InvalidOperationException("窗口变宽应优先增加上报名称可用宽度");
+                }
+                CaptureRoomPanel(dialog, $"room-profile-nicknames-{width:0}.png", 1);
+            }
+            dialog.Width = 700;
+            dialog.Height = 654;
+            tabs.SelectedItem = online;
+            dialog.UpdateLayout();
+            var summary = Get<TextBlock>("HoeingSummary");
+            if (summary.FontWeight != FontWeights.Normal || summary.Foreground is not SolidColorBrush summaryBrush
+                || summaryBrush.Color != Color.FromRgb(244, 242, 250))
+                throw new InvalidOperationException("选中页签的金色及半粗字重不应传给正文");
+            CaptureRoomPanel(dialog, "room-profile-online.png", 1);
             tabs.SelectedItem = share;
+            CaptureRoomPanel(dialog, "room-profile-purchase.png", 1);
             dialog.Width = dialog.MinWidth;
             dialog.Height = dialog.MinHeight;
             dialog.UpdateLayout();
@@ -392,7 +459,7 @@ internal static class LocalBrowserHeaderLayout
             Click("SaveProfileButton");
             if (tabs.SelectedItem != connection || !status.Text.Contains("服务器地址"))
                 throw new InvalidOperationException("从成员分区保存时，连接参数错误应回到档案与连接");
-            Console.WriteLine("PASS: four room profile tabs preserve cross-tab edits and validation, with protected state and reachable save at minimum size.");
+            Console.WriteLine("PASS: four room profile tabs preserve cross-tab edits and validation; 570/700/920 DIP nickname tables keep mixed-language names and full UIDs readable without truncation.");
         }
         finally { dialog.Close(); }
     }

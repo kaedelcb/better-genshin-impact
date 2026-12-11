@@ -342,7 +342,7 @@ public partial class AssistantRoomProfilesWindow : Window
                 if (row.Nickname == row.LoadedNickname)
                     row.Nickname = prefill && configured.Length == 0 ? suggested : configured;
                 row.LoadedNickname = configured;
-                row.ReportedName = suggested.Length > 0 ? "上报：" + suggested : "";
+                row.ReportedName = suggested;
             }
             _loadedNicknameTarget = target;
             NicknameRows.ItemsSource = null;
