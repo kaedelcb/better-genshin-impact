@@ -5,6 +5,12 @@ public sealed partial class GatewayDispatcher
 {
     partial void RegisterExp()
     {
+        _commands[GatewayProtocol.Names.PickupReport] = (env, ctx) => Task.FromResult<object?>(new
+        {
+            decision = _ops.ReportPickup(ctx, GetInt(env, "round", -1), GetString(env, "point"),
+                GetString(env, "previous"), GetBool(env, "empty"))
+        });
+
         // payload.kind 区分 5 个旧语义（见 GatewayProtocol.Names.ExpReportFightResult 注释）：
         // capReached/capCleared/armed/twoNoExp/twoNoExpCleared，行为与旧方法一一对应
         _commands[GatewayProtocol.Names.ExpReportFightResult] = async (env, ctx) =>

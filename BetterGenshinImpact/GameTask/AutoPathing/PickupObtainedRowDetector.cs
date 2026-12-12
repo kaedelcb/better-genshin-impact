@@ -189,6 +189,7 @@ internal sealed class PickupObtainedRowTracker
     private PickupVisualRow[] _visibleRows = [];
     private PickupVisualRow[]? _pendingRows;
     private int _pendingFrames;
+    internal bool HasPendingRows => _pendingRows != null;
     private int _emptyFrames;
     private int _ambiguousFrames;
     private bool _baselineReady;

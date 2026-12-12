@@ -70,6 +70,9 @@ public class CombatScriptHandler : IActionHandler
         return reached;
     }
 
+    internal static Task<bool> RunObservedAsync(CancellationToken ct, WaypointForTrack waypoint, PathingPartyConfig config)
+        => RunCoreAsync(ct, waypoint, null, null, partyConfig: config);
+
     private static async Task<bool> RunCoreAsync(CancellationToken ct, WaypointForTrack? waypointForTrack,
         PickupWaypointProgress? pickup, string? pointLabel, bool keepObservingAfterAction = false, PathingPartyConfig? partyConfig = null)
     {
@@ -95,8 +98,7 @@ public class CombatScriptHandler : IActionHandler
             combatScenes.BeforeTask(ct, fightConfig?.ChascaBulletThreshold, fightConfig?.ChascaSequenceSlotCount);
             if (pickup == null)
             {
-                await CombatScriptExecutor.ExecuteAsync(combatScript, ct, Logger, combatScenes);
-                return false;
+                return await CombatScriptExecutor.TryExecuteAsync(combatScript, ct, Logger, combatScenes);
             }
 
             return await RunPickupCommandsAsync(ct, pickup, waypointForTrack, pointLabel, keepObservingAfterAction, Logger,

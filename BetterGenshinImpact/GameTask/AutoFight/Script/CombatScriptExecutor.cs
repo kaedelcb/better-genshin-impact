@@ -21,11 +21,15 @@ public static class CombatScriptExecutor
     /// 可选。传了则使用现成的 CombatScenes（由调用方管理生命周期）；
     /// 不传则在内部通过截图自动创建并管理生命周期。
     /// </param>
-    public static async Task ExecuteAsync(
+    public static Task ExecuteAsync(
         CombatScript combatScript,
         CancellationToken ct,
         ILogger logger,
         CombatScenes? combatScenes = null)
+        => TryExecuteAsync(combatScript, ct, logger, combatScenes);
+
+    internal static async Task<bool> TryExecuteAsync(CombatScript combatScript, CancellationToken ct,
+        ILogger logger, CombatScenes? combatScenes)
     {
         var ownsScenes = false;
         try
@@ -39,7 +43,7 @@ public static class CombatScriptExecutor
                 if (!combatScenes.CheckTeamInitialized())
                 {
                     logger.LogError("队伍识别未初始化成功！");
-                    return;
+                    return false;
                 }
             }
 
@@ -51,7 +55,7 @@ public static class CombatScriptExecutor
 
             if (!HasRequiredAvatar(combatScript, combatScenes, logger))
             {
-                return;
+                return false;
             }
 
             try
@@ -64,6 +68,7 @@ public static class CombatScriptExecutor
                     ct.ThrowIfCancellationRequested();
                     command.Execute(combatScenes, lastCommand);
                 }
+                return true;
             }
             catch (Exception e)
             {
@@ -71,6 +76,7 @@ public static class CombatScriptExecutor
                 {
                     throw;
                 }
+                return false;
             }
         }
         finally

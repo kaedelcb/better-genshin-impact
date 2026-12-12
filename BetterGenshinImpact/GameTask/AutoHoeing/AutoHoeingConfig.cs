@@ -423,6 +423,8 @@ public partial class AutoHoeingConfig : ObservableObject
     [ObservableProperty]
     private bool _enableExpCapStop = false;
 
+    [ObservableProperty] private bool _enablePickupStop;
+
     /// <summary>
     /// 经验上限检测模式（房主设置，同步成员）。默认 false。multiplayer-hoeing-exp-cap-stop。
     /// - false（默认）：只检测精英经验（57/58/60 数字模板），小怪经验不计入 → 精英上限即判达上限。

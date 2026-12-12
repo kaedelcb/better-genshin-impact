@@ -866,6 +866,9 @@ public partial class PathExecutor
                     Point2f teleportOrigin = default; // 仅本次尝试中实际完成的联机传送可用于原地转向。
                     WaypointForTrack? pickupJumpFrom = null;
                     using var pickupWindow = new PickupWaypointApproachWindow();
+                    using var pickupStop = MultiplayerCoordinator?.EffectiveConfig.EnablePickupStop == true
+                        && task.Info.Type == PathingTaskType.Collect.Code && CooperativeContext?.IsReplay != true
+                        && string.IsNullOrEmpty(RerunSyncIdSuffix) ? new PickupStopWindow(MultiplayerCoordinator) : null;
                     for (var waypointIndex = 0; waypointIndex < waypoints.Count; waypointIndex++)
                     {
                         var moveBeforeMainAvatarConfirmation = pickupWindow.EnterPoint(waypointIndex)
@@ -995,6 +998,10 @@ public partial class PathExecutor
 
                         //计算下一个节点到当前节点的距离
                         nextWaypoint = waypointIndex + 1 < waypoints.Count ? waypoints[waypointIndex + 1] : null;
+                        pickupStop?.Approach(waypointIndex, waypoint, nextWaypoint, CurrentJsonRouteIndex,
+                            pickupSegmentOffset, pickupRouteName, PartyConfig.EnablePickupTargetCount, ct);
+                        if (pickupStop?.Observing == true)
+                            observePickupPosition += position => pickupStop.ObserveApproach(waypoint, position);
                         if (nextWaypoint != null)
                         {
                            nextDdistance = Navigation.GetDistance(waypoint, new Point2f((float)nextWaypoint.X, (float)nextWaypoint.Y));
@@ -1390,9 +1397,10 @@ public partial class PathExecutor
 
                             if (IsTargetPoint(waypoint))
                             {
-                                await MoveCloseToCore(observePickupPosition, waypoint,
+                                var arrivedAtTarget = await MoveCloseToCore(observePickupPosition, waypoint,
                                     fastSyncId: __nextPendingSyncId, fastSyncWaypoint: __nextPendingSyncWaypoint,
                                     arrivalPickup: PartyConfig.EnablePickupTargetCount ? pickupWindow.GetForArrival(waypointIndex) : null);
+                                pickupStop?.Arrive(waypointIndex, arrivedAtTarget);
                             }
 
                             await CheckMultiplayerBoundaryAsync();
@@ -1438,7 +1446,7 @@ public partial class PathExecutor
                             async Task RunAfterWaypointAction()
                             {
                                 pickupResumeIndex = await AfterMoveToTarget(waypoint, nextWaypoint,
-                                    nodePickup, nodePlannedResume, pickupPointLabel, nodeDepartureResume.HasValue);
+                                    nodePickup, nodePlannedResume, pickupPointLabel, nodeDepartureResume.HasValue, pickupStop);
                                 if (!pickupResumeIndex.HasValue && nodeDepartureResume is { } departure)
                                     pickupWindow.BeginDeparture(waypointIndex, departure);
                             }
@@ -1896,6 +1904,9 @@ public partial class PathExecutor
                                 Logger.LogInformation("【拾取达标】{Point} 已请求停止节点动作，完成按键收尾后继续路线", pickupPointLabel);
                             }
                         }
+
+                        if (pickupStop != null && await pickupStop.FinishAsync(waypointIndex, ct))
+                            return; // 只结束该世界，仍由 finally 释放操作，不取消整场任务。
 
                         // === 基于经验判断停止锄地：战斗节点正常走完，消费经验检测结果（multiplayer-hoeing-exp-cap-stop）===
                         // 仅当本节点创建过检测器（战斗节点 + IsExpCapStopEnabled）才进入。走到此处说明未因
@@ -4666,7 +4677,7 @@ public partial class PathExecutor
 
     private async Task<int?> AfterMoveToTarget(WaypointForTrack waypoint, Waypoint? nextWaypoint,
         PickupWaypointProgress? pickup = null, int? plannedPickupResume = null, string? pickupPointLabel = null,
-        bool keepObservingAfterAction = false)
+        bool keepObservingAfterAction = false, PickupStopWindow? pickupStop = null)
     {
         int? pickupResumeIndex = null;
         if (waypoint.Action == ActionEnum.NahidaCollect.Code
@@ -4697,7 +4708,11 @@ public partial class PathExecutor
                 try
                 {
                     (InputHub.CurrentOperationToken ?? ct).ThrowIfCancellationRequested();
-                    await handler.RunAsync(InputHub.CurrentOperationToken ?? ct, waypoint, PartyConfig);
+                    if (pickupStop?.Observing == true && handler is CombatScriptHandler)
+                        pickupStop.ActionFinished(await CombatScriptHandler.RunObservedAsync(
+                            InputHub.CurrentOperationToken ?? ct, waypoint, PartyConfig));
+                    else
+                        await handler.RunAsync(InputHub.CurrentOperationToken ?? ct, waypoint, PartyConfig);
                     (InputHub.CurrentOperationToken ?? ct).ThrowIfCancellationRequested();
                 }
                 catch (OperationCanceledException error) when (pickup != null

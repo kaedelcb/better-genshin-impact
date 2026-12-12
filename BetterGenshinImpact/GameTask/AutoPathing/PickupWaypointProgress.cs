@@ -25,6 +25,34 @@ internal sealed class PickupWaypointProgress : IDisposable
     private long _lastFrameTime;
     private long _lastDetectionLogTime;
     private bool _baselineLogged;
+    private bool _baselineReady;
+    private bool _monitoringEmpty;
+    private bool _uncertain;
+    private long _lastValidSample;
+
+    // 观察用的达标令牌只用于结束额外等待，不传给移动或动作。
+    internal void BeginEmptyCheck()
+    {
+        lock (Gate)
+        {
+            if (_monitoringEmpty) return;
+            _monitoringEmpty = true;
+            _uncertain = !ActivateCounting() || !_baselineReady || !HasRecentSample() || _tracker.HasPendingRows;
+        }
+    }
+
+    private bool HasRecentSample() => _lastValidSample != 0
+        && Stopwatch.GetElapsedTime(_lastValidSample).TotalMilliseconds <= 350;
+
+    internal bool? AcquisitionResult()
+    {
+        lock (Gate)
+        {
+            if (_count > 0) return true;
+            if (!_monitoringEmpty || _uncertain || !HasRecentSample() || _tracker.HasPendingRows) return null;
+            return false;
+        }
+    }
     private bool _departing;
     private long _departurePositionAt;
     private long _firstDeparturePositionAt;
@@ -245,6 +273,11 @@ internal sealed class PickupWaypointProgress : IDisposable
                 return;
 
             update = _tracker.Observe(observation);
+            _baselineReady = update.BaselineReady;
+            if (observation.IsAvailable && !observation.InterruptsContinuity)
+                _lastValidSample = frameTime == 0 ? Stopwatch.GetTimestamp() : frameTime;
+            else if (_monitoringEmpty)
+                _uncertain = true;
             establishedBaseline = update.BaselineReady && !_baselineLogged;
             _baselineLogged |= establishedBaseline;
             if (_counting && update.AddedRows > 0)

@@ -10,6 +10,22 @@ namespace BgiCoordinatorServer.Services;
 /// </summary>
 public sealed partial class RoomOperations
 {
+    internal string ReportPickup(GatewayHandlerContext ctx, int round, string point, string previous, bool empty)
+    {
+        var (room, _) = _roomManager.GetRoomByConnectionId(ctx.ConnectionId);
+        if (room == null) return "continue";
+        lock (room)
+        {
+            if (room.HostConfig?.EnablePickupStop != true || room.CurrentWorldRound != round
+                || !room.IsStarted || !room.HasActiveRouteExecution || !room.HasExecutorConnection(ctx.ConnectionId)
+                || room.Players.Count != room.ExpectedPlayerCount || room.BlocksRecoverySensitiveAdvance)
+                return "continue";
+            var uid = room.RouteExecutors.First(p => p.ConnectionId == ctx.ConnectionId).PlayerUid;
+            var executors = room.RouteExecutors.Select(p => p.PlayerUid).ToArray();
+            return room.PickupRound.Report(executors, uid, point, previous, empty, Environment.TickCount64);
+        }
+    }
+
     /// <summary>上报本机达经验上限，全员达上限时广播 AllReachedExpCap。multiplayer-hoeing-exp-cap-stop</summary>
     public async Task ReportExpCapReachedAsync(GatewayHandlerContext ctx)
     {

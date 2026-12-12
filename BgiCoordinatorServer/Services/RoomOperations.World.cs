@@ -140,6 +140,7 @@ public sealed partial class RoomOperations
 
             // multiplayer-hoeing-exp-cap-stop: 多世界轮换清空经验上限集合与广播标志
             room.ExpCapReachedSet.Clear();
+            room.PickupRound = new();
             room.ExpCapBroadcasted = false;
             // 团队 arming 门控每轮复位（multiplayer-hoeing-exp-cap-stop R7.6）
             room.ExpCapArmed = false;

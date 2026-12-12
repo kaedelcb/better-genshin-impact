@@ -103,6 +103,7 @@ public static class GatewayProtocol
 
         /// <summary>payload.kind 区分 5 个旧语义：capReached/capCleared/armed/twoNoExp/twoNoExpCleared。</summary>
         public const string ExpReportFightResult = "exp.reportFightResult";
+        public const string PickupReport = "pickup.report";
 
         public const string KazuhaDeclareCapability = "kazuha.declareCapability";
         public const string KazuhaNotifyCollectStarted = "kazuha.notifyCollectStarted";

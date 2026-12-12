@@ -84,6 +84,7 @@ public partial class MultiplayerHoeingSettingsViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ExpCapDetectAllExpEnabled))]
     private bool _enableExpCapStop;
+    [ObservableProperty] private bool _enablePickupStop;
     // 检测模式：false=只检测精英经验，true=检测所有经验。依附主开关。
     [ObservableProperty] private bool _expCapDetectAllExp;
 
@@ -276,6 +277,7 @@ public partial class MultiplayerHoeingSettingsViewModel : ObservableObject
 
         // 基于经验判断停止锄地（multiplayer-hoeing-exp-cap-stop）
         _enableExpCapStop = GetBool("enableExpCapStop", g.EnableExpCapStop);
+        _enablePickupStop = GetBool("enablePickupStop", g.EnablePickupStop);
         _expCapDetectAllExp = GetBool("expCapDetectAllExp", g.ExpCapDetectAllExp);
 
         // 联机锄地守护自动重开（hoeing-multiplayer-guard-auto-restart）
@@ -388,6 +390,7 @@ public partial class MultiplayerHoeingSettingsViewModel : ObservableObject
 
         // 基于经验判断停止锄地（multiplayer-hoeing-exp-cap-stop）
         settings["enableExpCapStop"] = EnableExpCapStop;
+        settings["enablePickupStop"] = EnablePickupStop;
         settings["expCapDetectAllExp"] = ExpCapDetectAllExp;
 
         // 联机锄地守护自动重开（hoeing-multiplayer-guard-auto-restart）：阈值 TryParse 失败不写键，回退默认+ClampThreshold

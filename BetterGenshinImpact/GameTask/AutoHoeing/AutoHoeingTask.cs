@@ -622,6 +622,7 @@ public partial class AutoHoeingTask : ISoloTask
 
             // === 基于经验判断停止锄地重置（multiplayer-hoeing-exp-cap-stop）===
             _config.EnableExpCapStop = false;
+            _config.EnablePickupStop = false;
             _config.ExpCapDetectAllExp = false;
 
             // === 守护模式重置（hoeing-multiplayer-guard-auto-restart）默认开启===
@@ -1285,6 +1286,7 @@ public partial class AutoHoeingTask : ISoloTask
                     LagSegmentThreshold = _config.LagSegmentThreshold,
                     // === 基于经验判断停止锄地上传（multiplayer-hoeing-exp-cap-stop）===
                     EnableExpCapStop = _config.EnableExpCapStop,
+                    EnablePickupStop = _config.EnablePickupStop,
                     ExpCapDetectAllExp = _config.ExpCapDetectAllExp,
                     // === 守护模式上传（hoeing-multiplayer-guard-auto-restart）===
                     HoeingGuardMode = _config.HoeingGuardMode,
@@ -2958,6 +2960,7 @@ public partial class AutoHoeingTask : ISoloTask
                     // === 集体卡死监测同步（multiplayer-mutual-wait-collective-skip §8.8）===
                     _config.EnableMutualWaitCollectiveSkip = hostConfig.EnableMutualWaitCollectiveSkip;
                     _config.EnableRouteAnchor = hostConfig.EnableRouteAnchor;
+                    _config.EnablePickupStop = hostConfig.EnablePickupStop;
                     _config.MutualWaitMinWaitersRatio = hostConfig.MutualWaitMinWaitersRatio;
                     _config.MutualWaitStableSeconds = hostConfig.MutualWaitStableSeconds;
                     _config.MaxConsecutiveCollectiveSkips = hostConfig.MaxConsecutiveCollectiveSkips;
@@ -4379,6 +4382,31 @@ public partial class AutoHoeingTask : ISoloTask
                         resolvePositionRendezvousSyncId: executionIndex == currentRouteIndex && routeIndex == currentRouteIndex
                             && routeIndex + 1 < groupRoutes.Count
                             ? () => GetPositionRendezvousSyncId(groupRoutes[routeIndex + 1]) : null);
+                    if (_multiplayerCoordinator?.PickupRoundEnded == true)
+                    {
+                        EnsureCooperativeExecutionAllowed();
+                        // 剩余路线不记 CD、也不进入轮末重跑。外层多世界循环照常同步换房。
+                        skippedCount += groupRoutes.Count - routeIndex;
+                        _logger.LogInformation("{Prefix}采集提前结束，已完成 {Done} 条，跳过 {Skip} 条（含当前路线）",
+                            roundPrefix, completedCount, skippedCount);
+                        if (cooperative != null)
+                        {
+                            cooperative.FlowReachedEnd = true;
+                            if (cooperative.Session != null)
+                                await cooperative.Session.AbortAsync("全员连续空采，结束本轮重跑");
+                        }
+                        if (_hostWorldRoom)
+                            _hostWorldExecutorReachedEnd = true; // 仍需提交 finish 并等待全员终态。
+                        else if (roundContext == null || roundContext.Round1Based == roundContext.TotalRounds)
+                        {
+                            // 最后一轮没有外层换房同步，房主须等所有成员收到决定后再关房。
+                            var barrier = new SyncBarrier(_multiplayerCoordinator.Client, 30);
+                            if (!await barrier.WaitAsync($"pickup_end_{_multiplayerCoordinator.PositionRendezvousRound}", _ct))
+                                throw new MultiplayerSessionFailedException("采集提前结束未确认全员收尾");
+                            if (!_multiWorldRoundLoopEngaged) _completedNormally = true;
+                        }
+                        return;
+                    }
                     if (cooperative != null)
                     {
                         EnsureCooperativeExecutionAllowed();
@@ -5689,6 +5717,7 @@ public partial class AutoHoeingTask : ISoloTask
                 Get("sharedFightEndQuorumRatio", _config.SharedFightEndQuorumRatio));
             // === 基于经验判断停止锄地（multiplayer-hoeing-exp-cap-stop）：配置组场景必须经此 override 才能传到运行时 EffectiveConfig ===
             _config.EnableExpCapStop = Get("enableExpCapStop", _config.EnableExpCapStop);
+            _config.EnablePickupStop = Get("enablePickupStop", _config.EnablePickupStop);
             _config.ExpCapDetectAllExp = Get("expCapDetectAllExp", _config.ExpCapDetectAllExp);
             // === 守护模式（hoeing-multiplayer-guard-auto-restart）：配置组场景必须经此 override 才能传到运行时 EffectiveConfig ===
             _config.HoeingGuardMode = Get("hoeingGuardMode", _config.HoeingGuardMode);
@@ -5738,6 +5767,7 @@ public partial class AutoHoeingTask : ISoloTask
             _config.SharedFightEndQuorumRatio = 0.5;
             // === 基于经验判断停止锄地（单机重置为默认值，multiplayer-hoeing-exp-cap-stop）===
             _config.EnableExpCapStop = false;
+            _config.EnablePickupStop = false;
             _config.ExpCapDetectAllExp = false;
 
             // 单机模式：重置固定调试线路字段，避免联机全局配置残留影响

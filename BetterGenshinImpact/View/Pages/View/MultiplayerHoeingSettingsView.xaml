@@ -332,6 +332,13 @@
                                                   Text="关：只看精英经验，精英达上限即判定(小怪经验不干扰)。开：精英+小怪任一掉经验都算有经验。"
                                                   TextWrapping="Wrap" />
                                 </StackPanel>
+                                <ui:ToggleSwitch Margin="0,8,0,4"
+                                                 Content="{i18n:T 基于采集拾取判断停止锄地}"
+                                                 IsChecked="{Binding EnablePickupStop, Mode=TwoWay}" />
+                                <ui:TextBlock Margin="12,0,0,0"
+                                              Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                              Text="{i18n:T 全员连续2个万叶采集点无新增获得时，提前结束当前世界并继续下一世界。任意成员获得物品（含摩拉）即重新计数。}"
+                                              TextWrapping="Wrap" />
                             </StackPanel>
                         </ui:CardExpander>
 

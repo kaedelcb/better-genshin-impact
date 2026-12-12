@@ -186,6 +186,7 @@ public class Room
 
     /// <summary>当前世界轮次（多轮世界支持）</summary>
     public int CurrentWorldRound { get; set; } = 0;
+    internal Services.PickupRoundState PickupRound { get; set; } = new();
 
     /// <summary>
     /// 多世界权威轮换序列：UID 列表，第 i 项 = 第 i 轮房主 UID。

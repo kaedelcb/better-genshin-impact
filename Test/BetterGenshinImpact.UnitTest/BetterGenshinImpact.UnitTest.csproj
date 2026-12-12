@@ -49,6 +49,8 @@
          改用 ProjectReference 会引入 Web SDK/ASP.NET 框架引用，代价与风险都更高。 -->
     <Compile Include="..\..\BgiCoordinatorServer\Services\CoordinatedBatchState.cs"
              Link="ServiceTests\Instance\ServerContract\CoordinatedBatchState.cs" />
+    <Compile Include="..\..\BgiCoordinatorServer\Services\PickupRoundState.cs"
+             Link="GameTaskTests\AutoHoeingTests\ServerContract\PickupRoundState.cs" />
     <Compile Include="..\..\BgiCoordinatorServer\Services\RerunExecutionState.cs"
              Link="GameTaskTests\AutoHoeingTests\ServerContract\RerunExecutionState.cs" />
   </ItemGroup>

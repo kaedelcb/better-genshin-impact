@@ -140,6 +140,7 @@ public static class GatewayProtocol
         /// 兼容期：payload.kind 区分 5 个旧语义（capReached/capCleared/armed/twoNoExp/twoNoExpCleared），行为与旧方法一致。
         /// </summary>
         public const string ExpReportFightResult = "exp.reportFightResult";
+        public const string PickupReport = "pickup.report";
 
         public const string KazuhaDeclareCapability = "kazuha.declareCapability";
         public const string KazuhaSetPlayer = "kazuha.setPlayer";

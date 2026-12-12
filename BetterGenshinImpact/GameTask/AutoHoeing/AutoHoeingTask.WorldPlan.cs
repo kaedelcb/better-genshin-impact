@@ -54,6 +54,7 @@ public partial class AutoHoeingTask
         _config.LagSegmentThreshold = hostConfig.LagSegmentThreshold;
         // === 基于经验判断停止锄地同步（multiplayer-hoeing-exp-cap-stop，成员回填房主下发值）===
         _config.EnableExpCapStop = hostConfig.EnableExpCapStop;
+        _config.EnablePickupStop = hostConfig.EnablePickupStop;
         _config.ExpCapDetectAllExp = hostConfig.ExpCapDetectAllExp;
         // === 守护模式同步（hoeing-multiplayer-guard-auto-restart，成员回填房主下发值）===
         _config.HoeingGuardMode = hostConfig.HoeingGuardMode;
