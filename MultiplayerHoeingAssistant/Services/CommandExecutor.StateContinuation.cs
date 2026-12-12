@@ -68,6 +68,32 @@ public partial class CommandExecutor
 
     internal Action<string, BgiEpoch>? CoordinatedTakeoverAllocated { get; set; }
 
+    internal bool EnsureCoordinatedStartTicket(OnlineHoeingBatch batch, BgiExternalClient ext, BgiEpoch epoch)
+    {
+        var ticket = batch.TakeoverTicket;
+        if (string.IsNullOrEmpty(ticket) || TakeoverTicketSnapshot != ticket) return false;
+        if (ext.TakeoverTicket == ticket) return true;
+
+        // 助手可能先接回原批次，后建立 BGI 通道。只补通道缺失的副本，不重新取得接管权。
+        if (!batch.RestoredFromRecovery || !batch.StateContinuationEnabled || batch.StateContinuationStopVersion is null)
+            return false;
+        lock (_resetStateGate)
+        {
+            if (IsManualResetActive || _takeoverTicket != ticket || batch.TakeoverTicket != ticket
+                || !batch.TakenOver || batch.PolicyTicketReleased || batch.LocalExecutionReleased
+                || !batch.IsAlive || batch.IsCancellationRequested || batch.ExplicitStopRequested
+                || batch.RecoveryStopSignal is not { IsStopped: false }
+                || !CoordinatedBatchLoop.SameEpoch(batch.ExecutionEpoch, epoch)
+                || !CoordinatedBatchLoop.SameEpoch(_takeoverEpoch, epoch)
+                || !ReferenceEquals(_externalClientProvider?.Invoke(), ext) || ext.State != BgiExternalLinkState.Ready
+                || !CoordinatedBatchLoop.SameEpoch(ext.ServerEpoch, epoch) || ext.TakeoverTicket is not null)
+                return false;
+
+            ext.TakeoverTicket = ticket;
+            return true;
+        }
+    }
+
     internal void RestoreCoordinatedTakeover(OnlineHoeingBatch batch)
     {
         if (!batch.PolicyTicketReleased && batch.TakeoverTicket is { } ticket && batch.ExecutionEpoch is { } epoch)

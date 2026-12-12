@@ -60,9 +60,8 @@ public partial class MainViewModel
                 if (!ext.HasCapability("hoeing.batchOutcome.v1") || !ext.HasCapability("hoeing.coordinatedStart.v1")
                     || !ext.HasCapability("hoeing.finishEvidence.v1"))
                     throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "BGI 缺少统一联机启动/结果能力，启动未发送");
-                if (string.IsNullOrEmpty(batch.TakeoverTicket) || owner == null
-                    || !ReferenceEquals(owner, _commandExecutor) || owner.TakeoverTicketSnapshot != batch.TakeoverTicket
-                    || ext.TakeoverTicket != batch.TakeoverTicket)
+                if (owner == null || !ReferenceEquals(owner, _commandExecutor)
+                    || !owner.EnsureCoordinatedStartTicket(batch, ext, epoch))
                     throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "本批接管票据已变化，启动未发送");
                 if (batch.StateContinuationEnabled && batch.StateContinuationStopVersion is null)
                     throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "本批原停止围栏尚未绑定，未发送");

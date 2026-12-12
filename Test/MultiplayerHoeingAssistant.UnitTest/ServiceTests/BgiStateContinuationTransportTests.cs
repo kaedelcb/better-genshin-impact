@@ -734,6 +734,66 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
         Assert.Null(stopped.RecoveryStopSignal);
     }
 
+    [Theory]
+    [InlineData("late-link")]
+    [InlineData("stop-signal")]
+    [InlineData("stopped")]
+    [InlineData("released")]
+    [InlineData("different-process")]
+    [InlineData("other-ticket")]
+    [InlineData("other-owner")]
+    public async Task RestoredBatchOnlyRepairsMissingLinkTicketForOriginalOwner(string scenario)
+    {
+        var original = new OnlineHoeingBatch(new("late-link", 43, 0, 0, 1, "running", "")
+        {
+            Protocol = "hoeing.start.v2", PriorityRecovery = true, StateContinuation = true,
+            ParticipantUids = ["self"], Bindings = new Dictionary<string, IReadOnlyList<CoordinatedHoeingBinding>>
+                { ["self"] = [new("罐子", "group"), new("传奇", "group"), new("收尾", "group")] }
+        }, "self", new())
+        {
+            ExecutionEpoch = scenario == "different-process"
+                ? new BgiEpoch { ProcessId = Epoch.ProcessId, StartTicksUtc = Epoch.StartTicksUtc - 1 } : Epoch,
+            StateContinuationStopVersion = 7, Prepared = true, TakenOver = true, TakeoverTicket = "original"
+        };
+        original.EnsureRecoveryStopSignal();
+        var batch = OnlineHoeingBatch.Restore(original.CaptureRecovery());
+        try
+        {
+            BgiExternalClient? link = null;
+            var executor = new CommandExecutor(null!, "unused", () => link);
+            executor.RestoreCoordinatedTakeover(batch); // The assistant recovers before the BGI handshake completes.
+            Assert.Equal("original", executor.TakeoverTicketSnapshot);
+            if (scenario == "other-owner") executor.SeedTakeoverStateForTest("successor", Epoch);
+            link = _client;
+            if (scenario == "other-ticket") link.TakeoverTicket = "successor";
+            if (scenario == "stop-signal") original.RecoveryStopSignal!.Stop();
+            if (scenario == "stopped") batch.Cancel();
+            if (scenario == "released") batch.PolicyTicketReleased = true;
+
+            var allowed = executor.EnsureCoordinatedStartTicket(batch, link, batch.ExecutionEpoch!);
+            if (scenario != "late-link")
+            {
+                Assert.False(allowed);
+                Assert.Equal(scenario == "other-ticket" ? "successor" : null, link.TakeoverTicket);
+                Assert.Equal(scenario == "other-owner" ? "successor" : "original", executor.TakeoverTicketSnapshot);
+                return;
+            }
+            Assert.True(allowed);
+            _pipe.BodyForTest = (op, _) => op switch
+            {
+                WorkflowStopAuthority.Operation => (true, null, null, Fence(7)),
+                "ext.task.start" => (true, null, null, new { status = "queued", taskHandle = Guid.NewGuid().ToString("N") }),
+                _ => null
+            };
+            Assert.True((await Start("second", "传奇", batch.BatchId, ["self"], batch.StateContinuationStopVersion)).Success);
+            var frame = Assert.Single(Starts());
+            Assert.Equal("original", frame.GetProperty("takeoverTicket").GetString());
+            Assert.Equal("second", frame.GetProperty("idempotencyKey").GetString());
+            Assert.Equal(7, frame.GetProperty("expectedStopVersion").GetInt64());
+        }
+        finally { batch.MarkSettled(); original.MarkSettled(); }
+    }
+
     [Fact]
     public async Task RestoredReleasedCompletionObservesLiveJob_ThenRetriesWithoutOldTicket()
     {
