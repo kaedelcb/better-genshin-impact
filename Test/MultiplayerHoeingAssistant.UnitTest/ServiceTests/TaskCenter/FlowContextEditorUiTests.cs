@@ -83,6 +83,35 @@ public sealed class FlowContextEditorUiTests
     });
 
     [Fact]
+    public Task ManagedHolders_EditMultipleTargetsAndWaitMode() => OnSta(async () =>
+    {
+        var editor = Create(new() { Name = "小号管理" });
+        try
+        {
+            editor.Show(); await Layout(editor);
+            Click(Button(editor, "＋ 添加步骤")); await Layout(editor);
+            Click(Button(editor, "＋ 小号管理")); await Layout(editor);
+            var settings = Assert.Single(editor.Result.Steps).ManagedHolders!;
+            Assert.Empty(settings.Uids!); Assert.Equal(0, settings.WaitSeconds);
+            ComboBox Choice(string label) => Descendants<ComboBox>(editor.ParameterPanelForTest)
+                .Single(c => AutomationProperties.GetName(c) == label);
+            TextBox Field(string label) => Descendants<TextBox>(editor.ParameterPanelForTest)
+                .Single(c => AutomationProperties.GetName(c).StartsWith(label, StringComparison.Ordinal));
+            Field("房间档案名").Text = " 123456 ";
+            Choice("小号操作").SelectedItem = "取消下线";
+            Choice("目标小号").SelectedItem = "指定 UID"; await Layout(editor);
+            Assert.NotEmpty(TaskFlowNodeCatalog.Validate(editor.Result));
+            Field("小号 UID").Text = "123456789， 234567890";
+            Choice("何时继续").SelectedItem = "限时等待"; await Layout(editor);
+            Field("最多等待").Text = "30";
+            Assert.Equal("123456", settings.Room); Assert.Equal("cancelStop", settings.Operation);
+            Assert.Equal(new[] { "123456789", "234567890" }, settings.Uids);
+            Assert.Equal(30, settings.WaitSeconds); Assert.Empty(TaskFlowNodeCatalog.Validate(editor.Result));
+        }
+        finally { editor.Close(); }
+    });
+
+    [Fact]
     public Task MovementAndDropDownUseTheSameDarkTemplateIncludingDisabledAndPopupStates() => OnSta(async () =>
     {
         var log = StartupStepKinds.Create(StartupStepKinds.LogTrigger);

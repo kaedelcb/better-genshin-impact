@@ -234,6 +234,9 @@ public sealed class CompositionPlanRow : UserControl
     private static string StepTraceText(NodeRunState? state) => state switch
     {
         NodeRunState.Running => "　· 执行中",
+        NodeRunState.Accepted => "　· 已受理",
+        NodeRunState.WaitEnded => "　· 限时等待结束",
+        NodeRunState.WaitCancelled => "　· 已停止等待，原指令结果未确认",
         NodeRunState.Success => "　· ✓ 本轮已完成",
         NodeRunState.CondTrue => "　· 本轮 → 是",
         NodeRunState.CondFalse => "　· 本轮 → 否",

@@ -14,6 +14,7 @@ public sealed class TaskFlowOnlineParkException : Exception
 }
 
 internal sealed class TaskFlowRoomSwitchFailedException(string message) : Exception(message);
+internal sealed class TaskFlowHolderFailedException(string message) : Exception(message);
 
 /// <summary>执行端共用的任务流程宿主。UI只消费快照；订阅、回调和撤销都属于运行实例。</summary>
 public sealed class TaskFlowRuntime
@@ -39,6 +40,8 @@ public sealed class TaskFlowRuntime
     public IWorkflowObservationSource? ObservationSource { get; set; }
     public Func<StartupStep, CancellationToken, Task<bool>>? ConfirmAsync { get; set; }
     public Func<StartupStep, CancellationToken, Task>? StartProgramAsync { get; set; }
+    /// <summary>Success 表示已满足所选继续条件。受理及限时等待结束时，Message 保留实际进度。</summary>
+    public Func<string, string, string[], int, CancellationToken, Task<(bool Success, string Message)>>? RequestManagedHoldersAsync { get; set; }
     public Func<string, Func<CancellationToken, Task>, CancellationToken, Task<FlowRoomSwitchResult>>? SwitchRoomAsync { get; set; }
     public Func<string, bool>? IsRoomIdentityCurrent { get; set; }
     internal Func<bool>? IsRoomSwitchRecoveryClear { get; set; }
@@ -374,7 +377,8 @@ public sealed class TaskFlowRuntime
                 if (recorded.ValueKind != JsonValueKind.String)
                     throw new WorkflowObservationUnknownException("流程动作上次结果未确认，不能重放");
                 state = recorded.GetString();
-                if (state is "done" or "yes" or "no")
+                if (state is "done" or "yes" or "no"
+                    || step.Kind == StartupStepKinds.ManageHolders && state is "accepted" or "waitEnded")
                 {
                     if (step.Id == exitId) answer = state == "yes";
                     continue;
@@ -430,6 +434,11 @@ public sealed class TaskFlowRuntime
                 run.ExtensionData[key] = JsonSerializer.SerializeToElement(passed ? "conditionYes" : "conditionNo"); save();
                 await ExecuteChainAsync(run, node, passed ? step.TrueSteps : step.FalseSteps, null, round, save, ct, verifyRoomSource).ConfigureAwait(false);
             }
+            else if (step.Kind == StartupStepKinds.ManageHolders)
+            {
+                await ExecuteManagedHoldersAsync(run, step.ManagedHolders!, key, save, ct).ConfigureAwait(false);
+                continue;
+            }
             else if (step.Kind == StartupStepKinds.SwitchAssistantRoom)
             {
                 await ExecuteRoomSwitchAsync(run, step, key, save, ct, verifyRoomSource).ConfigureAwait(false);
@@ -458,6 +467,70 @@ public sealed class TaskFlowRuntime
             run.ExtensionData[key] = JsonSerializer.SerializeToElement("done"); save();
         }
         return answer;
+    }
+
+    private async Task ExecuteManagedHoldersAsync(WorkflowRunRecord run, WorkflowHolderSettings settings,
+        string key, Action save, CancellationToken ct)
+    {
+        var request = RequestManagedHoldersAsync ?? throw new TaskFlowHolderFailedException("小号管理入口未就绪");
+        var room = settings.Room.Trim();
+        var gate = _effectGate;
+        Task<(bool Success, string Message)> pending;
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (IsOnlineClosed) throw new TaskFlowOnlineParkException();
+            if (room.Length == 0 && !VerifyRoomDependency(run))
+                throw new WorkflowObservationUnknownException("原控制房已变化，未派发小号管理请求");
+            run.ExtensionData![key] = JsonSerializer.SerializeToElement("executing");
+            save(); // 原请求未确认时沿用通用检查点，恢复不能重复派发。
+            ct.ThrowIfCancellationRequested();
+            pending = TaskCenterDriveAuthority.StartPortCall(() =>
+                request(room, settings.Operation, settings.Uids!, settings.WaitSeconds, ct));
+        }
+        finally { gate.Release(); } // 不在联机接管需要的门内等待远端结果。
+
+        (bool Success, string Message) result;
+        try
+        {
+            result = await pending.WaitAsync(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            run.ExtensionData![key] = JsonSerializer.SerializeToElement("waitCancelled");
+            run.ExtensionData[key + ":holderMessage"] = JsonSerializer.SerializeToElement("小号管理已停止等待，原指令结果未确认");
+            save();
+            throw;
+        }
+        TaskCenterDriveAuthority.VerifyCurrent();
+        var state = !result.Success ? "failed"
+            : settings.WaitSeconds == 0 || settings.Operation is "cancelStart" or "cancelStop" ? "accepted"
+            : settings.WaitSeconds == -1 ? "done" : "waitEnded";
+        var note = state switch
+        {
+            "accepted" => "小号管理请求已受理，未等待完成",
+            "waitEnded" => "小号管理限时等待结束",
+            "done" => "小号管理已完成",
+            _ => "小号管理未成功"
+        };
+        if (!string.IsNullOrWhiteSpace(result.Message)) note += " · " + WorkflowRunner.Sanitize(result.Message);
+        run.ExtensionData![key] = JsonSerializer.SerializeToElement(state);
+        run.ExtensionData[key + ":holderMessage"] = JsonSerializer.SerializeToElement(note);
+        save();
+        if (!result.Success) throw new TaskFlowHolderFailedException(note);
+        if (IsOnlineClosed) throw new TaskFlowOnlineParkException();
+    }
+
+    internal static string? HolderProgress(WorkflowRunRecord run, WorkflowNode node, int round)
+    {
+        if (node.Flow is null || run.ExtensionData is null) return null;
+        var messages = StartupStepNumbering.OrdinarySteps(node.Flow.Steps)
+            .Where(s => s.Kind == StartupStepKinds.ManageHolders)
+            .Select(s => run.ExtensionData.GetValueOrDefault($"taskFlowStep:{node.NodeId}:{round}:{s.Id}:holderMessage"))
+            .Where(value => value.ValueKind == JsonValueKind.String).Select(value => value.GetString());
+        var summary = string.Join("；", messages);
+        return summary.Length == 0 ? null : summary;
     }
 
     private async Task ExecuteRoomSwitchAsync(WorkflowRunRecord run, StartupStep step, string key,

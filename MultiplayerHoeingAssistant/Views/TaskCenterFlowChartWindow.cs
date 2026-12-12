@@ -558,6 +558,9 @@ public sealed class TaskCenterFlowChartWindow : Window
     private static string Badge(NodeRunState state, string prefix) => state switch
     {
         NodeRunState.Running => prefix + "执行中…",
+        NodeRunState.Accepted => prefix + "已受理",
+        NodeRunState.WaitEnded => prefix + "等待结束",
+        NodeRunState.WaitCancelled => prefix + "已停止等待",
         NodeRunState.Success => prefix + "✓ 完成",
         NodeRunState.Failed => prefix + "✗ 未完成",
         NodeRunState.Skipped => prefix + "已跳过",

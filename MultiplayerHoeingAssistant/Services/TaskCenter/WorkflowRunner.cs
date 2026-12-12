@@ -293,6 +293,8 @@ public sealed class LocalWaitRegistrationOutcome
 /// </summary>
 public sealed partial class WorkflowRunner
 {
+    // 只对已创建并且通过预检的新运行发一次开始通知。恢复原运行不重新触发小号动作。
+    internal Action<string, string, string, string>? HolderTaskObserved { get; set; }
     private readonly WorkflowStore _workflows;
     private readonly RunStore _runs;
     private readonly IWorkflowExecutionBoundary _boundary;
@@ -455,6 +457,8 @@ public sealed partial class WorkflowRunner
             throw new InvalidOperationException("运行登记冲突：" + run.RunId);
         try
         {
+            try { HolderTaskObserved?.Invoke("workflow", snapshot.Document.Name, run.RunId, "start"); }
+            catch (Exception) { /* 独立观察者异常不能中断原工作流。 */ }
             return await DriveAsync(run, plan, control).ConfigureAwait(false);
         }
         finally
@@ -520,6 +524,8 @@ public sealed partial class WorkflowRunner
             throw new InvalidOperationException("运行登记冲突：" + runId);
         try
         {
+            try { HolderTaskObserved?.Invoke("workflow", snapshot.Document.Name, run.RunId, "start"); }
+            catch (Exception) { /* 独立观察者异常不能中断原工作流。 */ }
             return await DriveAsync(run, plan, control).ConfigureAwait(false);
         }
         finally
@@ -983,7 +989,10 @@ public sealed partial class WorkflowRunner
                             ? new WorkflowNode { NodeId = node.NodeId, Kind = "control.flow", Flow = node.Lanes!.Decision }
                             : node;
                         var result = await ExecuteTaskFlowRowAsync(runtime, run, executable, occurrence, control, ct).ConfigureAwait(false);
-                        await CommitTaskFlowOutcomeAsync(run, plan, occurrence, result, ct).ConfigureAwait(false);
+                        var progress = TaskFlowRuntime.HolderProgress(run, executable, occurrence.LoopIteration);
+                        if (result == "skippedUser" && TaskFlowNodeCatalog.HasManagedHolders(executable.Flow))
+                            progress = progress is null ? "已跳过当前流程行" : "已跳过当前流程行 · " + progress;
+                        await CommitTaskFlowOutcomeAsync(run, plan, occurrence, result, ct, progress).ConfigureAwait(false);
                     }
                     catch (TaskFlowOnlineParkException)
                     {
@@ -991,6 +1000,21 @@ public sealed partial class WorkflowRunner
                         ParkTaskFlowForOnline(run); return run;
                     }
                     catch (OperationCanceledException) { throw; }
+                    catch (TaskFlowHolderFailedException ex)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var reason = Sanitize(ex.Message);
+                        run.Note = AppendNote(run.Note, reason);
+                        if (node.Flow?.ExitStepId is { Length: > 0 } || WorkflowComposition.HasInlineDecision(node))
+                        {
+                            // 判断前的动作失败，没有可供车道选择的分支结果。
+                            run.State = WorkflowRunState.Failed;
+                            _runs.Update(run);
+                            return run;
+                        }
+                        CommitOutcome(run, plan, occurrence, "failed", reason);
+                        if (!WorkflowFailurePolicy.Resolve(plan.Document, node, _opt.ContinueOnNodeFailure).ContinueAfterFailure) break;
+                    }
                     catch (TaskFlowRoomSwitchFailedException ex)
                     {
                         await CommitTaskFlowOutcomeAsync(run, plan, occurrence, "failed", ct, Sanitize(ex.Message)).ConfigureAwait(false);
@@ -1409,7 +1433,7 @@ public sealed partial class WorkflowRunner
     {
         string ToOutcome(bool? branch) => branch is { } chosen ? chosen ? "branchYes" : "branchNo" : "succeeded";
         void Save() => SaveTaskFlowProgress(run);
-        if (!TaskFlowNodeCatalog.HasRoomSwitch(node.Flow))
+        if (!TaskFlowNodeCatalog.HasRoomSwitch(node.Flow) && !TaskFlowNodeCatalog.HasManagedHolders(node.Flow))
             return ToOutcome(await runtime.ExecuteAsync(run, node, occurrence.LoopIteration, Save, ct).ConfigureAwait(false));
 
         using var leaf = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1471,7 +1495,7 @@ public sealed partial class WorkflowRunner
     }
 
     private async Task CommitTaskFlowOutcomeAsync(WorkflowRunRecord run, WorkflowPlan plan,
-        WorkflowNodeOccurrence occurrence, string result, CancellationToken ct, string? failureReason = null)
+        WorkflowNodeOccurrence occurrence, string result, CancellationToken ct, string? detail = null)
     {
         while (true)
         {
@@ -1490,9 +1514,9 @@ public sealed partial class WorkflowRunner
                 if (result == "failed")
                 {
                     latest.State = WorkflowRunState.Failed;
-                    latest.Note = AppendNote(latest.Note, "切换助手房间失败，已停止后继：" + failureReason);
+                    latest.Note = AppendNote(latest.Note, "切换助手房间失败，已停止后继：" + detail);
                 }
-                CommitOutcome(latest, plan, occurrence, result, failureReason
+                CommitOutcome(latest, plan, occurrence, result, detail
                     ?? (result == "skippedUser" ? "已取消流程行的切房等待并跳过" : "流程节点与选路结果已确认"));
                 RunStore.RebaseOnto(run, latest); return;
             }

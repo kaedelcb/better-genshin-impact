@@ -15,6 +15,15 @@ public sealed class WorkflowFlowDefinition
     [JsonExtensionData] public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
 
+/// <summary>房间留空使用当前控制房。只有显式空数组表示全部小号，缺失目标不得扩大范围。</summary>
+public sealed class WorkflowHolderSettings
+{
+    [JsonPropertyName("room")] public string Room { get; set; } = "";
+    [JsonPropertyName("operation")] public string Operation { get; set; } = "";
+    [JsonPropertyName("uids")] public string[]? Uids { get; set; }
+    [JsonPropertyName("waitSeconds")] public int WaitSeconds { get; set; }
+}
+
 public sealed class WorkflowLanesDefinition
 {
     [JsonPropertyName("name")] public string Name { get; set; } = "车道";

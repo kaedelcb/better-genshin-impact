@@ -271,8 +271,27 @@ public sealed class TaskFlowEditorWindow : Window
     private static string RegisterText(IReadOnlyList<int?>? values, string operation)
         => values is null ? "尚未设置"
             : string.Join("，", values.Select((v, i) => v is null ? null : $"R{i + 1}{operation}{v}").Where(x => x is not null));
+    private static readonly (string Key, string Name)[] HolderOperations =
+        [("start", "启动"), ("stop", "下线"), ("cancelStart", "取消启动"), ("cancelStop", "取消下线")];
+
+    private static string DescribeHolders(WorkflowHolderSettings? settings)
+    {
+        if (TaskFlowNodeCatalog.HolderSettingsError(settings) is { } error) return error;
+        var operation = HolderOperations.First(o => o.Key == settings!.Operation).Name;
+        var room = string.IsNullOrWhiteSpace(settings!.Room) ? "当前控制房" : settings.Room;
+        var target = settings.Uids!.Length == 0 ? "全部小号" : "小号 " + string.Join("、", settings.Uids);
+        var wait = settings.WaitSeconds switch
+        {
+            0 => "受理后继续",
+            -1 => "等待完成",
+            var seconds => $"最多等 {seconds} 秒"
+        };
+        return $"{room} · {operation}{target} · {wait}";
+    }
+
     public static string DescribeStep(StartupStep s) => s.Kind switch
     {
+        StartupStepKinds.ManageHolders => DescribeHolders(s.ManagedHolders),
         StartupStepKinds.Wait => $"等待 {s.WaitSeconds} 秒，再做下一步",
         StartupStepKinds.SwitchAssistantRoom => string.IsNullOrWhiteSpace(s.RoomProfileId) ? "请选择目标房间" : "等待已选房间就绪",
         StartupStepKinds.SetRegister => RegisterText(s.RegisterWrite?.Values, "设为") is { Length: > 0 } v ? v + "；其他位保持" : "尚未选择要设置的寄存器",
@@ -433,7 +452,7 @@ public sealed class TaskFlowEditorWindow : Window
         _catalog.Children.Clear();
         var background = _addTarget?.Background == true;
         var permitted = new HashSet<string>(StringComparer.Ordinal) {
-            StartupStepKinds.Wait, StartupStepKinds.SetRegister, StartupStepKinds.StartProgram,
+            StartupStepKinds.Wait, StartupStepKinds.SetRegister, StartupStepKinds.StartProgram, StartupStepKinds.ManageHolders,
             StartupStepKinds.TimeRange, StartupStepKinds.Weekday, StartupStepKinds.BgiRunning,
             StartupStepKinds.GameRunning, StartupStepKinds.ProcessRunning, StartupStepKinds.BgiTaskRunning,
             StartupStepKinds.BgiTaskName, StartupStepKinds.ManualConfirm, StartupStepKinds.JudgeRegister,
@@ -587,6 +606,7 @@ public sealed class TaskFlowEditorWindow : Window
             case StartupStepKinds.SetRegister: Register(s, false); break;
             case StartupStepKinds.JudgeRegister: Register(s, true); break;
             case StartupStepKinds.Wait: Number("等待秒数", s.WaitSeconds, 0, 86400, v => s.WaitSeconds = v); break;
+            case StartupStepKinds.ManageHolders: HolderParameters(s); break;
             case StartupStepKinds.SwitchAssistantRoom:
                 RoomSwitchParameters(s);
                 break;
@@ -627,6 +647,39 @@ public sealed class TaskFlowEditorWindow : Window
                 break;
         }
     }
+    private void HolderParameters(StartupStep step)
+    {
+        var settings = step.ManagedHolders ??= new();
+        Text("房间档案名或房号（留空使用当前控制房）", settings.Room, v => settings.Room = v.Trim());
+        Choose("小号操作", ["请选择操作", .. HolderOperations.Select(o => o.Name)],
+            Array.FindIndex(HolderOperations, o => o.Key == settings.Operation) + 1,
+            i => settings.Operation = i == 0 ? "" : HolderOperations[i - 1].Key);
+        Choose("目标小号", ["全部小号", "指定 UID"], settings.Uids is { Length: 0 } ? 0 : 1, i =>
+        {
+            settings.Uids = i == 0 ? [] : [""];
+            Select(_selected);
+        });
+        if (settings.Uids is not { Length: 0 })
+            Text("小号 UID（多个用逗号分隔）", string.Join("，", settings.Uids ?? []),
+                v => settings.Uids = v.Split([',', '，', '、'], StringSplitOptions.TrimEntries));
+
+        const string secondsLabel = "最多等待（秒）";
+        Choose("何时继续", ["确认受理后继续", "等待完成", "限时等待"], settings.WaitSeconds switch { 0 => 0, -1 => 1, _ => 2 }, i =>
+        {
+            var key = step.Id + ":" + secondsLabel;
+            _numberTexts.Remove(key);
+            _numberErrors.Remove(key);
+            settings.WaitSeconds = i switch { 0 => 0, 1 => -1, _ => 60 };
+            Select(_selected);
+        });
+        if (settings.WaitSeconds is not (0 or -1))
+        {
+            Number(secondsLabel, settings.WaitSeconds, 1, int.MaxValue, v => settings.WaitSeconds = v);
+            _parameters.Children.Add(new TextBlock { Text = "到时仍未完成会记录进度，流程继续执行。",
+                Foreground = Brush("#C9BED5"), TextWrapping = TextWrapping.Wrap });
+        }
+    }
+
     private void RoomSwitchParameters(StartupStep step)
     {
         var choices = _roomSwitchChoicesProvider?.Invoke() ?? [];
@@ -698,6 +751,8 @@ public sealed class TaskFlowEditorWindow : Window
             {
                 if (s.Kind == StartupStepKinds.SetRegister) RegisterBank.ValidateSelection(s.RegisterWrite?.Values);
                 if (s.Kind == StartupStepKinds.JudgeRegister) RegisterBank.ValidateSelection(s.RegisterCondition?.Values);
+                if (s.Kind == StartupStepKinds.ManageHolders && TaskFlowNodeCatalog.HolderSettingsError(s.ManagedHolders) is { } holderError)
+                    throw new ArgumentException(holderError);
                 if (s.Kind == StartupStepKinds.SwitchAssistantRoom && (string.IsNullOrWhiteSpace(s.RoomProfileId)
                     || _roomSwitchChoicesProvider is not null && !_roomSwitchChoicesProvider().Any(c => c.Id == s.RoomProfileId)))
                     throw new ArgumentException("请选择本机已保存的目标房间档案。");

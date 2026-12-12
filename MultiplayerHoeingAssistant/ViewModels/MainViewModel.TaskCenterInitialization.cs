@@ -15,6 +15,7 @@ public partial class MainViewModel
 
     internal void ConfigureTaskCenterRoomSwitch(TaskCenterHost host)
     {
+        host.FlowRuntime.RequestManagedHoldersAsync ??= RequestManagedHoldersAsync;
         host.FlowRuntime.SwitchRoomAsync ??= SwitchAssistantRoomForFlowAsync;
         host.FlowRuntime.IsRoomIdentityCurrent ??= IsAssistantRoomIdentityCurrent;
         host.FlowRuntime.IsRoomSwitchRecoveryClear ??= () => !RoomSwitchHasPendingRequest && GetAssistantRoomIdentity() is not null;

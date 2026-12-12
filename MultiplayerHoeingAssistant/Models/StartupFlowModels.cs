@@ -22,6 +22,12 @@ public enum NodeRunState
     CondTrue,
     /// <summary>条件判断不成立，走「否」分支。</summary>
     CondFalse,
+    /// <summary>任务中心步骤已确认受理，未等待目标完成。</summary>
+    Accepted,
+    /// <summary>任务中心步骤结束了限时等待，实际进度见运行记录。</summary>
+    WaitEnded,
+    /// <summary>仅中断工作流等待，原小号指令的结果未确认。</summary>
+    WaitCancelled,
 }
 
 /// <summary>
@@ -203,6 +209,11 @@ public class StartupStep
     [JsonPropertyName("roomProfileId")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RoomProfileId { get; set; }
+
+    /// <summary>任务中心流程专用。其余步骤保持原序列化形状。</summary>
+    [JsonPropertyName("managedHolders")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WorkflowHolderSettings? ManagedHolders { get; set; }
 
     /// <summary>触发时间 HH:mm（timerTrigger 用；今天的该时刻已过则顺延到明天）。</summary>
     [JsonPropertyName("triggerTime")]
@@ -426,6 +437,10 @@ public static class StartupStepKinds
     public const string RunCmd = "runCmd";
     public const string Wait = "wait";
     public const string SwitchAssistantRoom = "switchAssistantRoom";
+    // 只加入 TaskFlowNodeCatalog，不出现在启动中心的动作库。
+    public const string ManageHolders = "manageHolders";
+    internal static readonly KindInfo ManageHoldersInfo = new(ManageHolders, "action", "小号管理", "▶",
+        "启动或关闭指定房间的小号，也可以取消启动或关闭请求");
     /// <summary>进入任务中心执行：流程走到此节点，携带双重身份向任务中心宿主移交（R4.9；受理成功/已受理即终止本启动链）。</summary>
     public const string EnterTaskCenter = "enterTaskCenter";
     /// <summary>结束流程：立即终止整条启动流程（含所有外层链）。</summary>
@@ -489,7 +504,7 @@ public static class StartupStepKinds
     /// <summary>该类型键是否可作为电子狗的被盯条件。</summary>
     public static bool IsWatchableKind(string kind) => WatchableKinds.Contains(kind);
 
-    public static KindInfo? Find(string kind) => All.FirstOrDefault(k => k.Key == kind);
+    public static KindInfo? Find(string kind) => kind == ManageHolders ? ManageHoldersInfo : All.FirstOrDefault(k => k.Key == kind);
 
     /// <summary>按类型键创建一个新节点（带合理默认值）。</summary>
     public static StartupStep Create(string kind)
@@ -527,6 +542,9 @@ public static class StartupStepKinds
                 break;
             case RunCmd:
                 step.Arguments = "echo hello";
+                break;
+            case ManageHolders:
+                step.ManagedHolders = new() { Operation = "start", Uids = [] };
                 break;
             case Wait:
                 step.WaitSeconds = 10;

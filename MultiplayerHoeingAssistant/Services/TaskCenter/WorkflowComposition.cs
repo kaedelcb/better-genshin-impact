@@ -271,7 +271,20 @@ public static class TaskFlowNodeCatalog
     public static bool IsTrigger(string kind) => kind is StartupStepKinds.TimerTrigger or StartupStepKinds.LogTrigger or StartupStepKinds.Watchdog;
     public static IReadOnlyList<StartupStepKinds.KindInfo> All => StartupStepKinds.All.Where(k => k.NodeType == "condition"
         || k.Key is StartupStepKinds.SetRegister or StartupStepKinds.Wait or StartupStepKinds.StartProgram or StartupStepKinds.SwitchAssistantRoom
-        || IsTrigger(k.Key)).ToArray();
+        || IsTrigger(k.Key)).Append(StartupStepKinds.ManageHoldersInfo).ToArray();
+
+    internal static string? HolderSettingsError(WorkflowHolderSettings? settings)
+    {
+        if (settings?.Operation is not ("start" or "stop" or "cancelStart" or "cancelStop"))
+            return "请选择小号管理操作。";
+        if (settings.Room is null || settings.Room.Any(char.IsControl))
+            return "请填写房间档案名或房号，使用当前控制房请留空。";
+        if (settings.Uids is not { } uids || uids.Any(uid => uid is not { Length: >= 1 and <= 16 } || !uid.All(char.IsAsciiDigit)))
+            return "请填写有效的小号 UID，每个 UID 为 1 至 16 位数字，多个用逗号分隔。";
+        if (uids.Distinct(StringComparer.Ordinal).Count() != uids.Length) return "小号 UID 不能重复。";
+        return settings.WaitSeconds < -1 ? "小号管理等待秒数只能是 -1、0 或正整数。" : null;
+    }
+
     public static IEnumerable<StartupStep> Flatten(IEnumerable<StartupStep> steps)
     {
         foreach (var s in steps)
@@ -280,6 +293,10 @@ public static class TaskFlowNodeCatalog
             foreach (var c in Flatten(s.TrueSteps.Concat(s.FalseSteps).Concat(s.FireSteps).Concat(s.BeforeAttemptSteps))) yield return c;
         }
     }
+    internal static bool HasManagedHolders(WorkflowFlowDefinition? flow)
+        => flow is not null && StartupStepNumbering.OrdinarySteps(flow.Steps)
+            .Any(s => s.Enabled && s.Kind == StartupStepKinds.ManageHolders);
+
     internal static bool HasRoomSwitch(WorkflowFlowDefinition? flow)
         => flow is not null && StartupStepNumbering.OrdinarySteps(flow.Steps)
             .Any(s => s.Enabled && s.Kind == StartupStepKinds.SwitchAssistantRoom);
@@ -297,6 +314,11 @@ public static class TaskFlowNodeCatalog
         {
             var kind = All.FirstOrDefault(k => k.Key == s.Kind);
             if (kind is null || kind.NodeType != s.NodeType) errors.Add($"任务流程不支持节点 {s.Kind} 或其类型不符");
+            if (s.Kind == StartupStepKinds.ManageHolders)
+            {
+                if (!ordinarySteps.Contains(s)) errors.Add("小号管理不能放在后台触发器的子链中。");
+                if (HolderSettingsError(s.ManagedHolders) is { } error) errors.Add(error);
+            }
             if (s.Kind == StartupStepKinds.SwitchAssistantRoom)
             {
                 if (string.IsNullOrWhiteSpace(s.RoomProfileId)) errors.Add("切换助手房间必须选择目标房间档案");

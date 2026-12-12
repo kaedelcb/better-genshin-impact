@@ -225,6 +225,84 @@ public sealed class TaskFlowCompositionTests
         Assert.Single(state.Runtime.List());
     }
 
+    [Theory]
+    [InlineData("start", 0, true, NodeRunState.Accepted)]
+    [InlineData("stop", -1, true, NodeRunState.Success)]
+    [InlineData("start", 15, true, NodeRunState.WaitEnded)]
+    [InlineData("cancelStart", 0, true, NodeRunState.Accepted)]
+    [InlineData("cancelStop", 0, false, NodeRunState.Failed)]
+    public async Task ManagedHolders_StoresRequestAndProgress_AndOnlyContinuesOnAcceptance(
+        string operation, int wait, bool success, NodeRunState expected)
+    {
+        var step = StartupStepKinds.Create(StartupStepKinds.ManageHolders);
+        string[] targets = wait == 0 ? [] : ["123456789", "234567890"];
+        step.ManagedHolders = new() { Room = "周末房", Operation = operation, Uids = targets, WaitSeconds = wait };
+        var node = new WorkflowNode { NodeId = "F", Kind = "control.flow", Flow = new() { Steps = [step] } };
+        var doc = new WorkflowDocument { Name = "小号管理", Nodes = [node, Resource("A")] };
+        var root = Path.Combine(Path.GetTempPath(), "task-flow-holders-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var flows = new WorkflowStore(Path.Combine(root, "flows")); var runs = new RunStore(Path.Combine(root, "runs"));
+            flows.Save(doc, null);
+            var calls = 0;
+            var runtime = new TaskFlowRuntime
+            {
+                RequestManagedHoldersAsync = (room, op, uids, seconds, ct) =>
+                {
+                    calls++;
+                    Assert.Equal("周末房", room); Assert.Equal(operation, op);
+                    Assert.Equal(targets, uids); Assert.Equal(wait, seconds); Assert.True(ct.CanBeCanceled);
+                    return Task.FromResult((success, wait > 0 ? "尚未确认 123456789" : "测试回执"));
+                }
+            };
+            var port = new Port(); var actions = new Actions();
+            var runner = new WorkflowRunner(flows, runs, port, actions, actions, new() { FlowRuntime = runtime });
+            var result = await runner.StartAsync(doc.WorkflowId!).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(success ? WorkflowRunState.Succeeded : WorkflowRunState.Failed, result.State);
+            Assert.Equal(success ? 1 : 0, port.Visited.Count);
+            var saved = runs.Load(result.RunId)!;
+            var outcome = saved.NodeOutcomes.Single(o => o.NodeId == "F");
+            Assert.Equal(expected, TaskCenterRunTrace.Build(doc, [saved]).Step("F", step.Id));
+            Assert.Contains(wait > 0 ? "尚未确认 ***" : "测试回执", outcome.Reason);
+            if (success) await runtime.ExecuteAsync(saved, node, outcome.LoopIteration, () => { }, default);
+            Assert.Equal(1, calls);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task ManagedHolders_RejectsInvalidTargets_AndCancelsAnIndefiniteWait()
+    {
+        var step = StartupStepKinds.Create(StartupStepKinds.ManageHolders);
+        var settings = step.ManagedHolders!;
+        var flow = new WorkflowFlowDefinition { Steps = [step] };
+        Assert.DoesNotContain(StartupStepKinds.All, k => k.Key == step.Kind);
+        foreach (var invalid in new string[]?[] { null, [""], ["invalid"], ["123456789", "123456789"] })
+        {
+            settings.Uids = invalid;
+            Assert.NotEmpty(TaskFlowNodeCatalog.Validate(flow));
+        }
+        settings.Uids = ["123456789"]; settings.WaitSeconds = -2;
+        Assert.NotEmpty(TaskFlowNodeCatalog.Validate(flow));
+        settings.WaitSeconds = -1;
+        var runtime = new TaskFlowRuntime();
+        using var stop = new CancellationTokenSource();
+        runtime.RequestManagedHoldersAsync = async (room, op, uids, wait, ct) =>
+        {
+            Assert.Empty(room); Assert.Equal("start", op); Assert.Single(uids); Assert.Equal(-1, wait);
+            Assert.Equal(stop.Token, ct);
+            await Task.Delay(Timeout.Infinite, ct);
+            return (true, "");
+        };
+        var run = new WorkflowRunRecord { RunId = "r", WorkflowId = "w" };
+        var pending = runtime.ExecuteAsync(run, new() { NodeId = "F", Kind = "control.flow", Flow = flow }, 0, () => { }, stop.Token);
+        Assert.False(pending.IsCompleted);
+        await runtime.SuspendForOnlineAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal("waitCancelled", run.ExtensionData![$"taskFlowStep:F:0:{step.Id}"].GetString());
+    }
+
     [Fact]
     public void CallbackCannotMountNestedTriggersOrStartPrograms()
     {

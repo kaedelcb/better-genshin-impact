@@ -95,6 +95,9 @@ public sealed class TaskCenterRunTrace
                     var state = pair.Value.GetString() switch
                     {
                         "done" => NodeRunState.Success,
+                        "accepted" => NodeRunState.Accepted,
+                        "waitEnded" => NodeRunState.WaitEnded,
+                        "waitCancelled" => NodeRunState.WaitCancelled,
                         "yes" or "conditionYes" => NodeRunState.CondTrue,
                         "no" or "conditionNo" => NodeRunState.CondFalse,
                         "waiting" or "executing" => active ? NodeRunState.Running : NodeRunState.Failed,

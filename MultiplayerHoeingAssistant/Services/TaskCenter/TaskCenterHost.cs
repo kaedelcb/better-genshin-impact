@@ -150,6 +150,7 @@ public sealed partial class TaskCenterHost
     }
 
     /// <summary>运行状态变更通知（终态/动作后触发；UI 以 2s 轮询为主、本事件为辅）。</summary>
+    internal Action<string, string, string, string>? HolderTaskObserved { get; set; }
     public event EventHandler? StateChanged;
 
     /// <summary>跨端批次与子回调保留开始时的宿主代，不能在物理复位后借用新代权限。</summary>
@@ -2276,6 +2277,7 @@ public sealed partial class TaskCenterHost
         using var authorityScope = entry.Authority.Enter();
         try
         {
+            runner.HolderTaskObserved = HolderTaskObserved;
             _ = ObserveDriveAsync(entry);
             try
             {
@@ -2342,6 +2344,17 @@ public sealed partial class TaskCenterHost
             var run = await entry.Task.ConfigureAwait(false);
             terminalRunId = run.RunId;
             reconcileObservedTerminal = run.IsTerminal;
+            if (run.IsTerminal)
+            {
+                try
+                {
+                    HolderTaskObserved?.Invoke("workflow", "", run.RunId, run.State switch
+                    {
+                        WorkflowRunState.Succeeded => "success", WorkflowRunState.Failed => "failed", _ => "cancel"
+                    });
+                }
+                catch (Exception ex) { TryLog("[小号管理] 工作流终态通知失败：" + ex.GetType().Name); }
+            }
             TryLog($"[任务中心] 运行 {run.RunId} 终态：{run.State}");
         }
         catch (Exception ex)
