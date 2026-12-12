@@ -178,6 +178,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
 
     private async Task<bool> GatherAsync(CancellationToken ct)
     {
+        var acceptingMembers = false;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -199,7 +200,15 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             }
             var waiting = _placeholderUids.Where(uid => NeedsJoining(Member(snapshot, uid))).ToArray();
             if (waiting.Length > 0)
+            {
                 await game.AcceptMembersAsync(waiting, ct);
+                acceptingMembers = true;
+            }
+            else if (acceptingMembers)
+            {
+                // 最后一位可能在两轮放人之间进队。先回主界面等占位，采集仍须上面的到位和 1P 复核。
+                acceptingMembers = await game.ObserveSeatAsync(ct) is null;
+            }
             await PauseAsync(ct);
         }
     }

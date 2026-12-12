@@ -914,6 +914,8 @@ public class AutoPartyTask
         return false;
     }
 
+    private long _groupPurchasingRecheckAt;
+
     /// <summary>
     /// 团购等待期间处理一次本轮成员申请，不消费锄地协调器人数、立即开锄或全员同步状态。
     /// 仍复用已有的 F2 / Y、申请者 OCR、名单唯一归属与模板兜底。
@@ -938,14 +940,16 @@ public class AutoPartyTask
             => TryConfirmBatchApplicant(name, roi, whitelist, waitingUids, players);
 
         await WaitForResourceUpdateAsync(ct);
-        // 放人轮询保留 F2；席位复核和路线入口会按需返回主界面。
         bool alreadyInCoOpScreen;
         using (var screen = CaptureToRectArea())
         {
             alreadyInCoOpScreen = IsCoOpScreen(screen);
             if (!alreadyInCoOpScreen)
             {
-                if (!Bv.IsInMainUi(screen))
+                // 满员后给小号留出加载及上报时间。若仍需入队，允许重新核对，避免漏接重新申请。
+                var inMainUi = Bv.IsInMainUi(screen);
+                if (inMainUi && Environment.TickCount64 < _groupPurchasingRecheckAt) return;
+                if (!inMainUi)
                     await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask()
                         .Start(ct, token => WaitForResourceUpdateAsync(token));
                 if (!await WaitForMainUi(ct, 10) || !await OpenCoOpScreen(ct, whitelist, CanAccept)) return;
@@ -958,6 +962,19 @@ public class AutoPartyTask
             using var popup = screen.Find(ConfirmBtnRo);
             if (!popup.IsExist())
             {
+                // 沿用锄地逐行核对时的红色按钮匹配。游戏内满员只用于关闭 F2，不代表已完成占位。
+                var buttons = screen.FindMulti(AutoFightAssets.Get(screen).KickBtnRa);
+                foreach (var button in buttons) button.Dispose();
+                ct.ThrowIfCancellationRequested();
+                if (buttons.Count + 1 >= memberNames.Count)
+                {
+                    _logger.LogInformation("[狗粮团购] F2 已满员，返回主界面等待小号占位");
+                    InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+                    await Delay(500, ct);
+                    if (await WaitForMainUi(ct, 10))
+                        _groupPurchasingRecheckAt = Environment.TickCount64 + 5000;
+                    return;
+                }
                 InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_Y);
                 await Delay(500, ct);
             }

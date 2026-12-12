@@ -157,6 +157,51 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.DoesNotContain("route:额外/前执行/001.json:True:False", timeline);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostReturnsFromF2WhenLastMemberJoins_ButWaitsForPositioningBeforeCollecting(bool cancelWhilePositioning)
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var members = Positioned();
+        var last = members[2];
+        members[2] = new("z", 0, Phase.Joining);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var channel = new Channel(new(true, members), timeline);
+        var game = new Game(routes, timeline, 1)
+        {
+            OnAccept = waiting =>
+            {
+                Assert.Equal("z", Assert.Single(waiting));
+                timeline.Add("F2");
+                members[2] = new("z", 4, Phase.Positioning);
+            },
+            OnObserveSeat = () =>
+            {
+                if (members[2].Phase != Phase.Positioning) return;
+                timeline.Add("回到主界面");
+                if (cancelWhilePositioning) timeout.Cancel();
+                else members[2] = last;
+            }
+        };
+        var runner = Runner(Context(), routes, channel, game);
+        if (cancelWhilePositioning)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.RunAsync(timeout.Token));
+            Assert.DoesNotContain("Collecting", timeline);
+            Assert.DoesNotContain("leave", timeline);
+        }
+        else
+        {
+            var result = await runner.RunAsync(timeout.Token);
+            Assert.Equal(Phase.Completed, result.Phase);
+            AssertBefore(timeline, "回到主界面", "Collecting");
+        }
+        Assert.Equal(1, game.AcceptCalls);
+        AssertBefore(timeline, "F2", "回到主界面");
+    }
+
     [Fact]
     public async Task GatheringTimeout_IsPartialAndLeavesWithoutPretendingToCollect()
     {
@@ -402,7 +447,13 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         public Queue<bool?> Positions { get; init; } = new();
         public Queue<bool> JoinResults { get; init; } = new();
         public Func<string, bool, bool, ArtifactsGroupPurchasingRouteResult>? Execute { get; init; }
-        public Task<int?> ObserveSeatAsync(CancellationToken ct) => Task.FromResult<int?>(_seat);
+        public Action<IReadOnlyList<string>>? OnAccept { get; init; }
+        public Action? OnObserveSeat { get; init; }
+        public Task<int?> ObserveSeatAsync(CancellationToken ct)
+        {
+            OnObserveSeat?.Invoke();
+            return Task.FromResult<int?>(_seat);
+        }
         public void SetSeat(int seat) => _seat = seat;
         public Task<bool> PrepareTeamAsync(string? partyName, CancellationToken ct)
         {
@@ -410,7 +461,12 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
             return Task.FromResult(true);
         }
         public void SwitchToAvatarIfPresent(string avatarName, CancellationToken ct) => timeline.Add($"avatar:{avatarName}");
-        public Task AcceptMembersAsync(IReadOnlyList<string> waitingUids, CancellationToken ct) { AcceptCalls++; return Task.CompletedTask; }
+        public Task AcceptMembersAsync(IReadOnlyList<string> waitingUids, CancellationToken ct)
+        {
+            AcceptCalls++;
+            OnAccept?.Invoke(waitingUids);
+            return Task.CompletedTask;
+        }
         public Task<bool> JoinAsync(CancellationToken ct)
         {
             JoinCalls++;
