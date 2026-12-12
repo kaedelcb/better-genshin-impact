@@ -8,13 +8,19 @@
     <Border Style="{DynamicResource RoomCard}">
         <StackPanel>
             <DockPanel Margin="0,0,0,6">
-                <Button x:Name="SettingsButton" DockPanel.Dock="Right" Content="管理设置" Style="{DynamicResource RoomAction}"
-                        Click="SettingsClick" Margin="6,0,0,0" Padding="7,4" BorderBrush="{DynamicResource RoomInputBorder}"/>
-                <Button DockPanel.Dock="Right" Content="使用帮助" Style="{DynamicResource RoomAction}"
-                        Click="HelpClick" Padding="4,4" Background="Transparent" BorderBrush="Transparent" Foreground="{DynamicResource RoomMuted}"/>
                 <Path Style="{DynamicResource RoomIcon}" Data="M8,1 V8 M4,3 A7,7 0 1 0 12,3"/>
                 <TextBlock Text="小号管理" Style="{DynamicResource RoomSectionHeading}" VerticalAlignment="Center"/>
+                <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button Content="启动小号管理器" Style="{DynamicResource RoomMainAction}"
+                            Click="OpenLauncherClick" Margin="8,0,6,0" ToolTip="打开本机的小号启动器"/>
+                    <Button Content="使用帮助" Style="{DynamicResource RoomAction}"
+                            Click="HelpClick" Padding="4,4" Background="Transparent" BorderBrush="Transparent" Foreground="{DynamicResource RoomMuted}"/>
+                    <Button x:Name="SettingsButton" Content="管理设置" Style="{DynamicResource RoomAction}"
+                            Click="SettingsClick" Margin="6,0,0,0" Padding="7,4" BorderBrush="{DynamicResource RoomInputBorder}"/>
+                </WrapPanel>
             </DockPanel>
+            <TextBlock x:Name="LauncherStatus" Style="{DynamicResource RoomHelperText}" Foreground="{DynamicResource RoomWarning}"
+                       AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" Margin="0,0,0,8"/>
             <DockPanel Margin="0,0,0,4">
                 <TextBlock Text="已保存：" Style="{DynamicResource RoomHelperText}" Visibility="{Binding Visibility, ElementName=DirtyStatus}"/>
                 <TextBlock x:Name="SummaryText" Style="{DynamicResource RoomHelperText}" Visibility="Collapsed"/>

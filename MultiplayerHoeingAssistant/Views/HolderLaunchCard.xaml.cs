@@ -1,9 +1,13 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Mistletoe.Shared;
+using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.ViewModels;
 
 namespace MultiplayerHoeingAssistant.Views;
@@ -573,6 +577,26 @@ public partial class HolderLaunchCard : UserControl
         catch (ExternalException)
         {
             SetMessage(PairStatus, "剪贴板暂不可用，请重试。");
+        }
+    }
+
+    private void OpenLauncherClick(object sender, RoutedEventArgs e)
+    {
+        var executable = Path.Combine(AppContext.BaseDirectory, HostLaunchAgent.Executable);
+        if (!File.Exists(executable))
+        {
+            SetMessage(LauncherStatus, $"助手目录中缺少 {HostLaunchAgent.Executable}，请使用完整助手包。");
+            return;
+        }
+
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(executable) { WorkingDirectory = AppContext.BaseDirectory });
+            SetMessage(LauncherStatus, null);
+        }
+        catch (Win32Exception ex)
+        {
+            SetMessage(LauncherStatus, $"无法启动小号管理器。{ex.Message}");
         }
     }
 
