@@ -1,138 +1,233 @@
-<div align="center">
-  <h1 align="center">
-    <a href="https://www.bettergi.com/"><img src="https://img.alicdn.com/imgextra/i4/2042484851/O1CN016PuRSW1lhoOl4tcHS_!!2042484851.png" width="190"></a>
-    <br/>
-    <a href="https://www.bettergi.com/">BetterGI</a>
-  </h1>
-  <a href="https://trendshift.io/repositories/5269" target="_blank"><img src="https://trendshift.io/api/badge/repositories/5269" alt="babalae%2Fbetter-genshin-impact | Trendshift" style="width: 200px; height: 46px;" width="250" height="46"/></a>
-</div>
+# 🍵 BetterGI 茶包版
 
-<br/>
+[**下载最新正式版**](https://github.com/kaedelcb/better-genshin-impact/releases/latest) · [全部版本与预发布版](https://github.com/kaedelcb/better-genshin-impact/releases) · [安装指南](#下载与安装) · [首次启动](#首次启动) · [常见问题](#常见问题)
 
-<div align="center">
-  <a href="https://dotnet.microsoft.com/zh-cn/download/dotnet/latest/runtime"><img alt="Windows" src="https://img.shields.io/badge/platform-Windows-blue?logo=windowsxp&style=flat-square&color=1E9BFA" /></a>
-  <a href="https://github.com/babalae/better-genshin-impact/releases"><img alt="下载数" src="https://img.shields.io/github/downloads/babalae/better-genshin-impact/total?logo=github&style=flat-square&color=1E9BFA"></a>
-  <a href="https://github.com/babalae/better-genshin-impact/releases"><img alt="Release" src="https://img.shields.io/github/v/release/babalae/better-genshin-impact?logo=visualstudio&style=flat-square&color=1E9BFA"></a>
-</div>
+茶包版基于 [BetterGI](https://github.com/babalae/better-genshin-impact) 开发，随包附带 **Nexus BGI 联机助手**。单人日常可以直接在 BGI 里完成。多人组队时，每位成员在自己的 BGI 里配好任务，再用助手安排谁先跑、在哪个房间跑、结束后接着做什么。
 
-<br/>
+**第一次下载？** 想按向导安装就选 `.exe`，想解压到独立文件夹就选 `.7z`。如果房主指定了版本，请从「全部版本与预发布版」按完整版本号查找。
 
+| 我想做什么 | 从这里开始 |
+| --- | --- |
+| 领取日常奖励、刷秘境，或按顺序跑几条路线 | BGI → [一条龙与配置组](#一条龙与配置组) |
+| 第一次连接助手，或给不同队伍保存房间档案 | 助手 → [管理房间](#第一次使用联机助手) |
+| 和队友一起跑路线，完成后换到下一个世界 | 助手 → 耕地机 → [一键锄地](#联机锄地) |
+| 让主号轮流进场，等待时先做别的任务 | 助手 → 耕地机 → [一键团购](#狗粮团购) |
+| 这间房跑完后，切到另一间房继续 | 助手 → [任务编排](#任务编排与自动切房) |
+| 把配置组和一条龙排成一张计划表 | 助手 → 槲寄生 → [任务中心](#计划表与连续一条龙) |
+| 查哪位成员没跑完，或回看昨天的运行记录 | 助手 → [嘟嘟可](#日志与运行日报) |
+| 换电脑、从浏览器查看任务，或显示桌宠 | 助手 → [设置](#网页桌宠与配置迁移) |
 
-<div align="center">
-🌟 点一下右上角的 Star，Github 主页就能收到软件更新通知了哦~
-</div>
+## 下载与安装
 
-<div align="center">
-    <img src="https://img.alicdn.com/imgextra/i1/2042484851/O1CN01OL1E1v1lhoM7Wdmup_!!2042484851.gif" alt="Star" width="186" height="60">
-  </a>
-</div>
+打开 [茶包版 Releases](https://github.com/kaedelcb/better-genshin-impact/releases)，找到要用的版本，展开 **Assets**，任选一种下载方式。
 
-<br/>
+| 文件 | 用法 |
+| --- | --- |
+| `BetterGI.Install.版本号.exe` | 安装包。运行后按提示安装。 |
+| `BetterGI_v版本号.7z` | 压缩包。完整解压到独立文件夹，打开里面的 `BetterGI.exe`。保留同目录下的 `Tools` 文件夹，联机助手就在里面。 |
 
-[English](./Docs/i18n/README.en-US.md) | [中文](./Docs/i18n/README.zh-CN.md) | [繁體中文](./Docs/i18n/README.zh-TW.md) | [日本語](./Docs/i18n/README.ja-JP.md)  
-BetterGI · 更好的原神， 一个基于计算机视觉技术，意图让原神变的更好的项目。
+`Source code` 是源码包。只想使用软件的玩家，选上面两种文件之一即可。
 
-## 功能
-* 实时任务
-  * [自动拾取](https://www.bettergi.com/feats/timer/pick.html)：遇到可交互/拾取内容时自动按 <kbd>F</kbd>，支持黑白名单配置
-  * [自动剧情](https://www.bettergi.com/feats/timer/skip.html)：快速点击过剧情、自动选择选项、自动提交物品、关闭弹出书页等
-    * 与凯瑟琳对话时有橙色选项会 [自动领取「每日委托」奖励](https://www.bettergi.com/feats/timer/skip.html#%E8%87%AA%E5%8A%A8%E9%A2%86%E5%8F%96%E3%80%8E%E6%AF%8F%E6%97%A5%E5%A7%94%E6%89%98%E3%80%8F%E5%A5%96%E5%8A%B1)、[自动重新派遣](https://www.bettergi.com/feats/timer/skip.html#%E8%87%AA%E5%8A%A8%E9%87%8D%E6%96%B0%E6%B4%BE%E9%81%A3)
-  * [自动邀约](https://www.bettergi.com/feats/timer/skip.html#%E8%87%AA%E5%8A%A8%E9%82%80%E7%BA%A6)：自动剧情开启的情况下此功能才会生效，自动选择邀约选项
-  * [快速传送](https://www.bettergi.com/feats/timer/tp.html)：在地图上点击传送点，或者点击后出现的列表中存在传送点，会自动点击传送点并传送
-  * [半自动钓鱼](https://www.bettergi.com/feats/timer/fish.html)：AI 识别自动抛竿，鱼上钩时自动收杆，并自动完成钓鱼进度
-* 独立任务
-  * [全自动七圣召唤](https://www.bettergi.com/feats/task/tcg.html)：帮助你轻松完成七圣召唤角色邀请、每周来客挑战等 PVE 内容
-  * [自动伐木](https://www.bettergi.com/feats/task/felling.html)：自动 <kbd>Z</kbd> 键使用「王树瑞佑」，利用上下线可以刷新木材的原理，挂机刷满一背包的木材
-  * [自动秘境](https://www.bettergi.com/feats/task/domain.html)：全自动秘境挂机刷体力，自动循环进入秘境开启钥匙、战斗、走到古树并领取奖励
-  * [自动幽境危战](https://www.bettergi.com/feats/task/stygian.html)：自动传送并前往幽境危战，主要用于难度三刷圣遗物
-  * [全自动钓鱼](https://www.bettergi.com/feats/task/fish.html)：在出现钓鱼 <kbd>F</kbd> 按钮的位置面向鱼塘，然后启动全自动钓鱼，启动后程序会自动完成钓鱼，并切换白天和晚上
-  * [自动地脉花](https://www.bettergi.com/feats/task/leyline.html)：自动连续刷地脉花，支持绝大部分地脉花位置。
-  * [自动音游](https://www.bettergi.com/feats/task/music.html)：一键自动完成千音雅集的专辑，快速获取成就
-  * [自动烹饪](https://www.bettergi.com/feats/task/cook.html)：自动在完美区域完成食物烹饪
-  * [自动分解圣遗物](https://www.bettergi.com/feats/task/artifactSalvage.html)：支持 **快速分解** 和 **按匹配规则的圣遗物分解**
-* 全自动
-  * [一条龙](https://github.com/babalae/better-genshin-impact/issues/846)：一键完成日常（使用历练点），并领取奖励
-  * [自动采集/挖矿/锄地](https://www.bettergi.com/feats/autos/pathing.html)：通过左上角小地图的识别，完成自动采集、挖矿、锄地等功能
-  * [键鼠录制](https://www.bettergi.com/feats/autos/kmscript.html)：可以录制回放当前的键鼠操作，建议配合调度器使用
-* 操控辅助
-  * [那维莱特转圈](https://www.bettergi.com/feats/macro/other.html#%E9%82%A3%E7%BB%B4%E8%8E%B1%E7%89%B9-%E8%BD%AC%E5%9C%88%E5%9C%88)：设置快捷键后，长按可以不断水平旋转视角（当然你也可以用来转草神）
-  * [快速圣遗物强化](https://www.bettergi.com/feats/macro/other.html#%E5%9C%A3%E9%81%97%E7%89%A9%E4%B8%80%E9%94%AE%E5%BC%BA%E5%8C%96)：通过快速切换“详情”、“强化”页跳过圣遗物强化结果展示，快速+20
-  * [商店一键购买](https://www.bettergi.com/feats/macro/other.html#%E4%B8%80%E9%94%AE%E8%B4%AD%E4%B9%B0)：可以快速以满数量购买商店中的物品，适合快速清空活动兑换，尘歌壶商店兑换等
-* [**……**](https://www.bettergi.com/doc.html)
+> [!IMPORTANT]
+> 更新前先退出 BGI 和助手，备份原目录中的 `User`，并保留原来的助手配置。如果需要换电脑，先看[配置迁移](#网页桌宠与配置迁移)。
 
-<div align="center">
-  <img src="https://github.com/babalae/better-genshin-impact/assets/15783049/57ab7c3c-709a-4cf3-8f64-1c78764c364c"/>
-  <p>自带一个遮罩窗口覆盖在游戏界面上，用于显示日志和图像识别结果</p>
-</div>
+## 首次启动
 
-## 截图
+1. 使用 64 位 Windows 10 或更新版本。若启动时提示缺少运行时，请安装 [.NET 8 桌面运行时（Windows x64）](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)。
+2. 启动原神，进入能操作角色的画面。初次使用建议选择 `1920 × 1080` 窗口模式，保持默认亮度，关闭 HDR 和画面滤镜。
+3. 打开 BetterGI，在 **启动** 页展开截图器设置，选择 **截图模式**，点击 **测试图像捕获**。确认能看到当前游戏画面，再启动截图器。
+4. 先选一个短任务试跑。确认画面识别、任务执行和结束提示都正常，再安排多项任务。
 
-![0 59 1](https://github.com/user-attachments/assets/a65aafe9-d8d7-4ffb-8cdc-9939c2fb3bdf)
+只做单机日常可以直接使用 BGI，无需创建联机房间。基础功能另见 [BetterGI 公版快速上手](https://www.bettergi.com/quickstart.html)。
 
+## 一条龙与配置组
 
-## 下载
+**想从现成的日常任务里挑几项**，打开 **一条龙**，在左侧任务列表选择任务，右侧调整配置。确认当天要做的项目和树脂用量后，点击「任务列表」旁的 ▶ 按钮。
 
-> [!NOTE]
-> 下载地址：[⚡Github 下载](https://github.com/babalae/better-genshin-impact/releases)
-> 
-> 不知道下载哪个？第一次使用？请看：[快速上手](https://www.bettergi.com/quickstart.html) ， 遇到问题请先看：[常见问题](https://www.bettergi.com/faq.html)
+**想自己安排脚本和路线的顺序**，打开 **全自动 → 调度器**，点击 **新增配置组**，或在左侧右键选择 **新增组**。用 **添加** 放入 JS 脚本、地图追踪、键鼠脚本或独立任务，拖动调整顺序，核对执行次数后点击 **运行**。
 
-最新测试版本可以从自动构建中获取： [![](https://github.com/babalae/better-genshin-impact/actions/workflows/publish.yml/badge.svg)](https://github.com/babalae/better-genshin-impact/actions/workflows/publish.yml)
-或者从CNB上直接下载（速度快）：[CNB Releases](https://cnb.cool/bettergi/better-genshin-impact/-/releases)
+例如，要在两条采集路线之间切换队伍，可以把第一条路线、切队脚本、第二条路线依次放进同一个配置组。先在本机试跑，再把这个组加进计划表。
 
-## 使用方法
-由于图像识别比较吃性能，低配置电脑可能无法正常使用部分功能。
+> **战斗引擎怎么选？** 在 **独立任务** 中找到 **使用公版自动战斗引擎**。开启后，适用的单机战斗任务和 JS 脚本战斗使用公版引擎，关闭后使用茶包版引擎。联机锄地始终使用茶包版引擎。
 
-推荐的电脑配置至少能够中画质60帧流畅游玩原神，否则部分功能的使用体验会较差。
+## 第一次使用联机助手
 
-你的系统需要满足以下条件：
-  * Windows 10 或更高版本的64位系统
-  * [.NET 8 运行时](https://dotnet.microsoft.com/zh-cn/download/dotnet/latest/runtime) （没有的话，启动程序，系统会提示下载安装）
+在 BGI 主窗口找到提示为 **启动联机锄地助手** 的按钮，点击打开 **Nexus BGI**。实际运行 BGI 的电脑或 Windows 会话称为「执行端」。从另一端查看成员、下发任务时，先确认选中的是哪台执行端。
 
-**⚠️注意：**
-1. 窗口大小变化、切换游戏分辨率、切换显示器的时候请重启本软件。
-2. 不支持任何画面滤镜（HDR、N卡滤镜等）。游戏亮度请保持默认。
-3. 当前只支持 `16:9` 的分辨率，推荐在 `1920x1080` 窗口化游戏下使用。
-4. **模拟操作部分可能被部分安全软件拦截，请加入白名单。已知360或者自定义规则WD会拦截部分类型的模拟点击**
+| 助手页面 | 在这里做什么 |
+| --- | --- |
+| **耕地机** | 管理房间、查看成员、绑定每个人的配置组，发起锄地或团购。 |
+| **槲寄生** | 设置启动条件、安排计划表、运行连续一条龙。 |
+| **嘟嘟可** | 查看实时日志、异常记录、锄地数据和每日运行日报。 |
 
-**打开软件以后，在“启动”页选择好截图方式，点击启动按钮就可以享受 BetterGI 带来的便利了！**
+### 添加或切换房间
 
-详细使用指南请看：[快速上手](https://www.bettergi.com/quickstart.html)
+1. 点击助手顶部的房间号，选择 **管理房间 → 添加房间**。也可以从 **设置 → 本机与控制房间** 进入。
+2. 给档案起一个容易辨认的名称，例如「周末锄地队」。选择房间类型，填写助手控制服务器地址、房间号和密码。已有房间请使用房主提供的信息。
+3. 核对成员 UID 和昵称。锄地房再确认预期开锄人数。点击 **保存档案**。
+4. 回到房间面板，选择目标档案，点击 **切换房间**。等顶部房间号和成员列表更新，再操作成员卡片。
 
-具体功能效果与使用方式见：[文档](https://www.bettergi.com/doc.html)
+**保存档案只保存资料。** 切房后请核对当前登录房间。汇总查看多个房间时，底部批量指令只作用于当前登录房间。
 
-## FAQ
-* 为什么需要管理员权限？
-  * 因为游戏是以管理员权限启动的，软件不以管理员权限启动的话没有权限模拟鼠标点击。
-* 会不会封号？
-  * 理论上不会被封。 **BetterGI 不会做出任何修改游戏文件、读写游戏内存等任何危害游戏本体的行为，单纯依靠视觉算法和模拟操作实现。** 但是mhy是自由的，用户条款上明确说明第三方软件/模拟操作是封号理由之一。当前方案还是存在被检测的可能。只能说请低调使用，请不要跳脸官方。
-* [更多常见问题...](https://www.bettergi.com/faq.html)
+<details>
+<summary>多间房怎么管理？怎样只操作一名成员？</summary>
 
-## 致谢
+- **复用房间资料**　在「管理房间」中选择「复制所选房间」，在另一台电脑点击「粘贴并合并房间簿」。复制内容不含密码和任务设置，合并时只添加尚未保存的房间。
+- **只操作一人**　在「耕地机」找到对应成员，确认昵称和 UID，再使用该成员卡片上的「配置组」「一条龙」或「停止」。操作其他成员前请确认已获得授权。
 
-本项目的完成离不开以下项目：
-* [Yap](https://github.com/Alex-Beng/Yap)
-* [genshin-woodmen](https://github.com/genshin-matrix/genshin-woodmen)
-* [Fischless](https://github.com/genshin-matrix/Fischless)
-* [MicaSetup](https://github.com/lemutec/MicaSetup)
-* [cvAutoTrack](https://github.com/GengGode/cvAutoTrack)
-* [genshin_impact_assistant](https://github.com/infstellar/genshin_impact_assistant)
-* [HutaoFisher](https://github.com/myHuTao-qwq/HutaoFisher)
-* [minimap](https://github.com/tignioj/minimap)
-* [kachina-installer](https://github.com/YuehaiTeam/kachina-installer)
+</details>
 
-另外特别感谢 [@Lightczx](https://github.com/Lightczx) 和 [@emako](https://github.com/emako) 对本项目的指导与贡献
+## 联机锄地
 
-## 开发者
+最多 4 名玩家组队跑路线。房主可以安排集合等待、协同战斗和多世界轮换。第一次组队建议先跑一个世界，确认全员都能跟上路线。
 
-格式化：[CodeMaid.config](CodeMaid.config)、[Settings.XamlStyler](Settings.XamlStyler)；<br>
+1. **每个人先配好自己的 BGI。** 打开 **独立任务 → 锄地一条龙 → 联机锄地设置**，启用并展开设置。核对协调服务器地址、玩家名、游戏 UID、房主或成员角色，以及自己的队伍和起始角色。按面板提示准备线路包和必要的脚本资源。
+2. **房主和成员分头确认。** 手动组队时，房主点击 **创建房间**，将房间码发给队友，并核对人数、白名单和世界轮换安排。成员输入房间码后点击 **加入房间**，也可以用 **浏览房间** 查找队伍。请区分这里的锄地房间码和助手顶部的控制房间号。
+3. **给成员绑定任务。** 在调度器中准备好启用了联机锄地的配置组。打开助手的 **耕地机**，在成员卡片点击 **🔗 锄地**，按顺序选择该成员要跑的配置组，并检查 **完成后动作**。
+4. **发起本轮。** 勾选本次参加的成员，点击 **一键锄地**。在确认窗口核对人员和任务，确认后查看各成员的准备状态及实际进度。
 
-[如何编译项目？](BetterGenshinImpact/README.md)
+> **房间里能看到人，为什么还没开始？** 助手控制房间负责安排任务，游戏内组队还依赖 BGI 的联机锄地设置。先看哪些成员仍在准备，再检查对应成员的版本、线路资源和组队设置。「已受理」表示请求已收到，队伍可能仍在等待成员。
 
-## 许可证
+## 狗粮团购
 
-![GPL-v3](https://www.gnu.org/graphics/gplv3-127x51.png)
+团购房由 **3 个固定占位小号** 配合主号轮换。主号可以在等待时运行自己的任务，轮到自己时再参与团购。
 
-## 问题反馈
+1. **设好角色。** 在 **管理房间** 中将房间类型设为 **团购**，保存档案并切入该房间。打开团购共享设置，选好 3 个固定占位小号，核对其余主号的登记顺序和等待时间，保存设置。
+2. **绑定配置组。** 在 BGI 的 **全自动 → 调度器** 中选好配置组，通过 **添加 → 独立任务** 加入 **狗粮团购**。再到 **耕地机** 的成员卡片点击 **🔗 团购**，绑定这个组。逐一核对主号、占位小号和各自的绑定。
+3. **安排等待和收尾。** 在主号的 **等待期间任务** 中选择 **执行指定任务**，指定配置组、一条龙或计划表，并选好执行起点。无需安排时选择 **不执行额外任务**。再按成员设置 **完成后动作**。主号按个人进度收尾，占位小号要等整批结束。
+4. **选择本轮主号。** 勾选要参加的在线主号，点击 **一键团购**。在确认窗口核对名单，选择本次是否执行等待期间任务和完成后动作，再确认。实际顺序和进度以房间里的轮候状态为准。
 
-提 [Issue](https://github.com/babalae/better-genshin-impact/issues) 或 QQ群[1130033946](https://qm.qq.com/q/BeAhBCX67e)
+**例如，主号甲先上，主号乙排在后面。** 可以给乙安排一个采集配置组，起点选「从头开始」。发起团购时勾选执行等待期间任务，乙就可以在轮候时先采集。占位小号没有这项设置。
+
+## 任务编排与自动切房
+
+**想让同一台电脑在甲房锄地，结束后切到乙房待命？** 先在这台执行端保存两个房间的档案。打开助手顶部的房间面板，点击 **任务编排**，查看各房间绑定的配置组、执行进度和完成后的去向。
+
+![任务编排示例。第一间房已完成两项任务，第二间房仍待核对，第三间房尚无执行记录。](Docs/design/assistant-room-orchestration-ui/actual-wpf-compact-title-final-980.png)
+
+*图为隔离测试环境中的助手界面示例。第一张卡片的 `2/2` 表示该房间两项任务已完成。两张卡片之间仍显示「尚无本轮切换记录」，因此还需要核对当前登录房间。*
+
+1. 在甲房找到对应成员的任务绑定，打开 **完成后动作 → 执行动作 → 切换助手房间**。
+2. 在 **目标助手房间** 中选择乙房，核对房间号。在 **切换成功后执行动作** 中选择 **待命** 并保存。
+3. 回到 **任务编排**，检查甲房的「完成后」是否指向乙房。若看到「下轮生效」，本轮仍按原设置执行。
+4. 甲房任务结束后，核对切换记录和顶部登录状态。确认已经进入乙房，再安排下一轮。
+
+如果想进房后继续跑，第二步可以改选 **执行指定任务**，再选配置组、一条龙或计划表。要按乙房的上线安排执行，可选 **直接上线**。
+
+## 计划表与连续一条龙
+
+**一条龙** 管理一份日常任务配置。要把多份配置连续跑完，打开助手的 **槲寄生 → 任务中心**。
+
+1. 在执行端打开 **任务中心** 的基础模式，点击 **新建计划表**，给计划起名。
+2. 点击 **+任务**，选择配置组、一条龙或单项任务。例如先添加日常一条龙，再添加采集配置组。
+3. 选中其中一项，点击 **启动单任务** 验证配置。要按计划连续运行，点击 **连续一条龙**。
+4. 需要中途调整时，点击 **暂停**，当前节点结束后计划会暂停。检查下一项，再点 **恢复**。可在运行历史中回看本次执行情况。
+
+<details>
+<summary>怎样检查计划进度，处理两端同时编辑或指令未确认？</summary>
+
+- 打开 **流程图**，对照当前执行行和已走过的分支。需要回看上一次操作时，展开 **当前计划的运行历史**。
+- 两端编辑同一份计划出现冲突时，先记下尚未保存的修改，再点击 **读取最新计划**，对照执行端的内容调整。
+- 远程操作暂时没有返回结果时，若页面显示 **核对未确认操作**，先点击核对，再决定是否重新发起，避免同一项跑两次。
+
+</details>
+
+如果希望根据星期、时间或 BGI 是否空闲决定下一步，可在 **槲寄生 → 启动中心** 中添加判断条件和动作，再用 **进入任务中心执行** 衔接已建好的计划。
+
+## 日志与运行日报
+
+- **任务卡住时**　打开 **嘟嘟可 → 实时日志**，选择来源和级别，先看最后一条正常记录，再看紧接着出现的提示。
+- **回查某个时间段**　在 **日志浏览** 中选择日期和时间范围，按关键字筛选。需要反馈时可用 **导出筛选**，分享前遮盖 UID、房间信息和本机路径等隐私内容。
+- **复盘每天跑了多久**　在 **锄地数据 → 每日运行日报** 查看配置组耗时、联机轮次和与上一个有记录日期的对比。
+- **协助队友排查**　队友开启相应共享权限后，可从 **远程日志** 查看指定成员的记录。「协助房间」只切换日志面板，不改变自己正在执行任务的房间。
+
+<details>
+<summary>例子：出现「超时」时提醒我，并保留事发画面</summary>
+
+1. 打开 **嘟嘟可 → 异常监控**，在「监控规则」中填写规则名称，匹配内容填 `超时`，最低级别选 `INF`，保留普通关键字匹配。
+2. 勾选 **命中告警**，点击 **+ 添加规则**。如果只想在异常列表里留一条记录，可以不勾选告警。
+3. 需要留存画面时，同时开启页面的 **事发录像** 和该规则的 **存快照**。在齿轮设置里调整截图间隔及事发前后保存的秒数。
+4. 规则命中后，从异常记录打开快照目录，查看触发日志和对应时段的游戏截图。截图可能包含个人信息，请先检查再分享。
+
+</details>
+
+<details>
+<summary>队友只想看实时日志，应该开哪个选项？</summary>
+
+在执行端按需开启共享。排查结束后，可以关闭临时开启的选项。
+
+| 选项 | 允许同房成员做什么 |
+| --- | --- |
+| 实时日志 → 共享我的日志 | 订阅实时日志。只看实时内容，开这一项即可。 |
+| 实时日志 → 共享日志文件 | 获取文件列表并下载完整日志，其中可能包含本机路径。 |
+| 异常监控 → 允许房间成员远程访问异常与日报 | 查看事发画面、修改监控规则和设置、清理异常记录。远程查看日报还需要开启「共享日志文件」。 |
+
+</details>
+
+## 网页、桌宠与配置迁移
+
+<details>
+<summary>在浏览器里打开嘟嘟可和槲寄生</summary>
+
+进入助手 **设置 → 本机网页与网页授权 → 打开本机网页**。要从手机或另一台电脑操作本机槲寄生、修改嘟嘟可设置，请先在执行端生成授权码，再在自己的网页中输入。请勿公开授权码、房间密码或包含这些内容的截图。
+
+</details>
+
+<details>
+<summary>在桌面查看当前任务</summary>
+
+进入助手 **设置 → 奥黛塔桌宠**，开启 **显示桌宠** 和 **任务标签**。需要单独查看进度时，可以开启 **显示独立状态面板**，再调整大小和透明度。
+
+</details>
+
+<details>
+<summary>换电脑时带走计划、房间和配置组</summary>
+
+在原电脑打开助手 **设置 → 配置迁移 → 导出全部设置**，在目标电脑选择 **导入全部设置**。可迁移房间档案、启动流程、任务中心计划、监控规则，以及一条龙、配置组、JS 和路线等资源。
+
+目标电脑保留自己的身份和运行记录，BGI 全局设置和外部程序仍沿用目标机配置。导入后先核对本机身份、资源路径和房间，再运行计划。请妥善保管导出文件。
+
+</details>
+
+## 常见问题
+
+**调度器提示「独立任务未解锁」怎么办？**
+
+先到 BGI 的 **独立任务** 页面按提示解锁，再回到调度器添加任务。
+
+**找不到联机助手怎么办？**
+
+检查解压目录中是否有 `Tools\MultiplayerHoeingAssistant\MultiplayerHoeingAssistant.exe`。如果只复制了 `BetterGI.exe`，请重新完整解压发布包。
+
+**为什么看不到「一键团购」，或点击后无法安排？**
+
+锄地房显示「一键锄地」。先确认已切换到团购房。如果能看到「一键团购」但无法安排，再检查三个固定占位小号是否已保存、要参加的主号是否在线并已勾选。
+
+**为什么监控端只能看到启动中心？**
+
+先确认运行 BGI 的执行端助手已启动并连接。未连接执行端时，监控端只能安排本机启动动作。
+
+**切换显示器后识别不准怎么办？**
+
+重启 BGI，重新测试图像捕获。若截图仍然异常，检查游戏分辨率、窗口大小、HDR 和滤镜设置。更多基础问题见 [BetterGI 公版常见问题](https://www.bettergi.com/faq.html)。
+
+**怎样把问题说清楚？**
+
+反馈时请附上完整版本号、出问题的时间、操作入口、预期结果和实际提示。联机问题再注明是锄地房还是团购房、哪类成员受影响，以及最后看到的是等待、执行还是结束。只需附对应时段的脱敏日志。
+
+**使用前还需要注意什么？**
+
+本项目是第三方工具，使用自动化功能可能违反游戏服务条款，并带来账号风险。请自行评估，只在本人或已获得明确授权的设备和账号上操作。
+
+## 项目来源与致谢
+
+茶包版基于 [babalae / BetterGI](https://github.com/babalae/better-genshin-impact) 开发，感谢原项目维护者、贡献者，以及参与茶包版线路制作、脚本开发、测试和问题反馈的玩家。联机锄地源自莫酱（Mno）的锄地一条龙。
+
+<details>
+<summary>上游项目致谢</summary>
+
+感谢 [Yap](https://github.com/Alex-Beng/Yap)、[genshin-woodmen](https://github.com/genshin-matrix/genshin-woodmen)、[Fischless](https://github.com/genshin-matrix/Fischless)、[MicaSetup](https://github.com/lemutec/MicaSetup)、[cvAutoTrack](https://github.com/GengGode/cvAutoTrack)、[genshin_impact_assistant](https://github.com/infstellar/genshin_impact_assistant)、[HutaoFisher](https://github.com/myHuTao-qwq/HutaoFisher)、[minimap](https://github.com/tignioj/minimap) 和 [kachina-installer](https://github.com/YuehaiTeam/kachina-installer)。特别感谢 [Lightczx](https://github.com/Lightczx) 和 [emako](https://github.com/emako) 的指导与贡献。
+
+</details>
+
+[版本与下载](https://github.com/kaedelcb/better-genshin-impact/releases) · [编译说明](BetterGenshinImpact/README.md) · [GNU GPL v3 许可证](LICENSE)
