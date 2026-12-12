@@ -245,12 +245,15 @@ def verify_remote(release, build, files, *, public=False):
 
 def release_body(build, notes):
     require(isinstance(notes, str) and len(notes) <= 12000 and "\0" not in notes, "公告格式不正确或超过 12000 字符")
-    summary = notes.strip() or "本版更新内容请查看下方源提交及对应的构建记录。"
-    return (f"{summary}\n\n## 下载与升级\n\n"
+    require(notes.strip(), "公开发布必须填写本版更新介绍")
+    return (f"{notes.strip()}\n\n## 视频介绍与使用教程\n\n"
+            "[前往茶包的 B 站主页观看视频教程](https://space.bilibili.com/388020395) · "
+            f"[图文使用指南](https://github.com/{REPOSITORY}/blob/{build.sha}/README.md) · "
+            f"[历史版本](https://github.com/{REPOSITORY}/releases)\n\n"
+            "## 下载与升级\n\n"
             f"- 安装版：`BetterGI.Install.{build.version}.exe`\n"
             f"- 压缩版：`BetterGI_v{build.version}.7z`，请完整解压后运行 `BetterGI.exe`。\n"
-            f"- 升级前请退出 BGI 和助手，备份 `User` 和助手配置。"
-            f"[查看本版使用指南](https://github.com/{REPOSITORY}/blob/{build.sha}/README.md)\n\n"
+            "- 升级前请退出 BGI 和助手，备份 `User` 和助手配置。\n\n"
             f"---\n\n构建来源：[Actions #{build.run_id}](https://github.com/{REPOSITORY}/actions/runs/{build.run_id})"
             f"\n\n源提交：`{build.sha}`。附件与该构建原始产物一致。")
 

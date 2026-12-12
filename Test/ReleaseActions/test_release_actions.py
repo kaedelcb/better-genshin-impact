@@ -197,7 +197,7 @@ class PublishTests(unittest.TestCase):
         self.path = Path(self.folder.name)
 
     def publish(self):
-        return release.publish(self.api, release.inspect_build(self.api, 123), self.path)
+        return release.publish(self.api, release.inspect_build(self.api, 123), self.path, "修复任务启动问题")
 
     def assert_private(self):
         self.assertFalse(any(m == "PATCH" for m, _, _ in self.api.writes))
@@ -219,11 +219,13 @@ class PublishTests(unittest.TestCase):
         notes = "## 问题修复\n\n- 关闭 `F2` 面板。\n- 保留 **格式** 和 ${{ text }}。"
         _, result = release.publish(self.api, release.inspect_build(self.api, 123), self.path, notes)
         self.assertTrue(result["body"].startswith(notes + "\n\n"))
+        self.assertEqual(result["body"].count("https://space.bilibili.com/388020395"), 1)
+        self.assertIn(f"/blob/{result['target_commitish']}/README.md", result["body"])
         for text in ("Actions #123", "a" * 40, f"BetterGI_v{self.api.version}.7z", f"BetterGI.Install.{self.api.version}.exe"):
             self.assertIn(text, result["body"])
 
     def test_invalid_notes_stop_before_tag_creation(self):
-        for notes in (None, "a" * 12001, "x\0y"):
+        for notes in (None, "", " \t\n　", "a" * 12001, "x\0y"):
             with self.assertRaises(release.ReleaseError):
                 release.publish(self.api, release.inspect_build(self.api, 123), self.path, notes)
         self.assertEqual([], self.api.writes)
@@ -287,7 +289,7 @@ class PublishTests(unittest.TestCase):
                 api = FakeGitHub()
                 api.set_zip(1, "BetterGI_7z", entries, symlink=symlink)
                 with self.assertRaises(release.ReleaseError):
-                    release.publish(api, release.inspect_build(api, 123), Path(folder))
+                    release.publish(api, release.inspect_build(api, 123), Path(folder), "修复任务启动问题")
                 self.assertEqual([], api.writes)
 
     def test_crc_corruption_is_detected_even_with_matching_outer_digest(self):
@@ -447,6 +449,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual("false", inputs["release-notes"]["required"])
         draft = next(step for job in data["jobs"].values() for step in job.get("steps", []) if step.get("name") == "Create Release")
         self.assertIn("inputs['release-notes']", draft["with"]["body"])
+        self.assertIn("https://space.bilibili.com/388020395", draft["with"]["body"])
         publish = data["jobs"]["publish_release"]
         self.assertEqual({"validate", "build_dist", "build_installer", "build_setup"}, set(publish["needs"]))
         self.assertIn("needs.validate.outputs.publish == 'true'", publish["if"])
@@ -521,6 +524,28 @@ class WorkflowTests(unittest.TestCase):
                 env.update({'EXPECTED_SHA': expected, 'GITHUB_SHA': sha})
                 result = subprocess.run([bash, '-c', guard], env=env, capture_output=True)
                 self.assertEqual(succeeds, result.returncode == 0, result.stdout.decode('utf-8', 'replace'))
+
+    def test_publication_requires_notes_but_build_only_does_not(self):
+        step = self.load("publish.yml")["jobs"]["validate"]["steps"][0]
+        self.assertEqual("${{ inputs['release-notes'] }}", step["env"]["RELEASE_NOTES"])
+        git = shutil.which('git')
+        candidate = Path(git).resolve().parent.parent / 'bin' / 'bash.exe' if git and os.name == 'nt' else None
+        bash = str(candidate) if candidate and candidate.is_file() else shutil.which('bash')
+        if not bash:
+            self.skipTest('需要 Bash 验证实际发布入口')
+        for version, notes, success in [('1.2.3', '', True), ('release:1.2.3', '', False),
+                                        ('release:1.2.3', ' \t\n', False), ('release:1.2.3', 'a' * 12001, False),
+                                        ('release:1.2.3', '## 更新\n- 改进 `F2` 显示', True)]:
+            with self.subTest(version=version, length=len(notes)), tempfile.TemporaryDirectory() as folder:
+                env = dict(os.environ, REQUESTED_VERSION=version, RELEASE_NOTES=notes, CREATE_DRAFT='false',
+                           EXPECTED_SHA='', GITHUB_REPOSITORY=release.REPOSITORY, GITHUB_OUTPUT='result',
+                           GITHUB_REF='refs/heads/main-OldTeaBag-B192')
+                result = subprocess.run([bash, '-e', '-c', step['run']], cwd=folder, env=env, capture_output=True)
+                self.assertEqual(success, result.returncode == 0, result.stdout)
+                if success:
+                    self.assertIn('publish=' + str(version.startswith('release:')).lower(), (Path(folder) / 'result').read_text())
+                else:
+                    self.assertIn(b'release-notes', result.stdout)
 
     def test_permissions_concurrency_and_trusted_checkout(self):
         publish = self.load("publish.yml")["jobs"]["publish_release"]

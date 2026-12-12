@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       release-notes:
-        description: 'Release 公告（可选，Markdown；公开发布会自动附加下载指南和构建来源）'
+        description: '更新介绍（公开发布必填，Markdown，最多 12000 字符；仅构建可留空）'
         required: false
         type: string
         default: ''
@@ -48,6 +48,7 @@ jobs:
         id: set-version
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          RELEASE_NOTES: ${{ inputs['release-notes'] }}
           CREATE_DRAFT: ${{ inputs.create-release }}
           EXPECTED_SHA: ${{ inputs['expected-sha'] }}
         run: |
@@ -67,6 +68,10 @@ jobs:
             fi
             if [[ "$CREATE_DRAFT" == true ]]; then
               echo '::error::公开发布和创建草稿只能选一种。使用 release: 时请取消勾选创建草稿。'
+              exit 1
+            fi
+            if ! [[ "$RELEASE_NOTES" =~ [^[:space:]] ]] || (( ${#RELEASE_NOTES} > 12000 )); then
+              echo '::error::公开发布请填写本版更新介绍（release-notes），不能为空或超过 12000 字符。'
               exit 1
             fi
             version="${version#release:}"
@@ -640,7 +645,10 @@ jobs:
           tag_name: ${{ needs.validate.outputs.version }}
           name: BetterGI v${{ needs.validate.outputs.version }}
           draft: true
-          body: ${{ inputs['release-notes'] || '请在下方 Assets 下载 .exe 安装包或 .7z 完整压缩包。升级前请备份 User 和助手配置。' }}
+          body: |
+            ${{ inputs['release-notes'] || '请在下方 Assets 下载 .exe 安装包或 .7z 完整压缩包。升级前请备份 User 和助手配置。' }}
+
+            [B 站视频介绍与使用教程](https://space.bilibili.com/388020395) · [图文使用指南](https://github.com/${{ github.repository }}#readme)
           prerelease: ${{ contains(needs.validate.outputs.version, '-') }}
           fail_on_unmatched_files: true
           files: |

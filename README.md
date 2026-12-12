@@ -3,9 +3,10 @@
 [![最新正式版](https://img.shields.io/github/v/release/kaedelcb/better-genshin-impact?label=Release&color=247568)](https://github.com/kaedelcb/better-genshin-impact/releases/latest)
 [![仓库累计附件下载量](https://img.shields.io/github/downloads/kaedelcb/better-genshin-impact/total?label=Downloads&color=315f93)](https://github.com/kaedelcb/better-genshin-impact/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/kaedelcb/better-genshin-impact?style=flat&color=9a650b)](https://github.com/kaedelcb/better-genshin-impact/stargazers)
+[![B站视频教程](https://img.shields.io/badge/哔哩哔哩-视频教程-FB7299?logo=bilibili&logoColor=white)](https://space.bilibili.com/388020395)
 [![GPL v3](https://img.shields.io/badge/license-GPL%20v3-55499b)](LICENSE)
 
-[**下载最新正式版**](https://github.com/kaedelcb/better-genshin-impact/releases/latest) · [全部版本与预发布版](https://github.com/kaedelcb/better-genshin-impact/releases) · [安装指南](#下载与安装) · [首次启动](#首次启动) · [常见问题](#常见问题)
+[**下载最新正式版**](https://github.com/kaedelcb/better-genshin-impact/releases/latest) · [全部版本与预发布版](https://github.com/kaedelcb/better-genshin-impact/releases) · [视频教程](#视频介绍与使用教程) · [安装指南](#下载与安装) · [首次启动](#首次启动) · [常见问题](#常见问题)
 
 茶包版基于 [BetterGI](https://github.com/babalae/better-genshin-impact) 开发，随包附带 **Nexus BGI 联机助手**。单人日常可以直接在 BGI 里完成。多人组队时，每位成员在自己的 BGI 里配好任务，再用助手安排谁先跑、在哪个房间跑、结束后接着做什么。
 
@@ -34,6 +35,12 @@
 | 让主号轮流刷狗粮 | 普通锄地房没有「一键团购」入口 | 切换到[团购房](#狗粮团购)，选择在线主号，分别设置等待期间任务和完成后动作 |
 
 </details>
+
+## 视频介绍与使用教程
+
+[**前往茶包的 B 站主页，观看功能介绍和操作演示 →**](https://space.bilibili.com/388020395)
+
+第一次使用茶包版，可以先看视频熟悉界面，再对照下方图文步骤操作。想直接查设置？从[联机锄地](#联机锄地)、[狗粮团购](#狗粮团购)或[计划表与连续一条龙](#计划表与连续一条龙)开始。
 
 ## 下载与安装
 
