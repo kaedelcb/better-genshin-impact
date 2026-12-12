@@ -14,6 +14,7 @@ public partial class MainViewModel
     private readonly object _purchaseOnlineGate = new();
     private int _purchaseOnlineCancellationVersion;
     private ArtifactsPurchaseLocalState? _purchaseHolderOnlineAfterReset;
+    private string? _purchaseHolderResetRoundId;
     private ArtifactsPurchaseLocalState? _purchaseState;
     private Timer? _purchaseTimer;
     private string? _purchaseLastError;
@@ -392,6 +393,8 @@ public partial class MainViewModel
 
         // 重置撤回的旧轮仍走正常结清。只有本机清理结束后才能建立新一代上线意图。
         var resetReady = afterReset && state.Revoked && state.Round == null && state.Ticket == null && !state.SendGateClosed;
+        // 旧版可能已消费作业终态，却没能上报退队。等服务端确认原轮释放后再重新登记。
+        if (resetReady && PendingHolderRelease(state, reply.View) != null) return 0;
         var nextBatch = !state.Revoked && state.CompletedBatchId != null
             && reply.View is { Ended: false, BatchId: { Length: > 0 } batchId } && state.CompletedBatchId != batchId;
         if ((!resetReady && state.OnlineGeneration != null && !nextBatch) || CurrentPurchaseGroup == null
@@ -426,6 +429,41 @@ public partial class MainViewModel
         return generation;
     }
 
+    private string? PendingHolderRelease(ArtifactsPurchaseLocalState state, PurchaseRoomView? view)
+    {
+        lock (_purchaseOnlineGate)
+        {
+            if (!ReferenceEquals(_purchaseHolderOnlineAfterReset, state) || !state.Revoked
+                || view is not { Ended: false, CurrentRoundId: { Length: > 0 } id } || id != _purchaseHolderResetRoundId
+                || state.Identity != PurchaseIdentity() || _config?.PlayerUid is not { Length: > 0 } uid
+                || state.Round is { } round && (!round.IsHolder || round.Context.LocalUid != uid || round.Context.RoundId != id)) return null;
+            return view.Members.Any(m => m.Uid == uid && m.Role == "holder" && m.State == "Releasing") ? id : null;
+        }
+    }
+
+    internal bool AppendResetHolderRelease(ArtifactsPurchaseLocalState state, List<PurchaseEvent> events, Func<bool> gameRunning)
+    {
+        if (PendingHolderRelease(state, _purchaseView) is not { } id) return false;
+        // 成功重置只证明旧 BGI 执行已退出，游戏仍可能在队内。不能凭空闲或断线确认退队。
+        try
+        {
+            if (gameRunning())
+            {
+                ObservePurchaseError("重置后仍在等待退队确认，请关闭此占位小号的游戏，助手将自动补报原轮退队");
+                return false;
+            }
+        }
+        catch (Exception ex)
+        {
+            ObservePurchaseError("重置后暂不能确认游戏已退出，将继续核对：" + ex.Message);
+            return false;
+        }
+        if (PendingHolderRelease(state, _purchaseView) != id) return false;
+        events.Add(new(id, "report", new(PurchasePhase.Released, Reason: "人工重置成功且本机会话游戏已退出")));
+        events.Add(new(id, "groupCancelled", Reason: "人工重置已终止原轮占位作业"));
+        return true;
+    }
+
     private async Task<PurchaseSyncReply?> ExchangePurchaseAsync(SignalRClient client, ArtifactsPurchaseLocalState? state,
         bool online, int generation, PurchaseRoomSettings? settings, bool deliverRoundReports, CancellationToken ct)
     {
@@ -457,7 +495,12 @@ public partial class MainViewModel
             if (state.BulkRoute == null) AddLog("[狗粮团购] 批发收尾路线未知，默认参加团购");
             SavePurchaseState(state);
         }
-        if (deliverRoundReports && state != null && round != null)
+        if (deliverRoundReports && state != null && AppendResetHolderRelease(state, events,
+                static () => StartupFlowRunner.IsGameRunning(strict: true)))
+        {
+            terminalSent = true;
+        }
+        else if (deliverRoundReports && state != null && round != null)
         {
             var reportsRead = !round.Submitted;
             if (round.Epoch != null && ext != null && CoordinatedBatchLoop.SameEpoch(round.Epoch, ext.ServerEpoch))
@@ -1122,7 +1165,10 @@ public partial class MainViewModel
             // 重置期间收到的新停止或清除上线优先，换房后也不能沿用旧房的复位请求。
             if (reset.Version == _purchaseOnlineCancellationVersion && reset.State is { } state
                 && ReferenceEquals(_purchaseState, state) && state.Identity == PurchaseIdentity())
+            {
+                _purchaseHolderResetRoundId = state.Round?.Context.RoundId ?? _purchaseView?.CurrentRoundId;
                 _purchaseHolderOnlineAfterReset = state;
+            }
         }
     }
 

@@ -1225,7 +1225,7 @@ public sealed class StartupFlowRunner
 
     // ================= 进程检测（全部按当前 Windows 会话过滤） =================
 
-    private static bool IsGameRunning(int? targetSession = null, bool strict = false)
+    internal static bool IsGameRunning(int? targetSession = null, bool strict = false)
     {
         try
         {

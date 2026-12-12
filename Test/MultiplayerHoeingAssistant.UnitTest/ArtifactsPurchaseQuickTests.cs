@@ -245,6 +245,50 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.Equal(0, Poll());
     }
 
+    [Fact]
+    public void ResetReconcilesMissingHolderReleaseOnlyForTheOriginalRoundAfterGameExit()
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = "holder-1";
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        config.ActiveRoomProfile!.ArtifactsPurchaseGroup = "团购配置组";
+        config.OnlineHoeingGroupNames = ["团购配置组"];
+        vm.RoomCode = config.ActiveRoomProfile.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var identity = (string)typeof(MainViewModel).GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!;
+        var state = new ArtifactsPurchaseLocalState { Identity = identity }; // 旧助手已清掉本机轮次。
+        typeof(MainViewModel).GetField("_purchaseState", flags)!.SetValue(vm, state);
+        var cancel = typeof(MainViewModel).GetMethod("CancelArtifactsPurchaseIntent", flags)!;
+        var reset = cancel.Invoke(vm, [false]);
+        var view = new PurchaseRoomView("batch", "main-a", false,
+            [new("holder-1", "holder", "Releasing"), new("holder-2", "holder", "Releasing")], CurrentRoundId: "batch:1");
+        var reply = new PurchaseSyncReply(true, Settings, view, [], []);
+        var rearm = typeof(MainViewModel).GetMethod("TryAutoOnlinePurchaseHolder", flags)!;
+        int Poll() => (int)rearm.Invoke(vm, [state, reply])!;
+        var events = new List<PurchaseEvent>();
+        Publish(vm, reply);
+        Assert.False(vm.AppendResetHolderRelease(state, events, () => false)); // 重置还未成功。
+        typeof(MainViewModel).GetMethod("QueuePurchaseHolderOnlineAfterReset", flags)!.Invoke(vm, [reset]);
+        Assert.False(vm.AppendResetHolderRelease(state, events, () => true));
+        Assert.False(vm.AppendResetHolderRelease(state, events, () => throw new InvalidOperationException()));
+        Assert.Equal(0, Poll());
+        Publish(vm, reply with { View = view with { CurrentRoundId = "batch:2" } });
+        Assert.False(vm.AppendResetHolderRelease(state, events, () => false));
+        Publish(vm, reply with { View = view with { Members = [new("holder-1", "holder", "Positioned"), view.Members[1]] } });
+        Assert.False(vm.AppendResetHolderRelease(state, events, () => false));
+        Assert.Empty(events);
+        Publish(vm, reply);
+        Assert.True(vm.AppendResetHolderRelease(state, events, () => false));
+        Assert.All(events, e => Assert.Equal("batch:1", e.RoundId));
+        Assert.Collection(events, e => Assert.Equal(PurchasePhase.Released, e.Report?.Phase), e => Assert.Equal("groupCancelled", e.Kind));
+        Assert.Equal(0, Poll()); // 回执丢失，下一次仍能补报。
+        Assert.True(vm.AppendResetHolderRelease(state, [], () => false));
+        reply = reply with { View = view with { Members = [new("holder-1", "holder", "Released"), view.Members[1]] } };
+        Publish(vm, reply);
+        Assert.False(vm.AppendResetHolderRelease(state, [], () => false));
+        Assert.True(Poll() > 0);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(true)]
