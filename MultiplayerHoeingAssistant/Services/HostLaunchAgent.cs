@@ -114,12 +114,33 @@ internal sealed partial class HostLaunchAgent : IDisposable
     private static bool ValidKey(string? key) => key is { Length: > 0 and <= 128 }
         && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
+    private static bool IsPublicIp(Uri address)
+    {
+        if (!IPAddress.TryParse(address.DnsSafeHost, out var ip)) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+
+        // 公网服务地址排除私网、共享地址、回环、链路本地和保留网段。
+        return ip.GetAddressBytes() switch
+        {
+            [0 or 10 or 127 or >= 224, _, _, _] => false,
+            [100, >= 64 and <= 127, _, _] => false,
+            [169, 254, _, _] or [172, >= 16 and <= 31, _, _] => false,
+            [192, 0, 0 or 2, _] or [192, 88, 99, _] or [192, 168, _, _] => false,
+            [198, 18 or 19, _, _] or [198, 51, 100, _] or [203, 0, 113, _] => false,
+            [_, _, _, _] => true,
+            [0x20, 0x01, 0x0d, 0xb8, ..] or [0x3f, 0xff, < 0x10, ..] => false, // IPv6 文档网段
+            [>= 0x20 and <= 0x3f, ..] => ip.ScopeId == 0, // IPv6 全球单播 2000::/3
+            _ => false
+        };
+    }
+
     private static Uri Endpoint(string server, string relative)
     {
         if (!Uri.TryCreate(server.Trim(), UriKind.Absolute, out var address)
-            || !(address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp && address.IsLoopback)
+            || !(address.Scheme == Uri.UriSchemeHttps
+                || address.Scheme == Uri.UriSchemeHttp && (address.IsLoopback || IsPublicIp(address)))
             || address.UserInfo.Length != 0 || address.Query.Length != 0 || address.Fragment.Length != 0)
-            throw new InvalidOperationException("请填写 HTTPS 服务器地址（仅本机测试可使用 HTTP）。");
+            throw new InvalidOperationException("请填写 HTTPS 服务器地址。公网 IP 和本机回环地址可使用 HTTP。");
         return new Uri(server.Trim().TrimEnd('/') + "/api/host-launch/" + relative, UriKind.Absolute);
     }
 
