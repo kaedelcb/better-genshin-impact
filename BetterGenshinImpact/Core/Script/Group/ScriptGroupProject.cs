@@ -255,7 +255,10 @@ public partial class ScriptGroupProject : ObservableObject
 
             // JS 脚本任务豁免"配置组地图追踪切队"：拷贝后置 SkipPartySwitch=true，
             // 不原地 mutate 共享的 GroupInfo.Config.PathingConfig（防止污染同组后续 Pathing 任务）。
+            // JS 响应取消后可能正常返回，按本次执行的令牌判断，避免恢复时被当作已完成跳过。
+            var scriptToken = CancellationContext.Instance.Token;
             await Project.ExecuteAsync(JsScriptSettingsObject, GetJavaScriptPathingConfig());
+            executionRecord.IsSuccessful = !scriptToken.IsCancellationRequested;
         }
         else if (Type == "KeyMouse")
         {
@@ -360,7 +363,7 @@ public partial class ScriptGroupProject : ObservableObject
             }
         }
 
-        if (Type != "Pathing")
+        if (Type is not ("Pathing" or "Javascript"))
         {
             executionRecord.IsSuccessful = true;
         }
