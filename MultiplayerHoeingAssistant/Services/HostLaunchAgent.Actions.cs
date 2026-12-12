@@ -142,8 +142,11 @@ internal sealed partial class HostLaunchAgent
                     return Reject("已有其他房间或小号的启动记录，请由小号助手切房。若已退出，请在本机确认。");
                 if (previous.RequestId == job.RequestId || previous.LeaseId is not null && previous.LeaseId == job.LeaseId)
                     return Reject("本次请求已处理，请核实当前状态。");
+                // 只解除同一账号上次已进房的首次上线等待，不跳过 PollAsync 的同机间隔。
+                var rejoining = job.ReplacesConnectedLease is { Length: > 0 } connected && connected == previous.LeaseId
+                    && job.RoomCode == previous.RoomCode && job.Uid == previous.Uid;
                 if (job.Pacing?.Bypass != true && (previous.State is LocalHostRunState.Starting or LocalHostRunState.Closing
-                    || previous.State == LocalHostRunState.Started && DateTimeOffset.UtcNow - previous.StartedAt < TimeSpan.FromMinutes(3)))
+                    || previous.State == LocalHostRunState.Started && !rejoining && DateTimeOffset.UtcNow - previous.StartedAt < TimeSpan.FromMinutes(3)))
                     return Reject("正在等待本次结果。核实后可单独重试。");
             }
             command = new(action.Path, action.Arguments, action.Batch);

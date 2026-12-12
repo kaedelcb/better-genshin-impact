@@ -245,6 +245,32 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.Equal(0, Poll());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CompletedHolderCanRearmNextBatchAfterAutomaticButNotManualOffline(bool automatic)
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = "holder-1";
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        config.ServerUrl = "https://purchase-completion.example.test";
+        config.ActiveRoomProfile!.ArtifactsPurchaseGroup = "团购配置组";
+        config.OnlineHoeingGroupNames = ["团购配置组"];
+        vm.RoomCode = config.ActiveRoomProfile.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var identity = (string)typeof(MainViewModel).GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!;
+        var state = new ArtifactsPurchaseLocalState { Identity = identity, OnlineGeneration = 0, CompletedBatchId = "first" };
+        typeof(MainViewModel).GetField("_purchaseState", flags)!.SetValue(vm, state);
+        Assert.Equal(automatic, vm.PurchaseAlreadySettledForHolder(automatic));
+        if (!automatic) typeof(MainViewModel).GetMethod("CancelArtifactsPurchaseIntent", flags)!.Invoke(vm, [false]);
+        var rearm = typeof(MainViewModel).GetMethod("TryAutoOnlinePurchaseHolder", flags)!;
+        int Poll(string batch) => (int)rearm.Invoke(vm, [state,
+            new PurchaseSyncReply(true, Settings, new(batch, null, false, []), [], [])])!;
+        Assert.Equal(0, Poll("first"));
+        Assert.Equal(automatic, Poll("second") > 0);
+        Assert.Equal(0, Poll("second"));
+    }
+
     [Fact]
     public void ResetReconcilesMissingHolderReleaseOnlyForTheOriginalRoundAfterGameExit()
     {

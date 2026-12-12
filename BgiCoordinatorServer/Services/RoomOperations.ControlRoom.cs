@@ -196,7 +196,9 @@ public sealed partial class RoomOperations
                             _roomManager.MarkExhausted(group);
                         }
                     }
-                    _roomManager.DisarmOnlineEvents(group, disarm.Distinct(StringComparer.Ordinal).ToArray());
+                    var stoppedUids = disarm.Distinct(StringComparer.Ordinal).ToArray();
+                    _roomManager.DisarmOnlineEvents(group, stoppedUids);
+                    CancelHolderRequestsOnStop(group, command.Target.Contains("*") ? null : stoppedUids);
                     if (IsPurchaseRoom(group)) StopPurchaseTargets(group, command.Target);
                 }
 

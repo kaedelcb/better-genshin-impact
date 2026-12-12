@@ -39,7 +39,14 @@ public sealed partial class HostLaunchBroker
                     { run.Status = "expired"; changed = true; }
                     continue;
                 }
-                if (run.Status == "online" && !here)
+                if (here && run.Lease != null && run.ConnectedLease != run.Lease)
+                {
+                    run.ConnectedLease = run.Lease;
+                    changed = true;
+                }
+                // 连接过再掉线不是仍在等首次上线；仅允许下次入场补启，不在离房瞬间重开。
+                if (!here && (run.Status == "online" || run.Status is "started" or "connected"
+                    && run.Lease != null && run.ConnectedLease == run.Lease))
                 {
                     run.Status = elsewhere.Contains(uid) ? "stale" : "offline";
                     changed = true;

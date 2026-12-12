@@ -6,7 +6,8 @@ public sealed record HostLaunchPairRequest(string Code, string Name);
 public sealed record HostLaunchPairReply(string DeviceId, string Token, string? RoomCode = null);
 public sealed record HostLaunchPolicy(string Group, int IntervalSeconds, bool Bypass = false);
 public sealed record HostLaunchJob(string RequestId, string ActionId, HostLaunchPolicy? Pacing = null,
-    string Operation = "start", string? Uid = null, string? RoomCode = null, string? LeaseId = null);
+    string Operation = "start", string? Uid = null, string? RoomCode = null, string? LeaseId = null,
+    string? ReplacesConnectedLease = null);
 // Deferred 表示领取后因暂停而没有执行，不占用一次启动尝试。
 public sealed record HostLaunchReceipt(string RequestId, bool Started, bool Retryable = false, bool Deferred = false,
     string? Result = null);
@@ -40,4 +41,5 @@ public sealed record HolderLaunchRoomRequest(string RoomCode, string Operation =
 public sealed record HolderTaskEvent(string Type, string Name, string RunId, string Phase);
 public sealed record HolderLaunchRoomReply(HolderLaunchSettings? Settings = null, IReadOnlyList<HolderLaunchDevice>? Devices = null,
     IReadOnlyList<HolderLaunchRow>? Rows = null, string? PairCode = null, string? Message = null, bool Accepted = true,
-    bool IsHoeing = false, HolderInstruction? Instruction = null, bool SupportsManagement = false);
+    bool IsHoeing = false, HolderInstruction? Instruction = null, bool SupportsManagement = false,
+    IReadOnlyList<HolderRule>? TaskRules = null);

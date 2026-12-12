@@ -7,9 +7,70 @@ namespace MultiplayerHoeingAssistant.ViewModels;
 
 public partial class MainViewModel
 {
-    private sealed record HolderSource(SignalRClient Client, string Room, string Kind, string Name, string Id);
-    private readonly ConcurrentDictionary<string, HolderSource> _holderSources = new(StringComparer.Ordinal);
+    private volatile HolderEventFilter? _holderTaskRules;
     private readonly SemaphoreSlim _holderEventGate = new(1, 1);
+
+    internal sealed class HolderEventFilter
+    {
+        private readonly string _identity;
+        private readonly HashSet<HolderRule> _rules;
+        private readonly ConcurrentDictionary<string, HolderTaskEvent> _sources = new(StringComparer.Ordinal);
+        internal string Room { get; }
+
+        private HolderEventFilter(string identity, string room, HashSet<HolderRule> rules)
+        {
+            _identity = identity;
+            Room = room;
+            _rules = rules;
+        }
+
+        // 同一连接的周期同步保留在途任务。规则变化或重新入房时，旧关联和排队中的通知一起失效。
+        internal static HolderEventFilter? Sync(HolderEventFilter? current, string identity, string room,
+            IReadOnlyList<HolderRule>? rules)
+        {
+            if (rules is not { Count: > 0 }) return null;
+            var active = rules.Where(r => r is { Operation: "start" or "stop", TaskType: "group" or "dragon" or "workflow",
+                    When: "taskStart" or "taskSuccess" or "taskEnd" })
+                .Select(r => new HolderRule(r.When, r.Operation, TaskType: r.TaskType, TaskName: r.TaskName)).ToHashSet();
+            if (active.Count == 0) return null;
+            return current != null && current._identity == identity && current.Room == room && current._rules.SetEquals(active)
+                ? current : new HolderEventFilter(identity, room, active);
+        }
+
+        internal bool IsCurrent(HolderEventFilter? current, string? identity) =>
+            ReferenceEquals(this, current) && identity == _identity;
+
+        private bool Matches(HolderTaskEvent task, string when) => _rules.Any(r => r.When == when && r.TaskType == task.Type
+            && (string.IsNullOrWhiteSpace(r.TaskName) || r.TaskName == task.Name));
+
+        internal HolderTaskEvent? Observe(string kind, string name, string id, string phase)
+        {
+            if (id is not { Length: > 0 and <= 128 }) return null;
+            if (phase == "start")
+            {
+                if (name is not { Length: > 0 and <= 256 }) return null;
+                var task = new HolderTaskEvent(kind, name, id, phase);
+                var sendStart = Matches(task, "taskStart");
+                if (!sendStart && !Matches(task, "taskSuccess") && !Matches(task, "taskEnd")) return null;
+                // 仅配置终态时也要在本地关联运行编号，开始事件不出机。
+                return _sources.TryAdd(id, task) && sendStart ? task : null;
+            }
+            if (!_sources.TryRemove(id, out var source) || phase is not ("success" or "failed")) return null;
+            return Matches(source, "taskEnd") || phase == "success" && Matches(source, "taskSuccess")
+                ? source with { Phase = phase } : null;
+        }
+    }
+
+    private void UpdateHolderTaskRules(SignalRClient client, string room, IReadOnlyList<HolderRule>? rules)
+    {
+        if (!ReferenceEquals(client, _signalRClient) || client.CurrentRoomCode != room
+            || GetAssistantRoomIdentity() is not { } identity) return;
+        _holderTaskRules = HolderEventFilter.Sync(_holderTaskRules, identity, room, rules);
+    }
+
+    private bool CanReportHolderTask(SignalRClient client, HolderEventFilter filter) =>
+        !_disposing && IsExecutorMode && ReferenceEquals(client, _signalRClient)
+        && filter.IsCurrent(_holderTaskRules, GetAssistantRoomIdentity());
 
     private void ObserveHolderBgiEvent(BgiExternalEvent evt)
     {
@@ -49,29 +110,21 @@ public partial class MainViewModel
     {
         try
         {
-            HolderSource? source;
-            if (phase == "start")
-            {
-                if (_disposing || !IsExecutorMode || _signalRClient is not { IsControlRoomReady: true } client) return;
-                source = new(client, client.CurrentRoomCode, kind, name, id);
-                if (!_holderSources.TryAdd(id, source)) return;
-            }
-            else if (!_holderSources.TryRemove(id, out source) || phase == "cancel") return;
-            _ = SendHolderEventAsync(source, phase);
+            if (_holderTaskRules is not { } filter || _signalRClient is not { } client || !CanReportHolderTask(client, filter)) return;
+            if (filter.Observe(kind, name, id, phase) is { } task) _ = SendHolderEventAsync(client, filter, task);
         }
         catch (Exception ex) { AddLog("[小号管理] 任务通知未发送：" + ex.GetType().Name); }
     }
 
-    private async Task SendHolderEventAsync(HolderSource source, string phase)
+    private async Task SendHolderEventAsync(SignalRClient client, HolderEventFilter filter, HolderTaskEvent task)
     {
-        await _holderEventGate.WaitAsync().ConfigureAwait(false);
+        await _holderEventGate.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         try
         {
-            if (_disposing || !IsExecutorMode || !ReferenceEquals(_signalRClient, source.Client)
-                || !source.Client.IsControlRoomReady || source.Room != source.Client.CurrentRoomCode) return;
+            if (!CanReportHolderTask(client, filter)) return;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            var result = await source.Client.ManageHolderLaunchAsync(new(source.Room, "task", Managed: true,
-                TaskEvent: new(source.Kind, source.Name, source.Id, phase)), timeout.Token).ConfigureAwait(false);
+            var result = await client.ManageHolderLaunchAsync(new(filter.Room, "task", Managed: true,
+                TaskEvent: task), timeout.Token).ConfigureAwait(false);
             if (!result.Accepted && result.SupportsManagement) AddLog("[小号管理] " + result.Message);
         }
         catch (Exception ex) { AddLog("[小号管理] 任务通知待确认：" + ex.GetType().Name); }

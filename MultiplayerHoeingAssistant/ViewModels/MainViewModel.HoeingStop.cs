@@ -51,6 +51,9 @@ public partial class MainViewModel
 
         async Task StopLocalAsync()
         {
+            // 本机单独停止不走服务端的全停止广播。并行撤销首轮同步前的旧请求，不能等网络才停本机。
+            if (!broadcastAll && !selected.Contains("*") && _signalRClient is { IsControlRoomReady: true } client)
+                ObserveOnlineTask(WithdrawOwnHolderRequestAsync(client), "本机停止撤销小号请求");
             var result = await ExecuteCommandWithHoeingStopAsync(stop);
             AddLog($"[联机停止] 本机停止结果：{result.Message}（命令={stop.CommandId}，状态={(result.ResponsibilityState == ResponsibilityState.Pending ? "待确认" : result.Status)}{(string.IsNullOrEmpty(result.ErrorCode) ? "" : "，原因码=" + result.ErrorCode)}）");
         }

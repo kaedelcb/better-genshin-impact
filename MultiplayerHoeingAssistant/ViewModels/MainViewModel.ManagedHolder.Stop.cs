@@ -110,6 +110,12 @@ public partial class MainViewModel
         && !_intentLifecycle.IsOnlineReady && !HolderLocalBusy() && work.GameClosed && work.BgiClosed
         && ManagedHolderLocal.Game() is null && ManagedHolderLocal.Bgi(work.BgiPath) is null;
 
+    // 团购完成动作已经撤下原代次。自动收尾不能再次走人工撤回，否则会抹掉下一批重报所需的批次号。
+    internal bool PurchaseAlreadySettledForHolder(bool automatic) => automatic && !_intentLifecycle.IsOnlineReady
+        && _purchaseState is { Revoked: false, OnlineGeneration: 0, CompletedBatchId.Length: > 0,
+            Completion: null, Round: null, Ticket: null, SendGateClosed: false } state
+        && state.Identity == PurchaseIdentity();
+
     private async Task StopManagedHolderAsync(HolderConnection connection, HolderWork work, CancellationToken ct)
     {
         var instruction = work.Instruction;
@@ -187,15 +193,24 @@ public partial class MainViewModel
         {
             if (!await ConfirmAsync() || wait && HolderLocalBusy()) return;
             work.WithdrawGeneration = _intentLifecycle.ArmedOnlineGeneration;
-            // ClearLocalOnline 和本机全停止均同步推进一次取消代次。额外推进表示有更新的人工操作。
-            work.StopVersion++;
-            await ClearLocalOnline();
+            if (!PurchaseAlreadySettledForHolder(instruction.Automatic))
+            {
+                // ClearLocalOnline 和本机全停止均同步推进一次取消代次。额外推进表示有更新的人工操作。
+                work.StopVersion++;
+                await ClearLocalOnline();
+            }
             work.Cleared = true;
         }
         if (!await ConfirmAsync()) return;
         if (await ReadHolderSelfAsync(connection, ct) is not { } self) return;
         if (self.OnlineReady)
         {
+            if (PurchaseAlreadySettledForHolder(instruction.Automatic))
+            {
+                // 等原团购结清同步撤掉已消费的报名，不用人工清除覆盖批次号。
+                await WaitAsync("正在同步团购结清状态。");
+                return;
+            }
             if (work.WithdrawGeneration is not { } generation) { Fail("房间仍显示上线，未找到本机对应的登记号。"); return; }
             if (!await ConfirmAsync()) return;
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);

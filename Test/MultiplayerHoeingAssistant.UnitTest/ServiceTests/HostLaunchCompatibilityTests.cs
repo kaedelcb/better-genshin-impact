@@ -99,6 +99,39 @@ public sealed class HostLaunchCompatibilityTests
         finally { directory.Delete(true); }
     }
 
+    [Theory]
+    [InlineData(null, false, 0)]
+    [InlineData("different", false, 0)]
+    [InlineData("previous", true, 0)]
+    [InlineData("previous", false, 1)]
+    public async Task ConfirmedConnectionReplacesOnlyItsOwnStartupWait(string? lease, bool cooling, int calls)
+    {
+        var dir = Directory.CreateTempSubdirectory("holder-rejoin-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "launcher.json");
+            var file = Path.Combine(dir.FullName, "fixture.exe");
+            File.WriteAllBytes(file, []);
+            LocalHostPair pair = new("https://example.invalid", "desk", "deviceA", "token", "roomA");
+            LocalHostAction action = new("E", "E", file, "", false);
+            var now = DateTimeOffset.UtcNow;
+            var settings = new LocalHostSettings("", "", "", "", [action], cooling ? new() { ["purchase-holder"] = now.AddMinutes(1) } : null)
+            {
+                Pairings = [pair], Runs = new() { [action.Id] = new(pair.DeviceId, pair.RoomCode, "11001", "previous", "prior",
+                    now.AddSeconds(cooling ? -20 : -66), LocalHostRunState.Started, false) }
+            };
+            File.WriteAllText(path, JsonSerializer.Serialize(settings));
+            var transport = new DeviceTransport { Job = new("retry", action.Id, new("purchase-holder", 60),
+                Uid: "11001", RoomCode: pair.RoomCode, LeaseId: "retry", ReplacesConnectedLease: lease) };
+            var count = 0;
+            using var agent = new HostLaunchAgent(path, transport, _ => { count++; return true; });
+            await agent.PollAsync(pair, default);
+            Assert.Equal(calls, count);
+            Assert.Equal(cooling, agent.Settings.Pairings.Single().Receipt!.Deferred);
+        }
+        finally { dir.Delete(true); }
+    }
+
     [Fact]
     public void OnlyStartForTheExactProfileIsEligibleBeforeJoining()
     {

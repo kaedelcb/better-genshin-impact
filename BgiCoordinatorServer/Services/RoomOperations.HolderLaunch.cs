@@ -43,6 +43,18 @@ public sealed partial class RoomOperations
         .Where(p => p.Online && !string.IsNullOrEmpty(p.ConnectionId) && room.Holders.Contains(p.PlayerUid))
         .Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal);
 
+    // 在原停止与上线意图撤销的同一把锁内结清，不依赖已启动的小号先取到指令。
+    private void CancelHolderRequestsOnStop(string group, IReadOnlyCollection<string>? targets)
+    {
+        if (_hostLaunch == null || !group.StartsWith("CTRL_", StringComparison.Ordinal)) return;
+        try
+        {
+            if (_controlRoomAuth.GetHostLaunchScope(group[5..]) is { } scope && _hostLaunch.IsConfigured(scope))
+                _hostLaunch.CancelForUserStop(scope, targets);
+        }
+        catch (Exception ex) { _logger.LogWarning(ex, "小号请求撤销未确认，不阻断原停止指令"); }
+    }
+
     private void ObserveHolderLaunch(string group)
     {
         if (_hostLaunch == null || !group.StartsWith("CTRL_", StringComparison.Ordinal)) return;
@@ -70,7 +82,8 @@ public sealed partial class RoomOperations
         }
     }
 
-    private void ObserveHolders(HolderRoom room, bool seed = true, bool force = false)
+    private void ObserveHolders(HolderRoom room, bool seed = true, bool force = false,
+        IReadOnlySet<string>? newBindings = null)
     {
         var broker = _hostLaunch!;
         var demand = new HashSet<string>();
@@ -96,8 +109,14 @@ public sealed partial class RoomOperations
                 continue;
             }
             demand.UnionWith(targets);
-            if (force || previous == null || !previous.TryGetValue(i, out var old) || !present.IsSubsetOf(old))
-                newlyNeeded.UnionWith(targets.Except(room.Online));
+            var triggered = force || previous == null || !previous.TryGetValue(i, out var old) || !present.IsSubsetOf(old);
+            foreach (var uid in targets)
+            {
+                if (!triggered && newBindings?.Contains(uid) != true) continue;
+                // 已入房不代表有有效的锄地报名。已消费报名、正在执行的成员不能自动报名下一批。
+                if (!room.Online.Contains(uid) || room.Hoeing && configured.AutoReady && !room.Ready.Contains(uid)
+                    && !HasUnsettledControlRoomBatch("CTRL_" + room.Code, uid)) newlyNeeded.Add(uid);
+            }
         }
         _holderLaunchPresence[room.Scope] = active;
         var elsewhere = room.Holders.Length == 0 ? new HashSet<string>() : Elsewhere(room);
@@ -110,6 +129,19 @@ public sealed partial class RoomOperations
             broker.Request(room.Scope, toStop, room.Online, "stop", true, false, elsewhere: elsewhere);
         if (seed && configured.Rules is { Count: > 0 })
             broker.Evaluate(room.Scope, room.Holders, room.Mains, room.Online, elsewhere);
+    }
+
+    // 只告知当前正式成员需要监听哪些本机事件。批次、定时及其他成员的规则不用发往本机。
+    private static HolderRule[]? TaskRulesFor(HolderRoom room, string uid)
+    {
+        if (room.Settings.EffectiveRules() is not { Count: > 0 } rules || room.Settings.Bindings.Count == 0) return null;
+        var matches = rules.Where(rule => rule.When is "taskStart" or "taskEnd" or "taskSuccess"
+                && rule.TaskType is "group" or "dragon" or "workflow"
+                && (rule.Operation != "start" || room.Settings.Automatic)
+                && (rule.Members is { Count: > 0 } ? rule.Members.Contains(uid) : room.Mains.Contains(uid))
+                && (rule.Targets is not { Count: > 0 } || room.Settings.Bindings.Any(b => rule.Targets.Contains(b.Uid))))
+            .Select(r => new HolderRule(r.When, r.Operation, TaskType: r.TaskType, TaskName: r.TaskName)).Distinct().ToArray();
+        return matches.Length == 0 ? null : matches;
     }
 
     private bool HolderBatchActive(HolderRoom room) => room.Hoeing
@@ -146,6 +178,11 @@ public sealed partial class RoomOperations
             var sender = ctx == null ? memberUid : executor?.PlayerUid ?? _roomManager.GetRemoteUidByConnectionId(group, ctx.ConnectionId);
             if (sender == null || !ControlRoomAuth.IsMemberUid(sender) || !_controlRoomAuth.GetPurchaseRoom(code).Uids.Contains(sender))
                 return Reject("请先连接此房间");
+            if (request.Operation == "withdrawSelf" && request.Managed && executor != null)
+            {
+                if (broker.IsConfigured(scope)) broker.CancelForUserStop(scope, [sender]);
+                return new(SupportsManagement: true);
+            }
             if (request.Operation is "sync" or "peek" or "task" && !_hostLaunch.IsConfigured(scope))
                 return new(SupportsManagement: true);
             if (ReadHolderRoom(code, scope) is not { } room) return Reject("请先保存团购房间的三个占位小号");
@@ -157,8 +194,20 @@ public sealed partial class RoomOperations
                 case "peek" when ctx == null && request.Managed:
                 case "sync" when executor != null && request.Managed:
                     var instruction = room.Holders.Contains(sender) ? broker.InstructionFor(scope, sender, ctx == null) : null;
-                    if (instruction is { Operation: "stop", Automatic: true, WaitForIdle: true } && HolderBatchActive(room)) instruction = null;
-                    return new(IsHoeing: room.Hoeing, Instruction: instruction, SupportsManagement: true);
+                    // 异房只能查询启动请求。原房已经报名等人时，自动切房不能把这份报名当成人工撤回。
+                    if (ctx == null && instruction is { Automatic: true } && _roomManager.GetAllControlRoomGroups()
+                        .Any(g => g != group && _roomManager.HasLiveOnlineIntent(g, sender, _roomManager.ControlUtcNow)))
+                        instruction = null;
+                    // BatchCompleted 只说明整批结清。个人后续动作在小号确认前仍由团购持有。
+                    if (instruction is { Operation: "stop", Automatic: true, WaitForIdle: true }
+                        && (HolderBatchActive(room) || !room.Hoeing && GetPurchaseRuntime(group) is { } purchase
+                            && HasPurchaseInstruction(purchase, sender, "CompletionAction")))
+                    {
+                        broker.Report(scope, sender, instruction.Id, "busy");
+                        instruction = null;
+                    }
+                    return new(IsHoeing: room.Hoeing, Instruction: instruction, SupportsManagement: true,
+                        TaskRules: ctx == null ? null : TaskRulesFor(room, sender));
                 case "report" when executor != null && request.Managed && room.Holders.Contains(sender):
                     return new(Accepted: broker.Report(scope, sender, request.RequestId, request.Result), SupportsManagement: true);
                 case "task" when executor != null && request.Managed && request.TaskEvent is
@@ -182,8 +231,9 @@ public sealed partial class RoomOperations
                     if (edited.StopMode is not ("offline" or "game" or "bgi" or "assistant" or "session")
                         || !ValidHolderRules(edited, selected, room.Members) || !broker.SetSettings(scope, edited, selected))
                         return Reject("小号、设备动作或自动化规则无效，请检查设置");
+                    var added = edited.Bindings.Except(room.Settings.Bindings).Select(b => b.Uid).ToHashSet(StringComparer.Ordinal);
                     room = ReadHolderRoom(code, scope)!;
-                    ObserveHolders(room, seed: ctx != null, force: ctx != null && !request.Managed);
+                    ObserveHolders(room, seed: ctx != null, force: ctx != null && !request.Managed, newBindings: added);
                     return View() with { Message = "小号管理设置已保存" };
                 case "start" when ctx != null:
                 case "stop" or "cancelStart" or "cancelStop" when ctx != null && request.Managed:

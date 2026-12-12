@@ -175,6 +175,13 @@ public partial class MainViewModel
         catch (Exception ex) { HolderNotice($"启动请求暂未确认，连接后继续核对（{ex.GetType().Name}）。"); }
     }
 
+    private async Task WithdrawOwnHolderRequestAsync(SignalRClient client)
+    {
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var reply = await client.ManageHolderLaunchAsync(new(client.CurrentRoomCode, "withdrawSelf", Managed: true), budget.Token);
+        if (!reply.Accepted && reply.SupportsManagement) HolderNotice(reply.Message ?? "本机小号请求撤销未确认");
+    }
+
     private void StartManagedHolderLoop()
     {
         if (_disposing || _managedHolderLoop is not null) return;
@@ -243,7 +250,11 @@ public partial class MainViewModel
         timeout.CancelAfter(TimeSpan.FromSeconds(6));
         var reply = await connection.Client.ManageHolderLaunchAsync(request, timeout.Token);
         timeout.Token.ThrowIfCancellationRequested();
-        return connection == CurrentHolderConnection() ? reply : null;
+        if (connection != CurrentHolderConnection()) return null;
+        if (request.Operation == "sync")
+            UpdateHolderTaskRules(connection.Client, connection.Room.Code,
+                reply.Accepted && reply.SupportsManagement ? reply.TaskRules : null);
+        return reply;
     }
 
     private async Task<bool> RecheckHolderAsync(HolderConnection connection, HolderWork work, CancellationToken ct, bool? hoeing = null)
@@ -266,6 +277,8 @@ public partial class MainViewModel
         var stop = Volatile.Read(ref _tailSwitchStopGeneration);
         var instruction = await PeekHolderAsync(room, ct);
         if (instruction is null || source != CurrentHolderConnection()) return;
+        // 原房间手动报名后等人不是空闲。保留跨房请求，原意图结清后再核对。
+        if (instruction.Automatic && _intentLifecycle.IsOnlineReady) return;
         var work = GetHolderWork(room, instruction);
         if (stop != Volatile.Read(ref _tailSwitchStopGeneration)) work.Result = "stale";
         if (work.Result is not null) return;
@@ -279,7 +292,8 @@ public partial class MainViewModel
         if (active is not { Accepted: true, SupportsManagement: true, Instruction: null } || !HolderWorkCurrent(work)) return;
         var revision = RoomProfilesWebRevision(config);
         bool Authorized() => !_disposing && HolderWorkCurrent(work) && ReferenceEquals(_config, config)
-            && RoomProfilesWebRevision(config) == revision && !HolderLocalBusy();
+            && RoomProfilesWebRevision(config) == revision && !HolderLocalBusy()
+            && (!instruction.Automatic || !_intentLifecycle.IsOnlineReady);
         var previewChecked = false;
         async Task VerifySource(CancellationToken token)
         {
@@ -296,7 +310,8 @@ public partial class MainViewModel
         }
         if (!Authorized() || source != CurrentHolderConnection() || await PeekHolderAsync(room, ct) != instruction
             || source != CurrentHolderConnection() || !Authorized()) return;
-        var switched = await SwitchAssistantRoomCoreAsync(room.ProfileId, VerifySource, source.Identity, ct, stillAuthorized: Authorized);
+        var switched = await SwitchAssistantRoomCoreAsync(room.ProfileId, VerifySource, source.Identity, ct,
+            waitForOnlineRound: instruction.Automatic, stillAuthorized: Authorized);
         if (switched.Success && CurrentHolderConnection()?.Room == room)
         {
             work.Context = CurrentControlContext();

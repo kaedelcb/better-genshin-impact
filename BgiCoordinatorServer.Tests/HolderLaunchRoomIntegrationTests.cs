@@ -257,6 +257,290 @@ public sealed class HolderLaunchRoomIntegrationTests
         finally { dir.Delete(true); }
     }
 
+    [Fact]
+    public async Task StopAllBeforeFirstHolderSyncWithdrawsAutomaticStartButAllowsManualStart()
+    {
+        using var room = new LaunchRoom(hoeing: true);
+        var owner = await room.Enter(0);
+        await room.Save(owner, new(true, [room.E], [room.E.Uid]));
+        Assert.True((await room.H.Ops.ReportOnlineEventAsync(owner, 1, true, room.Code)).Success);
+        room.ConfirmDeviceStartOfE();
+        var holder = await room.Enter(4);
+
+        await room.H.Ops.SendRemoteCommandAsync(owner, new RemoteCommand
+        {
+            Cmd = "stop", Sender = room.Uids[0], SenderUid = room.Uids[0], RoomCode = room.Code,
+            Target = ["*"], CommandId = Guid.NewGuid().ToString("N"),
+            Params = new() { ["stopScope"] = JsonSerializer.SerializeToElement("all") }
+        });
+        Assert.False(room.H.RoomManager.HasLiveOnlineIntent("CTRL_" + room.Code, room.Uids[0], room.H.RoomManager.ControlUtcNow));
+        Assert.Null(await room.Sync(holder));
+
+        Assert.True((await HolderOp(room.H, owner, new(room.Code, "start", Uid: room.E.Uid, Managed: true))).Accepted);
+        var manual = Assert.IsType<HolderInstruction>(await room.Sync(holder));
+        Assert.Equal("start", manual.Operation);
+        Assert.False(manual.Automatic);
+        Assert.Null(room.Poll());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MainSigningUpOnlyAsksConnectedHoeingHolderToRegisterWhenAutoReady(bool autoReady)
+    {
+        using var room = new LaunchRoom(hoeing: true);
+        var owner = await room.Enter(0);
+        await room.Save(owner, new(true, [room.E], [room.E.Uid], AutoReady: autoReady));
+        var holder = await room.Enter(4);
+        Assert.Null(await room.Sync(holder));
+        Assert.True((await room.H.Ops.ReportOnlineEventAsync(owner, 1, true, room.Code)).Success);
+        Assert.Null(room.Poll());
+        var instruction = await room.Sync(holder);
+        if (autoReady)
+        {
+            var start = Assert.IsType<HolderInstruction>(instruction);
+            Assert.Equal("start", start.Operation);
+            Assert.True(start.Automatic && start.AutoReady);
+        }
+        else Assert.Null(instruction);
+    }
+
+    [Fact]
+    public async Task WholesaleBOnlyBatchWaitsForHolderCompletionAcknowledgementBeforeAutomaticStop()
+    {
+        using var room = new LaunchRoom();
+        var clients = new GatewayHandlerContext[room.Uids.Length];
+        for (var i = 0; i < clients.Length; i++) clients[i] = await room.Enter(i);
+        await room.Save(clients[0], new(false, [room.E], Rules: [new("batch", "stop")], AutoStop: true, WaitForIdle: true));
+        foreach (var holder in clients[4..])
+            room.H.Ops.SyncArtifactsPurchase(holder, new(room.Code, true, true, 1));
+        PurchaseSyncReply? result = null;
+        foreach (var main in clients[..4])
+            result = room.H.Ops.SyncArtifactsPurchase(main, new(room.Code, true, true, 1, BulkRoute: "B"));
+        Assert.True(result!.View!.Ended);
+
+        var e = clients[4];
+        Assert.Null(await room.Sync(e));
+        var pending = room.H.Ops.SyncArtifactsPurchase(e, new(room.Code, true, true, 1));
+        var completion = Assert.Single(pending.Instructions.Where(i => i.Kind == "CompletionAction"));
+        Assert.Null(await room.Sync(e));
+        var acknowledged = room.H.Ops.SyncArtifactsPurchase(e, new(room.Code, true, true, 1, Acknowledged: [completion.Id]));
+        Assert.DoesNotContain(acknowledged.Instructions, i => i.Kind == "CompletionAction");
+        var stop = Assert.IsType<HolderInstruction>(await room.Sync(e));
+        Assert.Equal("stop", stop.Operation);
+        Assert.True(stop.Automatic && stop.WaitForIdle);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task SavingAddedBindingWhileMainIsPresentLaunchesOnlyFromJoinedEditor(bool managed, bool joined)
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        await room.Save(owner, new(true, [room.E]), managed);
+        room.ConfirmDeviceStartOfE();
+        room.Advance(65);
+        var settings = new HolderLaunchSettings(true, [room.E, room.F]);
+        if (joined)
+        {
+            await room.Save(owner, settings, managed);
+            Assert.Equal(room.F.ActionId, Assert.IsType<HostLaunchJob>(room.Poll()).ActionId);
+        }
+        else
+        {
+            var request = new HolderLaunchRoomRequest(room.Code, "save", settings, Managed: managed);
+            var saved = await Command<HolderLaunchRoomReply>(room.H, await Client(room.H), "control.roomMemberHolderLaunch",
+                new { playerUid = room.Uids[1], password = LaunchRoom.Password, request });
+            Assert.True(saved.Accepted, saved.Message);
+            Assert.Contains(room.F, saved.Settings!.Bindings);
+            Assert.Null(room.Poll());
+        }
+    }
+
+    [Theory]
+    [InlineData(59)]
+    [InlineData(66)]
+    public async Task LaterMainCanRelaunchHolderDisconnectedBeforeRegistrationAfterSpacing(int seconds)
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        await room.Save(owner, new(true, [room.E]));
+        var original = room.ConfirmDeviceStartOfE();
+        var holder = await room.Enter(4);
+        Assert.Null(room.Poll());
+        room.H.RoomManager.RemoveFromControlRoom("CTRL_" + room.Code, holder.ConnectionId);
+        Assert.Null(room.Poll());
+        room.Advance(seconds);
+        await room.Enter(1);
+        if (seconds < 60)
+        {
+            Assert.Null(room.Poll());
+            room.Advance(60 - seconds);
+        }
+        var rejoin = Assert.IsType<HostLaunchJob>(room.Poll());
+        Assert.Equal(room.E.ActionId, rejoin.ActionId);
+        Assert.Equal(original.LeaseId, rejoin.ReplacesConnectedLease);
+        Assert.False(rejoin.Pacing!.Bypass);
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("cancelStart")]
+    public async Task LaterMainCannotReviveManuallyStoppedOrCancelledHolderInSameCycle(string operation)
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        var saved = await room.Save(owner, new(true, [room.E]));
+        Assert.NotNull(saved.Rows!.Single(row => row.Uid == room.E.Uid).RequestId);
+        Assert.True((await HolderOp(room.H, owner, new(room.Code, operation, Uid: room.E.Uid, Managed: true))).Accepted);
+        room.Advance(66);
+        await room.Enter(1);
+        Assert.Null(room.Poll());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AutomaticCrossRoomSwitchWaitsForSourceSignupButManualCanTakeOver(bool automatic)
+    {
+        using var room = new LaunchRoom();
+        var sourceIds = new[] { room.E.Uid, "22001", "22002", "22003" };
+        var source = room.Auth.Create(LaunchRoom.Password, room.E.Uid, sourceIds, roomType: ControlRoomType.Hoeing).RoomCode;
+        var holder = await Client(room.H);
+        await Join(room.H, holder, source, room.E.Uid, LaunchRoom.Password, sourceIds, remote: false);
+        Assert.True((await room.H.Ops.ReportOnlineEventAsync(holder, 1, true, source)).Success);
+        var owner = await room.Enter(0);
+        await room.Save(owner, new(automatic, [room.E]));
+        if (!automatic)
+            Assert.True((await HolderOp(room.H, owner, new(room.Code, "start", Uid: room.E.Uid, Managed: true))).Accepted);
+        var request = new HolderLaunchRoomRequest(room.Code, "peek", Managed: true);
+        HolderInstruction? Peek() => room.H.Ops.ManageMemberHolderLaunch(room.E.Uid, LaunchRoom.Password, request).Instruction;
+        Assert.Null(room.Poll());
+        if (automatic) Assert.Null(Peek());
+        else Assert.False(Assert.IsType<HolderInstruction>(Peek()).Automatic);
+        Assert.True(room.H.RoomManager.HasLiveOnlineIntent("CTRL_" + source, room.E.Uid, room.H.RoomManager.ControlUtcNow));
+        Assert.True((await room.H.Ops.ReportOnlineEventAsync(holder, 1, false, source)).Success);
+        Assert.Equal(automatic, Assert.IsType<HolderInstruction>(Peek()).Automatic);
+    }
+
+    [Fact]
+    public async Task LocalStopWithdrawsOnlyTheConnectedSenderAndLateReceiptCannotRearmIt()
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        await room.Save(owner, new(true, [room.E, room.F]));
+        var lease = Assert.IsType<HostLaunchJob>(room.Poll());
+        var holder = await room.Enter(4);
+        Assert.True((await HolderOp(room.H, holder, new(room.Code, "withdrawSelf", Uid: room.F.Uid, Managed: true))).Accepted);
+        Assert.Null(await room.Sync(holder));
+        Assert.Null(room.Poll(new(lease.RequestId, true)));
+        room.Advance(66);
+        Assert.Equal(room.F.Uid, Assert.IsType<HostLaunchJob>(room.Poll()).Uid);
+        Assert.Null(await room.Sync(holder));
+    }
+
+    [Fact]
+    public async Task OnlySubscribedMembersReceiveRelevantLocalTaskFiltersDuringSync()
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        var other = await room.Enter(1);
+        var e = await room.Enter(4);
+        async Task<IReadOnlyList<HolderRule>?> Filters(GatewayHandlerContext member) =>
+            (await HolderOp(room.H, member, new(room.Code, "sync", Managed: true))).TaskRules;
+        Assert.Null(await Filters(owner));
+        HolderRule[] rules = [new("taskSuccess", "start", [room.Uids[0]], TaskType: "group", TaskName: "批发"),
+            new("taskEnd", "stop", TaskType: "workflow", Targets: [room.F.Uid]),
+            new("taskStart", "stop", TaskType: "dragon"), new("taskEnd", "stop", TaskType: "purchase"), new("batch", "stop")];
+        var settings = new HolderLaunchSettings(false, [room.E], Rules: rules, DisabledRules: [2]);
+        await room.Save(owner, settings);
+        Assert.Null(await Filters(owner));
+        await room.Save(owner, settings with { Automatic = true });
+        var trigger = Assert.Single((await Filters(owner))!);
+        Assert.Equal("批发", trigger.TaskName);
+        Assert.Null(trigger.Members);
+        Assert.Null(await Filters(other));
+        Assert.Null(await Filters(e));
+        await room.Save(owner, settings with { Automatic = false, Bindings = [room.E, room.F], DisabledRules = null });
+        Assert.Equal(2, (await Filters(other))!.Count);
+        await room.Save(owner, settings with { AutoStop = false, DisabledRules = null });
+        Assert.Null(await Filters(owner));
+    }
+
+    private sealed class LaunchRoom : IDisposable
+    {
+        private sealed class Clock : TimeProvider
+        {
+            public DateTimeOffset Now = DateTimeOffset.UtcNow;
+            public override DateTimeOffset GetUtcNow() => Now;
+        }
+
+        public const string Password = "fixture-password";
+        public readonly string[] Uids = ["11001", "11002", "11003", "11004", "11005", "11006", "11007"];
+        public readonly GatewayTestHarness H;
+        public readonly ControlRoomAuth Auth = new();
+        public readonly string Code;
+        public readonly HolderLaunchBinding E, F;
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("holder-room-");
+        private readonly Clock _clock = new();
+        private readonly HostLaunchBroker _broker;
+        private readonly string _scope;
+        private readonly HostLaunchPairReply _device;
+        private readonly HostLaunchActionInfo[] _actions = [new(Guid.NewGuid().ToString("N"), "E"), new(Guid.NewGuid().ToString("N"), "F")];
+
+        public LaunchRoom(bool hoeing = false)
+        {
+            _broker = new HostLaunchBroker(Path.Combine(_directory.FullName, "launch.json"), _clock);
+            H = new GatewayTestHarness(controlRoomAuth: Auth, hostLaunch: _broker);
+            Code = Auth.Create(Password, Uids[0], Uids, roomType: hoeing ? ControlRoomType.Hoeing : ControlRoomType.Purchase).RoomCode;
+            if (!hoeing) Auth.UpdatePurchaseRoom(Code, true, new([.. Uids[4..]]));
+            _scope = Auth.GetHostLaunchScope(Code)!;
+            _device = _broker.Pair(new(_broker.MakePairCode(_scope), "测试宿主"))!;
+            E = new(Uids[4], _device.DeviceId, _actions[0].Id);
+            F = new(Uids[5], _device.DeviceId, _actions[1].Id);
+        }
+
+        public async Task<GatewayHandlerContext> Enter(int index)
+        {
+            var client = await Client(H);
+            await Join(H, client, Code, Uids[index], Password, Uids, remote: false);
+            return client;
+        }
+
+        public async Task<HolderLaunchRoomReply> Save(GatewayHandlerContext owner, HolderLaunchSettings settings, bool managed = true)
+        {
+            var saved = await HolderOp(H, owner, new(Code, "save", settings, Managed: managed));
+            Assert.True(saved.Accepted, saved.Message);
+            return saved;
+        }
+
+        public async Task<HolderInstruction?> Sync(GatewayHandlerContext holder)
+        {
+            var reply = await HolderOp(H, holder, new(Code, "sync", Managed: true));
+            Assert.True(reply.Accepted, reply.Message);
+            return reply.Instruction;
+        }
+
+        public HostLaunchJob? Poll(HostLaunchReceipt? receipt = null)
+        {
+            Assert.True(H.Ops.RefreshHolderLaunch(_scope));
+            return _broker.Poll(_device.DeviceId, _device.Token, new(_actions, receipt, true))!.Job;
+        }
+
+        public HostLaunchJob ConfirmDeviceStartOfE()
+        {
+            var job = Assert.IsType<HostLaunchJob>(Poll());
+            Assert.Equal(E.ActionId, job.ActionId);
+            Assert.Null(Poll(new(job.RequestId, true)));
+            return job;
+        }
+
+        public void Advance(int seconds) => _clock.Now = _clock.Now.AddSeconds(seconds);
+        public void Dispose() => _directory.Delete(recursive: true);
+    }
+
     private static async Task<GatewayHandlerContext> Client(GatewayTestHarness h)
     {
         var ctx = GatewayHandlerContext.V3(Guid.NewGuid().ToString("N"));

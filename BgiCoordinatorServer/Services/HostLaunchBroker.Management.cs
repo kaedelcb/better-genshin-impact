@@ -14,6 +14,8 @@ public sealed partial class HostLaunchBroker
         public DateTimeOffset? StartedAt { get; set; }
         public string Status { get; set; } = "queued";
         public string? Lease { get; set; }
+        // 已实际进过房的这次启动，不再处于“等待首次上线”的防重窗口。
+        public string? ConnectedLease { get; set; }
         public bool Suppressed { get; set; }
         public bool FollowPresence { get; set; }
         public bool Bypass { get; set; }
@@ -60,6 +62,34 @@ public sealed partial class HostLaunchBroker
         run.Changed = _clock.GetUtcNow();
     }
 
+    // 普通全停止不是小号下线。撤销原请求（包括尚未首轮同步的报名和延迟动作），不生成关闭指令。
+    internal void CancelForUserStop(string scope, IReadOnlyCollection<string>? targets)
+    {
+        lock (_gate)
+        {
+            var state = State(scope);
+            bool Affected(string uid) => targets == null || targets.Contains(uid);
+            var changed = state.Delayed.RemoveAll(d => Affected(d.Uid)) != 0;
+            foreach (var run in state.Runs.Values)
+            {
+                if (!Affected(run.Binding.Uid) || run.Status == "closing"
+                    || !Pending(run) && run.Status != "unknown") continue;
+                // 已经交给设备的动作只能结账，不能重试；保留回执以便其它小号沿用实际启动间隔。
+                var key = (scope, PurchaseCaller, run.Binding.Uid);
+                var sent = _work.GetValueOrDefault(key);
+                Supersede(scope, run);
+                if (sent is { Status: "dispatching" })
+                {
+                    sent.RetryAllowed = false;
+                    _work[key] = sent;
+                }
+                run.Suppressed = true;
+                changed = true;
+            }
+            if (changed) SaveActivity();
+        }
+    }
+
     // A room can request work only for its own bindings. The independent launcher never receives a program or password.
     internal void Request(string scope, IReadOnlyCollection<string> targets, IReadOnlySet<string> online,
         string operation, bool automatic, bool single, bool followPresence = false, bool newCycle = false,
@@ -96,7 +126,9 @@ public sealed partial class HostLaunchBroker
                 var activeElsewhere = elsewhere?.Contains(uid) == true;
                 if (operation == "start")
                 {
-                    if (automatic && activeHere && run?.Instruction.Operation != "stop") continue;
+                    // 已连接但未报名的锄地成员只领报名指令，不经过宿主启动队列。
+                    if (automatic && activeHere && run?.Instruction.Operation != "stop"
+                        && !(followPresence && settings.HolderUids != null && settings.AutoReady)) continue;
                     if (automatic && run?.Status is "waitingIdle" or "stopping" or "closeQueued" or "closing") continue;
                     var bypass = !automatic && single;
                     var key = (scope, PurchaseCaller, uid);
@@ -130,7 +162,7 @@ public sealed partial class HostLaunchBroker
                     state.Runs[uid] = new MemberRun { Binding = binding, Instruction = instruction, Changed = now,
                         StartedAt = activeHere || activeElsewhere ? (automatic ? run?.StartedAt ?? now : now) : null,
                         Status = activeHere || activeElsewhere ? "started" : "queued", Lease = activeHere ? run?.Lease : null,
-                        FollowPresence = followPresence, Bypass = bypass };
+                        ConnectedLease = run?.ConnectedLease, FollowPresence = followPresence, Bypass = bypass };
                     if (!activeHere && !activeElsewhere)
                         Enqueue(scope, PurchaseCaller, [ToTarget(binding)], !followPresence, Pacing(settings) with { Bypass = bypass });
                     changed = true;

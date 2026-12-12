@@ -350,8 +350,10 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
                 if (job.Pacing is { Bypass: false, IntervalSeconds: > 0 } reserved)
                     state.NextStarts[reserved.Group] = job.ReservedUntil = now.AddSeconds(reserved.IntervalSeconds) + DeliveryWindow;
                 TrackDeviceWork(device.Scope, job);
+                var run = State(device.Scope).Runs.GetValueOrDefault(job.Target.Key);
                 return new(new(job.Id, job.Target.ActionId, job.Pacing, Uid: job.Target.Key,
-                    RoomCode: RoomCode(device.Scope), LeaseId: job.Id), RoomCode(device.Scope));
+                    RoomCode: RoomCode(device.Scope), LeaseId: job.Id,
+                    ReplacesConnectedLease: run?.Lease == job.Id ? run.ConnectedLease : null), RoomCode(device.Scope));
             }
             return new(null, RoomCode(device.Scope));
         }
