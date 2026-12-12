@@ -622,6 +622,7 @@ public partial class MainViewModel
         // 人工再次指定待执行主号时可关闭等待任务。仅停止继续派发已撤回的等待请求，正在运行的普通任务保持运行。
         if (state.Waiting is { } waiting && !reply.Instructions.Any(i => i.Id == waiting.Id))
         {
+            state.WaitingCancellation?.Cancel();
             state.Waiting = null;
             state.WaitingLaunch = null;
         }
@@ -869,7 +870,9 @@ public partial class MainViewModel
         {
             if (!launch.IsCompleted) return;
             state.WaitingLaunch = null;
-            if (launch.IsCompletedSuccessfully && !launch.Result) return; // 尚未发生提交，继续原等待任务请求
+            state.WaitingCancellation?.Dispose();
+            state.WaitingCancellation = null;
+            if (launch.IsCompletedSuccessfully && !launch.Result) return; // 未确认受理，下一轮先按原指令键核对
             state.Waiting = null;
             state.MarkHandled(instruction.Id);
             SavePurchaseState(state);
@@ -885,14 +888,15 @@ public partial class MainViewModel
         // 本机已有普通任务就让它继续，不能为了开一个等待任务而打断用户。
         var host = TaskCenterHost;
         if (boundary.SlotOccupied || host.ListActiveRuns().Any(run => host.IsDriving(run.WorkflowId)))
-        { state.MarkHandled(instruction.Id); state.Waiting = null; SavePurchaseState(state); return; }
+        { ObservePurchaseError("本机任务仍在执行，保留团购等待指令，空闲后再核对"); return; }
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(state.Lifetime.Token);
         state.WaitingCancellation = lifetime;
-        state.WaitingLaunch = StartPurchaseSpecifiedAsync(policy, instruction.Id, lifetime.Token);
+        state.WaitingLaunch = StartPurchaseSpecifiedAsync(policy, instruction.Id, lifetime.Token, purchaseWaiting: true);
         ObserveOnlineTask(state.WaitingLaunch, "启动团购等待任务");
     }
 
-    private async Task<bool> StartPurchaseSpecifiedAsync(TaskConflictPolicySettings policy, string instructionId, CancellationToken ct)
+    private async Task<bool> StartPurchaseSpecifiedAsync(TaskConflictPolicySettings policy, string instructionId, CancellationToken ct,
+        bool purchaseWaiting = false)
     {
         ct.ThrowIfCancellationRequested();
         if (await EnsureTaskCenterExecutionReadyAsync(ct) is { } unavailable)
@@ -921,7 +925,8 @@ public partial class MainViewModel
             { ObservePurchaseError("指定任务原请求暂不可核对：" + ex.Message); return false; }
         }
         var accepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var execution = executor.StartSpecifiedTaskViaAdmissionAsync(policy, host.AdmitExternalStartAsync,
+        var execution = executor.StartSpecifiedTaskViaAdmissionAsync(policy,
+            purchaseWaiting ? host.AdmitPurchaseWaitingStartAsync : host.AdmitExternalStartAsync,
             cancellationToken: ct, executionAccepted: (_, _) => { accepted.TrySetResult(true); return Task.CompletedTask; },
             purchaseActionKey: key);
         if (await Task.WhenAny(accepted.Task, execution) == accepted.Task)
@@ -932,6 +937,12 @@ public partial class MainViewModel
         }
         var resultTask = await execution;
         if (resultTask.Status != "success") ObservePurchaseError("指定任务未确认受理：" + resultTask.Message);
+        return ShouldFinishPurchaseInstruction(resultTask, purchaseWaiting);
+    }
+
+    internal static bool ShouldFinishPurchaseInstruction(CommandResult resultTask, bool purchaseWaiting)
+    {
+        if (purchaseWaiting && resultTask.ErrorCode == "execution_occupied") return false;
         return resultTask.Status == "success" || resultTask.ErrorCode is not (null or "result_unknown" or "task_queue_unavailable"
             or "state_unavailable" or "numbered_channel_required" or "task_busy" or "queue_full" or "queue_unavailable");
     }

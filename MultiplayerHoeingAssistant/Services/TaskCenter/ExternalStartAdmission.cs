@@ -253,7 +253,9 @@ public abstract record ExternalStartReply
 /// 节点侧的后继上下文是 <see cref="TaskCenterHost.SuccessorContext"/>；本类型专供 E3/E4/E5 启动操作。
 /// </summary>
 internal sealed record ExternalStartContext(
-    System.Func<CancellationToken, Task<ExternalStartExecution>> ExecuteAsync);
+    System.Func<CancellationToken, Task<ExternalStartExecution>> ExecuteAsync,
+    // 仅团购等待派工由宿主提供：按本次目标进程复核占用，遇到真实占用不申请抢占。
+    System.Func<ArbitrationFacts>? PurchaseWaitingFacts = null);
 
 /// <summary>适配层可见的准入结论（**不泄漏门面内部类型**；适配器只按本节三态处置）。</summary>
 public enum ExternalStartAdmissionStatus

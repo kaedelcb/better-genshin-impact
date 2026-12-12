@@ -201,6 +201,38 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Fact]
+    public async Task WaitingTaskKeepsOccupiedInstructionUntilAcceptedOrWithdrawn()
+    {
+        var (vm, _) = Fixture();
+        typeof(MainViewModel).GetField("_commandExecutor", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(vm, new CommandExecutor(null!, "unused"));
+        var instruction = new PurchaseInstruction("waiting-1", "WaitingTask", "");
+        var state = new ArtifactsPurchaseLocalState { Identity = Guid.NewGuid().ToString("N"), Waiting = instruction };
+        var sync = typeof(MainViewModel).GetMethod("AcceptPurchaseInstructions", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var advance = typeof(MainViewModel).GetMethod("StartPurchaseWaitingAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var occupied = new CommandResult { Status = "failed", ErrorCode = "execution_occupied" };
+        Assert.True(MainViewModel.ShouldFinishPurchaseInstruction(occupied, purchaseWaiting: false));
+        state.WaitingLaunch = Task.FromResult(MainViewModel.ShouldFinishPurchaseInstruction(occupied, purchaseWaiting: true));
+        await (Task)advance.Invoke(vm, [state])!;
+        Assert.Equal(instruction, state.Waiting);
+        Assert.Empty(state.PendingAcks());
+
+        state.WaitingLaunch = Task.FromResult(MainViewModel.ShouldFinishPurchaseInstruction(new() { Status = "success" }, true));
+        await (Task)advance.Invoke(vm, [state])!;
+        sync.Invoke(vm, [state, new PurchaseSyncReply(true, Settings, null, [instruction], [])]);
+        Assert.Null(state.Waiting);
+        Assert.Equal(instruction.Id, Assert.Single(state.PendingAcks()));
+
+        using var cancellation = new CancellationTokenSource();
+        state.WaitingCancellation = cancellation;
+        state.Waiting = instruction with { Id = "withdrawn" };
+        sync.Invoke(vm, [state, new PurchaseSyncReply(true, Settings, null, [], [])]);
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.Null(state.Waiting);
+        Assert.False(state.IsHandled("withdrawn"));
+    }
+
+    [Fact]
     public void NewManualOnlineCanRearmARevokedMainAndDoesNotRepeatTheSameInstruction()
     {
         Assert.True(AssistantDataDirectory.IsExplicit);

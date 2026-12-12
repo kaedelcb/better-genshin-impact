@@ -27,12 +27,13 @@ public class TaskCenterExternalStartAdmissionTests
         try { Directory.Delete(root, recursive: true); } catch { }
     }
 
-    private static TaskCenterHost NewHost(string root, TaskCenterAdmissionSeams? seams, Func<ControlStatus?>? status = null)
+    private static TaskCenterHost NewHost(string root, TaskCenterAdmissionSeams? seams, Func<ControlStatus?>? status = null,
+        Func<int, long, bool?>? processAlive = null)
         => new(Path.Combine(root, "flows"), Path.Combine(root, "runs"), Path.Combine(root, "catalog.json"),
             () => null, log: null, runnerFactory: null, readinessOverride: () => (true, null),
             localExecutionCapability: () => true,
             statusSnapshotProvider: status ?? (() => new ControlStatus { TaskStatusAvailable = true, TaskStatusBgiEpoch = "9:900", TaskStatusObservedAtUtc = DateTimeOffset.UtcNow, TaskRunning = false }),
-            admissionWired: true, admissionSeams: seams);
+            admissionWired: true, admissionSeams: seams, onlineHandoffProcessAlive: processAlive);
 
     private static BgiExternalClient NewClientWithEpoch()
     {
@@ -846,6 +847,84 @@ public class TaskCenterExternalStartAdmissionTests
         {
             TryDelete(root);
         }
+    }
+
+    [Fact]
+    public async Task PurchaseWaiting_RecoveredObservationOnlyStopsBlockingAfterConfirmedProcessExit()
+    {
+        var root = NewRoot();
+        var host = NewHost(root, new() { Epoch = "8:800" });
+        try
+        {
+            var old = await host.AdmitExternalStartAsync(Request(_ =>
+                Task.FromResult(ExternalStartExecution.AcceptedWith("old-job"))));
+            Assert.Equal(ExternalStartAdmissionStatus.Accepted, old.Status);
+            await host.ShutdownAsync();
+
+            bool? alive = null;
+            var seams = new TaskCenterAdmissionSeams { Epoch = "9:900" };
+            host = NewHost(root, seams, processAlive: (pid, ticks) => pid == 8 && ticks == 800 ? alive : true);
+            var sends = 0;
+            var waiting = Request(_ =>
+            {
+                sends++;
+                return Task.FromResult(ExternalStartExecution.AcceptedWith("new-job"));
+            }, ns: "system");
+            var priorCount = Ops(root).Count;
+            Assert.Equal("execution_occupied", (await host.AdmitPurchaseWaitingStartAsync(waiting, default)).Code);
+            alive = true;
+            Assert.Equal("execution_occupied", (await host.AdmitPurchaseWaitingStartAsync(waiting, default)).Code);
+            Assert.Equal(priorCount, Ops(root).Count);
+            alive = false;
+            // 同一台账不能给普通请求放行，人工停止也不能被旧进程退出绕过。
+            Assert.Equal("execution_occupied", (await host.AdmitExternalStartAsync(waiting)).Code);
+            seams.F11Active = true;
+            Assert.Equal("f11_active", (await host.AdmitPurchaseWaitingStartAsync(waiting, default)).Code);
+            seams.F11Active = false;
+            Assert.Equal(0, sends);
+            var accepted = await host.AdmitPurchaseWaitingStartAsync(waiting, default);
+            Assert.True(accepted.Status == ExternalStartAdmissionStatus.Accepted, accepted.Code + ": " + accepted.Message);
+            Assert.Equal("execution_occupied", (await host.AdmitPurchaseWaitingStartAsync(waiting, default)).Code);
+            Assert.Equal(1, sends);
+            var entries = new ExternalStartLedger(root).Read().File!.Entries;
+            Assert.Equal(2, entries.Count);
+            Assert.All(entries, e => Assert.Equal(LedgerEntryState.AcceptedPendingExecution, e.State));
+            Assert.Contains(entries, e => e.TargetBgiEpoch == "8:800" && e.JobId == "old-job");
+            Assert.Contains(entries, e => e.TargetBgiEpoch == "9:900" && e.JobId == "new-job");
+        }
+        finally { await host.ShutdownAsync(); TryDelete(root); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PurchaseWaiting_ConcurrentOccupationDoesNotPreemptAndRetriesWhenFree(bool late)
+    {
+        var root = NewRoot();
+        var barriers = new AdmissionBarriers();
+        var seams = new TaskCenterAdmissionSeams { Epoch = "9:900", Barriers = barriers };
+        Task Occupy() { seams.Occupied = true; return Task.CompletedTask; }
+        if (late) barriers.BeforeOccupyPublish = Occupy;
+        else barriers.AfterRoundSnapshot = Occupy;
+        var host = NewHost(root, seams);
+        try
+        {
+            var sends = 0;
+            var waiting = Request(_ =>
+            {
+                sends++;
+                return Task.FromResult(ExternalStartExecution.AcceptedWith("waiting-job"));
+            }, ns: "system");
+            var blocked = await host.AdmitPurchaseWaitingStartAsync(waiting, default);
+            Assert.Equal("execution_occupied", blocked.Code);
+            Assert.Equal(0, sends);
+            Assert.DoesNotContain(Ops(root), op => op.PreemptConfirmPending);
+            barriers.AfterRoundSnapshot = barriers.BeforeOccupyPublish = null;
+            seams.Occupied = false;
+            Assert.Equal(ExternalStartAdmissionStatus.Accepted, (await host.AdmitPurchaseWaitingStartAsync(waiting, default)).Status);
+            Assert.Equal(1, sends);
+        }
+        finally { await host.ShutdownAsync(); TryDelete(root); }
     }
 
     [Fact]

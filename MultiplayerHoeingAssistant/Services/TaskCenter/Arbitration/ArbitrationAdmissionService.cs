@@ -1526,6 +1526,14 @@ public sealed class ArbitrationAdmissionService
         var preemptWinners = group.Where(IsWinner(decision)).ToList();
         foreach (var w in preemptWinners.Take(1))
         {
+            // 团购等待期间若在预检后才出现占用，结束这次未发送的申请，由原等待指令稍后重查。
+            if (preemptWinners.Count == 1 && w.Request.ProcessLocalContext is ExternalStartContext { PurchaseWaitingFacts: not null })
+            {
+                w.Completion.TrySetResult(await TerminatePrecheckAsync(w.Request, lease, "execution_occupied",
+                    AdmissionResultKind.TerminalRejected, "等待任务不抢占当前执行，未发送。").ConfigureAwait(false)
+                    ?? ClassifyCurrentState(w.Request.RequestIdentity));
+                continue;
+            }
             // 胜者交接存续：操作回 Queued 待交接闭环（非终局；R5.3 交接状态机接管后续准入）。
             var back = await TransitionSingleAsync(w.Request.RequestIdentity, lease, OperationRequestState.Queued,
                 mutateOperation: operation => operation.PreemptConfirmPending = true,
@@ -1539,6 +1547,10 @@ public sealed class ArbitrationAdmissionService
             await MirrorMergedAsync(preemptWinners.Skip(1).ToList(), lease, decision,
                 new AdmissionResult { Kind = AdmissionResultKind.NeedPreemptConfirm, ReasonCode = "execution_occupied", Detail = "执行占用→需安全交接确认。", RequestIdentity = preemptWinners[0].Request.RequestIdentity, WinnerCandidateId = decision.WinnerCandidateId, Decision = decision }, winnerAccepted: false).ConfigureAwait(false);
     }
+
+    private ArbitrationFacts ReadAdmissionFacts(AdmissionRequest? request) =>
+        request?.ProcessLocalContext is ExternalStartContext { PurchaseWaitingFacts: { } read }
+            ? read() : _hooks.FactsProvider();
 
     private async Task ProcessRoundAsync(List<PendingAdmission> round)
     {
@@ -1667,7 +1679,8 @@ public sealed class ArbitrationAdmissionService
             // [批次四十四 第六／七轮验证会诊处置] 整轮裁决事实＝事实快照 ＋ **真实 F11 闸门** ＋ **盘上冲突待决**
             // （后者锁内一律解释为 `facts_unknown`）；并在 `Decide` 之前再做一次**锁内权威复核**，命中即覆盖事实重判
             // （保证「优先级事实」压过占用，而不是被拆成 `NeedPreemptConfirm`）。
-            var facts = ProjectGuardFacts(_hooks.FactsProvider(), mark.File?.Handoff, _hooks.F11Active());
+            // 不把单个团购等待任务的进程范围扩给同轮其他候选；混合轮保留原有占用判断。
+            var facts = ProjectGuardFacts(ReadAdmissionFacts(round.Count == 1 ? round[0].Request : null), mark.File?.Handoff, _hooks.F11Active());
             var entries = round.Select(BuildEntry).ToList();
             var decision = ArbitrationOrdering.Decide(entries, facts);
             if (RecheckRoundGuard(lease) is { } guardNow)
@@ -2536,7 +2549,7 @@ public sealed class ArbitrationAdmissionService
             now = _utcNow();
             // ① F11 独立停止闸门（锁内复核——校验后激活同样阻断占位与发送）。
             if (_hooks.F11Active()) return "f11_active";
-            var facts = _hooks.FactsProvider();
+            var facts = ReadAdmissionFacts(request);
             // [Batch B 续 会诊阻断处置] 盘上**任一冲突待决** ⇒ 执行事实未知（墓碑冲突不占主槽位，
             // 必须在此全局阻断新启动；不得只依赖可能漏接线的外部事实源）。
             if ((file.Handoff?.Operations ?? []).Any(o => o is not null && o.ConflictPending))

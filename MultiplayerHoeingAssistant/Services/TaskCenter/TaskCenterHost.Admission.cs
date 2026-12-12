@@ -795,7 +795,7 @@ public sealed partial class TaskCenterHost
     }
 
     private async Task<AdmissionResult> SubmitExternalStartViaAdmissionCoreAsync(
-        ExternalStartAdmissionRequest request, CancellationToken sendToken)
+        ExternalStartAdmissionRequest request, CancellationToken sendToken, bool purchaseWaiting = false)
     {
         using var configurationOperation = TryBeginConfigurationOperation();
         if (configurationOperation is null) return AdmissionResult.Of(AdmissionResultKind.Error, "config_transfer_in_progress", "配置迁移尚未结束，未发送", "");
@@ -843,6 +843,17 @@ public sealed partial class TaskCenterHost
                 return AdmissionResult.Of(AdmissionResultKind.NeedReconcile, "result_unknown", "编排意图已申请，只核对原任务，不重发", "");
         }
 
+        // 等待派工不申请抢占。先核对再登记，避免持续占用时每轮同步都留下新的交接请求。
+        Func<ArbitrationFacts>? waitingFacts = purchaseWaiting ? () => ReadArbitrationFacts(externalEpoch) : null;
+        if (waitingFacts != null)
+        {
+            var facts = waitingFacts();
+            if (facts.ExecutionFactsUnknown)
+                return AdmissionResult.Of(AdmissionResultKind.RetryableRejected, "state_unavailable", "等待任务执行状态暂不可核对，未发送。", "");
+            if (facts.ExecutionOccupied)
+                return AdmissionResult.Of(AdmissionResultKind.RetryableRejected, "execution_occupied", "等待任务暂不抢占，空闲后再核对。", "");
+        }
+
         // §2.1：非空身份＝**续用既有操作**（同次用户操作的内部重试复用同一身份）；
         // 空＝新建操作（身份由门面在同一次原子发布中分配并回显）。
         var continuing = !string.IsNullOrEmpty(request.RequestIdentity);
@@ -854,7 +865,7 @@ public sealed partial class TaskCenterHost
             SourceDetail = string.IsNullOrEmpty(request.SourceDetail) ? "external:start" : request.SourceDetail,
             WireSubmitKey = request.WireSubmitKey,
             CallerToken = sendToken,
-            ProcessLocalContext = new ExternalStartContext(request.ExecuteAsync),
+            ProcessLocalContext = new ExternalStartContext(request.ExecuteAsync, waitingFacts),
             // §24.17（[批次四十四 验证会诊重要项处置]）：**本入口（E3/E4/E5 外部启动）的操作类型恒为
             // `ExternalStart`**——由**调用位置**决定，不采信入参字段：否则受污染调用可把真实外部启动登记成
             // `FlowRegistration`/`NodeExecution`，而 Sender 仍按 `ExternalStartContext` 执行外部副作用，
@@ -1017,15 +1028,20 @@ public sealed partial class TaskCenterHost
         return report;
     }
     /// <summary>仲裁事实快照（接缝优先；生产=BGI 控制面快照——缺失即未知，不解释为空闲）。</summary>
-    private ArbitrationFacts CurrentArbitrationFacts()
+    private ArbitrationFacts CurrentArbitrationFacts() => ReadArbitrationFacts(null);
+
+    private ArbitrationFacts ReadArbitrationFacts(string? purchaseWaitingEpoch)
     {
+        if (purchaseWaitingEpoch != null && (purchaseWaitingEpoch != CurrentBgiEpoch()
+            || !ExecutionResetEvidence.TryEpoch(purchaseWaitingEpoch, out _, out _)))
+            return new ArbitrationFacts { ExecutionFactsUnknown = true };
         // §4.2a 准入读取规则（**部分实现**）：当前合并 BGI 快照 ∪ **external-start-ledger 已受理未终结记录**；
         // queued 不因运行快照为空而失去占用意义；台账损坏/读取失败＝**不推导空闲**（按事实未知保守拒绝）。
         // 该合并对**事实接缝与生产事实面一律生效**（接缝只覆盖 BGI 快照来源，不豁免台账占用）。
         // **如实限定**：本方法**未**读取运行台账，「∪ 运行台账」尚未由本处实现；占用被压成布尔值，不足以区分
         // §6.2 的原生/托管占用与重试资格。副作用：旧未终结记录/损坏文件/锁争用会对**所有生产准入**新增拒绝
         // （合同要求的保守方向，但属可用性影响，且读取原因当前未保留）。
-        var (ledgerOccupied, ledgerUnknown) = ReadExternalStartLedgerOccupancy();
+        var (ledgerOccupied, ledgerUnknown) = ReadExternalStartLedgerOccupancy(purchaseWaitingEpoch);
         if (_admissionSeams is { } s)
         {
             var occupied = s.OccupiedProvider?.Invoke() ?? s.Occupied ?? false;
@@ -1156,8 +1172,17 @@ public sealed partial class TaskCenterHost
     }
 
     /// <summary>外部启动台账占用判定（§4.2a）：已受理未终结（AcceptedPendingExecution/Running）＝占用；读取失败＝事实未知。</summary>
-    private (bool Occupied, bool Unknown) ReadExternalStartLedgerOccupancy()
+    private (bool Occupied, bool Unknown) ReadExternalStartLedgerOccupancy(string? purchaseWaitingEpoch = null)
     {
+        // 旧结果仍待观察，不补终态、不删台账。只有团购等待任务可以排除已确认退出的其他 BGI 进程。
+        bool BlocksTarget(ExternalStartLedgerEntry entry)
+        {
+            if (purchaseWaitingEpoch == null || entry.TargetBgiEpoch == purchaseWaitingEpoch
+                || !ExecutionResetEvidence.TryEpoch(entry.TargetBgiEpoch, out var pid, out var ticks)) return true;
+            return (_onlineHandoffProcessAlive is null
+                ? ProbeOriginalBgiProcess(pid, ticks) : _onlineHandoffProcessAlive(pid, ticks)) != false;
+        }
+
         try
         {
             var root = _admissionRoot ?? Directory.GetParent(_runsDirPath ?? "")?.FullName;
@@ -1167,8 +1192,8 @@ public sealed partial class TaskCenterHost
             var entries = read.File?.Entries;
             if (entries is null) return (false, false);
             return (entries.Any(e => !string.IsNullOrEmpty(e.SubmissionIdentity)
-                                     && e.State is LedgerEntryState.AcceptedPendingExecution or LedgerEntryState.Running),
-                false);
+                                     && e.State is LedgerEntryState.AcceptedPendingExecution or LedgerEntryState.Running
+                                     && BlocksTarget(e)), false);
         }
         catch (Exception)
         {
@@ -2540,15 +2565,23 @@ public sealed partial class TaskCenterHost
     /// <see cref="ExternalStartAdmissionStatus"/> 三态 + 门禁/占用阻断，供 `CommandExecutor` 生成 `CommandResult`。
     /// **不泄漏门面内部类型**；`NeedReconcile` 一律按「不得重发、保守待对账」处置。
     /// </summary>
-    public async Task<ExternalStartAdmissionOutcome> AdmitExternalStartAsync(
+    public Task<ExternalStartAdmissionOutcome> AdmitExternalStartAsync(
         ExternalStartAdmissionRequest request, CancellationToken ct = default)
+        => AdmitExternalStartCoreAsync(request, ct, purchaseWaiting: false);
+
+    internal Task<ExternalStartAdmissionOutcome> AdmitPurchaseWaitingStartAsync(
+        ExternalStartAdmissionRequest request, CancellationToken ct)
+        => AdmitExternalStartCoreAsync(request, ct, purchaseWaiting: true);
+
+    private async Task<ExternalStartAdmissionOutcome> AdmitExternalStartCoreAsync(
+        ExternalStartAdmissionRequest request, CancellationToken ct, bool purchaseWaiting)
     {
         if (request.RoomOrchestration is not null)
             return await AdmitRoomOrchestrationStartAsync(request, ct).ConfigureAwait(false);
         // Keep the linked send lifetime alive through completion observation. The queue observer is started
         // while the send runs, and must remain linked to host shutdown after the early receipt returns.
         using var sendLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdownCts.Token);
-        var result = await SubmitExternalStartViaAdmissionCoreAsync(request, sendLifetime.Token).ConfigureAwait(false);
+        var result = await SubmitExternalStartViaAdmissionCoreAsync(request, sendLifetime.Token, purchaseWaiting).ConfigureAwait(false);
         result = await SettleExternalStartObservationAsync(request, result).ConfigureAwait(false);
         return ProjectExternalStartOutcome(request, result);
     }
