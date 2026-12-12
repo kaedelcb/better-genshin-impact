@@ -58,6 +58,7 @@ internal static class ExternalInterfaceOperations
     // 房间信号的 ACK 只在原会话的有界邮箱内去重，不进入跨连接写操作窗口。
     public const string RoomActionPeek = "ext.roomAction.peek";
     public const string RoomActionAck = "ext.roomAction.ack";
+    public const string HolderActionExchange = "ext.holderAction.exchange";
 
     /// <summary>[A3.2] 注册表全量快照（在队+在跑+未淘汰终态）：助手 reconcile 循环（§4.5）的输入。</summary>
     public const string JobList = "ext.job.list";
@@ -185,6 +186,7 @@ internal static class ExternalInterfaceProtocol
                 ["execution.exit.confirmed.v1"] = true,
                 ["execution.manualStopFence.v1"] = true,
                 ["roomAction.mailbox.v1"] = true,
+                ["holderAction.mailbox.v1"] = true,
                 ["config.revision"] = true,
                 ["config.taskLayout"] = true,
                 ["config.resourceEditor"] = true,

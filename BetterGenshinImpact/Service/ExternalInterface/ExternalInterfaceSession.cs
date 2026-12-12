@@ -75,6 +75,10 @@ internal sealed class ExternalInterfaceSession
                     if (!_helloCompleted)
                         return InstanceIpcEnvelope.Failure(request, "room_action_handshake_required", "房间信号需要先在本连接完成 ext.hello");
                     return HandleRoomAction(request, SessionId, cancellationToken);
+                case ExternalInterfaceOperations.HolderActionExchange:
+                    if (!_helloCompleted || !RoomActionMailbox.IsPeerCurrent(SessionId))
+                        return InstanceIpcEnvelope.Failure(request, "holder_action_peer_required", "仅当前本机助手连接可接收小号管理请求");
+                    return HolderActionMailbox.Exchange(request, SessionId, cancellationToken);
                 case "ext.artifactsGroupPurchasing.exchange":
                 case "ext.artifactsGroupPurchasing.bulkRoute":
                     if (!_helloCompleted)

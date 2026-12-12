@@ -27,7 +27,8 @@ public static class SoloTaskRegistry
         "配对界面切换角色",
         "更新联机锄地线路",
         NotifyOnlineTask.TaskName,
-        SwitchAssistantRoomTask.TaskName
+        SwitchAssistantRoomTask.TaskName,
+        ManagedHoldersTask.TaskName
     ];
 
     /// <summary>
@@ -47,6 +48,7 @@ public static class SoloTaskRegistry
             "更新联机锄地线路" => new AutoHoeingRouteUpdateTask(),
             NotifyOnlineTask.TaskName => new NotifyOnlineTask(settings),
             SwitchAssistantRoomTask.TaskName => new SwitchAssistantRoomTask(settings),
+            ManagedHoldersTask.TaskName => new ManagedHoldersTask(settings),
             _ => null
         };
     }
@@ -64,6 +66,7 @@ public static class SoloTaskRegistry
             "OCR切换武器" => OcrSwitchWeaponTask.GetSettingDefinitions(),
             "配对界面切换角色" => AutoSwitchRolesTask.GetSettingDefinitions(),
             SwitchAssistantRoomTask.TaskName or NotifyOnlineTask.TaskName => SwitchAssistantRoomTask.GetSettingDefinitions(),
+            ManagedHoldersTask.TaskName => ManagedHoldersTask.GetSettingDefinitions(),
             _ => new()
         };
     }

@@ -165,6 +165,7 @@ public partial class MainViewModel
         var last = "";
         string? lastUnconfirmedReceipt = null;
         var mailboxStage = "读取 BGI 的房间请求";
+        var startHolderMailbox = client.HasCapability("holderAction.mailbox.v1");
         try
         {
             while (!token.IsCancellationRequested && Current())
@@ -172,6 +173,12 @@ public partial class MainViewModel
                 mailboxStage = "读取 BGI 的房间请求";
                 var reply = await SendMailboxCommandAsync("ext.roomAction.peek", null, token);
                 if (!reply.Success) throw new InvalidOperationException(reply.ErrorMessage ?? "不能读取本机房间动作");
+                if (startHolderMailbox && Current())
+                {
+                    // 首次读取成功后，BGI 已确认本机助手会话。小号管理不占用房间队列或收件循环。
+                    startHolderMailbox = false;
+                    ObserveOnlineTask(RunBgiHolderMailboxAsync(client, Current, token), "本机小号管理通道");
+                }
                 using var doc = JsonDocument.Parse(reply.Data ?? "{}");
                 if (doc.RootElement.TryGetProperty("signal", out var item) && item.ValueKind == JsonValueKind.Object)
                 {

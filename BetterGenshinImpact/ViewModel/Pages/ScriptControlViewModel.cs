@@ -1065,7 +1065,7 @@ public partial class ScriptControlViewModel : ViewModel
     }
 
     [RelayCommand]
-    private void OnAddSoloTask()
+    private async Task OnAddSoloTask()
     {
         if (!TaskSettingsPageViewModel.AutoHoeingUnlocked)
         {
@@ -1079,10 +1079,20 @@ public partial class ScriptControlViewModel : ViewModel
             SelectedIndex = 0
         };
         var str = PromptDialog.Prompt("请选择需要添加的独立任务", "请选择需要添加的独立任务", combobox);
-        if (!string.IsNullOrEmpty(str))
+        if (string.IsNullOrEmpty(str) || SelectedScriptGroup is not { } group) return;
+        var project = ScriptGroupProject.BuildSoloTaskProject(str);
+        if (str == ManagedHoldersTask.TaskName)
         {
-            SelectedScriptGroup?.AddProject(ScriptGroupProject.BuildSoloTaskProject(str));
+            var settings = await ManagedHoldersTaskSettingsDialog.ShowAsync(null, Application.Current.MainWindow);
+            if (settings is null) return;
+            if (!ReferenceEquals(SelectedScriptGroup, group) || !ScriptGroups.Contains(group))
+            {
+                Toast.Warning(I18nService.Instance.Translate("配置组已变更，请重新添加小号管理任务。"));
+                return;
+            }
+            project.SoloTaskSettingsObject = settings;
         }
+        group.AddProject(project);
     }
 
     [RelayCommand]
@@ -1903,6 +1913,28 @@ public partial class ScriptControlViewModel : ViewModel
     public async Task OnEditSoloTaskSettings(ScriptGroupProject? item)
     {
         if (item == null || item.Type != "SoloTask") return;
+
+        if (item.Name == ManagedHoldersTask.TaskName)
+        {
+            var previous = item.SoloTaskSettingsObject;
+            var edited = await ManagedHoldersTaskSettingsDialog.ShowAsync(previous, Application.Current.MainWindow);
+            if (edited is null) return;
+            var owner = ScriptGroups.FirstOrDefault(candidate => candidate.Projects.Contains(item));
+            if (owner is null || !ReferenceEquals(previous, item.SoloTaskSettingsObject))
+            {
+                Toast.Warning(I18nService.Instance.Translate("配置组已变更，请重新打开小号管理设置。"));
+                return;
+            }
+            item.SoloTaskSettingsObject = edited;
+            if (!TryWriteScriptGroupToDisk(owner, out var error))
+            {
+                item.SoloTaskSettingsObject = previous;
+                Toast.Warning(I18nService.Instance.Translate("小号管理设置保存失败。") + error);
+                return;
+            }
+            Toast.Success(I18nService.Instance.Translate("小号管理设置已保存。"));
+            return;
+        }
 
         if (item.Name is SwitchAssistantRoomTask.TaskName or NotifyOnlineTask.TaskName)
         {
