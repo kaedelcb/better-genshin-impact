@@ -140,6 +140,21 @@ public partial class ScriptService : IScriptService
     private static bool IsEnabledRoomSwitch(ScriptGroupProject project) =>
         project is { Type: "SoloTask", Name: SwitchAssistantRoomTask.TaskName, Status: "Enabled", RunNum: > 0 };
 
+    // 只放行任务中心整条一条龙中的独立前置切房。单项、末项、切房后上线都保留原有失败语义。
+    internal static bool IsPreparatoryRoomSwitch(ExecutionScope scope, JobDescriptor? job, IReadOnlyList<ScriptGroupProject> projects) =>
+        job?.Source == JobSource.OneDragonInternal
+        && scope.Descriptor is { Kind: JobKind.OneDragon, WorkflowRunId: not null, NodeId: not null, TaskId: null }
+        && scope.Checkpoint is { OneDragonTaskId: { } current, PlanNextDragonTaskId: { } next } && next != current
+        && projects is [{ RunNum: 1 } project] && IsEnabledRoomSwitch(project);
+
+    internal static bool TrySkipSwitchTimeout(ExecutionScope scope, OneDragonItemResultChannel? channel, Exception error)
+    {
+        if (channel is null || error is not RoomActionHandoffException { TimedOut: true }) return false;
+        scope.ThrowIfStopped();
+        channel.Report(OneDragonItemOutcome.SkippedNormal, error.Message);
+        return true;
+    }
+
     private static bool IsTargetedOnline(ScriptGroupProject project) =>
         project is { Type: "SoloTask", Name: NotifyOnlineTask.TaskName }
         && NotifyOnlineTask.HasTargetRoom(project.SoloTaskSettingsObject);
@@ -266,6 +281,8 @@ public partial class ScriptService : IScriptService
         }
 
 
+        using var switchResult = requestedProjects.Count == list.Count && IsPreparatoryRoomSwitch(scope, job, list)
+            ? OneDragonItemResultChannel.OpenScoped() : null;
         var runResult = await new TaskRunner()
             .RunThreadAsync(async () =>
             {
@@ -273,7 +290,7 @@ public partial class ScriptService : IScriptService
                 // 原进程的联机让位可核对收件事实；仅有恢复游标不能证明可以继续交接房间动作。
                 using var roomActions = firstRoomActionRow >= 0
                     ? ConfigurationGroupRoomActions.Begin(scope, groupName, firstRoomActionRow,
-                        scope.Descriptor.Source == JobSource.Resume || taskProgress?.Next is not null)
+                        scope.Descriptor.Source == JobSource.Resume || taskProgress?.Next is not null, preparatorySwitch: switchResult is not null)
                     : null;
                 var failuresBefore = scope.FailureCount;
                 var stopwatch = new Stopwatch();
@@ -529,9 +546,16 @@ public partial class ScriptService : IScriptService
                                 roomActionFailed |= e is RoomActionHandoffException;
                                 // 团购按用户确认的异常结清仍继续其他项目及助手后动作，不触发全局异常重启。
                                 purchaseIncomplete |= e is BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingIncompleteException;
-                                scope.Observe(TaskRunResult.Failed);
-                                _logger.LogDebug(e, "执行脚本时发生异常");
-                                _logger.LogError("执行脚本时发生异常: {Msg}", e.Message);
+                                if (!preExecution && TrySkipSwitchTimeout(scope, switchResult, e))
+                                {
+                                    _logger.LogWarning("前置切房 {Name} 未收到助手确认，跳过本次切房，继续后续任务。原因：{Reason}", groupName, e.Message);
+                                }
+                                else
+                                {
+                                    scope.Observe(TaskRunResult.Failed);
+                                    _logger.LogDebug(e, "执行脚本时发生异常");
+                                    _logger.LogError("执行脚本时发生异常: {Msg}", e.Message);
+                                }
                                 if (!RunnerContext.Instance.IsPreExecution && taskProgress != null && taskProgress.CurrentScriptGroupProjectInfo != null)
                                 {
                                     taskProgress.CurrentScriptGroupProjectInfo.Status = 2;
@@ -600,6 +624,9 @@ public partial class ScriptService : IScriptService
                     if (CancellationContext.Instance.IsCancellationRequested)
                         throw new OperationCanceledException("配置组在零完成收尾前已取消");
 
+                    // 未确认的切房仍写入项目失败历史，子作业按跳过结算，不能再用 no_work 把整龙判失败。
+                    if (switchResult?.Outcome == OneDragonItemOutcome.SkippedNormal && scope.FailureCount == failuresBefore)
+                        return;
                     if (!onlyCycleSkipped || cycleSkippedProjects == 0 || scope.FailureCount > failuresBefore)
                         throw new InvalidOperationException("no_work: 没有任何配置组项目实际完成");
 

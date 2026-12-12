@@ -11,6 +11,8 @@ namespace BetterGenshinImpact.GameTask.AutoOnline;
 internal static class RoomActionMailbox
 {
     private static readonly TimeSpan ReceiptTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PreparationTimeout = TimeSpan.FromSeconds(30);
+    internal static readonly Outcome TimedOut = new(null, "等待本机助手接收超时，已停止后续房间信号");
     private static readonly TimeSpan ReceiptRetention = TimeSpan.FromSeconds(30);
     private const int ReceiptLimit = 16;
     private static readonly object Sync = new();
@@ -28,8 +30,9 @@ internal static class RoomActionMailbox
     private sealed record Peer(Guid Id, CancellationToken Lifetime);
     private sealed record Receipt(Guid Id, long StopVersion, bool Accepted, long AcknowledgedAt);
 
-    internal sealed class Delivery(Signal signal, CancellationToken cancellation)
+    internal sealed class Delivery(Signal signal, CancellationToken cancellation, TimeSpan timeout)
     {
+        internal TimeSpan Timeout { get; } = timeout;
         internal Signal Signal { get; } = signal;
         internal CancellationToken Cancellation { get; } = cancellation;
         internal long StartedAt { get; } = Stopwatch.GetTimestamp();
@@ -38,11 +41,12 @@ internal static class RoomActionMailbox
         internal TaskCompletionSource<Outcome> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    internal static Delivery Post(Signal signal, Guid? requiredPeer, CancellationToken cancellation)
+    internal static Delivery Post(Signal signal, Guid? requiredPeer, CancellationToken cancellation, bool preparatorySwitch = false)
     {
         // Do not nest ExecutionScope's lock inside Sync: a targeted suspend can consult the mailbox.
         var stopVersion = ExecutionScope.StopVersionNow;
-        var delivery = new Delivery(signal, cancellation);
+        // 冷启动时给原会话留出恢复时间。始终只挂一条请求，不重新发起切房。
+        var delivery = new Delivery(signal, cancellation, preparatorySwitch ? PreparationTimeout : ReceiptTimeout);
         lock (Sync)
         {
             RetireInvalidLocked(stopVersion);
@@ -67,24 +71,24 @@ internal static class RoomActionMailbox
     {
         try
         {
-            return await delivery.Completion.Task.WaitAsync(ReceiptTimeout, delivery.Cancellation).ConfigureAwait(false);
+            return await delivery.Completion.Task.WaitAsync(delivery.Timeout, delivery.Cancellation).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            return Close(delivery, "等待本机助手接收超时，已停止后续房间信号");
+            return Close(delivery, TimedOut);
         }
         catch (OperationCanceledException)
         {
-            return Close(delivery, "原配置组已停止或让位，房间信号接收未确认");
+            return Close(delivery, new(null, "原配置组已停止或让位，房间信号接收未确认"));
         }
     }
 
     // If ACK won the race with timeout or cancellation, retain that exact receipt.
-    private static Outcome Close(Delivery delivery, string reason)
+    private static Outcome Close(Delivery delivery, Outcome outcome)
     {
         lock (Sync)
         {
-            if (ReferenceEquals(_pending, delivery)) FinishLocked(new(null, reason));
+            if (ReferenceEquals(_pending, delivery)) FinishLocked(outcome);
             return delivery.Completion.Task.GetAwaiter().GetResult();
         }
     }
@@ -161,8 +165,8 @@ internal static class RoomActionMailbox
         {
             if (pending.Signal.StopVersion < stopVersion || pending.Cancellation.IsCancellationRequested)
                 FinishLocked(new(null, "原配置组已停止或让位"));
-            else if (Stopwatch.GetElapsedTime(pending.StartedAt) >= ReceiptTimeout)
-                FinishLocked(new(null, "等待本机助手接收超时，已停止后续房间信号"));
+            else if (Stopwatch.GetElapsedTime(pending.StartedAt) >= pending.Timeout)
+                FinishLocked(TimedOut);
         }
         while (Receipts.TryPeek(out var receipt) && (receipt.StopVersion < stopVersion
                     || Stopwatch.GetElapsedTime(receipt.AcknowledgedAt) >= ReceiptRetention))

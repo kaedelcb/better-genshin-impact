@@ -33,18 +33,20 @@ internal sealed class ConfigurationGroupRoomActions : IDisposable
     private readonly Key _key;
     private readonly Chain _chain;
     private readonly int _firstRoomActionRow;
+    private readonly bool _preparatorySwitch;
 
-    private ConfigurationGroupRoomActions(ExecutionScope owner, Key key, Chain chain, int firstRoomActionRow)
+    private ConfigurationGroupRoomActions(ExecutionScope owner, Key key, Chain chain, int firstRoomActionRow, bool preparatorySwitch)
     {
         _owner = owner;
         _key = key;
         _chain = chain;
         _firstRoomActionRow = firstRoomActionRow;
+        _preparatorySwitch = preparatorySwitch;
     }
 
     public bool RoutesOnlineThroughMailbox(int row) => _chain.Started || (_chain.Interruption is not null && row >= _firstRoomActionRow);
 
-    public static ConfigurationGroupRoomActions Begin(ExecutionScope owner, string groupName, int firstRoomActionRow, bool isRecovery)
+    public static ConfigurationGroupRoomActions Begin(ExecutionScope owner, string groupName, int firstRoomActionRow, bool isRecovery, bool preparatorySwitch = false)
     {
         var descriptor = owner.Descriptor;
         var key = new Key(owner.RunId, groupName, owner.Checkpoint?.OneDragonTaskId,
@@ -58,14 +60,14 @@ internal sealed class ConfigurationGroupRoomActions : IDisposable
                 else if (descriptor.Source == JobSource.Resume && key == suspended.Key)
                 {
                     _suspended = null;
-                    return new(owner, key, suspended.Chain, firstRoomActionRow);
+                    return new(owner, key, suspended.Chain, firstRoomActionRow, preparatorySwitch);
                 }
             }
         }
         return new(owner, key, new Chain
         {
             Interruption = isRecovery ? "原配置组房间动作的收件状态无法确认；不重复切房或改用普通上线。" : null
-        }, firstRoomActionRow);
+        }, firstRoomActionRow, preparatorySwitch);
     }
 
     public IDisposable EnterStep(string name, int row, int repeat, bool isFinalGroupStep = false)
@@ -133,13 +135,14 @@ internal sealed class ConfigurationGroupRoomActions : IDisposable
                 _owner.Descriptor.JobId, _owner.Descriptor.IdempotencyKey, _owner.Descriptor.WorkflowRunId,
                 IsFinalGroupStep: kind == "switchOnline" && step.IsFinalGroupStep && _owner.Descriptor.Kind == JobKind.Group);
             logger.Information("[联机房间] {Step:l}。BGI 正在请求本机助手收件（请求 {SignalId:N}）。", stepLabel, signal.Id);
-            var delivery = RoomActionMailbox.Post(signal, _chain.PeerId, ct);
+            var delivery = RoomActionMailbox.Post(signal, _chain.PeerId, ct, _preparatorySwitch && kind == "switch");
             var outcome = await RoomActionMailbox.WaitAsync(delivery).ConfigureAwait(false);
             if (!outcome.Accepted || outcome.PeerId is not { } peerId)
             {
                 ct.ThrowIfCancellationRequested();
                 _owner.ThrowIfStopped();
-                throw new RoomActionHandoffException(outcome.Error ?? "无法确认本机助手的收件会话。");
+                throw new RoomActionHandoffException(outcome.Error ?? "无法确认本机助手的收件会话。",
+                    ReferenceEquals(outcome, RoomActionMailbox.TimedOut));
             }
 
             _chain.PeerId = peerId;
@@ -170,4 +173,7 @@ internal sealed class ConfigurationGroupRoomActions : IDisposable
     }
 }
 
-internal sealed class RoomActionHandoffException(string message) : InvalidOperationException(message);
+internal sealed class RoomActionHandoffException(string message, bool timedOut = false) : InvalidOperationException(message)
+{
+    internal bool TimedOut { get; } = timedOut;
+}

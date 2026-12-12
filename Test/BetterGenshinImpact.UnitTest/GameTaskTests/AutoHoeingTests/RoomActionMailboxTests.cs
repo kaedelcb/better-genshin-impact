@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoOnline;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.Service.ExternalInterface;
@@ -166,6 +167,90 @@ public sealed class RoomActionMailboxTests
         Assert.Null(ordinary.WorkflowRunId);
         Assert.Null(ordinary.SubmissionKey);
         Assert.Null(ordinary.StopVersion);
+    }
+
+    [Fact]
+    public void OnlySingleSwitchBeforeAnotherWorkflowDragonItemCanBeSkipped()
+    {
+        using var scope = ExecutionScope.Start(new JobDescriptor(JobKind.OneDragon, "dragon", JobSource.Ext,
+            WorkflowRunId: Guid.NewGuid(), NodeId: "daily", Iteration: 0));
+        var child = new JobDescriptor(JobKind.Group, "room", JobSource.OneDragonInternal);
+        var change = new ScriptGroupProject { Type = "SoloTask", Name = SwitchAssistantRoomTask.TaskName, Status = "Enabled", RunNum = 1 };
+        scope.SetDragonNode("switch", "local");
+        Assert.True(ScriptService.IsPreparatoryRoomSwitch(scope, child, [change]));
+        Assert.False(ScriptService.IsPreparatoryRoomSwitch(scope, child, [change, TargetedOnline()]));
+        Assert.False(ScriptService.IsPreparatoryRoomSwitch(scope, child, [TargetedOnline()]));
+        Assert.False(ScriptService.IsPreparatoryRoomSwitch(scope, null, [change]));
+        scope.SetDragonNode("switch");
+        Assert.False(ScriptService.IsPreparatoryRoomSwitch(scope, child, [change]));
+    }
+
+    [Fact]
+    public async Task PreparatorySwitchKeepsOriginalRequestPastFiveSecondsAndHonorsStop()
+    {
+        using var peer = new CancellationTokenSource();
+        var id = Guid.NewGuid();
+        Assert.True(RoomActionMailbox.TryPeek(id, peer.Token, out _));
+        try
+        {
+            using var scope = ExecutionScope.Start(new JobDescriptor(JobKind.OneDragon, "dragon", JobSource.Ext));
+            using var actions = ConfigurationGroupRoomActions.Begin(scope, "room", 0, false, preparatorySwitch: true);
+            using var step = actions.EnterStep(SwitchAssistantRoomTask.TaskName, 0, 0);
+            var request = ConfigurationGroupRoomActions.SwitchAsync("B", scope.Token);
+            Assert.True(RoomActionMailbox.TryPeek(id, peer.Token, out var first));
+            Assert.NotNull(first);
+            await Task.Delay(5200);
+            Assert.True(RoomActionMailbox.TryPeek(id, peer.Token, out var pending));
+            Assert.Equal(first, pending);
+            Assert.True(RoomActionMailbox.Acknowledge(id, first.Id, true));
+            await request;
+            using var next = actions.EnterStep(SwitchAssistantRoomTask.TaskName, 1, 0);
+            var second = ConfigurationGroupRoomActions.SwitchAsync("C", scope.Token);
+            Assert.True(RoomActionMailbox.TryPeek(id, peer.Token, out var last));
+            Assert.NotNull(last);
+            ExecutionScope.StopActive(manual: true);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+            Assert.False(RoomActionMailbox.Acknowledge(id, last.Id, true));
+            Assert.Equal(TaskRunResult.Cancelled, scope.Result);
+        }
+        finally
+        {
+            peer.Cancel();
+        }
+    }
+
+    [Fact]
+    public async Task MissingSwitchReceiptSkipsOnlyThePreparationAndRejectsLateAck()
+    {
+        using var peer = new CancellationTokenSource();
+        var id = Guid.NewGuid();
+        Assert.True(RoomActionMailbox.TryPeek(id, peer.Token, out _));
+        try
+        {
+            using var scope = ExecutionScope.Start(new JobDescriptor(JobKind.OneDragon, "dragon", JobSource.Ext));
+            using var actions = ConfigurationGroupRoomActions.Begin(scope, "room", 0, false, preparatorySwitch: true);
+            using var step = actions.EnterStep(SwitchAssistantRoomTask.TaskName, 0, 0);
+            using var channel = OneDragonItemResultChannel.OpenScoped();
+            var request = ConfigurationGroupRoomActions.SwitchAsync("B", scope.Token);
+            Assert.True(RoomActionMailbox.TryPeek(id, peer.Token, out var offered));
+            Assert.NotNull(offered);
+            var error = await Assert.ThrowsAsync<RoomActionHandoffException>(() => request);
+            Assert.False(RoomActionMailbox.Acknowledge(id, offered.Id, true));
+            Assert.False(ScriptService.TrySkipSwitchTimeout(scope, null, error));
+            Assert.False(ScriptService.TrySkipSwitchTimeout(scope, channel, new RoomActionHandoffException("拒绝")));
+            Assert.True(ScriptService.TrySkipSwitchTimeout(scope, channel, error));
+            Assert.Equal(OneDragonItemOutcome.SkippedNormal, channel.Outcome);
+            Assert.Contains("超时", channel.Reason);
+            scope.Observe(TaskRunResult.Skipped);
+            scope.Observe(TaskRunResult.Ran);
+            Assert.True(BetterGenshinImpact.Service.OneDragon.OneDragonRootResultRule.ShouldRunTail(scope.Result));
+            scope.Observe(TaskRunResult.Failed);
+            Assert.False(BetterGenshinImpact.Service.OneDragon.OneDragonRootResultRule.ShouldRunTail(scope.Result));
+        }
+        finally
+        {
+            peer.Cancel();
+        }
     }
 
     [Fact]
