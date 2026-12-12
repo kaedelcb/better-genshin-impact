@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-labelledby="title desc">
+  <title id="title">BetterGI 茶包版</title>
+  <desc id="desc">茶杯升起的热气化为星空中的路线，连接四个队友。联机锄地、狗粮团购与任务编排。</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".32"><stop stop-color="#141534"/><stop offset=".6" stop-color="#272354"/><stop offset="1" stop-color="#19435b"/></linearGradient>
+    <radialGradient id="light"><stop stop-color="#6fd8ce" stop-opacity=".27"/><stop offset="1" stop-color="#6fd8ce" stop-opacity="0"/></radialGradient>
+    <path id="star" d="M0-9Q1-1 8 0Q1 1 0 9Q-1 1-8 0Q-1-1 0-9"/>
+    <g id="point" stroke="#6fd8ce" fill="#1b1943"><circle r="13"/><path d="M0-6 6 0 0 6-6 0Z" fill="#6fd8ce"/></g>
+    <clipPath id="frame"><rect width="1200" height="260" rx="19"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="260" fill="url(#sky)"/>
+    <circle cx="960" cy="126" r="263" fill="url(#light)"/>
+    <path fill="#263454" d="M465 260 720 167 785 182 935 103 1002 139 1129 80 1200 102V260Z"/>
+    <path fill="#1c2448" d="M493 260 702 207 744 222 873 169 942 195 1129 134 1200 161V260Z"/>
+    <path fill="#141534" d="M635 260 856 219 934 233 1011 206 1060 216 1200 163V260Z"/>
+    <g fill="#f2e3b6"><use href="#star" x="662" y="63"/><use href="#star" x="946" y="44"/><use href="#star" x="1134" y="155"/><use href="#star" x="734" y="202"/></g>
+    <path d="M692 133C772 115 785 41 846 66S963 166 1004 116S1053 50 1117 52" stroke="#6fd8ce" stroke-width="2" stroke-dasharray="5 8" fill="none"/>
+    <use href="#point" x="692" y="133"/><use href="#point" x="846" y="66"/><use href="#point" x="1004" y="116"/><use href="#point" x="1117" y="52"/>
+    <g transform="translate(845 126)" fill="#1c2347" stroke="#e8c96d" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M80 17C120 2 115 56 76 51M-15 70Q39 84 97 70M-3 11Q1 64 37 65H47Q79 65 83 11Z"/>
+      <ellipse cx="40" cy="11" rx="43" ry="8"/>
+      <path d="M23 39Q39 31 50 49Q29 54 23 39M49 44Q44 29 61 27Q64 40 49 44" stroke="#6fd8ce" fill="#6fd8ce" stroke-width="1"/>
+      <path d="M31-7C46-20 15-27 34-43M50-9C64-24 44-28 59-41" fill="none" stroke-width="3"/>
+    </g>
+    <g font-family="Segoe UI,Microsoft YaHei,PingFang SC,sans-serif" fill="#f4f2fa">
+      <text x="74" y="61" font-size="19" font-weight="600" letter-spacing="5" fill="#6fd8ce">NEXUS BGI</text>
+      <text x="70" y="144" font-size="72" font-weight="700">BetterGI<tspan dx="26" fill="#f2e3b6" font-size="61">茶包版</tspan></text>
+      <text x="75" y="204" font-size="27" letter-spacing="3">联机锄地　·　狗粮团购　·　任务编排</text>
+    </g>
+  </g>
+</svg>

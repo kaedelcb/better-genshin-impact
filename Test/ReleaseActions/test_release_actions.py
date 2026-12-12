@@ -215,6 +215,19 @@ class PublishTests(unittest.TestCase):
         self.assertIn("/actions/runs/123", result["body"])
         self.assertIn("a" * 40, result["body"])
 
+    def test_reviewed_notes_preserve_markdown_and_provenance(self):
+        notes = "## 问题修复\n\n- 关闭 `F2` 面板。\n- 保留 **格式** 和 ${{ text }}。"
+        _, result = release.publish(self.api, release.inspect_build(self.api, 123), self.path, notes)
+        self.assertTrue(result["body"].startswith(notes + "\n\n"))
+        for text in ("Actions #123", "a" * 40, f"BetterGI_v{self.api.version}.7z", f"BetterGI.Install.{self.api.version}.exe"):
+            self.assertIn(text, result["body"])
+
+    def test_invalid_notes_stop_before_tag_creation(self):
+        for notes in (None, "a" * 12001, "x\0y"):
+            with self.assertRaises(release.ReleaseError):
+                release.publish(self.api, release.inspect_build(self.api, 123), self.path, notes)
+        self.assertEqual([], self.api.writes)
+
     def test_stable_release_uses_github_latest_version_order(self):
         self.api = FakeGitHub("1.2.3")
         _, result = self.publish()
@@ -428,8 +441,12 @@ class WorkflowTests(unittest.TestCase):
     def test_publication_uses_existing_dispatch_and_waits_for_all_packages(self):
         data = self.load("publish.yml")
         self.assertEqual({"workflow_dispatch"}, set(data["on"]))
-        self.assertEqual({"version", "expected-sha", "kachina-channel", "create-release", "upload-to-steambird"},
-                         set(data["on"]["workflow_dispatch"]["inputs"]))
+        inputs = data["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual({"version", "expected-sha", "release-notes", "kachina-channel", "create-release", "upload-to-steambird"}, set(inputs))
+        self.assertEqual("string", inputs["release-notes"]["type"])
+        self.assertEqual("false", inputs["release-notes"]["required"])
+        draft = next(step for job in data["jobs"].values() for step in job.get("steps", []) if step.get("name") == "Create Release")
+        self.assertIn("inputs['release-notes']", draft["with"]["body"])
         publish = data["jobs"]["publish_release"]
         self.assertEqual({"validate", "build_dist", "build_installer", "build_setup"}, set(publish["needs"]))
         self.assertIn("needs.validate.outputs.publish == 'true'", publish["if"])

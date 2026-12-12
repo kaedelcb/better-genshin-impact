@@ -1,4 +1,9 @@
-# 🍵 BetterGI 茶包版
+# ![BetterGI 茶包版 · Nexus BGI](Docs/images/teabag-banner.svg)
+
+[![最新正式版](https://img.shields.io/github/v/release/kaedelcb/better-genshin-impact?label=Release&color=247568)](https://github.com/kaedelcb/better-genshin-impact/releases/latest)
+[![仓库累计附件下载量](https://img.shields.io/github/downloads/kaedelcb/better-genshin-impact/total?label=Downloads&color=315f93)](https://github.com/kaedelcb/better-genshin-impact/releases)
+[![GitHub Stars](https://img.shields.io/github/stars/kaedelcb/better-genshin-impact?style=flat&color=9a650b)](https://github.com/kaedelcb/better-genshin-impact/stargazers)
+[![GPL v3](https://img.shields.io/badge/license-GPL%20v3-55499b)](LICENSE)
 
 [**下载最新正式版**](https://github.com/kaedelcb/better-genshin-impact/releases/latest) · [全部版本与预发布版](https://github.com/kaedelcb/better-genshin-impact/releases) · [安装指南](#下载与安装) · [首次启动](#首次启动) · [常见问题](#常见问题)
 
@@ -16,6 +21,19 @@
 | 把配置组和一条龙排成一张计划表 | 助手 → 槲寄生 → [任务中心](#计划表与连续一条龙) |
 | 查哪位成员没跑完，或回看昨天的运行记录 | 助手 → [嘟嘟可](#日志与运行日报) |
 | 换电脑、从浏览器查看任务，或显示桌宠 | 助手 → [设置](#网页桌宠与配置迁移) |
+
+<details>
+<summary>从旧版茶包升级？看看 B168 到 B192 的几个入口变化</summary>
+
+下表对比两个源码分支的界面入口。B192 是分支名，不是安装包版本号，具体功能以所装版本为准。
+
+| 要做的事 | B168 常用入口 | B192 新增的做法 |
+| --- | --- | --- |
+| 跑多份日常配置 | 从 BGI「一条龙」或助手成员卡启动 | 在[任务中心](#计划表与连续一条龙)排好配置单，按计划运行连续一条龙 |
+| 和不同队伍接力跑 | 在当前房间用「一键锄地」启动 | 保存多个房间档案，在[任务编排](#任务编排与自动切房)里查看下一间房和接续动作 |
+| 让主号轮流刷狗粮 | 普通锄地房没有「一键团购」入口 | 切换到[团购房](#狗粮团购)，选择在线主号，分别设置等待期间任务和完成后动作 |
+
+</details>
 
 ## 下载与安装
 

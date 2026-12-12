@@ -8,6 +8,11 @@ on:
         description: 'BetterGI 版本号；茶包分支填 release:版本号可在构建成功后公开发布'
         required: true
         type: string
+      release-notes:
+        description: 'Release 公告（可选，Markdown；公开发布会自动附加下载指南和构建来源）'
+        required: false
+        type: string
+        default: ''
       expected-sha:
         description: '期望的完整源码提交；网页手动运行可留空'
         required: false
@@ -635,6 +640,7 @@ jobs:
           tag_name: ${{ needs.validate.outputs.version }}
           name: BetterGI v${{ needs.validate.outputs.version }}
           draft: true
+          body: ${{ inputs['release-notes'] || '请在下方 Assets 下载 .exe 安装包或 .7z 完整压缩包。升级前请备份 User 和助手配置。' }}
           prerelease: ${{ contains(needs.validate.outputs.version, '-') }}
           fail_on_unmatched_files: true
           files: |

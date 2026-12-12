@@ -243,10 +243,23 @@ def verify_remote(release, build, files, *, public=False):
     require(release["draft"] is (not public), "Release 草稿状态不正确")
 
 
-def publish(api, build, directory):
+def release_body(build, notes):
+    require(isinstance(notes, str) and len(notes) <= 12000 and "\0" not in notes, "公告格式不正确或超过 12000 字符")
+    summary = notes.strip() or "本版更新内容请查看下方源提交及对应的构建记录。"
+    return (f"{summary}\n\n## 下载与升级\n\n"
+            f"- 安装版：`BetterGI.Install.{build.version}.exe`\n"
+            f"- 压缩版：`BetterGI_v{build.version}.7z`，请完整解压后运行 `BetterGI.exe`。\n"
+            f"- 升级前请退出 BGI 和助手，备份 `User` 和助手配置。"
+            f"[查看本版使用指南](https://github.com/{REPOSITORY}/blob/{build.sha}/README.md)\n\n"
+            f"---\n\n构建来源：[Actions #{build.run_id}](https://github.com/{REPOSITORY}/actions/runs/{build.run_id})"
+            f"\n\n源提交：`{build.sha}`。附件与该构建原始产物一致。")
+
+
+def publish(api, build, directory, notes=""):
     prior = existing_release(api, build)
     if prior:
         return "already-published", prior
+    body = release_body(build, notes)
     files = [stage_payload(api, artifact, build, directory) for artifact in build.artifacts]
     # Recheck after download, then reserve the exact tag atomically; never move a ref.
     prior = existing_release(api, build)
@@ -258,7 +271,6 @@ def publish(api, build, directory):
             "下载后构建状态或尝试编号已变化")
     api.write("POST", f"repos/{REPOSITORY}/git/refs", {"ref": "refs/tags/" + build.version, "sha": build.sha})
     require(tag_commit(api, build.version) == build.sha, "标签提交核对失败")
-    body = f"构建来源：[Actions #{build.run_id}](https://github.com/{REPOSITORY}/actions/runs/{build.run_id})\n\n源提交：`{build.sha}`。附件与该构建原始产物一致。"
     release = api.write("POST", f"repos/{REPOSITORY}/releases", {
         "tag_name": build.version, "target_commitish": build.sha,
         "name": "BetterGI v" + build.version, "body": body,
@@ -271,6 +283,7 @@ def publish(api, build, directory):
         require(len(found) == 1 and found[0]["state"] == "uploaded" and found[0]["size"] == item["size"] and found[0].get("digest") == item["digest"], f"附件上传未确认（exit {result}），保留草稿，不重传或覆盖")
     current = api.get(f"repos/{REPOSITORY}/releases/{release_id}")
     verify_remote(current, build, files)
+    require(current.get("body", "").replace("\r\n", "\n") == body.replace("\r\n", "\n"), "公告内容未确认，保留草稿")
     require(tag_commit(api, build.version) == build.sha, "公开前标签提交被改变，保留草稿")
     api.write("PATCH", f"repos/{REPOSITORY}/releases/{release_id}", {
         "draft": False, "prerelease": build.prerelease,
@@ -298,7 +311,7 @@ def main():
     require(build.version == version and build.sha == os.environ["GITHUB_SHA"] and
             str(build.attempt) == os.environ["GITHUB_RUN_ATTEMPT"], "构建身份与当前运行不一致")
     with tempfile.TemporaryDirectory(prefix="bettergi-release-", dir=os.environ["RUNNER_TEMP"]) as folder:
-        status, release = publish(api, build, Path(folder))
+        status, release = publish(api, build, Path(folder), inputs.get("release-notes", ""))
     message = f"{'已发布' if status == 'published' else '同版本已完整发布，未做修改'}：[BetterGI v{build.version}]({release['html_url']})"
     print(message)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
