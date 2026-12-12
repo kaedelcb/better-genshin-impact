@@ -1621,9 +1621,29 @@
                                                             </StackPanel>
                                                         </Grid>
 
-                                                        <TextBlock Text="{Binding ArtifactsPurchaseStatus}" FontSize="11" TextWrapping="Wrap"
-                                                                   Foreground="{StaticResource GoldText}" Margin="0,4,0,0"
-                                                                   Visibility="{Binding IsArtifactsPurchaseMember, Converter={StaticResource BoolToVis}}"/>
+                                                        <DockPanel Margin="0,4,0,0" Visibility="{Binding IsArtifactsPurchaseMember, Converter={StaticResource BoolToVis}}">
+                                                            <Border x:Name="PurchaseRoleBadge" CornerRadius="5" Padding="7,1" Margin="0,0,8,0" VerticalAlignment="Top">
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Setter Property="Background" Value="{StaticResource Dim}"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding ArtifactsPurchaseRole}" Value="">
+                                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding ArtifactsPurchaseRole}" Value="main">
+                                                                                <Setter Property="Background" Value="{StaticResource Gold}"/>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding ArtifactsPurchaseRole}" Value="holder">
+                                                                                <Setter Property="Background" Value="{StaticResource Water}"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                                <TextBlock Text="{Binding ArtifactsPurchaseRoleText}" FontSize="11" FontWeight="SemiBold" Foreground="#211E42"/>
+                                                            </Border>
+                                                            <TextBlock Text="{Binding ArtifactsPurchaseStatus}" FontSize="11" TextWrapping="Wrap"
+                                                                       Foreground="{StaticResource GoldText}" VerticalAlignment="Center"/>
+                                                        </DockPanel>
                                                         <!-- 操作栏（文字按钮，融入卡片） -->
                                                         <Grid Margin="0,4,0,0">
                                                             <Grid.ColumnDefinitions>

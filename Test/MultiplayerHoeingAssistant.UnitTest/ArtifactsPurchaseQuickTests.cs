@@ -33,7 +33,42 @@ public sealed class ArtifactsPurchaseQuickTests
         typeof(MainViewModel).GetMethod("PublishPurchaseRoom", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, [reply]);
         // No live server or BGI required for the UI snapshot test.
         (typeof(MainViewModel).GetField("_purchaseTimer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm) as Timer)?.Dispose();
-        vm.RebuildDisplayedMembers();
+    }
+
+    [Fact]
+    public void PurchaseCardsPutMainsFirstWithoutChangingMemberOrderOrSelection()
+    {
+        var (vm, config) = Fixture();
+        config.ViewedRoomProfileId = config.ActiveRoomProfileId;
+        var holder = new MemberViewModel { PlayerUid = "holder-2", Online = true, IsSelected = true };
+        var main = new MemberViewModel { PlayerUid = "main-b", Online = false };
+        var secondHolder = new MemberViewModel { PlayerUid = "holder-1" };
+        vm.Members.Add(holder);
+        vm.Members.Add(main);
+        vm.Members.Add(secondHolder);
+        Publish(vm, new(true, null, null, [], []));
+        Assert.Empty(holder.ArtifactsPurchaseRoleText);
+        Assert.Equal("等待配置占位小号", holder.ArtifactsPurchaseStatus);
+
+        // 先到成员、后到共享设置，随后再有主号加入。
+        Publish(vm, new(true, Settings, null, [], []));
+        Assert.Equal([main, holder, secondHolder], vm.DisplayedMembers);
+        var lateMain = new MemberViewModel { PlayerUid = "main-a", Online = true };
+        vm.Members.Add(lateMain);
+        Assert.Equal([main, lateMain, holder, secondHolder], vm.DisplayedMembers);
+        Assert.Equal([holder, main, secondHolder, lateMain], vm.Members);
+        Assert.True(holder.IsSelected);
+
+        // 轮次内角色优先于共享设置，角色变化无需等待成员列表再次刷新。
+        var round = new PurchaseRoomView("batch", null, false, [new("holder-2", "main", "waiting"), new("main-b", "holder", "waiting")]);
+        Publish(vm, new(true, Settings, round, [], []));
+        Assert.Equal([holder, lateMain, main, secondHolder], vm.DisplayedMembers);
+        Assert.Equal("主号", holder.ArtifactsPurchaseRoleText);
+        Assert.Equal("占位小号", main.ArtifactsPurchaseRoleText);
+        Assert.Equal("等待", main.ArtifactsPurchaseStatus);
+        Publish(vm, new(false, null, null, [], []));
+        Assert.Equal(vm.Members.ToArray(), vm.DisplayedMembers);
+        Assert.All(vm.Members, member => Assert.Empty(member.ArtifactsPurchaseRoleText));
     }
 
     [Theory]
@@ -70,12 +105,14 @@ public sealed class ArtifactsPurchaseQuickTests
         Publish(vm, new(true, Settings, null, [], []));
         Assert.True(vm.IsArtifactsPurchaseRoom);
         Assert.True(main.IsArtifactsPurchaseMember);
-        Assert.StartsWith("主号", main.ArtifactsPurchaseStatus);
+        Assert.Equal("主号", main.ArtifactsPurchaseRoleText);
+        Assert.Equal("待同步", main.ArtifactsPurchaseStatus);
         Assert.Equal("main-c", vm.PurchaseMainShortcuts.Single(m => m.Uid == "main-c").Name); // 尚未上报昵称/完全离线
         var holder = new MemberViewModel { PlayerUid = "holder-1" };
         vm.Members.Add(holder); // 后到成员不能等下一次轮次才能显示团购
         Assert.True(holder.IsArtifactsPurchaseMember);
-        Assert.StartsWith("占位小号", holder.ArtifactsPurchaseStatus);
+        Assert.Equal("占位小号", holder.ArtifactsPurchaseRoleText);
+        Assert.Equal("待同步", holder.ArtifactsPurchaseStatus);
         var otherRoom = new MemberViewModel { PlayerUid = main.PlayerUid, IsActiveRoomMember = false };
         vm.DisplayedMembers.Add(otherRoom);
 
@@ -83,7 +120,7 @@ public sealed class ArtifactsPurchaseQuickTests
         Publish(vm, new(true, changedSettings, null, [], []));
         Assert.False(otherRoom.IsArtifactsPurchaseMember);
         Assert.Empty(otherRoom.ArtifactsPurchaseStatus);
-        Assert.StartsWith("主号", holder.ArtifactsPurchaseStatus);
+        Assert.Equal("主号", holder.ArtifactsPurchaseRoleText);
         Assert.Contains(vm.PurchaseMainShortcuts, m => m.Uid == "holder-1");
         var oldRound = new PurchaseRoomView("old-batch", null, true, [new("main-b", "main", "completed")]);
         Publish(vm, new(false, null, oldRound, [], []));

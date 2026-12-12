@@ -8420,6 +8420,19 @@ public class MemberViewModel : INotifyPropertyChanged
         }
     }
     public string OnlineBindingToolTip => IsArtifactsPurchaseMember ? "绑定狗粮团购配置组（所有人可编辑）" : "绑定联机锄地配置组（所有人可编辑）";
+    private string _artifactsPurchaseRole = "";
+    public string ArtifactsPurchaseRole
+    {
+        get => _artifactsPurchaseRole;
+        set
+        {
+            if (_artifactsPurchaseRole == value) return;
+            _artifactsPurchaseRole = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ArtifactsPurchaseRoleText));
+        }
+    }
+    public string ArtifactsPurchaseRoleText => ArtifactsPurchaseBinding.RoleText(ArtifactsPurchaseRole);
     private string _artifactsPurchaseStatus = "";
     public string ArtifactsPurchaseStatus
     {

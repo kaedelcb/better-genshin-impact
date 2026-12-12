@@ -71,16 +71,16 @@ internal static class ArtifactsPurchaseBinding
         => settings?.HolderUids.Count == 3 && roomUids != null
             ? roomUids.Where(uid => !settings.HolderUids.Contains(uid, StringComparer.Ordinal)).ToArray() : [];
 
-    internal static string DescribeMember(string uid, PurchaseRoomSettings? settings, PurchaseRoomView? view)
+    internal static (string Role, string Status) DescribeMember(string uid, PurchaseRoomSettings? settings, PurchaseRoomView? view)
     {
         // 有实际轮次时使用该轮冻结的角色；未建批或本批不参与时使用当前共享角色。
         var member = view?.Members.FirstOrDefault(m => m.Uid == uid);
         if (member != null)
-            return RoleText(member.Role) + " · " + StateText(member.State)
-                + (string.IsNullOrEmpty(member.Reason) ? "" : " · " + member.Reason);
-        if (settings?.HolderUids.Count != 3) return "等待配置占位小号";
-        var role = settings.HolderUids.Contains(uid, StringComparer.Ordinal) ? "占位小号" : "主号";
-        return role + " · 待同步";
+            return (member.Role.ToLowerInvariant(), StateText(member.State)
+                + (string.IsNullOrEmpty(member.Reason) ? "" : " · " + member.Reason));
+        if (settings?.HolderUids.Count != 3) return ("", "等待配置占位小号");
+        var role = settings.HolderUids.Contains(uid, StringComparer.Ordinal) ? "holder" : "main";
+        return (role, "待同步");
     }
 
     internal static string CompletionDescription(CoordinatedCompletionAction? action)

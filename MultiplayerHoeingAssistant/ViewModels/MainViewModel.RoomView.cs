@@ -325,7 +325,7 @@ public partial class MainViewModel
 
         var perfLog = _hoeingPagePerfLog;
         var perfStart = perfLog?.Timestamp() ?? 0;
-        RefreshPurchaseMembers();
+        RefreshPurchaseMembers(rebuildingList: true);
         var profiles = _config?.RoomProfiles;
         var activeProfile = ActiveRoomProfile;
         var activeId = activeProfile?.Id ?? "";
@@ -342,7 +342,7 @@ public partial class MainViewModel
                 member.IsReadOnlyView = false;
                 member.ShowRoomLabel = false;
             }
-            desired = [.. Members];
+            desired = ActiveRoomCards();
         }
         else if (IsViewingReadOnlyRoom && ViewedRoomProfile is { } target)
         {

@@ -18,17 +18,28 @@ public partial class MainViewModel
     private string[] CurrentPurchaseMainUids() => IsArtifactsPurchaseRoom
         ? ArtifactsPurchaseBinding.MainUids(_config?.TeamUids, CurrentPurchaseSettings) : [];
 
-    private void RefreshPurchaseMembers()
+    private List<MemberViewModel> ActiveRoomCards() => IsArtifactsPurchaseRoom
+        ? Members.OrderByDescending(m => m.ArtifactsPurchaseRole == "main").ToList()
+        : [.. Members];
+
+    private void RefreshPurchaseMembers(bool rebuildingList = false)
     {
         // Members 只包含登录房间；其他房间旁观卡和同 UID 的旁观缓存不继承本房的团购标识。
         var purchase = IsArtifactsPurchaseRoom;
         var settings = CurrentPurchaseSettings;
         var view = _purchaseView;
+        var rolesChanged = false;
         foreach (var member in Members)
         {
+            var (role, status) = purchase ? ArtifactsPurchaseBinding.DescribeMember(member.PlayerUid, settings, view) : ("", "");
+            rolesChanged |= member.ArtifactsPurchaseRole != role;
             member.IsArtifactsPurchaseMember = purchase;
-            member.ArtifactsPurchaseStatus = purchase ? ArtifactsPurchaseBinding.DescribeMember(member.PlayerUid, settings, view) : "";
+            member.ArtifactsPurchaseRole = role;
+            member.ArtifactsPurchaseStatus = status;
         }
+        // 团购同步可能只变更角色，不会触发 Members.CollectionChanged。
+        if (rolesChanged && !rebuildingList && (_config?.RoomProfiles is not { Count: > 0 } || IsViewingActiveRoom))
+            ReconcileDisplayedMembers(ActiveRoomCards());
         var shortcuts = CurrentPurchaseMainUids().Select(uid =>
         {
             var member = Members.FirstOrDefault(m => m.PlayerUid == uid);
