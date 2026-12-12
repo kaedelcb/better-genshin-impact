@@ -29,7 +29,9 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
                     if (_layers.Count == 0)
                     {
                         TaskControl.Logger.LogInformation("[TemplateMatch]提瓦特大陆地图模板加载中，可能耗时较久，请耐心等待...");
+                        MemoryLog.Sample(TaskControl.Logger, $"{Type} 模板加载前");
                         Layers = BaseMapLayerByTemplateMatch.LoadLayers(this);
+                        MemoryLog.Sample(TaskControl.Logger, $"{Type} 模板加载后");
                         TaskControl.Logger.LogInformation("地图特征点加载完成！");
                     }
                 }

@@ -8,8 +8,7 @@ namespace MultiplayerHoeingAssistant.Helpers;
 /// <summary>
 /// 运行日志写入助手：按运行日志约定写一行到 exe 目录 log/assistant_runtime.&lt;date&gt;.s&lt;sessionId&gt;.log。
 /// 供 HangWatchdog 等需要留痕的后台组件复用。
-/// （原 30 秒一行的 [MEM] 内存遥测已于 2026-09-06 移除——日志噪音大于排查价值，
-/// 内存膨胀问题改用 HangWatchdog 的 hang dump + 本日志的关键事件行定位。）
+/// [MEM] 每分钟一行，记录整机物理内存和当前会话的助手、BGI、原神进程。
 /// </summary>
 internal static class RuntimeLog
 {
@@ -42,7 +41,8 @@ internal static class RuntimeLog
     internal static void WriteLine(string message)
     {
         var now = DateTime.Now;
-        var name = $"assistant_runtime.{now:yyyy-MM-dd}.s{Process.GetCurrentProcess().SessionId}.log";
+        using var process = Process.GetCurrentProcess();
+        var name = $"assistant_runtime.{now:yyyy-MM-dd}.s{process.SessionId}.log";
         var primary = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? ".", "log", name);
         var fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "NexusBGI", "log", $"emergency.p{Environment.ProcessId}.{name}");

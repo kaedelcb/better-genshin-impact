@@ -29,6 +29,7 @@ public partial class App : Application
     private AssistConfigManager? _configManager;
     private AssistConfig? _appConfig;
     private Timer? _bgiWatchTimer;
+    private Timer? _memoryLogTimer;
     private EventWaitHandle? _continuousCliEvent;
     private CancellationTokenSource? _continuousCliCts;
     private readonly TaskCompletionSource<bool> _initializationReady =
@@ -99,6 +100,7 @@ public partial class App : Application
 
         // UI 挂起看门狗：界面卡死 10 秒自动写 hang_*.dmp 到 exe 目录 log/（排查"卡死但日志无异常"）
         HangWatchdog.Start();
+        _memoryLogTimer = new Timer(_ => MemoryLog.Sample(), null, TimeSpan.Zero, TimeSpan.FromMinutes(1));
 
         // 检测命令行参数
         _startMinimized = e.Args.Contains("--minimized");
@@ -397,6 +399,7 @@ public partial class App : Application
         try { _mainViewModel?.PreserveCoordinatedIntentOnAssistantExit(); }
         catch (Exception ex) { RuntimeLog.WriteLine("[联机恢复] 退出意图记录失败：" + ex.Message); }
         // 清理定时器
+        _memoryLogTimer?.Dispose();
         StopBgiWatchTimer();
 
         try { _continuousCliCts?.Cancel(); } catch { }

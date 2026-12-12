@@ -7,6 +7,17 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 public sealed class RuntimeLogTests
 {
     [Fact]
+    public void MemorySnapshot_IncludesPhysicalMemoryAndCurrentProcessInOneLine()
+    {
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        var line = MemoryLog.Capture();
+        Assert.StartsWith($"[MEM] Session={self.SessionId} MiB", line);
+        Assert.Matches(@"整机总计=[1-9]\d* 可用=\d+ 使用率=\d+%", line);
+        Assert.Matches($@"助手 PID={self.Id} WS=[1-9]\d* Private=[1-9]\d*", line);
+        Assert.DoesNotContain('\n', line);
+    }
+
+    [Fact]
     public void ExceptionRecord_PreservesAllAggregateBranchesAndRuntimeIdentity()
     {
         Exception thrown;

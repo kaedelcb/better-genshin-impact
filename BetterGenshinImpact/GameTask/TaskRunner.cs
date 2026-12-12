@@ -251,6 +251,7 @@ public class TaskRunner
                 _logger.LogError(ex, "任务清理失败，仍释放本任务槽位");
             }
             _logger.LogInformation("→ {Text}", string.IsNullOrEmpty(soloTaskName) ? "任务结束" : soloTaskName + "，任务结束");
+            MemoryLog.Sample(_logger, "任务收尾");
 
             // [传送标记] 任务结束 = 位置上下文结束：清空快速传送"上次成功传送地图"标记，
             // 下一次任务首传走切区（保守），避免跨任务陈旧标记误跳过（teleport-fastdrag-skip-last-successful-map spec）。
