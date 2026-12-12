@@ -726,6 +726,19 @@ public partial class MainViewModel
             round.NativeTerminal = null;
             SavePurchaseState(state);
         }
+        using var coldStart = new PurchaseColdStartGate(round, static () => StartupFlowRunner.IsGameRunning(strict: true));
+        bool CanStart()
+        {
+            if (!round.IsHolder) return true;
+            if (_disposing || state.Revoked || state.Lifetime.IsCancellationRequested || state.Identity != PurchaseIdentity()
+                || RoomSwitchHasPendingRequest || Volatile.Read(ref _ordinaryStopInProgress) != 0) return false;
+            if (coldStart.TryEnter()) return true;
+            ObservePurchaseError("等待同机其他占位小号启动游戏（间隔 60 秒），下次同步继续检查");
+            return false;
+        }
+
+        // 未轮到时退出本次同步，不占用同步锁等倒计时。已提交的作业优先按原键核对。
+        if (!round.Submitted && !CanStart()) return;
         if (await EnsureTaskCenterExecutionReadyAsync(state.Lifetime.Token) is { } unavailable)
         { ObservePurchaseError(unavailable); return; }
         if (_disposing || state.Revoked || state.Identity != PurchaseIdentity() || Volatile.Read(ref _ordinaryStopInProgress) != 0) return;
@@ -761,6 +774,8 @@ public partial class MainViewModel
                 return;
             }
         }
+        // 原请求确认未入队后的补发、准备期间游戏退出，也要经过同一检查。
+        if (!CanStart()) return;
         round.Submitted = round.EverSubmitted = true;
         SavePurchaseState(state);
         try
@@ -769,6 +784,8 @@ public partial class MainViewModel
                 cancellationToken: state.Lifetime.Token,
                 idempotencyKey: round.Key, bgiEpoch: new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
                 retainUntilAcknowledged: true, expectedStopVersion: state.StopVersion, artifactsGroupPurchasing: round.Context);
+            if (!result.ServerRejectedBeforeAcceptance && result.ErrorCode is not ("manual_stop_fence" or "manual_stop_cooldown"))
+                ObserveOnlineTask(coldStart.HoldForLaunchAsync(state.Lifetime.Token), "团购小号游戏启动间隔");
             if (result.Success && result.TaskHandle is { Length: > 0 } handle) round.JobId = handle;
             else if (result.ErrorCode is "manual_stop_fence" or "manual_stop_cooldown") RevokePurchaseState(state);
             else if (result.ServerRejectedBeforeAcceptance && result.ErrorCode is not ("queue_full" or "queue_unavailable" or "task_busy"))
@@ -781,6 +798,12 @@ public partial class MainViewModel
             else ObservePurchaseError("原作业请求等待受理核对：" + (result.ErrorMessage ?? result.ErrorCode));
         }
         catch (BgiStateContinuationStoppedException) { RevokePurchaseState(state); }
+        catch (Exception ex) when (ex is not BgiNotSentException)
+        {
+            // 回执丢失时游戏仍可能启动，原键核对照常进行。
+            ObserveOnlineTask(coldStart.HoldForLaunchAsync(state.Lifetime.Token), "团购小号游戏启动间隔");
+            throw;
+        }
         SavePurchaseState(state);
     }
 
