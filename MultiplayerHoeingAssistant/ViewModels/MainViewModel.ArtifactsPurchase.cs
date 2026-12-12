@@ -693,6 +693,23 @@ public partial class MainViewModel
         state.GateAttached = true;
     }
 
+    internal bool HasActivePurchaseRound => _purchaseState is { Revoked: false, Round.TerminalKind: null } state
+        && state.Identity == PurchaseIdentity();
+
+    internal async Task MinimizeForPurchaseRoundAsync(ArtifactsPurchaseLocalRound round, CancellationToken ct)
+    {
+        // 仅在本轮首次提交前让出窗口。回执核对或补发时，保留用户手动还原的窗口。
+        if (round.EverSubmitted || System.Windows.Application.Current is not { } app) return;
+        await app.Dispatcher.InvokeAsync(() =>
+        {
+            if (!ReferenceEquals(_purchaseState?.Round, round) || !HasActivePurchaseRound
+                || app.MainWindow is not Views.MainWindow { IsVisible: true } window
+                || !ReferenceEquals(window.ViewModel, this) || window.WindowState == System.Windows.WindowState.Minimized) return;
+            window.WindowState = System.Windows.WindowState.Minimized;
+            AddLog("[狗粮团购] 本轮启动前已最小化助手主窗口");
+        }, System.Windows.Threading.DispatcherPriority.Normal, ct);
+    }
+
     private async Task AdvancePurchaseRoundAsync(ArtifactsPurchaseLocalState state)
     {
         if (state.Round is not { TerminalKind: null } round || state.Revoked || state.Identity != PurchaseIdentity()) return;
@@ -777,6 +794,9 @@ public partial class MainViewModel
         }
         // 原请求确认未入队后的补发、准备期间游戏退出，也要经过同一检查。
         if (!CanStart()) return;
+        await MinimizeForPurchaseRoundAsync(round, state.Lifetime.Token);
+        if (_disposing || state.Revoked || state.Identity != PurchaseIdentity() || RoomSwitchHasPendingRequest
+            || Volatile.Read(ref _ordinaryStopInProgress) != 0) return;
         round.Submitted = round.EverSubmitted = true;
         SavePurchaseState(state);
         try

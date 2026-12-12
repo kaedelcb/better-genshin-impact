@@ -319,7 +319,8 @@ public partial class App : Application
                 // BGI 已启动：把助手按配置方式启动（弹窗/静默托盘）
                 Application.Current.Dispatcher.Invoke(() =>
                 {
-                    if (_mainWindow != null && !_mainWindow.IsVisible)
+                    // 本机团购可能刚拉起 BGI，不能让延迟到达的自动弹窗挡住游戏。手动唤起仍走 ShowWindow。
+                    if (_mainWindow != null && !_mainWindow.IsVisible && !_mainWindow.ViewModel.HasActivePurchaseRound)
                     {
                         ShowOrMinimizeWindow();
                     }

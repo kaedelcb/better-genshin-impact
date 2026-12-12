@@ -201,6 +201,67 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Fact]
+    public async Task LocalRoundMinimizesVisibleAssistantOnceAndKeepsManualRestore()
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var app = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                var (vm, config) = Fixture();
+                config.ServerUrl = "https://purchase-window.example.test";
+                config.ClientInstanceId = Guid.NewGuid().ToString("N");
+                config.ActiveRoomProfile!.ArtifactsPurchaseGroup = "团购配置组";
+                config.OnlineHoeingGroupNames = ["团购配置组"];
+                vm.RoomCode = config.ActiveRoomProfile.RoomCode;
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var state = (ArtifactsPurchaseLocalState)typeof(MainViewModel).GetMethod("GetPurchaseState", flags)!.Invoke(vm, [true])!;
+                var window = new Views.MainWindow(vm) { ShowActivated = false, ShowInTaskbar = false,
+                    WindowStartupLocation = System.Windows.WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+                app.Dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        window.Show();
+                        Assert.False(vm.HasActivePurchaseRound);
+                        var instruction = new PurchaseInstruction("start", "StartRound", "round",
+                            new("round", config.PlayerUid, config.PlayerUid, new Dictionary<string, string>()));
+                        typeof(MainViewModel).GetMethod("AcceptPurchaseInstructions", flags)!.Invoke(vm,
+                            [state, new PurchaseSyncReply(true, Settings, null, [instruction], [])]);
+                        var round = Assert.IsType<ArtifactsPurchaseLocalRound>(state.Round);
+                        Assert.True(vm.HasActivePurchaseRound);
+                        Assert.Equal(System.Windows.WindowState.Normal, window.WindowState);
+                        Task Prepare() => Task.Run(() => vm.MinimizeForPurchaseRoundAsync(round, state.Lifetime.Token));
+                        await Prepare();
+                        Assert.Equal(System.Windows.WindowState.Minimized, window.WindowState);
+                        window.WindowState = System.Windows.WindowState.Normal;
+                        round.EverSubmitted = true;
+                        await Prepare();
+                        Assert.Equal(System.Windows.WindowState.Normal, window.WindowState);
+                        round.EverSubmitted = false;
+                        window.Hide();
+                        await Prepare();
+                        Assert.False(window.IsVisible);
+                        Assert.Equal(System.Windows.WindowState.Normal, window.WindowState);
+                        state.Revoked = true;
+                        Assert.False(vm.HasActivePurchaseRound);
+                    }
+                    catch (Exception e) { done.TrySetException(e); }
+                    finally { window.Close(); vm.Shutdown(); app.Shutdown(); }
+                });
+                app.Run();
+                done.TrySetResult();
+            }
+            catch (Exception e) { done.TrySetException(e); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
     public async Task WaitingTaskKeepsOccupiedInstructionUntilAcceptedOrWithdrawn()
     {
         var (vm, _) = Fixture();
