@@ -182,6 +182,7 @@
           DestinationFiles="@(AssistOutput->'$(MSBuildProjectDirectory)\..\BetterGenshinImpact\bin\x64\$(Configuration)\net8.0-windows10.0.22621.0\Tools\MultiplayerHoeingAssistant\%(RecursiveDir)%(Filename)%(Extension)')"
           SkipUnchangedFiles="true" />
     <NormalizeWindowsLauncherIntegrity Files="$(OutDir)Tools\MultiplayerHoeingAssistant\MultiplayerHoeingAssistant.exe;$(OutDir)Tools\MultiplayerHoeingAssistant\NexusBGI.Startup.exe;$(MSBuildProjectDirectory)\..\BetterGenshinImpact\bin\x64\$(Configuration)\net8.0-windows10.0.22621.0\Tools\MultiplayerHoeingAssistant\MultiplayerHoeingAssistant.exe;$(MSBuildProjectDirectory)\..\BetterGenshinImpact\bin\x64\$(Configuration)\net8.0-windows10.0.22621.0\Tools\MultiplayerHoeingAssistant\NexusBGI.Startup.exe" Condition="'$(OS)' == 'Windows_NT'" />
+    <NormalizeWindowsLauncherIntegrity Files="$(OutDir)Tools\MultiplayerHoeingAssistant\小号启动器.exe;$(MSBuildProjectDirectory)\..\BetterGenshinImpact\bin\x64\$(Configuration)\net8.0-windows10.0.22621.0\Tools\MultiplayerHoeingAssistant\小号启动器.exe" Condition="'$(OS)' == 'Windows_NT'" />
   </Target>
 
 	<ItemGroup>
