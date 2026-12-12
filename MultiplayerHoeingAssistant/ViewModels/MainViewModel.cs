@@ -382,7 +382,9 @@ public partial class MainViewModel : INotifyPropertyChanged
         _ = CheckForBgiUpdateOnStartupAsync();
 
         // 连接 SignalR（单机模式下由 ConnectSignalRAsync 入口门控直接跳过）
+        await PrepareManagedHolderAsync();
         await ConnectSignalRAsync();
+        StartManagedHolderLoop();
         SyncRoomViewSessions();
         RebuildDisplayedMembers();
 
@@ -4947,6 +4949,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     {
         _disposing = true; // R4.8 二轮（阻断4）：此后的日志回调跳过 UI 派发，避免与退出路径等待互等
         Interlocked.Exchange(ref _hoeingPagePerfLog, null)?.Dispose();
+        StopManagedHolderLoop();
         StopAllRoomSpectators();
         StopRoomOrchestrationMonitor();
         CancelWaitingAssistantRoomSwitch();

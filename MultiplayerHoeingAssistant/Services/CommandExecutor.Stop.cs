@@ -18,17 +18,17 @@ public partial class CommandExecutor
     }
 
     // A stop request is an action, never a status-dependent conflict policy.
-    private async Task<CommandResult> StopAllExecutionAsync()
+    private async Task<CommandResult> StopAllExecutionAsync(bool keepBgi = false)
     {
         Interlocked.Increment(ref _allStopInProgress);
         Interlocked.Increment(ref _allStopVersion);
-        try { return await StopAllExecutionCoreAsync(); }
+        try { return await StopAllExecutionCoreAsync(keepBgi); }
         finally { Interlocked.Decrement(ref _allStopInProgress); }
     }
 
-    private async Task<CommandResult> StopAllExecutionCoreAsync()
+    private async Task<CommandResult> StopAllExecutionCoreAsync(bool keepBgi)
     {
-        _monitor.HoldAutomaticRestartForUserStop();
+        if (!keepBgi) _monitor.HoldAutomaticRestartForUserStop();
         Log("[全停止] 正在取消当前执行、清空队列并撤销恢复现场");
         var sent = false;
         try
@@ -78,6 +78,8 @@ public partial class CommandExecutor
             } while (DateTime.UtcNow < deadline);
         }
 
+        if (keepBgi) return new() { Status = "failed", ErrorCode = "stop_unconfirmed",
+            ResponsibilityState = ResponsibilityState.Pending, Message = "尚未确认任务退出，按仅关闭游戏的设置保留 BGI" };
         // An unresponsive script must not hold the stop button hostage.
         // The existing arbiter only terminates BGI in this Windows session and suppresses its guard.
         var killed = await (StopProcessOverrideForTest?.Invoke("全停止：执行退出未确认")

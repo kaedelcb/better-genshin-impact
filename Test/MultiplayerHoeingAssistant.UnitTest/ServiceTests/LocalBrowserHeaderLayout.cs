@@ -38,6 +38,11 @@ internal static class LocalBrowserHeaderLayout
             new XAttribute(XNamespace.Xmlns + "x", "http://schemas.microsoft.com/winfx/2006/xaml"),
             source.Root!.Element(ns + "Application.Resources")!.Elements());
         application.Resources = (ResourceDictionary)XamlReader.Parse(resources.ToString());
+        if (args is ["--holder-launcher-layout"])
+        {
+            AssertStandaloneHolderLauncher();
+            return 0;
+        }
         var vm = new MainViewModel();
         var currentRoom = new AssistantRoomProfile { Id = "current", Name = "默认房间", RoomCode = "WWWWWW",
             ServerUrl = "https://rooms-a.example.test", TeamUids = ["111111111"], Password = "fixture" };
@@ -81,6 +86,7 @@ internal static class LocalBrowserHeaderLayout
             AssertRoomEditorTabs(window);
             AssertSelectedPurchaseRoom(window);
             AssertConnectedLaunchControls(window);
+            AssertManagedHoeingControls(window);
             return 0;
         }
         if (args is ["--room-sidebar-flyout"])
@@ -641,19 +647,23 @@ internal static class LocalBrowserHeaderLayout
                 || Get<TextBox>("PurchaseGatheringWait").Text != "124" || Get<ComboBox>("PurchaseHolder1").SelectedItem as string != uids[4])
                 throw new InvalidOperationException("未切入的自动团购档案必须读取自己的占位及四项等待时间");
             var card = (HolderLaunchCard)Get<ContentControl>("HolderLaunchHost").Content;
-            if (!card.IsVisible || !calls.SequenceEqual(["read"]) || ((ItemsControl)card.FindName("HolderRows")).Items.Count != 3
-                || ((Button)card.FindName("PairButton")).IsVisible || ((Button)card.FindName("StartAllButton")).IsVisible)
-                throw new InvalidOperationException("未连接档案须可读启动信息且不提供配对、启动操作");
+            var launchTab = Get<TabItem>("HolderLaunchTab");
             var settingsButton = (Button)card.FindName("SettingsButton");
             var launchHint = Get<TextBlock>("LaunchSaveHint");
             var panel = Get<Border>("PurchaseSettingsPanel");
-            if (!panel.IsVisible || !settingsButton.IsVisible || launchHint.IsVisible)
-                throw new InvalidOperationException("打开团购共享时应优先显示占位和等待设置，并提供启动设置入口");
+            if (!panel.IsVisible || !launchTab.IsVisible || card.IsVisible || launchHint.IsVisible || calls.Count != 0)
+                throw new InvalidOperationException("团购共享应只显示占位和等待设置，小号管理独立显示并按需读取");
             CaptureRoomPanel(dialog, "room-selected-purchase.png", 1);
             wait.Text = "47";
             late.SetResult(new OwnedAssistantRoom(c.RoomCode, false, RoomType: "hoeing", SupportsPurchaseSettings: true));
             Layout();
             if (!tab.IsVisible || wait.Text != "47" || list.SelectedItem != b) throw new InvalidOperationException("迟到回执覆盖了当前草稿");
+            launchTab.IsSelected = true;
+            Layout();
+            if (!card.IsVisible || !settingsButton.IsVisible || !calls.SequenceEqual(["read"])
+                || ((ItemsControl)card.FindName("HolderRows")).Items.Count != 3 || ((Button)card.FindName("PairButton")).IsVisible
+                || ((Button)card.FindName("StartAllButton")).IsVisible || Get<Button>("SaveProfileButton").IsDefault)
+                throw new InvalidOperationException("未连接档案须可读小号信息且不提供配对、手动操作，回车不能误存档案");
             void ToggleSettings()
             {
                 settingsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -683,9 +693,12 @@ internal static class LocalBrowserHeaderLayout
                 { RoutedEvent = Keyboard.PreviewKeyDownEvent };
             dialog.RaiseEvent(escape);
             Layout();
-            if (!escape.Handled || !saveLaunch.IsVisible) throw new InvalidOperationException("Esc 应收起设置并保留独立保存入口");
-            if (!panel.IsVisible || automatic.IsVisible || launchHint.IsVisible || wait.Text != "47" || !saveLaunch.IsEnabled)
-                throw new InvalidOperationException("返回团购共享必须保留启动草稿及原等待值");
+            if (!escape.Handled || !saveLaunch.IsVisible || !launchTab.IsSelected || !launchHint.IsVisible || automatic.IsVisible || !saveLaunch.IsEnabled)
+                throw new InvalidOperationException("Esc 应收起设置并保留独立保存入口");
+            tab.IsSelected = true;
+            Layout();
+            if (!panel.IsVisible || card.IsVisible || launchHint.IsVisible || wait.Text != "47" || !card.HasPendingChanges)
+                throw new InvalidOperationException("返回团购共享必须保留小号草稿及原等待值");
             dialog.Width = 570;
             dialog.Height = 490;
             Get<ScrollViewer>("PurchaseScroll").ScrollToTop();
@@ -702,8 +715,9 @@ internal static class LocalBrowserHeaderLayout
             dialog.Width = 700;
             dialog.Height = 654;
             Layout();
-            if (automatic.IsChecked != true || !saveLaunch.IsVisible || device.SelectedIndex != 1 || action.SelectedIndex != 1 || !calls.SequenceEqual(["read"]))
-                throw new InvalidOperationException("再次进入启动设置不得丢失编辑或触发请求");
+            if (!launchTab.IsSelected || automatic.IsChecked != true || !saveLaunch.IsVisible || device.SelectedIndex != 1 || action.SelectedIndex != 1
+                || !calls.SequenceEqual(["read", "read"]))
+                throw new InvalidOperationException("跨页返回应重新核对当前房间状态并保留小号编辑");
             saveLaunch.BringIntoView();
             Layout();
             CaptureRoomPanel(dialog, "room-selected-launch.png", 1);
@@ -720,9 +734,10 @@ internal static class LocalBrowserHeaderLayout
             if (draft != null || !saveLaunch.IsEnabled) throw new InvalidOperationException("档案保存不得丢弃启动配置草稿");
             saveLaunch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Layout();
-            if (!launch.Automatic || !calls.SequenceEqual(["read", "save"]) || !panel.IsVisible
+            if (!launch.Automatic || !calls.SequenceEqual(["read", "read", "save"]) || !launchTab.IsSelected || panel.IsVisible
+                || automatic.IsVisible || card.HasPendingChanges || launch.Rules != null
                 || launch.Bindings.Single() != new Mistletoe.Shared.HolderLaunchBinding(uids[4], "device", "app"))
-                throw new InvalidOperationException("未保存目标房间的启动设置或没有返回团购共享");
+                throw new InvalidOperationException("小号保存应锁定所选房间，保留旧默认规则并收起设置");
             wait.Text = "-1";
             ToggleSettings();
             Get<Button>("SaveProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -779,7 +794,7 @@ internal static class LocalBrowserHeaderLayout
         try
         {
             dialog.Show();
-            ((TabItem)dialog.FindName("PurchaseTab")).IsSelected = true;
+            ((TabItem)dialog.FindName("HolderLaunchTab")).IsSelected = true;
             dialog.UpdateLayout();
             dialog.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             dialog.UpdateLayout();
@@ -798,11 +813,299 @@ internal static class LocalBrowserHeaderLayout
                 || calls[2].Operation != "start" || calls[2].Uid != null) throw new InvalidOperationException("单号与批量启动目标混淆");
             ((Button)card.FindName("SettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             dialog.UpdateLayout();
-            if (!((Button)card.FindName("PairButton")).IsVisible || !Single(0).IsVisible)
-                throw new InvalidOperationException("已连接房间的配对和单号操作必须可见");
+            if (!((Button)card.FindName("PairButton")).IsVisible || !Single(0).IsVisible
+                || ((Button)card.FindName("RulesButton")).IsVisible || ((Button)card.FindName("StopAllButton")).IsVisible)
+                throw new InvalidOperationException("旧服务器应保留配对和启动，并隐藏不支持的管理操作");
             Console.WriteLine("PASS: connected holder card keeps distinct single, bulk, online and pairing controls (simulated requests only).");
         }
         finally { dialog.Close(); }
+    }
+
+    private static void AssertStandaloneHolderLauncher()
+    {
+        var root = Environment.GetEnvironmentVariable("NEXUSBGI_HOST_LAUNCHER_DATA_ROOT");
+        if (!System.IO.Path.IsPathFullyQualified(root ?? "") || System.IO.Directory.Exists(root))
+            throw new InvalidOperationException("启动器测试需要新的隔离目录");
+        var dialog = new HostLauncherWindow { ShowActivated = false, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        T Get<T>(string id) where T : FrameworkElement => (T)dialog.FindName(id);
+        void Press(string id)
+        {
+            Get<Button>(id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            dialog.UpdateLayout();
+        }
+        dialog.Show();
+        try
+        {
+            if (Get<CheckBox>("AutoRunBox").IsEnabled || !Get<Border>("PairPanel").IsVisible)
+                throw new InvalidOperationException("首次运行应显示配对，隔离模式不应启用自动启动设置");
+            Get<TextBlock>("DeviceName").Text = Get<TextBox>("NameBox").Text = "书房电脑";
+            CaptureRoomPanel(dialog, "launcher-first.png", 1);
+            var pause = Get<CheckBox>("PauseBox");
+            pause.IsChecked = true;
+            if (pause.Content as string != "解除总暂停") throw new InvalidOperationException("暂停失败");
+            pause.IsChecked = false;
+            var directory = System.IO.Directory.CreateDirectory(root!);
+            foreach (var item in new[] { ("E", 0, 0, "fixture.exe"), ("F", 1, 3, "fixture.rdp"), ("G", 2, 2, "fixture.bat") })
+            {
+                Press("NewButton");
+                var path = System.IO.Path.Combine(directory.FullName, item.Item4);
+                using (System.IO.File.Open(path, System.IO.FileMode.CreateNew)) { }
+                Get<TextBox>("ActionName").Text = "站位小号 " + item.Item1;
+                Get<ComboBox>("ActionType").SelectedIndex = item.Item2;
+                Get<TextBox>("ActionPath").Text = path;
+                Get<ComboBox>("CloseType").SelectedIndex = item.Item3;
+                Get<TextBox>("ActionUid").Text = "11000000" + (item.Item2 + 1);
+                if (item.Item3 == 2) Get<TextBox>("ClosePath").Text = path;
+                if (item.Item3 == 3) CaptureRoomPanel(dialog, "launcher-session.png", 1);
+                Press("SaveButton");
+                if (Get<Border>("EditorPanel").IsVisible) throw new InvalidOperationException(Get<TextBlock>("EditStatus").Text);
+            }
+            if (Get<ItemsControl>("ActionList").Items.Count != 3) throw new InvalidOperationException("动作列表异常");
+            Press("PairToggle");
+            Get<ScrollViewer>("BodyScroll").ScrollToTop();
+            CaptureRoomPanel(dialog, "launcher-managed.png", 1);
+            dialog.Width = dialog.MinWidth; dialog.Height = dialog.MinHeight; Press("NewButton");
+            Get<ComboBox>("CloseType").SelectedIndex = 1;
+            dialog.UpdateLayout(); Get<Button>("SaveButton").BringIntoView(); dialog.UpdateLayout();
+            var scroll = Get<ScrollViewer>("BodyScroll");
+            if (scroll.ScrollableHeight <= 0) throw new InvalidOperationException("小窗口应可滚动到关闭动作和保存按钮");
+            Press("CancelButton");
+            Console.WriteLine("PASS: isolated launcher setup, pause/resume, EXE/RDP/BAT, custom close and own-user selection, narrow editor. No program invoked.");
+        }
+        finally { dialog.Close(); }
+    }
+
+    private static void AssertManagedHoeingControls(Window owner)
+    {
+        var uids = Enumerable.Range(1, 6).Select(i => $"22222222{i}").ToList();
+        var room = new AssistantRoomProfile { Id = "farm", Name = "锄地队", RoomType = "hoeing", RoomCode = "FARM01",
+            Password = "fixture", ServerUrl = "https://room.example.test", TeamUids = uids };
+        var bound = uids.Skip(1).Take(4).ToArray();
+        var settings = new Mistletoe.Shared.HolderLaunchSettings(false,
+            bound.Select(id => new Mistletoe.Shared.HolderLaunchBinding(id, "pc", id)).ToArray(), bound);
+        var actions = bound.Select(id => new Mistletoe.Shared.HostLaunchActionInfo(id, "动作 " + id[^1], Uid: id)).ToArray();
+        var calls = new List<Mistletoe.Shared.HolderLaunchRoomRequest>();
+        var connected = false;
+        var dialog = new AssistantRoomProfilesWindow([room], room.Id, () => room.Id, room.ServerUrl, uids[0],
+            (_, _, _) => throw new InvalidOperationException("小号编辑不可提交档案"), _ => throw new InvalidOperationException(), null, null,
+            readNicknames: (_, _, _, _) => Task.FromResult(new OwnedAssistantRoom(room.RoomCode, false,
+                uids.Select(id => new OwnedAssistantRoomMember(id, id)).ToArray(), RoomType: "hoeing", SupportsPurchaseSettings: true)),
+            createLaunchCard: (_, _, _) => new HolderLaunchCard(room.RoomCode, room.ServerUrl, (request, _) =>
+            {
+                calls.Add(request);
+                if (request.Settings != null) settings = request.Settings;
+                return Task.FromResult(new Mistletoe.Shared.HolderLaunchRoomReply(settings,
+                    [new("pc", "书房电脑", true, actions, SupportsManagement: true)],
+                    [new(uids[0], "online"), new(uids[1], "queued"), new(uids[2], "waitingIdle", Detail: "正在收尾"),
+                     new(uids[3], "online", Ready: true), new(uids[4], "offline"), new(uids[5], "unbound")],
+                    IsHoeing: true, SupportsManagement: true));
+            }, id => "队友 " + id[^1], () => connected))
+        { Owner = owner, Width = 570, Height = 490, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        try
+        {
+            dialog.Show();
+            var tab = (TabItem)dialog.FindName("HolderLaunchTab");
+            tab.IsSelected = true;
+            void Layout() { dialog.UpdateLayout(); dialog.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle); dialog.UpdateLayout(); }
+            Layout();
+            var card = (HolderLaunchCard)((ContentControl)dialog.FindName("HolderLaunchHost")).Content;
+            T Get<T>(string name) where T : FrameworkElement => (T)card.FindName(name);
+            var rows = Get<ItemsControl>("HolderRows");
+            T Row<T>(int index, string name) where T : FrameworkElement
+            {
+                var row = (ContentPresenter)rows.ItemContainerGenerator.ContainerFromIndex(index);
+                return (T)row.ContentTemplate.FindName(name, row);
+            }
+            static void Click(Button button)
+            {
+                if (!button.IsVisible || !button.IsEnabled) throw new InvalidOperationException($"操作不可用 {button.Name}");
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            void Press(string name) { Click(Get<Button>(name)); Layout(); }
+            if (!tab.IsVisible || ((TabItem)dialog.FindName("PurchaseTab")).IsVisible || !card.IsVisible || rows.Items.Count != uids.Count
+                || Get<Button>("StartAllButton").IsVisible || Row<Border>(0, "HolderRow").IsVisible || Row<TextBlock>(2, "RowStatus").Text != "正在收尾")
+                throw new InvalidOperationException("锄地页须读取全部登记成员，概览仅展示小号并优先显示详情");
+            Press("SettingsButton");
+            if (!Row<CheckBox>(0, "HolderCheck").IsVisible || !Row<CheckBox>(5, "HolderCheck").IsEnabled
+                || Get<CheckBox>("AutoReady").IsChecked != true || Get<CheckBox>("AutomaticStop").IsChecked != false
+                || Get<CheckBox>("WaitForIdle").IsChecked != true || !Get<TextBlock>("RuleHint").Text.Contains("报名"))
+                throw new InvalidOperationException("锄地默认报名，自动下线默认关闭，未绑定成员可选");
+            Row<CheckBox>(5, "HolderCheck").SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            var interval = Get<TextBox>("IntervalSeconds");
+            interval.Text = "3601";
+            Press("SaveButton");
+            if (calls.Any(c => c.Operation == "save") || !Get<TextBlock>("RuleHint").Text.Contains("3600"))
+                throw new InvalidOperationException("超过同机启动间隔上限不得提交");
+            interval.Text = "0";
+            Get<ComboBox>("StopModeBox").SelectedValue = "game";
+            Get<CheckBox>("AutoReady").IsChecked = false;
+            Press("RefreshButton");
+            if (!card.HasPendingChanges || interval.Text != "0" || Row<CheckBox>(5, "HolderCheck").IsChecked != true
+                || Get<CheckBox>("AutoReady").IsChecked != false || Get<ComboBox>("StopModeBox").SelectedValue as string != "game")
+                throw new InvalidOperationException("刷新不得覆盖小号名单、间隔、下线方式或报名草稿");
+
+            EditHolderRules(dialog, Get<Button>("RulesButton"), cancel: true);
+            if (Get<CheckBox>("AutomaticStop").IsChecked != false || !Get<TextBlock>("RuleHint").Text.Contains("报名"))
+                throw new InvalidOperationException("取消规则编辑不应改变默认触发和下线状态");
+            EditHolderRules(dialog, Get<Button>("RulesButton"), cancel: false);
+            Press("RefreshButton");
+            if (Get<CheckBox>("AutomaticStop").IsChecked != true || Get<CheckBox>("AutomaticLaunch").IsChecked != false
+                || !Get<TextBlock>("RuleHint").Text.Contains("已停用 1 条"))
+                throw new InvalidOperationException("自动下线须能独立开启并保留逐条停用的规则草稿");
+            Press("SaveButton");
+            if (settings.HolderUids == null || !settings.HolderUids.SequenceEqual(uids.Skip(1)) || settings.Bindings.Count != 4
+                || settings.AutoReady || settings.IntervalSeconds != 0 || settings.StopMode != "game" || settings.Automatic
+                || settings.Rules?.Count != 10 || settings.DisabledRules?.Single() != 9
+                || settings.EffectiveRules() is not { Count: 9 } rules || rules[0] is not { When: "ready", Count: 0 }
+                || rules[0].Members?.Single() != uids[0] || rules[0].Targets?.Single() != uids[1]
+                || rules[1] is not { When: "time", Time: "08:30", Days: 65, Operation: "stop" }
+                || rules[2] is not { When: "taskSuccess", TaskType: "dragon", TaskName: "每日" }
+                || rules[3] is not { When: "batch", Minutes: 15 } || rules[4].When != "absent" || rules[5].When != "uptime"
+                || rules[6].When != "taskStart" || rules[7].When != "taskEnd" || rules[8].When != "joined" || card.HasPendingChanges)
+                throw new InvalidOperationException("锄地保存须区分名单和动作绑定，保留成员、目标、定时、延时及任务规则");
+            Press("SettingsButton");
+            Get<CheckBox>("AutomaticStop").IsChecked = false;
+            Get<CheckBox>("AutomaticLaunch").IsChecked = true;
+            interval.Text = "3600";
+            Press("SaveButton");
+            if (!settings.Automatic || settings.IntervalSeconds != 3600 || settings.EffectiveRules() is not { Count: 8 } activeRules || activeRules.Any(r => r.Operation == "stop")
+                || settings.Rules?.Count != 10 || settings.AutoStop != false || settings.DisabledRules?.Single() != 9)
+                throw new InvalidOperationException("关闭自动下线不得影响启动规则，间隔上限应可保存");
+
+            connected = true;
+            Press("RefreshButton");
+            CaptureRoomPanel(dialog, "room-managed-hoeing-min.png", 1);
+            dialog.Width = 920; dialog.Height = 780; Layout();
+            CaptureRoomPanel(dialog, "room-managed-hoeing.png", 1);
+            dialog.Width = 570; dialog.Height = 490; Layout();
+            if (!Get<Button>("StopAllButton").IsVisible || Row<Button>(5, "StopOne").IsEnabled || Row<Button>(5, "StartOne").IsEnabled)
+                throw new InvalidOperationException("连接后仅已绑定小号可以执行操作");
+            void Expect(string operation, string? uid, params string[] targets)
+            {
+                var sent = calls[^1];
+                if (sent.Operation != operation || sent.RoomCode != room.RoomCode || sent.Uid != uid || !(sent.Uids ?? []).SequenceEqual(targets))
+                    throw new InvalidOperationException($"{operation} 的单号或批量目标有误");
+            }
+            Click(Row<Button>(1, "CancelStartOne"));
+            Expect("cancelStart", uids[1]);
+            Click(Row<Button>(2, "CancelStopOne"));
+            Expect("cancelStop", uids[2]);
+            Click(Row<Button>(3, "StopOne"));
+            Expect("stop", uids[3]);
+            Press("CancelStartAllButton");
+            Expect("cancelStart", null, uids[1]);
+            Press("CancelStopAllButton");
+            Expect("cancelStop", null, uids[2]);
+            Press("StartAllButton");
+            Expect("start", null, uids[1], uids[4]);
+            var stops = calls.Count(c => c.Operation == "stop");
+            Press("StopAllButton");
+            var prompt = Get<TextBlock>("StopTargetsText");
+            if (!prompt.IsVisible || !prompt.Text.Contains(uids[1]) || !prompt.Text.Contains(uids[3]) || !prompt.Text.Contains("关闭游戏")
+                || prompt.Text.Contains(uids[0]) || prompt.Text.Contains(uids[2]) || prompt.Text.Contains(uids[4]) || prompt.Text.Contains(uids[5]))
+                throw new InvalidOperationException("批量下线须准确列出实际目标和方式");
+            Press("BackFromStopButton");
+            if (calls.Count(c => c.Operation == "stop") != stops || prompt.IsVisible)
+                throw new InvalidOperationException("返回不得发送批量下线指令");
+            Press("StopAllButton");
+            Press("ConfirmStopButton");
+            Expect("stop", null, uids[1], uids[3]);
+            Console.WriteLine("PASS: hoeing holder roster, rule drafts, offline edits and connected management targets (simulated requests only).");
+        }
+        finally
+        {
+            ((ContentControl)dialog.FindName("HolderLaunchHost")).Content = null;
+            dialog.Close();
+        }
+    }
+
+    private static void EditHolderRules(Window dialog, Button button, bool cancel)
+    {
+        Exception? failure = null;
+        var opened = false;
+        var inspect = dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            var editor = dialog.OwnedWindows.OfType<HolderRuleWindow>().SingleOrDefault();
+            if (editor == null) return;
+            opened = true;
+            try
+            {
+                if (cancel) CaptureRoomPanel(editor, "room-holder-rules.png", 1);
+                editor.Width = editor.MinWidth;
+                editor.Height = editor.MinHeight;
+                editor.UpdateLayout();
+                var list = (ItemsControl)editor.FindName("RuleList");
+                T Field<T>(int index, string name) where T : FrameworkElement
+                {
+                    var row = (ContentPresenter)list.ItemContainerGenerator.ContainerFromIndex(index);
+                    return (T)row.ContentTemplate.FindName(name, row);
+                }
+                void Press(string name)
+                {
+                    ((Button)editor.FindName(name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (editor.IsVisible) editor.UpdateLayout();
+                }
+                void SelectFirst(string name)
+                {
+                    var expander = FindChild<Expander>(Field<ContentControl>(0, name))!;
+                    expander.IsExpanded = true;
+                    editor.UpdateLayout();
+                    FindChild<CheckBox>(expander)!.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+                }
+                if (list.Items.Count != 1 || Field<ComboBox>(0, "WhenBox").SelectedValue as string != "ready")
+                    throw new InvalidOperationException("锄地空规则的编辑起点应为主号报名");
+                Field<TextBox>(0, "CountBox").Text = "0";
+                SelectFirst("MemberSelection");
+                SelectFirst("TargetSelection");
+                Press("AddRuleButton");
+                Field<Button>(1, "RemoveRuleButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (list.Items.Count != 1) throw new InvalidOperationException("删除一条规则不应改变其他规则");
+                foreach (var trigger in new[] { "time", "taskSuccess", "batch", "absent", "uptime", "taskStart", "taskEnd", "joined" })
+                {
+                    Press("AddRuleButton");
+                    Field<ComboBox>(list.Items.Count - 1, "WhenBox").SelectedValue = trigger;
+                }
+                Press("AddRuleButton");
+                Field<CheckBox>(9, "RuleEnabled").SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+                Field<ComboBox>(1, "OperationBox").SelectedValue = "stop";
+                Field<TextBox>(1, "TimeBox").Text = "25:00";
+                Press("ApplyRulesButton");
+                if (!editor.IsVisible || !((TextBlock)editor.FindName("RuleError")).IsVisible)
+                    throw new InvalidOperationException("非法时间须在原草稿中提示");
+                if (cancel)
+                {
+                    if (!((Button)editor.FindName("CancelRulesButton")).IsCancel) throw new InvalidOperationException("编辑器必须支持 Esc 取消");
+                    editor.DialogResult = false;
+                    return;
+                }
+                Field<TextBox>(1, "TimeBox").Text = "08:30";
+                var weekdays = Field<ItemsControl>(1, "Weekdays");
+                for (var day = 1; day < 6; day++)
+                    FindChild<CheckBox>(weekdays.ItemContainerGenerator.ContainerFromIndex(day))!.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+                Field<ComboBox>(2, "TaskTypeBox").SelectedValue = "dragon";
+                Field<TextBox>(2, "TaskNameBox").Text = "每日";
+                Field<TextBox>(3, "MinutesBox").Text = "15";
+                editor.UpdateLayout();
+                var scroll = (ScrollViewer)editor.FindName("RuleScroll");
+                var apply = (Button)editor.FindName("ApplyRulesButton");
+                if (scroll.ScrollableHeight <= 0 || scroll.HorizontalScrollBarVisibility != ScrollBarVisibility.Disabled
+                    || scroll.TranslatePoint(new Point(0, scroll.ActualHeight), editor).Y > apply.TranslatePoint(new Point(), editor).Y
+                    || apply.TranslatePoint(new Point(apply.ActualWidth, 0), editor).X > editor.ActualWidth)
+                    throw new InvalidOperationException("规则编辑器最小窗口应可纵向滚动且操作栏始终可用");
+                Press("ApplyRulesButton");
+                if (editor.IsVisible) throw new InvalidOperationException("有效规则未能应用到草稿");
+            }
+            catch (Exception ex) { failure = ex; }
+            finally { if (editor.IsVisible) editor.Close(); }
+        }));
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!opened)
+        {
+            inspect.Abort();
+            throw new InvalidOperationException("规则窗口未打开");
+        }
+        if (failure != null) throw new InvalidOperationException("小号规则编辑失败", failure);
     }
 
     private static void AssertExpandedRoomSidebar(Window owner)

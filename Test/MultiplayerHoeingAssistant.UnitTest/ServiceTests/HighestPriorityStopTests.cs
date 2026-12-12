@@ -121,6 +121,27 @@ public sealed class HighestPriorityStopTests
     }
 
     [Fact]
+    public async Task HolderGameOnlyNeverEscalatesToClosingBgiWhenStopIsUnconfirmed()
+    {
+        var prior = IpcClient.PipeNameOverrideForTest;
+        IpcClient.PipeNameOverrideForTest = "HolderStop.NoServer." + Guid.NewGuid().ToString("N");
+        using var monitor = new BgiProcessMonitor(Environment.ProcessPath!);
+        var attempts = 0;
+        var executor = new CommandExecutor(monitor, Environment.ProcessPath!)
+        {
+            StopProcessOverrideForTest = _ => { attempts++; return Task.FromResult(false); }
+        };
+        try
+        {
+            var status = await executor.ExecuteAsync(new() { Cmd = "stop", KeepBgiRunning = true });
+            Assert.Equal(0, attempts);
+            Assert.Equal("stop_unconfirmed", status.ErrorCode);
+            Assert.Equal("failed", status.Status);
+        }
+        finally { IpcClient.PipeNameOverrideForTest = prior; }
+    }
+
+    [Fact]
     public async Task StopDuringColdStart_RevokesTheWaitingStartBeforeItCanSubmit()
     {
         await using var pipe = new BgiInstancePipeDouble();

@@ -967,7 +967,7 @@ public class SignalRClient : IAsyncDisposable
     {
         if (_holderLaunchUnsupported) return new(Message: "当前服务器不支持小号启动；可继续手动打开小号助手。", Accepted: false);
         if (_gateway is not { IsConnected: true } gateway || !IsControlRoomReady || request.RoomCode != _roomCode)
-            return new(Message: "请先连接此团购房间。", Accepted: false);
+            return new(Message: "请先连接目标房间。", Accepted: false);
         try
         {
             var reply = await gateway.InvokeCommandAsync("control.holderLaunch", new { request }, ct: ct);

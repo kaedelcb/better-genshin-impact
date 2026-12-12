@@ -1,0 +1,156 @@
+<Window x:Class="MultiplayerHoeingAssistant.Views.HolderRuleWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="小号自动化规则" Width="580" Height="600" MinWidth="390" MinHeight="320"
+        WindowStartupLocation="CenterOwner" WindowStyle="None" ResizeMode="CanResize" ShowInTaskbar="False"
+        Background="{DynamicResource RoomInputSurface}" Foreground="{DynamicResource RoomInk}"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0" ResizeBorderThickness="5" GlassFrameThickness="0"/>
+    </WindowChrome.WindowChrome>
+    <Window.Resources>
+        <DataTemplate x:Key="RuleSelection">
+            <Expander Header="{Binding Summary}" Style="{DynamicResource RoomBookActions}" Margin="0,4,0,0">
+                <StackPanel Margin="10,0,6,4">
+                    <TextBlock Text="{Binding Hint}" Style="{DynamicResource RoomHelperText}" Margin="0,0,0,4"/>
+                    <ItemsControl ItemsSource="{Binding Choices}" KeyboardNavigation.TabNavigation="Continue">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <CheckBox IsChecked="{Binding Selected, Mode=TwoWay}" AutomationProperties.Name="{Binding Label}"
+                                          MinHeight="28" Style="{DynamicResource RoomLaunchCheck}" FocusVisualStyle="{DynamicResource RoomFocusVisual}">
+                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Foreground="{DynamicResource RoomInk}"/>
+                                </CheckBox>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Expander>
+        </DataTemplate>
+    </Window.Resources>
+    <Border BorderThickness="1" BorderBrush="{DynamicResource GoldLine}">
+        <Grid KeyboardNavigation.TabNavigation="Cycle">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border Background="{DynamicResource RoomSurface}" BorderBrush="{DynamicResource RoomEdge}"
+                    BorderThickness="0,0,0,1" Padding="16,12" MouseLeftButtonDown="DragHeader">
+                <StackPanel>
+                    <TextBlock Text="小号自动化规则" Style="{DynamicResource RoomPaneHeading}" Foreground="{DynamicResource GoldText}"/>
+                    <TextBlock Text="各规则独立触发。停用会保留设置，需要时可重新启用。" Style="{DynamicResource RoomHelperText}" Margin="0,4,0,0"/>
+                </StackPanel>
+            </Border>
+            <ScrollViewer x:Name="RuleScroll" Grid.Row="1" Style="{DynamicResource GoldScrollViewer}" Focusable="False"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="12,12,12,4">
+                    <TextBlock x:Name="EmptyHint" Style="{DynamicResource RoomHelperText}" Margin="4,0,4,8"
+                               Text="暂无规则。添加规则后可选择触发条件、操作和目标小号。"/>
+                    <ItemsControl x:Name="RuleList" KeyboardNavigation.TabNavigation="Continue">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{DynamicResource RoomCard}" Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <Button x:Name="RemoveRuleButton" DockPanel.Dock="Right" Content="删除规则" Click="RemoveRuleClick"
+                                                    Style="{DynamicResource RoomAction}" Foreground="{DynamicResource RoomWarning}"
+                                                    Padding="6,2" MinHeight="28" Background="Transparent"/>
+                                            <CheckBox x:Name="RuleEnabled" DockPanel.Dock="Right" Content="启用" IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                                      Style="{DynamicResource RoomLaunchCheck}" FocusVisualStyle="{DynamicResource RoomFocusVisual}"
+                                                      Margin="8,0,14,0" Foreground="{DynamicResource RoomInk}" AutomationProperties.Name="{Binding Heading, StringFormat={}{0} 启用}"/>
+                                            <TextBlock Text="{Binding Heading}" VerticalAlignment="Center" Style="{DynamicResource RoomSectionHeading}"/>
+                                        </DockPanel>
+                                        <Grid Margin="0,8,0,0">
+                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition Width="108"/></Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <Label Content="触发条件" Target="{Binding ElementName=WhenBox}" Style="{DynamicResource RoomFormLabel}"/>
+                                                <ComboBox x:Name="WhenBox" SelectedValuePath="Tag" SelectedValue="{Binding When, Mode=TwoWay}"
+                                                          Style="{DynamicResource GoldComboBox}" FocusVisualStyle="{DynamicResource RoomFocusVisual}" AutomationProperties.Name="触发条件">
+                                                    <ComboBoxItem Tag="joined" Content="主号进入房间"/>
+                                                    <ComboBoxItem Tag="ready" Content="主号锄地报名"/>
+                                                    <ComboBoxItem Tag="time" Content="每周定时"/>
+                                                    <ComboBoxItem Tag="batch" Content="本房批次完成"/>
+                                                    <ComboBoxItem Tag="absent" Content="主号全部离线"/>
+                                                    <ComboBoxItem Tag="uptime" Content="小号运行时长"/>
+                                                    <ComboBoxItem Tag="taskStart" Content="任务开始"/>
+                                                    <ComboBoxItem Tag="taskSuccess" Content="任务成功"/>
+                                                    <ComboBoxItem Tag="taskEnd" Content="任务结束"/>
+                                                </ComboBox>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <Label Content="执行操作" Target="{Binding ElementName=OperationBox}" Style="{DynamicResource RoomFormLabel}"/>
+                                                <ComboBox x:Name="OperationBox" SelectedValuePath="Tag" SelectedValue="{Binding Operation, Mode=TwoWay}"
+                                                          Style="{DynamicResource GoldComboBox}" FocusVisualStyle="{DynamicResource RoomFocusVisual}" AutomationProperties.Name="执行操作">
+                                                    <ComboBoxItem Tag="start" Content="启动"/>
+                                                    <ComboBoxItem Tag="stop" Content="下线"/>
+                                                </ComboBox>
+                                            </StackPanel>
+                                        </Grid>
+                                        <DockPanel Visibility="{Binding CountVisibility}" Margin="0,8,0,0">
+                                            <Label Content="达到人数" Target="{Binding ElementName=CountBox}" Style="{DynamicResource RoomFormLabel}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                            <TextBox x:Name="CountBox" Text="{Binding Count, UpdateSourceTrigger=PropertyChanged}" Width="60" AutomationProperties.Name="达到人数，0 表示全员"/>
+                                            <TextBlock Text="1 为任一人，0 为全员" VerticalAlignment="Center" Margin="8,0,0,0" Style="{DynamicResource RoomHelperText}"/>
+                                        </DockPanel>
+                                        <StackPanel Visibility="{Binding TimeVisibility}" Margin="0,8,0,0">
+                                            <DockPanel>
+                                                <Label Content="北京时间" Target="{Binding ElementName=TimeBox}" Style="{DynamicResource RoomFormLabel}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                <TextBox x:Name="TimeBox" Text="{Binding Time, UpdateSourceTrigger=PropertyChanged}" Width="84" AutomationProperties.Name="北京时间，24 小时制"/>
+                                                <TextBlock Text="24 小时制，如 08:30" VerticalAlignment="Center" Margin="8,0,0,0" Style="{DynamicResource RoomHelperText}"/>
+                                            </DockPanel>
+                                            <ItemsControl x:Name="Weekdays" ItemsSource="{Binding Days}" Margin="0,6,0,0" KeyboardNavigation.TabNavigation="Continue">
+                                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <CheckBox Content="{Binding Label}" IsChecked="{Binding Selected, Mode=TwoWay}" MinHeight="28" Margin="0,0,12,0"
+                                                                  Style="{DynamicResource RoomLaunchCheck}" FocusVisualStyle="{DynamicResource RoomFocusVisual}" Foreground="{DynamicResource RoomInk}"/>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                        <DockPanel Visibility="{Binding MinutesVisibility}" Margin="0,8,0,0" LastChildFill="False">
+                                            <Label Content="{Binding MinutesLabel}" Target="{Binding ElementName=MinutesBox}" Style="{DynamicResource RoomFormLabel}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                            <TextBox x:Name="MinutesBox" Text="{Binding Minutes, UpdateSourceTrigger=PropertyChanged}" Width="92" AutomationProperties.Name="{Binding MinutesLabel}"/>
+                                        </DockPanel>
+                                        <Grid Visibility="{Binding TaskVisibility}" Margin="0,8,0,0">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="116"/><ColumnDefinition Width="8"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <Label Content="任务类型" Target="{Binding ElementName=TaskTypeBox}" Style="{DynamicResource RoomFormLabel}"/>
+                                                <ComboBox x:Name="TaskTypeBox" SelectedValuePath="Tag" SelectedValue="{Binding TaskType, Mode=TwoWay}"
+                                                          Style="{DynamicResource GoldComboBox}" FocusVisualStyle="{DynamicResource RoomFocusVisual}" AutomationProperties.Name="任务类型">
+                                                    <ComboBoxItem Tag="group" Content="配置组"/>
+                                                    <ComboBoxItem Tag="dragon" Content="一条龙"/>
+                                                    <ComboBoxItem Tag="workflow" Content="计划表"/>
+                                                    <ComboBoxItem Tag="hoeing" Content="锄地"/>
+                                                    <ComboBoxItem Tag="purchase" Content="团购"/>
+                                                </ComboBox>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <Label Content="任务名称（可选）" Target="{Binding ElementName=TaskNameBox}" Style="{DynamicResource RoomFormLabel}"/>
+                                                <TextBox x:Name="TaskNameBox" Text="{Binding TaskName, UpdateSourceTrigger=PropertyChanged}" MaxLength="256" AutomationProperties.Name="任务名称"/>
+                                            </StackPanel>
+                                        </Grid>
+                                        <ContentControl x:Name="MemberSelection" Content="{Binding Members}" ContentTemplate="{StaticResource RuleSelection}"
+                                                        Visibility="{Binding MembersVisibility}" HorizontalContentAlignment="Stretch" Focusable="False"/>
+                                        <ContentControl x:Name="TargetSelection" Content="{Binding Targets}" ContentTemplate="{StaticResource RuleSelection}"
+                                                        HorizontalContentAlignment="Stretch" Focusable="False"/>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </ScrollViewer>
+            <Border Grid.Row="2" BorderBrush="{DynamicResource RoomEdge}" BorderThickness="0,1,0,0" Padding="12,10">
+                <StackPanel>
+                    <TextBlock x:Name="RuleError" Style="{DynamicResource RoomHelperText}" Foreground="{DynamicResource RoomWarning}"
+                               AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" Margin="0,0,0,8"/>
+                    <DockPanel LastChildFill="False">
+                        <Button x:Name="AddRuleButton" Content="添加规则" Style="{DynamicResource RoomAction}" Click="AddRuleClick"/>
+                        <Button x:Name="ApplyRulesButton" DockPanel.Dock="Right" Content="应用到草稿" Click="ApplyClick" IsDefault="True" Style="{DynamicResource RoomMainAction}"/>
+                        <Button x:Name="CancelRulesButton" DockPanel.Dock="Right" Content="取消" IsCancel="True" Style="{DynamicResource RoomAction}" Margin="0,0,8,0"/>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

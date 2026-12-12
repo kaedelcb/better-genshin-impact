@@ -695,7 +695,7 @@ public partial class CommandExecutor
             {
                 case "stop":
                 {
-                    var stopResult = await StopWithKeyPolicyAsync();
+                    var stopResult = command.KeepBgiRunning ? await StopAllExecutionAsync(keepBgi: true) : await StopWithKeyPolicyAsync();
                     return GetStringParam(command.Params, "closeBgi") is "true" or "True"
                         ? await CloseBgiAfterStopAsync(stopResult) : stopResult;
                 }

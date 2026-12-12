@@ -239,6 +239,11 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                    <Setter Property="Padding" Value="5,8"/>
+                </DataTrigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="RoomEditorTabs" TargetType="TabControl">
             <Setter Property="Template">
@@ -763,13 +768,6 @@
                                                         <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
                                                             <Setter Property="Padding" Value="10,8"/>
                                                         </DataTrigger>
-                                                        <MultiDataTrigger>
-                                                            <MultiDataTrigger.Conditions>
-                                                                <Condition Binding="{Binding Visibility, ElementName=HolderLaunchHost}" Value="Visible"/>
-                                                                <Condition Binding="{Binding Content.SettingsVisibility, ElementName=HolderLaunchHost}" Value="Visible"/>
-                                                            </MultiDataTrigger.Conditions>
-                                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                                        </MultiDataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
                                             </Border.Style>
@@ -823,7 +821,7 @@
                                                 </UniformGrid>
                                                 <DockPanel Margin="0,5,0,0">
                                                     <Button x:Name="CompactLaunchButton" DockPanel.Dock="Right" Click="OpenLaunchSettingsClick"
-                                                            Content="启动设置" MinHeight="24" FontSize="12" Padding="6,1"
+                                                            Content="小号管理" MinHeight="24" FontSize="12" Padding="6,1"
                                                             IsEnabled="{Binding Content.SettingsToggle.IsEnabled, ElementName=HolderLaunchHost, FallbackValue=False}">
                                                         <Button.Style>
                                                             <Style TargetType="Button" BasedOn="{StaticResource RoomAction}">
@@ -833,7 +831,6 @@
                                                                         <MultiDataTrigger.Conditions>
                                                                             <Condition Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=Window}}" Value="True"/>
                                                                             <Condition Binding="{Binding Visibility, ElementName=HolderLaunchHost}" Value="Visible"/>
-                                                                            <Condition Binding="{Binding Content.SettingsVisibility, ElementName=HolderLaunchHost}" Value="Collapsed"/>
                                                                         </MultiDataTrigger.Conditions>
                                                                         <Setter Property="Visibility" Value="Visible"/>
                                                                     </MultiDataTrigger>
@@ -868,7 +865,20 @@
                                                 </UniformGrid>
                                             </StackPanel>
                                         </Border>
-                                        <ContentControl x:Name="HolderLaunchHost" Focusable="False" HorizontalContentAlignment="Stretch"/>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                            <TabItem x:Name="HolderLaunchTab" Header="小号管理" Style="{StaticResource RoomSectionTab}" Visibility="Collapsed">
+                                <ScrollViewer x:Name="HolderLaunchScroll" Style="{StaticResource RoomEditorSectionScroll}">
+                                    <StackPanel Margin="0,0,8,4">
+                                        <Border x:Name="LaunchUnavailable" Style="{StaticResource RoomCard}">
+                                            <StackPanel>
+                                                <TextBlock x:Name="LaunchUnavailableText" Style="{StaticResource RoomHelperText}" AutomationProperties.LiveSetting="Polite"/>
+                                                <Button x:Name="RetryLaunchButton" Content="重新读取" Click="RetryPurchaseClick" Margin="0,8,0,0"
+                                                        IsEnabled="{Binding IsEnabled, ElementName=RetryPurchaseButton}" HorizontalAlignment="Left" Style="{StaticResource RoomAction}"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <ContentControl x:Name="HolderLaunchHost" Visibility="Collapsed" Focusable="False" HorizontalContentAlignment="Stretch"/>
                                     </StackPanel>
                                 </ScrollViewer>
                             </TabItem>
@@ -1068,11 +1078,13 @@
                         <Button x:Name="RemoveProfileButton" DockPanel.Dock="Left" Content="移除本机档案" Style="{StaticResource RoomAction}" Background="Transparent" BorderBrush="Transparent" Padding="2,4"
                                 Foreground="{StaticResource RoomWarning}" Click="RemoveProfileClick"/>
                         <TextBlock x:Name="ProtectedHint" VerticalAlignment="Center" Style="{StaticResource RoomHelperText}"/>
-                        <Button x:Name="SaveProfileButton" DockPanel.Dock="Right" Content="保存档案" Click="SaveProfileClick" IsDefault="True">
+                        <Button x:Name="SaveProfileButton" DockPanel.Dock="Right" Content="保存档案" Click="SaveProfileClick">
                             <Button.Style>
                                 <Style TargetType="Button" BasedOn="{StaticResource RoomMainAction}">
+                                    <Setter Property="IsDefault" Value="True"/>
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding Visibility, ElementName=LaunchSaveHint}" Value="Visible">
+                                            <Setter Property="IsDefault" Value="False"/>
                                             <Setter Property="Background" Value="Transparent"/>
                                             <Setter Property="BorderBrush" Value="{StaticResource RoomInputBorder}"/>
                                             <Setter Property="Foreground" Value="{StaticResource RoomInk}"/>
@@ -1084,22 +1096,8 @@
                         </Button>
                         <Button x:Name="CreateRoomButton" DockPanel.Dock="Right" Content="建房并保存" Style="{StaticResource RoomAction}"
                                 Click="CreateRoomClick" Margin="0,0,8,0"/>
-                        <TextBlock x:Name="LaunchSaveHint" DockPanel.Dock="Right" Text="保存档案不含启动设置" Margin="8,0,10,0" VerticalAlignment="Center">
-                            <TextBlock.Style>
-                                <Style TargetType="TextBlock" BasedOn="{StaticResource RoomHelperText}">
-                                    <Setter Property="Visibility" Value="Collapsed"/>
-                                    <Style.Triggers>
-                                        <MultiDataTrigger>
-                                            <MultiDataTrigger.Conditions>
-                                                <Condition Binding="{Binding IsSelected, ElementName=PurchaseTab}" Value="True"/>
-                                                <Condition Binding="{Binding Visibility, ElementName=PurchaseSettingsPanel}" Value="Collapsed"/>
-                                            </MultiDataTrigger.Conditions>
-                                            <Setter Property="Visibility" Value="Visible"/>
-                                        </MultiDataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TextBlock.Style>
-                        </TextBlock>
+                        <TextBlock x:Name="LaunchSaveHint" DockPanel.Dock="Right" Text="小号设置单独保存" Margin="8,0,10,0" VerticalAlignment="Center"
+                                   Style="{StaticResource RoomHelperText}" Visibility="{Binding IsSelected, ElementName=HolderLaunchTab, Converter={StaticResource BoolVisibility}}"/>
                     </DockPanel>
                     <DockPanel x:Name="RoomBookSelectionActions" Grid.Row="1" LastChildFill="False" Visibility="Collapsed">
                         <TextBlock x:Name="RoomBookSelectionCount" VerticalAlignment="Center" Foreground="{StaticResource RoomMuted}"

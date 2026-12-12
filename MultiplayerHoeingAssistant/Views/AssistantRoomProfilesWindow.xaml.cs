@@ -220,7 +220,7 @@ public partial class AssistantRoomProfilesWindow : Window
     private void ExpandedSidebarPreviewKeyDown(object sender, KeyEventArgs e) => TryCloseExpandedRoomSidebar(e);
 
     private bool CanDiscardLaunchChanges() => HolderLaunchHost.Content is not HolderLaunchCard { HasPendingChanges: true }
-        || MessageBox.Show(this, "小号启动设置尚未保存完成，仍要离开当前档案吗？", "小号启动设置",
+        || MessageBox.Show(this, "小号管理有未保存的设置或待确认的操作，仍要离开当前档案吗？", "小号管理",
             MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     private void ProfileChanged(object sender, SelectionChangedEventArgs e)
@@ -376,7 +376,17 @@ public partial class AssistantRoomProfilesWindow : Window
         _canEditPurchaseSettings = purchase && (legacy || _memberRoom?.PurchaseSettings is not null);
         PurchaseMainWait.IsReadOnly = PurchaseFinalWait.IsReadOnly =
             PurchaseHolderWait.IsReadOnly = PurchaseGatheringWait.IsReadOnly = !_canEditPurchaseSettings;
-        HolderLaunchHost.Visibility = _canEditPurchaseSettings ? Visibility.Visible : Visibility.Collapsed;
+        SetEditorTabVisibility(HolderLaunchTab, room != null && _createLaunchCard != null ? Visibility.Visible : Visibility.Collapsed);
+        var targetCurrent = _savedTarget != null && CurrentNicknameTarget() == _savedTarget;
+        var typeChanged = _roomTypeTouched && _memberRoom != null && purchase != (legacy || _memberRoom.PurchaseSettings != null);
+        var canManage = targetCurrent && _memberRoom != null && !typeChanged && HolderLaunchHost.Content != null;
+        HolderLaunchHost.Visibility = canManage ? Visibility.Visible : Visibility.Collapsed;
+        LaunchUnavailable.Visibility = canManage ? Visibility.Collapsed : Visibility.Visible;
+        RetryLaunchButton.Visibility = targetCurrent && _purchaseReadError != null ? Visibility.Visible : Visibility.Collapsed;
+        LaunchUnavailableText.Text = !targetCurrent ? "请先保存该房间的服务器地址、房间号和密码，或恢复原连接信息。"
+            : typeChanged ? "房间类型已修改，请先保存档案或恢复原类型。"
+            : _purchaseReadError ?? (_memberRoom is null && _readNicknames != null ? "正在读取此房间的成员…"
+                : "此房间暂不可管理小号。请检查连接或更新协调服务器后重试。");
         PurchaseSettingsHint.Visibility = purchase && !_canEditPurchaseSettings ? Visibility.Visible : Visibility.Collapsed;
         PurchaseSettingsStatus.Visibility = PurchaseSettingsHint.Visibility;
         RetryPurchaseButton.Visibility = purchase && _purchaseReadError != null && _savedTarget != null && CurrentNicknameTarget() == _savedTarget
@@ -475,14 +485,16 @@ public partial class AssistantRoomProfilesWindow : Window
         _memberRoom = info;
         _purchaseReadError = failure;
         var settings = info?.PurchaseSettings;
-        if (settings != null || info is { SupportsPurchaseSettings: false } && profile.IsActiveRoom && profile.IsPurchaseRoom)
+        if (info != null)
         {
             HolderLaunchHost.Content ??= _createLaunchCard?.Invoke(profile, target.Server, info);
-            if (settings != null)
-                LoadPurchaseSettings(settings, info!.Members?.Select(m => m.Uid).ToArray());
-            else if (HolderLaunchHost.Content != null)
-                LoadPurchaseSettings(profile.ArtifactsPurchaseSettings ?? new Mistletoe.Shared.PurchaseRoomSettings([]), profile.TeamUids);
+            if (HolderLaunchHost.Content is HolderLaunchCard card)
+                card.MemberUids = info.Members?.Select(m => m.Uid).ToArray() ?? profile.TeamUids.ToArray();
         }
+        if (settings != null)
+            LoadPurchaseSettings(settings, info!.Members?.Select(m => m.Uid).ToArray());
+        else if (info is { SupportsPurchaseSettings: false } && profile.IsActiveRoom && profile.IsPurchaseRoom && HolderLaunchHost.Content != null)
+            LoadPurchaseSettings(profile.ArtifactsPurchaseSettings ?? new Mistletoe.Shared.PurchaseRoomSettings([]), profile.TeamUids);
         UpdateRoomTypePanels(profile);
         if (_savedEditorFields is { } saved && (settings != null || _canEditPurchaseSettings))
             _savedEditorFields = saved with { Purchase = PurchaseEditorValues() };
@@ -541,7 +553,7 @@ public partial class AssistantRoomProfilesWindow : Window
             if (_nicknameQuery == query && CurrentNicknameTarget() == target)
             {
                 NicknameStatus.Text = "暂未读取昵称：" + ex.Message;
-                ApplyMemberPurchase(target, null, "团购设置读取失败：" + ex.Message);
+                ApplyMemberPurchase(target, null, "房间设置读取失败：" + ex.Message);
             }
         }
         finally
@@ -782,8 +794,10 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private void OpenLaunchSettingsClick(object sender, RoutedEventArgs e)
     {
-        if (HolderLaunchHost.Content is HolderLaunchCard card)
+        if (HolderLaunchHost is { Visibility: Visibility.Visible, Content: HolderLaunchCard card })
         {
+            EditorTabs.SelectedItem = HolderLaunchTab;
+            EditorTabs.UpdateLayout();
             card.NavigateSettings(true);
             card.SettingsButton.Focus();
         }
@@ -794,11 +808,15 @@ public partial class AssistantRoomProfilesWindow : Window
         if (e.Key != Key.Escape || TryCloseExpandedRoomSidebar(e)) return;
         if (RoomBookSelection.IsVisible) CancelRoomBookSelection();
         else if (ManagedRooms.IsVisible) BackToProfilesClick(this, e);
-        else if (HolderLaunchHost is { IsVisible: true, Content: HolderLaunchCard { SettingsVisibility: Visibility.Visible } card }
+        else if (HolderLaunchHost is { IsVisible: true, Content: HolderLaunchCard card }
             && Keyboard.FocusedElement is not ComboBox { IsDropDownOpen: true })
         {
-            card.NavigateSettings(false);
-            card.SettingsButton.Focus();
+            if (!card.DismissStopConfirmation())
+            {
+                if (card.SettingsVisibility != Visibility.Visible) return;
+                card.NavigateSettings(false);
+                card.SettingsButton.Focus();
+            }
         }
         else return;
         e.Handled = true;
@@ -872,10 +890,11 @@ public partial class AssistantRoomProfilesWindow : Window
         if (_saving) return;
         if (HolderLaunchHost is { Visibility: Visibility.Visible, Content: HolderLaunchCard { HasPendingChanges: true } card })
         {
-            EditorTabs.SelectedItem = PurchaseTab;
+            EditorTabs.SelectedItem = HolderLaunchTab;
+            EditorTabs.UpdateLayout();
             card.NavigateSettings(true);
             card.SaveButton.BringIntoView();
-            ShowResult("启动设置尚未保存完成，请先在小号启动卡片中保存。");
+            ShowResult("小号管理有未保存的设置或待确认的操作，请先在此页处理。");
             return;
         }
         if (HolderLaunchHost.Visibility != Visibility.Visible && !CanDiscardLaunchChanges()) return;
@@ -907,7 +926,6 @@ public partial class AssistantRoomProfilesWindow : Window
                 && holders.Any(uid => info.Members?.Any(member => member.Uid == uid) != true))
             {
                 EditorTabs.SelectedItem = PurchaseTab;
-                (HolderLaunchHost.Content as HolderLaunchCard)?.NavigateSettings(false);
                 PurchaseScroll.ScrollToTop();
                 ShowResult("请选择三个不同的固定占位小号。");
                 return;
@@ -918,7 +936,6 @@ public partial class AssistantRoomProfilesWindow : Window
                 || !int.TryParse(PurchaseGatheringWait.Text, out var gatheringWait) || gatheringWait < 0)
             {
                 EditorTabs.SelectedItem = PurchaseTab;
-                (HolderLaunchHost.Content as HolderLaunchCard)?.NavigateSettings(false);
                 PurchaseScroll.ScrollToTop();
                 ShowResult("团购等待时间请填写非负整数（秒）。");
                 EditorTabs.UpdateLayout();

@@ -1,29 +1,63 @@
 <UserControl x:Class="MultiplayerHoeingAssistant.Views.HolderLaunchCard"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             AutomationProperties.Name="占位小号启动" Margin="0,8,0,0">
-    <Border Background="{DynamicResource RoomSurface}" BorderBrush="{DynamicResource RoomEdge}"
-            BorderThickness="1" CornerRadius="9" Padding="12">
+             AutomationProperties.Name="小号管理">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="ShowIf"/>
+    </UserControl.Resources>
+    <Border Style="{DynamicResource RoomCard}">
         <StackPanel>
             <DockPanel Margin="0,0,0,6">
-                <Button x:Name="SettingsButton" DockPanel.Dock="Right" Content="启动设置" Style="{DynamicResource RoomAction}"
+                <Button x:Name="SettingsButton" DockPanel.Dock="Right" Content="管理设置" Style="{DynamicResource RoomAction}"
                         Click="SettingsClick" Margin="6,0,0,0" Padding="7,4" BorderBrush="{DynamicResource RoomInputBorder}"/>
                 <Button DockPanel.Dock="Right" Content="使用帮助" Style="{DynamicResource RoomAction}"
                         Click="HelpClick" Padding="4,4" Background="Transparent" BorderBrush="Transparent" Foreground="{DynamicResource RoomMuted}"/>
                 <Path Style="{DynamicResource RoomIcon}" Data="M8,1 V8 M4,3 A7,7 0 1 0 12,3"/>
-                <TextBlock Text="占位小号启动" Style="{DynamicResource RoomSectionHeading}"
-                           VerticalAlignment="Center" TextWrapping="Wrap"/>
+                <TextBlock Text="小号管理" Style="{DynamicResource RoomSectionHeading}" VerticalAlignment="Center"/>
             </DockPanel>
             <DockPanel Margin="0,0,0,4">
                 <TextBlock Text="已保存：" Style="{DynamicResource RoomHelperText}" Visibility="{Binding Visibility, ElementName=DirtyStatus}"/>
                 <TextBlock x:Name="SummaryText" Style="{DynamicResource RoomHelperText}" Visibility="Collapsed"/>
             </DockPanel>
             <StackPanel x:Name="SettingsPanel" Visibility="Collapsed">
-                <CheckBox x:Name="AutomaticLaunch" Style="{DynamicResource RoomLaunchCheck}" IsEnabled="False" Click="AutomaticClick" MinHeight="28"
-                          Foreground="{DynamicResource RoomInk}" FocusVisualStyle="{DynamicResource RoomFocusVisual}"
-                          AutomationProperties.Name="主号上线时自动启动已绑定的离线小号" Margin="0,0,0,4">
-                    <TextBlock Text="主号进入房间时，自动启动已绑定的离线小号" TextWrapping="Wrap"/>
-                </CheckBox>
+                <WrapPanel>
+                    <CheckBox x:Name="AutomaticLaunch" Style="{DynamicResource RoomLaunchCheck}" IsEnabled="False" Click="AutomaticClick" MinHeight="32"
+                              Foreground="{DynamicResource RoomInk}" FocusVisualStyle="{DynamicResource RoomFocusVisual}"
+                              Content="自动启动" Margin="0,0,18,4"/>
+                    <CheckBox x:Name="AutomaticStop" Style="{DynamicResource RoomLaunchCheck}" Visibility="Collapsed" Click="AutomaticStopClick" MinHeight="32"
+                              Foreground="{DynamicResource RoomInk}" FocusVisualStyle="{DynamicResource RoomFocusVisual}"
+                              Content="自动下线" Margin="0,0,18,4"/>
+                    <Button x:Name="RulesButton" Content="编辑规则" Style="{DynamicResource RoomAction}" Visibility="Collapsed" Click="EditRulesClick" Margin="0,0,0,4"/>
+                </WrapPanel>
+                <TextBlock x:Name="RuleHint" Style="{DynamicResource RoomHelperText}" Margin="0,0,0,8"/>
+                <StackPanel x:Name="ManagementPanel" Visibility="Collapsed">
+                    <WrapPanel x:Name="HoeingOptions" Margin="0,0,0,4">
+                        <CheckBox x:Name="AutoReady" Content="上线后自动报名" Style="{DynamicResource RoomLaunchCheck}" Click="AutomaticClick"
+                                  Foreground="{DynamicResource RoomInk}" FocusVisualStyle="{DynamicResource RoomFocusVisual}" MinHeight="33" Margin="0,0,16,4"/>
+                        <DockPanel Margin="0,0,0,4">
+                            <Label Content="同机间隔" Target="{Binding ElementName=IntervalSeconds}" Style="{DynamicResource RoomFormLabel}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                            <TextBox x:Name="IntervalSeconds" Width="78" Style="{DynamicResource RoomPurchaseWait}" TextChanged="SettingsChanged"
+                                     AutomationProperties.Name="同机启动间隔，0 到 3600 秒" ToolTip="同机启动间隔为 0 到 3600 秒"/>
+                        </DockPanel>
+                    </WrapPanel>
+                    <DockPanel Margin="0,0,0,4">
+                        <Label Content="下线方式" Target="{Binding ElementName=StopModeBox}" Style="{DynamicResource RoomFormLabel}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="StopModeBox" AutomationProperties.Name="下线方式" SelectedValuePath="Tag" SelectionChanged="SettingsChanged"
+                                  Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
+                                  FocusVisualStyle="{DynamicResource RoomFocusVisual}" Height="33">
+                            <ComboBoxItem Tag="offline" Content="仅取消上线"/>
+                            <ComboBoxItem Tag="game" Content="取消上线并关闭游戏"/>
+                            <ComboBoxItem Tag="bgi" Content="关闭游戏和 BGI"/>
+                            <ComboBoxItem Tag="assistant" Content="关闭游戏、BGI 并退出助手"/>
+                            <ComboBoxItem Tag="session" Content="退出助手并结束多用户会话"/>
+                        </ComboBox>
+                    </DockPanel>
+                    <CheckBox x:Name="WaitForIdle" Content="自动下线前等待任务空闲" Click="AutomaticClick" Style="{DynamicResource RoomLaunchCheck}"
+                              Foreground="{DynamicResource RoomInk}" FocusVisualStyle="{DynamicResource RoomFocusVisual}" MinHeight="28"/>
+                    <Button x:Name="LocalSessionButton" Visibility="Collapsed" Style="{DynamicResource RoomAction}" HorizontalAlignment="Left"
+                            Click="LocalSessionClick" Margin="0,4,0,6" ToolTip="只允许这个小号在本机正常退出自己的专用 Windows 用户，可随时撤销"/>
+                    <Border Background="{DynamicResource RoomEdge}" Height="1" Margin="0,6,0,10"/>
+                </StackPanel>
                 <TextBlock x:Name="PairHint" Style="{DynamicResource RoomHelperText}" Text="在运行小号的电脑上打开「小号启动器.exe」，配对后为每个小号保存一个动作。" Margin="0,0,0,8"/>
                 <WrapPanel>
                     <Button x:Name="PairButton" Content="生成配对码" Style="{DynamicResource RoomAction}"
@@ -37,6 +71,7 @@
                          AutomationProperties.Name="配对码" Margin="0,0,0,8"/>
                 <TextBlock x:Name="PairStatus" Style="{DynamicResource RoomHelperText}"
                            AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" Margin="0,0,0,8"/>
+                <TextBlock x:Name="RosterHint" Style="{DynamicResource RoomHelperText}" Margin="0,0,0,6"/>
             </StackPanel>
             <TextBlock x:Name="ReadStatus" Style="{DynamicResource RoomHelperText}"
                        AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" Margin="0,0,0,8"/>
@@ -51,45 +86,33 @@
                     </Style>
                 </Grid.Style>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="136"/><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                <TextBlock Text="占位小号" Style="{DynamicResource RoomHelperText}"/>
+                <TextBlock Text="小号" Style="{DynamicResource RoomHelperText}"/>
                 <TextBlock Grid.Column="1" Text="宿主设备" Style="{DynamicResource RoomHelperText}"/>
                 <TextBlock Grid.Column="3" Text="启动动作" Style="{DynamicResource RoomHelperText}"/>
             </Grid>
             <ItemsControl x:Name="HolderRows" Tag="{Binding Visibility, ElementName=StartAllButton}" IsEnabled="False" KeyboardNavigation.TabNavigation="Continue">
-                <ItemsControl.Style>
-                    <Style TargetType="ItemsControl">
-                        <Style.Triggers>
-                            <MultiDataTrigger>
-                                <MultiDataTrigger.Conditions>
-                                    <Condition Binding="{Binding Visibility, ElementName=SettingsPanel}" Value="Collapsed"/>
-                                    <Condition Binding="{Binding Visibility, ElementName=StartAllButton}" Value="Collapsed"/>
-                                </MultiDataTrigger.Conditions>
-                                <Setter Property="Visibility" Value="Collapsed"/>
-                            </MultiDataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </ItemsControl.Style>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
-                        <Border BorderBrush="{DynamicResource RoomEdge}" BorderThickness="0,1,0,0" Padding="0,6">
+                        <Border x:Name="HolderRow" BorderBrush="{DynamicResource RoomEdge}" BorderThickness="0,1,0,0" Padding="0,6">
                             <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="136"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="136"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                 <Grid x:Name="Identity" Grid.ColumnSpan="2" VerticalAlignment="Center">
                                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                    <TextBlock Text="{Binding Title}" Foreground="{DynamicResource RoomInk}" FontWeight="SemiBold"
-                                               TextWrapping="Wrap" ToolTip="{Binding Uid}" Margin="0,0,6,0"/>
+                                    <DockPanel Margin="0,0,6,0">
+                                        <CheckBox x:Name="HolderCheck" IsChecked="{Binding IsHolder, Mode=TwoWay}" Visibility="Collapsed"
+                                                  Style="{DynamicResource RoomLaunchCheck}" FocusVisualStyle="{DynamicResource RoomFocusVisual}"
+                                                  MinHeight="26" AutomationProperties.Name="{Binding SelectDescription}"/>
+                                        <TextBlock Text="{Binding Title}" Foreground="{DynamicResource RoomInk}" FontWeight="SemiBold"
+                                                   TextWrapping="Wrap" VerticalAlignment="Center" ToolTip="{Binding Uid}"/>
+                                    </DockPanel>
                                     <TextBlock x:Name="SavedHost" Grid.Column="1" Text="{Binding HostLabel}" FontSize="12" MaxWidth="150"
-                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding HostLabel}" Foreground="{DynamicResource RoomMuted}"/>
+                                               TextWrapping="Wrap" ToolTip="{Binding HostLabel}" Foreground="{DynamicResource RoomMuted}"/>
                                     <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding Uid}" FontFamily="Consolas" FontSize="12" Margin="0,2,0,0"
-                                               Foreground="{DynamicResource RoomMuted}" Visibility="{Binding SettingsVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
+                                               TextWrapping="Wrap" Foreground="{DynamicResource RoomMuted}" Visibility="{Binding SettingsVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
                                 </Grid>
-                                <Button x:Name="StartOne" Grid.Row="2" Grid.Column="2" Content="{Binding StartLabel}" Style="{DynamicResource RoomAction}"
-                                            Click="StartHolderClick" IsEnabled="{Binding CanStart}" MinWidth="80"
-                                            Visibility="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}" VerticalAlignment="Center"
-                                            AutomationProperties.Name="{Binding StartDescription}" ToolTip="{Binding StartDescription}" Margin="8,0,0,0"/>
-                                <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Text="{Binding StatusText}" Margin="0,2,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="RowStatus" Grid.Row="2" Grid.ColumnSpan="2" Text="{Binding StatusText}" Margin="0,2,0,0" VerticalAlignment="Center">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="TextWrapping" Value="Wrap"/>
@@ -102,7 +125,7 @@
                                         </Style>
                                     </TextBlock.Style>
                                 </TextBlock>
-                                <Grid x:Name="Selectors" Grid.Column="1" Grid.ColumnSpan="2" VerticalAlignment="Center" Visibility="{Binding SettingsVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                                <Grid x:Name="Selectors" Grid.Column="1" IsEnabled="{Binding IsHolder}" VerticalAlignment="Center" Visibility="{Binding SettingsVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="8"/>
@@ -132,13 +155,41 @@
                                                   ToolTip="{Binding SelectedAction.Label}"/>
                                     </StackPanel>
                                 </Grid>
+                                <WrapPanel x:Name="SingleActions" Grid.Row="3" Grid.ColumnSpan="2" HorizontalAlignment="Right"
+                                           Visibility="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}">
+                                    <Button x:Name="StartOne" Content="{Binding StartLabel}" Style="{DynamicResource RoomAction}"
+                                            Click="StartHolderClick" IsEnabled="{Binding CanStart}" MinWidth="76" Margin="6,4,0,0"
+                                            AutomationProperties.Name="{Binding StartDescription}" ToolTip="{Binding StartDescription}"/>
+                                    <Button x:Name="CancelStartOne" Content="取消启动" Tag="cancelStart" Click="ManageHolderClick"
+                                            Style="{DynamicResource RoomAction}" Margin="6,4,0,0" Visibility="{Binding CanCancelStart, Converter={StaticResource ShowIf}}"
+                                            AutomationProperties.Name="{Binding Title, StringFormat={}{0} · 取消启动}"/>
+                                    <Button x:Name="StopOne" Content="下线" Tag="stop" Click="ManageHolderClick" IsEnabled="{Binding CanStop}"
+                                            Style="{DynamicResource RoomAction}" Margin="6,4,0,0" Visibility="{Binding SupportsManagement, Converter={StaticResource ShowIf}}"
+                                            AutomationProperties.Name="{Binding StopDescription}" ToolTip="{Binding StopDescription}" Foreground="{DynamicResource RoomWarning}"/>
+                                    <Button x:Name="CancelStopOne" Content="取消下线" Tag="cancelStop" Click="ManageHolderClick"
+                                            Style="{DynamicResource RoomAction}" Margin="6,4,0,0" Visibility="{Binding CanCancelStop, Converter={StaticResource ShowIf}}"
+                                            AutomationProperties.Name="{Binding Title, StringFormat={}{0} · 取消下线}"/>
+                                </WrapPanel>
                             </Grid>
                         </Border>
                         <DataTemplate.Triggers>
-                            <DataTrigger Binding="{Binding SettingsVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="Collapsed">
-                                <Setter TargetName="StartOne" Property="Grid.Row" Value="0"/>
-                                <Setter TargetName="StartOne" Property="Grid.RowSpan" Value="3"/>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsSelectable}" Value="True"/>
+                                    <Condition Binding="{Binding SettingsVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="Visible"/>
+                                </MultiDataTrigger.Conditions>
+                                <Setter TargetName="HolderCheck" Property="Visibility" Value="Visible"/>
+                            </MultiDataTrigger>
+                            <DataTrigger Binding="{Binding IsHolder}" Value="False">
+                                <Setter TargetName="SingleActions" Property="Visibility" Value="Collapsed"/>
                             </DataTrigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsHolder}" Value="False"/>
+                                    <Condition Binding="{Binding SettingsVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="Collapsed"/>
+                                </MultiDataTrigger.Conditions>
+                                <Setter TargetName="HolderRow" Property="Visibility" Value="Collapsed"/>
+                            </MultiDataTrigger>
                             <DataTrigger Binding="{Binding SettingsVisibility, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="Visible">
                                 <Setter TargetName="Identity" Property="Grid.ColumnSpan" Value="1"/>
                                 <Setter TargetName="SavedHost" Property="Visibility" Value="Collapsed"/>
@@ -147,7 +198,7 @@
                                 <Setter TargetName="Identity" Property="Grid.ColumnSpan" Value="2"/>
                                 <Setter TargetName="Selectors" Property="Grid.Row" Value="1"/>
                                 <Setter TargetName="Selectors" Property="Grid.Column" Value="0"/>
-                                <Setter TargetName="Selectors" Property="Grid.ColumnSpan" Value="3"/>
+                                <Setter TargetName="Selectors" Property="Grid.ColumnSpan" Value="2"/>
                                 <Setter TargetName="Selectors" Property="Margin" Value="0,4,0,0"/>
                                 <Setter TargetName="DeviceLabel" Property="Visibility" Value="Visible"/>
                                 <Setter TargetName="ActionLabel" Property="Visibility" Value="Visible"/>
@@ -158,15 +209,32 @@
             </ItemsControl>
 
             <TextBlock x:Name="LaunchHint" Style="{DynamicResource RoomHelperText}" Margin="0,3,0,6"/>
-            <DockPanel LastChildFill="False">
+            <WrapPanel>
                 <Button x:Name="StartAllButton" Content="启动全部" Style="{DynamicResource RoomAction}"
-                        Click="StartAllClick" IsEnabled="False" Margin="0,0,8,4"/>
+                        Click="StartAllClick" IsEnabled="False" Margin="0,0,8,8"/>
+                <Button x:Name="CancelStartAllButton" Content="取消全部启动" Tag="cancelStart" Style="{DynamicResource RoomAction}"
+                        Click="ManageAllClick" Visibility="Collapsed" Margin="0,0,8,8"/>
+                <Button x:Name="StopAllButton" Content="全部下线" Tag="stop" Style="{DynamicResource RoomAction}" Foreground="{DynamicResource RoomWarning}"
+                        Click="ManageAllClick" Visibility="Collapsed" Margin="0,0,8,8"/>
+                <Button x:Name="CancelStopAllButton" Content="取消全部下线" Tag="cancelStop" Style="{DynamicResource RoomAction}"
+                        Click="ManageAllClick" Visibility="Collapsed" Margin="0,0,0,8"/>
+            </WrapPanel>
+            <Border x:Name="StopConfirmation" Visibility="Collapsed" BorderBrush="{DynamicResource RoomWarning}" CornerRadius="7"
+                    BorderThickness="1" Background="{DynamicResource RoomInputSurface}" Padding="10" Margin="0,0,0,8">
+                <StackPanel>
+                    <TextBlock x:Name="StopTargetsText" Style="{DynamicResource RoomHelperText}" Foreground="{DynamicResource RoomInk}" AutomationProperties.LiveSetting="Polite"/>
+                    <WrapPanel HorizontalAlignment="Right" Margin="0,8,0,0">
+                        <Button x:Name="BackFromStopButton" Content="返回" Click="BackFromStopClick" Style="{DynamicResource RoomAction}" Margin="0,0,8,0"/>
+                        <Button x:Name="ConfirmStopButton" Content="确认下线" Click="ConfirmStopClick" Style="{DynamicResource RoomAction}" Foreground="{DynamicResource RoomWarning}"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+            <DockPanel LastChildFill="False">
                 <Button x:Name="RefreshButton" Content="刷新" Style="{DynamicResource RoomAction}"
                         Click="RefreshClick" Margin="0,0,8,4"/>
-                <Button x:Name="SaveButton" DockPanel.Dock="Right" Content="保存启动设置" Style="{DynamicResource RoomAction}"
-                        Margin="0,0,0,4"
-                        Click="SaveClick" IsEnabled="False"/>
-                <TextBlock x:Name="DirtyStatus" Text="启动设置未保存" Style="{DynamicResource RoomHelperText}"
+                <Button x:Name="SaveButton" DockPanel.Dock="Right" Content="保存小号设置" Style="{DynamicResource RoomAction}"
+                        Margin="0,0,0,4" IsDefault="True" Click="SaveClick" IsEnabled="False"/>
+                <TextBlock x:Name="DirtyStatus" Text="小号设置未保存" Style="{DynamicResource RoomHelperText}"
                            Foreground="{DynamicResource GoldText}" Visibility="Collapsed" VerticalAlignment="Center" Margin="0,0,0,4"/>
             </DockPanel>
             <TextBlock x:Name="ActionStatus" Style="{DynamicResource RoomHelperText}"

@@ -1,7 +1,7 @@
 <Window x:Class="MultiplayerHoeingAssistant.Views.HolderLaunchHelpWindow" x:ClassModifier="internal"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="小号启动使用帮助" Width="460" MaxHeight="540" SizeToContent="Height"
+        Title="小号管理使用帮助" Width="460" MaxHeight="540" SizeToContent="Height"
         WindowStartupLocation="CenterOwner" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False"
         Background="{DynamicResource RoomInputSurface}" Foreground="{DynamicResource RoomInk}"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
@@ -14,28 +14,48 @@
             </Grid.RowDefinitions>
             <Border Background="{DynamicResource RoomSurface}" BorderBrush="{DynamicResource RoomEdge}"
                     BorderThickness="0,0,0,1" Padding="16,12" MouseLeftButtonDown="DragHeader">
-                <TextBlock Text="小号启动使用帮助" Style="{DynamicResource RoomPaneHeading}" Foreground="{DynamicResource GoldText}"/>
+                <TextBlock Text="小号管理使用帮助" Style="{DynamicResource RoomPaneHeading}" Foreground="{DynamicResource GoldText}"/>
             </Border>
-            <ScrollViewer Grid.Row="1" Style="{DynamicResource GoldScrollViewer}"
+            <ScrollViewer Grid.Row="1" Style="{DynamicResource GoldScrollViewer}" Focusable="True" IsTabStop="True"
                           VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="16,12,16,16">
-                    <TextBlock Text="1. 在宿主电脑打开启动器" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
+                    <TextBlock Text="1. 确认正在编辑的房间" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
+                    <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,12"
+                               Text="在房间档案选中目标房间，打开「小号管理」→「管理设置」。登记成员可以不切房就查看和保存设置。配对和手动操作需要连接目标房间。如果只能看到启动功能，请更新协调服务器和助手。"/>
+
+                    <TextBlock Text="2. 选择小号" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
+                    <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,12"
+                               Text="锄地房可勾选任意登记成员，尚未绑定也能先保存名单。团购房沿用「团购共享」中已保存的三个固定占位小号，调整人选后先点「保存档案」。小号管理页的改动单独点「保存小号设置」。"/>
+
+                    <TextBlock Text="3. 配对小号启动器" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
                     <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,8"
                                Text="在运行小号的电脑上打开助手安装目录，双击「小号启动器.exe」。启动器无需助手账号。让运行它的 Windows 用户保持登录，可收进托盘。退出启动器会停止接令。"/>
                     <Button Content="打开当前助手文件夹" Style="{DynamicResource RoomAction}" Click="OpenFolderClick"
-                            HorizontalAlignment="Left" Margin="0,0,0,12"/>
-
-                    <TextBlock Text="2. 配对启动器" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
+                            HorizontalAlignment="Left" Margin="0,0,0,8"/>
                     <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,12"
-                               Text="连接目标团购房间，展开「启动设置」，复制服务器地址并生成配对码。在启动器中填写地址、设备名和配对码。跨电脑请使用宿主可访问的 HTTPS 地址。每台设备单独生成，10 分钟内有效，仅可使用一次。"/>
+                               Text="在「管理设置」复制服务器地址并生成配对码。在启动器中填写地址、设备名和配对码。跨电脑请使用宿主可访问的 HTTPS 地址。每台设备单独生成配对码，10 分钟内有效，仅可使用一次。"/>
 
-                    <TextBlock Text="3. 配置并绑定动作" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
+                    <TextBlock Text="4. 绑定动作并手动验证" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
                     <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,12"
-                               Text="为每个小号点一次「新增动作」。可选 EXE 并填参数、直接选择 .rdp 文件，或使用 BAT。保存后可在本机「试启动」。各 Windows 用户登录后仍需自动打开对应助手。回房间在「启动设置」逐行选择设备和动作，点「保存启动设置」。"/>
+                               Text="在启动器为每个小号新增一个动作，可选 EXE、.rdp 文件或 BAT。先在本机「试启动」，确认相应助手能启动并上线。回到「管理设置」逐行选择设备和动作并保存。单号启动可跳过间隔，「重新启动」会再次发起。自动和批量启动在同一台设备上按间隔执行，团购固定 60 秒，锄地可设 0 到 3600 秒。"/>
 
-                    <TextBlock Text="4. 先手动验证" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
-                    <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,0"
-                               Text="连接房间后，单点「启动」并确认小号已上线。单号操作可跳过间隔，「重新启动」会再次发起程序。自动启动和「启动全部」在同一台设备上至少间隔 1 分钟，不同设备互不等待。"/>
+                    <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,0,0,12"
+                               Text="同一台电脑可为多个房间分别配对。每个专用用户登录后需能自动打开自己的助手，并在本机保存目标房间档案。小号助手会按当次请求选择房间。切房前先处理原任务，关闭远程桌面窗口并不会注销用户。"/>
+                    <TextBlock Text="5. 设置启动和下线规则" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
+                    <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,8"
+                               Text="「自动启动」控制全部启动规则。默认团购由任一主号进房触发，锄地由任一主号报名触发。锄地小号可选上线后自动报名。自动下线默认关闭，添加下线规则即可独立开启。关闭自动下线会保留已设规则。"/>
+                    <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,0,0,8"
+                               Text="点「编辑规则」可逐条启用、停用、添加或删除。停用规则后仍可重新启用。进房和报名可指定成员及人数，填 0 表示全员。定时要选星期和北京时间，例如 08:30。也可在本房批次完成、主号全部离线后延迟执行，或按小号运行时长触发，单位均为分钟。"/>
+                    <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,0,0,12"
+                               Text="任务规则可选择任务开始、成功或结束，按任务类型、名称和成员筛选。触发成员不勾选时使用全部主号，目标不勾选时使用全部已选小号。点「应用到草稿」后回到小号管理页保存。按 Esc 可取消本次编辑，保留打开前的草稿。"/>
+
+                    <TextBlock Text="6. 下线、取消与核对结果" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>
+                    <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,8"
+                               Text="BGI 配置组可添加「小号管理」独立任务，助手流程可添加同名步骤。选房间、操作和目标 UID，留空房间表示当前控制房。可选确认受理后继续、等待完成或限时等待。请勿让正在执行的任务等待自己退出。"/>
+                    <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,4,0,8"
+                               Text="下线默认仅取消上线。也可关闭游戏、再关闭 BGI、再退出助手，或进一步结束多用户。自定义关闭动作只在本机登记并允许的房间使用。选择专用用户自行退出时，请在小号自己的助手中连接该房间，打开「小号管理」→「管理设置」，允许本机专用用户正常注销。授权在以后登录时仍有效，可随时撤销。注销将关闭本用户的应用，请提前保存。"/>
+                    <TextBlock Style="{DynamicResource RoomHelperText}" FontSize="13" LineHeight="20" Margin="0,0,0,0"
+                               Text="自动下线可等待任务空闲，手动下线立即提交。批量下线前请核对房间、名单和方式。可以逐个或批量取消待执行的启动或下线。已经执行的操作无法通过取消撤回。已排队、等待回执或已发出关闭请求时，仍需查看后续状态。"/>
                 </StackPanel>
             </ScrollViewer>
             <Border Grid.Row="2" BorderBrush="{DynamicResource RoomEdge}" BorderThickness="0,1,0,0" Padding="16,8">

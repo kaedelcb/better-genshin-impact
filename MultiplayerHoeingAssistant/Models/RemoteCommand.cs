@@ -13,4 +13,7 @@ public class RemoteCommand
     public string Timestamp { get; set; } = string.Empty;
     public DateTimeOffset? ExpiresAtUtc { get; set; }
     public Dictionary<string, object>? Params { get; set; }
+    // 只供本地小号管理的“关闭游戏”使用，不能从网络指定。
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool KeepBgiRunning { get; init; }
 }

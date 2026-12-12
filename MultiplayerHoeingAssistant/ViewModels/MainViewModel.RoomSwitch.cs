@@ -865,12 +865,18 @@ public partial class MainViewModel
                 return new HolderLaunchCard(code, server, (request, ct) =>
                 {
                     VerifyTarget();
+                    request = request with { Managed = true };
                     if (memberAccess && (request.Operation == "read" || request.Operation == "save" && !Connected()))
                         return AssistantRoomOwnership.MemberHolderLaunchAsync(server, uid, password, config.BypassSystemProxy, request, VerifyTarget, ct);
                     return Connected() && _signalRClient is { } authority
                         ? authority.ManageHolderLaunchAsync(request, ct)
-                        : Task.FromResult(new HolderLaunchRoomReply(Message: "请先连接此团购房间。", Accepted: false));
-                }, id => info?.Members?.FirstOrDefault(m => m.Uid == id)?.Name ?? id, Connected);
+                        : Task.FromResult(new HolderLaunchRoomReply(Message: "请先连接目标房间。", Accepted: false));
+                }, id => info?.Members?.FirstOrDefault(m => m.Uid == id)?.Name ?? id, Connected)
+                {
+                    LocalUid = config.ObserverMode ? null : uid,
+                    HasLocalGrant = SessionAuthorized,
+                    ToggleLocalGrant = ToggleHolderSession
+                };
             })
         { Owner = Application.Current.MainWindow, DataContext = this };
         window.ShowDialog();
