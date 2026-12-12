@@ -74,6 +74,7 @@
 ## 数据、构建与存储
 
 - 保护所有运行目录的 User、配置、宏、截图及用户未提交数据，尤其 BetterGenshinImpact/bin/x64/Debug/net8.0-windows10.0.22621.0/User。第三方 JS 源码只读，宿主适配不能向 main.js 注入代码。开发侧运行验证使用明确隔离数据根；真实 User 迁移或切换按当前专门授权执行。
+- **查找最新运行 Log 时固定使用真实应用日志入口。** 先检查 `BetterGenshinImpact/bin/x64/Debug/net8.0-windows10.0.22621.0/log/`，按写入时间读取 `better-genshin-impactYYYYMMDD.log`，再核对同目录的 `ExecutionRecords` 和 `task_progress`。`Build/validation-runs/**/records/validation-stdout.log` 仅是编译/测试验证输出，`Build/debug.log` 和根目录 `debug.log` 可能是旧的外部程序输出，除非用户明确指定，不得将它们当作 BGI 最新运行日志。若实际运行的是其他构建配置，先根据正在运行的 `BetterGI.exe` 所在目录推导其 `log` 子目录。
 - .kiro 原档、其他会话成果和历史失败默认只读；不得广泛 reset、整文件恢复、批量清理或移动真实用户目录。保持编码/BOM/换行，提交仅明确归属文件。
 - 本仓库新建 Git 提交的标题和正文使用简体中文；代码标识、路径及提交号等必要信息保留原文。
 - 构建前检查部署目标；当前项目已有 `DeployToBgiTools=false` 时先核实再用于受控构建。不能为解除文件锁杀用户程序或改构建规则。
