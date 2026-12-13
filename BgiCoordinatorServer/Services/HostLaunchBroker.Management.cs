@@ -62,6 +62,13 @@ public sealed partial class HostLaunchBroker
         run.Changed = _clock.GetUtcNow();
     }
 
+    internal void CancelReconnectStop(string scope, string uid)
+    {
+        lock (_gate)
+            if (State(scope).Delayed.RemoveAll(d => d.Uid == uid && d.ReconnectInstance != null) != 0)
+                SaveActivity();
+    }
+
     // 普通全停止不是小号下线。撤销原请求（包括尚未首轮同步的报名和延迟动作），不生成关闭指令。
     internal void CancelForUserStop(string scope, IReadOnlyCollection<string>? targets)
     {
@@ -108,6 +115,8 @@ public sealed partial class HostLaunchBroker
                 if (run?.Binding != binding) run = null;
                 if (operation is "cancelStart" or "cancelStop")
                 {
+                    if (operation == "cancelStop")
+                        changed |= state.Delayed.RemoveAll(d => d.Uid == uid && d.ReconnectInstance != null) != 0;
                     if (run != null && Pending(run) && run.Instruction.Operation == (operation == "cancelStart" ? "start" : "stop"))
                     {
                         Supersede(scope, run);

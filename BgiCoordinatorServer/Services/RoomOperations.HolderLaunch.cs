@@ -6,6 +6,8 @@ namespace BgiCoordinatorServer.Services;
 public sealed partial class RoomOperations
 {
     private readonly HostLaunchBroker? _hostLaunch;
+    // 与成员变更共用 _batchGate。主动退房不登记重连资格。
+    private readonly Dictionary<string, (string Scope, string Instance, DateTime At)> _holderDisconnects = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<int, HashSet<string>>> _holderLaunchPresence = new(StringComparer.Ordinal);
     private sealed record HolderRoom(string Code, string Scope, bool Hoeing, string[] Members, string[] Holders,
         HolderLaunchSettings Settings, HashSet<string> Online, HashSet<string> Ready)
@@ -128,7 +130,48 @@ public sealed partial class RoomOperations
         if (seed && toStop.Count > 0)
             broker.Request(room.Scope, toStop, room.Online, "stop", true, false, elsewhere: elsewhere);
         if (seed && configured.Rules is { Count: > 0 })
-            broker.Evaluate(room.Scope, room.Holders, room.Mains, room.Online, elsewhere);
+            broker.Evaluate(room.Scope, room.Holders, room.Mains, room.Online, elsewhere,
+                holderInstance: uid => HolderReconnectInstance(room, uid));
+    }
+
+    private void ObserveHolderDisconnect(ControlRoomSession session, string connectionId)
+    {
+        if (_hostLaunch == null || session.Observer || string.IsNullOrEmpty(session.ClientInstanceId)
+            || _roomManager.GetUidByConnectionId(session.Group, connectionId) != session.PlayerUid) return;
+        try
+        {
+            if (_controlRoomAuth.GetHostLaunchScope(session.Group[5..]) is not { } scope
+                || !_holderLaunchPresence.ContainsKey(scope)
+                || !_hostLaunch.ReadSettings(scope).Bindings.Any(b => b.Uid == session.PlayerUid)) return;
+            var now = _roomManager.ControlUtcNow;
+            foreach (var entry in _holderDisconnects.Where(p => now - p.Value.At >= HostLaunchBroker.QueueLifetime).ToArray())
+                _holderDisconnects.Remove(entry.Key);
+            _holderDisconnects[session.PlayerUid] = (scope, session.ClientInstanceId, now);
+        }
+        catch (Exception ex) { _logger.LogWarning(ex, "记录小号断线失败"); }
+    }
+
+    private void ObserveHolderConnection(string group, string uid)
+    {
+        // 进入别房即放弃原房的断线补发，不能等原房下一次定时核对。
+        if (!_holderDisconnects.Remove(uid, out var lost)) return;
+        try
+        {
+            if (lost.Scope != _controlRoomAuth.GetHostLaunchScope(group[5..]))
+                _hostLaunch?.CancelReconnectStop(lost.Scope, uid);
+        }
+        catch (Exception ex) { _logger.LogWarning(ex, "切房撤销小号断线下线请求未确认"); }
+    }
+
+    private string? HolderReconnectInstance(HolderRoom room, string uid)
+    {
+        var group = "CTRL_" + room.Code;
+        if (!room.Online.Contains(uid))
+            return _holderDisconnects.TryGetValue(uid, out var lost) && lost.Scope == room.Scope
+                && _roomManager.ControlUtcNow - lost.At < HostLaunchBroker.QueueLifetime ? lost.Instance : null;
+        var matches = _roomManager.GetControlRoomPlayers(group)
+            .Where(p => p.Online && p.PlayerUid == uid && !string.IsNullOrEmpty(p.ConnectionId)).ToArray();
+        return matches.Length == 1 ? matches[0].ClientInstanceId : null;
     }
 
     // 只告知当前正式成员需要监听哪些本机事件。批次、定时及其他成员的规则不用发往本机。

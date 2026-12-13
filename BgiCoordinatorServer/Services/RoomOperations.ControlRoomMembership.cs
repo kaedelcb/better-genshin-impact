@@ -186,8 +186,11 @@ public sealed partial class RoomOperations
                 if (session.Observer)
                     _roomManager.RegisterRemoteConnection(group, ctx.ConnectionId, session.PlayerUid);
                 else
+                {
                     _roomManager.AddToControlRoom(group, ctx.ConnectionId, session.PlayerUid,
                         session.PlayerName, session.ClientInstanceId, session.MachineId, initialStatus);
+                    ObserveHolderConnection(group, session.PlayerUid);
+                }
                 session.Stage = ControlRoomStage.Ready;
                 session.TransportAttached = true;
                 _controlRoomSessions[ctx.ConnectionId] = session;
@@ -390,7 +393,10 @@ public sealed partial class RoomOperations
             {
                 _controlRoomSessions.Remove(connectionId, out session);
                 if (session is { Stage: ControlRoomStage.Ready })
+                {
+                    ObserveHolderDisconnect(session, connectionId);
                     DetachControlRoomMember(session.Group, connectionId);
+                }
             }
             if (session?.TransportAttached == true)
                 await BroadcastControlRoomPlayersAsync(session.Group, forceFull: true);

@@ -14,7 +14,7 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
     private const string PurchaseCaller = "purchase-holder";
     private static HostLaunchPolicy Pacing(HolderLaunchSettings settings) => new(PurchaseCaller, settings.IntervalSeconds);
     private static readonly TimeSpan DeliveryWindow = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan QueueLifetime = TimeSpan.FromMinutes(10);
+    internal static readonly TimeSpan QueueLifetime = TimeSpan.FromMinutes(10);
     private static string Secret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     private static bool IsKey(string? value) => Guid.TryParseExact(value, "N", out _);
@@ -151,7 +151,10 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
             var activity = State(scope);
             var runs = activity.Runs;
             var activeRules = settings.EffectiveRules() ?? [];
-            activity.Delayed.RemoveAll(d => !activeRules.Any(r => RuleId(r) == d.Rule));
+            activity.Delayed.RemoveAll(d => !activeRules.Any(r => RuleId(r) == d.Rule)
+                || d.ReconnectInstance != null && (!current.Rooms.TryGetValue(scope, out var previous)
+                    || previous.StopMode != settings.StopMode
+                    || !previous.Bindings.Any(b => b.Uid == d.Uid && bindings.Contains(b))));
             foreach (var run in runs.Values.Where(r => r.Instruction is { Automatic: true, Operation: "stop" }
                          && r.Status is "stopping" or "waitingIdle" or "closeQueued"))
             {

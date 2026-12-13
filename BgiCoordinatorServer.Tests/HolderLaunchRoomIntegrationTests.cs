@@ -9,6 +9,99 @@ namespace BgiCoordinatorServer.Tests;
 
 public sealed class HolderLaunchRoomIntegrationTests
 {
+    [Theory]
+    [InlineData(false, "stopped")]
+    [InlineData(false, "failed")]
+    [InlineData(false, "closeSent")]
+    [InlineData(true, "stopped")]
+    public async Task AbsentStopRearmsForAllThreeWithoutAnAutomaticStart(bool automatic, string result)
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        var holders = new[] { await room.Enter(4), await room.Enter(5), await room.Enter(6) };
+        var mode = result == "closeSent" ? "session" : "game";
+        await room.Save(owner, new(automatic, [room.E, room.F, room.G], StopMode: mode,
+            Rules: [new("absent", "stop")], AutoStop: true));
+        var ids = new HashSet<string>();
+        for (var round = 0; round < 2; round++)
+        {
+            if (round != 0) { room.Advance(30); owner = await room.Enter(0); }
+            if (mode == "session") room.EnableSessionClose();
+            var other = await room.Enter(1);
+            Assert.True((await room.H.Ops.LeaveControlRoomAsync(owner, room.Code)).Success);
+            foreach (var holder in holders) Assert.Null(await room.Sync(holder));
+            Assert.True((await room.H.Ops.LeaveControlRoomAsync(other, room.Code)).Success);
+            foreach (var holder in holders)
+            {
+                var stop = Assert.IsType<HolderInstruction>(await room.Sync(holder));
+                Assert.True(stop.Automatic && stop.Operation == "stop" && stop.Mode == mode);
+                Assert.True(ids.Add(stop.Id));
+                Assert.True((await HolderOp(room.H, holder, new(room.Code, "report", RequestId: stop.Id,
+                    Result: result, Managed: true))).Accepted);
+            }
+            Assert.Null(room.Poll());
+            foreach (var holder in holders) Assert.Null(await room.Sync(holder));
+        }
+    }
+
+    [Theory]
+    [InlineData("reconnect")]
+    [InlineData("mainReturns")]
+    [InlineData("cancelStop")]
+    [InlineData("newInstance")]
+    [InlineData("expired")]
+    [InlineData("elsewhere")]
+    [InlineData("leave")]
+    [InlineData("changeMode")]
+    public async Task AbsentStopWaitsOnlyForTheOriginalDisconnectedHolders(string scenario)
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        var holders = new[] { await room.Enter(4), await room.Enter(5), await room.Enter(6) };
+        var settings = new HolderLaunchSettings(false, [room.E, room.F, room.G], StopMode: "game", Rules: [new("absent", "stop")]);
+        await room.Save(owner, settings);
+        foreach (var holder in holders)
+        {
+            if (scenario == "leave") Assert.True((await room.H.Ops.LeaveControlRoomAsync(holder, room.Code)).Success);
+            else await room.H.Ops.HandleDisconnectAsync(holder, null);
+        }
+        Assert.True((await room.H.Ops.LeaveControlRoomAsync(owner, room.Code)).Success);
+        room.Advance(scenario == "expired" ? 601 : 10);
+        if (scenario == "mainReturns") await room.Enter(1);
+        if (scenario is "cancelStop" or "changeMode")
+        {
+            var observer = await Client(room.H);
+            await Join(room.H, observer, room.Code, room.Uids[0], LaunchRoom.Password, room.Uids, remote: true);
+            if (scenario == "changeMode") await room.Save(observer, settings with { StopMode = "assistant" });
+            else Assert.True((await HolderOp(room.H, observer, new(room.Code, "cancelStop", Managed: true))).Accepted);
+        }
+        if (scenario == "elsewhere")
+        {
+            string[] roster = [room.E.Uid, "22001", "22002", "22003"];
+            var other = room.Auth.Create(LaunchRoom.Password, room.E.Uid, roster, roomType: ControlRoomType.Hoeing).RoomCode;
+            Assert.NotEqual(room.Code, other);
+            var switched = await Client(room.H);
+            // 在两次定时核对之间切走又切回，旧房不能再补发。
+            await Join(room.H, switched, other, room.E.Uid, LaunchRoom.Password, roster, remote: false,
+                instance: holders[0].ConnectionId);
+            Assert.True((await room.H.Ops.LeaveControlRoomAsync(switched, other)).Success);
+        }
+        for (var i = 0; i < holders.Length; i++)
+        {
+            var resumed = await Client(room.H);
+            await Join(room.H, resumed, room.Code, room.Uids[4 + i], LaunchRoom.Password, room.Uids,
+                remote: false, instance: scenario == "newInstance" ? null : holders[i].ConnectionId);
+            var stop = await room.Sync(resumed);
+            if (scenario == "reconnect" || scenario == "elsewhere" && i != 0)
+            {
+                Assert.Equal("stop", stop?.Operation);
+                Assert.Null(room.Poll());
+                Assert.Equal(stop, await room.Sync(resumed));
+            }
+            else Assert.Null(stop);
+        }
+    }
+
     [Fact]
     public async Task MemberEditsAnotherRoomWithoutJoiningItOrLaunchingHolders()
     {
@@ -482,13 +575,13 @@ public sealed class HolderLaunchRoomIntegrationTests
         public readonly GatewayTestHarness H;
         public readonly ControlRoomAuth Auth = new();
         public readonly string Code;
-        public readonly HolderLaunchBinding E, F;
+        public readonly HolderLaunchBinding E, F, G;
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("holder-room-");
         private readonly Clock _clock = new();
         private readonly HostLaunchBroker _broker;
         private readonly string _scope;
         private readonly HostLaunchPairReply _device;
-        private readonly HostLaunchActionInfo[] _actions = [new(Guid.NewGuid().ToString("N"), "E"), new(Guid.NewGuid().ToString("N"), "F")];
+        private readonly HostLaunchActionInfo[] _actions = [new(Guid.NewGuid().ToString("N"), "E"), new(Guid.NewGuid().ToString("N"), "F"), new(Guid.NewGuid().ToString("N"), "G")];
 
         public LaunchRoom(bool hoeing = false)
         {
@@ -500,6 +593,7 @@ public sealed class HolderLaunchRoomIntegrationTests
             _device = _broker.Pair(new(_broker.MakePairCode(_scope), "测试宿主"))!;
             E = new(Uids[4], _device.DeviceId, _actions[0].Id);
             F = new(Uids[5], _device.DeviceId, _actions[1].Id);
+            G = new(Uids[6], _device.DeviceId, _actions[2].Id);
         }
 
         public async Task<GatewayHandlerContext> Enter(int index)
@@ -521,6 +615,12 @@ public sealed class HolderLaunchRoomIntegrationTests
             var reply = await HolderOp(H, holder, new(Code, "sync", Managed: true));
             Assert.True(reply.Accepted, reply.Message);
             return reply.Instruction;
+        }
+
+        public void EnableSessionClose()
+        {
+            var actions = _actions.Select((a, i) => a with { Uid = Uids[4 + i], CloseKind = "session" }).ToArray();
+            Assert.Null(_broker.Poll(_device.DeviceId, _device.Token, new(actions, null, true, SupportsManagement: true))!.Job);
         }
 
         public HostLaunchJob? Poll(HostLaunchReceipt? receipt = null)
@@ -549,12 +649,12 @@ public sealed class HolderLaunchRoomIntegrationTests
     }
 
     private static async Task Join(GatewayTestHarness h, GatewayHandlerContext ctx, string roomCode, string uid,
-        string password, string[] allowedUids, bool remote)
+        string password, string[] allowedUids, bool remote, string? instance = null)
     {
         Assert.True((await Command<ControlRoomPlayersResult>(h, ctx, "control.joinRoom", new
         {
             roomCode, playerUid = uid, playerName = uid, password, allowedUids, requireReady = true,
-            clientInstanceId = ctx.ConnectionId, isRemote = remote
+            clientInstanceId = instance ?? ctx.ConnectionId, isRemote = remote
         })).Success);
         Assert.True((await Command<ControlRoomPlayersResult>(h, ctx, "control.readyRoom", new
         { status = new ControlStatus { RoomCode = roomCode, PlayerUid = uid } })).Success);
