@@ -81,14 +81,20 @@
             '<div class="bgi-update-actions"><button type="button" class="btn btn-secondary" data-refresh>刷新</button>' +
             '<button type="button" class="btn btn-secondary" data-download>仅下载</button>' +
             '<button type="button" class="btn btn-primary" data-install>更新</button>' +
+            '<button type="button" class="btn btn-secondary" data-install-all hidden>更新全部已授权成员</button>' +
             '<button type="button" class="btn btn-secondary danger" data-cancel hidden>取消下载</button>' +
-            '<button type="button" class="text-button" data-clear hidden>解除待确认</button></div></div>';
+            '<button type="button" class="text-button" data-clear hidden>解除待确认</button></div>' +
+            '<p class="bgi-update-status note" data-batch-status role="status" hidden></p></div>';
         document.body.append(dlg);
         const el = name => dlg.querySelector('[data-' + name + ']');
         const targetBox = el('target'), sources = el('source'), packages = el('package'), status = el('status');
         const option = (value, text) => new Option(text, value);
         const states = new Map();
-        let current = null, renderedState = null, renderedData = null, pollTimer = 0, stopped = false;
+        const batchButton = el('install-all'), batchStatus = el('batch-status');
+        batchButton.hidden = !!member || !targets.some(t => !t.local);
+        let current = null, renderedState = null, renderedData = null, pollTimer = 0, stopped = false, sendingBatch = false;
+        const selectedPackage = state => state.data?.packages?.find(p => p.id === state.packageId);
+        const activeUpdate = state => !!state.pending || (!!state.job && !state.job.done);
         function stateFor(target) {
             if (!states.has(target.key)) states.set(target.key, {
                 target, data: null, job: null, pending: getPending(target), working: false,
@@ -100,9 +106,9 @@
         const visible = state => !stopped && current === state;
         function render(state) {
             if (!visible(state)) return;
-            const { data, job, pending, working } = state;
-            const active = !!pending || (!!job && !job.done);
-            const pack = data?.packages?.find(p => p.id === state.packageId);
+            const { data, job, working } = state;
+            const active = activeUpdate(state);
+            const pack = selectedPackage(state);
             // 只锁当前成员的操作；切换成员不取消已经交给执行端的更新。
             targetBox.disabled = false;
             if (renderedState !== state || renderedData !== data) {
@@ -122,6 +128,8 @@
             el('refresh').disabled = working;
             el('download').disabled = working || active || !pack?.canDownload;
             el('install').disabled = working || active || !pack || !data?.canInstall;
+            batchButton.disabled = sendingBatch || working || !pack || data.sourceId === 'local';
+            batchButton.title = '使用选中的网络安装包更新当前房间已授权的远程执行端';
             el('cancel').hidden = !job?.canCancel;
             el('cancel').disabled = working || !job?.canCancel;
             el('clear').hidden = !state.canClear;
@@ -143,10 +151,11 @@
             // 未选中成员的迟到回复只更新自己的记录，不能改动当前成员的轮询。
             if (!visible(state)) return;
             clearTimeout(pollTimer);
-            if (state.needsReload && !state.working) {
-                void load(state); // 发起后票据已消耗，重新读取才能继续安装刚下载的包。
-            } else if (state.pending && !state.working) {
+            if (state.working) return;
+            if (state.pending) {
                 pollTimer = setTimeout(() => checkStatus(state), 1700);
+            } else if (state.needsReload) {
+                void load(state); // 发起后票据已消耗，重新读取才能继续安装刚下载的包。
             }
         }
         function finish(state) {
@@ -190,14 +199,17 @@
         }
 
         async function start(state, install) {
-            const pack = state.data?.packages?.find(p => p.id === state.packageId);
-            if (!pack || state.working || state.pending || (!install && !pack.canDownload) || (install && !state.data.canInstall)) return;
+            const pack = selectedPackage(state);
+            if (!pack || state.working || activeUpdate(state) || (!install && !pack.canDownload) || (install && !state.data.canInstall)) return;
             const closeBgi = install && state.closeBgi;
             if (install && !confirm('安装 ' + pack.fileName + '？\n执行端：' + state.target.name +
                 '\n目标目录：' + state.data.targetDirectory + (closeBgi
                     ? '\n将先关闭执行端电脑上的所有 BGI（正在运行的任务会中断），再覆盖程序文件，保留 User 目录。\n完成后该电脑上的所有助手和原来运行的 BGI 会自动重启。'
                     : '\n请先退出执行端电脑上的所有 BGI。安装会覆盖程序文件，保留 User 目录。\n完成后该电脑上的所有助手和原来运行的 BGI 会自动重启。'))) return;
-
+            try { await submit(state, pack, install, closeBgi); }
+            finally { finish(state); }
+        }
+        async function submit(state, pack, install, closeBgi) {
             const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
             state.pending = id; remember(state.target, id); state.job = null; state.canClear = false;
             state.working = true; state.message = '正在向执行端发送…'; render(state);
@@ -213,6 +225,72 @@
                 if (stopped) return;
                 if (!e.unconfirmed) { state.pending = null; remember(state.target, null); }
                 state.message = e.message;
+            }
+            if (state.job?.id === id) return state.job.done ? state.message : '已受理：' + state.message;
+            return (state.pending ? '待确认：' : '未发起：') + state.message;
+        }
+        async function startAll() {
+            if (batchButton.hidden || batchButton.disabled || sendingBatch) return;
+            const { sourceId } = current.data;
+            const sourceName = current.data.sources.find(s => s.id === sourceId)?.name || sourceId;
+            const { fileName } = selectedPackage(current);
+            const closeBgi = current.closeBgi;
+            const batchRoom = roomCode;
+            const members = mtTargets().filter(t => !t.local && allowed(t));
+            if (!members.length) {
+                batchStatus.hidden = false;
+                batchStatus.textContent = '当前房间没有已授权的远程执行端。';
+                return;
+            }
+            if (!confirm('为当前房间 ' + members.length + ' 个已授权执行端安装 ' + fileName + '？\n下载来源：' + sourceName +
+                '\n' + members.map(t => t.name + (t.uid ? ' · ' + t.uid : '')).join('\n') +
+                '\n离线、已有更新或缺少该安装包的执行端会跳过。' + (closeBgi
+                    ? '\n更新前将关闭目标电脑上的 BGI，正在运行的任务会中断。'
+                    : '\n请先退出目标电脑上的 BGI。') +
+                '\n安装将保留 User 目录。更新后相应电脑上的助手和原来运行的 BGI 会自动重启。')) return;
+
+            sendingBatch = true; render(current);
+            batchStatus.hidden = false;
+            const results = members.map(() => '正在核对安装包…');
+            const showResults = () => {
+                batchStatus.textContent = '批量下发结果（在执行端列表中切换成员可查看安装进度）\n' +
+                    members.map((t, i) => t.name + (t.uid ? ' · ' + t.uid : '') + '：' + results[i]).join('\n');
+            };
+            showResults();
+            const startedDirectories = new Set();
+            await Promise.all(members.map(async (target, index) => {
+                results[index] = await startBatchTarget(target, batchRoom, sourceId, fileName, closeBgi, startedDirectories);
+                if (!stopped) showResults();
+            }));
+            sendingBatch = false; render(current);
+        }
+        async function startBatchTarget(target, batchRoom, sourceId, fileName, closeBgi, startedDirectories) {
+            const state = stateFor(target);
+            const browserId = mtCredentialFor(target)?.browserId;
+            if (!browserId || roomCode !== batchRoom || !mtTargetReady(target)) return '跳过：执行端离线、房间未就绪或授权已变化。';
+            if (state.working || activeUpdate(state) || getPending(target)) return '跳过：已有操作正在进行或待确认。';
+
+            // 执行端新目录会作废旧票据，各成员继续使用自己的单独选项。
+            state.data = null; state.needsReload = true; state.working = true;
+            state.message = '正在为批量更新读取安装包…'; render(state);
+            try {
+                const { data } = await mtRead('bgi.update.catalog', { sourceId }, { target });
+                if (stopped || !dlg.open || roomCode !== batchRoom || mtCredentialFor(target)?.browserId !== browserId)
+                    return '跳过：弹窗已关闭，或房间、授权已变化。';
+                if (data.job && !data.job.done) {
+                    showJob(state, data.job);
+                    return '跳过：执行端已有操作正在进行。';
+                }
+                if (!data.canInstall || !data.targetDirectory) return '跳过：执行端未配置 BGI 路径。';
+                const pack = data.sourceId === sourceId && data.packages.find(p => p.fileName === fileName);
+                if (!pack) return '跳过：该下载来源没有选中的安装包。';
+                const directory = data.targetDirectory.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
+                const key = target.machineId && JSON.stringify([target.machineId, directory]);
+                if (key && startedDirectories.has(key)) return '跳过：同一电脑、同一 BGI 目录已有本批更新请求。';
+                if (key) startedDirectories.add(key);
+                return await submit(state, pack, true, closeBgi);
+            } catch (e) {
+                return '未发起：' + e.message;
             } finally { finish(state); }
         }
         async function cancel(state) {
@@ -256,6 +334,7 @@
             el('refresh').onclick = () => current.pending ? checkStatus(current) : load(current);
             el('download').onclick = () => start(current, false);
             el('install').onclick = () => start(current, true);
+            batchButton.onclick = startAll;
             el('cancel').onclick = () => cancel(current);
             el('clear').onclick = () => {
                 const state = current;

@@ -96,10 +96,10 @@ function installBrowserFixture(createTransport, createClock) {
     const fixture = window.fixture = {
         transport, clock, confirmations,
         get calls() { return transport.snapshot(); },
-        async open(index = 0) {
+        async open(index) {
             const target = transport.targets[index];
-            if (!target) throw new Error('隔离成员编号必须为 0–3');
-            window.bgiWebUpdate.open({ playerUid: target.uid, clientInstanceId: target.instanceId });
+            if (index !== undefined && !target) throw new Error('隔离成员编号必须为 0–3');
+            window.bgiWebUpdate.open(target && { playerUid: target.uid, clientInstanceId: target.instanceId });
             await flush(); attachPanel(); render();
         },
         async select(index) {

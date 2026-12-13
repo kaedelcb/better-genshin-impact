@@ -21,10 +21,12 @@ function createUpdateTransport() {
         return {
             sourceId: sourceId || 'fixture-stable', currentVersion: 'fixture-old-' + target.key,
             targetDirectory: 'FIXTURE_ONLY/' + target.key + '/BetterGI', canInstall: true,
-            sources: [{ id: 'fixture-stable', name: '隔离稳定源' }, { id: 'fixture-preview', name: '隔离预览源' }],
-            packages: [0, 1].map(index => ({
+            sources: [{ id: 'fixture-stable', name: '隔离稳定源' }, { id: 'fixture-preview', name: '隔离预览源' },
+                { id: 'local', name: '本地安装包' }],
+            packages: [0, 1, 2].map(index => ({
                 id: target.key + ':' + (sourceId || 'fixture-stable') + ':ticket-' + index,
-                fileName: 'BetterGI-' + target.key + '-' + index + '.zip', size: (index + 1) + ' MiB（虚构）', canDownload: true
+                fileName: index === 2 ? 'BetterGI-shared.zip' : 'BetterGI-' + target.key + '-' + index + '.zip',
+                size: (index + 1) + ' MiB（虚构）', canDownload: true
             })), job: copy(jobs.get(target.key) || null)
         };
     }
@@ -220,6 +222,7 @@ function setup(options = {}) {
     const api = {
         transport, clock, storage, document, context, confirmations, field,
         async open(index = 0) { context.bgiWebUpdate.open(member(index)); await flushPromises(); },
+        async openAll() { context.bgiWebUpdate.open(); await flushPromises(); },
         async select(index) { field('target').value = targets[index].key; field('target').onchange(); await flushPromises(); },
         async choose(index = 0) {
             const box = field('package'); box.value = box.children[index].value; box.onchange(); await flushPromises();
@@ -274,6 +277,74 @@ function registerTests() {
             assert.equal(x.field('install').disabled, true);
         }
         assert.equal(x.confirmations.length, 4);
+    });
+
+    test('全房批量更新只确认一次，每个远程成员使用自己的来源票据和待确认 ID', async () => {
+        const x = setup(); await x.openAll(); await x.source('fixture-preview'); await x.choose(2); x.closeBgi(false);
+        x.transport.queue('bgi.update.start', 'fixture-c', 'rejected');
+        x.transport.queue('bgi.update.start', 'fixture-d', 'unconfirmed');
+        await x.click('install-all');
+        const calls = x.calls('bgi.update.start');
+        assert.deepEqual(calls.map(call => call.target.key), ['fixture-b', 'fixture-c', 'fixture-d']);
+        assert.equal(new Set(calls.map(call => call.payload.id)).size, 3);
+        assert.equal(x.confirmations.length, 1);
+        assert.match(x.confirmations[0], /3 个已授权执行端.*BetterGI-shared\.zip/);
+        for (const { target, payload } of calls) {
+            assert.equal(payload.ticket, target.key + ':fixture-preview:ticket-2');
+            assert.equal(payload.install, true);
+            assert.equal(payload.closeBgi, false);
+        }
+        assert.equal(x.storage.getItem(x.pendingKey(1)), calls[0].payload.id);
+        assert.equal(x.storage.getItem(x.pendingKey(2)), null);
+        assert.equal(x.storage.getItem(x.pendingKey(3)), calls[2].payload.id);
+        assert.match(x.field('batch-status').textContent, /隔离成员乙.*已受理/);
+        assert.match(x.field('batch-status').textContent, /隔离成员丙.*未发起/);
+        assert.match(x.field('batch-status').textContent, /隔离成员丁.*待确认/);
+        await x.select(3);
+        assert.deepEqual(last(x.calls('bgi.update.status', 3)).payload, { id: calls[2].payload.id });
+        assert.equal(x.calls('bgi.update.start', 3).length, 1);
+    });
+
+    test('批量更新跳过无授权、观察端、离线、待确认和缺包成员，并去重同机同目录', async () => {
+        const transport = createUpdateTransport(), { targets } = transport;
+        targets[1].unauthorized = true; targets[2].isObserver = true; targets[3].machineId = 'machine-d';
+        for (let index = 0; index < 5; index++) {
+            targets.push({ ...targets[3], offline: index === 0, key: 'more-' + index, instanceId: 'more-instance-' + index,
+                uid: String(900000005 + index), name: '隔离成员 ' + index });
+        }
+        const x = setup({ transport });
+        x.storage.setItem(x.pendingKey(5), 'previous-operation');
+        const missing = transport.catalog(targets[6]); missing.packages.pop();
+        transport.queue('bgi.update.catalog', targets[6].key, { status: 'ok', data: missing });
+        const shared = transport.catalog(targets[7]);
+        shared.targetDirectory = transport.catalog(targets[3]).targetDirectory.toUpperCase().replaceAll('/', '\\') + '\\';
+        transport.queue('bgi.update.catalog', targets[7].key, { status: 'ok', data: shared });
+        await x.openAll(); await x.choose(2); await x.click('install-all');
+        assert.deepEqual(x.calls('bgi.update.start').map(call => call.target.key), ['fixture-d', 'more-4']);
+        assert.equal(x.storage.getItem(x.pendingKey(5)), 'previous-operation');
+        assert.match(x.field('batch-status').textContent, /隔离成员 0.*离线/);
+        assert.match(x.field('batch-status').textContent, /隔离成员 1.*待确认/);
+        assert.match(x.field('batch-status').textContent, /隔离成员 2.*没有选中的安装包/);
+    });
+
+    test('批量更新只在全局入口使用网络包，取消确认或切房后不会发起安装', async () => {
+        const x = setup({ confirm: false }); await x.open();
+        assert.equal(x.field('install-all').hidden, true);
+        x.click('close'); await x.openAll(); await x.source('local'); await x.choose(2);
+        assert.equal(x.field('install-all').disabled, true);
+        await x.source('fixture-stable'); await x.click('install-all');
+        assert.equal(x.confirmations.length, 1);
+        assert.equal(x.calls('bgi.update.start').length, 0);
+
+        const y = setup(); await y.openAll(); await y.choose(2);
+        for (const target of y.transport.targets.slice(1)) y.transport.hold('bgi.update.catalog', target.key);
+        const batch = y.click('install-all');
+        assert.equal(y.field('install-all').disabled, true);
+        y.context.roomCode = 'OTHER_ROOM';
+        for (const call of y.transport.pending('bgi.update.catalog')) y.transport.release(call);
+        await batch;
+        assert.equal(y.calls('bgi.update.start').length, 0);
+        assert.match(y.field('batch-status').textContent, /房间、授权已变化/);
     });
 
     test('等待目录时切到其他成员可立即读取并更新，迟到目录只在切回时显示', async () => {
