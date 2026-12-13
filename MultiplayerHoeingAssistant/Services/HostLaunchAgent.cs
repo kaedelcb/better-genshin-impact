@@ -31,6 +31,8 @@ internal sealed partial class HostLaunchAgent : IDisposable
     private readonly string _settingsPath;
     private readonly HttpClient _http;
     private readonly Func<LocalHostCommand, bool>? _simulate;
+    private readonly Func<HostedLaunchTarget, Func<bool>, CancellationToken, Task<HostedLaunchResult>>? _hostedLaunch;
+    private readonly List<Task> _pollWorkers = [];
     private readonly CancellationTokenSource _stop = new();
     private LocalHostSettings _settings;
     private readonly Dictionary<string, (long Stamp, TimeSpan Interval)> _cooldowns = new(StringComparer.Ordinal);
@@ -56,11 +58,15 @@ internal sealed partial class HostLaunchAgent : IDisposable
 
     public HostLaunchAgent(string? settingsPath = null) : this(settingsPath, new HttpClientHandler { AllowAutoRedirect = false }, null) { }
 
-    internal HostLaunchAgent(string? settingsPath, HttpMessageHandler transport, Func<LocalHostCommand, bool>? simulate)
+    internal HostLaunchAgent(string? settingsPath, HttpMessageHandler transport, Func<LocalHostCommand, bool>? simulate,
+        Func<HostedLaunchTarget, Func<bool>, CancellationToken, Task<HostedLaunchResult>>? hostedLaunch = null)
     {
-        if (simulate != null && string.IsNullOrWhiteSpace(settingsPath)) throw new ArgumentException("模拟动作必须指定隔离配置");
+        if ((simulate != null || hostedLaunch != null) && (string.IsNullOrWhiteSpace(settingsPath) || !Path.IsPathFullyQualified(settingsPath)))
+            throw new ArgumentException("模拟或内置动作必须指定独立配置的绝对路径。", nameof(settingsPath));
+        if (simulate != null && hostedLaunch != null) throw new ArgumentException("试验回调不能代替宿主执行接口。");
         _http = new HttpClient(transport) { Timeout = TimeSpan.FromSeconds(8) };
         _simulate = simulate;
+        _hostedLaunch = hostedLaunch;
         var isolatedRoot = Environment.GetEnvironmentVariable("NEXUSBGI_HOST_LAUNCHER_DATA_ROOT");
         IsIsolated = settingsPath is not null || !string.IsNullOrWhiteSpace(isolatedRoot);
         var dataRoot = !string.IsNullOrWhiteSpace(isolatedRoot) ? isolatedRoot
@@ -90,6 +96,9 @@ internal sealed partial class HostLaunchAgent : IDisposable
                 || string.IsNullOrWhiteSpace(p.Server) || p.RoomCode is not null && !ValidKey(p.RoomCode))
                 || saved.Pairings.DistinctBy(p => p.DeviceId).Count() != saved.Pairings.Count)
                 throw new IOException("配对配置不完整");
+            if (_hostedLaunch is not null && (saved.Pairings.Any(p => !IsHostedAddress(p.Server))
+                || saved.Actions.Any(a => !ValidHostedAction(a))))
+                throw new IOException("内置启动器配置不允许使用旧版动作或未加密的远程配对地址。");
             _settings = saved;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
@@ -173,6 +182,8 @@ internal sealed partial class HostLaunchAgent : IDisposable
     public async Task PairAsync(string server, string code, string name, CancellationToken ct)
     {
         if (LoadError is not null) throw new IOException(LoadError);
+        if (_hostedLaunch is not null && !IsHostedAddress(server))
+            throw new InvalidOperationException("内置启动器的远程配对必须使用 HTTPS；本机测试可以用回环 HTTP。");
         if (name.Trim() is not { Length: >= 1 and <= 64 } || code.Trim().Length != 32)
             throw new InvalidOperationException("请填写设备名称和房间生成的 32 位配对码。");
         using var response = await _http.PostAsJsonAsync(Endpoint(server, "pair"),
@@ -243,14 +254,26 @@ internal sealed partial class HostLaunchAgent : IDisposable
         }
     }
 
-    private bool IsCooling(string group) => _cooldowns.TryGetValue(group, out var cooldown)
+    private bool IsCooling(string group) => _hostedPacingGroups.ContainsKey(group) || (_cooldowns.TryGetValue(group, out var cooldown)
         ? Stopwatch.GetElapsedTime(cooldown.Stamp) < cooldown.Interval
-        : _settings.CooldownUntil?.GetValueOrDefault(group) > DateTimeOffset.UtcNow;
+        : _settings.CooldownUntil?.GetValueOrDefault(group) > DateTimeOffset.UtcNow);
 
     private string[] CoolingGroups() => _cooldowns.Keys.Concat(_settings.CooldownUntil?.Keys.AsEnumerable() ?? [])
-        .Distinct(StringComparer.Ordinal).Where(IsCooling).ToArray();
+        .Concat(_hostedPacingGroups.Keys).Distinct(StringComparer.Ordinal).Where(IsCooling).ToArray();
 
-    private void StartPolling(LocalHostPair pair) => _ = Task.Run(() => RunAsync(pair, _stop.Token));
+    private void StartPolling(LocalHostPair pair)
+    {
+        _pollWorkers.RemoveAll(t => t.IsCompleted);
+        _pollWorkers.Add(Task.Run(() => RunAsync(pair, _stop.Token)));
+    }
+
+    internal async Task StopHostedAsync()
+    {
+        Dispose();
+        Task[] workers;
+        lock (_gate) workers = _pollWorkers.ToArray();
+        await Task.WhenAll(workers).ConfigureAwait(false);
+    }
 
     private async Task RunAsync(LocalHostPair identity, CancellationToken ct)
     {
@@ -276,9 +299,11 @@ internal sealed partial class HostLaunchAgent : IDisposable
         {
             if (Current(identity) is not { } pair) return false;
             PruneLogs();
-            actions = _settings.Actions;
+            actions = _hostedLaunch is null
+                ? _settings.Actions.Where(a => a.HostedTarget is null).ToArray()
+                : _settings.Actions.Where(a => ValidHostedAction(a) && a.AllowedDeviceIds?.Contains(pair.DeviceId) == true).ToArray();
             poll = new(actions.Select(a => Describe(a, pair)).ToArray(), pair.Receipt,
-                !_settings.Paused && !pair.Paused, CoolingGroups(), SupportsManagement: true,
+                !_settings.Paused && !_hostedSuspended && !pair.Paused, CoolingGroups(), SupportsManagement: true,
                 ShareLogs: pair.ShareLogs, LogFiles: pair.ShareLogs ? ListLogs(pair) : null);
         }
         using var request = DeviceRequest(identity, "poll");
@@ -292,6 +317,7 @@ internal sealed partial class HostLaunchAgent : IDisposable
         response.EnsureSuccessStatusCode();
         var next = await response.Content.ReadFromJsonAsync<HostLaunchNext>(cancellationToken: ct).ConfigureAwait(false)
             ?? throw new JsonException();
+        HostedReservation? hostedReservation = null;
         lock (_gate)
         {
             if (Current(identity) is not { } pair || ct.IsCancellationRequested) return false;
@@ -316,10 +342,10 @@ internal sealed partial class HostLaunchAgent : IDisposable
             var operation = job.Operation == "close" ? "关闭" : job.Operation == "start" ? "启动" : "无效";
             Record(updated, $"收到{operation}请求 UID={(ValidUid(job.Uid) ? job.Uid : "未指定")} 请求={requestId}");
             var cached = updated.Recent?.FirstOrDefault(r => r.Job.RequestId == job.RequestId);
-            HostLaunchReceipt receipt;
+            HostLaunchReceipt? receipt;
             if (cached is not null)
                 receipt = cached.Job == job ? cached.Receipt : new(job.RequestId, false, Result: "stale");
-            else if (!poll.CanStart || _settings.Paused || pair.Paused)
+            else if (!poll.CanStart || _settings.Paused || _hostedSuspended || pair.Paused)
                 receipt = new(job.RequestId, false, Retryable: true, Deferred: true);
             else if (action is null || !_settings.Actions.Any(a => ReferenceEquals(a, action))
                 || job.RoomCode is not null && job.RoomCode != updated.RoomCode)
@@ -327,20 +353,30 @@ internal sealed partial class HostLaunchAgent : IDisposable
             else if (job.Operation == "start" && job.Pacing is { Bypass: false, Group.Length: > 0, IntervalSeconds: > 0 } paced
                 && IsCooling(paced.Group))
                 receipt = new(job.RequestId, false, Retryable: true, Deferred: true);
+            else if (action.HostedTarget is not null && _hostedLaunch is not null)
+                receipt = ReserveHostedLaunch(updated, job, action, out hostedReservation);
             else receipt = Execute(updated, job, action);
-            var outcome = receipt.Deferred ? "暂停或冷却中，退回待重试" : receipt.Started
-                ? job.Operation == "close" ? "关闭动作已发出，退出待确认" : "启动动作已发出"
-                : receipt.Result == "stale" ? "请求已失效或未授权" : "执行失败";
-            Record(updated, $"{operation} 请求={requestId} {(cached == null ? outcome : "重复请求，复用原回执")}");
-            // 暂停退回的关闭任务会以原请求号重新派发，只缓存已处理的回执。
-            var recent = receipt.Deferred || cached is not null ? updated.Recent
-                : (updated.Recent ?? []).Prepend(new LocalHostReply(job, receipt)).Take(40).ToArray();
-            // 先保留内存回执。落盘失败时下次轮询仍能补交，磁盘上的执行前记录负责重启防重。
-            _settings = WithPair(_settings, updated with { Receipt = receipt, Recent = recent });
-            Save(_settings);
-            Network(pair, "在线");
-            return true;
+            if (receipt is not null) return SaveReceipt(updated, job, receipt, cached is not null);
         }
+        return await ExecuteHostedAsync(hostedReservation!, ct).ConfigureAwait(false);
+    }
+
+    private bool SaveReceipt(LocalHostPair pair, HostLaunchJob job, HostLaunchReceipt receipt, bool duplicate = false)
+    {
+        var operation = job.Operation == "close" ? "关闭" : job.Operation == "start" ? "启动" : "无效";
+        var requestId = ValidKey(job.RequestId) ? job.RequestId : "无效";
+        var outcome = receipt.Deferred ? "暂停或冷却中，退回待重试" : receipt.Started
+            ? job.Operation == "close" ? "关闭动作已发出，退出待确认" : "启动动作已发出"
+            : receipt.Result == "stale" ? "请求已失效或未授权" : "执行失败";
+        Record(pair, $"{operation} 请求={requestId} {(duplicate ? "重复请求，复用原回执" : outcome)}");
+        // 暂停退回的关闭任务会以原请求号重新派发，只缓存已处理的回执。
+        var recent = receipt.Deferred || duplicate ? pair.Recent
+            : (pair.Recent ?? []).Prepend(new LocalHostReply(job, receipt)).Take(40).ToArray();
+        // 先保留内存回执。落盘失败时下次轮询仍能补交，磁盘上的执行前记录负责重启防重。
+        _settings = WithPair(_settings, pair with { Receipt = receipt, Recent = recent });
+        Save(_settings);
+        Network(pair, "在线");
+        return true;
     }
 
     public void Dispose()

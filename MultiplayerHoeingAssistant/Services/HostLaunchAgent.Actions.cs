@@ -9,7 +9,7 @@ internal sealed record LocalHostCommand(string Path, string Arguments, bool Batc
 
 internal sealed record LocalHostAction(string Id, string Name, string Path, string Arguments, bool Batch,
     string? CloseKind = null, string? Uid = null, IReadOnlyList<string>? AllowedDeviceIds = null,
-    LocalHostCommand? CloseCommand = null)
+    LocalHostCommand? CloseCommand = null, HostedLaunchTarget? HostedTarget = null)
 {
     public override string ToString() => Name;
 }
@@ -25,7 +25,7 @@ internal sealed partial class HostLaunchAgent
     // 以本次配对的设备标识授权。同名房间、更换服务器或重新配对都不能继承关闭权限。
     private static HostLaunchActionInfo Describe(LocalHostAction action, LocalHostPair pair) =>
         pair.RoomCode is not null && action.AllowedDeviceIds?.Contains(pair.DeviceId) == true && ValidUid(action.Uid)
-        && (action.CloseKind == "session" || action.CloseKind == "custom" && action.CloseCommand is not null)
+        && (action.HostedTarget is not null || action.CloseKind == "session" || action.CloseKind == "custom" && action.CloseCommand is not null)
             ? new(action.Id, action.Name, action.CloseKind, action.Uid)
             : new(action.Id, action.Name);
 
@@ -35,8 +35,13 @@ internal sealed partial class HostLaunchAgent
 
     public void SaveAction(LocalHostAction action)
     {
-        if (action.Name is not { Length: >= 1 and <= 64 } || !ValidFile(action.Path, action.Batch))
-            throw new InvalidOperationException("请填写动作名称，选择本机有效的 EXE 或 BAT 文件。BAT 路径不能含 %。");
+        bool hosted = action.HostedTarget is not null;
+        if (hosted != (_hostedLaunch is not null))
+            throw new InvalidOperationException("动作执行方式与当前启动器不匹配。");
+        if (hosted && !ValidHostedAction(action))
+            throw new InvalidOperationException("请选择受授权的本机账号、房间和游戏 UID。");
+        if (action.Name is not { Length: >= 1 and <= 64 } || !hosted && !ValidFile(action.Path, action.Batch))
+            throw new InvalidOperationException(hosted ? "动作名称必须为 1 至 64 个字符。" : "请填写动作名称，选择本机有效的 EXE 或 BAT 文件。BAT 路径不能含 %。");
         if (action.CloseKind is not (null or "custom" or "session"))
             throw new InvalidOperationException("请选择关闭方式。");
         if (action.CloseKind is not null && !ValidUid(action.Uid))
@@ -44,7 +49,7 @@ internal sealed partial class HostLaunchAgent
         if (action.CloseKind == "custom" && (action.CloseCommand is not { } close || !ValidFile(close.Path, close.Batch)))
             throw new InvalidOperationException("请选择本机有效的关闭程序或脚本。BAT 路径不能含 %。");
         if (action.CloseKind != "custom") action = action with { CloseCommand = null };
-        if (action.CloseKind is null) action = action with { Uid = null, AllowedDeviceIds = null };
+        if (action.CloseKind is null && !hosted) action = action with { Uid = null, AllowedDeviceIds = null };
         lock (_gate)
         {
             if (action.AllowedDeviceIds?.Any(id => !_settings.Pairings.Any(p => p.DeviceId == id && p.RoomCode is not null)) == true)
@@ -63,7 +68,8 @@ internal sealed partial class HostLaunchAgent
                 // 启动后换程序、换号、换关闭动作或撤权，旧请求都不能调用新的动作。
                 if (next.Runs.TryGetValue(action.Id, out var run) && (old.Path != action.Path || old.Arguments != action.Arguments
                     || old.Batch != action.Batch || old.CloseKind != action.CloseKind || old.Uid != action.Uid
-                    || old.CloseCommand != action.CloseCommand || action.AllowedDeviceIds?.Contains(run.DeviceId) != true))
+                    || old.CloseCommand != action.CloseCommand || old.HostedTarget != action.HostedTarget
+                    || action.AllowedDeviceIds?.Contains(run.DeviceId) != true))
                     next = WithRun(next, action.Id, run with { CloseAuthorized = false });
                 existing[index] = action;
             }
