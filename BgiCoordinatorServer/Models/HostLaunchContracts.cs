@@ -12,8 +12,27 @@ public sealed record HostLaunchJob(string RequestId, string ActionId, HostLaunch
 public sealed record HostLaunchReceipt(string RequestId, bool Started, bool Retryable = false, bool Deferred = false,
     string? Result = null);
 public sealed record HostLaunchPoll(IReadOnlyList<HostLaunchActionInfo> Actions, HostLaunchReceipt? Receipt, bool CanStart,
-    IReadOnlyList<string>? CoolingGroups = null, bool SupportsManagement = false);
-public sealed record HostLaunchNext(HostLaunchJob? Job, string? RoomCode = null);
+    IReadOnlyList<string>? CoolingGroups = null, bool SupportsManagement = false,
+    bool? ShareLogs = null, IReadOnlyList<HostLogFile>? LogFiles = null);
+public sealed record HostLaunchNext(HostLaunchJob? Job, string? RoomCode = null, HostLogRequest? LogRequest = null);
+
+// 取件独立于启动作业。旧启动器不会声明共享能力，也不会把日志请求误当作启动任务。
+public sealed record HostLogFile(string Day, long Size);
+public sealed record HostLogDevice(string Id, string Name, bool Online, bool? Shared, HostLogFile[] Files, bool Backup);
+public sealed record HostLogList(string Day, HostLogDevice[] Devices);
+public sealed record HostLogRequest(string Id, string Day, bool Backup);
+public sealed record HostLogBlock(string Id, int Offset, string Data, bool Last, bool Failed = false);
+public static class HostLogLimits
+{
+    public const int Block = 96 * 1024;
+    public const int Raw = 16 * 1024 * 1024;
+    public const int Compressed = 4 * 1024 * 1024;
+    public const int Days = 7;
+    public static DateOnly Today => DateOnly.FromDateTime(DateTime.UtcNow.AddHours(8));
+    public static bool ValidDay(string day, DateOnly today) => DateOnly.TryParseExact(day, "yyyy-MM-dd",
+        System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var date)
+        && date <= today && date > today.AddDays(-Days);
+}
 
 public sealed record HolderLaunchBinding(string Uid, string DeviceId, string ActionId);
 // Days 自周一至周日从低到高，空成员列表代表本房所有非托管正式成员。Count=0 表示全员。

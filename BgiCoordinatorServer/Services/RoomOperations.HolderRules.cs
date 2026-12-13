@@ -13,6 +13,7 @@ internal sealed class HolderScheduleService(HostLaunchBroker broker, RoomOperati
         {
             try
             {
+                broker.ExpireLogTransfers();
                 foreach (var scope in broker.TimedRooms())
                 {
                     if (stoppingToken.IsCancellationRequested) break;

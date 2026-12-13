@@ -54,6 +54,7 @@ public partial class HostLauncherWindow : Window
         internal LocalHostPair Pair { get; private set; } = pair;
         public string Title => RoomTitle(Pair);
         public string Server => Pair.Server;
+        public bool ShareLogs => Pair.ShareLogs;
         public string PauseText => Pair.Paused ? "恢复" : "暂停";
         public string PauseLabel => $"{PauseText} {Title}";
         public string Status => _busy ? "正在解除配对…" : Pair.Paused ? $"已暂停 · {_network}" : _network;
@@ -63,7 +64,7 @@ public partial class HostLauncherWindow : Window
         internal void Update(LocalHostPair current, string? network = null, bool? busy = null)
         {
             var status = Status;
-            var changed = Pair.RoomCode != current.RoomCode || Pair.Paused != current.Paused;
+            var changed = Pair.RoomCode != current.RoomCode || Pair.Paused != current.Paused || Pair.ShareLogs != current.ShareLogs;
             Pair = current;
             if (network is not null) _network = network;
             if (busy is not null && _busy != busy.Value)
@@ -74,6 +75,7 @@ public partial class HostLauncherWindow : Window
             if (changed)
             {
                 OnPropertyChanged(nameof(Title));
+                OnPropertyChanged(nameof(ShareLogs));
                 OnPropertyChanged(nameof(PauseText));
                 OnPropertyChanged(nameof(PauseLabel));
             }
@@ -265,6 +267,17 @@ public partial class HostLauncherWindow : Window
         row.LastResult = result;
         row.UpdateRun(_agent.Settings.Runs.GetValueOrDefault(id));
     });
+
+    private void ShareLogsChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { DataContext: RoomRow row } box || !row.CanManage
+            || !box.IsLoaded || box.IsChecked == row.ShareLogs) return;
+        row.Error = "";
+        try { _agent.SetLogSharing(row.Pair.DeviceId, box.IsChecked == true); }
+        catch (Exception ex) when (IsLocalError(ex)) { row.Error = "日志共享设置未保存，" + ex.Message; }
+        RefreshRooms();
+        box.GetBindingExpression(CheckBox.IsCheckedProperty)?.UpdateTarget();
+    }
 
     private void RoomPauseClick(object sender, RoutedEventArgs e)
     {

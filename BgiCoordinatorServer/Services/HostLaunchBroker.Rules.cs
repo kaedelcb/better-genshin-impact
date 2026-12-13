@@ -70,7 +70,11 @@ public sealed partial class HostLaunchBroker
                     }
                     if (triggerMembers.Count == 0 || !state.Events.TryGetValue(presenceKey, out var left)) continue;
                     if (left == DateTimeOffset.MaxValue)
-                    { state.Events[presenceKey] = left = now; dirty = true; }
+                    {
+                        state.Events[presenceKey] = left = now;
+                        dirty = true;
+                        TraceHolder(scope, $"触发范围内主号全部离房，延迟 {rule.Minutes} 分钟，目标 {targets.Length} 个");
+                    }
                     if (now < left.AddMinutes(rule.Minutes)) continue;
                     occurrence = left.UtcTicks.ToString(CultureInfo.InvariantCulture);
                     state.Events.Remove(presenceKey);
@@ -93,6 +97,7 @@ public sealed partial class HostLaunchBroker
                     // 仅为刚断开的原执行端保留离房下线，不能把从未到场的小号下次进房当成重连。
                     var reconnect = rule is { When: "absent", Operation: "stop" } && !online.Contains(uid)
                         && current?.Status != "queued" ? holderInstance?.Invoke(uid) : null;
+                    TraceHolder(scope, $"规则 {rule.When} 触发 {rule.Operation} UID={uid}" + (reconnect == null ? "" : "，等待原小号重连"));
                     state.Delayed.Add(new(key, ruleId, uid, current?.Instruction.Id, now.AddMinutes(delay), reconnect));
                 }
             }
@@ -102,18 +107,26 @@ public sealed partial class HostLaunchBroker
                 var run = state.Runs.GetValueOrDefault(due.Uid);
                 if (rule == null || !eligible.Contains(due.Uid) || rule.Operation == "start" && !settings.Automatic
                     || run?.Instruction.Id != due.PreviousId)
-                { dirty |= state.Delayed.Remove(due); continue; }
+                {
+                    TraceHolder(scope, $"跳过 UID={due.Uid}，规则、绑定或当前请求已改变");
+                    dirty |= state.Delayed.Remove(due); continue;
+                }
                 if (now < due.At) continue;
                 var absentStop = rule is { When: "absent", Operation: "stop" };
                 if (due.ReconnectInstance != null)
                 {
                     var members = rule.Members is { Count: > 0 } ? rule.Members : mains;
                     if (elsewhere.Contains(due.Uid) || members.Any(online.Contains) || now - due.At >= QueueLifetime)
-                    { dirty |= state.Delayed.Remove(due); continue; }
+                    {
+                        var reason = elsewhere.Contains(due.Uid) ? "已切房" : members.Any(online.Contains) ? "主号已返回" : "等待重连超时";
+                        TraceHolder(scope, $"取消补发 UID={due.Uid}，{reason}");
+                        dirty |= state.Delayed.Remove(due); continue;
+                    }
                     // 任务事件没有执行端快照，等待下一次房间核对。
                     if (!online.Contains(due.Uid) || holderInstance == null) continue;
                     if (holderInstance(due.Uid) != due.ReconnectInstance)
-                    { dirty |= state.Delayed.Remove(due); continue; }
+                    { TraceHolder(scope, $"取消补发 UID={due.Uid}，执行实例已变化"); dirty |= state.Delayed.Remove(due); continue; }
+                    TraceHolder(scope, $"原小号已重连 UID={due.Uid}，重新核对下线请求");
                 }
                 if (rule.Operation == "stop" && run is { Instruction.Operation: "start", Status: "started" or "dispatching" } && !online.Contains(due.Uid))
                     continue;

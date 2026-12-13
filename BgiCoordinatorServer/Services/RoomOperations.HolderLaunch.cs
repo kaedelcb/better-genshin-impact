@@ -246,7 +246,7 @@ public sealed partial class RoomOperations
                         && (HolderBatchActive(room) || !room.Hoeing && GetPurchaseRuntime(group) is { } purchase
                             && HasPurchaseInstruction(purchase, sender, "CompletionAction")))
                     {
-                        broker.Report(scope, sender, instruction.Id, "busy");
+                        broker.Report(scope, sender, instruction.Id, "busy", waitingForRoom: true);
                         instruction = null;
                     }
                     return new(IsHoeing: room.Hoeing, Instruction: instruction, SupportsManagement: true,

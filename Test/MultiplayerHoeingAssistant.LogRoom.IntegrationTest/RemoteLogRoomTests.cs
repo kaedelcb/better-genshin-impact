@@ -344,6 +344,7 @@ public sealed partial class RemoteLogRoomTests
             await VerifyRoomBulkDownloadAsync(url, manager, root);
             await VerifySameUidObserverAsync(url, manager, root);
             await VerifyBackupWindowAsync(root);
+            await VerifyHostWindowAsync(root);
             Assert.Same(own, typeof(MainViewModel).GetField("_signalRClient", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm));
             Assert.True(own.IsConnected);
             Assert.Equal(membersBefore, vm.Members.ToArray());
@@ -460,10 +461,11 @@ public sealed partial class RemoteLogRoomTests
         }
     }
 
-    private static WebApplication CreateLogServer(string root, ControlRoomAuth? registration = null)
+    private static WebApplication CreateLogServer(string root, ControlRoomAuth? registration = null, HostLaunchBroker? broker = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = root });
         if (registration != null) builder.Services.AddSingleton(registration);
+        if (broker != null) builder.Services.AddSingleton(broker);
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(_ => new RoomManager(50));
@@ -474,6 +476,7 @@ public sealed partial class RemoteLogRoomTests
         builder.Services.AddSingleton<GatewayDispatcher>();
         builder.Services.AddSignalR(o => o.MaximumReceiveMessageSize = 10 * 1024 * 1024);
         var server = builder.Build();
+        if (broker != null) server.MapHostLaunch();
         server.MapHub<GatewayHub>("/gateway");
         server.MapHub<CoordinatorHub>("/hub");
         return server;

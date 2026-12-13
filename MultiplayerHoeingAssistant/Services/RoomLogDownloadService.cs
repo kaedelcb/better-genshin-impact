@@ -22,7 +22,11 @@ public sealed record RoomLogMemberResult(string Uid, string Name, int BgiFiles, 
 public sealed record RoomLogDownloadProgress(double Fraction, string Message);
 
 public sealed record RoomLogDownloadResult(string OutputDirectory, bool Cancelled,
-    IReadOnlyList<RoomLogMemberResult> Members);
+    IReadOnlyList<RoomLogMemberResult> Members)
+{
+    public int LauncherFiles { get; init; }
+    public IReadOnlyList<string> LauncherMessages { get; init; } = [];
+}
 
 /// <summary>
 /// 使用既有房间连接依次收集成员日志；不修改单文件浏览器的选择、请求或连接。
@@ -55,7 +59,8 @@ public sealed class RoomLogDownloadService
 
     public async Task<RoomLogDownloadResult> DownloadAsync(string roomName,
         IReadOnlyList<RoomLogMember> members, DateTime date, string outputParent,
-        IProgress<RoomLogDownloadProgress>? progress, CancellationToken cancellationToken)
+        IProgress<RoomLogDownloadProgress>? progress, CancellationToken cancellationToken,
+        Mistletoe.Shared.HostLogList? hosts = null, string? launcherListError = null)
     {
         ArgumentNullException.ThrowIfNull(members);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputParent);
@@ -65,7 +70,7 @@ public sealed class RoomLogDownloadService
         {
             var snapshot = members.ToArray();
             return await Task.Run(() => DownloadCoreAsync(roomName, snapshot, date.Date,
-                outputParent, progress, cancellationToken)).ConfigureAwait(false);
+                outputParent, progress, cancellationToken, hosts, launcherListError)).ConfigureAwait(false);
         }
         finally
         {
@@ -75,11 +80,14 @@ public sealed class RoomLogDownloadService
 
     private async Task<RoomLogDownloadResult> DownloadCoreAsync(string roomName, RoomLogMember[] members,
         DateTime date, string outputParent, IProgress<RoomLogDownloadProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Mistletoe.Shared.HostLogList? hosts, string? launcherListError)
     {
         var outputDirectory = Path.Combine(Path.GetFullPath(outputParent),
             $"房间-{SafeName(roomName, 40)}-{date:yyyy-MM-dd}-{DateTime.Now:HHmmss}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(outputDirectory);
+        var launcherMessages = new List<string>();
+        if (launcherListError != null) launcherMessages.Add(launcherListError);
+        int launcherFiles = 0;
         var states = members.Select(m => new MemberState(m)).ToArray();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var connectionLost = 0;
@@ -117,7 +125,7 @@ public sealed class RoomLogDownloadService
                         else state.Messages.Add("成员离线，已跳过，未备份或备份不可用");
                     }
                     else await DownloadMemberAsync(state, directory, date, (fraction, message) =>
-                        Report(progress, (i + fraction) / Math.Max(1, states.Length), message),
+                        Report(progress, (i + fraction) / Math.Max(1, states.Length + (hosts?.Devices.Length ?? 0)), message),
                         StopReason, linked.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (linked.IsCancellationRequested)
@@ -132,11 +140,42 @@ public sealed class RoomLogDownloadService
                     state.Messages.Add("成员日志收集失败：" + ex.Message);
                 }
                 AppendMissingKinds(state);
-                Report(progress, (i + 1d) / Math.Max(1, states.Length), $"{state.Member.Name}：{state.Describe()}");
+                Report(progress, (i + 1d) / Math.Max(1, states.Length + (hosts?.Devices.Length ?? 0)), $"{state.Member.Name}：{state.Describe()}");
+            }
+            if (hosts != null)
+            {
+                foreach (var device in hosts.Devices)
+                {
+                    var label = $"小号启动器 · {SafeName(device.Name, 40)} · {device.Id[..6]}";
+                    try
+                    {
+                        linked.Token.ThrowIfCancellationRequested();
+                        if (!device.Online && !device.Backup) { launcherMessages.Add(label + " 离线，未取得当天备份"); continue; }
+                        if (device.Online && device.Shared != true) { launcherMessages.Add(label + (device.Shared == false ? " 未共享" : " 版本不支持")); continue; }
+                        if (!device.Files.Any(f => f.Day == hosts.Day)) { launcherMessages.Add(label + " 无当天日志"); continue; }
+                        Report(progress, (states.Length + launcherMessages.Count) / (double)(states.Length + hosts.Devices.Length), "正在下载 " + label);
+                        var result = await _client.DownloadHostLogAsync(device.Id, hosts.Day, linked.Token).ConfigureAwait(false);
+                        var directory = Path.Combine(outputDirectory, "小号启动器", SafeName(device.Name, 32) + "-" + device.Id);
+                        Directory.CreateDirectory(directory);
+                        var target = Path.Combine(directory, $"host_launcher.{hosts.Day}.log");
+                        var temp = target + ".part";
+                        try
+                        {
+                            await File.WriteAllBytesAsync(temp, result.Data, linked.Token).ConfigureAwait(false);
+                            linked.Token.ThrowIfCancellationRequested();
+                            File.Move(temp, target);
+                        }
+                        finally { DeletePart(temp, launcherMessages.Add); }
+                        launcherFiles++;
+                        launcherMessages.Add(label + (result.Backup ? " 已下载当天离线备份" : " 已下载当天日志"));
+                    }
+                    catch (Exception ex) when (!linked.IsCancellationRequested) { launcherMessages.Add(label + " 下载失败，" + ex.Message); }
+                }
             }
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
+            if (hosts != null) launcherMessages.Add("启动器日志收集未完成，" + StopReason());
             foreach (var state in states)
             {
                 if (!state.Started) state.Messages.Add(StopReason() + "，尚未开始该成员");
@@ -168,12 +207,15 @@ public sealed class RoomLogDownloadService
                 .AppendLine();
         }
 
+        foreach (var message in launcherMessages) manifest.AppendLine(message);
+
         // 不沿用已取消的 token：取消也必须写出已成功文件与未开始成员的真实结果。
         var manifestPath = Path.Combine(outputDirectory, "下载结果.txt");
         await File.WriteAllTextAsync(manifestPath, manifest.ToString(), Utf8NoBom).ConfigureAwait(false);
         Report(progress, cancelled ? 0 : 1,
             $"{(cancelled ? StopReason() : "房间日志收集结束")}，已保存下载结果.txt");
-        return new RoomLogDownloadResult(outputDirectory, cancelled, results);
+        return new RoomLogDownloadResult(outputDirectory, cancelled, results)
+            { LauncherFiles = launcherFiles, LauncherMessages = launcherMessages };
     }
 
     private async Task DownloadBackupAsync(MemberState state, BackupMember backup, string directory,

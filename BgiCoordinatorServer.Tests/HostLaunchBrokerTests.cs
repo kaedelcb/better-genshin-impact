@@ -27,6 +27,65 @@ public sealed class HostLaunchBrokerTests : IDisposable
     public HostLaunchBrokerTests() => _broker = new HostLaunchBroker(RegistryPath, _clock);
 
     [Fact]
+    public void LogTransferRequiresSharingAndOriginalConnectionAndNeverPreemptsStart()
+    {
+        var device = Pair();
+        Configure(false, Bind(FirstUid, device, FirstAction));
+        const string day = "2026-01-01";
+        HostLaunchNext Poll(bool? share) => _broker.Poll(device.DeviceId, device.Token,
+            new(Actions, null, true, ShareLogs: share, LogFiles: [new(day, 20)]))!;
+        System.Text.Json.JsonElement Call(string action, string version = "", string viewer = "first") =>
+            System.Text.Json.JsonSerializer.SerializeToElement(_broker.ReadLog(Room, viewer, device.DeviceId, action, day, version, 0, false));
+        Assert.Null(Poll(null).LogRequest);
+        Assert.True(Call("hostOpen").TryGetProperty("error", out _));
+        Poll(true);
+        var id = Call("hostOpen").GetProperty("version").GetString()!;
+        _broker.StartHolders(Room, [FirstUid], NobodyOnline, FirstUid);
+        var launch = Poll(true);
+        Assert.NotNull(launch.Job);
+        Assert.Null(launch.LogRequest);
+        Assert.Equal(id, Poll(true).LogRequest?.Id);
+        Assert.False(_broker.ReceiveLog(device.DeviceId, device.Token, new(id, 1, "YQ==", true), false));
+        Assert.False(_broker.ReceiveLog(device.DeviceId, device.Token, new(id, 0, "YQ==", false), false));
+        Assert.True(Call("hostCancel", id, "other").TryGetProperty("error", out _));
+        Assert.True(Call("hostRead", id).GetProperty("pending").GetBoolean());
+        Assert.True(Call("hostCancel", id).GetProperty("cancelled").GetBoolean());
+        Assert.False(_broker.ReceiveLog(device.DeviceId, device.Token, new(id, 0, "YQ==", true), false));
+        var expired = Call("hostOpen").GetProperty("version").GetString()!;
+        _clock.AdvanceSeconds(61);
+        Assert.Null(Poll(true).LogRequest);
+        Assert.True(Call("hostRead", expired).TryGetProperty("error", out _));
+        var revoked = Call("hostOpen").GetProperty("version").GetString()!;
+        Assert.Null(Poll(false).LogRequest);
+        Assert.True(Call("hostRead", revoked).TryGetProperty("error", out _));
+        Assert.Empty(Assert.Single(_broker.ListLogs(Room, false).Devices).Files);
+    }
+
+    [Fact]
+    public void AbsenceDecisionAndReceiptAreLoggedOnlyInOwningRoom()
+    {
+        var store = new RoomLogStore();
+        using var provider = new RoomLogProvider(store);
+        using var factory = new Microsoft.Extensions.Logging.LoggerFactory([provider]);
+        var broker = new HostLaunchBroker(RegistryPath, _clock, new Microsoft.Extensions.Logging.Logger<HostLaunchBroker>(factory));
+        var device = broker.Pair(new(broker.MakePairCode(Room), "host"))!;
+        Assert.True(broker.SetSettings(Room, new(false, [Bind(FirstUid, device, FirstAction)], Rules: [new("absent", "stop")]), PurchaseHolders));
+        broker.Evaluate(Room, PurchaseHolders, [MainUid], MainOnline, NobodyOnline);
+        var onlyHolder = new HashSet<string> { FirstUid };
+        broker.Evaluate(Room, PurchaseHolders, [MainUid], onlyHolder, NobodyOnline);
+        var instruction = broker.InstructionFor(Room, FirstUid, false)!;
+        Assert.True(broker.Report(Room, FirstUid, instruction.Id, "stopped"));
+        var messages = store.Read(Room).Select(e => e.Message).ToArray();
+        Assert.Contains(messages, m => m.Contains("全部离房"));
+        Assert.Contains(messages, m => m.Contains("生成下线请求") && m.Contains(instruction.Id));
+        Assert.Contains(messages, m => m.Contains("助手回执") && m.Contains("stopped"));
+        Assert.DoesNotContain(messages, m => m.Contains(device.Token));
+        Assert.Empty(store.Read("TEAM02"));
+        broker.Evaluate(Room, PurchaseHolders, [MainUid], onlyHolder, NobodyOnline);
+        Assert.Equal(messages.Length, store.Read(Room).Count);
+    }
+
+    [Fact]
     public void ManualStartAllWaitsUntilSixtySecondsBetweenStarts()
     {
         var device = Pair();

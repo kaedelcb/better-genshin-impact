@@ -324,11 +324,19 @@ function roomLogZip(entries){
     end.setUint32(0,0x06054b50,true);end.setUint16(8,entries.length,true);end.setUint16(10,entries.length,true);end.setUint32(12,size,true);end.setUint32(16,offset,true);
     return new Blob([...parts,...central,new Uint8Array(end.buffer)],{type:'application/zip'});
 }
-async function roomLogGunzip(chunks){
+async function roomLogGunzip(chunks, limit = 200*1024*1024){
     if(typeof DecompressionStream==='undefined')throw new Error('浏览器不支持 gzip 解压');
     const parts=chunks.map(s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)));
-    const buffer=await new Response(new Blob(parts).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-    if(buffer.byteLength>200*1024*1024)throw new Error('文件超过 200 MB 上限');
-    return new Uint8Array(buffer);
+    const reader=new Blob(parts).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+    const output=[];
+    let length=0;
+    while(true){
+        const {done,value}=await reader.read();
+        if(done)break;
+        length+=value.length;
+        if(length>limit){await reader.cancel();throw new Error(`文件超过 ${limit/1048576} MB 上限`);}
+        output.push(value);
+    }
+    return new Uint8Array(await new Blob(output).arrayBuffer());
 }
 // 单成员列表/下载、批量收集和面板挂载见 dodoco-remote-logs.js（远程日志面板，支持协助房间）。

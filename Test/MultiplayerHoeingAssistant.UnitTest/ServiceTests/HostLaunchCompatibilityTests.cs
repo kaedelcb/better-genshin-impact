@@ -95,6 +95,19 @@ public sealed class HostLaunchCompatibilityTests
             await resumed.PollAsync(a, default);
             Assert.Equal("closeSent", resumed.Settings.Pairings[0].Receipt!.Result);
             Assert.Equal(new[] { "startE", "stopE" }, calls);
+            var logs = Directory.EnumerateFiles(Path.Combine(directory.FullName, "log"), "host_launcher.*.log", SearchOption.AllDirectories)
+                .Select(File.ReadAllText).ToArray();
+            var own = string.Join("\n", logs.Where(text => text.Contains("[房间 roomA]")));
+            Assert.Contains("收到启动请求 UID=11001 请求=job-e", own);
+            Assert.Contains("关闭授权或本次启动归属不符", own);
+            Assert.Contains("关闭动作已发出，退出待确认", own);
+            Assert.Contains("重复请求，复用原回执", own);
+            Assert.DoesNotContain("job-f", own);
+            Assert.DoesNotContain("fixture.exe", own);
+            Assert.DoesNotContain("startE", own);
+            Assert.DoesNotContain("stopE", own);
+            Assert.DoesNotContain("lease-e", own);
+            Assert.Contains(logs, text => text.Contains("[房间 roomB]") && text.Contains("job-f"));
         }
         finally { directory.Delete(true); }
     }

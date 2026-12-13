@@ -49,6 +49,14 @@ public sealed partial class RoomOperations
         if (!IsInControlRoomOrRemote(ctx, group)) return new { error = "日志房间连接已失效" };
         var uid = _roomManager.GetUidByConnectionId(group, ctx.ConnectionId);
         var today = RoomLogArchive.GetDate(DateTime.UtcNow).ToString("yyyy-MM-dd");
+        if (action is "hostList" or "hostOpen" or "hostRead" or "hostCancel")
+        {
+            if (_hostLaunch == null || _controlRoomAuth.GetHostLaunchScope(roomCode) is not { } registered)
+                return new { error = "房间未启用启动器" };
+            var allowBackup = _controlRoomAuth.LogBackupAllowed(roomCode);
+            return action == "hostList" ? _hostLaunch.ListLogs(registered, allowBackup)
+                : _hostLaunch.ReadLog(registered, ctx.ConnectionId, targetUid, action, day, version, offset, allowBackup);
+        }
         if (_controlRoomAuth.BackupScope(roomCode) is not { } scope)
             return new { error = "本房间未加入日志备份白名单" };
         bool Member(string? id) => ControlRoomAuth.IsMemberUid(id) && scope.Members.Any(m => m.Uid == id)
@@ -75,7 +83,9 @@ public sealed partial class RoomOperations
                 .Select(p => p.ConnectionId).Where(id => !string.IsNullOrEmpty(id)).Distinct().ToArray();
             var payload = new { roomCode, day, requester = uid };
             if (targets.Length > 0) await _broadcaster.SendToConnectionsAsync(targets, "MemberLogBackupRequested", payload, payload);
-            return new { notified = targets.Length };
+            var launchers = _controlRoomAuth.GetHostLaunchScope(roomCode) is { } registered
+                ? _hostLaunch?.NotifyLogBackup(registered, today) ?? 0 : 0;
+            return new { notified = targets.Length, launchers };
         }
         if (action is not ("get" or "put") || !Member(targetUid) || (action == "put" && uid != targetUid)
             || !Guid.TryParseExact(version, "N", out _) || offset is < 0 or >= BackupLimit || offset % BackupBlock != 0)

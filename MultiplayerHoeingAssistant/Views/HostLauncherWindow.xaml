@@ -194,6 +194,9 @@
                                             </Grid>
                                             <TextBlock Text="{Binding Status}" Style="{StaticResource LaunchHint}" Foreground="{DynamicResource GoldText}"
                                                        AutomationProperties.LiveSetting="Polite" Margin="0,4,0,0"/>
+                                            <CheckBox Content="允许本房间共享启动器日志" IsChecked="{Binding ShareLogs, Mode=OneWay}"
+                                                      IsEnabled="{Binding CanManage}" Checked="ShareLogsChanged" Unchecked="ShareLogsChanged" Margin="0,6,0,0"
+                                                      ToolTip="本房间可下载近 7 天的启动器日志。启用房间备份后，可响应全员备份通知。"/>
                                             <TextBlock Text="{Binding Error}" Style="{StaticResource LaunchFeedback}"/>
                                         </StackPanel>
                                     </Border>

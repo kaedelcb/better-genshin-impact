@@ -52,8 +52,11 @@ public partial class SignalRClient
             ? list : throw new IOException("服务器未返回备份列表");
     }
 
-    internal async Task<int> NotifyBackupAsync(string day, CancellationToken token) =>
-        (await BackupCommandAsync("notify", token, day).ConfigureAwait(false)).GetInt("notified");
+    internal async Task<int> NotifyBackupAsync(string day, CancellationToken token)
+    {
+        var result = await BackupCommandAsync("notify", token, day).ConfigureAwait(false);
+        return result.GetInt("notified") + result.GetInt("launchers");
+    }
 
     internal async Task<string> UploadBackupAsync(string day)
     {

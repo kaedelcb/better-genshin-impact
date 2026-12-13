@@ -57,12 +57,86 @@ function rlEvent(env, source) {
         if (x.done) { if (p.chunks.length !== p.total) return rlFinish(p, '日志分块不完整。'); rlFinish(p, null, p.chunks); }
     }
 }
+// 启动器有独立配对，不占用成员 UID。文件名在本地由日期生成，服务端不接收远程路径。
+let rlHosts = [];
+async function rlHostCommand(source, action, payload = {}) {
+    const conn = source === 'own' ? connection : source?.conn, code = rlRoomCode(source), generation = rl.version;
+    if (!rlSourceReady(source)) throw new Error('日志房间未连接');
+    const response = await conn.invoke('Dispatch', makeEnvelope('command', 'log.backup', { roomCode:code, action, ...payload }));
+    if (rlSource() !== source || !rlSourceReady(source) || generation !== rl.version || code !== rlRoomCode(source)
+        || conn !== (source === 'own' ? connection : source.conn)) throw new Error('日志房间已切换');
+    if (typeof response?.payload?.error === 'string') throw new Error(response.payload.error);
+    checkGatewayError(response);
+    if (!response?.payload) throw new Error('服务器未返回启动器日志结果');
+    return response.payload;
+}
+function rlHostStatus(h) {
+    if (!h.online) return h.backup ? '离线，已备份' : '离线，未备份';
+    return h.shared == null ? '版本不支持' : h.shared ? '在线' : '未共享';
+}
+async function rlListHosts(source) {
+    const reply = await rlHostCommand(source, 'hostList');
+    if (!Array.isArray(reply.devices) || !/^\d{4}-\d{2}-\d{2}$/.test(reply.day)) throw new Error('服务端不支持启动器日志');
+    return reply.devices.filter(h => /^[a-f0-9]{32}$/i.test(h.id) && Array.isArray(h.files)).map(h => ({
+        ...h, day:reply.day, playerUid:'host:'+h.id, playerName:`小号启动器 · ${h.name} · ${h.id.slice(0,6)} · ${rlHostStatus(h)}`
+    }));
+}
+async function rlRefreshHosts() {
+    const source = rlSource(), version = rl.version;
+    if (!rlSourceReady(source)) return;
+    try { const hosts = await rlListHosts(source); if (version === rl.version) rlHosts = hosts; }
+    catch { if (version === rl.version) rlHosts = []; }
+    rlRender();
+}
+async function rlHostDownload(source, uid, day, stopped) {
+    const args = { targetUid:uid.slice(5), day }, generation = rl.version;
+    const opened = await rlHostCommand(source, 'hostOpen', args);
+    if (!/^[a-f0-9]{32}$/i.test(opened.version)) throw new Error('启动器未确认请求');
+    args.version = opened.version;
+    const chunks = [], expires = Date.now() + 50000;
+    let finished = false;
+    try {
+        for (let offset = 0; offset < 4*1024*1024; offset += 98304) {
+            let r;
+            do {
+                if (generation !== rl.version || stopped()) throw new Error('已取消下载');
+                if (Date.now() >= expires) throw new Error('启动器响应超时');
+                r = await rlHostCommand(source, 'hostRead', { ...args, offset });
+                if (r.pending) await new Promise(resolve => setTimeout(resolve, 500));
+            } while (r.pending);
+            if (typeof r.data !== 'string' || !r.data.length || r.data.length > 131072 || (!r.last && r.data.length !== 131072)) throw new Error('启动器日志分块无效');
+            chunks.push(r.data);
+            if (r.last) {
+                finished = true;
+                const bytes = await roomLogGunzip(chunks, 16*1024*1024);
+                if (generation !== rl.version || stopped()) throw new Error('已取消下载');
+                return { bytes, backup:opened.backup };
+            }
+        }
+        throw new Error('启动器日志过大');
+    } finally {
+        if (!finished && generation === rl.version) rlHostCommand(source, 'hostCancel', args).catch(() => {});
+    }
+}
 async function rlRequestFiles(source, uid) {
+    if (uid.startsWith('host:')) {
+        const host = (await rlListHosts(source)).find(h => h.playerUid === uid);
+        if (!host) throw new Error('房间配对已变化');
+        if (!host.backup && (!host.online || !host.shared)) throw new Error(rlHostStatus(host));
+        return host.files.filter(f => /^\d{4}-\d{2}-\d{2}$/.test(f.day)).map(f => ({
+            name:`host_launcher.${f.day}.log`, size:f.size, lastWrite:f.day+'T00:00:00', backup:host.backup
+        }));
+    }
     const id = newRequestId(), wait = rlWait('files', uid, id, source, 20000);
     try { await rlSend(source, 'log.requestFiles', { targetUid: uid, requestId: id }); return await wait; }
     catch (e) { const p = rl.pending.get(id); if (p) rlFinish(p, e.message); throw e; }
 }
 async function rlRequestDownload(source, uid, fileName, progress) {
+    if (uid.startsWith('host:')) {
+        const match = /^host_launcher\.(\d{4}-\d{2}-\d{2})\.log$/.exec(fileName);
+        if (!match) throw new Error('无效启动器日志名');
+        return (await rlHostDownload(source, uid, match[1], () => !d('rlDialog')?.open)).bytes;
+    }
     const id = newRequestId(), wait = rlWait('download', uid, id, source, 30000, fileName);
     rl.pending.get(id).progress = progress;
     try { await rlSend(source, 'log.requestDownload', { targetUid: uid, requestId: id, fileName }); return await roomLogGunzip(await wait); }
@@ -71,6 +145,7 @@ async function rlRequestDownload(source, uid, fileName, progress) {
 
 // ---------- 本房间连接变化（control-room.js 调用） ----------
 function rlConnection(online) {
+    if (rl.src === 'own') { rlHosts = []; if (online && d('rlDialog')?.open) rlRefreshHosts(); }
     if (!online) rlCancel('本房间连接已断开，结果未确认。', 'own');
     rlRender();
 }
@@ -139,7 +214,7 @@ async function rlConnectAssist(room, pass) {
         if (rl.connecting !== token) { await rlCloseAssist(assist); return false; }
         const old = rl.assist;
         rlResetRequests('日志房间已切换，原请求结果未确认。');
-        rl.assist = assist; rl.src = 'assist';
+        rl.assist = assist; rl.src = 'assist'; rlRefreshHosts();
         rlStatus(rlPlayers(assist).some(p => p.online) ? '已连接协助房间，请选择成员获取日志列表。' : '已连接协助房间，当前没有在线成员。');
         if (old) rlCloseAssist(old);
         return true;
@@ -157,12 +232,13 @@ function rlReturnToOwn() {
     rl.connecting = null;
     const old = rl.assist;
     rlResetRequests('已返回本房间，原请求结果未确认。');
-    rl.assist = null; rl.src = 'own';
+    rl.assist = null; rl.src = 'own'; rlRefreshHosts();
     if (old) rlCloseAssist(old);
     rlStatus('已返回本房间，请选择成员获取日志列表。');
     rlRender();
 }
 function rlResetRequests(message) {
+    rlHosts = [];
     if (roomLogs.running) roomLogs.cancel = true;
     rl.version++; rlCancel(message);
     rl.files = []; rl.fileDate = undefined; rl.selected = -1; rl.listUid = ''; rl.member = ''; rl.busy = false;
@@ -211,9 +287,9 @@ function rlBuild() {
     dlg.id = 'rlDialog'; dlg.className = 'dd-rl-dialog'; dlg.setAttribute('aria-labelledby', 'rlTitle');
     dlg.innerHTML = `<header class="dd-rl-head"><div class="dd-rl-title"><h2 id="rlTitle">远程成员日志</h2><span id="rlRoomLabel" class="dd-rl-room"></span></div><div class="dd-actions"><button id="rlAssistToggle" class="dd-btn dd-btn-sm" title="输入房间号和密码，仅切换日志面板">协助房间</button><button id="rlReturn" class="dd-btn dd-btn-sm" hidden>返回本房间</button><button id="rlClose" class="dd-btn dd-btn-sm dd-btn-quiet">关闭</button></div></header>
 <form id="rlAssistForm" class="dd-rl-assist" hidden><h3>查看其他房间成员日志</h3><p class="dodoco-hint">仅切换此日志面板；本房间的连接、耕地机和槲寄生继续使用原房间。</p><div id="rlHistoryRow" class="dd-rl-history" hidden><label class="dd-field dd-grow"><span>已记录房间</span><select id="rlHistory"></select></label><button type="button" id="rlForget" class="dd-btn dd-btn-sm dd-btn-quiet">删除此记录</button></div><div class="dd-rl-cred"><label class="dd-field"><span>被协助房间号</span><input id="rlRoom" autocomplete="off"></label><label class="dd-field"><span>房间密码</span><input id="rlPassword" type="password" autocomplete="off"></label></div><p class="dodoco-hint">成功连接后记录在此浏览器（含密码），可随时删除。</p><p id="rlAssistStatus" class="dd-rl-assist-status" role="status"></p><div class="dd-actions dd-rl-assist-actions"><button type="button" id="rlAssistCancel" class="dd-btn dd-btn-quiet">取消</button><button type="submit" id="rlConnect" class="dd-btn dd-btn-primary">连接</button></div></form>
-<div class="dd-actions dd-rl-batch"><button id="roomLogStart" class="dd-btn dd-btn-sm" title="收集当前日志房间全部成员当天的 BGI 和助手日志，打包为一个 ZIP；共享关闭或离线会在结果中说明">下载全房间当天日志</button><button id="roomLogCancel" class="dd-btn dd-btn-sm dd-btn-quiet" hidden>取消批量下载</button></div>
+<div class="dd-actions dd-rl-batch"><button id="roomLogStart" class="dd-btn dd-btn-sm" title="收集当前日志房间当天的 BGI、助手和小号启动器日志，打包为一个 ZIP；共享关闭或离线会在结果中说明">下载全房间当天日志</button><button id="roomLogCancel" class="dd-btn dd-btn-sm dd-btn-quiet" hidden>取消批量下载</button></div>
 <progress id="roomLogProgress" class="dd-rl-bar" max="1" value="0" hidden></progress>
-<div class="dd-rl-filters"><label class="dd-field dd-grow"><span>成员</span><select id="rlMember" title="选择在线执行端"></select></label><label class="dd-field"><span>日期</span><select id="rlDate" title="按文件最后修改日期筛选"></select></label><button id="rlFetch" class="dd-btn" title="向选中成员请求日志文件列表（需对方开启「共享日志文件」）">获取列表</button></div>
+<div class="dd-rl-filters"><label class="dd-field dd-grow"><span>成员</span><select id="rlMember" title="选择在线执行端或已配对的启动器"></select></label><label class="dd-field"><span>日期</span><select id="rlDate" title="按文件最后修改日期筛选"></select></label><button id="rlFetch" class="dd-btn" title="向选中成员请求日志文件列表（需对方开启「共享日志文件」）">获取列表</button></div>
 <div id="rlFiles" class="dodoco-file-list dd-rl-files" aria-label="远程日志文件"></div>
 <div class="dd-rl-messages"><p id="rlStatus" class="dodoco-status" role="status"></p><p id="roomLogStatus" class="dd-room-logs-status" hidden></p></div>
 <footer class="dd-rl-foot"><div class="dd-actions"><button id="rlDownload" class="dd-btn dd-btn-primary" title="保存到浏览器下载目录，并在日志浏览中打开">下载</button><button id="rlOpen" class="dd-btn" title="不保存文件，直接在日志浏览中查看">在日志浏览中打开</button><span id="rlCount" class="dodoco-hint"></span></div><progress id="rlProgress" class="dd-rl-bar" max="1" value="0" hidden></progress></footer>`;
@@ -235,7 +311,11 @@ function rlBuild() {
         else rlAssistStatus(d('rlStatus').textContent);
         rlRender();
     };
-    d('rlMember').onchange = e => { rl.member = e.target.value; rlRender(); };
+    d('rlMember').onchange = e => {
+        rl.member = e.target.value;
+        if (rl.listUid !== rl.member) { rl.files = []; rl.listUid = ''; rl.selected = -1; rlDrawFiles(); }
+        rlRender();
+    };
     d('rlDate').onchange = e => { rl.fileDate = e.target.value; rl.selected = -1; rlDrawFiles(); rlRender(); };
     d('rlFetch').onclick = rlFetch;
     d('rlDownload').onclick = () => rlTakeFile(true);
@@ -250,6 +330,7 @@ function rlOpenDialog() {
     rlRender(); rlDrawFiles();
     if (roomLogs.lastStatus) roomLogSetStatus(roomLogs.lastStatus);
     if (!dlg.open) dlg.showModal();
+    rlRefreshHosts();
 }
 function rlShowAssist(show) {
     const form = d('rlAssistForm'); if (!form) return;
@@ -277,13 +358,13 @@ function rlCanSingle() { return rlSourceReady(rlSource()) && !rl.busy && !roomLo
 function rlRender() {
     rlEntryHint();
     if (!rl.built) return;
-    const ready = rlSourceReady(rlSource()), list = rlPlayers(), online = list.filter(p => p.online);
+    const ready = rlSourceReady(rlSource()), list = rlPlayers(), online = list.filter(p => p.online).concat(ready ? rlHosts : []);
     d('rlRoomLabel').textContent = rlLabel();
     d('rlReturn').hidden = !(rl.src === 'assist' || rl.connecting);
     d('rlConnect').disabled = !!rl.connecting;
     if (rl.member && !online.some(p => p.playerUid === rl.member)) rl.member = '';
     const sel = d('rlMember');
-    sel.innerHTML = `<option value="">${ready ? (online.length ? '选择在线成员' : '没有在线成员') : '房间未连接'}</option>` + online.map(p => `<option value="${de(p.playerUid)}" ${p.playerUid === rl.member ? 'selected' : ''}>${de(p.playerName || p.playerUid)}</option>`).join('');
+    sel.innerHTML = `<option value="">${ready ? (online.length ? '选择成员或启动器' : '没有可选成员') : '房间未连接'}</option>` + online.map(p => `<option value="${de(p.playerUid)}" ${p.playerUid === rl.member ? 'selected' : ''}>${de(p.playerName || p.playerUid)}</option>`).join('');
     sel.disabled = !rlCanSingle();
     d('rlFetch').disabled = !rlCanSingle() || !rl.member;
     const file = rlShownFiles()[rl.selected]?.[0];
@@ -316,14 +397,14 @@ async function rlFetch() {
         const files = await rlRequestFiles(source, uid);
         if (version !== rl.version) return;
         rl.files = files; rl.listUid = uid; rl.fileDate = undefined;
-        rlStatus(files.length ? `成员返回 ${files.length} 个日志文件。` : '成员返回空列表：可能未开启「共享日志文件」，也可能没有可共享的日志。');
+        rlStatus(files.length ? (files[0].backup ? '已取得启动器当天备份列表，显示压缩大小。' : `返回 ${files.length} 个日志文件。`) : '成员返回空列表：可能未开启「共享日志文件」，也可能没有可共享的日志。');
     } catch (e) { if (version === rl.version) rlStatus('获取日志列表未完成：' + e.message); }
     finally { if (version === rl.version) { rl.busy = false; rlDrawFiles(); rlRender(); } }
 }
 async function rlTakeFile(save) {
     const file = rlShownFiles()[rl.selected]?.[0], source = rlSource(), uid = rl.listUid, version = rl.version;
     if (!file || !uid || !rlCanSingle()) return;
-    const member = rlPlayers(source).find(p => p.playerUid === uid), who = member?.playerName || uid, where = rl.src === 'assist' ? `协助房间 ${rlRoomCode(source)}` : '本房间';
+    const member = rlPlayers(source).concat(rlHosts).find(p => p.playerUid === uid), who = member?.playerName || uid, where = rl.src === 'assist' ? `协助房间 ${rlRoomCode(source)}` : '本房间';
     rl.busy = true; rlRender(); rlProgress(0); rlStatus(`正在接收 ${who} 的 ${file.name}…`);
     try {
         const bytes = await rlRequestDownload(source, uid, file.name, value => { if (version === rl.version) rlProgress(value); });
@@ -359,7 +440,7 @@ async function roomLogRun() {
     if (!rlSourceReady(source)) { roomLogSetStatus('日志房间未连接，无法收集全房间日志。'); return; }
     if (rl.busy) { roomLogSetStatus('请等待当前列表请求或单文件下载结束，再收集全房间日志。'); return; }
     const members = rlPlayers(source);
-    if (!members.length) { roomLogSetStatus('当前房间没有可识别的成员，无法收集日志。'); return; }
+    const hostResults = [];
     const date = RL_TODAY(), generation = ++roomLogs.generation, entries = [], results = [], room = rlRoomCode(source) || '本房间';
     roomLogs.running = true; roomLogs.cancel = false; roomLogs.lastProgress = 0; rlRender();
     const stopped = () => roomLogs.cancel || generation !== roomLogs.generation || !rlSourceReady(source) || rlSource() !== source;
@@ -391,16 +472,32 @@ async function roomLogRun() {
             else if (!r.assistant) r.messages.push('未取得当天助手日志');
             else if (!r.failed) r.messages.push('当天 BGI 和助手日志均已下载');
         }
+        if (!stopped()) {
+            try {
+                const devices = await rlListHosts(source);
+                for (const host of devices) {
+                    if (stopped()) break;
+                    try {
+                        roomLogSetStatus(`正在收集 ${host.playerName}`);
+                        if (!host.files.some(f => f.day === host.day)) throw new Error('无当天可下载日志');
+                        const received = await rlHostDownload(source, host.playerUid, host.day, stopped);
+                        entries.push({ name:`小号启动器/${roomLogSafe(host.name,32)}-${host.id}/host_launcher.${host.day}.log`, data:received.bytes });
+                        hostResults.push(`${host.playerName}：${received.backup ? '已下载离线备份' : '已下载当天日志'}`);
+                    } catch (e) { hostResults.push(`${host.playerName}：${e.message}`); }
+                }
+            } catch (e) { hostResults.push('启动器列表不可用，' + e.message); }
+        }
     } finally {
-        const cancelled = stopped(), total = results.reduce((n, r) => n + r.bgi + r.assistant, 0), complete = results.filter(r => r.bgi && r.assistant && !r.failed).length;
+        const cancelled = stopped(), total = entries.length, complete = results.filter(r => r.bgi && r.assistant && !r.failed).length;
         for (const m of members.slice(results.length)) results.push({ name: m.playerName || m.playerUid, uid: m.playerUid, bgi: 0, assistant: 0, failed: 0, messages: [stopReason() + '，尚未开始该成员'] });
         const lines = [`房间：${room}${source === 'own' ? '' : '（协助房间）'}`, `日志日期：${date}（按成员上报的文件修改日期筛选）`, `结束时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`, `状态：${cancelled ? stopReason() : '收集结束，请核对各成员结果'}`, `成员快照：${members.length} 人；BGI ${results.reduce((n, r) => n + r.bgi, 0)} 个，助手 ${results.reduce((n, r) => n + r.assistant, 0)} 个，文件失败 ${results.reduce((n, r) => n + r.failed, 0)} 个`, '空列表可能代表未开启共享或没有可分享日志，协议无法区分；未取得日志不等于无日志。', ''];
         for (const r of results) lines.push(`${r.name}（UID：${r.uid}）`, `  BGI：${r.bgi} 个；助手：${r.assistant} 个；文件失败：${r.failed} 个；${r.bgi && r.assistant && !r.failed ? '两类当天日志均已下载' : '未完整取得两类当天日志'}`, '  ' + r.messages.join('；'), '');
+        lines.push(...hostResults);
         entries.push({ name: '下载结果.txt', data: new TextEncoder().encode('\ufeff' + lines.join('\r\n')) });
         const zipName = `房间-${roomLogSafe(room, 40)}-${date}-全房间日志.zip`;
         if (generation === roomLogs.generation) dodocoSave(roomLogZip(entries), zipName, 'application/zip');
         roomLogs.running = false;
-        roomLogSetStatus(`${cancelled ? stopReason() : '全房间日志收集结束'}：已下载 ${total} 个文件；BGI 和助手均收齐 ${complete}/${members.length} 人。已保存 ${zipName}（内含“下载结果.txt”）。\n` + results.map(r => `${r.name}：${r.messages.join('；')}`).join('\n'), cancelled ? undefined : 1);
+        roomLogSetStatus(`${cancelled ? stopReason() : '全房间日志收集结束'}：已下载 ${total} 个文件。${members.length ? `BGI 和助手均收齐 ${complete}/${members.length} 人。` : ''}已保存 ${zipName}（内含“下载结果.txt”）。\n` + results.map(r => `${r.name}：${r.messages.join('；')}`).concat(hostResults).join('\n'), cancelled ? undefined : 1);
         rlRender();
     }
 }

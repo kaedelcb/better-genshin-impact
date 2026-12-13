@@ -91,6 +91,7 @@ internal sealed partial class HostLaunchAgent
             if (_settings.Runs.GetValueOrDefault(id) != expected)
                 throw new InvalidOperationException("启动记录已变化，请重新核实小号状态。");
             Save(WithRun(_settings, id, null));
+            if (_settings.Pairings.FirstOrDefault(p => p.DeviceId == expected.DeviceId) is { } pair) Record(pair, "本机已确认退出，清除启动记录");
             ActionCompleted?.Invoke(id, "已按本机确认清除本次启动记录，可以重新启动。");
         }
     }
@@ -109,6 +110,7 @@ internal sealed partial class HostLaunchAgent
         var previous = _settings.Runs.GetValueOrDefault(action.Id);
         HostLaunchReceipt Reject(string message)
         {
+            Record(pair, message);
             ActionCompleted?.Invoke(action.Id, $"{pair.RoomCode ?? pair.Name} · 「{action.Name}」{message}");
             return new(job.RequestId, false, Result: "stale");
         }
@@ -176,7 +178,7 @@ internal sealed partial class HostLaunchAgent
             if (!ReferenceEquals(_settings, original)) Save(original);
             throw new OperationCanceledException(_stop.Token);
         }
-        var result = Launch(command, action.Name, closing, test: false);
+        var result = Launch(command, action.Name, closing, test: false, pair);
         if (!result.Started) _settings = original;
         else
         {
@@ -223,11 +225,13 @@ internal sealed partial class HostLaunchAgent
                 var run = !result.Started ? expected : close ? expected with { CloseAuthorized = false, State = LocalHostRunState.CloseSent } : null;
                 Save(WithRun(_settings, id, run));
             }
+            if (expected != null && _settings.Pairings.FirstOrDefault(p => p.DeviceId == expected.DeviceId) is { } pair)
+                Record(pair, $"本机{(close ? "试关闭" : "试启动")}，{(result.Started ? "动作已发出" : "失败")}");
             ActionCompleted?.Invoke(id, result.Message);
         }
     }
 
-    private (bool Started, bool Retryable, string Message) Launch(LocalHostCommand command, string name, bool closing, bool test)
+    private (bool Started, bool Retryable, string Message) Launch(LocalHostCommand command, string name, bool closing, bool test, LocalHostPair? pair = null)
     {
         try
         {
@@ -248,10 +252,12 @@ internal sealed partial class HostLaunchAgent
         }
         catch (Win32Exception e)
         {
+            if (pair != null) Record(pair, $"执行失败，Windows 错误 {e.NativeErrorCode}");
             return (false, e.NativeErrorCode is 32 or 33 or 170 or 1237, $"「{name}」执行失败，Windows 错误 {e.NativeErrorCode}。");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
+            if (pair != null) Record(pair, $"本机未执行，请检查文件路径和权限（{e.GetType().Name}）");
             return (false, false, $"「{name}」未执行，请检查文件路径和权限。");
         }
     }

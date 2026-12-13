@@ -799,6 +799,7 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
                 .Select(m => new RemoteMemberOption(m.PlayerUid,
                     m.IsSelf && _mainVm.IsObserverMode ? $"我的执行端 · {m.PlayerName}" : m.PlayerName)).ToList();
         AddOfflineMembers(options);
+        AddLaunchers(options);
         if (!RemoteMembers.Select(m => (m.Uid, m.Name)).SequenceEqual(options.Select(m => (m.Uid, m.Name))))
         {
             var keep = SelectedRemoteMember?.Uid;
@@ -862,6 +863,7 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
         var client = LogClient;
         if (member == null) { RemoteStatus = "请先选择成员"; return; }
         if (!LogRoomReady || client?.IsConnected != true) { RemoteStatus = "未连接到当前日志房间"; return; }
+        if (member.Uid.StartsWith(HostPrefix, StringComparison.Ordinal)) { _ = FetchLauncherAsync(member.Uid); return; }
         if (member.Offline)
         {
             if (SelectedRemoteDateFilter != "全部日期" && SelectedRemoteDateFilter != DateTime.Today.ToString("yyyy-MM-dd"))
@@ -940,6 +942,11 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
         };
         DownloadProgress = 0;
         RemoteStatus = $"正在请求下载 {file.Name}…";
+        if (member.Uid.StartsWith(HostPrefix, StringComparison.Ordinal))
+        {
+            _ = DownloadLauncherAsync(client, _download, file.LastWrite.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), overwrite && File.Exists(targetPath));
+            return;
+        }
         EnsureTimeoutTimer();
         _ = client.RequestMemberLogDownloadAsync(member.Uid, requestId, file.Name);
     });
@@ -1145,6 +1152,7 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
         _remoteContextVersion++;
         _remoteTimeoutTimer?.Stop();
         _remoteTimeoutTimer = null;
+        _hostDownload?.Cancel();
         _download = null;
         _pendingListRequestId = null;
         UnhookSignalR();

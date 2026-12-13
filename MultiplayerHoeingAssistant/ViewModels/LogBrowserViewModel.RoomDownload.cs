@@ -139,7 +139,8 @@ public sealed partial class LogBrowserViewModel
                 if (members.Length == 0) { RoomLogDownloadStatus = "该成员今天未备份或备份不可用"; return; }
                 members[0] = members[0] with { Online = false };
             }
-            if (members.Length == 0) { RoomLogDownloadStatus = "当前房间没有可识别的成员，无法收集日志。"; return; }
+            var hosts = offlineUid == null ? CurrentLaunchers : null;
+            if (members.Length == 0 && hosts?.Devices.Length is not > 0) { RoomLogDownloadStatus = _launcherListError ?? "当前房间没有可识别的成员或启动器。"; return; }
             var progress = new Progress<RoomLogDownloadProgress>(value =>
             {
                 if (!IsCurrentDownload()) return;
@@ -147,17 +148,30 @@ public sealed partial class LogBrowserViewModel
                 RoomLogDownloadStatus = value.Message;
             });
             var result = await new RoomLogDownloadService(client).DownloadAsync(roomName, members, date,
-                RemoteDownloadRoot(serverUrl), progress, cts.Token);
+                RemoteDownloadRoot(serverUrl), progress, cts.Token, hosts, offlineUid == null ? _launcherListError : null);
             if (!IsCurrentDownload()) return;
             LastRoomLogDownloadResult = result;
             OnPropertyChanged(nameof(LastRoomLogDownloadResult));
             RoomLogDownloadDirectory = result.OutputDirectory;
-            var files = result.Members.Sum(member => member.BgiFiles + member.AssistantFiles);
+            var files = result.Members.Sum(member => member.BgiFiles + member.AssistantFiles) + result.LauncherFiles;
+            if (hosts?.Devices.Length > 0 && files > 0 && !result.Cancelled && offlineUid == null)
+            {
+                var zip = result.OutputDirectory + ".zip";
+                try
+                {
+                    await Task.Run(() => System.IO.Compression.ZipFile.CreateFromDirectory(result.OutputDirectory, zip + ".part"), cts.Token);
+                    cts.Token.ThrowIfCancellationRequested();
+                    File.Move(zip + ".part", zip);
+                }
+                finally { if (File.Exists(zip + ".part")) File.Delete(zip + ".part"); }
+            }
             var complete = result.Members.Count(member => member.Complete);
             var title = result.Cancelled ? (_roomLogCancellationReason ?? "批量下载已取消或连接中断") : offlineUid != null ? "成员备份收集结束" : "全房间日志收集结束";
-            RoomLogDownloadStatus = $"{title}：已下载 {files} 个文件；BGI 和助手均收齐 {complete}/{members.Length} 人。\n"
+            RoomLogDownloadStatus = $"{title}，已下载 {files} 个文件。" + (members.Length > 0 ? $"BGI 和助手均收齐 {complete}/{members.Length} 人。\n" : "")
                 + string.Join("\n", result.Members.Select(member => $"{member.Name}：{member.Message}"))
+                + string.Concat(result.LauncherMessages.Select(msg => "\n" + msg))
                 + $"\n保存到 {result.OutputDirectory}（详见下载结果.txt）";
+            if (File.Exists(result.OutputDirectory + ".zip")) RoomLogDownloadStatus += $"\n压缩包 {result.OutputDirectory}.zip";
             if (!result.Cancelled) RoomLogDownloadProgress = 1;
             if (!_disposed && files > 0) RefreshFiles();
         }

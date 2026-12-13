@@ -27,6 +27,7 @@ public sealed partial class HostLaunchBroker
                 if (resumeCycle && run.Suppressed && !Pending(run)) { run.Suppressed = false; changed = true; }
                 if (run.Instruction.Operation == "stop")
                 {
+                    var priorStatus = run.Status;
                     if (elsewhere.Contains(uid) && (Pending(run) || run.AwaitDeparture))
                     { Supersede(scope, run, "stale"); run.AwaitDeparture = false; changed = true; }
                     else if (run.AwaitDeparture && !here)
@@ -37,6 +38,7 @@ public sealed partial class HostLaunchBroker
                     { run.Status = "unknown"; changed = true; }
                     else if (run.Status is "stopping" or "closeQueued" && now - run.Changed >= QueueLifetime)
                     { run.Status = "expired"; changed = true; }
+                    if (priorStatus != run.Status) TraceHolder(scope, $"下线跟踪 UID={uid} 请求={run.Instruction.Id} {priorStatus} → {run.Status}");
                     continue;
                 }
                 if (here && run.Lease != null && run.ConnectedLease != run.Lease)
@@ -114,6 +116,7 @@ public sealed partial class HostLaunchBroker
                     "closed" when receipt.Started => "closed", "stale" => "stale",
                     "closeSent" when receipt.Started => "closeSent", _ => "failed"
                 };
+                TraceHolder(device.Scope, $"启动器关闭回执 UID={i.Uid} 请求={i.Id} 状态={run.Status}");
                 run.Detail = run.Status == "closeSent" ? "宿主已发出关闭动作，实际关闭待确认" : null;
                 run.Changed = _clock.GetUtcNow();
                 SaveActivity();
@@ -129,6 +132,7 @@ public sealed partial class HostLaunchBroker
             run.Status = "closing";
             run.Changed = _clock.GetUtcNow();
             SaveActivity();
+            TraceHolder(device.Scope, $"派发关闭 UID={i.Uid} 请求={i.Id}");
             return new(i.Id, run.Binding.ActionId, Operation: "close", Uid: i.Uid, RoomCode: i.RoomCode, LeaseId: i.LeaseId);
         }
         return null;

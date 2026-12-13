@@ -9,6 +9,65 @@ public sealed partial class LogBrowserViewModel
 {
     private SignalRClient? _backupSource;
     private BackupList? _backups;
+    private Mistletoe.Shared.HostLogList? _launchers;
+    private Mistletoe.Shared.HostLogList? CurrentLaunchers => _backupSource == LogClient && LogRoomReady ? _launchers : null;
+    private string? _launcherListError;
+    private CancellationTokenSource? _hostDownload;
+    private const string HostPrefix = "host:";
+
+    private void AddLaunchers(List<RemoteMemberOption> options)
+    {
+        foreach (var host in CurrentLaunchers?.Devices ?? [])
+        {
+            var status = !host.Online ? host.Backup ? "离线，已备份" : "离线，未备份"
+                : host.Shared == null ? "版本不支持" : host.Shared.Value ? "在线" : "未共享";
+            options.Add(new RemoteMemberOption(HostPrefix + host.Id, $"小号启动器 · {host.Name} · {host.Id[..6]} · {status}"));
+        }
+    }
+
+    private async Task FetchLauncherAsync(string uid)
+    {
+        var version = _remoteContextVersion;
+        RemoteFiles.Clear();
+        SelectedRemoteFile = null;
+        RemoteStatus = "正在获取启动器日志列表…";
+        await RefreshBackupsAsync();
+        if (version != _remoteContextVersion || SelectedRemoteMember?.Uid != uid) return;
+        var host = CurrentLaunchers?.Devices.FirstOrDefault(d => HostPrefix + d.Id == uid);
+        if (host == null) { RemoteStatus = _launcherListError ?? "启动器已解除配对"; return; }
+        _listMemberUid = uid;
+        foreach (var f in host.Files)
+            RemoteFiles.Add(new MemberLogFileDescriptor { Name = $"host_launcher.{f.Day}.log", Size = f.Size,
+                LastWrite = DateTime.ParseExact(f.Day, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) });
+        RemoteStatus = host.Backup ? "离线备份，仅含备份时的当天启动器日志（显示压缩大小）" : !host.Online ? "启动器离线，未取得当天备份"
+            : host.Shared == null ? "启动器版本不支持日志" : !host.Shared.Value ? "请先在启动器中允许本房间共享日志"
+            : $"共 {RemoteFiles.Count} 个启动器日志，按北京时间分日";
+    }
+
+    private async Task DownloadLauncherAsync(SignalRClient client, RemoteDownloadState dl, string day, bool overwrite)
+    {
+        using var cancel = _hostDownload = new CancellationTokenSource();
+        var part = dl.TargetPath + "." + dl.RequestId + ".part";
+        try
+        {
+            var result = await client.DownloadHostLogAsync(dl.MemberUid[HostPrefix.Length..], day, cancel.Token);
+            if (_download != dl || !IsCurrentLogSource(client)) return;
+            await File.WriteAllBytesAsync(part, result.Data, cancel.Token);
+            if (_download != dl || !IsCurrentLogSource(client)) return;
+            File.Move(part, dl.TargetPath, overwrite);
+            DownloadProgress = 1;
+            RemoteStatus = $"已下载{(result.Backup ? "当天备份" : "启动器日志")}到 {dl.TargetPath}";
+            RefreshFiles();
+            if (Files.FirstOrDefault(f => f.FullPath == dl.TargetPath) is { } item) SelectedFile = item;
+        }
+        catch (Exception e) { if (_download == dl) FailDownload(e.Message); }
+        finally
+        {
+            if (_download == dl) _download = null;
+            if (_hostDownload == cancel) _hostDownload = null;
+            try { File.Delete(part); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
+        }
+    }
     private int _backupRequest;
     private bool _sendingBackup;
     internal bool LogPanelOpen { get; set; }
@@ -21,14 +80,20 @@ public sealed partial class LogBrowserViewModel
         var request = ++_backupRequest;
         var client = LogClient;
         BackupList? result = null;
+        Mistletoe.Shared.HostLogList? hosts = null;
+        string? error = null;
         if (LogRoomReady && client != null)
         {
+            try { hosts = await client.ListHostLogsAsync(CancellationToken.None); }
+            catch (Exception ex) { error = "启动器列表不可用，" + ex.Message; }
             try { result = await client.ListBackupsAsync(CancellationToken.None); }
             catch (Exception ex) { System.Diagnostics.Debug.WriteLine("备份列表不可用：" + ex.Message); }
         }
         if (_disposed || client != LogClient || request != _backupRequest) return;
         _backupSource = client;
         _backups = result;
+        _launchers = hosts;
+        _launcherListError = error;
         OnPropertyChanged(nameof(CanBackUp));
         RefreshRemoteMembers();
     }
@@ -55,7 +120,7 @@ public sealed partial class LogBrowserViewModel
             var list = await client.ListBackupsAsync(CancellationToken.None);
             if (!list.CanUpload || client != LogClient || !CanBackUp) throw new IOException("本房间暂不可备份");
             var result = notify
-                ? $"已向 {await client.NotifyBackupAsync(list.Day, CancellationToken.None)} 个在线执行端发送备份通知（含本机），未确认其他成员上传结果。"
+                ? $"已向 {await client.NotifyBackupAsync(list.Day, CancellationToken.None)} 个执行端和启动器发起备份（含本机），上传结果待确认。"
                 : await client.UploadBackupAsync(list.Day);
             if (client == LogClient && !_disposed)
             {
@@ -153,9 +218,13 @@ public sealed partial class LogBrowserViewModel
                     try { backups = await session.Client.ListBackupsAsync(cts.Token); }
                     catch (Exception ex) when (!cts.IsCancellationRequested) { messages.Add($"{room.Code}：{ex.Message}"); }
                     var members = IncludeBackups(session.PlayersSnapshot().Select(m => new RoomLogMember(m.PlayerUid, m.PlayerName, m.Online)), backups, date);
-                    if (members.Length == 0) throw new IOException("未找到可下载成员");
-                    var result = await new RoomLogDownloadService(session.Client).DownloadAsync(room.Code, members, date, output, null, cts.Token);
-                    count += result.Members.Sum(m => m.BgiFiles + m.AssistantFiles);
+                    Mistletoe.Shared.HostLogList? hosts = null;
+                    try { hosts = await session.Client.ListHostLogsAsync(cts.Token); }
+                    catch (Exception ex) when (!cts.IsCancellationRequested) { messages.Add($"{room.Code} 启动器列表不可用，{ex.Message}"); }
+                    if (members.Length == 0 && hosts?.Devices.Length is not > 0) throw new IOException("未找到可下载成员或启动器");
+                    var result = await new RoomLogDownloadService(session.Client).DownloadAsync(room.Code, members, date, output, null, cts.Token, hosts);
+                    count += result.Members.Sum(m => m.BgiFiles + m.AssistantFiles) + result.LauncherFiles;
+                    messages.AddRange(result.LauncherMessages.Select(msg => room.Code + " " + msg));
                     messages.Add($"{room.Label}：取得两类日志 {result.Members.Count(m => m.Complete)}/{members.Length} 人，详见 {Path.GetFileName(result.OutputDirectory)}");
                 }
                 catch (Exception ex) when (!cts.IsCancellationRequested) { messages.Add($"{room.Label}：收集失败，{ex.Message}"); }

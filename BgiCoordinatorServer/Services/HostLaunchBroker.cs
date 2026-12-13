@@ -6,8 +6,15 @@ using Mistletoe.Shared;
 namespace BgiCoordinatorServer.Services;
 
 /// <summary>Executes no commands itself. Callers own their authorization and business completion rules.</summary>
-public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = null)
+public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = null, ILogger<HostLaunchBroker>? logger = null)
 {
+    private void TraceHolder(string scope, string message)
+    {
+        if (logger == null) return;
+        using var room = logger.BeginScope(new RoomLogScopeSnapshot([RoomCode(scope)]));
+        logger.LogInformation("[小号管理] {Message}", message);
+    }
+
     private readonly object _gate = new();
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     // 同机游戏启动共用冷却组，其他动作可不传节流策略。
@@ -31,6 +38,8 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
         public DateTimeOffset Seen;
         public bool Paused;
         public bool SupportsManagement;
+        public bool? Shared;
+        public HostLogFile[] LogFiles = [];
         public Dictionary<string, DateTimeOffset> NextStarts { get; } = new(StringComparer.Ordinal);
         public IReadOnlyList<HostLaunchActionInfo> Actions = [];
     }
@@ -120,6 +129,7 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
             if (rooms.TryGetValue(device.Scope, out var settings))
                 rooms[device.Scope] = settings with { Bindings = settings.Bindings.Where(b => b.DeviceId != id).ToArray() };
             Save(current with { Devices = devices, Rooms = rooms });
+            ForgetLogs(device);
             _runtime.Remove(id);
             var state = State(device.Scope);
             foreach (var entry in state.Runs.Where(p => p.Value.Binding.DeviceId == id).ToArray()) state.Runs.Remove(entry.Key);
@@ -313,6 +323,7 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
             if (Authenticate(id, token) is not { } device) return null;
             var now = _clock.GetUtcNow();
             var state = DeviceState(id);
+            UpdateLogSharing(device, state, poll);
             state.Seen = now;
             state.Paused = !poll.CanStart;
             state.SupportsManagement = poll.SupportsManagement;
@@ -331,6 +342,7 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
                     handled.Id = Guid.NewGuid().ToString("N");
                     Refresh(handled, now);
                 }
+                TraceHolder(device.Scope, $"启动器回执 UID={handled.Target.Key} 请求={receipt.RequestId} 状态={handled.Status}");
                 TrackDeviceWork(device.Scope, handled);
                 if (receipt.Started && handled.Pacing is { } used) state.NextStarts[used.Group] = now.AddSeconds(used.IntervalSeconds);
                 else if (!receipt.Started && handled.Pacing is { Bypass: false } failed
@@ -339,7 +351,7 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
             }
             var available = poll.CanStart && !jobs.Any(w => w.Status == "dispatching");
             if (ProcessClose(device, state, poll, available) is { } close) return new(close, RoomCode(device.Scope));
-            if (!available) return new(null, RoomCode(device.Scope));
+            if (!available) return LogPoll(device);
             foreach (var job in jobs.Where(w => w.Status == "queued").OrderByDescending(w => w.Pacing?.Bypass == true)
                 .ThenByDescending(w => w.Manual).ThenBy(w => w.Attempts).ThenBy(w => w.Enqueued))
             {
@@ -353,12 +365,13 @@ public sealed partial class HostLaunchBroker(string path, TimeProvider? clock = 
                 if (job.Pacing is { Bypass: false, IntervalSeconds: > 0 } reserved)
                     state.NextStarts[reserved.Group] = job.ReservedUntil = now.AddSeconds(reserved.IntervalSeconds) + DeliveryWindow;
                 TrackDeviceWork(device.Scope, job);
+                TraceHolder(device.Scope, $"派发启动 UID={job.Target.Key} 请求={job.Id}");
                 var run = State(device.Scope).Runs.GetValueOrDefault(job.Target.Key);
                 return new(new(job.Id, job.Target.ActionId, job.Pacing, Uid: job.Target.Key,
                     RoomCode: RoomCode(device.Scope), LeaseId: job.Id,
                     ReplacesConnectedLease: run?.Lease == job.Id ? run.ConnectedLease : null), RoomCode(device.Scope));
             }
-            return new(null, RoomCode(device.Scope));
+            return LogPoll(device);
         }
     }
 }

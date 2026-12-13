@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>启动器日志 · 隔离网页验证</title>
+<link rel="stylesheet" href="/control-room.css"><link rel="stylesheet" href="/dodoco-web.css">
+<body><main id="test"></main><pre id="result"></pre>
+<script src="/dodoco-operations.js"></script><script src="/dodoco-remote-logs.js"></script>
+<script>
+// 只模拟网关和下载目的地，使用生产弹窗、解压和 ZIP 打包。没有在线小号。
+const roomReady = true, players = [], roomCode = 'TEST01', day = RL_TODAY();
+const d = id => document.getElementById(id), de = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
+const makeEnvelope = (type,name,payload) => ({type,name,payload});
+function checkGatewayError(reply) { if (reply.payload.error) throw Error(reply.payload.error); }
+const id = '1'.repeat(32), version = 'A'.repeat(32), message = '启动器测试数据', offline = location.search.includes('offline');
+const connection = { async invoke(method, { name, payload:p }) {
+    if (name !== 'log.backup' || p.roomCode !== roomCode) throw Error('错误的取件通道');
+    if (p.action === 'hostList') return { payload:{ day, devices:[{id, name:'测试宿主', online:!offline, backup:offline, shared:true, files:[{ day, size:21 }]}] } };
+    if (p.targetUid !== id || p.day !== day) throw Error('取件目标错误');
+    if (p.action === 'hostOpen') return {payload:{version,backup:offline}};
+    if (p.action !== 'hostRead' || p.version !== version || p.offset !== 0) throw Error('分块请求不匹配');
+    const data = await new Response(new Blob([message]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    return {payload:{data:btoa(String.fromCharCode(...new Uint8Array(data))),last:true}};
+}};
+function dodocoSave(data,name) {
+    if (name.endsWith('.zip')) data.text().then(text => {
+        const ok = text.includes('小号启动器/测试宿主-'+id+'/host_launcher.'+day+'.log') && text.includes('下载结果.txt') && text.includes(message);
+        d('result').textContent = ok ? 'ZIP PASS' : 'ZIP FAIL';
+    });
+    else d('result').textContent = new TextDecoder().decode(data) === message ? 'LOG PASS' : 'LOG FAIL';
+}
+function rlShowInViewer() { d('rlDialog').close(); }
+roomLogMount(d('test')); rlOpenDialog();
+</script></body></html>

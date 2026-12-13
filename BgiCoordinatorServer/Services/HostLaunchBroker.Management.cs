@@ -66,7 +66,10 @@ public sealed partial class HostLaunchBroker
     {
         lock (_gate)
             if (State(scope).Delayed.RemoveAll(d => d.Uid == uid && d.ReconnectInstance != null) != 0)
+            {
+                TraceHolder(scope, $"取消补发 UID={uid}，小号已切房");
                 SaveActivity();
+            }
     }
 
     // 普通全停止不是小号下线。撤销原请求（包括尚未首轮同步的报名和延迟动作），不生成关闭指令。
@@ -125,20 +128,25 @@ public sealed partial class HostLaunchBroker
                     }
                     continue;
                 }
-                if (automatic && run?.Suppressed == true && !newCycle) continue;
+                if (automatic && run?.Suppressed == true && !newCycle)
+                { TraceHolder(scope, $"跳过自动 {operation} UID={uid}，原请求状态={run.Status}，已抑制"); continue; }
                 if (automatic && operation == "start" && _activities!.Any(p => p.Key != scope
                     && p.Value.Runs.TryGetValue(uid, out var prior) && SameEnvironment(prior, binding)
-                    && !prior.Instruction.Automatic && (Pending(prior) || prior.Suppressed && prior.Status != "stale" && !newCycle))) continue;
+                    && !prior.Instruction.Automatic && (Pending(prior) || prior.Suppressed && prior.Status != "stale" && !newCycle)))
+                { TraceHolder(scope, $"跳过自动启动 UID={uid}，其他房间的人工指令仍有效"); continue; }
                 if (automatic && run is { Instruction.Automatic: false } && Pending(run)
-                    && !(operation == "stop" && online.Contains(uid) && run.Instruction.Operation == "start")) continue;
+                    && !(operation == "stop" && online.Contains(uid) && run.Instruction.Operation == "start"))
+                { TraceHolder(scope, $"跳过自动 {operation} UID={uid}，人工请求尚未完成"); continue; }
                 var activeHere = online.Contains(uid);
                 var activeElsewhere = elsewhere?.Contains(uid) == true;
                 if (operation == "start")
                 {
                     // 已连接但未报名的锄地成员只领报名指令，不经过宿主启动队列。
                     if (automatic && activeHere && run?.Instruction.Operation != "stop"
-                        && !(followPresence && settings.HolderUids != null && settings.AutoReady)) continue;
-                    if (automatic && run?.Status is "waitingIdle" or "stopping" or "closeQueued" or "closing") continue;
+                        && !(followPresence && settings.HolderUids != null && settings.AutoReady))
+                    { TraceHolder(scope, $"跳过自动启动 UID={uid}，已连接本房间"); continue; }
+                    if (automatic && run?.Status is "waitingIdle" or "stopping" or "closeQueued" or "closing")
+                    { TraceHolder(scope, $"跳过自动启动 UID={uid}，下线未结清，状态={run.Status}"); continue; }
                     var bypass = !automatic && single;
                     var key = (scope, PurchaseCaller, uid);
                     if (run is { Instruction.Operation: "start" } && !run.Suppressed)
@@ -172,16 +180,20 @@ public sealed partial class HostLaunchBroker
                         StartedAt = activeHere || activeElsewhere ? (automatic ? run?.StartedAt ?? now : now) : null,
                         Status = activeHere || activeElsewhere ? "started" : "queued", Lease = activeHere ? run?.Lease : null,
                         ConnectedLease = run?.ConnectedLease, FollowPresence = followPresence, Bypass = bypass };
+                    TraceHolder(scope, $"生成启动请求 UID={uid} 请求={instruction.Id} 自动={automatic} 状态={state.Runs[uid].Status}");
                     if (!activeHere && !activeElsewhere)
                         Enqueue(scope, PurchaseCaller, [ToTarget(binding)], !followPresence, Pacing(settings) with { Bypass = bypass });
                     changed = true;
                 }
                 else if (operation == "stop")
                 {
-                    if (activeElsewhere || run?.Status == "stale" && !activeHere) continue;
+                    if (activeElsewhere || run?.Status == "stale" && !activeHere)
+                    { TraceHolder(scope, $"跳过下线 UID={uid}，已切房或原请求失效"); continue; }
                     if (run is { Instruction.Operation: "stop" } && (Pending(run) && !(run.Instruction.Automatic && !automatic && run.Status is "waitingIdle" or "stopping")
-                        || !activeHere && run.Status is "stopped" or "closed")) continue;
-                    if (automatic && !activeHere && run?.Status is not ("queued" or "started" or "dispatching")) continue;
+                        || !activeHere && run.Status is "stopped" or "closed"))
+                    { TraceHolder(scope, $"跳过重复下线 UID={uid}，原请求状态={run.Status}"); continue; }
+                    if (automatic && !activeHere && run?.Status is not ("queued" or "started" or "dispatching"))
+                    { TraceHolder(scope, $"跳过自动下线 UID={uid}，未连接本房间"); continue; }
                     var queuedOnly = run?.Status == "queued" && !activeHere;
                     var alreadyOffline = !activeHere && run?.Status is not ("started" or "dispatching" or "unknown");
                     if (run != null) Supersede(scope, run);
@@ -202,6 +214,7 @@ public sealed partial class HostLaunchBroker
                     }
                     else if (!activeHere && custom && !automatic) stop.Status = "closeQueued";
                     state.Runs[uid] = stop;
+                    TraceHolder(scope, $"生成下线请求 UID={uid} 请求={stop.Instruction.Id} 方式={mode} 自动={automatic} 状态={stop.Status} {stop.Detail}");
                     changed = true;
                 }
             }
@@ -222,7 +235,7 @@ public sealed partial class HostLaunchBroker
         }
     }
 
-    internal bool Report(string scope, string uid, string? id, string? result)
+    internal bool Report(string scope, string uid, string? id, string? result, bool waitingForRoom = false)
     {
         lock (_gate)
         {
@@ -243,6 +256,7 @@ public sealed partial class HostLaunchBroker
             if (run.Status == next) return true;
             // 宿主关闭要等小号的实际控制连接退出，收到助手“已收尾”并不代表助手已退出。
             run.AwaitDeparture = next == "closeQueued" || next == "stopped" && instruction.Mode == "assistant";
+            TraceHolder(scope, $"{(waitingForRoom ? "等待房间批次或收尾动作" : "助手回执")} UID={uid} 请求={id} 结果={result} 状态={next}");
             run.Status = next;
             run.Changed = _clock.GetUtcNow();
             if (next == "online") run.StartedAt ??= run.Changed;

@@ -148,6 +148,7 @@ public sealed partial class LogBrowserViewModel
         _remoteContextVersion++;
         _pendingListRequestId = null;
         _listMemberUid = null;
+        _hostDownload?.Cancel();
         _download = null;
         RemoteFiles.Clear();
         SelectedRemoteFile = null;

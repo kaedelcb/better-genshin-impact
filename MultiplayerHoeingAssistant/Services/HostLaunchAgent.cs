@@ -11,7 +11,7 @@ namespace MultiplayerHoeingAssistant.Services;
 
 internal sealed record LocalHostReply(HostLaunchJob Job, HostLaunchReceipt Receipt);
 internal sealed record LocalHostPair(string Server, string Name, string DeviceId, string Token, string? RoomCode = null,
-    bool Paused = false, HostLaunchReceipt? Receipt = null, IReadOnlyList<LocalHostReply>? Recent = null)
+    bool Paused = false, HostLaunchReceipt? Receipt = null, IReadOnlyList<LocalHostReply>? Recent = null, bool ShareLogs = false)
 {
     public override string ToString() => $"{RoomCode ?? "待确认房间"} · {Name}";
 }
@@ -44,7 +44,14 @@ internal sealed partial class HostLaunchAgent : IDisposable
     public bool Paused
     {
         get => Settings.Paused;
-        set { lock (_gate) SavePause(_settings with { Paused = value }, value); }
+        set
+        {
+            lock (_gate)
+            {
+                SavePause(_settings with { Paused = value }, value);
+                foreach (var pair in _settings.Pairings) Record(pair, value ? "暂停全部接令" : "恢复全部接令");
+            }
+        }
     }
 
     public HostLaunchAgent(string? settingsPath = null) : this(settingsPath, new HttpClientHandler { AllowAutoRedirect = false }, null) { }
@@ -97,7 +104,12 @@ internal sealed partial class HostLaunchAgent : IDisposable
         {
             if (_started || _stop.IsCancellationRequested) return;
             _started = true;
-            foreach (var pair in _settings.Pairings) StartPolling(pair);
+            PruneLogs();
+            foreach (var pair in _settings.Pairings)
+            {
+                Record(pair, $"启动器运行，版本 {typeof(HostLaunchAgent).Assembly.GetName().Version}");
+                StartPolling(pair);
+            }
         }
     }
 
@@ -176,6 +188,7 @@ internal sealed partial class HostLaunchAgent : IDisposable
             if (_settings.Pairings.Any(p => p.DeviceId == pair.DeviceId))
                 throw new InvalidOperationException("该设备标识已配对，原配对未更改。");
             Save(_settings with { Server = pair.Server, Name = pair.Name, Pairings = [.. _settings.Pairings, pair] });
+            Record(pair, "已配对");
             if (_started && !_stop.IsCancellationRequested) StartPolling(pair);
         }
     }
@@ -192,7 +205,9 @@ internal sealed partial class HostLaunchAgent : IDisposable
         lock (_gate)
         {
             var pair = _settings.Pairings.First(p => p.DeviceId == deviceId);
-            if (pair.Paused != paused) SavePause(WithPair(_settings, pair with { Paused = paused }), paused);
+            if (pair.Paused == paused) return;
+            SavePause(WithPair(_settings, pair with { Paused = paused }), paused);
+            Record(pair, paused ? "暂停接令" : "恢复接令");
         }
     }
 
@@ -203,6 +218,7 @@ internal sealed partial class HostLaunchAgent : IDisposable
         {
             // 解除请求在途或回执丢失时，已领取的任务也不能执行。未确认解除的配对可以手动恢复。
             SetRoomPaused(deviceId, true);
+            if (_settings.Pairings.Any(p => p.DeviceId == deviceId && p.ShareLogs)) SetLogSharing(deviceId, false);
             pair = _settings.Pairings.First(p => p.DeviceId == deviceId);
         }
         using var request = DeviceRequest(pair, "unpair");
@@ -222,6 +238,7 @@ internal sealed partial class HostLaunchAgent : IDisposable
             foreach (var (id, run) in next.Runs.Where(entry => entry.Value.DeviceId == deviceId))
                 next = WithRun(next, id, run with { CloseAuthorized = false });
             _settings = next;
+            Record(pair, "解除配对");
             Save(next);
         }
     }
@@ -243,9 +260,9 @@ internal sealed partial class HostLaunchAgent : IDisposable
             try { if (await PollAsync(identity, ct).ConfigureAwait(false)) continue; }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            { StatusChanged?.Invoke(identity.DeviceId, "无法保存本机状态，请检查写入权限，正在重试。"); }
+            { Network(identity, "无法保存本机状态，请检查写入权限，正在重试。"); }
             catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException or FormatException)
-            { StatusChanged?.Invoke(identity.DeviceId, "连接中断，正在重连。"); }
+            { Network(identity, "连接中断，正在重连。"); }
             try { await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
         }
@@ -258,16 +275,18 @@ internal sealed partial class HostLaunchAgent : IDisposable
         lock (_gate)
         {
             if (Current(identity) is not { } pair) return false;
+            PruneLogs();
             actions = _settings.Actions;
             poll = new(actions.Select(a => Describe(a, pair)).ToArray(), pair.Receipt,
-                !_settings.Paused && !pair.Paused, CoolingGroups(), SupportsManagement: true);
+                !_settings.Paused && !pair.Paused, CoolingGroups(), SupportsManagement: true,
+                ShareLogs: pair.ShareLogs, LogFiles: pair.ShareLogs ? ListLogs(pair) : null);
         }
         using var request = DeviceRequest(identity, "poll");
         request.Content = JsonContent.Create(poll);
         using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
-            StatusChanged?.Invoke(identity.DeviceId, "未获授权，请在房间重新配对。");
+            Network(identity, "未获授权，请在房间重新配对。");
             return false;
         }
         response.EnsureSuccessStatusCode();
@@ -278,19 +297,24 @@ internal sealed partial class HostLaunchAgent : IDisposable
             if (Current(identity) is not { } pair || ct.IsCancellationRequested) return false;
             if (next.RoomCode is { } room && (!ValidKey(room) || pair.RoomCode is not null && room != pair.RoomCode))
             {
-                StatusChanged?.Invoke(pair.DeviceId, "服务器返回的房间与配对不符，已拒绝接令。");
+                Network(pair, "服务器返回的房间与配对不符，已拒绝接令。");
                 return false;
             }
             var updated = pair with { RoomCode = pair.RoomCode ?? next.RoomCode, Receipt = null };
+            if (poll.Receipt is { } sent && ValidKey(sent.RequestId)) Record(updated, $"回执已送达服务器 请求={sent.RequestId}");
             if (next.Job is not { } job)
             {
                 if (pair != updated) Save(WithPair(_settings, updated));
-                StatusChanged?.Invoke(pair.DeviceId, "在线");
+                Network(pair, "在线");
+                if (next.LogRequest is { } log && poll.ShareLogs == true) SendLog(updated, log);
                 return false;
             }
 
             // 各房间独立等待网络。拿到任务后，在同一个宿主锁内重验暂停、动作版本、归属和间隔。
             var action = actions.FirstOrDefault(a => a.Id == job.ActionId);
+            var requestId = ValidKey(job.RequestId) ? job.RequestId : "无效";
+            var operation = job.Operation == "close" ? "关闭" : job.Operation == "start" ? "启动" : "无效";
+            Record(updated, $"收到{operation}请求 UID={(ValidUid(job.Uid) ? job.Uid : "未指定")} 请求={requestId}");
             var cached = updated.Recent?.FirstOrDefault(r => r.Job.RequestId == job.RequestId);
             HostLaunchReceipt receipt;
             if (cached is not null)
@@ -304,13 +328,17 @@ internal sealed partial class HostLaunchAgent : IDisposable
                 && IsCooling(paced.Group))
                 receipt = new(job.RequestId, false, Retryable: true, Deferred: true);
             else receipt = Execute(updated, job, action);
+            var outcome = receipt.Deferred ? "暂停或冷却中，退回待重试" : receipt.Started
+                ? job.Operation == "close" ? "关闭动作已发出，退出待确认" : "启动动作已发出"
+                : receipt.Result == "stale" ? "请求已失效或未授权" : "执行失败";
+            Record(updated, $"{operation} 请求={requestId} {(cached == null ? outcome : "重复请求，复用原回执")}");
             // 暂停退回的关闭任务会以原请求号重新派发，只缓存已处理的回执。
             var recent = receipt.Deferred || cached is not null ? updated.Recent
                 : (updated.Recent ?? []).Prepend(new LocalHostReply(job, receipt)).Take(40).ToArray();
             // 先保留内存回执。落盘失败时下次轮询仍能补交，磁盘上的执行前记录负责重启防重。
             _settings = WithPair(_settings, updated with { Receipt = receipt, Recent = recent });
             Save(_settings);
-            StatusChanged?.Invoke(pair.DeviceId, "在线");
+            Network(pair, "在线");
             return true;
         }
     }
@@ -318,6 +346,7 @@ internal sealed partial class HostLaunchAgent : IDisposable
     public void Dispose()
     {
         _stop.Cancel();
+        lock (_gate) foreach (var pair in _settings.Pairings) Record(pair, "启动器退出");
         _http.Dispose();
     }
 }
