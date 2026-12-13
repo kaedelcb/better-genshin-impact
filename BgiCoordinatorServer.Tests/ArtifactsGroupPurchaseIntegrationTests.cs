@@ -354,6 +354,56 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.Equal(false, Assert.Single(finished.Instructions.Where(i => i.Kind == "CompletionAction")).RunCompletionAction);
     }
 
+    [Theory]
+    [InlineData(true, "A")]
+    [InlineData(false, "A")]
+    [InlineData(true, "B")]
+    public async Task ResetWaitingMainNeedsFreshOnlineReceiptAndRetainsOrdinaryRules(bool alreadyCancelled, string route)
+    {
+        var (h, code, clients) = await Room();
+        var a = Uids[0];
+        var b = Uids[1];
+        var holders = Uids.Skip(4).ToArray();
+        foreach (var holder in holders) await Sync(h, clients[holder], new(code, true, true, 1, Settings: new(holders.ToList())));
+        var first = await Sync(h, clients[a], new(code, true, true, 1, "A"));
+        var round = first.View!.CurrentRoundId;
+        Assert.NotNull(round);
+        Task<PurchaseSyncReply> Poll(int generation, bool ready = true, string bulk = "A") =>
+            Sync(h, clients[b], new(code, true, ready, generation, bulk));
+        Task<ControlRoomResult> Online(int generation) => Command<ControlRoomResult>(h, clients[b], "control.reportOnlineEvent",
+            new { roomCode = code, generation, isOnlineReady = true });
+        Task<CoordinatedBatchResetResult> Reset() => Command<CoordinatedBatchResetResult>(h, clients[a], GatewayProtocol.Names.ControlBatchReset,
+            new { resetId = "reset-waiting-b", targetUids = new[] { b } });
+        string State(PurchaseSyncReply reply) => reply.View!.Members.Single(m => m.Uid == b).State;
+        var old = Assert.Single((await Poll(37)).Instructions);
+        Assert.Equal("WaitingTask", old.Kind);
+        Assert.True((await Online(37)).Success);
+        if (alreadyCancelled) Assert.Equal("Cancelled", State(await Poll(37, false)));
+        Assert.False((await Reset()).Found); // 没有锄地批次也能重置团购主号。
+        var idle = await Poll(37, false);
+        Assert.Equal("idle", State(idle));
+        Assert.Empty(idle.Instructions);
+        Assert.Equal(round, idle.View!.CurrentRoundId);
+        Assert.Equal("idle", State(await Poll(37)));
+        Assert.Equal("idle", State(await Poll(38, bulk: route))); // 预同步不能代替正式上线。
+        Assert.True((await Online(38)).Success);
+        Assert.Equal("idle", State(await Poll(37, false))); // 迟到的旧撤回不能清掉新事件。
+        var resumed = await Poll(38, bulk: route);
+        Assert.Equal(route == "B" ? "SkippedWholesaleB" : "Waiting", State(resumed));
+        var action = Assert.Single(resumed.Instructions);
+        Assert.Equal(route == "B" ? "CompletionAction" : "WaitingTask", action.Kind);
+        Assert.Null(action.RunCompletionAction);
+        Assert.NotEqual(old.Id, action.Id);
+        await Reset(); // 重发同一 resetId 不得撤销新的工作。
+        await Poll(37, bulk: "B");
+        await Poll(37, false);
+        var duplicate = await Poll(38, bulk: route);
+        Assert.Equal(State(resumed), State(duplicate));
+        Assert.Equal(action.Id, Assert.Single(duplicate.Instructions).Id);
+        Assert.Equal(round, duplicate.View!.CurrentRoundId);
+        Assert.Equal(a, duplicate.View.CurrentHostUid);
+    }
+
     [Fact]
     public async Task ManualStopWithdrawsPendingNotificationWithoutDiscardingOtherRequests()
     {

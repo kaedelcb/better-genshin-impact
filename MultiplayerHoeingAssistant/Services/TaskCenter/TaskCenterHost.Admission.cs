@@ -798,7 +798,9 @@ public sealed partial class TaskCenterHost
         ExternalStartAdmissionRequest request, CancellationToken sendToken, bool purchaseWaiting = false)
     {
         using var configurationOperation = TryBeginConfigurationOperation();
-        if (configurationOperation is null) return AdmissionResult.Of(AdmissionResultKind.Error, "config_transfer_in_progress", "配置迁移尚未结束，未发送", "");
+        // 团购在仲裁登记前已知没有发送，保留原派工；其它入口保持原来的错误映射。
+        var unavailable = purchaseWaiting ? AdmissionResultKind.RetryableRejected : AdmissionResultKind.Error;
+        if (configurationOperation is null) return AdmissionResult.Of(unavailable, "config_transfer_in_progress", "配置迁移尚未结束，未发送", "");
         request.HostLifetimeToken = _shutdownCts.Token;
         // §7.1-1：F11 判定先于租约获取。
         if (CurrentArbitrationFacts().F11Active)
@@ -815,7 +817,7 @@ public sealed partial class TaskCenterHost
             return AdmissionResult.Of(AdmissionResultKind.TerminalRejected, "start_cancelled",
                 "编排原进程或联机准入已变化，未发送", "");
         if (string.IsNullOrEmpty(externalEpoch))
-            return AdmissionResult.Of(AdmissionResultKind.Error, "bgi_epoch_unknown",
+            return AdmissionResult.Of(unavailable, "bgi_epoch_unknown",
                 "BGI 进程纪元未知（严格合同要求固定 bgiEpoch；未发送、未签发许可）。", "");
         sendToken.ThrowIfCancellationRequested();
 
@@ -828,8 +830,8 @@ public sealed partial class TaskCenterHost
         }
         catch (Exception ex)
         {
-            return AdmissionResult.Of(AdmissionResultKind.Error, "facade_init_failed",
-                "仲裁面初始化失败（未发送）：" + ex.GetType().Name, "");
+            return AdmissionResult.Of(unavailable, "facade_init_failed",
+                "仲裁面初始化失败（未发送）：" + (purchaseWaiting ? ex.Message : ex.GetType().Name), "");
         }
 
         if (request.RoomOrchestrationEpoch is not null)
@@ -843,15 +845,31 @@ public sealed partial class TaskCenterHost
                 return AdmissionResult.Of(AdmissionResultKind.NeedReconcile, "result_unknown", "编排意图已申请，只核对原任务，不重发", "");
         }
 
-        // 等待派工不申请抢占。先核对再登记，避免持续占用时每轮同步都留下新的交接请求。
-        Func<ArbitrationFacts>? waitingFacts = purchaseWaiting ? () => ReadArbitrationFacts(externalEpoch) : null;
-        if (waitingFacts != null)
+        // 团购等待、直接收尾都不抢占。先核对再登记，避免持续占用时每轮都留下待交接请求。
+        Func<ArbitrationFacts>? waitingFacts = null;
+        if (purchaseWaiting)
         {
+            BgiJobListSnapshot? jobs = null;
+            waitingFacts = () => ReadArbitrationFacts(externalEpoch, jobs);
             var facts = waitingFacts();
+            if ((facts.ExecutionOccupied || facts.ExecutionFactsUnknown) && _clientAccessor() is { } client)
+            {
+                try
+                {
+                    await client.RefreshStatusSnapshotAsync("purchase-action", sendToken).ConfigureAwait(false);
+                    jobs = await client.QueryJobListAsync(sendToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!sendToken.IsCancellationRequested)
+                {
+                    return AdmissionResult.Of(AdmissionResultKind.RetryableRejected, "state_unavailable",
+                        "团购任务执行状态暂不可核对，未发送：" + ex.Message, "");
+                }
+                facts = waitingFacts();
+            }
             if (facts.ExecutionFactsUnknown)
-                return AdmissionResult.Of(AdmissionResultKind.RetryableRejected, "state_unavailable", "等待任务执行状态暂不可核对，未发送。", "");
+                return AdmissionResult.Of(AdmissionResultKind.RetryableRejected, "state_unavailable", "团购任务执行状态暂不可核对，未发送。", "");
             if (facts.ExecutionOccupied)
-                return AdmissionResult.Of(AdmissionResultKind.RetryableRejected, "execution_occupied", "等待任务暂不抢占，空闲后再核对。", "");
+                return AdmissionResult.Of(AdmissionResultKind.RetryableRejected, "execution_occupied", "团购任务暂不抢占，空闲后再核对。", "");
         }
 
         // §2.1：非空身份＝**续用既有操作**（同次用户操作的内部重试复用同一身份）；
@@ -1030,7 +1048,7 @@ public sealed partial class TaskCenterHost
     /// <summary>仲裁事实快照（接缝优先；生产=BGI 控制面快照——缺失即未知，不解释为空闲）。</summary>
     private ArbitrationFacts CurrentArbitrationFacts() => ReadArbitrationFacts(null);
 
-    private ArbitrationFacts ReadArbitrationFacts(string? purchaseWaitingEpoch)
+    private ArbitrationFacts ReadArbitrationFacts(string? purchaseWaitingEpoch, BgiJobListSnapshot? purchaseJobs = null)
     {
         if (purchaseWaitingEpoch != null && (purchaseWaitingEpoch != CurrentBgiEpoch()
             || !ExecutionResetEvidence.TryEpoch(purchaseWaitingEpoch, out _, out _)))
@@ -1041,7 +1059,7 @@ public sealed partial class TaskCenterHost
         // **如实限定**：本方法**未**读取运行台账，「∪ 运行台账」尚未由本处实现；占用被压成布尔值，不足以区分
         // §6.2 的原生/托管占用与重试资格。副作用：旧未终结记录/损坏文件/锁争用会对**所有生产准入**新增拒绝
         // （合同要求的保守方向，但属可用性影响，且读取原因当前未保留）。
-        var (ledgerOccupied, ledgerUnknown) = ReadExternalStartLedgerOccupancy(purchaseWaitingEpoch);
+        var (ledgerOccupied, ledgerUnknown) = ReadExternalStartLedgerOccupancy(purchaseWaitingEpoch, purchaseJobs);
         if (_admissionSeams is { } s)
         {
             var occupied = s.OccupiedProvider?.Invoke() ?? s.Occupied ?? false;
@@ -1171,14 +1189,23 @@ public sealed partial class TaskCenterHost
         }
     }
 
+    internal static bool PurchaseJobHasExited(ExternalStartLedgerEntry entry, BgiJobListSnapshot? jobs)
+        => jobs is not null && WorkflowStopAuthority.Epoch(jobs.Epoch) == entry.TargetBgiEpoch
+            && Guid.TryParse(entry.JobId, out var id) && id != Guid.Empty
+            && jobs.Jobs.Any(job => Guid.TryParse(job.JobId, out var actual) && actual == id
+                && job.IdempotencyKey?.StartsWith("purchase-action/", StringComparison.Ordinal) == true
+                && BgiJobTerminalPolling.IsTerminal(job.State) && job.ExecutionExitConfirmed
+                && job.ExecutionExitDisposition is "execution_exited" or "never_started");
+
     /// <summary>外部启动台账占用判定（§4.2a）：已受理未终结（AcceptedPendingExecution/Running）＝占用；读取失败＝事实未知。</summary>
-    private (bool Occupied, bool Unknown) ReadExternalStartLedgerOccupancy(string? purchaseWaitingEpoch = null)
+    private (bool Occupied, bool Unknown) ReadExternalStartLedgerOccupancy(string? purchaseWaitingEpoch = null, BgiJobListSnapshot? purchaseJobs = null)
     {
-        // 旧结果仍待观察，不补终态、不删台账。只有团购等待任务可以排除已确认退出的其他 BGI 进程。
+        // 仅团购空闲准入核对原进程或同进程团购作业的实际退出，不改变台账中的历史结果。
         bool BlocksTarget(ExternalStartLedgerEntry entry)
         {
-            if (purchaseWaitingEpoch == null || entry.TargetBgiEpoch == purchaseWaitingEpoch
-                || !ExecutionResetEvidence.TryEpoch(entry.TargetBgiEpoch, out var pid, out var ticks)) return true;
+            if (purchaseWaitingEpoch == null) return true;
+            if (entry.TargetBgiEpoch == purchaseWaitingEpoch) return !PurchaseJobHasExited(entry, purchaseJobs);
+            if (!ExecutionResetEvidence.TryEpoch(entry.TargetBgiEpoch, out var pid, out var ticks)) return true;
             return (_onlineHandoffProcessAlive is null
                 ? ProbeOriginalBgiProcess(pid, ticks) : _onlineHandoffProcessAlive(pid, ticks)) != false;
         }

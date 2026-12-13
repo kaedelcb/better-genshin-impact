@@ -850,6 +850,50 @@ public class TaskCenterExternalStartAdmissionTests
     }
 
     [Fact]
+    public async Task PurchaseAdmission_FailedLeaseInitializationIsUnsentAndCanRecover()
+    {
+        var root = NewRoot();
+        var host = NewHost(root, new() { Epoch = "9:900" });
+        try
+        {
+            var path = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "arbitration")).FullName, "arbitration-lease.json");
+            File.WriteAllText(path, "{invalid");
+            var sends = 0;
+            var request = Request(_ => { sends++; return Task.FromResult(ExternalStartExecution.AcceptedWith("job")); }, ns: "system");
+            var blocked = await host.AdmitPurchaseWaitingStartAsync(request, default);
+            Assert.Equal(ExternalStartAdmissionStatus.Rejected, blocked.Status);
+            Assert.Equal("facade_init_failed", blocked.Code);
+            Assert.Equal(0, sends);
+            Assert.Equal("{invalid", File.ReadAllText(path));
+            File.Delete(path); // 仅恢复本用例创建的隔离损坏样本。
+            Assert.Equal(ExternalStartAdmissionStatus.Accepted, (await host.AdmitPurchaseWaitingStartAsync(request, default)).Status);
+            Assert.Equal(1, sends);
+        }
+        finally { await host.ShutdownAsync(); TryDelete(root); }
+    }
+
+    [Theory]
+    [InlineData(9, "purchase-action/wait", "failed", true, true)]
+    [InlineData(9, "purchase-action/wait", "succeeded", false, false)]
+    [InlineData(9, "purchase-action/wait", "running", true, false)]
+    [InlineData(9, "manual", "failed", true, false)]
+    [InlineData(8, "purchase-action/wait", "failed", true, false)]
+    public void PurchaseAdmission_OnlyExcludesExactExitedPurchaseJob(int pid, string key, string state, bool exited, bool expected)
+    {
+        var id = Guid.NewGuid();
+        var entry = new ExternalStartLedgerEntry { TargetBgiEpoch = "9:900", JobId = id.ToString("N") };
+        var jobs = new BgiJobListSnapshot
+        {
+            Epoch = new() { ProcessId = pid, StartTicksUtc = 900 },
+            Jobs = [new() { IdempotencyKey = key, JobId = id.ToString(), State = state,
+                ExecutionExitConfirmed = exited, ExecutionExitDisposition = "execution_exited" }]
+        };
+        Assert.Equal(expected, TaskCenterHost.PurchaseJobHasExited(entry, jobs));
+        entry.JobId = Guid.NewGuid().ToString("N");
+        Assert.False(TaskCenterHost.PurchaseJobHasExited(entry, jobs));
+    }
+
+    [Fact]
     public async Task PurchaseWaiting_RecoveredObservationOnlyStopsBlockingAfterConfirmedProcessExit()
     {
         var root = NewRoot();

@@ -308,7 +308,7 @@ public sealed class RoomSwitchCompletionProtocolTests
         public object CaptureBaseline() => typeof(MainViewModel).GetMethod("CaptureOnlineHoeingEdit", Flags)!.Invoke(_vm, null)!;
         public void Save(object baseline, List<string>? names, List<string>? types, TaskConflictPolicySettings? completion)
             => typeof(MainViewModel).GetMethod("SaveOnlineHoeingRoomFields", Flags)!.Invoke(_vm,
-                [names, types, completion, baseline, false, null]);
+                [names, types, completion, baseline, false, null, Type.Missing, Type.Missing, Type.Missing]);
         public Task PushAsync(Dictionary<string, object> parameters) => (Task)typeof(MainViewModel)
             .GetMethod("HandleTaskPolicyPushAsync", Flags)!.Invoke(_vm, [new RemoteCommand { Params = parameters }])!;
         public AssistConfig ReadSaved() => JsonSerializer.Deserialize<AssistConfig>(Manager.ReadRawJson())!;

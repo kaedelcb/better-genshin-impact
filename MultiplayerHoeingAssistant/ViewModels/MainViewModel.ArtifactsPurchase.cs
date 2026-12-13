@@ -292,6 +292,49 @@ public partial class MainViewModel
         finally { _purchaseGate.Release(); }
     }
 
+    private bool IsConfirmedPurchaseOnline(RoomOrchestrationExecutionRecord record)
+        => record is { Target.DirectOnline: true, OnlineConfirmed: true, OnlineRevoked: false, SwitchState: "switched" }
+            && _purchaseState is { IsPurchaseRoom: true, Revoked: false, OnlineGeneration: > 0 } state
+            && state.OnlineGeneration == record.OnlineGeneration && state.Identity == PurchaseIdentity()
+            && _intentLifecycle.ArmedOnlineGeneration == record.OnlineGeneration
+            && GetRoomOrchestrationOnlineOrigin(record.OnlineGeneration)?.IntentId == record.IntentId
+            && IsRoomOrchestrationTarget(record, _config, RoomCode);
+
+    internal static bool? MatchPurchaseRegistration(string? batchId, PurchaseSyncReply? reply, bool hasCompletion)
+    {
+        if (reply == null || !reply.IsPurchaseRoom && !reply.RoomPurposeConfirmed) return null;
+        if (!reply.IsPurchaseRoom) return false;
+        if (reply.View == null) return null;
+        // 人工补跑可能已经建了新批，服务器仍会保留上一批尚未消费的个人完成指令。
+        return reply.View.BatchId == batchId || hasCompletion || reply.Instructions.Any(i => i.Kind == "CompletionAction"
+            && i.RoundId.Split(':')[0] == batchId);
+    }
+
+    private async Task<bool> ReconnectPurchaseOnlineAsync(SignalRClient client, int generation, CancellationToken ct)
+    {
+        if (GetRoomOrchestrationOnlineOrigin(generation) is not { } origin
+            || ReadRoomOrchestrationExecution(origin.IntentId) is not { Target.DirectOnline: true, OnlineConfirmed: true } record
+            || record.TargetIdentity == client.DesktopControlContext) return true;
+        if (!IsConfirmedPurchaseOnline(record) || origin.ControlContext != CurrentControlContext()
+            || client.DesktopControlUid != record.Source.PlayerUid || GetAssistantRoomIdentity() is not { } target) return false;
+
+        // 代次 0 只取当前房间事实，不报名、不撤回。旧批的普通上线不能拿来创建新批。
+        var batch = _purchaseView?.BatchId;
+        var reply = await client.SyncArtifactsPurchaseAsync(new(RoomCode, false, false, 0), ct);
+        if (!PurchaseClientCurrent(client) || target != GetAssistantRoomIdentity() || !IsConfirmedPurchaseOnline(record)) return false;
+        var matches = MatchPurchaseRegistration(batch, reply, _purchaseState?.Completion != null);
+        if (matches == null) return false;
+        if (!matches.Value)
+        {
+            RevokeRoomOrchestrationOnline("原团购房间或批次已变化", onlyId: record.IntentId);
+            return false;
+        }
+        if (await VerifyRoomOrchestrationOnlineFenceAsync(record, ct) == null
+            || !PurchaseClientCurrent(client) || target != GetAssistantRoomIdentity() || !IsConfirmedPurchaseOnline(record)) return false;
+        UpdateRoomOrchestrationExecution(record.IntentId, old => old.OnlineRevoked ? old : old with { TargetIdentity = target });
+        return _intentLifecycle.ArmedOnlineGeneration == generation;
+    }
+
     private async Task PollArtifactsPurchaseRoomAsync(SignalRClient client, IReadOnlyDictionary<string, List<object>>? tasks = null)
     {
         // 监控端只同步房间用途、共享配置和展示状态；不能进入本机报名或任务执行分支。
@@ -316,6 +359,7 @@ public partial class MainViewModel
             var ready = _intentLifecycle.ArmedOnlineGeneration;
             if (state is { OnlineGeneration: > 0, Revoked: true }) state.OnlineGeneration = 0;
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            if (ready is { } generationToCheck && !await ReconnectPurchaseOnlineAsync(client, generationToCheck, budget.Token)) return;
             var reply = await ExchangePurchaseAsync(client, state, ready.HasValue && state?.Revoked != true,
                 ready ?? state?.LastGeneration ?? 0, null, deliverRoundReports: true, budget.Token);
             if (reply == null || !PurchaseClientCurrent(client)) return;
@@ -889,10 +933,12 @@ public partial class MainViewModel
         if (state.WaitingLaunch is { } launch)
         {
             if (!launch.IsCompleted) return;
+            var result = await ResolvePurchaseLaunchAsync(launch, instruction.Id, state.Lifetime.Token);
+            if (result == PurchaseLaunchResult.Unconfirmed || state.Revoked || state.Waiting != instruction) return;
             state.WaitingLaunch = null;
             state.WaitingCancellation?.Dispose();
             state.WaitingCancellation = null;
-            if (launch.IsCompletedSuccessfully && !launch.Result) return; // 未确认受理，下一轮先按原指令键核对
+            if (result == PurchaseLaunchResult.Retry) return;
             state.Waiting = null;
             state.MarkHandled(instruction.Id);
             SavePurchaseState(state);
@@ -911,18 +957,37 @@ public partial class MainViewModel
         { ObservePurchaseError("本机任务仍在执行，保留团购等待指令，空闲后再核对"); return; }
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(state.Lifetime.Token);
         state.WaitingCancellation = lifetime;
-        state.WaitingLaunch = StartPurchaseSpecifiedAsync(policy, instruction.Id, lifetime.Token, purchaseWaiting: true);
+        state.WaitingLaunch = StartPurchaseSpecifiedAsync(policy, instruction.Id, lifetime.Token);
         ObserveOnlineTask(state.WaitingLaunch, "启动团购等待任务");
     }
 
-    private async Task<bool> StartPurchaseSpecifiedAsync(TaskConflictPolicySettings policy, string instructionId, CancellationToken ct,
-        bool purchaseWaiting = false)
+    private async Task<PurchaseLaunchResult> ResolvePurchaseLaunchAsync(Task<PurchaseLaunchResult> launch,
+        string instructionId, CancellationToken ct)
+    {
+        if (launch.IsCompletedSuccessfully && launch.Result != PurchaseLaunchResult.Unconfirmed) return launch.Result;
+        // 已发送但回执丢失或启动异常，只查原请求。普通队列在任务结束后可能已不按键保留句柄。
+        if (GetBoundTaskCenterClient() is not { } ext) return PurchaseLaunchResult.Unconfirmed;
+        var key = "purchase-action/" + instructionId;
+        var original = await ext.QueryTaskQueueStatusByKeyAsync(key, ct);
+        if (original is { Status: not (null or "not_found"), TaskHandle.Length: > 0 }) return PurchaseLaunchResult.Accepted;
+        var snapshot = await ext.QueryJobListAsync(ct);
+        return snapshot?.Jobs.Any(job => job.IdempotencyKey == key && !string.IsNullOrEmpty(job.JobId)) == true
+            ? PurchaseLaunchResult.Accepted : PurchaseLaunchResult.Unconfirmed;
+    }
+
+    private async Task<PurchaseLaunchResult> StartPurchaseSpecifiedAsync(TaskConflictPolicySettings policy, string instructionId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (await EnsureTaskCenterExecutionReadyAsync(ct) is { } unavailable)
-        { ObservePurchaseError("指定任务执行环境未就绪：" + unavailable); return false; }
+        TaskCenterHost host;
+        try
+        {
+            if (await EnsureTaskCenterExecutionReadyAsync(ct) is { } unavailable)
+            { ObservePurchaseError("指定任务执行环境未就绪：" + unavailable); return PurchaseLaunchResult.Retry; }
+            host = TaskCenterHost;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        { ObservePurchaseError("指定任务准备失败，未发送：" + ex.Message); return PurchaseLaunchResult.Retry; }
         ct.ThrowIfCancellationRequested();
-        var host = TaskCenterHost;
         if (policy.SpecifiedTaskType == "workflow")
         {
             var result = await host.StartWorkflowAsync(policy.SpecifiedWorkflowId,
@@ -930,42 +995,43 @@ public partial class MainViewModel
                 string.IsNullOrWhiteSpace(policy.SpecifiedConfigRevision) ? null : policy.SpecifiedConfigRevision,
                 purchaseIntentId: instructionId, purchaseCancellation: ct);
             if (!result.Ok) ObservePurchaseError("计划表未受理：" + result.Message);
-            return true; // 原 TaskCenter 负责该次运行受理与终态
+            return result.Ok ? PurchaseLaunchResult.Accepted : PurchaseLaunchResult.Failed;
         }
-        if (_commandExecutor is not { } executor) return false;
+        if (_commandExecutor is not { } executor || GetBoundTaskCenterClient() is not { } ext) return PurchaseLaunchResult.Retry;
         var key = "purchase-action/" + instructionId;
-        if (GetBoundTaskCenterClient() is { } ext)
+        try
         {
-            try
-            {
-                var original = await ext.QueryTaskQueueStatusByKeyAsync(key, ct);
-                if (original is { Status: not (null or "not_found"), TaskHandle: { Length: > 0 } }) return true;
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            { ObservePurchaseError("指定任务原请求暂不可核对：" + ex.Message); return false; }
+            var original = await ext.QueryTaskQueueStatusByKeyAsync(key, ct);
+            if (original?.Status != "not_found") return original is { Status: not null, TaskHandle.Length: > 0 }
+                ? PurchaseLaunchResult.Accepted : PurchaseLaunchResult.Retry;
         }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        { ObservePurchaseError("指定任务原请求暂不可核对：" + ex.Message); return PurchaseLaunchResult.Retry; }
         var accepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var execution = executor.StartSpecifiedTaskViaAdmissionAsync(policy,
-            purchaseWaiting ? host.AdmitPurchaseWaitingStartAsync : host.AdmitExternalStartAsync,
+        // 直接收尾与等待任务都在空闲时申请，不能留下需人工确认的抢占请求。
+        var execution = executor.StartSpecifiedTaskViaAdmissionAsync(policy, host.AdmitPurchaseWaitingStartAsync,
             cancellationToken: ct, executionAccepted: (_, _) => { accepted.TrySetResult(true); return Task.CompletedTask; },
             purchaseActionKey: key);
         if (await Task.WhenAny(accepted.Task, execution) == accepted.Task)
         {
             // 已实际受理即完成本机后动作/等待派工确认；后继任务仍由原 TaskCenter 观察，不占用团购循环。
             ObserveOnlineTask(execution, "团购指定任务终态观察");
-            return true;
+            return PurchaseLaunchResult.Accepted;
         }
         var resultTask = await execution;
         if (resultTask.Status != "success") ObservePurchaseError("指定任务未确认受理：" + resultTask.Message);
-        return ShouldFinishPurchaseInstruction(resultTask, purchaseWaiting);
+        return ClassifyPurchaseLaunch(resultTask);
     }
 
-    internal static bool ShouldFinishPurchaseInstruction(CommandResult resultTask, bool purchaseWaiting)
+    internal static PurchaseLaunchResult ClassifyPurchaseLaunch(CommandResult result) => result switch
     {
-        if (purchaseWaiting && resultTask.ErrorCode == "execution_occupied") return false;
-        return resultTask.Status == "success" || resultTask.ErrorCode is not (null or "result_unknown" or "task_queue_unavailable"
-            or "state_unavailable" or "numbered_channel_required" or "task_busy" or "queue_full" or "queue_unavailable");
-    }
+        { Status: "success" } => PurchaseLaunchResult.Accepted,
+        { ErrorCode: "execution_occupied" or "facade_init_failed" or "config_transfer_in_progress" or "bgi_epoch_unknown"
+            or "task_queue_unavailable" or "state_unavailable" or "numbered_channel_required" or "task_busy"
+            or "queue_full" or "queue_unavailable" } => PurchaseLaunchResult.Retry,
+        { ErrorCode: null or "result_unknown" } => PurchaseLaunchResult.Unconfirmed,
+        _ => PurchaseLaunchResult.Failed
+    };
 
     private async Task<bool> ReleasePurchaseTakeoverAsync(ArtifactsPurchaseLocalState state, bool resume)
     {
@@ -1052,7 +1118,8 @@ public partial class MainViewModel
             state.SendGateClosed = state.GateAttached = false;
         }
         state.TakeoverReady = state.TakeoverPrepared = false;
-        state.StopVersion = null;
+        // 释放接管后，仍待启动的收尾沿用本轮停止版本，期间发生人工停止就撤销原动作。
+        if (state.Completion == null) state.StopVersion = null;
         SavePurchaseState(state);
         return true;
     }
@@ -1081,18 +1148,21 @@ public partial class MainViewModel
             stopVersion ??= await ext.ReadStateContinuationStopVersionAsync(epoch);
             if (stopVersion == null) return;
         }
+        var launchFailed = false;
         if (policy.Policy == TaskConflictPolicy.RunSpecified && policy.RoomSwitch == null)
         {
-            if (state.CompletionLaunch == null)
+            if (state.CompletionLaunch is not { } launch)
             {
                 state.CompletionLaunch = StartPurchaseSpecifiedAsync(policy, instruction.Id, state.Lifetime.Token);
                 ObserveOnlineTask(state.CompletionLaunch, "团购完成后指定任务");
                 return;
             }
-            if (!state.CompletionLaunch.IsCompleted) return;
-            var processed = !state.CompletionLaunch.IsCompletedSuccessfully || state.CompletionLaunch.Result;
+            if (!launch.IsCompleted) return;
+            var result = await ResolvePurchaseLaunchAsync(launch, instruction.Id, state.Lifetime.Token);
+            if (result == PurchaseLaunchResult.Unconfirmed || state.Revoked || state.Completion != instruction) return;
             state.CompletionLaunch = null;
-            if (!processed) return;
+            if (result == PurchaseLaunchResult.Retry) return;
+            launchFailed = result == PurchaseLaunchResult.Failed;
         }
         var generation = state.LastGeneration;
         RoomOrchestrationIntent? switchIntent = null;
@@ -1111,8 +1181,10 @@ public partial class MainViewModel
         state.Completion = null;
         state.Policy = null;
         state.Epoch = null;
+        state.StopVersion = null;
         SavePurchaseState(state);
-        AddLog("[狗粮团购] 个人房间任务已结清，完成后动作已按原入口处理：" + policy.PolicyDisplayName);
+        AddLog(launchFailed ? $"[狗粮团购] 个人轮次已结束，完成后指定任务「{policy.SpecifiedTaskName}」未受理"
+            : "[狗粮团购] 个人房间任务已结清，完成后动作已按原入口处理：" + policy.PolicyDisplayName);
         if (switchIntent != null)
         {
             // 切房之前尽力确认原房间个人回执；失败不阻断人工可执行的后动作。
@@ -1147,7 +1219,9 @@ public partial class MainViewModel
         if (state.Waiting is { } waiting) state.MarkHandled(waiting.Id);
         if (state.Completion is { } completion) state.MarkHandled(completion.Id);
         state.Waiting = null;
+        state.WaitingLaunch = null;
         state.Completion = null;
+        state.CompletionLaunch = null;
         _intentLifecycle.RevokeArmedIntent(state.LastGeneration, "团购上线意图已撤回");
         SavePurchaseState(state);
     }
@@ -1220,6 +1294,12 @@ public partial class MainViewModel
             if (reset.Version == _purchaseOnlineCancellationVersion && reset.State is { } state
                 && ReferenceEquals(_purchaseState, state) && state.Identity == PurchaseIdentity())
             {
+                if (CurrentPurchaseMainUids().Contains(_config!.PlayerUid, StringComparer.Ordinal))
+                {
+                    // 主号保持待命，只有下一次真实上线才报名。占位小号仍按原逻辑自动恢复。
+                    _intentLifecycle.NotePurchaseMainReset(state.LastGeneration);
+                    return;
+                }
                 _purchaseHolderResetRoundId = state.Round?.Context.RoundId ?? _purchaseView?.CurrentRoundId;
                 _purchaseHolderOnlineAfterReset = state;
             }

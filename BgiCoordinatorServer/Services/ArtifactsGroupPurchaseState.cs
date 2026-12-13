@@ -122,6 +122,34 @@ public sealed class ArtifactsGroupPurchaseState
         Holders = _round!.Holders.Select(h => h.Uid == position.Uid ? position : h).ToArray()
     };
 
+    internal bool AwaitingRegistrationAfterReset(string uid) => _mains.GetValueOrDefault(uid) is
+        { Participating: false, Reason: "manual_reset" };
+
+    internal bool RejoinedAfterReset(string uid) => _mains.GetValueOrDefault(uid) is { Participating: true, Manual: false }
+        && _previousMains.Any(m => m.Uid == uid && m.RoundNumber == 0 && m.Outcome == Outcome.Cancelled);
+
+    // 重置只退出未开轮的报名。先移除本次所有目标，再结算，避免批量重置中途派工。
+    internal IReadOnlyList<ArtifactsGroupPurchaseAction> ResetWaitingMains(IEnumerable<string> targets)
+    {
+        var actions = new List<ArtifactsGroupPurchaseAction>();
+        if (!Started) return actions;
+        foreach (var uid in targets)
+        {
+            if (!_mains.TryGetValue(uid, out var main) || !main.Participating || main.RoundNumber != 0) continue;
+            if (main.Phase == MainPhase.Waiting && (main.Registered || main.Manual))
+            {
+                if (_selectedMainUid == uid) _preparationWaitStarted = null;
+                SettleMain(uid, Outcome.Cancelled, "manual_stop", false, actions);
+                main = _mains[uid];
+            }
+            if (main is not { Phase: MainPhase.Settled, Outcome: Outcome.Cancelled, Reason: "manual_stop" }) continue;
+            _previousMains.Add(main);
+            PutMain(new(uid) { Participating = false, Available = main.Available, Reason = "manual_reset" });
+        }
+        FinishBatch(actions);
+        return actions;
+    }
+
     /// <summary>
     /// 正式上线意图；小号报名不建批次，主号（包括 B）首次报名才建批。
     /// available 为当前可联系的执行端，不要求本地执行槽空闲（接管使用现有机制）。
@@ -136,7 +164,13 @@ public sealed class ArtifactsGroupPurchaseState
         if (IsTerminal || _closingReason.Length > 0) return actions;
         if (_mains.TryGetValue(uid, out var main))
         {
-            if (!main.Participating) return actions;
+            if (!main.Participating)
+            {
+                if (!explicitUserRequest || !AwaitingRegistrationAfterReset(uid)) return actions;
+                // 重新上线按普通报名追加，保留其他成员和手工优先队列的顺序，沿用批发 B 判定。
+                main = new(uid);
+                _queue.Add(uid);
+            }
             if (main.Phase != MainPhase.Waiting)
             {
                 Advance(now, actions);
@@ -196,7 +230,7 @@ public sealed class ArtifactsGroupPurchaseState
         foreach (var uid in targets)
         {
             var main = _mains[uid];
-            if (main.Phase == MainPhase.Settled)
+            if (main.Phase == MainPhase.Settled || AwaitingRegistrationAfterReset(uid))
             {
                 if (main.Participating) _previousMains.Add(main);
                 main = new(uid) { Available = main.Available };

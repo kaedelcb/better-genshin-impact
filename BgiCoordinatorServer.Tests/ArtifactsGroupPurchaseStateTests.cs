@@ -418,6 +418,47 @@ public class ArtifactsGroupPurchaseStateTests
     }
 
     [Fact]
+    public void ResetCancelledMainRejoinsAtNormalTailOnceWithoutReplayingPreviousWork()
+    {
+        var s = Ready();
+        var first = One(s.Register("a", Wholesale.A, At(0)), ActionKind.StartRound);
+        s.Register("b", Wholesale.A, At(1));
+        s.Register("c", Wholesale.B, At(1));
+        s.RequestManual(["d"], false, true, At(2));
+        s.Register("d", Wholesale.B, At(2));
+        s.StopMember("b", At(3));
+        var cancelled = Main(s, "b");
+        Assert.Empty(s.Register("b", Wholesale.A, At(4), explicitUserRequest: true));
+        Assert.Equal(cancelled, Main(s, "b")); // 单独停止不会被上线心跳复活。
+        var original = s.Snapshot();
+        Assert.Empty(s.ResetWaitingMains(["b", "a", "c", "x"]));
+        Assert.Empty(s.ResetWaitingMains(["b"]));
+        Assert.Equal(cancelled, Assert.Single(s.Snapshot().PreviousMains));
+        Assert.False(Main(s, "b").Participating);
+        Assert.Equal(original.PendingQueue, s.Snapshot().PendingQueue);
+        Assert.Equal(original.Holders, s.Snapshot().Holders);
+        foreach (var other in original.Mains.Where(m => m.Uid != "b")) Assert.Equal(other, Main(s, other.Uid));
+
+        s = ArtifactsGroupPurchaseState.Restore(s.Snapshot());
+        s.SetAvailability(MainUids.Concat(HolderUids), At(5));
+        Assert.Empty(s.Register("b", Wholesale.A, At(6)));
+        Assert.False(Main(s, "b").Registered);
+        One(s.Register("b", Wholesale.A, At(7), explicitUserRequest: true), ActionKind.StartWaitingTask);
+        Assert.Empty(s.Register("b", Wholesale.A, At(8), explicitUserRequest: true));
+        Assert.Equal(new[] { "d", "b" }, s.Snapshot().PendingQueue);
+        Assert.Equal(first.RoundId, Round(s));
+        Gather(s, first.RoundId, "a", 9);
+        var next = One(ReleaseAll(s, first.RoundId, "a", 10), ActionKind.StartRound);
+        Assert.Equal("d", next.MainUid);
+        Gather(s, next.RoundId, "d", 11);
+        var resumed = One(ReleaseAll(s, next.RoundId, "d", 12), ActionKind.StartRound);
+        Assert.Equal("b", resumed.MainUid);
+        Assert.False(Main(s, "b").Manual);
+        Assert.Empty(s.Snapshot().PendingQueue);
+        Assert.Single(s.Snapshot().PreviousMains);
+    }
+
+    [Fact]
     public void ManualPriorityPreservesOccupyingMainAndExistingQueueWhileUpdatingWaitingChoiceOnce()
     {
         var s = Ready();

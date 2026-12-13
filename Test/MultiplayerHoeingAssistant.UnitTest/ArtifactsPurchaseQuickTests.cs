@@ -272,13 +272,13 @@ public sealed class ArtifactsPurchaseQuickTests
         var sync = typeof(MainViewModel).GetMethod("AcceptPurchaseInstructions", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var advance = typeof(MainViewModel).GetMethod("StartPurchaseWaitingAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var occupied = new CommandResult { Status = "failed", ErrorCode = "execution_occupied" };
-        Assert.True(MainViewModel.ShouldFinishPurchaseInstruction(occupied, purchaseWaiting: false));
-        state.WaitingLaunch = Task.FromResult(MainViewModel.ShouldFinishPurchaseInstruction(occupied, purchaseWaiting: true));
+        Assert.Equal(PurchaseLaunchResult.Retry, MainViewModel.ClassifyPurchaseLaunch(occupied));
+        state.WaitingLaunch = Task.FromResult(MainViewModel.ClassifyPurchaseLaunch(occupied));
         await (Task)advance.Invoke(vm, [state])!;
         Assert.Equal(instruction, state.Waiting);
         Assert.Empty(state.PendingAcks());
 
-        state.WaitingLaunch = Task.FromResult(MainViewModel.ShouldFinishPurchaseInstruction(new() { Status = "success" }, true));
+        state.WaitingLaunch = Task.FromResult(MainViewModel.ClassifyPurchaseLaunch(new() { Status = "success" }));
         await (Task)advance.Invoke(vm, [state])!;
         sync.Invoke(vm, [state, new PurchaseSyncReply(true, Settings, null, [instruction], [])]);
         Assert.Null(state.Waiting);
@@ -291,6 +291,197 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.True(cancellation.IsCancellationRequested);
         Assert.Null(state.Waiting);
         Assert.False(state.IsHandled("withdrawn"));
+    }
+
+    [Theory]
+    [InlineData("execution_occupied")]
+    [InlineData("facade_init_failed")]
+    [InlineData("state_unavailable")]
+    [InlineData("result_unknown")]
+    [InlineData("fault")]
+    public async Task DirectCompletionKeepsOriginalUntilAcceptedOrStopped(string code)
+    {
+        var (vm, config) = Fixture();
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var intent = (OnlineIntentLifecycle)typeof(MainViewModel).GetField("_intentLifecycle", flags)!.GetValue(vm)!;
+        intent.RestoreArtifactsPurchaseIntent(42);
+        var instruction = new PurchaseInstruction("finish", "CompletionAction", "batch:2");
+        var policy = new TaskConflictPolicySettings { Policy = TaskConflictPolicy.RunSpecified,
+            SpecifiedTaskType = "onedragon", SpecifiedTaskName = "收尾" };
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = (string)typeof(MainViewModel).GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!,
+            OnlineGeneration = 42, LastGeneration = 42, StopVersion = 7, Completion = instruction, Policy = policy
+        };
+        typeof(MainViewModel).GetField("_purchaseState", flags)!.SetValue(vm, state);
+        typeof(MainViewModel).GetField("_commandExecutor", flags)!.SetValue(vm, new CommandExecutor(null!, "unused"));
+        var apply = typeof(MainViewModel).GetMethod("ApplyPurchaseCompletionAsync", flags)!;
+        await using var client = new SignalRClient();
+        Task Poll() => (Task)apply.Invoke(vm, [client, state])!;
+        var attempt = state.CompletionLaunch = code == "fault"
+            ? Task.FromException<PurchaseLaunchResult>(new IOException("回执中断"))
+            : Task.FromResult(MainViewModel.ClassifyPurchaseLaunch(new() { ErrorCode = code }));
+        await Poll();
+        Assert.Equal(42, intent.ArmedOnlineGeneration);
+        Assert.Equal(7, state.StopVersion);
+        Assert.Same(instruction, state.Completion);
+        Assert.Same(policy, state.Policy);
+        Assert.Empty(state.PendingAcks());
+        if (code is "result_unknown" or "fault")
+        {
+            Assert.Same(attempt, state.CompletionLaunch); // 仅查询，不再次发起启动。
+            if (attempt.IsFaulted) _ = attempt.Exception;
+            typeof(MainViewModel).GetMethod("RevokePurchaseState", flags)!.Invoke(vm, [state]);
+            await Poll();
+            Assert.True(state.Revoked);
+            Assert.Null(state.CompletionLaunch);
+            Assert.Null(state.CompletedBatchId);
+            return;
+        }
+        Assert.Null(state.CompletionLaunch);
+        state.CompletionLaunch = Task.FromResult(PurchaseLaunchResult.Accepted);
+        await Poll();
+        await Poll();
+        Assert.Null(intent.ArmedOnlineGeneration);
+        Assert.Null(state.Completion);
+        Assert.Null(state.StopVersion);
+        Assert.Equal("batch", state.CompletedBatchId);
+        Assert.Equal(instruction.Id, Assert.Single(state.PendingAcks()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DirectCompletionUsesIdleAdmissionAndHonorsStopWhileWaiting(bool stop)
+    {
+        var (vm, config) = Fixture();
+        config.BgiPath = Environment.ProcessPath!;
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        var root = Path.Combine(AssistantDataDirectory.Root, config.ClientInstanceId);
+        await using var pipe = new ServiceTests.TaskCenter.BgiInstancePipeDouble { StateContinuationForTest = true, QueueStatus = "not_found" };
+        var previous = BgiExternalClient.PipeNameOverrideForTest;
+        BgiExternalClient.PipeNameOverrideForTest = pipe.PipeName;
+        using var ext = new BgiExternalClient();
+        var facts = new TaskCenterAdmissionSeams { Occupied = true };
+        var host = new TaskCenterHost(Path.Combine(root, "flows"), Path.Combine(root, "runs"), Path.Combine(root, "catalog.json"),
+            () => ext, log: null, runnerFactory: null, readinessOverride: () => (true, null), localExecutionCapability: () => true,
+            admissionWired: true, admissionSeams: facts);
+        try
+        {
+            pipe.Start();
+            Assert.Equal(BgiExternalLinkState.Ready, await ext.StartAsync().WaitAsync(TimeSpan.FromSeconds(5)));
+            await ext.SubscribeAsync([]);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(MainViewModel);
+            type.GetField("_externalClient", flags)!.SetValue(vm, ext);
+            type.GetField("_taskCenterHost", flags)!.SetValue(vm, host);
+            type.GetField("_commandExecutor", flags)!.SetValue(vm, new CommandExecutor(null!, config.BgiPath, () => ext));
+            var intent = (OnlineIntentLifecycle)type.GetField("_intentLifecycle", flags)!.GetValue(vm)!;
+            intent.RestoreArtifactsPurchaseIntent(42);
+            var state = new ArtifactsPurchaseLocalState
+            {
+                Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!,
+                OnlineGeneration = 42, LastGeneration = 42, StopVersion = 0, Epoch = ext.ServerEpoch,
+                Completion = new("finish", "CompletionAction", "batch:2"),
+                Policy = new() { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "onedragon", SpecifiedTaskName = "收尾" }
+            };
+            type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+            var apply = type.GetMethod("ApplyPurchaseCompletionAsync", flags)!;
+            await using var client = new SignalRClient();
+            Task Poll() => (Task)apply.Invoke(vm, [client, state])!;
+            await Poll();
+            Assert.Equal(PurchaseLaunchResult.Retry, await state.CompletionLaunch!.WaitAsync(TimeSpan.FromSeconds(8)));
+            await Poll();
+            Assert.Empty(state.PendingAcks());
+            Assert.Equal(0, pipe.CountOf("ext.task.start"));
+            facts.Occupied = false;
+            var job = Guid.NewGuid().ToString("N");
+            pipe.BodyForTest = (op, _) => op switch
+            {
+                "ext.execution.manualStopFence" when stop => (true, null, null, new { bgiEpoch = new
+                    { processId = ext.ServerEpoch!.ProcessId, startTicksUtc = ext.ServerEpoch.StartTicksUtc }, stopVersion = 1L,
+                    monotonicFrequency = System.Diagnostics.Stopwatch.Frequency, lastManualStopTimestamp = System.Diagnostics.Stopwatch.GetTimestamp() }),
+                "ext.task.start" => (true, null, null, new { status = "queued", taskHandle = job, queuePosition = 1 }),
+                _ => null
+            };
+            await Poll();
+            if (stop) Assert.True(state.Revoked);
+            else
+            {
+                Assert.Equal(PurchaseLaunchResult.Accepted, await state.CompletionLaunch!.WaitAsync(TimeSpan.FromSeconds(8)));
+                await pipe.PushEventAsync("task.completed", job);
+                await Poll();
+                Assert.Equal("finish", Assert.Single(state.PendingAcks()));
+            }
+            await Poll();
+            Assert.Equal(stop ? 0 : 1, pipe.CountOf("ext.task.start"));
+        }
+        finally
+        {
+            BgiExternalClient.PipeNameOverrideForTest = previous;
+            await host.ShutdownAsync();
+        }
+    }
+
+    [Fact]
+    public void ReconnectRequiresOriginalBatchOrItsPendingCompletionAndWaitsForUnknownRoom()
+    {
+        var reply = new PurchaseSyncReply(true, Settings, new("batch", "main-a", false, []), [], []);
+        Assert.True(MainViewModel.MatchPurchaseRegistration("batch", reply, false));
+        Assert.Null(MainViewModel.MatchPurchaseRegistration("batch", null, false));
+        Assert.Null(MainViewModel.MatchPurchaseRegistration("batch", reply with { View = null }, false));
+        Assert.False(MainViewModel.MatchPurchaseRegistration("other", reply, false));
+        Assert.True(MainViewModel.MatchPurchaseRegistration("other", reply, true));
+        reply = reply with { Instructions = [new("finish", "CompletionAction", "other:2")] };
+        Assert.True(MainViewModel.MatchPurchaseRegistration("other", reply, false));
+        Assert.False(MainViewModel.MatchPurchaseRegistration("unrelated", reply, false));
+        Assert.False(MainViewModel.MatchPurchaseRegistration("batch", reply with { IsPurchaseRoom = false, RoomPurposeConfirmed = true }, false));
+    }
+
+    [Theory]
+    [InlineData("refresh", true)]
+    [InlineData("ordinary", false)]
+    [InlineData("changedMember", false)]
+    [InlineData("unconfirmed", false)]
+    [InlineData("stop", false)]
+    public async Task ConfirmedPurchaseKeepsRegistrationDuringConnectionReplacement(string scenario, bool keep)
+    {
+        var (vm, config) = Fixture();
+        config.ServerUrl = "https://purchase-refresh.example.test";
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var id = "room-orch-" + Guid.NewGuid().ToString("N");
+        var intent = (OnlineIntentLifecycle)type.GetField("_intentLifecycle", flags)!.GetValue(vm)!;
+        var context = (string)type.GetMethod("CurrentControlContext", flags)!.Invoke(vm, [])!;
+        var generation = intent.RaiseLocalIntent("command", id, context);
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!, IsPurchaseRoom = scenario != "ordinary",
+            OnlineGeneration = generation, LastGeneration = generation, Waiting = new("waiting", "WaitingTask", "")
+        };
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        var policy = new TaskConflictPolicySettings { RoomSwitch = new("source", config.ServerUrl, "ROOM-B",
+            config.ActiveRoomProfileId, config.ServerUrl, vm.RoomCode, DirectOnline: true) };
+        var recordType = type.GetNestedType("RoomOrchestrationExecutionRecord", BindingFlags.NonPublic)!;
+        var source = new RoomOrchestrationRoomKey("source", config.ServerUrl, "ROOM-B", config.PlayerUid);
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        var epoch = new BgiEpoch { ProcessId = process.Id, StartTicksUtc = process.StartTime.ToUniversalTime().Ticks };
+        var record = Activator.CreateInstance(recordType, source, "hoeing", 1, id, policy, epoch, 0L, 1L, 1L, "source", "old")!;
+        recordType.GetProperty("SwitchState")!.SetValue(record, "switched");
+        recordType.GetProperty("TargetIdentity")!.SetValue(record, "previous-connection");
+        recordType.GetProperty("OnlineGeneration")!.SetValue(record, generation);
+        recordType.GetProperty("OnlineConfirmed")!.SetValue(record, scenario != "unconfirmed");
+        ((System.Collections.IDictionary)type.GetField("_roomOrchestrationExecutions", flags)!.GetValue(vm)!).Add(id, record);
+        if (scenario == "changedMember") config.PlayerUid = "main-a";
+        if (scenario == "stop") type.GetField("_ordinaryStopInProgress", flags)!.SetValue(vm, 1);
+        var verify = type.GetMethod("VerifyRoomOrchestrationOnlineReportAsync", flags)!;
+        Assert.False(await (Task<bool>)verify.Invoke(vm, [generation, id, CancellationToken.None])!);
+        Assert.Equal(keep ? generation : (int?)null, intent.ArmedOnlineGeneration);
+        Assert.Empty(state.PendingAcks());
+        if (keep) Assert.Equal(id, intent.CurrentOrchestrationOrigin?.IntentId);
     }
 
     [Fact]
@@ -322,6 +513,46 @@ public sealed class ArtifactsPurchaseQuickTests
         state.Completion = null;
         intent.RevokeArmedIntent(generation, "旧轮已结束");
         Assert.True(state.AcceptManualOnline(instruction with { Id = "manual-next" }, intent) > generation);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResetMainStaysIdleAndOnlyFreshBgiEdgeCanReplaceCollidingDirectGeneration(bool leaveRoom)
+    {
+        var (vm, config) = Fixture();
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        config.ServerUrl = "https://purchase-main-reset.example.test";
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        Publish(vm, new(true, Settings, new("batch", "main-a", false, [new(config.PlayerUid, "main", "idle")]), [], []));
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var intent = (OnlineIntentLifecycle)type.GetField("_intentLifecycle", flags)!.GetValue(vm)!;
+        intent.RestoreArtifactsPurchaseIntent(37);
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!,
+            OnlineGeneration = 37, LastGeneration = 37, IsPurchaseRoom = true
+        };
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        var cancel = type.GetMethod("CancelArtifactsPurchaseIntent", flags)!;
+        var reset = cancel.Invoke(vm, [false]);
+        intent.OnResetCleared();
+        cancel.Invoke(vm, [true]);
+        intent.OnResetCleared();
+        intent.SealBaselineAfterManualClear(36);
+        type.GetMethod("QueuePurchaseHolderOnlineAfterReset", flags)!.Invoke(vm, [reset]);
+        Assert.True(state.Revoked);
+        Assert.Null(intent.ArmedOnlineGeneration);
+        Assert.False(intent.TryGetReReportGen(out _));
+        Assert.Equal(OnlineEdgeResult.NoEdge, intent.ApplyEdge(36, DateTime.UtcNow, out _));
+        if (leaveRoom) intent.ChangeAssistantRoom();
+        Assert.Equal(OnlineEdgeResult.Accepted, intent.ApplyEdge(37, DateTime.UtcNow, out var fresh));
+        if (leaveRoom) Assert.Equal(37, fresh);
+        else Assert.True(fresh > 37);
+        Assert.Equal(fresh, intent.ArmedOnlineGeneration);
+        Assert.Equal(OnlineEdgeResult.NoEdge, intent.ApplyEdge(37, DateTime.UtcNow, out _));
+        Assert.Equal(fresh, intent.ArmedOnlineGeneration);
     }
 
     [Theory]

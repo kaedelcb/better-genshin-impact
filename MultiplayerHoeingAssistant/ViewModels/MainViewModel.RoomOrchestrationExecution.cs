@@ -876,7 +876,8 @@ public partial class MainViewModel
             if (_roomOrchestrationExecutionUnreadable) return false;
             if (record.Target.DirectOnline)
             {
-                if (record.SwitchState != "switched" || !IsDirectOnlineTargetCurrent(record)
+                // 已在团购房确认的报名由团购同步核对新连接。换连接本身不撤销，也不重放直接上线。
+                if (record.SwitchState != "switched" || !IsDirectOnlineTargetCurrent(record) && !IsConfirmedPurchaseOnline(record)
                     || _ordinaryStopInProgress != 0 || _localResetGate.CurrentCount == 0)
                 {
                     RevokeRoomOrchestrationOnline("原直接上线的成员或目标房间会话已变化", onlyId: record.IntentId);
