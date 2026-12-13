@@ -400,6 +400,7 @@ public partial class MainViewModel
         Application.Current.Dispatcher.Invoke(() =>
         {
             IsConnected = true;
+            client.BeginRoomLogs(_config?.BgiPath);
             AddLog(logMessage);
             if (fireRefreshCompleted) RefreshCompleted?.Invoke();
         });

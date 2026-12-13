@@ -85,7 +85,7 @@ public sealed partial class LogBrowserViewModel
     private static string DownloadDirectoryKey(string value) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))[..24];
 
-    public async Task DownloadRoomTodayLogsAsync()
+    public async Task DownloadRoomTodayLogsAsync(string? offlineUid = null)
     {
         if (_disposed || IsRoomLogDownloadRunning) return;
         EnsureSignalRHooked();
@@ -106,8 +106,7 @@ public sealed partial class LogBrowserViewModel
             ? assisted.PlayersSnapshot().Select(p => new RoomLogMember(p.PlayerUid, p.PlayerName, p.Online)).ToArray()
             : _mainVm.Members.Select(p => new RoomLogMember(p.PlayerUid, p.PlayerName, p.Online)).ToArray();
         members = members.Where(p => !string.IsNullOrWhiteSpace(p.Uid)).DistinctBy(p => p.Uid).ToArray();
-        if (members.Length == 0)
-        { RoomLogDownloadStatus = "当前房间没有可识别的成员，无法收集日志。"; return; }
+
 
         using var cts = new CancellationTokenSource();
         _roomLogDownloadCts = cts;
@@ -130,6 +129,17 @@ public sealed partial class LogBrowserViewModel
         _mainVm.PropertyChanged += roomChanged;
         try
         {
+            await RefreshBackupsAsync();
+            if (!IsCurrentDownload() || !IsCurrentLogSource(client)) return;
+            cts.Token.ThrowIfCancellationRequested();
+            members = IncludeBackups(members, CurrentBackups, date);
+            if (offlineUid != null)
+            {
+                members = members.Where(m => m.Uid == offlineUid && m.Backup?.Version.Length > 0).ToArray();
+                if (members.Length == 0) { RoomLogDownloadStatus = "该成员今天未备份或备份不可用"; return; }
+                members[0] = members[0] with { Online = false };
+            }
+            if (members.Length == 0) { RoomLogDownloadStatus = "当前房间没有可识别的成员，无法收集日志。"; return; }
             var progress = new Progress<RoomLogDownloadProgress>(value =>
             {
                 if (!IsCurrentDownload()) return;
@@ -144,7 +154,7 @@ public sealed partial class LogBrowserViewModel
             RoomLogDownloadDirectory = result.OutputDirectory;
             var files = result.Members.Sum(member => member.BgiFiles + member.AssistantFiles);
             var complete = result.Members.Count(member => member.Complete);
-            var title = result.Cancelled ? (_roomLogCancellationReason ?? "批量下载已取消或连接中断") : "全房间日志收集结束";
+            var title = result.Cancelled ? (_roomLogCancellationReason ?? "批量下载已取消或连接中断") : offlineUid != null ? "成员备份收集结束" : "全房间日志收集结束";
             RoomLogDownloadStatus = $"{title}：已下载 {files} 个文件；BGI 和助手均收齐 {complete}/{members.Length} 人。\n"
                 + string.Join("\n", result.Members.Select(member => $"{member.Name}：{member.Message}"))
                 + $"\n保存到 {result.OutputDirectory}（详见下载结果.txt）";

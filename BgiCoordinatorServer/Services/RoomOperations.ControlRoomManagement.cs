@@ -141,6 +141,7 @@ public sealed partial class RoomOperations
         bool Busy, RoomHoeingMember[] Members, string? Note = null)
     {
         public int MemberCount => Members.Length;
+        public bool LogBackupEnabled { get; init; }
         public IReadOnlyDictionary<string, string>? GameNicknames { get; init; }
         public string RoomType { get; init; } = ControlRoomType.Auto;
         // 成员查询只额外返回本房的共享设置，运行状态和用途说明仅用于后台列表。
@@ -164,6 +165,7 @@ public sealed partial class RoomOperations
             var settings = _controlRoomAuth.GetPurchaseRoom(room.RoomCode).Settings;
             var purchase = purchases.GetValueOrDefault(room.RoomCode);
             return room with { Note = notes?.GetValueOrDefault(room.RoomCode),
+                LogBackupEnabled = _controlRoomAuth.LogBackupAllowed(room.RoomCode),
                 Purpose = settings is not null || purchase is { Ended: false } && !string.IsNullOrEmpty(purchase.BatchId)
                     ? "purchase" : "hoeing", PurchaseSettings = settings, Purchase = purchase };
         });

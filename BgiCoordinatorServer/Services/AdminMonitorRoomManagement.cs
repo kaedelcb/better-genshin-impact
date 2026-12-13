@@ -3,6 +3,7 @@ namespace BgiCoordinatorServer.Services;
 public static partial class AdminMonitorRoutes
 {
     private sealed record OwnerBindingRequest(string? CreatorUid, string? PublicKey);
+    private sealed record LogBackupRequest(bool Enabled);
     private sealed record RoomTypeRequest(string? RoomType);
 
     public static void MapAdminRoomManagement(this WebApplication app)
@@ -61,6 +62,13 @@ public static partial class AdminMonitorRoutes
             app.Logger.LogInformation("管理员绑定助手房间 {RoomCode} 的房主管理编号，创建者 {CreatorUid}", code, request.CreatorUid);
             return Results.NoContent();
         }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2048));
+
+        api.MapPut("/rooms/{code}/log-backup", (string code, LogBackupRequest request, ControlRoomAuth auth) =>
+        {
+            if (!ControlRoomAuth.IsRoomCode(code)) return Results.BadRequest();
+            var result = auth.SetLogBackup(code, request.Enabled);
+            return result.Success ? Results.NoContent() : Results.Problem(result.Reason, statusCode: 409);
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(1024));
 
         api.MapPut("/rooms/{code}/type", (string code, RoomTypeRequest request, RoomOperations rooms) =>
         {

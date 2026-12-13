@@ -16,7 +16,7 @@ namespace MultiplayerHoeingAssistant.Services;
 /// 与 P1-F 自愈（Closed 后）都以传输层状态为介入条件，重连成功后 hello/入房失败时两者都不会
 /// 再介入（传输层已 Connected），业务层必须自己兜底重试入房，否则永久"徽章离线 + 零日志"。
 /// </summary>
-public class SignalRClient : IAsyncDisposable
+public partial class SignalRClient : IAsyncDisposable
 {
     private MhaGatewayClient? _gateway;
     internal string[]? AdvertisedCapabilitiesForTest { get; set; }
@@ -68,6 +68,7 @@ public class SignalRClient : IAsyncDisposable
     {
         _retired = true;
         _connectionLifetime.Cancel();
+        EndRoomLogs();
         InvalidateControlRoom();
     }
 
@@ -562,6 +563,10 @@ public class SignalRClient : IAsyncDisposable
                         && env.Get<System.Text.Json.Nodes.JsonObject>("request") is { } mistletoeRequest)
                         OnMistletoeRequested?.Invoke(env.GetString("requestId"), mistletoeRequest, mistletoeDeadline,
                             env.GetString("requesterConnectionId"), env.RoomCode ?? "");
+                    break;
+                case "log.backupRequested":
+                    if (!_isRemote && !_retired && env.GetString("roomCode") == _roomCode)
+                        BackupRequested?.Invoke(env.GetString("day"));
                     break;
                 case GatewayProtocol.Events.LogFilesRequested:
                     OnMemberLogFilesRequested?.Invoke(env.GetString("requesterUid"), env.GetString("requestId"));

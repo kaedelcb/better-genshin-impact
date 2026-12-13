@@ -139,6 +139,15 @@ function renderRoom(room) {
       button: '保存类型', run: () => mutate(`/rooms/${encodeURIComponent(code)}/type`, 'PUT', { roomType }),
       success: `房间 ${code} 的类型已保存。`, refresh: loadRooms });
   });
+  const backupLabel = room.logBackupEnabled ? '移出日志备份白名单' : '加入日志备份白名单';
+  if (room.logBackupEnabled) statusCell.append(textNode('small', '允许日志备份', 'muted owner-state'));
+  actionButton(actions, backupLabel, () => confirmAction({
+    title: `房间 ${code} · ${backupLabel}`,
+    description: room.logBackupEnabled ? '停用本房间备份、通知和离线下载。在线取件不受影响。'
+      : '允许本房间成员手动备份当天日志、通知同房在线成员备份。已授权的协助连接也能下载备份。',
+    button: backupLabel, run: () => mutate(`/rooms/${encodeURIComponent(code)}/log-backup`, 'PUT', { enabled: !room.logBackupEnabled }),
+    success: `房间 ${code} 已${backupLabel}。`, refresh: loadRooms
+  }));
   actionButton(actions, '删除登记', () => confirmAction({
     title: `删除房间 ${code}`,
     description: '删除后成员将无法加入，服务器将保留历史日志。',

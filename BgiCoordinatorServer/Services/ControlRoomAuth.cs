@@ -36,7 +36,9 @@ public sealed partial class ControlRoomAuth
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? DeletedRosterHash = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-        bool Rebuilt = false);
+        bool Rebuilt = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool LogBackupEnabled = false);
 
     private static string RosterHash(IEnumerable<string> roster)
     {

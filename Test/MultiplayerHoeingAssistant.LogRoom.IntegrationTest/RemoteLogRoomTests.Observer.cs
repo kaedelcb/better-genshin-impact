@@ -27,12 +27,14 @@ public sealed partial class RemoteLogRoomTests
         Directory.CreateDirectory(Path.Combine(monitorRoot, "log"));
         var remoteFileName = "better-genshin-impact20991016.log";
         var remoteContent = Encoding.UTF8.GetBytes("[19:10:00.000] [INF] 仅执行端目录中的完整日志 " + suffix + "\n");
-        await File.WriteAllBytesAsync(Path.Combine(executorRoot, "log", remoteFileName), remoteContent);
         await File.WriteAllTextAsync(Path.Combine(monitorRoot, "log", "better-genshin-impact20991017.log"),
             "[19:10:00.000] [INF] 监控电脑本机日志\n");
         await using var executor = new SignalRClient();
         await using var observer = new SignalRClient();
         await executor.ConnectAsync(url, room, password, uid, playerName, []);
+        // 本夹具直接注入连接，补上正式接管时的房间日志起点，仍逐字节核对下载内容。
+        executor.BeginRoomLogs(Path.Combine(executorRoot, "BetterGI.exe"));
+        await File.WriteAllBytesAsync(Path.Combine(executorRoot, "log", remoteFileName), remoteContent);
         await executor.ReportControlStatusAsync(new MultiplayerHoeingAssistant.Models.ControlStatus
         {
             PlayerUid = uid, PlayerName = playerName, BgiStatus = "running", TaskRunning = true,

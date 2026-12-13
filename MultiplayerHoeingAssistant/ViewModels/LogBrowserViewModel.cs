@@ -759,10 +759,11 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
         {
             var changed = _selectedRemoteMember?.Uid != value?.Uid;
             if (!SetProperty(ref _selectedRemoteMember, value)) return;
+            OnPropertyChanged(nameof(FetchLabel));
             if (changed && !_refreshingRemoteMembers)
             {
                 ResetRemoteRequests(cancelRoomBatch: false);
-                RemoteStatus = value == null ? "请选择在线成员" : "请获取该成员的日志列表";
+                RemoteStatus = value == null ? "请选择成员" : value.Offline ? "成员离线，可下载当天已备份的本房日志" : "请获取该成员的日志列表";
             }
         }
     }
@@ -797,9 +798,11 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
             : _mainVm.IsStandaloneMode ? [] : _mainVm.Members.Where(m => m.Online && (_mainVm.IsObserverMode || !m.IsSelf))
                 .Select(m => new RemoteMemberOption(m.PlayerUid,
                     m.IsSelf && _mainVm.IsObserverMode ? $"我的执行端 · {m.PlayerName}" : m.PlayerName)).ToList();
+        AddOfflineMembers(options);
         if (!RemoteMembers.Select(m => (m.Uid, m.Name)).SequenceEqual(options.Select(m => (m.Uid, m.Name))))
         {
             var keep = SelectedRemoteMember?.Uid;
+            var offline = SelectedRemoteMember?.Offline;
             _refreshingRemoteMembers = true;
             try
             {
@@ -808,10 +811,10 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
                 SelectedRemoteMember = RemoteMembers.FirstOrDefault(o => o.Uid == keep);
             }
             finally { _refreshingRemoteMembers = false; }
-            if (keep != SelectedRemoteMember?.Uid)
+            if (keep != SelectedRemoteMember?.Uid || offline != SelectedRemoteMember?.Offline)
             {
                 ResetRemoteRequests(cancelRoomBatch: false);
-                RemoteStatus = "成员已离线，请重新选择在线成员";
+                RemoteStatus = "成员在线状态已变化，请重新获取日志";
             }
         }
         OnPropertyChanged(nameof(RemoteDownloadUnsupported));
@@ -828,6 +831,9 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
         ResetRemoteRequests();
         UnhookSignalR();
         _hooked = client;
+        _backups = null;
+        OnPropertyChanged(nameof(CanBackUp));
+        if (LogPanelOpen) _ = RefreshBackupsAsync();
         if (client != null)
         {
             _fileListHandler = list => HandleFileList(client, list);
@@ -856,6 +862,13 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
         var client = LogClient;
         if (member == null) { RemoteStatus = "请先选择成员"; return; }
         if (!LogRoomReady || client?.IsConnected != true) { RemoteStatus = "未连接到当前日志房间"; return; }
+        if (member.Offline)
+        {
+            if (SelectedRemoteDateFilter != "全部日期" && SelectedRemoteDateFilter != DateTime.Today.ToString("yyyy-MM-dd"))
+            { RemoteStatus = "离线备份只支持当天，请选择今天"; return; }
+            _ = DownloadRoomTodayLogsAsync(member.Uid);
+            return;
+        }
         _listMemberUid = member.Uid;
         _pendingListRequestId = Guid.NewGuid().ToString("N");
         _listRequestedAtUtc = DateTime.UtcNow;

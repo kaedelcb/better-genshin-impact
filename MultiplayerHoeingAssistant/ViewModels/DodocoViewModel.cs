@@ -131,7 +131,11 @@ public sealed class DodocoViewModel : ViewModelBase, IDisposable
 
         // 远程成员完整日志下载·被下载端：应答文件列表请求 / 分块上行（懒绑定由 FlushPending 节拍驱动）
         _logShare = new MemberLogShareService(_settingsService, () => _mainVm.IsStandaloneMode ? null : _mainVm.SignalR,
-            () => BgiLogTailService.ResolveBgiLogDir(_mainVm.Config?.BgiPath));
+            () => BgiLogTailService.ResolveBgiLogDir(_mainVm.Config?.BgiPath), requireRoomScope: true);
+        _logShare.BackupStatus += message => Application.Current.Dispatcher.BeginInvoke(() =>
+        {
+            if (!_disposed) Browser.RemoteStatus = message;
+        });
 
         _webRelay = new DodocoWebRelayService(_settingsService, _watchService,
             new DailyReportService(() => BgiLogTailService.ResolveBgiLogDir(_mainVm.Config?.BgiPath)),
@@ -1180,6 +1184,7 @@ public sealed class DodocoViewModel : ViewModelBase, IDisposable
     private void OnAssistantRoomChanged()
     {
         Interlocked.Increment(ref _remoteLogRoomVersion);
+        _logShare.EnsureHooked();
         _logRelay.EnsureHooked();
         lock (_bufLock)
         {

@@ -66,6 +66,7 @@
   <!-- 单测工程可访问 internal 成员（如 BgiPackageUpdateService.WriteEntry 的空文件分支） -->
   <ItemGroup>
     <InternalsVisibleTo Include="MultiplayerHoeingAssistant.UnitTest" />
+    <InternalsVisibleTo Include="MultiplayerHoeingAssistant.LogRoom.IntegrationTest" />
     <InternalsVisibleTo Include="LocalBrowserHeader.Layout" />
   </ItemGroup>
 

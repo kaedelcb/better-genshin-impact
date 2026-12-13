@@ -8,7 +8,10 @@ using MultiplayerHoeingAssistant.Models;
 
 namespace MultiplayerHoeingAssistant.Services;
 
-public sealed record RoomLogMember(string Uid, string Name, bool Online);
+public sealed record RoomLogMember(string Uid, string Name, bool Online)
+{
+    internal BackupMember? Backup { get; init; }
+}
 
 public sealed record RoomLogMemberResult(string Uid, string Name, int BgiFiles, int AssistantFiles,
     int FailedFiles, string Message)
@@ -103,18 +106,17 @@ public sealed class RoomLogDownloadService
                 linked.Token.ThrowIfCancellationRequested();
                 var state = states[i];
                 state.Started = true;
-                if (!state.Member.Online)
-                {
-                    state.Messages.Add("成员离线，已跳过；未取得当天 BGI 和助手日志");
-                    Report(progress, (i + 1d) / Math.Max(1, states.Length), $"{state.Member.Name}：离线，已跳过");
-                    continue;
-                }
-
                 var directory = Path.Combine(outputDirectory,
                     $"成员-{i + 1:D2}-{SafeName(state.Member.Name, 40)}-{SafeName(state.Member.Uid, 48)}");
                 try
                 {
-                    await DownloadMemberAsync(state, directory, date, (fraction, message) =>
+                    if (!state.Member.Online)
+                    {
+                        if (state.Member.Backup is { Version.Length: > 0 } backup)
+                            await DownloadBackupAsync(state, backup, directory, date, linked.Token).ConfigureAwait(false);
+                        else state.Messages.Add("成员离线，已跳过，未备份或备份不可用");
+                    }
+                    else await DownloadMemberAsync(state, directory, date, (fraction, message) =>
                         Report(progress, (i + fraction) / Math.Max(1, states.Length), message),
                         StopReason, linked.Token).ConfigureAwait(false);
                 }
@@ -172,6 +174,49 @@ public sealed class RoomLogDownloadService
         Report(progress, cancelled ? 0 : 1,
             $"{(cancelled ? StopReason() : "房间日志收集结束")}，已保存下载结果.txt");
         return new RoomLogDownloadResult(outputDirectory, cancelled, results);
+    }
+
+    private async Task DownloadBackupAsync(MemberState state, BackupMember backup, string directory,
+        DateTime date, CancellationToken token)
+    {
+        using var content = await _client.GetBackupAsync(date.ToString("yyyy-MM-dd"), backup, token).ConfigureAwait(false);
+        using var archive = new ZipArchive(content, ZipArchiveMode.Read);
+        if (archive.Entries.Count is 0 or > MaxFiles) throw new InvalidDataException("备份文件数量异常");
+        var remaining = MaxRawBytes;
+        var buffer = new byte[65536];
+        Directory.CreateDirectory(directory);
+        foreach (var entry in archive.Entries)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!IsAllowedLog(entry.FullName) || entry.Length > remaining) throw new InvalidDataException("备份文件名或大小无效");
+            var path = Path.Combine(directory, entry.FullName);
+            var temp = path + ".part";
+            try
+            {
+                using (var input = entry.Open())
+                await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+                {
+                    int count;
+                    while ((count = await input.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
+                    {
+                        if ((remaining -= count) < 0 || output.Length + count > entry.Length)
+                            throw new InvalidDataException("备份超过大小限制");
+                        await output.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+                    }
+                    if (output.Length != entry.Length) throw new InvalidDataException("备份文件不完整");
+                }
+                File.Move(temp, path);
+                if (LogFileBrowser.BgiLogFileNameRegex.IsMatch(entry.Name)) state.BgiFiles++;
+                else state.AssistantFiles++;
+            }
+            catch
+            {
+                DeletePart(temp, state.Messages.Add);
+                state.FailedFiles++;
+                throw;
+            }
+        }
+        state.Messages.Add("成员离线，已下载当天手动备份，仅含备份时已有的本房间日志");
     }
 
     private async Task DownloadMemberAsync(MemberState state, string directory, DateTime date,

@@ -7,6 +7,11 @@ public sealed partial class GatewayDispatcher
 {
     partial void RegisterMemberLog()
     {
+        _commands["log.backup"] = (env, ctx) => _ops.MemberLogBackupAsync(ctx,
+            GetString(env, "roomCode"), GetString(env, "action"), GetString(env, "day"),
+            GetString(env, "targetUid"), GetString(env, "version"), GetInt(env, "offset"),
+            GetString(env, "data"), GetBool(env, "last"));
+
         _commands[GatewayProtocol.Names.LogReportBatch] = async (env, ctx) =>
         {
             await _ops.ReportMemberLogBatchAsync(ctx,

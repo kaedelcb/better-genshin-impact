@@ -291,6 +291,7 @@ public class RemoteMemberOption
 {
     public string Uid { get; }
     public string Name { get; }
+    public bool Offline { get; init; }
     public RemoteMemberOption(string uid, string name) { Uid = uid; Name = name; }
     public override string ToString() => Name;
 }

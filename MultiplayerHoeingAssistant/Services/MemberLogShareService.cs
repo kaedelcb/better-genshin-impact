@@ -34,6 +34,9 @@ public sealed class MemberLogShareService : IDisposable
     private readonly Func<string?> _bgiLogDirProvider;
 
     private SignalRClient? _hooked;
+    private readonly bool _requireRoomScope;
+    private Action<string>? _backupHandler;
+    internal event Action<string>? BackupStatus;
     /// <summary>允许下载的文件全集（文件名 → 完整路径），每次应答文件列表时刷新。仅在有锁保护下读写。</summary>
     private readonly Dictionary<string, string> _allowedFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _allowedLock = new();
@@ -44,11 +47,12 @@ public sealed class MemberLogShareService : IDisposable
     public MemberLogShareService(
         DodocoSettingsService settingsService,
         Func<SignalRClient?> clientProvider,
-        Func<string?> bgiLogDirProvider)
+        Func<string?> bgiLogDirProvider, bool requireRoomScope = false)
     {
         _settingsService = settingsService;
         _clientProvider = clientProvider;
         _bgiLogDirProvider = bgiLogDirProvider;
+        _requireRoomScope = requireRoomScope;
     }
 
     /// <summary>客户端实例懒解析换绑（SignalRClient 可能晚于本服务创建；由 DodocoViewModel 的 200ms 节拍驱动）。</summary>
@@ -58,19 +62,39 @@ public sealed class MemberLogShareService : IDisposable
         if (ReferenceEquals(client, _hooked)) return;
         if (_hooked != null)
         {
+            _hooked.BackupRequested -= _backupHandler;
             _hooked.OnMemberLogFilesRequested -= HandleFilesRequested;
             _hooked.OnMemberLogDownloadRequested -= HandleDownloadRequested;
         }
+        lock (_allowedLock) _allowedFiles.Clear();
         _hooked = client;
         if (_hooked != null)
         {
+            var source = _hooked;
+            _backupHandler = day => _ = HandleBackupAsync(source, day);
+            source.BackupRequested += _backupHandler;
             _hooked.OnMemberLogFilesRequested += HandleFilesRequested;
             _hooked.OnMemberLogDownloadRequested += HandleDownloadRequested;
         }
     }
 
+    private async Task HandleBackupAsync(SignalRClient source, string day)
+    {
+        if (source != _clientProvider() || source.IsRetired) return;
+        try
+        {
+            if (!_settingsService.Current.ShareLogFiles) throw new IOException("未开启日志文件共享，未响应全员备份");
+            var result = await source.UploadBackupAsync(day).ConfigureAwait(false);
+            if (source == _clientProvider()) BackupStatus?.Invoke(result);
+        }
+        catch (Exception ex)
+        {
+            if (source == _clientProvider()) BackupStatus?.Invoke("本机未完成备份：" + ex.Message);
+        }
+    }
+
     /// <summary>枚举本机可分享的日志文件（BGI 日志 + 助手日志），同时刷新允许下载映射（先清后填，删掉消失的文件）。</summary>
-    private List<MemberLogFileDescriptor> EnumerateShareableFiles()
+    private List<MemberLogFileDescriptor> EnumerateShareableFiles(SignalRClient client)
     {
         var result = new List<MemberLogFileDescriptor>();
         var allowed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -97,11 +121,24 @@ public sealed class MemberLogShareService : IDisposable
             }
         }
 
-        Collect(_bgiLogDirProvider() ?? "", "better-genshin-impact*.log", filterByBgiRegex: true);
-        Collect(LogFileBrowser.AssistantLogDir, "assistant_runtime.*.log", filterByBgiRegex: false);
+        if (_requireRoomScope || client.LogSegments != null)
+        {
+            foreach (var source in client.LogSegments?.Capture() ?? [])
+            {
+                var name = Path.GetFileName(source.Path);
+                allowed[name] = source.Path;
+                result.Add(new MemberLogFileDescriptor { Name = name, Size = source.Length, LastWrite = source.LastWrite });
+            }
+        }
+        else
+        {
+            Collect(_bgiLogDirProvider() ?? "", "better-genshin-impact*.log", filterByBgiRegex: true);
+            Collect(LogFileBrowser.AssistantLogDir, "assistant_runtime.*.log", filterByBgiRegex: false);
+        }
 
         lock (_allowedLock)
         {
+            if (_hooked != client) return [];
             _allowedFiles.Clear();
             foreach (var kv in allowed) _allowedFiles[kv.Key] = kv.Value;
         }
@@ -111,15 +148,15 @@ public sealed class MemberLogShareService : IDisposable
     /// <summary>文件列表请求（SignalR 回调线程）：ShareLogFiles 关闭回空列表；枚举放后台线程避免阻塞回调。</summary>
     private void HandleFilesRequested(string requesterUid, string requestId)
     {
+        var client = _hooked;
         Task.Run(() =>
         {
             try
             {
-                var client = _clientProvider();
-                if (client?.IsConnected != true) return;
+                if (client?.IsConnected != true || client != _clientProvider()) return;
                 // 共享关闭 → 回空列表（观众端显示"对方未共享日志文件"语义由空列表+超时区分）
                 List<MemberLogFileDescriptor> files = _settingsService.Current.ShareLogFiles
-                    ? EnumerateShareableFiles()
+                    ? EnumerateShareableFiles(client)
                     : new List<MemberLogFileDescriptor>();
                 _ = client.ReportMemberLogFilesAsync(requestId, files);
             }
@@ -176,7 +213,7 @@ public sealed class MemberLogShareService : IDisposable
     /// 压缩完成后逐块 base64 节流上行。
     /// 峰值内存 ≈ 压缩后体积（日志文本压缩比高，通常远小于 200MB 原始），不再整读+整压双缓冲。
     /// 注：协议要求首块带 totalChunks，因此必须压缩完再发；边压边发需要对端先收未知总数，不改协议的前提下这是最优形态。</summary>
-    private static async Task SendFileAsync(SignalRClient client, string requestId, string fileName,
+    private async Task SendFileAsync(SignalRClient client, string requestId, string fileName,
         string path, CancellationToken ct)
     {
         var chunks = new List<byte[]>();
@@ -191,7 +228,13 @@ public sealed class MemberLogShareService : IDisposable
             using var collector = new ChunkCollector(chunks, ChunkRawBytes);
             using (var gz = new GZipStream(collector, CompressionLevel.Fastest, leaveOpen: true))
             {
-                await src.CopyToAsync(gz, ct);
+                if (_requireRoomScope || client.LogSegments != null)
+                {
+                    var source = client.LogSegments?.Capture().SingleOrDefault(s => s.Path == path)
+                        ?? throw new IOException("本房间没有可分享的日志片段");
+                    await source.CopyAsync(gz, ct);
+                }
+                else await src.CopyToAsync(gz, ct);
             }
             collector.FlushChunk();
         }
@@ -281,6 +324,7 @@ public sealed class MemberLogShareService : IDisposable
         _cts.Dispose();
         if (_hooked != null)
         {
+            _hooked.BackupRequested -= _backupHandler;
             _hooked.OnMemberLogFilesRequested -= HandleFilesRequested;
             _hooked.OnMemberLogDownloadRequested -= HandleDownloadRequested;
             _hooked = null;

@@ -511,6 +511,7 @@ public partial class MainViewModel
                 _signalRClient = candidate;
                 candidate.ApplyRoomSnapshot(ready);
                 candidate.CompleteRoomSwitch();
+                candidate.BeginRoomLogs(config.BgiPath);
                 _controlAuthority.Publish(candidate, candidate.ControlContext);
                 ClearAssistantRoomSwitchRecord();
                 if (orchestration is not null) ConfirmRoomOrchestrationCutover(orchestration);

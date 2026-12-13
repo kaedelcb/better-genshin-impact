@@ -343,6 +343,7 @@ public sealed partial class RemoteLogRoomTests
             remotePopup.Close();
             await VerifyRoomBulkDownloadAsync(url, manager, root);
             await VerifySameUidObserverAsync(url, manager, root);
+            await VerifyBackupWindowAsync(root);
             Assert.Same(own, typeof(MainViewModel).GetField("_signalRClient", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(vm));
             Assert.True(own.IsConnected);
             Assert.Equal(membersBefore, vm.Members.ToArray());
@@ -459,9 +460,10 @@ public sealed partial class RemoteLogRoomTests
         }
     }
 
-    private static WebApplication CreateLogServer(string root)
+    private static WebApplication CreateLogServer(string root, ControlRoomAuth? registration = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = root });
+        if (registration != null) builder.Services.AddSingleton(registration);
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(_ => new RoomManager(50));

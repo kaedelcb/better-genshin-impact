@@ -353,6 +353,7 @@ public static class GatewayProtocol
             ["MemberScreenshotRequested"] = "screenshot.requested",
             ["MemberLogBatch"] = "log.batch",
             ["MemberLogSubscribersChanged"] = "log.subscribersChanged",
+            ["MemberLogBackupRequested"] = "log.backupRequested",
             ["MemberLogFilesRequested"] = "log.filesRequested",
             ["MemberLogFileList"] = "log.fileList",
             ["MemberLogDownloadRequested"] = "log.downloadRequested",
