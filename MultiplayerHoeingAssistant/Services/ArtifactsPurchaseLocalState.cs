@@ -15,6 +15,9 @@ internal sealed class ArtifactsPurchaseLocalState
 {
     public int? OnlineGeneration { get; set; } // null=尚未自动上线；0=已人工撤回/本批已结清
     public int LastGeneration { get; set; }
+    // 只在主号重置成功后到下一次报名之间保留 BGI 原始基线。LastGeneration 是助手登记号。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ResetBgiGeneration { get; set; }
     public string? BulkRoute { get; set; }
     public bool BulkRouteChecked { get; set; }
     public string? CompletedBatchId { get; set; }
@@ -63,6 +66,8 @@ internal sealed class ArtifactsPurchaseLocalState
             CompletionLaunch = null;
         }
         LastGeneration = generation;
+        ResetBgiGeneration = null;
+        PendingDirectIntent = null;
         OnlineGeneration = generation;
         CompletedBatchId = null;
         if (Lifetime.IsCancellationRequested) Lifetime = new CancellationTokenSource();
@@ -77,6 +82,7 @@ internal sealed class ArtifactsPurchaseLocalState
 
     [JsonIgnore] internal string Identity { get; set; } = "";
     [JsonIgnore] internal bool IsPurchaseRoom { get; set; }
+    [JsonIgnore] internal string? PendingDirectIntent { get; set; }
     [JsonIgnore] internal volatile bool Revoked;
     [JsonIgnore] internal CancellationTokenSource Lifetime { get; set; } = new();
     [JsonIgnore] internal bool GateAttached { get; set; }

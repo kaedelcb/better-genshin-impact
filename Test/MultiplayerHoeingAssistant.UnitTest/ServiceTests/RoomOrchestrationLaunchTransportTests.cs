@@ -43,6 +43,48 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
     }, Epoch, stop, Stopwatch.GetTimestamp(), "confirmed-B");
 
     [Theory]
+    [InlineData("occupied")]
+    [InlineData("lateUnknown")]
+    [InlineData("lateOccupied")]
+    public async Task PurchaseRoomSuccessorRetriesOnlyBeforeSending(string scenario)
+    {
+        var launch = Launch() with { IntentId = "room-orch-purchase-" + Guid.NewGuid().ToString("N") };
+        var job = Guid.NewGuid().ToString("N");
+        _pipe.BodyForTest = (op, _) => op switch
+        {
+            "ext.config.describe" => (true, null, null, new { bgiEpoch = WireEpoch, configRevision = "r1",
+                tasks = new[] { new { taskId = "node-1", enabled = true } } }),
+            "ext.task.start" => (true, null, null, new { status = "queued", taskHandle = job }),
+            _ => null
+        };
+        var facts = new TaskCenterAdmissionSeams { Epoch = WorkflowStopAuthority.Epoch(Epoch), Occupied = scenario == "occupied", Barriers = new() };
+        facts.Barriers.AfterRoundSnapshot = () =>
+        {
+            facts.FactsUnknown = scenario == "lateUnknown";
+            facts.Occupied = scenario is "occupied" or "lateOccupied";
+            return Task.CompletedTask;
+        };
+        var host = new TaskCenterHost(Path.Combine(_directory, "flows"), Path.Combine(_directory, "runs"),
+            Path.Combine(_directory, "catalog.json"), () => _client, null, null, () => (true, null),
+            admissionWired: true, admissionSeams: facts);
+        host.FlowRuntime.IsRoomIdentityCurrent = identity => identity == launch.RoomIdentity;
+        try
+        {
+            var executor = new CommandExecutor(null!, "unused", () => _client, roomOrchestrationAdmission: host.AdmitExternalStartAsync);
+            Task<CommandResult> Submit() => executor.StartRoomOrchestrationTaskAsync(launch, _ => Task.CompletedTask, CancellationToken.None);
+            var pending = await Submit().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, _pipe.CountOf("ext.task.start"));
+            Assert.Contains(pending.ErrorCode, new[] { "execution_occupied", "state_unavailable" });
+            facts.Barriers.AfterRoundSnapshot = null;
+            facts.FactsUnknown = facts.Occupied = false;
+            Assert.Equal(job, (await Submit()).JobId);
+            Assert.NotEqual("success", (await Submit()).Status);
+            Assert.Equal(1, _pipe.CountOf("ext.task.start"));
+        }
+        finally { await host.ShutdownAsync(); }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task StartReceiptOrUnknownCanBeReconciledByOriginalKeyWithoutReplaying(bool loseReceipt)

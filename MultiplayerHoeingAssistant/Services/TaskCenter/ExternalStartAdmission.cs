@@ -254,8 +254,13 @@ public abstract record ExternalStartReply
 /// </summary>
 internal sealed record ExternalStartContext(
     System.Func<CancellationToken, Task<ExternalStartExecution>> ExecuteAsync,
-    // 仅团购等待派工由宿主提供：按本次目标进程复核占用，遇到真实占用不申请抢占。
-    System.Func<ArbitrationFacts>? PurchaseWaitingFacts = null);
+    System.Func<ArbitrationFacts>? PurchaseWaitingFacts = null) : IPurchaseAdmissionContext;
+
+// 仅团购收尾和等待派工在本地复用。执行占用时保留原动作，不申请抢占。
+internal interface IPurchaseAdmissionContext
+{
+    System.Func<ArbitrationFacts>? PurchaseWaitingFacts { get; }
+}
 
 /// <summary>适配层可见的准入结论（**不泄漏门面内部类型**；适配器只按本节三态处置）。</summary>
 public enum ExternalStartAdmissionStatus

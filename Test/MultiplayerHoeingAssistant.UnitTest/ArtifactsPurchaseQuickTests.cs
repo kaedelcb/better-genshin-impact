@@ -353,7 +353,13 @@ public sealed class ArtifactsPurchaseQuickTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task DirectCompletionUsesIdleAdmissionAndHonorsStopWhileWaiting(bool stop)
+    [InlineData(false, "replacement")]
+    [InlineData(true, "replacement")]
+    [InlineData(false, "lateUnknown")]
+    [InlineData(true, "lateUnknown")]
+    [InlineData(true, "workflow")]
+    [InlineData(true, "workflow_init")]
+    public async Task DirectCompletionUsesIdleAdmissionAndHonorsStopWhileWaiting(bool stop, string scenario = "occupied")
     {
         var (vm, config) = Fixture();
         config.BgiPath = Environment.ProcessPath!;
@@ -363,7 +369,9 @@ public sealed class ArtifactsPurchaseQuickTests
         var previous = BgiExternalClient.PipeNameOverrideForTest;
         BgiExternalClient.PipeNameOverrideForTest = pipe.PipeName;
         using var ext = new BgiExternalClient();
-        var facts = new TaskCenterAdmissionSeams { Occupied = true };
+        var facts = new TaskCenterAdmissionSeams { Occupied = scenario != "lateUnknown", Barriers = new() };
+        if (scenario == "lateUnknown")
+            facts.Barriers.AfterRoundSnapshot = () => { facts.FactsUnknown = true; return Task.CompletedTask; };
         var host = new TaskCenterHost(Path.Combine(root, "flows"), Path.Combine(root, "runs"), Path.Combine(root, "catalog.json"),
             () => ext, log: null, runnerFactory: null, readinessOverride: () => (true, null), localExecutionCapability: () => true,
             admissionWired: true, admissionSeams: facts);
@@ -386,6 +394,20 @@ public sealed class ArtifactsPurchaseQuickTests
                 Completion = new("finish", "CompletionAction", "batch:2"),
                 Policy = new() { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "onedragon", SpecifiedTaskName = "收尾" }
             };
+            if (scenario.StartsWith("workflow", StringComparison.Ordinal))
+            {
+                var plan = new WorkflowDocument { Name = "团购收尾计划", Activation = new() { Status = "active" },
+                    Nodes = [new() { NodeId = "after", Kind = "resource.oneDragonConfig", Ref = new() { Config = "收尾", Revision = "a" } }] };
+                host.SaveFlow(plan, null);
+                state.Policy.SpecifiedTaskType = "workflow";
+                state.Policy.SpecifiedWorkflowId = plan.WorkflowId!;
+                if (scenario == "workflow_init")
+                {
+                    facts.Occupied = false;
+                    Directory.CreateDirectory(Path.Combine(root, "arbitration"));
+                    File.WriteAllText(Path.Combine(root, "arbitration", "arbitration-lease.json"), "{invalid");
+                }
+            }
             type.GetField("_purchaseState", flags)!.SetValue(vm, state);
             var apply = type.GetMethod("ApplyPurchaseCompletionAsync", flags)!;
             await using var client = new SignalRClient();
@@ -395,7 +417,13 @@ public sealed class ArtifactsPurchaseQuickTests
             await Poll();
             Assert.Empty(state.PendingAcks());
             Assert.Equal(0, pipe.CountOf("ext.task.start"));
-            facts.Occupied = false;
+            facts.Barriers.AfterRoundSnapshot = null;
+            facts.FactsUnknown = facts.Occupied = false;
+            if (scenario == "replacement")
+            {
+                // 当前进程复用旧 PID，但启动时间不同，能确认旧进程已经退出。
+                state.Epoch = new() { ProcessId = ext.ServerEpoch!.ProcessId, StartTicksUtc = ext.ServerEpoch.StartTicksUtc - 1 };
+            }
             var job = Guid.NewGuid().ToString("N");
             pipe.BodyForTest = (op, _) => op switch
             {
@@ -409,7 +437,8 @@ public sealed class ArtifactsPurchaseQuickTests
             if (stop) Assert.True(state.Revoked);
             else
             {
-                Assert.Equal(PurchaseLaunchResult.Accepted, await state.CompletionLaunch!.WaitAsync(TimeSpan.FromSeconds(8)));
+                Assert.NotNull(state.CompletionLaunch);
+                Assert.Equal(PurchaseLaunchResult.Accepted, await state.CompletionLaunch.WaitAsync(TimeSpan.FromSeconds(8)));
                 await pipe.PushEventAsync("task.completed", job);
                 await Poll();
                 Assert.Equal("finish", Assert.Single(state.PendingAcks()));
@@ -422,6 +451,34 @@ public sealed class ArtifactsPurchaseQuickTests
             BgiExternalClient.PipeNameOverrideForTest = previous;
             await host.ShutdownAsync();
         }
+    }
+
+    [Fact]
+    public void PurchaseRoomReservationCanRetryWhenInitialSaveFailedBeforeSwitch()
+    {
+        var (vm, config) = Fixture();
+        config.ServerUrl = "https://purchase-reservation.example.test";
+        config.RoomProfiles.Add(new AssistantRoomProfile { Id = "home", RoomCode = "ROOM-B" });
+        var key = new RoomOrchestrationRoomKey(config.ActiveRoomProfileId, config.ServerUrl, config.EffectiveRoomCode, config.PlayerUid);
+        var policy = new TaskConflictPolicySettings { Policy = TaskConflictPolicy.Stop,
+            RoomSwitch = Assert.Single(RoomSwitchCompletion.Choices(config, config.ActiveRoomProfileId)) };
+        var type = typeof(MainViewModel);
+        var id = "room-orch-purchase-" + Guid.NewGuid().ToString("N");
+        var recordType = type.GetNestedType("RoomOrchestrationExecutionRecord", BindingFlags.NonPublic)!;
+        var record = Activator.CreateInstance(recordType, key, "batch:2", 1, id, policy,
+            new BgiEpoch { ProcessId = 9, StartTicksUtc = 900 }, 0L, 1L, 1L, "source", "old")!;
+        recordType.GetProperty("IsArtifactsPurchase")!.SetValue(record, true);
+        var reserve = type.GetMethod("ReserveRoomOrchestrationCompletion", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var owner = new CommandExecutor(null!, "unused");
+        var path = (string)type.GetField("RoomOrchestrationExecutionPath", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        Assert.StartsWith(AssistantDataDirectory.Root, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using (File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            Assert.Null(reserve.Invoke(vm, [config, owner, record]));
+        var read = type.GetMethod("ReadRoomOrchestrationExecution", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.Null(read.Invoke(vm, [id]));
+        Assert.NotNull(reserve.Invoke(vm, [config, owner, record]));
+        Assert.Null(reserve.Invoke(vm, [config, owner, record]));
     }
 
     [Fact]
@@ -444,6 +501,7 @@ public sealed class ArtifactsPurchaseQuickTests
     [InlineData("ordinary", false)]
     [InlineData("changedMember", false)]
     [InlineData("unconfirmed", false)]
+    [InlineData("unconfirmedRestart", false)]
     [InlineData("stop", false)]
     public async Task ConfirmedPurchaseKeepsRegistrationDuringConnectionReplacement(string scenario, bool keep)
     {
@@ -473,8 +531,23 @@ public sealed class ArtifactsPurchaseQuickTests
         recordType.GetProperty("SwitchState")!.SetValue(record, "switched");
         recordType.GetProperty("TargetIdentity")!.SetValue(record, "previous-connection");
         recordType.GetProperty("OnlineGeneration")!.SetValue(record, generation);
-        recordType.GetProperty("OnlineConfirmed")!.SetValue(record, scenario != "unconfirmed");
+        recordType.GetProperty("OnlineConfirmed")!.SetValue(record, !scenario.StartsWith("unconfirmed", StringComparison.Ordinal));
         ((System.Collections.IDictionary)type.GetField("_roomOrchestrationExecutions", flags)!.GetValue(vm)!).Add(id, record);
+        if (scenario == "unconfirmedRestart")
+        {
+            Assert.True(state.Save());
+            var reopened = new MainViewModel();
+            type.GetField("_config", flags)!.SetValue(reopened, config);
+            reopened.RoomCode = vm.RoomCode;
+            ((System.Collections.IDictionary)type.GetField("_roomOrchestrationExecutions", flags)!.GetValue(reopened)!).Add(id, record);
+            var waiting = (ArtifactsPurchaseLocalState)type.GetMethod("GetPurchaseState", flags)!.Invoke(reopened, [true])!;
+            var restored = (OnlineIntentLifecycle)type.GetField("_intentLifecycle", flags)!.GetValue(reopened)!;
+            Assert.False(restored.TryGetReReportGen(out _));
+            Assert.Null(restored.ArmedOnlineGeneration);
+            Assert.False(waiting.Revoked); // 未确认也不等于用户撤回。
+            Assert.Empty(waiting.PendingAcks());
+            return;
+        }
         if (scenario == "changedMember") config.PlayerUid = "main-a";
         if (scenario == "stop") type.GetField("_ordinaryStopInProgress", flags)!.SetValue(vm, 1);
         var verify = type.GetMethod("VerifyRoomOrchestrationOnlineReportAsync", flags)!;
@@ -518,7 +591,8 @@ public sealed class ArtifactsPurchaseQuickTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ResetMainStaysIdleAndOnlyFreshBgiEdgeCanReplaceCollidingDirectGeneration(bool leaveRoom)
+    [InlineData(false, true)]
+    public void ResetMainStaysIdleAndOnlyFreshBgiEdgeCanReplaceCollidingDirectGeneration(bool leaveRoom, bool restart = false)
     {
         var (vm, config) = Fixture();
         config.ClientInstanceId = Guid.NewGuid().ToString("N");
@@ -545,6 +619,16 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.True(state.Revoked);
         Assert.Null(intent.ArmedOnlineGeneration);
         Assert.False(intent.TryGetReReportGen(out _));
+        if (restart)
+        {
+            var resumed = new MainViewModel();
+            type.GetField("_config", flags)!.SetValue(resumed, config);
+            resumed.RoomCode = vm.RoomCode;
+            state = (ArtifactsPurchaseLocalState)type.GetMethod("GetPurchaseState", flags)!.Invoke(resumed, [true])!;
+            Assert.True(state.Revoked);
+            intent = (OnlineIntentLifecycle)type.GetField("_intentLifecycle", flags)!.GetValue(resumed)!;
+            Assert.Null(intent.ArmedOnlineGeneration);
+        }
         Assert.Equal(OnlineEdgeResult.NoEdge, intent.ApplyEdge(36, DateTime.UtcNow, out _));
         if (leaveRoom) intent.ChangeAssistantRoom();
         Assert.Equal(OnlineEdgeResult.Accepted, intent.ApplyEdge(37, DateTime.UtcNow, out var fresh));

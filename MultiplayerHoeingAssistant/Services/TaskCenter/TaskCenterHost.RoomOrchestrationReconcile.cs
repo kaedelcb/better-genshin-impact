@@ -22,7 +22,8 @@ public sealed partial class TaskCenterHost
             AdmissionResult result;
             try { RequireRoomOrchestrationAuthority(launch, sendLifetime.Token); }
             catch (Exception ex) { return new(ExternalStartAdmissionStatus.Rejected, "start_cancelled", ex.Message); }
-            result = await SubmitExternalStartViaAdmissionCoreAsync(request, sendLifetime.Token).ConfigureAwait(false);
+            result = await SubmitExternalStartViaAdmissionCoreAsync(request, sendLifetime.Token, purchaseWaiting: launch.IsPurchase).ConfigureAwait(false);
+            if (launch.IsPurchase && IsUnsentPurchaseRetry(result)) return ProjectExternalStartOutcome(request, result);
             result = await RevokeUnacceptedRoomOrchestrationAdmissionAsync(result, request.WireSubmitKey!).ConfigureAwait(false);
             var receipt = ProjectExternalStartOutcome(request, result);
             // Observe independently of the UI and the original switch intention. The runtime may also

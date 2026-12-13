@@ -794,6 +794,23 @@ public sealed partial class TaskCenterHost
         return await SubmitExternalStartViaAdmissionCoreAsync(request, sendLifetime.Token).ConfigureAwait(false);
     }
 
+    private static bool CanContinuePurchaseAdmission(OperationRecord? op) => op is
+        { RequestState: OperationRequestState.Queued, LastSendSeq: 0, SubmissionIdentity: "",
+          PreemptConfirmPending: false, ConflictPending: false, MergedInto: null };
+
+    private static AdmissionResult PurchaseAdmissionResult(AdmissionResult result)
+    {
+        // 仲裁已把未发布许可的申请退回 Queued。此时 BGI 没有可查询的作业，继续原准入即可。
+        if (result is { Kind: AdmissionResultKind.NeedReconcile, ReasonCode: "facts_unknown", SendSeq: 0, SubmissionIdentity: null or "" })
+            return AdmissionResult.Of(AdmissionResultKind.RetryableRejected, "state_unavailable",
+                "团购申请尚未发送，等待执行状态恢复", result.RequestIdentity);
+        return result;
+    }
+
+    private static bool IsUnsentPurchaseRetry(AdmissionResult result) => result is
+        { Kind: AdmissionResultKind.RetryableRejected, SendSeq: 0, SubmissionIdentity: null,
+          ReasonCode: "execution_occupied" or "state_unavailable" or "facade_init_failed" or "config_transfer_in_progress" or "bgi_epoch_unknown" };
+
     private async Task<AdmissionResult> SubmitExternalStartViaAdmissionCoreAsync(
         ExternalStartAdmissionRequest request, CancellationToken sendToken, bool purchaseWaiting = false)
     {
@@ -834,15 +851,20 @@ public sealed partial class TaskCenterHost
                 "仲裁面初始化失败（未发送）：" + (purchaseWaiting ? ex.Message : ex.GetType().Name), "");
         }
 
-        if (request.RoomOrchestrationEpoch is not null)
+        var identity = request.RequestIdentity;
+        if (request.RoomOrchestrationEpoch is not null || purchaseWaiting && !string.IsNullOrEmpty(request.WireSubmitKey))
         {
-            // No re-entry or re-signing a consumed intent. Inspect only current/retained admission records.
             var read = _admissionStore!.Read();
             if (!IsCompleteAdmissionRead(read))
-                return AdmissionResult.Of(AdmissionResultKind.Error, "state_unavailable", "编排原准入记录暂不可核对，未重发", "");
-            if (string.IsNullOrWhiteSpace(request.WireSubmitKey)
-                || AllAdmissionOperations(read.File?.Handoff).Any(op => op.WireSubmitKey == request.WireSubmitKey))
-                return AdmissionResult.Of(AdmissionResultKind.NeedReconcile, "result_unknown", "编排意图已申请，只核对原任务，不重发", "");
+                return AdmissionResult.Of(unavailable, "state_unavailable", "原准入记录暂不可核对，未重发", "");
+            var matches = AllAdmissionOperations(read.File?.Handoff).Where(op => op.WireSubmitKey == request.WireSubmitKey).ToArray();
+            var existing = matches.LastOrDefault();
+            if (purchaseWaiting && CanContinuePurchaseAdmission(existing) && existing!.TargetEpoch == externalEpoch)
+                identity = existing.RequestIdentity;
+            else if (string.IsNullOrWhiteSpace(request.WireSubmitKey) || existing != null &&
+                (request.RoomOrchestrationEpoch is not null || existing.RequestState is OperationRequestState.Sending
+                    or OperationRequestState.Granted or OperationRequestState.Reconciling or OperationRequestState.Accepted))
+                return AdmissionResult.Of(AdmissionResultKind.NeedReconcile, "result_unknown", "原意图已申请，只核对原任务，不重发", "");
         }
 
         // 团购等待、直接收尾都不抢占。先核对再登记，避免持续占用时每轮都留下待交接请求。
@@ -874,12 +896,12 @@ public sealed partial class TaskCenterHost
 
         // §2.1：非空身份＝**续用既有操作**（同次用户操作的内部重试复用同一身份）；
         // 空＝新建操作（身份由门面在同一次原子发布中分配并回显）。
-        var continuing = !string.IsNullOrEmpty(request.RequestIdentity);
+        var continuing = !string.IsNullOrEmpty(identity);
         var admission = new AdmissionRequest
         {
             Namespace = request.Namespace,
             Kind = continuing ? AdmissionKind.ContinueUse : AdmissionKind.Create,
-            RequestIdentity = continuing ? request.RequestIdentity! : "",
+            RequestIdentity = identity ?? "",
             SourceDetail = string.IsNullOrEmpty(request.SourceDetail) ? "external:start" : request.SourceDetail,
             WireSubmitKey = request.WireSubmitKey,
             CallerToken = sendToken,
@@ -897,7 +919,7 @@ public sealed partial class TaskCenterHost
                 // §2.2/I3：`{requestIdentity}` 占位符——新建由门面在身份分配后回填（适配器无需预知身份）；
                 // **续用**则由本层以既有身份回填，使候选身份与首次登记**逐字一致**（否则换身份＝identity_conflict）。
                 TriggerOccurrenceId = continuing
-                    ? request.TriggerOccurrenceId.Replace("{requestIdentity}", request.RequestIdentity!, StringComparison.Ordinal)
+                    ? request.TriggerOccurrenceId.Replace("{requestIdentity}", identity!, StringComparison.Ordinal)
                     : request.TriggerOccurrenceId,
                 ResourceRef = request.ResourceRef,
                 Intent = "start",
@@ -910,7 +932,8 @@ public sealed partial class TaskCenterHost
 
         try
         {
-            return await facade.SubmitAsync(admission).ConfigureAwait(false);
+            var result = await facade.SubmitAsync(admission).ConfigureAwait(false);
+            return purchaseWaiting ? PurchaseAdmissionResult(result) : result;
         }
         catch (OperationCanceledException)
         {
@@ -1237,10 +1260,36 @@ public sealed partial class TaskCenterHost
     }
 
     /// <summary>E1 面板启动统一仲裁面入口（冻结稿 §0 链路：无副作用解析→仲裁→锁内校验→落盘→锁外发送→对账→台账→关闭）。</summary>
+    private sealed record PurchaseWorkflowContext(Func<ArbitrationFacts> PurchaseWaitingFacts) : IPurchaseAdmissionContext;
+
+    private async Task<AdmissionResult> SubmitPurchaseWorkflowAsync(AdmissionRequest request, Func<ArbitrationFacts> read,
+        CancellationToken ct)
+    {
+        // 仅处理预建运行后、首次发送前出现的占用。保留原运行、请求号和停止授权，不再创建计划表。
+        var facade = _admission!;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = PurchaseAdmissionResult(await facade.SubmitAsync(request).ConfigureAwait(false));
+            if (!IsUnsentPurchaseRetry(result) || string.IsNullOrEmpty(result.RequestIdentity)) return result;
+            request.Kind = AdmissionKind.ContinueUse;
+            request.RequestIdentity = result.RequestIdentity;
+            request.Candidate.TriggerOccurrenceId = request.Candidate.TriggerOccurrenceId!.Replace("{requestIdentity}", result.RequestIdentity, StringComparison.Ordinal);
+            while (true)
+            {
+                await Task.Delay(500, ct).ConfigureAwait(false);
+                var facts = read();
+                if (facts.F11Active || _shutdown) throw new OperationCanceledException(ct);
+                if (!facts.ExecutionFactsUnknown && !facts.ExecutionOccupied) break;
+            }
+        }
+    }
+
     private async Task<HostActionResult> SubmitFlowStartViaAdmissionAsync(string workflowId, WorkflowSnapshot snapshot,
         string explicitIntentId, long explicitIntentTimestamp, WorkflowNodeCursor? initialCursor = null,
-        string? stopAfterNodeId = null)
+        string? stopAfterNodeId = null, bool purchase = false, CancellationToken purchaseCancellation = default)
     {
+        HostActionResult Unsent(string message) => HostActionResult.Unavailable(message) with { PurchaseRetry = purchase };
         bool hasUnknown;
         lock (_gate)
         {
@@ -1259,10 +1308,13 @@ public sealed partial class TaskCenterHost
         if (hasUnknown)
         {
             try { await EnsureAdmissionFacadeAsync(_shutdownCts.Token).ConfigureAwait(false); }
-            catch (Exception ex) { return HostActionResult.Unavailable("仲裁面初始化失败（未发送）：" + ex.Message); }
+            catch (Exception ex) { return Unsent("仲裁面初始化失败（未发送）：" + ex.Message); }
         }
         try { await EnsureRecoveredAsync().ConfigureAwait(false); }
-        catch (Exception ex) { return HostActionResult.Unavailable("仲裁面初始化失败（未发送）：" + ex.Message); }
+        catch (Exception ex) { return Unsent("仲裁面初始化失败（未发送）：" + ex.Message); }
+        var purchaseEpoch = purchase ? CurrentBgiEpoch() : null;
+        if (purchase && ReadArbitrationFacts(purchaseEpoch) is { ExecutionOccupied: true } or { ExecutionFactsUnknown: true })
+            return Unsent("团购计划表等待空闲，尚未登记运行");
 
         // 同流程互斥前置（既有 R4 合同保留于无副作用解析段；跨流程并发由仲裁面全序裁决）
         lock (_gate)
@@ -1345,6 +1397,9 @@ public sealed partial class TaskCenterHost
             Namespace = "manual",
             Kind = AdmissionKind.Create,
             SourceDetail = "ui:panel:start",
+            CallerToken = purchase ? purchaseCancellation : default,
+            ProcessLocalContext = purchase ? new PurchaseWorkflowContext(() => ReadArbitrationFacts(purchaseEpoch)) : null,
+            WireSubmitKey = purchase ? "purchase-action/" + explicitIntentId : null,
             RunBinding = run.RunId,
             OperationType = OperationType.FlowRegistration, // §24.17：E1 面板启动＝流程登记（可信调用位置）
             Candidate = new ArbitrationCandidate
@@ -1363,7 +1418,9 @@ public sealed partial class TaskCenterHost
         AdmissionResult result;
         try
         {
-            result = await facade.SubmitAsync(request).ConfigureAwait(false);
+            result = request.ProcessLocalContext is PurchaseWorkflowContext context
+                ? await SubmitPurchaseWorkflowAsync(request, context.PurchaseWaitingFacts, purchaseCancellation).ConfigureAwait(false)
+                : await facade.SubmitAsync(request).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

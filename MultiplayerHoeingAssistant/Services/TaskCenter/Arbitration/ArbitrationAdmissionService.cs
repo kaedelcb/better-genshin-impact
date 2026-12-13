@@ -1527,8 +1527,13 @@ public sealed class ArbitrationAdmissionService
         foreach (var w in preemptWinners.Take(1))
         {
             // 团购等待期间若在预检后才出现占用，结束这次未发送的申请，由原等待指令稍后重查。
-            if (preemptWinners.Count == 1 && w.Request.ProcessLocalContext is ExternalStartContext { PurchaseWaitingFacts: not null })
+            if (preemptWinners.Count == 1 && w.Request.ProcessLocalContext is IPurchaseAdmissionContext { PurchaseWaitingFacts: not null })
             {
+                if (!string.IsNullOrEmpty(w.Request.WireSubmitKey))
+                {
+                    w.Completion.TrySetResult(await ReturnPurchaseToQueueAsync(w.Request, lease).ConfigureAwait(false));
+                    continue;
+                }
                 w.Completion.TrySetResult(await TerminatePrecheckAsync(w.Request, lease, "execution_occupied",
                     AdmissionResultKind.TerminalRejected, "等待任务不抢占当前执行，未发送。").ConfigureAwait(false)
                     ?? ClassifyCurrentState(w.Request.RequestIdentity));
@@ -1548,8 +1553,17 @@ public sealed class ArbitrationAdmissionService
                 new AdmissionResult { Kind = AdmissionResultKind.NeedPreemptConfirm, ReasonCode = "execution_occupied", Detail = "执行占用→需安全交接确认。", RequestIdentity = preemptWinners[0].Request.RequestIdentity, WinnerCandidateId = decision.WinnerCandidateId, Decision = decision }, winnerAccepted: false).ConfigureAwait(false);
     }
 
+    // 队列中保留原操作身份，供团购入口 ContinueUse。只有从未发出的申请才能走此分支。
+    private async Task<AdmissionResult> ReturnPurchaseToQueueAsync(AdmissionRequest request, LeaseSegment lease)
+    {
+        var back = await TransitionSingleAsync(request.RequestIdentity, lease, OperationRequestState.Queued,
+            expectedSubmissionIdentity: "", expectedSendSeq: 0, expectedStates: OperationRequestState.InRound).ConfigureAwait(false);
+        return back.Success ? AdmissionResult.Of(AdmissionResultKind.RetryableRejected, "execution_occupied",
+            "当前执行占用，团购原请求未发送，等待空闲。", request.RequestIdentity) : ClassifyCurrentState(request.RequestIdentity);
+    }
+
     private ArbitrationFacts ReadAdmissionFacts(AdmissionRequest? request) =>
-        request?.ProcessLocalContext is ExternalStartContext { PurchaseWaitingFacts: { } read }
+        request?.ProcessLocalContext is IPurchaseAdmissionContext { PurchaseWaitingFacts: { } read }
             ? read() : _hooks.FactsProvider();
 
     private async Task ProcessRoundAsync(List<PendingAdmission> round)
@@ -3179,6 +3193,9 @@ public sealed class ArbitrationAdmissionService
                 return factsUnknown;
             }
             case "execution_occupied":
+                if (request.ProcessLocalContext is IPurchaseAdmissionContext { PurchaseWaitingFacts: not null }
+                    && !string.IsNullOrEmpty(request.WireSubmitKey) && mergedIdentities is not { Count: > 0 })
+                    return await ReturnPurchaseToQueueAsync(request, lease).ConfigureAwait(false);
                 return (await RetryablePrecheckRejectAsync(request, lease, "execution_occupied", "执行占用（锁内复核——按无损拒绝类可重试处理）。", mergedIdentities).ConfigureAwait(false)) ?? ClassifyCurrentState(request.RequestIdentity);
             // 状态已由其他处理者推进：不回退——返回当前事实分类（B1）。
             case "state_changed":

@@ -456,7 +456,7 @@ public sealed class OnlineIntentLifecycle
     }
 
     // 团购跨进程恢复只恢复自己已保存的、未撤回的上线代次；保活仍使用原上报路径。
-    internal void RestoreArtifactsPurchaseIntent(int generation)
+    internal void RestoreArtifactsPurchaseIntent(int generation, OrchestrationOrigin? confirmedDirect = null)
     {
         string? transition = null;
         lock (_gate)
@@ -464,7 +464,8 @@ public sealed class OnlineIntentLifecycle
             if (generation <= 0 || _state != OnlineIntentState.Idle || _activeCoordinatedBatchId is not null) return;
             _armedIntentGeneration = generation;
             _localOnlineGeneration = Math.Max(_localOnlineGeneration, generation);
-            _pendingOnlineReportGen = generation;
+            _orchestrationOrigin = confirmedDirect;
+            _pendingOnlineReportGen = confirmedDirect == null ? generation : 0;
             _onlineMode = "command";
             transition = TransitionLocked(OnlineIntentState.Armed, $"接续团购上线 generation={generation}");
         }

@@ -16,7 +16,16 @@ public sealed partial class FourMemberFinishEntryTests
     [InlineData("stopAfterSwitch")]
     [InlineData("accountChanged")]
     [InlineData("wrongPassword")]
-    public Task DirectOnlineAfterRoomSwitchUsesOnlyTheConfirmedMemberSession(string scenario)
+    public Task DirectOnlineAfterRoomSwitchUsesOnlyTheConfirmedMemberSession(string scenario) => RunRoomSwitchAsync(scenario);
+
+    [Theory]
+    [InlineData("purchaseBusy")]
+    [InlineData("purchaseStop")]
+    [InlineData("purchaseRefresh")]
+    [InlineData("purchaseManual")]
+    public Task PurchaseReturnsOnceAndStartsOnlyAfterIdleUnlessStopped(string scenario) => RunRoomSwitchAsync(scenario);
+
+    private Task RunRoomSwitchAsync(string scenario)
         => RunInIsolatedApplicationAsync(async () =>
         {
             const string self = "100000051";
@@ -33,6 +42,18 @@ public sealed partial class FourMemberFinishEntryTests
             {
                 RoomSwitch = Assert.Single(RoomSwitchCompletion.Choices(config, source.Id)) with { DirectOnline = true },
             };
+            var purchase = scenario.StartsWith("purchase", StringComparison.Ordinal);
+            if (purchase)
+            {
+                config.BgiPath = Environment.ProcessPath!;
+                policy.RoomSwitch = policy.RoomSwitch with { DirectOnline = false, RunAfterSwitch = true };
+                policy.SpecifiedTaskType = "onedragon";
+                policy.SpecifiedTaskName = "收尾";
+                policy.SpecifiedStartMode = "node";
+                policy.SpecifiedStartTaskId = "bottle";
+                policy.SpecifiedStartTaskName = "只要大瓶";
+                policy.SpecifiedConfigRevision = "r1";
+            }
             CompletionPolicyFields.Apply(config, policy);
 
             await using var targetPeer = new SignalRClient();
@@ -54,9 +75,16 @@ public sealed partial class FourMemberFinishEntryTests
             long stopTimestamp = 0;
             void Stop() => Interlocked.Exchange(ref stopTimestamp, Stopwatch.GetTimestamp());
             using var bgi = new FinishBgiPeer(targetBinding, "隔离手动任务");
+            var busy = 0;
+            var switches = 0;
             await using var pipe = new BgiInstancePipeDouble();
             pipe.BodyForTest = (op, data) =>
             {
+                if (purchase && op == "ext.config.describe")
+                    return (true, null, null, new { bgiEpoch = wireEpoch, configRevision = "r1",
+                        tasks = new[] { new { taskId = "first", enabled = true }, new { taskId = "bottle", enabled = true } } });
+                if (Volatile.Read(ref busy) == 1 && op is "ext.task.status" or "task.status")
+                    return (true, null, null, new { bgiEpoch = wireEpoch, slotOccupied = true, executionIdentityAvailable = false });
                 if (op != "ext.execution.manualStopFence") return bgi.Reply(op, data);
                 var at = Interlocked.Read(ref stopTimestamp);
                 return (true, null, null, new { bgiEpoch = wireEpoch, stopVersion = at == 0 ? 0 : 1,
@@ -85,7 +113,50 @@ public sealed partial class FourMemberFinishEntryTests
                 {
                     if (scenario == "stopAfterSwitch") Stop();
                     if (scenario == "accountChanged") config.PlayerUid = peer;
+                    if (purchase) { Interlocked.Increment(ref switches); Volatile.Write(ref busy, 1); }
                 };
+
+                if (purchase)
+                {
+                    var root = Path.Combine(AssistantDataDirectory.Root, config.ClientInstanceId);
+                    var host = new TaskCenterHost(Path.Combine(root, "flows"), Path.Combine(root, "runs"), Path.Combine(root, "catalog.json"),
+                        () => external, null, null, () => (true, null), admissionWired: true, admissionSeams: new() { Occupied = false });
+                    host.FlowRuntime.IsRoomIdentityCurrent = vm.IsAssistantRoomIdentityCurrent;
+                    Set(vm, "_taskCenterHost", host);
+                    Set(vm, "_commandExecutor", new CommandExecutor(null!, config.BgiPath, () => external,
+                        roomOrchestrationAdmission: host.AdmitRoomOrchestrationStartAsync));
+                    var state = new ArtifactsPurchaseLocalState
+                    {
+                        Identity = (string)Call(vm, "PurchaseIdentity")!, OnlineGeneration = 13, LastGeneration = 13,
+                        Epoch = external.ServerEpoch, StopVersion = 0, Policy = policy,
+                        Completion = new(Guid.NewGuid().ToString("N"), "CompletionAction", "batch:2")
+                    };
+                    Set(vm, "_purchaseState", state);
+                    await (Task)Call(vm, "ApplyPurchaseCompletionAsync", CurrentClient(vm), state)!;
+                    await WaitAsync(() => store.GetTransition(sourceKey)?.Message.Contains("空闲") == true
+                        || store.GetTransition(sourceKey)?.PostState is "failed" or "cancelled", Diagnostics);
+                    Assert.Equal(target.Id, config.ActiveRoomProfileId);
+                    Assert.Equal("pending", store.GetTransition(sourceKey)!.PostState);
+                    Assert.Equal(0, bgi.ManualStarts);
+                    if (scenario == "purchaseRefresh") Assert.True(await (Task<bool>)Call(vm, "RefreshAsync")!);
+                    if (scenario == "purchaseManual") Call(vm, "NoteRoomOrchestrationNewIntent", "测试人工任务接管");
+                    if (scenario == "purchaseStop") Stop();
+                    Volatile.Write(ref busy, 0);
+                    await WaitAsync(() => bgi.ManualRunning || store.GetTransition(sourceKey)?.PostState is "cancelled" or "failed", Diagnostics);
+                    var cancelled = scenario is "purchaseStop" or "purchaseManual";
+                    if (cancelled) Assert.Equal("cancelled", store.GetTransition(sourceKey)!.PostState);
+                    else
+                    {
+                        Assert.True(bgi.ManualRunning, Diagnostics());
+                        var start = Assert.Single(pipe.Received.Where(x => x.Operation == "ext.task.start"));
+                        Assert.Equal("bottle", start.Data!.Value.GetProperty("startFromTaskId").GetString());
+                        bgi.CompleteManual();
+                        await WaitAsync(() => store.GetTransition(sourceKey)?.PostState == "completed", Diagnostics);
+                    }
+                    Assert.Equal(1, switches);
+                    Assert.Equal(cancelled ? 0 : 1, pipe.CountOf("ext.task.start"));
+                    return;
+                }
 
                 var batch = CompletedRoomSwitchBatch(self, policy, external.ServerEpoch!, (string)Call(vm, "CurrentControlContext")!);
                 Set(vm, "_activeBatch", batch);

@@ -208,8 +208,15 @@ public partial class MainViewModel
             if (!SaveRoomOrchestrationExecutionLocked())
             {
                 _pendingRoomOrchestration = null;
-                _roomOrchestrationExecutions[intentId] = record = record with
-                { SwitchState = "failed", PostState = target.HasPostAction ? "cancelled" : "none", Message = "编排接续身份未能保存，未切房" };
+                if (record.IsArtifactsPurchase)
+                {
+                    // 原文件此前可读，本次原子写尚未成功，也没有切房。撤回内存预留，让原团购指令重试。
+                    _roomOrchestrationExecutions.Remove(intentId);
+                    _roomOrchestrationExecutionUnreadable = false;
+                    record = record with { Message = "切房登记尚未保存，等待原团购指令接续" };
+                }
+                else _roomOrchestrationExecutions[intentId] = record = record with
+                    { SwitchState = "failed", PostState = target.HasPostAction ? "cancelled" : "none", Message = "编排接续身份未能保存，未切房" };
                 intent = null;
             }
         }
@@ -282,20 +289,30 @@ public partial class MainViewModel
         if (AssistantRoomHasBatch() || _intentLifecycle.IsOnlineReady)
             throw new OperationCanceledException("已有更新的联机批次或上线意图，未继续编排", ct);
         var ext = _externalClient;
+        var purchasePost = afterSwitch && record.IsArtifactsPurchase && record.Target.RunAfterSwitch;
+        if (purchasePost && ext is not { State: BgiExternalLinkState.Ready })
+            throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "正在恢复 BGI 连接");
         if (ext is not { State: BgiExternalLinkState.Ready } || !CoordinatedBatchLoop.SameEpoch(record.Epoch, ext.ServerEpoch))
             throw new OperationCanceledException("原 BGI 进程身份未确认，未继续编排", ct);
         var stop = await ext.ReadStateContinuationStopVersionAsync(record.Epoch, ct).ConfigureAwait(false);
+        if (purchasePost && stop == null)
+            throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "正在核对原停止状态");
         if (stop != record.StopVersion || !ReferenceEquals(ext, _externalClient))
             throw new OperationCanceledException("原 BGI 停止权限已撤销或不能核对", ct);
         var boundary = await intent.Owner.CaptureExecutionBoundarySnapshotAsync().WaitAsync(ct).ConfigureAwait(false);
         var jobs = await ext.QueryJobListAsync(ct).ConfigureAwait(false);
-        // A new job which has already completed is still newer work, not an idle authorization.
+        // 即使新任务已完成，也不能恢复被它取代的旧动作。只有原任务未退净或暂时读不到状态时等待。
+        var key = CommandExecutor.RoomOrchestrationTaskKey(record.IntentId);
+        if (jobs?.Jobs.Any(job => job.IdempotencyKey != key && job.EnqueuedAtUtc?.ToUniversalTime().Ticks >= record.ReleaseBoundaryUtc) == true)
+            throw new OperationCanceledException("原收尾后已有新的本机任务", ct);
         if (!boundary.Known || boundary.SlotOccupied || boundary.Active is not null || boundary.AutoHoeingRunning
             || boundary.ProcessId != record.Epoch.ProcessId || boundary.StartTicksUtc != record.Epoch.StartTicksUtc
             || jobs is null || !CoordinatedBatchLoop.SameEpoch(record.Epoch, jobs.Epoch)
-            || jobs.Jobs.Any(job => job.IdempotencyKey != CommandExecutor.RoomOrchestrationTaskKey(record.IntentId)
-                && (!BgiJobTerminalPolling.IsTerminal(job.State) || job.EnqueuedAtUtc?.ToUniversalTime().Ticks >= record.ReleaseBoundaryUtc)))
+            || jobs.Jobs.Any(job => job.IdempotencyKey != key && !BgiJobTerminalPolling.IsTerminal(job.State)))
+        {
+            if (purchasePost) throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "本机空闲尚未确认");
             throw new OperationCanceledException("原收尾后已有新的本机任务，或本机空闲未确认", ct);
+        }
         TaskCenterHost? host;
         lock (_taskCenterHostGate) host = _taskCenterHost;
         if (host is not null && host.ListActiveRuns().Any(run => run.CreatedAt.UtcDateTime.Ticks >= record.ReleaseBoundaryUtc
@@ -337,22 +354,54 @@ public partial class MainViewModel
                 return;
             }
             if (!record.Target.HasPostAction) return;
+            var targetContext = CurrentControlContext();
+            var targetIdentity = result.Identity;
             // Only the short handoff (not the successor's lifetime) is mutually exclusive with
             // newly arriving coordinated work. The new room may keep/stop an accepted task normally.
-            await _roomOrchestrationSubmitGate.WaitAsync(ct);
-            try
+            while (true)
+            {
+                await _roomOrchestrationSubmitGate.WaitAsync(ct);
+                try
+                {
+                    if (await SubmitSuccessorAsync()) return;
+                }
+                catch (Exception ex) when (record.IsArtifactsPurchase && !observe && !ct.IsCancellationRequested
+                    && ex is BgiNotSentException or IOException or TimeoutException)
+                {
+                    UpdateRoomOrchestrationExecution(intent.Id, old => old with { Message = "团购切房后等待恢复：" + ex.Message });
+                }
+                finally { _roomOrchestrationSubmitGate.Release(); }
+                // 只重查尚未发送的后继，等待期间让出提交入口；新的人工任务直接撤销此意图。
+                await Task.Delay(1500, ct);
+            }
+
+            async Task<bool> SubmitSuccessorAsync()
             {
                 using var submitBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 submitBudget.CancelAfter(TimeSpan.FromSeconds(45));
                 var token = submitBudget.Token;
+                if (record.IsArtifactsPurchase && record.Target.RunAfterSwitch && !observe
+                    && targetContext == CurrentControlContext() && IsRoomOrchestrationTarget(record, _config, RoomCode))
+                {
+                    RequireRoomOrchestrationIntent(intent, token);
+                    if (GetAssistantRoomIdentity() is not { } current || _signalRClient?.DesktopControlUid != record.Source.PlayerUid)
+                        throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "等待目标房间恢复连接");
+                    if (current != targetIdentity)
+                    {
+                        // 等待时同房刷新只更换连接，保留原任务、起点及停止版本。
+                        UpdateRoomOrchestrationExecution(intent.Id, old => old.SubmitAttempted || old.OnlineRevoked
+                            ? old : old with { TargetIdentity = current });
+                        targetIdentity = current;
+                    }
+                }
                 await VerifyRoomOrchestrationStartAsync(intent, afterSwitch: true, token);
                 var committed = ReadRoomOrchestrationExecution(intent.Id)!;
-                if (committed.SwitchState != "switched" || committed.TargetIdentity != result.Identity)
+                if (committed.SwitchState != "switched" || committed.TargetIdentity != targetIdentity)
                     throw new OperationCanceledException("目标房间提交结果未确认，未启动后继", token);
                 if (committed.Target.DirectOnline)
                 {
                     await ReportRoomOrchestrationDirectOnlineAsync(intent, committed, token);
-                    return;
+                    return true;
                 }
                 if (!UpdateRoomOrchestrationExecution(intent.Id, old => old with { SubmitAttempted = true, Message = "目标房间已就绪，正在申请后继任务" }))
                     throw new OperationCanceledException("启动身份未保存，未发送后继", token);
@@ -363,6 +412,14 @@ public partial class MainViewModel
                 var reply = launch.Policy.SpecifiedTaskType == "workflow"
                     ? await TaskCenterHost.StartRoomOrchestrationWorkflowAsync(launch, Verify, token)
                     : await intent.Owner.StartRoomOrchestrationTaskAsync(launch, Verify, token);
+                if (committed.IsArtifactsPurchase && string.IsNullOrEmpty(reply.JobId)
+                    && reply.ErrorCode is "execution_occupied" or "state_unavailable" or "facade_init_failed" or "config_transfer_in_progress" or "bgi_epoch_unknown")
+                {
+                    observe = false;
+                    UpdateRoomOrchestrationExecution(intent.Id, old => old with
+                    { PostState = "pending", SubmitAttempted = false, Message = "切房成功，等待后继启动：" + reply.Message });
+                    return false;
+                }
                 if (reply.JobId is { Length: > 0 } job && reply.TargetProcessId == committed.Epoch.ProcessId
                     && long.TryParse(reply.TargetStartTicksUtc, out var ticks) && ticks == committed.Epoch.StartTicksUtc)
                 {
@@ -387,8 +444,8 @@ public partial class MainViewModel
                     });
                     observe = unknown;
                 }
+                return true;
             }
-            finally { _roomOrchestrationSubmitGate.Release(); }
         }
         catch (Exception ex)
         {
@@ -773,6 +830,12 @@ public partial class MainViewModel
     {
         if (_externalClient is not { State: BgiExternalLinkState.Ready } ext || !CoordinatedBatchLoop.SameEpoch(record.Epoch, ext.ServerEpoch))
         {
+            if (IsConfirmedPurchaseOnline(record) && _purchaseState?.Completion != null)
+            {
+                // 已派发的个人完成动作由 ApplyPurchaseCompletionAsync 核对原进程退出与新进程停止状态。
+                // 保留报名供同步，不能在状态刷新时先撤销它。
+                return GetBoundTaskCenterClient();
+            }
             if (CommandExecutor.ProbeOriginalBgiProcess(record.Epoch) == false)
                 RevokeRoomOrchestrationOnline("原后继进程已退出，编排上线授权撤销", onlyId: record.IntentId);
             return null;

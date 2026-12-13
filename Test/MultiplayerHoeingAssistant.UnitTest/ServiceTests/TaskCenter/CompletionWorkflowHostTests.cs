@@ -23,7 +23,9 @@ public sealed class CompletionWorkflowHostTests : IDisposable
         public bool SingleNativeSupported => false;
         public bool RequiresStopAuthority => true;
         public Task<WorkflowStopAuthorityRecord?> AcquireStopAuthorityAsync(string intentId, long timestamp, CancellationToken ct)
-            => throw new InvalidOperationException("自动后继不得重签手动启动授权");
+            => intentId == "direct-purchase" ? Task.FromResult<WorkflowStopAuthorityRecord?>(
+                new("41:410", 3, intentId, timestamp, System.Diagnostics.Stopwatch.Frequency))
+                : throw new InvalidOperationException("自动后继不得重签手动启动授权");
         public Task<bool?> InspectStopAuthorityAsync(WorkflowStopAuthorityRecord authority, CancellationToken ct)
             => Task.FromResult<bool?>(authority.Epoch == "41:410" && authority.Version == 3);
         public Task<BoundarySubmitResult> SubmitAsync(WorkflowSubmitRequest request, CancellationToken ct)
@@ -155,6 +157,66 @@ public sealed class CompletionWorkflowHostTests : IDisposable
             SpecifiedConfigRevision = snapshot.Revision, SpecifiedStartMode = "node",
             SpecifiedStartTaskId = "second", SpecifiedStartTaskName = "第二个",
         }, Epoch, 3, System.Diagnostics.Stopwatch.GetTimestamp(), "confirmed-b");
+
+    [Fact]
+    public async Task DirectPurchaseWorkflowRetriesBeforeRegistrationThenStartsOnlyOnce()
+    {
+        var facts = new TaskCenterAdmissionSeams { Epoch = "41:410", Occupied = true };
+        var boundary = new Boundary();
+        var host = Host(boundary, facts);
+        try
+        {
+            var snapshot = Seed(host);
+            Task<HostActionResult> Start() => host.StartWorkflowAsync(snapshot.Document.WorkflowId!, "second", snapshot.Revision,
+                purchaseIntentId: "direct-purchase");
+            Assert.True((await Start()).PurchaseRetry);
+            Assert.Empty(host.Runs.List());
+            facts.Occupied = false;
+            var started = await Start();
+            Assert.True(started.Ok, started.Message);
+            await boundary.SecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True((await Start()).Ok);
+            Assert.Single(host.Runs.List());
+            Assert.Equal(new[] { "second" }, boundary.Nodes.ToArray());
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PurchaseRoomWorkflowCanContinueAfterTemporaryOccupation(bool late)
+    {
+        var boundary = new Boundary();
+        var facts = new TaskCenterAdmissionSeams { Epoch = "41:410", Occupied = !late, Barriers = new() };
+        var occupied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (late) facts.Barriers.BeforeOccupyPublish = () =>
+        {
+            facts.OccupiedProvider = () => { occupied.TrySetResult(); return true; };
+            return Task.CompletedTask;
+        };
+        var host = Host(boundary, facts);
+        host.FlowRuntime.IsRoomIdentityCurrent = room => room == "confirmed-b";
+        try
+        {
+            var launch = RoomLaunch(Seed(host), "room-orch-purchase-workflow");
+            Task<CommandResult> Start() => host.StartRoomOrchestrationWorkflowAsync(launch, _ => Task.CompletedTask, CancellationToken.None);
+            var first = Start();
+            if (late) await occupied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            else Assert.Equal("execution_occupied", (await first).ErrorCode);
+            Assert.Empty(boundary.Nodes);
+            facts.Barriers.BeforeOccupyPublish = null;
+            facts.OccupiedProvider = null;
+            facts.Occupied = false;
+            var accepted = await (late ? first : Start()).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(accepted.Status == "success", accepted.Message);
+            Assert.Single(host.Runs.List());
+            await boundary.SecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Start();
+            Assert.Equal(new[] { "second" }, boundary.Nodes.ToArray());
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
 
     [Fact]
     public async Task RoomSuccessorRegistrationReturnsBeforeRunExitAndQueryNeverReplays()

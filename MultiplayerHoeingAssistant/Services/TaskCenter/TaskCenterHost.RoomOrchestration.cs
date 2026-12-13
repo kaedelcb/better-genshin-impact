@@ -15,8 +15,9 @@ public sealed partial class TaskCenterHost
     internal Action<string>? RoomOrchestrationNewIntent { get; set; }
 
     private sealed class RoomOrchestrationRegistration(string runId, RoomOrchestrationLaunch launch,
-        Func<CancellationToken, Task> verify)
+        Func<CancellationToken, Task> verify) : IPurchaseAdmissionContext
     {
+        public Func<ArbitrationFacts>? PurchaseWaitingFacts { get; init; }
         private int _launchState; // 0 = prepared, 1 = entered driver registration, 2 = revoked before registration
         internal string RunId { get; } = runId;
         internal RoomOrchestrationLaunch Launch { get; } = launch;
@@ -88,6 +89,10 @@ public sealed partial class TaskCenterHost
                     Message = "原编排意图已有运行记录，只按原编号查询" };
             }
 
+            Func<ArbitrationFacts>? purchaseFacts = launch.IsPurchase
+                ? () => ReadArbitrationFacts(WorkflowStopAuthority.Epoch(launch.Epoch)) : null;
+            if (purchaseFacts?.Invoke() is { ExecutionOccupied: true } or { ExecutionFactsUnknown: true })
+                return new() { ErrorCode = "execution_occupied", Message = "团购切房后计划表等待空闲，尚未登记运行" };
             var policy = launch.Policy;
             WorkflowSnapshot snapshot;
             try { snapshot = _workflows.LoadSnapshot(policy.SpecifiedWorkflowId); }
@@ -127,9 +132,9 @@ public sealed partial class TaskCenterHost
                 FlowRuntime.BindRoomDependency(run.RunId, launch.RoomIdentity);
             }
             var prepared = run;
-            registration = new(prepared.RunId, launch, verify);
+            registration = new(prepared.RunId, launch, verify) { PurchaseWaitingFacts = purchaseFacts };
             var key = CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId);
-            var result = await _admission!.SubmitAsync(new AdmissionRequest
+            var request = new AdmissionRequest
             {
                 Namespace = "system", Kind = AdmissionKind.Create, SourceDetail = "system:room-orchestration:workflow",
                 RunBinding = prepared.RunId, WireSubmitKey = key, OperationType = OperationType.FlowRegistration,
@@ -140,7 +145,9 @@ public sealed partial class TaskCenterHost
                     TriggerOccurrenceId = "system:" + key, ResourceRef = "flow:" + prepared.WorkflowId,
                     Intent = "start", Tier = ArbitrationTier.Plan, Priority = policy.SpecifiedTaskPriority,
                 },
-            }).ConfigureAwait(false);
+            };
+            var result = purchaseFacts == null ? await _admission!.SubmitAsync(request).ConfigureAwait(false)
+                : await SubmitPurchaseWorkflowAsync(request, purchaseFacts, ct).ConfigureAwait(false);
             result = await RevokeUnacceptedRoomOrchestrationAdmissionAsync(result, key).ConfigureAwait(false);
             if (result.Kind == AdmissionResultKind.Accepted && registration.DriverRegistered)
                 return new() { Status = "success", JobId = prepared.RunId,

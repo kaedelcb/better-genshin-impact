@@ -23,6 +23,7 @@ public enum HostActionStatus
 public sealed record HostActionResult(HostActionStatus Status, string Message)
 {
     public bool Ok => Status != HostActionStatus.Unavailable;
+    internal bool PurchaseRetry { get; init; }
     public static HostActionResult Registered(string message) => new(HostActionStatus.Registered, message);
     public static HostActionResult Effective(string message) => new(HostActionStatus.Effective, message);
     public static HostActionResult Unavailable(string message) => new(HostActionStatus.Unavailable, message);
@@ -571,7 +572,8 @@ public sealed partial class TaskCenterHost
         if (purchaseCancellation.IsCancellationRequested) return HostActionResult.Unavailable("团购原任务意图已撤回");
         using var authorityScope = EnterExecutionAuthorityScope();
         using var configurationOperation = TryBeginConfigurationOperation();
-        if (configurationOperation is null) return HostActionResult.Unavailable("配置迁移尚未结束，暂停新的执行");
+        if (configurationOperation is null) return HostActionResult.Unavailable("配置迁移尚未结束，暂停新的执行")
+            with { PurchaseRetry = purchaseIntentId != null };
         var explicitIntentTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
         var explicitIntentId = purchaseIntentId ?? Guid.NewGuid().ToString("N");
         if (purchaseIntentId != null && _runs.List().Any(run => run.WorkflowId == workflowId
@@ -634,7 +636,8 @@ public sealed partial class TaskCenterHost
         // R5.2 B2（E1）：接线后面板启动一律经统一仲裁面（无双跑：BGI 执行锁物理互斥+门面逻辑准入互斥）；
         // 未接线=旧路径（既有测试接缝默认——R4 行为合同不变）。
         if (_admissionWired)
-            return await SubmitFlowStartViaAdmissionAsync(workflowId, snapshot, explicitIntentId, explicitIntentTimestamp, initialCursor, stopAfterNodeId).ConfigureAwait(false);
+            return await SubmitFlowStartViaAdmissionAsync(workflowId, snapshot, explicitIntentId, explicitIntentTimestamp, initialCursor,
+                stopAfterNodeId, purchaseIntentId != null, purchaseCancellation).ConfigureAwait(false);
 
         BgiExternalClient? client;
         lock (_gate)

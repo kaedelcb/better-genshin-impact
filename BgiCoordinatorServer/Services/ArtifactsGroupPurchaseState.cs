@@ -125,7 +125,8 @@ public sealed class ArtifactsGroupPurchaseState
     internal bool AwaitingRegistrationAfterReset(string uid) => _mains.GetValueOrDefault(uid) is
         { Participating: false, Reason: "manual_reset" };
 
-    internal bool RejoinedAfterReset(string uid) => _mains.GetValueOrDefault(uid) is { Participating: true, Manual: false }
+    // 快捷指定已报名主号只调整轮候和选项，仍沿用本次正式报名的代次。
+    internal bool RejoinedAfterReset(string uid) => _mains.GetValueOrDefault(uid) is { Participating: true, Registered: true }
         && _previousMains.Any(m => m.Uid == uid && m.RoundNumber == 0 && m.Outcome == Outcome.Cancelled);
 
     // 重置只退出未开轮的报名。先移除本次所有目标，再结算，避免批量重置中途派工。

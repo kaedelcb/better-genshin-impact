@@ -366,6 +366,8 @@ public partial class MainViewModel : INotifyPropertyChanged
             _configManager?.Save(_config);
         }
 
+        // 在 BGI 事件和首帧快照到达前恢复本房间的重置基线。
+        if (_config.ActiveRoomProfile?.IsPurchaseRoom == true) GetPurchaseState(create: true);
         InitializeTaskCenterCompatibility();
 
         // 根据配置应用模式运行时（启动/跳过 BGI 进程监控）。与 SwitchModeAsync 共享同一逻辑。

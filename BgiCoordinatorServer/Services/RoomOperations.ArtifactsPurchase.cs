@@ -100,16 +100,16 @@ public sealed partial class RoomOperations
     }
 
     private PurchaseRoomRuntime NewPurchaseRuntime(string group, string[] uids, string[] mains, string[] holders,
-        PurchaseRoomSettings settings, PurchaseRoomRuntime? previous = null, bool preserveSettlements = true)
+        PurchaseRoomSettings settings, PurchaseRoomRuntime? previous = null, bool preserveBatchCompleted = true)
     {
         var runtime = new PurchaseRoomRuntime(new ArtifactsGroupPurchaseState(uids, mains, holders, PurchaseWaits(settings)));
         if (previous != null)
         {
             runtime.Generations = new(previous.Generations, StringComparer.Ordinal);
-            if (preserveSettlements)
-                // 结清后的本机动作可能还未消费，不能因明确补跑或角色编辑丢掉其他成员的独立收尾。
-                foreach (var (uid, instructions) in previous.Instructions)
-                    runtime.Instructions[uid] = instructions.Where(i => i.Kind is "CompletionAction" or "BatchCompleted").ToList();
+            // 自动开批只略过旧批展示通知，未确认的个人收尾沿用原指令和原批次。
+            foreach (var (uid, instructions) in previous.Instructions)
+                runtime.Instructions[uid] = instructions.Where(i => i.Kind == "CompletionAction"
+                    || preserveBatchCompleted && i.Kind == "BatchCompleted").ToList();
         }
         _purchaseRooms[group] = runtime;
         return runtime;
@@ -188,8 +188,10 @@ public sealed partial class RoomOperations
                 && mains.Contains(uid, StringComparer.Ordinal) && online && request.OnlineGeneration != previousGeneration)
             {
                 // 一个新的明确自动上线请求建立新批，沿用原四主范围和小号有效意图恢复路径。
-                runtime = NewPurchaseRuntime(group, registration.Uids, mains, holders, settings, runtime, preserveSettlements: false);
-                foreach (var holder in holders.Where(h => players.Any(p => p.PlayerUid == h && p.Online && p.OnlineReady)))
+                runtime = NewPurchaseRuntime(group, registration.Uids, mains, holders, settings, runtime, preserveBatchCompleted: false);
+                // 仍在收尾的小号会在确认原指令后自动重新报名，不能提前使用旧上线状态占位。
+                foreach (var holder in holders.Where(h => !HasPurchaseInstruction(runtime, h, "CompletionAction")
+                    && players.Any(p => p.PlayerUid == h && p.Online && p.OnlineReady)))
                     ApplyPurchaseActions(group, runtime, runtime.State.Register(holder, ArtifactsGroupPurchaseWholesale.Unknown, now), players);
             }
             var manualPending = HasPurchaseInstruction(runtime, uid, "ManualOnline");
@@ -486,7 +488,8 @@ public sealed partial class RoomOperations
             }
             else if (action.Kind == ActionKind.StartWaitingTask)
                 AddPurchaseInstruction(runtime, action.Uid, "WaitingTask", action.RoundId);
-            else if (action.Kind == ActionKind.CompletionAction)
+            // 连续全 B 等未开轮批次中，尚未重新报名的小号只需消费原来的个人收尾。
+            else if (action.Kind == ActionKind.CompletionAction && !HasPurchaseInstruction(runtime, action.Uid, "CompletionAction"))
                 AddPurchaseInstruction(runtime, action.Uid, "CompletionAction",
                     action.RoundId.Length == 0 ? action.BatchId : action.RoundId, reason: action.Reason,
                     runCompletionAction: action.RunCompletionAction);

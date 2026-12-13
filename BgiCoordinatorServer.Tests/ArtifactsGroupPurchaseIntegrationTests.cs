@@ -404,6 +404,49 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.Equal(a, duplicate.View.CurrentHostUid);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManualPriorityKeepsRejoinedGenerationUntilCurrentStop(bool acknowledgeManual)
+    {
+        var (h, code, clients) = await Room();
+        var a = Uids[0];
+        var b = Uids[1];
+        var c = Uids[2];
+        var holders = Uids.Skip(4).ToArray();
+        foreach (var holder in holders) await Sync(h, clients[holder], new(code, true, true, 1, Settings: new(holders.ToList())));
+        var first = await Sync(h, clients[a], new(code, true, true, 1, "A"));
+        var other = Assert.Single((await Sync(h, clients[c], new(code, true, true, 1, "A"))).Instructions);
+        Task<PurchaseSyncReply> Poll(int generation, bool ready = true, string bulk = "A", string[]? ack = null) =>
+            Sync(h, clients[b], new(code, true, ready, generation, bulk, Acknowledged: ack));
+        Task<ControlRoomResult> Online(int generation, bool ready = true) => Command<ControlRoomResult>(h, clients[b],
+            "control.reportOnlineEvent", new { roomCode = code, generation, isOnlineReady = ready });
+        PurchaseMemberView Main(PurchaseSyncReply reply) => reply.View!.Members.Single(m => m.Uid == b);
+        await Poll(37);
+        Assert.True((await Online(37)).Success);
+        Assert.Equal("Cancelled", Main(await Poll(37, false)).State);
+        await Command<CoordinatedBatchResetResult>(h, clients[a], GatewayProtocol.Names.ControlBatchReset,
+            new { resetId = "reset-before-priority", targetUids = new[] { b } });
+        Assert.Equal("idle", Main(await Poll(38)).State);
+        Assert.True((await Online(38)).Success);
+        Assert.Equal("WaitingTask", Assert.Single((await Poll(38)).Instructions).Kind);
+        Assert.True((await Manual(h, clients[a], new(code, [b]))).Accepted);
+        var manual = Assert.Single((await Poll(38)).Instructions);
+        Assert.Equal("ManualOnline", manual.Kind);
+        if (acknowledgeManual) await Poll(38, ack: [manual.Id]);
+
+        var late = await Poll(37, bulk: "B");
+        var withdrawn = await Poll(37, false);
+        Assert.Equal("Waiting", Main(withdrawn).State);
+        Assert.Equal("A", Main(late).Wholesale);
+        if (!acknowledgeManual) Assert.True((await Online(38, false)).Success);
+        var stopped = await Poll(38, false);
+        Assert.Equal("Cancelled", Main(stopped).State);
+        Assert.Empty(stopped.Instructions);
+        Assert.Equal(first.View!.CurrentRoundId, stopped.View!.CurrentRoundId);
+        Assert.Equal(other.Id, Assert.Single((await Sync(h, clients[c], new(code, true, true, 1, "A"))).Instructions).Id);
+    }
+
     [Fact]
     public async Task ManualStopWithdrawsPendingNotificationWithoutDiscardingOtherRequests()
     {
@@ -425,6 +468,79 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         var fresh = Assert.Single((await Sync(h, clients[Uids[0]], new(code, true, false, 0))).Instructions);
         Assert.Equal("ManualOnline", fresh.Kind);
         Assert.NotEqual(previous.Id, fresh.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewAutomaticBatchKeepsUnacknowledgedCompletionsUntilHoldersRejoin(bool holdersStillOnline)
+    {
+        var (h, code, clients) = await Room();
+        var a = Uids[0];
+        var b = Uids[1];
+        var holders = Uids.Skip(4).ToArray();
+        Task<PurchaseSyncReply> Poll(string uid, int generation, bool ready = true, string route = "A", string[]? ack = null) =>
+            Sync(h, clients[uid], new(code, true, ready, generation, route, Acknowledged: ack));
+        static PurchaseInstruction Completion(PurchaseSyncReply reply) => Assert.Single(reply.Instructions.Where(i => i.Kind == "CompletionAction"));
+        foreach (var holder in holders)
+        {
+            await Sync(h, clients[holder], new(code, true, true, 1, Settings: new(holders.ToList())));
+            if (holdersStillOnline)
+                Assert.True((await Command<ControlRoomResult>(h, clients[holder], "control.reportOnlineEvent",
+                    new { roomCode = code, generation = 1, isOnlineReady = true })).Success);
+        }
+        foreach (var main in Uids.Take(4)) await Poll(main, 1, route: "B");
+        var ended = await Poll(a, 1);
+        Assert.True(ended.View!.Ended);
+        var previous = Completion(await Poll(b, 1));
+        var holderCompletion = Completion(await Poll(holders[0], 1));
+        await Poll(a, 1, false, ack: ended.Instructions.Select(i => i.Id).ToArray());
+
+        var next = await Poll(a, 2);
+        Assert.NotEqual(ended.View.BatchId, next.View!.BatchId);
+        Assert.Null(next.View.CurrentRoundId);
+        Assert.Empty(next.Instructions);
+        Assert.Equal(previous, Completion(await Poll(b, 1)));
+        Assert.Equal(previous, Completion(await Poll(b, 1)));
+        Assert.DoesNotContain((await Poll(b, 1, false, ack: [previous.Id])).Instructions, i => i.Kind == "CompletionAction");
+        Assert.Equal("SkippedWholesaleB", (await Poll(b, 2, route: "B")).View!.Members.Single(m => m.Uid == b).State);
+        foreach (var holder in holders)
+        {
+            var old = await Poll(holder, 1);
+            Assert.Null(old.View!.CurrentRoundId);
+            Assert.Equal(ended.View.BatchId, Completion(old).RoundId);
+            if (holder == holders[0]) Assert.Equal(holderCompletion, Completion(old));
+            var ack = await Poll(holder, 1, false, ack: old.Instructions.Select(i => i.Id).ToArray());
+            Assert.Empty(ack.Instructions);
+            Assert.Null(ack.View!.CurrentRoundId);
+            await Poll(holder, 2);
+        }
+        var started = await Poll(a, 2);
+        var start = Assert.Single(started.Instructions);
+        Assert.Equal("StartRound", start.Kind);
+        Assert.Equal(next.View.BatchId + ":1", start.RoundId);
+        Assert.Equal(start.Id, Assert.Single((await Poll(a, 2)).Instructions).Id);
+    }
+
+    [Fact]
+    public async Task ConsecutiveWholesaleBOnlyBatchesDoNotQueueTwoCompletionsForAnUnreturnedHolder()
+    {
+        var (h, code, clients) = await Room();
+        var holder = Uids[4];
+        await Sync(h, clients[holder], new(code, true, true, 1, Settings: new(Uids.Skip(4).ToList())));
+        async Task<PurchaseInstruction> SkipBatch(int generation)
+        {
+            foreach (var main in Uids.Take(4))
+            {
+                var skipped = await Sync(h, clients[main], new(code, true, true, generation, "B"));
+                await Sync(h, clients[main], new(code, true, false, generation, Acknowledged: skipped.Instructions.Select(i => i.Id).ToArray()));
+            }
+            var reply = await Sync(h, clients[holder], new(code, true, true, 1));
+            Assert.True(reply.View!.Ended);
+            return Assert.Single(reply.Instructions.Where(i => i.Kind == "CompletionAction"));
+        }
+        var first = await SkipBatch(1);
+        Assert.Equal(first, await SkipBatch(2));
     }
 
     [Fact]
