@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Threading;
@@ -156,20 +157,43 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
         });
     }
 
-    /// <summary>打开日志目录（explorer，复用"打开日志目录"思路）。</summary>
+    /// <summary>打开选中日志的目录，无选中时打开助手日志目录。</summary>
     public RelayCommand OpenLogFolderCommand => new(_ =>
     {
         try
         {
             var dir = SelectedFile != null
-                ? Path.GetDirectoryName(SelectedFile.FullPath)!
+                ? Path.GetDirectoryName(SelectedFile.FullPath)
                 : LogFileBrowser.AssistantLogDir;
-            if (Directory.Exists(dir))
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                { FileName = "explorer.exe", Arguments = $"\"{dir}\"", UseShellExecute = true });
+            if (dir != null && Directory.Exists(dir)) OpenLogFolderInExplorer(dir);
         }
-        catch { /* 打开失败静默 */ }
+        catch (Exception ex) { ViewStatus = ex.Message; }
     });
+
+    private static void OpenLogFolderInExplorer(string dir)
+    {
+        // 直接交给 Shell 一个目录标识，避免 Explorer 的命令行解析长路径失败并退回「文档」。
+        Marshal.ThrowExceptionForHR(SHParseDisplayName(dir, 0, out var folderId, 0, 0));
+        nint emptyItemId = 0;
+        try
+        {
+            // 空的相对 ITEMIDLIST：进入目录本身，不选中其中的项目。
+            emptyItemId = Marshal.AllocCoTaskMem(sizeof(ushort));
+            Marshal.WriteInt16(emptyItemId, 0);
+            Marshal.ThrowExceptionForHR(SHOpenFolderAndSelectItems(folderId, 1, in emptyItemId, 0));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(emptyItemId);
+            Marshal.FreeCoTaskMem(folderId);
+        }
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SHParseDisplayName(string name, nint bindContext, out nint itemId, uint flags, nint attributes);
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHOpenFolderAndSelectItems(nint folderId, uint itemCount, in nint itemIds, uint flags);
 
     /// <summary>导入外部日志：文件选择框（可多选）→ 复制到 log\imported\（重名覆盖需确认）→ 刷新列表并打开首个导入文件。
     /// 覆盖确认在 UI 线程一次问完，复制放后台线程（大文件不冻 UI，与导出同款）；
