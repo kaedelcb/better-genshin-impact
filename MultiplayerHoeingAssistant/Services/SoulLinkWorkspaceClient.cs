@@ -106,7 +106,8 @@ internal sealed class SoulLinkWorkspaceClient : IDisposable
     private static bool UsesLegacyHost(string executable)
     {
         var version = FileVersionInfo.GetVersionInfo(executable);
-        return (version.FileMajorPart, version.FileMinorPart, version.FileBuildPart) == (7, 3, 1);
+        // These versions use SoulLink's original IPC. A higher upstream version does not imply the fork's private workspace protocol.
+        return (version.FileMajorPart, version.FileMinorPart, version.FileBuildPart) is (7, 3, 1) or (7, 5, 0);
     }
 
     internal static async Task<SoulLinkWorkspaceClient> OpenAsync(string file, WorkspaceCommand attach, CancellationToken ct)

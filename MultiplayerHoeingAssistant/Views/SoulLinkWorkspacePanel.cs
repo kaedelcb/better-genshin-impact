@@ -18,7 +18,7 @@ public sealed class SoulLinkWorkspacePanel : UserControl
     private readonly Grid _area = new() { MinHeight = 180 };
     private readonly Border _card = new();
     private readonly ThirdPartyIntegrationCard _setup;
-    private readonly TextBlock _legacyExitHint = new() { Text = "7.3.1 使用原托盘。请从托盘正常退出 SoulLink。",
+    private readonly TextBlock _legacyExitHint = new() { Text = "此版本使用 SoulLink 原托盘，请从托盘正常退出。",
         Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
     private readonly WrapPanel _controls = new();
     private readonly WrapPanel _moreActions = new() { Visibility = Visibility.Collapsed };

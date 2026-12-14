@@ -76,7 +76,7 @@ internal sealed class SoulLinkLegacyWorkspace : IDisposable
             catch { workspace.Dispose(); throw; }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        { throw new InvalidOperationException("未等到 SoulLink 7.3.1 原窗口，请检查程序是否已启动，或是否有弹窗等待处理。"); }
+        { throw new InvalidOperationException("未等到 SoulLink 原窗口，请检查程序是否已启动，或是否有弹窗等待处理。"); }
     }
 
     internal Task<WorkspaceReply> SendAsync(WorkspaceCommand command, CancellationToken ct) =>
