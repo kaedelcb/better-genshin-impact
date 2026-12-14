@@ -20,8 +20,6 @@ public partial class MistletoePage : UserControl
 {
     private MistletoeViewModel? Vm => DataContext as MistletoeViewModel;
 
-    internal Task OpenSoulLinkWorkspaceAsync() => ThirdPartyIntegrations.OpenSoulLinkAsync();
-
     private Point _dragStartPoint;
     private StartupStepViewModel? _dragCandidate;
 
