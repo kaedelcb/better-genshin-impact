@@ -10,6 +10,8 @@ public partial class CommandExecutor
     private readonly AsyncLocal<int?> _commandStopVersion = new();
     internal Func<string, Task<bool>>? StopProcessOverrideForTest { get; set; }
 
+    internal int CaptureStopVersion() => Volatile.Read(ref _allStopVersion);
+
     private void ThrowIfStartStopped()
     {
         if (Volatile.Read(ref _allStopInProgress) > 0

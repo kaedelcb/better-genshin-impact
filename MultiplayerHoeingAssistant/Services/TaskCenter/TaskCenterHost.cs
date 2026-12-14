@@ -565,20 +565,55 @@ public sealed partial class TaskCenterHost
         => WorkflowStopAuthority.TryEpoch(authority.Epoch, out var epoch)
             && ProbeOriginalBgiProcess(epoch.ProcessId, epoch.StartTicksUtc) == false;
 
+    internal Func<bool>? CancelledPurchasePostNeedsAdmissionDrain { get; set; }
+
+    internal async Task DrainCancelledPurchasePostAdmissionAsync()
+    {
+        if (CancelledPurchasePostNeedsAdmissionDrain?.Invoke() != true) return;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token);
+        budget.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            // The already-cancelled, known-unwritten successor still owns the registration/submit unwind.
+            // Do not let its transient reservation reject a newer explicit manual start.
+            await _roomOrchestrationDirectAdmissionGate.WaitAsync(budget.Token).ConfigureAwait(false);
+            _roomOrchestrationDirectAdmissionGate.Release();
+            await _roomOrchestrationWorkflowGate.WaitAsync(budget.Token).ConfigureAwait(false);
+            _roomOrchestrationWorkflowGate.Release();
+        }
+        catch (OperationCanceledException) { /* Existing arbitration still decides unresolved occupancy. */ }
+    }
+
     public async Task<HostActionResult> StartWorkflowAsync(string workflowId, string? entryNodeId = null, string? expectedRevision = null,
         string? stopAfterNodeId = null, string? purchaseIntentId = null, CancellationToken purchaseCancellation = default)
     {
-        if (purchaseIntentId == null) RoomOrchestrationNewIntent?.Invoke("用户启动新计划表");
+        var explicitIntentTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (purchaseIntentId == null)
+        {
+            RoomOrchestrationNewIntent?.Invoke("用户启动新计划表");
+            await DrainCancelledPurchasePostAdmissionAsync().ConfigureAwait(false);
+        }
         if (purchaseCancellation.IsCancellationRequested) return HostActionResult.Unavailable("团购原任务意图已撤回");
         using var authorityScope = EnterExecutionAuthorityScope();
         using var configurationOperation = TryBeginConfigurationOperation();
         if (configurationOperation is null) return HostActionResult.Unavailable("配置迁移尚未结束，暂停新的执行")
             with { PurchaseRetry = purchaseIntentId != null };
-        var explicitIntentTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
         var explicitIntentId = purchaseIntentId ?? Guid.NewGuid().ToString("N");
-        if (purchaseIntentId != null && _runs.List().Any(run => run.WorkflowId == workflowId
-                && run.StopAuthority?.IntentId == purchaseIntentId))
-            return HostActionResult.Registered("本次团购指定计划已受理，沿原运行继续");
+        if (purchaseIntentId != null)
+        {
+            lock (_gate)
+            {
+                if (_runs.List().Any(run => run.WorkflowId == workflowId && run.StopAuthority?.IntentId == purchaseIntentId
+                    && (_drives.TryGetValue(workflowId, out var drive) && drive.RunId == run.RunId
+                        || run.State is WorkflowRunState.Waiting or WorkflowRunState.Running or WorkflowRunState.Paused
+                            or WorkflowRunState.Succeeded or WorkflowRunState.Completing
+                        || run.CurrentSubmission is not null || run.TriggerConsumed || run.TailReached)))
+                    return HostActionResult.Registered("本次团购指定计划已有运行，继续沿原记录观察");
+                if (_runs.List().Any(run => run.WorkflowId == workflowId && run.StopAuthority?.IntentId == purchaseIntentId
+                    && run.StopRequested))
+                    return HostActionResult.Unavailable("本次团购指定计划已被人工停止");
+            }
+        }
         // R4.9 I2：关闭/能力预检先于恢复屏障（恢复扫描会写运行文件，监控端不得先产生副作用）
         lock (_gate)
         {
@@ -620,8 +655,9 @@ public sealed partial class TaskCenterHost
         // 等待随宿主退出取消（会诊 阻断2：确保纳入退出管理，退出期不得继续拉起/探测）
         try
         {
-            if (await EnsureExecutionEnvironmentAsync(_shutdownCts.Token).ConfigureAwait(false) is { } startEnvError)
-                return HostActionResult.Unavailable(startEnvError);
+            using var environment = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token, purchaseCancellation);
+            if (await EnsureExecutionEnvironmentAsync(environment.Token).ConfigureAwait(false) is { } startEnvError)
+                return HostActionResult.Unavailable(startEnvError) with { PurchaseRetry = purchaseIntentId != null };
         }
         catch (OperationCanceledException)
         {

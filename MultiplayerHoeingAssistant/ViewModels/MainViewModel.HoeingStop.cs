@@ -99,6 +99,10 @@ public partial class MainViewModel
             return new() { ErrorCode = "observer_mode", Message = "遥控端不执行本机任务，停止需发送给对应执行端" };
         if (command.ExpiresAtUtc <= DateTimeOffset.UtcNow)
             return new() { ErrorCode = "request_expired", Message = "停止命令已过期，未执行" };
+        if (int.TryParse(command.Params?.GetValueOrDefault("purchaseStopGeneration")?.ToString(), out var purchaseGeneration)
+            && _intentLifecycle.ArmedOnlineGeneration is { } latestPurchase && latestPurchase > purchaseGeneration
+            && _purchaseState?.AutomaticHolderGeneration != latestPurchase)
+            return new() { ErrorCode = "purchase_stop_target_changed", Message = "原团购停止已被更新的上线指令替代" };
         // A user Stop cannot depend on the lifetime of the driver being stopped.
         using var requestAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();
         CancelWaitingAssistantRoomSwitch();
@@ -205,8 +209,13 @@ public partial class MainViewModel
         if (IsAllStop(command)) return await ExecuteAllStopAsync(command);
         if (command.Cmd is ("start_group" or "start_oneclick" or "start_bgi" or "hotkey_execute"))
         {
+            var executor = _commandExecutor;
+            if (executor is null) return new CommandResult { Message = "本机执行器不可用" };
+            var stopVersion = executor.CaptureStopVersion();
             NoteRoomOrchestrationNewIntent("有更新的本机任务指令");
             await CancelPurchaseForNewManualWorkAsync(includeWaiting: command.Cmd is "start_group" or "start_oneclick" or "hotkey_execute");
+            if (_taskCenterHost is { } host) await host.DrainCancelledPurchasePostAdmissionAsync();
+            return await executor.ExecuteAsync(command, stopVersion);
         }
         if (command.Cmd != "stop")
             return _commandExecutor is not null

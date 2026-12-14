@@ -399,14 +399,29 @@ public partial class MainViewModel
             var onlineIntentVersion = Volatile.Read(ref _purchaseOnlineCancellationVersion);
             if (state is { OnlineGeneration: > 0, Revoked: true }) state.OnlineGeneration = 0;
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            if (ready is { } generationToCheck && !await ReconnectPurchaseOnlineAsync(client, generationToCheck, budget.Token)) return;
-            var reply = await ExchangePurchaseAsync(client, state, ready.HasValue && state?.Revoked != true,
-                ready ?? state?.LastGeneration ?? 0, null, deliverRoundReports: true, budget.Token);
+            var onlineConfirmed = true;
+            if (ready is { } generationToCheck)
+            {
+                using var onlineBudget = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                onlineBudget.CancelAfter(TimeSpan.FromSeconds(2));
+                try { onlineConfirmed = await ReconnectPurchaseOnlineAsync(client, generationToCheck, onlineBudget.Token); }
+                catch (Exception ex) when (!budget.IsCancellationRequested)
+                {
+                    onlineConfirmed = false;
+                    ObservePurchaseError("上线回执暂不可核对，继续同步原轮事实：" + ex.Message);
+                }
+            }
+            // 上线确认暂不可用时仍接收撤回和同步实际终态。代次 0 不改变服务端报名。
+            var reply = await ExchangePurchaseAsync(client, state, onlineConfirmed && ready.HasValue && state?.Revoked != true,
+                onlineConfirmed ? ready ?? state?.LastGeneration ?? 0 : 0, null, deliverRoundReports: true, budget.Token);
             if (reply == null || !PurchaseClientCurrent(client)) return;
             if (!reply.IsPurchaseRoom) return;
             state ??= GetPurchaseState(create: true)!;
             state.IsPurchaseRoom = true;
-            if (ready == null && state.PendingDirectIntent != null && !reply.Instructions.Any(i => i.Kind == "ManualOnline"))
+            ApplyPurchaseStopInstructions(state, reply.Instructions, ref onlineIntentVersion);
+            if (state.PendingActionStops() is { Length: > 0 } pendingStops)
+                ObserveOnlineTask(FinishStoppedPurchaseActionsAsync(state, pendingStops), "团购原等待和后继撤回");
+            if (ready == null && !state.Revoked && state.PendingDirectIntent != null && !reply.Instructions.Any(i => i.Kind == "ManualOnline"))
                 await RecoverPendingDirectPurchaseAsync(client, state, reply, budget.Token);
             foreach (var instruction in reply.Instructions)
             {
@@ -416,7 +431,7 @@ public partial class MainViewModel
                 {
                     // 已发送的原作业先对账；未发送的自动收尾让位给本次人工安排。
                     if (RoomSwitchHasPendingRequest || Volatile.Read(ref _ordinaryStopInProgress) != 0
-                        || state.Round != null || state.CompletionLaunch != null
+                        || state.Round != null
                         || onlineIntentVersion != Volatile.Read(ref _purchaseOnlineCancellationVersion)) continue;
                     if ((state.Ticket != null || state.SendGateClosed) && !await ReleasePurchaseTakeoverAsync(state, resume: false)) continue;
                     int generation;
@@ -428,6 +443,12 @@ public partial class MainViewModel
                             state.MarkHandled(old.Id);
                         if (state.Completion is { } completion) state.MarkHandled(completion.Id);
                         state.Completion = null;
+                        state.CompletionLaunch = null;
+                        if (state.CompletionCancellation is { } cancelledCompletion)
+                        {
+                            state.CompletionCancellation = null;
+                            ObserveOnlineTask(cancelledCompletion.CancelAsync(), "撤销旧团购收尾的未发送任务");
+                        }
                         generation = state.AcceptManualOnline(instruction, _intentLifecycle);
                     }
                     if (generation > 0)
@@ -440,20 +461,35 @@ public partial class MainViewModel
                 else if (state.Revoked)
                 {
                     // 撤回先于未受理的派工；未启动的本机作业不存在占位执行占用。
-                    if (instruction.Kind == "StartRound" && state.Round == null && instruction.Context is { } cancelled
+                    if (instruction.Kind == "StartRound" && instruction.Context is { } cancelled
                         && cancelled.LocalUid == _config?.PlayerUid)
-                        state.Round = new() { Context = cancelled, Group = CurrentPurchaseGroup ?? "", InstructionId = instruction.Id,
-                            TerminalKind = "groupCancelled", TerminalReason = "人工撤回，未启动本轮配置组" };
+                    {
+                        if (state.Round is { } previous && previous.InstructionId != instruction.Id) continue;
+                        state.Round ??= new() { Context = cancelled, Group = CurrentPurchaseGroup ?? "", InstructionId = instruction.Id,
+                            StopRequested = true, NeedsStopObservation = true };
+                    }
+                    if (instruction.Kind == "StopPurchase" || instruction.Kind == "EndRound" && instruction.Reason == "manual_stop") continue;
                     state.MarkHandled(instruction.Id);
                 }
             }
             SavePurchaseState(state);
+            if (state.Round is { StopRequested: true })
+            {
+                await FinishRevokedPurchaseAsync(state, budget.Token);
+                return;
+            }
+            if (state.ReleaseStoppedTakeover)
+            {
+                if (!await ReleasePurchaseTakeoverAsync(state, resume: false)) return;
+                state.ReleaseStoppedTakeover = false;
+                SavePurchaseState(state);
+            }
             var holderGeneration = TryAutoOnlinePurchaseHolder(state, reply);
             if (holderGeneration > 0) reportOnline = holderGeneration;
             // 首次/切房直接上线回执尚未提交完成时不在这条回调里抢占原任务。
-            if (ready is null || state.LastGeneration != ready.Value || state.Revoked)
+            if (!onlineConfirmed || ready is null || state.LastGeneration != ready.Value || state.Revoked)
             {
-                if (state.Revoked) await FinishRevokedPurchaseAsync(state);
+                if (state.Revoked) await FinishRevokedPurchaseAsync(state, budget.Token);
                 return;
             }
             if (_intentLifecycle.GetRoomChainOrigin(ready.Value)?.RegistrationInFlight == true) return;
@@ -492,6 +528,7 @@ public partial class MainViewModel
         if (resetReady && PendingHolderRelease(state, reply.View) != null) return 0;
         var nextBatch = !state.Revoked && state.CompletedBatchId != null
             && reply.View is { Ended: false, BatchId: { Length: > 0 } batchId } && state.CompletedBatchId != batchId;
+        if (HasPendingPurchaseRoomSuccessor()) return 0; // 自动占位不能撤回已确认切房的原后继；人工上线仍走自己的入口。
         if ((!resetReady && state.OnlineGeneration != null && !nextBatch) || CurrentPurchaseGroup == null
             || state.Identity != PurchaseIdentity() || _intentLifecycle.IsOnlineReady
             || RoomSwitchHasPendingRequest || Volatile.Read(ref _ordinaryStopInProgress) != 0) return 0;
@@ -510,6 +547,7 @@ public partial class MainViewModel
                 state.HolderReleaseRoundId = null;
                 state.HolderReleaseStartInstructionId = null;
                 state.OnlineGeneration = state.LastGeneration = generation;
+                state.AutomaticHolderGeneration = afterReset ? null : generation;
                 state.CompletedBatchId = null;
                 if (state.Lifetime.IsCancellationRequested) state.Lifetime = new CancellationTokenSource();
                 state.Revoked = false;
@@ -535,12 +573,14 @@ public partial class MainViewModel
                 || _config?.PlayerUid is not { Length: > 0 } uid
                 || state.Round is { } round && (!round.IsHolder || round.Context.LocalUid != uid || round.Context.RoundId != id)) return null;
             var member = view.Members.FirstOrDefault(m => m.Uid == uid && m.Role == "holder" && !m.ReleaseConfirmed
-                && (m.State == "Releasing" || state.Revoked && m.State == "Recovering"));
+                && (m.State == "Releasing" || m.State == "Recovering" && (state.Revoked || state.Round == null)
+                    || m.State == "Positioning" && state.Round == null));
             return member == null ? null : (id, member.StartInstructionId);
         }
     }
 
-    internal bool AppendResetHolderRelease(ArtifactsPurchaseLocalState state, List<PurchaseEvent> events, Func<bool> gameRunning)
+    internal bool AppendResetHolderRelease(ArtifactsPurchaseLocalState state, List<PurchaseEvent> events,
+        Func<bool> gameRunning, bool soloConfirmed = false)
     {
         if (PendingHolderRelease(state, _purchaseView) is not { } pending) return false;
         var instructionId = state.HolderReleaseStartInstructionId;
@@ -548,9 +588,9 @@ public partial class MainViewModel
         // 重置或作业终态只证明旧执行已退出，游戏仍可能在队内。不能凭空闲或断线确认退队。
         try
         {
-            if (gameRunning())
+            if (!soloConfirmed && gameRunning())
             {
-                ObservePurchaseError("原轮作业已退出，仍在等待小号退队；确认游戏关闭后会自动补报");
+                ObservePurchaseError("原轮作业已退出，正在等候游戏确认小号退队");
                 return false;
             }
         }
@@ -561,7 +601,8 @@ public partial class MainViewModel
         }
         if (PendingHolderRelease(state, _purchaseView) is not { } current || current != pending
             || state.HolderReleaseStartInstructionId != instructionId) return false;
-        events.Add(new(pending.RoundId, "report", new(PurchasePhase.Released, Reason: "已确认原轮占位作业和本机会话游戏均已退出"),
+        events.Add(new(pending.RoundId, "report", new(PurchasePhase.Released, Reason: soloConfirmed
+            ? "已确认原轮占位作业退出，游戏已回到单人世界" : "已确认原轮占位作业和本机会话游戏均已退出"),
             StartInstructionId: instructionId));
         events.Add(new(pending.RoundId, "groupCancelled", Reason: "原轮占位作业已结清", StartInstructionId: instructionId));
         return true;
@@ -576,7 +617,8 @@ public partial class MainViewModel
         var round = state?.Round;
         var sequence = round?.AcknowledgedSequence ?? 0;
         var terminalSent = false;
-        var ext = CurrentPurchaseGroup != null || round != null ? GetBoundTaskCenterClient() : null;
+        var ext = CurrentPurchaseGroup != null || round != null || state?.HolderReleaseRoundId != null
+            ? GetBoundTaskCenterClient() : null;
         if (CurrentPurchaseGroup != null && online && state != null && !state.BulkRouteChecked
             && _config?.ActiveRoomProfile?.ArtifactsPurchaseSettings?.HolderUids.Contains(_config.PlayerUid) != true)
         {
@@ -598,75 +640,112 @@ public partial class MainViewModel
             if (state.BulkRoute == null) AddLog("[狗粮团购] 批发收尾路线未知，默认参加团购");
             SavePurchaseState(state);
         }
-        if (deliverRoundReports && state != null && AppendResetHolderRelease(state, events,
-                static () => StartupFlowRunner.IsGameRunning(strict: true)))
+        if (deliverRoundReports && state != null && round == null && PendingHolderRelease(state, _purchaseView) is { } pendingRelease)
         {
-            terminalSent = true;
+            var liveBoundWindow = false;
+            bool GameRunning() => liveBoundWindow || StartupFlowRunner.IsGameRunning(strict: true, includeCloud: true);
+            var soloConfirmed = false;
+            try
+            {
+                if (ext is { ServerEpoch: { } soloEpoch })
+                {
+                    var result = await ext.SendCommandAsync("ext.artifactsGroupPurchasing.solo", null, TimeSpan.FromSeconds(2), ct);
+                    if (result is { Success: true, Data.Length: > 0 } && CoordinatedBatchLoop.SameEpoch(soloEpoch, ext.ServerEpoch)
+                        && PendingHolderRelease(state, _purchaseView) == pendingRelease)
+                    {
+                        using var evidence = JsonDocument.Parse(result.Data);
+                        soloConfirmed = evidence.RootElement.TryGetProperty("solo", out var solo) && solo.ValueKind == JsonValueKind.True;
+                        liveBoundWindow = evidence.RootElement.TryGetProperty("liveGameWindow", out var live) && live.ValueKind == JsonValueKind.True;
+                    }
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            { ObservePurchaseError("游戏退队状态暂不可读，将继续核对：" + ex.Message); }
+            AppendResetHolderRelease(state, events, GameRunning, soloConfirmed);
         }
         else if (deliverRoundReports && state != null && round != null)
         {
             var reportsRead = !round.Submitted;
+            var knownNeverStarted = !round.EverSubmitted;
             if (round.Epoch != null && ext != null && CoordinatedBatchLoop.SameEpoch(round.Epoch, ext.ServerEpoch))
             {
                 using var localBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                localBudget.CancelAfter(TimeSpan.FromSeconds(4));
+                localBudget.CancelAfter(TimeSpan.FromSeconds(2));
                 var localToken = localBudget.Token;
-                try
-                {
-                var publishSnapshot = round.SnapshotAtUtc > round.AppliedSnapshotAtUtc
-                    && DateTime.UtcNow - round.SnapshotAtUtc <= TimeSpan.FromSeconds(20);
-                var result = await ext.SendCommandAsync("ext.artifactsGroupPurchasing.exchange", new
-                {
-                    roundId = round.Context.RoundId, idempotencyKey = round.Key,
-                    snapshot = publishSnapshot ? round.Snapshot : null, acknowledged = round.AcknowledgedSequence
-                }, TimeSpan.FromSeconds(3), localToken);
-                if (result is { Success: true, Data: { Length: > 0 } data })
-                {
-                    var exchange = JsonSerializer.Deserialize<ArtifactsPurchaseExchange>(data, GatewayJson.Options);
-                    reportsRead = exchange != null;
-                    if (publishSnapshot && exchange?.Active == true) round.AppliedSnapshotAtUtc = round.SnapshotAtUtc;
-                    foreach (var report in (exchange?.Reports ?? []).Where(r => r.Sequence > round.AcknowledgedSequence).OrderBy(r => r.Sequence))
-                    {
-                        events.Add(new(round.Context.RoundId, "report", report.Report, StartInstructionId: round.InstructionId));
-                        round.NativeStarted = true;
-                        if (report.Report.Phase is PurchasePhase.Completed or PurchasePhase.Partial or PurchasePhase.Failed or PurchasePhase.Cancelled)
-                        {
-                            round.NativeTerminal = report.Report.Phase;
-                            round.TerminalReason = report.Report.Reason;
-                        }
-                        sequence = Math.Max(sequence, report.Sequence);
-                    }
-                }
+                BgiTaskQueueStatus? terminal = null;
                 if (round.JobId != null || round.Submitted)
                 {
-                    var terminal = round.JobId != null
-                        ? await ext.QueryTaskQueueStatusAsync(round.JobId, localToken)
-                        : await ext.QueryTaskQueueStatusByKeyAsync(round.Key, localToken);
-                    if (terminal != null && terminal.Status != "not_found" && terminal.TaskHandle is { Length: > 0 } handle)
-                        round.JobId = handle;
+                    try
+                    {
+                        terminal = round.JobId != null
+                            ? await ext.QueryTaskQueueStatusAsync(round.JobId, localToken)
+                            : await ext.QueryTaskQueueStatusByKeyAsync(round.Key, localToken);
+                        if (terminal is { Status: not (null or "not_found"), TaskHandle.Length: > 0 })
+                            round.JobId ??= terminal.TaskHandle;
+                        if (terminal?.Status == "running") round.ConfigStarted = true;
+                        knownNeverStarted |= terminal is { Status: "queueCancelled", ExecutionExitConfirmed: true };
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    { ObservePurchaseError("本机作业终态暂不可读，继续原轮同步：" + ex.Message); }
+                }
+                using var reportBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                reportBudget.CancelAfter(TimeSpan.FromSeconds(2));
+                try
+                {
+                    // 作业退出证明先于报告读取，避免漏掉退出前最后一条退队或路线结果。
+                    var publishSnapshot = round.SnapshotAtUtc > round.AppliedSnapshotAtUtc
+                        && DateTime.UtcNow - round.SnapshotAtUtc <= TimeSpan.FromSeconds(20);
+                    var result = await ext.SendCommandAsync("ext.artifactsGroupPurchasing.exchange", new
+                    {
+                        roundId = round.Context.RoundId, idempotencyKey = round.Key,
+                        snapshot = publishSnapshot ? round.Snapshot : null, acknowledged = round.AcknowledgedSequence
+                    }, TimeSpan.FromSeconds(2), reportBudget.Token);
+                    if (result is { Success: true, Data: { Length: > 0 } data })
+                    {
+                        var exchange = JsonSerializer.Deserialize<ArtifactsPurchaseExchange>(data, GatewayJson.Options);
+                        reportsRead = exchange != null;
+                        if (publishSnapshot && exchange?.Active == true) round.AppliedSnapshotAtUtc = round.SnapshotAtUtc;
+                        foreach (var report in (exchange?.Reports ?? []).Where(r => r.Sequence > round.AcknowledgedSequence).OrderBy(r => r.Sequence))
+                        {
+                            events.Add(new(round.Context.RoundId, "report", report.Report, StartInstructionId: round.InstructionId));
+                            round.NativeStarted = true;
+                            if (report.Report.Phase is PurchasePhase.Completed or PurchasePhase.Partial or PurchasePhase.Failed or PurchasePhase.Cancelled)
+                            {
+                                round.NativeTerminal = report.Report.Phase;
+                                round.TerminalReason = report.Report.Reason;
+                            }
+                            sequence = Math.Max(sequence, report.Sequence);
+                        }
+                    }
                     if (ArtifactsPurchaseBinding.GroupTerminalKind(terminal) is { } kind)
                     {
                         round.TerminalKind = kind == "groupCompleted" && round.NativeTerminal is (PurchasePhase.Partial or PurchasePhase.Failed)
                             ? "groupFailed" : kind;
                         round.TerminalReason = terminal!.ErrorMessage ?? round.TerminalReason;
-                        if (kind == "groupCancelled") RevokePurchaseState(state);
+                        if (kind == "groupCancelled" && !round.StopRequested) RevokePurchaseState(state);
+                        if (kind == "groupCancelled" && round.StopRequested && round.EndRequested && !state.Revoked)
+                        {
+                            round.TerminalKind = "groupFailed";
+                            round.TerminalReason ??= "主号准备等待结束，已撤回尚未启动的配置组";
+                        }
                     }
-                }
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 { ObservePurchaseError("本机作业状态暂不可读，继续原轮同步：" + ex.Message); }
             }
-            if (round.TerminalKind != null && reportsRead)
+            if (!round.IsHolder && (round.ConfigStarted || round.NativeStarted))
+                events.Insert(0, new(round.Context.RoundId, "groupStarted", StartInstructionId: round.InstructionId));
+            if (round.TerminalKind != null && (reportsRead || round.Epoch != null
+                    && CommandExecutor.ProbeOriginalBgiProcess(round.Epoch) == false))
             {
                 if (round.IsHolder)
                 {
-                    if (!round.EverSubmitted || !round.NativeStarted && round.JobId != null && round.Epoch != null
-                        && CoordinatedBatchLoop.SameEpoch(round.Epoch, ext?.ServerEpoch))
+                    if (knownNeverStarted)
                         events.Add(new(round.Context.RoundId, "report", new(PurchasePhase.Released,
                             Reason: "本机未进入本轮占位任务，已确认没有本轮占位执行占用"), StartInstructionId: round.InstructionId));
-                    if (state.Revoked)
+                    if (round.EverSubmitted && !knownNeverStarted)
                     {
-                        // 已撤回的旧轮即使遇到助手重启，也可在确认游戏退出后补报。
+                        // 即使配置组在进入原生团购节点前终结，作业退出也不能证明已退队。保留原轮身份继续补查。
                         state.HolderReleaseRoundId = round.Context.RoundId;
                         state.HolderReleaseStartInstructionId = round.InstructionId;
                         SavePurchaseState(state);
@@ -681,12 +760,12 @@ public partial class MainViewModel
         if (!PurchaseClientCurrent(client)) return null;
         var acknowledged = state?.PendingAcks();
         // 派工请求留在服务端，直到本机可恢复同一轮。上线回执和执行结果仍继续交换。
-        if (state?.Round is { InstructionId.Length: > 0 } pending && acknowledged?.Contains(pending.InstructionId) == true
-            && !SavePurchaseState(state))
-            acknowledged = acknowledged.Where(id => id != pending.InstructionId).ToArray();
+        if (state != null && acknowledged is { Length: > 0 } && !SavePurchaseState(state))
+            acknowledged = [];
         var reply = await client.SyncArtifactsPurchaseAsync(new(RoomCode, binding, online, generation,
             state?.BulkRoute, settings, events, acknowledged,
-            BindingKnown: binding || _purchaseBindingKnown != null && _purchaseBindingKnown == PurchaseBindingRevision()), ct);
+            BindingKnown: binding || _purchaseBindingKnown != null && _purchaseBindingKnown == PurchaseBindingRevision(),
+            AutomaticHolderOnline: generation > 0 && state?.AutomaticHolderGeneration == generation), ct);
         if (reply == null || !PurchaseClientCurrent(client)) return null;
         PublishPurchaseRoom(reply);
         if (!reply.IsPurchaseRoom && (!binding || reply.RoomType == ControlRoomType.Hoeing)
@@ -727,12 +806,79 @@ public partial class MainViewModel
                         catch (Exception ex) { ObservePurchaseError("原游戏报告确认待补：" + ex.Message); }
                         ObserveOnlineTask(ext.AcknowledgeTaskResultAsync(round.Key, job, round.Epoch), "团购作业终态已同步后的回收");
                     }
+                    state.ReleaseStoppedTakeover |= round.StopRequested;
                     state.Round = null;
                 }
             }
             SavePurchaseState(state);
         }
         return reply;
+    }
+
+    internal void ApplyPurchaseStopInstructions(ArtifactsPurchaseLocalState state, IReadOnlyList<PurchaseInstruction> instructions,
+        ref int onlineIntentVersion)
+    {
+        for (var index = 0; index < instructions.Count; index++)
+        {
+            var stop = instructions[index];
+            if (stop.Kind != "StopPurchase" && (stop.Kind != "EndRound" || stop.Reason != "manual_stop")) continue;
+            PurchaseInstruction? original = null;
+            bool IsRoundStart(PurchaseInstruction instruction) => instruction.Kind == "StartRound" && instruction.RoundId == stop.RoundId;
+            if (stop.Kind == "EndRound" && stop.Context == null)
+            {
+                if (stop.SupersededStartInstructionId is { } exact)
+                    original = instructions.LastOrDefault(i => IsRoundStart(i) && i.Id == exact);
+                else
+                {
+                    // 旧服务端没有派工编号时，用派发顺序：旧停止不能消费它之后的新派工。
+                    var newer = instructions.Skip(index + 1).LastOrDefault(IsRoundStart);
+                    if (newer != null && (state.Round == null || state.Round.InstructionId == newer.Id))
+                    { state.MarkHandled(stop.Id); continue; }
+                    original = instructions.Take(index).LastOrDefault(IsRoundStart);
+                }
+            }
+            ApplyPurchaseStopInstruction(state, original == null ? stop : stop with
+            { Context = original.Context, SupersededStartInstructionId = original.Id }, ref onlineIntentVersion);
+        }
+    }
+
+    private void ApplyPurchaseStopInstruction(ArtifactsPurchaseLocalState state, PurchaseInstruction stop,
+        ref int onlineIntentVersion)
+    {
+        if (state.IsHandled(stop.Id)) { state.MarkHandled(stop.Id); return; }
+        lock (_purchaseOnlineGate)
+        {
+            if (state.Round is { } round && round.Context.RoundId == stop.RoundId
+                && (stop.SupersededStartInstructionId == null || stop.SupersededStartInstructionId == round.InstructionId))
+                round.StopRequested = true;
+            else if (stop.Context is { } context && context.LocalUid == _config?.PlayerUid && context.RoundId == stop.RoundId)
+            {
+                var isHolder = context.LocalUid != context.HostUid;
+                var original = stop.SupersededStartInstructionId;
+                if (!isHolder || original != null)
+                {
+                    // 没收到已确认的派工，但仍得先核对原 BGI 是否受理过，而不是让服务端等一条已撤回派工。
+                    if (state.Round != null) return; // 旧执行尚未结清，不能确认另一次派工的停止。
+                    state.Round = new() { Context = context, Group = CurrentPurchaseGroup ?? "", InstructionId = original ?? "",
+                        StopRequested = true, NeedsStopObservation = true };
+                    if (original != null) state.MarkHandled(original);
+                }
+            }
+            // 旧版 EndRound 只能撤回它明确指向的作业。新版 StopPurchase 同时撤回当时的上线/等待/收尾。
+            if (stop.Kind == "StopPurchase" && (stop.OnlineGeneration != null || onlineIntentVersion == _purchaseOnlineCancellationVersion))
+                state.MarkActionStops(stop.OnlineGeneration);
+            if (stop.Kind == "StopPurchase" && onlineIntentVersion == _purchaseOnlineCancellationVersion
+                && (stop.OnlineGeneration is not { } generation
+                    || Math.Max(state.LastGeneration, _intentLifecycle.ArmedOnlineGeneration ?? 0) <= generation
+                    || state.AutomaticHolderGeneration == Math.Max(state.LastGeneration, _intentLifecycle.ArmedOnlineGeneration ?? 0)))
+            {
+                onlineIntentVersion = ++_purchaseOnlineCancellationVersion;
+                state.RearmHolderAfterReset = false;
+                RevokePurchaseState(state);
+                // 实时全停止处理普通任务；持久的团购通知只撤回原指令身份。
+            }
+            state.MarkHandled(stop.Id);
+        }
     }
 
     private void AcceptPurchaseInstructions(ArtifactsPurchaseLocalState state, PurchaseSyncReply reply)
@@ -752,7 +898,8 @@ public partial class MainViewModel
             switch (instruction.Kind)
             {
                 case "StartRound" when instruction.Context is { } context && context.LocalUid == _config?.PlayerUid:
-                    if (state.Round is not null && state.Round.Context.RoundId != instruction.RoundId) continue;
+                    if (state.Round is { } assigned && (assigned.Context.RoundId != instruction.RoundId
+                        || assigned.InstructionId != instruction.Id)) continue;
                     if (CurrentPurchaseGroup is not { } group) { ObservePurchaseError("本机团购绑定暂不可读，重新取得配置目录后继续"); continue; }
                     state.WaitingCancellation?.Cancel();
                     if (state.Waiting is { } abandonedWait) state.MarkHandled(abandonedWait.Id);
@@ -773,7 +920,15 @@ public partial class MainViewModel
                     state.MarkHandled(instruction.Id);
                     break;
                 case "EndRound":
-                    if (state.Round?.Context.RoundId == instruction.RoundId) state.Round.EndRequested = true;
+                    if (instruction.Reason == "manual_stop") break; // 只有停止预处理可确认它。
+                    if (state.Round is { } ending && ending.Context.RoundId == instruction.RoundId
+                        && (instruction.SupersededStartInstructionId == null || instruction.SupersededStartInstructionId == ending.InstructionId))
+                    {
+                        ending.EndRequested = true;
+                        if (instruction.Reason is "host_preparation_timeout" or "holders_preparation_timeout"
+                            && !ending.ConfigStarted && !ending.NativeStarted)
+                            ending.StopRequested = true;
+                    }
                     state.MarkHandled(instruction.Id);
                     break;
                 case "WaitingTask":
@@ -838,7 +993,7 @@ public partial class MainViewModel
     private async Task AdvancePurchaseRoundAsync(ArtifactsPurchaseLocalState state)
     {
         if (state.Round is not { TerminalKind: null } round || state.Revoked || state.Identity != PurchaseIdentity()) return;
-        if (round.JobId != null && CoordinatedBatchLoop.SameEpoch(round.Epoch, GetBoundTaskCenterClient()?.ServerEpoch)) return;
+        if (round.StopRequested || round.JobId != null && CoordinatedBatchLoop.SameEpoch(round.Epoch, GetBoundTaskCenterClient()?.ServerEpoch)) return;
         if (round.EndRequested && !round.Submitted && !round.EverSubmitted)
         {
             round.TerminalKind = "groupFailed";
@@ -922,29 +1077,47 @@ public partial class MainViewModel
         await MinimizeForPurchaseRoundAsync(round, state.Lifetime.Token);
         if (_disposing || state.Revoked || state.Identity != PurchaseIdentity() || RoomSwitchHasPendingRequest
             || Volatile.Read(ref _ordinaryStopInProgress) != 0) return;
-        round.Submitted = round.EverSubmitted = true;
-        SavePurchaseState(state);
+        var previouslySubmitted = round.Submitted;
+        var previouslyEverSubmitted = round.EverSubmitted;
         try
         {
             var result = await ext.SubmitTaskStartAsync(round.Group, null, 0, 0,
                 cancellationToken: state.Lifetime.Token,
                 idempotencyKey: round.Key, bgiEpoch: new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
-                retainUntilAcknowledged: true, expectedStopVersion: state.StopVersion, artifactsGroupPurchasing: round.Context);
+                retainUntilAcknowledged: true, expectedStopVersion: state.StopVersion, artifactsGroupPurchasing: round.Context,
+                beforeWriteToken: state.Lifetime.Token, onWriting: () =>
+                {
+                    round.Submitted = round.EverSubmitted = true;
+                    SavePurchaseState(state);
+                });
             if (!result.ServerRejectedBeforeAcceptance && result.ErrorCode is not ("manual_stop_fence" or "manual_stop_cooldown"))
                 ObserveOnlineTask(coldStart.HoldForLaunchAsync(state.Lifetime.Token), "团购小号游戏启动间隔");
             if (result.Success && result.TaskHandle is { Length: > 0 } handle) round.JobId = handle;
-            else if (result.ErrorCode is "manual_stop_fence" or "manual_stop_cooldown") RevokePurchaseState(state);
-            else if (result.ServerRejectedBeforeAcceptance && result.ErrorCode is not ("queue_full" or "queue_unavailable" or "task_busy"))
+            else
             {
-                round.Submitted = false;
-                if (!round.NativeStarted) round.EverSubmitted = false;
-                round.TerminalKind = "groupFailed";
-                round.TerminalReason = result.ErrorMessage ?? result.ErrorCode;
+                if (result.ServerRejectedBeforeAcceptance)
+                {
+                    round.Submitted = previouslySubmitted;
+                    round.EverSubmitted = previouslyEverSubmitted;
+                }
+                if (result.ErrorCode is "manual_stop_fence" or "manual_stop_cooldown") RevokePurchaseState(state);
+                else if (result.ServerRejectedBeforeAcceptance && !previouslySubmitted
+                    && result.ErrorCode is not ("queue_full" or "queue_unavailable" or "task_busy"))
+                {
+                    round.TerminalKind = "groupFailed";
+                    round.TerminalReason = result.ErrorMessage ?? result.ErrorCode;
+                }
+                else ObservePurchaseError("原作业请求等待受理核对：" + (result.ErrorMessage ?? result.ErrorCode));
             }
-            else ObservePurchaseError("原作业请求等待受理核对：" + (result.ErrorMessage ?? result.ErrorCode));
         }
         catch (BgiStateContinuationStoppedException) { RevokePurchaseState(state); }
-        catch (Exception ex) when (ex is not BgiNotSentException)
+        catch (BgiNotSentException ex)
+        {
+            round.Submitted = previouslySubmitted;
+            round.EverSubmitted = previouslyEverSubmitted;
+            ObservePurchaseError("本次发送未写入，将核对原请求：" + ex.Message);
+        }
+        catch (Exception)
         {
             // 回执丢失时游戏仍可能启动，原键核对照常进行。
             ObserveOnlineTask(coldStart.HoldForLaunchAsync(state.Lifetime.Token), "团购小号游戏启动间隔");
@@ -1048,19 +1221,24 @@ public partial class MainViewModel
             SavePurchaseState(state);
             return;
         }
-        if (_config?.ActiveRoomProfile?.ArtifactsPurchaseWaitingTask is not { Policy: TaskConflictPolicy.RunSpecified } policy)
+        // 旧配置用 null 表示未绑定。保留派工，轮到主号前仍可同步到新保存的等待配置。
+        if (_config?.ActiveRoomProfile?.ArtifactsPurchaseWaitingTask is not { } policy) return;
+        if (policy.Policy != TaskConflictPolicy.RunSpecified)
         { state.MarkHandled(instruction.Id); state.Waiting = null; SavePurchaseState(state); return; }
         if (await EnsureTaskCenterExecutionReadyAsync(state.Lifetime.Token) is { } unavailable)
         { ObservePurchaseError("等待期间任务环境暂不可用：" + unavailable); return; }
         if (state.Revoked) return;
         var boundary = await executor.CaptureExecutionBoundarySnapshotAsync();
-        if (!boundary.Known) return;
-        // 本机已有普通任务就让它继续，不能为了开一个等待任务而打断用户。
-        var host = TaskCenterHost;
-        if (boundary.SlotOccupied || host.ListActiveRuns().Any(run => host.IsDriving(run.WorkflowId)))
+        if (state.Revoked || state.Waiting != instruction || state.Identity != PurchaseIdentity()) return;
+        if (!boundary.Known) { ObservePurchaseError("本机执行槽暂不可核对，保留团购等待指令"); return; }
+        // 计划表等待期间可以释放物理执行槽，真正占用仍由统一准入复核。
+        if (boundary.SlotOccupied)
         { ObservePurchaseError("本机任务仍在执行，保留团购等待指令，空闲后再核对"); return; }
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(state.Lifetime.Token);
         state.WaitingCancellation = lifetime;
+        state.LastWaitingActionId = instruction.Id;
+        state.LastWaitingActionGeneration = state.LastGeneration;
+        SavePurchaseState(state);
         state.WaitingLaunch = StartPurchaseSpecifiedAsync(policy, instruction.Id, lifetime.Token);
         ObserveOnlineTask(state.WaitingLaunch, "启动团购等待任务");
     }
@@ -1106,9 +1284,20 @@ public partial class MainViewModel
         var key = "purchase-action/" + instructionId;
         try
         {
-            var original = await ext.QueryTaskQueueStatusByKeyAsync(key, ct);
-            if (original?.Status != "not_found") return original is { Status: not null, TaskHandle.Length: > 0 }
-                ? PurchaseLaunchResult.Accepted : PurchaseLaunchResult.Retry;
+            if (ext.HasCapability(BgiExternalClient.StateContinuationCapability))
+            {
+                var original = await ext.QueryTaskQueueStatusByKeyAsync(key, ct);
+                if (original?.Status != "not_found") return original is { Status: not null, TaskHandle.Length: > 0 }
+                    ? PurchaseLaunchResult.Accepted : PurchaseLaunchResult.Retry;
+            }
+            else
+            {
+                var snapshot = await ext.QueryJobListAsync(ct);
+                if (snapshot is null || !CoordinatedBatchLoop.SameEpoch(snapshot.Epoch, ext.ServerEpoch))
+                    return PurchaseLaunchResult.Retry;
+                if (snapshot.Jobs.Any(job => job.IdempotencyKey == key && !string.IsNullOrEmpty(job.JobId)))
+                    return PurchaseLaunchResult.Accepted;
+            }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         { ObservePurchaseError("指定任务原请求暂不可核对：" + ex.Message); return PurchaseLaunchResult.Retry; }
@@ -1133,7 +1322,8 @@ public partial class MainViewModel
         { Status: "success" } => PurchaseLaunchResult.Accepted,
         { ErrorCode: "execution_occupied" or "facade_init_failed" or "config_transfer_in_progress" or "bgi_epoch_unknown"
             or "task_queue_unavailable" or "state_unavailable" or "numbered_channel_required" or "task_busy"
-            or "queue_full" or "queue_unavailable" } => PurchaseLaunchResult.Retry,
+            or "queue_full" or "queue_unavailable" or BgiNotSentException.ChannelNotReady
+            or BgiNotSentException.PipeNotConnected } => PurchaseLaunchResult.Retry,
         { ErrorCode: null or "result_unknown" } => PurchaseLaunchResult.Unconfirmed,
         _ => PurchaseLaunchResult.Failed
     };
@@ -1271,7 +1461,12 @@ public partial class MainViewModel
         {
             if (state.CompletionLaunch is not { } launch)
             {
-                state.CompletionLaunch = StartPurchaseSpecifiedAsync(policy, instruction.Id, state.Lifetime.Token);
+                state.LastCompletionActionId = instruction.Id;
+                state.LastCompletionActionGeneration = state.LastGeneration;
+                SavePurchaseState(state);
+                var lifetime = CancellationTokenSource.CreateLinkedTokenSource(state.Lifetime.Token);
+                state.CompletionCancellation = lifetime;
+                state.CompletionLaunch = StartPurchaseSpecifiedAsync(policy, instruction.Id, lifetime.Token);
                 ObserveOnlineTask(state.CompletionLaunch, "团购完成后指定任务");
                 return;
             }
@@ -1279,6 +1474,8 @@ public partial class MainViewModel
             var result = await ResolvePurchaseLaunchAsync(launch, instruction.Id, state.Lifetime.Token);
             if (result == PurchaseLaunchResult.Unconfirmed || state.Revoked || state.Completion != instruction) return;
             state.CompletionLaunch = null;
+            state.CompletionCancellation?.Dispose();
+            state.CompletionCancellation = null;
             if (result == PurchaseLaunchResult.Retry) return;
             launchFailed = result == PurchaseLaunchResult.Failed;
         }
@@ -1286,6 +1483,8 @@ public partial class MainViewModel
         RoomOrchestrationIntent? switchIntent = null;
         if (policy.RoomSwitch != null && epoch != null && stopVersion != null)
         {
+            state.LastCompletionActionId = instruction.Id;
+            state.LastCompletionActionGeneration = generation;
             switchIntent = ReservePurchaseRoomCompletionSwitch(instruction, generation, policy, epoch, stopVersion.Value);
             if (switchIntent == null && ReadRoomOrchestrationExecution(RoomOrchestrationIntentPrefix + "purchase-" + instruction.Id) == null)
             { ObservePurchaseError("完成后切房接续暂未受理，将继续核对"); return; }
@@ -1341,6 +1540,7 @@ public partial class MainViewModel
         state.WaitingLaunch = null;
         state.Completion = null;
         state.CompletionLaunch = null;
+        state.CompletionCancellation = null;
         _intentLifecycle.RevokeArmedIntent(state.LastGeneration, "团购上线意图已撤回");
         SavePurchaseState(state);
     }
@@ -1431,17 +1631,154 @@ public partial class MainViewModel
         }
     }
 
-    private async Task FinishRevokedPurchaseAsync(ArtifactsPurchaseLocalState state)
+    private bool CancelledPurchasePostNeedsAdmissionDrain()
+    {
+        lock (_roomOrchestrationExecutionGate)
+            return _pendingRoomOrchestration is { Lifetime.IsCancellationRequested: true } pending
+                && _roomOrchestrationExecutions.GetValueOrDefault(pending.Id) is
+                    { IsArtifactsPurchase: true, Target.DirectOnline: false, SubmitAttempted: false };
+    }
+
+    private readonly SemaphoreSlim _purchaseActionStopGate = new(1, 1);
+
+    private async Task FinishStoppedPurchaseActionsAsync(ArtifactsPurchaseLocalState state, string[] ids)
+    {
+        if (!await _purchaseActionStopGate.WaitAsync(0)) return;
+        try
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            foreach (var id in ids)
+            {
+                var switchId = RoomOrchestrationIntentPrefix + "purchase-" + id;
+                if (ReadRoomOrchestrationExecution(switchId) is { } record)
+                {
+                    lock (_roomOrchestrationExecutionGate)
+                    {
+                        if (_pendingRoomOrchestration is { } pending && pending.Id == switchId)
+                        {
+                            pending.CancellationReason = "收到原团购停止";
+                            ObserveOnlineTask(pending.Lifetime.CancelAsync(), "撤销原切房后继");
+                        }
+                        UpdateRoomOrchestrationExecution(switchId, old => old with { OnlineRevoked = true,
+                            PostState = old.SubmitAttempted ? old.PostState : "cancelled" });
+                    }
+                }
+                var workflowStopConfirmed = false;
+                try
+                {
+                    if (ReadRoomOrchestrationExecution(switchId)?.RunId is { } runId
+                        && TaskCenterHost.ListActiveRuns().Any(run => run.RunId == runId))
+                    {
+                        var result = await TaskCenterHost.RequestRunActionAsync(runId, WorkflowRunAction.Stop);
+                        if (!result.Ok) throw new InvalidOperationException(result.Message);
+                    }
+                    await TaskCenterHost.StopPurchaseWorkflowForUserAsync(id);
+                    workflowStopConfirmed = true;
+                }
+                catch (Exception ex) when (!budget.IsCancellationRequested)
+                {
+                    // 计划表对账暂不可用，不妨碍停止同批能精确定位的 BGI 作业。
+                    ObservePurchaseError("原团购计划表停止状态待核对：" + ex.Message);
+                }
+                if (state.Identity != PurchaseIdentity()) return;
+                if (GetBoundTaskCenterClient() is not { ServerEpoch: { } epoch } ext) continue;
+                var jobs = await ext.QueryJobListAsync(budget.Token);
+                if (jobs is null || !CoordinatedBatchLoop.SameEpoch(epoch, jobs.Epoch)) continue;
+                var key = "purchase-action/" + id;
+                var switchedKey = CommandExecutor.RoomOrchestrationTaskKey(switchId);
+                var active = jobs.Jobs.Where(j => (j.IdempotencyKey == key || j.IdempotencyKey == switchedKey)
+                    && (!BgiJobTerminalPolling.IsTerminal(j.State) || !j.ExecutionExitConfirmed)).ToArray();
+                foreach (var job in active)
+                    if (job.JobId is { Length: > 0 } handle)
+                        await ext.CancelOwnedTaskAsync(handle, epoch, budget.Token);
+                if (active.Length == 0 && workflowStopConfirmed)
+                {
+                    state.MarkActionStopped(id);
+                    SavePurchaseState(state);
+                }
+            }
+        }
+        catch (Exception ex) { ObservePurchaseError("原团购后继停止状态待核对：" + ex.Message); }
+        finally { _purchaseActionStopGate.Release(); }
+    }
+
+    private async Task FinishRevokedPurchaseAsync(ArtifactsPurchaseLocalState state, CancellationToken ct)
     {
         if (state.Round is { TerminalKind: null } round)
         {
             var ext = GetBoundTaskCenterClient();
-            if (!round.Submitted)
-            { round.TerminalKind = "groupCancelled"; round.TerminalReason = "已人工撤回"; }
-            else if (round.JobId != null && round.Epoch != null && CoordinatedBatchLoop.SameEpoch(round.Epoch, ext?.ServerEpoch))
-                await ext!.CancelOwnedTaskAsync(round.JobId, round.Epoch, CancellationToken.None);
+            if (round.NeedsStopObservation)
+            {
+                if (ext?.ServerEpoch is { } epoch)
+                {
+                    var jobs = await ext.QueryJobListAsync(ct);
+                    if (jobs is null || !CoordinatedBatchLoop.SameEpoch(jobs.Epoch, epoch)
+                        || !CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch)) return;
+                    var prefix = "purchase/" + round.Context.RoundId + "/" + round.Context.LocalUid + "/";
+                    var key = prefix + round.InstructionId + "/" + epoch.StartTicksUtc;
+                    var known = jobs.Jobs.Where(j => j.IdempotencyKey is { } observed
+                        && (round.InstructionId.Length == 0 ? observed.StartsWith(prefix, StringComparison.Ordinal) : observed == key)).ToArray();
+                    var matching = known.Where(j => !BgiJobTerminalPolling.IsTerminal(j.State) || !j.ExecutionExitConfirmed).ToArray();
+                    if (matching.Length > 1) return;
+                    if (matching.Length == 1 && matching[0].JobId is { Length: > 0 } job)
+                    {
+                        await ext.CancelOwnedTaskAsync(job, epoch, ct);
+                        return; // 原执行退出后再报告撤回终态。
+                    }
+                    if (matching.Length == 1) return;
+                    if (known.Length == 0 && round.InstructionId.Length != 0)
+                    {
+                        // 已回收的作业可能只剩原键终态，不在 job.list 中；先用原键终态结清，再尝试撤回尚未入队者。
+                        var retained = await ext.QueryTaskQueueStatusByKeyAsync(key, ct);
+                        if (!CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch)) return;
+                        if (ArtifactsPurchaseBinding.GroupTerminalKind(retained) == null)
+                        {
+                            if (retained is { Status: not (null or "not_found"), TaskHandle.Length: > 0 })
+                                await ext.CancelOwnedTaskAsync(retained.TaskHandle, epoch, ct);
+                            if (retained is not { Status: "not_found" } || !await ext.WithdrawUnacceptedPurchaseAsync(key, epoch, ct)) return;
+                        }
+                    }
+                }
+                else if (!BgiProcessMonitor.TryGetCurrentSessionBgiProcessesStrict(out var processes, out _)) return;
+                else
+                {
+                    foreach (var process in processes) process.Dispose();
+                    if (processes.Length != 0) return;
+                }
+                round.NeedsStopObservation = false;
+                round.TerminalKind = "groupCancelled";
+                round.TerminalReason = "派工已撤回，原执行已无占用";
+                if (round.IsHolder)
+                {
+                    round.EverSubmitted = true; // 未观察到作业不等于确认退出游戏世界。
+                    state.HolderReleaseRoundId = round.Context.RoundId;
+                    state.HolderReleaseStartInstructionId = round.InstructionId;
+                }
+            }
+            else if (!round.Submitted)
+            {
+                round.TerminalKind = round.EndRequested && !state.Revoked ? "groupFailed" : "groupCancelled";
+                round.TerminalReason = round.TerminalKind == "groupFailed" ? "本轮准备结束，配置组未启动" : "已人工撤回";
+            }
             else if (round.Epoch != null && CommandExecutor.ProbeOriginalBgiProcess(round.Epoch) == false)
             { round.Submitted = false; round.TerminalKind = "groupCancelled"; round.TerminalReason = "已撤回且原 BGI 已退出"; }
+            else if (round.Epoch != null && ext != null && CoordinatedBatchLoop.SameEpoch(round.Epoch, ext.ServerEpoch))
+            {
+                if (round.JobId == null)
+                {
+                    var status = await ext.QueryTaskQueueStatusByKeyAsync(round.Key, ct);
+                    if (status is { Status: not (null or "not_found"), TaskHandle.Length: > 0 }) round.JobId = status.TaskHandle;
+                    else if (status is { Status: "not_found" } && !round.ConfigStarted && !round.NativeStarted
+                        && await ext.WithdrawUnacceptedPurchaseAsync(round.Key, round.Epoch, ct))
+                    {
+                        round.Submitted = false;
+                        round.TerminalKind = round.EndRequested && !state.Revoked ? "groupFailed" : "groupCancelled";
+                        round.TerminalReason = "原 BGI 确认派工未入队，并已撤回原键";
+                    }
+                }
+                if (round.JobId is { } job)
+                    await ext.CancelOwnedTaskAsync(job, round.Epoch, ct);
+            }
             SavePurchaseState(state);
             return;
         }

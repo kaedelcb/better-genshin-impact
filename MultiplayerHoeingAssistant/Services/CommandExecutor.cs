@@ -676,11 +676,13 @@ public partial class CommandExecutor
         ProbeLog("[WaitForBgiIpcReadyAsync] BGI IPC 就绪等待超时（10s），继续执行");
     }
 
-    public async Task<CommandResult> ExecuteAsync(RemoteCommand command)
+    public Task<CommandResult> ExecuteAsync(RemoteCommand command) => ExecuteAsync(command, null);
+
+    internal async Task<CommandResult> ExecuteAsync(RemoteCommand command, int? stopVersion)
     {
         var previous = _requestContext.Value;
         var previousStopVersion = _commandStopVersion.Value;
-        _commandStopVersion.Value ??= Volatile.Read(ref _allStopVersion);
+        _commandStopVersion.Value = stopVersion ?? previousStopVersion ?? CaptureStopVersion();
         _requestContext.Value = command;
         try
         {
@@ -694,6 +696,7 @@ public partial class CommandExecutor
             if (GetStringParam(command.Params, "expectedConfigRevision") != null
                 && _externalClientProvider?.Invoke()?.HasCapability("config.applied") != true)
                 return new CommandResult { Status = "failed", ErrorCode = "capability_required", Message = "BGI 不支持配置应用合同，未启动任务" };
+            if (command.Cmd is "hotkey_execute") ThrowIfStartStopped();
             if (command.Cmd is "start_group" or "start_oneclick" or "start_bgi")
             {
                 ThrowIfStartStopped();
@@ -1396,7 +1399,7 @@ public partial class CommandExecutor
         BgiExternalClient ext, string? groupName, string? configName, int startFromIndex, int generation,
         string? batchGroupNames = null, string? startFromTaskId = null, CancellationToken cancellationToken = default,
         CancellationToken hostLifetimeToken = default, bool forAdmission = false, string? completionRevision = null,
-        BgiEpoch? completionEpoch = null, string? submissionKey = null)
+        BgiEpoch? completionEpoch = null, string? submissionKey = null, CancellationToken? beforeWriteToken = null)
     {
         var desc = groupName != null ? $"配置组「{groupName}」" : $"一条龙「{configName}」";
         if (ext is not { State: BgiExternalLinkState.Ready }
@@ -1417,7 +1420,7 @@ public partial class CommandExecutor
                 expectedConfigRevision: completionRevision ?? GetStringParam(_requestContext.Value?.Params, "expectedConfigRevision"),
                 bgiEpoch: completionEpoch is not null ? new { processId = completionEpoch.ProcessId,
                     startTicksUtc = completionEpoch.StartTicksUtc } : _requestContext.Value?.Params?.GetValueOrDefault("bgiEpoch"),
-                expiresAtUtc: _requestContext.Value?.ExpiresAtUtc).ConfigureAwait(false);
+                expiresAtUtc: _requestContext.Value?.ExpiresAtUtc, beforeWriteToken: beforeWriteToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsQueueTransportFault(ex))
         {
@@ -1774,14 +1777,15 @@ public partial class CommandExecutor
             string? groupName, string? configName, int startFromIndex, int generation,
             string? batchGroupNames, string? startFromTaskId, CancellationToken cancellationToken,
             CancellationToken hostLifetimeToken, string? completionRevision = null, BgiEpoch? completionEpoch = null,
-            string? submissionKey = null)
+            string? submissionKey = null, CancellationToken? beforeWriteToken = null)
     {
         var ext = _externalClientProvider?.Invoke();
         if (ext is null)
             return (ExternalStartExecution.RejectedWith("task_queue_unavailable", evidenceSource: "adapter:queue_precheck"), null);
         var early = await TryStartViaQueueEarlyAsync(ext, groupName, configName, startFromIndex, generation,
             batchGroupNames, startFromTaskId, cancellationToken, hostLifetimeToken, forAdmission: true,
-            completionRevision: completionRevision, completionEpoch: completionEpoch, submissionKey: submissionKey).ConfigureAwait(false);
+            completionRevision: completionRevision, completionEpoch: completionEpoch, submissionKey: submissionKey,
+            beforeWriteToken: beforeWriteToken).ConfigureAwait(false);
         if (early.Kind == QueueStartEarlyKind.ChannelUnavailable)
             return (ExternalStartExecution.RejectedWith("task_queue_unavailable", evidenceSource: "adapter:queue_precheck"), null);
         return MapQueueEarlyToAdmission(early);
@@ -3831,6 +3835,7 @@ public partial class CommandExecutor
                 }
                 if (cancellationToken.IsCancellationRequested || sendToken.IsCancellationRequested)
                     return (ExternalStartExecution.RejectedWith("start_cancelled", evidenceSource: "adapter:cancelled_before_send"), null);
+                using var beforeWrite = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sendToken);
                 var early = await TryStartViaQueueEarlyForAdmissionAsync(
                     isOneDragon ? null : name,
                     isOneDragon ? name : null,
@@ -3839,7 +3844,8 @@ public partial class CommandExecutor
                     batchGroupNames: null,
                     startFromTaskId: start?.TaskId,
                     CancellationToken.None, // Once sent, retain the early receipt even if this batch is stopped.
-                    hostToken, completionRevision: start?.Revision, completionEpoch: epoch, submissionKey: purchaseActionKey).ConfigureAwait(false)
+                    hostToken, completionRevision: start?.Revision, completionEpoch: epoch, submissionKey: purchaseActionKey,
+                    beforeWriteToken: beforeWrite.Token).ConfigureAwait(false)
                 ?? (ExternalStartExecution.RejectedWith("numbered_channel_required",
                         evidenceSource: "adapter:queue_required"), null);
                 if (early.Early.Kind == ExternalStartExecutionKind.Accepted && early.Early.JobId is { } job

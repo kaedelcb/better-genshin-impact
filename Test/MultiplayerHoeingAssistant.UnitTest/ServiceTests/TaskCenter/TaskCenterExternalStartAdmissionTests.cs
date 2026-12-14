@@ -876,9 +876,9 @@ public class TaskCenterExternalStartAdmissionTests
     [InlineData(9, "purchase-action/wait", "failed", true, true)]
     [InlineData(9, "purchase-action/wait", "succeeded", false, false)]
     [InlineData(9, "purchase-action/wait", "running", true, false)]
-    [InlineData(9, "manual", "failed", true, false)]
+    [InlineData(9, "manual", "failed", true, true)]
     [InlineData(8, "purchase-action/wait", "failed", true, false)]
-    public void PurchaseAdmission_OnlyExcludesExactExitedPurchaseJob(int pid, string key, string state, bool exited, bool expected)
+    public void PurchaseAdmission_OnlyExcludesExactExitedJob(int pid, string key, string state, bool exited, bool expected)
     {
         var id = Guid.NewGuid();
         var entry = new ExternalStartLedgerEntry { TargetBgiEpoch = "9:900", JobId = id.ToString("N") };

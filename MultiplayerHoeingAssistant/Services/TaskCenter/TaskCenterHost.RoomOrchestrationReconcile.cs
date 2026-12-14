@@ -6,23 +6,34 @@ public sealed partial class TaskCenterHost
 {
     private readonly SemaphoreSlim _roomOrchestrationDirectAdmissionGate = new(1, 1);
     private readonly SemaphoreSlim _roomOrchestrationReconcileGate = new(1, 1);
-    private const string UnwrittenPurchaseSuccessor = "purchase_successor_before_wire";
-
     private static bool IsUnwrittenPurchaseSuccessor(OperationRecord op) => op.RequestState == OperationRequestState.TerminalRejected
-        && op.LastResult?.ReasonCode == UnwrittenPurchaseSuccessor && op.AcceptanceClaim == null;
+        && (op.LastResult?.ReasonCode == RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
+            || op.LastSendSeq == 0 && op.LastPrecheckResult?.ReasonCode == "start_cancelled")
+        && op.AcceptanceClaim == null && !op.ConflictPending && op.PendingTerminal is null && op.ExecutionResult is null;
 
-    private async Task<bool> CloseUnwrittenPurchaseSuccessorAsync(RoomOrchestrationLaunch launch, OperationRecord op)
+    private static bool HasExitedRoomOrchestrationEpoch(string epoch, RoomOrchestrationLaunch launch)
+        => epoch != WorkflowStopAuthority.Epoch(launch.Epoch) && WorkflowStopAuthority.TryEpoch(epoch, out var previous)
+            && CommandExecutor.ProbeOriginalBgiProcess(previous) == false;
+
+    private async Task<AdmissionResult?> CloseUnwrittenPurchaseSuccessorAsync(RoomOrchestrationLaunch launch, OperationRecord op,
+        bool revokeQueued = false)
     {
         if (launch.BeforeWriting == null || launch.IsUnwritten?.Invoke() != true
-            || op.RequestState is not (OperationRequestState.Granted or OperationRequestState.Sending or OperationRequestState.Reconciling)
-            || op.OperationType != OperationType.ExternalStart || op.TargetEpoch != WorkflowStopAuthority.Epoch(launch.Epoch)
-            || op.ConflictPending || op.MergedInto != null || op.AcceptanceClaim != null
-            || op.ExecutionResult != null || op.PendingTerminal != null || string.IsNullOrEmpty(op.SubmissionIdentity)) return false;
-        // 只有持久发送标记明确尚未写入时才结清旧准入。BGI 返回 not_found 本身不构成未发送证据。
-        var result = await _admission!.SettleReconciledAsync(op.RequestIdentity,
-            new ReconcileSettlement.NotAccepted(op.SubmissionIdentity, op.LastSendSeq, UnwrittenPurchaseSuccessor,
+            || op.WireSubmitKey != CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId)
+            || op.OperationType != OperationType.ExternalStart || op.ConflictPending || op.MergedInto != null
+            || op.AcceptanceClaim != null || op.ExecutionResult != null || op.PendingTerminal != null
+            || op.TargetEpoch != WorkflowStopAuthority.Epoch(launch.Epoch) && !HasExitedRoomOrchestrationEpoch(op.TargetEpoch, launch)) return null;
+        if (CanContinuePurchaseAdmission(op) && (revokeQueued || op.TargetEpoch != WorkflowStopAuthority.Epoch(launch.Epoch)))
+        {
+            return await _admission!.RevokeRoomOrchestrationUnacceptedAsync(op.RequestIdentity,
+                CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId)).ConfigureAwait(false);
+        }
+        if (op.RequestState is not (OperationRequestState.Granted or OperationRequestState.Sending or OperationRequestState.Reconciling)
+            || string.IsNullOrEmpty(op.SubmissionIdentity)) return null;
+        // Proven no-write closes only the original admission and send round.
+        return await _admission!.SettleReconciledAsync(op.RequestIdentity,
+            new ReconcileSettlement.NotAccepted(op.SubmissionIdentity, op.LastSendSeq, RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor,
                 false, "host:purchase-successor-before-wire")).ConfigureAwait(false);
-        return result.Kind == AdmissionResultKind.TerminalRejected;
     }
 
     internal async Task<ExternalStartAdmissionOutcome> AdmitRoomOrchestrationStartAsync(ExternalStartAdmissionRequest request, CancellationToken ct)
@@ -42,8 +53,18 @@ public sealed partial class TaskCenterHost
             catch (BgiNotSentException ex) { return new(ExternalStartAdmissionStatus.Rejected, "state_unavailable", ex.Message); }
             catch (Exception ex) { return new(ExternalStartAdmissionStatus.Rejected, "start_cancelled", ex.Message); }
             result = await SubmitExternalStartViaAdmissionCoreAsync(request, sendLifetime.Token, purchaseWaiting: launch.IsPurchase).ConfigureAwait(false);
-            if (launch.IsPurchase && IsUnsentPurchaseRetry(result)) return ProjectExternalStartOutcome(request, result);
+            if (launch.IsPurchase && IsUnsentPurchaseRetry(result) && !sendLifetime.IsCancellationRequested)
+                return ProjectExternalStartOutcome(request, result);
+            if (launch.IsPurchase && launch.IsUnwritten?.Invoke() == true && _admissionStore?.Read() is { } read
+                && IsCompleteAdmissionRead(read) && AllAdmissionOperations(read.File?.Handoff).SingleOrDefault(op =>
+                    op.RequestIdentity == result.RequestIdentity && op.WireSubmitKey == request.WireSubmitKey) is { } original
+                && await CloseUnwrittenPurchaseSuccessorAsync(launch, original, revokeQueued: sendLifetime.IsCancellationRequested)
+                    .ConfigureAwait(false) is { Kind: AdmissionResultKind.TerminalRejected } closed)
+                result = closed;
             result = await RevokeUnacceptedRoomOrchestrationAdmissionAsync(result, request.WireSubmitKey!).ConfigureAwait(false);
+            if (result is { Kind: AdmissionResultKind.TerminalRejected, ReasonCode: RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor }
+                && sendLifetime.IsCancellationRequested)
+                result.ReasonCode = "start_cancelled";
             var receipt = ProjectExternalStartOutcome(request, result);
             // Observe independently of the UI and the original switch intention. The runtime may also
             // supply the same retained observation while persisting its view; both use the same settlement gate.

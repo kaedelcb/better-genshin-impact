@@ -74,18 +74,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
         var scale = TaskContext.Instance().SystemInfo.AssetScale; // CaptureToRectArea 已将更高分辨率缩为 1080P
         try
         {
-            for (var seat = 0; seat <= 4; seat++)
-            {
-                var path = Path.Combine(recognitionPath, $"{seat}P.png");
-                using var original = Cv2.ImRead(path, ImreadModes.Color);
-                if (original.Empty()) throw new InvalidDataException($"无法读取团购席位模板：{path}");
-                var mat = new Mat();
-                Cv2.Resize(original, mat, new Size(Math.Max(1, (int)Math.Round(original.Width * scale)),
-                    Math.Max(1, (int)Math.Round(original.Height * scale))));
-                var ro = RecognitionObject.TemplateMatch(mat, 200 * scale, 10 * scale, 400 * scale, 70 * scale);
-                ro.Threshold = .95;
-                _seatTemplates.Add(seat, ro);
-            }
+            LoadSeatTemplates(_seatTemplates, recognitionPath, scale);
             try { _anomaly.LoadTemplates(recognitionPath); }
             catch (Exception ex) { Logger.LogWarning(ex, "[狗粮团购] 异常识别模板读取失败，仍使用原生界面恢复：{Path}", recognitionPath); }
             if (context.IsHost)
@@ -160,12 +149,66 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
         return !status.IsInMultiGame || status.IsHost ? status.PlayerCount : null;
     }
 
+    internal static async Task<bool?> ObserveSoloAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (TaskContext.Instance().Runtime is not { } runtime) return null;
+        var templates = new Dictionary<int, RecognitionObject>();
+        try
+        {
+            if (!CaptureAvailable()) return null;
+            LoadSeatTemplates(templates, Path.Combine(AutoArtifactsGroupPurchasingTask.AssetsDirectory, "RecognitionObject"),
+                TaskContext.Instance().SystemInfo.AssetScale);
+            var first = SampleHud();
+            if (first.Seat is null) return null;
+            await Task.Delay(500, ct).ConfigureAwait(false);
+            var second = SampleHud();
+            ct.ThrowIfCancellationRequested();
+            return CaptureAvailable() ? ConfirmSolo(first, second) : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            Logger.LogDebug(ex, "[狗粮团购] 当前无法通过 HUD 确认是否已回单人");
+            return null;
+        }
+        finally
+        {
+            foreach (var template in templates.Values) DisposeTemplate(template);
+        }
+
+        bool CaptureAvailable() => ReferenceEquals(runtime, TaskContext.Instance().Runtime) && !runtime.StopRequested
+            && runtime.Capture.IsCapturing && runtime.Window.IsAlive && !runtime.Window.IsMinimized;
+
+        (int? Seat, long? FrameIdentity) SampleHud()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!CaptureAvailable()) return default;
+            // 直接观察已绑定的截图。常规截图和 Delay 的失败恢复可能激活窗口或操作界面。
+            using var captured = runtime.Capture.Capture();
+            if (captured is null || captured.Frame.Empty() || !CaptureAvailable()) return default;
+            using var content = new CaptureContent(captured.Frame, 0, 0);
+            return (ReadSeat(content.CaptureRectArea, templates), captured.FrameIdentity);
+        }
+    }
+
+    internal static bool? ConfirmSolo((int? Seat, long? FrameIdentity) first, (int? Seat, long? FrameIdentity) second)
+    {
+        if (first.Seat is not (>= 0 and <= 4) || first.Seat != second.Seat
+            || (first.FrameIdentity is { } frameIdentity && second.FrameIdentity == frameIdentity)) return null;
+        return first.Seat == 0;
+    }
+
     private int? ReadSeat()
     {
         using var frame = CaptureToRectArea();
+        return ReadSeat(frame, _seatTemplates);
+    }
+
+    private static int? ReadSeat(ImageRegion frame, Dictionary<int, RecognitionObject> templates)
+    {
         if (!Bv.IsInMainUi(frame)) return null;
         int? seat = null;
-        foreach (var (number, template) in _seatTemplates)
+        foreach (var (number, template) in templates)
         {
             using var found = frame.Find(template);
             if (!found.IsExist()) continue;
@@ -173,6 +216,30 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
             seat = number;
         }
         return seat;
+    }
+
+    private static void LoadSeatTemplates(Dictionary<int, RecognitionObject> templates, string recognitionPath, double scale)
+    {
+        for (var seat = 0; seat <= 4; seat++)
+        {
+            var path = Path.Combine(recognitionPath, $"{seat}P.png");
+            using var original = Cv2.ImRead(path, ImreadModes.Color);
+            if (original.Empty()) throw new InvalidDataException($"无法读取团购席位模板：{path}");
+            var mat = new Mat();
+            try
+            {
+                Cv2.Resize(original, mat, new Size(Math.Max(1, (int)Math.Round(original.Width * scale)),
+                    Math.Max(1, (int)Math.Round(original.Height * scale))));
+                var template = RecognitionObject.TemplateMatch(mat, 200 * scale, 10 * scale, 400 * scale, 70 * scale);
+                template.Threshold = .95;
+                templates.Add(seat, template);
+            }
+            catch
+            {
+                mat.Dispose();
+                throw;
+            }
+        }
     }
 
     public async Task<bool> PrepareTeamAsync(string? partyName, CancellationToken ct)
@@ -300,7 +367,8 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
         var imagePosition = _navigation.GetPositionStable(frame, mapName, matchingMethod);
         if (imagePosition == default) return null;
         var position = map.ConvertImageCoordinatesToGenshinMapCoordinates(imagePosition);
-        return position.HasValue ? point.IsNear(position.Value.X, position.Value.Y) : null;
+        if (position is not { } current || !double.IsFinite(current.X) || !double.IsFinite(current.Y)) return null;
+        return point.IsNear(current.X, current.Y);
     }
 
     public async Task<ArtifactsGroupPurchasingRouteResult> RunRouteAsync(string path, bool collect, bool verifyHandoff, CancellationToken ct)

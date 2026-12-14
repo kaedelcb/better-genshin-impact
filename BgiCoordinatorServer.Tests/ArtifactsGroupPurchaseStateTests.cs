@@ -244,13 +244,33 @@ public class ArtifactsGroupPurchaseStateTests
     }
 
     [Fact]
+    public void ConfirmedHostDispatchSurvivesStateRestoreWithoutRearmingPreparationDeadline()
+    {
+        var s = Ready(new(HolderPreparationWaitSeconds: 7));
+        var round = One(s.Register("a", Wholesale.A, At(0)), ActionKind.StartRound).RoundId;
+        s.ConfirmHostStarted(round, "a");
+        s = ArtifactsGroupPurchaseState.Restore(s.Snapshot());
+        s.SetAvailability(MainUids.Concat(HolderUids), At(180));
+        Assert.True(s.Snapshot().CurrentRound!.HostStarted);
+        Assert.Null(s.Snapshot().HostPreparationDeadline);
+        Assert.Equal(MainPhase.Preparing, Main(s, "a").Phase);
+        One(s.RequestManual(["a"], false, true, At(181)), ActionKind.PrioritizeRound);
+        Assert.Null(s.Snapshot().HostPreparationDeadline);
+        Assert.Empty(s.Tick(At(3601)));
+        One(Event(s, round, "a", EventKind.HostReady, 3602), ActionKind.BeginGathering);
+        Assert.Equal(MainPhase.Gathering, Main(s, "a").Phase);
+    }
+
+    [Fact]
     public void PreparationTimeoutStartsWhenFirstDueMainOnlineAndSettlesOnlyRegisteredMainsWithActions()
     {
         var s = Create(new(HolderPreparationWaitSeconds: 7));
         s.Register("y", Wholesale.Unknown, At(0));
         s.Register("z", Wholesale.Unknown, At(0));
         var start = s.Register("a", Wholesale.A, At(0));
+        Assert.Equal("a", One(start, ActionKind.StartWaitingTask).Uid);
         Assert.DoesNotContain(start, a => a.Kind == ActionKind.StartRound);
+        Assert.Equal("a", s.Snapshot().SelectedMainUid);
         Assert.Equal(At(7), s.Snapshot().HolderPreparationDeadline);
         s.Register("b", Wholesale.Unknown, At(1));
         Assert.Equal(new[] { "c" }, CompletionTargets(s.Register("c", Wholesale.B, At(2))));
@@ -470,8 +490,8 @@ public class ArtifactsGroupPurchaseStateTests
         s.Register("d", Wholesale.B, At(2));
         s.StopMember("b", At(3));
         var cancelled = Main(s, "b");
-        Assert.Empty(s.Register("b", Wholesale.A, At(4), explicitUserRequest: true));
-        Assert.Equal(cancelled, Main(s, "b")); // 单独停止不会被上线心跳复活。
+        Assert.Empty(s.Register("b", Wholesale.A, At(4)));
+        Assert.Equal(cancelled, Main(s, "b")); // 普通心跳不是经房间核实的新上线授权，不能复活单独停止。
         var original = s.Snapshot();
         Assert.Empty(s.ResetMembers(["b"], At(4)));
         Assert.Empty(s.ResetMembers(["b"], At(4)));
@@ -623,7 +643,9 @@ public class ArtifactsGroupPurchaseStateTests
     {
         var s = Create(new(HolderPreparationWaitSeconds: 2));
         s.RequestManual(["b"], true, false, At(0));
-        s.Register("b", Wholesale.B, At(1));
+        var waiting = s.Register("b", Wholesale.B, At(1));
+        Assert.Equal("b", One(waiting, ActionKind.StartWaitingTask).Uid);
+        Assert.Null(s.Snapshot().CurrentRound);
         Assert.Equal(At(3), s.Snapshot().HolderPreparationDeadline);
         var done = s.Tick(At(3));
         Assert.Equal(new[] { "b", "x", "y", "z" }, CompletionTargets(done));

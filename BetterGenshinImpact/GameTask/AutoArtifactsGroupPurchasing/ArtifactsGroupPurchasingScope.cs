@@ -33,9 +33,10 @@ public enum ArtifactsGroupPurchasingPhase
     Cancelled
 }
 
-/// <summary>Seat 是本轮初次实测的游戏席位；退队后其他小号的 HUD 编号变化不改变该区域归属。</summary>
+/// <summary>Seat 记录本轮初次实测席位，退队后 HUD 编号变化不会改变区域归属。HandoffComplete 由服务器确认该区域已完成交接。</summary>
 public sealed record ArtifactsGroupPurchasingMember(string Uid, int Seat, ArtifactsGroupPurchasingPhase Phase,
-    bool WasPositioned = false, bool RegionInvalid = false, bool ReleaseRequested = false, bool Released = false);
+    bool WasPositioned = false, bool RegionInvalid = false, bool ReleaseRequested = false, bool Released = false,
+    bool HandoffComplete = false);
 
 /// <summary>
 /// 当前轮真实事实。通信暂不可用时 ReadAsync 返回 null，不得把掉线当作 LeftWorld 或 Released。

@@ -15,6 +15,7 @@ internal sealed class ArtifactsPurchaseLocalState
 {
     public int? OnlineGeneration { get; set; } // null=尚未自动上线；0=已人工撤回/本批已结清
     public int LastGeneration { get; set; }
+    public int? AutomaticHolderGeneration { get; set; }
     // 只在主号重置成功后到下一次报名之间保留 BGI 原始基线。LastGeneration 是助手登记号。
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? ResetBgiGeneration { get; set; }
@@ -41,6 +42,33 @@ internal sealed class ArtifactsPurchaseLocalState
     public ArtifactsPurchaseLocalRound? Round { get; set; }
     public PurchaseInstruction? Waiting { get; set; }
     public PurchaseInstruction? Completion { get; set; }
+    public string? LastWaitingActionId { get; set; }
+    public int LastWaitingActionGeneration { get; set; }
+    public string? LastCompletionActionId { get; set; }
+    public int LastCompletionActionGeneration { get; set; }
+    public HashSet<string> StoppedActionIds { get; set; } = new(StringComparer.Ordinal);
+    public bool ReleaseStoppedTakeover { get; set; }
+
+    internal string[] PendingActionStops() { lock (_ackGate) return StoppedActionIds.ToArray(); }
+    internal void MarkActionStops(int? generation)
+    {
+        lock (_ackGate)
+        {
+            if (LastWaitingActionId is { } wait && (generation == null || LastWaitingActionGeneration <= generation.Value))
+                StoppedActionIds.Add(wait);
+            if (LastCompletionActionId is { } completion && (generation == null || LastCompletionActionGeneration <= generation.Value))
+                StoppedActionIds.Add(completion);
+        }
+    }
+    internal void MarkActionStopped(string id)
+    {
+        lock (_ackGate)
+        {
+            StoppedActionIds.Remove(id);
+            if (LastWaitingActionId == id) LastWaitingActionId = null;
+            if (LastCompletionActionId == id) LastCompletionActionId = null;
+        }
+    }
     public string? Ticket { get; set; }
     public BgiEpoch? Epoch { get; set; }
     public int TakeoverGeneration { get; set; }
@@ -69,6 +97,7 @@ internal sealed class ArtifactsPurchaseLocalState
             CompletionLaunch = null;
         }
         LastGeneration = generation;
+        AutomaticHolderGeneration = null;
         ResetBgiGeneration = null;
         PendingDirectIntent = null;
         OnlineGeneration = generation;
@@ -90,6 +119,7 @@ internal sealed class ArtifactsPurchaseLocalState
     [JsonIgnore] internal CancellationTokenSource Lifetime { get; set; } = new();
     [JsonIgnore] internal bool GateAttached { get; set; }
     [JsonIgnore] internal Task<PurchaseLaunchResult>? CompletionLaunch { get; set; }
+    [JsonIgnore] internal CancellationTokenSource? CompletionCancellation { get; set; }
     [JsonIgnore] internal Task<PurchaseLaunchResult>? WaitingLaunch { get; set; }
     [JsonIgnore] internal CancellationTokenSource? WaitingCancellation { get; set; }
 
@@ -133,7 +163,10 @@ internal sealed class ArtifactsPurchaseLocalRound
     public bool Submitted { get; set; }
     public bool EverSubmitted { get; set; }
     public bool NativeStarted { get; set; }
+    public bool ConfigStarted { get; set; }
     public bool EndRequested { get; set; }
+    public bool StopRequested { get; set; }
+    public bool NeedsStopObservation { get; set; }
     public bool ManualTakeover { get; set; }
     public long AcknowledgedSequence { get; set; }
     public PurchaseSnapshot Snapshot { get; set; } = new(false, []);

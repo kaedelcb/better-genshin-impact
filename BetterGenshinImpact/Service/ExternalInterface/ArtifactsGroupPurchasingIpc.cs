@@ -13,6 +13,7 @@ namespace BetterGenshinImpact.Service.ExternalInterface;
 /// <summary>团购游戏执行与本机助手之间的状态交换，沿用已认证的本机 ext 会话。</summary>
 internal sealed class ArtifactsGroupPurchasingIpc : IArtifactsGroupPurchasingChannel
 {
+    internal const string SoloOperation = "ext.artifactsGroupPurchasing.solo";
     private static readonly object Sync = new();
     private static ArtifactsGroupPurchasingIpc? _current;
     private readonly ArtifactsGroupPurchasingContext _context;
@@ -84,4 +85,16 @@ internal sealed class ArtifactsGroupPurchasingIpc : IArtifactsGroupPurchasingCha
 
     internal static InstanceIpcEnvelope BulkRoute(InstanceIpcEnvelope request) => InstanceIpcEnvelope.Response(request,
         new { route = ArtifactBulkEndingRoute.ReadToday(request.Data?["uid"]?.Value<string>()) });
+
+    internal static async Task<InstanceIpcEnvelope> SoloAsync(InstanceIpcEnvelope request, CancellationToken ct)
+    {
+        var solo = await ArtifactsGroupPurchasingGame.ObserveSoloAsync(ct).ConfigureAwait(false);
+        // 含云游戏、改名进程；已有明确绑定时不能只靠助手的 exe 名单判断游戏已退出。
+        var liveGameWindow = GameTask.TaskContext.Instance().Runtime?.Window.IsAlive == true;
+        return InstanceIpcEnvelope.Response(request, new JObject
+        {
+            ["solo"] = solo is { } value ? new JValue(value) : JValue.CreateNull(),
+            ["liveGameWindow"] = liveGameWindow
+        });
+    }
 }

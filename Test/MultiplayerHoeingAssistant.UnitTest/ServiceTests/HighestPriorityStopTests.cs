@@ -121,6 +121,27 @@ public sealed class HighestPriorityStopTests
     }
 
     [Fact]
+    public async Task StartThatCapturedItsAuthorityBeforeStopCannotReopenBgi()
+    {
+        var prior = IpcClient.PipeNameOverrideForTest;
+        IpcClient.PipeNameOverrideForTest = "HighestStop.CapturedStart." + Guid.NewGuid().ToString("N");
+        using var monitor = new BgiProcessMonitor(Environment.ProcessPath!);
+        var executor = new CommandExecutor(monitor, Environment.ProcessPath!)
+        {
+            StopProcessOverrideForTest = _ => Task.FromResult(true)
+        };
+        try
+        {
+            var oldStart = executor.CaptureStopVersion();
+            Assert.Equal("success", (await executor.ExecuteAsync(new() { Cmd = "stop" })).Status);
+            var result = await executor.ExecuteAsync(new() { Cmd = "start_bgi" }, oldStart);
+            Assert.Equal("failed", result.Status);
+            Assert.Contains("启动请求已被用户全停止撤销", result.Message);
+        }
+        finally { IpcClient.PipeNameOverrideForTest = prior; }
+    }
+
+    [Fact]
     public async Task HolderGameOnlyNeverEscalatesToClosingBgiWhenStopIsUnconfirmed()
     {
         var prior = IpcClient.PipeNameOverrideForTest;

@@ -120,8 +120,8 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             var availability = ArtifactsGroupPurchasingDecisions.Availability(member);
             if (availability == ArtifactsGroupPurchasingAvailability.Invalidated)
             {
-                Incomplete($"{region}：小号已到位后实际退出世界，该区域失效，跳过");
-                if (!member.Released) await RequestReleaseAsync(member.Uid, seat, "区域失效", ct);
+                Incomplete($"{region}：占位已失效或开始释放，缺少有效交接，跳过剩余区域路线");
+                if (!member.ReleaseRequested && !member.Released) await RequestReleaseAsync(member.Uid, seat, "区域失效", ct);
                 continue;
             }
             if (availability == ArtifactsGroupPurchasingAvailability.Failed)
@@ -130,9 +130,9 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 await RequestReleaseAsync(member.Uid, seat, "占位失败", ct);
                 continue;
             }
-            // 接续已有释放指令时，从本轮固定的 2P → 3P → 4P 交接顺序估计退队后人数上限。
+            // 接续已有交接时，从本轮固定的 2P → 3P → 4P 交接顺序估计退队后人数上限。
             var maxPlayersAfterRelease = 5 - seat;
-            if (availability != ArtifactsGroupPurchasingAvailability.Released && !_releaseRequests.Contains(member.Uid))
+            if (availability != ArtifactsGroupPurchasingAvailability.HandedOff)
             {
                 var preFiles = routes.Files(region, "前执行");
                 var handoff = preFiles.LastOrDefault(ArtifactsGroupPurchasingRoutes.IsHandoffRoute);
@@ -174,6 +174,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         await WaitForSoloAsync(ct);
         if (settings.RunExtra) await RunHostFolderAsync("额外", "前执行", null, ct);
         if (settings.RunExtraSnezhnaya) await RunHostFolderAsync("额外", "至冬", null, ct);
+        ct.ThrowIfCancellationRequested();
         var rewardsAfter = await game.ReadRewardsAsync(ct);
         logger.LogInformation("[狗粮团购] 本次执行收益估算：狗粮经验 {Experience}，摩拉 {Mora}",
             FormatGain(rewardsBefore.Value.ArtifactExperience, rewardsAfter.ArtifactExperience),
@@ -202,7 +203,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             var statuses = members.Select(ArtifactsGroupPurchasingDecisions.Availability).ToArray();
             if (statuses.Contains(ArtifactsGroupPurchasingAvailability.Failed)) return false;
             if (statuses.All(s => s is ArtifactsGroupPurchasingAvailability.Ready or ArtifactsGroupPurchasingAvailability.Invalidated
-                    or ArtifactsGroupPurchasingAvailability.Released)
+                    or ArtifactsGroupPurchasingAvailability.HandedOff)
                 && members.Select(m => m?.Seat).OrderBy(seat => seat).SequenceEqual(new int?[] { 2, 3, 4 }))
             {
                 // 协调事实仍有已到位小号时，本机必须实际处于自己的多人世界。
@@ -238,10 +239,12 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         {
             var snapshot = await WaitSnapshotAsync(ct);
             var member = snapshot.Members.FirstOrDefault(m => m.Seat == seat && _placeholderUids.Contains(m.Uid));
-            if (snapshot.CollectionTimedOut) return member is null ? null : member with { Phase = ArtifactsGroupPurchasingPhase.Failed };
-            if (member is not null && (_releaseRequests.Contains(member.Uid)
-                || ArtifactsGroupPurchasingDecisions.Availability(member) != ArtifactsGroupPurchasingAvailability.Waiting))
+            if (snapshot.CollectionTimedOut) return null;
+            if (member is not null && ArtifactsGroupPurchasingDecisions.Availability(member) != ArtifactsGroupPurchasingAvailability.Waiting)
                 return member;
+            if (member is null && _placeholderUids.Select(uid => Member(snapshot, uid)).All(candidate =>
+                candidate is { Seat: >= 2 and <= 4 } || ArtifactsGroupPurchasingDecisions.Availability(candidate) != ArtifactsGroupPurchasingAvailability.Waiting))
+                return null; // 本轮已没有可补到该席位的小号。
             if (NeedsJoining(member))
                 await game.AcceptMembersAsync(member is null ? _placeholderUids.Where(uid => NeedsJoining(Member(snapshot, uid))).ToArray() : [member.Uid], ct);
             await PauseAsync(ct);
@@ -338,7 +341,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         var member = Member(snapshot, uid);
         var availability = ArtifactsGroupPurchasingDecisions.Availability(member);
         return snapshot.CollectionTimedOut || availability is ArtifactsGroupPurchasingAvailability.Invalidated
-            or ArtifactsGroupPurchasingAvailability.Failed or ArtifactsGroupPurchasingAvailability.Released
+            or ArtifactsGroupPurchasingAvailability.Failed or ArtifactsGroupPurchasingAvailability.HandedOff
             || member is { WasPositioned: true, Phase: ArtifactsGroupPurchasingPhase.Positioning };
     }
 
@@ -347,6 +350,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         var snapshot = await WaitSnapshotAsync(ct);
         var local = Member(snapshot, context.LocalUid);
         var wasPositioned = local?.WasPositioned == true;
+        var repairingPosition = wasPositioned && local?.Phase == ArtifactsGroupPurchasingPhase.Positioning;
         var seatsAssigned = _placeholderUids.Select(uid => Member(snapshot, uid)?.Seat).OrderBy(seat => seat)
             .SequenceEqual(new int?[] { 2, 3, 4 });
         _seat = (wasPositioned || seatsAssigned) && local?.Seat is >= 2 and <= 4 ? local.Seat : 0;
@@ -387,7 +391,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             if (actual is null)
             {
                 verifiedHost = false; // 加载或失去 HUD 后不能继续信任先前的目标世界证据。
-                await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "当前界面或席位尚未确认");
+                await ReportUnconfirmedPositionAsync("当前界面或席位尚未确认");
                 await PauseAsync(ct);
                 continue;
             }
@@ -420,7 +424,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 var verified = await game.VerifyHostAsync(ct);
                 if (verified != true)
                 {
-                    await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "尚未核对到本轮目标房主");
+                    await ReportUnconfirmedPositionAsync("尚未核对到本轮目标房主");
                     if (verified == false)
                     {
                         if (wasPositioned)
@@ -463,14 +467,14 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             if (wasPositioned && atPosition is null)
             {
                 // 定位暂未知不等于失位。先重新确认，不为了识图抖动主动离开真实站位。
-                await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "站位坐标暂未确认");
+                await ReportUnconfirmedPositionAsync("站位坐标暂未确认");
                 await PauseAsync(ct);
                 continue;
             }
-            if (wasPositioned)
-                await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "确认偏离站点，恢复占位");
+            // 已确认的失位在重新到位前持续发布 Positioning，避免途中一张未知画面掩盖真实失位。
+            repairingPosition = wasPositioned;
             await ReportAsync(ArtifactsGroupPurchasingPhase.Positioning, ct,
-                reason: wasPositioned ? "确认偏离站点，恢复占位" : null);
+                reason: repairingPosition ? "确认偏离站点，恢复占位" : null);
             positioningFiles ??= routes.Files(ArtifactsGroupPurchasingRoutes.RegionForSeat(_seat), "占位");
             if (positioningFiles.Count == 0)
                 throw new InvalidDataException($"缺少路线：{routes.Folder(ArtifactsGroupPurchasingRoutes.RegionForSeat(_seat), "占位")}");
@@ -491,13 +495,17 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 await RestAtPositionAsync();
                 continue;
             }
-            await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "占位终点尚未确认");
+            await ReportUnconfirmedPositionAsync("占位终点尚未确认");
             await PauseAsync(ct);
         }
+
+        Task ReportUnconfirmedPositionAsync(string reason) => ReportAsync(
+            repairingPosition ? ArtifactsGroupPurchasingPhase.Positioning : ArtifactsGroupPurchasingPhase.Recovering, ct, reason: reason);
 
         async Task RestAtPositionAsync()
         {
             await ReportAsync(ArtifactsGroupPurchasingPhase.Positioned, ct);
+            repairingPosition = false;
             if (await game.OpenHandbookForRestAsync(ct))
                 nextStandingCheckAt = Environment.TickCount64 + 15_000;
             await PauseAsync(ct);
@@ -568,8 +576,10 @@ internal sealed class ArtifactsGroupPurchasingRunner(
 
     private async Task WaitForSoloAsync(CancellationToken ct)
     {
-        while (!await game.LeaveAsync(ct))
+        while (true)
         {
+            ct.ThrowIfCancellationRequested();
+            if (await game.LeaveAsync(ct)) return;
             await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "未确认返回单人世界，继续恢复");
             await PauseAsync(ct);
         }

@@ -15,7 +15,7 @@ public enum ArtifactsGroupPurchaseWholesale { Unknown, A, B }
 
 public enum ArtifactsGroupPurchaseMainPhase { Waiting, Preparing, Gathering, Collecting, Finishing, Ending, Settled }
 public enum ArtifactsGroupPurchaseOutcome { None, Succeeded, Partial, Failed, SkippedWholesaleB, NotExecuted, Cancelled }
-public enum ArtifactsGroupPurchaseHolderPhase { Reserved, Gathering, Positioned, Recovering, Releasing, Released }
+public enum ArtifactsGroupPurchaseHolderPhase { Reserved, Gathering, Positioned, Recovering, Releasing, Released, Positioning }
 
 // HostReady 是到达实际团购节点；HostSucceeded/Partial/Failed/Cancelled 是整个绑定配置组已结清，
 // 不是团购节点返回、启动回执、连接变化或某个区域结束。
@@ -33,7 +33,8 @@ public enum ArtifactsGroupPurchaseEvent
     HostPartial,
     HostFailed,
     HostCancelled,
-    HostRecovering
+    HostRecovering,
+    HolderPositioning
 }
 
 public enum ArtifactsGroupPurchaseActionKind
@@ -123,6 +124,7 @@ public sealed record ArtifactsGroupPurchaseRoundSnapshot(string RoundId, int Num
 {
     // 旧台账缺少这个事实，恢复时仍要求独立退队确认。
     public bool MayHaveJoinedWorld { get; init; } = true;
+    public bool HostStarted { get; init; }
 }
 
 /// <summary>团购在途小台账；保存原等待起点、已确认结果及已请求动作，供同批重连/恢复使用。</summary>

@@ -110,9 +110,9 @@ public sealed partial class RoomOperations
         if (previous != null)
         {
             runtime.Generations = new(previous.Generations, StringComparer.Ordinal);
-            // 自动开批只略过旧批展示通知，未确认的个人收尾沿用原指令和原批次。
+            // 未确认的个人收尾和人工撤回沿用原指令。自动开批可以跳过旧批展示通知。
             foreach (var (uid, instructions) in previous.Instructions)
-                runtime.Instructions[uid] = instructions.Where(i => i.Kind == "CompletionAction"
+                runtime.Instructions[uid] = instructions.Where(i => i.Kind is "CompletionAction" or "StopPurchase"
                     || preserveBatchCompleted && i.Kind == "BatchCompleted").ToList();
         }
         _purchaseRooms[group] = runtime;
@@ -140,6 +140,10 @@ public sealed partial class RoomOperations
 
     private static bool HasPurchaseInstruction(PurchaseRoomRuntime runtime, string uid, string kind) =>
         runtime.Instructions.TryGetValue(uid, out var pending) && pending.Any(i => i.Kind == kind);
+
+    private static bool HasCurrentPurchaseStop(PurchaseRoomRuntime runtime, string uid) =>
+        runtime.Instructions.TryGetValue(uid, out var pending) && pending.Any(i => i.Kind == "StopPurchase"
+            && (i.OnlineGeneration is not { } stopped || stopped >= runtime.Generations.GetValueOrDefault(uid)));
 
     // 由现有已认证、已就绪的助手连接同步；不接受旁观端或自报 UID。
     internal PurchaseSyncReply SyncArtifactsPurchase(GatewayHandlerContext ctx, PurchaseSyncRequest request)
@@ -175,19 +179,38 @@ public sealed partial class RoomOperations
             var now = _roomManager.ControlUtcNow;
             var waits = PurchaseWaits(settings);
             var acknowledged = request.Acknowledged ?? [];
-            if (runtime.Instructions.TryGetValue(uid, out var pending))
-                pending.RemoveAll(i => acknowledged.Contains(i.Id, StringComparer.Ordinal));
+            runtime.Instructions.TryGetValue(uid, out var pending);
+            var stop = pending?.Find(i => i.Kind == "StopPurchase");
+            pending?.RemoveAll(i => acknowledged.Contains(i.Id, StringComparer.Ordinal));
             var previousGeneration = runtime.Generations.GetValueOrDefault(uid);
             var resetMain = runtime.State.AwaitingRegistrationAfterReset(uid);
             var online = request.OnlineReady && request.OnlineGeneration > 0;
-            // 助手先同步团购，再正式登记上线。重置后只在当前连接收到新的上线事件后接回，
-            // 首次预同步、旧代次或单独一帧心跳都不改变原报名代次。
+            bool HasCurrentOnlineReceipt() => player.OnlineEventGeneration == request.OnlineGeneration
+                && RoomManager.HasLiveOnlineIntent(player, now)
+                && _roomManager.HasOnlineReceipt(group, ctx.ConnectionId, request.OnlineGeneration);
+            // 助手先同步团购，再正式登记上线。重置或撤回后要区分目标的新上线和旧意图重发。
             if (resetMain || runtime.State.RequiresFreshOnlineAfterCancel(uid))
-                online = online && request.OnlineGeneration > previousGeneration
-                    && player.OnlineEventGeneration == request.OnlineGeneration && RoomManager.HasLiveOnlineIntent(player, now)
-                    && _roomManager.HasOnlineReceipt(group, ctx.ConnectionId, request.OnlineGeneration);
-            else if (request.OnlineGeneration < previousGeneration && runtime.State.RejoinedAfterReset(uid))
+                online = online && request.OnlineGeneration > previousGeneration && HasCurrentOnlineReceipt();
+            else if (request.OnlineGeneration < previousGeneration && (runtime.State.RejoinedAfterReset(uid)
+                || player.OnlineEventGeneration >= previousGeneration && RoomManager.HasLiveOnlineIntent(player, now)))
                 online = false; // 迟到的旧上线不能把代次改回去，否则紧随其后的旧撤回会取消新报名。
+            if (stop != null && request.AutomaticHolderOnline)
+            {
+                // 拒绝迟到的自动报名，同时解除这代已上报的上线；新批不能从房间在线状态把它复活。
+                if (player.OnlineEventGeneration == request.OnlineGeneration)
+                    _roomManager.DisarmOnlineEvents(group, [uid]);
+                online = false;
+            }
+            else if (stop?.OnlineGeneration is { } stoppedGeneration)
+                online = online && request.OnlineGeneration > stoppedGeneration;
+            else if (stop != null)
+            {
+                // 停止时没有可核对的代次。只有当前连接有实际受理的上线回执才覆盖这条撤回。
+                online = online && HasCurrentOnlineReceipt();
+                if (online) pending!.Remove(stop);
+            }
+            // 旧轮取消终态先结清，下次同步再登记新代次，以免在旧轮仍占用时提前消费新意图。
+            if (runtime.State.IsEndingCancelledRound(uid)) online = false;
             if (runtime.State.IsTerminal && TryPurchaseRoles(registration.Uids, settings, out var mains, out var holders)
                 && mains.Contains(uid, StringComparer.Ordinal) && online && request.OnlineGeneration != previousGeneration)
             {
@@ -195,6 +218,7 @@ public sealed partial class RoomOperations
                 runtime = NewPurchaseRuntime(group, registration.Uids, mains, holders, settings, runtime, preserveBatchCompleted: false);
                 // 仍在收尾的小号会在确认原指令后自动重新报名，不能提前使用旧上线状态占位。
                 foreach (var holder in holders.Where(h => !HasPurchaseInstruction(runtime, h, "CompletionAction")
+                    && !HasCurrentPurchaseStop(runtime, h)
                     && players.Any(p => p.PlayerUid == h && p.Online && p.OnlineReady)))
                     ApplyPurchaseActions(group, runtime, runtime.State.Register(holder, ArtifactsGroupPurchaseWholesale.Unknown, now), players);
             }
@@ -214,6 +238,10 @@ public sealed partial class RoomOperations
             }
             if (!runtime.State.IsTerminal)
             {
+                // 同一份同步附带的已派工事实，优先于这次同步触发的等待超时。
+                foreach (var evt in request.Events ?? [])
+                    if (evt.Kind == "groupStarted" || evt is { Kind: "report", Report.Phase: PurchasePhase.HostReady })
+                        runtime.State.ConfirmHostStarted(evt.RoundId, uid);
                 ApplyPurchaseActions(group, runtime, runtime.State.SetAvailability(players.Where(p => p.Online).Select(p => p.PlayerUid), now), players);
                 if (runtime.State.Snapshot().Waits != waits)
                     ApplyPurchaseActions(group, runtime, runtime.State.UpdateWaitSettings(waits, now), players);
@@ -364,12 +392,36 @@ public sealed partial class RoomOperations
 
     private void StopPurchaseTargets(string group, IEnumerable<string> targets)
     {
-        if (GetPurchaseRuntime(group) is not { } runtime || runtime.State.IsTerminal) return;
+        var registration = _controlRoomAuth.GetPurchaseRoom(group[5..]);
+        var requested = targets.ToHashSet(StringComparer.Ordinal);
+        var all = requested.Contains("*");
+        var stopped = registration.Uids.Where(uid => all || requested.Contains(uid)).ToArray();
+        if (stopped.Length == 0 || registration.Settings is not { } settings) return;
+        var runtime = GetPurchaseRuntime(group) ?? CurrentPurchaseRuntime(group, registration.Uids, settings);
+        if (runtime == null) return;
+
         var players = _roomManager.GetControlRoomPlayers(group);
+        var state = runtime.State.Snapshot();
+        foreach (var uid in stopped)
+        {
+            var roundId = state.Mains.FirstOrDefault(m => m.Uid == uid && m.Phase != MainPhase.Settled)?.RoundId ?? "";
+            if (state.CurrentRound is { } round && round.Holders.Any(h => h.Uid == uid && h.Phase != HolderPhase.Released))
+                roundId = round.RoundId;
+            runtime.Instructions.TryGetValue(uid, out var pending);
+            // 未确认派工可能已送达。保留原轮上下文，执行端可核实占用或补报未启动。
+            var original = pending?.FindLast(i => i.RoundId == roundId && (i.Kind is "StartRound" or "StopPurchase"));
+            pending?.RemoveAll(i => i.Kind is "CompletionAction" or "WaitingTask" or "ManualOnline"
+                or "StartRound" or "PrioritizeRound" or "StopPurchase");
+            var observed = players.Where(p => p.PlayerUid == uid).Select(p => p.OnlineEventGeneration).DefaultIfEmpty().Max();
+            var generation = Math.Max(runtime.Generations.GetValueOrDefault(uid), observed);
+            if (generation > 0) runtime.Generations[uid] = generation;
+            AddPurchaseInstruction(runtime, uid, "StopPurchase", roundId, original?.Context, reason: "manual_stop",
+                onlineGeneration: generation > 0 ? generation : null,
+                supersededStartInstructionId: roundId.Length == 0 ? null : (runtime.HolderStartInstructions.GetValueOrDefault(uid)
+                    ?? (original is { Kind: "StartRound" } ? original.Id : original?.SupersededStartInstructionId)));
+        }
         var now = _roomManager.ControlUtcNow;
-        var requested = targets.ToArray();
-        var actions = requested.Contains("*") ? runtime.State.Stop(now) : runtime.State.StopMembers(requested, now);
-        ApplyPurchaseActions(group, runtime, actions, players);
+        ApplyPurchaseActions(group, runtime, all ? runtime.State.Stop(now) : runtime.State.StopMembers(stopped, now), players);
         PersistPurchaseRoom(group, runtime);
     }
 
@@ -439,7 +491,8 @@ public sealed partial class RoomOperations
                 // 小号在走占位路线之前先确认实际席位；不能把席位已知当成到位。
                 runtime.Rounds[evt.RoundId] = roundView with { Snapshot = roundView.Snapshot with
                 {
-                    Members = roundView.Snapshot.Members.Select(m => m.Uid == uid ? m with { Seat = seat, Phase = PurchasePhase.Positioning } : m).ToArray()
+                    Members = roundView.Snapshot.Members.Select(m => m.Uid == uid && !m.WasPositioned
+                        ? m with { Seat = seat, Phase = PurchasePhase.Positioning } : m).ToArray()
                 } };
             }
             if (report.Phase == PurchasePhase.Released && !isMain) runtime.ReleasedReports.Add(key);
@@ -448,6 +501,7 @@ public sealed partial class RoomOperations
             kind = report.Phase switch
             {
                 PurchasePhase.HostReady when isMain => EventKind.HostReady,
+                PurchasePhase.Positioning when !isMain => EventKind.HolderPositioning,
                 PurchasePhase.Positioned when !isMain => EventKind.HolderPositioned,
                 PurchasePhase.Recovering => isMain ? EventKind.HostRecovering : EventKind.HolderRecovering,
                 PurchasePhase.LeftWorld when !isMain => EventKind.HolderExitedWorld,
@@ -469,7 +523,7 @@ public sealed partial class RoomOperations
             else if (runtime.ReleasedReports.Contains(key) || evt.Kind == "groupNotStarted"
                 || state.CurrentRound is { MayHaveJoinedWorld: false })
                 kind = EventKind.HolderReleased;
-            else if (evt.Kind != "groupCompleted") kind = EventKind.HolderRecovering;
+            else kind = EventKind.HolderRecovering; // 成功的配置组终态同样不能代替真实退队。
         }
         if (kind is { } actual)
             ApplyPurchaseActions(group, runtime, runtime.State.ApplyRoundEvent(evt.RoundId, uid, actual, now, holderUid, seat, reason), players);
@@ -489,6 +543,7 @@ public sealed partial class RoomOperations
             }
             if (action.Kind == ActionKind.ManualOnline)
             {
+                // 原撤回仍在新手工上线之前交付，目标可先撤回旧代次再建立新的意图。
                 if (!HasPurchaseInstruction(runtime, action.Uid, "ManualOnline"))
                     AddPurchaseInstruction(runtime, action.Uid, "ManualOnline", "");
             }
@@ -504,8 +559,12 @@ public sealed partial class RoomOperations
                 var names = runtime.CurrentRoundNames = PurchaseRoundNames(group, uids, players);
                 var manual = runtime.State.Snapshot().Mains.Single(m => m.Uid == action.MainUid).Manual;
                 foreach (var member in uids)
+                {
+                    if (runtime.Instructions.TryGetValue(member, out var pending))
+                        pending.RemoveAll(i => i.Kind == "WaitingTask");
                     AddPurchaseInstruction(runtime, member, "StartRound", action.RoundId,
                         new(action.RoundId, member, action.MainUid, names), manual: manual && member == action.MainUid);
+                }
             }
             else if (action.Kind == ActionKind.RecoverHolder)
             {
@@ -517,8 +576,9 @@ public sealed partial class RoomOperations
             }
             else if (action.Kind == ActionKind.StartWaitingTask)
                 AddPurchaseInstruction(runtime, action.Uid, "WaitingTask", action.RoundId);
-            // 连续全 B 等未开轮批次中，尚未重新报名的小号只需消费原来的个人收尾。
-            else if (action.Kind == ActionKind.CompletionAction && !HasPurchaseInstruction(runtime, action.Uid, "CompletionAction"))
+            // 连续全 B 等未开轮批次中，小号不能积累收尾，也不能在旧撤回仍有效时取得新的后动作。
+            else if (action.Kind == ActionKind.CompletionAction && !HasPurchaseInstruction(runtime, action.Uid, "CompletionAction")
+                && !HasCurrentPurchaseStop(runtime, action.Uid))
                 AddPurchaseInstruction(runtime, action.Uid, "CompletionAction",
                     action.RoundId.Length == 0 ? action.BatchId : action.RoundId, reason: action.Reason,
                     runCompletionAction: action.RunCompletionAction);
@@ -528,7 +588,9 @@ public sealed partial class RoomOperations
                     pending.RemoveAll(i => i.RoundId == action.RoundId && i.Kind == "PrioritizeRound");
                 if (action.Kind != ActionKind.StopHolder && runtime.Rounds.TryGetValue(action.RoundId, out var ending))
                     runtime.Rounds[action.RoundId] = ending with { Snapshot = ending.Snapshot with { CollectionTimedOut = true } };
-                AddPurchaseInstruction(runtime, action.Uid, "EndRound", action.RoundId, reason: action.Reason);
+                AddPurchaseInstruction(runtime, action.Uid, "EndRound", action.RoundId, reason: action.Reason,
+                    supersededStartInstructionId: action.Kind == ActionKind.StopHolder
+                        ? runtime.HolderStartInstructions.GetValueOrDefault(action.Uid) : null);
             }
             else if (action.Kind == ActionKind.BatchCompleted)
             {
@@ -559,11 +621,13 @@ public sealed partial class RoomOperations
     }
 
     private static void AddPurchaseInstruction(PurchaseRoomRuntime runtime, string uid, string kind, string roundId,
-        PurchaseContext? context = null, string? reason = null, bool? runCompletionAction = null, bool manual = false)
+        PurchaseContext? context = null, string? reason = null, bool? runCompletionAction = null, bool manual = false,
+        int? onlineGeneration = null, string? supersededStartInstructionId = null)
     {
         if (string.IsNullOrWhiteSpace(uid)) return;
         if (!runtime.Instructions.TryGetValue(uid, out var list)) runtime.Instructions[uid] = list = [];
-        var instruction = new PurchaseInstruction(Guid.NewGuid().ToString("N"), kind, roundId, context, reason, runCompletionAction, manual);
+        var instruction = new PurchaseInstruction(Guid.NewGuid().ToString("N"), kind, roundId, context, reason, runCompletionAction,
+            manual, onlineGeneration, supersededStartInstructionId);
         if (kind == "StartRound" && context != null && context.HostUid != uid)
         {
             list.RemoveAll(i => i.Kind == "StartRound" && i.RoundId == roundId);
@@ -576,6 +640,7 @@ public sealed partial class RoomOperations
     {
         var state = runtime.State.Snapshot();
         var round = state.CurrentRound;
+        var released = runtime.State.LastReleasedRound;
         foreach (var (id, view) in runtime.Rounds.ToArray())
         {
             if (id == round?.RoundId) continue;
@@ -584,7 +649,9 @@ public sealed partial class RoomOperations
             runtime.Rounds[id] = view with { Snapshot = view.Snapshot with { Members = view.Snapshot.Members.Select(h => h with
             {
                 Released = true, ReleaseRequested = true,
-                RegionInvalid = h.RegionInvalid || owner?.InvalidHolderUids.Contains(h.Uid) == true
+                RegionInvalid = h.RegionInvalid || owner?.InvalidHolderUids.Contains(h.Uid) == true,
+                HandoffComplete = h.HandoffComplete || (released is { } completed && completed.RoundId == id
+                    && completed.Holders.Any(p => p.Uid == h.Uid && p.HandedOff))
             }).ToArray() } };
         }
         if (round == null) return;
@@ -596,13 +663,14 @@ public sealed partial class RoomOperations
             return new PurchaseMember(h.Uid, h.Seat != 0 ? h.Seat : old?.Seat ?? 0, h.Phase switch
             {
                 HolderPhase.Positioned => PurchasePhase.Positioned,
+                HolderPhase.Positioning => PurchasePhase.Positioning,
                 HolderPhase.Recovering => PurchasePhase.Recovering,
                 HolderPhase.Releasing => PurchasePhase.Releasing,
                 HolderPhase.Released => PurchasePhase.Released,
                 _ => old?.Phase == PurchasePhase.Positioning ? PurchasePhase.Positioning : PurchasePhase.Joining
             }, h.WasPositioned, h.Invalidated,
                 h.Phase is HolderPhase.Releasing or HolderPhase.Released || state.Holders.Any(holder => holder.Uid == h.Uid && holder.Withdrawn),
-                h.Phase == HolderPhase.Released);
+                h.Phase == HolderPhase.Released, HandoffComplete: h.HandedOff);
         }).ToArray();
         var hostReady = main.Phase is MainPhase.Gathering or MainPhase.Collecting or MainPhase.Finishing;
         runtime.Rounds[round.RoundId] = new(round.RoundId, new(hostReady, members, main.Phase == MainPhase.Ending));

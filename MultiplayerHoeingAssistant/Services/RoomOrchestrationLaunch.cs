@@ -8,7 +8,11 @@ internal sealed record RoomOrchestrationLaunch(string IntentId, TaskConflictPoli
 {
     // 由本机编排保留的原团购指令编号，普通锄地切房不走团购轮候。
     internal bool IsPurchase => IntentId.StartsWith("room-orch-purchase-", StringComparison.Ordinal);
+    internal const string UnwrittenPurchaseSuccessor = "purchase_successor_before_wire";
+    // Mark the point after which only the original task or workflow registration may be observed.
     internal Action? BeforeWriting { get; init; }
     internal Func<bool>? IsUnwritten { get; init; }
+    internal Func<string?>? ReadRoomIdentity { get; init; }
+    internal string CurrentRoomIdentity => ReadRoomIdentity?.Invoke() ?? RoomIdentity;
     internal string? WireRoomIdentity { get; init; }
 }

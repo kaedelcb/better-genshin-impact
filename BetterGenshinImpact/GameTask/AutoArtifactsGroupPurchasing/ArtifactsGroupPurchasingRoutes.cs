@@ -132,22 +132,22 @@ internal sealed class ArtifactsGroupPurchasingRoutes(string assetsDirectory)
     }
 }
 
-internal enum ArtifactsGroupPurchasingAvailability { Waiting, Ready, Invalidated, Released, Failed }
+internal enum ArtifactsGroupPurchasingAvailability { Waiting, Ready, Invalidated, HandedOff, Failed }
 
 internal static class ArtifactsGroupPurchasingDecisions
 {
     internal static ArtifactsGroupPurchasingAvailability Availability(ArtifactsGroupPurchasingMember? member)
     {
         if (member is null) return ArtifactsGroupPurchasingAvailability.Waiting;
-        // 真实离世（不是通信中断）且尚未交接时，该区域失效；不可由重连覆盖。
-        if (member.RegionInvalid || member.WasPositioned && !member.ReleaseRequested
-            && (member.Phase == ArtifactsGroupPurchasingPhase.LeftWorld || member.Released))
-            return ArtifactsGroupPurchasingAvailability.Invalidated;
-        // 未曾真正到位的成员即使已经退出，也不能让集合成功或运行该区域后执行。
-        if (!member.WasPositioned && (member.Released || member.ReleaseRequested))
+        var releaseStarted = member.ReleaseRequested || member.Released || member.Phase is
+            ArtifactsGroupPurchasingPhase.ReleaseRequested or ArtifactsGroupPurchasingPhase.Releasing or ArtifactsGroupPurchasingPhase.Released;
+        if (member.RegionInvalid) return ArtifactsGroupPurchasingAvailability.Invalidated;
+        if (!member.WasPositioned && (releaseStarted || member.HandoffComplete))
             return ArtifactsGroupPurchasingAvailability.Failed;
-        if (member.ReleaseRequested || member.Released)
-            return ArtifactsGroupPurchasingAvailability.Released;
+        if (member.HandoffComplete) return ArtifactsGroupPurchasingAvailability.HandedOff;
+        // 未确认交接就已经开始退队，该站位不能再用于前执行、交接或后执行。
+        if (releaseStarted || member.WasPositioned && member.Phase == ArtifactsGroupPurchasingPhase.LeftWorld)
+            return ArtifactsGroupPurchasingAvailability.Invalidated;
         return member.Phase switch
         {
             ArtifactsGroupPurchasingPhase.Positioned when member.Seat is >= 2 and <= 4 => ArtifactsGroupPurchasingAvailability.Ready,

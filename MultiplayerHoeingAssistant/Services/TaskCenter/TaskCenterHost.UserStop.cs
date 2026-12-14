@@ -4,6 +4,15 @@ namespace MultiplayerHoeingAssistant.Services;
 
 public sealed partial class TaskCenterHost
 {
+    internal async Task StopPurchaseWorkflowForUserAsync(string intentId)
+    {
+        foreach (var run in ListActiveRuns().Where(run => run.StopAuthority?.IntentId == intentId))
+        {
+            var result = await RequestRunActionAsync(run.RunId, WorkflowRunAction.Stop).ConfigureAwait(false);
+            if (!result.Ok) throw new InvalidOperationException(result.Message);
+        }
+    }
+
     /// <summary>全停止先撤销驱动并耐久封住续跑；未知执行事实保留，不依赖在线能力查询。</summary>
     internal async Task<IReadOnlyList<string>> StopAllRunsForUserAsync()
     {

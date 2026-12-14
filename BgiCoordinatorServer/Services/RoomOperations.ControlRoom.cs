@@ -156,6 +156,7 @@ public sealed partial class RoomOperations
             var isRemoteConfigReply = IsRequestReplyCommand(command.Cmd);
             var isAllStop = command.Cmd == "stop" && command.Params?.GetValueOrDefault("stopScope")?.ToString() == "all";
             var allStopGeneration = 0;
+            Dictionary<string, int>? purchaseStopGenerations = null;
             CoordinatedBatchState? stoppedBatch = null;
             CoordinatedBatchSnapshot? stoppedSnapshot = null;
             List<string> targets;
@@ -199,7 +200,15 @@ public sealed partial class RoomOperations
                     var stoppedUids = disarm.Distinct(StringComparer.Ordinal).ToArray();
                     _roomManager.DisarmOnlineEvents(group, stoppedUids);
                     CancelHolderRequestsOnStop(group, command.Target.Contains("*") ? null : stoppedUids);
-                    if (IsPurchaseRoom(group)) StopPurchaseTargets(group, command.Target);
+                    if (IsPurchaseRoom(group))
+                    {
+                        StopPurchaseTargets(group, command.Target);
+                        var runtime = GetPurchaseRuntime(group);
+                        purchaseStopGenerations = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online)
+                            .GroupBy(p => p.ConnectionId, StringComparer.Ordinal)
+                            .ToDictionary(g => g.Key, g => g.Max(p => Math.Max(p.OnlineEventGeneration,
+                                runtime?.Generations.GetValueOrDefault(p.PlayerUid) ?? 0)), StringComparer.Ordinal);
+                    }
                 }
 
                 // 决定在线投递和缓存时与就绪/离房共锁，避免两条路径都漏掉刚就绪的成员。
@@ -233,6 +242,9 @@ public sealed partial class RoomOperations
                 {
                     var parameters = new Dictionary<string, object>(command.Params!);
                     parameters["hoeingStopGeneration"] = allStopGeneration;
+                    parameters.Remove("purchaseStopGeneration");
+                    if (purchaseStopGenerations?.TryGetValue(connectionId, out var purchaseGeneration) == true)
+                        parameters["purchaseStopGeneration"] = purchaseGeneration;
                     outgoing = new RemoteCommand
                     {
                         RoomCode = command.RoomCode, Cmd = command.Cmd, Sender = command.Sender,

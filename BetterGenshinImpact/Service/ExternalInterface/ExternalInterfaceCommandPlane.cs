@@ -204,6 +204,8 @@ internal static class ExternalInterfaceCommandPlane
                 request, "queue_full", $"任务队列已满（容量 {BgiTaskCoordinator.QueueCapacity}），请稍后重试或先取消排队项"),
             BgiTaskCoordinator.SubmitStatus.IdempotencyConflict => InstanceIpcEnvelope.Failure(
                 request, "idempotency_conflict", "同一发送键已绑定不同的任务内容"),
+            BgiTaskCoordinator.SubmitStatus.PurchaseWithdrawn => Execution.ExecutionRequestContract.RejectBeforeAcceptance(request,
+                InstanceIpcEnvelope.Failure(request, "purchase_withdrawn", "这次团购派工已撤回，没有入队")),
             BgiTaskCoordinator.SubmitStatus.InvalidSubmission => InstanceIpcEnvelope.Failure(
                 request, "invalid_request", "带发送键的任务缺少可信请求指纹"),
             // 仅当调用发生在提交之前，Unavailable 才会到达这里；明确零发送拒绝，不回退 v2。
@@ -260,6 +262,17 @@ internal static class ExternalInterfaceCommandPlane
         }
 
         var handleRaw = request.Data?["taskHandle"]?.ToString();
+        if (request.Data?["withdrawUnacceptedPurchase"] is JValue { Type: JTokenType.String } pending)
+        {
+            var key = pending.Value<string>()!;
+            if (handleRaw != null || request.Data?["bgiEpoch"] is not JObject || !key.StartsWith("purchase/", StringComparison.Ordinal)
+                || !key.EndsWith("/" + Execution.JobRegistry.CurrentEpoch.StartTicksUtc, StringComparison.Ordinal))
+                return InstanceIpcEnvelope.Failure(request, "invalid_request", "撤回未入队派工需要当前纪元和精确的原团购键");
+            if (Execution.ExecutionRequestContract.Validate(request) is { } invalid) return invalid;
+            return BgiTaskCoordinator.Instance.WithdrawUnacceptedPurchase(key)
+                ? InstanceIpcEnvelope.Response(request, new { status = "purchase_withdrawn", purchaseKey = key })
+                : InstanceIpcEnvelope.Failure(request, "purchase_acceptance_pending", "原任务可能已受理，继续核对原作业编号");
+        }
         if (!Guid.TryParse(handleRaw, out var handle))
         {
             return InstanceIpcEnvelope.Failure(request, "invalid_request", "taskHandle 缺失或格式错误");

@@ -9,6 +9,7 @@ public sealed partial class TaskCenterHost
 {
     private const string RoomOrchestrationHandoffStep = "room-orchestration";
     private const string RoomOrchestrationRoomIdentityKey = "roomOrchestrationRoomIdentity";
+    private const string RoomOrchestrationExitedPreparationKey = "roomOrchestrationExitedBeforeRegistration";
     private readonly SemaphoreSlim _roomOrchestrationWorkflowGate = new(1, 1);
 
     // Explicit new intent notification; automatic admission, online handoff and recovery never issue it.
@@ -33,29 +34,47 @@ public sealed partial class TaskCenterHost
     private static string? ReadRoomOrchestrationRoomIdentity(WorkflowRunRecord run, string intentId)
     {
         var bindings = run.Handoffs.Where(h => h.StepId == RoomOrchestrationHandoffStep && h.IntentKey == intentId).ToArray();
-        return bindings.Length == 1 && bindings[0].ExtensionData is { } fields
-            && fields.TryGetValue(RoomOrchestrationRoomIdentityKey, out var room) && room.ValueKind == JsonValueKind.String
-            ? room.GetString() : null;
+        if (bindings.Length != 1) return null;
+        if (run.ExtensionData?.TryGetValue(RoomOrchestrationRoomIdentityKey, out var registeredRoom) == true
+            && registeredRoom.ValueKind == JsonValueKind.String) return registeredRoom.GetString();
+        return bindings[0].ExtensionData is { } fields && fields.TryGetValue(RoomOrchestrationRoomIdentityKey, out var room)
+            && room.ValueKind == JsonValueKind.String ? room.GetString() : null;
     }
 
-    private WorkflowRunRecord? FindRoomOrchestrationWorkflowRun(string intentId)
+    private WorkflowRunRecord? FindRoomOrchestrationWorkflowRun(string intentId, string? runId = null)
     {
         var all = _runs.ListWithIntegrity();
         if (all.UnknownFiles.Count != 0) throw new IOException("运行台账不完整，不能推断编排意图尚未登记");
-        var matches = all.Records.Where(r => r.Handoffs.Any(h => h.StepId == RoomOrchestrationHandoffStep
-            && h.IntentKey == intentId)).Take(2).ToArray();
+        var matches = all.Records.Where(r => (string.IsNullOrWhiteSpace(runId)
+                ? !IsExitedRoomOrchestrationPreparation(r) : r.RunId == runId)
+            && r.Handoffs.Any(h => h.StepId == RoomOrchestrationHandoffStep && h.IntentKey == intentId)).Take(2).ToArray();
         if (matches.Length > 1) throw new IOException("同一编排意图存在多个运行，原责任待核对");
         return matches.SingleOrDefault();
     }
 
-    private void RequireRoomOrchestrationAuthority(RoomOrchestrationLaunch launch, CancellationToken ct)
+    private static bool IsExitedRoomOrchestrationPreparation(WorkflowRunRecord run)
+        => run is { State: WorkflowRunState.Cancelled, StopRequested: false }
+            && run.ExtensionData?.TryGetValue(RoomOrchestrationExitedPreparationKey, out var proof) == true
+            && proof.ValueKind == JsonValueKind.True;
+
+    private static bool IsUnregisteredRoomOrchestrationRun(WorkflowRunRecord run)
+        => run.CurrentSubmission is null && run.SubmissionHistory.Count == 0 && run.NodeOutcomes.Count == 0
+            && !RunStore.HasUnresolvedTerminalResponsibility(run);
+
+    private void RequireRoomOrchestrationAuthority(RoomOrchestrationLaunch launch, CancellationToken ct, bool checkRoom = true)
     {
         ct.ThrowIfCancellationRequested();
         TaskCenterDriveAuthority.VerifyCurrent();
-        if (_shutdown || _manualResetActive != 0 || CurrentBgiEpoch() != WorkflowStopAuthority.Epoch(launch.Epoch))
-            throw new BgiStateContinuationStoppedException("原停止授权或执行进程已变化，撤销编排后继");
+        if (_shutdown || _manualResetActive != 0)
+            throw new BgiStateContinuationStoppedException("原停止授权已变化，撤销编排后继");
+        if (CurrentBgiEpoch() != WorkflowStopAuthority.Epoch(launch.Epoch))
+        {
+            if (launch.IsPurchase)
+                throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "原 BGI 执行通道暂未就绪，等待重新核对");
+            throw new BgiStateContinuationStoppedException("原执行进程已变化，撤销编排后继");
+        }
         if (_onlineSendGate.IsClosed || CapabilityBlockReason() is not null
-            || FlowRuntime.IsRoomIdentityCurrent?.Invoke(launch.RoomIdentity) != true)
+            || (checkRoom && FlowRuntime.IsRoomIdentityCurrent?.Invoke(launch.CurrentRoomIdentity) != true))
         {
             if (launch.IsPurchase)
                 throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "目标房间执行准入暂未就绪，等待重新核对");
@@ -76,29 +95,80 @@ public sealed partial class TaskCenterHost
         catch (OperationCanceledException) { return new() { ErrorCode = "start_cancelled", Message = "编排已撤销，未登记计划表" }; }
         WorkflowRunRecord? run = null;
         RoomOrchestrationRegistration? registration = null;
+        AdmissionRequest? request = null;
         try
         {
             using var authorityScope = EnterExecutionAuthorityScope();
             using var configuration = TryBeginConfigurationOperation();
             if (configuration is null || !_admissionWired)
                 return new() { ErrorCode = "state_unavailable", Message = "计划表统一准入尚未开放" };
-            RequireRoomOrchestrationAuthority(launch, ct);
+            RequireRoomOrchestrationAuthority(launch, ct, checkRoom: !launch.IsPurchase);
             await verify(ct).ConfigureAwait(false);
             await EnsureRecoveredAsync().ConfigureAwait(false);
             RequireRoomOrchestrationAuthority(launch, ct);
-            if (FindRoomOrchestrationWorkflowRun(launch.IntentId) is { } existing)
+            var policy = launch.Policy;
+            var key = CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId);
+            var authority = new WorkflowStopAuthorityRecord(WorkflowStopAuthority.Epoch(launch.Epoch)!,
+                launch.StopVersion, launch.IntentId, launch.IntentTimestamp, Stopwatch.Frequency);
+            string? priorRequest = null;
+            var existing = FindRoomOrchestrationWorkflowRun(launch.IntentId);
+            if (existing is not null)
             {
-                // Never replay/re-register or ResumeRun from a repeated automatic intent.
-                return new() { ErrorCode = "result_unknown", JobId = existing.RunId,
-                    TargetProcessId = launch.Epoch.ProcessId, TargetStartTicksUtc = launch.Epoch.StartTicksUtc.ToString(),
-                    Message = "原编排意图已有运行记录，只按原编号查询" };
+                if (!launch.IsPurchase || launch.IsUnwritten?.Invoke() != true || existing.StopRequested
+                    || existing.State is not (WorkflowRunState.Planned or WorkflowRunState.Interrupted)
+                    || IsExecutionUnavailable(existing) || !IsUnregisteredRoomOrchestrationRun(existing)
+                    || existing.WorkflowId != policy.SpecifiedWorkflowId || existing.WorkflowRevision != policy.SpecifiedConfigRevision
+                    || existing.StopAuthority is not { } original || original.IntentId != launch.IntentId
+                    || original.IntentTimestamp != authority.IntentTimestamp || ReadRoomOrchestrationRoomIdentity(existing, launch.IntentId) is null)
+                    return RoomOrchestrationWorkflowUnknown(launch, existing, "只核对已有运行");
+
+                var read = _admissionStore!.Read();
+                if (!IsCompleteAdmissionRead(read)) throw new IOException("原计划表准入记录暂不可读");
+                var operations = TerminalAdmissionOperations(read.File?.Handoff).Where(op => op.RunBinding == existing.RunId).Take(2).ToArray();
+                if (operations.Length > 1 || existing.AdmissionMappings is { Count: > 0 }
+                    || operations.SingleOrDefault() is { } prior && (!CanContinuePurchaseAdmission(prior)
+                        || prior.OperationType != OperationType.FlowRegistration || prior.WireSubmitKey != key || prior.TargetEpoch != original.Epoch))
+                    return RoomOrchestrationWorkflowUnknown(launch, existing, "原登记已有发送许可，只按原身份核对");
+
+                if (original != authority)
+                {
+                    if (!HasExitedRoomOrchestrationEpoch(original.Epoch, launch))
+                        return RoomOrchestrationWorkflowUnknown(launch, existing, "原预建运行的停止授权不匹配");
+                    if (operations.Length == 1 && await _admission!.RevokeRoomOrchestrationUnacceptedAsync(operations[0].RequestIdentity, key)
+                        .ConfigureAwait(false) is not { Kind: AdmissionResultKind.TerminalRejected })
+                        return RoomOrchestrationWorkflowUnknown(launch, existing, "原预建运行的准入尚未结清");
+                    if (!CancelUnregisteredRoomOrchestrationRun(existing.RunId, "原进程退出，未登记驱动", exitedPreparation: true))
+                        return RoomOrchestrationWorkflowUnknown(launch, existing, "原预建运行尚未结清");
+                    existing = null;
+                }
+                else priorRequest = operations.SingleOrDefault()?.RequestIdentity;
             }
 
-            Func<ArbitrationFacts>? purchaseFacts = launch.IsPurchase
-                ? () => ReadArbitrationFacts(WorkflowStopAuthority.Epoch(launch.Epoch)) : null;
-            if (purchaseFacts?.Invoke() is { ExecutionOccupied: true } or { ExecutionFactsUnknown: true })
-                return new() { ErrorCode = "execution_occupied", Message = "团购切房后计划表等待空闲，尚未登记运行" };
-            var policy = launch.Policy;
+            BgiJobListSnapshot? purchaseJobs = null;
+            ArbitrationFacts ReadPurchaseFacts() => ReadArbitrationFacts(authority.Epoch, purchaseJobs);
+            async Task<ArbitrationFacts> RefreshPurchaseFacts(CancellationToken token)
+            {
+                if (run is { } pending && _runs.Load(pending.RunId)?.StopRequested == true)
+                    throw new BgiStateContinuationStoppedException("原计划表预建运行已停止");
+                if (RoomOrchestrationExecutorExited(launch))
+                    throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "原计划表执行进程已退出，等待新停止授权");
+                var facts = ReadPurchaseFacts();
+                if ((facts.ExecutionOccupied || facts.ExecutionFactsUnknown) && _clientAccessor() is { } client)
+                {
+                    try
+                    {
+                        await client.RefreshStatusSnapshotAsync("purchase-room-workflow", token).ConfigureAwait(false);
+                        purchaseJobs = await client.QueryJobListAsync(token).ConfigureAwait(false);
+                    }
+                    catch (Exception) when (!token.IsCancellationRequested) { return facts; }
+                    facts = ReadPurchaseFacts();
+                }
+                return facts;
+            }
+            var purchaseContext = launch.IsPurchase ? new PurchaseWorkflowContext(ReadPurchaseFacts, RefreshPurchaseFacts) : null;
+            if (purchaseContext is not null && await purchaseContext.Refresh(ct).ConfigureAwait(false)
+                is { ExecutionOccupied: true } or { ExecutionFactsUnknown: true })
+                return new() { ErrorCode = "execution_occupied", Message = "团购切房后计划表等待空闲，尚未登记驱动" };
             WorkflowSnapshot snapshot;
             try { snapshot = _workflows.LoadSnapshot(policy.SpecifiedWorkflowId); }
             catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or InvalidOperationException)
@@ -106,8 +176,6 @@ public sealed partial class TaskCenterHost
             if (snapshot.Document.Activation?.Status == "candidate-ready")
                 return new() { ErrorCode = "specified_task_missing", Message = "候选计划表尚未激活" };
             var cursor = ResolveCompletionWorkflowCursor(policy, snapshot);
-            var authority = new WorkflowStopAuthorityRecord(WorkflowStopAuthority.Epoch(launch.Epoch)!,
-                launch.StopVersion, launch.IntentId, launch.IntentTimestamp, Stopwatch.Frequency);
             var runner = CreateRunner(_clientAccessor());
             await runner.ValidateInheritedStopAuthorityAsync(authority, ct).ConfigureAwait(false);
             runner.PreflightStartable(snapshot, cursor.NodeId);
@@ -117,31 +185,47 @@ public sealed partial class TaskCenterHost
             {
                 RequireRoomOrchestrationAuthority(launch, ct);
                 if (_reservedWorkflows.Contains(policy.SpecifiedWorkflowId) || _drives.ContainsKey(policy.SpecifiedWorkflowId)
-                    || _runs.List().Any(r => r.WorkflowId == policy.SpecifiedWorkflowId && ActiveStates.Contains(r.State) && !IsExecutionUnavailable(r))
-                    || HasBlockingUnknownRun(policy.SpecifiedWorkflowId))
+                    || _runs.List().Any(r => r.WorkflowId == policy.SpecifiedWorkflowId && r.RunId != existing?.RunId
+                        && ActiveStates.Contains(r.State) && !IsExecutionUnavailable(r)) || HasBlockingUnknownRun(policy.SpecifiedWorkflowId))
                     return new() { ErrorCode = "execution_occupied", Message = "目标计划已有活动运行，未登记编排后继" };
                 if (ValidateManagedFlowSnapshot(policy.SpecifiedWorkflowId, snapshot.Revision) is { } changed)
                     return new() { ErrorCode = "configuration_revision_mismatch", Message = changed };
-                run = _runs.CreateRun(policy.SpecifiedWorkflowId, snapshot.Revision,
-                    note: "切房后继准入预备：" + launch.IntentId,
-                    handoff: new HandoffIdentity
-                    {
-                        IntentKey = launch.IntentId, ExecutionId = launch.IntentId, StepId = RoomOrchestrationHandoffStep,
-                        Mode = StartupHandoffModes.Start, ExtensionData = new()
+                var room = launch.CurrentRoomIdentity;
+                if (existing is not null)
+                {
+                    if (!_runs.UpdateMergingIf(existing.RunId, latest =>
                         {
-                            [TaskFlowRuntime.RoomDependencyKey] = JsonSerializer.SerializeToElement(true),
-                            [RoomOrchestrationRoomIdentityKey] = JsonSerializer.SerializeToElement(launch.RoomIdentity),
+                            if (latest.StopRequested || IsExecutionUnavailable(latest) || !IsUnregisteredRoomOrchestrationRun(latest)
+                                || latest.State is not (WorkflowRunState.Interrupted or WorkflowRunState.Planned)
+                                || latest.StopAuthority != authority || latest.ExplicitEntryNodeId != cursor.NodeId) return false;
+                            latest.State = WorkflowRunState.Planned;
+                            return true;
+                        }, out run) || run is null)
+                        return RoomOrchestrationWorkflowUnknown(launch, existing, "原预建运行状态已变化");
+                }
+                else
+                {
+                    run = _runs.CreateRun(policy.SpecifiedWorkflowId, snapshot.Revision,
+                        note: "切房后继准入预备：" + launch.IntentId,
+                        handoff: new HandoffIdentity
+                        {
+                            IntentKey = launch.IntentId, ExecutionId = launch.IntentId, StepId = RoomOrchestrationHandoffStep,
+                            Mode = StartupHandoffModes.Start, ExtensionData = new()
+                            {
+                                [TaskFlowRuntime.RoomDependencyKey] = JsonSerializer.SerializeToElement(true),
+                                [RoomOrchestrationRoomIdentityKey] = JsonSerializer.SerializeToElement(room),
+                            },
                         },
-                    },
-                    stopAuthority: authority, initialCursor: cursor);
-                FlowRuntime.BindRoomDependency(run.RunId, launch.RoomIdentity);
+                        stopAuthority: authority, initialCursor: cursor);
+                }
+                FlowRuntime.BindRoomDependency(run.RunId, room);
             }
             var prepared = run;
-            registration = new(prepared.RunId, launch, verify) { PurchaseWaitingFacts = purchaseFacts };
-            var key = CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId);
-            var request = new AdmissionRequest
+            registration = new(prepared.RunId, launch, verify) { PurchaseWaitingFacts = purchaseContext?.PurchaseWaitingFacts };
+            request = new AdmissionRequest
             {
-                Namespace = "system", Kind = AdmissionKind.Create, SourceDetail = "system:room-orchestration:workflow",
+                Namespace = "system", Kind = priorRequest is null ? AdmissionKind.Create : AdmissionKind.ContinueUse,
+                RequestIdentity = priorRequest ?? "", SourceDetail = "system:room-orchestration:workflow",
                 RunBinding = prepared.RunId, WireSubmitKey = key, OperationType = OperationType.FlowRegistration,
                 CallerToken = ct, ProcessLocalContext = registration,
                 Candidate = new ArbitrationCandidate
@@ -151,28 +235,44 @@ public sealed partial class TaskCenterHost
                     Intent = "start", Tier = ArbitrationTier.Plan, Priority = policy.SpecifiedTaskPriority,
                 },
             };
-            var result = purchaseFacts == null ? await _admission!.SubmitAsync(request).ConfigureAwait(false)
-                : await SubmitPurchaseWorkflowAsync(request, purchaseFacts, ct).ConfigureAwait(false);
+            var result = purchaseContext == null ? await _admission!.SubmitAsync(request).ConfigureAwait(false)
+                : await SubmitPurchaseWorkflowAsync(request, purchaseContext, ct).ConfigureAwait(false);
             result = await RevokeUnacceptedRoomOrchestrationAdmissionAsync(result, key).ConfigureAwait(false);
-            if (result.Kind == AdmissionResultKind.Accepted && registration.DriverRegistered)
+            if (result.Kind == AdmissionResultKind.Accepted)
+            {
+                if (!registration.DriverRegistered) return RoomOrchestrationWorkflowUnknown(launch, prepared, result.Detail);
                 return new() { Status = "success", JobId = prepared.RunId,
                     TargetProcessId = launch.Epoch.ProcessId, TargetStartTicksUtc = launch.Epoch.StartTicksUtc.ToString(),
                     ResponsibilityState = ResponsibilityState.Pending, Message = "编排计划表已受理，运行结果另行核对" };
-
-            // Known pre-registration failures are cancelled and never become OnlineHoeingGateParked waiters.
-            if (registration.RevokeBeforeLaunch() && CancelUnregisteredRoomOrchestrationRun(prepared.RunId, result.Detail))
-            {
-                return new() { ErrorCode = string.IsNullOrWhiteSpace(result.ReasonCode) ? "start_cancelled" : result.ReasonCode,
-                    Message = "编排计划表未受理，已撤销：" + result.Detail };
             }
+
+            var exited = !ct.IsCancellationRequested && launch.IsPurchase
+                && result is { Kind: AdmissionResultKind.TerminalRejected, ReasonCode: RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor }
+                && RoomOrchestrationExecutorExited(launch);
+            // An unregistered preparation never becomes an OnlineHoeingGateParked waiter.
+            if (registration.RevokeBeforeLaunch() && CancelUnregisteredRoomOrchestrationRun(prepared.RunId, result.Detail, exited))
+                return new() { ErrorCode = exited ? RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
+                    : string.IsNullOrWhiteSpace(result.ReasonCode) ? "start_cancelled" : result.ReasonCode,
+                    Message = "编排计划表未受理：" + result.Detail };
             return RoomOrchestrationWorkflowUnknown(launch, prepared, result.Detail);
         }
         catch (Exception ex)
         {
             if (run is not null)
             {
-                if ((registration is null || registration.RevokeBeforeLaunch()) && CancelUnregisteredRoomOrchestrationRun(run.RunId, ex.Message))
-                    return new() { ErrorCode = "start_cancelled", Message = "编排计划表未受理：" + ex.Message };
+                if (registration is not null && !registration.RevokeBeforeLaunch())
+                    return RoomOrchestrationWorkflowUnknown(launch, run, ex.Message);
+                var requestId = request?.RequestIdentity;
+                var revoked = !string.IsNullOrEmpty(requestId) && await RevokeUnacceptedRoomOrchestrationAdmissionAsync(
+                    AdmissionResult.Of(AdmissionResultKind.NeedReconcile, "start_cancelled", ex.Message, requestId),
+                    CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId)).ConfigureAwait(false)
+                    is { Kind: AdmissionResultKind.TerminalRejected };
+                if (!string.IsNullOrEmpty(requestId) && !revoked)
+                    return RoomOrchestrationWorkflowUnknown(launch, run, ex.Message);
+                var exited = !ct.IsCancellationRequested && launch.IsPurchase && ex is BgiNotSentException && RoomOrchestrationExecutorExited(launch);
+                if (CancelUnregisteredRoomOrchestrationRun(run.RunId, ex.Message, exited))
+                    return new() { ErrorCode = exited ? RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor : "start_cancelled",
+                        Message = "编排计划表未受理：" + ex.Message };
                 return RoomOrchestrationWorkflowUnknown(launch, run, ex.Message);
             }
             return new() { ErrorCode = ex is CommandExecutor.CompletionStartException e ? e.Code
@@ -182,10 +282,21 @@ public sealed partial class TaskCenterHost
     }
 
     private static CommandResult RoomOrchestrationWorkflowUnknown(RoomOrchestrationLaunch launch, WorkflowRunRecord run, string detail)
-        => new() { ErrorCode = "result_unknown", JobId = run.RunId, TargetProcessId = launch.Epoch.ProcessId,
-            TargetStartTicksUtc = launch.Epoch.StartTicksUtc.ToString(), Message = "编排计划表受理结果待核对，禁止重发：" + detail };
+    {
+        var epoch = WorkflowStopAuthority.TryEpoch(run.StopAuthority?.Epoch, out var original) ? original : launch.Epoch;
+        return new() { ErrorCode = "result_unknown", JobId = run.RunId, TargetProcessId = epoch.ProcessId,
+            TargetStartTicksUtc = epoch.StartTicksUtc.ToString(), ResponsibilityState = ResponsibilityState.Pending,
+            Message = "编排计划表受理结果待核对，禁止重发：" + detail };
+    }
 
-    private bool CancelUnregisteredRoomOrchestrationRun(string runId, string reason)
+    private bool RoomOrchestrationExecutorExited(RoomOrchestrationLaunch launch)
+    {
+        var current = CurrentBgiEpoch();
+        return !string.IsNullOrEmpty(current) && current != WorkflowStopAuthority.Epoch(launch.Epoch)
+            && CommandExecutor.ProbeOriginalBgiProcess(launch.Epoch) == false;
+    }
+
+    private bool CancelUnregisteredRoomOrchestrationRun(string runId, string reason, bool exitedPreparation = false)
     {
         try
         {
@@ -194,10 +305,12 @@ public sealed partial class TaskCenterHost
                 if (_drives.Values.Any(entry => entry.RunId == runId)) return false;
                 var cancelled = _runs.UpdateMergingIf(runId, latest =>
                 {
-                    if (!IsRoomOrchestrationWorkflowRun(latest) || latest.CurrentSubmission is not null
-                        || latest.NodeOutcomes.Count != 0 || RunStore.HasUnresolvedTerminalResponsibility(latest)
-                        || latest.State is not (WorkflowRunState.Planned or WorkflowRunState.Interrupted or WorkflowRunState.Cancelled)) return false;
-                    latest.StopRequested = true;
+                    if (!IsRoomOrchestrationWorkflowRun(latest) || !IsUnregisteredRoomOrchestrationRun(latest)
+                        || latest.State is not (WorkflowRunState.Planned or WorkflowRunState.Interrupted or WorkflowRunState.Cancelled)
+                        || exitedPreparation && latest.StopRequested) return false;
+                    if (exitedPreparation)
+                        (latest.ExtensionData ??= new())[RoomOrchestrationExitedPreparationKey] = JsonSerializer.SerializeToElement(true);
+                    else latest.StopRequested = true;
                     latest.State = WorkflowRunState.Cancelled;
                     latest.OnlineHoeingGateParked = false;
                     latest.Note += "；编排未获准，本次已撤销：" + reason;
@@ -222,35 +335,82 @@ public sealed partial class TaskCenterHost
         return result;
     }
 
-    // Called by the existing FlowRegistration sender, AFTER mapping/runner preparation, immediately before registering the drive.
-    private async Task<SendOutcome?> CheckRoomOrchestrationRegistrationAsync(SubmissionDispatch dispatch,
-        WorkflowRunRecord run, WorkflowRunner runner)
+    // Final registration owns the original admission. A same-room refresh can rerun its checks
+    // while the record is still prepared. An existing driver is only observed by its original identity.
+    private async Task<SendOutcome> DispatchRoomOrchestrationRegistrationAsync(SubmissionDispatch dispatch, WorkflowRunRecord run)
     {
-        if (!IsRoomOrchestrationWorkflowRun(run)) return null;
         if (dispatch.ProcessLocalContext is not RoomOrchestrationRegistration context || context.RunId != run.RunId)
             return new SendOutcome.Rejected("start_cancelled", false, "host:room-orchestration-no-original-context");
         var launch = context.Launch;
-        var ct = dispatch.CallerToken;
-        try
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(dispatch.CallerToken, _shutdownCts.Token);
+        var ct = lifetime.Token;
+        WorkflowRunner runner;
+        while (true)
         {
-            RequireRoomOrchestrationAuthority(launch, ct);
-            await runner.ValidateInheritedStopAuthorityAsync(run.StopAuthority, ct).ConfigureAwait(false);
-            await context.Verify(ct).ConfigureAwait(false);
-            lock (_gate)
+            using var check = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (launch.IsPurchase) check.CancelAfter(TimeSpan.FromSeconds(10));
+            try
             {
-                RequireRoomOrchestrationAuthority(launch, ct);
-                var latest = _runs.Load(run.RunId);
-                if (latest is not { State: WorkflowRunState.Planned, StopRequested: false }
-                    || latest.StopAuthority != run.StopAuthority || latest.StopAuthority?.IntentId != launch.IntentId
-                    || latest.StopAuthority?.Version != launch.StopVersion || latest.StopAuthority?.Epoch != WorkflowStopAuthority.Epoch(launch.Epoch)
-                    || ReadRoomOrchestrationRoomIdentity(latest, launch.IntentId) != launch.RoomIdentity
-                    || !FlowRuntime.HasBoundRoomIdentity(run.RunId, launch.RoomIdentity)
-                    || ValidateManagedFlowSnapshot(run.WorkflowId, run.WorkflowRevision) is not null || !context.TryBeginLaunch())
+                if (launch.IsPurchase && _runs.Load(run.RunId)?.StopRequested == true)
+                    return new SendOutcome.Rejected("start_cancelled", false, "host:prepared_run_manually_stopped");
+                RequireRoomOrchestrationAuthority(launch, check.Token, checkRoom: !launch.IsPurchase);
+                await context.Verify(check.Token).ConfigureAwait(false);
+                var client = _clientAccessor();
+                if (launch.IsPurchase && client is null && _runnerFactory is null)
+                    throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "等待当前 BGI 通道重新确认计划表授权");
+                runner = CreateRunner(client);
+                await runner.ValidateInheritedStopAuthorityAsync(run.StopAuthority, check.Token).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    RequireRoomOrchestrationAuthority(launch, check.Token);
+                    if (launch.IsPurchase && !ReferenceEquals(client, _clientAccessor()))
+                        throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "等待当前 BGI 通道重新确认计划表授权");
+                    var latest = _runs.Load(run.RunId);
+                    if (latest is not { State: WorkflowRunState.Planned, StopRequested: false }
+                        || IsExecutionUnavailable(latest) || !IsUnregisteredRoomOrchestrationRun(latest)
+                        || latest.StopAuthority != run.StopAuthority || latest.StopAuthority?.IntentId != launch.IntentId
+                        || latest.StopAuthority?.Version != launch.StopVersion || latest.StopAuthority?.Epoch != WorkflowStopAuthority.Epoch(launch.Epoch)
+                        || ReadRoomOrchestrationRoomIdentity(latest, launch.IntentId) is not { } preparedRoom
+                        || ValidateManagedFlowSnapshot(run.WorkflowId, run.WorkflowRevision) is not null)
+                        return new SendOutcome.Rejected("start_cancelled", false, "host:room-orchestration-registration-revoked");
+                    var room = launch.CurrentRoomIdentity;
+                    if (preparedRoom != room)
+                    {
+                        if (!launch.IsPurchase || !_runs.UpdateMergingIf(run.RunId, current =>
+                            {
+                                if (current.StopRequested || current.State != WorkflowRunState.Planned) return false;
+                                (current.ExtensionData ??= new())[RoomOrchestrationRoomIdentityKey] = JsonSerializer.SerializeToElement(room);
+                                return true;
+                            }, out _))
+                            return new SendOutcome.Rejected("start_cancelled", false, "host:room-orchestration-room-rebind");
+                    }
+                    FlowRuntime.BindRoomDependency(run.RunId, room);
+                }
+                check.Token.ThrowIfCancellationRequested();
+                launch.BeforeWriting?.Invoke();
+                ct.ThrowIfCancellationRequested();
+                if (!context.TryBeginLaunch())
                     return new SendOutcome.Rejected("start_cancelled", false, "host:room-orchestration-registration-revoked");
+                break;
             }
-            return null;
+            catch (Exception ex) when (launch.IsPurchase && !ct.IsCancellationRequested &&
+                (ex is StartupSourceUnavailableException or IOException or TimeoutException or ObjectDisposedException
+                    || ex is BgiNotSentException { EvidenceCode: BgiNotSentException.ChannelNotReady or BgiNotSentException.PipeNotConnected }
+                    || ex is OperationCanceledException and not BgiStateContinuationStoppedException && check.IsCancellationRequested))
+            {
+                if (RoomOrchestrationExecutorExited(launch))
+                    return new SendOutcome.Rejected(RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor, false,
+                        "host:room-orchestration-before-registration", ex.Message);
+                try { await Task.Delay(200, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return new SendOutcome.Rejected("start_cancelled", false, "host:caller_cancelled"); }
+            }
+            catch (Exception ex) { return new SendOutcome.Rejected("start_cancelled", false, "host:room-orchestration-final-verify", ex.Message); }
         }
-        catch (Exception ex) { return new SendOutcome.Rejected("start_cancelled", false, "host:room-orchestration-final-verify", ex.Message); }
+        var registration = LaunchDrive(run.WorkflowId, runner, drive => runner.StartExistingRunAsync(run.RunId, drive.Token),
+            $"已受理启动（流程 {run.WorkflowId}）", run.RunId);
+        if (registration.Status == HostActionStatus.Unavailable) return new SendOutcome.Unknown("host:orphaned_mid_launch");
+        context.DriverRegistered = true;
+        return new SendOutcome.Accepted("host:drive_registered", run.RunId);
     }
 
     // Pure observation: no recovery scan, new drive, new permission, or resume. Empty runId is used after an ambiguous registration reply.
@@ -259,9 +419,8 @@ public sealed partial class TaskCenterHost
         ct.ThrowIfCancellationRequested();
         try
         {
-            var run = FindRoomOrchestrationWorkflowRun(intentId);
-            if (run is null || !string.IsNullOrWhiteSpace(runId) && run.RunId != runId)
-                return Task.FromResult<BgiTaskQueueStatus?>(null);
+            var run = FindRoomOrchestrationWorkflowRun(intentId, runId);
+            if (run is null) return Task.FromResult<BgiTaskQueueStatus?>(null);
             var room = ReadRoomOrchestrationRoomIdentity(run, intentId);
             if (room is null || run.StopAuthority is not { } authority || authority.IntentId != intentId) return Task.FromResult<BgiTaskQueueStatus?>(null);
             var observed = CompletionWorkflowStatus(run, intentId);

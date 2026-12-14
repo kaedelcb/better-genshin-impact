@@ -335,12 +335,15 @@ public partial class OneDragonFlowViewModel : ViewModel
         InitConfigList();
     }
 
-    public void InitConfigList()
+    public void InitConfigList() => InitConfigList(readOnly: false);
+
+    internal void InitConfigList(bool readOnly)
     {
         _loadingConfigs = true;
         try
         {
-            Directory.CreateDirectory(OneDragonFlowConfigFolder);
+            var preserveSource = readOnly || _preserveExecutionSource;
+            if (!preserveSource) Directory.CreateDirectory(OneDragonFlowConfigFolder);
             var configs = new List<OneDragonFlowConfig>();
             var pending = new List<string>();
             _configSources.Clear();
@@ -348,8 +351,8 @@ public partial class OneDragonFlowViewModel : ViewModel
             {
                 try
                 {
-                    // A running revision-bound request must retain its frozen source; normal use prepares the whole User for public BGI.
-                    var source = _preserveExecutionSource
+                    // 修订绑定在进入执行作用域之前也必须保留被校验过的文件原字节。
+                    var source = preserveSource
                         ? OneDragonCompatibility.Read(file)
                         : OneDragonCompatibility.ReadForPublicUse(file);
                     configs.Add(source.Config);

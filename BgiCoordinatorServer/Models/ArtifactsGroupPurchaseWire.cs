@@ -25,7 +25,8 @@ public sealed record PurchaseRoomSettings(List<string> HolderUids, int MainOnlin
     int GatheringRecoveryWaitSeconds = 1200);
 
 public sealed record PurchaseMember(string Uid, int Seat, PurchasePhase Phase,
-    bool WasPositioned = false, bool RegionInvalid = false, bool ReleaseRequested = false, bool Released = false);
+    bool WasPositioned = false, bool RegionInvalid = false, bool ReleaseRequested = false, bool Released = false,
+    bool HandoffComplete = false);
 
 public sealed record PurchaseSnapshot(bool HostReady, IReadOnlyList<PurchaseMember> Members,
     bool CollectionTimedOut = false, IReadOnlyList<string>? CompletedRoutes = null,
@@ -41,7 +42,8 @@ public sealed record PurchaseEvent(string RoundId, string Kind, PurchaseReport? 
     string? Reason = null, string? StartInstructionId = null);
 
 public sealed record PurchaseInstruction(string Id, string Kind, string RoundId, PurchaseContext? Context = null,
-    string? Reason = null, bool? RunCompletionAction = null, bool Manual = false);
+    string? Reason = null, bool? RunCompletionAction = null, bool Manual = false, int? OnlineGeneration = null,
+    string? SupersededStartInstructionId = null);
 
 // 手工快捷指令只决定本次队列目标/选项，不修改房间绑定。
 public sealed record PurchaseManualRequest(string RoomCode, IReadOnlyList<string> MainUids,
@@ -62,7 +64,8 @@ public sealed record PurchaseHistoryEntry(string RoomCode, PurchaseRoomView View
 
 public sealed record PurchaseSyncRequest(string RoomCode, bool Binding, bool OnlineReady,
     int OnlineGeneration, string? BulkRoute = null, PurchaseRoomSettings? Settings = null,
-    IReadOnlyList<PurchaseEvent>? Events = null, IReadOnlyList<string>? Acknowledged = null, bool BindingKnown = false);
+    IReadOnlyList<PurchaseEvent>? Events = null, IReadOnlyList<string>? Acknowledged = null, bool BindingKnown = false,
+    bool AutomaticHolderOnline = false);
 
 // 监控端 false 只有在 RoomPurposeConfirmed 为 true 时才表示已确认普通房间；旧回执缺省仍为未知。
 public sealed record PurchaseSyncReply(bool IsPurchaseRoom, PurchaseRoomSettings? Settings,

@@ -42,6 +42,25 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
         IpcClient.PipeNameOverrideForTest = _previousIpcPipe;
     }
 
+    [Fact]
+    public async Task SpecifiedTaskCanBeWithdrawnWhileWaitingForPipeWrite()
+    {
+        var writeLock = (SemaphoreSlim)typeof(BgiExternalClient).GetField("_writeLock", PrivateInstance)!.GetValue(_client)!;
+        using var intent = new CancellationTokenSource();
+        await writeLock.WaitAsync();
+        try
+        {
+            var launch = _client.SubmitTaskStartAsync("等待任务", null, 0, 0,
+                idempotencyKey: "purchase-action/stopped", beforeWriteToken: intent.Token);
+            Assert.False(launch.IsCompleted);
+            intent.Cancel();
+            var ex = await Assert.ThrowsAsync<BgiNotSentException>(() => launch.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Equal(BgiNotSentException.LocalRequestRejected, ex.EvidenceCode);
+            Assert.Empty(Starts());
+        }
+        finally { writeLock.Release(); }
+    }
+
     private object Fence(long stopVersion) => new
     {
         stopVersion, monotonicFrequency = Stopwatch.Frequency,
@@ -443,6 +462,29 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
         Assert.Equal(2, verifies);
         Assert.Equal(1, writes);
         Assert.Single(Starts());
+    }
+
+    [Fact]
+    public async Task CancellingPurchaseSuccessorWhileWaitingForChannelProvesNoWrite()
+    {
+        _pipe.BodyForTest = (op, _) => op == WorkflowStopAuthority.Operation
+            ? (true, null, null, Fence(7)) : null;
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var launch = RoomLaunch("room-orch-purchase-cancel-wait", 7) with
+        {
+            BeforeWriting = () => throw new InvalidOperationException("Cancelled request must not enter the wire"),
+        };
+        var start = _client.SubmitRoomOrchestrationTaskAsync(launch, new("乙房准备", false, "revision-frozen", 2, null), _ =>
+        {
+            checking.TrySetResult();
+            throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "同房正在恢复连接");
+        }, cancel.Token);
+        await checking.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancel.Cancel();
+        var error = await Assert.ThrowsAsync<BgiNotSentException>(() => start.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(BgiNotSentException.LocalRequestRejected, error.EvidenceCode);
+        Assert.Empty(Starts());
     }
 
     [Fact]

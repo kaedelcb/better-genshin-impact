@@ -58,6 +58,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
 
         /// <summary>带发送键的请求缺少可信请求指纹；未入队。</summary>
         InvalidSubmission,
+        PurchaseWithdrawn,
     }
 
     public enum CancelOutcome
@@ -225,6 +226,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
     private readonly Dictionary<Guid, PendingTask> _retainedByHandle = new();
     private sealed record SettledTask(Guid Handle, string Key, string Fingerprint, TerminalRecord Outcome);
     private readonly Dictionary<string, SettledTask> _settledByKey = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _withdrawnPurchaseKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SettledTask> _settledByHandle = new();
     private readonly Action<Guid, TaskSubmission>? _registerQueued;
 
@@ -508,10 +510,19 @@ internal sealed class BgiTaskCoordinator : IDisposable
         }
     }
 
-    /// <summary>
-    /// 入队：幂等去重（在队/在跑 → adopted；最近已执行 → already_executed）→ TryWrite 背压 →
-    /// 发 task.queued → 立即返回。全程不阻塞调用方。
-    /// </summary>
+    /// <summary>在同一入队锁内确认并撤回尚未入队的原团购派工。</summary>
+    internal bool WithdrawUnacceptedPurchase(string key)
+    {
+        if (!key.StartsWith("purchase/", StringComparison.Ordinal)) return false;
+        lock (_submitLock)
+        {
+            if (_disposed || _unresolvedByKey.ContainsKey(key) || QueryItemStatus(key).Status != "not_found") return false;
+            // 与入队共锁：确认还未受理的旧派工，并拒绝它随后才到达的启动帧。
+            _withdrawnPurchaseKeys.Add(key);
+            return true;
+        }
+    }
+
     public SubmitResult Submit(TaskSubmission submission)
     {
         PendingTask? adopted = null;
@@ -523,6 +534,9 @@ internal sealed class BgiTaskCoordinator : IDisposable
             {
                 return new SubmitResult(SubmitStatus.Unavailable, Guid.Empty, 0);
             }
+
+            if (submission.IdempotencyKey is { } withdrawnKey && _withdrawnPurchaseKeys.Contains(withdrawnKey))
+                return new SubmitResult(SubmitStatus.PurchaseWithdrawn, Guid.Empty, 0);
 
             if (submission.IdempotencyKey is { } key && string.IsNullOrWhiteSpace(submission.PayloadFingerprint))
                 return new SubmitResult(SubmitStatus.InvalidSubmission, Guid.Empty, 0);

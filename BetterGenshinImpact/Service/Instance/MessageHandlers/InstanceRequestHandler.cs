@@ -1041,7 +1041,7 @@ internal sealed class InstanceRequestHandler
                 {
                     var vm = App.ServiceProvider.GetService<BetterGenshinImpact.ViewModel.Pages.OneDragonFlowViewModel>()
                         ?? throw new InvalidOperationException("一条龙执行器不可用");
-                    vm.InitConfigList();
+                    vm.InitConfigList(readOnly: descriptor.ConfigRevision != null);
                     var config = vm.ConfigList.FirstOrDefault(c => c.Name == configName)
                         ?? throw new FileNotFoundException("一条龙配置不存在: " + configName);
                     if (!config.TaskEnabledList.Any(p => p.Value))

@@ -64,6 +64,7 @@ public sealed class StartupFlowRunner
 
     /// <summary>游戏进程名（国服 Yuanshen / 国际服 GenshinImpact），与 ScreenshotService 口径一致。</summary>
     private static readonly string[] GameProcessNames = ["Yuanshen", "GenshinImpact"];
+    private static readonly string[] PurchaseGameProcessNames = [.. GameProcessNames, "Genshin Impact Cloud Game", "Genshin Impact Cloud"];
 
     public StartupFlowRunner(
         Func<string, Dictionary<string, object>?, Task<CommandResult>> bgiExecutor,
@@ -1225,12 +1226,12 @@ public sealed class StartupFlowRunner
 
     // ================= 进程检测（全部按当前 Windows 会话过滤） =================
 
-    internal static bool IsGameRunning(int? targetSession = null, bool strict = false)
+    internal static bool IsGameRunning(int? targetSession = null, bool strict = false, bool includeCloud = false)
     {
         try
         {
             var session = targetSession ?? Process.GetCurrentProcess().SessionId;
-            foreach (var name in GameProcessNames)
+            foreach (var name in includeCloud ? PurchaseGameProcessNames : GameProcessNames)
             {
                 var processes = Process.GetProcessesByName(name);
                 try { if (processes.Any(p => p.SessionId == session)) return true; }

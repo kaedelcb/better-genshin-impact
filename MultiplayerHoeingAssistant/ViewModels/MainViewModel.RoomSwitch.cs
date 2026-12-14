@@ -554,13 +554,24 @@ public partial class MainViewModel
                     // The target room is already confirmed and the local profile committed. A
                     // cancelled/failed successor eligibility read cannot turn a real switch into
                     // an unknown leave/join transaction or authorize a rollback to the old room.
-                    AddLog($"[切房上线] 已切换房间，目标批次待核对，未推进自动后继（{logContext}，编排ID={orchestration.Id}）。{ex.GetType().Name}：{ex.Message}");
-                    CancelRoomOrchestrationPending("目标房间批次核对未确认，未推进自动后继", revokeOnline: false, revokeBatch: false);
-                    UpdateRoomOrchestrationExecution(orchestration.Id, old => old with
+                    if (!token.IsCancellationRequested && !orchestration.Lifetime.IsCancellationRequested
+                        && ReadRoomOrchestrationExecution(orchestration.Id) is { IsArtifactsPurchase: true,
+                            Target.RunAfterSwitch: true, OnlineRevoked: false, SubmitAttempted: false } purchase
+                        && IsRoomOrchestrationTarget(purchase, _config, RoomCode))
                     {
-                        SwitchState = "switched", PostState = old.Target.HasPostAction ? "cancelled" : "none",
-                        Message = "房间已确认切换；目标批次尚未核对，未自动启动后继"
-                    });
+                        // 切房事实已确认；第一次读取批次失效不撤回原后继。后继在任何发送前另行复核目标房间和实际占用。
+                        AddLog($"[切房上线] 已切换房间，目标批次暂不可读，保留原团购后继继续核对（{logContext}）。{ex.Message}");
+                    }
+                    else
+                    {
+                        AddLog($"[切房上线] 已切换房间，目标批次待核对，未推进自动后继（{logContext}，编排ID={orchestration.Id}）。{ex.GetType().Name}：{ex.Message}");
+                        CancelRoomOrchestrationPending("目标房间批次核对未确认，未推进自动后继", revokeOnline: false, revokeBatch: false);
+                        UpdateRoomOrchestrationExecution(orchestration.Id, old => old with
+                        {
+                            SwitchState = "switched", PostState = old.Target.HasPostAction ? "cancelled" : "none",
+                            Message = "房间已确认切换；目标批次尚未核对，未自动启动后继"
+                        });
+                    }
                 }
             }
             else ObserveOnlineTask(committed.RestoreCoordinatedAuthorityAsync(), "核对目标房间联机批次");

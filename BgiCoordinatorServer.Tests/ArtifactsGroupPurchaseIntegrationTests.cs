@@ -12,10 +12,24 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
     private const string Password = "fixture-purchase";
     private static readonly string[] Uids = ["10001", "10002", "10003", "10004", "10005", "10006", "10007"];
 
-    private static async Task<(GatewayTestHarness Harness, string Code, Dictionary<string, GatewayHandlerContext> Clients)> Room(
-        Dictionary<string, string>? gameNicknames = null, ControlRoomAuth? auth = null, string? roomType = null)
+    private sealed class Clock : TimeProvider
     {
-        var h = new GatewayTestHarness(controlRoomAuth: auth);
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 14, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static Task StopPurchase(GatewayTestHarness h, GatewayHandlerContext sender, string code, params string[] targets) =>
+        h.Ops.SendRemoteCommandAsync(sender, new RemoteCommand
+        {
+            RoomCode = code, Cmd = "stop", Sender = Uids[0], SenderUid = Uids[0],
+            CommandId = Guid.NewGuid().ToString("N"), Target = targets.ToList(), Params = new() { ["stopScope"] = "all" }
+        });
+
+    private static async Task<(GatewayTestHarness Harness, string Code, Dictionary<string, GatewayHandlerContext> Clients)> Room(
+        Dictionary<string, string>? gameNicknames = null, ControlRoomAuth? auth = null, string? roomType = null,
+        TimeProvider? controlTimeProvider = null)
+    {
+        var h = new GatewayTestHarness(controlTimeProvider: controlTimeProvider, controlRoomAuth: auth);
         var clients = new Dictionary<string, GatewayHandlerContext>();
         foreach (var uid in Uids)
         {
@@ -29,19 +43,21 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.Equal(roomType ?? ControlRoomType.Auto, created.RoomType);
         if (gameNicknames != null) Assert.True(created.NicknamesSaved);
         var code = created.RoomCode;
-        foreach (var uid in Uids)
-        {
-            var joined = await Command<ControlRoomPlayersResult>(h, clients[uid], "control.joinRoom", new
-            {
-                roomCode = code, playerUid = uid, playerName = uid, password = Password,
-                allowedUids = Uids, requireReady = true, clientInstanceId = clients[uid].ConnectionId
-            });
-            Assert.True(joined.Success);
-            var ready = await Command<ControlRoomPlayersResult>(h, clients[uid], "control.readyRoom",
-                new { status = new ControlStatus { RoomCode = code, PlayerUid = uid, BgiStatus = "running" } });
-            Assert.True(ready.Success);
-        }
+        foreach (var uid in Uids) await JoinExecutor(h, code, clients[uid], uid);
         return (h, code, clients);
+    }
+
+    private static async Task JoinExecutor(GatewayTestHarness h, string code, GatewayHandlerContext ctx, string uid)
+    {
+        var joined = await Command<ControlRoomPlayersResult>(h, ctx, "control.joinRoom", new
+        {
+            roomCode = code, playerUid = uid, playerName = uid, password = Password,
+            allowedUids = Uids, requireReady = true, clientInstanceId = ctx.ConnectionId
+        });
+        Assert.True(joined.Success);
+        var ready = await Command<ControlRoomPlayersResult>(h, ctx, "control.readyRoom",
+            new { status = new ControlStatus { RoomCode = code, PlayerUid = uid, BgiStatus = "running" } });
+        Assert.True(ready.Success);
     }
 
     private static async Task<T> Command<T>(GatewayTestHarness h, GatewayHandlerContext ctx, string name, object payload) where T : class
@@ -298,6 +314,7 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.False(waitingSnapshot.HostReady);
         Assert.False(waitingSnapshot.CollectionTimedOut);
         Assert.True(waitingSnapshot.Members.Single(m => m.Uid == holders[0]).ReleaseRequested);
+        Assert.False(waitingSnapshot.Members.Single(m => m.Uid == holders[0]).HandoffComplete);
         Assert.False(waitingSnapshot.Members.Single(m => m.Uid == holders[1]).ReleaseRequested);
 
         var cancelled = await Sync(h, clients[main], new(code, true, false, 1,
@@ -556,19 +573,115 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         await Sync(h, clients[Uids[0]], new(code, true, false, 0, Settings: new(Uids.Skip(4).ToList())));
         Assert.True((await Manual(h, monitor, new(code, [Uids[0], Uids[1]]))).Accepted);
         var previous = Assert.Single((await Sync(h, clients[Uids[0]], new(code, true, false, 0))).Instructions);
-        await h.Ops.SendRemoteCommandAsync(monitor, new RemoteCommand
-        {
-            RoomCode = code, Cmd = "stop", Sender = Uids[0], SenderUid = Uids[0],
-            CommandId = Guid.NewGuid().ToString("N"), Target = [Uids[0]], Params = new() { ["stopScope"] = "all" }
-        });
+        await StopPurchase(h, monitor, code, Uids[0]);
         var stopped = await Sync(h, clients[Uids[0]], new(code, true, false, 0));
         Assert.Equal("Cancelled", stopped.View!.Members.Single(m => m.Uid == Uids[0]).State);
-        Assert.Empty(stopped.Instructions);
+        var stop = Assert.Single(stopped.Instructions);
+        Assert.Equal("StopPurchase", stop.Kind);
+        Assert.Null(stop.OnlineGeneration);
         Assert.Single((await Sync(h, clients[Uids[1]], new(code, true, false, 0))).Instructions.Where(i => i.Kind == "ManualOnline"));
         Assert.True((await Manual(h, monitor, new(code, [Uids[0]]))).Accepted);
-        var fresh = Assert.Single((await Sync(h, clients[Uids[0]], new(code, true, false, 0))).Instructions);
+        var replacement = await Sync(h, clients[Uids[0]], new(code, true, false, 0));
+        Assert.Equal(new[] { "StopPurchase", "ManualOnline" }, replacement.Instructions.Select(i => i.Kind));
+        var fresh = Assert.Single((await Sync(h, clients[Uids[0]], new(code, true, false, 0, Acknowledged: [previous.Id, stop.Id]))).Instructions);
         Assert.Equal("ManualOnline", fresh.Kind);
         Assert.NotEqual(previous.Id, fresh.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopRevokesOfflineSettledCompletionAcrossRestartAndNewBatch(bool all)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "purchase-stop-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var auth = new ControlRoomAuth(root);
+            var (h, code, clients) = await Room(auth: auth);
+            var group = "CTRL_" + code;
+            var monitor = await JoinMonitor(h, code);
+            var a = Uids[0];
+            var b = Uids[1];
+            var holder = Uids[4];
+            await Sync(h, clients[holder], new(code, true, true, 4, Settings: new(Uids.Skip(4).ToList())));
+            foreach (var main in Uids.Take(4)) await Sync(h, clients[main], new(code, true, true, 8, "B"));
+            var completed = await Sync(h, clients[b], new(code, true, true, 8));
+            Assert.True(completed.View!.Ended);
+            Assert.Contains(completed.Instructions, i => i.Kind == "CompletionAction");
+            h.RoomManager.RemoveFromControlRoom(group, clients[b].ConnectionId);
+            h.RoomManager.RemoveFromControlRoom(group, clients[holder].ConnectionId);
+            await StopPurchase(h, monitor, code, all ? "*" : b);
+
+            var reloadedAuth = new ControlRoomAuth(root);
+            var persisted = reloadedAuth.ReadPurchaseState(code)!;
+            var stop = Assert.Single(persisted.Instructions[b].Where(i => i.Kind == "StopPurchase"));
+            Assert.Equal(8, stop.OnlineGeneration);
+            Assert.DoesNotContain(persisted.Instructions[b], i => i.Kind == "CompletionAction");
+            Assert.Equal(!all, persisted.Instructions[holder].Any(i => i.Kind == "CompletionAction"));
+            if (all)
+            {
+                Assert.Equal(4, Assert.Single(persisted.Instructions[holder].Where(i => i.Kind == "StopPurchase")).OnlineGeneration);
+                Assert.Null(Assert.Single(persisted.Instructions[Uids[5]].Where(i => i.Kind == "StopPurchase")).OnlineGeneration);
+            }
+            else Assert.DoesNotContain(persisted.Instructions[holder], i => i.Kind == "StopPurchase");
+
+            var restarted = new GatewayTestHarness(controlRoomAuth: reloadedAuth);
+            foreach (var uid in new[] { a, b })
+            {
+                var ctx = clients[uid] = GatewayHandlerContext.V3(Guid.NewGuid().ToString("N"));
+                await restarted.Dispatcher.DispatchAsync(ctx, GatewayTestHarness.HelloEnvelope());
+                await JoinExecutor(restarted, code, ctx, uid);
+            }
+            var next = await Sync(restarted, clients[a], new(code, true, true, 9, "A",
+                Acknowledged: persisted.Instructions[a].Where(i => i.Kind != "StopPurchase").Select(i => i.Id).ToArray()));
+            Assert.NotEqual(completed.View.BatchId, next.View!.BatchId);
+            Assert.Contains(next.Instructions, i => i.Kind == "WaitingTask");
+            var reconnected = await Sync(restarted, clients[b], new(code, true, true, 8));
+            Assert.Equal(stop, Assert.Single(reconnected.Instructions));
+            var afterAck = await Sync(restarted, clients[b], new(code, true, false, 8, Acknowledged: [stop.Id]));
+            Assert.Empty(afterAck.Instructions);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task StopOfUnacknowledgedHostDispatchCanSettleBeforeNewOnlineRegistration()
+    {
+        var (h, code, clients) = await Room();
+        var a = Uids[0];
+        var b = Uids[1];
+        var holders = Uids.Skip(4).ToList();
+        foreach (var holder in holders) await Sync(h, clients[holder], new(code, true, true, 1, Settings: new(holders)));
+        var opened = await Sync(h, clients[a], new(code, true, true, 37, "A"));
+        var start = Assert.Single(opened.Instructions);
+        var waiting = Assert.Single((await Sync(h, clients[b], new(code, true, true, 1, "A"))).Instructions);
+        Assert.True((await Manual(h, clients[b], new(code, [a]))).Accepted);
+        await StopPurchase(h, clients[b], code, a);
+
+        var stopped = await Sync(h, clients[a], new(code, true, true, 37, Acknowledged: [start.Id]));
+        var stop = Assert.Single(stopped.Instructions.Where(i => i.Kind == "StopPurchase"));
+        Assert.Equal(37, stop.OnlineGeneration);
+        Assert.Equal(start.RoundId, stop.RoundId);
+        Assert.Equal(a, stop.Context!.LocalUid);
+        Assert.DoesNotContain(stopped.Instructions, i => i.Kind is "StartRound" or "PrioritizeRound" or "CompletionAction");
+        Assert.Equal(waiting, Assert.Single((await Sync(h, clients[b], new(code, true, true, 1))).Instructions));
+
+        Assert.True((await Command<ControlRoomResult>(h, clients[a], "control.reportOnlineEvent",
+            new { roomCode = code, generation = 38, isOnlineReady = true })).Success);
+        await Sync(h, clients[a], new(code, true, true, 38, "A"));
+        var settled = await Sync(h, clients[a], new(code, true, true, 38, "A",
+            Events: [new(stop.RoundId, "groupCancelled")], Acknowledged: stopped.Instructions.Select(i => i.Id).ToArray()));
+        Assert.Equal("Cancelled", settled.View!.Members.Single(m => m.Uid == a).State);
+        await Sync(h, clients[a], new(code, true, true, 38, "A"));
+        foreach (var holder in holders)
+            await Sync(h, clients[holder], new(code, true, true, 1, Events: [new(stop.RoundId, "groupNotStarted")]));
+        var resumed = await Sync(h, clients[a], new(code, true, true, 38, "A"));
+        var next = Assert.Single(resumed.Instructions.Where(i => i.Kind == "StartRound"));
+        Assert.NotEqual(stop.RoundId, next.RoundId);
+        await Sync(h, clients[a], new(code, true, true, 37, "B")); // 旧代次不能倒写新报名的围栏。
+        var late = await Sync(h, clients[a], new(code, true, false, 37, Acknowledged: [stop.Id]));
+        Assert.Equal(next.Id, Assert.Single(late.Instructions.Where(i => i.Kind == "StartRound")).Id);
+        Assert.Equal(next.RoundId, late.View!.CurrentRoundId);
     }
 
     [Theory]
@@ -600,7 +713,7 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         var next = await Poll(a, 2);
         Assert.NotEqual(ended.View.BatchId, next.View!.BatchId);
         Assert.Null(next.View.CurrentRoundId);
-        Assert.Empty(next.Instructions);
+        Assert.Equal("WaitingTask", Assert.Single(next.Instructions).Kind);
         Assert.Equal(previous, Completion(await Poll(b, 1)));
         Assert.Equal(previous, Completion(await Poll(b, 1)));
         Assert.DoesNotContain((await Poll(b, 1, false, ack: [previous.Id])).Instructions, i => i.Kind == "CompletionAction");
@@ -629,7 +742,7 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         var (h, code, clients) = await Room();
         var holder = Uids[4];
         await Sync(h, clients[holder], new(code, true, true, 1, Settings: new(Uids.Skip(4).ToList())));
-        async Task<PurchaseInstruction> SkipBatch(int generation)
+        async Task<PurchaseSyncReply> SkipBatch(int generation)
         {
             foreach (var main in Uids.Take(4))
             {
@@ -638,10 +751,15 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
             }
             var reply = await Sync(h, clients[holder], new(code, true, true, 1));
             Assert.True(reply.View!.Ended);
-            return Assert.Single(reply.Instructions.Where(i => i.Kind == "CompletionAction"));
+            return reply;
         }
-        var first = await SkipBatch(1);
-        Assert.Equal(first, await SkipBatch(2));
+        static PurchaseInstruction Completion(PurchaseSyncReply reply) => Assert.Single(reply.Instructions.Where(i => i.Kind == "CompletionAction"));
+        var first = Completion(await SkipBatch(1));
+        Assert.Equal(first, Completion(await SkipBatch(2)));
+        await StopPurchase(h, clients[Uids[0]], code, holder);
+        var stopped = await SkipBatch(3);
+        Assert.Contains(stopped.Instructions, i => i.Kind == "StopPurchase");
+        Assert.DoesNotContain(stopped.Instructions, i => i.Kind == "CompletionAction");
     }
 
     [Fact]
@@ -703,6 +821,112 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
 
+    [Theory]
+    [InlineData("groupCompleted", false)]
+    [InlineData("groupCompleted", true)]
+    [InlineData("groupFailed", true)]
+    public async Task HolderTerminalWithoutWorldExitWaitsForPhysicalEvidenceBeforeReassignment(string terminal, bool hadDrift)
+    {
+        var (h, code, clients) = await Room();
+        var holders = Uids.Skip(4).ToList();
+        var host = Uids[0];
+        foreach (var holder in holders)
+            await Sync(h, clients[holder], new(code, true, true, 1, Settings: new(holders)));
+        var started = await Sync(h, clients[host], new(code, true, true, 1, "A"));
+        var round = Assert.Single(started.Instructions.Where(i => i.Kind == "StartRound")).RoundId;
+        var member = holders[0];
+        var initial = await Sync(h, clients[member], new(code, true, true, 1));
+        var dispatch = Assert.Single(initial.Instructions.Where(i => i.Kind == "StartRound"));
+        await Sync(h, clients[host], new(code, true, true, 1, Events: [new(round, "report", new(PurchasePhase.HostReady))]));
+        Task<PurchaseSyncReply> Member(params PurchaseEvent[] events) =>
+            Sync(h, clients[member], new(code, true, true, 1, Events: events, Acknowledged: [dispatch.Id]));
+        if (hadDrift)
+        {
+            await Member(new PurchaseEvent(round, "report", new(PurchasePhase.Positioned, 2), StartInstructionId: dispatch.Id));
+            await Member(new PurchaseEvent(round, "report", new(PurchasePhase.Positioning, 2), StartInstructionId: dispatch.Id));
+        }
+
+        var exited = await Member(new PurchaseEvent(round, terminal, StartInstructionId: dispatch.Id));
+        var recovering = exited.View!.Members.Single(m => m.Uid == member);
+        Assert.Equal(hadDrift ? "Positioning" : "Recovering", recovering.State);
+        Assert.False(recovering.ReleaseConfirmed);
+        Assert.DoesNotContain(exited.Instructions, i => i.Kind == "StartRound");
+
+        var recovered = await Member(new(round, "report", new(PurchasePhase.Released), StartInstructionId: dispatch.Id),
+            new(round, "groupCancelled", StartInstructionId: dispatch.Id));
+        if (hadDrift)
+        {
+            Assert.DoesNotContain(recovered.Instructions, i => i.Kind == "StartRound");
+            Assert.True(recovered.View!.Members.Single(m => m.Uid == member).ReleaseConfirmed);
+            Assert.True(Assert.Single(recovered.Rounds).Snapshot.Members.Single(m => m.Uid == member).RegionInvalid);
+        }
+        else
+        {
+            var retry = Assert.Single(recovered.Instructions.Where(i => i.Kind == "StartRound"));
+            Assert.Equal(round, retry.RoundId);
+            Assert.NotEqual(dispatch.Id, retry.Id);
+        }
+    }
+
+    [Fact]
+    public async Task LateAutomaticHolderOnlineCannotOverrideStopWithNoPreviouslyObservedGeneration()
+    {
+        var (h, code, clients) = await Room();
+        var holder = Uids[4];
+        await Sync(h, clients[holder], new(code, true, false, 0, Settings: new(Uids.Skip(4).ToList())));
+        await StopPurchase(h, clients[Uids[0]], code, holder);
+        Assert.True((await Command<ControlRoomResult>(h, clients[holder], "control.reportOnlineEvent",
+            new { roomCode = code, generation = 7, isOnlineReady = true })).Success);
+        var automatic = await Sync(h, clients[holder], new(code, true, true, 7, AutomaticHolderOnline: true));
+        Assert.Null(Assert.Single(automatic.Instructions.Where(i => i.Kind == "StopPurchase")).OnlineGeneration);
+        Assert.False(h.RoomManager.GetControlRoomPlayers("CTRL_" + code).Single(p => p.PlayerUid == holder).OnlineReady);
+        Assert.True((await Command<ControlRoomResult>(h, clients[holder], "control.reportOnlineEvent",
+            new { roomCode = code, generation = 8, isOnlineReady = true })).Success);
+        var manual = await Sync(h, clients[holder], new(code, true, true, 8));
+        Assert.DoesNotContain(manual.Instructions, i => i.Kind == "StopPurchase");
+    }
+
+    [Fact]
+    public async Task ActualHostDispatchDisablesPreparationTimeoutBeforeGathering()
+    {
+        var clock = new Clock();
+        var (h, code, clients) = await Room(controlTimeProvider: clock);
+        var holders = Uids.Skip(4).ToList();
+        var a = Uids[0];
+        var settings = new PurchaseRoomSettings(holders, HolderPreparationWaitSeconds: 7, GatheringRecoveryWaitSeconds: 5);
+        foreach (var holder in holders) await Sync(h, clients[holder], new(code, true, true, 1, Settings: settings));
+        var before = await Sync(h, clients[a], new(code, true, true, 1, "A"));
+        var start = Assert.Single(before.Instructions);
+        var deadline = clock.Now.AddSeconds(180).UtcDateTime;
+        Assert.Equal(deadline, before.View!.WaitUntilUtc);
+
+        clock.Now = clock.Now.AddSeconds(179);
+        var holderReport = await Sync(h, clients[holders[0]], new(code, true, true, 1, Events: [new(start.RoundId, "groupStarted")]));
+        Assert.Equal(deadline, holderReport.View!.WaitUntilUtc);
+        var staleRound = await Sync(h, clients[a], new(code, true, true, 1, Events: [new("old-round", "groupStarted")]));
+        Assert.Equal(deadline, staleRound.View!.WaitUntilUtc);
+
+        clock.Now = clock.Now.AddSeconds(1);
+        var accepted = await Sync(h, clients[a], new(code, true, true, 1,
+            Events: [new(start.RoundId, "groupStarted")], Acknowledged: [start.Id]));
+        Assert.Null(accepted.View!.WaitUntilUtc);
+        Assert.False(Assert.Single(accepted.Rounds).Snapshot.HostReady);
+        Assert.Empty(accepted.Instructions);
+
+        h.RoomManager.RemoveFromControlRoom("CTRL_" + code, clients[holders[0]].ConnectionId);
+        clock.Now = clock.Now.AddMinutes(20);
+        await Sync(h, clients[a], new(code, true, true, 1));
+        clock.Now = clock.Now.AddMinutes(20);
+        var gathering = await Sync(h, clients[a], new(code, true, true, 1,
+            Events: [new(start.RoundId, "report", new(PurchasePhase.HostReady))]));
+        Assert.True(Assert.Single(gathering.Rounds).Snapshot.HostReady);
+        Assert.Equal(clock.Now.AddSeconds(5).UtcDateTime, gathering.View!.WaitUntilUtc);
+        clock.Now = clock.Now.AddSeconds(5);
+        var timedOut = await Sync(h, clients[a], new(code, true, true, 1));
+        var end = Assert.Single(timedOut.Instructions.Where(i => i.Kind == "EndRound"));
+        Assert.Equal("gathering_recovery_timeout", end.Reason);
+    }
+
     [Fact]
     public async Task FourParticipantsAndEarlyHolderHandoffDoNotWaitForPreviousMainCompletion()
     {
@@ -747,12 +971,38 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.All(seated.Members, m => Assert.False(m.WasPositioned));
         for (var i = 0; i < holders.Length; i++)
             await Sync(holders[i], events: [new(round, "report", new(PurchasePhase.Positioned, Seat: i + 2))]);
-        foreach (var holder in holders)
+        var uncertain = await Sync(holders[0], events: [new(round, "report", new(PurchasePhase.Recovering, Seat: 2))]);
+        Assert.Equal(PurchasePhase.Recovering, uncertain.Rounds.Single().Snapshot.Members.Single(m => m.Uid == holders[0]).Phase);
+        var correcting = await Sync(holders[0], events:
+        [
+            new(round, "report", new(PurchasePhase.Positioning, Seat: 2)),
+            new(round, "report", new(PurchasePhase.Recovering, Seat: 2))
+        ]);
+        var correctingHolder = correcting.Rounds.Single().Snapshot.Members.Single(m => m.Uid == holders[0]);
+        Assert.Equal(PurchasePhase.Positioning, correctingHolder.Phase);
+        Assert.True(correctingHolder.WasPositioned);
+        Assert.False(correctingHolder.RegionInvalid);
+        await Sync(holders[0], events: [new(round, "report", new(PurchasePhase.Positioned, Seat: 2))]);
+        foreach (var holder in holders.Take(2))
         {
-            await Sync(Uids[0], events: [new(round, "report", new(PurchasePhase.ReleaseRequested, MemberUid: holder))]);
+            var handoff = await Sync(Uids[0], events: [new(round, "report", new(PurchasePhase.ReleaseRequested, MemberUid: holder))]);
+            var member = handoff.Rounds.Single(r => r.RoundId == round).Snapshot.Members.Single(m => m.Uid == holder);
+            Assert.True(member.HandoffComplete);
+            Assert.True(member.ReleaseRequested);
             await Sync(holder, events: [new(round, "report", new(PurchasePhase.Released)), new(round, "groupCompleted")]);
         }
+        // 最后一个小号已实际退队，迟到的本轮交接确认与轮换发生在同一次更新。
+        var lastHolder = holders[^1];
+        await Sync(Uids[0], events: [new(round, "report", new(PurchasePhase.Collecting, MemberUid: lastHolder))]);
+        var beforeHandoff = await ArtifactsGroupPurchaseIntegrationTests.Sync(h, clients[lastHolder],
+            new(code, true, false, 1, Events: [new(round, "report", new(PurchasePhase.Released)), new(round, "groupCancelled")]));
+        var releasedHolder = beforeHandoff.Rounds.Single(r => r.RoundId == round).Snapshot.Members.Single(m => m.Uid == lastHolder);
+        Assert.True(releasedHolder.ReleaseRequested);
+        Assert.False(releasedHolder.HandoffComplete);
+        await Sync(Uids[0], events: [new(round, "report", new(PurchasePhase.ReleaseRequested, MemberUid: lastHolder))]);
+        await ArtifactsGroupPurchaseIntegrationTests.Sync(h, clients[lastHolder], new(code, true, true, 2));
         var second = await Sync(Uids[1]);
+        Assert.All(second.Rounds.Single(r => r.RoundId == round).Snapshot.Members, m => Assert.True(m.HandoffComplete));
         var secondStart = Assert.Single(second.Instructions.Where(i => i.Kind == "StartRound"));
         Assert.NotEqual(round, secondStart.RoundId);
         Assert.Equal("第二主号", secondStart.Context!.MemberNames[Uids[1]]);

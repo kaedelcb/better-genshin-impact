@@ -40,15 +40,23 @@ public partial class CommandExecutor
             return new() { ErrorCode = "state_unavailable", Message = "原 BGI 编号执行通道未确认，未启动编排后继" };
 
         var localStopVersion = Volatile.Read(ref _allStopVersion);
+        bool CanWaitForChannel() => ReferenceEquals(ext, _externalClientProvider?.Invoke())
+            && (ext.ServerEpoch is { } observed ? ViewModels.CoordinatedBatchLoop.SameEpoch(observed, launch.Epoch)
+                : ProbeOriginalBgiProcess(launch.Epoch) != false);
+
         async Task VerifyAsync(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             await verify(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (Volatile.Read(ref _allStopInProgress) != 0 || Volatile.Read(ref _allStopVersion) != localStopVersion
-                || !launch.IsPurchase && _isBatchInFlight?.Invoke() == true || !ReferenceEquals(ext, _externalClientProvider?.Invoke())
-                || WorkflowStopAuthority.Epoch(ext.ServerEpoch) != WorkflowStopAuthority.Epoch(launch.Epoch))
-                throw new OperationCanceledException("编排后继授权已撤销或原执行通道/批次已变化", token);
+                || !launch.IsPurchase && _isBatchInFlight?.Invoke() == true)
+                throw new BgiStateContinuationStoppedException("编排后继授权已撤销或原批次已变化");
+            if (!CanWaitForChannel() || WorkflowStopAuthority.Epoch(ext.ServerEpoch) != WorkflowStopAuthority.Epoch(launch.Epoch))
+            {
+                if (launch.IsPurchase) throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "BGI 通道已更新，等待重新准入");
+                throw new OperationCanceledException("编排后继原执行通道已变化", token);
+            }
         }
 
         CompletionStart start;
@@ -57,7 +65,10 @@ public partial class CommandExecutor
             await VerifyAsync(ct).ConfigureAwait(false);
             start = await DescribeCompletionStartAsync(launch.Policy, ext, launch.Epoch, ct).ConfigureAwait(false);
         }
-        catch (CompletionStartException ex) { return new() { ErrorCode = ex.Code, Message = ex.Message }; }
+        catch (CompletionStartException ex)
+        {
+            return new() { ErrorCode = launch.IsPurchase && ex.Code == "stale_epoch" ? "state_unavailable" : ex.Code, Message = ex.Message };
+        }
         catch (OperationCanceledException ex) { return new() { Status = "cancelled", ErrorCode = "start_cancelled", Message = ex.Message }; }
         catch (Exception ex) { return new() { ErrorCode = "state_unavailable", Message = "后继发送前校验失败：" + ex.Message }; }
 
@@ -81,7 +92,7 @@ public partial class CommandExecutor
                     try
                     {
                         var submit = await ext.SubmitRoomOrchestrationTaskAsync(launch, start, VerifyAsync,
-                            beforeSend.Token).ConfigureAwait(false);
+                            beforeSend.Token, CanWaitForChannel).ConfigureAwait(false);
                         if (submit.ServerRejectedBeforeAcceptance || IsRetryableQueueRejection(submit.ErrorCode))
                             return ExternalStartExecution.RejectedWith(submit.ErrorCode ?? "start_rejected",
                                 evidenceSource: "ext:room-orchestration:before_acceptance");
@@ -93,11 +104,22 @@ public partial class CommandExecutor
                     catch (BgiStateContinuationStoppedException ex)
                     { return ExternalStartExecution.RejectedWith("manual_stop_fence", evidenceSource: "adapter:" + ex.Message); }
                     catch (BgiNotSentException ex)
-                    { return ExternalStartExecution.RejectedWith(ex.EvidenceCode, evidenceSource: "adapter:" + ex.Message); }
+                    {
+                        var retryablePurchase = launch.IsPurchase && launch.IsUnwritten?.Invoke() == true
+                            && (beforeSend.IsCancellationRequested || !CanWaitForChannel()
+                                || ex.EvidenceCode is BgiNotSentException.ChannelNotReady or BgiNotSentException.PipeNotConnected);
+                        var code = retryablePurchase ? RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
+                            : beforeSend.IsCancellationRequested ? "start_cancelled" : ex.EvidenceCode;
+                        return ExternalStartExecution.RejectedWith(code, evidenceSource: "adapter:" + ex.Message);
+                    }
                     catch (Exception ex)
                     { return ExternalStartExecution.UnknownWith("编排后继发送结果待核对：" + ex.Message); }
                 },
             }, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested && Volatile.Read(ref consumed) == 0)
+        {
+            return new() { ErrorCode = "start_cancelled", Message = "编排后继未发送：" + ex.Message };
         }
         catch (Exception ex)
         {

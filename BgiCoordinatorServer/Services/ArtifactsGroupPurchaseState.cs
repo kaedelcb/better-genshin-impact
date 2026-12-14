@@ -34,6 +34,8 @@ public sealed class ArtifactsGroupPurchaseState
     public string BatchId { get; private set; } = "";
     public bool Started => BatchId.Length > 0;
     public bool IsTerminal { get; private set; }
+    // 本次轮换最后一份真实占位事实，供调用方投影旧轮后沿原台账保存。
+    internal ArtifactsGroupPurchaseRoundSnapshot? LastReleasedRound { get; private set; }
 
     public ArtifactsGroupPurchaseState(IEnumerable<string> orderedRoomUids, IEnumerable<string> mainUids,
         IEnumerable<string> holderUids, ArtifactsGroupPurchaseWaitSettings? waits = null)
@@ -133,7 +135,10 @@ public sealed class ArtifactsGroupPurchaseState
         { Participating: false, Reason: "manual_reset" };
 
     internal bool RequiresFreshOnlineAfterCancel(string uid) => _mains.GetValueOrDefault(uid) is
-        { RoundNumber: > 0, Phase: MainPhase.Settled, Outcome: Outcome.Cancelled };
+        { Phase: MainPhase.Settled, Outcome: Outcome.Cancelled };
+
+    internal bool IsEndingCancelledRound(string uid) => _mains.GetValueOrDefault(uid) is
+        { Phase: MainPhase.Ending, RequestedEndOutcome: Outcome.Cancelled };
 
     // 快捷指定已报名主号只调整轮候和选项，仍沿用本次正式报名的代次。
     internal bool RejoinedAfterReset(string uid) => _mains.GetValueOrDefault(uid) is { Participating: true, Registered: true }
@@ -251,7 +256,7 @@ public sealed class ArtifactsGroupPurchaseState
             {
                 PutMain(current with { Manual = true, RunWaitingTask = runWaitingTask, RunCompletionAction = runCompletionAction });
                 _lastRoundRunCompletionAction = runCompletionAction;
-                _hostPreparationWaitStarted = now;
+                if (!round.HostStarted) _hostPreparationWaitStarted = now;
                 actions.Add(new(ActionKind.PrioritizeRound, BatchId, round.RoundId, current.Uid, current.Uid));
             }
             else if (current.Phase == MainPhase.Ending || current.Phase == MainPhase.Settled && current.Outcome != Outcome.Succeeded)
@@ -360,6 +365,15 @@ public sealed class ArtifactsGroupPurchaseState
         return Tick(now);
     }
 
+    // 只有主号本机确认已受理配置组，才停止等待派工的计时。集结仍等实际 HostReady。
+    internal void ConfirmHostStarted(string roundId, string uid)
+    {
+        if (_round is not { } round || round.RoundId != roundId || round.MainUid != uid
+            || _mains[uid].Phase != MainPhase.Preparing) return;
+        _round = round with { HostStarted = true };
+        _preparationWaitStarted = _hostPreparationWaitStarted = null;
+    }
+
     /// <summary>
     /// roundId 是每个实际轮次的独立身份；同轮恢复后的回报仍须由调用方核对真实当前作业，不能复用已退出旧作业的回执。
     /// HolderReleased 必须证实退队、该轮本机执行占用均已释放；HolderExitedWorld 是实际游戏离世，而非助手通信断开。
@@ -373,6 +387,7 @@ public sealed class ArtifactsGroupPurchaseState
         if (IsTerminal || roundId.Length == 0) return actions;
         var matchingMain = _mains.TryGetValue(uid, out var known) && known.RoundId == roundId && known.Phase != MainPhase.Settled;
         if (!matchingMain && !(_round?.RoundId == roundId && _holders.ContainsKey(uid))) return actions;
+        if (kind == EventKind.HostReady) ConfirmHostStarted(roundId, uid);
         if (kind != EventKind.HostCancelled) Expire(now, actions);
         if (IsTerminal) return actions;
         if (_mains.TryGetValue(uid, out var main) && main.RoundId == roundId && main.Phase != MainPhase.Settled)
@@ -426,7 +441,7 @@ public sealed class ArtifactsGroupPurchaseState
         // 不先运行超时/自动派工；先撤销用户明确停止的意图。
         if (_mains.TryGetValue(uid, out var main))
         {
-            if (!main.Participating) return;
+            if (!Started || !main.Participating) return;
             if (main.RetryAfterRelease != null) PutMain(main with { RetryAfterRelease = null });
             if (main.Phase == MainPhase.Waiting) SettleMain(uid, Outcome.Cancelled, "manual_stop", false, actions);
             else if (main.Phase != MainPhase.Settled) RequestMainEnd(uid, Outcome.Cancelled, "manual_stop", actions);
@@ -535,8 +550,13 @@ public sealed class ArtifactsGroupPurchaseState
                     RecoveryWaitStarted = null
                 });
                 break;
+            case EventKind.HolderPositioning:
+                if (!holder.Withdrawn && position.WasPositioned && (seat == 0 || seat == position.Seat))
+                    PutPosition(position with { Phase = HolderPhase.Positioning });
+                break;
             case EventKind.HolderRecovering:
-                if (!holder.Withdrawn)
+                // 原作业终态或复位途中界面不可读都不能撤销已确认失位，直到重新到位或实际退队。
+                if (!holder.Withdrawn && position.Phase != HolderPhase.Positioning)
                     PutPosition(position with
                     {
                         Phase = HolderPhase.Recovering,
@@ -717,7 +737,7 @@ public sealed class ArtifactsGroupPurchaseState
         if (_round is not null)
         {
             var main = _mains[_round.MainUid];
-            if (main.Phase == MainPhase.Preparing)
+            if (main.Phase == MainPhase.Preparing && !_round.HostStarted)
             {
                 if (!HoldersReady && Due(_preparationWaitStarted, _waits.HolderPreparationWaitSeconds, now))
                     RequestMainEnd(main.Uid, Outcome.NotExecuted, "holders_preparation_timeout", actions);
@@ -745,7 +765,7 @@ public sealed class ArtifactsGroupPurchaseState
     private void AdvanceRound(DateTime now, List<ArtifactsGroupPurchaseAction> actions)
     {
         var main = _mains[_round!.MainUid];
-        if (main.Phase == MainPhase.Preparing)
+        if (main.Phase == MainPhase.Preparing && !_round.HostStarted)
         {
             _hostPreparationWaitStarted ??= now;
             if (!HoldersReady) _preparationWaitStarted ??= now;
@@ -782,6 +802,7 @@ public sealed class ArtifactsGroupPurchaseState
         if (_round.Holders.All(h => h.Phase == HolderPhase.Released))
         {
             if (main.Phase is not (MainPhase.Ending or MainPhase.Settled)) PutMain(main with { Phase = MainPhase.Finishing });
+            LastReleasedRound = _round;
             _round = null;
             _preparationWaitStarted = _hostPreparationWaitStarted = null;
         }
@@ -817,11 +838,11 @@ public sealed class ArtifactsGroupPurchaseState
             FinishBatch(actions);
         }
         if (IsTerminal || _closingReason.Length > 0) return;
-        // 未轮到且已报名的主号按本机等待绑定做其他工作；是否有绑定/现有任务由其现有调度决定。
+        // 已报名但尚未开轮时可做绑定的等待任务，包括当前选中却仍缺小号的主号。
         foreach (var uid in _queue)
         {
             var main = _mains[uid];
-            if (uid == _selectedMainUid || !MainReady(uid) || main.WaitingActionRequested || main.Manual && !main.RunWaitingTask) continue;
+            if (!MainReady(uid) || main.WaitingActionRequested || main.Manual && !main.RunWaitingTask) continue;
             PutMain(main with { WaitingActionRequested = true });
             actions.Add(new(ActionKind.StartWaitingTask, BatchId, Uid: uid, MainUid: uid));
         }

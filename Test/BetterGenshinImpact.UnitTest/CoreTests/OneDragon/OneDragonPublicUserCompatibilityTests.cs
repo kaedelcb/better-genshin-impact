@@ -139,7 +139,10 @@ public sealed class OneDragonPublicUserCompatibilityTests : IDisposable
         var source = OneDragonCompatibility.Read(path);
         Assert.NotEmpty(source.Config.NextTaskId);
         OneDragonCompatibility.ConsumeStartMarker(source, source.Config.NextTaskId);
-        Assert.Empty(OneDragonCompatibility.Read(path).Config.NextTaskId);
+        var readOnly = OneDragonCompatibility.Read(path);
+        Assert.Empty(readOnly.Config.NextTaskId);
+        Assert.Equal(source.Revision, readOnly.Revision);
+        Assert.Equal(source.Bytes, File.ReadAllBytes(path));
 
         var normalized = OneDragonCompatibility.ReadForPublicUse(path);
 

@@ -831,8 +831,8 @@ public sealed partial class TaskCenterHost
         var externalEpoch = CurrentBgiEpoch();
         if (request.RoomOrchestrationEpoch is { } frozenEpoch
             && (externalEpoch != frozenEpoch || _onlineSendGate.IsClosed))
-            return AdmissionResult.Of(AdmissionResultKind.TerminalRejected, "start_cancelled",
-                "编排原进程或联机准入已变化，未发送", "");
+            return AdmissionResult.Of(purchaseWaiting ? AdmissionResultKind.RetryableRejected : AdmissionResultKind.TerminalRejected,
+                purchaseWaiting ? "state_unavailable" : "start_cancelled", "编排原进程或联机准入尚未确认，未发送", "");
         if (string.IsNullOrEmpty(externalEpoch))
             return AdmissionResult.Of(unavailable, "bgi_epoch_unknown",
                 "BGI 进程纪元未知（严格合同要求固定 bgiEpoch；未发送、未签发许可）。", "");
@@ -857,11 +857,14 @@ public sealed partial class TaskCenterHost
             var read = _admissionStore!.Read();
             if (!IsCompleteAdmissionRead(read))
                 return AdmissionResult.Of(unavailable, "state_unavailable", "原准入记录暂不可核对，未重发", "");
-            OperationRecord? ReadExisting() => AllAdmissionOperations(read.File?.Handoff)
-                .LastOrDefault(op => op.WireSubmitKey == request.WireSubmitKey && !IsUnwrittenPurchaseSuccessor(op));
+            OperationRecord? ReadExisting() => (request.RoomOrchestration is null
+                ? AllAdmissionOperations(read.File?.Handoff) : TerminalAdmissionOperations(read.File?.Handoff))
+                .LastOrDefault(op => op.WireSubmitKey == request.WireSubmitKey
+                    && (request.RoomOrchestration is not { IsPurchase: true } || !IsUnwrittenPurchaseSuccessor(op)));
             var existing = ReadExisting();
             if (existing != null && request.RoomOrchestration is { IsPurchase: true } launch
-                && await CloseUnwrittenPurchaseSuccessorAsync(launch, existing).ConfigureAwait(false))
+                && await CloseUnwrittenPurchaseSuccessorAsync(launch, existing).ConfigureAwait(false)
+                    is { Kind: AdmissionResultKind.TerminalRejected })
             {
                 read = _admissionStore.Read();
                 if (!IsCompleteAdmissionRead(read))
@@ -1225,14 +1228,13 @@ public sealed partial class TaskCenterHost
         => jobs is not null && WorkflowStopAuthority.Epoch(jobs.Epoch) == entry.TargetBgiEpoch
             && Guid.TryParse(entry.JobId, out var id) && id != Guid.Empty
             && jobs.Jobs.Any(job => Guid.TryParse(job.JobId, out var actual) && actual == id
-                && job.IdempotencyKey?.StartsWith("purchase-action/", StringComparison.Ordinal) == true
                 && BgiJobTerminalPolling.IsTerminal(job.State) && job.ExecutionExitConfirmed
                 && job.ExecutionExitDisposition is "execution_exited" or "never_started");
 
     /// <summary>外部启动台账占用判定（§4.2a）：已受理未终结（AcceptedPendingExecution/Running）＝占用；读取失败＝事实未知。</summary>
     private (bool Occupied, bool Unknown) ReadExternalStartLedgerOccupancy(string? purchaseWaitingEpoch = null, BgiJobListSnapshot? purchaseJobs = null)
     {
-        // 仅团购空闲准入核对原进程或同进程团购作业的实际退出，不改变台账中的历史结果。
+        // 团购空闲准入核对原进程或同一进程中指定作业的实际退出，不改写历史结果。
         bool BlocksTarget(ExternalStartLedgerEntry entry)
         {
             if (purchaseWaitingEpoch == null) return true;
@@ -1269,10 +1271,14 @@ public sealed partial class TaskCenterHost
     }
 
     /// <summary>E1 面板启动统一仲裁面入口（冻结稿 §0 链路：无副作用解析→仲裁→锁内校验→落盘→锁外发送→对账→台账→关闭）。</summary>
-    private sealed record PurchaseWorkflowContext(Func<ArbitrationFacts> PurchaseWaitingFacts) : IPurchaseAdmissionContext;
+    private sealed record PurchaseWorkflowContext(Func<ArbitrationFacts> PurchaseWaitingFacts,
+        Func<CancellationToken, Task<ArbitrationFacts>> Refresh) : IPurchaseAdmissionContext;
+
+    private Task<AdmissionResult> SubmitPurchaseWorkflowAsync(AdmissionRequest request, PurchaseWorkflowContext context,
+        CancellationToken ct) => SubmitPurchaseWorkflowAsync(request, context.PurchaseWaitingFacts, ct, context.Refresh);
 
     private async Task<AdmissionResult> SubmitPurchaseWorkflowAsync(AdmissionRequest request, Func<ArbitrationFacts> read,
-        CancellationToken ct)
+        CancellationToken ct, Func<CancellationToken, Task<ArbitrationFacts>>? refresh = null)
     {
         // 仅处理预建运行后、首次发送前出现的占用。保留原运行、请求号和停止授权，不再创建计划表。
         var facade = _admission!;
@@ -1287,7 +1293,7 @@ public sealed partial class TaskCenterHost
             while (true)
             {
                 await Task.Delay(500, ct).ConfigureAwait(false);
-                var facts = read();
+                var facts = refresh == null ? read() : await refresh(ct).ConfigureAwait(false);
                 if (facts.F11Active || _shutdown) throw new OperationCanceledException(ct);
                 if (!facts.ExecutionFactsUnknown && !facts.ExecutionOccupied) break;
             }
@@ -1322,7 +1328,25 @@ public sealed partial class TaskCenterHost
         try { await EnsureRecoveredAsync().ConfigureAwait(false); }
         catch (Exception ex) { return Unsent("仲裁面初始化失败（未发送）：" + ex.Message); }
         var purchaseEpoch = purchase ? CurrentBgiEpoch() : null;
-        if (purchase && ReadArbitrationFacts(purchaseEpoch) is { ExecutionOccupied: true } or { ExecutionFactsUnknown: true })
+        BgiJobListSnapshot? purchaseJobs = null;
+        ArbitrationFacts ReadPurchaseFacts() => ReadArbitrationFacts(purchaseEpoch, purchaseJobs);
+        async Task<ArbitrationFacts> RefreshPurchaseFacts(CancellationToken ct)
+        {
+            var facts = ReadPurchaseFacts();
+            if ((facts.ExecutionOccupied || facts.ExecutionFactsUnknown) && _clientAccessor() is { } peer)
+            {
+                try
+                {
+                    await peer.RefreshStatusSnapshotAsync("purchase-workflow", ct).ConfigureAwait(false);
+                    purchaseJobs = await peer.QueryJobListAsync(ct).ConfigureAwait(false);
+                }
+                catch (Exception) when (!ct.IsCancellationRequested) { return facts; }
+                facts = ReadPurchaseFacts();
+            }
+            return facts;
+        }
+        if (purchase && await RefreshPurchaseFacts(purchaseCancellation).ConfigureAwait(false)
+                is { ExecutionOccupied: true } or { ExecutionFactsUnknown: true })
             return Unsent("团购计划表等待空闲，尚未登记运行");
 
         // 同流程互斥前置（既有 R4 合同保留于无副作用解析段；跨流程并发由仲裁面全序裁决）
@@ -1330,11 +1354,11 @@ public sealed partial class TaskCenterHost
         {
             var sameFlow = _runs.List().Where(r => r.WorkflowId == workflowId && !IsExecutionUnavailable(r)).ToList();
             if (sameFlow.Any(r => ActiveStates.Contains(r.State)))
-                return HostActionResult.Unavailable("该流程已有活动运行（同流程同时只允许一个运行）");
+                return Unsent("该流程已有活动运行（同流程同时只允许一个运行）");
             if (HasBlockingUnknownRun(workflowId))
-                return HostActionResult.Unavailable("该流程存在结果不确定（Unknown）的运行，需先对账再启动");
+                return Unsent("该流程存在结果不确定（Unknown）的运行，需先对账再启动");
             if (_reservedWorkflows.Contains(workflowId) || _drives.ContainsKey(workflowId))
-                return HostActionResult.Unavailable("该流程运行正在启动/驱动中");
+                return Unsent("该流程运行正在启动/驱动中");
         }
 
         // 发送前固定 candidateId→runId（§3.2：绑定不可改写）。预建 Planned 记录无执行副作用；未受理即终态化清理留痕。
@@ -1344,7 +1368,8 @@ public sealed partial class TaskCenterHost
             authority = await CreateRunner(_clientAccessor()).AcquireExplicitIntentStopAuthorityAsync(
                 explicitIntentId, explicitIntentTimestamp, _shutdownCts.Token).ConfigureAwait(false);
         }
-        catch (Exception ex) { return HostActionResult.Unavailable("停止权威未确认：" + ex.Message); }
+        catch (Exception ex) { return Unsent("停止权威未确认，尚未登记运行：" + ex.Message); }
+        if (purchaseCancellation.IsCancellationRequested) return HostActionResult.Unavailable("团购原任务意图已撤回");
         WorkflowRunRecord run;
         lock (_gate)
         {
@@ -1355,7 +1380,7 @@ public sealed partial class TaskCenterHost
             if (_reservedWorkflows.Contains(workflowId) || _drives.ContainsKey(workflowId) ||
                 _runs.List().Any(r => r.WorkflowId == workflowId && ActiveStates.Contains(r.State) && !IsExecutionUnavailable(r))
                 || HasBlockingUnknownRun(workflowId))
-                return HostActionResult.Unavailable("该计划已在准备或运行，请刷新状态。");
+                return Unsent("该计划已在准备或运行，请刷新状态。");
             run = _runs.CreateRun(workflowId, snapshot.Revision, note: "仲裁受理预备（R5.2 E1：未受理即终态化清理）",
                 stopAuthority: authority, initialCursor: initialCursor, stopAfterNodeId: stopAfterNodeId);
         }
@@ -1384,7 +1409,7 @@ public sealed partial class TaskCenterHost
         catch (Exception ex)
         {
             CleanupRejectedFlowRun(run, "仲裁面初始化失败（未发送）：" + ex.Message);
-            return HostActionResult.Unavailable("仲裁面初始化失败（未产生租约副作用）：" + ex.Message);
+            return Unsent("仲裁面初始化失败（未产生租约副作用）：" + ex.Message);
         }
 
         // 会诊 P2 处置：预建 Planned 运行已存在，此后任何异常都必须终态化清理，否则 Planned 僵尸会持续占用
@@ -1407,7 +1432,7 @@ public sealed partial class TaskCenterHost
             Kind = AdmissionKind.Create,
             SourceDetail = "ui:panel:start",
             CallerToken = purchase ? purchaseCancellation : default,
-            ProcessLocalContext = purchase ? new PurchaseWorkflowContext(() => ReadArbitrationFacts(purchaseEpoch)) : null,
+            ProcessLocalContext = purchase ? new PurchaseWorkflowContext(ReadPurchaseFacts, RefreshPurchaseFacts) : null,
             WireSubmitKey = purchase ? "purchase-action/" + explicitIntentId : null,
             RunBinding = run.RunId,
             OperationType = OperationType.FlowRegistration, // §24.17：E1 面板启动＝流程登记（可信调用位置）
@@ -1428,7 +1453,7 @@ public sealed partial class TaskCenterHost
         try
         {
             result = request.ProcessLocalContext is PurchaseWorkflowContext context
-                ? await SubmitPurchaseWorkflowAsync(request, context.PurchaseWaitingFacts, purchaseCancellation).ConfigureAwait(false)
+                ? await SubmitPurchaseWorkflowAsync(request, context.PurchaseWaitingFacts, purchaseCancellation, context.Refresh).ConfigureAwait(false)
                 : await facade.SubmitAsync(request).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -1439,6 +1464,8 @@ public sealed partial class TaskCenterHost
 
         if (result.Kind == AdmissionResultKind.Accepted)
             return HostActionResult.Registered($"已受理启动（流程「{snapshot.Document.Name}」，运行 {run.RunId}）");
+        if (purchase && result.Kind == AdmissionResultKind.Reconciling)
+            return Unsent("团购指定计划正在核对原运行，保留原指令");
 
         // **[批次 14／D1]** WaitLocally＝**确定结论**（零发送、已登记本地持久等待）：既不是「发送已尝试、结果不可考」
         // （不得按 Reconciling 悬置观察），也不是终局未受理（**不得**按下面统一清理把运行终态化成 Cancelled——
@@ -1496,7 +1523,8 @@ public sealed partial class TaskCenterHost
             if (d.CallerToken.IsCancellationRequested)
                 return new SendOutcome.Rejected("start_cancelled", false, "host:caller_cancelled");
             if (_shutdown) return new SendOutcome.Rejected("host_shutdown", false, "host:shutdown");
-            if (CapabilityBlockReason() is { } cap) return new SendOutcome.Rejected("capability_blocked", false, "host:" + cap);
+            if (d.ProcessLocalContext is not RoomOrchestrationRegistration { Launch.IsPurchase: true }
+                && CapabilityBlockReason() is { } cap) return new SendOutcome.Rejected("capability_blocked", false, "host:" + cap);
             if (_reservedWorkflows.Contains(workflowId) || _drives.ContainsKey(workflowId))
                 return new SendOutcome.Rejected("task_running", true, "host:flow_inflight"); // 同流程在飞=可重试拒绝（门面派生窗口）
             try { preparedRun = _runs.Load(runId); }
@@ -1520,6 +1548,14 @@ public sealed partial class TaskCenterHost
             return new SendOutcome.Unknown("original_mapping_publish_" + ex.GetType().Name);
         }
 
+        if (IsRoomOrchestrationWorkflowRun(preparedRun))
+        {
+            var registered = await DispatchRoomOrchestrationRegistrationAsync(d, preparedRun).ConfigureAwait(false);
+            if (registered is SendOutcome.Rejected)
+                lock (_gate) _reservedWorkflows.Remove(workflowId);
+            return registered;
+        }
+
         WorkflowRunner runner;
         try
         {
@@ -1531,16 +1567,9 @@ public sealed partial class TaskCenterHost
             return new SendOutcome.Rejected("launch_error", false, "host:" + ex.GetType().Name);
         }
 
-        if (await CheckRoomOrchestrationRegistrationAsync(d, preparedRun!, runner).ConfigureAwait(false) is { } rejected)
-        {
-            lock (_gate) _reservedWorkflows.Remove(workflowId);
-            return rejected;
-        }
         var launch = LaunchDrive(workflowId, runner,
             cts => runner.StartExistingRunAsync(runId, cts.Token),
             $"已受理启动（流程 {workflowId}）", runId);
-        if (d.ProcessLocalContext is RoomOrchestrationRegistration orchestration && launch.Status != HostActionStatus.Unavailable)
-            orchestration.DriverRegistered = true;
         // LaunchDrive 返回 Unavailable 的唯一可达路径=关闭竞态册外观察（驱动或在飞——异步入口异常一律入 Task 由观察器收敛）：
         // 受理与否不可考=Unknown 保守待对账（孤儿观察器按既有合同收敛运行记录；不臆断拒绝防双跑）。
         return launch.Status != HostActionStatus.Unavailable

@@ -255,6 +255,47 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.Contains("route:智障厅/后执行/001.json:True:False", timeline);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HostResumeStartsPostRoutesOnlyAfterConfirmedHandoff(bool handoffComplete)
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var members = Positioned();
+        members[0] = members[0] with { Phase = Phase.Releasing, ReleaseRequested = true, HandoffComplete = handoffComplete };
+        var snapshot = new ArtifactsGroupPurchasingSnapshot(true, members,
+            CompletedRoutes: ["度假村/前执行/001.json", "度假村/前执行/9999度假村T人点.json"]);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        var result = await Runner(Context(), routes, new(snapshot, timeline), new(routes, timeline, 1)).RunAsync(timeout.Token);
+
+        Assert.Equal(handoffComplete ? Phase.Completed : Phase.Partial, result.Phase);
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:度假村/前执行/", StringComparison.Ordinal));
+        Assert.Equal(handoffComplete, timeline.Contains("route:度假村/后执行/001.json:True:False"));
+        Assert.Contains("route:智障厅/后执行/001.json:True:False", timeline);
+    }
+
+    [Fact]
+    public async Task HostResumeWithReleasedUnassignedHolderFinishesOtherRegions()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var members = Positioned().Select(member => member with
+        {
+            Phase = Phase.Released, ReleaseRequested = true, Released = true, HandoffComplete = true
+        }).ToArray();
+        members[0] = new("x", 0, Phase.Released, ReleaseRequested: true, Released: true);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        var result = await Runner(Context(), routes, new(new(true, members), timeline), new(routes, timeline, 0)).RunAsync(timeout.Token);
+
+        Assert.Equal(Phase.Partial, result.Phase);
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:度假村/", StringComparison.Ordinal));
+        Assert.Contains("route:智障厅/后执行/001.json:True:False", timeline);
+        Assert.Contains("route:踏鞴砂/后执行/001.json:True:False", timeline);
+    }
+
     [Fact]
     public async Task Resume_DoesNotRepeatCompletedOrUnconfirmedCollectionRoutes()
     {
@@ -270,19 +311,23 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
     }
 
     [Fact]
-    public async Task PlaceholderRepairsConfirmedDrift_NoPickup_AndOnlyLeavesOnRelease()
+    public async Task PlaceholderWaitsOnUnknownPositionAndKeepsConfirmedDriftUntilRepositioned()
     {
         var routes = CreateRoutes();
         var timeline = new List<string>();
         var channel = new Channel(new(true, Positioned()), timeline);
         var game = new Game(routes, timeline, 2)
         {
-            Positions = new([false, true]),
+            Positions = new([null, false, null, null, true]),
             OnHandbookOpened = () => channel.RequestRelease("x")
         };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var result = await Runner(Context("x"), routes, channel, game).RunAsync(timeout.Token);
         Assert.Equal(Phase.Completed, result.Phase);
+        Assert.Single(timeline, entry => entry == "Recovering");
+        Assert.Equal(3, timeline.Count(entry => entry == "Positioning"));
+        AssertBefore(timeline, "Recovering", "Positioning");
+        AssertBefore(timeline, "Positioning", "route:度假村/占位/001.json:False:False");
         AssertBefore(timeline, "route:度假村/占位/001.json:False:False", "Positioned");
         AssertBefore(timeline, "Positioned", "handbook");
         AssertBefore(timeline, "handbook", "leave");
@@ -357,8 +402,34 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.Equal(0, game.JoinCalls);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ManualCancellationDuringIndependentCleanupStopsOldGameActions(int cancelAtReport)
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var channel = new Channel(new(true, Positioned()), timeline);
+        var reports = 0;
+        channel.OnReport = report =>
+        {
+            if (report.Phase == Phase.IndependentCleanup && ++reports == cancelAtReport) stop.Cancel();
+        };
+        var runner = Runner(Context(), routes, channel, new(routes, timeline, 1), new("枫丹高塔", true, true));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.RunAsync(stop.Token));
+
+        Assert.Equal(cancelAtReport, reports);
+        AssertBefore(timeline, "release:z", "IndependentCleanup");
+        Assert.Equal(cancelAtReport == 2, timeline.Contains("route:踏鞴砂/后执行/001.json:True:False"));
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:额外/", StringComparison.Ordinal));
+        Assert.DoesNotContain("rewards:2", timeline);
+        Assert.DoesNotContain("leave", timeline);
+    }
+
     [Fact]
-    public void UnknownOrReleasedWithoutPositionProof_IsNotReady()
+    public void UnknownOrReleasedWithoutHandoffProof_IsNotReady()
     {
         Assert.Equal(ArtifactsGroupPurchasingAvailability.Waiting,
             ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.Recovering, WasPositioned: true)));
@@ -366,8 +437,11 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
             ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.LeftWorld, WasPositioned: true)));
         Assert.Equal(ArtifactsGroupPurchasingAvailability.Failed,
             ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.Released, Released: true)));
-        Assert.Equal(ArtifactsGroupPurchasingAvailability.Released,
+        Assert.Equal(ArtifactsGroupPurchasingAvailability.Invalidated,
             ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.Released, WasPositioned: true, ReleaseRequested: true, Released: true)));
+        Assert.Equal(ArtifactsGroupPurchasingAvailability.HandedOff,
+            ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.Released, WasPositioned: true,
+                ReleaseRequested: true, Released: true, HandoffComplete: true)));
     }
 
     private ArtifactsGroupPurchasingRunner Runner(ArtifactsGroupPurchasingContext context, ArtifactsGroupPurchasingRoutes routes,

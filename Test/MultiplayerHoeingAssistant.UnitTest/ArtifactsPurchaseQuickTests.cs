@@ -782,6 +782,7 @@ public sealed class ArtifactsPurchaseQuickTests
     [Theory]
     [InlineData(false, "Releasing", null)]
     [InlineData(true, "Recovering", "start-original")]
+    [InlineData(true, "Positioning", "start-original")]
     public void ResetReconcilesMissingHolderReleaseOnlyForTheOriginalRoundAfterGameExit(bool restart, string holderPhase, string? instructionId)
     {
         var (vm, config) = Fixture();
@@ -826,7 +827,7 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.False(vm.AppendResetHolderRelease(state, events, () => false));
         Assert.Empty(events);
         Publish(vm, reply);
-        Assert.True(vm.AppendResetHolderRelease(state, events, () => false));
+        Assert.True(vm.AppendResetHolderRelease(state, events, () => true, soloConfirmed: true));
         Assert.All(events, e =>
         {
             Assert.Equal("batch:1", e.RoundId);
@@ -839,6 +840,80 @@ public sealed class ArtifactsPurchaseQuickTests
         Publish(vm, reply);
         Assert.False(vm.AppendResetHolderRelease(state, [], () => false));
         Assert.True(Poll() > 0);
+    }
+
+    [Fact]
+    public void SameRoundReplacementIsNotAcknowledgedWhileTheOldAttemptIsStillLocal()
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = "holder-1";
+        var context = new PurchaseContext("round", config.PlayerUid, "main-a", new Dictionary<string, string>());
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = Guid.NewGuid().ToString("N"),
+            Round = new() { Context = context, Group = "purchase", InstructionId = "old-start" }
+        };
+        var next = new PurchaseInstruction("new-start", "StartRound", context.RoundId, context);
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(MainViewModel).GetMethod("AcceptPurchaseInstructions", flags)!.Invoke(vm,
+            [state, new PurchaseSyncReply(true, Settings, null, [next], [])]);
+        Assert.False(state.IsHandled(next.Id));
+        var stop = new PurchaseInstruction("stop", "StopPurchase", context.RoundId, context, SupersededStartInstructionId: next.Id);
+        var version = 0;
+        vm.ApplyPurchaseStopInstructions(state, [stop], ref version);
+        Assert.False(state.IsHandled(stop.Id));
+        Assert.False(state.Round!.StopRequested);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ManualEndRoundInTheSameReplyOnlyStopsAnEarlierDispatch(bool startFirst)
+    {
+        var (vm, config) = Fixture();
+        var context = new PurchaseContext("round", config.PlayerUid, config.PlayerUid, new Dictionary<string, string>());
+        var start = new PurchaseInstruction("start", "StartRound", context.RoundId, context);
+        var stop = new PurchaseInstruction("stop", "EndRound", context.RoundId, Reason: "manual_stop");
+        var state = new ArtifactsPurchaseLocalState { Identity = Guid.NewGuid().ToString("N") };
+        var version = 0;
+        vm.ApplyPurchaseStopInstructions(state, startFirst ? [start, stop] : [stop, start], ref version);
+        Assert.True(state.IsHandled(stop.Id));
+        Assert.Equal(startFirst, state.IsHandled(start.Id));
+        if (startFirst)
+        {
+            var cancelled = Assert.IsType<ArtifactsPurchaseLocalRound>(state.Round);
+            Assert.Equal(start.Id, cancelled.InstructionId);
+            Assert.True(cancelled.StopRequested);
+            Assert.True(cancelled.NeedsStopObservation);
+        }
+        else Assert.Null(state.Round);
+    }
+
+    [Theory]
+    [InlineData(11, "old-start", true, false)]
+    [InlineData(12, "old-start", true, true)]
+    [InlineData(11, "superseded-start", false, false)]
+    public void DelayedStopCancelsTheExactRoundAndOnlyRevokesItsOnlineGeneration(int stoppedGeneration,
+        string stoppedAttempt, bool stopsRound, bool revoked)
+    {
+        var (vm, config) = Fixture();
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        var state = new ArtifactsPurchaseLocalState
+        {
+            LastGeneration = 12, OnlineGeneration = 12,
+            Round = new() { Context = new("old-round", config.PlayerUid, config.PlayerUid, new Dictionary<string, string>()),
+                Group = "purchase", InstructionId = "old-start" },
+            Waiting = new("wait", "WaitingTask", "")
+        };
+        object[] args = [state, new PurchaseInstruction("stop", "StopPurchase", "old-round", Reason: "manual_stop",
+            OnlineGeneration: stoppedGeneration, SupersededStartInstructionId: stoppedAttempt), 0];
+        typeof(MainViewModel).GetMethod("ApplyPurchaseStopInstruction", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(vm, args);
+        Assert.Equal(stopsRound, state.Round.StopRequested);
+        Assert.Equal(revoked, state.Revoked);
+        Assert.Equal(revoked ? 0 : 12, state.OnlineGeneration);
+        Assert.Equal(revoked, state.Waiting == null);
+        Assert.True(state.IsHandled("stop"));
     }
 
     [Theory]

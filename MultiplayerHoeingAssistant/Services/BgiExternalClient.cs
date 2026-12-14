@@ -638,7 +638,7 @@ public sealed partial class BgiExternalClient : IDisposable
         string? startFromTaskId = null, string? hoeingBatchId = null,
         IReadOnlyList<string>? hoeingParticipantUids = null, bool retainUntilAcknowledged = false,
         long? expectedStopVersion = null, Action? onWriting = null,
-        Mistletoe.Shared.PurchaseContext? artifactsGroupPurchasing = null)
+        Mistletoe.Shared.PurchaseContext? artifactsGroupPurchasing = null, CancellationToken? beforeWriteToken = null)
     {
         var payload = new Dictionary<string, object?>
         {
@@ -667,7 +667,7 @@ public sealed partial class BgiExternalClient : IDisposable
         }
         var original = retainUntilAcknowledged ? RequireRetainedStartEpoch(payload) : null;
         var response = await SendCommandCoreAsync(ExternalOperations.TaskStart, payload, CommandTimeout,
-            cancellationToken, onWriting: onWriting, expectedEpoch: original).ConfigureAwait(false);
+            cancellationToken, beforeWriteToken: beforeWriteToken, onWriting: onWriting, expectedEpoch: original).ConfigureAwait(false);
 
         if (!response.Success || response.Data is null)
         {
@@ -1504,9 +1504,11 @@ public sealed partial class BgiExternalClient : IDisposable
         }
         try
         {
-            // 编排启动在拿到真实写锁前仍可撤销；一旦开始写，不丢弃原受理回执。
+            // 等到真实写锁才拥有本次发送；在此之前撤回或重连都可证实尚未写入。
             if (beforeWriteToken?.IsCancellationRequested == true)
-                throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "编排后继发包前已撤销");
+                throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "任务启动在写入前已撤销");
+            if (beforeWriteToken is not null && (!ReferenceEquals(pipe, _pipe) || !pipe.IsConnected))
+                throw new BgiNotSentException(BgiNotSentException.PipeNotConnected, "写锁等待期间原 BGI 通道已断开，未发送");
             if (onWriting is not null)
             {
                 cancellationToken.ThrowIfCancellationRequested();

@@ -29,31 +29,33 @@ public sealed partial class BgiExternalClient
     }
 
     private readonly SemaphoreSlim _retainedStartPayloadGate = new(1, 1);
-    private readonly Dictionary<string, (string Input, Dictionary<string, object?> Payload)> _retainedStartPayloads = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Key, string? Epoch), (string Input, Dictionary<string, object?> Payload)> _retainedStartPayloads = new();
 
     internal async Task<long?> ReadStateContinuationStopVersionAsync(BgiEpoch expected,
         CancellationToken cancellationToken = default)
+        => (await ReadStateContinuationStopFenceAsync(expected, cancellationToken).ConfigureAwait(false))?.Version;
+
+    internal async Task<ManualStopFence?> ReadStateContinuationStopFenceAsync(BgiEpoch expected, CancellationToken ct)
     {
         var expectedEpoch = WorkflowStopAuthority.Epoch(expected);
         if (!HasCapability(WorkflowStopAuthority.Capability)
             || WorkflowStopAuthority.Epoch(ServerEpoch) != expectedEpoch) return null;
-        // task.status does not contain a stop version. Share the existing manual-stop
-        // endpoint and parser so preparation uses the same fence as workflow admission.
-        var response = await SendCommandAsync(WorkflowStopAuthority.Operation, null, CommandTimeout, cancellationToken).ConfigureAwait(false);
-        return WorkflowStopAuthority.Parse(response, expectedEpoch, WorkflowStopAuthority.Epoch(ServerEpoch))?.Version;
+        var response = await SendCommandAsync(WorkflowStopAuthority.Operation, null, CommandTimeout, ct).ConfigureAwait(false);
+        return WorkflowStopAuthority.Parse(response, expectedEpoch, WorkflowStopAuthority.Epoch(ServerEpoch));
     }
 
     private async Task<Dictionary<string, object?>> FreezeRetainedStartPayloadAsync(
         Dictionary<string, object?> payload, string? key, CancellationToken cancellationToken,
-        bool useSharedTakeoverTicket = true)
+        bool useSharedTakeoverTicket = true, string? cacheEpoch = null)
     {
         if (string.IsNullOrWhiteSpace(key) || !HasCapability(StateContinuationCapability))
             throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "原请求编号或状态续办能力缺失，未发送");
         var input = JsonSerializer.Serialize(payload);
+        var cacheKey = (key, cacheEpoch);
         await _retainedStartPayloadGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_retainedStartPayloads.TryGetValue(key, out var frozen))
+            if (_retainedStartPayloads.TryGetValue(cacheKey, out var frozen))
             {
                 if (frozen.Input != input)
                     throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "同一请求编号的任务内容已经冻结，未发送变更内容");
@@ -79,7 +81,7 @@ public sealed partial class BgiExternalClient
             };
             if (copy.GetValueOrDefault("bgiEpoch") is null)
                 copy["bgiEpoch"] = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc };
-            _retainedStartPayloads.Add(key, (input, copy));
+            _retainedStartPayloads.Add(cacheKey, (input, copy));
             return new Dictionary<string, object?>(copy);
         }
         finally { _retainedStartPayloadGate.Release(); }
@@ -89,16 +91,22 @@ public sealed partial class BgiExternalClient
     // 不经远控 AsyncLocal，也不继承其他联机批次票据。verify 在停止查询及载荷冻结之后、
     // 真实发包之前最后复核房间/批次意图；写锁等待仍可撤销，发包后保留原回执观察。
     internal async Task<BgiTaskSubmitResult> SubmitRoomOrchestrationTaskAsync(RoomOrchestrationLaunch launch,
-        CommandExecutor.CompletionStart start, Func<CancellationToken, Task> verify, CancellationToken ct)
+        CommandExecutor.CompletionStart start, Func<CancellationToken, Task> verify, CancellationToken ct,
+        Func<bool>? canWaitForChannel = null)
     {
         while (true)
         {
             try { return await SendRoomOrchestrationTaskAsync(launch, start, verify, ct).ConfigureAwait(false); }
-            catch (BgiNotSentException ex) when (launch.BeforeWriting != null && !ct.IsCancellationRequested
-                && ex.EvidenceCode is BgiNotSentException.ChannelNotReady or BgiNotSentException.PipeNotConnected)
+            catch (BgiNotSentException ex) when (launch.BeforeWriting != null
+                && (ex.EvidenceCode is BgiNotSentException.ChannelNotReady or BgiNotSentException.PipeNotConnected)
+                && canWaitForChannel?.Invoke() != false)
             {
-                // 仅在可证实未写入时，使用同一个申请和冻结载荷等待短暂重连。
-                await Task.Delay(150, ct).ConfigureAwait(false);
+                // This delay follows proof that this attempt never reached the pipe.
+                try { await Task.Delay(150, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "等待通道期间已撤销，编排后继未发送");
+                }
             }
         }
     }
@@ -124,21 +132,48 @@ public sealed partial class BgiExternalClient
         };
         try
         {
-            payload = await FreezeRetainedStartPayloadAsync(payload, key, ct, useSharedTakeoverTicket: false).ConfigureAwait(false);
+            // The wire key is stable. A newly authorized, previously unwritten attempt can target a replacement epoch.
+            var cacheEpoch = launch.IsPurchase && launch.BeforeWriting is not null ? WorkflowStopAuthority.Epoch(launch.Epoch) : null;
+            payload = await FreezeRetainedStartPayloadAsync(payload, key, ct, useSharedTakeoverTicket: false,
+                cacheEpoch: cacheEpoch).ConfigureAwait(false);
             await verify(ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             RequireRetainedStartEpoch(payload);
         }
         catch (BgiStateContinuationStoppedException) { throw; }
         catch (BgiNotSentException) { throw; }
+        catch (Exception ex) when (launch.BeforeWriting is not null && !ct.IsCancellationRequested
+            && ex is (System.IO.IOException or TimeoutException or ObjectDisposedException))
+        {
+            throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "发包前核对暂不可用：" + ex.Message);
+        }
         catch (Exception ex)
         {
             // 本段只有查询/冻结/复核，尚未进入 task.start 发送面。
             throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "编排后继未发送：" + ex.Message);
         }
 
-        var response = await SendCommandCoreAsync(ExternalOperations.TaskStart, payload, CommandTimeout,
-            CancellationToken.None, beforeWriteToken: ct, onWriting: launch.BeforeWriting, expectedEpoch: launch.Epoch).ConfigureAwait(false);
+        var pipe = _pipe;
+        void MarkWriting()
+        {
+            if (!ReferenceEquals(pipe, _pipe) || pipe is not { IsConnected: true }
+                || !ViewModels.CoordinatedBatchLoop.SameEpoch(ServerEpoch, launch.Epoch))
+                throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "写锁等待期间原 BGI 通道已变化，未发送");
+            launch.BeforeWriting!();
+        }
+
+        BgiExternalResponse response;
+        try
+        {
+            response = await SendCommandCoreAsync(ExternalOperations.TaskStart, payload, CommandTimeout,
+                CancellationToken.None, beforeWriteToken: ct, onWriting: launch.BeforeWriting is null ? null : MarkWriting,
+                expectedEpoch: launch.Epoch).ConfigureAwait(false);
+        }
+        catch (BgiNotSentException ex) when (launch.BeforeWriting is not null && !ct.IsCancellationRequested
+            && ex.EvidenceCode == BgiNotSentException.LocalRequestRejected && ServerEpoch is null)
+        {
+            throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, ex.Message);
+        }
         if (!response.Success || response.Data is null)
         {
             return new BgiTaskSubmitResult
@@ -189,6 +224,17 @@ public sealed partial class BgiExternalClient
             new { idempotencyKey = key }, CommandTimeout, cancellationToken).ConfigureAwait(false);
         return response is { Success: true, Data: not null }
             ? ParseStateContinuationQueueStatus(response.Data) : null;
+    }
+
+    internal async Task<bool> WithdrawUnacceptedPurchaseAsync(string key, BgiEpoch epoch, CancellationToken ct)
+    {
+        var reply = await SendCommandCoreAsync(ExternalOperations.TaskCancel, new { withdrawUnacceptedPurchase = key,
+            bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc } },
+            CommandTimeout, ct, expectedEpoch: epoch).ConfigureAwait(false);
+        if (reply is not { Success: true, Data: { } data } || !ViewModels.CoordinatedBatchLoop.SameEpoch(epoch, ServerEpoch)) return false;
+        using var body = JsonDocument.Parse(data);
+        return body.RootElement.TryGetProperty("status", out var status) && status.GetString() == "purchase_withdrawn"
+            && body.RootElement.TryGetProperty("purchaseKey", out var echoed) && echoed.GetString() == key;
     }
 
     internal Task<BgiExternalResponse> CancelOwnedTaskAsync(string taskHandle, BgiEpoch epoch, CancellationToken ct)

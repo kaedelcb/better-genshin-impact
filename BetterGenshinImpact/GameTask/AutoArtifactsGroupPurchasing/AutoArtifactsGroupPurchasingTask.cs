@@ -16,6 +16,7 @@ public sealed class AutoArtifactsGroupPurchasingTask(PathingPartyConfig? partyCo
     Dictionary<string, object?>? settings = null) : ISoloTask
 {
     public const string TaskName = "狗粮团购";
+    internal static string AssetsDirectory => Path.Combine(Global.UserRoot, "JsScript", "ArtifactsGroupPurchasing", "assets");
     private readonly ArtifactsGroupPurchasingSettings _settings = ArtifactsGroupPurchasingSettings.Read(settings);
     public string Name => TaskName;
     public static List<SoloTaskSettingItem> GetSettingDefinitions() => ArtifactsGroupPurchasingSettings.Definitions();
@@ -30,7 +31,7 @@ public sealed class AutoArtifactsGroupPurchasingTask(PathingPartyConfig? partyCo
             || !context.MemberNames.ContainsKey(context.LocalUid) || !context.MemberNames.ContainsKey(context.HostUid))
             throw new InvalidOperationException("狗粮团购未收到本轮四个实际账号的角色上下文");
 
-        var resources = new ArtifactsGroupPurchasingRoutes(Path.Combine(Global.UserRoot, "JsScript", "ArtifactsGroupPurchasing", "assets"));
+        var resources = new ArtifactsGroupPurchasingRoutes(AssetsDirectory);
         ArtifactsGroupPurchasingReport result;
         try
         {
