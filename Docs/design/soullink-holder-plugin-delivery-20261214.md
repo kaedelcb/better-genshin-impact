@@ -17,6 +17,12 @@
 - [助手旧启动器与新接令核心定向用例](../../Build/validation-runs/05adf68b79bd499b8e45994fa416c62b/records/test-receiver-stdout.log#L273-L276) **25 个通过**，含长连接期间可暂停、未知结果不重放、错房/错 UID 拒绝和配对兼容。整个隔离运行[退出码为 0](../../Build/validation-runs/05adf68b79bd499b8e45994fa416c62b/records/holder-build-summary.json)。
 - 临时 Windows 用户已删除，原助手仍在原会话。隔离源码、构建文件和临时签名密钥已回收。没有运行正式房间入房或游戏任务，也未做官方模块目录安装、热更新实测或实际用户鼠标键盘验收。本文的 `Build/` 证据链接指本机保留的记录，不随源码提交。
 
+## 官方安装准备
+
+已从此前交付的对应源码重建基于 SoulLink 7.3.2 的 Fork 候选宿主和 `nexus-bgi-holder` 1.0.0。此记录只涉及小号接令插件，不是助手工作区的安装或签名要求。[待官方签名审核包](../../Build/validation-runs/711d39b90a67476f9458bcce634314f0/records/茶包小号启动器-1.0.0-待官方签名.zip)包含单一 `plugin.dll`、提交说明、版本及对应源码 SHA-256；[程序集身份检查](../../Build/validation-runs/711d39b90a67476f9458bcce634314f0/records/validate-module-identity-stdout.log)和包完整性核对均通过。保留已交付、与审核包清单对应的 `对应源码-workspace.zip`。
+
+该审核包不能直接安装。SoulLink 的本机会话接口仅附给带作者身份的官方模块；社区离线导入不能代替。授权维护者需完成作者签名，再由官方仓库签署发布条目、展示和作者绑定并上架，之后才能从模块仓库验证安装与启停。未访问私钥、生产登录或模块后台，未改信任规则。
+
 ## 如何提 PR
 
 1. 这次是两仓配套改动。先核对并提交茶包侧共用接令核心与测试，记下该版本，再在 SoulLink PR 写明 `NexusBgiSourceRoot` 使用的提交。SoulLink 侧分支为 [本地 Fork](../../Build/soullink-holder-fork/README.md) 的 `nexus-bgi-holder-plugin`。

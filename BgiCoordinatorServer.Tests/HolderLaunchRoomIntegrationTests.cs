@@ -298,9 +298,37 @@ public sealed class HolderLaunchRoomIntegrationTests
             Assert.True((await h.Ops.ReportOnlineEventAsync(owner, 1, true, room)).Success);
             var job = Assert.IsType<HostLaunchJob>(Poll());
             Assert.Equal(ids[2], job.Uid);
+            Assert.Equal(room, job.RoomCode);
             Assert.Null(Poll(new(job.RequestId, true)));
+            async Task<HolderLaunchRow> ReadTarget() =>
+                (await HolderOp(h, owner, new(room, Managed: true))).Rows!.Single(r => r.Uid == ids[2]);
+            var target = await ReadTarget();
+            Assert.Equal("started", target.Status);
+            Assert.False(target.Ready);
+            var originalRequestId = target.RequestId;
+            Assert.False(string.IsNullOrEmpty(originalRequestId));
+
+            // 同 UID 在另外一个房间作为执行端上线，也不能结算这个房间的启动请求。
+            string[] elsewhereIds = ["22001", "22002", ids[2]];
+            var elsewhere = auth.Create(password, elsewhereIds[0], elsewhereIds, roomType: ControlRoomType.Hoeing).RoomCode;
+            Assert.NotEqual(room, elsewhere);
+            var otherClient = await Client(h);
+            await Join(h, otherClient, elsewhere, ids[2], password, elsewhereIds, false);
+            Assert.True((await h.Ops.ReportOnlineEventAsync(otherClient, 1, true, elsewhere)).Success);
+            target = await ReadTarget();
+            Assert.Equal("started", target.Status);
+            Assert.False(target.Ready);
+            Assert.Equal(originalRequestId, target.RequestId);
+            // 还在别房等待开批时，先撤回那边的上线意图，再建立目标房连接。
+            Assert.False((await h.Ops.LeaveControlRoomAsync(otherClient, elsewhere)).Success);
+            Assert.True((await h.Ops.LeaveControlRoomAsync(otherClient, elsewhere, withdrawOnlineIntent: true)).Success);
+
             var client = await Client(h);
             await Join(h, client, room, ids[2], password, ids, false);
+            target = await ReadTarget();
+            Assert.Equal("online", target.Status);
+            Assert.False(target.Ready);
+            Assert.Equal(originalRequestId, target.RequestId);
             var instruction = (await HolderOp(h, client, new(room, "sync", Managed: true))).Instruction!;
             Assert.True(instruction.AutoReady);
             Assert.Null((await HolderOp(h, owner, new(room, "sync", Managed: true))).Instruction);
