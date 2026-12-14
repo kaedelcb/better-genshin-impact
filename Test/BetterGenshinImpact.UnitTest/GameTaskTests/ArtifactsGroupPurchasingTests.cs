@@ -84,7 +84,10 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         var routes = CreateRoutes();
         var timeline = new List<string>();
         var channel = new Channel(new(true, Positioned()), timeline);
-        var game = new Game(routes, timeline, observedSeat: 1);
+        var game = new Game(routes, timeline, observedSeat: 1)
+        {
+            HostPlayerCounts = new([4, 4, null, 3, 3, 3, 2, 2, 2, 1])
+        };
         var runner = Runner(Context(), routes, channel, game, new("枫丹高塔", true, true));
         var result = await runner.RunAsync(CancellationToken.None);
         Assert.Equal(Phase.Completed, result.Phase);
@@ -92,11 +95,12 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.DoesNotContain(timeline, entry => entry.StartsWith("team:", StringComparison.Ordinal));
         Assert.Single(timeline, entry => entry == "avatar:枫原万叶");
         AssertBefore(timeline, "avatar:枫原万叶", "route:枫丹高塔/前执行/001.json:True:False");
-        foreach (var (uid, area) in new[] { ("x", "度假村"), ("y", "智障厅"), ("z", "踏鞴砂") })
+        foreach (var (uid, area, playersAfterRelease) in new[] { ("x", "度假村", 3), ("y", "智障厅", 2), ("z", "踏鞴砂", 1) })
         {
             AssertBefore(timeline, $"route:{area}/前执行/001.json:True:False", $"route:{area}/前执行/9999{area}T人点.json:False:True");
             AssertBefore(timeline, $"route:{area}/前执行/9999{area}T人点.json:False:True", $"release:{uid}");
-            AssertBefore(timeline, $"release:{uid}", $"route:{area}/后执行/001.json:True:False");
+            AssertBefore(timeline, $"release:{uid}", $"players:{playersAfterRelease}");
+            AssertBefore(timeline, $"players:{playersAfterRelease}", $"route:{area}/后执行/001.json:True:False");
         }
         AssertBefore(timeline, "release:z", "IndependentCleanup");
         AssertBefore(timeline, "IndependentCleanup", "route:踏鞴砂/后执行/001.json:True:False");
@@ -104,6 +108,7 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         AssertBefore(timeline, "route:额外/前执行/001.json:True:False", "route:额外/至冬/001.json:True:False");
         AssertBefore(timeline, "rewards:1", "route:枫丹高塔/前执行/001.json:True:False");
         AssertBefore(timeline, "route:额外/至冬/001.json:True:False", "rewards:2");
+        Assert.Empty(game.HostPlayerCounts);
         Assert.All(channel.Snapshot.Members, member => Assert.False(member.Released)); // 助手另核执行槽，不是主号后执行屏障
         Assert.DoesNotContain(timeline, entry => entry.Contains("route:茶叶/", StringComparison.Ordinal)
             || entry.Contains("route:清籁丸/", StringComparison.Ordinal) || entry.Contains("route:风息花/", StringComparison.Ordinal));
@@ -446,6 +451,7 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         public int AcceptCalls { get; private set; }
         public Queue<bool?> Positions { get; init; } = new();
         public Queue<bool> JoinResults { get; init; } = new();
+        public Queue<int?> HostPlayerCounts { get; init; } = new();
         public Func<string, bool, bool, ArtifactsGroupPurchasingRouteResult>? Execute { get; init; }
         public Action<IReadOnlyList<string>>? OnAccept { get; init; }
         public Action? OnObserveSeat { get; init; }
@@ -453,6 +459,13 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         {
             OnObserveSeat?.Invoke();
             return Task.FromResult<int?>(_seat);
+        }
+        public Task<int?> ObserveHostPlayerCountAsync(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            int? count = HostPlayerCounts.TryDequeue(out var next) ? next : 1;
+            timeline.Add($"players:{count}");
+            return Task.FromResult(count);
         }
         public void SetSeat(int seat) => _seat = seat;
         public Task<bool> PrepareTeamAsync(string? partyName, CancellationToken ct)

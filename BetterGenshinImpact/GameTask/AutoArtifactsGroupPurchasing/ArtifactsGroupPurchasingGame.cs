@@ -34,6 +34,7 @@ internal sealed record ArtifactsGroupPurchasingRouteResult(bool Completed, bool 
 internal interface IArtifactsGroupPurchasingGame
 {
     Task<int?> ObserveSeatAsync(CancellationToken ct);
+    Task<int?> ObserveHostPlayerCountAsync(CancellationToken ct);
     Task<bool> PrepareTeamAsync(string? partyName, CancellationToken ct);
     void SwitchToAvatarIfPresent(string avatarName, CancellationToken ct);
     Task AcceptMembersAsync(IReadOnlyList<string> waitingUids, CancellationToken ct);
@@ -131,6 +132,32 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
         await Delay(500, ct);
         // 两张稳定主界面上的同一图标，避免把加载中间帧误报为真实退队。
         return ReadSeat() == seat ? seat : null;
+    }
+
+    public async Task<int?> ObserveHostPlayerCountAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var count = ReadHostPlayerCount();
+            if (count is null) return null;
+            await Delay(500, ct);
+            return ReadHostPlayerCount() == count ? count : null;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            Logger.LogDebug(ex, "[狗粮团购] 未能确认主号画面中的联机人数");
+            return null;
+        }
+    }
+
+    private static int? ReadHostPlayerCount()
+    {
+        using var frame = CaptureToRectArea();
+        if (!Bv.IsInMainUi(frame)) return null;
+        var status = PartyAvatarSideIndexHelper.DetectedMultiGameStatus(frame,
+            logger: Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, applyAuthoritativeCrossValidation: false);
+        return !status.IsInMultiGame || status.IsHost ? status.PlayerCount : null;
     }
 
     private int? ReadSeat()

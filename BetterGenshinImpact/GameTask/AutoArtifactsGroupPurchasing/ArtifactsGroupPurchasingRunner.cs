@@ -122,6 +122,8 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 await RequestReleaseAsync(member.Uid, seat, "占位失败", ct);
                 continue;
             }
+            // 接续已有释放指令时，从本轮固定的 2P → 3P → 4P 交接顺序估计退队后人数上限。
+            var maxPlayersAfterRelease = 5 - seat;
             if (availability != ArtifactsGroupPurchasingAvailability.Released && !_releaseRequests.Contains(member.Uid))
             {
                 var preFiles = routes.Files(region, "前执行");
@@ -146,11 +148,15 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                     await RequestReleaseAsync(member.Uid, seat, "交接未完成", ct);
                     continue;
                 }
-                // 前执行（包括原 9999 T人点）及当前真实占位均已核对。小号收到命令即可退队，主号不等其作业终态。
+                // 以释放前实测人数为准，前序小号已提前离开时也要等这次 HUD 变化。
+                if (await game.ObserveHostPlayerCountAsync(ct) is { } playersBeforeRelease)
+                    maxPlayersAfterRelease = Math.Max(1, playersBeforeRelease - 1);
                 await RequestReleaseAsync(member.Uid, seat, null, ct);
             }
             if (seat == 4)
                 await ReportAsync(ArtifactsGroupPurchasingPhase.IndependentCleanup, ct);
+            if (!member.Released)
+                await WaitForTeamAfterReleaseAsync(maxPlayersAfterRelease, ct);
             await RunHostFolderAsync(region, "后执行", null, ct);
         }
 
@@ -519,6 +525,18 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             if (member?.Released == true) continue;
             await RequestReleaseAsync(uid, member?.Seat ?? 0, reason, ct);
         }
+    }
+
+    private async Task WaitForTeamAfterReleaseAsync(int maxPlayers, CancellationToken ct)
+    {
+        // 不等小号的作业结算。主号看到 HUD 稳定变化后，路线入口会从新画面重新识别角色。
+        for (var attempt = 0; attempt < 15; attempt++)
+        {
+            await PauseAsync(ct);
+            if (await game.ObserveHostPlayerCountAsync(ct) is { } players && players <= maxPlayers)
+                return;
+        }
+        logger.LogWarning("[狗粮团购] 等待退队后的队伍变化超时，按当前画面重新识别角色并继续");
     }
 
     private async Task<int> WaitForOwnWorldAsync(CancellationToken ct)
