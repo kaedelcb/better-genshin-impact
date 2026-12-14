@@ -858,6 +858,7 @@ public sealed partial class LogBrowserViewModel : ViewModelBase
         _hooked = client;
         _backups = null;
         OnPropertyChanged(nameof(CanBackUp));
+        OnPropertyChanged(nameof(CanNotifyBackup));
         if (LogPanelOpen) _ = RefreshBackupsAsync();
         if (client != null)
         {

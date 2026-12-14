@@ -73,6 +73,7 @@ public sealed partial class LogBrowserViewModel
     internal bool LogPanelOpen { get; set; }
     private BackupList? CurrentBackups => _backupSource == LogClient && LogRoomReady ? _backups : null;
     public bool CanBackUp => CurrentBackups?.CanUpload == true && !IsAssistedLogRoom && !_mainVm.IsObserverMode;
+    public bool CanNotifyBackup => CurrentBackups?.CanNotifyMembers == true && !IsAssistedLogRoom;
     public string FetchLabel => SelectedRemoteMember?.Offline == true ? "下载备份" : "获取列表";
 
     internal async Task RefreshBackupsAsync()
@@ -95,6 +96,7 @@ public sealed partial class LogBrowserViewModel
         _launchers = hosts;
         _launcherListError = error;
         OnPropertyChanged(nameof(CanBackUp));
+        OnPropertyChanged(nameof(CanNotifyBackup));
         RefreshRemoteMembers();
     }
 
@@ -112,25 +114,29 @@ public sealed partial class LogBrowserViewModel
 
     internal async Task BackUpAsync(bool notify)
     {
-        if (_sendingBackup || !CanBackUp || LogClient is not { } client) return;
+        if (_sendingBackup || !(notify ? CanNotifyBackup : CanBackUp) || LogClient is not { } client) return;
+        const string notifying = "正在通知本房间在线成员…";
         _sendingBackup = true;
-        RemoteStatus = notify ? "正在通知本房间在线成员…" : "正在备份本机当天的本房间日志…";
+        RemoteStatus = notify ? notifying : "正在备份本机当天的本房间日志…";
         try
         {
             var list = await client.ListBackupsAsync(CancellationToken.None);
-            if (!list.CanUpload || client != LogClient || !CanBackUp) throw new IOException("本房间暂不可备份");
-            var result = notify
-                ? $"已向 {await client.NotifyBackupAsync(list.Day, CancellationToken.None)} 个执行端和启动器发起备份（含本机），上传结果待确认。"
-                : await client.UploadBackupAsync(list.Day);
-            if (client == LogClient && !_disposed)
+            if (!IsCurrentLogSource(client) || !(notify ? CanNotifyBackup && list.CanNotifyMembers : CanBackUp && list.CanUpload))
+                throw new IOException("本房间暂不可备份");
+            if (!notify)
             {
-                if (notify)
-                {
-                    RoomLogDownloadStatus = result;
-                    if (RemoteStatus == "正在通知本房间在线成员…") RemoteStatus = "等待本机备份结果";
-                }
-                else RemoteStatus = result;
+                var result = await client.UploadBackupAsync(list.Day);
+                if (IsCurrentLogSource(client)) RemoteStatus = result;
+                return;
             }
+
+            var count = await client.NotifyBackupAsync(list.Day, CancellationToken.None);
+            if (!IsCurrentLogSource(client)) return;
+            RoomLogDownloadStatus = count > 0
+                ? $"已向 {count} 个在线执行端和启动器发出备份通知，上传结果待确认。"
+                : "没有可通知的在线执行端或启动器。";
+            if (RemoteStatus == notifying)
+                RemoteStatus = !_mainVm.IsObserverMode && count > 0 ? "等待本机备份结果" : "";
         }
         catch (Exception ex)
         {

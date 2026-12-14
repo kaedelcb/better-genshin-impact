@@ -62,16 +62,17 @@ public sealed partial class RoomOperations
         bool Member(string? id) => ControlRoomAuth.IsMemberUid(id) && scope.Members.Any(m => m.Uid == id)
             && !_controlRoomAuth.IsBlocked(id!);
         string Slot(string id) => Path.Combine(scope.Root, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))));
+        var requester = uid ?? _roomManager.GetRemoteUidByConnectionId(group, ctx.ConnectionId);
         if (action == "list")
         {
             var members = scope.Members.Select(m => new { uid = m.Uid, name = m.Name,
                 version = Member(m.Uid) ? BackupVersion(Slot(m.Uid), today) : "" }).ToArray();
-            return new { day = today, members, canUpload = Member(uid) };
+            return new { day = today, members, canUpload = Member(uid), canNotify = Member(requester) };
         }
         if (day != today) return new { error = "只支持当天日志，请刷新后重试（北京时间）" };
         if (action == "notify")
         {
-            if (!Member(uid)) return new { error = "仅本房间执行端成员可通知备份" };
+            if (!Member(requester)) return new { error = "仅本房间登记的成员可通知备份" };
             lock (_lastBackupNotice)
             {
                 var now = DateTime.UtcNow;
@@ -81,7 +82,7 @@ public sealed partial class RoomOperations
             }
             var targets = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online && Member(p.PlayerUid))
                 .Select(p => p.ConnectionId).Where(id => !string.IsNullOrEmpty(id)).Distinct().ToArray();
-            var payload = new { roomCode, day, requester = uid };
+            var payload = new { roomCode, day, requester };
             if (targets.Length > 0) await _broadcaster.SendToConnectionsAsync(targets, "MemberLogBackupRequested", payload, payload);
             var launchers = _controlRoomAuth.GetHostLaunchScope(roomCode) is { } registered
                 ? _hostLaunch?.NotifyLogBackup(registered, today) ?? 0 : 0;

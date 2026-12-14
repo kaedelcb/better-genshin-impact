@@ -5,7 +5,11 @@ using MultiplayerHoeingAssistant.Services.Gateway;
 namespace MultiplayerHoeingAssistant.Services;
 
 internal sealed record BackupMember(string Uid, string Name, string Version);
-internal sealed record BackupList(string Day, BackupMember[] Members, bool CanUpload);
+internal sealed record BackupList(string Day, BackupMember[] Members, bool CanUpload, bool? CanNotify = null)
+{
+    // 旧版服务端允许能上传的执行端发起通知。
+    public bool CanNotifyMembers => CanNotify ?? CanUpload;
+}
 
 public partial class SignalRClient
 {

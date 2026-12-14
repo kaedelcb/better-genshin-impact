@@ -47,6 +47,34 @@ public sealed partial class RemoteLogRoomTests
             Invoke(popup.BackupTodayButton);
             await Until(() => browser.RemoteStatus.StartsWith("本房间已备份"));
             popup.Close();
+            if (room == a)
+            {
+                await using var monitor = new SignalRClient();
+                await monitor.ConnectAsync(url, room, password, "self", "监控端", ["self", other], isRemote: true);
+                var permissions = await monitor.ListBackupsAsync(default);
+                Assert.True(permissions.CanNotifyMembers);
+                Assert.False(permissions.CanUpload);
+
+                using var sharing = new MemberLogShareService(new DodocoSettingsService(), () => client, () => logs, true);
+                var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                sharing.BackupStatus += result => done.TrySetResult(result);
+                sharing.EnsureHooked();
+                var monitorVm = LogEndpointVm(monitor, url, "self", "监控端", root, observerMode: true);
+                monitorVm.RoomCode = room;
+                var monitorBrowser = new LogBrowserViewModel(new LogFileBrowser(() => logs), monitorVm);
+                var monitorPopup = new RemoteMemberLogsWindow(monitorBrowser) { ShowActivated = false, Left = -20000, Top = -20000 };
+                try
+                {
+                    monitorPopup.Show();
+                    await Until(() => monitorPopup.NotifyBackupButton.IsVisible);
+                    Assert.False(monitorPopup.BackupTodayButton.IsVisible);
+                    Invoke(monitorPopup.NotifyBackupButton);
+                    await Until(() => monitorBrowser.RoomLogDownloadStatus.Contains("已向 1 个"));
+                    Assert.NotEqual("等待本机备份结果", monitorBrowser.RemoteStatus);
+                    Assert.Contains("已备份", await done.Task.WaitAsync(TimeSpan.FromSeconds(15)));
+                }
+                finally { monitorPopup.Close(); monitorBrowser.Dispose(); }
+            }
             config.RoomProfiles.Add(new AssistantRoomProfile { ServerUrl = url, RoomCode = room, Password = password, Name = room });
         }
         Assert.True(await browser.ConnectAssistedLogRoomAsync(a, password), browser.RemoteStatus);
@@ -54,6 +82,7 @@ public sealed partial class RemoteLogRoomTests
         viewer.Show();
         await Until(() => browser.RemoteMembers.Any(m => m.Uid == "self" && m.Offline));
         Assert.False(viewer.BackupTodayButton.IsVisible);
+        Assert.False(viewer.NotifyBackupButton.IsVisible);
         browser.SelectedRemoteMember = browser.RemoteMembers.Single(m => m.Uid == "self");
         Assert.Equal("下载备份", browser.FetchLabel);
         browser.FetchRemoteFilesCommand.Execute(null);
@@ -131,7 +160,9 @@ public sealed partial class RemoteLogRoomTests
         await using var viewer = await RemoteLogRoomSession.ConnectAsync(url, a, secret, false, default);
         var list = await viewer.Client.ListBackupsAsync(default);
         Assert.False(list.CanUpload);
-        await Assert.ThrowsAsync<IOException>(() => viewer.Client.NotifyBackupAsync(list.Day, default));
+        Assert.False(list.CanNotifyMembers);
+        var denied = await Assert.ThrowsAsync<IOException>(() => viewer.Client.NotifyBackupAsync(list.Day, default));
+        Assert.Contains("仅本房间登记的成员", denied.Message);
         var saved = list.Members.Single(m => m.Uid == "alice");
         Assert.NotEmpty(saved.Version);
         var result = await new RoomLogDownloadService(viewer.Client).DownloadAsync(a,
