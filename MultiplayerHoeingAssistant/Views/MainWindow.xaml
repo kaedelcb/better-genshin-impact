@@ -959,6 +959,28 @@
                                     </Style>
                                 </Button.Style>
                             </Button>
+                            <StackPanel x:Name="SoulLinkShortcut" Orientation="Horizontal" Visibility="Collapsed">
+                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0" VerticalAlignment="Center" />
+                                <Button Content="SoulLink" FontSize="12" VerticalAlignment="Center"
+                                        Click="OpenSoulLinkShortcut_Click" ToolTip="直接打开本机 SoulLink 工作区"
+                                        AutomationProperties.Name="打开本机 SoulLink 工作区"
+                                        IsEnabled="{Binding CanEditConfiguration}">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource TextAction}">
+                                            <Setter Property="Foreground" Value="{StaticResource GoldText}" />
+                                            <Style.Triggers>
+                                                <MultiDataTrigger>
+                                                    <MultiDataTrigger.Conditions>
+                                                        <Condition Binding="{Binding CurrentPage}" Value="{x:Static vm:AppPage.Mistletoe}" />
+                                                        <Condition Binding="{Binding ActiveMistletoe.SelectedTabIndex, RelativeSource={RelativeSource AncestorType=Window}}" Value="3" />
+                                                    </MultiDataTrigger.Conditions>
+                                                    <Setter Property="Foreground" Value="{StaticResource White}" />
+                                                </MultiDataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                            </StackPanel>
                         </StackPanel>
                         <!-- Row 1 Col 2：房间号 + 刷新按钮（在查看+齿轮+退出正下方） -->
                         <Grid x:Name="RoomCodeActions" Grid.Row="1" Grid.Column="2"
@@ -2005,7 +2027,7 @@
 
                         <!-- 槲寄生页面（CurrentPage==Mistletoe 时显示；DataContext 用 MainWindow 持有的 MistletoeViewModel，
                              CurrentPage 同样必须显式从 Window 的 DataContext 取，原因同上方 DodocoPage 注释） -->
-                        <views:MistletoePage DataContext="{Binding ActiveMistletoe, RelativeSource={RelativeSource AncestorType=Window}}" IsEnabled="{Binding DataContext.CanEditConfiguration, RelativeSource={RelativeSource AncestorType=Window}}">
+                        <views:MistletoePage x:Name="MistletoePageView" DataContext="{Binding ActiveMistletoe, RelativeSource={RelativeSource AncestorType=Window}}" IsEnabled="{Binding DataContext.CanEditConfiguration, RelativeSource={RelativeSource AncestorType=Window}}">
                             <views:MistletoePage.Style>
                                 <Style TargetType="views:MistletoePage">
                                     <Setter Property="Visibility" Value="Collapsed"/>

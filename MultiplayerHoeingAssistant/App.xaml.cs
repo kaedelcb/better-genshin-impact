@@ -32,6 +32,7 @@ public partial class App : Application
     private Timer? _memoryLogTimer;
     private EventWaitHandle? _continuousCliEvent;
     private CancellationTokenSource? _continuousCliCts;
+    private CancellationTokenSource? _soulLinkStartupCts;
     private readonly TaskCompletionSource<bool> _initializationReady =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _startContinuousPlanFromArguments;
@@ -151,6 +152,12 @@ public partial class App : Application
             ShowMainWindowSafely();
         }
 
+        if (LaunchIntent.AllowsAutomaticStartup && _appConfig.DisclaimerAccepted)
+        {
+            _soulLinkStartupCts = new CancellationTokenSource();
+            _ = StartEnabledSoulLinkAsync(_soulLinkStartupCts.Token);
+        }
+
         if (autoStartupResult is { Success: false })
         {
             RuntimeLog.WriteLine("[登录自启动] " + autoStartupResult.Message);
@@ -196,6 +203,15 @@ public partial class App : Application
             RuntimeLog.WriteException("启动初始化", ex, false, "初始化失败，助手退出；未恢复");
             Shutdown(1);
         }
+    }
+
+    private static async Task StartEnabledSoulLinkAsync(CancellationToken ct)
+    {
+        try { await Task.Run(() => SoulLinkWorkspaceClient.StartEnabledWorkspace(ct), ct); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.ComponentModel.Win32Exception or ArgumentException or System.Security.SecurityException)
+        { RuntimeLog.WriteLine("[SoulLink 随助手启动] " + ex.Message); }
     }
 
     private void StartContinuousCliListener()
@@ -396,6 +412,9 @@ public partial class App : Application
             return;
         }
         CancelWindowShow();
+        _soulLinkStartupCts?.Cancel();
+        _soulLinkStartupCts?.Dispose();
+        _soulLinkStartupCts = null;
         // A deliberate application exit must not be mistaken for a crash by the surviving BGI.
         try { _mainViewModel?.PreserveCoordinatedIntentOnAssistantExit(); }
         catch (Exception ex) { RuntimeLog.WriteLine("[联机恢复] 退出意图记录失败：" + ex.Message); }

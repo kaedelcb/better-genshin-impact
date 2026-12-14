@@ -12,6 +12,7 @@ internal sealed record SoulLinkWorkspacePreference(bool Enabled = false, string 
 internal static class SoulLinkWorkspacePreferences
 {
     private static string PathName => Path.Combine(AssistantDataDirectory.Root, "soullink-workspace.json");
+    internal static event Action? Changed;
 
     internal static SoulLinkWorkspacePreference Read()
     {
@@ -37,18 +38,33 @@ internal static class SoulLinkWorkspacePreferences
             File.Move(temporary, path, overwrite: true);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        Changed?.Invoke();
     }
 }
 
 internal sealed class SoulLinkWorkspaceClient : IDisposable
 {
-    private readonly NamedPipeClientStream _pipe;
+    private static readonly object LaunchGate = new();
+    private static string? _startingExecutable;
+    private static DateTimeOffset _startupDeadline;
+    private readonly NamedPipeClientStream? _pipe;
+    private readonly SoulLinkLegacyWorkspace? _legacy;
     private readonly SemaphoreSlim _exchange = new(1, 1);
     internal bool CanExit { get; private set; }
+    internal bool UsesNativeTray => _legacy != null;
 
     private SoulLinkWorkspaceClient(NamedPipeClientStream pipe) => _pipe = pipe;
+    private SoulLinkWorkspaceClient(SoulLinkLegacyWorkspace legacy) => _legacy = legacy;
 
-    internal static async Task<SoulLinkWorkspaceClient> OpenAsync(string file, WorkspaceCommand attach, CancellationToken ct)
+    internal static void StartEnabledWorkspace(CancellationToken ct)
+    {
+        var preference = SoulLinkWorkspacePreferences.Read();
+        if (!preference.Enabled || string.IsNullOrWhiteSpace(preference.Executable)) return;
+        using var self = Process.GetCurrentProcess();
+        StartOrReuse(ValidateExecutable(preference.Executable), self, ct);
+    }
+
+    internal static string ValidateExecutable(string file)
     {
         if (!Path.IsPathFullyQualified(file)) throw new InvalidOperationException("请选择 SoulLink.exe 的完整本机路径。");
         var executable = Path.GetFullPath(file);
@@ -56,20 +72,59 @@ internal sealed class SoulLinkWorkspaceClient : IDisposable
             throw new InvalidOperationException("找不到所选 SoulLink 程序。");
         var version = FileVersionInfo.GetVersionInfo(executable);
         if (!string.Equals(version.ProductName, "SoulLink", StringComparison.OrdinalIgnoreCase) ||
-            new Version(version.FileMajorPart, version.FileMinorPart, version.FileBuildPart) < new Version(7, 3, 2))
-            throw new InvalidOperationException("请选择支持助手工作区的 SoulLink 7.3.2 或更新版本。");
+            new Version(version.FileMajorPart, version.FileMinorPart, version.FileBuildPart) < new Version(7, 3, 1))
+            throw new InvalidOperationException("请选择 SoulLink 7.3.1 或支持工作区的更新版本。");
+        return executable;
+    }
+
+    private static bool StartOrReuse(string executable, Process owner, CancellationToken ct)
+    {
+        lock (LaunchGate)
+        {
+            ct.ThrowIfCancellationRequested();
+            var latest = SoulLinkWorkspacePreferences.Read();
+            if (!latest.Enabled || !Path.IsPathFullyQualified(latest.Executable) ||
+                !string.Equals(Path.GetFullPath(latest.Executable), executable, StringComparison.OrdinalIgnoreCase))
+                throw new OperationCanceledException("SoulLink 工作区设置已改变。");
+            // A shortcut clicked during normal startup joins the same launch, rather than starting a second process.
+            bool legacy = UsesLegacyHost(executable);
+            if (MightAlreadyBeRunning(executable, owner.SessionId, matchAnyProgramWithSameName: legacy))
+                return string.Equals(_startingExecutable, executable, StringComparison.OrdinalIgnoreCase) &&
+                    DateTimeOffset.UtcNow < _startupDeadline;
+
+            ct.ThrowIfCancellationRequested();
+            var info = new ProcessStartInfo(executable) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(executable)! };
+            if (!legacy)
+                info.ArgumentList.Add($"--assistant-workspace={owner.Id}:{owner.StartTime.ToUniversalTime().Ticks}");
+            using var launched = Process.Start(info) ?? throw new InvalidOperationException("无法启动 SoulLink。");
+            _startingExecutable = executable;
+            _startupDeadline = DateTimeOffset.UtcNow.AddSeconds(25);
+            return true;
+        }
+    }
+
+    private static bool UsesLegacyHost(string executable)
+    {
+        var version = FileVersionInfo.GetVersionInfo(executable);
+        return (version.FileMajorPart, version.FileMinorPart, version.FileBuildPart) == (7, 3, 1);
+    }
+
+    internal static async Task<SoulLinkWorkspaceClient> OpenAsync(string file, WorkspaceCommand attach, CancellationToken ct)
+    {
+        var executable = ValidateExecutable(file);
         using var self = Process.GetCurrentProcess();
+        if (UsesLegacyHost(executable))
+        {
+            StartOrReuse(executable, self, ct);
+            return new SoulLinkWorkspaceClient(await SoulLinkLegacyWorkspace.OpenAsync(executable, attach, ct));
+        }
         int sessionId = self.SessionId;
         string endpoint = SoulLinkWorkspaceProtocol.PipeName(executable, sessionId);
         var pipe = await ConnectAsync(endpoint, 450, ct).ConfigureAwait(false);
         if (pipe == null)
         {
-            if (MightAlreadyBeRunning(executable, sessionId))
+            if (!StartOrReuse(executable, self, ct))
                 throw new InvalidOperationException("SoulLink 已在运行，但未能连接工作区。请核对是否为同一 Windows 用户、同一会话及权限级别；未重复启动。");
-            ct.ThrowIfCancellationRequested();
-            var info = new ProcessStartInfo(executable) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(executable)! };
-            info.ArgumentList.Add($"--assistant-workspace={self.Id}:{self.StartTime.ToUniversalTime().Ticks}");
-            using var launched = Process.Start(info) ?? throw new InvalidOperationException("无法启动 SoulLink。");
             pipe = await ConnectAsync(endpoint, 25000, ct).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("SoulLink 尚未就绪，或两边权限级别不同。未尝试停止该进程。");
         }
@@ -94,14 +149,15 @@ internal sealed class SoulLinkWorkspaceClient : IDisposable
         await _exchange.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (_legacy != null) return await _legacy.SendAsync(command, ct).ConfigureAwait(false);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(5));
-            await SoulLinkWorkspaceProtocol.WriteAsync(_pipe, command, deadline.Token).ConfigureAwait(false);
-            var reply = await SoulLinkWorkspaceProtocol.ReadAsync<WorkspaceReply>(_pipe, deadline.Token).ConfigureAwait(false);
+            await SoulLinkWorkspaceProtocol.WriteAsync(_pipe!, command, deadline.Token).ConfigureAwait(false);
+            var reply = await SoulLinkWorkspaceProtocol.ReadAsync<WorkspaceReply>(_pipe!, deadline.Token).ConfigureAwait(false);
             if (reply.Version != 1) throw new InvalidDataException("SoulLink 工作区接口版本不兼容。");
             return reply;
         }
-        catch { _pipe.Dispose(); throw; }
+        catch { _pipe?.Dispose(); throw; }
         finally { _exchange.Release(); }
     }
 
@@ -114,7 +170,7 @@ internal sealed class SoulLinkWorkspaceClient : IDisposable
         catch { pipe.Dispose(); throw; }
     }
 
-    private static bool MightAlreadyBeRunning(string file, int sessionId)
+    private static bool MightAlreadyBeRunning(string file, int sessionId, bool matchAnyProgramWithSameName = false)
     {
         var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(file));
         try
@@ -124,7 +180,8 @@ internal sealed class SoulLinkWorkspaceClient : IDisposable
                 try
                 {
                     if (process.SessionId == sessionId && !process.HasExited &&
-                        (process.MainModule?.FileName is not { } name || string.Equals(name, file, StringComparison.OrdinalIgnoreCase))) return true;
+                        (matchAnyProgramWithSameName || process.MainModule?.FileName is not { } name ||
+                         string.Equals(name, file, StringComparison.OrdinalIgnoreCase))) return true;
                 }
                 catch (Win32Exception) { return true; } // Cannot safely identify this instance: do not start another one.
                 catch (InvalidOperationException) { }
@@ -134,5 +191,9 @@ internal sealed class SoulLinkWorkspaceClient : IDisposable
         finally { foreach (var process in processes) process.Dispose(); }
     }
 
-    public void Dispose() => _pipe.Dispose();
+    public void Dispose()
+    {
+        _legacy?.Dispose();
+        _pipe?.Dispose();
+    }
 }

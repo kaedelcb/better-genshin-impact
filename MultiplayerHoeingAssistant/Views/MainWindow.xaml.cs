@@ -424,6 +424,27 @@ public partial class MainWindow : Window
         return pendingError is null ? null : pendingError + "；远程草稿仍保留在本次助手中，重新连接同一执行端可继续处理";
     }
 
+    private bool _openingSoulLinkShortcut;
+
+    private void UpdateSoulLinkShortcut() => SoulLinkShortcut.Visibility = SoulLinkWorkspacePreferences.Read().Enabled
+        ? Visibility.Visible : Visibility.Collapsed;
+
+    private async void OpenSoulLinkShortcut_Click(object sender, RoutedEventArgs e)
+    {
+        if (_openingSoulLinkShortcut || !ViewModel.CanEditConfiguration || !SoulLinkWorkspacePreferences.Read().Enabled) return;
+        _openingSoulLinkShortcut = true;
+        try
+        {
+            // The workspace is local even when the task center displays a remote executor.
+            // Change only the visible tab; don't flush or switch the remote executor's settings.
+            ActiveMistletoe.SelectedTabIndex = 3;
+            ViewModel.ShowMistletoeCommand.Execute(null);
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+            await MistletoePageView.OpenSoulLinkWorkspaceAsync();
+        }
+        finally { _openingSoulLinkShortcut = false; }
+    }
+
     public async Task<string?> ReloadRemoteMistletoeAsync()
     {
         if (ActiveMistletoe.RemoteTarget is not { } target) return "当前没有选中的执行端";
@@ -494,6 +515,9 @@ public partial class MainWindow : Window
         Pet = new PetViewModel(viewModel, Dodoco, new PetSettingsService(), ShowToForeground, Dodoco.LogTail);
         DataContext = ViewModel;
         InitializeComponent();
+        UpdateSoulLinkShortcut();
+        SoulLinkWorkspacePreferences.Changed += UpdateSoulLinkShortcut;
+        Closed += (_, _) => SoulLinkWorkspacePreferences.Changed -= UpdateSoulLinkShortcut;
         SetValue(UiScalePropertyKey, new AssistantUiScale(this, (FrameworkElement)Content,
             new AssistantUiScaleStore(AssistantDataDirectory.Root)));
         AssistantRoomSelector.AddHandler(Keyboard.KeyDownEvent, new KeyEventHandler(AssistantRoomSelectorKeyDown), handledEventsToo: true);

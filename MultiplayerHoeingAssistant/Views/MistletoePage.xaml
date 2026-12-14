@@ -1892,7 +1892,7 @@
                         </Style.Triggers>
                     </Style>
                 </Grid.Style>
-                <views:SoulLinkWorkspacePanel Margin="12" />
+                <views:ThirdPartyIntegrationsView x:Name="ThirdPartyIntegrations" Margin="12" />
             </Grid>
         </Grid>
     </Grid>
