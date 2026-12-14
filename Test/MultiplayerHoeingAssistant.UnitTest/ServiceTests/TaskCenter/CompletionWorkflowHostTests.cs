@@ -167,8 +167,9 @@ public sealed class CompletionWorkflowHostTests : IDisposable
         try
         {
             var snapshot = Seed(host);
+            var original = new WorkflowStopAuthorityRecord("41:410", 3, "direct-purchase", 1234, System.Diagnostics.Stopwatch.Frequency);
             Task<HostActionResult> Start() => host.StartWorkflowAsync(snapshot.Document.WorkflowId!, "second", snapshot.Revision,
-                purchaseIntentId: "direct-purchase");
+                purchaseIntentId: original.IntentId, purchaseAuthority: original);
             Assert.True((await Start()).PurchaseRetry);
             Assert.Empty(host.Runs.List());
             facts.Occupied = false;
@@ -176,8 +177,26 @@ public sealed class CompletionWorkflowHostTests : IDisposable
             Assert.True(started.Ok, started.Message);
             await boundary.SecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True((await Start()).Ok);
-            Assert.Single(host.Runs.List());
+            Assert.Equal(original, Assert.Single(host.Runs.List()).StopAuthority);
             Assert.Equal(new[] { "second" }, boundary.Nodes.ToArray());
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
+
+    [Fact]
+    public async Task DirectPurchaseWorkflowCannotRenewItsAuthorityAfterF11()
+    {
+        var boundary = new Boundary();
+        var host = Host(boundary);
+        try
+        {
+            var snapshot = Seed(host);
+            var stopped = new WorkflowStopAuthorityRecord("41:410", 2, "direct-purchase", 1234, System.Diagnostics.Stopwatch.Frequency);
+            var result = await host.StartWorkflowAsync(snapshot.Document.WorkflowId!, "second", snapshot.Revision,
+                purchaseIntentId: stopped.IntentId, purchaseAuthority: stopped);
+            Assert.False(result.Ok);
+            Assert.Empty(host.Runs.List());
+            Assert.Empty(boundary.Nodes);
         }
         finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
     }

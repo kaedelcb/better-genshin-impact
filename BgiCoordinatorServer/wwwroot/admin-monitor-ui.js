@@ -163,6 +163,13 @@ const purchaseStateLabels = {
 };
 function purchaseRoleText(member) { return member?.role === 'main' ? '主号' : member?.role === 'holder' ? '占位小号' : '角色待确认'; }
 function purchaseStateText(member) { return purchaseStateLabels[member?.state] || '状态待确认'; }
+function purchaseLiveState(member) {
+  const current = member.purchaseReadiness;
+  if (!current) return purchaseStateText(member.purchase);
+  if (current === 'ready') return member.online ? '已报名待命' : '等待重连';
+  return ({ resetPending: '等待执行重置', releasePending: '等待原轮释放', awaitingOnline: '等待上线确认',
+    withdrawn: '未报名/已撤回', disconnected: '等待重连', idle: '待报名', completionPending: '等待执行收尾' })[current] || '状态待确认';
+}
 function purchaseReasonText(reason) {
   return ({ wholesale_extra_b: '当天批发采用收尾额外B', manual_stop: '人工停止',
     holders_preparation_timeout: '等待小号准备超时', gathering_recovery_timeout: '集合恢复超时',
@@ -178,7 +185,7 @@ function purchaseMemberNotes(member) {
 }
 function purchaseRoomState(room) {
   if (!hasPurchaseBatch(room)) return ['团购批次待上报', 'waiting'];
-  if (room.purchase.ended) return ['批次已结清', 'finished'];
+  if (room.purchase.ended) return [isPurchaseRoom(room) ? '上一批已结清' : '批次已结清', 'finished'];
   if (room.purchase.waitReason) return ['团购等待', 'waiting'];
   if (room.purchase.currentHostUid) return ['占位组服务中', 'running'];
   if (room.purchase.members.some(member => member.state === 'Finishing')) return ['独立收尾中', 'running'];
@@ -187,7 +194,8 @@ function purchaseRoomState(room) {
 function purchaseSummaryText(room) {
   const s = room.purchaseSummary;
   if (!s) return '暂无团购批次';
-  return `主号结清 ${s.settledCount} / ${s.mainCount} · 实际完成 ${s.completedCount} · 批发B跳过 ${s.skippedCount} · 异常/未执行 ${s.abnormalCount} · 取消 ${s.cancelledCount} · 未结清 ${s.pendingCount}`;
+  const scope = isPurchaseRoom(room) && room.purchase?.ended ? '上一批 · ' : '';
+  return `${scope}主号结清 ${s.settledCount} / ${s.mainCount} · 实际完成 ${s.completedCount} · 批发B跳过 ${s.skippedCount} · 异常/未执行 ${s.abnormalCount} · 取消 ${s.cancelledCount} · 未结清 ${s.pendingCount}`;
 }
 function purchaseHostText(room) {
   if (!hasPurchaseBatch(room)) return '';
@@ -214,7 +222,7 @@ function memberSummary(members, purchase = false) {
   const list = node('div', 'member-summary');
   for (const m of members || []) {
     const state = m.reconnecting ? 'reconnecting' : m.online ? '' : 'offline';
-    const role = purchase ? ` · ${purchaseRoleText(m.purchase)} · ${purchaseStateText(m.purchase)}` : '';
+    const role = purchase ? ` · ${purchaseRoleText(m.purchase)} · ${purchaseLiveState(m)}` : '';
     list.append(node('span', 'member-chip ' + state, (m.name || m.uid || '未命名') + role +
       (m.reconnecting ? '（重连中）' : m.online ? '' : '（离线）')));
   }
@@ -252,7 +260,7 @@ function memberTable(members, game, totalRoutes) {
   }
   table.append(thead, body); wrap.append(table); return wrap;
 }
-function purchaseMemberTable(members) {
+function purchaseMemberTable(members, ended) {
   const wrap = node('div', 'table-wrap'), table = node('table', 'member-table'), head = node('tr'), thead = node('thead'), body = node('tbody');
   for (const text of ['成员', '连接', '团购角色', '团购状态', '当前本机任务', '最近心跳']) {
     const th = node('th', '', text); th.scope = 'col'; head.append(th);
@@ -261,8 +269,13 @@ function purchaseMemberTable(members) {
   for (const m of members) {
     const row = node('tr'), name = node('td'), state = node('td');
     name.append(cell(m.name || m.uid || '未命名', 'UID ' + (m.uid || '未上报')));
-    state.append(node('div', 'value', purchaseStateText(m.purchase)));
-    for (const note of purchaseMemberNotes(m.purchase)) state.append(node('span', 'sub', note));
+    state.append(node('div', 'value', purchaseLiveState(m)));
+    if (ended && m.purchaseReadiness) {
+      if (m.purchase?.role === 'main' && m.purchase.state !== 'idle')
+        state.append(node('span', 'sub', '上一批：' + [purchaseStateText(m.purchase), ...purchaseMemberNotes(m.purchase)].join(' · ')));
+    } else {
+      for (const note of purchaseMemberNotes(m.purchase)) state.append(node('span', 'sub', note));
+    }
     row.append(name, node('td', '', m.online ? '在线' : '离线'), node('td', '', purchaseRoleText(m.purchase)), state,
       node('td', '', currentTaskText(m)), node('td', '', heartbeat(m.lastHeartbeatUtc)));
     body.append(row);
@@ -545,7 +558,7 @@ function renderLive(panel, entry) {
     if (host) panel.append(node('p', 'history-note', host));
     if (wait) panel.append(node('p', 'history-note', wait));
     panel.append(memberSummary(room.members, true), heading('团购角色、个人状态与本机任务'));
-    if (room.members.length) panel.append(purchaseMemberTable(room.members));
+    if (room.members.length) panel.append(purchaseMemberTable(room.members, room.purchase?.ended));
     else panel.append(node('p', 'history-note', '暂无已保存的成员信息。'));
     panel.append(heading('团购批次与日志'), purchaseBatchDetails(room));
     if (room.todayHoeing?.runs?.length) panel.append(heading('今日锄地记录（独立历史）', action('查看锄地历史', () => showHistoryFor(room.code), 'text-button')),

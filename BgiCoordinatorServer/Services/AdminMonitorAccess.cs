@@ -106,7 +106,12 @@ public static partial class AdminMonitorRoutes
             var now = DateTime.UtcNow;
             var timeout = TimeSpan.FromSeconds(playerTimeoutSeconds);
             RoomMonitorSnapshot snapshot;
-            try { snapshot = RoomMonitorSnapshot.Create(manager, now, timeout, history, notes, auth, rooms.GetPurchaseRoomViews()); }
+            try
+            {
+                var readiness = new Dictionary<(string Code, string Uid), string>();
+                var views = rooms.GetPurchaseRoomViews(readiness);
+                snapshot = RoomMonitorSnapshot.Create(manager, now, timeout, history, notes, auth, views, readiness);
+            }
             catch (Exception exception) when (IsNotesStorageError(exception))
             {
                 // 团购台账/登记不可读时仍保留原监控入口，不把未知用途视为已确认的锄地用途。

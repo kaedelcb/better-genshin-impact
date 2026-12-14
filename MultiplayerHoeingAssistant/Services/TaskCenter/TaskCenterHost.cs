@@ -585,9 +585,12 @@ public sealed partial class TaskCenterHost
     }
 
     public async Task<HostActionResult> StartWorkflowAsync(string workflowId, string? entryNodeId = null, string? expectedRevision = null,
-        string? stopAfterNodeId = null, string? purchaseIntentId = null, CancellationToken purchaseCancellation = default)
+        string? stopAfterNodeId = null, string? purchaseIntentId = null, CancellationToken purchaseCancellation = default,
+        WorkflowStopAuthorityRecord? purchaseAuthority = null)
     {
-        var explicitIntentTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (purchaseIntentId != purchaseAuthority?.IntentId || purchaseAuthority != null && !_admissionWired)
+            return HostActionResult.Unavailable("团购原上线授权或计划表准入未确认，未启动");
+        var explicitIntentTimestamp = purchaseAuthority?.IntentTimestamp ?? System.Diagnostics.Stopwatch.GetTimestamp();
         if (purchaseIntentId == null)
         {
             RoomOrchestrationNewIntent?.Invoke("用户启动新计划表");
@@ -677,7 +680,7 @@ public sealed partial class TaskCenterHost
         // 未接线=旧路径（既有测试接缝默认——R4 行为合同不变）。
         if (_admissionWired)
             return await SubmitFlowStartViaAdmissionAsync(workflowId, snapshot, explicitIntentId, explicitIntentTimestamp, initialCursor,
-                stopAfterNodeId, purchaseIntentId != null, purchaseCancellation).ConfigureAwait(false);
+                stopAfterNodeId, purchaseAuthority, purchaseCancellation).ConfigureAwait(false);
 
         BgiExternalClient? client;
         lock (_gate)

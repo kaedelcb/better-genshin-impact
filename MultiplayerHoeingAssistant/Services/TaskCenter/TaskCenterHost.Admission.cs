@@ -851,12 +851,17 @@ public sealed partial class TaskCenterHost
                 "仲裁面初始化失败（未发送）：" + (purchaseWaiting ? ex.Message : ex.GetType().Name), "");
         }
 
+        if (!await ReconcilePreviousPurchaseSendAsync(request.WireSubmitKey, sendToken).ConfigureAwait(false))
+            return AdmissionResult.Of(AdmissionResultKind.RetryableRejected, "state_unavailable", "团购原发送待核对，本次尚未启动", "");
         var identity = request.RequestIdentity;
         if (request.RoomOrchestrationEpoch is not null || purchaseWaiting && !string.IsNullOrEmpty(request.WireSubmitKey))
         {
             var read = _admissionStore!.Read();
             if (!IsCompleteAdmissionRead(read))
                 return AdmissionResult.Of(unavailable, "state_unavailable", "原准入记录暂不可核对，未重发", "");
+            if (purchaseWaiting && request.RoomOrchestration == null && request.WireSubmitKey is { } actionKey
+                && await InspectPurchaseActionAsync(read, actionKey, externalEpoch, sendToken).ConfigureAwait(false) is { } prior)
+                return prior;
             OperationRecord? ReadExisting() => (request.RoomOrchestration is null
                 ? AllAdmissionOperations(read.File?.Handoff) : TerminalAdmissionOperations(read.File?.Handoff))
                 .LastOrDefault(op => op.WireSubmitKey == request.WireSubmitKey
@@ -1302,8 +1307,9 @@ public sealed partial class TaskCenterHost
 
     private async Task<HostActionResult> SubmitFlowStartViaAdmissionAsync(string workflowId, WorkflowSnapshot snapshot,
         string explicitIntentId, long explicitIntentTimestamp, WorkflowNodeCursor? initialCursor = null,
-        string? stopAfterNodeId = null, bool purchase = false, CancellationToken purchaseCancellation = default)
+        string? stopAfterNodeId = null, WorkflowStopAuthorityRecord? purchaseAuthority = null, CancellationToken purchaseCancellation = default)
     {
+        var purchase = purchaseAuthority != null;
         HostActionResult Unsent(string message) => HostActionResult.Unavailable(message) with { PurchaseRetry = purchase };
         bool hasUnknown;
         lock (_gate)
@@ -1327,7 +1333,9 @@ public sealed partial class TaskCenterHost
         }
         try { await EnsureRecoveredAsync().ConfigureAwait(false); }
         catch (Exception ex) { return Unsent("仲裁面初始化失败（未发送）：" + ex.Message); }
-        var purchaseEpoch = purchase ? CurrentBgiEpoch() : null;
+        if (purchase && !await ReconcilePreviousPurchaseSendAsync(null, purchaseCancellation).ConfigureAwait(false))
+            return Unsent("团购原发送待核对，计划表尚未登记");
+        var purchaseEpoch = purchaseAuthority?.Epoch;
         BgiJobListSnapshot? purchaseJobs = null;
         ArbitrationFacts ReadPurchaseFacts() => ReadArbitrationFacts(purchaseEpoch, purchaseJobs);
         async Task<ArbitrationFacts> RefreshPurchaseFacts(CancellationToken ct)
@@ -1365,7 +1373,14 @@ public sealed partial class TaskCenterHost
         WorkflowStopAuthorityRecord? authority;
         try
         {
-            authority = await CreateRunner(_clientAccessor()).AcquireExplicitIntentStopAuthorityAsync(
+            var runner = CreateRunner(_clientAccessor());
+            if (purchaseAuthority != null)
+            {
+                // 团购等待和收尾只是原上线的延续；重新签发当前停止版本会绕过期间的 F11。
+                await runner.ValidateInheritedStopAuthorityAsync(purchaseAuthority, purchaseCancellation).ConfigureAwait(false);
+                authority = purchaseAuthority;
+            }
+            else authority = await runner.AcquireExplicitIntentStopAuthorityAsync(
                 explicitIntentId, explicitIntentTimestamp, _shutdownCts.Token).ConfigureAwait(false);
         }
         catch (Exception ex) { return Unsent("停止权威未确认，尚未登记运行：" + ex.Message); }
@@ -1438,7 +1453,7 @@ public sealed partial class TaskCenterHost
             OperationType = OperationType.FlowRegistration, // §24.17：E1 面板启动＝流程登记（可信调用位置）
             Candidate = new ArbitrationCandidate
             {
-                Scope = $"bgi:local:{CurrentBgiEpoch()}",
+                Scope = $"bgi:local:{purchaseEpoch ?? CurrentBgiEpoch()}",
                 Namespace = "manual",
                 WorkflowId = workflowId,
                 TriggerOccurrenceId = "manual:panel:{requestIdentity}", // I3：占位符由门面身份分配后回填

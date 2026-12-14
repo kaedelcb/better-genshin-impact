@@ -136,9 +136,16 @@ internal enum ArtifactsGroupPurchasingAvailability { Waiting, Ready, Invalidated
 
 internal static class ArtifactsGroupPurchasingDecisions
 {
+    // 未到位小号撤回时，服务端要求旧作业退队，仍保留本轮等待它重新上线。恢复期限由服务端裁定。
+    internal static bool IsTemporaryWithdrawal(ArtifactsGroupPurchasingMember member) => member is
+    {
+        Phase: ArtifactsGroupPurchasingPhase.Recovering, WasPositioned: false, ReleaseRequested: true,
+        Released: false, RegionInvalid: false, HandoffComplete: false
+    };
+
     internal static ArtifactsGroupPurchasingAvailability Availability(ArtifactsGroupPurchasingMember? member)
     {
-        if (member is null) return ArtifactsGroupPurchasingAvailability.Waiting;
+        if (member is null || IsTemporaryWithdrawal(member)) return ArtifactsGroupPurchasingAvailability.Waiting;
         var releaseStarted = member.ReleaseRequested || member.Released || member.Phase is
             ArtifactsGroupPurchasingPhase.ReleaseRequested or ArtifactsGroupPurchasingPhase.Releasing or ArtifactsGroupPurchasingPhase.Released;
         if (member.RegionInvalid) return ArtifactsGroupPurchasingAvailability.Invalidated;

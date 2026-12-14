@@ -147,6 +147,14 @@ public sealed class ArtifactsGroupPurchaseState
     internal bool ResetReleasePending(string uid) => _mains.GetValueOrDefault(uid)?.ResetAfterRelease == true
         || _round?.Holders.Any(h => h.Uid == uid && !h.PhysicallyReleased) == true;
 
+    // 重置后的小号可以重新待命。即使跨过未开轮的批次，也要实际重新派工才能恢复个人收尾。
+    internal void CarryOverHolderResets(ArtifactsGroupPurchaseState previous)
+    {
+        foreach (var uid in _holderUids)
+            if (previous._holders.GetValueOrDefault(uid)?.AwaitingDispatchAfterReset == true)
+                PutHolder(_holders[uid] with { AwaitingDispatchAfterReset = true });
+    }
+
     // 先撤销这次所有目标，再推进余下成员。已派工的主号保留原轮身份，等待作业退出及小号释放。
     internal IReadOnlyList<ArtifactsGroupPurchaseAction> ResetMembers(IEnumerable<string> targets, DateTime now)
     {
@@ -167,7 +175,7 @@ public sealed class ArtifactsGroupPurchaseState
             else if (_holders.ContainsKey(uid))
             {
                 WithdrawMember(uid, actions);
-                PutHolder(_holders[uid] with { CompletionActionRequested = false });
+                PutHolder(_holders[uid] with { CompletionActionRequested = false, AwaitingDispatchAfterReset = true });
             }
         }
         Advance(now, actions);
@@ -684,6 +692,12 @@ public sealed class ArtifactsGroupPurchaseState
         { RunCompletionAction = main.Manual ? main.RunCompletionAction : null });
     }
 
+    private void MarkHolderDispatched(string uid)
+    {
+        var holder = _holders[uid];
+        if (holder.AwaitingDispatchAfterReset) PutHolder(holder with { AwaitingDispatchAfterReset = false });
+    }
+
     private void EmitRound(ActionKind kind, List<ArtifactsGroupPurchaseAction> actions, string uid = "",
         ArtifactsGroupPurchasePositionSnapshot? position = null, string reason = "")
     {
@@ -706,6 +720,7 @@ public sealed class ArtifactsGroupPurchaseState
         PutMain(main with { Phase = MainPhase.Preparing, RoundId = roundId, RoundNumber = number });
         _queue.Remove(uid);
         ClearWaits();
+        foreach (var holderUid in _holderUids) MarkHolderDispatched(holderUid);
         EmitRound(ActionKind.StartRound, actions);
     }
 
@@ -752,7 +767,7 @@ public sealed class ArtifactsGroupPurchaseState
             foreach (var uid in _holderUids)
             {
                 var holder = _holders[uid];
-                if (holder.Withdrawn) continue;
+                if (holder.Withdrawn || holder.AwaitingDispatchAfterReset) continue;
                 PutHolder(holder with { CompletionActionRequested = true });
                 actions.Add(new(ActionKind.CompletionAction, BatchId, Uid: uid, Reason: _closingReason)
                 { RunCompletionAction = _lastRoundRunCompletionAction });
@@ -818,6 +833,7 @@ public sealed class ArtifactsGroupPurchaseState
                         RecoveryWaitStarted = main.Phase == MainPhase.Gathering && !current.WasPositioned
                             ? current.RecoveryWaitStarted ?? now : current.RecoveryWaitStarted
                     };
+                    MarkHolderDispatched(current.Uid);
                     EmitRound(ActionKind.RecoverHolder, actions, current.Uid, current, "holder_execution_released");
                 }
                 if (current != position) PutPosition(current);

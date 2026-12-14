@@ -1406,7 +1406,8 @@ public partial class CommandExecutor
         BgiExternalClient ext, string? groupName, string? configName, int startFromIndex, int generation,
         string? batchGroupNames = null, string? startFromTaskId = null, CancellationToken cancellationToken = default,
         CancellationToken hostLifetimeToken = default, bool forAdmission = false, string? completionRevision = null,
-        BgiEpoch? completionEpoch = null, string? submissionKey = null, CancellationToken? beforeWriteToken = null)
+        BgiEpoch? completionEpoch = null, string? submissionKey = null, CancellationToken? beforeWriteToken = null,
+        long? expectedStopVersion = null)
     {
         var desc = groupName != null ? $"配置组「{groupName}」" : $"一条龙「{configName}」";
         if (ext is not { State: BgiExternalLinkState.Ready }
@@ -1435,7 +1436,7 @@ public partial class CommandExecutor
                 bgiEpoch: completionEpoch is not null ? new { processId = completionEpoch.ProcessId,
                     startTicksUtc = completionEpoch.StartTicksUtc } : _requestContext.Value?.Params?.GetValueOrDefault("bgiEpoch"),
                 expiresAtUtc: _requestContext.Value?.ExpiresAtUtc, beforeWriteToken: beforeWriteToken,
-                onWriting: wireGuard).ConfigureAwait(false);
+                expectedStopVersion: expectedStopVersion, onWriting: wireGuard).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsQueueTransportFault(ex))
         {
@@ -1445,13 +1446,22 @@ public partial class CommandExecutor
             if (failure.Kind == QueueStartEarlyKind.Rejected)
             {
                 ProbeLog($"[CommandExecutor] 队列通道在写入前拒绝 {desc}: {failure.ReasonCode}");
+                if (expectedStopVersion.HasValue && failure.ReasonCode == BgiNotSentException.LocalRequestRejected
+                    && beforeWriteToken?.IsCancellationRequested != true
+                    && !ViewModels.CoordinatedBatchLoop.SameEpoch(completionEpoch, ext.ServerEpoch))
+                    return failure with { ReasonCode = "state_unavailable" };
                 return failure;
             }
             ProbeLog($"[CommandExecutor] 队列提交/等待结果未知，禁止跨通道重发 {desc}: {ex.Message}");
             return failure;
         }
 
-        var classified = ClassifyQueueSubmitEarly(submit, desc, generation, DateTimeOffset.UtcNow);
+        var classified = expectedStopVersion.HasValue && submit.ServerRejectedBeforeAcceptance
+            ? new QueueStartEarly(QueueStartEarlyKind.Rejected, ReasonCode: submit.ErrorCode, Detail: submit.ErrorMessage)
+            : ClassifyQueueSubmitEarly(submit, desc, generation, DateTimeOffset.UtcNow);
+        if (expectedStopVersion.HasValue && classified.Kind is QueueStartEarlyKind.Accepted or QueueStartEarlyKind.AlreadyExecuted
+            && (!Guid.TryParse(classified.TaskHandle, out var handle) || handle == Guid.Empty))
+            classified = new QueueStartEarly(QueueStartEarlyKind.MissingHandle, Detail: submit.Status);
         if (forAdmission)
         {
             classified = PrepareQueueEarlyForAdmission(classified);
@@ -1792,7 +1802,7 @@ public partial class CommandExecutor
             string? groupName, string? configName, int startFromIndex, int generation,
             string? batchGroupNames, string? startFromTaskId, CancellationToken cancellationToken,
             CancellationToken hostLifetimeToken, string? completionRevision = null, BgiEpoch? completionEpoch = null,
-            string? submissionKey = null, CancellationToken? beforeWriteToken = null)
+            string? submissionKey = null, CancellationToken? beforeWriteToken = null, long? expectedStopVersion = null)
     {
         var ext = _externalClientProvider?.Invoke();
         if (ext is null)
@@ -1800,7 +1810,7 @@ public partial class CommandExecutor
         var early = await TryStartViaQueueEarlyAsync(ext, groupName, configName, startFromIndex, generation,
             batchGroupNames, startFromTaskId, cancellationToken, hostLifetimeToken, forAdmission: true,
             completionRevision: completionRevision, completionEpoch: completionEpoch, submissionKey: submissionKey,
-            beforeWriteToken: beforeWriteToken).ConfigureAwait(false);
+            beforeWriteToken: beforeWriteToken, expectedStopVersion: expectedStopVersion).ConfigureAwait(false);
         if (early.Kind == QueueStartEarlyKind.ChannelUnavailable)
             return (ExternalStartExecution.RejectedWith("task_queue_unavailable", evidenceSource: "adapter:queue_precheck"), null);
         return MapQueueEarlyToAdmission(early);
@@ -3796,9 +3806,10 @@ public partial class CommandExecutor
     internal Task<CommandResult> StartSpecifiedTaskViaAdmissionAsync(TaskConflictPolicySettings policy,
         Func<ExternalStartAdmissionRequest, CancellationToken, Task<ExternalStartAdmissionOutcome>>? admission = null,
         CancellationToken cancellationToken = default, Func<CommandResult, bool, Task>? executionAccepted = null,
-        string? purchaseActionKey = null)
+        WorkflowStopAuthorityRecord? purchaseAuthority = null)
     {
         ArgumentNullException.ThrowIfNull(policy);
+        var purchaseActionKey = purchaseAuthority == null ? null : "purchase-action/" + purchaseAuthority.IntentId;
         admission ??= _externalStartAdmission;
         if (admission is null)
         {
@@ -3839,6 +3850,8 @@ public partial class CommandExecutor
                     return (ExternalStartExecution.RejectedWith("start_cancelled", evidenceSource: "adapter:cancelled_before_send"), null);
                 var external = _externalClientProvider?.Invoke();
                 var epoch = external?.ServerEpoch;
+                if (purchaseAuthority != null && WorkflowStopAuthority.Epoch(epoch) != purchaseAuthority.Epoch)
+                    return (ExternalStartExecution.RejectedWith("state_unavailable", evidenceSource: "adapter:purchase_epoch"), null);
                 CompletionStart? start = null;
                 if (policy.SpecifiedStartMode is not (null or "default") || !string.IsNullOrWhiteSpace(policy.SpecifiedConfigRevision))
                 {
@@ -3847,6 +3860,13 @@ public partial class CommandExecutor
                     try { start = await DescribeCompletionStartAsync(policy, external, epoch, sendToken).ConfigureAwait(false); }
                     catch (CompletionStartException ex)
                     { return (ExternalStartExecution.RejectedWith(ex.Code, evidenceSource: "adapter:completion_directory"), null); }
+                    catch (Exception ex) when (purchaseAuthority != null && IsQueueTransportFault(ex))
+                    {
+                        // 这里只读过目录，尚未调用 task.start。不能把目录超时记成启动结果未知。
+                        var code = cancellationToken.IsCancellationRequested || sendToken.IsCancellationRequested
+                            ? "start_cancelled" : "state_unavailable";
+                        return (ExternalStartExecution.RejectedWith(code, evidenceSource: "adapter:completion_directory"), null);
+                    }
                 }
                 if (cancellationToken.IsCancellationRequested || sendToken.IsCancellationRequested)
                     return (ExternalStartExecution.RejectedWith("start_cancelled", evidenceSource: "adapter:cancelled_before_send"), null);
@@ -3860,7 +3880,7 @@ public partial class CommandExecutor
                     startFromTaskId: start?.TaskId,
                     CancellationToken.None, // Once sent, retain the early receipt even if this batch is stopped.
                     hostToken, completionRevision: start?.Revision, completionEpoch: epoch, submissionKey: purchaseActionKey,
-                    beforeWriteToken: beforeWrite.Token).ConfigureAwait(false)
+                    beforeWriteToken: beforeWrite.Token, expectedStopVersion: purchaseAuthority?.Version).ConfigureAwait(false)
                 ?? (ExternalStartExecution.RejectedWith("numbered_channel_required",
                         evidenceSource: "adapter:queue_required"), null);
                 if (early.Early.Kind == ExternalStartExecutionKind.Accepted && early.Early.JobId is { } job

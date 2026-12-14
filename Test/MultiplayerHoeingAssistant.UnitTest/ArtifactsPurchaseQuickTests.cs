@@ -1174,7 +1174,7 @@ public sealed class ArtifactsPurchaseQuickTests
         var identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!;
         var state = new ArtifactsPurchaseLocalState { Identity = identity, OnlineGeneration = 7, LastGeneration = 7 };
         type.GetField("_purchaseState", flags)!.SetValue(vm, state);
-        type.GetMethod("BeginLocalPurchaseReset", flags)!.Invoke(vm, ["reset-7", null, 0, true, 200L]);
+        type.GetMethod("BeginLocalPurchaseReset", flags)!.Invoke(vm, ["reset-7", null, 0, true, 200L, true]);
         var recovery = Assert.IsType<PurchaseResetRecovery>(state.ResetRecovery);
         Assert.True(state.Revoked);
         Assert.False(state.RearmHolderAfterReset);
@@ -1182,6 +1182,13 @@ public sealed class ArtifactsPurchaseQuickTests
         var durable = ArtifactsPurchaseLocalState.Load(identity);
         Assert.True(durable.ResetRecovery!.BgiRebuilt);
         Assert.False(durable.ResetRecovery.ExecutionReady);
+        Assert.Equal(config.TeamUids.Order(), durable.ResetRecovery.Targets(config.PlayerUid).Order());
+        type.GetMethod("SupersedeRemotePurchaseResets", flags)!.Invoke(vm, [new[] { "holder-2" }]);
+        var remaining = ArtifactsPurchaseLocalState.Load(identity).ResetRecovery!.Targets(config.PlayerUid);
+        Assert.DoesNotContain("holder-2", remaining);
+        Assert.Contains("holder-1", remaining);
+        Assert.Contains("holder-3", remaining);
+        Assert.Equal(config.PlayerUid, Assert.Single((durable.ResetRecovery with { ResetAll = false }).Targets(config.PlayerUid)));
 
         Assert.True((bool)type.GetMethod("CompleteLocalPurchaseReset", flags)!.Invoke(vm, [state, recovery, 0])!);
         Assert.True(state.RearmHolderAfterReset);
@@ -1196,6 +1203,157 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.Equal(200L, state.OnlineIntentTimestamp);
         Assert.False(MainViewModel.PurchaseIntentSurvivesStop(state.OnlineIntentTimestamp, null,
             new ManualStopFence("25:200", 1, 201, System.Diagnostics.Stopwatch.Frequency)));
+    }
+
+    [Fact]
+    public async Task PurchaseResetWhileHolderWaitsForColdStartSettlesOnlyTheNeverSentAttempt()
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = "holder-1";
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var round = new ArtifactsPurchaseLocalRound
+        {
+            Context = new("round", config.PlayerUid, "main-a", new Dictionary<string, string>()), Group = "团购",
+            Snapshot = new(false, [new("holder-2", 2, PurchasePhase.Releasing, ReleaseRequested: true)])
+        };
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!, Round = round
+        };
+        Assert.False(round.ShouldReleaseBeforeStart);
+        round.Snapshot = new(false, [new(config.PlayerUid, 2, PurchasePhase.Releasing, ReleaseRequested: true)]);
+        round.NeedsStopObservation = true;
+        Assert.False(round.ShouldReleaseBeforeStart);
+        round.NeedsStopObservation = false;
+        await (Task)type.GetMethod("AdvancePurchaseRoundAsync", flags)!.Invoke(vm, [state])!;
+        Assert.Equal("groupNotStarted", round.TerminalKind);
+        Assert.False(state.SendGateClosed);
+        Assert.False(round.EverSubmitted);
+        Assert.Null(state.Ticket);
+    }
+
+    [Fact]
+    public void QueueCancellationAfterProcessReplacementCannotReleaseThePreviousHoldersWorld()
+    {
+        var round = new ArtifactsPurchaseLocalRound
+        {
+            Context = new("round", "holder-1", "main-a", new Dictionary<string, string>()), Group = "团购",
+            Submitted = true, EverSubmitted = true
+        };
+        var cancelled = new BgiTaskQueueStatus { Status = "queueCancelled", ExecutionExitConfirmed = true };
+        Assert.True(round.QueueCancellationProvesNoExecution(cancelled));
+        round.PreviousProcessMayHaveStarted = true;
+        Assert.False(round.QueueCancellationProvesNoExecution(cancelled));
+        var prior = new ArtifactsPurchaseLocalState { Round = round, Identity = Guid.NewGuid().ToString("N") };
+        Assert.True(prior.Save());
+        Assert.False(ArtifactsPurchaseLocalState.Load(prior.Identity).Round!.QueueCancellationProvesNoExecution(cancelled));
+        round.PreviousProcessMayHaveStarted = false;
+        round.Snapshot = new(false, [new("holder-1", 2, PurchasePhase.Positioned, WasPositioned: true)]);
+        Assert.False(round.QueueCancellationProvesNoExecution(cancelled));
+    }
+
+    [Fact]
+    public void TwoPurchaseCardsResetIndependentlyAndANewerStopOnlyCancelsItsOwnRetry()
+    {
+        var (vm, _) = Fixture();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        IDisposable Track(string id, string uid) => (IDisposable)type.GetMethod("TrackPurchaseReset", flags)!
+            .Invoke(vm, [id, new[] { uid }])!;
+        string[] Targets(string id) => (string[])type.GetMethod("CurrentPurchaseResetTargets", flags)!.Invoke(vm, [id])!;
+        using var first = Track("holder-reset", "holder-1");
+        using var second = Track("main-reset", "main-b");
+        Assert.Equal("holder-1", Assert.Single(Targets("holder-reset")));
+        Assert.Equal("main-b", Assert.Single(Targets("main-reset")));
+        using var replacement = Track("holder-again", "holder-1");
+        first.Dispose();
+        Assert.Equal("holder-1", Assert.Single(Targets("holder-again")));
+        type.GetMethod("SupersedeRemotePurchaseResets", flags)!.Invoke(vm, [new[] { "main-b" }]);
+        Assert.Empty(Targets("main-reset"));
+        Assert.Equal("holder-1", Assert.Single(Targets("holder-again")));
+    }
+
+    [Fact]
+    public async Task NewestQueuedHolderResetSurvivesEarlierResetTakingTheGate()
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = "holder-1";
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        config.ActiveRoomProfile!.ArtifactsPurchaseGroup = "团购配置组";
+        config.OnlineHoeingGroupNames = ["团购配置组"];
+        vm.RoomCode = config.ActiveRoomProfile.RoomCode;
+        var reply = new PurchaseSyncReply(true, Settings, null, [], []);
+        Publish(vm, reply);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var state = (ArtifactsPurchaseLocalState)type.GetMethod("GetPurchaseState", flags)!.Invoke(vm, [true])!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = new CommandExecutor(null!, "unused")
+        {
+            ResetProcessOverrideForTest = async () => { entered.TrySetResult(); await allow.Task; return true; },
+            ResetStatusQueryOverrideForTest = _ => Task.FromResult<IpcResponse?>(new() { Success = true,
+                Data = """{"executionIdle":true,"running":false,"slotOccupied":false,"takeoverActive":false,"hasSuspendedTaskContext":false,"queueDepth":0,"currentTaskHandle":null,"bgiEpoch":{"processId":11,"startTicksUtc":200}}""" }),
+            ResetReadyTimeoutForTest = TimeSpan.FromSeconds(1)
+        };
+        type.GetField("_commandExecutor", flags)!.SetValue(vm, executor);
+        Task<CommandResult> Reset(string id, long stamp) => (Task<CommandResult>)type.GetMethod("RequestLocalExecutionResetAsync", flags)!
+            .Invoke(vm, [id, null, 0, true, false, stamp, false])!;
+        try
+        {
+            var a = Reset("first", 100);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var b = Reset("second", 200);
+            var c = Reset("latest", 300);
+            allow.TrySetResult();
+            await Task.WhenAll(a, b, c).WaitAsync(TimeSpan.FromSeconds(20));
+            var latest = await c;
+            Assert.True(latest.Status == "success", latest.ErrorCode + ": " + latest.Message);
+            Assert.Equal("latest", state.CompletedPurchaseResetId);
+            Assert.True(state.RearmHolderAfterReset);
+            Assert.True(state.IsHandled("latest"));
+            Assert.True((int)type.GetMethod("TryAutoOnlinePurchaseHolder", flags)!.Invoke(vm, [state, reply])! > 0);
+            Assert.Equal(300L, state.OnlineIntentTimestamp);
+        }
+        finally
+        {
+            allow.TrySetResult();
+            (type.GetField("_purchaseTimer", flags)!.GetValue(vm) as IDisposable)?.Dispose();
+            await vm.TaskCenterHost.ShutdownAsync();
+        }
+    }
+
+    [Fact]
+    public async Task PurchaseResetDuplicateAfterRestartDoesNotRebuildOrClaimCancelledWorkSucceeded()
+    {
+        var (vm, config) = Fixture();
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        config.ActiveRoomProfile.RoomType = ControlRoomType.Purchase;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var state = (ArtifactsPurchaseLocalState)type.GetMethod("GetPurchaseState", flags)!.Invoke(vm, [true])!;
+        var id = Guid.NewGuid().ToString("N");
+        state.ResetRecovery = new(id, null, 0, 100, false, BgiRebuilt: true);
+        Task<CommandResult> Redeliver() => (Task<CommandResult>)type.GetMethod("ResetLocalExecutionStateAsync", flags)!
+            .Invoke(vm, [id, null, 0])!;
+        try
+        {
+            Assert.Equal("reset_in_progress", (await Redeliver()).ErrorCode);
+            Assert.True(state.ResetRecovery!.BgiRebuilt);
+            state.ResetRecovery = null;
+            state.MarkHandled(id);
+            Assert.Equal("cancelled", (await Redeliver()).Status);
+            state.MarkHandled("unsaved-start");
+            Assert.Empty(state.CompletedResetAcks(state.PendingAcks()));
+            state.CompletedPurchaseResetId = id;
+            Assert.Equal(id, Assert.Single(state.CompletedResetAcks(state.PendingAcks())));
+            Assert.Equal("success", (await Redeliver()).Status);
+        }
+        finally { (type.GetField("_purchaseTimer", flags)!.GetValue(vm) as IDisposable)?.Dispose(); }
     }
 
     [Fact]

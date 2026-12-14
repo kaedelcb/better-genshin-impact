@@ -162,6 +162,7 @@ public partial class MainViewModel
         { AddLog("[狗粮团购] 当前房间已变化，未发送原确认窗口的指令"); return; }
 
         var request = new PurchaseManualRequest(RoomCode, summaries.Select(m => m.Uid).ToArray(), dialog.UseWaitingTasks, dialog.UseCompletionActions);
+        SupersedeRemotePurchaseResets(request.MainUids);
         try
         {
             var reply = await client.RequestManualArtifactsPurchaseAsync(request);

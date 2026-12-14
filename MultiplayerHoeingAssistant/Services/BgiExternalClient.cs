@@ -658,14 +658,15 @@ public sealed partial class BgiExternalClient : IDisposable
             payload["hoeingBatchId"] = hoeingBatchId;
             payload["hoeingParticipantUids"] = hoeingParticipantUids;
         }
+        // 团购等待和个人后继用普通队列，仍必须携带原意图的停止版本。
+        if (expectedStopVersion is < 0) throw new ArgumentOutOfRangeException(nameof(expectedStopVersion));
+        if (expectedStopVersion is { } stopVersion) payload["expectedStopVersion"] = stopVersion;
         if (retainUntilAcknowledged)
         {
-            if (expectedStopVersion is < 0) throw new ArgumentOutOfRangeException(nameof(expectedStopVersion));
-            if (expectedStopVersion is { } stopVersion) payload["expectedStopVersion"] = stopVersion;
             payload["retainUntilAcknowledged"] = true;
             payload = await FreezeRetainedStartPayloadAsync(payload, idempotencyKey, cancellationToken).ConfigureAwait(false);
         }
-        var original = retainUntilAcknowledged ? RequireRetainedStartEpoch(payload) : null;
+        var original = retainUntilAcknowledged || expectedStopVersion.HasValue ? RequireRetainedStartEpoch(payload) : null;
         var response = await SendCommandCoreAsync(ExternalOperations.TaskStart, payload, CommandTimeout,
             cancellationToken, beforeWriteToken: beforeWriteToken, onWriting: onWriting, expectedEpoch: original).ConfigureAwait(false);
 

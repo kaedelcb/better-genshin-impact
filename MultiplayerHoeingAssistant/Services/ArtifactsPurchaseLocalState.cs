@@ -11,7 +11,10 @@ internal enum PurchaseLaunchResult { Retry, Unconfirmed, Accepted, Failed }
 
 internal sealed record PurchaseResetRecovery(string Id, string? BatchId, int Generation, long IntentTimestamp,
     bool NeedsServerReset, bool BgiRebuilt = false, bool ExecutionReady = false, BgiEpoch? OriginalEpoch = null,
-    string? ServerRetryId = null);
+    string? ServerRetryId = null, bool ResetAll = false, string[]? RemainingTargets = null)
+{
+    internal IReadOnlyList<string> Targets(string uid) => ResetAll ? RemainingTargets ?? ["*"] : [uid];
+}
 
 // 团购需要保留原上线代次、当前轮请求键和本机已处理回执。不是新任务中心：
 // 配置组由原 BGI 作业登记观察，计划由原 TaskCenter 接管和恢复。
@@ -23,6 +26,7 @@ internal sealed class ArtifactsPurchaseLocalState
     public PurchaseResetRecovery? ResetRecovery { get; set; }
     public int? ResetWithdrawnGeneration { get; set; }
     public string? LastPurchaseResetId { get; set; }
+    public string? CompletedPurchaseResetId { get; set; }
     public long? LastPurchaseResetTimestamp { get; set; }
     public string? HolderReleaseIntentId { get; set; }
     public long? HolderReleaseIntentTimestamp { get; set; }
@@ -45,6 +49,13 @@ internal sealed class ArtifactsPurchaseLocalState
     private readonly Dictionary<string, int> _liveManualOnlineAcks = new(StringComparer.Ordinal);
     internal bool IsHandled(string id) { lock (_ackGate) return Handled.Contains(id); }
     internal string[] PendingAcks() { lock (_ackGate) return PendingAcknowledgements.ToArray(); }
+    // 物理重置完成后，磁盘写入失败不能让服务端一直扣住本机重新报名。
+    // 只确认已完成的原重置。未保存的派工、后继和其他通知仍由原恢复流程核对。
+    internal string[] CompletedResetAcks(IEnumerable<string> pending)
+    {
+        lock (_ackGate)
+            return pending.Where(id => id == CompletedPurchaseResetId && Handled.Contains(id)).ToArray();
+    }
     internal string[] LiveManualOnlineAcks(int generation)
     {
         lock (_ackGate)
@@ -202,7 +213,18 @@ internal sealed class ArtifactsPurchaseLocalRound
     public bool EndRequested { get; set; }
     public bool StopRequested { get; set; }
     public bool NeedsStopObservation { get; set; }
-    [JsonIgnore] internal bool HasProvenNeverStarted => !NeedsStopObservation && !Submitted && !EverSubmitted;
+    public bool PreviousProcessMayHaveStarted { get; set; }
+    [JsonIgnore] internal bool HasProvenNeverStarted => !NeedsStopObservation && !Submitted && !EverSubmitted
+        && !PreviousProcessMayHaveStarted && !ConfigStarted && !NativeStarted;
+
+    internal bool QueueCancellationProvesNoExecution(BgiTaskQueueStatus? status) =>
+        status is { Status: "queueCancelled", ExecutionExitConfirmed: true } && !PreviousProcessMayHaveStarted
+        && !ConfigStarted && !NativeStarted && !NeedsStopObservation
+        && !Snapshot.Members.Any(m => m.Uid == Context.LocalUid && m.WasPositioned);
+
+    [JsonIgnore] internal bool ShouldReleaseBeforeStart => IsHolder && HasProvenNeverStarted
+        && (Snapshot.CollectionTimedOut || Snapshot.Members.Any(m => m.Uid == Context.LocalUid
+            && (m.ReleaseRequested || m.Released || m.RegionInvalid)));
     public bool ManualTakeover { get; set; }
     public long AcknowledgedSequence { get; set; }
     public PurchaseSnapshot Snapshot { get; set; } = new(false, []);

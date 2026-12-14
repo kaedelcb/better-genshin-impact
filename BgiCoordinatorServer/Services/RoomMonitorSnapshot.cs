@@ -21,7 +21,8 @@ public sealed record RoomMonitorSnapshot(
 
     public static RoomMonitorSnapshot Create(RoomManager manager, DateTime utcNow, TimeSpan onlineTimeout,
         RoomHoeingHistory? history = null, IReadOnlyDictionary<string, string>? notes = null,
-        ControlRoomAuth? auth = null, IReadOnlyDictionary<string, PurchaseRoomView>? purchaseRooms = null)
+        ControlRoomAuth? auth = null, IReadOnlyDictionary<string, PurchaseRoomView>? purchaseRooms = null,
+        IReadOnlyDictionary<(string Code, string Uid), string>? readiness = null)
     {
         // 已连接/有备注/今日记录仍按原规则展示；历史团购由历史页查看，不累积进实时列表。
         var today = RoomLogArchive.GetDate(utcNow);
@@ -53,7 +54,7 @@ public sealed record RoomMonitorSnapshot(
                 // 当前登记用途与历史批次分开：改绑后已结清的团购批次不会改变当前锄地用途。
                 var isPurchase = settings is not null || purchase is not null && (registration is null ||
                     !purchase.Ended && !string.IsNullOrEmpty(purchase.BatchId));
-                return isPurchase ? CreatePurchaseRoom(manager, room, registration, settings, purchase)
+                return isPurchase ? CreatePurchaseRoom(manager, room, registration, settings, purchase, readiness)
                     : room with { Purchase = purchase };
             }).ToList();
         }
@@ -128,7 +129,8 @@ public sealed record RoomMonitorSnapshot(
     }
 
     private static RoomMonitorControlRoom CreatePurchaseRoom(RoomManager manager, RoomMonitorControlRoom room,
-        RegisteredControlRoom? registration, PurchaseRoomSettings? settings, PurchaseRoomView? purchase)
+        RegisteredControlRoom? registration, PurchaseRoomSettings? settings, PurchaseRoomView? purchase,
+        IReadOnlyDictionary<(string Code, string Uid), string>? readiness)
     {
         var states = purchase?.Members.ToDictionary(member => member.Uid, StringComparer.Ordinal)
             ?? new Dictionary<string, PurchaseMemberView>(StringComparer.Ordinal);
@@ -159,6 +161,7 @@ public sealed record RoomMonitorSnapshot(
             return member with
             {
                 Purchase = state,
+                PurchaseReadiness = readiness?.GetValueOrDefault((room.Code, member.Uid)),
                 TaskRunning = taskKnown ? player!.TaskRunning : null,
                 TaskPaused = taskKnown ? player!.TaskPaused : null,
                 CurrentTaskName = taskKnown ? player!.CurrentTaskName : null,
@@ -262,6 +265,8 @@ public sealed record RoomMonitorControlMember(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PurchaseMemberView? Purchase { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PurchaseReadiness { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? TaskRunning { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

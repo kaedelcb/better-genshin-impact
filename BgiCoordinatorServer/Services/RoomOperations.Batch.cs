@@ -8,6 +8,8 @@ public sealed partial class RoomOperations
     private readonly Dictionary<string, CoordinatedBatchState> _controlBatches = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CoordinatedBatchResetResult> _processedResetResults = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, string>> _resetCleanupExecutors = new(StringComparer.Ordinal);
+    // 补报只允许当前连接确认原授权。它没有发送 reset_state 的执行端授权，也不能顶替新重置。
+    private readonly Dictionary<string, (string OriginalResetId, string ConnectionId)> _purchaseCleanupRepairs = new(StringComparer.Ordinal);
 
     private static int _nextBatchGeneration = checked((int)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
     private readonly Dictionary<string, CoordinatedBatchState> _batchRequests = new(StringComparer.Ordinal);
@@ -350,19 +352,28 @@ public sealed partial class RoomOperations
         {
             group = _roomManager.GetControlRoomGroup(ctx.ConnectionId)
                 ?? throw new InvalidOperationException("batch_control_room_required");
-            var player = _roomManager.GetControlRoomPlayers(group).SingleOrDefault(p => p.ConnectionId == ctx.ConnectionId)
+            var players = _roomManager.GetControlRoomPlayers(group);
+            var player = players.SingleOrDefault(p => p.ConnectionId == ctx.ConnectionId)
                 ?? throw new InvalidOperationException("batch_identity_required");
-            if (!_processedResetResults.TryGetValue(group + "\0" + resetId, out var reset)
+            var resetKey = group + "\0" + resetId;
+            var repairing = _purchaseCleanupRepairs.TryGetValue(resetKey, out var repair);
+            var originalId = repairing ? repair.OriginalResetId : resetId;
+            if (!_processedResetResults.TryGetValue(resetKey, out var reset)
                 || !reset.Found || reset.Reason == "stale_reset" || reset.BatchId != batchId
                 || !reset.TargetUids.Contains(player.PlayerUid, StringComparer.Ordinal)
                 || !_controlBatches.TryGetValue(group, out state!) || state.BatchId != batchId
-                || state.Generation != reset.Generation || !state.MatchesResetCleanup(player.PlayerUid, resetId)
-                || !(state.MatchesExecutor(player.PlayerUid, player.ClientInstanceId)
-                    || _resetCleanupExecutors.TryGetValue(group + "\0" + resetId, out var executors)
-                        && executors.TryGetValue(player.PlayerUid, out var instance)
-                        && instance == player.ClientInstanceId))
+                || state.Generation != reset.Generation || !state.MatchesResetCleanup(player.PlayerUid, originalId)
+                || !(repairing ? repair.ConnectionId == ctx.ConnectionId && player.Online
+                        && players.Count(p => p.Online && p.PlayerUid == player.PlayerUid) == 1
+                    : state.MatchesExecutor(player.PlayerUid, player.ClientInstanceId)
+                        || _resetCleanupExecutors.TryGetValue(resetKey, out var executors)
+                            && executors.TryGetValue(player.PlayerUid, out var instance)
+                            && instance == player.ClientInstanceId))
                 throw new InvalidOperationException("batch_reset_cleanup_not_authorized");
-            snapshot = state.ConfirmResetCleaned(player.PlayerUid, resetId);
+            // 离线时原授权可能没有建立清理屏障。收到本人实际清理回执后才按原编号补齐并结清。
+            if (repairing && state.HasUnsettledParticipant(player.PlayerUid))
+                state.BeginResetCleanup(originalId, [player.PlayerUid], [player.PlayerUid]);
+            snapshot = state.ConfirmResetCleaned(player.PlayerUid, originalId);
             // 混合批次的离线成员可收到补发重置，但原授权可能没建立本机清理屏障。
             // 未结清时返回未授权，由当前执行端重新确认同一个旧批次的清理，不把空操作报成功。
             if (state.HasUnsettledParticipant(player.PlayerUid) && IsPurchaseRoom(group))
@@ -370,6 +381,56 @@ public sealed partial class RoomOperations
         }
         await PublishBatchSnapshotAsync(group, state, snapshot, GatewayProtocol.Events.ControlBatchState);
         return snapshot;
+    }
+
+    // reset_cleanup_* 是执行端补报已完成的本机清理，不能作为第二次人工重置投递或撤销后续上线。
+    private CoordinatedBatchResetResult AuthorizePurchaseCleanupRepair(string group, string connectionId,
+        string resetId, string[] requested, int? expectedGeneration, string? expectedBatchId)
+    {
+        if (requested.Length != 1 || requested[0] == "*")
+            throw new InvalidOperationException("batch_reset_cleanup_not_authorized");
+        var uid = requested[0];
+        var executors = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online && p.PlayerUid == uid).ToArray();
+        if (executors.Length != 1 || executors[0].ConnectionId != connectionId)
+            throw new InvalidOperationException("batch_reset_cleanup_not_authorized");
+        if (!_controlBatches.TryGetValue(group, out var state) || state.BatchId != expectedBatchId
+            || state.Generation != expectedGeneration || !state.ParticipantUids.Contains(uid, StringComparer.Ordinal))
+            return new() { ResetId = resetId, Reason = "stale_reset" };
+        if (!state.HasUnsettledParticipant(uid))
+            return new() { ResetId = resetId, Reason = "no_active_batch" };
+        var originalId = GetPurchaseRuntime(group)?.ResetOnline.GetValueOrDefault(uid)?.ResetId;
+        if (!state.ExecutionEnded || originalId == null || !state.MatchesResetCleanup(uid, originalId))
+            throw new InvalidOperationException("batch_reset_cleanup_not_authorized");
+
+        var key = group + "\0" + resetId;
+        if (_processedResetResults.TryGetValue(key, out var processed))
+        {
+            if (!_purchaseCleanupRepairs.TryGetValue(key, out var repair) || repair != (originalId, connectionId)
+                || processed.BatchId != state.BatchId || !processed.TargetUids.Contains(uid, StringComparer.Ordinal))
+                throw new InvalidOperationException("batch_reset_cleanup_not_authorized");
+            return processed;
+        }
+        var result = new CoordinatedBatchResetResult
+        {
+            ResetId = resetId, Found = true, BatchId = state.BatchId, Generation = state.Generation,
+            Phase = state.Phase, Reason = state.Reason, TargetUids = requested
+        };
+        _purchaseCleanupRepairs[key] = (originalId, connectionId);
+        RememberResetResult(key, result);
+        return result;
+    }
+
+    private void RememberResetResult(string key, CoordinatedBatchResetResult result)
+    {
+        // 先腾出位置，防止 Dictionary 复用首个空槽时把刚签发的补报授权立即淘汰。
+        if (_processedResetResults.Count >= 1024)
+        {
+            var expiredKey = _processedResetResults.Keys.First();
+            _processedResetResults.Remove(expiredKey);
+            _resetCleanupExecutors.Remove(expiredKey);
+            _purchaseCleanupRepairs.Remove(expiredKey);
+        }
+        _processedResetResults[key] = result;
     }
 
     /// <summary>
@@ -399,6 +460,8 @@ public sealed partial class RoomOperations
             group = _roomManager.GetControlRoomGroupOrRemote(ctx.ConnectionId)
                 ?? throw new InvalidOperationException("batch_control_room_required");
             var resetKey = group + "\0" + resetId;
+            if (resetId.StartsWith("reset_cleanup_", StringComparison.Ordinal) && IsPurchaseRoom(group))
+                return AuthorizePurchaseCleanupRepair(group, ctx.ConnectionId, resetId, requested, expectedGeneration, expectedBatchId);
             if (_processedResetResults.TryGetValue(resetKey, out var processed))
                 return processed;
             _controlBatches.TryGetValue(group, out var state);
@@ -453,14 +516,8 @@ public sealed partial class RoomOperations
                 TargetUids = targetUids,
                 MissingRegistrationUids = snapshot?.MissingRegistrationUids ?? []
             };
-            _processedResetResults[resetKey] = result;
             if (!stale) _resetCleanupExecutors[resetKey] = cleanupExecutors;
-            if (_processedResetResults.Count > 1024)
-            {
-                var expiredKey = _processedResetResults.Keys.First();
-                _processedResetResults.Remove(expiredKey);
-                _resetCleanupExecutors.Remove(expiredKey);
-            }
+            RememberResetResult(resetKey, result);
             if (stale) return result;
 
             // 与批次核对共用锁，不能在核对旧批次后清掉并发新一轮的就绪边沿。

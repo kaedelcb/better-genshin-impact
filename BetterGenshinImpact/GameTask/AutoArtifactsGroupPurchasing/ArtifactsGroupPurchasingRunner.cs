@@ -68,7 +68,9 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         var snapshot = await WaitSnapshotAsync(ct);
         _completedRoutes.UnionWith(snapshot.CompletedRoutes ?? []);
         _unconfirmedRoutes.UnionWith(snapshot.UnconfirmedRoutes ?? []);
-        foreach (var member in snapshot.Members.Where(m => m.ReleaseRequested)) _releaseRequests.Add(member.Uid);
+        foreach (var member in snapshot.Members)
+            if (member.ReleaseRequested && !ArtifactsGroupPurchasingDecisions.IsTemporaryWithdrawal(member))
+                _releaseRequests.Add(member.Uid);
         var startAvatarPrepared = false;
         ArtifactsGroupPurchasingRewards? rewardsBefore = null;
         // 独立收尾重接时不要求已释放的小号再集合。
@@ -231,7 +233,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
     }
 
     private static bool NeedsJoining(ArtifactsGroupPurchasingMember? member) => member is null
-        || ArtifactsGroupPurchasingDecisions.Availability(member) == ArtifactsGroupPurchasingAvailability.Waiting
+        || !member.ReleaseRequested && ArtifactsGroupPurchasingDecisions.Availability(member) == ArtifactsGroupPurchasingAvailability.Waiting
         && member.Phase is ArtifactsGroupPurchasingPhase.Joining or ArtifactsGroupPurchasingPhase.LeftWorld
             or ArtifactsGroupPurchasingPhase.Recovering;
 

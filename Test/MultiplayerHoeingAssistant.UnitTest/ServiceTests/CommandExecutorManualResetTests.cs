@@ -89,6 +89,22 @@ public sealed class CommandExecutorManualResetTests
         Assert.Equal("bgi_reset_not_ready", result.ErrorCode);
     }
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    [InlineData(null, 0)]
+    public async Task PurchaseResetCanRelaunchOnlyAConfirmedMissingReplacement(bool? running, int expectedLaunches)
+    {
+        var executor = Executor();
+        var launches = 0;
+        executor.TaskStartBgiPresenceProbeOverride = () => running;
+        executor.TaskStartBgiLaunchOverride = () => ++launches == 1;
+        executor.ResetProcessOverrideForTest = () => throw new InvalidOperationException("不得再次重建");
+        var status = await executor.ForceResetAllAsync(confirmRebuilt: true);
+        Assert.Equal("success", status.Status);
+        Assert.Equal(expectedLaunches, launches);
+    }
+
     [Fact]
     public async Task HungReadinessQueryIsBounded()
     {

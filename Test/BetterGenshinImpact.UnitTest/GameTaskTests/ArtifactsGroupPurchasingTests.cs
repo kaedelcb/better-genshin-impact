@@ -208,6 +208,100 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         AssertBefore(timeline, "F2", "回到主界面");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HostWaitsForWithdrawnHolderThenReleasesAfterRealHandoff(bool withdrawnOnEntry)
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var positioned = Positioned();
+        var members = Positioned();
+        var withdrawn = new ArtifactsGroupPurchasingMember("z", 0, Phase.Recovering, ReleaseRequested: true);
+        members[1] = new("y", 0, Phase.Joining);
+        members[2] = withdrawnOnEntry ? withdrawn : new("z", 0, Phase.Joining);
+        var channel = new Channel(new(true, members), timeline);
+        var game = new Game(routes, timeline, 1)
+        {
+            OnAccept = waiting =>
+            {
+                if (members[2].Phase == Phase.Joining)
+                {
+                    Assert.Contains("z", waiting);
+                    members[2] = withdrawn;
+                }
+                else if (members[2].ReleaseRequested)
+                {
+                    Assert.Equal("y", Assert.Single(waiting));
+                    members[1] = positioned[1];
+                    timeline.Add("reregister:z");
+                    members[2] = withdrawn with { ReleaseRequested = false };
+                }
+                else
+                {
+                    Assert.Equal("z", Assert.Single(waiting));
+                    timeline.Add("accept:z");
+                    members[2] = positioned[2];
+                }
+            }
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        var result = await Runner(Context(), routes, channel, game).RunAsync(timeout.Token);
+
+        Assert.Equal(Phase.Completed, result.Phase);
+        AssertBefore(timeline, "reregister:z", "accept:z");
+        AssertBefore(timeline, "accept:z", "Collecting");
+        AssertBefore(timeline, "route:踏鞴砂/前执行/9999踏鞴砂T人点.json:False:True", "release:z");
+        Assert.Single(timeline, entry => entry == "release:z");
+        AssertBefore(timeline, "release:z", "route:踏鞴砂/后执行/001.json:True:False");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HostWithAllHoldersWithdrawnWaitsForCancellationOrServerTimeout(bool cancel)
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var withdrawn = Positioned().Select(m => new ArtifactsGroupPurchasingMember(m.Uid, 0, Phase.Recovering,
+            ReleaseRequested: true)).ToArray();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var channel = new Channel(new(true, withdrawn), timeline)
+        {
+            OnRead = read =>
+            {
+                if (read != 3) return null; // 首次接续、集合等待后才收到停止或本轮结束。
+                timeline.Add("end");
+                if (cancel)
+                {
+                    stop.Cancel();
+                    return null;
+                }
+                return new(false, withdrawn.Select(m => m with { Phase = Phase.Releasing }).ToArray(), CollectionTimedOut: true);
+            }
+        };
+        var game = new Game(routes, timeline, 0);
+        var runner = Runner(Context(), routes, channel, game);
+
+        if (cancel)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.RunAsync(stop.Token));
+            Assert.DoesNotContain("leave", timeline);
+            Assert.DoesNotContain(timeline, entry => entry.StartsWith("release:", StringComparison.Ordinal));
+        }
+        else
+        {
+            var result = await runner.RunAsync(stop.Token);
+            Assert.Equal(Phase.Partial, result.Phase);
+            AssertBefore(timeline, "end", "leave");
+        }
+        AssertBefore(timeline, "HostReady", "end");
+        Assert.Equal(0, game.AcceptCalls);
+        Assert.DoesNotContain("Collecting", timeline);
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task GatheringTimeout_IsPartialAndLeavesWithoutPretendingToCollect()
     {
@@ -551,6 +645,10 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.Equal(ArtifactsGroupPurchasingAvailability.Invalidated,
             ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.LeftWorld, WasPositioned: true)));
         Assert.Equal(ArtifactsGroupPurchasingAvailability.Failed,
+            ArtifactsGroupPurchasingDecisions.Availability(new("x", 0, Phase.Releasing, ReleaseRequested: true)));
+        Assert.Equal(ArtifactsGroupPurchasingAvailability.Invalidated,
+            ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.Recovering, RegionInvalid: true, ReleaseRequested: true)));
+        Assert.Equal(ArtifactsGroupPurchasingAvailability.Failed,
             ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.Released, Released: true)));
         Assert.Equal(ArtifactsGroupPurchasingAvailability.Invalidated,
             ArtifactsGroupPurchasingDecisions.Availability(new("x", 2, Phase.Released, WasPositioned: true, ReleaseRequested: true, Released: true)));
@@ -604,6 +702,7 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
     {
         public ArtifactsGroupPurchasingSnapshot Snapshot { get; private set; } = initial;
         public Action<ArtifactsGroupPurchasingReport>? OnReport { get; set; }
+        public Func<int, ArtifactsGroupPurchasingSnapshot?>? OnRead { get; init; }
         public int? UnknownReadNumber { get; init; }
         private int _reads;
         public Task<ArtifactsGroupPurchasingSnapshot?> ReadAsync(ArtifactsGroupPurchasingContext context, CancellationToken ct)
@@ -614,6 +713,7 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
                 timeline.Add("unknown");
                 return Task.FromResult<ArtifactsGroupPurchasingSnapshot?>(null);
             }
+            Snapshot = OnRead?.Invoke(_reads) ?? Snapshot;
             return Task.FromResult<ArtifactsGroupPurchasingSnapshot?>(Snapshot);
         }
         public Task ReportAsync(ArtifactsGroupPurchasingContext context, ArtifactsGroupPurchasingReport report, CancellationToken ct)

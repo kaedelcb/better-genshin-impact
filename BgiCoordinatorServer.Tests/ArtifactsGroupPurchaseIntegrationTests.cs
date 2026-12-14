@@ -546,6 +546,52 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.Equal(a, duplicate.View.CurrentHostUid);
     }
 
+    [Theory]
+    [InlineData(false, true, true, "ready")]
+    [InlineData(true, true, true, "ready")]
+    [InlineData(false, true, false, "awaitingOnline")]
+    [InlineData(false, false, false, "withdrawn")]
+    public async Task YesterdayEndedBatchDoesNotMaskTodaysActualHolderReadiness(bool alsoResetMain,
+        bool resetHolder, bool reportOnline, string expected)
+    {
+        var clock = new Clock();
+        var auth = new ControlRoomAuth();
+        var (h, code, clients) = await Room(auth: auth, roomType: ControlRoomType.Purchase, controlTimeProvider: clock);
+        var main = clients[Uids[0]];
+        var holder = clients[Uids[4]];
+        var settings = new PurchaseRoomSettings(Uids.Skip(4).ToList());
+        await Sync(h, main, new(code, true, true, 1, "A", Settings: settings));
+        await StopPurchase(h, main, code, "*");
+        var yesterday = (await Sync(h, holder, new(code, true, false, 0))).View!;
+        Assert.True(yesterday.Ended);
+        clock.Now = clock.Now.AddDays(1);
+        RoomMonitorControlRoom Live()
+        {
+            var readiness = new Dictionary<(string Code, string Uid), string>();
+            var rooms = h.Ops.GetPurchaseRoomViews(readiness);
+            return RoomMonitorSnapshot.Create(h.RoomManager, clock.Now.UtcDateTime, TimeSpan.FromMinutes(2),
+                auth: auth, purchaseRooms: rooms, readiness: readiness).ControlRooms.Single(r => r.Code == code);
+        }
+        string? State() => Live().Members.Single(m => m.Uid == Uids[4]).PurchaseReadiness;
+        if (resetHolder)
+        {
+            var grant = await h.Ops.ResetCoordinatedBatchAsync(main, "reset-today", alsoResetMain ? [Uids[4], Uids[0]] : [Uids[4]]);
+            Assert.Equal("resetPending", State());
+            await Sync(h, holder, new(code, true, false, 0, Acknowledged: [grant.ResetId]));
+            if (alsoResetMain) await Sync(h, main, new(code, true, false, 0, Acknowledged: [grant.ResetId]));
+            if (reportOnline)
+                Assert.True((await Command<ControlRoomResult>(h, holder, "control.reportOnlineEvent",
+                    new { roomCode = code, generation = 2, isOnlineReady = true })).Success);
+            Assert.Equal("awaitingOnline", State());
+            await Sync(h, holder, new(code, true, true, 2));
+        }
+        Assert.Equal(expected, State());
+        Assert.Equal(yesterday.BatchId, Live().Purchase!.BatchId);
+        Assert.Equal(yesterday.Members.Single(m => m.Uid == Uids[4]).State,
+            Live().Purchase!.Members.Single(m => m.Uid == Uids[4]).State);
+        Assert.DoesNotContain("purchaseReadiness", JsonSerializer.Serialize(h.Ops.GetPurchaseRoomViews()[code], GatewayJson.Options));
+    }
+
     [Fact]
     public async Task PurchaseResetToDisconnectedHolderIsDeliveredAfterRejoinUntilAcknowledged()
     {
@@ -629,6 +675,76 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.Equal("StartRound", rearmed.Kind);
         Assert.Equal(round, rearmed.RoundId);
         Assert.NotEqual(start.Id, rearmed.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResetHolderWaitingForPeersOnlyGetsCompletionAfterActualRedispatch(bool redispatch)
+    {
+        var (h, code, clients) = await Room(roomType: ControlRoomType.Purchase);
+        var host = clients[Uids[0]];
+        var holders = Uids.Skip(4).ToList();
+        var uid = holders[0];
+        var holder = clients[uid];
+        foreach (var member in holders)
+            await Sync(h, clients[member], new(code, true, true, 1, Settings: new(holders)));
+        Assert.True((await Manual(h, host, new(code, [Uids[0]], RunCompletionAction: true))).Accepted);
+        var manual = Assert.Single((await Sync(h, host, new(code, true, false, 0))).Instructions);
+        var first = await Sync(h, host, new(code, true, true, 1, "A", Acknowledged: [manual.Id]));
+        var start = Assert.Single(first.Instructions, i => i.Kind == "StartRound");
+        var round = start.RoundId;
+        var original = Assert.Single((await Sync(h, holder, new(code, true, true, 1))).Instructions);
+        await Sync(h, host, new(code, true, true, 1, Acknowledged: [start.Id],
+            Events: [new(round, "report", new(PurchasePhase.HostReady))]));
+        Task<PurchaseSyncReply> FinishHost() => Sync(h, host, new(code, true, true, 1, Events: [new(round, "groupCompleted")]));
+        Task<PurchaseSyncReply> Release(string member, int generation, string dispatch) => Sync(h, clients[member],
+            new(code, true, true, generation, Acknowledged: [dispatch], Events:
+            [
+                new(round, "report", new(PurchasePhase.Released), StartInstructionId: dispatch),
+                new(round, "groupCompleted", StartInstructionId: dispatch)
+            ]));
+        if (!redispatch) await FinishHost();
+        var reset = await h.Ops.ResetCoordinatedBatchAsync(host, "reset-before-peers-finish", [uid]);
+        await Sync(h, holder, new(code, true, false, 1, Acknowledged: [reset.ResetId]));
+        var released = await Release(uid, 1, original.Id);
+        Assert.True(released.View!.Members.Single(m => m.Uid == uid).ReleaseConfirmed);
+        Assert.True((await Command<ControlRoomResult>(h, holder, "control.reportOnlineEvent",
+            new { roomCode = code, generation = 2, isOnlineReady = true })).Success);
+        var ready = await Sync(h, holder, new(code, true, true, 2));
+        Assert.False(ready.View!.Ended);
+        if (redispatch)
+        {
+            var retry = Assert.Single(ready.Instructions, i => i.Kind == "StartRound");
+            Assert.NotEqual(original.Id, retry.Id);
+            await FinishHost();
+            await Release(uid, 2, retry.Id);
+        }
+        else Assert.DoesNotContain(ready.Instructions, i => i.Kind == "StartRound");
+        foreach (var peer in holders.Skip(1))
+        {
+            var dispatch = Assert.Single((await Sync(h, clients[peer], new(code, true, true, 1))).Instructions,
+                i => i.Kind == "StartRound");
+            await Release(peer, 1, dispatch.Id);
+        }
+        var ended = await Sync(h, holder, new(code, true, true, 2));
+        Assert.True(ended.View!.Ended);
+        var memberView = ended.View.Members.Single(m => m.Uid == uid);
+        Assert.Equal("waiting", memberView.State);
+        Assert.Equal(redispatch, memberView.CompletionActionRequested);
+        Assert.Equal(redispatch, ended.Instructions.Any(i => i.Kind == "CompletionAction"));
+        Assert.Contains((await Sync(h, clients[holders[1]], new(code, true, true, 1))).Instructions,
+            i => i.Kind == "CompletionAction" && i.RunCompletionAction == true);
+        if (redispatch) return;
+
+        // 再经过一批全 B 也没有实际派工，不能补发被重置撤销的收尾。
+        var hostAcks = (await Sync(h, host, new(code, true, true, 1))).Instructions.Select(i => i.Id).ToArray();
+        await Sync(h, host, new(code, true, false, 1, Acknowledged: hostAcks));
+        foreach (var main in Uids.Take(4)) await Sync(h, clients[main], new(code, true, true, 2, "B"));
+        var skipped = await Sync(h, holder, new(code, true, true, 2));
+        Assert.NotEqual(ended.View.BatchId, skipped.View!.BatchId);
+        Assert.True(skipped.View.Ended);
+        Assert.DoesNotContain(skipped.Instructions, i => i.Kind == "CompletionAction");
     }
 
     [Fact]
@@ -786,6 +902,84 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.Equal(successor.BatchId, h.Ops.CurrentCoordinatedBatch(owner)!.BatchId);
     }
 
+    [Theory]
+    [InlineData("ManualOnline")]
+    [InlineData("WaitingTask")]
+    [InlineData("StopPurchase")]
+    [InlineData("StartRound")]
+    public async Task OrdinaryCleanupRepairDoesNotResetLaterPurchaseWork(string expectedInstruction)
+    {
+        const string key = "一键传奇";
+        var (h, code, clients) = await Room(roomType: ControlRoomType.Purchase);
+        var owner = clients[Uids[0]];
+        var holders = Uids.Skip(4).ToList();
+        var uid = expectedInstruction == "StartRound" ? holders[0] : Uids[1];
+        await Sync(h, owner, new(code, true, false, 0, Settings: new(holders)));
+        await h.Ops.ReportControlStatusAsync(clients[uid], new ControlStatus
+            { RoomCode = code, PlayerUid = uid, QuickCommands = new() { [key] = "GROUP:联机快捷组" } });
+        var batch = await h.Ops.BeginManualCoordinatedBatchAsync(owner, "old-shortcut", [uid], null, quickCommandKey: key);
+        await h.Ops.UpdateCoordinatedBatchAsync(clients[uid], batch.Generation, "old-token", batch.BatchId, "group", 0, 0, "", "registered");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Ops.ResetCoordinatedBatchAsync(clients[uid],
+            "reset_cleanup_unrelated", [uid], batch.Generation, batch.BatchId));
+        await h.Ops.HandleDisconnectAsync(clients[uid], null);
+        var grant = await h.Ops.ResetCoordinatedBatchAsync(owner, "original-reset", [uid], batch.Generation, batch.BatchId);
+        var rejoined = GatewayHandlerContext.V3(Guid.NewGuid().ToString("N"));
+        await h.Dispatcher.DispatchAsync(rejoined, GatewayTestHarness.HelloEnvelope());
+        await JoinExecutor(h, code, rejoined, uid, clientInstanceId: clients[uid].ConnectionId);
+        Task<PurchaseSyncReply> Poll() => Sync(h, rejoined, new(code, true, false, 0));
+        Assert.Equal(grant.ResetId, Assert.Single((await Poll()).Instructions, i => i.Kind == "ResetLocal").Id);
+        await Sync(h, rejoined, new(code, true, false, 0, Acknowledged: [grant.ResetId]));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Ops.ConfirmCoordinatedResetCleanedAsync(rejoined, grant.ResetId, batch.BatchId));
+
+        if (expectedInstruction == "StopPurchase") await StopPurchase(h, owner, code, uid);
+        else if (expectedInstruction == "StartRound")
+        {
+            foreach (var peer in holders.Skip(1)) await Sync(h, clients[peer], new(code, true, true, 1));
+            await Sync(h, owner, new(code, true, true, 1, "A"));
+        }
+        else Assert.True((await Manual(h, owner, new(code, [uid], RunWaitingTask: true))).Accepted);
+        if (expectedInstruction is "WaitingTask" or "StartRound")
+        {
+            Assert.True((await Command<ControlRoomResult>(h, rejoined, "control.reportOnlineEvent",
+                new { roomCode = code, generation = 1, isOnlineReady = true })).Success);
+            var acks = (await Poll()).Instructions.Where(i => i.Kind == "ManualOnline").Select(i => i.Id).ToArray();
+            await Sync(h, rejoined, new(code, true, true, 1, "A", Acknowledged: acks));
+        }
+        var pending = Assert.Single((await Poll()).Instructions);
+        Assert.Equal(expectedInstruction, pending.Kind);
+        var repairId = "reset_cleanup_" + Guid.NewGuid().ToString("N");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Ops.ResetCoordinatedBatchAsync(owner,
+            repairId, [uid], batch.Generation, batch.BatchId));
+        var mismatch = await h.Ops.ResetCoordinatedBatchAsync(rejoined, repairId, [uid], batch.Generation + 1, batch.BatchId);
+        Assert.Equal("stale_reset", mismatch.Reason);
+        if (expectedInstruction == "ManualOnline")
+        {
+            // 模拟原回执被挤出、第一次补报响应丢失。下一次补报不应在签发时就被淘汰。
+            var cache = Assert.IsType<Dictionary<string, CoordinatedBatchResetResult>>(typeof(RoomOperations)
+                .GetField("_processedResetResults", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(h.Ops));
+            for (var i = cache.Count; i < 1024; i++) cache.Add("old-" + i, new());
+            Assert.True((await h.Ops.ResetCoordinatedBatchAsync(rejoined, "reset_cleanup_lost", [uid], batch.Generation, batch.BatchId)).Found);
+        }
+        var repair = await Command<CoordinatedBatchResetResult>(h, rejoined, GatewayProtocol.Names.ControlBatchReset,
+            new { resetId = repairId, targetUids = new[] { uid }, expectedGeneration = batch.Generation, expectedBatchId = batch.BatchId });
+        Assert.True(repair.Found);
+        Assert.False(h.Ops.CurrentCoordinatedBatch(owner)!.CleanupComplete);
+        Assert.Equal(pending.Id, Assert.Single((await Poll()).Instructions).Id);
+        await h.Ops.SendRemoteCommandAsync(owner, new RemoteCommand
+            { RoomCode = code, Cmd = "reset_state", SenderUid = Uids[0], Target = [uid], CommandId = repairId });
+        Assert.Empty(RemoteDeliveries(h, repairId));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Ops.ConfirmCoordinatedResetCleanedAsync(owner, repairId, batch.BatchId));
+        var cleaned = await Command<CoordinatedBatchSnapshot>(h, rejoined, GatewayProtocol.Names.ControlBatchResetCleaned,
+            new { resetId = repairId, batchId = batch.BatchId });
+        Assert.True(cleaned.CleanupComplete);
+        var late = await h.Ops.ResetCoordinatedBatchAsync(rejoined, "reset_cleanup_after_terminal", [uid], batch.Generation, batch.BatchId);
+        Assert.False(late.Found);
+        Assert.Equal(cleaned.Revision, h.Ops.CurrentCoordinatedBatch(owner)!.Revision);
+        Assert.Equal(pending.Id, Assert.Single((await Poll()).Instructions).Id);
+        if (expectedInstruction is "WaitingTask" or "StartRound")
+            Assert.True(h.RoomManager.GetControlRoomPlayers("CTRL_" + code).Single(p => p.PlayerUid == uid).OnlineReady);
+    }
+
     [Fact]
     public async Task PurchaseResetWithoutInMemoryGrantUsesSyncAndStaysRevokedAfterStop()
     {
@@ -848,6 +1042,42 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.True((await Command<ControlRoomResult>(h, replacement, "control.reportOnlineEvent",
             new { roomCode = code, generation = 1, isOnlineReady = true })).Success);
         var assigned = await Sync(h, replacement, new(code, true, true, 1));
+        Assert.Equal(Uids[0], assigned.View!.CurrentHostUid);
+        Assert.Equal("StartRound", Assert.Single(assigned.Instructions).Kind);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResetAfterReattachChecksTheSourceOfAnEqualPurchaseGeneration(bool sameExecutor)
+    {
+        var (h, code, clients) = await Room();
+        var holders = Uids.Skip(4).ToList();
+        var uid = holders[0];
+        foreach (var member in holders)
+            await Sync(h, clients[member], new(code, true, true, 1, Settings: new(holders)));
+        await h.Ops.HandleDisconnectAsync(clients[uid], null);
+        var rejoined = GatewayHandlerContext.V3(Guid.NewGuid().ToString("N"));
+        await h.Dispatcher.DispatchAsync(rejoined, GatewayTestHarness.HelloEnvelope());
+        await JoinExecutor(h, code, rejoined, uid, clientInstanceId: sameExecutor ? clients[uid].ConnectionId : rejoined.ConnectionId);
+        var host = clients[Uids[0]];
+        var reset = await h.Ops.ResetCoordinatedBatchAsync(host, "reset-after-reattach", [uid]);
+        Assert.Null((await Sync(h, host, new(code, true, true, 1, "A"))).View!.CurrentRoundId);
+        var beforeReceipt = await Sync(h, rejoined, new(code, true, true, 1, Acknowledged: [reset.ResetId]));
+        Assert.Empty(beforeReceipt.Instructions);
+        async Task<PurchaseSyncReply> Register(int generation)
+        {
+            Assert.True((await Command<ControlRoomResult>(h, rejoined, "control.reportOnlineEvent",
+                new { roomCode = code, generation, isOnlineReady = true })).Success);
+            return await Sync(h, rejoined, new(code, true, true, generation));
+        }
+        var assigned = await Register(1);
+        if (sameExecutor)
+        {
+            Assert.Null(assigned.View!.CurrentRoundId);
+            Assert.Empty(assigned.Instructions);
+            assigned = await Register(2);
+        }
         Assert.Equal(Uids[0], assigned.View!.CurrentHostUid);
         Assert.Equal("StartRound", Assert.Single(assigned.Instructions).Kind);
     }

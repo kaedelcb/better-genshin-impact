@@ -20,6 +20,7 @@ public partial class MainViewModel
         CancelPendingCoordinatedBegin();
         var self = _config?.PlayerUid ?? "";
         var selected = (targets ?? []).Where(t => !string.IsNullOrEmpty(t)).Distinct().ToList();
+        SupersedeRemotePurchaseResets(broadcastAll ? ["*"] : selected.Count == 0 ? [self] : selected);
         var stop = new RemoteCommand
         {
             Cmd = "stop", Sender = _config?.PlayerName ?? "", SenderUid = self,

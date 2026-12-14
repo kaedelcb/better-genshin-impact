@@ -70,6 +70,15 @@ public partial class CommandExecutor
                 }
             }
 
+            else if ((_monitor != null || TaskStartBgiLaunchOverride != null) && ProbeCurrentSessionBgiPresence() == false)
+            {
+                // 新进程可能在冷启动期间退出。只补启动，不再次重建，更不能停止替换进程。
+                if (stopVersion != Volatile.Read(ref _allStopVersion) || _monitor?.IsAutomaticRestartHeld == true)
+                    return new() { Status = "cancelled", ErrorCode = "cancelled_user", Message = "已收到新的停止，取消团购复位补启动" };
+                if (!(TaskStartBgiLaunchOverride?.Invoke() ?? _monitor!.RestartBgi()))
+                    return new() { ErrorCode = "bgi_reset_not_ready", Message = "复位后的 BGI 暂未启动，将继续恢复" };
+            }
+
             // 直接等可信任务快照；不再先串行等待 config.list，再追加一轮空闲轮询。
             var timeout = ResetReadyTimeoutForTest ?? TimeSpan.FromSeconds(30);
             var deadlineUtc = DateTime.UtcNow + timeout;

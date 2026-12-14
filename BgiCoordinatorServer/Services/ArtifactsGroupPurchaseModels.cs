@@ -103,6 +103,7 @@ public sealed record ArtifactsGroupPurchaseHolderSnapshot(string Uid)
     public bool Registered { get; init; }
     public bool Available { get; init; }
     public bool Withdrawn { get; init; }
+    public bool AwaitingDispatchAfterReset { get; init; }
     public bool CompletionActionRequested { get; init; }
 }
 

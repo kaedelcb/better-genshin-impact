@@ -47,7 +47,7 @@ function harness(mode = 'live') {
         render = () => { globalThis.renderCount++; };
         globalThis.api = {
             load, loadDaily, saveRoomNote, copyRoomCode, liveFilter, entries, purchaseHistoryLogButton,
-            purchaseRoomState, purchaseHostText, purchaseSummaryText, purchaseStateText, purchaseMemberNotes, currentTaskText,
+            purchaseRoomState, purchaseHostText, purchaseSummaryText, purchaseStateText, purchaseLiveState, purchaseMemberNotes, currentTaskText,
             editRoom(code) { activeNoteCode = code; },
             seedHistory(data) { dailySnapshot = data; selected.history = 'history:OLD001'; },
             inspect() { return { snapshot, dailySnapshot, historyLoading, liveLoading, selectedHistory: selected.history, renderCount }; }
@@ -94,8 +94,23 @@ test('purchase card keeps the current holder-group host distinct from prior clea
     assert.equal(api.currentTaskText(room.members[0]), '—');
     assert.deepEqual(Array.from(api.purchaseMemberNotes(room.members[3].purchase)), ['批发收尾：额外B', '后动作已请求']);
     const ended = purchaseRoom(true);
-    assert.deepEqual(Array.from(api.purchaseRoomState(ended)), ['批次已结清', 'finished']);
+    assert.deepEqual(Array.from(api.purchaseRoomState(ended)), ['上一批已结清', 'finished']);
+    assert.match(api.purchaseSummaryText(ended), /^上一批 · /);
+    assert.doesNotMatch(api.purchaseSummaryText({ ...ended, purpose: undefined }), /上一批/);
     assert.match(api.purchaseSummaryText(ended), /实际完成 2.*批发B跳过 1.*异常\/未执行 1/);
+});
+
+test('a live holder is not classified by the last batch or just by the transport', () => {
+    const { api } = harness();
+    const holder = { online: true, purchase: { role: 'holder', state: 'offline' } };
+    for (const [purchaseReadiness, label] of [['ready','已报名待命'], ['resetPending','等待执行重置'],
+        ['awaitingOnline','等待上线确认'], ['withdrawn','未报名/已撤回'], ['releasePending','等待原轮释放']])
+        assert.equal(api.purchaseLiveState({ ...holder, purchaseReadiness }), label);
+    assert.equal(api.purchaseLiveState({ ...holder, purchaseReadiness: 'ready', online: false }), '等待重连');
+    assert.equal(api.purchaseStateText(holder.purchase), '未报名/已撤回');
+    const main = { online: true, purchaseReadiness: 'idle', purchase: { role: 'main', state: 'Cancelled', reason: 'manual_stop' } };
+    assert.equal(api.purchaseLiveState(main), '待报名');
+    assert.equal(api.purchaseStateText(main.purchase), '已取消');
 });
 
 test('purpose and purchase status filters preserve existing control/world and hoeing semantics', () => {

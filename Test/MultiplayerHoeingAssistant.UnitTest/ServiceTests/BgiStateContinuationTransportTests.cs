@@ -43,6 +43,21 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OrdinaryPurchaseActionKeepsTheOriginalStopVersionWithoutAcquiringRetention()
+    {
+        var epoch = new { processId = Epoch.ProcessId, startTicksUtc = Epoch.StartTicksUtc };
+        var reply = await _client.SubmitTaskStartAsync("等待任务", null, 0, 0,
+            idempotencyKey: "purchase-action/original", bgiEpoch: epoch, expectedStopVersion: 7);
+        Assert.True(reply.Success);
+        var sent = Assert.Single(Starts());
+        Assert.Equal(7L, sent.GetProperty("expectedStopVersion").GetInt64());
+        Assert.False(sent.TryGetProperty("retainUntilAcknowledged", out _));
+        await Assert.ThrowsAsync<BgiNotSentException>(() => _client.SubmitTaskStartAsync("后继任务", null, 0, 0,
+            idempotencyKey: "purchase-action/other", bgiEpoch: epoch with { startTicksUtc = 1L }, expectedStopVersion: 7));
+        Assert.Single(Starts());
+    }
+
+    [Fact]
     public async Task SpecifiedTaskCanBeWithdrawnWhileWaitingForPipeWrite()
     {
         var writeLock = (SemaphoreSlim)typeof(BgiExternalClient).GetField("_writeLock", PrivateInstance)!.GetValue(_client)!;

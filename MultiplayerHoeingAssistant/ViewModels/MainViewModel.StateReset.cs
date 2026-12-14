@@ -38,6 +38,85 @@ public partial class MainViewModel
     }
 
     private readonly Dictionary<string, Task<CommandResult>> _handledStateResets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _pendingPurchaseResets = new(StringComparer.Ordinal);
+    // 单独记录真正的人工撤回，较早重置开始执行也会更新轮询版本，不能据此丢弃较晚重置。
+    private int _purchaseWithdrawalVersion;
+
+    // 操作发起端还未取得服务端授权时，重试仅对原目标有效。更新的人工指令可按成员撤回。
+    private void SupersedeRemotePurchaseResets(IEnumerable<string> targets)
+    {
+        var withdrawn = targets.ToHashSet(StringComparer.Ordinal);
+        lock (_pendingPurchaseResets)
+        {
+            foreach (var uid in withdrawn)
+            {
+                if (uid == "*") { _pendingPurchaseResets.Clear(); break; }
+                _pendingPurchaseResets.Remove(uid);
+            }
+        }
+        lock (_purchaseOnlineGate)
+        {
+            if (_purchaseState is not { ResetRecovery: { ResetAll: true, NeedsServerReset: true } pending } state
+                || state.Identity != PurchaseIdentity()) return;
+            var remaining = pending.RemainingTargets ?? _config?.TeamUids.ToArray() ?? [];
+            var kept = remaining.Where(uid => !withdrawn.Contains("*") && !withdrawn.Contains(uid)).ToArray();
+            if (remaining.Length == kept.Length) return;
+            state.ResetRecovery = pending with { RemainingTargets = kept };
+            SavePurchaseState(state);
+        }
+    }
+
+    private IDisposable TrackPurchaseReset(string resetId, IReadOnlyList<string> targets)
+    {
+        var members = (targets.Contains("*") ? _config?.TeamUids ?? [] : targets).Distinct(StringComparer.Ordinal).ToArray();
+        SupersedeRemotePurchaseResets(members);
+        lock (_pendingPurchaseResets)
+            foreach (var uid in members) _pendingPurchaseResets[uid] = resetId;
+        return new ActionDisposable(() =>
+        {
+            lock (_pendingPurchaseResets)
+                foreach (var uid in members)
+                    if (_pendingPurchaseResets.GetValueOrDefault(uid) == resetId) _pendingPurchaseResets.Remove(uid);
+        });
+    }
+
+    private string[] CurrentPurchaseResetTargets(string resetId)
+    {
+        lock (_pendingPurchaseResets)
+            return _pendingPurchaseResets.Where(pair => pair.Value == resetId).Select(pair => pair.Key).ToArray();
+    }
+
+    private async Task RetryRemotePurchaseResetAsync(string resetId, string batchId, int generation, Func<bool> inOriginalRoom)
+    {
+        var requestId = resetId;
+        while (inOriginalRoom() && CurrentPurchaseResetTargets(resetId).Length != 0)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            if (!inOriginalRoom() || !HasPurchaseResetContext) return;
+            if (_signalRClient is not { } client || !PurchaseRoomConnectionCurrent(client)) continue;
+            try
+            {
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var batch = await client.GetCurrentCoordinatedBatchAsync(budget.Token);
+                if (!inOriginalRoom() || !PurchaseRoomConnectionCurrent(client)) continue;
+                var current = CurrentPurchaseResetTargets(resetId);
+                if (current.Length == 0) return;
+                if (batch is { CleanupComplete: false } && batch.BatchId != batchId && batch.Generation > generation)
+                {
+                    current = current.Except(batch.ParticipantUids, StringComparer.Ordinal).ToArray();
+                    if (current.Length == 0) return;
+                }
+                var receipt = await client.ResetCoordinatedBatchAsync(requestId, current, batch?.Generation, batch?.BatchId, budget.Token);
+                if (receipt.Reason == "stale_reset") { requestId = "reset_" + Guid.NewGuid().ToString("N"); continue; }
+                AddLog("[状态重置] 服务端已受理补办请求，等待各目标成员同步并执行复位");
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException
+                or InvalidOperationException or System.Net.Http.HttpRequestException)
+            { ObservePurchaseError("原房间成员重置仍待补办：" + ex.Message); }
+        }
+    }
+
     private string? _lastCoordinatedAdmissionContext;
     private int _lastCoordinatedAdmissionGeneration;
 
@@ -166,19 +245,15 @@ public partial class MainViewModel
                 RequireResetAuthority();
                 if (current?.BatchId == receipt.BatchId && receipt.Generation > 0 && current.Generation != receipt.Generation)
                     throw new IOException("服务端原批次代次不一致，未重新授权清理");
-                if (HasPurchaseResetContext && current is { ParticipantUids.Count: > 0 }
-                    && !current.ParticipantUids.Contains(_config!.PlayerUid, StringComparer.Ordinal)) return null;
+                if (HasPurchaseResetContext && (current is { CleanupComplete: true }
+                    || current is { ParticipantUids.Count: > 0 }
+                        && !current.ParticipantUids.Contains(_config!.PlayerUid, StringComparer.Ordinal))) return null;
                 return current;
             },
             async (id, generation, batchId, uid) =>
             {
                 RequireResetAuthority();
-                if (HasPurchaseResetContext && GetPurchaseState(create: true) is { } purchase)
-                {
-                    // 原批仅重办服务端清理授权。本机已确认物理复位，补办编号不能再重建 BGI。
-                    purchase.MarkHandled(id);
-                    SavePurchaseState(purchase);
-                }
+                // 补办原普通批次的清理授权，不重复执行或确认团购重置。
                 var repair = await resetClient.ResetCoordinatedBatchAsync(id, [uid], generation, batchId, budget.Token);
                 RequireResetAuthority();
                 return repair;
@@ -235,12 +310,14 @@ public partial class MainViewModel
         || _purchaseState is { IsPurchaseRoom: true } state && state.Identity == PurchaseIdentity();
 
     private (ArtifactsPurchaseLocalState State, PurchaseResetRecovery Recovery)? BeginLocalPurchaseReset(
-        string? resetId, string? batchId, int generation, bool needsServerReset, long? requestedAt)
+        string? resetId, string? batchId, int generation, bool needsServerReset, long? requestedAt, bool resetAll)
     {
         if (!HasPurchaseResetContext || GetPurchaseState(create: true) is not { } state) return null;
         var recovery = new PurchaseResetRecovery(resetId ?? "reset_" + Guid.NewGuid().ToString("N"), batchId, generation,
             requestedAt ?? System.Diagnostics.Stopwatch.GetTimestamp(), needsServerReset,
-            OriginalEpoch: GetBoundTaskCenterClient()?.ServerEpoch ?? state.Round?.Epoch ?? state.Epoch);
+            OriginalEpoch: GetBoundTaskCenterClient()?.ServerEpoch ?? state.Round?.Epoch ?? state.Epoch, ResetAll: resetAll,
+            RemainingTargets: resetAll ? CurrentPurchaseResetTargets(resetId ?? "") is { Length: > 0 } selected
+                ? selected : _config?.TeamUids.ToArray() : null);
         lock (_purchaseOnlineGate)
         {
             _purchaseOnlineCancellationVersion++;
@@ -299,6 +376,7 @@ public partial class MainViewModel
             var current = state.ResetRecovery!;
             state.ResetRecovery = current.NeedsServerReset || RoomSwitchBlocksRoomOperations
                 ? current with { BgiRebuilt = true, ExecutionReady = true } : null;
+            state.CompletedPurchaseResetId = recovery.Id;
             state.MarkHandled(recovery.Id);
             SavePurchaseState(state);
             return true;
@@ -368,14 +446,17 @@ public partial class MainViewModel
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(6));
             var batch = await client.GetCurrentCoordinatedBatchAsync(budget.Token);
             if (!IsCurrentPurchaseReset(state, recovery) || !PurchaseClientCurrent(client)) return;
-            // 补报只针对原目标；普通联机若已有更新的批次，不能拿旧重置去终止它。
-            if (batch != null && batch.BatchId != recovery.BatchId && batch.Generation > recovery.Generation)
+            // 读取房间期间可能发生更新的单人停止；发送前必须重新取未撤回目标。
+            var targets = state.ResetRecovery!.Targets(uid);
+            if (batch is { CleanupComplete: false } && batch.BatchId != recovery.BatchId && batch.Generation > recovery.Generation)
+                targets = targets.Where(target => target != "*" && !batch.ParticipantUids.Contains(target, StringComparer.Ordinal)).ToArray();
+            if (targets.Count == 0)
             {
                 RecordPurchaseRoomResetConfirmed(recovery.Id);
                 return;
             }
             var serverId = recovery.ServerRetryId ?? recovery.Id;
-            var result = await client.ResetCoordinatedBatchAsync(serverId, [uid], batch?.Generation, batch?.BatchId, budget.Token);
+            var result = await client.ResetCoordinatedBatchAsync(serverId, targets, batch?.Generation, batch?.BatchId, budget.Token);
             if (!PurchaseClientCurrent(client)) return;
             if (result.Reason == "stale_reset")
             {
@@ -387,6 +468,7 @@ public partial class MainViewModel
                     state.ResetRecovery = state.ResetRecovery! with { ServerRetryId = retryId };
                     state.LastPurchaseResetId = retryId;
                     // 本机已经复位，服务端这个补办编号不应再触发一次 BGI 重建。
+                    state.CompletedPurchaseResetId = retryId;
                     state.MarkHandled(retryId);
                     SavePurchaseState(state);
                 }
@@ -434,14 +516,35 @@ public partial class MainViewModel
     private Task<CommandResult> ResetLocalExecutionStateAsync(string? resetId = null, string? expectedBatchId = null,
         int expectedGeneration = 0) => RequestLocalExecutionResetAsync(resetId, expectedBatchId, expectedGeneration);
 
+    private static CommandResult SupersededPurchaseReset() => new()
+    {
+        Status = "cancelled", ErrorCode = "reset_superseded", Message = "原团购重置已被更新的人工操作取代"
+    };
+
     private Task<CommandResult> RequestLocalExecutionResetAsync(string? resetId, string? expectedBatchId,
-        int expectedGeneration, bool explicitPurchaseReset = false, bool needsPurchaseServerReset = false, long? requestedAt = null)
+        int expectedGeneration, bool explicitPurchaseReset = false, bool needsPurchaseServerReset = false,
+        long? requestedAt = null, bool resetAll = false)
     {
         if (string.IsNullOrWhiteSpace(resetId))
             return ResetLocalExecutionStateCoreAsync(resetId, expectedBatchId, expectedGeneration,
-                explicitPurchaseReset, needsPurchaseServerReset, requestedAt);
-        if (HasPurchaseResetContext && GetPurchaseState(create: true) is { } state && state.IsHandled(resetId))
-            return Task.FromResult(new CommandResult { Status = "success", Message = "原团购重置已恢复执行环境" });
+                explicitPurchaseReset, needsPurchaseServerReset, requestedAt, resetAll: resetAll);
+        if (HasPurchaseResetContext && GetPurchaseState(create: true) is { } state)
+        {
+            if (state.IsHandled(resetId))
+                return Task.FromResult(state.CompletedPurchaseResetId == resetId
+                    ? new CommandResult { Status = "success", Message = "原团购重置已恢复执行环境" }
+                    : SupersededPurchaseReset());
+            // 助手重启可能早于房间重发。原重置由定时器按已保存进度补办，不能把同号当成全新的物理重置。
+            if (state.ResetRecovery?.Id == resetId)
+            {
+                lock (_resetAckGate)
+                    if (_handledStateResets.TryGetValue(resetId, out var active) && !active.IsCompleted) return active;
+                if (!needsPurchaseServerReset) RecordPurchaseRoomResetConfirmed(resetId);
+                EnsurePurchaseTimer();
+                return Task.FromResult(new CommandResult { ErrorCode = "reset_in_progress",
+                    Message = "原团购重置正在恢复，将继续核对执行环境", ResponsibilityState = ResponsibilityState.Pending });
+            }
+        }
         TaskCompletionSource<CommandResult> completion;
         lock (_resetAckGate)
         {
@@ -460,7 +563,7 @@ public partial class MainViewModel
         async Task CompleteAsync()
         {
             try { completion.TrySetResult(await ResetLocalExecutionStateCoreAsync(resetId, expectedBatchId, expectedGeneration,
-                explicitPurchaseReset, needsPurchaseServerReset, requestedAt)); }
+                explicitPurchaseReset, needsPurchaseServerReset, requestedAt, resetAll: resetAll)); }
             catch (Exception ex)
             {
                 completion.TrySetResult(new() { ErrorCode = "reset_unconfirmed", Message = "状态重置未完成：" + ex.Message });
