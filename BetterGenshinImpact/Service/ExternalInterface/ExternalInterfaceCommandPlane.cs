@@ -265,8 +265,10 @@ internal static class ExternalInterfaceCommandPlane
         if (request.Data?["withdrawUnacceptedPurchase"] is JValue { Type: JTokenType.String } pending)
         {
             var key = pending.Value<string>()!;
-            if (handleRaw != null || request.Data?["bgiEpoch"] is not JObject || !key.StartsWith("purchase/", StringComparison.Ordinal)
-                || !key.EndsWith("/" + Execution.JobRegistry.CurrentEpoch.StartTicksUtc, StringComparison.Ordinal))
+            var roundKey = key.StartsWith("purchase/", StringComparison.Ordinal)
+                && key.EndsWith("/" + Execution.JobRegistry.CurrentEpoch.StartTicksUtc, StringComparison.Ordinal);
+            if (handleRaw != null || request.Data?["bgiEpoch"] is not JObject
+                || !roundKey && !BgiTaskCoordinator.IsPurchaseActionWithdrawalKey(key))
                 return InstanceIpcEnvelope.Failure(request, "invalid_request", "撤回未入队派工需要当前纪元和精确的原团购键");
             if (Execution.ExecutionRequestContract.Validate(request) is { } invalid) return invalid;
             return BgiTaskCoordinator.Instance.WithdrawUnacceptedPurchase(key)

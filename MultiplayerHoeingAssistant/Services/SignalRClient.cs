@@ -224,18 +224,19 @@ public partial class SignalRClient : IAsyncDisposable
         return snapshot;
     }
 
-    internal async Task<(bool Success, bool Busy, string Reason)> LeaveControlRoomForSwitchAsync(bool withdrawOnlineIntent, CancellationToken ct)
+    internal async Task<(bool Success, bool Busy, string Reason, bool PurchaseCompletionStopped)> LeaveControlRoomForSwitchAsync(
+        bool withdrawOnlineIntent, CancellationToken ct, int purchaseCompletionGeneration = 0)
     {
         var gateway = _gateway ?? throw new ControlChannelUnavailableException("原房间没有连接");
         if (!IsControlRoomReady) throw new ControlChannelUnavailableException("原房间连接状态未确认");
         // All explicit room switches release a confirmed clean member. Only the BGI caller may preempt local work.
         var reply = await gateway.InvokeCommandAsync("control.leaveRoom", new
         {
-            roomCode = _roomCode, withdrawOnlineIntent, bgiPrioritySwitch = SupportsPriorityRoomSwitch
+            roomCode = _roomCode, withdrawOnlineIntent, bgiPrioritySwitch = SupportsPriorityRoomSwitch, purchaseCompletionGeneration
         }, ct: ct);
         if (reply.Payload?["success"] is null) throw new ControlChannelUnavailableException("离房结果未确认");
         return (reply.Payload["success"]!.GetValue<bool>(), reply.Payload["busy"]?.GetValue<bool>() == true,
-            reply.GetString("reason", "服务端拒绝离房"));
+            reply.GetString("reason", "服务端拒绝离房"), reply.Payload["purchaseCompletionStopped"]?.GetValue<bool>() == true);
     }
 
     internal async Task<ControlRoomPlayersUpdate?> ReadRoomSnapshotAsync(CancellationToken ct)

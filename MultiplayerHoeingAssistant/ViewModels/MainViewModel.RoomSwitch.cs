@@ -189,13 +189,13 @@ public partial class MainViewModel
         _unconfirmedRoomSwitch = null;
     }
 
-    private void ClearConfirmedPurchaseRoomSwitchRecord()
+    private void ClearConfirmedPurchaseRoomSwitchRecord(string confirmed = "目标房间已确认")
     {
         try { ClearAssistantRoomSwitchRecord(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _unconfirmedRoomSwitch = null;
-            ObservePurchaseError("目标房间已确认，旧切房记录暂未清除：" + ex.Message);
+            ObservePurchaseError(confirmed + "，旧切房记录暂未清除：" + ex.Message);
         }
     }
 
@@ -396,6 +396,8 @@ public partial class MainViewModel
                     if (identity != GetAssistantRoomIdentity()) return new(false, false, "原房间连接已变化");
                     continue;
                 }
+                if (orchestration is null && old is not null)
+                    await FlushPurchaseHolderReleaseBeforeLeavingAsync(old, wait.Token);
                 if (verifySource is not null) await verifySource(wait.Token);
                 wait.Token.ThrowIfCancellationRequested();
                 if (!TryBlockAssistantRoomEffects())
@@ -414,8 +416,18 @@ public partial class MainViewModel
                 submittedLeave = true;
                 using var leaveBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
                 leaveBudget.CancelAfter(TimeSpan.FromSeconds(12));
-                var leave = old is null ? (Success: true, Busy: false, Reason: "")
-                    : await old.LeaveControlRoomForSwitchAsync(withdrawOnlineIntent, leaveBudget.Token);
+                var purchaseCompletionGeneration = orchestration is not null
+                    && ReadRoomOrchestrationExecution(orchestration.Id) is { IsArtifactsPurchase: true } purchase ? purchase.Generation : 0;
+                var leave = old is null ? (Success: true, Busy: false, Reason: "", PurchaseCompletionStopped: false)
+                    : await old.LeaveControlRoomForSwitchAsync(withdrawOnlineIntent, leaveBudget.Token, purchaseCompletionGeneration);
+                if (leave.PurchaseCompletionStopped && orchestration is not null)
+                {
+                    submittedLeave = false; // 服务端在同一把锁内确认未离房，不进入未知切房恢复。
+                    ClearConfirmedPurchaseRoomSwitchRecord("原房间已确认未离房");
+                    orchestration.CancellationReason = leave.Reason;
+                    await orchestration.Lifetime.CancelAsync();
+                    return new(false, false, leave.Reason);
+                }
                 if (leave.Success)
                 {
                     confirmedLeave = true;

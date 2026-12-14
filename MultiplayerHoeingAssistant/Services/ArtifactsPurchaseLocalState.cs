@@ -60,14 +60,18 @@ internal sealed class ArtifactsPurchaseLocalState
     public bool ReleaseStoppedTakeover { get; set; }
 
     internal string[] PendingActionStops() { lock (_ackGate) return StoppedActionIds.ToArray(); }
-    internal void MarkActionStops(int? generation)
+    internal string? MarkActionStops(int? generation)
     {
         lock (_ackGate)
         {
             if (LastWaitingActionId is { } wait && (generation == null || LastWaitingActionGeneration <= generation.Value))
                 StoppedActionIds.Add(wait);
             if (LastCompletionActionId is { } completion && (generation == null || LastCompletionActionGeneration <= generation.Value))
+            {
                 StoppedActionIds.Add(completion);
+                return completion;
+            }
+            return null;
         }
     }
     internal void MarkActionStopped(string id)
@@ -181,6 +185,7 @@ internal sealed class ArtifactsPurchaseLocalRound
     public bool EndRequested { get; set; }
     public bool StopRequested { get; set; }
     public bool NeedsStopObservation { get; set; }
+    [JsonIgnore] internal bool HasProvenNeverStarted => !NeedsStopObservation && !Submitted && !EverSubmitted;
     public bool ManualTakeover { get; set; }
     public long AcknowledgedSequence { get; set; }
     public PurchaseSnapshot Snapshot { get; set; } = new(false, []);

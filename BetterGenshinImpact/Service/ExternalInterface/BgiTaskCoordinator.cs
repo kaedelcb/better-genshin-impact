@@ -510,10 +510,18 @@ internal sealed class BgiTaskCoordinator : IDisposable
         }
     }
 
+    internal static bool IsPurchaseActionWithdrawalKey(string key)
+    {
+        const string action = "purchase-action/";
+        const string successor = "room-orchestration/room-orch-purchase-";
+        return key.StartsWith(action, StringComparison.Ordinal) && Guid.TryParseExact(key.AsSpan(action.Length), "N", out _)
+            || key.StartsWith(successor, StringComparison.Ordinal) && Guid.TryParseExact(key.AsSpan(successor.Length), "N", out _);
+    }
+
     /// <summary>在同一入队锁内确认并撤回尚未入队的原团购派工。</summary>
     internal bool WithdrawUnacceptedPurchase(string key)
     {
-        if (!key.StartsWith("purchase/", StringComparison.Ordinal)) return false;
+        if (!key.StartsWith("purchase/", StringComparison.Ordinal) && !IsPurchaseActionWithdrawalKey(key)) return false;
         lock (_submitLock)
         {
             if (_disposed || _unresolvedByKey.ContainsKey(key) || QueryItemStatus(key).Status != "not_found") return false;

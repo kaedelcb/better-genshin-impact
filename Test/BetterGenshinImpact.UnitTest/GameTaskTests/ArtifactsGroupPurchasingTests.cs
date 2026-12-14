@@ -388,6 +388,26 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
     }
 
     [Fact]
+    public async Task PlaceholderRouteFailureKeepsRetryingReleaseUntilActualExit()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned().Select(member => member.Uid == "x"
+            ? member with { WasPositioned = false, Phase = Phase.Positioning } : member).ToArray()), timeline);
+        var game = new Game(routes, timeline, 2)
+        {
+            Execute = (_, _, _) => throw new InvalidOperationException("站位失败"),
+            LeaveResults = new([false, true]),
+        };
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(budget.Token);
+        Assert.Equal(Phase.Failed, result.Phase);
+        Assert.Equal(2, timeline.Count(entry => entry == "leave"));
+        Assert.True(timeline.LastIndexOf("leave") < timeline.IndexOf("Released"));
+        Assert.Contains("Released", timeline);
+    }
+
+    [Fact]
     public async Task ManualCancellation_DoesNotAutomaticallyLeaveOrRejoinFromOldIntent()
     {
         var routes = CreateRoutes();
@@ -538,6 +558,7 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         public int AcceptCalls { get; private set; }
         public Queue<bool?> Positions { get; init; } = new();
         public Queue<bool> JoinResults { get; init; } = new();
+        public Queue<bool> LeaveResults { get; init; } = new();
         public Queue<int?> HostPlayerCounts { get; init; } = new();
         public Func<string, bool, bool, ArtifactsGroupPurchasingRouteResult>? Execute { get; init; }
         public Action<IReadOnlyList<string>>? OnAccept { get; init; }
@@ -594,6 +615,13 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
             timeline.Add($"route:{routes.RouteId(path)}:{collect}:{verifyHandoff}");
             return Task.FromResult(Execute?.Invoke(path, collect, verifyHandoff) ?? new(true));
         }
-        public Task<bool> LeaveAsync(CancellationToken ct) { timeline.Add("leave"); _seat = 0; return Task.FromResult(true); }
+        public Task<bool> LeaveAsync(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            timeline.Add("leave");
+            var left = !LeaveResults.TryDequeue(out var result) || result;
+            if (left) _seat = 0;
+            return Task.FromResult(left);
+        }
     }
 }

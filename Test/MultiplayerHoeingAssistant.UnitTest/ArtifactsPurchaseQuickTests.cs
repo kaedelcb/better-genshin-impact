@@ -537,14 +537,17 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void RestartPreservesOnlyACommittedPurchaseCutoverForItsUnsentSuccessor(bool targetProfileSaved)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void RestartPreservesOnlyACommittedPurchaseCutoverForItsUnsentSuccessor(bool targetProfileSaved, bool directOnline)
     {
         var (vm, config) = Fixture();
         config.ServerUrl = "https://purchase-cutover.example.test";
         config.RoomProfiles.Add(new AssistantRoomProfile { Id = "home", RoomCode = "ROOM-B" });
-        var target = Assert.Single(RoomSwitchCompletion.Choices(config, config.ActiveRoomProfileId)) with { RunAfterSwitch = true };
+        var target = Assert.Single(RoomSwitchCompletion.Choices(config, config.ActiveRoomProfileId)) with
+        { RunAfterSwitch = !directOnline, DirectOnline = directOnline };
         var policy = new TaskConflictPolicySettings
         {
             Policy = TaskConflictPolicy.Stop, RoomSwitch = target, SpecifiedTaskType = "onedragon",
@@ -571,6 +574,70 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.Equal(targetProfileSaved ? "switched" : "unknown", recordType.GetProperty("SwitchState")!.GetValue(loaded));
         Assert.Equal(targetProfileSaved ? "pending" : "unknown", recordType.GetProperty("PostState")!.GetValue(loaded));
         Assert.Equal(false, recordType.GetProperty("SubmitAttempted")!.GetValue(loaded));
+        if (targetProfileSaved && directOnline)
+        {
+            var canResume = type.GetMethod("CanResumeUnsentPurchasePost", BindingFlags.Static | BindingFlags.NonPublic)!;
+            Assert.Equal(true, canResume.Invoke(null, [loaded]));
+            recordType.GetProperty("OnlineGeneration")!.SetValue(loaded, 17);
+            Assert.Equal(false, canResume.Invoke(null, [loaded]));
+        }
+    }
+
+    [Theory]
+    [InlineData("waiting", true, true)]
+    [InlineData("switching", true, false)]
+    [InlineData("waiting", false, false)]
+    public void RestartOnlyRecoversPurchaseSwitchKnownNotToHaveLeftTheOriginalRoom(string stage, bool sourceMatches, bool recover)
+    {
+        var (vm, config) = Fixture();
+        config.ServerUrl = "https://purchase-source-recovery.example.test";
+        config.RoomProfiles.Add(new AssistantRoomProfile { Id = "home", RoomCode = "ROOM-B" });
+        vm.RoomCode = config.EffectiveRoomCode;
+        var policy = new TaskConflictPolicySettings
+        {
+            Policy = TaskConflictPolicy.Stop,
+            RoomSwitch = Assert.Single(RoomSwitchCompletion.Choices(config, config.ActiveRoomProfileId)) with { RunAfterSwitch = true },
+            SpecifiedTaskType = "onedragon", SpecifiedTaskName = "后续一条龙", SpecifiedStartMode = "beginning", SpecifiedConfigRevision = "r1",
+        };
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var recordType = type.GetNestedType("RoomOrchestrationExecutionRecord", BindingFlags.NonPublic)!;
+        var source = new RoomOrchestrationRoomKey(config.ActiveRoomProfileId, config.ServerUrl, vm.RoomCode, config.PlayerUid);
+        var id = "room-orch-purchase-" + Guid.NewGuid().ToString("N");
+        var record = Activator.CreateInstance(recordType, source, "batch:2", 1, id, policy,
+            new BgiEpoch { ProcessId = 9, StartTicksUtc = 900 }, 0L, 1L, DateTime.UtcNow.Ticks, "old-context", "old-connection")!;
+        recordType.GetProperty("IsArtifactsPurchase")!.SetValue(record, true);
+        recordType.GetProperty("SwitchState")!.SetValue(record, stage);
+        Assert.NotNull(type.GetMethod("ReserveRoomOrchestrationCompletion", flags)!.Invoke(vm, [config, new CommandExecutor(null!, "unused"), record]));
+        MainViewModel Restart()
+        {
+            var next = new MainViewModel { RoomCode = sourceMatches ? source.RoomCode : "OTHER" };
+            type.GetField("_config", flags)!.SetValue(next, config);
+            type.GetMethod("LoadRoomOrchestrationExecution", flags)!.Invoke(next, []);
+            return next;
+        }
+        var restarted = Restart();
+        var read = type.GetMethod("ReadRoomOrchestrationExecution", flags)!;
+        var loaded = read.Invoke(restarted, [id]);
+        Assert.NotNull(loaded);
+        Assert.Equal(recover ? "waiting" : "unknown", recordType.GetProperty("SwitchState")!.GetValue(loaded));
+        var canResume = type.GetMethod("CanResumeUnstartedPurchaseSwitch", flags)!;
+        Assert.Equal(recover, canResume.Invoke(restarted, [loaded]));
+        var canRetry = type.GetMethod("CanRetryUnstartedPurchaseSwitch", flags)!;
+        var notLeft = new FlowRoomSwitchResult(false, false, "原房已重连，未请求离房");
+        Assert.Equal(recover, canRetry.Invoke(restarted, [loaded, notLeft, "new-connection"]));
+        Assert.Equal(false, canRetry.Invoke(restarted, [loaded, notLeft, "old-connection"]));
+        Assert.Equal(false, canRetry.Invoke(restarted, [loaded, notLeft with { Unknown = true }, "new-connection"]));
+        if (!recover) return;
+        // A manual command arriving before the recovery callback must publish and persist its cancellation.
+        var store = (RoomOrchestrationStateStore)type.GetField("_roomOrchestrationState", flags)!.GetValue(restarted)!;
+        Assert.Equal("waiting", store.GetTransition(source)?.SwitchState);
+        type.GetMethod("NoteRoomOrchestrationNewIntent", flags)!.Invoke(restarted, ["人工新启动"]);
+        Assert.Equal("cancelled", store.GetTransition(source)?.SwitchState);
+        restarted = Restart();
+        loaded = read.Invoke(restarted, [id]);
+        Assert.Equal("cancelled", recordType.GetProperty("SwitchState")!.GetValue(loaded));
+        Assert.Equal(false, canResume.Invoke(restarted, [loaded]));
     }
 
     [Fact]
@@ -940,8 +1007,53 @@ public sealed class ArtifactsPurchaseQuickTests
             Assert.Equal(start.Id, cancelled.InstructionId);
             Assert.True(cancelled.StopRequested);
             Assert.True(cancelled.NeedsStopObservation);
+            Assert.False(cancelled.Submitted);
+            Assert.False(cancelled.HasProvenNeverStarted); // The rebuilt record has default send flags, not absence evidence.
         }
         else Assert.Null(state.Round);
+    }
+
+    [Fact]
+    public void StopAcknowledgementDoesNotWaitForTheOldActionCleanupGateToCancelItsOwnCutover()
+    {
+        var (vm, config) = Fixture();
+        config.ServerUrl = "https://purchase-stop-gate.example.test";
+        config.RoomProfiles.Add(new AssistantRoomProfile { Id = "home", RoomCode = "ROOM-B" });
+        vm.RoomCode = config.EffectiveRoomCode;
+        var policy = new TaskConflictPolicySettings
+        {
+            Policy = TaskConflictPolicy.Stop,
+            RoomSwitch = Assert.Single(RoomSwitchCompletion.Choices(config, config.ActiveRoomProfileId)) with { RunAfterSwitch = true },
+            SpecifiedTaskType = "onedragon", SpecifiedTaskName = "后继", SpecifiedStartMode = "beginning", SpecifiedConfigRevision = "r1"
+        };
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var recordType = type.GetNestedType("RoomOrchestrationExecutionRecord", BindingFlags.NonPublic)!;
+        var source = new RoomOrchestrationRoomKey(config.ActiveRoomProfileId, config.ServerUrl, vm.RoomCode, config.PlayerUid);
+        var actionId = Guid.NewGuid().ToString("N");
+        var id = "room-orch-purchase-" + actionId;
+        var record = Activator.CreateInstance(recordType, source, "batch:1", 12, id, policy,
+            new BgiEpoch { ProcessId = 9, StartTicksUtc = 900 }, 0L, 1L, DateTime.UtcNow.Ticks, "context", "connection")!;
+        recordType.GetProperty("IsArtifactsPurchase")!.SetValue(record, true);
+        var intent = type.GetMethod("ReserveRoomOrchestrationCompletion", flags)!
+            .Invoke(vm, [config, new CommandExecutor(null!, "unused"), record]);
+        Assert.NotNull(intent);
+        var lifetime = (CancellationTokenSource)intent.GetType().GetProperty("Lifetime", flags)!.GetValue(intent)!;
+        var state = new ArtifactsPurchaseLocalState { Identity = Guid.NewGuid().ToString("N"), OnlineGeneration = 12,
+            LastGeneration = 12, LastCompletionActionId = actionId, LastCompletionActionGeneration = 12 };
+        var gate = (SemaphoreSlim)type.GetField("_purchaseActionStopGate", flags)!.GetValue(vm)!;
+        Assert.True(gate.Wait(0));
+        try
+        {
+            var version = 0;
+            vm.ApplyPurchaseStopInstructions(state, [new("stop", "StopPurchase", "", OnlineGeneration: 12)], ref version);
+            Assert.True(lifetime.IsCancellationRequested);
+            Assert.True(state.IsHandled("stop"));
+            Assert.Contains(actionId, state.PendingActionStops());
+            var revoked = type.GetMethod("ReadRoomOrchestrationExecution", flags)!.Invoke(vm, [id]);
+            Assert.Equal(true, recordType.GetProperty("OnlineRevoked")!.GetValue(revoked));
+        }
+        finally { gate.Release(); }
     }
 
     [Theory]

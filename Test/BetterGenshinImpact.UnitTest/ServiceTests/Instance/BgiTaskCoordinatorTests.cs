@@ -116,6 +116,23 @@ public class BgiTaskCoordinatorTests
     }
 
     [Theory]
+    [InlineData("purchase-action/")]
+    [InlineData("room-orchestration/room-orch-purchase-")]
+    public void WithdrawBeforeAdmissionSealsOnlyTheOriginalWaitingOrSuccessorKey(string prefix)
+    {
+        using var h = new Harness(slotFree: false);
+        var old = prefix + Guid.NewGuid().ToString("N");
+        var latest = prefix + Guid.NewGuid().ToString("N");
+        static BgiTaskCoordinator.TaskSubmission TaskFor(string key) => new(0, "团购后继", null, 0,
+            (_, _) => Task.FromResult(false)) { IdempotencyKey = key, PayloadFingerprint = key };
+        Assert.False(h.Coordinator.WithdrawUnacceptedPurchase("room-orchestration/" + Guid.NewGuid().ToString("N")));
+        Assert.True(h.Coordinator.WithdrawUnacceptedPurchase(old));
+        Assert.Equal(BgiTaskCoordinator.SubmitStatus.PurchaseWithdrawn, h.Coordinator.Submit(TaskFor(old)).Status);
+        Assert.Equal(BgiTaskCoordinator.SubmitStatus.Queued, h.Coordinator.Submit(TaskFor(latest)).Status);
+        Assert.False(h.Coordinator.WithdrawUnacceptedPurchase(latest));
+    }
+
+    [Theory]
     [InlineData(BetterGenshinImpact.Service.Execution.JobKind.Group)]
     [InlineData(BetterGenshinImpact.Service.Execution.JobKind.Prerequisite)]
     [InlineData(BetterGenshinImpact.Service.Execution.JobKind.Terminal)]

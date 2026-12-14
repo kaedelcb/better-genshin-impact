@@ -566,6 +566,26 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
     }
 
     [Fact]
+    public async Task StopBetweenLastPurchaseSyncAndAutomaticDepartureDoesNotBlockLaterManualDeparture()
+    {
+        var (h, code, clients) = await Room();
+        var uid = Uids[0];
+        var holders = Uids.Skip(4).ToArray();
+        var completed = await Sync(h, clients[uid], new(code, true, true, 8, "B", Settings: new(holders.ToList())));
+        var completion = Assert.Single(completed.Instructions.Where(i => i.Kind == "CompletionAction"));
+        await Sync(h, clients[uid], new(code, true, false, 8, Acknowledged: [completion.Id]));
+        await StopPurchase(h, clients[Uids[1]], code, uid);
+        var automatic = await Command<ControlRoomLeaveResult>(h, clients[uid], "control.leaveRoom",
+            new { roomCode = code, bgiPrioritySwitch = true, purchaseCompletionGeneration = 8 });
+        Assert.False(automatic.Success);
+        Assert.True(automatic.PurchaseCompletionStopped);
+        Assert.Contains((await Sync(h, clients[uid], new(code, true, false, 0))).Instructions, i => i.Kind == "StopPurchase");
+        var manual = await Command<ControlRoomLeaveResult>(h, clients[uid], "control.leaveRoom",
+            new { roomCode = code, withdrawOnlineIntent = true, bgiPrioritySwitch = true });
+        Assert.True(manual.Success);
+    }
+
+    [Fact]
     public async Task UnsavedManualOnlineReceiptAllowsRegistrationWithoutConsumingTheOriginalInstruction()
     {
         var (h, code, clients) = await Room();

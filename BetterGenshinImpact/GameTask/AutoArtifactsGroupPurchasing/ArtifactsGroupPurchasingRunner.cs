@@ -52,8 +52,9 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                     await ReleaseRemainingAsync("主号未完成，结束本轮占位", ct);
                     await game.LeaveAsync(ct);
                 }
-                else if (!context.IsHost && _placeholderWorldInUse && await game.LeaveAsync(ct))
-                    await ReportAsync(ArtifactsGroupPurchasingPhase.Released, ct);
+                else if (!context.IsHost && _placeholderWorldInUse)
+                    // 识别或点击暂时失败时，不能先结束占位作业，令原房永远只等无法继续执行的退队动作。
+                    await ReleasePlaceholderAsync(ct);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception cleanupError) { logger.LogWarning(cleanupError, "[狗粮团购] 无法确认异常收尾已完成"); }

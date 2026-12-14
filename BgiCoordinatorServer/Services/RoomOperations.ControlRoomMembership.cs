@@ -240,7 +240,7 @@ public sealed partial class RoomOperations
     }
 
     public async Task<ControlRoomLeaveResult> LeaveControlRoomAsync(GatewayHandlerContext ctx, string roomCode,
-        bool withdrawOnlineIntent = false, bool bgiPrioritySwitch = false)
+        bool withdrawOnlineIntent = false, bool bgiPrioritySwitch = false, int purchaseCompletionGeneration = 0)
     {
         var gate = ControlConnectionGate(ctx.ConnectionId);
         await gate.WaitAsync();
@@ -257,6 +257,11 @@ public sealed partial class RoomOperations
                 {
                     if (!session.Observer && _roomManager.GetUidByConnectionId(group, ctx.ConnectionId) == session.PlayerUid)
                     {
+                        // 与房间停止共用批次锁，防止停止恰落在最后一次团购同步和自动离房之间。
+                        if (purchaseCompletionGeneration > 0
+                            && GetPurchaseRuntime(group)?.Instructions.GetValueOrDefault(session.PlayerUid)?.Any(i =>
+                                i.Kind == "StopPurchase" && (i.OnlineGeneration is not { } stopped || stopped >= purchaseCompletionGeneration)) == true)
+                            return new(false, Reason: "原团购后继已被人工停止", PurchaseCompletionStopped: true);
                         if (HasUnsettledControlRoomBatch(group, session.PlayerUid))
                             return new(false, true, "本机在原房间的联机批次仍在执行或收尾");
                         if (!withdrawOnlineIntent && _roomManager.HasLiveOnlineIntent(group, session.PlayerUid, _roomManager.ControlUtcNow))
