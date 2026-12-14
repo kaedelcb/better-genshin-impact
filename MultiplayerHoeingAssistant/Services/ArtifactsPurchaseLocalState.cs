@@ -28,9 +28,19 @@ internal sealed class ArtifactsPurchaseLocalState
     public HashSet<string> Handled { get; set; } = new(StringComparer.Ordinal);
     public HashSet<string> PendingAcknowledgements { get; set; } = new(StringComparer.Ordinal);
     private readonly object _ackGate = new();
+    private readonly Dictionary<string, int> _liveManualOnlineAcks = new(StringComparer.Ordinal);
     internal bool IsHandled(string id) { lock (_ackGate) return Handled.Contains(id); }
     internal string[] PendingAcks() { lock (_ackGate) return PendingAcknowledgements.ToArray(); }
-    internal void AcksDelivered(IEnumerable<string> ids) { lock (_ackGate) PendingAcknowledgements.ExceptWith(ids); }
+    internal string[] LiveManualOnlineAcks(int generation)
+    {
+        lock (_ackGate)
+            return PendingAcknowledgements.Where(id => _liveManualOnlineAcks.GetValueOrDefault(id) == generation).ToArray();
+    }
+    internal void AcksDelivered(IEnumerable<string> ids)
+    {
+        lock (_ackGate)
+            foreach (var id in ids) { PendingAcknowledgements.Remove(id); _liveManualOnlineAcks.Remove(id); }
+    }
     internal void MarkHandled(string id)
     {
         lock (_ackGate)
@@ -105,7 +115,11 @@ internal sealed class ArtifactsPurchaseLocalState
         if (Lifetime.IsCancellationRequested) Lifetime = new CancellationTokenSource();
         Revoked = false;
         intents.NoteReportPending(generation);
-        MarkHandled(instruction.Id);
+        lock (_ackGate)
+        {
+            MarkHandled(instruction.Id);
+            _liveManualOnlineAcks[instruction.Id] = generation;
+        }
         return generation;
     }
 

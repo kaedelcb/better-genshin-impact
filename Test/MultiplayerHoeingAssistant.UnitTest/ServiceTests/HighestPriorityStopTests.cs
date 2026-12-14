@@ -142,6 +142,19 @@ public sealed class HighestPriorityStopTests
     }
 
     [Fact]
+    public async Task NewManualStartSupersedesAnOlderStartWithoutAnInterveningStop()
+    {
+        using var monitor = new BgiProcessMonitor(Environment.ProcessPath!);
+        var executor = new CommandExecutor(monitor, Environment.ProcessPath!);
+        var stop = executor.CaptureStopVersion();
+        var first = executor.BeginManualStart();
+        Assert.True(executor.BeginManualStart() > first);
+        var result = await executor.ExecuteAsync(new() { Cmd = "start_bgi" }, stop, first);
+        Assert.Equal("failed", result.Status);
+        Assert.Contains("更新的本机启动取代", result.Message);
+    }
+
+    [Fact]
     public async Task HolderGameOnlyNeverEscalatesToClosingBgiWhenStopIsUnconfirmed()
     {
         var prior = IpcClient.PipeNameOverrideForTest;

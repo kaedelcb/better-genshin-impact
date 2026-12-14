@@ -280,6 +280,42 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
         finally { cancel.Cancel(); await host.ShutdownAsync(); }
     }
 
+    [Fact]
+    public async Task PersistentRefreshReleasesWorkflowAdmissionAndAllowsTheOriginalIntentToContinue()
+    {
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var host = new TaskCenterHost(Path.Combine(_directory, "flows"), Path.Combine(_directory, "runs"),
+            Path.Combine(_directory, "catalog.json"), () => _client, null, null, () => (true, null),
+            admissionWired: true, admissionSeams: new() { Epoch = WorkflowStopAuthority.Epoch(Epoch), Occupied = false, FactsUnknown = false });
+        host.FlowRuntime.IsRoomIdentityCurrent = _ => true;
+        try
+        {
+            var checks = 0;
+            var marked = false;
+            var launch = PurchaseWorkflowLaunch(SeedRoomWorkflow(host)) with
+            {
+                BeforeWriting = () => marked = true,
+                IsUnwritten = () => !marked,
+            };
+            Task BeforeRegistration(CancellationToken _) => ++checks <= 2 ? Task.CompletedTask
+                : throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "同房仍失联");
+            var first = await host.StartRoomOrchestrationWorkflowAsync(launch, BeforeRegistration, budget.Token);
+            Assert.Equal(RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor, first.ErrorCode);
+            Assert.False(marked);
+            var previous = Assert.Single(host.Runs.List());
+            Assert.Equal(WorkflowRunState.Cancelled, previous.State);
+            Assert.False(previous.StopRequested);
+            var healthyChecks = 0;
+            Task HealthyConnection(CancellationToken ct) => ++healthyChecks == 3
+                ? Task.Delay(TimeSpan.FromMilliseconds(1200), ct) : Task.CompletedTask;
+            var result = await host.StartRoomOrchestrationWorkflowAsync(launch, HealthyConnection, budget.Token);
+            Assert.Equal("success", result.Status);
+            Assert.True(marked);
+            Assert.NotEqual(previous.RunId, result.JobId);
+        }
+        finally { await host.ShutdownAsync(); }
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

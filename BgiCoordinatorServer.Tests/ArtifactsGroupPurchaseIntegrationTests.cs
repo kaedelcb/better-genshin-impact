@@ -566,6 +566,29 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
     }
 
     [Fact]
+    public async Task UnsavedManualOnlineReceiptAllowsRegistrationWithoutConsumingTheOriginalInstruction()
+    {
+        var (h, code, clients) = await Room();
+        var a = Uids[0];
+        var b = Uids[1];
+        var holders = Uids.Skip(4).ToArray();
+        foreach (var holder in holders) await Sync(h, clients[holder], new(code, true, true, 1, Settings: new(holders.ToList())));
+        await Sync(h, clients[a], new(code, true, true, 1, "A"));
+        Assert.True((await Manual(h, clients[a], new(code, [b], RunWaitingTask: true))).Accepted);
+        var manual = Assert.Single((await Sync(h, clients[b], new(code, true, false, 0))).Instructions.Where(i => i.Kind == "ManualOnline"));
+        Task<PurchaseSyncReply> Poll(string id) => Sync(h, clients[b], new(code, true, true, 2, "A", LiveManualOnlineAcknowledged: [id]));
+        Assert.DoesNotContain((await Poll(manual.Id)).Instructions, i => i.Kind == "WaitingTask");
+        Assert.True((await Command<ControlRoomResult>(h, clients[b], "control.reportOnlineEvent",
+            new { roomCode = code, generation = 2, isOnlineReady = true })).Success);
+        Assert.DoesNotContain((await Poll("old-manual")).Instructions, i => i.Kind == "WaitingTask");
+        var pending = await Poll(manual.Id);
+        Assert.Contains(pending.Instructions, i => i.Kind == "WaitingTask");
+        Assert.Contains(pending.Instructions, i => i.Id == manual.Id);
+        var saved = await Sync(h, clients[b], new(code, true, true, 2, "A", Acknowledged: [manual.Id]));
+        Assert.DoesNotContain(saved.Instructions, i => i.Id == manual.Id);
+    }
+
+    [Fact]
     public async Task ManualStopWithdrawsPendingNotificationWithoutDiscardingOtherRequests()
     {
         var (h, code, clients) = await Room();

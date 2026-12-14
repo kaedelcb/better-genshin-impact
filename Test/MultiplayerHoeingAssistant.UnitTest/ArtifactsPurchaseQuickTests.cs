@@ -262,6 +262,61 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Fact]
+    public void ManualOnlineCanAckItsCurrentGenerationWithoutAckingAnUnsavedRound()
+    {
+        var state = new ArtifactsPurchaseLocalState();
+        var intents = new OnlineIntentLifecycle(_ => { });
+        var generation = state.AcceptManualOnline(new("manual", "ManualOnline", ""), intents);
+        Assert.True(generation > 0);
+        state.MarkHandled("start");
+        Assert.Equal("manual", Assert.Single(state.LiveManualOnlineAcks(generation)));
+        Assert.Empty(state.LiveManualOnlineAcks(generation + 1));
+        state.AcksDelivered(["manual"]);
+        Assert.Empty(state.LiveManualOnlineAcks(generation));
+        Assert.Equal("start", Assert.Single(state.PendingAcks()));
+    }
+
+    [Fact]
+    public void PreparationDeadlineWaitsForTheMatchingRoundWhenBindingIsUnknown()
+    {
+        var (vm, config) = Fixture();
+        var state = new ArtifactsPurchaseLocalState { Identity = Guid.NewGuid().ToString("N") };
+        var context = new PurchaseContext("batch:1", config.PlayerUid, config.PlayerUid, new Dictionary<string, string>());
+        PurchaseInstruction[] instructions = [new("start", "StartRound", context.RoundId, context),
+            new("end", "EndRound", context.RoundId, Reason: "host_preparation_timeout")];
+        var sync = typeof(MainViewModel).GetMethod("AcceptPurchaseInstructions", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var reply = new PurchaseSyncReply(true, Settings, null, instructions, []);
+        sync.Invoke(vm, [state, reply]);
+        Assert.Null(state.Round);
+        Assert.Empty(state.PendingAcks());
+        state.Round = new() { Context = context, Group = "团购", InstructionId = "start" };
+        sync.Invoke(vm, [state, reply]);
+        Assert.True(state.Round!.StopRequested);
+        Assert.True(state.IsHandled("end"));
+    }
+
+    [Fact]
+    public async Task AnEndedRoundDoesNotRestartWhenItsOriginalBgiHasExited()
+    {
+        var (vm, config) = Fixture();
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var round = new ArtifactsPurchaseLocalRound
+        {
+            Context = new("batch:1", config.PlayerUid, config.PlayerUid, new Dictionary<string, string>()),
+            Group = "团购", Epoch = new() { ProcessId = int.MaxValue, StartTicksUtc = 1 },
+            Submitted = true, EverSubmitted = true, EndRequested = true,
+        };
+        var state = new ArtifactsPurchaseLocalState { Round = round,
+            Identity = (string)typeof(MainViewModel).GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])! };
+        var advance = typeof(MainViewModel).GetMethod("AdvancePurchaseRoundAsync", flags)!;
+        await (Task)advance.Invoke(vm, [state])!;
+        Assert.Equal("groupFailed", round.TerminalKind);
+        Assert.False(round.Submitted);
+        Assert.True(round.EverSubmitted);
+    }
+
+    [Fact]
     public async Task WaitingTaskKeepsOccupiedInstructionUntilAcceptedOrWithdrawn()
     {
         var (vm, _) = Fixture();

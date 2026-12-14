@@ -223,6 +223,10 @@ public sealed partial class RoomOperations
                     ApplyPurchaseActions(group, runtime, runtime.State.Register(holder, ArtifactsGroupPurchaseWholesale.Unknown, now), players);
             }
             var manualPending = HasPurchaseInstruction(runtime, uid, "ManualOnline");
+            // 内存回执可以推进当前已确认的上线，但不能删除重启后还需要重放的原人工指令。
+            var liveManualAck = online && manualPending && request.LiveManualOnlineAcknowledged is { Count: > 0 } liveAcks
+                && HasCurrentOnlineReceipt() && runtime.Instructions.GetValueOrDefault(uid)?.Any(i => i.Kind == "ManualOnline"
+                    && liveAcks.Contains(i.Id, StringComparer.Ordinal)) == true;
             var retryAfterRelease = runtime.State.Snapshot().Mains.Any(m => m.Uid == uid
                 && m.RetryAfterRelease is { OnlineAfterCancel: null });
             // 旧上线意图的 false 回执不能撤销尚未被目标消费的新手工请求；用户实际停止仍走原撤回入口。
@@ -251,7 +255,7 @@ public sealed partial class RoomOperations
                 var holderRegistration = snapshot.Holders.Any(h => h.Uid == uid && !h.Registered && !h.Withdrawn);
                 // 手工通知必须经目标本机建立/沿用上线意图后才登记；新批的占位小号也不能拿未消费的旧结清动作冒充准备完成。
                 if (online && !HasPurchaseInstruction(runtime, uid, "CompletionAction")
-                    && (!manualRegistration || !manualPending)
+                    && (!manualRegistration || !manualPending || liveManualAck)
                     && (request.OnlineGeneration != previousGeneration || manualRegistration || holderRegistration))
                 {
                     runtime.Generations[uid] = request.OnlineGeneration;

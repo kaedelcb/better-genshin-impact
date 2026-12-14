@@ -1464,7 +1464,8 @@ public sealed partial class TaskCenterHost
 
         if (result.Kind == AdmissionResultKind.Accepted)
             return HostActionResult.Registered($"已受理启动（流程「{snapshot.Document.Name}」，运行 {run.RunId}）");
-        if (purchase && result.Kind == AdmissionResultKind.Reconciling)
+        if (purchase && (result.Kind is AdmissionResultKind.Reconciling or AdmissionResultKind.NeedReconcile
+            || result.ResponsibilityState == ResponsibilityState.Pending))
             return Unsent("团购指定计划正在核对原运行，保留原指令");
 
         // **[批次 14／D1]** WaitLocally＝**确定结论**（零发送、已登记本地持久等待）：既不是「发送已尝试、结果不可考」

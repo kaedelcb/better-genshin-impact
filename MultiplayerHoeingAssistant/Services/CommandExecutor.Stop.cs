@@ -8,15 +8,20 @@ public partial class CommandExecutor
     private int _allStopVersion;
     private int _allStopInProgress;
     private readonly AsyncLocal<int?> _commandStopVersion = new();
+    private readonly AsyncLocal<int?> _commandManualStartVersion = new();
+    private int _manualStartVersion;
     internal Func<string, Task<bool>>? StopProcessOverrideForTest { get; set; }
 
     internal int CaptureStopVersion() => Volatile.Read(ref _allStopVersion);
+    internal int BeginManualStart() => Interlocked.Increment(ref _manualStartVersion);
 
     private void ThrowIfStartStopped()
     {
         if (Volatile.Read(ref _allStopInProgress) > 0
             || _commandStopVersion.Value is { } version && version != Volatile.Read(ref _allStopVersion))
             throw new OperationCanceledException("启动请求已被用户全停止撤销");
+        if (_commandManualStartVersion.Value is { } start && start != Volatile.Read(ref _manualStartVersion))
+            throw new OperationCanceledException("启动请求已被更新的本机启动取代");
     }
 
     // A stop request is an action, never a status-dependent conflict policy.

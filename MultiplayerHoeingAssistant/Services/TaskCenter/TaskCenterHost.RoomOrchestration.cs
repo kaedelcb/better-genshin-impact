@@ -9,7 +9,8 @@ public sealed partial class TaskCenterHost
 {
     private const string RoomOrchestrationHandoffStep = "room-orchestration";
     private const string RoomOrchestrationRoomIdentityKey = "roomOrchestrationRoomIdentity";
-    private const string RoomOrchestrationExitedPreparationKey = "roomOrchestrationExitedBeforeRegistration";
+    private const string RoomOrchestrationExitedPreparationKey = "roomOrchestrationExitedBeforeRegistration"; // 已存在的旧进程证明
+    private const string RoomOrchestrationDeferredPreparationKey = "roomOrchestrationDeferredBeforeRegistration";
     private readonly SemaphoreSlim _roomOrchestrationWorkflowGate = new(1, 1);
 
     // Explicit new intent notification; automatic admission, online handoff and recovery never issue it.
@@ -46,16 +47,17 @@ public sealed partial class TaskCenterHost
         var all = _runs.ListWithIntegrity();
         if (all.UnknownFiles.Count != 0) throw new IOException("运行台账不完整，不能推断编排意图尚未登记");
         var matches = all.Records.Where(r => (string.IsNullOrWhiteSpace(runId)
-                ? !IsExitedRoomOrchestrationPreparation(r) : r.RunId == runId)
+                ? !IsUnregisteredRetiredRoomOrchestrationPreparation(r) : r.RunId == runId)
             && r.Handoffs.Any(h => h.StepId == RoomOrchestrationHandoffStep && h.IntentKey == intentId)).Take(2).ToArray();
         if (matches.Length > 1) throw new IOException("同一编排意图存在多个运行，原责任待核对");
         return matches.SingleOrDefault();
     }
 
-    private static bool IsExitedRoomOrchestrationPreparation(WorkflowRunRecord run)
+    private static bool IsUnregisteredRetiredRoomOrchestrationPreparation(WorkflowRunRecord run)
         => run is { State: WorkflowRunState.Cancelled, StopRequested: false }
-            && run.ExtensionData?.TryGetValue(RoomOrchestrationExitedPreparationKey, out var proof) == true
-            && proof.ValueKind == JsonValueKind.True;
+            && run.ExtensionData is { } fields
+            && (fields.GetValueOrDefault(RoomOrchestrationExitedPreparationKey).ValueKind == JsonValueKind.True
+                || fields.GetValueOrDefault(RoomOrchestrationDeferredPreparationKey).ValueKind == JsonValueKind.True);
 
     private static bool IsUnregisteredRoomOrchestrationRun(WorkflowRunRecord run)
         => run.CurrentSubmission is null && run.SubmissionHistory.Count == 0 && run.NodeOutcomes.Count == 0
@@ -137,7 +139,7 @@ public sealed partial class TaskCenterHost
                     if (operations.Length == 1 && await _admission!.RevokeRoomOrchestrationUnacceptedAsync(operations[0].RequestIdentity, key)
                         .ConfigureAwait(false) is not { Kind: AdmissionResultKind.TerminalRejected })
                         return RoomOrchestrationWorkflowUnknown(launch, existing, "原预建运行的准入尚未结清");
-                    if (!CancelUnregisteredRoomOrchestrationRun(existing.RunId, "原进程退出，未登记驱动", exitedPreparation: true))
+                    if (!CancelUnregisteredRoomOrchestrationRun(existing.RunId, "原进程退出，未登记驱动", deferredPreparation: true))
                         return RoomOrchestrationWorkflowUnknown(launch, existing, "原预建运行尚未结清");
                     existing = null;
                 }
@@ -246,12 +248,11 @@ public sealed partial class TaskCenterHost
                     ResponsibilityState = ResponsibilityState.Pending, Message = "编排计划表已受理，运行结果另行核对" };
             }
 
-            var exited = !ct.IsCancellationRequested && launch.IsPurchase
-                && result is { Kind: AdmissionResultKind.TerminalRejected, ReasonCode: RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor }
-                && RoomOrchestrationExecutorExited(launch);
-            // An unregistered preparation never becomes an OnlineHoeingGateParked waiter.
-            if (registration.RevokeBeforeLaunch() && CancelUnregisteredRoomOrchestrationRun(prepared.RunId, result.Detail, exited))
-                return new() { ErrorCode = exited ? RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
+            var retry = !ct.IsCancellationRequested && launch.IsPurchase
+                && result is { Kind: AdmissionResultKind.TerminalRejected, ReasonCode: RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor };
+            // Release this exact unregistered preparation; the same intent can retry outside admission.
+            if (registration.RevokeBeforeLaunch() && CancelUnregisteredRoomOrchestrationRun(prepared.RunId, result.Detail, retry))
+                return new() { ErrorCode = retry ? RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
                     : string.IsNullOrWhiteSpace(result.ReasonCode) ? "start_cancelled" : result.ReasonCode,
                     Message = "编排计划表未受理：" + result.Detail };
             return RoomOrchestrationWorkflowUnknown(launch, prepared, result.Detail);
@@ -296,7 +297,7 @@ public sealed partial class TaskCenterHost
             && CommandExecutor.ProbeOriginalBgiProcess(launch.Epoch) == false;
     }
 
-    private bool CancelUnregisteredRoomOrchestrationRun(string runId, string reason, bool exitedPreparation = false)
+    private bool CancelUnregisteredRoomOrchestrationRun(string runId, string reason, bool deferredPreparation = false)
     {
         try
         {
@@ -307,9 +308,9 @@ public sealed partial class TaskCenterHost
                 {
                     if (!IsRoomOrchestrationWorkflowRun(latest) || !IsUnregisteredRoomOrchestrationRun(latest)
                         || latest.State is not (WorkflowRunState.Planned or WorkflowRunState.Interrupted or WorkflowRunState.Cancelled)
-                        || exitedPreparation && latest.StopRequested) return false;
-                    if (exitedPreparation)
-                        (latest.ExtensionData ??= new())[RoomOrchestrationExitedPreparationKey] = JsonSerializer.SerializeToElement(true);
+                        || deferredPreparation && latest.StopRequested) return false;
+                    if (deferredPreparation)
+                        (latest.ExtensionData ??= new())[RoomOrchestrationDeferredPreparationKey] = JsonSerializer.SerializeToElement(true);
                     else latest.StopRequested = true;
                     latest.State = WorkflowRunState.Cancelled;
                     latest.OnlineHoeingGateParked = false;
@@ -345,10 +346,12 @@ public sealed partial class TaskCenterHost
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(dispatch.CallerToken, _shutdownCts.Token);
         var ct = lifetime.Token;
         WorkflowRunner runner;
+        using var registrationBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (launch.IsPurchase) registrationBudget.CancelAfter(TimeSpan.FromSeconds(10));
+        var began = Stopwatch.GetTimestamp();
         while (true)
         {
-            using var check = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            if (launch.IsPurchase) check.CancelAfter(TimeSpan.FromSeconds(10));
+            var check = registrationBudget;
             try
             {
                 if (launch.IsPurchase && _runs.Load(run.RunId)?.StopRequested == true)
@@ -398,11 +401,16 @@ public sealed partial class TaskCenterHost
                     || ex is BgiNotSentException { EvidenceCode: BgiNotSentException.ChannelNotReady or BgiNotSentException.PipeNotConnected }
                     || ex is OperationCanceledException and not BgiStateContinuationStoppedException && check.IsCancellationRequested))
             {
-                if (RoomOrchestrationExecutorExited(launch))
-                    return new SendOutcome.Rejected(RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor, false,
-                        "host:room-orchestration-before-registration", ex.Message);
-                try { await Task.Delay(200, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { return new SendOutcome.Rejected("start_cancelled", false, "host:caller_cancelled"); }
+                // Give a healthy round of verification its normal I/O budget, but don't keep
+                // a known-unavailable channel inside shared admission for a full reconnect cycle.
+                if (!RoomOrchestrationExecutorExited(launch) && Stopwatch.GetElapsedTime(began) < TimeSpan.FromSeconds(1))
+                {
+                    try { await Task.Delay(200, check.Token).ConfigureAwait(false); continue; }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+                    catch (OperationCanceledException) { return new SendOutcome.Rejected("start_cancelled", false, "host:caller_cancelled"); }
+                }
+                return new SendOutcome.Rejected(RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor, false,
+                    "host:room-orchestration-before-registration", ex.Message);
             }
             catch (Exception ex) { return new SendOutcome.Rejected("start_cancelled", false, "host:room-orchestration-final-verify", ex.Message); }
         }

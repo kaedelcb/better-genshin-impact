@@ -3815,6 +3815,10 @@ public sealed class ArbitrationAdmissionService
                 // 未知→Submission.Reconciling（不换键重跑、不重发；持续停驻待对账——处置入口=SettleReconciledAsync）。
                 var markUnknown = await MarkReconcilingAsync(request.RequestIdentity, lease, submission.SubmissionIdentity, submission.SendSeq,
                     outcome as SendOutcome.Unknown).ConfigureAwait(false);
+                if (!markUnknown.Success && markUnknown.Reason is "lease_not_valid" or "lease_stale_generation")
+                    return Stop(request.RequestIdentity, markUnknown.Reason,
+                        "原发送仍待对账；旧租约不能写入或释放该责任。",
+                        new OccupyBaseline(lease.LeaseId, lease.OwnerEpoch, op.RequestState, submission.SubmissionIdentity, submission.SendSeq));
                 return markUnknown.Success
                     ? new AdmissionResult
                     {

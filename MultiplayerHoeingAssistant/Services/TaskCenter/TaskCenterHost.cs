@@ -603,15 +603,19 @@ public sealed partial class TaskCenterHost
         {
             lock (_gate)
             {
-                if (_runs.List().Any(run => run.WorkflowId == workflowId && run.StopAuthority?.IntentId == purchaseIntentId
-                    && (_drives.TryGetValue(workflowId, out var drive) && drive.RunId == run.RunId
+                var runs = _runs.List().Where(run => run.WorkflowId == workflowId && run.StopAuthority?.IntentId == purchaseIntentId).ToList();
+                if (runs.Any(run => run.StopRequested))
+                    return HostActionResult.Unavailable("本次团购指定计划已被人工停止");
+                if (runs.Any(run => _drives.TryGetValue(workflowId, out var drive) && drive.RunId == run.RunId
                         || run.State is WorkflowRunState.Waiting or WorkflowRunState.Running or WorkflowRunState.Paused
                             or WorkflowRunState.Succeeded or WorkflowRunState.Completing
-                        || run.CurrentSubmission is not null || run.TriggerConsumed || run.TailReached)))
+                        || run.CurrentSubmission is not null || run.TriggerConsumed || run.TailReached))
                     return HostActionResult.Registered("本次团购指定计划已有运行，继续沿原记录观察");
-                if (_runs.List().Any(run => run.WorkflowId == workflowId && run.StopAuthority?.IntentId == purchaseIntentId
-                    && run.StopRequested))
-                    return HostActionResult.Unavailable("本次团购指定计划已被人工停止");
+                if (runs.Count > 0 && TryReadAdmissionSources(includeRetired: true)?.Any(op =>
+                    op.OperationType == OperationType.FlowRegistration && op.WireSubmitKey == "purchase-action/" + purchaseIntentId
+                    && op.RequestState is (OperationRequestState.Accepted or OperationRequestState.TerminalCompleted)
+                    && runs.Any(run => run.RunId == op.RunBinding)) == true)
+                    return HostActionResult.Registered("已核对原计划表登记，不重复启动");
             }
         }
         // R4.9 I2：关闭/能力预检先于恢复屏障（恢复扫描会写运行文件，监控端不得先产生副作用）

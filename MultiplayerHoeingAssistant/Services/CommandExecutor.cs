@@ -678,10 +678,12 @@ public partial class CommandExecutor
 
     public Task<CommandResult> ExecuteAsync(RemoteCommand command) => ExecuteAsync(command, null);
 
-    internal async Task<CommandResult> ExecuteAsync(RemoteCommand command, int? stopVersion)
+    internal async Task<CommandResult> ExecuteAsync(RemoteCommand command, int? stopVersion, int? manualStartVersion = null)
     {
         var previous = _requestContext.Value;
         var previousStopVersion = _commandStopVersion.Value;
+        var previousManualStart = _commandManualStartVersion.Value;
+        _commandManualStartVersion.Value = manualStartVersion ?? previousManualStart;
         _commandStopVersion.Value = stopVersion ?? previousStopVersion ?? CaptureStopVersion();
         _requestContext.Value = command;
         try
@@ -751,7 +753,12 @@ public partial class CommandExecutor
         {
             return new CommandResult { Status = "failed", Message = ex.Message };
         }
-        finally { _requestContext.Value = previous; _commandStopVersion.Value = previousStopVersion; }
+        finally
+        {
+            _requestContext.Value = previous;
+            _commandStopVersion.Value = previousStopVersion;
+            _commandManualStartVersion.Value = previousManualStart;
+        }
     }
 
     /// <summary>
@@ -1413,6 +1420,13 @@ public partial class CommandExecutor
         try
         {
             ThrowIfStartStopped();
+            void RequireManualStartAtWrite()
+            {
+                try { ThrowIfStartStopped(); }
+                catch (OperationCanceledException ex)
+                { throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, ex.Message); }
+            }
+            Action? wireGuard = _commandManualStartVersion.Value.HasValue ? RequireManualStartAtWrite : null;
             submit = await ext.SubmitTaskStartAsync(groupName, configName, startFromIndex, generation, batchGroupNames,
                 startFromTaskId: startFromTaskId,
                 cancellationToken: cancellationToken,
@@ -1420,7 +1434,8 @@ public partial class CommandExecutor
                 expectedConfigRevision: completionRevision ?? GetStringParam(_requestContext.Value?.Params, "expectedConfigRevision"),
                 bgiEpoch: completionEpoch is not null ? new { processId = completionEpoch.ProcessId,
                     startTicksUtc = completionEpoch.StartTicksUtc } : _requestContext.Value?.Params?.GetValueOrDefault("bgiEpoch"),
-                expiresAtUtc: _requestContext.Value?.ExpiresAtUtc, beforeWriteToken: beforeWriteToken).ConfigureAwait(false);
+                expiresAtUtc: _requestContext.Value?.ExpiresAtUtc, beforeWriteToken: beforeWriteToken,
+                onWriting: wireGuard).ConfigureAwait(false);
         }
         catch (Exception ex) when (IsQueueTransportFault(ex))
         {

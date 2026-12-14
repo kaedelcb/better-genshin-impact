@@ -759,13 +759,18 @@ public partial class MainViewModel
         if (state?.PendingDirectIntent != null && !online && !state.Revoked) generation = 0;
         if (!PurchaseClientCurrent(client)) return null;
         var acknowledged = state?.PendingAcks();
-        // 派工请求留在服务端，直到本机可恢复同一轮。上线回执和执行结果仍继续交换。
+        string[]? liveManualOnline = null;
+        // 派工请求留在服务端，直到本机可恢复同一轮。内存回执能推进上线，但不能删除重启时用来续办的原指令。
         if (state != null && acknowledged is { Length: > 0 } && !SavePurchaseState(state))
+        {
+            if (online && generation > 0) liveManualOnline = state.LiveManualOnlineAcks(generation);
             acknowledged = [];
+        }
         var reply = await client.SyncArtifactsPurchaseAsync(new(RoomCode, binding, online, generation,
             state?.BulkRoute, settings, events, acknowledged,
             BindingKnown: binding || _purchaseBindingKnown != null && _purchaseBindingKnown == PurchaseBindingRevision(),
-            AutomaticHolderOnline: generation > 0 && state?.AutomaticHolderGeneration == generation), ct);
+            AutomaticHolderOnline: generation > 0 && state?.AutomaticHolderGeneration == generation,
+            LiveManualOnlineAcknowledged: liveManualOnline), ct);
         if (reply == null || !PurchaseClientCurrent(client)) return null;
         PublishPurchaseRoom(reply);
         if (!reply.IsPurchaseRoom && (!binding || reply.RoomType == ControlRoomType.Hoeing)
@@ -929,6 +934,8 @@ public partial class MainViewModel
                             && !ending.ConfigStarted && !ending.NativeStarted)
                             ending.StopRequested = true;
                     }
+                    else if (reply.Instructions.Any(start => start.Kind == "StartRound" && start.RoundId == instruction.RoundId
+                        && !state.IsHandled(start.Id))) continue;
                     state.MarkHandled(instruction.Id);
                     break;
                 case "WaitingTask":
@@ -1022,7 +1029,13 @@ public partial class MainViewModel
             round.Submitted = false;
             round.AcknowledgedSequence = 0;
             round.NativeTerminal = null;
+            if (round.EndRequested)
+            {
+                round.TerminalKind = "groupFailed";
+                round.TerminalReason = "原 BGI 已退出，已结束的轮次不再启动旧配置组";
+            }
             SavePurchaseState(state);
+            if (round.TerminalKind != null) return;
         }
         using var coldStart = new PurchaseColdStartGate(round, static () => StartupFlowRunner.IsGameRunning(strict: true));
         bool CanStart()
@@ -1065,9 +1078,10 @@ public partial class MainViewModel
             if (original.Status != "not_found") { round.JobId = original.TaskHandle; SavePurchaseState(state); return; }
             if (round.EndRequested && !round.NativeStarted)
             {
-                round.Submitted = round.EverSubmitted = false;
+                if (!await ext.WithdrawUnacceptedPurchaseAsync(round.Key, epoch, state.Lifetime.Token)) return;
+                round.Submitted = false;
                 round.TerminalKind = "groupFailed";
-                round.TerminalReason = "本轮集合已结束，原作业未入队";
+                round.TerminalReason = "本轮集合已结束，原进程已撤回尚未入队的启动";
                 SavePurchaseState(state);
                 return;
             }

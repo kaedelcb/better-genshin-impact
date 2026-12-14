@@ -212,10 +212,11 @@ public partial class MainViewModel
             var executor = _commandExecutor;
             if (executor is null) return new CommandResult { Message = "本机执行器不可用" };
             var stopVersion = executor.CaptureStopVersion();
+            var startVersion = executor.BeginManualStart();
             NoteRoomOrchestrationNewIntent("有更新的本机任务指令");
             await CancelPurchaseForNewManualWorkAsync(includeWaiting: command.Cmd is "start_group" or "start_oneclick" or "hotkey_execute");
             if (_taskCenterHost is { } host) await host.DrainCancelledPurchasePostAdmissionAsync();
-            return await executor.ExecuteAsync(command, stopVersion);
+            return await executor.ExecuteAsync(command, stopVersion, startVersion);
         }
         if (command.Cmd != "stop")
             return _commandExecutor is not null
