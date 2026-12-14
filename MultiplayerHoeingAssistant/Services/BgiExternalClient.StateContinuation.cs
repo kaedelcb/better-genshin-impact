@@ -91,6 +91,21 @@ public sealed partial class BgiExternalClient
     internal async Task<BgiTaskSubmitResult> SubmitRoomOrchestrationTaskAsync(RoomOrchestrationLaunch launch,
         CommandExecutor.CompletionStart start, Func<CancellationToken, Task> verify, CancellationToken ct)
     {
+        while (true)
+        {
+            try { return await SendRoomOrchestrationTaskAsync(launch, start, verify, ct).ConfigureAwait(false); }
+            catch (BgiNotSentException ex) when (launch.BeforeWriting != null && !ct.IsCancellationRequested
+                && ex.EvidenceCode is BgiNotSentException.ChannelNotReady or BgiNotSentException.PipeNotConnected)
+            {
+                // 仅在可证实未写入时，使用同一个申请和冻结载荷等待短暂重连。
+                await Task.Delay(150, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<BgiTaskSubmitResult> SendRoomOrchestrationTaskAsync(RoomOrchestrationLaunch launch,
+        CommandExecutor.CompletionStart start, Func<CancellationToken, Task> verify, CancellationToken ct)
+    {
         var key = CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId);
         var payload = new Dictionary<string, object?>
         {
@@ -101,9 +116,8 @@ public sealed partial class BgiExternalClient
             ["expectedConfigRevision"] = start.Revision,
             ["bgiEpoch"] = new { processId = launch.Epoch.ProcessId, startTicksUtc = launch.Epoch.StartTicksUtc },
             ["expectedStopVersion"] = launch.StopVersion,
-            // The assistant owns room membership; this field also binds the retained
-            // request fingerprint to that particular confirmed target connection.
-            ["roomOrchestrationRoomIdentity"] = launch.RoomIdentity,
+            // 冻结切房时的身份作为发送指纹，实时连接由发包前的 verify 核对。
+            ["roomOrchestrationRoomIdentity"] = launch.WireRoomIdentity ?? launch.RoomIdentity,
             ["retainUntilAcknowledged"] = true,
             // SendCommandAsync 对存在的键（包括 null）不会自动补入共享票据。
             ["takeoverTicket"] = null,
@@ -124,7 +138,7 @@ public sealed partial class BgiExternalClient
         }
 
         var response = await SendCommandCoreAsync(ExternalOperations.TaskStart, payload, CommandTimeout,
-            CancellationToken.None, beforeWriteToken: ct).ConfigureAwait(false);
+            CancellationToken.None, beforeWriteToken: ct, onWriting: launch.BeforeWriting, expectedEpoch: launch.Epoch).ConfigureAwait(false);
         if (!response.Success || response.Data is null)
         {
             return new BgiTaskSubmitResult

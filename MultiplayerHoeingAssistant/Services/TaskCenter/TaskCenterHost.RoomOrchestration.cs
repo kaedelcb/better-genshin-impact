@@ -52,10 +52,15 @@ public sealed partial class TaskCenterHost
     {
         ct.ThrowIfCancellationRequested();
         TaskCenterDriveAuthority.VerifyCurrent();
-        if (_shutdown || _manualResetActive != 0 || _onlineSendGate.IsClosed || CapabilityBlockReason() is not null
-            || CurrentBgiEpoch() != WorkflowStopAuthority.Epoch(launch.Epoch)
+        if (_shutdown || _manualResetActive != 0 || CurrentBgiEpoch() != WorkflowStopAuthority.Epoch(launch.Epoch))
+            throw new BgiStateContinuationStoppedException("原停止授权或执行进程已变化，撤销编排后继");
+        if (_onlineSendGate.IsClosed || CapabilityBlockReason() is not null
             || FlowRuntime.IsRoomIdentityCurrent?.Invoke(launch.RoomIdentity) != true)
-            throw new BgiStateContinuationStoppedException("原停止/房间授权或目标房间执行准入已变化，撤销编排后继");
+        {
+            if (launch.IsPurchase)
+                throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "目标房间执行准入暂未就绪，等待重新核对");
+            throw new BgiStateContinuationStoppedException("原房间授权或目标房间执行准入已变化，撤销编排后继");
+        }
     }
 
     // Use the ordinary FlowRegistration admission path rather than manual StartWorkflow or the old batch's

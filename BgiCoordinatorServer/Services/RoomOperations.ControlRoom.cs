@@ -562,7 +562,7 @@ public sealed partial class RoomOperations
                 {
                     if (isOnlineReady) await TryStartRoundAsync(group);
                 }
-                else if (!isOnlineReady) WithdrawPurchaseMember(group, ctx.ConnectionId);
+                else if (!isOnlineReady) WithdrawPurchaseMember(group, ctx.ConnectionId, generation);
                 await BroadcastControlRoomPlayersAsync(group, forceFull: false);
             }
             catch (Exception ex) { _logger.LogWarning(ex, "控制房间 {Group} 上线结果通知失败", group); }

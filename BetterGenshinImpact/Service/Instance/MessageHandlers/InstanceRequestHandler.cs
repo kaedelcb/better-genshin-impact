@@ -1398,6 +1398,7 @@ internal sealed class InstanceRequestHandler
                 executionStateRevision = executionSnapshot?.StateRevision,
                 executionRunId = executionSnapshot?.RunId.ToString("N"),
                 executionJobId = executionSnapshot?.JobId?.ToString("N"),
+                executionSubmissionKey = executionSnapshot?.SubmissionKey,
                 executionKind = executionSnapshot?.Kind.ToString(),
                 executionSource = executionSnapshot?.Source.ToString(),
                 executionName = executionSnapshot?.Name,

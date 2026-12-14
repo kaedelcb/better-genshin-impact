@@ -26,8 +26,10 @@ public sealed class ArtifactsGroupPurchaseState
     private string _selectedMainUid = "";
     private DateTime? _mainWaitStarted;
     private DateTime? _preparationWaitStarted;
+    private DateTime? _hostPreparationWaitStarted;
     private DateTime? _finalWaitStarted;
     private string _closingReason = "";
+    private bool _availabilityKnown = true;
 
     public string BatchId { get; private set; } = "";
     public bool Started => BatchId.Length > 0;
@@ -79,6 +81,7 @@ public sealed class ArtifactsGroupPurchaseState
         SelectedMainUid = _selectedMainUid,
         MainOnlineWaitStarted = _mainWaitStarted,
         HolderPreparationWaitStarted = _preparationWaitStarted,
+        HostPreparationWaitStarted = _hostPreparationWaitStarted,
         FinalOnlineWaitStarted = _finalWaitStarted
     };
 
@@ -96,13 +99,17 @@ public sealed class ArtifactsGroupPurchaseState
             IsTerminal = snapshot.Ended,
             _closingReason = snapshot.ClosingReason,
             _round = snapshot.CurrentRound,
+            _availabilityKnown = false,
             _roundsStarted = snapshot.RoundsStarted,
             _lastRoundRunCompletionAction = snapshot.LastRoundRunCompletionAction,
             _selectedMainUid = snapshot.SelectedMainUid,
             _mainWaitStarted = snapshot.MainOnlineWaitStarted,
             _preparationWaitStarted = snapshot.HolderPreparationWaitStarted,
+            _hostPreparationWaitStarted = snapshot.HostPreparationWaitStarted,
             _finalWaitStarted = snapshot.FinalOnlineWaitStarted
         };
+        // 重启前可能已向小号发出集合状态而未能保存。恢复出的准备阶段不能证明游戏世界未被占用。
+        if (state._round is { } round) state._round = round with { MayHaveJoinedWorld = true };
         foreach (var main in snapshot.Mains) state._mains[main.Uid] = main with { Available = false };
         foreach (var holder in snapshot.Holders) state._holders[holder.Uid] = holder with { Available = false };
         state._queue.Clear();
@@ -125,18 +132,26 @@ public sealed class ArtifactsGroupPurchaseState
     internal bool AwaitingRegistrationAfterReset(string uid) => _mains.GetValueOrDefault(uid) is
         { Participating: false, Reason: "manual_reset" };
 
+    internal bool RequiresFreshOnlineAfterCancel(string uid) => _mains.GetValueOrDefault(uid) is
+        { RoundNumber: > 0, Phase: MainPhase.Settled, Outcome: Outcome.Cancelled };
+
     // 快捷指定已报名主号只调整轮候和选项，仍沿用本次正式报名的代次。
     internal bool RejoinedAfterReset(string uid) => _mains.GetValueOrDefault(uid) is { Participating: true, Registered: true }
         && _previousMains.Any(m => m.Uid == uid && m.RoundNumber == 0 && m.Outcome == Outcome.Cancelled);
 
-    // 重置只退出未开轮的报名。先移除本次所有目标，再结算，避免批量重置中途派工。
-    internal IReadOnlyList<ArtifactsGroupPurchaseAction> ResetWaitingMains(IEnumerable<string> targets)
+    // 先撤销这次所有目标，再推进余下成员；已派工的占用仍按原轮次确认释放。
+    internal IReadOnlyList<ArtifactsGroupPurchaseAction> ResetMembers(IEnumerable<string> targets, DateTime now)
     {
         var actions = new List<ArtifactsGroupPurchaseAction>();
-        if (!Started) return actions;
+        if (!Started || IsTerminal) return actions;
         foreach (var uid in targets)
         {
-            if (!_mains.TryGetValue(uid, out var main) || !main.Participating || main.RoundNumber != 0) continue;
+            if (!_mains.TryGetValue(uid, out var main) || main.RoundNumber != 0)
+            {
+                WithdrawMember(uid, actions);
+                continue;
+            }
+            if (!main.Participating) continue;
             if (main.Phase == MainPhase.Waiting && (main.Registered || main.Manual))
             {
                 if (_selectedMainUid == uid) _preparationWaitStarted = null;
@@ -147,7 +162,7 @@ public sealed class ArtifactsGroupPurchaseState
             _previousMains.Add(main);
             PutMain(new(uid) { Participating = false, Available = main.Available, Reason = "manual_reset" });
         }
-        FinishBatch(actions);
+        Advance(now, actions);
         return actions;
     }
 
@@ -162,7 +177,19 @@ public sealed class ArtifactsGroupPurchaseState
         var actions = new List<ArtifactsGroupPurchaseAction>();
         if (!_mains.ContainsKey(uid) && !_holders.ContainsKey(uid)) return actions;
         if (!explicitUserRequest) Expire(now, actions);
-        if (IsTerminal || _closingReason.Length > 0) return actions;
+        var restartingCancelledMain = explicitUserRequest && RequiresFreshOnlineAfterCancel(uid);
+        if (IsTerminal || _closingReason.Length > 0 && !restartingCancelledMain) return actions;
+        if (restartingCancelledMain)
+        {
+            var cancelled = _mains[uid];
+            // 上线可以供人工补跑使用，但同步回报不能覆盖已明确选择的收尾选项。
+            if (cancelled.RetryAfterRelease is { OnlineAfterCancel: null }) return actions;
+            _closingReason = "";
+            var retry = new ArtifactsGroupPurchaseRetry(false, false, wholesale);
+            PutMain(cancelled with { RetryAfterRelease = retry, Available = available });
+            Advance(now, actions);
+            return actions;
+        }
         if (_mains.TryGetValue(uid, out var main))
         {
             if (!main.Participating)
@@ -216,35 +243,36 @@ public sealed class ArtifactsGroupPurchaseState
         var actions = new List<ArtifactsGroupPurchaseAction>();
         if (IsTerminal) return actions;
         var requested = mainUids.ToHashSet(StringComparer.Ordinal);
+        if (availableUids != null) ApplyAvailability(availableUids);
+        if (_round is { } round && requested.Contains(round.MainUid))
+        {
+            var current = _mains[round.MainUid];
+            if (current.Phase == MainPhase.Preparing)
+            {
+                PutMain(current with { Manual = true, RunWaitingTask = runWaitingTask, RunCompletionAction = runCompletionAction });
+                _lastRoundRunCompletionAction = runCompletionAction;
+                _hostPreparationWaitStarted = now;
+                actions.Add(new(ActionKind.PrioritizeRound, BatchId, round.RoundId, current.Uid, current.Uid));
+            }
+            else if (current.Phase == MainPhase.Ending || current.Phase == MainPhase.Settled && current.Outcome != Outcome.Succeeded)
+            {
+                PutMain(current with { RetryAfterRelease = new(runWaitingTask, runCompletionAction) });
+                _closingReason = "";
+                actions.Add(new(ActionKind.RetryQueued, BatchId, round.RoundId, current.Uid, current.Uid,
+                    Reason: "等待原轮占位释放"));
+            }
+        }
         var targets = _mainUids.Where(uid => requested.Contains(uid) && _round?.MainUid != uid
             && _mains[uid].Phase is MainPhase.Waiting or MainPhase.Settled).ToArray();
         if (targets.Length == 0) return actions;
-        if (availableUids != null) ApplyAvailability(availableUids);
         if (!Started)
         {
             _queue.Clear();
             foreach (var uid in _mainUids) PutMain(_mains[uid] with { Participating = false });
             StartBatch(actions);
         }
-        // 已在手工队列中的项只刷新本次选项；新指定的项按请求/UID顺序排在尚未派工的自动项之前。
-        var manualQueue = _queue.Where(uid => _mains[uid].Manual).ToList();
         foreach (var uid in targets)
-        {
-            var main = _mains[uid];
-            if (main.Phase == MainPhase.Settled || AwaitingRegistrationAfterReset(uid))
-            {
-                if (main.Participating) _previousMains.Add(main);
-                main = new(uid) { Available = main.Available };
-            }
-            PutMain(main with { Participating = true, Manual = true, Deferred = false,
-                RunWaitingTask = runWaitingTask, RunCompletionAction = runCompletionAction });
-            if (!manualQueue.Contains(uid)) manualQueue.Add(uid);
-            actions.Add(new(ActionKind.ManualOnline, BatchId, Uid: uid, MainUid: uid));
-        }
-        var automaticQueue = _queue.Where(uid => !_mains[uid].Manual).ToArray();
-        _queue.Clear();
-        _queue.AddRange(manualQueue);
-        _queue.AddRange(automaticQueue);
+            QueueManualMain(uid, new(runWaitingTask, runCompletionAction), actions);
         _closingReason = "";
         _finalWaitStarted = null;
         if (_round is null && _selectedMainUid != _queue.FirstOrDefault(uid => !_mains[uid].Deferred || MainReady(uid)))
@@ -254,6 +282,25 @@ public sealed class ArtifactsGroupPurchaseState
         }
         Advance(now, actions);
         return actions;
+    }
+
+    private void QueueManualMain(string uid, ArtifactsGroupPurchaseRetry options, List<ArtifactsGroupPurchaseAction> actions)
+    {
+        var main = _mains[uid];
+        if (main.Phase == MainPhase.Settled || AwaitingRegistrationAfterReset(uid))
+        {
+            if (main.Participating) _previousMains.Add(main with { RetryAfterRelease = null });
+            main = new(uid) { Available = main.Available };
+        }
+        if (!_queue.Contains(uid) || !main.Manual)
+        {
+            _queue.Remove(uid);
+            var index = _queue.FindIndex(next => !_mains[next].Manual);
+            _queue.Insert(index < 0 ? _queue.Count : index, uid);
+        }
+        PutMain(main with { Participating = true, Manual = true, Deferred = false,
+            RunWaitingTask = options.RunWaitingTask, RunCompletionAction = options.RunCompletionAction });
+        actions.Add(new(ActionKind.ManualOnline, BatchId, Uid: uid, MainUid: uid));
     }
 
     /// <summary>连接短暂变化保留上线意图，绝不据此推断已到位成员实际退出游戏世界。</summary>
@@ -282,6 +329,7 @@ public sealed class ArtifactsGroupPurchaseState
     private void ApplyAvailability(IEnumerable<string> availableUids)
     {
         var available = availableUids.ToHashSet(StringComparer.Ordinal);
+        _availabilityKnown = true;
         foreach (var uid in _mainUids) PutMain(_mains[uid] with { Available = available.Contains(uid) });
         foreach (var uid in _holderUids) PutHolder(_holders[uid] with { Available = available.Contains(uid) });
     }
@@ -362,14 +410,24 @@ public sealed class ArtifactsGroupPurchaseState
         return actions;
     }
 
-    public IReadOnlyList<ArtifactsGroupPurchaseAction> StopMember(string uid, DateTime now)
+    public IReadOnlyList<ArtifactsGroupPurchaseAction> StopMember(string uid, DateTime now) => StopMembers([uid], now);
+
+    internal IReadOnlyList<ArtifactsGroupPurchaseAction> StopMembers(IEnumerable<string> targets, DateTime now)
     {
         var actions = new List<ArtifactsGroupPurchaseAction>();
         if (IsTerminal) return actions;
+        foreach (var uid in targets) WithdrawMember(uid, actions);
+        Advance(now, actions);
+        return actions;
+    }
+
+    private void WithdrawMember(string uid, List<ArtifactsGroupPurchaseAction> actions)
+    {
         // 不先运行超时/自动派工；先撤销用户明确停止的意图。
         if (_mains.TryGetValue(uid, out var main))
         {
-            if (!main.Participating) return actions;
+            if (!main.Participating) return;
+            if (main.RetryAfterRelease != null) PutMain(main with { RetryAfterRelease = null });
             if (main.Phase == MainPhase.Waiting) SettleMain(uid, Outcome.Cancelled, "manual_stop", false, actions);
             else if (main.Phase != MainPhase.Settled) RequestMainEnd(uid, Outcome.Cancelled, "manual_stop", actions);
         }
@@ -384,8 +442,6 @@ public sealed class ArtifactsGroupPurchaseState
                     PutPosition(position with { Phase = HolderPhase.Recovering });
             }
         }
-        Advance(now, actions);
-        return actions;
     }
 
     public IReadOnlyList<ArtifactsGroupPurchaseAction> Stop(DateTime now)
@@ -398,6 +454,7 @@ public sealed class ArtifactsGroupPurchaseState
         {
             var main = _mains[uid];
             if (!main.Participating) continue;
+            if (main.RetryAfterRelease != null) PutMain(main with { RetryAfterRelease = null });
             if (main.Phase == MainPhase.Waiting) SettleMain(uid, Outcome.Cancelled, _closingReason, false, actions);
             else if (main.Phase != MainPhase.Settled) RequestMainEnd(uid, Outcome.Cancelled, _closingReason, actions);
         }
@@ -414,8 +471,9 @@ public sealed class ArtifactsGroupPurchaseState
         if (kind == EventKind.HostReady && main.Phase == MainPhase.Preparing)
         {
             PutMain(main with { Phase = MainPhase.Gathering });
-            _preparationWaitStarted = null;
-            foreach (var position in _round!.Holders.ToArray())
+            _preparationWaitStarted = _hostPreparationWaitStarted = null;
+            _round = _round! with { MayHaveJoinedWorld = true };
+            foreach (var position in _round.Holders.ToArray())
                 if (position.Phase == HolderPhase.Reserved) PutPosition(position with { Phase = HolderPhase.Gathering });
             EmitRound(ActionKind.BeginGathering, actions);
             return;
@@ -478,7 +536,13 @@ public sealed class ArtifactsGroupPurchaseState
                 });
                 break;
             case EventKind.HolderRecovering:
-                if (!holder.Withdrawn) PutPosition(position with { Phase = HolderPhase.Recovering });
+                if (!holder.Withdrawn)
+                    PutPosition(position with
+                    {
+                        Phase = HolderPhase.Recovering,
+                        RecoveryWaitStarted = !position.WasPositioned && main.Phase == MainPhase.Gathering
+                            ? position.RecoveryWaitStarted ?? now : position.RecoveryWaitStarted
+                    });
                 if (reason.Length > 0) EmitRound(ActionKind.Log, actions, holder.Uid, position, reason);
                 break;
             case EventKind.HolderExitedWorld:
@@ -587,7 +651,8 @@ public sealed class ArtifactsGroupPurchaseState
         var number = ++_roundsStarted;
         _lastRoundRunCompletionAction = main.Manual ? main.RunCompletionAction : null;
         var roundId = $"{BatchId}:{number}";
-        _round = new(roundId, number, uid, _holderUids.Select(h => new ArtifactsGroupPurchasePositionSnapshot(h)).ToArray());
+        _round = new(roundId, number, uid, _holderUids.Select(h => new ArtifactsGroupPurchasePositionSnapshot(h)).ToArray())
+            { MayHaveJoinedWorld = false };
         PutMain(main with { Phase = MainPhase.Preparing, RoundId = roundId, RoundNumber = number });
         _queue.Remove(uid);
         ClearWaits();
@@ -603,7 +668,7 @@ public sealed class ArtifactsGroupPurchaseState
     private void ClearWaits()
     {
         ClearSelection();
-        _preparationWaitStarted = null;
+        _preparationWaitStarted = _hostPreparationWaitStarted = null;
         _finalWaitStarted = null;
     }
 
@@ -648,12 +713,17 @@ public sealed class ArtifactsGroupPurchaseState
     // 对按时序输入的观察，原截止已经经过才收到的上线/到位消息不能复活已结清的旧等待。
     private void Expire(DateTime now, List<ArtifactsGroupPurchaseAction> actions)
     {
-        if (!Started || IsTerminal || _closingReason.Length > 0) return;
+        if (!Started || IsTerminal || _closingReason.Length > 0 || !_availabilityKnown) return;
         if (_round is not null)
         {
             var main = _mains[_round.MainUid];
-            if (main.Phase == MainPhase.Preparing && !HoldersReady && Due(_preparationWaitStarted, _waits.HolderPreparationWaitSeconds, now))
-                CloseForMissingHolders(actions);
+            if (main.Phase == MainPhase.Preparing)
+            {
+                if (!HoldersReady && Due(_preparationWaitStarted, _waits.HolderPreparationWaitSeconds, now))
+                    RequestMainEnd(main.Uid, Outcome.NotExecuted, "holders_preparation_timeout", actions);
+                else if (HoldersReady && Due(_hostPreparationWaitStarted, _waits.HostPreparationWaitSeconds, now))
+                    RequestMainEnd(main.Uid, Outcome.Failed, "host_preparation_timeout", actions);
+            }
             else if (main.Phase == MainPhase.Gathering && _round.Holders.Any(h => Due(h.RecoveryWaitStarted, _waits.GatheringRecoveryWaitSeconds, now)))
                 RequestMainEnd(main.Uid, Outcome.Failed, "gathering_recovery_timeout", actions);
             return;
@@ -675,8 +745,13 @@ public sealed class ArtifactsGroupPurchaseState
     private void AdvanceRound(DateTime now, List<ArtifactsGroupPurchaseAction> actions)
     {
         var main = _mains[_round!.MainUid];
-        if (main.Phase == MainPhase.Preparing && !HoldersReady) _preparationWaitStarted ??= now;
-        else _preparationWaitStarted = null;
+        if (main.Phase == MainPhase.Preparing)
+        {
+            _hostPreparationWaitStarted ??= now;
+            if (!HoldersReady) _preparationWaitStarted ??= now;
+            else _preparationWaitStarted = null;
+        }
+        else _preparationWaitStarted = _hostPreparationWaitStarted = null;
         if (main.Phase is MainPhase.Preparing or MainPhase.Gathering or MainPhase.Collecting)
             foreach (var position in _round.Holders.ToArray())
             {
@@ -685,9 +760,14 @@ public sealed class ArtifactsGroupPurchaseState
                 if (main.Phase == MainPhase.Gathering && !position.WasPositioned && !HolderReady(position.Uid))
                     current = current with { Phase = HolderPhase.Recovering, RecoveryWaitStarted = position.RecoveryWaitStarted ?? now };
                 // 只有确认原占用已释放才允许重新接管同轮小号，连接丢失本身不重启配置组。
-                if (current.PhysicallyReleased && HolderReady(current.Uid))
+                if (main.Phase != MainPhase.Preparing && current.PhysicallyReleased && HolderReady(current.Uid))
                 {
-                    current = current with { PhysicallyReleased = false, Phase = HolderPhase.Recovering };
+                    current = current with
+                    {
+                        PhysicallyReleased = false, Phase = HolderPhase.Recovering,
+                        RecoveryWaitStarted = main.Phase == MainPhase.Gathering && !current.WasPositioned
+                            ? current.RecoveryWaitStarted ?? now : current.RecoveryWaitStarted
+                    };
                     EmitRound(ActionKind.RecoverHolder, actions, current.Uid, current, "holder_execution_released");
                 }
                 if (current != position) PutPosition(current);
@@ -703,19 +783,34 @@ public sealed class ArtifactsGroupPurchaseState
         {
             if (main.Phase is not (MainPhase.Ending or MainPhase.Settled)) PutMain(main with { Phase = MainPhase.Finishing });
             _round = null;
-            _preparationWaitStarted = null;
+            _preparationWaitStarted = _hostPreparationWaitStarted = null;
         }
     }
 
     private void Advance(DateTime now, List<ArtifactsGroupPurchaseAction> actions)
     {
         if (!Started || IsTerminal) return;
-        if (HoldersReady) _preparationWaitStarted = null;
+        if (_round is null && HoldersReady) _preparationWaitStarted = null;
         Expire(now, actions);
         if (IsTerminal) return;
         if (_round is not null) AdvanceRound(now, actions);
         if (_round is null)
         {
+            foreach (var uid in _mainUids)
+            {
+                if (_mains[uid] is not { Phase: MainPhase.Settled, RetryAfterRelease: { } retry } previous) continue;
+                if (retry.OnlineAfterCancel is not { } wholesale)
+                {
+                    QueueManualMain(uid, retry, actions);
+                    continue;
+                }
+                _previousMains.Add(previous with { RetryAfterRelease = null });
+                PutMain(new(uid) { Registered = true, Available = previous.Available, Wholesale = wholesale });
+                // 新的明确上线承接被取消的实际轮次，让仍在等待首次上线的自动项继续等候。
+                var nextAutomatic = _queue.FindIndex(next => !_mains[next].Manual);
+                _queue.Insert(nextAutomatic < 0 ? _queue.Count : nextAutomatic, uid);
+                if (wholesale == Wholesale.B) SettleMain(uid, Outcome.SkippedWholesaleB, "wholesale_extra_b", true, actions);
+            }
             FinishBatch(actions);
             if (IsTerminal) return;
             if (_closingReason.Length == 0) SelectNext(now, actions);
@@ -772,6 +867,7 @@ public sealed class ArtifactsGroupPurchaseState
                 return;
             }
             StartRound(next, actions);
+            _hostPreparationWaitStarted = now;
             return;
         }
         ClearWaits();

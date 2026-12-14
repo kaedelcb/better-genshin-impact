@@ -464,7 +464,7 @@ public sealed partial class RoomOperations
                 _roomManager.DisarmOnlineEvents(group, disarmUids);
             if (wasActive) _roomManager.MarkExhausted(group);
             if (cleanupExecutors.Count > 0 && IsPurchaseRoom(group))
-                ResetPurchaseWaitingMains(group, cleanupExecutors.Keys);
+                ResetPurchaseTargets(group, cleanupExecutors.Keys);
         }
 
         if (resetBatch is not null && snapshot is not null)

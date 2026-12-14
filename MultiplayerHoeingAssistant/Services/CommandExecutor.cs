@@ -33,12 +33,22 @@ public partial class CommandExecutor
     private string? _takeoverTicket;
     internal string? TakeoverTicketSnapshot => _takeoverTicket;
     private BgiEpoch? _takeoverEpoch;
+    private sealed class FixedKeyTakeover(string ticket)
+    {
+        internal string Ticket { get; } = ticket;
+        internal string SubmissionKey { get; } = "fixed-key/" + Guid.NewGuid().ToString("N");
+        internal volatile bool Superseded;
+        internal volatile bool ReleasePending;
+    }
+    private FixedKeyTakeover? _fixedKeyTakeover;
     private readonly SemaphoreSlim _suspendGate = new(1, 1);
     private readonly AsyncLocal<RemoteCommand?> _requestContext = new();
 
-    private object BuildStartPayload(string? groupName, string? configName, int startFromIndex, int generation, string? batchGroupNames = null, string? startFromTaskId = null)
+    private object BuildStartPayload(string? groupName, string? configName, int startFromIndex, int generation,
+        string? batchGroupNames = null, string? startFromTaskId = null, FixedKeyTakeover? keyTakeover = null)
         // R3 原生身份：一条龙起点 startFromTaskId（字符串任务 ID）与组内 startFromIndex 并存，各自消费端各取所需
-        => new { groupName, configName, startFromIndex, startFromTaskId, generation, batchGroupNames, takeoverTicket = _takeoverTicket,
+        => new { groupName, configName, startFromIndex, startFromTaskId, generation, batchGroupNames,
+            idempotencyKey = keyTakeover?.SubmissionKey, takeoverTicket = keyTakeover?.Ticket ?? _takeoverTicket,
             expectedConfigRevision = GetStringParam(_requestContext.Value?.Params, "expectedConfigRevision"),
             bgiEpoch = _requestContext.Value?.Params?.GetValueOrDefault("bgiEpoch"),
             expiresAtUtc = _requestContext.Value?.ExpiresAtUtc };
@@ -123,7 +133,7 @@ public partial class CommandExecutor
 
     /// <summary>助手侧已知的**执行根身份**（来自 BGI `task.status` 的 executionInstanceId ＋ bgiEpoch）。</summary>
     internal readonly record struct ExecutionIdentity(Guid InstanceId, int ProcessId, long StartTicksUtc,
-        Guid? RunId = null, Guid? JobId = null, long StateRevision = 0);
+        Guid? RunId = null, Guid? JobId = null, long StateRevision = 0, string? SubmissionKey = null);
     internal readonly record struct ExecutionBoundarySnapshot(bool Known, bool SlotOccupied,
         int ProcessId, long StartTicksUtc, ExecutionIdentity? Active, bool AutoHoeingRunning = false,
         bool? AutoHoeingMultiplayer = null);
@@ -2299,6 +2309,8 @@ public partial class CommandExecutor
             if (_takeoverTicket != ticket) return;
             _takeoverTicket = null;
             _takeoverEpoch = null;
+            if (_fixedKeyTakeover is { } keyTakeover && keyTakeover.Ticket == ticket)
+                Interlocked.CompareExchange(ref _fixedKeyTakeover, null, keyTakeover);
             if (_retainedSuspendFenceTicket == ticket)
             {
                 _retainedSuspendFenceTicket = null;
@@ -2342,10 +2354,11 @@ public partial class CommandExecutor
         try
         {
             var data = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(response.Data);
+            var hasSlot = data.TryGetProperty("slotOccupied", out var slot)
+                || data.TryGetProperty("executionSlotOccupied", out slot);
             return data.TryGetProperty("takeoverActive", out var lease) && lease.ValueKind == System.Text.Json.JsonValueKind.False
                 && data.TryGetProperty("hasSuspendedTaskContext", out var context) && context.ValueKind == System.Text.Json.JsonValueKind.False
-                && (ownedExecutionExited || data.TryGetProperty("executionSlotOccupied", out var slot)
-                    && slot.ValueKind == System.Text.Json.JsonValueKind.False);
+                && (ownedExecutionExited || hasSlot && slot.ValueKind == System.Text.Json.JsonValueKind.False);
         }
         catch (System.Text.Json.JsonException) { return false; }
     }
@@ -2387,16 +2400,22 @@ public partial class CommandExecutor
             if (root is null || !SameJob(root.Value.JobId?.ToString("N"), execution.JobId)
                 || root.Value.ProcessId != execution.Epoch.ProcessId || root.Value.StartTicksUtc != execution.Epoch.StartTicksUtc
                 || root.Value.StateRevision is not > 0) return false;
-            var payload = System.Text.Json.JsonSerializer.Serialize(new
-            {
-                executionInstanceId = root.Value.InstanceId.ToString("N"), executionStateRevision = root.Value.StateRevision,
-                bgiEpoch = new { processId = execution.Epoch.ProcessId, startTicksUtc = execution.Epoch.StartTicksUtc }
-            });
-            // The exact root and revision are mandatory: never fall back to a global stop.
-            await SendIpcPreferredAsync("task.stop", payload, 3000).ConfigureAwait(false);
-            return await WaitExecutionExitAsync(root.Value, TimeSpan.FromSeconds(12), TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
+            return await RequestExecutionRootStopAsync(root.Value, CancellationToken.None).ConfigureAwait(false);
         }
         catch { return false; }
+    }
+
+    private async Task<bool> RequestExecutionRootStopAsync(ExecutionIdentity root, CancellationToken ct)
+    {
+        var payload = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            executionInstanceId = root.InstanceId.ToString("N"), executionStateRevision = root.StateRevision,
+            bgiEpoch = new { processId = root.ProcessId, startTicksUtc = root.StartTicksUtc }
+        });
+        ct.ThrowIfCancellationRequested();
+        await SendIpcPreferredAsync("task.stop", payload, 3000).ConfigureAwait(false);
+        return await WaitExecutionExitAsync(root, TimeSpan.FromSeconds(12), TimeSpan.FromMilliseconds(100))
+            .WaitAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2812,7 +2831,9 @@ public partial class CommandExecutor
                 && Guid.TryParse(jobEl.GetString(), out var parsedJob)) jobId = parsedJob;
             var revision = data.TryGetProperty("executionStateRevision", out var revisionEl)
                 && revisionEl.ValueKind == System.Text.Json.JsonValueKind.Number && revisionEl.TryGetInt64(out var value) ? value : 0;
-            return new ExecutionIdentity(instanceId, processId, startTicks, runId, jobId, revision);
+            var submissionKey = data.TryGetProperty("executionSubmissionKey", out var key) && key.ValueKind == System.Text.Json.JsonValueKind.String
+                ? key.GetString() : null;
+            return new ExecutionIdentity(instanceId, processId, startTicks, runId, jobId, revision, submissionKey);
         }
         catch (System.Text.Json.JsonException)
         {
@@ -3505,20 +3526,57 @@ public partial class CommandExecutor
 
         // 3. v2 IPC task.start（抢占路径强制 v2，跳过 ext 队列；传输失败不杀进程）
         // [A6] v2 通道无 preempt 字段：本路径前置 suspend+settle 已自行腾空槽位，无需抢占标志
-        var startResult = await StartViaV2IpcNoKillAsync(groupName, configName, startFromIndex, generation, startFromTaskId);
+        if (TakeoverTicketSnapshot is not { } ticket)
+            return new() { ErrorCode = "start_cancelled", Message = "原执行权已撤销，未启动任务" };
+        var keyTakeover = new FixedKeyTakeover(ticket);
+        Volatile.Write(ref _fixedKeyTakeover, keyTakeover);
+        try
+        {
+            var startResult = await StartViaV2IpcNoKillAsync(groupName, configName, startFromIndex, generation,
+                startFromTaskId, keyTakeover);
+            keyTakeover.ReleasePending = startResult.ErrorCode == "result_unknown";
+            if (!keyTakeover.ReleasePending)
+            {
+                var cancelled = keyTakeover.Superseded || startResult.Status == "cancelled";
+                var release = await ApplyPolicyTeardownAsync(policy, desc, cancelled, expectedTicket: ticket);
+                keyTakeover.ReleasePending = release.Status != "success" && (cancelled || keyTakeover.Superseded || policy.Policy == TaskConflictPolicy.Stop);
+            }
+            return startResult;
+        }
+        finally
+        {
+            if (!keyTakeover.ReleasePending || TakeoverTicketSnapshot != ticket)
+                Interlocked.CompareExchange(ref _fixedKeyTakeover, null, keyTakeover);
+        }
+    }
 
-        // 4. 策略收尾（F11 取消永远压过配置策略）
-        if (startResult.ErrorCode == "result_unknown") return startResult;
-        await ApplyPolicyTeardownAsync(policy, desc, startResult.Status == "cancelled");
-
-        return startResult;
+    internal async Task YieldFixedKeyTaskForPurchaseAsync(string ticket, BgiEpoch epoch, CancellationToken ct, bool allowStop = true)
+    {
+        if (Volatile.Read(ref _fixedKeyTakeover) is not { } owner || owner.Ticket != ticket || !allowStop && !owner.ReleasePending) return;
+        var boundary = await CaptureExecutionBoundarySnapshotAsync().ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (!boundary.Known || boundary.ProcessId != epoch.ProcessId || boundary.StartTicksUtc != epoch.StartTicksUtc
+            || !ReferenceEquals(owner, Volatile.Read(ref _fixedKeyTakeover)) || TakeoverTicketSnapshot != ticket) return;
+        if (boundary.Active is { } root)
+        {
+            if (!allowStop || root.StateRevision <= 0 || root.SubmissionKey != owner.SubmissionKey) return;
+            owner.Superseded = true;
+            if (!await RequestExecutionRootStopAsync(root, ct).ConfigureAwait(false)) return;
+        }
+        else if (boundary.SlotOccupied) return;
+        if (owner.ReleasePending && ReferenceEquals(owner, Volatile.Read(ref _fixedKeyTakeover)))
+        {
+            ct.ThrowIfCancellationRequested();
+            await ExecuteResumeAsync(cancel: true, expectedTicket: ticket).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
     /// [任务冲突策略] v2 IPC task.start（无杀进程回退版）：抢占闭环与指定任务启动共用。
     /// 保留 1s×6 task_already_running 无损拒绝重试；业务拒绝/传输异常均直接失败返回，绝不 KillBgi。
     /// </summary>
-    private async Task<CommandResult> StartViaV2IpcNoKillAsync(string? groupName, string? configName, int startFromIndex, int generation, string? startFromTaskId = null)
+    private async Task<CommandResult> StartViaV2IpcNoKillAsync(string? groupName, string? configName, int startFromIndex, int generation,
+        string? startFromTaskId, FixedKeyTakeover keyTakeover)
     {
         var desc = groupName != null ? $"配置组「{groupName}」" : $"一条龙「{configName}」";
         try
@@ -3528,8 +3586,9 @@ public partial class CommandExecutor
             var blocked = CheckCrossSessionBlock(ipcClient, $"task.start {desc}");
             if (blocked != null) return blocked;
             var payload = groupName != null
-                ? System.Text.Json.JsonSerializer.Serialize(BuildStartPayload(groupName, null, startFromIndex, generation))
-                : System.Text.Json.JsonSerializer.Serialize(BuildStartPayload(null, configName, startFromIndex, generation, startFromTaskId: startFromTaskId));
+                ? System.Text.Json.JsonSerializer.Serialize(BuildStartPayload(groupName, null, startFromIndex, generation, keyTakeover: keyTakeover))
+                : System.Text.Json.JsonSerializer.Serialize(BuildStartPayload(null, configName, startFromIndex, generation,
+                    startFromTaskId: startFromTaskId, keyTakeover: keyTakeover));
             ThrowIfStartStopped();
             var response = await ipcClient.SendCommandAsync(new IpcRequest { OpCode = "task.start", Payload = payload }, V2TaskStartCommandTimeout);
             for (var retry = 0; !response.Success && response.ErrorCode == "task_already_running" && retry < 6; retry++)

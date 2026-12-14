@@ -117,6 +117,75 @@ public sealed class CommandExecutorTeardownReceiptTests : IAsyncLifetime
         Assert.Equal(0, _pipe.CountOf("task.suspend"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevokedTakeoverUsesActualBgiSlotField(bool occupied)
+    {
+        var epoch = Epoch();
+        var ticket = Guid.NewGuid().ToString("N");
+        var executor = Seed(ticket, epoch);
+        _pipe.BodyForTest = (operation, _) => operation == "task.status" ? (true, null, null, new
+        {
+            slotOccupied = occupied, takeoverActive = false, hasSuspendedTaskContext = false,
+            bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
+        }) : null;
+        Assert.Equal(!occupied, await executor.ConfirmTakeoverRevokedAndClearAsync(ticket, epoch,
+            ownedExecutionExited: false, CancellationToken.None));
+        Assert.Equal(occupied ? ticket : null, executor.TakeoverTicketSnapshot);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ManualPurchaseStopsOnlyOriginalKeyStartWithoutRequiringJobId(bool replaced, bool resultUnknown)
+    {
+        var epoch = Epoch();
+        var ticket = Guid.NewGuid().ToString("N");
+        var executor = Seed(ticket, epoch);
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var field = typeof(CommandExecutor).GetField("_fixedKeyTakeover", flags)!;
+        var owner = Activator.CreateInstance(field.FieldType, flags | System.Reflection.BindingFlags.Public, null, [ticket], null)!;
+        field.SetValue(executor, owner);
+        field.FieldType.GetField("ReleasePending", flags)!.SetValue(owner, resultUnknown);
+        var key = (string)field.FieldType.GetProperty("SubmissionKey", flags)!.GetValue(owner)!;
+        var root = Guid.NewGuid().ToString("N");
+        var stopped = false;
+        var releases = 0;
+        _pipe.BodyForTest = (operation, _) => operation switch
+        {
+            "task.status" => (true, null, null, new
+            {
+                bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
+                slotOccupied = !stopped, executionIdentityAvailable = !stopped,
+                executionInstanceId = stopped ? null : root, executionStateRevision = 17,
+                executionSubmissionKey = replaced ? "new-manual-work" : key,
+                executionExitConfirmed = stopped, executionExitQueryInstanceId = stopped ? root : null,
+                executionExitReason = stopped ? "confirmed" : "still_active", executionExitAtUtc = DateTime.UtcNow, executionExitOrder = 1,
+            }),
+            "task.stop" => (stopped = true, null, null, new { status = "stop_requested" }),
+            "task.resume" when ++releases == 1 => (false, "channel_unavailable", "暂时无法释放", null),
+            "task.resume" => (true, null, null, new { status = "cleared_not_resumed" }),
+            _ => null,
+        };
+        await executor.YieldFixedKeyTaskForPurchaseAsync(ticket, epoch, CancellationToken.None);
+        Assert.Equal(!replaced, stopped);
+        Assert.Equal(replaced ? 0 : 1, _pipe.CountOf("task.stop"));
+        Assert.Equal(resultUnknown && !replaced ? 1 : 0, _pipe.CountOf("task.resume"));
+        if (resultUnknown && !replaced)
+        {
+            Assert.Equal(ticket, executor.TakeoverTicketSnapshot);
+            await executor.YieldFixedKeyTaskForPurchaseAsync(ticket, epoch, CancellationToken.None, allowStop: false);
+            Assert.Equal(2, _pipe.CountOf("task.resume"));
+            Assert.Null(executor.TakeoverTicketSnapshot);
+        }
+        if (!replaced)
+            Assert.Equal(root, Assert.Single(_pipe.Received.Where(r => r.Operation == "task.stop"))
+                .Data!.Value.GetProperty("executionInstanceId").GetString());
+    }
+
     [Fact]
     public async Task ResumeWhenStatusIsUnreadable_FailsAndPreservesResponsibilityWithoutSendingResume()
     {

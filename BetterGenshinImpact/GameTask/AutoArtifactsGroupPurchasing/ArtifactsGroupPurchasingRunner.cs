@@ -89,7 +89,15 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 return;
             }
         }
-        else _hostReady = true;
+        else
+        {
+            if (snapshot.CollectionTimedOut)
+            {
+                Incomplete("原轮已结束，未启动采集");
+                return;
+            }
+            _hostReady = true;
+        }
 
         if (!startAvatarPrepared) await PrepareStartAvatarAsync(ct);
         if (rewardsBefore is null)

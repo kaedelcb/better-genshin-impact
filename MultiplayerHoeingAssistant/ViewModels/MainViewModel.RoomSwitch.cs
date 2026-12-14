@@ -13,7 +13,7 @@ public partial class MainViewModel
 {
     private sealed record RoomSwitchRecord(string RequestId, string ServerUrl, string Uid,
         string OriginalProfileId, string TargetProfileId, string OriginalRoom, string TargetRoom,
-        bool ReadyAttempted = false, string? TargetServerUrl = null);
+        bool ReadyAttempted = false, string? TargetServerUrl = null, string? OrchestrationIntentId = null);
 
     private readonly SemaphoreSlim _assistantRoomSwitchGate = new(1, 1);
     private CancellationTokenSource? _assistantRoomSwitchCancellation;
@@ -189,6 +189,16 @@ public partial class MainViewModel
         _unconfirmedRoomSwitch = null;
     }
 
+    private void ClearConfirmedPurchaseRoomSwitchRecord()
+    {
+        try { ClearAssistantRoomSwitchRecord(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _unconfirmedRoomSwitch = null;
+            ObservePurchaseError("目标房间已确认，旧切房记录暂未清除：" + ex.Message);
+        }
+    }
+
     private string? GetAssistantRoomIdentity()
     {
         var current = _signalRClient;
@@ -338,7 +348,8 @@ public partial class MainViewModel
                 wait.CancelAfter(waitForOnlineRound ? TimeSpan.FromHours(6) : TimeSpan.FromSeconds(45));
             var comparedTarget = (target.RoomCode, target.Password, Uids: string.Join('\n', target.TeamUids));
             var record = new RoomSwitchRecord(requestIdentity ?? Guid.NewGuid().ToString("N"), config.ServerUrl, config.PlayerUid,
-                source?.Id ?? "", target.Id, source?.RoomCode ?? "", target.RoomCode, TargetServerUrl: targetServer);
+                source?.Id ?? "", target.Id, source?.RoomCode ?? "", target.RoomCode, TargetServerUrl: targetServer,
+                OrchestrationIntentId: orchestration?.Id);
             logContext = $"切房请求ID={record.RequestId}，原房间={source?.RoomCode ?? "无"}，目标房间={target.RoomCode}";
             SetRoomSwitchStatus("等待切换到「" + target.Name + "」");
             Task? retryCleanup = null;
@@ -513,8 +524,10 @@ public partial class MainViewModel
                 candidate.CompleteRoomSwitch();
                 candidate.BeginRoomLogs(config.BgiPath);
                 _controlAuthority.Publish(candidate, candidate.ControlContext);
-                ClearAssistantRoomSwitchRecord();
                 if (orchestration is not null) ConfirmRoomOrchestrationCutover(orchestration);
+                if (orchestration is not null && ReadRoomOrchestrationExecution(orchestration.Id) is { IsArtifactsPurchase: true })
+                    ClearConfirmedPurchaseRoomSwitchRecord();
+                else ClearAssistantRoomSwitchRecord();
                 IsConnected = true;
                 OnPropertyChanged(nameof(RoomCode));
                 NotifyRoomProfiles();

@@ -12,8 +12,7 @@ public partial class MainViewModel
     private static readonly string RoomOrchestrationExecutionPath = Path.Combine(AssistantDataDirectory.Root,
         "room-orchestration", AssistantInstanceScope.CurrentSuffix + ".execution.json");
 
-    // Execution identity is separate from the display cache. A saved record can deny replay and
-    // identify an already accepted job, but loading it never schedules a new switch or task start.
+    // 执行身份独立于展示。重启后只接续已确认切房、且从未发送的团购后继；已发送的按原编号核对。
     private sealed record RoomOrchestrationExecutionRecord(RoomOrchestrationRoomKey Source, string BatchId,
         int Generation, string IntentId, TaskConflictPolicySettings Policy, BgiEpoch Epoch, long StopVersion,
         long IntentTimestamp, long ReleaseBoundaryUtc, string SourceContext, string SourceIdentity)
@@ -22,6 +21,7 @@ public partial class MainViewModel
         public string PostState { get; init; } = Policy.RoomSwitch?.HasPostAction == true ? "pending" : "none";
         public string Message { get; init; } = "本机清理已确认，等待原房间收尾";
         public string? TargetIdentity { get; init; }
+        public string? CutoverIdentity { get; init; }
         public long CommittedAtUtc { get; init; }
         public bool SubmitAttempted { get; init; }
         public string? JobId { get; init; }
@@ -74,6 +74,7 @@ public partial class MainViewModel
     private void LoadRoomOrchestrationExecution()
     {
         RoomOrchestrationExecutionRecord[] interrupted;
+        var reconcileCutover = false;
         lock (_roomOrchestrationExecutionGate)
         {
             if (_roomOrchestrationExecutionLoaded) return;
@@ -94,8 +95,12 @@ public partial class MainViewModel
                     // Uncommitted operations are interrupted, even if the assistant crashed between
                     // the room's ready reply and the local profile commit. Existing room-switch
                     // recovery owns that transaction, not this worker.
-                    var switchState = record.SwitchState is "waiting" or "switching" ? "unknown" : record.SwitchState;
-                    var postState = record.PostState is "pending" or "queued" or "running" ? "unknown" : record.PostState;
+                    var committedPurchase = IsCommittedPurchaseCutover(record);
+                    var switchState = committedPurchase ? "switched"
+                        : record.SwitchState is "waiting" or "switching" ? "unknown" : record.SwitchState;
+                    var postState = committedPurchase || CanResumeUnsentPurchasePost(record) ? "pending"
+                        : record.PostState is "pending" or "queued" or "running" ? "unknown" : record.PostState;
+                    reconcileCutover |= committedPurchase;
                     _roomOrchestrationExecutions.Add(record.IntentId, record with
                     {
                         SwitchState = switchState, PostState = postState,
@@ -116,6 +121,7 @@ public partial class MainViewModel
                 return;
             }
         }
+        if (reconcileCutover && _unconfirmedRoomSwitch != null) ClearConfirmedPurchaseRoomSwitchRecord();
         foreach (var latest in interrupted.GroupBy(record => record.Source).Select(group => group.OrderByDescending(record => record.UpdatedAt).First()))
             PublishRoomOrchestrationTransition(latest, begin: true);
         foreach (var record in interrupted)
@@ -126,7 +132,42 @@ public partial class MainViewModel
         }
     }
 
-    private bool SaveRoomOrchestrationExecutionLocked()
+    private bool IsCommittedPurchaseCutover(RoomOrchestrationExecutionRecord record)
+        => record is { IsArtifactsPurchase: true, SwitchState: "switching" or "switched", PostState: "pending",
+                SubmitAttempted: false, OnlineRevoked: false, CommittedAtUtc: > 0, TargetIdentity.Length: > 0 }
+            && record.Target.RunAfterSwitch && IsRoomOrchestrationTarget(record, _config, RoomCode)
+            && CurrentRoomOrchestrationCutoffLocked() is { } cutoff && cutoff.AtUtc == record.CommittedAtUtc
+            && CoordinatedBatchLoop.SameEpoch(cutoff.Epoch, record.Epoch)
+            && !_roomSwitchRecordUnreadable
+            && (_unconfirmedRoomSwitch == null || _unconfirmedRoomSwitch is { ReadyAttempted: true } pending
+                && pending.OrchestrationIntentId == record.IntentId);
+
+    private static bool CanResumeUnsentPurchasePost(RoomOrchestrationExecutionRecord record)
+        => record is { IsArtifactsPurchase: true, SwitchState: "switched", PostState: "pending", SubmitAttempted: false, OnlineRevoked: false }
+            && record.Target.RunAfterSwitch;
+
+    private void ResumeUnsentPurchasePost()
+    {
+        if (_commandExecutor is not { } owner || GetAssistantRoomIdentity() is null || _intentLifecycle.IsOnlineReady) return;
+        RoomOrchestrationIntent intent;
+        lock (_roomOrchestrationExecutionGate)
+        {
+            if (_roomOrchestrationExecutionUnreadable || _pendingRoomOrchestration != null) return;
+            var record = _roomOrchestrationExecutions.Values.Where(IsRoomOrchestrationTargetCurrent)
+                .OrderByDescending(record => record.CommittedAtUtc).FirstOrDefault();
+            if (record is null || !CanResumeUnsentPurchasePost(record)) return;
+            var now = DateTime.UtcNow.Ticks;
+            var deadline = now - TimeSpan.FromHours(6).Ticks;
+            if (record.CommittedAtUtc <= deadline || record.CommittedAtUtc > now) return;
+            var remaining = TimeSpan.FromTicks(record.CommittedAtUtc - deadline);
+            intent = new(record.IntentId, owner);
+            intent.Lifetime.CancelAfter(remaining);
+            _pendingRoomOrchestration = intent;
+        }
+        ObserveOnlineTask(Task.Run(() => ExecuteRoomOrchestrationAsync(intent)), "恢复已切房但尚未提交的团购后继");
+    }
+
+    private bool SaveRoomOrchestrationExecutionLocked(bool purchase = false)
     {
         if (_roomOrchestrationExecutionUnreadable) return false;
         try
@@ -140,8 +181,8 @@ public partial class MainViewModel
                     _previousRoomOrchestrationCutoff)))) return true;
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("[房间编排] 接续记录保存失败：" + ex.Message); }
-        // In-memory revocation still takes effect, but no new automatic action can be authorized.
-        _roomOrchestrationExecutionUnreadable = true;
+        // 团购当前进程仍持有真实切换和停止授权。写入可继续重试，发送前仍要保存原提交身份。
+        if (!purchase) _roomOrchestrationExecutionUnreadable = true;
         return false;
     }
 
@@ -165,7 +206,7 @@ public partial class MainViewModel
             record = change(old);
             if (record == old) return !_roomOrchestrationExecutionUnreadable;
             _roomOrchestrationExecutions[id] = record = record with { UpdatedAt = DateTimeOffset.UtcNow, Revision = old.Revision + 1 };
-            saved = SaveRoomOrchestrationExecutionLocked();
+            saved = SaveRoomOrchestrationExecutionLocked(purchase: record.IsArtifactsPurchase);
         }
         PublishRoomOrchestrationTransition(record);
         return saved;
@@ -238,6 +279,12 @@ public partial class MainViewModel
         Task? cancellation = null;
         lock (_roomOrchestrationExecutionGate)
         {
+            var unsent = _roomOrchestrationExecutions.Values.Where(record => record.IntentId != _pendingRoomOrchestration?.Id
+                && CanResumeUnsentPurchasePost(record) && IsRoomOrchestrationTarget(record, _config, RoomCode)).ToArray();
+            foreach (var record in unsent)
+                _roomOrchestrationExecutions[record.IntentId] = record with
+                { PostState = "cancelled", OnlineRevoked = true, Message = reason, Revision = record.Revision + 1, UpdatedAt = DateTimeOffset.UtcNow };
+            if (unsent.Length > 0) SaveRoomOrchestrationExecutionLocked(purchase: true);
             if (_pendingRoomOrchestration is { } pending && (pending.Id != acceptedDirectOnlineIntent
                 || _roomOrchestrationExecutions.GetValueOrDefault(pending.Id)?.Target.DirectOnline != true))
             {
@@ -273,6 +320,14 @@ public partial class MainViewModel
             throw new OperationCanceledException("本机执行环境已改变、停止或重置", ct);
     }
 
+    private bool RoomOrchestrationHasBlockingBatch(bool purchasePost)
+    {
+        if (!purchasePost) return AssistantRoomHasBatch();
+        lock (_batchGate)
+            if (_pendingCoordinatedBegin is { IsCancellationRequested: false }) return true;
+        return HasLocalCoordinatedExecutionResponsibility || HasPurchaseExecutionResponsibility();
+    }
+
     private async Task VerifyRoomOrchestrationStartAsync(RoomOrchestrationIntent intent, bool afterSwitch, CancellationToken ct)
     {
         RequireRoomOrchestrationIntent(intent, ct);
@@ -280,16 +335,42 @@ public partial class MainViewModel
         var config = _config;
         if (config is null || config.PlayerUid != record.Source.PlayerUid || !record.Target.MatchesSource(config)
             || !record.Target.MatchesTarget(config)
-            || (afterSwitch ? !IsRoomOrchestrationTargetCurrent(record) || record.TargetIdentity != GetAssistantRoomIdentity()
-                : config.ActiveRoomProfileId != record.Source.ProfileId || !RoomServerAddress.Same(config.ServerUrl, record.Source.ServerUrl)
+            || !afterSwitch && (config.ActiveRoomProfileId != record.Source.ProfileId || !RoomServerAddress.Same(config.ServerUrl, record.Source.ServerUrl)
                   || RoomCode != record.Source.RoomCode || record.SourceContext != CurrentControlContext()
                   || !record.IsArtifactsPurchase && record.Generation <= ReadCoordinatedResetFence()
                   || !_changingAssistantRoom && record.SourceIdentity != GetAssistantRoomIdentity()))
             throw new OperationCanceledException("已冻结的源/目标房间或控制身份已改变", ct);
-        if (AssistantRoomHasBatch() || _intentLifecycle.IsOnlineReady)
-            throw new OperationCanceledException("已有更新的联机批次或上线意图，未继续编排", ct);
-        var ext = _externalClient;
         var purchasePost = afterSwitch && record.IsArtifactsPurchase && record.Target.RunAfterSwitch;
+        if (afterSwitch)
+        {
+            if (!IsRoomOrchestrationTarget(record, config, RoomCode))
+                throw new OperationCanceledException("目标房间已改变，撤销原后继", ct);
+            var target = GetAssistantRoomIdentity();
+            if (purchasePost && record.Policy.SpecifiedTaskType != "workflow" && !record.SubmitAttempted)
+            {
+                if (target == null || _signalRClient?.DesktopControlUid != record.Source.PlayerUid)
+                    throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "等待同房重新确认控制连接");
+                if (target != record.TargetIdentity)
+                {
+                    UpdateRoomOrchestrationExecution(intent.Id, old => old with { TargetIdentity = target });
+                    record = ReadRoomOrchestrationExecution(intent.Id)!;
+                }
+            }
+            if (!IsRoomOrchestrationTargetCurrent(record) || record.TargetIdentity != GetAssistantRoomIdentity())
+            {
+                if (purchasePost && !record.SubmitAttempted)
+                    throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "目标房间连接暂未确认");
+                throw new OperationCanceledException("目标房间控制身份已改变", ct);
+            }
+        }
+        if (_intentLifecycle.IsOnlineReady)
+            throw new OperationCanceledException("已有更新的上线意图，未继续编排", ct);
+        if (RoomOrchestrationHasBlockingBatch(purchasePost))
+        {
+            if (purchasePost) throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "等待目标房间当前执行结清");
+            throw new OperationCanceledException("已有更新的联机批次，未继续编排", ct);
+        }
+        var ext = _externalClient;
         if (purchasePost && ext is not { State: BgiExternalLinkState.Ready })
             throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "正在恢复 BGI 连接");
         if (ext is not { State: BgiExternalLinkState.Ready } || !CoordinatedBatchLoop.SameEpoch(record.Epoch, ext.ServerEpoch))
@@ -297,13 +378,16 @@ public partial class MainViewModel
         var stop = await ext.ReadStateContinuationStopVersionAsync(record.Epoch, ct).ConfigureAwait(false);
         if (purchasePost && stop == null)
             throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "正在核对原停止状态");
+        if (purchasePost && !ReferenceEquals(ext, _externalClient))
+            throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "等待当前 BGI 通道重新核对停止状态");
         if (stop != record.StopVersion || !ReferenceEquals(ext, _externalClient))
             throw new OperationCanceledException("原 BGI 停止权限已撤销或不能核对", ct);
         var boundary = await intent.Owner.CaptureExecutionBoundarySnapshotAsync().WaitAsync(ct).ConfigureAwait(false);
         var jobs = await ext.QueryJobListAsync(ct).ConfigureAwait(false);
         // 即使新任务已完成，也不能恢复被它取代的旧动作。只有原任务未退净或暂时读不到状态时等待。
         var key = CommandExecutor.RoomOrchestrationTaskKey(record.IntentId);
-        if (jobs?.Jobs.Any(job => job.IdempotencyKey != key && job.EnqueuedAtUtc?.ToUniversalTime().Ticks >= record.ReleaseBoundaryUtc) == true)
+        if (jobs?.Jobs.Any(job => job.IdempotencyKey != key && job.EnqueuedAtUtc?.ToUniversalTime().Ticks >= record.ReleaseBoundaryUtc
+            && (!purchasePost || job.Source is "Ui" or "Hotkey" or "Cli" or "V2")) == true)
             throw new OperationCanceledException("原收尾后已有新的本机任务", ct);
         if (!boundary.Known || boundary.SlotOccupied || boundary.Active is not null || boundary.AutoHoeingRunning
             || boundary.ProcessId != record.Epoch.ProcessId || boundary.StartTicksUtc != record.Epoch.StartTicksUtc
@@ -322,12 +406,28 @@ public partial class MainViewModel
         if (afterSwitch)
         {
             var client = _signalRClient;
-            if (client is not { IsControlRoomReady: true }) throw new OperationCanceledException("目标房间就绪未确认", ct);
-            var team = await client.GetCurrentCoordinatedBatchAsync(ct).ConfigureAwait(false);
+            if (client is not { IsControlRoomReady: true })
+            {
+                if (purchasePost) throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "等待目标房间重新就绪");
+                throw new OperationCanceledException("目标房间就绪未确认", ct);
+            }
+            CoordinatedBatchSnapshot? team;
+            try { team = await client.GetCurrentCoordinatedBatchAsync(ct).ConfigureAwait(false); }
+            catch (Exception ex) when (purchasePost && ex is IOException or TimeoutException or InvalidOperationException)
+            {
+                throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "目标房间批次暂未读到：" + ex.Message);
+            }
+            if (_intentLifecycle.IsOnlineReady || !IsRoomOrchestrationTarget(record, _config, RoomCode))
+                throw new OperationCanceledException("上线意图或目标房间已改变，撤销原后继", ct);
+            var targetOwnsExecution = team is { CleanupComplete: false }
+                && team.ParticipantUids.Contains(record.Source.PlayerUid, StringComparer.Ordinal)
+                && (!purchasePost || !team.Members.Any(member => member.Uid == record.Source.PlayerUid && member.Stage == "cleaned"));
             if (!ReferenceEquals(client, _signalRClient) || !client.IsControlRoomReady || !IsRoomOrchestrationTargetCurrent(record)
-                || record.TargetIdentity != GetAssistantRoomIdentity() || AssistantRoomHasBatch() || _intentLifecycle.IsOnlineReady
-                || team is { CleanupComplete: false } && team.ParticipantUids.Contains(record.Source.PlayerUid, StringComparer.Ordinal))
+                || record.TargetIdentity != GetAssistantRoomIdentity() || RoomOrchestrationHasBlockingBatch(purchasePost) || targetOwnsExecution)
+            {
+                if (purchasePost) throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "等待目标房间连接及实际执行状态确认");
                 throw new OperationCanceledException("目标房间已有或正在受理联机任务，未启动旧后继", ct);
+            }
         }
         RequireRoomOrchestrationIntent(intent, ct);
     }
@@ -339,23 +439,27 @@ public partial class MainViewModel
         try
         {
             var record = ReadRoomOrchestrationExecution(intent.Id)!;
-            await VerifyRoomOrchestrationStartAsync(intent, afterSwitch: false, ct);
-            var result = await SwitchAssistantRoomCoreAsync(record.Target.TargetProfileId,
-                token => VerifyRoomOrchestrationStartAsync(intent, afterSwitch: false, token),
-                record.SourceIdentity, ct, waitForOnlineRound: true, orchestration: intent);
-            if (!result.Success)
+            var targetIdentity = record.TargetIdentity;
+            if (!CanResumeUnsentPurchasePost(record))
             {
-                UpdateRoomOrchestrationExecution(intent.Id, old => old with
+                await VerifyRoomOrchestrationStartAsync(intent, afterSwitch: false, ct);
+                var result = await SwitchAssistantRoomCoreAsync(record.Target.TargetProfileId,
+                    token => VerifyRoomOrchestrationStartAsync(intent, afterSwitch: false, token),
+                    record.SourceIdentity, ct, waitForOnlineRound: true, orchestration: intent);
+                if (!result.Success)
                 {
-                    SwitchState = result.Unknown ? "unknown" : ct.IsCancellationRequested ? "cancelled" : "failed",
-                    PostState = old.Target.HasPostAction ? "cancelled" : "none", OnlineRevoked = true,
-                    Message = ct.IsCancellationRequested && !result.Unknown ? intent.CancellationReason : result.Message
-                });
-                return;
+                    UpdateRoomOrchestrationExecution(intent.Id, old => old with
+                    {
+                        SwitchState = result.Unknown ? "unknown" : ct.IsCancellationRequested ? "cancelled" : "failed",
+                        PostState = old.Target.HasPostAction ? "cancelled" : "none", OnlineRevoked = true,
+                        Message = ct.IsCancellationRequested && !result.Unknown ? intent.CancellationReason : result.Message
+                    });
+                    return;
+                }
+                targetIdentity = result.Identity;
             }
             if (!record.Target.HasPostAction) return;
             var targetContext = CurrentControlContext();
-            var targetIdentity = result.Identity;
             // Only the short handoff (not the successor's lifetime) is mutually exclusive with
             // newly arriving coordinated work. The new room may keep/stop an accepted task normally.
             while (true)
@@ -394,26 +498,57 @@ public partial class MainViewModel
                         targetIdentity = current;
                     }
                 }
-                await VerifyRoomOrchestrationStartAsync(intent, afterSwitch: true, token);
+                try { await VerifyRoomOrchestrationStartAsync(intent, afterSwitch: true, token); }
+                catch (OperationCanceledException) when (record.IsArtifactsPurchase && record.Target.RunAfterSwitch
+                    && token.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "后继启动前核对超时，等待重新确认");
+                }
                 var committed = ReadRoomOrchestrationExecution(intent.Id)!;
-                if (committed.SwitchState != "switched" || committed.TargetIdentity != targetIdentity)
-                    throw new OperationCanceledException("目标房间提交结果未确认，未启动后继", token);
+                var directPurchase = committed.IsArtifactsPurchase && committed.Target.RunAfterSwitch && committed.Policy.SpecifiedTaskType != "workflow";
+                if (committed.SwitchState != "switched" || !directPurchase && committed.TargetIdentity != targetIdentity || committed.OnlineRevoked)
+                    throw new OperationCanceledException("目标房间提交结果未确认或原指令已撤销，未启动后继", token);
                 if (committed.Target.DirectOnline)
                 {
                     await ReportRoomOrchestrationDirectOnlineAsync(intent, committed, token);
                     return true;
                 }
-                if (!UpdateRoomOrchestrationExecution(intent.Id, old => old with { SubmitAttempted = true, Message = "目标房间已就绪，正在申请后继任务" }))
-                    throw new OperationCanceledException("启动身份未保存，未发送后继", token);
-                observe = true;
+                void MarkSubmitting()
+                {
+                    RequireRoomOrchestrationIntent(intent, token);
+                    if (directPurchase)
+                    {
+                        var current = ReadRoomOrchestrationExecution(intent.Id)!;
+                        if (current.OnlineRevoked || _intentLifecycle.IsOnlineReady || !IsRoomOrchestrationTarget(current, _config, RoomCode))
+                            throw new BgiStateContinuationStoppedException("目标房间或上线意图已改变，未发送旧后继");
+                        if (current.TargetIdentity != GetAssistantRoomIdentity() || RoomOrchestrationHasBlockingBatch(purchasePost: true))
+                            throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "发包前目标房间或当前任务状态变化，等待重新核对");
+                    }
+                    if (!UpdateRoomOrchestrationExecution(intent.Id, old => old with { SubmitAttempted = true, Message = "目标房间已就绪，正在提交后继任务" }))
+                    {
+                        if (!committed.IsArtifactsPurchase)
+                            throw new OperationCanceledException("启动身份未保存，未发送后继", token);
+                        UpdateRoomOrchestrationExecution(intent.Id, old => old with { SubmitAttempted = false });
+                        throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "尚未发送后继，等待补存去重编号");
+                    }
+                    observe = true;
+                }
+                if (!directPurchase) MarkSubmitting();
                 var launch = new RoomOrchestrationLaunch(intent.Id, committed.Policy.PostSwitchTask(), committed.Epoch,
-                    committed.StopVersion, committed.IntentTimestamp, committed.TargetIdentity!);
+                    committed.StopVersion, committed.IntentTimestamp, committed.TargetIdentity!)
+                {
+                    BeforeWriting = directPurchase ? MarkSubmitting : null,
+                    IsUnwritten = directPurchase ? () => ReadRoomOrchestrationExecution(intent.Id) is { SubmitAttempted: false } : null,
+                    WireRoomIdentity = directPurchase ? committed.CutoverIdentity ?? record.TargetIdentity ?? targetIdentity : null,
+                };
                 Task Verify(CancellationToken check) => VerifyRoomOrchestrationStartAsync(intent, afterSwitch: true, check);
                 var reply = launch.Policy.SpecifiedTaskType == "workflow"
                     ? await TaskCenterHost.StartRoomOrchestrationWorkflowAsync(launch, Verify, token)
                     : await intent.Owner.StartRoomOrchestrationTaskAsync(launch, Verify, token);
-                if (committed.IsArtifactsPurchase && string.IsNullOrEmpty(reply.JobId)
-                    && reply.ErrorCode is "execution_occupied" or "state_unavailable" or "facade_init_failed" or "config_transfer_in_progress" or "bgi_epoch_unknown")
+                var retryUnwritten = directPurchase && !observe && reply.ErrorCode == "result_unknown";
+                if (committed.IsArtifactsPurchase && (!directPurchase || !observe) && string.IsNullOrEmpty(reply.JobId)
+                    && (retryUnwritten || reply.ResponsibilityState != ResponsibilityState.Pending
+                        && reply.ErrorCode is "execution_occupied" or "state_unavailable" or "facade_init_failed" or "config_transfer_in_progress" or "bgi_epoch_unknown"))
                 {
                     observe = false;
                     UpdateRoomOrchestrationExecution(intent.Id, old => old with
@@ -481,7 +616,7 @@ public partial class MainViewModel
                 record.Source.PlayerUid), record.Epoch, now, _intentLifecycle.CurrentOnlineGeneration ?? 0);
         }
         if (!UpdateRoomOrchestrationExecution(intent.Id, old => old with
-            { TargetIdentity = targetIdentity, CommittedAtUtc = now, SwitchState = "switching", Message = "目标房间业务确认后正在提交本机档案" }))
+            { TargetIdentity = targetIdentity, CutoverIdentity = targetIdentity, CommittedAtUtc = now, SwitchState = "switching", Message = "目标房间业务确认后正在提交本机档案" }))
             throw new IOException("切房信号截止未能保存，未提交本机档案");
     }
 
@@ -492,6 +627,11 @@ public partial class MainViewModel
                 Message = old.Target.DirectOnline ? "目标房间已就绪，等待直接上线"
                     : old.Target.RunAfterSwitch ? "目标房间已就绪，等待后继启动" : "目标房间已就绪，待命（未自动上线）" }))
         {
+            if (ReadRoomOrchestrationExecution(intent.Id) is { IsArtifactsPurchase: true, Target.RunAfterSwitch: true })
+            {
+                ObservePurchaseError("房间已切换，后继编号暂未保存，将继续核对并启动绑定任务");
+                return;
+            }
             intent.CancellationReason = "房间已切换，独立后继记录未保存，未启动";
             ObserveOnlineTask(intent.Lifetime.CancelAsync(), "取消未保存的编排后继");
         }
@@ -648,7 +788,9 @@ public partial class MainViewModel
                 if (record.PostState is not ("completed" or "failed" or "cancelled"))
                     UpdateRoomOrchestrationExecution(id, old => old with { PostState = "unknown", Message = "原后继任务状态暂不可读；未重新提交" });
             }
-            if (unavailableSince is { } since && DateTimeOffset.UtcNow - since > TimeSpan.FromMinutes(2)) return;
+            if (unavailableSince is { } since && DateTimeOffset.UtcNow - since > TimeSpan.FromMinutes(2)
+                && (!record.IsArtifactsPurchase || CommandExecutor.ProbeOriginalBgiProcess(record.Epoch) == false
+                    || DateTimeOffset.UtcNow - since > TimeSpan.FromHours(6))) return;
             if (record.PostState is "completed" or "failed" or "cancelled" && record.ResultAcknowledged) return;
             await Task.Delay(1500).ConfigureAwait(false);
         }

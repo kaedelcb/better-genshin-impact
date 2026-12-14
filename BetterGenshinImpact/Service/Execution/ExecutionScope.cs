@@ -110,7 +110,8 @@ public sealed class ExecutionScope : IDisposable
             if (active is null || active._disposed) return null;
             return new ExecutionScopeSnapshot(active.ExecutionInstanceId, active.StateRevision, active.RunId,
                 active.Descriptor.JobId, active.Descriptor.Kind, active.Descriptor.Source,
-                active.Descriptor.Name, active._stopRequested, active.Result, active._hoeingConfig?.MultiplayerEnabled);
+                active.Descriptor.Name, active._stopRequested, active.Result, active._hoeingConfig?.MultiplayerEnabled,
+                active.Descriptor.IdempotencyKey);
         }
     }
 
@@ -684,7 +685,8 @@ public sealed record ExecutionScopeSnapshot(
     string Name,
     bool StopRequested,
     TaskRunResult Result,
-    bool? AutoHoeingMultiplayer = null);
+    bool? AutoHoeingMultiplayer = null,
+    string? SubmissionKey = null);
 
 /// <summary>只由建根前的明确拒绝产生，绑定拒绝的job；普通OCE不代表零执行。</summary>
 internal sealed class ExecutionNotStartedException : OperationCanceledException

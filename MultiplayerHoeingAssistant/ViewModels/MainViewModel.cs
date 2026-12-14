@@ -869,6 +869,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         if (Interlocked.CompareExchange(ref _reportStatusRunning, 1, 0) != 0) return;
         try
         {
+            // 首次恢复房间批次的查询失败时，连接可能仍在线；心跳也接续已确认的团购后继。
+            ResumeUnsentPurchasePost();
             await ReportStatusCoreAsync();
         }
         catch (Exception ex)
@@ -2849,7 +2851,9 @@ public partial class MainViewModel : INotifyPropertyChanged
                 var missing = reset.MissingRegistrationUids.Count == 0
                     ? "无"
                     : string.Join(",", reset.MissingRegistrationUids);
-                AddLog($"[状态重置] 服务端已撤销旧批次并清除就绪标记 resetId={resetId}，批次={reset.BatchId}，未登记成员={missing}");
+                AddLog(reset.Found
+                    ? $"[状态重置] 服务端已处理普通联机批次重置 resetId={resetId}，批次={reset.BatchId}，未登记成员={missing}"
+                    : $"[状态重置] 服务端已处理目标就绪重置 resetId={resetId}，没有普通联机批次；团购轮次另行核对执行与退队");
             }
             catch (Exception ex)
             {
@@ -5361,6 +5365,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             lock (_batchGate) pending = _activeBatch;
             if (pending is not null && (pending.LocalExecutionReleased || pending.RunTask?.IsCompleted == true))
                 ObserveOnlineTask(RetryCoordinatedCleanupAsync(pending), "重连后批次清理确认");
+            ResumeUnsentPurchasePost();
         };
 
         client.OnAllReadyConfirmReceived += generation =>

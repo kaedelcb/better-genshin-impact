@@ -4,7 +4,11 @@ public sealed record ArtifactsGroupPurchaseWaitSettings(
     int MainOnlineWaitSeconds = 180,
     int FinalOnlineWaitSeconds = 3600,
     int HolderPreparationWaitSeconds = 3600,
-    int GatheringRecoveryWaitSeconds = 1200);
+    int GatheringRecoveryWaitSeconds = 1200)
+{
+    // 缺小号可以选择立即放弃，已派给主号的配置组仍需时间让位并执行前置步骤。
+    internal int HostPreparationWaitSeconds => Math.Max(180, HolderPreparationWaitSeconds);
+}
 
 // A/B 仅接收调用方已核实的本账号当天批发收尾结果；未知也正常报名。
 public enum ArtifactsGroupPurchaseWholesale { Unknown, A, B }
@@ -48,7 +52,9 @@ public enum ArtifactsGroupPurchaseActionKind
     CompletionAction,
     BatchCompleted,
     Log,
-    ManualOnline
+    ManualOnline,
+    RetryQueued,
+    PrioritizeRound
 }
 
 /// <summary>
@@ -84,7 +90,11 @@ public sealed record ArtifactsGroupPurchaseMainSnapshot(string Uid)
     public IReadOnlyList<string> InvalidHolderUids { get; init; } = [];
     public bool WaitingActionRequested { get; init; }
     public bool CompletionActionRequested { get; init; }
+    public ArtifactsGroupPurchaseRetry? RetryAfterRelease { get; init; }
 }
+
+public sealed record ArtifactsGroupPurchaseRetry(bool RunWaitingTask, bool RunCompletionAction,
+    ArtifactsGroupPurchaseWholesale? OnlineAfterCancel = null);
 
 public sealed record ArtifactsGroupPurchaseHolderSnapshot(string Uid)
 {
@@ -109,7 +119,11 @@ public sealed record ArtifactsGroupPurchasePositionSnapshot(string Uid)
 }
 
 public sealed record ArtifactsGroupPurchaseRoundSnapshot(string RoundId, int Number, string MainUid,
-    IReadOnlyList<ArtifactsGroupPurchasePositionSnapshot> Holders);
+    IReadOnlyList<ArtifactsGroupPurchasePositionSnapshot> Holders)
+{
+    // 旧台账缺少这个事实，恢复时仍要求独立退队确认。
+    public bool MayHaveJoinedWorld { get; init; } = true;
+}
 
 /// <summary>团购在途小台账；保存原等待起点、已确认结果及已请求动作，供同批重连/恢复使用。</summary>
 public sealed record ArtifactsGroupPurchaseSnapshot
@@ -130,8 +144,10 @@ public sealed record ArtifactsGroupPurchaseSnapshot
     public string SelectedMainUid { get; init; } = "";
     public DateTime? MainOnlineWaitStarted { get; init; }
     public DateTime? HolderPreparationWaitStarted { get; init; }
+    public DateTime? HostPreparationWaitStarted { get; init; }
     public DateTime? FinalOnlineWaitStarted { get; init; }
     public DateTime? MainOnlineDeadline => MainOnlineWaitStarted?.AddSeconds(Waits.MainOnlineWaitSeconds);
     public DateTime? HolderPreparationDeadline => HolderPreparationWaitStarted?.AddSeconds(Waits.HolderPreparationWaitSeconds);
+    public DateTime? HostPreparationDeadline => HostPreparationWaitStarted?.AddSeconds(Waits.HostPreparationWaitSeconds);
     public DateTime? FinalOnlineDeadline => FinalOnlineWaitStarted?.AddSeconds(Waits.FinalOnlineWaitSeconds);
 }

@@ -16,19 +16,24 @@ internal sealed class ArtifactsGroupPurchasingIpc : IArtifactsGroupPurchasingCha
     private static readonly object Sync = new();
     private static ArtifactsGroupPurchasingIpc? _current;
     private readonly ArtifactsGroupPurchasingContext _context;
+    private readonly string? _jobKey;
     private readonly List<(long Sequence, ArtifactsGroupPurchasingReport Report)> _reports = [];
     private long _sequence;
     private ArtifactsGroupPurchasingReport? _lastReport;
     private ArtifactsGroupPurchasingSnapshot? _snapshot;
     private DateTime _snapshotAtUtc;
 
-    private ArtifactsGroupPurchasingIpc(ArtifactsGroupPurchasingContext context) => _context = context;
+    private ArtifactsGroupPurchasingIpc(ArtifactsGroupPurchasingContext context, string? jobKey)
+    {
+        _context = context;
+        _jobKey = jobKey;
+    }
 
     internal static IDisposable? Enter(InstanceIpcEnvelope? request)
     {
         var context = request?.Data?["artifactsGroupPurchasing"]?.ToObject<ArtifactsGroupPurchasingContext>();
         if (context == null) return null;
-        var channel = new ArtifactsGroupPurchasingIpc(context);
+        var channel = new ArtifactsGroupPurchasingIpc(context, InstanceIpcProtocol.GetStringOrNull(request?.Data, "idempotencyKey"));
         lock (Sync) _current = channel;
         return new ArtifactsGroupPurchasingScope(context, channel);
     }
@@ -59,7 +64,8 @@ internal sealed class ArtifactsGroupPurchasingIpc : IArtifactsGroupPurchasingCha
         {
             var channel = _current;
             var roundId = request.Data?["roundId"]?.Value<string>();
-            if (channel == null || channel._context.RoundId != roundId)
+            var jobKey = InstanceIpcProtocol.GetStringOrNull(request.Data, "idempotencyKey");
+            if (channel == null || channel._context.RoundId != roundId || jobKey != null && channel._jobKey != jobKey)
                 return InstanceIpcEnvelope.Response(request, new { active = false });
             var acknowledged = request.Data?["acknowledged"]?.Value<long>() ?? 0;
             channel._reports.RemoveAll(item => item.Sequence <= acknowledged);

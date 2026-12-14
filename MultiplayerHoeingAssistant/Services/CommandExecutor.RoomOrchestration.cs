@@ -46,7 +46,7 @@ public partial class CommandExecutor
             await verify(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (Volatile.Read(ref _allStopInProgress) != 0 || Volatile.Read(ref _allStopVersion) != localStopVersion
-                || _isBatchInFlight?.Invoke() == true || !ReferenceEquals(ext, _externalClientProvider?.Invoke())
+                || !launch.IsPurchase && _isBatchInFlight?.Invoke() == true || !ReferenceEquals(ext, _externalClientProvider?.Invoke())
                 || WorkflowStopAuthority.Epoch(ext.ServerEpoch) != WorkflowStopAuthority.Epoch(launch.Epoch))
                 throw new OperationCanceledException("编排后继授权已撤销或原执行通道/批次已变化", token);
         }

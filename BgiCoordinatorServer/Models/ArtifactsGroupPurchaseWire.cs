@@ -38,10 +38,10 @@ public sealed record PurchaseReport(PurchasePhase Phase, int Seat = 0, string? M
     string? Route = null, string? Reason = null);
 
 public sealed record PurchaseEvent(string RoundId, string Kind, PurchaseReport? Report = null,
-    string? Reason = null);
+    string? Reason = null, string? StartInstructionId = null);
 
 public sealed record PurchaseInstruction(string Id, string Kind, string RoundId, PurchaseContext? Context = null,
-    string? Reason = null, bool? RunCompletionAction = null);
+    string? Reason = null, bool? RunCompletionAction = null, bool Manual = false);
 
 // 手工快捷指令只决定本次队列目标/选项，不修改房间绑定。
 public sealed record PurchaseManualRequest(string RoomCode, IReadOnlyList<string> MainUids,
@@ -51,7 +51,8 @@ public sealed record PurchaseManualReply(bool Accepted, string? Reason = null);
 public sealed record PurchaseRoundView(string RoundId, PurchaseSnapshot Snapshot);
 
 public sealed record PurchaseMemberView(string Uid, string Role, string State, string? Reason = null,
-    string? Wholesale = null, bool CompletionActionRequested = false, string? CurrentTask = null);
+    string? Wholesale = null, bool CompletionActionRequested = false, string? CurrentTask = null,
+    bool ReleaseConfirmed = false, string? StartInstructionId = null);
 
 public sealed record PurchaseRoomView(string? BatchId, string? CurrentHostUid, bool Ended,
     IReadOnlyList<PurchaseMemberView> Members, DateTime? WaitUntilUtc = null, string? WaitReason = null,

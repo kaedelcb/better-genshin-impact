@@ -18,6 +18,9 @@ internal sealed class ArtifactsPurchaseLocalState
     // 只在主号重置成功后到下一次报名之间保留 BGI 原始基线。LastGeneration 是助手登记号。
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? ResetBgiGeneration { get; set; }
+    public string? HolderReleaseRoundId { get; set; }
+    public string? HolderReleaseStartInstructionId { get; set; }
+    public bool RearmHolderAfterReset { get; set; }
     public string? BulkRoute { get; set; }
     public bool BulkRouteChecked { get; set; }
     public string? CompletedBatchId { get; set; }
@@ -131,6 +134,7 @@ internal sealed class ArtifactsPurchaseLocalRound
     public bool EverSubmitted { get; set; }
     public bool NativeStarted { get; set; }
     public bool EndRequested { get; set; }
+    public bool ManualTakeover { get; set; }
     public long AcknowledgedSequence { get; set; }
     public PurchaseSnapshot Snapshot { get; set; } = new(false, []);
     [JsonIgnore] public DateTime SnapshotAtUtc { get; set; }

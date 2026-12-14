@@ -268,6 +268,107 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HolderStopIsLocalAndCancelledHostCanQueueRetryBeforeOldReleaseCompletes(bool directOnline)
+    {
+        var (h, code, clients) = await Room();
+        var monitor = await JoinMonitor(h, code);
+        var main = Uids[0];
+        var holders = Uids.Skip(4).ToList();
+        await Sync(h, clients[holders[0]], new(code, true, true, 1, Settings: new(holders)));
+        foreach (var holder in holders.Skip(1)) await Sync(h, clients[holder], new(code, true, true, 1));
+        var started = await Sync(h, clients[main], new(code, true, true, 1, BulkRoute: "A"));
+        var start = Assert.Single(started.Instructions.Where(i => i.Kind == "StartRound"));
+        Assert.True((await Manual(h, monitor, new(code, [main]))).Accepted);
+        var priority = await Sync(h, clients[main], new(code, true, true, 1, Acknowledged: [start.Id]));
+        Assert.Equal(start.RoundId, Assert.Single(priority.Instructions.Where(i => i.Kind == "PrioritizeRound")).RoundId);
+        Assert.DoesNotContain(priority.Instructions, i => i.Kind == "StartRound");
+
+        if (directOnline)
+        {
+            var reset = await Command<CoordinatedBatchResetResult>(h, clients[main], GatewayProtocol.Names.ControlBatchReset,
+                new { resetId = "reset-holder", targetUids = new[] { holders[0] } });
+            Assert.False(reset.Found); // 没有普通联机批次，仍应撤回指定团购小号。
+        }
+        else await Sync(h, clients[holders[0]], new(code, true, false, 1));
+        var waiting = await Sync(h, clients[holders[1]], new(code, true, true, 1));
+        var waitingSnapshot = Assert.Single(waiting.Rounds).Snapshot;
+        Assert.False(waitingSnapshot.HostReady);
+        Assert.False(waitingSnapshot.CollectionTimedOut);
+        Assert.True(waitingSnapshot.Members.Single(m => m.Uid == holders[0]).ReleaseRequested);
+        Assert.False(waitingSnapshot.Members.Single(m => m.Uid == holders[1]).ReleaseRequested);
+
+        var cancelled = await Sync(h, clients[main], new(code, true, false, 1,
+            Events: [new(start.RoundId, "groupCancelled")], Acknowledged: [start.Id]));
+        Assert.Equal("Cancelled", cancelled.View!.Members.Single(m => m.Uid == main).State);
+        if (directOnline)
+        {
+            var confirmed = await Command<ControlRoomResult>(h, clients[main], "control.reportOnlineEvent",
+                new { roomCode = code, generation = 2, isOnlineReady = true });
+            Assert.True(confirmed.Success);
+            await Sync(h, clients[main], new(code, true, false, 1)); // 旧撤回先到，新上线登记仍应有效。
+            var waitingForRelease = await Sync(h, clients[main], new(code, true, true, 2, BulkRoute: "A"));
+            Assert.Equal(start.RoundId, waitingForRelease.View!.CurrentRoundId);
+        }
+        else
+        {
+            var manual = await Manual(h, monitor, new(code, [main]));
+            Assert.True(manual.Accepted);
+            Assert.Contains("等待原轮占位释放", manual.Reason);
+        }
+        var oldPoll = await Sync(h, clients[main], new(code, true, false, 1));
+        Assert.DoesNotContain(oldPoll.Instructions, i => i.Kind == "ManualOnline");
+        foreach (var holder in holders)
+            await Sync(h, clients[holder], new(code, true, holder != holders[0], 1,
+                Events: [new(start.RoundId, "groupCancelled")])); // 本轮未授权入队，确认作业退出即可释放。
+        var ready = await Sync(h, clients[main], new(code, true, false, 1));
+        var manualAcks = directOnline ? Array.Empty<string>()
+            : new[] { Assert.Single(ready.Instructions.Where(i => i.Kind == "ManualOnline")).Id };
+        await Sync(h, clients[holders[0]], new(code, true, true, 2));
+        var retry = await Sync(h, clients[main], new(code, true, true, 2, Acknowledged: manualAcks));
+        var next = Assert.Single(retry.Instructions.Where(i => i.Kind == "StartRound"));
+        Assert.NotEqual(start.RoundId, next.RoundId);
+        Assert.Equal(main, next.Context!.HostUid);
+    }
+
+    [Fact]
+    public async Task ReplayedExitReportDoesNotReleaseOrRedispatchTheNewHolderAttempt()
+    {
+        var (h, code, clients) = await Room();
+        var main = Uids[0];
+        var holders = Uids.Skip(4).ToList();
+        var holder = holders[0];
+        await Sync(h, clients[holder], new(code, true, true, 1, Settings: new(holders)));
+        foreach (var other in holders.Skip(1)) await Sync(h, clients[other], new(code, true, true, 1));
+        var opened = await Sync(h, clients[main], new(code, true, true, 1, BulkRoute: "A"));
+        var round = Assert.Single(opened.Instructions.Where(i => i.Kind == "StartRound")).RoundId;
+        await Sync(h, clients[main], new(code, true, true, 1, Events: [new(round, "report", new(PurchasePhase.HostReady))]));
+        var original = Assert.Single((await Sync(h, clients[holder], new(code, true, true, 1))).Instructions);
+        PurchaseEvent[] exited =
+        [
+            new(round, "report", new(PurchasePhase.Released), StartInstructionId: original.Id),
+            new(round, "groupFailed", StartInstructionId: original.Id),
+        ];
+        var recovery = await Sync(h, clients[holder], new(code, true, true, 1, Events: exited, Acknowledged: [original.Id]));
+        var next = Assert.Single(recovery.Instructions);
+        Assert.Equal("StartRound", next.Kind);
+        Assert.NotEqual(original.Id, next.Id);
+
+        // 第一次回复丢失，客户端会原样重发旧执行退出凭据。
+        var replay = await Sync(h, clients[holder], new(code, true, true, 1, Events: exited, Acknowledged: [original.Id]));
+        Assert.Equal(next.Id, Assert.Single(replay.Instructions).Id);
+        Assert.False(replay.View!.Members.Single(m => m.Uid == holder).ReleaseConfirmed);
+        var positioned = await Sync(h, clients[holder], new(code, true, true, 1,
+            Events: [new(round, "report", new(PurchasePhase.Positioned, Seat: 2), StartInstructionId: next.Id)], Acknowledged: [next.Id]));
+        Assert.Equal("Positioned", positioned.View!.Members.Single(m => m.Uid == holder).State);
+
+        var late = await Sync(h, clients[holder], new(code, true, true, 1, Events: exited));
+        Assert.Equal("Positioned", late.View!.Members.Single(m => m.Uid == holder).State);
+        Assert.Empty(late.Instructions);
+    }
+
     [Fact]
     public async Task ManualCommandUsesActualRoomAuthorizationAndOnlySelectedConnectedMainIntents()
     {

@@ -165,7 +165,7 @@ public partial class MainViewModel
         try
         {
             var reply = await client.RequestManualArtifactsPurchaseAsync(request);
-            AddLog(reply?.Accepted == true ? "[狗粮团购] 人工团购请求已受理，实际排队与执行以房间状态为准"
+            AddLog(reply?.Accepted == true ? "[狗粮团购] " + (reply.Reason ?? "人工团购请求已受理，等待实际派工")
                 : reply == null ? "[狗粮团购] 人工请求受理尚未确认，请查看本房间轮候状态"
                 : "[狗粮团购] 人工请求未受理：" + reply.Reason);
         }

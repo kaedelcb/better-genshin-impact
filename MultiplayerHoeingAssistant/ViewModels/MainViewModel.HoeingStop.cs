@@ -206,7 +206,7 @@ public partial class MainViewModel
         if (command.Cmd is ("start_group" or "start_oneclick" or "start_bgi" or "hotkey_execute"))
         {
             NoteRoomOrchestrationNewIntent("有更新的本机任务指令");
-            await CancelPurchaseForNewManualWorkAsync();
+            await CancelPurchaseForNewManualWorkAsync(includeWaiting: command.Cmd is "start_group" or "start_oneclick" or "hotkey_execute");
         }
         if (command.Cmd != "stop")
             return _commandExecutor is not null

@@ -857,8 +857,17 @@ public sealed partial class TaskCenterHost
             var read = _admissionStore!.Read();
             if (!IsCompleteAdmissionRead(read))
                 return AdmissionResult.Of(unavailable, "state_unavailable", "原准入记录暂不可核对，未重发", "");
-            var matches = AllAdmissionOperations(read.File?.Handoff).Where(op => op.WireSubmitKey == request.WireSubmitKey).ToArray();
-            var existing = matches.LastOrDefault();
+            OperationRecord? ReadExisting() => AllAdmissionOperations(read.File?.Handoff)
+                .LastOrDefault(op => op.WireSubmitKey == request.WireSubmitKey && !IsUnwrittenPurchaseSuccessor(op));
+            var existing = ReadExisting();
+            if (existing != null && request.RoomOrchestration is { IsPurchase: true } launch
+                && await CloseUnwrittenPurchaseSuccessorAsync(launch, existing).ConfigureAwait(false))
+            {
+                read = _admissionStore.Read();
+                if (!IsCompleteAdmissionRead(read))
+                    return AdmissionResult.Of(unavailable, "state_unavailable", "原准入结清后暂未读到可靠状态，未发送", "");
+                existing = ReadExisting();
+            }
             if (purchaseWaiting && CanContinuePurchaseAdmission(existing) && existing!.TargetEpoch == externalEpoch)
                 identity = existing.RequestIdentity;
             else if (string.IsNullOrWhiteSpace(request.WireSubmitKey) || existing != null &&

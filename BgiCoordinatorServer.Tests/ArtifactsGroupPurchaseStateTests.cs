@@ -223,6 +223,27 @@ public class ArtifactsGroupPurchaseStateTests
     }
 
     [Fact]
+    public void PreparedHoldersDoNotWaitForeverForAHostThatNeverStarts()
+    {
+        var s = Ready(new(HolderPreparationWaitSeconds: 7));
+        var round = One(s.Register("a", Wholesale.A, At(0)), ActionKind.StartRound).RoundId;
+        Assert.Equal(At(180), s.Snapshot().HostPreparationDeadline);
+        var saved = s.Snapshot();
+        Assert.False(saved.CurrentRound!.MayHaveJoinedWorld);
+        s = ArtifactsGroupPurchaseState.Restore(saved);
+        Assert.Empty(s.SetAvailability(MainUids.Concat(HolderUids), At(30)));
+        Assert.True(s.Snapshot().CurrentRound!.MayHaveJoinedWorld);
+        Assert.Empty(s.SetAvailable("x", false, At(100)));
+        Assert.Equal(At(107), s.Snapshot().HolderPreparationDeadline);
+        Assert.Empty(s.SetAvailable("x", true, At(105)));
+        Assert.Empty(s.Tick(At(179)));
+        var timeout = One(s.Tick(At(180)), ActionKind.EndRound);
+        Assert.Equal(round, timeout.RoundId);
+        Assert.Equal("host_preparation_timeout", timeout.Reason);
+        Assert.Equal(MainPhase.Ending, Main(s, "a").Phase);
+    }
+
+    [Fact]
     public void PreparationTimeoutStartsWhenFirstDueMainOnlineAndSettlesOnlyRegisteredMainsWithActions()
     {
         var s = Create(new(HolderPreparationWaitSeconds: 7));
@@ -355,6 +376,27 @@ public class ArtifactsGroupPurchaseStateTests
     }
 
     [Fact]
+    public void ANewStopRevokesTheManualRetryRecoveredFromTheOriginalRound()
+    {
+        var s = Ready();
+        var round = One(s.Register("a", Wholesale.A, At(0)), ActionKind.StartRound).RoundId;
+        One(s.StopMember("a", At(1)), ActionKind.StopMain);
+        Event(s, round, "a", EventKind.HostCancelled, 2);
+        One(s.RequestManual(["a"], false, false, At(3)), ActionKind.RetryQueued);
+        Assert.Empty(s.Register("a", Wholesale.B, At(4), explicitUserRequest: true));
+        Assert.Equal(new ArtifactsGroupPurchaseRetry(false, false), Main(s, "a").RetryAfterRelease);
+
+        s = ArtifactsGroupPurchaseState.Restore(s.Snapshot());
+        s.SetAvailability(MainUids.Concat(HolderUids), At(4));
+        Assert.NotNull(Main(s, "a").RetryAfterRelease);
+        s.StopMember("a", At(5));
+        foreach (var holder in HolderUids)
+            Assert.DoesNotContain(Event(s, round, holder, EventKind.HolderReleased, 6), a => a.Kind == ActionKind.ManualOnline);
+        Assert.Null(Main(s, "a").RetryAfterRelease);
+        Assert.Equal(Outcome.Cancelled, Main(s, "a").Outcome);
+    }
+
+    [Fact]
     public void ManuallyWithdrawnHolderIsNotRestartedByAutoOnlineButCanResumeByNewExplicitIntent()
     {
         var s = Ready();
@@ -431,8 +473,8 @@ public class ArtifactsGroupPurchaseStateTests
         Assert.Empty(s.Register("b", Wholesale.A, At(4), explicitUserRequest: true));
         Assert.Equal(cancelled, Main(s, "b")); // 单独停止不会被上线心跳复活。
         var original = s.Snapshot();
-        Assert.Empty(s.ResetWaitingMains(["b", "a", "c", "x"]));
-        Assert.Empty(s.ResetWaitingMains(["b"]));
+        Assert.Empty(s.ResetMembers(["b"], At(4)));
+        Assert.Empty(s.ResetMembers(["b"], At(4)));
         Assert.Equal(cancelled, Assert.Single(s.Snapshot().PreviousMains));
         Assert.False(Main(s, "b").Participating);
         Assert.Equal(original.PendingQueue, s.Snapshot().PendingQueue);
@@ -471,15 +513,15 @@ public class ArtifactsGroupPurchaseStateTests
         var updated = s.RequestManual(["c"], true, true, At(6));
         Assert.Equal("c", One(updated, ActionKind.StartWaitingTask).Uid);
         Assert.DoesNotContain(s.RequestManual(["c"], true, true, At(7)), x => x.Kind == ActionKind.StartWaitingTask);
-        Assert.Empty(s.RequestManual(["a"], true, true, At(7))); // 当前占位任务不重启、不改本次自动策略。
+        One(s.RequestManual(["a"], true, false, At(7)), ActionKind.PrioritizeRound); // 优先接管原轮，不重复派工。
         Assert.Equal(a, Round(s));
-        Assert.False(Main(s, "a").Manual);
+        Assert.True(Main(s, "a").Manual);
         Assert.Equal(new[] { "c", "b", "d" }, s.Snapshot().PendingQueue);
         Gather(s, a, "a", 8);
         var c = One(ReleaseAll(s, a, "a", 9), ActionKind.StartRound);
         Assert.Equal("c", c.MainUid);
         Assert.Equal(MainPhase.Finishing, Main(s, "a").Phase);
-        Assert.Null(One(Event(s, a, "a", EventKind.HostSucceeded, 10), ActionKind.CompletionAction).RunCompletionAction);
+        Assert.Equal(false, One(Event(s, a, "a", EventKind.HostSucceeded, 10), ActionKind.CompletionAction).RunCompletionAction);
         Gather(s, c.RoundId, "c", 11);
         var b = One(ReleaseAll(s, c.RoundId, "c", 12), ActionKind.StartRound);
         Assert.Equal("b", b.MainUid);

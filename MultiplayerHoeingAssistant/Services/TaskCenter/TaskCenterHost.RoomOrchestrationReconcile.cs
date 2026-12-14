@@ -6,6 +6,24 @@ public sealed partial class TaskCenterHost
 {
     private readonly SemaphoreSlim _roomOrchestrationDirectAdmissionGate = new(1, 1);
     private readonly SemaphoreSlim _roomOrchestrationReconcileGate = new(1, 1);
+    private const string UnwrittenPurchaseSuccessor = "purchase_successor_before_wire";
+
+    private static bool IsUnwrittenPurchaseSuccessor(OperationRecord op) => op.RequestState == OperationRequestState.TerminalRejected
+        && op.LastResult?.ReasonCode == UnwrittenPurchaseSuccessor && op.AcceptanceClaim == null;
+
+    private async Task<bool> CloseUnwrittenPurchaseSuccessorAsync(RoomOrchestrationLaunch launch, OperationRecord op)
+    {
+        if (launch.BeforeWriting == null || launch.IsUnwritten?.Invoke() != true
+            || op.RequestState is not (OperationRequestState.Granted or OperationRequestState.Sending or OperationRequestState.Reconciling)
+            || op.OperationType != OperationType.ExternalStart || op.TargetEpoch != WorkflowStopAuthority.Epoch(launch.Epoch)
+            || op.ConflictPending || op.MergedInto != null || op.AcceptanceClaim != null
+            || op.ExecutionResult != null || op.PendingTerminal != null || string.IsNullOrEmpty(op.SubmissionIdentity)) return false;
+        // 只有持久发送标记明确尚未写入时才结清旧准入。BGI 返回 not_found 本身不构成未发送证据。
+        var result = await _admission!.SettleReconciledAsync(op.RequestIdentity,
+            new ReconcileSettlement.NotAccepted(op.SubmissionIdentity, op.LastSendSeq, UnwrittenPurchaseSuccessor,
+                false, "host:purchase-successor-before-wire")).ConfigureAwait(false);
+        return result.Kind == AdmissionResultKind.TerminalRejected;
+    }
 
     internal async Task<ExternalStartAdmissionOutcome> AdmitRoomOrchestrationStartAsync(ExternalStartAdmissionRequest request, CancellationToken ct)
     {
@@ -21,6 +39,7 @@ public sealed partial class TaskCenterHost
             using var authorityScope = EnterExecutionAuthorityScope();
             AdmissionResult result;
             try { RequireRoomOrchestrationAuthority(launch, sendLifetime.Token); }
+            catch (BgiNotSentException ex) { return new(ExternalStartAdmissionStatus.Rejected, "state_unavailable", ex.Message); }
             catch (Exception ex) { return new(ExternalStartAdmissionStatus.Rejected, "start_cancelled", ex.Message); }
             result = await SubmitExternalStartViaAdmissionCoreAsync(request, sendLifetime.Token, purchaseWaiting: launch.IsPurchase).ConfigureAwait(false);
             if (launch.IsPurchase && IsUnsentPurchaseRetry(result)) return ProjectExternalStartOutcome(request, result);
@@ -87,7 +106,8 @@ public sealed partial class TaskCenterHost
             var read = _admissionStore!.Read();
             if (!IsCompleteAdmissionRead(read) || read.File?.Lease is not { } lease) return false;
             OperationRecord? ReadOperation(LeaseHandoffSegment? handoff) => AllAdmissionOperations(handoff)
-                .SingleOrDefault(op => op.WireSubmitKey == key && op.TargetEpoch == epochKey && op.OperationType == OperationType.ExternalStart);
+                .SingleOrDefault(op => op.WireSubmitKey == key && op.TargetEpoch == epochKey && op.OperationType == OperationType.ExternalStart
+                    && !IsUnwrittenPurchaseSuccessor(op));
             var op = ReadOperation(read.File.Handoff);
             if (op is null || op.ConflictPending || op.MergedInto is not null || op.LastSendSeq != 1
                 || string.IsNullOrWhiteSpace(op.SubmissionIdentity)

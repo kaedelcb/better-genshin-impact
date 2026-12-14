@@ -419,6 +419,49 @@ public sealed class BgiStateContinuationTransportTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task PurchaseSuccessorMarksTheWriteOnlyAfterTransientRoomRefreshRecovers()
+    {
+        _pipe.BodyForTest = (op, _) => op == WorkflowStopAuthority.Operation
+            ? (true, null, null, Fence(7)) : null;
+        var verifies = 0;
+        var writes = 0;
+        var launch = RoomLaunch("room-orch-purchase-refresh", 7) with
+        {
+            BeforeWriting = () => { Assert.Empty(Starts()); writes++; },
+        };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var result = await _client.SubmitRoomOrchestrationTaskAsync(launch,
+            new("乙房准备", false, "revision-frozen", 2, null), _ =>
+            {
+                Assert.Equal(0, writes);
+                if (++verifies == 1)
+                    throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "同房正在恢复连接");
+                return Task.CompletedTask;
+            }, deadline.Token);
+
+        Assert.True(result.Success);
+        Assert.Equal(2, verifies);
+        Assert.Equal(1, writes);
+        Assert.Single(Starts());
+    }
+
+    [Fact]
+    public async Task RetriedUnwrittenPurchaseSuccessorKeepsItsWireIdentityAcrossRoomReconnect()
+    {
+        _pipe.BodyForTest = (op, _) => op == WorkflowStopAuthority.Operation
+            ? (true, null, null, Fence(7)) : null;
+        var launch = RoomLaunch("room-orch-purchase-reconnected", 7) with { WireRoomIdentity = "cutover-b" };
+        var start = new CommandExecutor.CompletionStart("乙房准备", false, "revision-frozen", 2, null);
+        await Assert.ThrowsAsync<BgiNotSentException>(() => _client.SubmitRoomOrchestrationTaskAsync(launch, start,
+            _ => throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "原申请在发出前结束"), CancellationToken.None));
+        Assert.Empty(Starts());
+        var result = await _client.SubmitRoomOrchestrationTaskAsync(launch with { RoomIdentity = "reconnected-b" }, start,
+            _ => Task.CompletedTask, CancellationToken.None);
+        Assert.True(result.Success);
+        Assert.Equal("cutover-b", Assert.Single(Starts()).GetProperty("roomOrchestrationRoomIdentity").GetString());
+    }
+
+    [Fact]
     public async Task RoomSuccessorStopDriftAndFinalVerifierRefusalNeverSend()
     {
         _pipe.BodyForTest = (op, _) => op == WorkflowStopAuthority.Operation

@@ -481,6 +481,43 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.Null(reserve.Invoke(vm, [config, owner, record]));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RestartPreservesOnlyACommittedPurchaseCutoverForItsUnsentSuccessor(bool targetProfileSaved)
+    {
+        var (vm, config) = Fixture();
+        config.ServerUrl = "https://purchase-cutover.example.test";
+        config.RoomProfiles.Add(new AssistantRoomProfile { Id = "home", RoomCode = "ROOM-B" });
+        var target = Assert.Single(RoomSwitchCompletion.Choices(config, config.ActiveRoomProfileId)) with { RunAfterSwitch = true };
+        var policy = new TaskConflictPolicySettings
+        {
+            Policy = TaskConflictPolicy.Stop, RoomSwitch = target, SpecifiedTaskType = "onedragon",
+            SpecifiedTaskName = "锄地后续", SpecifiedStartMode = "beginning", SpecifiedConfigRevision = "r1",
+        };
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var source = new RoomOrchestrationRoomKey(config.ActiveRoomProfileId, config.ServerUrl, config.EffectiveRoomCode, config.PlayerUid);
+        var id = "room-orch-purchase-" + Guid.NewGuid().ToString("N");
+        var recordType = type.GetNestedType("RoomOrchestrationExecutionRecord", BindingFlags.NonPublic)!;
+        var record = Activator.CreateInstance(recordType, source, "batch:2", 1, id, policy,
+            new BgiEpoch { ProcessId = 9, StartTicksUtc = 900 }, 0L, 1L, 1L, "source", "old")!;
+        recordType.GetProperty("IsArtifactsPurchase")!.SetValue(record, true);
+        var intent = type.GetMethod("ReserveRoomOrchestrationCompletion", flags)!
+            .Invoke(vm, [config, new CommandExecutor(null!, "unused"), record]);
+        Assert.NotNull(intent);
+        type.GetMethod("PrepareRoomOrchestrationCutover", flags)!.Invoke(vm, [intent, "target-connection"]);
+        if (targetProfileSaved) config.ActiveRoomProfileId = target.TargetProfileId;
+        var restarted = new MainViewModel { RoomCode = targetProfileSaved ? target.TargetRoomCode : source.RoomCode };
+        type.GetField("_config", flags)!.SetValue(restarted, config);
+        type.GetMethod("LoadRoomOrchestrationExecution", flags)!.Invoke(restarted, []);
+        var loaded = type.GetMethod("ReadRoomOrchestrationExecution", flags)!.Invoke(restarted, [id]);
+        Assert.NotNull(loaded);
+        Assert.Equal(targetProfileSaved ? "switched" : "unknown", recordType.GetProperty("SwitchState")!.GetValue(loaded));
+        Assert.Equal(targetProfileSaved ? "pending" : "unknown", recordType.GetProperty("PostState")!.GetValue(loaded));
+        Assert.Equal(false, recordType.GetProperty("SubmitAttempted")!.GetValue(loaded));
+    }
+
     [Fact]
     public void ReconnectRequiresOriginalBatchOrItsPendingCompletionAndWaitsForUnknownRoom()
     {
@@ -717,7 +754,35 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Fact]
-    public void ResetReconcilesMissingHolderReleaseOnlyForTheOriginalRoundAfterGameExit()
+    public async Task NewManualWorkWithdrawsAnEarlierPurchaseThatHasNotBeenDispatched()
+    {
+        var (vm, config) = Fixture();
+        config.ActiveRoomProfile!.ArtifactsPurchaseGroup = "团购配置组";
+        config.OnlineHoeingGroupNames = ["团购配置组"];
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        vm.RoomCode = config.ActiveRoomProfile.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var intent = (OnlineIntentLifecycle)type.GetField("_intentLifecycle", flags)!.GetValue(vm)!;
+        var generation = intent.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!,
+            LastGeneration = generation, OnlineGeneration = generation, Waiting = new("old", "WaitingTask", ""),
+        };
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+
+        await (Task)type.GetMethod("CancelPurchaseForNewManualWorkAsync", flags)!.Invoke(vm, [true])!;
+
+        Assert.True(state.Revoked);
+        Assert.Null(state.Waiting);
+        Assert.Null(intent.ArmedOnlineGeneration);
+    }
+
+    [Theory]
+    [InlineData(false, "Releasing", null)]
+    [InlineData(true, "Recovering", "start-original")]
+    public void ResetReconcilesMissingHolderReleaseOnlyForTheOriginalRoundAfterGameExit(bool restart, string holderPhase, string? instructionId)
     {
         var (vm, config) = Fixture();
         config.PlayerUid = "holder-1";
@@ -732,7 +797,8 @@ public sealed class ArtifactsPurchaseQuickTests
         var cancel = typeof(MainViewModel).GetMethod("CancelArtifactsPurchaseIntent", flags)!;
         var reset = cancel.Invoke(vm, [false]);
         var view = new PurchaseRoomView("batch", "main-a", false,
-            [new("holder-1", "holder", "Releasing"), new("holder-2", "holder", "Releasing")], CurrentRoundId: "batch:1");
+            [new("holder-1", "holder", holderPhase, StartInstructionId: instructionId), new("holder-2", "holder", "Releasing")],
+            CurrentRoundId: "batch:1");
         var reply = new PurchaseSyncReply(true, Settings, view, [], []);
         var rearm = typeof(MainViewModel).GetMethod("TryAutoOnlinePurchaseHolder", flags)!;
         int Poll() => (int)rearm.Invoke(vm, [state, reply])!;
@@ -740,6 +806,15 @@ public sealed class ArtifactsPurchaseQuickTests
         Publish(vm, reply);
         Assert.False(vm.AppendResetHolderRelease(state, events, () => false)); // 重置还未成功。
         typeof(MainViewModel).GetMethod("QueuePurchaseHolderOnlineAfterReset", flags)!.Invoke(vm, [reset]);
+        if (restart)
+        {
+            var restarted = new MainViewModel();
+            typeof(MainViewModel).GetField("_config", flags)!.SetValue(restarted, config);
+            restarted.RoomCode = vm.RoomCode;
+            state = (ArtifactsPurchaseLocalState)typeof(MainViewModel).GetMethod("GetPurchaseState", flags)!.Invoke(restarted, [true])!;
+            vm = restarted;
+            Publish(vm, reply);
+        }
         Assert.False(vm.AppendResetHolderRelease(state, events, () => true));
         Assert.False(vm.AppendResetHolderRelease(state, events, () => throw new InvalidOperationException()));
         Assert.Equal(0, Poll());
@@ -747,14 +822,20 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.False(vm.AppendResetHolderRelease(state, events, () => false));
         Publish(vm, reply with { View = view with { Members = [new("holder-1", "holder", "Positioned"), view.Members[1]] } });
         Assert.False(vm.AppendResetHolderRelease(state, events, () => false));
+        Publish(vm, reply with { View = view with { Members = [view.Members[0] with { StartInstructionId = "start-replacement" }, view.Members[1]] } });
+        Assert.False(vm.AppendResetHolderRelease(state, events, () => false));
         Assert.Empty(events);
         Publish(vm, reply);
         Assert.True(vm.AppendResetHolderRelease(state, events, () => false));
-        Assert.All(events, e => Assert.Equal("batch:1", e.RoundId));
+        Assert.All(events, e =>
+        {
+            Assert.Equal("batch:1", e.RoundId);
+            Assert.Equal(instructionId, e.StartInstructionId);
+        });
         Assert.Collection(events, e => Assert.Equal(PurchasePhase.Released, e.Report?.Phase), e => Assert.Equal("groupCancelled", e.Kind));
         Assert.Equal(0, Poll()); // 回执丢失，下一次仍能补报。
         Assert.True(vm.AppendResetHolderRelease(state, [], () => false));
-        reply = reply with { View = view with { Members = [new("holder-1", "holder", "Released"), view.Members[1]] } };
+        reply = reply with { View = view with { Members = [new("holder-1", "holder", holderPhase, ReleaseConfirmed: true), view.Members[1]] } };
         Publish(vm, reply);
         Assert.False(vm.AppendResetHolderRelease(state, [], () => false));
         Assert.True(Poll() > 0);

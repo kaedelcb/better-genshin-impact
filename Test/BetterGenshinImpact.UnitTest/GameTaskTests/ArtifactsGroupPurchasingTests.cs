@@ -225,6 +225,19 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
     }
 
     [Fact]
+    public async Task HostArrivingAfterRoundEndedDoesNotStartSoloRoutes()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var released = Positioned().Select(member => member with { ReleaseRequested = true }).ToArray();
+        var channel = new Channel(new(false, released, CollectionTimedOut: true), timeline);
+        var result = await Runner(Context(), routes, channel, new(routes, timeline, 0)).RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Partial, result.Phase);
+        Assert.DoesNotContain("Collecting", timeline);
+        Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task FailedHandoff_DoesNotStartThatRegionPostRoutes_ButReleasesAndContinues()
     {
         var routes = CreateRoutes();
