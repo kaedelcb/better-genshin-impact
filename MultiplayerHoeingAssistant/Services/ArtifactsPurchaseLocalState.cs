@@ -9,13 +9,27 @@ namespace MultiplayerHoeingAssistant.Services;
 // 仅用于本机派工交接。Accepted 表示已有执行入口接手，任务终态仍由原入口观察。
 internal enum PurchaseLaunchResult { Retry, Unconfirmed, Accepted, Failed }
 
+internal sealed record PurchaseResetRecovery(string Id, string? BatchId, int Generation, long IntentTimestamp,
+    bool NeedsServerReset, bool BgiRebuilt = false, bool ExecutionReady = false, BgiEpoch? OriginalEpoch = null,
+    string? ServerRetryId = null);
+
 // 团购需要保留原上线代次、当前轮请求键和本机已处理回执。不是新任务中心：
 // 配置组由原 BGI 作业登记观察，计划由原 TaskCenter 接管和恢复。
 internal sealed class ArtifactsPurchaseLocalState
 {
     public int? OnlineGeneration { get; set; } // null=尚未自动上线；0=已人工撤回/本批已结清
     public int LastGeneration { get; set; }
+    public long? OnlineIntentTimestamp { get; set; }
+    public PurchaseResetRecovery? ResetRecovery { get; set; }
+    public int? ResetWithdrawnGeneration { get; set; }
+    public string? LastPurchaseResetId { get; set; }
+    public long? LastPurchaseResetTimestamp { get; set; }
+    public string? HolderReleaseIntentId { get; set; }
+    public long? HolderReleaseIntentTimestamp { get; set; }
+    public bool HolderReleaseOnlyWhileSwitching { get; set; }
+    [JsonIgnore] internal CancellationToken? HolderReleaseSwitchToken { get; set; }
     public int? AutomaticHolderGeneration { get; set; }
+    public int? HolderResetOnlineGeneration { get; set; }
     // 只在主号重置成功后到下一次报名之间保留 BGI 原始基线。LastGeneration 是助手登记号。
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? ResetBgiGeneration { get; set; }
@@ -111,7 +125,10 @@ internal sealed class ArtifactsPurchaseLocalState
             CompletionLaunch = null;
         }
         LastGeneration = generation;
+        OnlineIntentTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        StopVersion = null;
         AutomaticHolderGeneration = null;
+        HolderResetOnlineGeneration = null;
         ResetBgiGeneration = null;
         PendingDirectIntent = null;
         OnlineGeneration = generation;

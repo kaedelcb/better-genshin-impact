@@ -58,6 +58,21 @@ public sealed class CommandExecutorManualResetTests
         Assert.Null(executor.TakeoverTicketSnapshot);
     }
 
+    [Fact]
+    public async Task ConfirmingNewBgiAfterLostReadinessDoesNotRebuildItAgain()
+    {
+        var executor = Executor();
+        var restarts = 0;
+        executor.ResetProcessOverrideForTest = () => Task.FromResult(++restarts == 1);
+        executor.ResetReadyTimeoutForTest = TimeSpan.FromMilliseconds(40);
+        executor.ResetStatusQueryOverrideForTest = _ => Task.FromResult<IpcResponse?>(null);
+        Assert.Equal("bgi_reset_not_ready", (await executor.ForceResetAllAsync()).ErrorCode);
+
+        executor.ResetStatusQueryOverrideForTest = _ => Task.FromResult<IpcResponse?>(ReadyResponse());
+        Assert.Equal("success", (await executor.ForceResetAllAsync(confirmRebuilt: true)).Status);
+        Assert.Equal(1, restarts);
+    }
+
     [Theory]
     [InlineData("{}")]
     [InlineData("{\"executionIdle\":true}")]

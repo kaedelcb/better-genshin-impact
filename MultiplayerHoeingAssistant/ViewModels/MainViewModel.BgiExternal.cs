@@ -649,7 +649,8 @@ public partial class MainViewModel
             // [P1] 首见判定/新鲜度校验/基线同步/双来源对齐/防抖全部收编进状态机
             ApplyOnlineGenerationEdge(gen, triggeredAt, ReadBgiOnlineWorkflowRunId(doc.RootElement, "onlineWorkflowRunId"),
                 ReadBgiOnlineString(doc.RootElement, "onlineJobId"), ReadBgiOnlineString(doc.RootElement, "onlineSubmissionKey"),
-                ReadBgiOnlineStopVersion(doc.RootElement, "onlineStopVersion"), ReadBgiOnlineEpoch(doc.RootElement));
+                ReadBgiOnlineStopVersion(doc.RootElement, "onlineStopVersion"), ReadBgiOnlineEpoch(doc.RootElement),
+                ReadBgiOnlineStopVersion(doc.RootElement, "onlineMonotonicTimestamp"));
         }
         catch
         {
@@ -680,7 +681,8 @@ public partial class MainViewModel
                     ? utc.ToUniversalTime() : null;
                 ApplyOnlineGenerationEdge(gen, triggeredAt, ReadBgiOnlineWorkflowRunId(evt.Payload, "workflowRunId"),
                     ReadBgiOnlineString(evt.Payload, "jobId"), ReadBgiOnlineString(evt.Payload, "submissionKey"),
-                    ReadBgiOnlineStopVersion(evt.Payload, "stopVersion"), evt.Epoch);
+                    ReadBgiOnlineStopVersion(evt.Payload, "stopVersion"), evt.Epoch,
+                    ReadBgiOnlineStopVersion(evt.Payload, "monotonicTimestamp"));
                 return;
             }
 

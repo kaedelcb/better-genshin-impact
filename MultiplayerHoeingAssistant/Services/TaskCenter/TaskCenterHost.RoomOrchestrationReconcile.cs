@@ -1,3 +1,4 @@
+using System.IO;
 using MultiplayerHoeingAssistant.Models;
 
 namespace MultiplayerHoeingAssistant.Services;
@@ -10,6 +11,61 @@ public sealed partial class TaskCenterHost
         && (op.LastResult?.ReasonCode is RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor or RoomOrchestrationLaunch.PurchaseSuccessorQueueFull
             || op.LastSendSeq == 0 && op.LastPrecheckResult?.ReasonCode == "start_cancelled")
         && op.AcceptanceClaim == null && !op.ConflictPending && op.PendingTerminal is null && op.ExecutionResult is null;
+
+    internal bool HasBoundPurchaseSuccessorQueueFull(string intentId, BgiEpoch epoch)
+        => _admissionWired && HasClosedPurchaseSuccessorQueueFull(intentId, epoch, _runsDirPath, _arbitrationDir);
+
+    // The assistant can die after CloseSubmission publishes the rejection but before it
+    // clears its write marker. The stable wire key can have several attempts: an older
+    // queue_full is not evidence if any of the original attempts still has responsibility.
+    internal static bool HasClosedPurchaseSuccessorQueueFull(string intentId, BgiEpoch epoch, string? runsDir = null,
+        string? arbitrationDir = null)
+    {
+        if (!intentId.StartsWith("room-orch-purchase-", StringComparison.Ordinal)
+            || WorkflowStopAuthority.Epoch(epoch) is not { } epochKey) return false;
+        var key = CommandExecutor.RoomOrchestrationTaskKey(intentId);
+        runsDir ??= RunStore.DefaultRunsDir();
+        var root = Directory.GetParent(runsDir)?.FullName ?? runsDir;
+        try
+        {
+            var store = new ArbitrationLeaseStore(arbitrationDir ?? Path.Combine(root, "arbitration"));
+            var read = store.Read();
+            if (!IsCompleteAdmissionRead(read) || read.File?.Handoff is not { } handoff
+                || handoff.RetiredUnknownOperations?.Any(item => item.Operation.WireSubmitKey == key) != false) return false;
+            var attempts = AllAdmissionOperations(handoff).Where(op => op.WireSubmitKey == key).ToArray();
+            if (!attempts.Any(op => op.TargetEpoch == epochKey && op.LastResult?.ReasonCode == RoomOrchestrationLaunch.PurchaseSuccessorQueueFull)
+                || !attempts.All(ClosedWithoutAcceptance)) return false;
+            var ledger = new ExternalStartLedger(root).Read();
+            if (!ledger.Valid || ledger.File?.Entries.Any(entry => attempts.Any(op => entry.SubmissionIdentity == op.SubmissionIdentity)) == true)
+                return false;
+            // Acceptance and operation data are published separately. Do not combine a ledger
+            // read with a stale lease snapshot if another send/claim appeared in between.
+            var current = store.Read();
+            return IsCompleteAdmissionRead(current) && current.File!.Revision == read.File.Revision;
+
+            bool ClosedWithoutAcceptance(OperationRecord op)
+            {
+                if (!IsUnacceptedPurchaseSuccessorAttempt(op) || op.OperationType != OperationType.ExternalStart
+                    || op.Candidate?.Namespace != "system" || op.Candidate.TriggerOccurrenceId != "system:" + key
+                    || op.Candidate.Scope != "bgi:local:" + op.TargetEpoch || op.MergedInto is not null
+                    || op.TakeoverRef is not null and not "" || op.ObservationJobId is not null and not ""
+                    || op.ConflictEvidence is not { Count: 0 } || string.IsNullOrWhiteSpace(op.RequestIdentity)) return false;
+                if (op.LastSendSeq == 0) return op.SubmissionIdentity == "" && op.LastResult is null
+                    && op.LastPrecheckResult?.ReasonCode == "start_cancelled";
+                if (op.LastSendSeq != 1 || op.SubmissionIdentity != $"sub:{op.RequestIdentity}:1" || op.PreemptConfirmPending
+                    || handoff.Submission?.SubmissionIdentity == op.SubmissionIdentity || handoff.Pending?.SubmissionIdentity == op.SubmissionIdentity
+                    || handoff.RetiredUnknownSubmissions?.Any(item => item.Submission.SubmissionIdentity == op.SubmissionIdentity) != false
+                    || op.LastResult is not { Outcome: OperationOutcome.Rejected, AnsweredSendSeq: 1, Retryable: false } result) return false;
+                return result.ReasonCode == RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
+                    || op.SendUncertainty is null && result is { ReasonCode: RoomOrchestrationLaunch.PurchaseSuccessorQueueFull,
+                        EvidenceSource: "ext:room-orchestration:before_acceptance" };
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            return false; // A missing/unreadable observation is not a refusal.
+        }
+    }
 
     private static bool HasExitedRoomOrchestrationEpoch(string epoch, RoomOrchestrationLaunch launch)
         => epoch != WorkflowStopAuthority.Epoch(launch.Epoch) && WorkflowStopAuthority.TryEpoch(epoch, out var previous)

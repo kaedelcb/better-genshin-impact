@@ -92,6 +92,7 @@ public sealed record ArtifactsGroupPurchaseMainSnapshot(string Uid)
     public bool WaitingActionRequested { get; init; }
     public bool CompletionActionRequested { get; init; }
     public ArtifactsGroupPurchaseRetry? RetryAfterRelease { get; init; }
+    public bool ResetAfterRelease { get; init; }
 }
 
 public sealed record ArtifactsGroupPurchaseRetry(bool RunWaitingTask, bool RunCompletionAction,

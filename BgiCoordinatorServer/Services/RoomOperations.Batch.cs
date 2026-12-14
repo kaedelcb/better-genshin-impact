@@ -363,6 +363,10 @@ public sealed partial class RoomOperations
                         && instance == player.ClientInstanceId))
                 throw new InvalidOperationException("batch_reset_cleanup_not_authorized");
             snapshot = state.ConfirmResetCleaned(player.PlayerUid, resetId);
+            // 混合批次的离线成员可收到补发重置，但原授权可能没建立本机清理屏障。
+            // 未结清时返回未授权，由当前执行端重新确认同一个旧批次的清理，不把空操作报成功。
+            if (state.HasUnsettledParticipant(player.PlayerUid) && IsPurchaseRoom(group))
+                throw new InvalidOperationException("batch_reset_cleanup_not_authorized");
         }
         await PublishBatchSnapshotAsync(group, state, snapshot, GatewayProtocol.Events.ControlBatchState);
         return snapshot;
@@ -398,10 +402,10 @@ public sealed partial class RoomOperations
             if (_processedResetResults.TryGetValue(resetKey, out var processed))
                 return processed;
             _controlBatches.TryGetValue(group, out var state);
+            var purchaseRoom = IsPurchaseRoom(group);
             targetUids = requested.Contains("*", StringComparer.Ordinal)
-                ? (state is not null
-                    ? state.ParticipantUids
-                    : _roomManager.GetControlRoomPlayers(group).Select(p => p.PlayerUid)
+                ? (purchaseRoom ? _controlRoomAuth.GetPurchaseRoom(group[5..]).Uids
+                    : state?.ParticipantUids ?? _roomManager.GetControlRoomPlayers(group).Select(p => p.PlayerUid)
                         .Where(static uid => !string.IsNullOrWhiteSpace(uid)).Distinct(StringComparer.Ordinal).ToArray())
                 : requested;
             // Bind the physical barrier to executors that can actually receive this
@@ -413,7 +417,9 @@ public sealed partial class RoomOperations
                 .ToDictionary(players => players.Key, players => players.First().ClientInstanceId, StringComparer.Ordinal);
             // Resetting an unrelated executor (or an empty selection) must not abort,
             // disarm or acquire cleanup ownership over the room's current batch.
-            if (state is not null && state.ParticipantUids.Intersect(targetUids, StringComparer.Ordinal).Any())
+            // 团购可能仍有历史普通联机批次。只有实际尚未结清的普通占用需要原批次授权，不能在重置时重建已清理的屏障。
+            if (state is not null && (purchaseRoom ? targetUids.Any(state.HasUnsettledParticipant)
+                : state.ParticipantUids.Intersect(targetUids, StringComparer.Ordinal).Any()))
             {
                 resetBatch = state;
                 participants = state.ParticipantUids;
@@ -460,11 +466,11 @@ public sealed partial class RoomOperations
             // 与批次核对共用锁，不能在核对旧批次后清掉并发新一轮的就绪边沿。
             // 共享批次被任一成员重置后，整轮参与者均解除服务端就绪边沿。
             var disarmUids = wasActive && participants.Count > 0 ? participants : targetUids;
-            if (disarmUids.Count > 0)
+            if (disarmUids.Count > 0 && (!purchaseRoom || wasActive))
                 _roomManager.DisarmOnlineEvents(group, disarmUids);
             if (wasActive) _roomManager.MarkExhausted(group);
-            if (cleanupExecutors.Count > 0 && IsPurchaseRoom(group))
-                ResetPurchaseTargets(group, cleanupExecutors.Keys);
+            if (purchaseRoom)
+                ResetPurchaseTargets(group, result);
         }
 
         if (resetBatch is not null && snapshot is not null)

@@ -1379,6 +1379,7 @@ internal sealed class InstanceRequestHandler
                 onlineJobId = onlineSignal.JobId?.ToString("N"),
                 onlineSubmissionKey = onlineSignal.SubmissionKey,
                 onlineStopVersion = onlineSignal.StopVersion,
+                onlineMonotonicTimestamp = onlineSignal.MonotonicTimestamp,
                 hasSuspendedTaskContext,
                 takeoverActive = PreemptionGate.IsArmed,
                 suspendedTakeoverTicket = suspendedCtx?.TakeoverTicket,

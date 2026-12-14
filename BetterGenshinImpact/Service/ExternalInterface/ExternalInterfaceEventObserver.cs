@@ -224,7 +224,8 @@ internal sealed class ExternalInterfaceEventObserver
                 ExternalInterfaceEventNames.OnlineTriggered,
                 new { generation = online.Generation, triggeredAt = online.TriggeredAt,
                     workflowRunId = online.WorkflowRunId?.ToString("N"), jobId = online.JobId?.ToString("N"),
-                    submissionKey = online.SubmissionKey, stopVersion = online.StopVersion });
+                    submissionKey = online.SubmissionKey, stopVersion = online.StopVersion,
+                    monotonicTimestamp = online.MonotonicTimestamp });
         }
     }
 

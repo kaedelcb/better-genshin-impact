@@ -189,14 +189,11 @@ public sealed partial class RoomOperations
                 {
                     _roomManager.AddToControlRoom(group, ctx.ConnectionId, session.PlayerUid,
                         session.PlayerName, session.ClientInstanceId, session.MachineId, initialStatus);
-                    if (initialStatus is not null)
-                    {
-                        // 按执行端实际登记时刻推进团购等待，成员广播可能晚于原截止。
-                        var registeredAtUtc = _roomManager.ControlUtcNow;
-                        if (IsPurchaseRoom(group)
-                            && GetPurchaseRuntime(group) is { State: { Started: true, IsTerminal: false } } purchase)
-                            UpdatePurchaseAvailability(group, purchase, registeredAtUtc);
-                    }
+                    // 两种已认证执行端入口都按实际登记时刻推进团购等待，成员广播可能晚于原截止。
+                    var registeredAtUtc = _roomManager.ControlUtcNow;
+                    if (IsPurchaseRoom(group)
+                        && GetPurchaseRuntime(group) is { State: { Started: true, IsTerminal: false } } purchase)
+                        UpdatePurchaseAvailability(group, purchase, registeredAtUtc);
                     ObserveHolderConnection(group, session.PlayerUid);
                 }
                 session.Stage = ControlRoomStage.Ready;
@@ -265,11 +262,12 @@ public sealed partial class RoomOperations
                 {
                     if (!session.Observer && _roomManager.GetUidByConnectionId(group, ctx.ConnectionId) == session.PlayerUid)
                     {
-                        // 与房间停止共用批次锁，防止停止恰落在最后一次团购同步和自动离房之间。
+                        // 与房间停止和重置共用批次锁，核对最后一次团购同步后是否撤销了自动离房。
                         if (purchaseCompletionGeneration > 0
                             && GetPurchaseRuntime(group)?.Instructions.GetValueOrDefault(session.PlayerUid)?.Any(i =>
-                                i.Kind == "StopPurchase" && (i.OnlineGeneration is not { } stopped || stopped >= purchaseCompletionGeneration)) == true)
-                            return new(false, Reason: "原团购后继已被人工停止", PurchaseCompletionStopped: true);
+                                i.Kind == "ResetLocal" || i.Kind == "StopPurchase"
+                                    && (i.OnlineGeneration is not { } stopped || stopped >= purchaseCompletionGeneration)) == true)
+                            return new(false, Reason: "原团购后继已被人工停止或重置", PurchaseCompletionStopped: true);
                         if (HasUnsettledControlRoomBatch(group, session.PlayerUid))
                             return new(false, true, "本机在原房间的联机批次仍在执行或收尾");
                         if (!withdrawOnlineIntent && _roomManager.HasLiveOnlineIntent(group, session.PlayerUid, _roomManager.ControlUtcNow))
@@ -280,7 +278,7 @@ public sealed partial class RoomOperations
                             && GetPurchaseRuntime(group)?.State.Snapshot().CurrentRound?.Holders.Any(holder =>
                                 holder.Uid == session.PlayerUid && !holder.PhysicallyReleased) == true)
                         {
-                            WithdrawPurchaseMember(group, ctx.ConnectionId);
+                            WithdrawPurchaseMember(group, ctx.ConnectionId, requireHolderRelease: true);
                             return new(false, true, "原团购占位尚未确认作业退出和实际退队，将继续原房核对");
                         }
                         if (bgiPrioritySwitch && _controlBatches.TryGetValue(group, out var batch))

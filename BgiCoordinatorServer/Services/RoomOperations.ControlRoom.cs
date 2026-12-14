@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using BgiCoordinatorServer.Gateway;
 using BgiCoordinatorServer.Models;
+using Mistletoe.Shared;
 
 namespace BgiCoordinatorServer.Services;
 
@@ -156,7 +157,7 @@ public sealed partial class RoomOperations
             var isRemoteConfigReply = IsRequestReplyCommand(command.Cmd);
             var isAllStop = command.Cmd == "stop" && command.Params?.GetValueOrDefault("stopScope")?.ToString() == "all";
             var allStopGeneration = 0;
-            Dictionary<string, int>? purchaseStopGenerations = null;
+            Dictionary<string, (int Generation, DateTimeOffset RequestedAtUtc, string? SupersededResetId)>? purchaseStops = null;
             CoordinatedBatchState? stoppedBatch = null;
             CoordinatedBatchSnapshot? stoppedSnapshot = null;
             List<string> targets;
@@ -202,12 +203,15 @@ public sealed partial class RoomOperations
                     CancelHolderRequestsOnStop(group, command.Target.Contains("*") ? null : stoppedUids);
                     if (IsPurchaseRoom(group))
                     {
-                        StopPurchaseTargets(group, command.Target);
+                        var requestedAt = _roomManager.ControlUtcNow;
+                        StopPurchaseTargets(group, command.Target, requestedAt);
                         var runtime = GetPurchaseRuntime(group);
-                        purchaseStopGenerations = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online)
+                        purchaseStops = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online && targets.Contains(p.ConnectionId))
                             .GroupBy(p => p.ConnectionId, StringComparer.Ordinal)
-                            .ToDictionary(g => g.Key, g => g.Max(p => Math.Max(p.OnlineEventGeneration,
-                                runtime?.Generations.GetValueOrDefault(p.PlayerUid) ?? 0)), StringComparer.Ordinal);
+                            .ToDictionary(g => g.Key, g => (g.Max(p => Math.Max(p.OnlineEventGeneration,
+                                    runtime?.Generations.GetValueOrDefault(p.PlayerUid) ?? 0)), (DateTimeOffset)requestedAt,
+                                runtime?.Instructions.GetValueOrDefault(g.First().PlayerUid)
+                                    ?.Find(i => i.Kind == "StopPurchase")?.SupersededResetId), StringComparer.Ordinal);
                     }
                 }
 
@@ -243,8 +247,14 @@ public sealed partial class RoomOperations
                     var parameters = new Dictionary<string, object>(command.Params!);
                     parameters["hoeingStopGeneration"] = allStopGeneration;
                     parameters.Remove("purchaseStopGeneration");
-                    if (purchaseStopGenerations?.TryGetValue(connectionId, out var purchaseGeneration) == true)
-                        parameters["purchaseStopGeneration"] = purchaseGeneration;
+                    parameters.Remove("purchaseStopRequestedAtUtc");
+                    parameters.Remove("supersededPurchaseResetId");
+                    if (purchaseStops?.TryGetValue(connectionId, out var purchaseStop) == true)
+                    {
+                        parameters["purchaseStopGeneration"] = purchaseStop.Generation;
+                        parameters["purchaseStopRequestedAtUtc"] = purchaseStop.RequestedAtUtc;
+                        if (purchaseStop.SupersededResetId is { } resetId) parameters["supersededPurchaseResetId"] = resetId;
+                    }
                     outgoing = new RemoteCommand
                     {
                         RoomCode = command.RoomCode, Cmd = command.Cmd, Sender = command.Sender,
@@ -331,17 +341,20 @@ public sealed partial class RoomOperations
         lock (_batchGate)
         {
             _controlBatches.TryGetValue(group, out var current);
+            var purchaseRoom = IsPurchaseRoom(group);
             if (!_processedResetResults.TryGetValue(group + "\0" + resetId, out var reset))
             {
-                // Old independent reset commands carry no authority to cross a batch fence.
-                // Keep their no-batch path, but never trust a client-supplied generation.
-                return !hasGeneration && batchId.Length == 0
+                // 团购从同步补发持久化重置；过期或未知的实时授权不能退回旧命令路径。
+                return !purchaseRoom && !hasGeneration && batchId.Length == 0 && source.Params?.ContainsKey("purchaseResetRequestedAtUtc") != true
                     && (current is null || !source.Target.Contains("*")
                         && !current.ParticipantUids.Intersect(source.Target, StringComparer.Ordinal).Any())
                     ? source : null;
             }
-            if (reset.Reason == "stale_reset" || hasGeneration && generation != reset.Generation
-                || hasBatchId && batchId != reset.BatchId) return null;
+            var purchase = purchaseRoom ? GetPurchaseRuntime(group) : null;
+            var purchaseGrant = !reset.Found && purchase?.ResetOnline.Values.Any(r => r.ResetId == resetId) == true;
+            // 团购重置沿用同一条权威授权。若第一次回执丢失，客户端携带的旧普通批次状态不能否决这条授权。
+            if (reset.Reason == "stale_reset" || !purchaseGrant && (hasGeneration && generation != reset.Generation
+                || hasBatchId && batchId != reset.BatchId)) return null;
             var targetUids = source.Target.Contains("*") ? reset.TargetUids : source.Target;
             if (targetUids.Any(uid => !reset.TargetUids.Contains(uid, StringComparer.Ordinal))) return null;
             if (reset.Found)
@@ -350,12 +363,17 @@ public sealed partial class RoomOperations
                     || targetUids.Any(uid => current.ParticipantUids.Contains(uid, StringComparer.Ordinal)
                         && !current.MatchesResetCleanup(uid, resetId))) return null;
             }
-            else if (current is not null && current.ParticipantUids.Intersect(targetUids, StringComparer.Ordinal).Any())
+            else if (current is not null && targetUids.Any(uid => purchaseGrant ? current.HasUnsettledParticipant(uid)
+                : current.ParticipantUids.Contains(uid, StringComparer.Ordinal)))
                 return null; // An independent reset issued before this batch cannot stop its successor.
             var parameters = source.Params is null ? new Dictionary<string, object>() : new(source.Params);
             parameters["resetId"] = reset.ResetId;
             parameters["generation"] = reset.Generation;
             parameters["batchId"] = reset.BatchId;
+            parameters.Remove("purchaseResetRequestedAtUtc");
+            if (purchase != null && targetUids.Select(uid => FindPendingPurchaseReset(purchase, uid, resetId)?.RequestedAtUtc)
+                    .FirstOrDefault(at => at.HasValue) is { } requestedAt)
+                parameters["purchaseResetRequestedAtUtc"] = requestedAt;
             return new RemoteCommand
             {
                 RoomCode = source.RoomCode, Cmd = source.Cmd, Sender = source.Sender,
@@ -366,16 +384,39 @@ public sealed partial class RoomOperations
         }
     }
 
+    private static PurchaseInstruction? FindPendingPurchaseReset(PurchaseRoomRuntime runtime, string uid, string resetId) =>
+        runtime.Instructions.GetValueOrDefault(uid)?.Find(i => i.Kind == "ResetLocal" && i.Id == resetId);
+
     private bool MatchesResetCommandExecutor(string group, string connectionId, RemoteCommand command)
     {
         var resetId = command.Params?.GetValueOrDefault("resetId")?.ToString() ?? command.CommandId;
         lock (_batchGate)
         {
-            if (!_processedResetResults.ContainsKey(group + "\0" + resetId))
-                return command.Params?.ContainsKey("generation") != true; // Only the unfenced legacy path.
-            var player = _roomManager.GetControlRoomPlayers(group).SingleOrDefault(p => p.ConnectionId == connectionId);
-            return player is not null && _resetCleanupExecutors.TryGetValue(group + "\0" + resetId, out var executors)
-                && executors.TryGetValue(player.PlayerUid, out var instance) && instance == player.ClientInstanceId;
+            var resetKey = group + "\0" + resetId;
+            var purchaseRoom = IsPurchaseRoom(group);
+            if (!_processedResetResults.TryGetValue(resetKey, out var reset))
+                return !purchaseRoom && command.Params?.ContainsKey("generation") != true;
+            var players = _roomManager.GetControlRoomPlayers(group);
+            var player = players.SingleOrDefault(p => p.ConnectionId == connectionId);
+            if (player is null || !_resetCleanupExecutors.TryGetValue(resetKey, out var executors)
+                || !executors.TryGetValue(player.PlayerUid, out var instance) || instance != player.ClientInstanceId) return false;
+            if (!purchaseRoom) return true;
+            if (GetPurchaseRuntime(group) is { } runtime && runtime.ResetOnline.GetValueOrDefault(player.PlayerUid) is { } purchase)
+            {
+                if (purchase.ResetId != resetId || !purchase.AwaitingOnline || !player.Online
+                    || FindPendingPurchaseReset(runtime, player.PlayerUid, resetId) == null
+                    || (string.IsNullOrEmpty(instance) && purchase.ConnectionId != connectionId)
+                    || players.Count(p => p.Online && p.PlayerUid == player.PlayerUid) != 1) return false;
+                // 有更新的上线回执时暂缓实时补发，由团购同步交付仍待确认的重置。
+                if (RoomManager.HasLiveOnlineIntent(player, _roomManager.ControlUtcNow)
+                    && IsAfterPurchaseReset(purchase, player, player.OnlineEventGeneration)) return false;
+            }
+            _controlBatches.TryGetValue(group, out var current);
+            return reset.Found
+                ? current != null && current.BatchId == reset.BatchId && current.Generation == reset.Generation
+                    && (!current.ParticipantUids.Contains(player.PlayerUid, StringComparer.Ordinal)
+                        || current.MatchesResetCleanup(player.PlayerUid, resetId))
+                : current?.HasUnsettledParticipant(player.PlayerUid) != true;
         }
     }
 

@@ -43,7 +43,8 @@ public sealed record PurchaseEvent(string RoundId, string Kind, PurchaseReport? 
 
 public sealed record PurchaseInstruction(string Id, string Kind, string RoundId, PurchaseContext? Context = null,
     string? Reason = null, bool? RunCompletionAction = null, bool Manual = false, int? OnlineGeneration = null,
-    string? SupersededStartInstructionId = null);
+    string? SupersededStartInstructionId = null, DateTimeOffset? RequestedAtUtc = null,
+    string? SupersededResetId = null, string? ResetBatchId = null, int? ResetGeneration = null);
 
 // 手工快捷指令只决定本次队列目标/选项，不修改房间绑定。
 public sealed record PurchaseManualRequest(string RoomCode, IReadOnlyList<string> MainUids,

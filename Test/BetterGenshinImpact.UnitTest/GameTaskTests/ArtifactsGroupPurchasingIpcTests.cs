@@ -29,6 +29,39 @@ public class ArtifactsGroupPurchasingIpcTests
     }
 
     [Fact]
+    public void PurchaseStopAcrossProcessRestartRequiresTheSameMonotonicTimeline()
+    {
+        var frequency = System.Diagnostics.Stopwatch.Frequency;
+        var wall = DateTime.UtcNow.Ticks;
+        var recorded = $"{frequency}|{wall}|{frequency}";
+        var after = wall + TimeSpan.TicksPerSecond;
+        Assert.Equal(frequency, BetterGenshinImpact.Service.Execution.PurchaseManualStopHistory.ReadTimestamp(recorded, frequency * 2, after));
+        Assert.Null(BetterGenshinImpact.Service.Execution.PurchaseManualStopHistory.ReadTimestamp(recorded, frequency * 2, after + TimeSpan.TicksPerDay));
+        Assert.Null(BetterGenshinImpact.Service.Execution.PurchaseManualStopHistory.ReadTimestamp(recorded, frequency / 2, after));
+    }
+
+    [Fact]
+    public async Task ManualHolderReleaseRejectsAnotherProcessBeforeTouchingTheGame()
+    {
+        var epoch = BetterGenshinImpact.Service.Execution.JobRegistry.CurrentEpoch;
+        var request = InstanceIpcEnvelope.Request(ArtifactsGroupPurchasingIpc.ReleaseOperation,
+            new { uid = "10005", bgiEpoch = new { processId = epoch.ProcessId + 1, epoch.StartTicksUtc }, expectedStopVersion = 0 });
+        var reply = await ArtifactsGroupPurchasingIpc.ReleaseAfterManualActionAsync(request, CancellationToken.None);
+        Assert.False(reply.Success);
+    }
+
+    [Fact]
+    public async Task ManualHolderReleaseRejectsAnObsoleteStopVersionBeforeTouchingTheGame()
+    {
+        var epoch = BetterGenshinImpact.Service.Execution.JobRegistry.CurrentEpoch;
+        var request = InstanceIpcEnvelope.Request(ArtifactsGroupPurchasingIpc.ReleaseOperation,
+            new { uid = "10005", bgiEpoch = new { epoch.ProcessId, epoch.StartTicksUtc }, expectedStopVersion = -1 });
+        var reply = await ArtifactsGroupPurchasingIpc.ReleaseAfterManualActionAsync(request, CancellationToken.None);
+        Assert.False(reply.Success);
+        Assert.Equal("manual_stop_fence", reply.ErrorCode);
+    }
+
+    [Fact]
     public async Task SameRoundRecoveryKeepsNativeReportsAndAcknowledgementsWithTheirOriginalJob()
     {
         var context = new PurchaseContext("retry-round", "x", "a", new Dictionary<string, string>

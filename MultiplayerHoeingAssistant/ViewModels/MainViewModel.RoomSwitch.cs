@@ -243,11 +243,11 @@ public partial class MainViewModel
         return host?.HasUnsettledOnlineHoeingHandoff == true;
     }
 
-    private void ClearDepartedRoomOnlineIntent(RoomOrchestrationRoomKey? sourceKey)
+    private void ClearDepartedRoomOnlineIntent(RoomOrchestrationRoomKey? sourceKey, bool keepLocalPurchaseReset = false)
     {
         // A later reconnection to the same profile must not replay the departed session's intent.
         _intentLifecycle.ChangeAssistantRoom();
-        ResetPurchaseRoomAfterDeparture();
+        if (!keepLocalPurchaseReset) ResetPurchaseRoomAfterDeparture();
         _workflowOnlineOrigin = null;
         if (sourceKey is not null) RevokeRoomOrchestrationOnline("已离开原房间", departed: sourceKey);
     }
@@ -334,7 +334,7 @@ public partial class MainViewModel
             if (verifySource is not null) await verifySource(token);
             token.ThrowIfCancellationRequested();
             if (source?.Id == target.Id) return new(true, false, "已在目标房间", identity);
-            if (orchestration is null) await CancelPurchaseForNewManualWorkAsync(includeWaiting: true);
+            if (orchestration is null) await CancelPurchaseForNewManualWorkAsync(includeWaiting: true, releaseHolderForSwitch: token);
             if (preemptSourceBatch && old is { SupportsPriorityRoomSwitch: false })
             {
                 if (AssistantRoomHasBatch()) return new(false, false, "原房间服务器不支持优先切房，请更新协调服务器；未停止旧任务");
@@ -640,6 +640,7 @@ public partial class MainViewModel
         finally
         {
             lock (_batchGate) _bgiRoomSwitchPreempting = false;
+            FinishPurchaseHolderSwitchRelease(token);
             _roomPreviewClient = null;
             if (candidate is not null)
             {
@@ -696,7 +697,8 @@ public partial class MainViewModel
 
     private readonly Dictionary<string, bool> _roomScheduleSuppressed = new(StringComparer.Ordinal);
 
-    private async Task<bool> RecheckAssistantRoomSwitchAsync(string? expectedRequestId = null, Func<bool>? stillAuthorized = null)
+    private async Task<bool> RecheckAssistantRoomSwitchAsync(string? expectedRequestId = null, Func<bool>? stillAuthorized = null,
+        bool keepLocalPurchaseReset = false)
     {
         if (!await _assistantRoomSwitchGate.WaitAsync(0)) return false;
         var confirmed = false;
@@ -753,7 +755,7 @@ public partial class MainViewModel
             if (stillAuthorized?.Invoke() == false || !ReferenceEquals(config, _config) || _unconfirmedRoomSwitch != record)
                 throw new InvalidOperationException("原切房记录、网页授权或执行端已变化");
             if (retainedSourceSnapshot is null && config.ActiveRoomProfileId == record.OriginalProfileId)
-                ClearDepartedRoomOnlineIntent(GetRoomOrchestrationKey(config.ActiveRoomProfile));
+                ClearDepartedRoomOnlineIntent(GetRoomOrchestrationKey(config.ActiveRoomProfile), keepLocalPurchaseReset);
             ClearAssistantRoomSwitchRecord();
             confirmed = true;
             SetRoomSwitchStatus("已确认原请求终止，未恢复自动流程");

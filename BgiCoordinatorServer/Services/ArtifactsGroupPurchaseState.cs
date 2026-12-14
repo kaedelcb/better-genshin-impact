@@ -144,31 +144,52 @@ public sealed class ArtifactsGroupPurchaseState
     internal bool RejoinedAfterReset(string uid) => _mains.GetValueOrDefault(uid) is { Participating: true, Registered: true }
         && _previousMains.Any(m => m.Uid == uid && m.RoundNumber == 0 && m.Outcome == Outcome.Cancelled);
 
-    // 先撤销这次所有目标，再推进余下成员；已派工的占用仍按原轮次确认释放。
+    internal bool ResetReleasePending(string uid) => _mains.GetValueOrDefault(uid)?.ResetAfterRelease == true
+        || _round?.Holders.Any(h => h.Uid == uid && !h.PhysicallyReleased) == true;
+
+    // 先撤销这次所有目标，再推进余下成员。已派工的主号保留原轮身份，等待作业退出及小号释放。
     internal IReadOnlyList<ArtifactsGroupPurchaseAction> ResetMembers(IEnumerable<string> targets, DateTime now)
     {
         var actions = new List<ArtifactsGroupPurchaseAction>();
-        if (!Started || IsTerminal) return actions;
         foreach (var uid in targets)
         {
-            if (!_mains.TryGetValue(uid, out var main) || main.RoundNumber != 0)
+            if (_mains.TryGetValue(uid, out var main))
+            {
+                if (main.Phase is not (MainPhase.Waiting or MainPhase.Settled)
+                    || (_round != null && _round.RoundId == main.RoundId))
+                {
+                    PutMain(main with { ResetAfterRelease = true, RetryAfterRelease = null });
+                    RequestMainEnd(uid, Outcome.Cancelled, "manual_stop", actions);
+                }
+                else
+                    ClearMainAfterReset(main with { RetryAfterRelease = null }, actions);
+            }
+            else if (_holders.ContainsKey(uid))
             {
                 WithdrawMember(uid, actions);
-                continue;
+                PutHolder(_holders[uid] with { CompletionActionRequested = false });
             }
-            if (!main.Participating) continue;
-            if (main.Phase == MainPhase.Waiting && (main.Registered || main.Manual))
-            {
-                if (_selectedMainUid == uid) _preparationWaitStarted = null;
-                SettleMain(uid, Outcome.Cancelled, "manual_stop", false, actions);
-                main = _mains[uid];
-            }
-            if (main is not { Phase: MainPhase.Settled, Outcome: Outcome.Cancelled, Reason: "manual_stop" }) continue;
-            _previousMains.Add(main);
-            PutMain(new(uid) { Participating = false, Available = main.Available, Reason = "manual_reset" });
         }
         Advance(now, actions);
         return actions;
+    }
+
+    private void ClearMainAfterReset(ArtifactsGroupPurchaseMainSnapshot main, List<ArtifactsGroupPurchaseAction> actions)
+    {
+        var uid = main.Uid;
+        if (_selectedMainUid == uid) _preparationWaitStarted = null;
+        if (main.Phase == MainPhase.Waiting && main.Participating && (main.Registered || main.Manual))
+        {
+            SettleMain(uid, Outcome.Cancelled, "manual_stop", false, actions);
+            main = _mains[uid];
+        }
+        if (main.Participating && main.Phase == MainPhase.Settled)
+            _previousMains.Add(main with { ResetAfterRelease = false, RetryAfterRelease = null });
+        _queue.Remove(uid);
+        if (_selectedMainUid == uid) ClearSelection();
+        PutMain(new(uid) { Participating = false, Available = main.Available, Reason = "manual_reset" });
+        // 用户在原轮收尾期间明确重新选中主号，保留其新操作。
+        if (main.RetryAfterRelease is { } retry) QueueManualMain(uid, retry, actions);
     }
 
     /// <summary>
@@ -259,7 +280,8 @@ public sealed class ArtifactsGroupPurchaseState
                 if (!round.HostStarted) _hostPreparationWaitStarted = now;
                 actions.Add(new(ActionKind.PrioritizeRound, BatchId, round.RoundId, current.Uid, current.Uid));
             }
-            else if (current.Phase == MainPhase.Ending || current.Phase == MainPhase.Settled && current.Outcome != Outcome.Succeeded)
+            else if (current.Phase == MainPhase.Ending
+                || current.Phase == MainPhase.Settled && (current.Outcome != Outcome.Succeeded || current.ResetAfterRelease))
             {
                 PutMain(current with { RetryAfterRelease = new(runWaitingTask, runCompletionAction) });
                 _closingReason = "";
@@ -269,6 +291,14 @@ public sealed class ArtifactsGroupPurchaseState
         }
         var targets = _mainUids.Where(uid => requested.Contains(uid) && _round?.MainUid != uid
             && _mains[uid].Phase is MainPhase.Waiting or MainPhase.Settled).ToArray();
+        foreach (var uid in requested.Where(uid => uid != _round?.MainUid
+            && _mains.GetValueOrDefault(uid) is { Phase: MainPhase.Ending, ResetAfterRelease: true }))
+        {
+            var ending = _mains[uid];
+            PutMain(ending with { RetryAfterRelease = new(runWaitingTask, runCompletionAction) });
+            _closingReason = "";
+            actions.Add(new(ActionKind.RetryQueued, BatchId, ending.RoundId, uid, uid, Reason: "等待原轮作业退出"));
+        }
         if (targets.Length == 0) return actions;
         if (!Started)
         {
@@ -446,13 +476,13 @@ public sealed class ArtifactsGroupPurchaseState
             if (main.Phase == MainPhase.Waiting) SettleMain(uid, Outcome.Cancelled, "manual_stop", false, actions);
             else if (main.Phase != MainPhase.Settled) RequestMainEnd(uid, Outcome.Cancelled, "manual_stop", actions);
         }
-        else if (_holders.TryGetValue(uid, out var holder) && !holder.Withdrawn)
+        else if (_holders.TryGetValue(uid, out var holder))
         {
-            PutHolder(holder with { Registered = false, Withdrawn = true });
+            if (!holder.Withdrawn || holder.Registered) PutHolder(holder with { Registered = false, Withdrawn = true });
             var position = _round?.Holders.Single(h => h.Uid == uid);
-            if (position is not null && position.Phase != HolderPhase.Released)
+            if (position is { PhysicallyReleased: false } && position.Phase != HolderPhase.Released)
             {
-                if (!position.PhysicallyReleased) EmitRound(ActionKind.StopHolder, actions, uid, position, "manual_stop");
+                if (!holder.Withdrawn) EmitRound(ActionKind.StopHolder, actions, uid, position, "manual_stop");
                 if (position.Phase != HolderPhase.Releasing)
                     PutPosition(position with { Phase = HolderPhase.Recovering });
             }
@@ -815,6 +845,9 @@ public sealed class ArtifactsGroupPurchaseState
         Expire(now, actions);
         if (IsTerminal) return;
         if (_round is not null) AdvanceRound(now, actions);
+        foreach (var uid in _mainUids)
+            if (_mains[uid] is { Phase: MainPhase.Settled, ResetAfterRelease: true } reset && _round?.RoundId != reset.RoundId)
+                ClearMainAfterReset(reset, actions);
         if (_round is null)
         {
             foreach (var uid in _mainUids)

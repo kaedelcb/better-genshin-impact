@@ -1,8 +1,11 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.UnitTest.ServiceTests.TaskCenter;
+using MultiplayerHoeingAssistant.ViewModels;
 using Xunit;
 
 namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
@@ -41,6 +44,27 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
         Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskName = "乙房准备", SpecifiedTaskType = type,
         SpecifiedStartMode = "beginning", SpecifiedConfigRevision = "r1", SpecifiedTaskPriority = 15,
     }, Epoch, stop, Stopwatch.GetTimestamp(), "confirmed-B");
+
+    [Theory]
+    [InlineData("not-ready")]
+    [InlineData("reconnected")]
+    [InlineData("ready")]
+    public async Task PurchaseDirectOnlineMarksItsWriteOnlyAfterPreparationOnTheOriginalConnection(string scenario)
+    {
+        var originalConnection = true;
+        var marked = 0;
+        Task Prepare() => SignalRClient.PrepareDirectOnlineWriteAsync(
+            () => { if (!originalConnection) throw new ControlChannelUnavailableException("原连接已重连"); },
+            _ =>
+            {
+                Assert.Equal(0, marked);
+                if (scenario == "reconnected") originalConnection = false;
+                return Task.FromResult(scenario != "not-ready");
+            }, () => marked++, CancellationToken.None, CancellationToken.None);
+        if (scenario == "ready") await Prepare();
+        else await Assert.ThrowsAsync<BgiNotSentException>(Prepare);
+        Assert.Equal(scenario == "ready" ? 1 : 0, marked);
+    }
 
     [Theory]
     [InlineData("occupied")]
@@ -121,8 +145,13 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
             Assert.True(RoomOrchestrationLaunch.CanRetryRejectedQueueFull(first));
             Assert.False(RoomOrchestrationLaunch.CanRetryRejectedQueueFull(new() { ErrorCode = first.ErrorCode,
                 ResponsibilityState = ResponsibilityState.Pending }));
+            Assert.True(host.HasBoundPurchaseSuccessorQueueFull(launch.IntentId, Epoch));
+            Assert.False(host.HasBoundPurchaseSuccessorQueueFull(launch.IntentId, new BgiEpoch
+                { ProcessId = Epoch.ProcessId, StartTicksUtc = Epoch.StartTicksUtc - 1 }));
+            Assert.False(host.HasBoundPurchaseSuccessorQueueFull(launch.IntentId + "-other", Epoch));
             marked = false; // The caller can now clear the write marker only on the closed refusal receipt.
             Assert.Equal(accepted, (await Submit().WaitAsync(TimeSpan.FromSeconds(5))).JobId);
+            Assert.False(host.HasBoundPurchaseSuccessorQueueFull(launch.IntentId, Epoch));
             var attempts = _pipe.Received.Where(x => x.Operation == "ext.task.start").ToArray();
             Assert.Equal(2, attempts.Length);
             Assert.All(attempts, packet => Assert.Equal(CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId),
@@ -130,6 +159,172 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
             Assert.True(marked);
         }
         finally { await host.ShutdownAsync(); }
+    }
+
+    [Theory]
+    [InlineData("restart")]
+    [InlineData("newBatch")]
+    [InlineData("reset")]
+    [InlineData("laterUnknown")]
+    public async Task InterruptedQueueFullRecoveryRequiresTheClosedOriginalSend(string scenario)
+    {
+        var launch = Launch() with
+        {
+            IntentId = "room-orch-purchase-" + Guid.NewGuid().ToString("N"),
+            BeforeWriting = () => { },
+        };
+        var key = CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId);
+        var sent = 0;
+        _pipe.BodyForTest = (op, _) => op switch
+        {
+            "ext.config.describe" => (true, null, null, new { bgiEpoch = WireEpoch, configRevision = "r1",
+                tasks = new[] { new { taskId = "node-1", enabled = true } } }),
+            "ext.task.start" when ++sent == 1 => (false, "queue_full", "队列暂满", null),
+            "ext.task.start" => (true, null, null, new { status = "queued" }), // No handle: not proof of acceptance or refusal.
+            "ext.task.queueStatus" => (true, null, null, new { bgiEpoch = WireEpoch, idempotencyKey = key, status = "not_found" }),
+            _ => null,
+        };
+        var host = new TaskCenterHost(Path.Combine(_directory, "flows"), Path.Combine(_directory, "runs"),
+            Path.Combine(_directory, "catalog.json"), () => _client, null, null, () => (true, null),
+            admissionWired: true, admissionSeams: new() { Epoch = WorkflowStopAuthority.Epoch(Epoch), Occupied = false });
+        host.FlowRuntime.IsRoomIdentityCurrent = identity => identity == launch.RoomIdentity;
+        try
+        {
+            var executor = new CommandExecutor(null!, "unused", () => _client, roomOrchestrationAdmission: host.AdmitExternalStartAsync);
+            Task<CommandResult> Submit() => executor.StartRoomOrchestrationTaskAsync(launch, _ => Task.CompletedTask, CancellationToken.None);
+            Assert.True(RoomOrchestrationLaunch.CanRetryRejectedQueueFull(await Submit().WaitAsync(TimeSpan.FromSeconds(5))));
+            if (scenario == "laterUnknown") Assert.Equal("result_unknown", (await Submit().WaitAsync(TimeSpan.FromSeconds(5))).ErrorCode);
+            using var file = new CommittedPurchaseFile(launch, directOnline: false);
+            if (scenario is "newBatch" or "reset")
+            {
+                // Read before the original store is available, just as a contended startup read can do.
+                var waiting = file.Reopen(_client);
+                Assert.Equal(true, file.Property(waiting, "SubmitAttempted"));
+                if (scenario == "newBatch")
+                {
+                    VmType.GetField("_taskCenterHost", Instance)!.SetValue(waiting, host);
+                    Assert.True(await ((Task<bool>)Call(waiting, "ResolveQueuedRoomOrchestrationBeforeBatchAsync", CancellationToken.None)!)
+                        .WaitAsync(TimeSpan.FromSeconds(5)));
+                    Assert.Equal("cancelled", file.Property(waiting, "PostState"));
+                }
+                else Call(waiting, "CancelRoomOrchestrationPending", "本机用户重置状态", true, true, null);
+            }
+            var restarted = file.Reopen(_client, host);
+            Assert.Equal(scenario == "laterUnknown", file.Property(restarted, "SubmitAttempted"));
+            Assert.Equal(scenario == "restart" ? "pending" : scenario == "laterUnknown" ? "unknown" : "cancelled",
+                file.Property(restarted, "PostState"));
+            Assert.Equal(launch.IntentTimestamp, file.Property(restarted, "IntentTimestamp"));
+            if (scenario == "laterUnknown")
+                Assert.False(await ((Task<bool>)Call(restarted, "ResolveQueuedRoomOrchestrationBeforeBatchAsync", CancellationToken.None)!)
+                    .WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(0, _pipe.CountOf("ext.task.cancel"));
+            Assert.Equal(scenario == "laterUnknown" ? 2 : 1, _pipe.CountOf("ext.task.start"));
+        }
+        finally { await host.ShutdownAsync(); }
+    }
+
+    [Theory]
+    [InlineData("unwritten")]
+    [InlineData("legacy")]
+    [InlineData("attempted")]
+    [InlineData("reset")]
+    public void RestartDistinguishesTheBoundDirectOnlineGenerationFromAPossibleWrite(string scenario)
+    {
+        using var file = new CommittedPurchaseFile(Launch() with
+            { IntentId = "room-orch-purchase-" + Guid.NewGuid().ToString("N") }, directOnline: true);
+        var vm = file.Reopen(_client);
+        var lifecycle = (OnlineIntentLifecycle)VmType.GetField("_intentLifecycle", Instance)!.GetValue(vm)!;
+        var generation = lifecycle.RaiseLocalIntent("command", file.IntentId, "target-context", onlyIfIdle: true);
+        Assert.True(generation > 0);
+        Assert.Equal(true, Call(vm, "IsUnconfirmedPurchaseDirectOnlineGeneration", generation));
+        Assert.Equal(true, Call(vm, "BindRoomOrchestrationOnline", file.IntentId, generation, DateTime.UtcNow.Ticks, null, null, null, true));
+        Assert.Equal(true, Call(vm, "IsUnconfirmedPurchaseDirectOnlineGeneration", generation));
+        var saved = JsonNode.Parse(File.ReadAllText(file.Path))!;
+        var record = saved["Records"]![0]!.AsObject();
+        Assert.False(record["DirectOnlineSendAttempted"]!.GetValue<bool>());
+        if (scenario == "reset") Call(vm, "CancelRoomOrchestrationPending", "本机用户重置状态", true, true, null);
+        else if (scenario == "legacy")
+        {
+            record.Remove("DirectOnlineSendAttempted");
+            File.WriteAllText(file.Path, saved.ToJsonString());
+        }
+        else if (scenario == "attempted")
+        {
+            record["DirectOnlineSendAttempted"] = true;
+            File.WriteAllText(file.Path, saved.ToJsonString());
+        }
+        var restarted = file.Reopen(_client);
+        Assert.Equal(generation, file.Property(restarted, "OnlineGeneration"));
+        Assert.Equal(scenario == "unwritten" ? "pending" : scenario == "reset" ? "cancelled" : "unknown",
+            file.Property(restarted, "PostState"));
+        Assert.Equal(scenario == "unwritten", VmType.GetMethod("CanResumeUnsentPurchasePost", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [Call(restarted, "ReadRoomOrchestrationExecution", file.IntentId)]));
+        var restored = (OnlineIntentLifecycle)VmType.GetField("_intentLifecycle", Instance)!.GetValue(restarted)!;
+        Assert.Equal(0, restored.PendingOnlineReportGen);
+    }
+
+    private static readonly Type VmType = typeof(MainViewModel);
+    private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
+    private static object? Call(MainViewModel vm, string name, params object?[] args) => VmType.GetMethod(name, Instance)!.Invoke(vm, args);
+
+    private sealed class CommittedPurchaseFile : IDisposable
+    {
+        private static readonly Type RecordType = VmType.GetNestedType("RoomOrchestrationExecutionRecord", BindingFlags.NonPublic)!;
+        private readonly AssistConfig _config;
+        private readonly byte[]? _previous;
+        public string IntentId { get; }
+        public string Path { get; }
+
+        public CommittedPurchaseFile(RoomOrchestrationLaunch launch, bool directOnline)
+        {
+            Assert.True(AssistantDataDirectory.IsExplicit);
+            Path = (string)VmType.GetField("RoomOrchestrationExecutionPath", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            Assert.StartsWith(AssistantDataDirectory.Root, Path);
+            IntentId = launch.IntentId;
+            var source = new AssistantRoomProfile { Id = "source", RoomCode = "ROOM-A" };
+            var target = new AssistantRoomProfile { Id = "target", RoomCode = "ROOM-B" };
+            _config = new AssistConfig { PlayerUid = "100000031", ServerUrl = "https://orchestration-restart.example.test",
+                ActiveRoomProfileId = target.Id, RoomProfiles = [source, target] };
+            var policy = launch.Policy.PostSwitchTask();
+            policy.RoomSwitch = Assert.Single(RoomSwitchCompletion.Choices(_config, source.Id)) with
+                { DirectOnline = directOnline, RunAfterSwitch = !directOnline };
+            var sourceKey = new RoomOrchestrationRoomKey(source.Id, _config.ServerUrl, source.RoomCode, _config.PlayerUid);
+            var at = DateTime.UtcNow.AddSeconds(-2).Ticks;
+            var record = Activator.CreateInstance(RecordType, sourceKey, "original-batch", 9, IntentId, policy, launch.Epoch,
+                launch.StopVersion, launch.IntentTimestamp, at, "source-context", "source-connection")!;
+            void Set(string property, object value) => RecordType.GetProperty(property)!.SetValue(record, value);
+            Set("IsArtifactsPurchase", true);
+            Set("SwitchState", "switched");
+            Set("CommittedAtUtc", at);
+            Set("TargetIdentity", launch.RoomIdentity);
+            Set("SubmitAttempted", !directOnline);
+            var records = Array.CreateInstance(RecordType, 1);
+            records.SetValue(record, 0);
+            var fileType = VmType.GetNestedType("RoomOrchestrationExecutionFile", BindingFlags.NonPublic)!;
+            var snapshot = Activator.CreateInstance(fileType, null, records, null)!;
+            _previous = File.Exists(Path) ? File.ReadAllBytes(Path) : null;
+            Assert.True(LocalPeerSyncService.WriteFileAtomic(Path, JsonSerializer.Serialize(snapshot, fileType)));
+        }
+
+        public MainViewModel Reopen(BgiExternalClient ext, TaskCenterHost? host = null)
+        {
+            var vm = new MainViewModel { RoomCode = _config.ActiveRoomProfile!.RoomCode };
+            VmType.GetField("_config", Instance)!.SetValue(vm, _config);
+            VmType.GetField("_externalClient", Instance)!.SetValue(vm, ext);
+            VmType.GetField("_taskCenterHost", Instance)!.SetValue(vm, host);
+            VmType.GetField("_disposing", Instance)!.SetValue(vm, true); // Stop detached observation; this fixture drives the readback.
+            Call(vm, "LoadRoomOrchestrationExecution");
+            return vm;
+        }
+
+        public object? Property(MainViewModel vm, string name) => RecordType.GetProperty(name)!
+            .GetValue(Call(vm, "ReadRoomOrchestrationExecution", IntentId));
+
+        public void Dispose()
+        {
+            if (_previous is null) File.Delete(Path);
+            else File.WriteAllBytes(Path, _previous);
+        }
     }
 
     [Theory]

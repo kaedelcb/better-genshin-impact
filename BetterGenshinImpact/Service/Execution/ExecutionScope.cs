@@ -486,13 +486,14 @@ public sealed class ExecutionScope : IDisposable
     public static void StopActive(bool manual)
     {
         ExecutionScope? active;
+        long? manualTimestamp = null;
         lock (Sync)
         {
             if (manual)
             {
                 _stopVersion++;
                 foreach (var signal in CoordinatedStops.Values) signal.Stop();
-                _lastManualStopTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                _lastManualStopTimestamp = manualTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
             }
             active = _active;
             if (active != null)
@@ -503,6 +504,7 @@ public sealed class ExecutionScope : IDisposable
         }
         // Cancellation callbacks can reenter execution; never invoke them under the admission lock.
         try { active?._stop.Cancel(); } catch (AggregateException) { }
+        if (manualTimestamp.HasValue) PurchaseManualStopHistory.Record(manualTimestamp.Value);
     }
 
     /// <summary>

@@ -99,9 +99,17 @@ public partial class MainViewModel
             return new() { ErrorCode = "observer_mode", Message = "遥控端不执行本机任务，停止需发送给对应执行端" };
         if (command.ExpiresAtUtc <= DateTimeOffset.UtcNow)
             return new() { ErrorCode = "request_expired", Message = "停止命令已过期，未执行" };
+        var supersededResetId = command.Params?.GetValueOrDefault("supersededPurchaseResetId")?.ToString();
+        var stoppedAt = DateTimeOffset.TryParse(command.Params?.GetValueOrDefault("purchaseStopRequestedAtUtc")?.ToString(),
+            out var requestedStop) ? PurchaseResetTimestamp(requestedStop) : null;
+        if (stoppedAt.HasValue && _purchaseState is { } purchase && purchase.Identity == PurchaseIdentity()
+            && IsPurchaseStopOlderThanReset(purchase, supersededResetId, stoppedAt))
+            return new() { ErrorCode = "purchase_stop_target_changed", Message = "旧团购停止已被更新的人工重置取代" };
         if (int.TryParse(command.Params?.GetValueOrDefault("purchaseStopGeneration")?.ToString(), out var purchaseGeneration)
             && _intentLifecycle.ArmedOnlineGeneration is { } latestPurchase && latestPurchase > purchaseGeneration
-            && _purchaseState?.AutomaticHolderGeneration != latestPurchase)
+            && _purchaseState?.AutomaticHolderGeneration != latestPurchase
+            && (_purchaseState is not { } pendingReset || pendingReset.Identity != PurchaseIdentity()
+                || !StopsCurrentPurchaseReset(pendingReset, supersededResetId, latestPurchase)))
             return new() { ErrorCode = "purchase_stop_target_changed", Message = "原团购停止已被更新的上线指令替代" };
         // A user Stop cannot depend on the lifetime of the driver being stopped.
         using var requestAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();

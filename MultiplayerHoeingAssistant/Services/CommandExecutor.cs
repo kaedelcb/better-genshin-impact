@@ -2591,8 +2591,8 @@ public partial class CommandExecutor
     /// 不沿用“停止键不杀进程”的普通策略；但仍只操作当前 Windows 会话的 BGI。
     /// </summary>
     public Task<CommandResult> ForceResetAllAsync(Action<string>? log = null,
-        Func<DateTime, CancellationToken, Task>? probeExternalLink = null)
-        => ForceResetExecutionCoreAsync(log, probeExternalLink);
+        Func<DateTime, CancellationToken, Task>? probeExternalLink = null, bool confirmRebuilt = false)
+        => ForceResetExecutionCoreAsync(log, probeExternalLink, confirmRebuilt);
 
     /// <summary>在新的 task.suspend 前对账旧票据，避免 BGI 重启后复用旧 ticket。</summary>
     private async Task ReconcileTakeoverEpochAsync()

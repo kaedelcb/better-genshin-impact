@@ -1037,7 +1037,8 @@ public partial class SignalRClient : IAsyncDisposable
             throw new ControlChannelUnavailableException("未确认原房间本代上线撤回");
     }
 
-    internal async Task<bool> ReportRoomChainOnlineAsync(int generation, CancellationToken ct)
+    internal async Task<bool> ReportRoomChainOnlineAsync(int generation, CancellationToken ct, Action? beforeWriting = null,
+        Func<CancellationToken, Task<bool>>? prepareDirect = null)
     {
         var gateway = _gateway;
         if (gateway is null || !IsControlRoomReady || _awaitingRoomSwitchCommit)
@@ -1055,9 +1056,11 @@ public partial class SignalRClient : IAsyncDisposable
 
         using var send = CancellationTokenSource.CreateLinkedTokenSource(ct);
         send.CancelAfter(TimeSpan.FromSeconds(8));
+        if (prepareDirect != null)
+            await PrepareDirectOnlineWriteAsync(RequireOriginalConnection, prepareDirect, beforeWriting, ct, send.Token);
         try
         {
-            if (PrepareArtifactsPurchaseOnline is { } prepare && !await prepare(this, generation, true, send.Token))
+            if (prepareDirect == null && PrepareArtifactsPurchaseOnline is { } prepare && !await prepare(this, generation, true, send.Token))
                 return false;
             RequireOriginalConnection();
             var reply = await gateway.InvokeCommandAsync(GatewayProtocol.Names.ControlReportOnlineEvent,
@@ -1088,6 +1091,26 @@ public partial class SignalRClient : IAsyncDisposable
             return true;
         }
         throw new ControlChannelUnavailableException("未查到原连接本代上线登记回执，未重发上线命令");
+    }
+
+    internal static async Task PrepareDirectOnlineWriteAsync(Action requireOriginalConnection,
+        Func<CancellationToken, Task<bool>> prepare, Action? beforeWriting, CancellationToken ct, CancellationToken sendToken)
+    {
+        try
+        {
+            requireOriginalConnection();
+            if (!await prepare(sendToken))
+                throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "目标房间暂未确认，尚未发送原上线");
+            requireOriginalConnection();
+            sendToken.ThrowIfCancellationRequested();
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is (TimeoutException
+            or OperationCanceledException or System.IO.IOException or System.Net.Http.HttpRequestException))
+        {
+            throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, ex.Message);
+        }
+        // 预校验只读团购事实。这里才进入带原连接身份的第一个上线写入。
+        beforeWriting?.Invoke();
     }
 
     /// <summary>清除指定成员的 OnlineHistory（已联机记录），由本人或房主调用。</summary>

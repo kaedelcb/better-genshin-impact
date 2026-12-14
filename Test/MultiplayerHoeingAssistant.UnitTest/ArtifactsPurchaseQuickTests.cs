@@ -895,7 +895,7 @@ public sealed class ArtifactsPurchaseQuickTests
         };
         type.GetField("_purchaseState", flags)!.SetValue(vm, state);
 
-        await (Task)type.GetMethod("CancelPurchaseForNewManualWorkAsync", flags)!.Invoke(vm, [true])!;
+        await (Task)type.GetMethod("CancelPurchaseForNewManualWorkAsync", flags)!.Invoke(vm, [true, null])!;
 
         Assert.True(state.Revoked);
         Assert.Null(state.Waiting);
@@ -1091,6 +1091,140 @@ public sealed class ArtifactsPurchaseQuickTests
     [InlineData("takeover_busy", false)]
     public void PurchaseCooldownDoesNotRevokeTheOriginalIntent(string code, bool revoked)
         => Assert.Equal(revoked, MainViewModel.PurchaseTakeoverRequiresRevocation(code));
+
+    [Theory]
+    [InlineData(99L, null, false)]
+    [InlineData(100L, null, false)]
+    [InlineData(101L, null, true)]
+    [InlineData(101L, 2L, false)]
+    [InlineData(null, 3L, true)]
+    public void PurchaseFirstTakeoverComparesTheOriginalIntentWithF11(long? intent, long? recordedStop, bool survives)
+        => Assert.Equal(survives, MainViewModel.PurchaseIntentSurvivesStop(intent, recordedStop,
+            new ManualStopFence("25:200", 3, 100, System.Diagnostics.Stopwatch.Frequency)));
+
+    [Fact]
+    public void PurchaseTakeoverDefersWhenTheExecutionBoundaryChangesProcess()
+    {
+        var first = new BgiEpoch { ProcessId = 25, StartTicksUtc = 200 };
+        var replacement = new BgiEpoch { ProcessId = 26, StartTicksUtc = 210 };
+        Assert.True(MainViewModel.PurchaseTakeoverEpochCurrent(first, first, first));
+        Assert.False(MainViewModel.PurchaseTakeoverEpochCurrent(first, first, replacement));
+        Assert.False(MainViewModel.PurchaseTakeoverEpochCurrent(first, replacement, replacement));
+        Assert.True(MainViewModel.PurchaseTakeoverEpochCurrent(null, replacement, replacement));
+        var restarted = new ManualStopFence("26:210", 0, null, System.Diagnostics.Stopwatch.Frequency)
+            { PreviousPurchaseStopTimestamp = 102 };
+        Assert.False(MainViewModel.PurchaseIntentSurvivesStop(101, null, restarted));
+        Assert.True(MainViewModel.PurchaseIntentSurvivesStop(103, null, restarted));
+    }
+
+    [Fact]
+    public void PurchaseResetAndStopUseInstructionOrderEvenAtTheSameOnlineGeneration()
+    {
+        var (vm, _) = Fixture();
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var state = new ArtifactsPurchaseLocalState
+        {
+            LastGeneration = 17, ResetWithdrawnGeneration = 17, LastPurchaseResetId = "reset-17",
+            LastPurchaseResetTimestamp = now, ResetRecovery = new("reset-17", null, 0, now, false),
+            RearmHolderAfterReset = true
+        };
+        var version = 0;
+        var stale = new PurchaseInstruction("old-stop", "StopPurchase", "", OnlineGeneration: 17,
+            RequestedAtUtc: DateTimeOffset.UtcNow.AddSeconds(-2), SupersededResetId: "previous-reset");
+        vm.ApplyPurchaseStopInstructions(state, [stale], ref version);
+        Assert.Equal("reset-17", state.ResetRecovery?.Id);
+        Assert.True(state.IsHandled(stale.Id));
+
+        var latest = stale with { Id = "current-stop", SupersededResetId = "reset-17" };
+        vm.ApplyPurchaseStopInstructions(state, [latest], ref version);
+        Assert.Null(state.ResetRecovery);
+        Assert.False(state.RearmHolderAfterReset);
+        Assert.True(state.IsHandled(latest.Id));
+    }
+
+    [Fact]
+    public void ServerPurchaseResetIsRecognizedBeforeTheFirstRoomSnapshot()
+    {
+        var (vm, config) = Fixture();
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var mode = type.GetProperty("HasPurchaseResetContext", flags)!;
+        Assert.False((bool)mode.GetValue(vm)!);
+        var state = (ArtifactsPurchaseLocalState)type.GetMethod("GetPurchaseState", flags)!.Invoke(vm, [true])!;
+        state.IsPurchaseRoom = true; // 已受理的服务端团购重置先于房间快照到达。
+        Assert.True((bool)mode.GetValue(vm)!);
+        vm.RoomCode = "OTHER";
+        Assert.False((bool)mode.GetValue(vm)!);
+    }
+
+    [Fact]
+    public void PurchaseResetKeepsRecoveryAcrossBgiRebuildAndLostRoomReceipt()
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = "holder-1";
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        config.ActiveRoomProfile!.ArtifactsPurchaseGroup = "团购配置组";
+        config.OnlineHoeingGroupNames = ["团购配置组"];
+        vm.RoomCode = config.ActiveRoomProfile.RoomCode;
+        var reply = new PurchaseSyncReply(true, Settings, new("batch", "main-a", false, [new("holder-1", "holder", "idle")]), [], []);
+        Publish(vm, reply);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!;
+        var state = new ArtifactsPurchaseLocalState { Identity = identity, OnlineGeneration = 7, LastGeneration = 7 };
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        type.GetMethod("BeginLocalPurchaseReset", flags)!.Invoke(vm, ["reset-7", null, 0, true, 200L]);
+        var recovery = Assert.IsType<PurchaseResetRecovery>(state.ResetRecovery);
+        Assert.True(state.Revoked);
+        Assert.False(state.RearmHolderAfterReset);
+        Assert.True((bool)type.GetMethod("RecordPurchaseBgiRebuilt", flags)!.Invoke(vm, [state, recovery])!);
+        var durable = ArtifactsPurchaseLocalState.Load(identity);
+        Assert.True(durable.ResetRecovery!.BgiRebuilt);
+        Assert.False(durable.ResetRecovery.ExecutionReady);
+
+        Assert.True((bool)type.GetMethod("CompleteLocalPurchaseReset", flags)!.Invoke(vm, [state, recovery, 0])!);
+        Assert.True(state.RearmHolderAfterReset);
+        Assert.True(state.ResetRecovery!.ExecutionReady);
+        var tryRearm = type.GetMethod("TryAutoOnlinePurchaseHolder", flags)!;
+        Assert.Equal(0, tryRearm.Invoke(vm, [state, reply]));
+        state.ResetRecovery = null; // 同一重置补到原房回执后继续，而不是重新执行物理复位。
+        object[] stopArgs = [state, new PurchaseInstruction("old-stop", "StopPurchase", "", OnlineGeneration: 7), 1];
+        type.GetMethod("ApplyPurchaseStopInstruction", flags)!.Invoke(vm, stopArgs);
+        Assert.True(state.RearmHolderAfterReset);
+        Assert.True((int)tryRearm.Invoke(vm, [state, reply])! > 7);
+        Assert.Equal(200L, state.OnlineIntentTimestamp);
+        Assert.False(MainViewModel.PurchaseIntentSurvivesStop(state.OnlineIntentTimestamp, null,
+            new ManualStopFence("25:200", 1, 201, System.Diagnostics.Stopwatch.Frequency)));
+    }
+
+    [Fact]
+    public void CancellingHolderSwitchDoesNotCancelANewerResetRelease()
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = "holder-1";
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!,
+            Round = new() { Context = new("round", "holder-1", "main-a", new Dictionary<string, string>()), Group = "group" }
+        };
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        using var switching = new CancellationTokenSource();
+        var arm = type.GetMethod("ArmManualPurchaseHolderRelease", flags)!;
+        var finish = type.GetMethod("FinishPurchaseHolderSwitchRelease", flags)!;
+        arm.Invoke(vm, [state, "switch", 100L, switching.Token]);
+        Assert.True(state.HolderReleaseOnlyWhileSwitching);
+        finish.Invoke(vm, [switching.Token]);
+        Assert.Null(state.HolderReleaseIntentId);
+
+        arm.Invoke(vm, [state, "switch", 100L, switching.Token]);
+        arm.Invoke(vm, [state, "reset", 101L, null]);
+        finish.Invoke(vm, [switching.Token]);
+        Assert.Equal("reset", state.HolderReleaseIntentId);
+    }
 
     [Fact]
     public async Task ReleasingUnacceptedPurchasePreparationPreservesTheOriginalStopVersionWhileWaiting()

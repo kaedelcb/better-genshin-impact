@@ -49,6 +49,7 @@ internal static class ExternalInterfaceQueryPlane
                 {
                     bgiEpoch = EpochPayload(), stopVersion = fence.StopVersion,
                     lastManualStopTimestamp = fence.LastManualStopTimestamp,
+                    previousPurchaseStopTimestamp = Execution.PurchaseManualStopHistory.LastStop,
                     monotonicFrequency = System.Diagnostics.Stopwatch.Frequency,
                 });
                 return true;

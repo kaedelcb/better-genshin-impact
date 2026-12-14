@@ -75,6 +75,7 @@ public sealed class OnlineIntentLifecycle
     private int _resetPurchaseGeneration;
     private int _lastProcessedAllReadyGeneration;
     private int _armedIntentGeneration;
+    private long? _armedIntentTimestamp;
     private string? _activeCoordinatedBatchId;
 
     /// <summary>[B157] 最近一次成功送达服务端的上线事件 generation（0=本会话未成功上报过）。重连补报与 AllReadyAbort 判定用。</summary>
@@ -176,7 +177,7 @@ public sealed class OnlineIntentLifecycle
         => ApplyEdge(gen, triggeredAtUtc, out genToReport, null, null);
 
     internal OnlineEdgeResult ApplyEdge(int gen, DateTime? triggeredAtUtc, out int genToReport,
-        string? orchestrationIntentId, string? orchestrationContext)
+        string? orchestrationIntentId, string? orchestrationContext, long? monotonicTimestamp = null)
     {
         string? pendingLog = null;
         string? transitionLog = null;
@@ -253,6 +254,7 @@ public sealed class OnlineIntentLifecycle
                     transitionLog = TransitionLocked(OnlineIntentState.Armed, $"边沿上线意图 generation={gen}");
                     _roomChainOrigin = null;
                     _armedIntentGeneration = gen;
+                    _armedIntentTimestamp = monotonicTimestamp;
                     _orchestrationOrigin = orchestrationIntentId is { Length: > 0 } && orchestrationContext is { Length: > 0 }
                         ? new(orchestrationIntentId, gen, orchestrationContext) : null;
                     _onlineMode = "command";
@@ -286,6 +288,7 @@ public sealed class OnlineIntentLifecycle
             gen = ++_localOnlineGeneration;
             _roomChainOrigin = roomChain;
             _armedIntentGeneration = gen;
+            _armedIntentTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
             _orchestrationOrigin = orchestrationIntentId is { Length: > 0 } && orchestrationContext is { Length: > 0 }
                 ? new(orchestrationIntentId, gen, orchestrationContext) : null;
             // S3：自增后立即写盘，保证重启后单调递增。写盘失败仅记日志，不影响本次上线事件。
@@ -456,13 +459,14 @@ public sealed class OnlineIntentLifecycle
     }
 
     // 团购跨进程恢复只恢复自己已保存的、未撤回的上线代次；保活仍使用原上报路径。
-    internal void RestoreArtifactsPurchaseIntent(int generation, OrchestrationOrigin? confirmedDirect = null)
+    internal void RestoreArtifactsPurchaseIntent(int generation, OrchestrationOrigin? confirmedDirect = null, long? monotonicTimestamp = null)
     {
         string? transition = null;
         lock (_gate)
         {
             if (generation <= 0 || _state != OnlineIntentState.Idle || _activeCoordinatedBatchId is not null) return;
             _armedIntentGeneration = generation;
+            _armedIntentTimestamp = monotonicTimestamp;
             _localOnlineGeneration = Math.Max(_localOnlineGeneration, generation);
             _orchestrationOrigin = confirmedDirect;
             _pendingOnlineReportGen = confirmedDirect == null ? generation : 0;
@@ -470,6 +474,12 @@ public sealed class OnlineIntentLifecycle
             transition = TransitionLocked(OnlineIntentState.Armed, $"接续团购上线 generation={generation}");
         }
         if (transition != null) _log(transition);
+    }
+
+    internal long? ReadArmedIntentTimestamp(int generation)
+    {
+        lock (_gate) return _state == OnlineIntentState.Armed && _armedIntentGeneration == generation
+            ? _armedIntentTimestamp : null;
     }
 
     internal int? ArmedOnlineGeneration

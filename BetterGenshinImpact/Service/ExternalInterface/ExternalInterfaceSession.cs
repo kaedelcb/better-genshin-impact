@@ -82,12 +82,14 @@ internal sealed class ExternalInterfaceSession
                 case "ext.artifactsGroupPurchasing.exchange":
                 case "ext.artifactsGroupPurchasing.bulkRoute":
                 case ArtifactsGroupPurchasingIpc.SoloOperation:
+                case ArtifactsGroupPurchasingIpc.ReleaseOperation:
                     if (!_helloCompleted)
                         return InstanceIpcEnvelope.Failure(request, "handshake_required", "团购状态需要先完成 ext.hello");
                     return request.Operation switch
                     {
                         "ext.artifactsGroupPurchasing.exchange" => ArtifactsGroupPurchasingIpc.Exchange(request),
                         ArtifactsGroupPurchasingIpc.SoloOperation => await ArtifactsGroupPurchasingIpc.SoloAsync(request, cancellationToken).ConfigureAwait(false),
+                        ArtifactsGroupPurchasingIpc.ReleaseOperation => await ArtifactsGroupPurchasingIpc.ReleaseAfterManualActionAsync(request, cancellationToken).ConfigureAwait(false),
                         _ => ArtifactsGroupPurchasingIpc.BulkRoute(request)
                     };
                 case ExternalInterfaceOperations.EventSubscribe:
