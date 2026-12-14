@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using Microsoft.Extensions.Logging.Abstractions;
 using Phase = BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingPhase;
 
@@ -350,11 +351,55 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
             if (report.Phase == Phase.Positioned) channel.RequestRelease("x");
         };
         var game = new Game(routes, timeline, 0) { JoinResults = new([false, true]) };
-        var result = await Runner(Context("x"), routes, channel, game).RunAsync(CancellationToken.None);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(timeout.Token);
         Assert.Equal(Phase.Completed, result.Phase);
         Assert.Equal(2, game.JoinCalls);
+        Assert.Equal(new[] { "Joining", "Recovering", "Joining" }, timeline.Where(entry => entry is "Joining" or "Recovering"));
+        AssertBefore(timeline, "Recovering", "Positioning");
         Assert.Contains("route:度假村/占位/001.json:False:False", timeline);
         Assert.Equal(2, channel.Snapshot.Members.Single(member => member.Uid == "x").Seat);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PlaceholderJoinInterruptedByReleaseOrManualCancellationDoesNotReportRecovery(bool manualCancellation)
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var members = Positioned();
+        members[0] = new("x", 0, Phase.Joining);
+        var channel = new Channel(new(true, members), timeline);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var game = new Game(routes, timeline, 0)
+        {
+            JoinOperation = async token =>
+            {
+                var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var registration = token.Register(() => result.TrySetResult(false));
+                if (manualCancellation) stop.Cancel();
+                else channel.RequestRelease("x");
+                return await result.Task;
+            }
+        };
+
+        var run = Runner(Context("x"), routes, channel, game).RunAsync(stop.Token);
+
+        if (manualCancellation)
+        {
+            var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+            Assert.Equal(stop.Token, cancelled.CancellationToken);
+            Assert.DoesNotContain("leave", timeline);
+            Assert.DoesNotContain("Released", timeline);
+        }
+        else
+        {
+            Assert.Equal(Phase.Completed, (await run).Phase);
+            AssertBefore(timeline, "leave", "Released");
+        }
+        Assert.Equal(1, game.JoinCalls);
+        Assert.DoesNotContain("Recovering", timeline);
     }
 
     [Fact]
@@ -405,6 +450,56 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.Equal(2, timeline.Count(entry => entry == "leave"));
         Assert.True(timeline.LastIndexOf("leave") < timeline.IndexOf("Released"));
         Assert.Contains("Released", timeline);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PlaceholderReleaseRetriesTransientLeaveFailureUntilConfirmedOrCancelled(bool cancelDuringRecovery)
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned()), timeline);
+        channel.RequestRelease("x");
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        channel.OnReport = report => { if (cancelDuringRecovery && report.Phase == Phase.Recovering) stop.Cancel(); };
+        var leaveAttempts = 0;
+        var game = new Game(routes, timeline, 2)
+        {
+            OnLeave = () => { if (++leaveAttempts == 1) throw new RetryException("退队截图暂不可用"); }
+        };
+
+        var run = Runner(Context("x"), routes, channel, game).RunAsync(stop.Token);
+
+        if (cancelDuringRecovery)
+        {
+            var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+            Assert.Equal(stop.Token, cancelled.CancellationToken);
+            Assert.Equal(new[] { "Releasing", "leave", "Recovering" }, timeline);
+            return;
+        }
+
+        Assert.Equal(Phase.Completed, (await run).Phase);
+        Assert.Equal(new[] { "Releasing", "leave", "Recovering", "leave", "Released" }, timeline);
+    }
+
+    [Fact]
+    public async Task PlaceholderReleaseFailsWhenLeaveThrowsNonRetryableError()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned()), timeline);
+        channel.RequestRelease("x");
+        const string reason = "退队操作无效";
+        var game = new Game(routes, timeline, 2) { OnLeave = () => throw new InvalidOperationException(reason) };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(timeout.Token);
+
+        Assert.Equal(Phase.Failed, result.Phase);
+        Assert.Equal(reason, result.Reason);
+        Assert.DoesNotContain("Recovering", timeline);
+        Assert.DoesNotContain("Released", timeline);
     }
 
     [Fact]
@@ -554,10 +649,12 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         private int _seat = observedSeat;
         private int _rewardReads;
         public Action? OnHandbookOpened { get; init; }
+        public Action? OnLeave { get; init; }
         public int JoinCalls { get; private set; }
         public int AcceptCalls { get; private set; }
         public Queue<bool?> Positions { get; init; } = new();
         public Queue<bool> JoinResults { get; init; } = new();
+        public Func<CancellationToken, Task<bool>>? JoinOperation { get; init; }
         public Queue<bool> LeaveResults { get; init; } = new();
         public Queue<int?> HostPlayerCounts { get; init; } = new();
         public Func<string, bool, bool, ArtifactsGroupPurchasingRouteResult>? Execute { get; init; }
@@ -588,12 +685,14 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
             OnAccept?.Invoke(waitingUids);
             return Task.CompletedTask;
         }
-        public Task<bool> JoinAsync(CancellationToken ct)
+        public async Task<bool> JoinAsync(CancellationToken ct)
         {
             JoinCalls++;
-            var joined = !JoinResults.TryDequeue(out var result) || result;
+            var joined = JoinOperation is { } join
+                ? await join(ct)
+                : !JoinResults.TryDequeue(out var result) || result;
             if (joined) _seat = 2;
-            return Task.FromResult(joined);
+            return joined;
         }
         public Task<bool?> VerifyHostAsync(CancellationToken ct) => Task.FromResult<bool?>(true);
         public Task<bool?> IsAtAsync(ArtifactsGroupPurchasingPoint point, CancellationToken ct)
@@ -619,6 +718,7 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             timeline.Add("leave");
+            OnLeave?.Invoke();
             var left = !LeaveResults.TryDequeue(out var result) || result;
             if (left) _seat = 0;
             return Task.FromResult(left);

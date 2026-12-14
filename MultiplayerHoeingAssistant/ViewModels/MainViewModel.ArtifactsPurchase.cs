@@ -1136,7 +1136,8 @@ public partial class MainViewModel
                     round.Submitted = previouslySubmitted;
                     round.EverSubmitted = previouslyEverSubmitted;
                 }
-                if (result.ErrorCode is "manual_stop_fence" or "manual_stop_cooldown") RevokePurchaseState(state);
+                if (result.ErrorCode == "manual_stop_fence") RevokePurchaseState(state);
+                else if (result.ErrorCode == "manual_stop_cooldown") ObservePurchaseError("BGI 手动停止冷却中，保留本轮派工继续核对");
                 else if (result.ServerRejectedBeforeAcceptance && !previouslySubmitted
                     && result.ErrorCode is not ("queue_full" or "queue_unavailable" or "task_busy"))
                 {
@@ -1220,8 +1221,15 @@ public partial class MainViewModel
         state.Ticket = executor.TakeoverTicketSnapshot;
         if (result.RawData != null) state.SuspendedRawData = result.RawData;
         SavePurchaseState(state);
-        if (result.ErrorCode is "manual_stop_fence" or "manual_stop_cooldown" or "reset_superseded" or "reset_in_progress")
+        if (PurchaseTakeoverRequiresRevocation(result.ErrorCode))
         { RevokePurchaseState(state); return false; }
+        if (result.ErrorCode == "manual_stop_cooldown")
+        {
+            // 冷却拒绝的新票据没有接管副作用，不持任务中心发送门等冷却；下次仍核对原停止版本。
+            if (state.Ticket == null) await ReleasePurchaseTakeoverAsync(state, resume: false, preserveStopVersion: true);
+            ObservePurchaseError("BGI 手动停止冷却中，保留本轮派工和原停止版本");
+            return false;
+        }
         if (result.Status != "success")
         {
             if (state.Ticket == null && result.ErrorCode is ("not_current" or "execution_identity_unavailable"))
@@ -1239,6 +1247,9 @@ public partial class MainViewModel
         SavePurchaseState(state);
         return !state.Revoked && state.TakeoverReady;
     }
+
+    internal static bool PurchaseTakeoverRequiresRevocation(string? errorCode)
+        => errorCode is "manual_stop_fence" or "reset_superseded" or "reset_in_progress";
 
     private async Task StartPurchaseWaitingAsync(ArtifactsPurchaseLocalState state)
     {
@@ -1364,7 +1375,7 @@ public partial class MainViewModel
         _ => PurchaseLaunchResult.Failed
     };
 
-    private async Task<bool> ReleasePurchaseTakeoverAsync(ArtifactsPurchaseLocalState state, bool resume)
+    private async Task<bool> ReleasePurchaseTakeoverAsync(ArtifactsPurchaseLocalState state, bool resume, bool preserveStopVersion = false)
     {
         if (_commandExecutor is not { } executor) return state.Ticket == null && !state.SendGateClosed;
         TaskCenterHost? host = state.SendGateClosed ? TaskCenterHost : null;
@@ -1450,7 +1461,7 @@ public partial class MainViewModel
         }
         state.TakeoverReady = state.TakeoverPrepared = false;
         // 释放接管后，仍待启动的收尾沿用本轮停止版本，期间发生人工停止就撤销原动作。
-        if (state.Completion == null) state.StopVersion = null;
+        if (!preserveStopVersion && state.Completion == null) state.StopVersion = null;
         SavePurchaseState(state);
         return true;
     }

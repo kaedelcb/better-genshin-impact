@@ -860,7 +860,7 @@ public sealed partial class TaskCenterHost
             OperationRecord? ReadExisting() => (request.RoomOrchestration is null
                 ? AllAdmissionOperations(read.File?.Handoff) : TerminalAdmissionOperations(read.File?.Handoff))
                 .LastOrDefault(op => op.WireSubmitKey == request.WireSubmitKey
-                    && (request.RoomOrchestration is not { IsPurchase: true } || !IsUnwrittenPurchaseSuccessor(op)));
+                    && (request.RoomOrchestration is not { IsPurchase: true } || !IsUnacceptedPurchaseSuccessorAttempt(op)));
             var existing = ReadExisting();
             if (existing != null && request.RoomOrchestration is { IsPurchase: true } launch
                 && await CloseUnwrittenPurchaseSuccessorAsync(launch, existing).ConfigureAwait(false)

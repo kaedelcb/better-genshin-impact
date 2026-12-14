@@ -631,7 +631,11 @@ public partial class MainViewModel
             var stage = readyAttempted ? "确认目标房间就绪及保存本机房间档案"
                 : submittedLeave ? "核对原房间的离房结果" : "等待切房条件或核对原房间";
             AddLog($"[切房上线] {message}（步骤={stage}，{logContext}，异常类型={ex.GetType().Name}）");
-            return new(false, unknown, message);
+            return new(false, unknown, message)
+            {
+                RetryableSourceUnavailable = !unknown && !confirmedLeave && !token.IsCancellationRequested
+                    && ex is (BgiNotSentException or IOException or TimeoutException or ObjectDisposedException)
+            };
         }
         finally
         {

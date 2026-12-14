@@ -387,7 +387,10 @@ public static class StartupStatusSource
 }
 
 /// <summary>流程只消费业务终态；Identity 是不落盘的已就绪连接身份。</summary>
-public sealed record FlowRoomSwitchResult(bool Success, bool Unknown, string Message, string? Identity = null);
+public sealed record FlowRoomSwitchResult(bool Success, bool Unknown, string Message, string? Identity = null)
+{
+    internal bool RetryableSourceUnavailable { get; init; }
+}
 
 /// <summary>两个本机流程编辑器只消费档案 ID 与展示文本。</summary>
 public sealed record RoomSwitchChoice(string Id, string Display)

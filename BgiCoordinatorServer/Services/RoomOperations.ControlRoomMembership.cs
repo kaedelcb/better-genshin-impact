@@ -189,6 +189,14 @@ public sealed partial class RoomOperations
                 {
                     _roomManager.AddToControlRoom(group, ctx.ConnectionId, session.PlayerUid,
                         session.PlayerName, session.ClientInstanceId, session.MachineId, initialStatus);
+                    if (initialStatus is not null)
+                    {
+                        // 按执行端实际登记时刻推进团购等待，成员广播可能晚于原截止。
+                        var registeredAtUtc = _roomManager.ControlUtcNow;
+                        if (IsPurchaseRoom(group)
+                            && GetPurchaseRuntime(group) is { State: { Started: true, IsTerminal: false } } purchase)
+                            UpdatePurchaseAvailability(group, purchase, registeredAtUtc);
+                    }
                     ObserveHolderConnection(group, session.PlayerUid);
                 }
                 session.Stage = ControlRoomStage.Ready;
@@ -266,6 +274,15 @@ public sealed partial class RoomOperations
                             return new(false, true, "本机在原房间的联机批次仍在执行或收尾");
                         if (!withdrawOnlineIntent && _roomManager.HasLiveOnlineIntent(group, session.PlayerUid, _roomManager.ControlUtcNow))
                             return new(false, true, "本机在原房间的上线意图仍在等待开批");
+                        // Keep the source reporter reachable until this actual holder position is released.
+                        // Do not wait for display/history or for the other holders once its own proof is recorded.
+                        if ((withdrawOnlineIntent || bgiPrioritySwitch) && IsPurchaseRoom(group)
+                            && GetPurchaseRuntime(group)?.State.Snapshot().CurrentRound?.Holders.Any(holder =>
+                                holder.Uid == session.PlayerUid && !holder.PhysicallyReleased) == true)
+                        {
+                            WithdrawPurchaseMember(group, ctx.ConnectionId);
+                            return new(false, true, "原团购占位尚未确认作业退出和实际退队，将继续原房核对");
+                        }
                         if (bgiPrioritySwitch && _controlBatches.TryGetValue(group, out var batch))
                             batch.RecordBgiRoomDeparture(session.PlayerUid, session.ClientInstanceId);
                         if ((withdrawOnlineIntent || bgiPrioritySwitch) && IsPurchaseRoom(group))

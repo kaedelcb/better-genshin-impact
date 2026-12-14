@@ -93,6 +93,9 @@ public partial class CommandExecutor
                     {
                         var submit = await ext.SubmitRoomOrchestrationTaskAsync(launch, start, VerifyAsync,
                             beforeSend.Token, CanWaitForChannel).ConfigureAwait(false);
+                        if (launch.IsPurchase && submit is { Success: false, ErrorCode: "queue_full" })
+                            return ExternalStartExecution.RejectedWith(RoomOrchestrationLaunch.PurchaseSuccessorQueueFull,
+                                evidenceSource: "ext:room-orchestration:before_acceptance");
                         if (submit.ServerRejectedBeforeAcceptance || IsRetryableQueueRejection(submit.ErrorCode))
                             return ExternalStartExecution.RejectedWith(submit.ErrorCode ?? "start_rejected",
                                 evidenceSource: "ext:room-orchestration:before_acceptance");

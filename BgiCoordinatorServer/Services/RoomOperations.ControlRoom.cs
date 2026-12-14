@@ -564,17 +564,22 @@ public sealed partial class RoomOperations
             var result = _roomManager.AcceptOnlineEvent(group, ctx.ConnectionId, generation, isOnlineReady, _roomManager.ControlUtcNow);
             if (!result.Accepted) return new(false, "上线代序号无效或不属于本连接的当前意图");
             changed = result.Changed;
+            if (changed && !isOnlineReady)
+            {
+                // 同一次撤回先结清团购状态，再允许新报名、人工请求或连接变更进入。
+                try
+                {
+                    if (IsPurchaseRoom(group)) WithdrawPurchaseMember(group, ctx.ConnectionId, generation);
+                }
+                catch (Exception ex) { _logger.LogWarning(ex, "控制房间 {Group} 团购上线撤回未确认", group); }
+            }
         }
         if (changed)
         {
             // 通知的故障不改变在此连接上已落定的业务受理结果。
             try
             {
-                if (!IsPurchaseRoom(group))
-                {
-                    if (isOnlineReady) await TryStartRoundAsync(group);
-                }
-                else if (!isOnlineReady) WithdrawPurchaseMember(group, ctx.ConnectionId, generation);
+                if (isOnlineReady) await TryStartRoundAsync(group);
                 await BroadcastControlRoomPlayersAsync(group, forceFull: false);
             }
             catch (Exception ex) { _logger.LogWarning(ex, "控制房间 {Group} 上线结果通知失败", group); }

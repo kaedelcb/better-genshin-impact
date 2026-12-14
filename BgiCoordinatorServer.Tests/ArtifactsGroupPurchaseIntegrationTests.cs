@@ -1,8 +1,10 @@
+using System.Reflection;
 using System.Text.Json;
 using BgiCoordinatorServer.Gateway;
 using BgiCoordinatorServer.Models;
 using BgiCoordinatorServer.Services;
 using Mistletoe.Shared;
+using Moq;
 using Xunit;
 
 namespace BgiCoordinatorServer.Tests;
@@ -566,6 +568,49 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
     }
 
     [Fact]
+    public async Task AcceptedOnlineWithdrawalCannotCancelALaterManualPurchaseRequest()
+    {
+        var auth = new ControlRoomAuth();
+        var (h, code, clients) = await Room(auth: auth, roomType: ControlRoomType.Purchase);
+        var group = "CTRL_" + code;
+        var owner = clients[Uids[0]];
+        var uid = Uids[1];
+        var member = clients[uid];
+        await Sync(h, owner, new(code, true, true, 1, "A", Settings: new(Uids.Skip(4).ToList())));
+        Task<ControlRoomResult> Online(bool ready) => Command<ControlRoomResult>(h, member, "control.reportOnlineEvent",
+            new { roomCode = code, generation = 7, isOnlineReady = ready });
+        Assert.True((await Online(true)).Success);
+        var registered = await Sync(h, member, new(code, true, true, 7, "A"));
+        Assert.Equal("Waiting", registered.View!.Members.Single(m => m.Uid == uid).State);
+
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var registryGate = typeof(ControlRoomAuth).GetField("_gate", flags)!.GetValue(auth)!;
+        var batchGate = typeof(RoomOperations).GetField("_batchGate", flags)!.GetValue(h.Ops)!;
+        var request = new PurchaseManualRequest(code, [uid]);
+        Task<ControlRoomResult> withdrawal;
+        PurchaseManualReply? manual = null;
+        lock (registryGate)
+        {
+            // 暂停房间用途读取，尝试在上线意图已撤回、团购尚未更新时插入后到的人工请求。
+            withdrawal = Task.Run(() => Online(false));
+            Assert.True(SpinWait.SpinUntil(() => !h.RoomManager.GetControlRoomPlayers(group)
+                .Single(p => p.PlayerUid == uid).OnlineReady, TimeSpan.FromSeconds(5)));
+            if (Monitor.TryEnter(batchGate, TimeSpan.FromSeconds(1)))
+            {
+                try { manual = h.Ops.RequestManualArtifactsPurchase(owner, request); }
+                finally { Monitor.Exit(batchGate); }
+            }
+        }
+        Assert.True((await withdrawal.WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        manual ??= await Manual(h, owner, request);
+        Assert.True(manual.Accepted);
+
+        var current = await Sync(h, member, new(code, true, false, 0));
+        Assert.Equal("Waiting", current.View!.Members.Single(m => m.Uid == uid).State);
+        Assert.Single(current.Instructions.Where(i => i.Kind == "ManualOnline"));
+    }
+
+    [Fact]
     public async Task StopBetweenLastPurchaseSyncAndAutomaticDepartureDoesNotBlockLaterManualDeparture()
     {
         var (h, code, clients) = await Room();
@@ -583,6 +628,43 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         var manual = await Command<ControlRoomLeaveResult>(h, clients[uid], "control.leaveRoom",
             new { roomCode = code, withdrawOnlineIntent = true, bgiPrioritySwitch = true });
         Assert.True(manual.Success);
+    }
+
+    [Fact]
+    public async Task ManualDepartureRetriesWhileActualHolderReleaseIsMissingButDoesNotWaitForTheOtherHolders()
+    {
+        var (h, code, clients) = await Room();
+        var main = Uids[0];
+        var holders = Uids.Skip(4).ToArray();
+        var holder = holders[0];
+        foreach (var uid in holders) await Sync(h, clients[uid], new(code, true, true, 1, Settings: new(holders.ToList())));
+        var start = Assert.Single((await Sync(h, clients[main], new(code, true, true, 1, "A")))
+            .Instructions.Where(i => i.Kind == "StartRound"));
+        await Sync(h, clients[main], new(code, true, true, 1, Events: [new(start.RoundId, "report", new(PurchasePhase.HostReady))]));
+        var holderStart = Assert.Single((await Sync(h, clients[holder], new(code, true, true, 1)))
+            .Instructions.Where(i => i.Kind == "StartRound"));
+        await Sync(h, clients[holder], new(code, true, true, 1,
+            Events: [new(start.RoundId, "report", new(PurchasePhase.Positioned, Seat: 2), StartInstructionId: holderStart.Id)]));
+        Task<ControlRoomLeaveResult> Leave() => Command<ControlRoomLeaveResult>(h, clients[holder], "control.leaveRoom",
+            new { roomCode = code, withdrawOnlineIntent = true, bgiPrioritySwitch = true });
+
+        // The first pre-leave release report was lost. The original authenticated connection must remain usable.
+        var waiting = await Leave();
+        Assert.False(waiting.Success);
+        Assert.True(waiting.Busy);
+        var current = await Sync(h, clients[holder], new(code, true, false, 0));
+        Assert.Equal(start.RoundId, current.View!.CurrentRoundId);
+        Assert.False(current.View.Members.Single(m => m.Uid == holder).ReleaseConfirmed);
+        var released = await Sync(h, clients[holder], new(code, true, false, 0, Events:
+        [
+            new(start.RoundId, "report", new(PurchasePhase.Released), StartInstructionId: holderStart.Id),
+            new(start.RoundId, "groupCancelled", StartInstructionId: holderStart.Id)
+        ]));
+        Assert.True(released.View!.Members.Single(m => m.Uid == holder).ReleaseConfirmed);
+        Assert.True((await Leave()).Success);
+        // The original batch need not end before the matching holder can leave the control room.
+        var after = await Sync(h, clients[main], new(code, true, true, 1));
+        Assert.Equal(start.RoundId, after.View!.CurrentRoundId);
     }
 
     [Fact]
@@ -927,6 +1009,56 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
             new { roomCode = code, generation = 8, isOnlineReady = true })).Success);
         var manual = await Sync(h, clients[holder], new(code, true, true, 8));
         Assert.DoesNotContain(manual.Instructions, i => i.Kind == "StopPurchase");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecutorReadyUsesRegistrationTimeForHolderPreparationDeadline(bool beforeDeadline)
+    {
+        var clock = new Clock();
+        var (h, code, clients) = await Room(controlTimeProvider: clock);
+        var group = "CTRL_" + code;
+        var host = clients[Uids[0]];
+        var holders = Uids.Skip(4).ToList();
+        var settings = new PurchaseRoomSettings(holders, HolderPreparationWaitSeconds: 7);
+        foreach (var holder in holders)
+            await Sync(h, clients[holder], new(code, true, true, 1, Settings: settings));
+        var returning = holders[0];
+        await h.Ops.HandleDisconnectAsync(clients[returning], null);
+        Task<PurchaseSyncReply> PollHost() => Sync(h, host, new(code, true, true, 1, "A"));
+        var waiting = (await PollHost()).View!;
+        var deadline = clock.Now.AddSeconds(7);
+        Assert.Equal(deadline.UtcDateTime, waiting.WaitUntilUtc);
+        Assert.Null(waiting.CurrentRoundId);
+
+        var reconnect = GatewayHandlerContext.V3(Guid.NewGuid().ToString("N"));
+        await h.Dispatcher.DispatchAsync(reconnect, GatewayTestHarness.HelloEnvelope());
+        clock.Now = deadline.AddSeconds(-1);
+        var readyAt = beforeDeadline ? clock.Now : deadline;
+        h.GatewayGroups.Setup(g => g.AddToGroupAsync(reconnect.ConnectionId, group, It.IsAny<CancellationToken>()))
+            .Callback(() => clock.Now = readyAt).Returns(Task.CompletedTask);
+        h.LegacyGroupProxy.Setup(p => p.SendCoreAsync("ControlRoomPlayersUpdated", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()))
+            .Callback(() => clock.Now = deadline.AddSeconds(1)).Returns(Task.CompletedTask);
+        await JoinExecutor(h, code, reconnect, returning);
+
+        var after = await PollHost();
+        Assert.Equal(waiting.BatchId, after.View!.BatchId);
+        if (beforeDeadline)
+        {
+            Assert.False(after.View.Ended);
+            Assert.Equal(Uids[0], after.View.CurrentHostUid);
+            var start = Assert.Single(after.Instructions.Where(i => i.Kind == "StartRound"));
+            Assert.Equal(after.View.CurrentRoundId, start.RoundId);
+            Assert.Equal(readyAt.AddSeconds(180).UtcDateTime, after.View.WaitUntilUtc);
+        }
+        else
+        {
+            Assert.True(after.View.Ended);
+            Assert.Null(after.View.CurrentRoundId);
+            Assert.Equal("holders_preparation_timeout", after.View.Members.Single(m => m.Uid == Uids[0]).Reason);
+            Assert.DoesNotContain(after.Instructions, i => i.Kind == "StartRound");
+        }
     }
 
     [Fact]

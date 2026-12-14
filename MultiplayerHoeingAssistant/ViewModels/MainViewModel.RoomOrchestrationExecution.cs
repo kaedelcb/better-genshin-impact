@@ -165,7 +165,8 @@ public partial class MainViewModel
 
     private bool CanRetryUnstartedPurchaseSwitch(RoomOrchestrationExecutionRecord record, FlowRoomSwitchResult result, string? currentSourceIdentity)
         => !result.Success && !result.Unknown && CanResumeUnstartedPurchaseSwitch(record)
-            && !string.Equals(record.SourceIdentity, currentSourceIdentity, StringComparison.Ordinal);
+            && (result.RetryableSourceUnavailable
+                || !string.Equals(record.SourceIdentity, currentSourceIdentity, StringComparison.Ordinal));
 
     private TimeSpan PurchaseSwitchRemaining(RoomOrchestrationExecutionRecord record, long now)
     {
@@ -383,8 +384,8 @@ public partial class MainViewModel
         RequireRoomOrchestrationIntent(intent, ct);
         var record = ReadRoomOrchestrationExecution(intent.Id) ?? throw new OperationCanceledException("原编排记录已丢失", ct);
         var config = _config;
-        var purchaseSource = !afterSwitch && allowExecutorRebind && CanResumeUnstartedPurchaseSwitch(record);
-        if (purchaseSource)
+        var purchaseSource = !afterSwitch && CanResumeUnstartedPurchaseSwitch(record);
+        if (purchaseSource && allowExecutorRebind)
         {
             if (GetAssistantRoomIdentity() is not { } sourceIdentity || _signalRClient?.DesktopControlUid != record.Source.PlayerUid)
                 throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "等待确认原团购房间的新连接");
@@ -553,7 +554,7 @@ public partial class MainViewModel
                     if (ct.IsCancellationRequested || ReadRoomOrchestrationExecution(intent.Id) is not { } current
                         || !CanRetryUnstartedPurchaseSwitch(current, result, GetAssistantRoomIdentity())) break;
                     UpdateRoomOrchestrationExecution(intent.Id, old => old.OnlineRevoked ? old
-                        : old with { Message = "原房间连接正在恢复，未发送离房，保留切房请求" });
+                        : old with { Message = "尚未发送离房，保留切房请求等待恢复：" + result.Message });
                     await Task.Delay(1500, ct);
                 }
                 if (!result.Success)
@@ -654,6 +655,16 @@ public partial class MainViewModel
                 var reply = workflow
                     ? await TaskCenterHost.StartRoomOrchestrationWorkflowAsync(launch, Verify, purchaseSuccessor ? ct : token)
                     : await intent.Owner.StartRoomOrchestrationTaskAsync(launch, Verify, token);
+                if (purchaseSuccessor && !workflow && !ct.IsCancellationRequested
+                    && RoomOrchestrationLaunch.CanRetryRejectedQueueFull(reply))
+                {
+                    // The wire attempt has an authoritative rejection and its admission is closed.
+                    // Do not clear the write marker on an ambiguous reply or a user stop.
+                    UpdateRoomOrchestrationExecution(intent.Id, old => old.OnlineRevoked ? old : old with
+                    { SubmitAttempted = false, PostState = "pending", Message = "BGI 队列暂满，保留原团购后继等待重试" });
+                    observe = false;
+                    return false;
+                }
                 if (purchaseSuccessor && !observe && !ct.IsCancellationRequested && string.IsNullOrEmpty(reply.JobId)
                     && (!workflow && reply.ErrorCode == "result_unknown" // the durable write marker is still false; reconcile the local admission only
                         || reply.ResponsibilityState != ResponsibilityState.Pending

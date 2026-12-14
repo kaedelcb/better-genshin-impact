@@ -88,6 +88,50 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
         finally { await host.ShutdownAsync(); }
     }
 
+    [Fact]
+    public async Task QueueFullClosesTheFirstPurchaseAdmissionAndAllowsTheSameOriginalKeyToRetry()
+    {
+        var marked = false;
+        var accepted = Guid.NewGuid().ToString("N");
+        var starts = 0;
+        var launch = Launch() with
+        {
+            IntentId = "room-orch-purchase-" + Guid.NewGuid().ToString("N"),
+            BeforeWriting = () => marked = true,
+            IsUnwritten = () => !marked,
+        };
+        _pipe.BodyForTest = (op, _) => op switch
+        {
+            "ext.config.describe" => (true, null, null, new { bgiEpoch = WireEpoch, configRevision = "r1",
+                tasks = new[] { new { taskId = "node-1", enabled = true } } }),
+            "ext.task.start" when ++starts == 1 => (false, "queue_full", "队列暂满", null),
+            "ext.task.start" => (true, null, null, new { status = "queued", taskHandle = accepted }),
+            _ => null
+        };
+        var host = new TaskCenterHost(Path.Combine(_directory, "flows"), Path.Combine(_directory, "runs"),
+            Path.Combine(_directory, "catalog.json"), () => _client, null, null, () => (true, null),
+            admissionWired: true, admissionSeams: new() { Epoch = WorkflowStopAuthority.Epoch(Epoch), Occupied = false });
+        host.FlowRuntime.IsRoomIdentityCurrent = identity => identity == launch.RoomIdentity;
+        try
+        {
+            var executor = new CommandExecutor(null!, "unused", () => _client, roomOrchestrationAdmission: host.AdmitExternalStartAsync);
+            Task<CommandResult> Submit() => executor.StartRoomOrchestrationTaskAsync(launch, _ => Task.CompletedTask, CancellationToken.None);
+            var first = await Submit().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(marked);
+            Assert.True(RoomOrchestrationLaunch.CanRetryRejectedQueueFull(first));
+            Assert.False(RoomOrchestrationLaunch.CanRetryRejectedQueueFull(new() { ErrorCode = first.ErrorCode,
+                ResponsibilityState = ResponsibilityState.Pending }));
+            marked = false; // The caller can now clear the write marker only on the closed refusal receipt.
+            Assert.Equal(accepted, (await Submit().WaitAsync(TimeSpan.FromSeconds(5))).JobId);
+            var attempts = _pipe.Received.Where(x => x.Operation == "ext.task.start").ToArray();
+            Assert.Equal(2, attempts.Length);
+            Assert.All(attempts, packet => Assert.Equal(CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId),
+                packet.Data!.Value.GetProperty("idempotencyKey").GetString()));
+            Assert.True(marked);
+        }
+        finally { await host.ShutdownAsync(); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -627,7 +627,8 @@ public sealed class ArtifactsPurchaseQuickTests
         var notLeft = new FlowRoomSwitchResult(false, false, "原房已重连，未请求离房");
         Assert.Equal(recover, canRetry.Invoke(restarted, [loaded, notLeft, "new-connection"]));
         Assert.Equal(false, canRetry.Invoke(restarted, [loaded, notLeft, "old-connection"]));
-        Assert.Equal(false, canRetry.Invoke(restarted, [loaded, notLeft with { Unknown = true }, "new-connection"]));
+        Assert.Equal(recover, canRetry.Invoke(restarted, [loaded, notLeft with { RetryableSourceUnavailable = true }, "old-connection"]));
+        Assert.Equal(false, canRetry.Invoke(restarted, [loaded, notLeft with { Unknown = true, RetryableSourceUnavailable = true }, "new-connection"]));
         if (!recover) return;
         // A manual command arriving before the recovery callback must publish and persist its cancellation.
         var store = (RoomOrchestrationStateStore)type.GetField("_roomOrchestrationState", flags)!.GetValue(restarted)!;
@@ -1081,6 +1082,29 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.Equal(revoked ? 0 : 12, state.OnlineGeneration);
         Assert.Equal(revoked, state.Waiting == null);
         Assert.True(state.IsHandled("stop"));
+    }
+
+    [Theory]
+    [InlineData("manual_stop_cooldown", false)]
+    [InlineData("manual_stop_fence", true)]
+    [InlineData("reset_in_progress", true)]
+    [InlineData("takeover_busy", false)]
+    public void PurchaseCooldownDoesNotRevokeTheOriginalIntent(string code, bool revoked)
+        => Assert.Equal(revoked, MainViewModel.PurchaseTakeoverRequiresRevocation(code));
+
+    [Fact]
+    public async Task ReleasingUnacceptedPurchasePreparationPreservesTheOriginalStopVersionWhileWaiting()
+    {
+        var (vm, _) = Fixture();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(MainViewModel).GetField("_commandExecutor", flags)!.SetValue(vm, new CommandExecutor(null!, "unused"));
+        var state = new ArtifactsPurchaseLocalState { Identity = Guid.NewGuid().ToString("N"),
+            StopVersion = 6, TakeoverPrepared = true };
+        var release = typeof(MainViewModel).GetMethod("ReleasePurchaseTakeoverAsync", flags)!;
+        Assert.True(await (Task<bool>)release.Invoke(vm, [state, false, true])!);
+        Assert.False(state.TakeoverPrepared);
+        Assert.Equal(6L, state.StopVersion);
+        Assert.False(state.Revoked);
     }
 
     [Theory]

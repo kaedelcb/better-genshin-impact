@@ -6,8 +6,8 @@ public sealed partial class TaskCenterHost
 {
     private readonly SemaphoreSlim _roomOrchestrationDirectAdmissionGate = new(1, 1);
     private readonly SemaphoreSlim _roomOrchestrationReconcileGate = new(1, 1);
-    private static bool IsUnwrittenPurchaseSuccessor(OperationRecord op) => op.RequestState == OperationRequestState.TerminalRejected
-        && (op.LastResult?.ReasonCode == RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
+    private static bool IsUnacceptedPurchaseSuccessorAttempt(OperationRecord op) => op.RequestState == OperationRequestState.TerminalRejected
+        && (op.LastResult?.ReasonCode is RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor or RoomOrchestrationLaunch.PurchaseSuccessorQueueFull
             || op.LastSendSeq == 0 && op.LastPrecheckResult?.ReasonCode == "start_cancelled")
         && op.AcceptanceClaim == null && !op.ConflictPending && op.PendingTerminal is null && op.ExecutionResult is null;
 
@@ -128,7 +128,7 @@ public sealed partial class TaskCenterHost
             if (!IsCompleteAdmissionRead(read) || read.File?.Lease is not { } lease) return false;
             OperationRecord? ReadOperation(LeaseHandoffSegment? handoff) => AllAdmissionOperations(handoff)
                 .SingleOrDefault(op => op.WireSubmitKey == key && op.TargetEpoch == epochKey && op.OperationType == OperationType.ExternalStart
-                    && !IsUnwrittenPurchaseSuccessor(op));
+                    && !IsUnacceptedPurchaseSuccessorAttempt(op));
             var op = ReadOperation(read.File.Handoff);
             if (op is null || op.ConflictPending || op.MergedInto is not null || op.LastSendSeq != 1
                 || string.IsNullOrWhiteSpace(op.SubmissionIdentity)

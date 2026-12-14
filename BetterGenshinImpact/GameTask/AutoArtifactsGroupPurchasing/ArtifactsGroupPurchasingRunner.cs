@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
@@ -413,8 +414,10 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 if (actual == 1 && !await game.LeaveAsync(ct)) { await PauseAsync(ct); continue; }
                 await PrepareTeamOnceAsync(ct);
                 _placeholderWorldInUse = true;
-                var (_, interrupted) = await ObserveDuringAsync(game.JoinAsync, ShouldLeave, ct);
+                var (joined, interrupted) = await ObserveDuringAsync(game.JoinAsync, ShouldLeave, ct);
                 if (interrupted) continue;
+                if (!joined)
+                    await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "未能加入本轮房主世界，继续恢复");
                 await PauseAsync(ct);
                 continue;
             }
@@ -580,8 +583,19 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            if (await game.LeaveAsync(ct)) return;
-            await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "未确认返回单人世界，继续恢复");
+            var reason = "未确认返回单人世界，继续恢复";
+            var left = false;
+            try
+            {
+                left = await game.LeaveAsync(ct);
+            }
+            catch (RetryException ex) when (!ct.IsCancellationRequested)
+            {
+                reason = $"{reason}：{ex.Message}";
+            }
+            ct.ThrowIfCancellationRequested();
+            if (left) return;
+            await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: reason);
             await PauseAsync(ct);
         }
     }

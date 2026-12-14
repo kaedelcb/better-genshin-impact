@@ -443,6 +443,15 @@ public sealed partial class RoomOperations
         }
     }
 
+    // 调用方持有 _batchGate，观察时刻和整房执行端快照一起用于推进等待。
+    private void UpdatePurchaseAvailability(string group, PurchaseRoomRuntime runtime, DateTime observedAtUtc)
+    {
+        var players = _roomManager.GetControlRoomPlayers(group);
+        var online = players.Where(p => p.Online).Select(p => p.PlayerUid);
+        ApplyPurchaseActions(group, runtime, runtime.State.SetAvailability(online, observedAtUtc), players);
+        PersistPurchaseRoom(group, runtime);
+    }
+
     private void ScanPurchaseWaits()
     {
         lock (_batchGate)
@@ -450,10 +459,7 @@ public sealed partial class RoomOperations
             foreach (var (group, runtime) in _purchaseRooms.ToArray())
             {
                 if (!runtime.State.Started || runtime.State.IsTerminal) continue;
-                var players = _roomManager.GetControlRoomPlayers(group);
-                var now = _roomManager.ControlUtcNow;
-                ApplyPurchaseActions(group, runtime, runtime.State.SetAvailability(players.Where(p => p.Online).Select(p => p.PlayerUid), now), players);
-                PersistPurchaseRoom(group, runtime);
+                UpdatePurchaseAvailability(group, runtime, _roomManager.ControlUtcNow);
             }
         }
     }
