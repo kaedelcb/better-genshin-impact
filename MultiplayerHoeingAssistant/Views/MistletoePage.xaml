@@ -1450,7 +1450,6 @@
                                 <MultiDataTrigger>
                                     <MultiDataTrigger.Conditions>
                                         <Condition Binding="{Binding SelectedTabIndex}" Value="1"/>
-                                        <Condition Binding="{Binding IsRemoteMode}" Value="False"/>
                                         <Condition Binding="{Binding CanShowTaskCenter}" Value="True"/>
                                     </MultiDataTrigger.Conditions>
                                     <Setter Property="Visibility" Value="Visible"/>

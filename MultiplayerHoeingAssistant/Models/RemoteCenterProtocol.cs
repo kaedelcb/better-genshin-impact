@@ -47,6 +47,9 @@ public static class RemoteCenterProtocol
     public static string? PayloadOf(RemoteCommand command)
         => command.Params?.GetValueOrDefault(PayloadKey)?.ToString();
 
+    internal static string QuickStartRevision(QuickStartSettings settings) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(settings)));
+
     internal static string RequestFingerprint(RemoteCommand command, RemoteCenterRequest request)
         => Convert.ToHexString(SHA256.HashData(request.ExpectedMachineId is not null ? JsonSerializer.SerializeToUtf8Bytes(new
         {
@@ -111,6 +114,9 @@ public sealed class RemoteCenterTarget
 
 public sealed class RemoteStartupSnapshot
 {
+    // 旧执行端不提供快速启动，监控端不能用自己的配置代替。
+    public QuickStartSettings? QuickStart { get; set; }
+    public bool HasPendingQuickStart { get; set; }
     public bool StartupBgiLaunchModesV1 { get; set; }
     public RegisterBankSnapshot? Registers { get; set; }
     public StartupFlowConfig Config { get; set; } = new();

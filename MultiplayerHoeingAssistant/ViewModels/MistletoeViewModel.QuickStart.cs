@@ -11,9 +11,13 @@ public sealed partial class MistletoeViewModel
     private CancellationTokenSource? _quickStartWait;
     private bool _quickStartConsumed;
 
-    internal bool HasPendingQuickStart => _quickStartWait is { IsCancellationRequested: false };
-    public QuickStartSettings QuickStart => _mainVm.QuickStart;
-    public string QuickStartSummary => !QuickStart.Enabled ? "" : QuickStart.Scheduled
+    private QuickStartSettings? _remoteQuickStart;
+    private bool _remoteQuickStartPending;
+    private Task _quickStartSave = Task.CompletedTask;
+    internal bool HasPendingQuickStart => IsRemoteMode ? _remoteQuickStartPending : _quickStartWait is { IsCancellationRequested: false };
+    public bool CanEditQuickStart => !IsRemoteMode || _remoteQuickStart != null && _quickStartSave.IsCompleted;
+    public QuickStartSettings QuickStart => IsRemoteMode ? _remoteQuickStart ?? new() : _mainVm.QuickStart;
+    public string QuickStartSummary => IsRemoteMode && _remoteQuickStart == null ? "需更新执行端" : !QuickStart.Enabled ? "" : QuickStart.Scheduled
         ? (QuickStart.RepeatDaily ? "每天 " : "") + QuickStart.TriggerTime
         : QuickStart.LimitWindow ? WorkflowTimeWindowPolicy.Display(QuickStart.Window) : "立即";
 
@@ -36,18 +40,53 @@ public sealed partial class MistletoeViewModel
         }
     }
 
-    internal bool SaveQuickStart(QuickStartSettings settings) => !IsRemoteMode && _mainVm.IsExecutorMode
-        && _mainVm.SaveStartupPreferences(_mainVm.FirstPage, settings);
+    private void ApplyRemoteQuickStart(QuickStartSettings? settings, bool pending)
+    {
+        _remoteQuickStartPending = pending;
+        if (_remoteQuickStart == settings) return;
+        _remoteQuickStart = settings;
+        _quickStartStatus = "";
+        OnPropertyChanged(nameof(QuickStart));
+        OnPropertyChanged(nameof(QuickStartSummary));
+        OnPropertyChanged(nameof(QuickStartHint));
+        OnPropertyChanged(nameof(CanEditQuickStart));
+    }
+
+    internal async Task<string?> SaveQuickStartAsync(QuickStartSettings expected, QuickStartSettings settings)
+    {
+        if (expected != QuickStart) return "快速启动设置已变化，请重新打开后再修改。";
+        if (_remoteTarget is null)
+            return _mainVm.IsExecutorMode && _mainVm.SaveStartupPreferences(_mainVm.FirstPage, settings)
+                ? null : "快速启动保存失败，请稍后重试。";
+        if (!CanEditQuickStart || _remoteAbandoned || _remoteRefreshPaused || _startupSettingsReloading)
+            return "执行端快速启动暂不可编辑，请重新读取后再试。";
+        try
+        {
+            var save = _mainVm.RequestRemoteCenterAsync(_remoteTarget, "startup.quickStart.save", settings,
+                RemoteCenterProtocol.QuickStartRevision(expected));
+            _quickStartSave = save;
+            OnPropertyChanged(nameof(CanEditQuickStart));
+            var reply = await save;
+            if (reply.Status != "ok") return string.IsNullOrEmpty(reply.Message) ? "执行端保存结果未确认，请重新读取。" : reply.Message;
+            if (reply.Revision != RemoteCenterProtocol.QuickStartRevision(settings))
+                return "执行端快速启动设置未确认，请重新读取。";
+            ApplyRemoteQuickStart(settings, expected == settings && _remoteQuickStartPending);
+            return null;
+        }
+        catch (Exception ex) { return "执行端保存结果未确认：" + ex.Message; }
+        finally { OnPropertyChanged(nameof(CanEditQuickStart)); }
+    }
 
     private string _quickStartStatus = "";
-    public string QuickStartHint => string.IsNullOrEmpty(_quickStartStatus)
+    public string QuickStartHint => IsRemoteMode && _remoteQuickStart == null ? "请更新执行端助手后重新连接，以设置快速启动。"
+        : string.IsNullOrEmpty(_quickStartStatus)
         ? "打开助手后直接进入任务中心，跳过启动中心。点击设置计划表和执行时间。" : _quickStartStatus;
 
     private void CancelQuickStart()
     {
         _quickStartConsumed = true;
-        if (!HasPendingQuickStart) return;
-        _quickStartWait!.Cancel();
+        if (_quickStartWait is not { IsCancellationRequested: false } wait) return;
+        wait.Cancel();
         QuickStartFeedback("已取消本次快速启动等待。");
     }
 

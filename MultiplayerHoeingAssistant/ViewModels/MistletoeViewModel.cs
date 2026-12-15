@@ -86,6 +86,8 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         _remoteRevision = remoteSnapshot?.Revision;
         _remoteSchemesRevision = remoteSnapshot?.SchemesRevision;
         _remoteAutoLaunchRevision = remoteSnapshot?.AutoLaunchRevision;
+        _remoteQuickStart = remoteSnapshot?.QuickStart;
+        _remoteQuickStartPending = remoteSnapshot?.HasPendingQuickStart == true;
         _remoteAutoLaunchOnBoot = remoteSnapshot?.AutoLaunchOnBoot ?? false;
         _remoteAutoLaunchOnBootModeIndex = remoteSnapshot?.AutoLaunchOnBootModeIndex ?? 0;
         _logTail = logTail;
@@ -2631,7 +2633,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         if (!IsRemoteMode) return null;
         CancelStartupBgiCatalog(); // 返回/切换执行端时先撤销目录读取，再等待配置保存。
         if (_saveDebounce.IsEnabled) SaveNow();
-        try { await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail); }
+        try { await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail, _quickStartSave); }
         catch (Exception ex) { return "远程保存结果未知：" + ex.Message; }
         if (_remoteSaveFailed || _remoteSchemeSaveFailed || _remoteAutoLaunchSaveFailed || HasStartupSyncIssue)
             return StartupSyncMessage ?? StatusText;
@@ -2646,7 +2648,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         CancelStartupBgiCatalog();
         _saveDebounce.Stop();
         await TaskCenter.AbandonRemoteAsync();
-        try { await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail); }
+        try { await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail, _quickStartSave); }
         catch { /* 已授权放弃草稿，未知在飞结果由随后执行端快照确认。 */ }
         StopRemoteRefresh();
     }

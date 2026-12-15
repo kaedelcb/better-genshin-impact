@@ -90,6 +90,7 @@ public sealed partial class MistletoeViewModel
     private async Task RefreshRemoteStartupSettingsAsync()
     {
         if (_startupSettingsReloading) return;
+        var quickStart = _remoteQuickStart;
         var configRevision = _remoteRevision;
         var schemesRevision = _remoteSchemesRevision;
         var autoLaunchRevision = _remoteAutoLaunchRevision;
@@ -107,6 +108,8 @@ public sealed partial class MistletoeViewModel
                 if (_remoteAbandoned || _remoteRefreshPaused || _startupSettingsReloading) return;
                 _startupReadNotice = null;
                 UpdateStartupBgiLaunchModeSupport(snapshot);
+                if (quickStart == _remoteQuickStart && _quickStartSave.IsCompleted)
+                    ApplyRemoteQuickStart(snapshot.QuickStart, snapshot.HasPendingQuickStart);
                 // 在途保存完成后可能已推进修订，丢弃读请求发出时的旧快照。
                 if (configRevision == _remoteRevision && snapshot.Revision != _remoteRevision && _remoteSaveTail.IsCompleted)
                 {
@@ -174,7 +177,7 @@ public sealed partial class MistletoeViewModel
         var editState = StartupEditState();
         try
         {
-            await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail);
+            await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail, _quickStartSave);
             var reply = await _mainVm.RequestRemoteCenterAsync(_remoteTarget, "startup.get");
             if (_remoteAbandoned || _remoteRefreshPaused) return;
             if (reply.Status != "ok" || string.IsNullOrWhiteSpace(reply.PayloadJson))
@@ -185,6 +188,7 @@ public sealed partial class MistletoeViewModel
             if (editState != StartupEditState())
             { MarkStartupSyncIssue("启动流程", "读取期间又出现了新的编辑，草稿已保留"); return; }
             UpdateStartupBgiLaunchModeSupport(snapshot);
+            ApplyRemoteQuickStart(snapshot.QuickStart, snapshot.HasPendingQuickStart);
             ApplySyncedStartupConfig(snapshot.Config);
             ApplyRemoteNodeRunStates(snapshot.NodeStates);
             ReplaceSchemes(snapshot.Schemes);

@@ -16,22 +16,25 @@ public partial class QuickStartControl : UserControl
         Plans.SelectionChanged += (_, _) => Error.Visibility = Visibility.Collapsed;
     }
 
-    private void SwitchClick(object sender, RoutedEventArgs e)
+    private QuickStartSettings? _openedSettings;
+
+    private async void SwitchClick(object sender, RoutedEventArgs e)
     {
         // 首次开启需先确认计划，取消浮层不会留下半套设置。
         Switch.GetBindingExpression(CheckBox.IsCheckedProperty)?.UpdateTarget();
         if (DataContext is not MistletoeViewModel vm) return;
         if (!vm.QuickStart.Enabled) { ConfigureClick(sender, e); return; }
         Editor.IsOpen = false;
-        if (!vm.SaveQuickStart(vm.QuickStart with { Enabled = false }))
-            vm.TaskCenter.ShowInlineActionFeedback("快速启动关闭失败，请稍后重试。", true);
+        var settings = vm.QuickStart;
+        if (await vm.SaveQuickStartAsync(settings, settings with { Enabled = false }) is { } error)
+            vm.QuickStartFeedback(error, true);
         else vm.QuickStartFeedback("已关闭快速启动，已运行的任务不受影响。点击设置计划表和执行时间。");
     }
 
     private void ConfigureClick(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not MistletoeViewModel { IsRemoteMode: false, CanShowTaskCenter: true } vm) return;
-        var settings = vm.QuickStart;
+        if (DataContext is not MistletoeViewModel { CanEditQuickStart: true, CanShowTaskCenter: true } vm) return;
+        var settings = _openedSettings = vm.QuickStart;
         var choices = vm.TaskCenter.BasicFlows.Where(item => item.CanStart).ToList();
         Plans.ItemsSource = choices;
         Plans.SelectedValue = string.IsNullOrEmpty(settings.WorkflowId) ? vm.TaskCenter.SelectedWorkflowId : settings.WorkflowId;
@@ -69,9 +72,9 @@ public partial class QuickStartControl : UserControl
                 + "仅在时段内打开助手才立即执行，时段外不执行、不等待。";
     }
 
-    private void SaveClick(object sender, RoutedEventArgs e)
+    private async void SaveClick(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not MistletoeViewModel vm) return;
+        if (!Editor.IsOpen || _openedSettings is not { } expected || DataContext is not MistletoeViewModel vm) return;
         var settings = new QuickStartSettings
         {
             Enabled = true, WorkflowId = Plans.SelectedValue as string ?? "",
@@ -79,11 +82,17 @@ public partial class QuickStartControl : UserControl
             LimitWindow = Limited.IsChecked == true, Start = FromTime.Value, End = UntilTime.Value
         };
         if (settings.Validate() is { } error) { ShowError(error); return; }
-        if (!vm.TaskCenter.BasicFlows.Any(item => item.CanStart && item.WorkflowId == settings.WorkflowId))
-        { ShowError("计划表已不可用，请重新打开快速启动选择。"); return; }
-        if (!vm.SaveQuickStart(settings)) { ShowError("快速启动保存失败，请稍后重试。"); return; }
-        Editor.IsOpen = false;
-        vm.QuickStartFeedback($"已保存「{Plans.Text}」· {vm.QuickStartSummary}，下次启动助手时生效。");
+        var plan = vm.TaskCenter.BasicFlows.FirstOrDefault(item => item.CanStart && item.WorkflowId == settings.WorkflowId);
+        if (plan == null) { ShowError("计划表已不可用，请重新打开快速启动选择。"); return; }
+        var failure = await vm.SaveQuickStartAsync(expected, settings);
+        if (failure != null)
+        {
+            if (DataContext == vm && Editor.IsOpen) ShowError(failure);
+            else vm.QuickStartFeedback(failure, true);
+            return;
+        }
+        if (DataContext == vm) Editor.IsOpen = false;
+        vm.QuickStartFeedback($"已保存「{plan.ChoiceLabel}」· {vm.QuickStartSummary}，下次启动助手时生效。");
     }
 
     private void ShowError(string message)

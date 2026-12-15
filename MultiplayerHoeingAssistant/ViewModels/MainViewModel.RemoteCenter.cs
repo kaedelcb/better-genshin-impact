@@ -138,7 +138,8 @@ public partial class MainViewModel
         string? ResourceKind = null, string? ResourceConfig = null, string? ResourceTaskId = null);
 
     private static bool UsesImmediateCenterReceipt(string operation) => operation is
-        "startup.save" or "startup.schemes.save" or "startup.autoLaunch.save" or "registers.configure" or "registers.reset" or "registers.set"
+        "startup.save" or "startup.schemes.save" or "startup.autoLaunch.save" or "startup.quickStart.save"
+        or "registers.configure" or "registers.reset" or "registers.set"
         or "task.resource.layout.save" or "task.resource.editor.open" or "task.bgiPath.save"
         or "task.flow.save" or "task.flow.delete" or "task.flow.restore" or "room.orchestration.save"
         or "room.profiles.save" or "room.profiles.create" or "room.profiles.remove";
@@ -231,6 +232,7 @@ public partial class MainViewModel
                     autoLaunchOnBoot = mistletoe.AutoLaunchOnBoot,
                     autoLaunchOnBootModeIndex = mistletoe.AutoLaunchOnBootModeIndex,
                     autoLaunchRevision = AutoLaunchRevision(mistletoe),
+                    quickStart = IsExecutorMode ? QuickStart : null, mistletoe.HasPendingQuickStart,
                     timers = mistletoe.ArmedTimers.Select(t => t.StatusLine).ToArray(),
                     watchdogs = mistletoe.ArmedWatchdogs.Select(w => w.StatusLine).ToArray(),
                     logTriggers = mistletoe.ArmedLogTriggers.Select(l => l.StatusLine).ToArray(),
@@ -306,6 +308,25 @@ public partial class MainViewModel
                 catch (InvalidOperationException ex) when (ex is StartupRevisionConflictException or StartupEditBusyException)
                 { return RemoteCenterReply.Rejected(ex.Message); }
                 return RemoteCenterReply.Ok(revision: revision, message: "执行端方案库已保存");
+            }
+            case "startup.quickStart.save":
+            {
+                if (!CanQuickStart)
+                    return RemoteCenterReply.Rejected("执行端当前无法修改快速启动，请稍后重试。");
+                if (request.ExpectedRevision != RemoteCenterProtocol.QuickStartRevision(QuickStart))
+                    return RemoteCenterReply.Rejected("执行端快速启动设置已变化，请重新读取后再修改。");
+                var settings = Decode<QuickStartSettings>(request.PayloadJson);
+                if (settings.Enabled)
+                {
+                    if (settings.Validate() is { } error) return RemoteCenterReply.Rejected(error);
+                    if (!host.ListFlows().Any(flow => flow.WorkflowId == settings.WorkflowId && new WorkflowListItemVm(flow).CanStart))
+                        return RemoteCenterReply.Rejected("执行端计划表已不可用，请重新选择。");
+                }
+                else settings = QuickStart with { Enabled = false };
+                if (!SaveStartupPreferences(FirstPage, settings))
+                    return RemoteCenterReply.Rejected("执行端保存快速启动失败，请稍后重试。");
+                mistletoe.QuickStartFeedback(settings.Enabled ? "监控端已保存快速启动，下次启动助手时生效。" : "监控端已关闭快速启动。");
+                return RemoteCenterReply.Ok(revision: RemoteCenterProtocol.QuickStartRevision(QuickStart));
             }
             case "startup.autoLaunch.save":
             {

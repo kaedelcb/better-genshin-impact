@@ -108,6 +108,8 @@ public sealed class QuickStartTests
                 var plans = Control<ComboBox>("Plans");
                 plans.SelectedValue = Quick.WorkflowId;
                 Assert.NotNull(plans.SelectedItem);
+                plans.UpdateLayout();
+                Assert.Equal("隔离测试计划", Find<TextBlock>(plans)?.Text);
                 Assert.False(Control<TimeOfDayPicker>("AtTime").ShowSeconds);
                 var limit = Control<CheckBox>("Limited");
                 limit.IsChecked = true;
@@ -156,6 +158,7 @@ public sealed class QuickStartTests
                 Assert.False(manager.Load().QuickStart.Enabled);
                 shell.OnAppInitialized();
                 Assert.False(shell.HasPendingQuickStart);
+                VerifyRemoteQuickStart(window, config, manager);
                 VerifyTaskCenterLaunch(Quick with { LimitWindow = true }, Opened, false);
                 VerifyTaskCenterLaunch(Quick with { LimitWindow = true }, Opened.AddHours(1), true);
                 VerifyTaskCenterLaunch(Quick, Opened, false, explicitPlan: true);
@@ -170,6 +173,100 @@ public sealed class QuickStartTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await done.Task.WaitAsync(TimeSpan.FromSeconds(35));
+    }
+
+    private static void VerifyRemoteQuickStart(MainWindow executor, AssistConfig config, AssistConfigManager manager)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        config.PlayerUid = "quick-test";
+        config.ClientInstanceId = "quick-executor";
+        config.ControlRoomPassword = Guid.NewGuid().ToString("N");
+        executor.ViewModel.RoomCode = "quick-room";
+        var local = new AssistConfig { ObserverMode = true, StandaloneMode = true, PlayerUid = config.PlayerUid,
+            ControlRoomPassword = config.ControlRoomPassword, QuickStart = Quick with { WorkflowId = "monitor-only" } };
+        var monitor = new MainViewModel { RoomCode = executor.ViewModel.RoomCode, CurrentPage = AppPage.Mistletoe };
+        typeof(MainViewModel).GetField("_config", flags)!.SetValue(monitor, local);
+        var target = new RemoteCenterTarget { PlayerUid = config.PlayerUid, ClientInstanceId = config.ClientInstanceId,
+            PlayerName = "隔离执行端", ForceLocal = true, Online = true };
+        monitor.RemoteCenterTargets.Add(target);
+        // 同一测试进程内只替代端点发现，连接、读写和回执都走正式中心通道。
+        typeof(MainViewModel).GetMethod("StartLocalCenterChannel", flags)!.Invoke(executor.ViewModel, null);
+        using var channel = Assert.IsType<LocalConfigEditChannel>(typeof(MainViewModel).GetField("_localCenterChannel", flags)!.GetValue(executor.ViewModel));
+        var endpoints = (System.Collections.Concurrent.ConcurrentDictionary<string, LocalConfigEditChannel.Endpoint>)
+            typeof(MainViewModel).GetField("_localCenterEndpoints", flags)!.GetValue(monitor)!;
+        endpoints[monitor.GetRemoteCenterScopeKey(target)] = channel.Address with { ServerUrl = config.ServerUrl };
+        var window = new MainWindow(monitor) { Width = 1360, Height = 780, ShowActivated = false, ShowInTaskbar = false, Left = -16000, Top = -16000 };
+        void PumpUntil(Func<bool> ready)
+        {
+            var limit = DateTime.UtcNow.AddSeconds(5);
+            while (!ready() && DateTime.UtcNow < limit)
+            {
+                var frame = new DispatcherFrame();
+                window.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
+                Dispatcher.PushFrame(frame);
+                Thread.Sleep(10);
+            }
+            window.UpdateLayout();
+            Assert.True(ready(), window.ActiveMistletoe.QuickStartHint);
+        }
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var page = Find<MistletoePage>(window)!;
+            var entry = Find<QuickStartControl>(page)!;
+            Assert.False(entry.IsVisible);
+            var connect = window.ShowRemoteMistletoeAsync(target);
+            PumpUntil(() => connect.IsCompleted);
+            Assert.Null(connect.GetAwaiter().GetResult());
+            var remote = window.ActiveMistletoe;
+            remote.SelectedTabIndex = 1;
+            PumpUntil(() => entry.IsVisible && remote.TaskCenter.BasicFlows.Any(f => f.WorkflowId == Quick.WorkflowId));
+            Assert.Equal(config.QuickStart, remote.QuickStart);
+            var toggle = (CheckBox)entry.FindName("Switch");
+            Assert.False(toggle.IsChecked);
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var popup = (Popup)entry.FindName("Editor");
+            var plans = (ComboBox)entry.FindName("Plans");
+            Assert.True(popup.IsOpen);
+            plans.UpdateLayout();
+            Assert.Equal("隔离测试计划", Find<TextBlock>(plans)?.Text);
+            ((RadioButton)entry.FindName("Immediate")).IsChecked = true;
+            ((CheckBox)entry.FindName("Limited")).IsChecked = false;
+            ((Button)entry.FindName("Save")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(() => !popup.IsOpen && toggle.IsChecked == true);
+            Assert.Equal(Quick.WorkflowId, manager.Load().QuickStart.WorkflowId);
+            Assert.True(manager.Load().QuickStart.Enabled);
+            Assert.False(manager.Load().QuickStart.Scheduled);
+            Assert.Equal("monitor-only", monitor.QuickStart.WorkflowId);
+            var saved = config.QuickStart;
+            var stale = monitor.RequestRemoteCenterAsync(target, "startup.quickStart.save", saved with { Enabled = false }, "outdated");
+            PumpUntil(() => stale.IsCompleted);
+            Assert.Equal("rejected", stale.GetAwaiter().GetResult().Status);
+            var missing = remote.SaveQuickStartAsync(saved, saved with { WorkflowId = "missing" });
+            PumpUntil(() => missing.IsCompleted);
+            Assert.Contains("不可用", missing.GetAwaiter().GetResult());
+            Assert.Equal(saved, manager.Load().QuickStart);
+            var reload = window.ReloadRemoteMistletoeAsync();
+            PumpUntil(() => reload.IsCompleted);
+            Assert.Null(reload.GetAwaiter().GetResult());
+            window.ActiveMistletoe.SelectedTabIndex = 1;
+            PumpUntil(() => entry.IsVisible && toggle.IsChecked == true);
+            Assert.Equal(config.QuickStart, window.ActiveMistletoe.QuickStart);
+            toggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            PumpUntil(() => toggle.IsChecked == false);
+            Assert.False(manager.Load().QuickStart.Enabled);
+            Assert.True(monitor.QuickStart.Enabled);
+            Assert.True(executor.ViewModel.SaveStartupPreferences(config.FirstPage, saved));
+            PumpUntil(() => toggle.IsChecked == true);
+            Assert.Equal(saved, window.ActiveMistletoe.QuickStart);
+            Assert.True(executor.ViewModel.SaveStartupPreferences(config.FirstPage, saved with { Enabled = false }));
+            var disconnect = window.ShowLocalMistletoeAsync();
+            PumpUntil(() => disconnect.IsCompleted);
+            Assert.Null(disconnect.GetAwaiter().GetResult());
+            Assert.False(entry.IsVisible);
+        }
+        finally { window.ActiveMistletoe.PrepareForApplicationExit(); window.Mistletoe.PrepareForApplicationExit(); window.Close(); }
     }
 
     // 只替换 BGI 边界。助手的初始化、目标选择、受理、实际节点提交都走正式入口。

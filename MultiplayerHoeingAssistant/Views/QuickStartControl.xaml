@@ -34,7 +34,7 @@
     </UserControl.Resources>
     <Grid>
         <Border x:Name="Entry" Height="28" CornerRadius="7" BorderThickness="1" BorderBrush="{DynamicResource GoldLine}"
-                ToolTip="{Binding QuickStartHint}">
+                ToolTip="{Binding QuickStartHint}" ToolTipService.ShowOnDisabled="True" IsEnabled="{Binding CanEditQuickStart}">
             <StackPanel Orientation="Horizontal">
                 <Button x:Name="Configure" Click="ConfigureClick" Style="{DynamicResource BtnGhost}" Padding="7,2"
                         Background="Transparent" BorderBrush="Transparent" AutomationProperties.Name="设置快速启动">
@@ -67,14 +67,20 @@
         <Popup x:Name="Editor" PlacementTarget="{Binding ElementName=Entry}" Placement="Bottom" VerticalOffset="5"
                StaysOpen="False" AllowsTransparency="True" PreviewKeyDown="EditorKeyDown">
             <Border Width="376" Background="#26234E" BorderBrush="{DynamicResource GoldLine}" BorderThickness="1" CornerRadius="9" Padding="14,12"
-                    TextElement.Foreground="{DynamicResource White}" KeyboardNavigation.TabNavigation="Cycle">
+                    TextElement.Foreground="{DynamicResource White}" KeyboardNavigation.TabNavigation="Cycle" IsEnabled="{Binding CanEditQuickStart}">
                 <StackPanel>
                     <TextBlock Text="快速启动" Foreground="{DynamicResource GoldText}" FontSize="15" FontWeight="SemiBold"/>
                     <TextBlock Text="启动助手后直接进入任务中心，跳过启动中心的自动流程。" FontSize="12" Margin="0,3,0,10" TextWrapping="Wrap"/>
                     <DockPanel>
                         <TextBlock Text="执行计划表" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                        <ComboBox x:Name="Plans" DisplayMemberPath="ChoiceLabel" SelectedValuePath="WorkflowId" AutomationProperties.Name="执行计划表"
-                                  Style="{DynamicResource CompositionComboBox}" ItemContainerStyle="{DynamicResource CompositionComboItem}"/>
+                        <ComboBox x:Name="Plans" TextSearch.TextPath="ChoiceLabel" SelectedValuePath="WorkflowId" AutomationProperties.Name="执行计划表"
+                                  Style="{DynamicResource CompositionComboBox}" ItemContainerStyle="{DynamicResource CompositionComboItem}">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding ChoiceLabel}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ChoiceLabel}"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
                     </DockPanel>
                     <UniformGrid Columns="2" Margin="-2,10,-2,8">
                         <RadioButton x:Name="Immediate" Style="{StaticResource Mode}" Content="启动就执行" Checked="ModeChanged"/>
