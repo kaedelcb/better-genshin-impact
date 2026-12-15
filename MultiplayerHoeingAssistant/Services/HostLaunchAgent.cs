@@ -11,7 +11,7 @@ namespace MultiplayerHoeingAssistant.Services;
 
 internal sealed record LocalHostReply(HostLaunchJob Job, HostLaunchReceipt Receipt);
 internal sealed record LocalHostPair(string Server, string Name, string DeviceId, string Token, string? RoomCode = null,
-    bool Paused = false, HostLaunchReceipt? Receipt = null, IReadOnlyList<LocalHostReply>? Recent = null, bool ShareLogs = false)
+    bool Paused = false, HostLaunchReceipt? Receipt = null, IReadOnlyList<LocalHostReply>? Recent = null, bool ShareLogs = true)
 {
     public override string ToString() => $"{RoomCode ?? "待确认房间"} · {Name}";
 }

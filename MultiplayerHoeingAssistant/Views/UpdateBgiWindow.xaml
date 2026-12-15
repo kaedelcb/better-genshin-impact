@@ -20,6 +20,7 @@
     </Window.Background>
     <Window.Resources>
         <local:UpdateBgiWideLayoutConverter x:Key="WideLayout"/>
+        <BooleanToVisibilityConverter x:Key="BatchVisibility"/>
         <FontFamily x:Key="ContentControlThemeFontFamily">pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei</FontFamily>
         <SolidColorBrush x:Key="Ink" Color="#F4F2FA"/>
         <SolidColorBrush x:Key="Dim" Color="#BAB3D4"/>
@@ -184,14 +185,14 @@
                     <ControlTemplate TargetType="CheckBox">
                         <Border x:Name="FocusBorder" Background="Transparent" BorderThickness="1" BorderBrush="Transparent"
                                 CornerRadius="5" Padding="0,2">
-                            <StackPanel Orientation="Horizontal">
+                            <DockPanel>
                                 <Border x:Name="Box" Width="16" Height="16" CornerRadius="4" Background="{StaticResource InputBg}"
                                         BorderBrush="#9B8CAF" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,7,0">
                                     <Path x:Name="Tick" Data="M 0,3 L 3,6 L 8,0" Stroke="#382C13" StrokeThickness="1.4"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 </Border>
                                 <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
-                            </StackPanel>
+                            </DockPanel>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
@@ -277,11 +278,17 @@
         <ScrollViewer Style="{DynamicResource GoldScrollViewer}" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="18,17,13,16">
-                <DockPanel x:Name="TargetRow" Margin="0,0,0,10" Visibility="Collapsed">
-                    <TextBlock Text="更新目标" Style="{StaticResource Lbl}" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                    <ComboBox x:Name="TargetBox" DisplayMemberPath="Label" Height="34" FontSize="13"
-                              Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
-                              AutomationProperties.Name="更新目标" SelectionChanged="TargetBox_SelectionChanged"/>
+                <DockPanel>
+                    <CheckBox x:Name="AllowRoomUpdates" Content="允许房间成员更新本机 BGI" DockPanel.Dock="Right"
+                              Margin="12,0,0,10" VerticalAlignment="Center" Click="AllowRoomUpdates_Click"
+                              Style="{StaticResource BackupToggle}" Visibility="Collapsed"
+                              ToolTip="默认允许。取消勾选后，本助手拒绝所有房间 PC 发起的下载和安装，仍可手动更新本机。"/>
+                    <DockPanel x:Name="TargetRow" Margin="0,0,0,10" Visibility="Collapsed">
+                        <TextBlock Text="更新目标" Style="{StaticResource Lbl}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <ComboBox x:Name="TargetBox" DisplayMemberPath="Label" Height="34" FontSize="13"
+                                  Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
+                                  AutomationProperties.Name="更新目标" SelectionChanged="TargetBox_SelectionChanged"/>
+                    </DockPanel>
                 </DockPanel>
                 <Grid>
                     <Grid.RowDefinitions>
@@ -317,6 +324,8 @@
                                     <DockPanel Margin="0,14,0,4">
                                         <Button x:Name="RoomCheckButton" DockPanel.Dock="Right" Content="核对进度" Style="{StaticResource Btn}"
                                                 Height="30" Padding="10,0" Click="RoomCheckButton_Click"/>
+                                        <Button x:Name="RoomSelectionButton" DockPanel.Dock="Right" Style="{StaticResource Btn}"
+                                                Height="30" Padding="10,0" Margin="6,0,6,0" Click="RoomSelectionButton_Click"/>
                                         <TextBlock Text="执行进度" Style="{StaticResource Lbl}" VerticalAlignment="Center"/>
                                     </DockPanel>
                                 </StackPanel>
@@ -326,7 +335,21 @@
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <StackPanel Margin="0,5,6,6">
-                                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Foreground="{StaticResource GoldText}"/>
+                                                    <CheckBox Style="{StaticResource BackupToggle}" IsChecked="{Binding Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                              IsEnabled="{Binding CanSelect}" Click="MemberSelection_Click" Cursor="Hand"
+                                                              AutomationProperties.Name="{Binding Label}"
+                                                              Visibility="{Binding Batch, Converter={StaticResource BatchVisibility}}">
+                                                        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Foreground="{StaticResource GoldText}"/>
+                                                    </CheckBox>
+                                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Foreground="{StaticResource GoldText}">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding Batch}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
                                                     <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Style="{StaticResource Hint}"/>
                                                 </StackPanel>
                                             </DataTemplate>

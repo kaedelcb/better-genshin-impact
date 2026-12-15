@@ -18,6 +18,9 @@ public class LocalDesktopControlTests
         using var relay = new DodocoWebRelayService(f.Settings, watch, new DailyReportService(() => f.Root), () => null, () => f.Root);
         using var local = new DodocoLocalService(tail, relay, f.Screenshots, f.Settings, () => f.Root, _ => new { },
             desktopControl: f.Control);
+        var initial = Json((await local.ExecuteAsync(Request("screenshot.capture"), default)).Data);
+        Assert.True(initial["controlAllowed"]!.GetValue<bool>());
+        f.Settings.Update(s => s.AllowDesktopControl = false);
         var first = Json((await local.ExecuteAsync(Request("screenshot.capture"), default)).Data);
         Assert.False(first["controlAllowed"]!.GetValue<bool>());
         f.Allow();

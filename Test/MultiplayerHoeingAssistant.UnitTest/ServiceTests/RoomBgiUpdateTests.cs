@@ -125,6 +125,15 @@ public class RoomBgiUpdateTests
         var ticket = catalog["data"]!["ticket"]!.GetValue<string>();
         var id = Guid.NewGuid().ToString("N");
         var args = new { ticket, id, install = false, url = "file:///ignored", downloadRoot = "ignored" };
+        Assert.True(config.AllowRoomBgiUpdates);
+        config.AllowRoomBgiUpdates = false;
+        Assert.Equal("denied", (await Call("catalog", new { sourceId = "coordinator" }))["status"]!.GetValue<string>());
+        Assert.Equal("denied", (await Call("start", args))["status"]!.GetValue<string>());
+        Assert.Equal("denied", (await Call("start", new { ticket, id, install = true }))["status"]!.GetValue<string>());
+        Assert.Equal("unknown", (await Call("status", new { id }))["status"]!.GetValue<string>());
+        Assert.Equal("ok", (await Call("catalog", new { sourceId = "local" }, "local"))["status"]!.GetValue<string>());
+        Assert.False(Directory.Exists(root));
+        config.AllowRoomBgiUpdates = true;
         Assert.Equal("rejected", (await Call("start", args, "pc:other"))["status"]!.GetValue<string>());
         Assert.Equal("ok", (await Call("start", args))["status"]!.GetValue<string>());
         Assert.Equal("ok", (await Call("start", args))["status"]!.GetValue<string>());

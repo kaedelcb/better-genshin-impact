@@ -25,12 +25,16 @@ public sealed class HostLaunchEndpointTests
             using (var agent = new HostLaunchAgent(settingsPath, transport, null))
             {
                 await agent.PairAsync(server, new string('A', 32), "测试设备", default);
-                Assert.Equal(server, Assert.Single(agent.Settings.Pairings).Server);
+                var added = Assert.Single(agent.Settings.Pairings);
+                Assert.Equal(server, added.Server);
+                Assert.True(added.ShareLogs);
+                agent.SetLogSharing(added.DeviceId, false);
             }
 
             transport = new PairingTransport(server);
             using var reopened = new HostLaunchAgent(settingsPath, transport, null);
             var pairing = Assert.Single(reopened.Settings.Pairings);
+            Assert.False(pairing.ShareLogs);
             await reopened.PollAsync(pairing, default);
             await reopened.UnpairAsync(pairing.DeviceId, default);
             Assert.Equal(new[] { "device/poll", "device/unpair" }, transport.Operations);
@@ -66,6 +70,14 @@ public sealed class HostLaunchEndpointTests
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public void OldPairWithoutLogFieldUsesTheNewDefault()
+    {
+        var pair = System.Text.Json.JsonSerializer.Deserialize<LocalHostPair>(
+            """{"Server":"https://example.invalid","DeviceId":"fixture","Name":"desk","Token":"test"}""");
+        Assert.True(pair!.ShareLogs);
     }
 
     private sealed class PairingTransport(string server) : HttpMessageHandler

@@ -177,6 +177,88 @@ public sealed class UpdateBgiManualBackupUiTests
         finally { window.Close(); }
     });
 
+    [Fact]
+    public Task RoomSelection_PersistsByUidAndRoom_AndLocalOptOutWins() => OnSta(async () =>
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var manager = new AssistConfigManager();
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var path = Path.Combine(AssistantDataDirectory.Root, "room-choice-" + Guid.NewGuid().ToString("N") + ".json");
+        typeof(AssistConfigManager).GetField("_configPath", flags)!.SetValue(manager, path);
+        File.WriteAllText(path, """{"playerUid":"10001","clientInstanceId":"this","serverUrl":"http://127.0.0.1:1","bgiUpdateSourceId":"coordinator"}""");
+        Assert.True(manager.Load().AllowRoomBgiUpdates);
+        var self = new MemberViewModel { PlayerName = "开发机", PlayerUid = "10001", IsSelf = true,
+            ClientInstanceId = "this", MachineId = HostMachineIdentity.Current, Online = true };
+        var other = new MemberViewModel { PlayerName = "成员", PlayerUid = "10002", ClientInstanceId = "second", MachineId = "b", Online = true };
+        async Task<UpdateBgiWindow> Open(string room, bool reverse = false)
+        {
+            var vm = new MainViewModel { RoomCode = room };
+            typeof(MainViewModel).GetField("_config", flags)!.SetValue(vm, manager.Load());
+            typeof(MainViewModel).GetField("_configManager", flags)!.SetValue(vm, manager);
+            vm.Members.Add(reverse ? other : self);
+            vm.Members.Add(reverse ? self : other);
+            var window = new UpdateBgiWindow(vm, other) { ShowActivated = false, ShowInTaskbar = false };
+            window.Show();
+            var box = (ComboBox)window.FindName("TargetBox");
+            box.SelectedIndex = box.Items.Count - 1;
+            await Layout(window);
+            return window;
+        }
+        void Click(CheckBox box) => typeof(CheckBox).GetMethod("OnClick", flags)!.Invoke(box, null);
+        static CheckBox CheckAt(UpdateBgiWindow window, int index)
+        {
+            var items = (ItemsControl)window.FindName("RoomResults");
+            var row = (ContentPresenter)items.ItemContainerGenerator.ContainerFromIndex(index);
+            return (CheckBox)VisualTreeHelper.GetChild(VisualTreeHelper.GetChild(row, 0), 0);
+        }
+        var current = await Open("AAAAAA");
+        try
+        {
+            Assert.Equal(2, current.SelectedTargets().Length);
+            Assert.True(CheckAt(current, 0).IsChecked);
+            Click(CheckAt(current, 0));
+            Assert.Equal("10002", Assert.Single(current.SelectedTargets()).Uid);
+            Assert.Equal("更新所选", ((Button)current.FindName("UpdateButton")).Content);
+            Assert.Single(manager.Load().BgiUpdateUncheckedMembers);
+        }
+        finally { current.Close(); }
+        self.PlayerName = "已改名";
+        current = await Open("AAAAAA", reverse: true);
+        try
+        {
+            Assert.False(CheckAt(current, 1).IsChecked);
+            Assert.Equal("10002", Assert.Single(current.SelectedTargets()).Uid);
+            Click(CheckAt(current, 0));
+            Assert.Empty(current.SelectedTargets());
+            Assert.False(((Button)current.FindName("RoomCheckButton")).IsEnabled);
+        }
+        finally { current.Close(); }
+        current = await Open("BBBBBB");
+        try
+        {
+            Assert.Equal(2, current.SelectedTargets().Length);
+            var permission = (CheckBox)current.FindName("AllowRoomUpdates");
+            Assert.True(permission.IsChecked);
+            Click(permission);
+            await Layout(current);
+            Assert.False(manager.Load().AllowRoomBgiUpdates);
+            Assert.False(CheckAt(current, 0).IsEnabled);
+            var toggle = (Button)current.FindName("RoomSelectionButton");
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Empty(current.SelectedTargets());
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal("10002", Assert.Single(current.SelectedTargets()).Uid);
+        }
+        finally { current.Close(); }
+        current = await Open("AAAAAA");
+        try
+        {
+            Assert.False(((CheckBox)current.FindName("AllowRoomUpdates")).IsChecked);
+            Assert.Empty(current.SelectedTargets());
+        }
+        finally { current.Close(); }
+    });
+
     private static async Task Layout(Window window)
     {
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);

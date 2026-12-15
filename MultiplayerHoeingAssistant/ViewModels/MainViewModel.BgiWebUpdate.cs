@@ -7,6 +7,9 @@ namespace MultiplayerHoeingAssistant.ViewModels;
 
 public partial class MainViewModel
 {
+    internal bool SaveRoomBgiPreferences(AssistConfig config) => ReferenceEquals(_config, config)
+        && CanEditConfiguration && _configManager?.TrySave(config) == true;
+
     internal RoomBgiUpdate CreateRoomBgiUpdate(Action<RoomBgiTarget, string> report)
     {
         var room = RoomCode;
@@ -94,6 +97,9 @@ public partial class MainViewModel
         var instance = config.ClientInstanceId;
         var pc = owner.StartsWith("pc:", StringComparison.Ordinal);
         if (!stillAuthorized()) return WebReply("denied", "更新授权或执行端已变化。", instanceId: instance);
+        // 禁止新请求时仍允许查询和取消此前的下载。单人、全员和旧票据均在执行端核对。
+        if (pc && !config.AllowRoomBgiUpdates && operation is "bgi.update.catalog" or "bgi.update.start")
+            return WebReply("denied", "该成员已关闭房间更新权限。", instanceId: instance);
         var now = DateTimeOffset.UtcNow;
         foreach (var key in _webBgiTickets.Where(p => p.Value.Expires <= now).Select(p => p.Key).ToArray())
             _webBgiTickets.Remove(key);
@@ -132,7 +138,8 @@ public partial class MainViewModel
                         p.SizeBytes ?? 0, p.UpdatedAt ?? DateTime.MinValue, p.NameInfo, BgiPackageSource.Network, p, source)).ToList();
                     message = remote.Message;
                 }
-                if (!stillAuthorized()) return Reply("denied", "执行端或更新授权已经变化，请重新选择。");
+                if (!stillAuthorized() || (pc && !config.AllowRoomBgiUpdates))
+                    return Reply("denied", "执行端或更新授权已经变化，请重新选择。");
                 if (pc)
                 {
                     var packageKey = WebString(payload?["packageKey"]);
@@ -228,7 +235,8 @@ public partial class MainViewModel
                 _webBgiJobs.Add(id, job);
                 string[] backupDirs = install && config.BgiUpdateBackupBeforeUpdate
                     ? (config.BgiUpdateBackupDirs ?? AssistConfig.DefaultBgiUpdateBackupDirs()).ToArray() : [];
-                _ = RunWebBgiUpdateAsync(job, ticket, backupDirs, stillAuthorized, packageLease, configLease);
+                _ = RunWebBgiUpdateAsync(job, ticket, backupDirs, stillAuthorized, packageLease, configLease,
+                    () => !pc || config.AllowRoomBgiUpdates);
                 return Reply("ok", "", JobView(job));
             }
             default:
@@ -237,7 +245,7 @@ public partial class MainViewModel
     }
 
     private async Task RunWebBgiUpdateAsync(WebBgiUpdateJob job, WebBgiPackageTicket ticket, string[] backupDirs,
-        Func<bool> stillAuthorized, IDisposable packageLease, IDisposable? configLease)
+        Func<bool> stillAuthorized, IDisposable packageLease, IDisposable? configLease, Func<bool> updatesAllowed)
     {
         using (packageLease)
         using (configLease)
@@ -247,7 +255,7 @@ public partial class MainViewModel
             // 发起请求的网关只等待受理，不阻塞到几百 MB 的下载或解压结束。
             await Task.Yield();
             var cancel = job.Cancel.Token;
-            if (!stillAuthorized()) throw new UnauthorizedAccessException("更新授权或执行端已变化，未更新。");
+            if (!stillAuthorized() || !updatesAllowed()) throw new UnauthorizedAccessException("更新授权或执行端已变化，未更新。");
             var origin = job.Owner.StartsWith("pc:", StringComparison.Ordinal) ? "房间PC" : "网页端";
             var package = ticket.Package;
             var path = package.FullPath;
@@ -265,7 +273,7 @@ public partial class MainViewModel
                     throw new IOException("本地安装包已变化，请刷新并重新选择。");
             }
             cancel.ThrowIfCancellationRequested();
-            if (!stillAuthorized()) throw new UnauthorizedAccessException("更新授权或执行端已变化，未更新。");
+            if (!stillAuthorized() || !updatesAllowed()) throw new UnauthorizedAccessException("更新授权或执行端已变化，未更新。");
             job.SavedPath = path;
             if (package.Remote != null && _config is { } current)
             {
@@ -291,7 +299,11 @@ public partial class MainViewModel
                     job.Message = "正在更新 BGI…";
                     var result = await BgiPackageUpdateService.ApplyAsync(path, target, ticket.Excludes, backupDirs,
                         new Progress<string>(message => { if (job.State == "installing") job.Message = message; }),
-                        beforeOverwrite: coordination.BeginInstallation);
+                        beforeOverwrite: () =>
+                        {
+                            if (!updatesAllowed()) throw new UnauthorizedAccessException("本机已关闭房间更新权限，未覆盖文件。");
+                            coordination.BeginInstallation();
+                        });
                     NotifyRemoteUpdateStateChanged();
                     AddLog($"[更新BGI][{origin}] 覆盖结果：成功={result.Success}，覆盖={result.ExtractedFiles}，改名腾位={result.RenamedAside}，跳过={result.SkippedFiles.Count}");
                     if (!result.Success || result.SkippedFiles.Count > 0)

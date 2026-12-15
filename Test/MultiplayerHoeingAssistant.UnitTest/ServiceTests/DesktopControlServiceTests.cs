@@ -59,9 +59,29 @@ public class DesktopControlServiceTests
     }
 
     [Fact]
-    public async Task PermissionDefaultsOffAndSnapshotCannotEnableIt()
+    public void MissingSharingFieldsDefaultOnAndExplicitChoicesSurviveReload()
     {
         using var f = new DesktopControlFixture();
+        File.WriteAllText(Path.Combine(f.Root, "dodoco_settings.json"), "{}");
+        var settings = new DodocoSettingsService(f.Root);
+        Assert.True(settings.Current.ShareRealtimeLog);
+        Assert.True(settings.Current.ShareLogFiles);
+        Assert.True(settings.Current.AllowDesktopControl);
+        Assert.False(settings.Current.ShareDodocoWeb);
+        Assert.True(settings.TryUpdate(s => s.ShareRealtimeLog = s.ShareLogFiles = s.AllowDesktopControl = false));
+        var saved = new DodocoSettingsService(f.Root).Current;
+        Assert.False(saved.ShareRealtimeLog);
+        Assert.False(saved.ShareLogFiles);
+        Assert.False(saved.AllowDesktopControl);
+    }
+
+    [Fact]
+    public async Task PermissionDefaultsOnAndSnapshotCannotOverrideExplicitRevocation()
+    {
+        using var f = new DesktopControlFixture();
+        Assert.True(f.Settings.Current.AllowDesktopControl);
+        f.Settings.Update(x => x.AllowDesktopControl = false);
+        Assert.False(new DodocoSettingsService(f.Root).Current.AllowDesktopControl);
         var copy = f.Settings.Current;
         copy.AllowDesktopControl = true;
         Assert.False(f.Settings.Current.AllowDesktopControl);

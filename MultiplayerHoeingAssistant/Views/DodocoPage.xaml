@@ -1429,7 +1429,7 @@
                                       IsChecked="{Binding Monitor.AllowDesktopControl, Mode=TwoWay}"
                                       Visibility="{Binding IsExecutorMode, Converter={StaticResource BoolToVis}}"
                                       Style="{DynamicResource GuildCheckBox}" VerticalAlignment="Center" Margin="12,0,0,0"
-                                      ToolTip="独立接收授权，默认关闭；开启后允许低频操作本机当前主屏，不会自动暂停或恢复 BGI"/>
+                                      ToolTip="默认允许低频操作本机主屏。取消勾选可拒绝远控，不会自动暂停或恢复 BGI。"/>
                         </WrapPanel>
                         <TextBlock Grid.Column="1" Text="{Binding Monitor.PrivacySummary}" FontSize="10" Foreground="{DynamicResource Dim}"
                                    VerticalAlignment="Center" Margin="12,0,0,0" MaxWidth="180"

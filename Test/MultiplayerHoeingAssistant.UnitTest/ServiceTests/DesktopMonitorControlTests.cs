@@ -56,7 +56,7 @@ public sealed class DesktopMonitorControlTests
     {
         using var h = new Harness();
         Assert.False(h.Monitor.IsControlMode);
-        Assert.False(h.Monitor.AllowDesktopControl);
+        Assert.True(h.Monitor.AllowDesktopControl);
         Assert.Contains("Win+D", h.Monitor.ControlKeys);
         Assert.False(h.Monitor.CanEnableControl);
         h.Deliver(allowed: false);
@@ -143,6 +143,7 @@ public sealed class DesktopMonitorControlTests
     public Task ObserverLocalSource_UsesExecutorUid_AndNeverLocalInput() => RunSta(async () =>
     {
         using var h = new Harness();
+        h.Monitor.AllowDesktopControl = false;
         h.Monitor.SelectedMonitor = h.Monitor.MonitorOptions.Single(option => option.Key == ScreenshotViewModel.LocalKey);
         h.Deliver(uid: "owner");
         h.Monitor.IsControlMode = true;
