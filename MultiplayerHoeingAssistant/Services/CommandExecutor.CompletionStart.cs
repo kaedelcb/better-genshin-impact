@@ -53,7 +53,8 @@ public partial class CommandExecutor
     }
 
     private async Task<CompletionStart> DescribeCompletionStartAsync(TaskConflictPolicySettings policy,
-        BgiExternalClient ext, BgiEpoch epoch, CancellationToken ct, bool resolveSavedHoeingBeginning = false)
+        BgiExternalClient ext, BgiEpoch epoch, CancellationToken ct, bool resolveSavedHoeingBeginning = false,
+        bool purchaseAction = false)
     {
         if (policy.SpecifiedTaskType is not ("group" or "onedragon"))
             throw new CompletionStartException("invalid_request", "此入口只接受配置组或一条龙");
@@ -70,8 +71,17 @@ public partial class CommandExecutor
             // Only this exact missing-file response proves rejection before submission.
             var missing = described.ErrorCode is "configuration_not_found" or "file_not_found"
                 || described is { ErrorCode: "configuration_failed", ErrorMessage: "configuration_not_found" };
-            throw new CompletionStartException(missing ? "specified_task_missing" : "state_unavailable",
-                missing ? $"指定配置不存在：{policy.SpecifiedTaskName}" : described.ErrorMessage ?? "完成动作配置暂不可读");
+            if (missing) throw new CompletionStartException("specified_task_missing", $"指定配置不存在：{policy.SpecifiedTaskName}");
+            if (!purchaseAction) throw new CompletionStartException("state_unavailable", described.ErrorMessage ?? "完成动作配置暂不可读");
+            var code = described.ErrorCode switch
+            {
+                "task_not_found" or "task_disabled_or_missing" => "specified_task_missing",
+                "configuration_changed" => "configuration_revision_mismatch",
+                "invalid_request" or "invalid_task_layout" => "invalid_request",
+                _ => "state_unavailable"
+            };
+            throw new CompletionStartException(code,
+                $"配置「{policy.SpecifiedTaskName}」读取失败（{described.ErrorCode ?? "无错误码"}）{described.ErrorMessage}");
         }
         if (!TryParseEpoch(described.Data, out var pid, out var ticks) || pid != epoch.ProcessId || ticks != epoch.StartTicksUtc)
             throw new CompletionStartException("stale_epoch", "配置目录不属于本批原 BGI");

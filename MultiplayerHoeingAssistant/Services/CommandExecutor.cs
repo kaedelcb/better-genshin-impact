@@ -3806,7 +3806,7 @@ public partial class CommandExecutor
     internal Task<CommandResult> StartSpecifiedTaskViaAdmissionAsync(TaskConflictPolicySettings policy,
         Func<ExternalStartAdmissionRequest, CancellationToken, Task<ExternalStartAdmissionOutcome>>? admission = null,
         CancellationToken cancellationToken = default, Func<CommandResult, bool, Task>? executionAccepted = null,
-        WorkflowStopAuthorityRecord? purchaseAuthority = null)
+        WorkflowStopAuthorityRecord? purchaseAuthority = null, bool purchaseWaiting = false)
     {
         ArgumentNullException.ThrowIfNull(policy);
         var purchaseActionKey = purchaseAuthority == null ? null : "purchase-action/" + purchaseAuthority.IntentId;
@@ -3837,7 +3837,17 @@ public partial class CommandExecutor
 
         var workflowId = (isOneDragon ? "onedragon:" : "group:") + name;
         var target = $"指定{(isOneDragon ? "一条龙" : "配置组")}「{name}」";
-        return StartViaAdmissionAsync(admission,
+        string? directoryError = null;
+        async Task<ExternalStartAdmissionOutcome> AdmitPurchaseAsync(ExternalStartAdmissionRequest request, CancellationToken token)
+        {
+            var outcome = await admission(request, token).ConfigureAwait(false);
+            // 仲裁的通用拒绝文案不含配置校验细节。保留原始原因和这次准入身份，便于区分同键的前后两次尝试。
+            return outcome with
+            {
+                Message = $"{directoryError ?? outcome.Message}（准入码={outcome.Code}，请求={outcome.RequestIdentity}，发送序号={outcome.SendSeq}）"
+            };
+        }
+        return StartViaAdmissionAsync(purchaseAuthority == null ? admission : AdmitPurchaseAsync,
             ns: "system",
             workflowId: workflowId,
             trigger: "system:post-hoeing:{requestIdentity}",
@@ -3853,16 +3863,23 @@ public partial class CommandExecutor
                 if (purchaseAuthority != null && WorkflowStopAuthority.Epoch(epoch) != purchaseAuthority.Epoch)
                     return (ExternalStartExecution.RejectedWith("state_unavailable", evidenceSource: "adapter:purchase_epoch"), null);
                 CompletionStart? start = null;
-                if (policy.SpecifiedStartMode is not (null or "default") || !string.IsNullOrWhiteSpace(policy.SpecifiedConfigRevision))
+                // 只保存名称的旧等待绑定也先核对可执行配置，仍按默认游标启动。入队后才发现失效就不能重发。
+                if (purchaseWaiting && purchaseAuthority != null || policy.SpecifiedStartMode is not (null or "default")
+                    || !string.IsNullOrWhiteSpace(policy.SpecifiedConfigRevision))
                 {
                     if (external is not { State: BgiExternalLinkState.Ready } || epoch is null)
                         return (ExternalStartExecution.RejectedWith("state_unavailable", evidenceSource: "adapter:completion_directory"), null);
-                    try { start = await DescribeCompletionStartAsync(policy, external, epoch, sendToken).ConfigureAwait(false); }
+                    try { start = await DescribeCompletionStartAsync(policy, external, epoch, sendToken,
+                        purchaseAction: purchaseAuthority != null).ConfigureAwait(false); }
                     catch (CompletionStartException ex)
-                    { return (ExternalStartExecution.RejectedWith(ex.Code, evidenceSource: "adapter:completion_directory"), null); }
+                    {
+                        directoryError = ex.Message;
+                        return (ExternalStartExecution.RejectedWith(ex.Code, evidenceSource: "adapter:completion_directory"), null);
+                    }
                     catch (Exception ex) when (purchaseAuthority != null && IsQueueTransportFault(ex))
                     {
                         // 这里只读过目录，尚未调用 task.start。不能把目录超时记成启动结果未知。
+                        directoryError = "读取配置目录失败，未发送启动请求。" + ex.Message;
                         var code = cancellationToken.IsCancellationRequested || sendToken.IsCancellationRequested
                             ? "start_cancelled" : "state_unavailable";
                         return (ExternalStartExecution.RejectedWith(code, evidenceSource: "adapter:completion_directory"), null);

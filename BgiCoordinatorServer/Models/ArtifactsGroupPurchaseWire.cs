@@ -46,9 +46,13 @@ public sealed record PurchaseInstruction(string Id, string Kind, string RoundId,
     string? SupersededStartInstructionId = null, DateTimeOffset? RequestedAtUtc = null,
     string? SupersededResetId = null, string? ResetBatchId = null, int? ResetGeneration = null);
 
-// 手工快捷指令只决定本次队列目标/选项，不修改房间绑定。
+// 最终等待只允许确认当前整份离线名单。没有确认号时仅展示，不能人工结批。
+public sealed record PurchaseFinalWait(string BatchId, DateTime WaitUntilUtc, IReadOnlyList<string> MainUids,
+    string? ConfirmationId);
+
+// 结束等待时开轮名单必须为空，旧服务端忽略新增字段也不会派工。
 public sealed record PurchaseManualRequest(string RoomCode, IReadOnlyList<string> MainUids,
-    bool RunWaitingTask = false, bool RunCompletionAction = false);
+    bool RunWaitingTask = false, bool RunCompletionAction = false, PurchaseFinalWait? EndFinalWait = null);
 public sealed record PurchaseManualReply(bool Accepted, string? Reason = null);
 
 public sealed record PurchaseRoundView(string RoundId, PurchaseSnapshot Snapshot);
@@ -59,7 +63,8 @@ public sealed record PurchaseMemberView(string Uid, string Role, string State, s
 
 public sealed record PurchaseRoomView(string? BatchId, string? CurrentHostUid, bool Ended,
     IReadOnlyList<PurchaseMemberView> Members, DateTime? WaitUntilUtc = null, string? WaitReason = null,
-    DateTime? BatchStartedAtUtc = null, string? CurrentRoundId = null, DateTime? BatchEndedAtUtc = null);
+    DateTime? BatchStartedAtUtc = null, string? CurrentRoundId = null, DateTime? BatchEndedAtUtc = null,
+    PurchaseFinalWait? FinalWait = null);
 
 public sealed record PurchaseHistoryEntry(string RoomCode, PurchaseRoomView View, DateTime EndedAtUtc);
 

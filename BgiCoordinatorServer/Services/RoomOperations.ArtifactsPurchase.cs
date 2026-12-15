@@ -352,6 +352,15 @@ public sealed partial class RoomOperations
             if (!ControlRoomAuth.IsMemberUid(sender) || !registration.Uids.Contains(sender, StringComparer.Ordinal))
                 return new(false, "当前连接未在该房间就绪");
             if (registration.Settings is not { } settings) return new(false, "当前房间不是团购用途");
+            if (request.EndFinalWait is { } wait)
+            {
+                if (request.MainUids is not { Count: 0 } || request.RunWaitingTask || request.RunCompletionAction)
+                    return new(false, "结束离线等待不能同时安排开轮");
+                if (!_controlRoomSessions.TryGetValue(ctx.ConnectionId, out var session) || session.Group != group
+                    || session.Stage != ControlRoomStage.Ready || session.PlayerUid != sender || _controlRoomAuth.IsBlocked(session.PlayerUid))
+                    return new(false, "当前连接不能操作该房间");
+                return EndPurchaseFinalWait(group, session.PlayerUid, wait, players);
+            }
             var runtime = CurrentPurchaseRuntime(group, registration.Uids, settings);
             if (runtime == null) return new(false, "请先设置三个固定占位小号及四个主号");
             var online = players.Where(p => p.Online).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal);
@@ -376,6 +385,32 @@ public sealed partial class RoomOperations
             return new(true, pending == 0 ? $"已安排 {accepted.Length} 个主号，等待实际派工"
                 : $"已安排 {accepted.Length} 个主号，其中 {pending} 个等待原轮占位释放");
         }
+    }
+
+    // 与进房、报名、停止和重置共用 _batchGate。此操作绝不建批，也不替离线成员发送停止。
+    private PurchaseManualReply EndPurchaseFinalWait(string group, string sender, PurchaseFinalWait wait,
+        List<BgiCoordinatorServer.Models.ControlRoomPlayer> players)
+    {
+        if (GetPurchaseRuntime(group) is not { } runtime || runtime.State.BatchId != wait.BatchId || runtime.State.IsTerminal)
+            return new(false, "原团购批次已变化或结束");
+        var snapshot = runtime.State.Snapshot();
+        if (wait.MainUids is not { Count: > 0 } || !snapshot.PendingQueue.SequenceEqual(wait.MainUids, StringComparer.Ordinal)
+            || snapshot.FinalOnlineDeadline != wait.WaitUntilUtc || snapshot.CurrentRound != null
+            || runtime.Instructions.Values.Any(list => list.Any(IsPurchaseReleaseInstruction)))
+            return new(false, "最终等待名单、截止时间或占位释放状态已变化，请重新核对");
+        if (players.Any(p => p.Online && snapshot.PendingQueue.Contains(p.PlayerUid))
+            || _controlRoomSessions.Values.Any(s => s.Group == group && !s.Observer && s.Stage == ControlRoomStage.Prepared
+                && snapshot.PendingQueue.Contains(s.PlayerUid)))
+            return new(false, "等待中的主号已连接或正在入房，已保留本批机会");
+
+        var actions = runtime.State.EndFinalWait(wait.ConfirmationId, _roomManager.ControlUtcNow);
+        if (actions.Count == 0) return new(false, "原离线等待已失效，请核对当前批次");
+        foreach (var uid in snapshot.PendingQueue)
+            runtime.Instructions.GetValueOrDefault(uid)?.RemoveAll(i => i.Kind is "ManualOnline" or "WaitingTask");
+        LogPurchase(group, "", sender, $"人工结束本批离线等待 批次={snapshot.BatchId} 未执行={string.Join("、", snapshot.PendingQueue)}");
+        ApplyPurchaseActions(group, runtime, actions, players);
+        PersistPurchaseRoom(group, runtime);
+        return new(true, "本批已结清，剩余离线主号记为未执行。小号收尾按原设置处理");
     }
 
     // 监控端沿现有已认证的房间监控连接读取用途和共享设置，只处理显式设置保存，
@@ -851,12 +886,14 @@ public sealed partial class RoomOperations
             { HolderPreparationDeadline: { } waiting } => (waiting, "等待占位小号上线"),
             { HostPreparationDeadline: { } waiting } => (waiting, "等待本轮主号启动"),
             { MainOnlineDeadline: { } waiting } => (waiting, "等待当前主号上线"),
-            { FinalOnlineDeadline: { } waiting } => (waiting, "最后等待未上线主号"),
+            { FinalOnlineDeadline: { } waiting } => (waiting, "最终等待主号 " + string.Join("、", snapshot.PendingQueue)),
             _ when recoveryDeadline != null => (recoveryDeadline, "集合恢复"),
             _ => ((DateTime?)null, (string?)null)
         };
+        var finalWait = snapshot is { Ended: false, CurrentRound: null, FinalOnlineDeadline: { } until, PendingQueue.Count: > 0 }
+            ? new PurchaseFinalWait(snapshot.BatchId, until, snapshot.PendingQueue, runtime.State.FinalWaitConfirmationId) : null;
         return new(snapshot.BatchId, snapshot.CurrentRound?.MainUid, snapshot.Ended, members, deadline, reason,
-            runtime.BatchStartedAtUtc, snapshot.CurrentRound?.RoundId, runtime.BatchEndedAtUtc);
+            runtime.BatchStartedAtUtc, snapshot.CurrentRound?.RoundId, runtime.BatchEndedAtUtc, finalWait);
     }
 
     // 只为实时监控投影，绝不把下一批的登记结果覆写到已结批的历史成员上。

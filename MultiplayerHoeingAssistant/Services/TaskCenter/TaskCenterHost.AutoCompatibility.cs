@@ -41,7 +41,7 @@ public sealed partial class TaskCenterHost
                 if (File.Exists(schedule)) paths.Add(schedule);
                 var stamp = userRoot + "\n" + string.Join("\n", paths.Select(p => p + ":" + WorkflowStore.HashFileBytes(p)));
                 if (_lastLegacyCompatibilityStamp == stamp && _legacyCompatibilityFailure is null) return new(0, 0, []);
-                var indexRoot = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_runsDirPath))!, "legacy-compatibility");
+                var indexRoot = Path.Combine(Path.GetDirectoryName(_workflows.RootDirectory)!, "legacy-compatibility");
                 result = LegacyAutoCompatibilityService.Synchronize(userRoot, indexRoot, _workflows,
                     id => !_drives.ContainsKey(id) && !_reservedWorkflows.Contains(id) && !ListActiveRuns().Any(r => r.WorkflowId == id));
                 _lastLegacyCompatibilityStamp = stamp;

@@ -103,9 +103,9 @@ public sealed partial class RunStore
         _backupDir = Path.Combine(_runsDir, "_backup");
     }
 
-    /// <summary>默认运行目录（%APPDATA%/NexusBGI/runs）。</summary>
+    /// <summary>运行记录、等待队列、物理复位和仲裁使用同一执行范围。</summary>
     public static string DefaultRunsDir()
-        => Path.Combine(AssistantDataDirectory.Root, "runs");
+        => Path.Combine(AssistantDataDirectory.ExecutionRoot, "runs");
 
     private string PathFor(string runId) => Path.Combine(_runsDir, runId + ".run.json");
 

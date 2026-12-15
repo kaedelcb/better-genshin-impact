@@ -176,9 +176,9 @@ public sealed class ResourceCatalogService
         _cacheFile = cacheFile;
     }
 
-    /// <summary>默认缓存路径（%APPDATA%/NexusBGI/resource-catalog-cache.json）。</summary>
+    /// <summary>资源快照来自本会话绑定的 BGI，不能让其它会话的修订覆盖它。</summary>
     public static string DefaultCacheFile()
-        => Path.Combine(AssistantDataDirectory.Root, "resource-catalog-cache.json");
+        => Path.Combine(AssistantDataDirectory.ExecutionRoot, "resource-catalog-cache.json");
 
     /// <summary>当前展示快照（实时或缓存降级；UI 绑定用）。</summary>
     public ResourceCatalogSnapshot Current { get; private set; } = new()

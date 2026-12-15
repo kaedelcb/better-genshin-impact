@@ -106,6 +106,7 @@ public sealed partial class TaskCenterHost
                 return new() { ErrorCode = "state_unavailable", Message = "计划表统一准入尚未开放" };
             RequireRoomOrchestrationAuthority(launch, ct, checkRoom: !launch.IsPurchase);
             await verify(ct).ConfigureAwait(false);
+            if (launch.IsPurchase) await RecoverExpiredPurchaseOwnerAsync(ct).ConfigureAwait(false);
             await EnsureRecoveredAsync().ConfigureAwait(false);
             RequireRoomOrchestrationAuthority(launch, ct);
             var policy = launch.Policy;
@@ -126,7 +127,10 @@ public sealed partial class TaskCenterHost
 
                 var read = _admissionStore!.Read();
                 if (!IsCompleteAdmissionRead(read)) throw new IOException("原计划表准入记录暂不可读");
-                var operations = TerminalAdmissionOperations(read.File?.Handoff).Where(op => op.RunBinding == existing.RunId).Take(2).ToArray();
+                // 重启恢复能明确结清从未签发许可的申请。复用预建运行，已登记、已发送或结果未知的一律只观察。
+                var operations = TerminalAdmissionOperations(read.File?.Handoff).Where(op => op.RunBinding == existing.RunId
+                    && !(op.OperationType == OperationType.FlowRegistration && op.WireSubmitKey == key && op.TargetEpoch == original.Epoch
+                        && WasAbandonedBeforePurchaseSend(op))).Take(2).ToArray();
                 if (operations.Length > 1 || existing.AdmissionMappings is { Count: > 0 }
                     || operations.SingleOrDefault() is { } prior && (!CanContinuePurchaseAdmission(prior)
                         || prior.OperationType != OperationType.FlowRegistration || prior.WireSubmitKey != key || prior.TargetEpoch != original.Epoch))
@@ -179,8 +183,13 @@ public sealed partial class TaskCenterHost
                 return new() { ErrorCode = "specified_task_missing", Message = "候选计划表尚未激活" };
             var cursor = ResolveCompletionWorkflowCursor(policy, snapshot);
             var runner = CreateRunner(_clientAccessor());
-            await runner.ValidateInheritedStopAuthorityAsync(authority, ct).ConfigureAwait(false);
-            runner.PreflightStartable(snapshot, cursor.NodeId);
+            try { await runner.ValidateInheritedStopAuthorityAsync(authority, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException ex) when (launch.IsPurchase && !ct.IsCancellationRequested
+                && ex.CancellationToken.IsCancellationRequested && ex is not BgiStateContinuationStoppedException)
+            { return new() { ErrorCode = "state_unavailable", Message = "计划表登记前核对停止授权超时，尚未提交" }; }
+            try { runner.PreflightStartable(snapshot, cursor.NodeId); }
+            catch (InvalidOperationException ex) when (launch.IsPurchase)
+            { return new() { ErrorCode = "workflow_preflight_failed", Message = ex.Message }; }
 
             await verify(ct).ConfigureAwait(false);
             lock (_gate)
@@ -239,6 +248,7 @@ public sealed partial class TaskCenterHost
             };
             var result = purchaseContext == null ? await _admission!.SubmitAsync(request).ConfigureAwait(false)
                 : await SubmitPurchaseWorkflowAsync(request, purchaseContext, ct).ConfigureAwait(false);
+            var submission = result;
             result = await RevokeUnacceptedRoomOrchestrationAdmissionAsync(result, key).ConfigureAwait(false);
             if (result.Kind == AdmissionResultKind.Accepted)
             {
@@ -248,13 +258,19 @@ public sealed partial class TaskCenterHost
                     ResponsibilityState = ResponsibilityState.Pending, Message = "编排计划表已受理，运行结果另行核对" };
             }
 
-            var retry = !ct.IsCancellationRequested && launch.IsPurchase
-                && result is { Kind: AdmissionResultKind.TerminalRejected, ReasonCode: RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor };
-            // Release this exact unregistered preparation; the same intent can retry outside admission.
-            if (registration.RevokeBeforeLaunch() && CancelUnregisteredRoomOrchestrationRun(prepared.RunId, result.Detail, retry))
+            if (launch.IsPurchase && (result.Kind is AdmissionResultKind.NeedReconcile or AdmissionResultKind.Reconciling
+                || result.ResponsibilityState == ResponsibilityState.Pending))
+                return RoomOrchestrationWorkflowUnknown(launch, prepared, result.ReasonCode + " " + result.Detail);
+            var retry = launch.IsPurchase && launch.IsUnwritten?.Invoke() == true
+                && (result.Kind == AdmissionResultKind.TerminalRejected || IsUnsentPurchaseRetry(result) && string.IsNullOrEmpty(result.RequestIdentity))
+                && (_shutdown || !ct.IsCancellationRequested && (result.ReasonCode == RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
+                    || IsUnsentPurchaseRetry(submission) || CanRetryPurchaseRegistration(submission)
+                    || submission is { Kind: AdmissionResultKind.RetryableRejected, ReasonCode: "task_running" }));
+            // 仅未登记且本次准入已结清时释放预建运行，保留原拒绝原因，避免被撤销回执覆盖。
+            if (registration.RevokeBeforeLaunch() && CancelUnregisteredRoomOrchestrationRun(prepared.RunId, submission.Detail, retry))
                 return new() { ErrorCode = retry ? RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
                     : string.IsNullOrWhiteSpace(result.ReasonCode) ? "start_cancelled" : result.ReasonCode,
-                    Message = "编排计划表未受理：" + result.Detail };
+                    Message = retry ? $"计划表尚未登记（{submission.ReasonCode}）：{submission.Detail}" : "编排计划表未受理：" + result.Detail };
             return RoomOrchestrationWorkflowUnknown(launch, prepared, result.Detail);
         }
         catch (Exception ex)
@@ -270,9 +286,11 @@ public sealed partial class TaskCenterHost
                     is { Kind: AdmissionResultKind.TerminalRejected };
                 if (!string.IsNullOrEmpty(requestId) && !revoked)
                     return RoomOrchestrationWorkflowUnknown(launch, run, ex.Message);
-                var exited = !ct.IsCancellationRequested && launch.IsPurchase && ex is BgiNotSentException && RoomOrchestrationExecutorExited(launch);
-                if (CancelUnregisteredRoomOrchestrationRun(run.RunId, ex.Message, exited))
-                    return new() { ErrorCode = exited ? RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor : "start_cancelled",
+                var deferred = launch.IsPurchase && launch.IsUnwritten?.Invoke() == true
+                    && (_shutdown || !ct.IsCancellationRequested && ex is (BgiNotSentException or StartupSourceUnavailableException
+                        or IOException or TimeoutException or ObjectDisposedException or TaskCanceledException));
+                if (CancelUnregisteredRoomOrchestrationRun(run.RunId, ex.Message, deferred))
+                    return new() { ErrorCode = deferred ? RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor : "start_cancelled",
                         Message = "编排计划表未受理：" + ex.Message };
                 return RoomOrchestrationWorkflowUnknown(launch, run, ex.Message);
             }
@@ -397,9 +415,10 @@ public sealed partial class TaskCenterHost
                 break;
             }
             catch (Exception ex) when (launch.IsPurchase && !ct.IsCancellationRequested &&
-                (ex is StartupSourceUnavailableException or IOException or TimeoutException or ObjectDisposedException
+                (ex is StartupSourceUnavailableException or IOException or TimeoutException or ObjectDisposedException or TaskCanceledException
                     || ex is BgiNotSentException { EvidenceCode: BgiNotSentException.ChannelNotReady or BgiNotSentException.PipeNotConnected }
-                    || ex is OperationCanceledException and not BgiStateContinuationStoppedException && check.IsCancellationRequested))
+                    || ex is OperationCanceledException cancelled and not BgiStateContinuationStoppedException
+                        && (check.IsCancellationRequested || cancelled.CancellationToken.IsCancellationRequested)))
             {
                 // Give a healthy round of verification its normal I/O budget, but don't keep
                 // a known-unavailable channel inside shared admission for a full reconnect cycle.
@@ -436,24 +455,25 @@ public sealed partial class TaskCenterHost
             lock (_gate) liveDrive = _drives.TryGetValue(run.WorkflowId, out var drive) && drive.RunId == run.RunId;
             var stopped = run.StopRequested || IsExecutionUnavailable(run);
             var status = observed.Status;
-            if (!observed.ExecutionExitConfirmed && !stopped)
+            if (!observed.ExecutionExitConfirmed)
             {
-                // A Planned record by itself is not a registration receipt. After assistant restart,
-                // absence of a live binding/driver cannot prove that the last running label is still current.
+                // 预建运行本身不证明驱动已登记。重启后还必须区分停止请求、登记回执和实际运行。
                 var registration = TryReadAdmissionSources(includeRetired: true)?.SingleOrDefault(op =>
                     op.RunBinding == run.RunId && op.OperationType == OperationType.FlowRegistration
-                    && op.WireSubmitKey == CommandExecutor.RoomOrchestrationTaskKey(intentId));
-                if (!FlowRuntime.HasBoundRoomIdentity(run.RunId, room)
+                    && op.WireSubmitKey == CommandExecutor.RoomOrchestrationTaskKey(intentId) && !WasAbandonedBeforePurchaseSend(op));
+                if (stopped || !FlowRuntime.HasBoundRoomIdentity(run.RunId, room)
                     || status == "queued" && !liveDrive && registration?.RequestState is not (OperationRequestState.Accepted or OperationRequestState.TerminalCompleted)
-                    || status == "running" && !liveDrive)
+                    || status is ("running" or "completing") && !liveDrive)
                     status = "result_unknown";
             }
+            var failure = status == "failed" ? run.NodeOutcomes.FirstOrDefault(n => n.Result is "failed" or "rejected" && n.RetryNextAttempt == null) : null;
             return Task.FromResult<BgiTaskQueueStatus?>(new()
             {
                 TaskHandle = run.RunId, IdempotencyKey = intentId, Epoch = observed.Epoch, WorkflowRunId = run.WireRunId,
                 RoomIdentity = room, StopVersion = authority.Version, StopRequested = stopped, Status = status,
                 ExecutionExitConfirmed = observed.ExecutionExitConfirmed, Cancelled = observed.Cancelled,
-                ErrorCode = observed.ErrorCode, ErrorMessage = observed.ErrorMessage,
+                ErrorCode = observed.ErrorCode ?? (failure == null ? null : "workflow_node_" + failure.Result),
+                ErrorMessage = failure == null ? observed.ErrorMessage : $"节点 {failure.NodeId} {failure.Reason}。{observed.ErrorMessage}",
             });
         }
         catch { return Task.FromResult<BgiTaskQueueStatus?>(null); }

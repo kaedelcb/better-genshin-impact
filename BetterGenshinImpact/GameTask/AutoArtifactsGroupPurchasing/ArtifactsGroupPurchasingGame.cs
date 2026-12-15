@@ -6,6 +6,7 @@ using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Config;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer;
 using BetterGenshinImpact.GameTask.AutoHoeing.Services;
 using BetterGenshinImpact.GameTask.AutoPathing;
@@ -104,7 +105,34 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
         }
     }
 
-    public async Task<int?> ObserveSeatAsync(CancellationToken ct)
+    // 识别暂不可用时交回原来的“未知”分支，不能按退队、失位或整轮失败处理。
+    // 交接点已经传送过，先在原地重新取帧。明确的 false 也是真实观察结果。
+    internal static async Task<T?> ObserveAsync<T>(Func<Task<T?>> read, ILogger logger, CancellationToken ct,
+        int attempts = 1, Func<int, CancellationToken, Task>? delay = null) where T : struct
+    {
+        delay ??= Task.Delay;
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            if (attempt > 0) await delay(500, ct);
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var observed = await read();
+                ct.ThrowIfCancellationRequested();
+                if (observed.HasValue) return observed;
+            }
+            catch (Exception ex) when (ex is RetryException or MapPositionNotRecognizedException)
+            {
+                ct.ThrowIfCancellationRequested();
+                logger.LogDebug(ex, "[狗粮团购] 当前画面暂无法确认，等待重新识别");
+            }
+        }
+        return null;
+    }
+
+    public Task<int?> ObserveSeatAsync(CancellationToken ct) => ObserveAsync(() => ReadStableSeatAsync(ct), Logger, ct);
+
+    private async Task<int?> ReadStableSeatAsync(CancellationToken ct)
     {
         await _party.WaitForResourceUpdateAsync(ct);
         using (var frame = CaptureToRectArea())
@@ -312,7 +340,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
     }
 
     public Task<bool?> VerifyHostAsync(CancellationToken ct)
-        => _party.VerifyGroupPurchasingHostAsync(_context.HostUid, _context.MemberNames, ct);
+        => ObserveAsync(() => _party.VerifyGroupPurchasingHostAsync(_context.HostUid, _context.MemberNames, ct), Logger, ct);
 
     public async Task<bool> LeaveAsync(CancellationToken ct)
     {
@@ -322,7 +350,8 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
     }
 
     public Task<bool?> IsAtAsync(ArtifactsGroupPurchasingPoint point, CancellationToken ct)
-        => Task.FromResult(ObservePosition(point, "Teyvat", TaskContext.Instance().Config.PathingConditionConfig.MapMatchingMethod, ct));
+        => ObserveAsync(() => Task.FromResult(ObservePosition(point, "Teyvat",
+            TaskContext.Instance().Config.PathingConditionConfig.MapMatchingMethod, ct)), Logger, ct);
 
     public async Task<bool> OpenHandbookForRestAsync(CancellationToken ct)
     {
@@ -410,17 +439,11 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
             return new(false, true, $"路线准备失败：{ex.Message}");
         }
         using var auxiliary = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var loops = new List<Task>
+        var anomalyTask = Task.Run(async () =>
         {
-            Task.Run(async () =>
-            {
-                using var recoveryInput = InputHub.BeginOperation(auxiliary.Token);
-                await _anomaly.RunDetectionLoop(() => !auxiliary.IsCancellationRequested, auxiliary.Token);
-            }, auxiliary.Token)
-        };
-        // 占位端只运行路线自身原有的必要键鼠/角色技能；不启动任何拾取循环。
-        if (collect && _pickupIcon is not null && _pickup is { TargetItems.Count: > 0 })
-            loops.Add(Task.Run(() => RunCollectionLoopAsync(auxiliary.Token), auxiliary.Token));
+            using var recoveryInput = InputHub.BeginOperation(auxiliary.Token);
+            await _anomaly.RunDetectionLoop(() => !auxiliary.IsCancellationRequested, auxiliary.Token);
+        }, auxiliary.Token);
         try
         {
             Logger.LogInformation("[狗粮团购] 执行原生路线 {File}", path);
@@ -432,34 +455,61 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
             {
                 if (index > 0) await Delay(1000, ct);
                 var segment = segments[index];
-                var executor = new PathExecutor(ct) { PartyConfig = partyConfig };
+                using var pickupStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                Task? pickupTask = null;
+                TaskCompletionSource? firstScan = null;
+                // 传送、队伍识别都通过后才允许按 F。上一段的拾取在下一段准备前停止。
+                void BeginCollection()
+                {
+                    if (_pickupIcon is null || _pickup is not { TargetItems.Count: > 0 }) return;
+                    firstScan = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    pickupTask = Task.Run(() => RunCollectionLoopAsync(firstScan, pickupStop.Token), pickupStop.Token);
+                }
                 try
                 {
+                    var executor = new PathExecutor(ct)
+                    {
+                        PartyConfig = partyConfig,
+                        Collection = collect ? new PathExecutor.SinglePassCollection(BeginCollection) : null
+                    };
                     await executor.Pathing(segment);
                     ct.ThrowIfCancellationRequested();
                     // SuccessEnd 也可能是提前结束。至少确认该段实际启动并进入末点；交接另有真实坐标复验。
                     if (!executor.SuccessEnd || executor.SkipRouteRequested || executor.CurWaypoints.Item2 is null
-                        || executor.CurWaypoint.Item1 != segment.Positions.Count - 1)
+                        || executor.CurWaypoint.Item2 is null || executor.CurWaypoint.Item1 != segment.Positions.Count - 1
+                        || executor.Collection is { Started: false })
                         failures.Add($"第 {index + 1} 段未确认正常结束");
+                    else if (firstScan != null && !await ConfirmFirstScanAsync(firstScan.Task, ct))
+                        failures.Add($"第 {index + 1} 段未确认完成首次拾取扫描");
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
                 {
                     failures.Add($"第 {index + 1} 段：{ex.Message}");
                     Logger.LogWarning(ex, "[狗粮团购] 路线 {File} 第 {Segment} 段失败，继续可独立的段", path, index + 1);
                 }
+                finally
+                {
+                    pickupStop.Cancel();
+                    if (pickupTask != null)
+                    {
+                        try { await pickupTask; }
+                        catch (OperationCanceledException) when (pickupStop.IsCancellationRequested) { }
+                        catch (Exception ex) { failures.Add($"第 {index + 1} 段拾取异常：{ex.Message}"); }
+                    }
+                }
             }
-            if (failures.Count > 0) return new(false, true, string.Join("；", failures));
+            if (failures.Count > 0) return new(false, !collect, string.Join("；", failures));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ct.ThrowIfCancellationRequested();
             Logger.LogWarning(ex, "[狗粮团购] 路线执行失败：{File}", path);
-            return new(false, true, ex.Message);
+            return new(false, !collect, ex.Message);
         }
         finally
         {
             auxiliary.Cancel();
-            try { await Task.WhenAll(loops); }
+            try { await anomalyTask; }
             catch (OperationCanceledException) when (auxiliary.IsCancellationRequested) { }
             catch (Exception ex) { Logger.LogWarning(ex, "[狗粮团购] 路线伴随任务异常"); }
         }
@@ -467,8 +517,17 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
         {
             await Delay(500, ct);
             var point = task.Positions[^1];
-            if (ObservePosition(new(point.X, point.Y), task.Info.MapName, task.Info.MapMatchMethod, ct) != true)
-                return new(false, true, "交接点实际位置未确认");
+            var target = new ArtifactsGroupPurchasingPoint(point.X, point.Y);
+            try
+            {
+                var reached = await ObserveAsync(() => Task.FromResult(ObservePosition(target, task.Info.MapName,
+                    task.Info.MapMatchMethod, ct)), Logger, ct, attempts: 5);
+                if (reached != true) return new(false, true, "交接点实际位置未确认");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                return new(false, Reason: $"交接点位置校验失败：{ex.Message}");
+            }
         }
         // 备选 1P 的专用交互模板也不能以任意普通狗粮模板替代。
         var region = Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(path)));
@@ -517,7 +576,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
     /// 复用原生模板拾取服务加载的物品模板和原生模板匹配/输入。团购自己的滚轮模板用来限制
     /// 何时可以滚动，避免在额外路线 set_time 等页面误滚；不修改原锄地的拾取循环。
     /// </summary>
-    private async Task RunCollectionLoopAsync(CancellationToken ct)
+    private async Task RunCollectionLoopAsync(TaskCompletionSource firstScan, CancellationToken ct)
     {
         using var collectionInput = InputHub.BeginOperation(ct);
         string? previousItem = null;
@@ -532,7 +591,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
                 using var screen = CaptureToRectArea();
                 using var f = screen.Find(_pickupIcon!);
                 using var scroll = _scrollIcon is null ? null : screen.Find(_scrollIcon);
-                if ((f.IsExist() || scroll?.IsExist() == true) && !Bv.IsInMainUi(screen))
+                if ((!firstScan.Task.IsCompleted || f.IsExist() || scroll?.IsExist() == true) && !Bv.IsInMainUi(screen))
                 {
                     await Task.Delay(100, ct);
                     continue;
@@ -554,18 +613,22 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
                         previousItem = item;
                         previousY = center;
                         await Task.Delay(_pickupSettings.InteractionDelayMs, ct); // 给游戏及截图响应时间
+                        firstScan.TrySetResult();
                         continue;
                     }
                     previousItem = null;
                 }
+                var scanDelay = _pickupSettings.ScanDelayMs;
                 if (scroll?.IsExist() == true)
                 {
                     ct.ThrowIfCancellationRequested();
                     var down = (Environment.TickCount64 - scrollStart) % 1000 >= 450;
                     InputHub.Foreground.Mouse.VerticalScroll(down ? -1 : 1);
+                    scanDelay = Math.Max(100, scanDelay); // 滚动后的选项要等游戏和截图跨帧更新。
                 }
                 loggedError = false;
-                await Task.Delay(_pickupSettings.ScanDelayMs, ct);
+                firstScan.TrySetResult();
+                await Task.Delay(scanDelay, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -575,6 +638,16 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
                 await Task.Delay(100, ct);
             }
         }
+    }
+
+    // 纯传送段可能在拾取循环得到调度前就已结束。只等首个有效画面，不要求一定有掉落。
+    internal static async Task<bool> ConfirmFirstScanAsync(Task firstScan, CancellationToken ct, int timeoutMs = 2500)
+    {
+        ct.ThrowIfCancellationRequested();
+        try { await firstScan.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), ct); }
+        catch (TimeoutException) { ct.ThrowIfCancellationRequested(); return false; }
+        ct.ThrowIfCancellationRequested();
+        return true;
     }
 
     private string? FindCollectionItem(ImageRegion screen, int centerY)

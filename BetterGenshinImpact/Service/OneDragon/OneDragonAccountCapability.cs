@@ -18,6 +18,7 @@ using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.UseRedeemCode;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.Service.Notification;
 using Microsoft.Extensions.Logging;
 using Vanara.PInvoke;
@@ -459,10 +460,10 @@ public class OneDragonAccountCapability
     // ---- R4.6 D8 严格路径（ext 前置操作专用；上方既有方法逐字不动，原生链/旧调用语义不变）----
 
     // 复用自动开门的识别资源；只处理明确识别的登录/领奖界面，游戏内菜单仍走原返回逻辑。
-    private static UidGameEntry.Screen HandleUidGameEntryScreen(CancellationToken ct)
+    private static UidGameEntry.Screen HandleUidGameEntryScreen(CancellationToken ct, Func<bool> isGameFocused)
     {
         ct.ThrowIfCancellationRequested();
-        if (!SystemControl.IsGenshinImpactActive()) return UidGameEntry.Screen.FocusLost;
+        if (!isGameFocused()) return UidGameEntry.Screen.FocusLost;
         using var capture = CaptureToRectArea();
         if (Bv.IsInMainUi(capture)) return UidGameEntry.Screen.MainUi;
 
@@ -497,7 +498,7 @@ public class OneDragonAccountCapability
         }
 
         ct.ThrowIfCancellationRequested();
-        if (!SystemControl.IsGenshinImpactActive()) return UidGameEntry.Screen.FocusLost;
+        if (!isGameFocused()) return UidGameEntry.Screen.FocusLost;
         click();
         _logger.LogInformation("UID 校验前：识别到{Screen}，点击后等待游戏主界面", screenName);
         return UidGameEntry.Screen.EntryHandled;
@@ -518,12 +519,12 @@ public class OneDragonAccountCapability
     public Task<UidVerifyResult> VerifyUidStrictAsync(string? expectedUid, CancellationToken ct)
         => VerifyUidStrictCoreAsync(expectedUid, ct, prepareAccountFocus: false);
 
-    /// <summary>仅账号前置延长首次输入前的焦点准备；其他严格校验入口保持原有准备行为。</summary>
-    internal Task<UidVerifyResult> VerifyAccountUidStrictAsync(string? expectedUid, CancellationToken ct)
-        => VerifyUidStrictCoreAsync(expectedUid, ct, prepareAccountFocus: true);
+    /// <summary>账号前置和团购复验共用有界焦点准备。团购同时传入原作业与窗口的校验。</summary>
+    internal Task<UidVerifyResult> VerifyAccountUidStrictAsync(string? expectedUid, CancellationToken ct, Action? ensureCurrent = null)
+        => VerifyUidStrictCoreAsync(expectedUid, ct, prepareAccountFocus: true, ensureCurrent);
 
     private async Task<UidVerifyResult> VerifyUidStrictCoreAsync(string? expectedUid, CancellationToken ct,
-        bool prepareAccountFocus)
+        bool prepareAccountFocus, Action? ensureCurrent = null)
     {
         var expected = NormalizeUid(expectedUid);
         if (expected is null)
@@ -533,13 +534,28 @@ public class OneDragonAccountCapability
         var gameHandle = TaskContext.Instance().GameHandle;
         if (gameHandle == IntPtr.Zero)
             return new UidVerifyResult(UidVerifyStatus.ReadFailed, "游戏窗口未绑定，未执行 UID 点击");
+        bool IsGameFocused()
+        {
+            ensureCurrent?.Invoke();
+            return TaskContext.Instance().GameHandle == gameHandle && SystemControl.GetForegroundWindowHandle() == gameHandle;
+        }
+        void GuardInput()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!IsGameFocused())
+                throw new PrerequisiteFailedException(JobErrorCodes.PrerequisiteOutcomeUnknown,
+                    "UID 校验时原游戏窗口已失焦，未继续发送键鼠");
+        }
+
         var focused = false;
         if (prepareAccountFocus)
         {
             var preparation = await UidFocusPreparation.WaitAsync(
-                () => SystemControl.MinimizeAndActivateWindow(gameHandle),
-                () => TaskContext.Instance().GameHandle == gameHandle &&
-                    SystemControl.GetForegroundWindowHandle() == gameHandle, ct);
+                () =>
+                {
+                    ensureCurrent?.Invoke();
+                    SystemControl.MinimizeAndActivateWindow(gameHandle);
+                }, IsGameFocused, ct);
             focused = preparation.Focused;
             if (!focused)
                 _logger.LogWarning("账号前置焦点准备超时：目标窗口 {TargetHandle}，前台窗口 {ForegroundHandle}，前台进程 {ForegroundProcess}，激活尝试 {Attempts} 次；尚未发送游戏键鼠",
@@ -562,21 +578,29 @@ public class OneDragonAccountCapability
             return new UidVerifyResult(prepareAccountFocus ? UidVerifyStatus.PreparationNotStarted : UidVerifyStatus.ReadFailed,
                 "原神窗口未获得前台焦点，未执行 UID 点击");
 
-        var entryFailure = await UidGameEntry.EnterIfNeededAsync(() => HandleUidGameEntryScreen(ct), ct);
+        // SendInput 自身也会重试。每次真实发送都必须仍属于本轮原窗口，取消后只允许成对松键。
+        using var retry = ensureCurrent is null ? null : new Fischless.WindowsInput.WindowsInputRetryScope(
+            () => TaskContext.Instance().GameHandle == gameHandle && SystemControl.GetForegroundWindowHandle() == gameHandle,
+            GuardInput, ms => BetterGenshinImpact.Core.Input.InputHub.WaitInOperation(ms, ct));
+        Func<bool> hasFocus = ensureCurrent is null ? SystemControl.IsGenshinImpactActive : IsGameFocused;
+        var entryFailure = await UidGameEntry.EnterIfNeededAsync(() => HandleUidGameEntryScreen(ct, hasFocus), ct);
         if (entryFailure is not null)
             return new UidVerifyResult(UidVerifyStatus.ReadFailed, entryFailure);
 
-        await new ReturnMainUiTask().Start(ct);
+        Action? guard = ensureCurrent is null ? null : GuardInput;
+        var returnMain = new ReturnMainUiTask { BeforeInput = guard };
+        await returnMain.Start(ct);
         await Task.Delay(120, ct);
-        if (!SystemControl.IsGenshinImpactActive())
+        if (!hasFocus())
             return new UidVerifyResult(UidVerifyStatus.ReadFailed, "返回主界面时游戏窗口失去焦点，未执行 UID 点击");
         using (var mainUi = CaptureToRectArea())
         {
             if (!Bv.IsInMainUi(mainUi))
                 return new UidVerifyResult(UidVerifyStatus.ReadFailed, "未确认回到游戏主界面，未执行 UID 点击");
         }
+        guard?.Invoke();
         UIDispatcherHelper.Invoke(Clipboard.Clear);
-        if (!SystemControl.IsGenshinImpactActive())
+        if (!hasFocus())
             return new UidVerifyResult(UidVerifyStatus.ReadFailed, "复制 UID 前游戏窗口失去焦点，未执行点击");
         Simulation.SendInput.Keyboard.KeyPress(VK.VK_ESCAPE);
         await Task.Delay(120, ct);
@@ -601,16 +625,21 @@ public class OneDragonAccountCapability
                         // 鼠标已提前悬停；单独按下并跨两个以上游戏帧后释放，避免 Move+Down 同帧丢点击。
                         Simulation.SendInput.Mouse.LeftButtonDown();
                         try { await Task.Delay(90, token); }
-                        finally { Simulation.SendInput.Mouse.LeftButtonUp(); }
+                        finally
+                        {
+                            if (retry == null) Simulation.SendInput.Mouse.LeftButtonUp();
+                            else BetterGenshinImpact.Core.Input.InputHub.ReleaseRouteInput(() => Simulation.SendInput.Mouse.LeftButtonUp());
+                        }
                         _logger.LogInformation("UID 复制点击已发送：第 {Attempt} 次", attempt);
                     },
                     () => GetClipboardText(warnIfEmpty: false),
-                    SystemControl.IsGenshinImpactActive, ct);
+                    hasFocus, ct);
                 if (copied.FocusLost)
                     return new UidVerifyResult(UidVerifyStatus.ReadFailed,
                         "UID 复制前游戏窗口失去焦点，未继续点击");
                 copiedText = copied.Text;
-                await new ReturnMainUiTask().Start(ct);
+                await returnMain.Start(ct);
+                if (ensureCurrent is not null) await Task.Delay(120, ct);
                 break;
             }
             await Task.Delay(500, ct);

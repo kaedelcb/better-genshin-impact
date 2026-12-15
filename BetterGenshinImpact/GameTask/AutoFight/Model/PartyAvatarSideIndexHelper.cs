@@ -186,9 +186,8 @@ public class PartyAvatarSideIndexHelper
         List<Rect> avatarIndexRectList;
         if (multiGameStatus.IsInMultiGame)
         {
-            var p = multiGameStatus.IsHost ? "1p" : "p";
-            avatarSideIconRectList = new List<Rect>(autoFightAssets.AvatarSideIconRectListMap[$"{p}_{multiGameStatus.PlayerCount}"]);
-            avatarIndexRectList = new List<Rect>(autoFightAssets.AvatarIndexRectListMap[$"{p}_{multiGameStatus.PlayerCount}"]);
+            (avatarIndexRectList, avatarSideIconRectList) = GetLegacyMultiplayerRects(multiGameStatus,
+                autoFightAssets.AvatarIndexRectListMap, autoFightAssets.AvatarSideIconRectListMap);
         }
         else
         {
@@ -199,6 +198,17 @@ public class PartyAvatarSideIndexHelper
         // 6.0 版本 队伍下的 草露 进度条 导致位置偏移
         AvatarSideFixOffset(imageRegion, avatarSideIconRectList, avatarIndexRectList);
         return (avatarIndexRectList, avatarSideIconRectList);
+    }
+
+    internal static (List<Rect> Indices, List<Rect> Icons) GetLegacyMultiplayerRects(MultiGameStatus status,
+        IReadOnlyDictionary<string, List<Rect>> indices, IReadOnlyDictionary<string, List<Rect>> icons)
+    {
+        // 最后一人离开时仍可能显示 1P，旧布局没有 1p_1。空结果表示本帧待识别，不能借用其他人数的布局。
+        var key = $"{(status.IsHost ? "1p" : "p")}_{status.PlayerCount}";
+        if (!indices.TryGetValue(key, out var indexRects) || !icons.TryGetValue(key, out var iconRects)
+            || indexRects.Count != iconRects.Count) return ([], []);
+        // 偏移修正只修改本帧副本。
+        return ([.. indexRects], [.. iconRects]);
     }
 
     public static bool HasAnyIndexRect(ImageRegion imageRegion)

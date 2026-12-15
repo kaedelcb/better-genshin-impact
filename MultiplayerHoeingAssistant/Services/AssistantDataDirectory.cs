@@ -2,7 +2,7 @@ using System.IO;
 
 namespace MultiplayerHoeingAssistant.Services;
 
-/// <summary>One process-lifetime root for all user settings, flows, runs and caches.</summary>
+/// <summary>Shared settings and plans, with execution state bound once per desktop instance.</summary>
 public static class AssistantDataDirectory
 {
     public const string EnvironmentVariable = "NEXUSBGI_DATA_ROOT";
@@ -15,6 +15,15 @@ public static class AssistantDataDirectory
             ? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) : "");
 
     public static bool IsExplicit => !string.IsNullOrEmpty(ExplicitRoot);
+
+    internal static string ExecutionRoot { get; private set; } = Root;
+
+    internal static void BindDesktopExecution()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        ExecutionRoot = TaskCenterExecutionScope.Bind(Root, process.SessionId);
+        Helpers.RuntimeLog.WriteLine($"[任务中心] 会话={process.SessionId}，PID={process.Id}，运行目录={(ExecutionRoot == Root ? "原目录" : "本会话独立目录")}");
+    }
 
     internal static string ResolveRoot(string? explicitRoot, string applicationData)
     {

@@ -192,7 +192,8 @@ public class ConfigTransferService
 
     public static void RecoverInterruptedImport(string configDir)
     {
-        using var transfer = ConfigTransferTransaction.Acquire(configDir);
+        // 同一用户的两个会话可能同时启动。只短暂重试启动检查的独占句柄，绝不重复执行导入或恢复。
+        using var transfer = RunStore.WithContentionRetry(() => ConfigTransferTransaction.Acquire(configDir), attempts: 20);
         if (ConfigTransferTransaction.Recover(configDir)) RecoveredInterruptedImport = true;
     }
     private Dictionary<string, string?> SnapshotTargetVersions(IReadOnlyDictionary<string, string>? extras)

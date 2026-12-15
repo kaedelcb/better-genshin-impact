@@ -7,22 +7,43 @@ public sealed partial class TaskCenterHost
 {
     private readonly SemaphoreSlim _roomOrchestrationDirectAdmissionGate = new(1, 1);
     private readonly SemaphoreSlim _roomOrchestrationReconcileGate = new(1, 1);
+    // 只接受本次提交的入队前拒绝。未确认或已有作业编号的响应不能解除发送标记。
+    private static bool IsPurchaseQueueRefusal(string? code, string? evidence)
+        => evidence == "ext:room-orchestration:before_acceptance"
+            && code is RoomOrchestrationLaunch.PurchaseSuccessorQueueFull or "queue_unavailable" or "task_busy";
+
+    internal static bool CanRetryPurchaseQueueRefusal(CommandResult result)
+        => result is { JobId: null or "", ResponsibilityState: ResponsibilityState.Settled, IsTerminal: false,
+                ExecutionDisposition: ExecutionDisposition.None, Status: "failed" }
+            && IsPurchaseQueueRefusal(result.ErrorCode, result.EvidenceSource);
+
+    private static bool WasAbandonedBeforePurchaseSend(OperationRecord op) => op is
+        { RequestState: OperationRequestState.TerminalRejected, LastSendSeq: 0, SubmissionIdentity: "", LastResult: null,
+          AcceptanceClaim: null, ConflictPending: false, MergedInto: null, PendingTerminal: null, ExecutionResult: null,
+          PreemptConfirmPending: false, SendUncertainty: null, LastPrecheckResult: { Outcome: OperationOutcome.Rejected,
+              ReasonCode: "abandoned_before_send", EvidenceSource: "restart_recovery", AnsweredSendSeq: 0 } };
+
     private static bool IsUnacceptedPurchaseSuccessorAttempt(OperationRecord op) => op.RequestState == OperationRequestState.TerminalRejected
-        && (op.LastResult?.ReasonCode is RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor or RoomOrchestrationLaunch.PurchaseSuccessorQueueFull
-            || op.LastSendSeq == 0 && op.LastPrecheckResult?.ReasonCode == "start_cancelled")
+        && (op.LastResult?.ReasonCode == RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
+            || op.SendUncertainty == null && op.LastResult is { Outcome: OperationOutcome.Rejected, Retryable: false } result
+                && IsPurchaseQueueRefusal(result.ReasonCode, result.EvidenceSource)
+            || op.LastSendSeq == 0 && op.LastPrecheckResult?.ReasonCode == "start_cancelled" || WasAbandonedBeforePurchaseSend(op))
         && op.AcceptanceClaim == null && !op.ConflictPending && op.PendingTerminal is null && op.ExecutionResult is null;
 
     internal bool HasBoundPurchaseSuccessorQueueFull(string intentId, BgiEpoch epoch)
-        => _admissionWired && HasClosedPurchaseSuccessorQueueFull(intentId, epoch, _runsDirPath, _arbitrationDir);
+        => BoundPurchaseQueueRefusal(intentId, epoch) == RoomOrchestrationLaunch.PurchaseSuccessorQueueFull;
+
+    internal string? BoundPurchaseQueueRefusal(string intentId, BgiEpoch epoch)
+        => _admissionWired ? ClosedPurchaseQueueRefusal(intentId, epoch, _runsDirPath, _arbitrationDir) : null;
 
     // The assistant can die after CloseSubmission publishes the rejection but before it
     // clears its write marker. The stable wire key can have several attempts: an older
     // queue_full is not evidence if any of the original attempts still has responsibility.
-    internal static bool HasClosedPurchaseSuccessorQueueFull(string intentId, BgiEpoch epoch, string? runsDir = null,
+    internal static string? ClosedPurchaseQueueRefusal(string intentId, BgiEpoch epoch, string? runsDir = null,
         string? arbitrationDir = null)
     {
         if (!intentId.StartsWith("room-orch-purchase-", StringComparison.Ordinal)
-            || WorkflowStopAuthority.Epoch(epoch) is not { } epochKey) return false;
+            || WorkflowStopAuthority.Epoch(epoch) is not { } epochKey) return null;
         var key = CommandExecutor.RoomOrchestrationTaskKey(intentId);
         runsDir ??= RunStore.DefaultRunsDir();
         var root = Directory.GetParent(runsDir)?.FullName ?? runsDir;
@@ -31,17 +52,18 @@ public sealed partial class TaskCenterHost
             var store = new ArbitrationLeaseStore(arbitrationDir ?? Path.Combine(root, "arbitration"));
             var read = store.Read();
             if (!IsCompleteAdmissionRead(read) || read.File?.Handoff is not { } handoff
-                || handoff.RetiredUnknownOperations?.Any(item => item.Operation.WireSubmitKey == key) != false) return false;
+                || handoff.RetiredUnknownOperations?.Any(item => item.Operation.WireSubmitKey == key) != false) return null;
             var attempts = AllAdmissionOperations(handoff).Where(op => op.WireSubmitKey == key).ToArray();
-            if (!attempts.Any(op => op.TargetEpoch == epochKey && op.LastResult?.ReasonCode == RoomOrchestrationLaunch.PurchaseSuccessorQueueFull)
-                || !attempts.All(ClosedWithoutAcceptance)) return false;
+            var refusal = attempts.Where(op => op.TargetEpoch == epochKey && op.LastResult is { } result
+                && IsPurchaseQueueRefusal(result.ReasonCode, result.EvidenceSource)).MaxBy(op => op.UpdatedAtUtc);
+            if (refusal is null || !attempts.All(ClosedWithoutAcceptance)) return null;
             var ledger = new ExternalStartLedger(root).Read();
             if (!ledger.Valid || ledger.File?.Entries.Any(entry => attempts.Any(op => entry.SubmissionIdentity == op.SubmissionIdentity)) == true)
-                return false;
+                return null;
             // Acceptance and operation data are published separately. Do not combine a ledger
             // read with a stale lease snapshot if another send/claim appeared in between.
             var current = store.Read();
-            return IsCompleteAdmissionRead(current) && current.File!.Revision == read.File.Revision;
+            return IsCompleteAdmissionRead(current) && current.File!.Revision == read.File.Revision ? refusal.LastResult!.ReasonCode : null;
 
             bool ClosedWithoutAcceptance(OperationRecord op)
             {
@@ -50,20 +72,19 @@ public sealed partial class TaskCenterHost
                     || op.Candidate.Scope != "bgi:local:" + op.TargetEpoch || op.MergedInto is not null
                     || op.TakeoverRef is not null and not "" || op.ObservationJobId is not null and not ""
                     || op.ConflictEvidence is not { Count: 0 } || string.IsNullOrWhiteSpace(op.RequestIdentity)) return false;
-                if (op.LastSendSeq == 0) return op.SubmissionIdentity == "" && op.LastResult is null
-                    && op.LastPrecheckResult?.ReasonCode == "start_cancelled";
+                if (op.LastSendSeq == 0) return WasAbandonedBeforePurchaseSend(op)
+                    || op.SubmissionIdentity == "" && op.LastResult is null && op.LastPrecheckResult?.ReasonCode == "start_cancelled";
                 if (op.LastSendSeq != 1 || op.SubmissionIdentity != $"sub:{op.RequestIdentity}:1" || op.PreemptConfirmPending
                     || handoff.Submission?.SubmissionIdentity == op.SubmissionIdentity || handoff.Pending?.SubmissionIdentity == op.SubmissionIdentity
                     || handoff.RetiredUnknownSubmissions?.Any(item => item.Submission.SubmissionIdentity == op.SubmissionIdentity) != false
                     || op.LastResult is not { Outcome: OperationOutcome.Rejected, AnsweredSendSeq: 1, Retryable: false } result) return false;
                 return result.ReasonCode == RoomOrchestrationLaunch.UnwrittenPurchaseSuccessor
-                    || op.SendUncertainty is null && result is { ReasonCode: RoomOrchestrationLaunch.PurchaseSuccessorQueueFull,
-                        EvidenceSource: "ext:room-orchestration:before_acceptance" };
+                    || op.SendUncertainty is null && IsPurchaseQueueRefusal(result.ReasonCode, result.EvidenceSource);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            return false; // A missing/unreadable observation is not a refusal.
+            return null; // A missing/unreadable observation is not a refusal.
         }
     }
 

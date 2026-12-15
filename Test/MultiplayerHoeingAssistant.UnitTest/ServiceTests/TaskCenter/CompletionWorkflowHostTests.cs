@@ -15,6 +15,7 @@ public sealed class CompletionWorkflowHostTests : IDisposable
 
     private sealed class Boundary : IWorkflowExecutionBoundary
     {
+        public string ExpectedEpoch { get; init; } = "41:410";
         public ConcurrentQueue<string> Nodes { get; } = new();
         public TaskCompletionSource FirstStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SecondStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -27,7 +28,7 @@ public sealed class CompletionWorkflowHostTests : IDisposable
                 new("41:410", 3, intentId, timestamp, System.Diagnostics.Stopwatch.Frequency))
                 : throw new InvalidOperationException("自动后继不得重签手动启动授权");
         public Task<bool?> InspectStopAuthorityAsync(WorkflowStopAuthorityRecord authority, CancellationToken ct)
-            => Task.FromResult<bool?>(authority.Epoch == "41:410" && authority.Version == 3);
+            => Task.FromResult<bool?>(authority.Epoch == ExpectedEpoch && authority.Version == 3);
         public Task<BoundarySubmitResult> SubmitAsync(WorkflowSubmitRequest request, CancellationToken ct)
         {
             TerminalReleaseFixtureFacts.FreezeBody(request);
@@ -157,6 +158,168 @@ public sealed class CompletionWorkflowHostTests : IDisposable
             SpecifiedConfigRevision = snapshot.Revision, SpecifiedStartMode = "node",
             SpecifiedStartTaskId = "second", SpecifiedStartTaskName = "第二个",
         }, Epoch, 3, System.Diagnostics.Stopwatch.GetTimestamp(), "confirmed-b");
+
+    [Theory]
+    [InlineData("ticket_suppressed", true)]
+    [InlineData("pending_conflict", true)]
+    [InlineData("configuration_revision_mismatch", false)]
+    [InlineData("manual_stop_fence", false)]
+    public void PurchaseRegistrationRetriesOnlyConfirmedTransientRefusals(string reason, bool retry)
+    {
+        var refusal = AdmissionResult.Of(AdmissionResultKind.TerminalRejected, reason, "终局拒绝。");
+        Assert.Equal(retry, TaskCenterHost.CanRetryPurchaseRegistration(refusal));
+        refusal.ResponsibilityState = ResponsibilityState.Pending;
+        Assert.False(TaskCenterHost.CanRetryPurchaseRegistration(refusal));
+        refusal.ResponsibilityState = ResponsibilityState.Settled;
+        refusal.JobId = "already-admitted";
+        Assert.False(TaskCenterHost.CanRetryPurchaseRegistration(refusal));
+        refusal.JobId = null;
+        refusal.Kind = AdmissionResultKind.NeedReconcile;
+        Assert.False(TaskCenterHost.CanRetryPurchaseRegistration(refusal));
+    }
+
+    [Fact]
+    public async Task ConcurrentDesktopCanStartPurchaseSuccessorAndResetWithoutTouchingTheOtherOwner()
+    {
+        // Reproduce a shared Windows profile with the first assistant still renewing its lease.
+        // Distinct session numbers model the same boundary checked by the production pipe binding.
+        var primary = TaskCenterExecutionScope.Bind(_directory, 2);
+        Assert.Equal(_directory, primary);
+        var secondary = TaskCenterExecutionScope.Bind(_directory, 3);
+        Assert.NotEqual(primary, secondary);
+        Assert.Equal(primary, TaskCenterExecutionScope.Bind(_directory, 2));
+        var first = new Boundary { ExpectedEpoch = "42:420" };
+        var second = new Boundary();
+        var owner = Host(first, new TaskCenterAdmissionSeams { Epoch = first.ExpectedEpoch, Occupied = false, FactsUnknown = false });
+        var other = new TaskCenterHost(Path.Combine(_directory, "flows"), Path.Combine(secondary, "runs"),
+            Path.Combine(secondary, "catalog.json"), () => null, null,
+            (_, flows, runs) => new WorkflowRunner(flows, runs, second, new Prerequisites(), new Completion()),
+            () => (true, null), admissionWired: true,
+            admissionSeams: new TaskCenterAdmissionSeams { Epoch = "41:410", Occupied = false, FactsUnknown = false });
+        owner.FlowRuntime.IsRoomIdentityCurrent = other.FlowRuntime.IsRoomIdentityCurrent = room => room == "confirmed-b";
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        async Task<CommandResult> Launch(TaskCenterHost host, RoomOrchestrationLaunch request) =>
+            await host.StartRoomOrchestrationWorkflowAsync(request, _ => Task.CompletedTask, budget.Token).WaitAsync(budget.Token);
+        try
+        {
+            var plan = Seed(owner);
+            var a = await Launch(owner, RoomLaunch(plan, "room-orch-purchase-primary") with
+            { Epoch = new BgiEpoch { ProcessId = 42, StartTicksUtc = 420 } });
+            Assert.True(a.Status == "success", a.Message);
+            await first.SecondStarted.Task.WaitAsync(budget.Token);
+            var request = RoomLaunch(plan, "room-orch-purchase-secondary");
+            var b = await Launch(other, request);
+            Assert.True(b.Status == "success", b.Message);
+            await second.SecondStarted.Task.WaitAsync(budget.Token);
+            await Launch(other, request);
+            Assert.Equal(new[] { "second" }, second.Nodes.ToArray());
+            Assert.NotEqual(a.JobId, b.JobId);
+            Assert.Null(other.Runs.Load(a.JobId!));
+            Assert.Null(owner.Runs.Load(b.JobId!));
+            Assert.NotEqual(new ArbitrationLeaseStore(Path.Combine(primary, "arbitration")).Read().File!.Lease!.LeaseId,
+                new ArbitrationLeaseStore(Path.Combine(secondary, "arbitration")).Read().File!.Lease!.LeaseId);
+            await other.BeginManualResetAsync(budget.Token);
+            var reset = await other.CompleteManualResetAfterPhysicalBgiResetAsync("本会话测试重置").WaitAsync(budget.Token);
+            Assert.True(reset.SendGateOpened);
+            Assert.True(other.Runs.IsPhysicallyAbandoned(other.Runs.Load(b.JobId!)!));
+            Assert.False(owner.Runs.IsPhysicallyAbandoned(owner.Runs.Load(a.JobId!)!));
+            Assert.False(first.SecondExit.Task.IsCompleted);
+            Assert.True(owner.IsDriving(plan.Document.WorkflowId!));
+        }
+        finally
+        {
+            first.SecondExit.TrySetResult(); second.SecondExit.TrySetResult();
+            await Task.WhenAll(owner.ShutdownAsync(), other.ShutdownAsync());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExpiredLocalOwnerDoesNotStrandAnUnsentPurchasePlan(bool stopDuringRecovery)
+    {
+        var observing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var facts = new TaskCenterAdmissionSeams
+        {
+            Epoch = "41:410", Occupied = true, OwnershipTtlSeconds = 1,
+            SuppressLeaseHeartbeatForTest = true, OnTakeoverObservationEntered = () => observing.TrySetResult()
+        };
+        var boundary = new Boundary();
+        var host = Host(boundary, facts);
+        host.FlowRuntime.IsRoomIdentityCurrent = room => room == "confirmed-b";
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var request = RoomLaunch(Seed(host), "room-orch-purchase-expired");
+            Task<CommandResult> Start() => host.StartRoomOrchestrationWorkflowAsync(request, _ => Task.CompletedTask, cancellation.Token);
+            Assert.Equal("execution_occupied", (await Start()).ErrorCode);
+            Assert.Empty(host.Runs.List());
+            // Lease ownership uses elapsed monotonic time. A UTC jump alone cannot revoke a live owner.
+            await Task.Delay(TimeSpan.FromMilliseconds(1200), cancellation.Token);
+            facts.Occupied = false;
+            var recovery = Start();
+            await observing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (stopDuringRecovery) cancellation.Cancel();
+            var result = await recovery.WaitAsync(TimeSpan.FromSeconds(5));
+            if (stopDuringRecovery)
+            {
+                Assert.NotEqual("success", result.Status);
+                Assert.Empty(boundary.Nodes);
+                Assert.Empty(host.Runs.List());
+                return;
+            }
+            Assert.True(result.Status == "success", result.Message);
+            await boundary.SecondStarted.Task.WaitAsync(cancellation.Token);
+            Assert.Equal(new[] { "second" }, boundary.Nodes.ToArray());
+            Assert.Equal(request.IntentId, Assert.Single(host.Runs.List()).StopAuthority!.IntentId);
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
+
+    [Fact]
+    public void RestartOrderCannotTransferAnUnfinishedRunToAnotherSessionsReset()
+    {
+        var original = new RunStore(Path.Combine(TaskCenterExecutionScope.Bind(_directory, 2), "runs"));
+        var work = original.CreateRun("original", "revision");
+        work.State = WorkflowRunState.Running;
+        original.Update(work);
+        // Original process has exited. Session 3 starts first and resets its own physical BGI.
+        var nextRoot = TaskCenterExecutionScope.Bind(_directory, 3);
+        var other = new RunStore(Path.Combine(nextRoot, "runs"));
+        Assert.Null(other.Load(work.RunId));
+        other.PublishPhysicalResetBarrier(DateTimeOffset.UtcNow);
+        var reopened = new RunStore(Path.Combine(TaskCenterExecutionScope.Bind(_directory, 2), "runs"));
+        var recovered = reopened.Load(work.RunId)!;
+        Assert.Equal(WorkflowRunState.Running, recovered.State);
+        Assert.False(reopened.IsPhysicallyAbandoned(recovered));
+        Assert.Equal(nextRoot, TaskCenterExecutionScope.Bind(_directory, 3));
+    }
+
+    [Fact]
+    public async Task SimultaneousDesktopStartupAlwaysAgreesOnOneOriginalStore()
+    {
+        var sessions = Enumerable.Range(0, 8).Select(i => 2 + (i % 2)).ToArray();
+        var paths = await Task.WhenAll(sessions.Select(s => Task.Run(() => TaskCenterExecutionScope.Bind(_directory, s))));
+        Assert.Equal(2, paths.Distinct().Count());
+        Assert.Contains(_directory, paths);
+        for (var i = 0; i < sessions.Length; ++i)
+            Assert.Equal(paths[i], TaskCenterExecutionScope.Bind(_directory, sessions[i]));
+    }
+
+    [Fact]
+    public void ExistingLeaseFromAnOlderAssistantKeepsItsStoreAndSecondaryDoesNotChangeOnRestart()
+    {
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        var dir = Path.Combine(_directory, "arbitration");
+        var lease = new ArbitrationLeaseStore(dir).TryAcquire("pid:" + self.Id);
+        Assert.True(lease.Success, lease.Reason);
+        var other = self.SessionId + 1;
+        var secondary = TaskCenterExecutionScope.Bind(_directory, other);
+        Assert.NotEqual(_directory, secondary);
+        Assert.Equal(_directory, TaskCenterExecutionScope.Bind(_directory, self.SessionId));
+        Assert.Equal(secondary, TaskCenterExecutionScope.Bind(_directory, other));
+        Assert.Equal(lease.Lease!.LeaseId, new ArbitrationLeaseStore(dir).Read().File!.Lease!.LeaseId);
+    }
 
     [Fact]
     public async Task DirectPurchaseWorkflowRetriesBeforeRegistrationThenStartsOnlyOnce()

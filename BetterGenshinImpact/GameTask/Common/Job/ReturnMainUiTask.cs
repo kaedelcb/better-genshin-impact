@@ -13,6 +13,7 @@ namespace BetterGenshinImpact.GameTask.Common.Job;
 public class ReturnMainUiTask
 {
     public string Name => "返回主界面";
+    internal Action? BeforeInput { get; init; }
 
     public Task Start(CancellationToken ct) => Start(ct, null);
 
@@ -33,6 +34,7 @@ public class ReturnMainUiTask
                 using var updated = CaptureToRectArea();
                 if (Bv.IsInMainUi(updated)) return;
             }
+            BeforeInput?.Invoke();
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
             await Delay(900, ct);
             if (waitForResourceUpdate != null) await waitForResourceUpdate(ct);
@@ -44,6 +46,7 @@ public class ReturnMainUiTask
                 var exitDoor = region.Find(ElementRecognition.Get("BtnExitDoor", region));
                 if (exitDoor.IsExist())
                 {
+                    BeforeInput?.Invoke();
                     exitDoor.Click();
                     await Delay(5000, ct);
                     if (waitForResourceUpdate != null) await waitForResourceUpdate(ct);
@@ -63,9 +66,11 @@ public class ReturnMainUiTask
         }
         await Delay(500, ct);
         if (waitForResourceUpdate != null && await waitForResourceUpdate(ct) > TimeSpan.Zero) return;
+        BeforeInput?.Invoke();
         InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_RETURN);
         await Delay(500, ct);
         if (waitForResourceUpdate != null && await waitForResourceUpdate(ct) > TimeSpan.Zero) return;
+        BeforeInput?.Invoke();
         InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
     }
 }

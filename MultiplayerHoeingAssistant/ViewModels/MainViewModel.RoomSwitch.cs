@@ -54,7 +54,7 @@ public partial class MainViewModel
     private long _roomSwitchCommittedAtUtc;
     private string _roomSwitchStatus = "";
     private const string MissingRoomPasswordMessage = "目标房间需填写密码，请在「管理房间」中填写房间密码和本机成员 UID 后再切换。";
-    private static string RoomSwitchRecordPath => Path.Combine(AssistantDataDirectory.Root, "room-switch-pending.json");
+    private static string RoomSwitchRecordPath => Path.Combine(AssistantDataDirectory.ExecutionRoot, "room-switch-pending.json");
 
     // 每次房间列表变化都发布新的不可变快照数组，避免 WPF ListBox 绑定到原地增删的 List<T> 后发生 ItemContainerGenerator 计数错位。
     public IReadOnlyList<AssistantRoomProfile> RoomSwitchChoices
@@ -101,7 +101,7 @@ public partial class MainViewModel
         if (!result.Success && !result.Unknown) SetRoomSwitchStatus(result.Message);
     });
     public RelayCommand CancelAssistantRoomSwitchCommand => new(_ => CancelWaitingAssistantRoomSwitch(),
-        _ => RoomSwitchHasPendingRequest && !_changingAssistantRoom && !RoomSwitchBlocksRoomOperations);
+        _ => RoomSwitchHasPendingRequest && (!RoomSwitchBlocksRoomOperations || IsPreparingPurchaseTarget()));
     public RelayCommand RecheckAssistantRoomSwitchCommand => new(async _ => await RecheckAssistantRoomSwitchAsync(),
         _ => !RoomSwitchHasPendingRequest && _unconfirmedRoomSwitch is not null);
     public RelayCommand OpenAssistantRoomsCommand => new(async _ => await EditAssistantRoomsAsync());
@@ -116,7 +116,17 @@ public partial class MainViewModel
     internal void CancelWaitingAssistantRoomSwitch()
     {
         lock (_batchGate) Interlocked.Increment(ref _tailSwitchStopGeneration);
-        CancelRoomOrchestrationPending("用户取消待切换房间", revokeOnline: false);
+        if (_disposing)
+        {
+            // 关闭助手只结束当前线程。人工停止、换房和重置仍由各自入口持久撤销原意图。
+            lock (_roomOrchestrationExecutionGate)
+                if (_pendingRoomOrchestration is { Lifetime.IsCancellationRequested: false } pending)
+                {
+                    pending.SuspendForShutdown = _roomOrchestrationExecutions.GetValueOrDefault(pending.Id)?.IsArtifactsPurchase == true;
+                    ObserveOnlineTask(pending.Lifetime.CancelAsync(), "停止本次助手的编排等待");
+                }
+        }
+        else CancelRoomOrchestrationPending("用户取消待切换房间", revokeOnline: false);
         try { Volatile.Read(ref _assistantRoomSwitchCancellation)?.Cancel(); }
         catch (ObjectDisposedException) { }
     }
@@ -179,7 +189,7 @@ public partial class MainViewModel
     private void RecordAssistantRoomSwitch(RoomSwitchRecord record)
     {
         if (!LocalPeerSyncService.WriteFileAtomic(RoomSwitchRecordPath, JsonSerializer.Serialize(record)))
-            throw new IOException("无法保存切房记录，未提交离房");
+            throw new IOException(record.ReadyAttempted ? "无法保存切房记录，未提交目标就绪" : "无法保存切房记录，未提交离房");
         _unconfirmedRoomSwitch = record;
     }
 
@@ -197,6 +207,27 @@ public partial class MainViewModel
             _unconfirmedRoomSwitch = null;
             ObservePurchaseError(confirmed + "，旧切房记录暂未清除：" + ex.Message);
         }
+    }
+
+    private bool IsPreparingPurchaseTarget()
+        => _unconfirmedRoomSwitch is { ReadyAttempted: false, OrchestrationIntentId: { } id }
+            && ReadRoomOrchestrationExecution(id) is { } record && CanResumeDepartedPurchaseSwitch(record);
+
+    private async Task RestoreRoomAfterCancelledPurchaseDepartureAsync(string requestId, string intentId)
+    {
+        // 重启后首次心跳前也可能先收到人工指令。正在切换时由原切换线程释放候选连接。
+        if (_disposing) return;
+        // 撤销可能正好发生在接续线程取得切房锁、尚未取得连接锁时。等它退出后再按原编号核对，
+        // 不能因锁忙丢弃此次清理，也不能清掉后来的切房请求。
+        await _assistantRoomSwitchGate.WaitAsync();
+        try
+        {
+            if (_disposing || _unconfirmedRoomSwitch is not { ReadyAttempted: false } pending
+                || pending.RequestId != requestId || pending.OrchestrationIntentId != intentId) return;
+            ClearConfirmedPurchaseRoomSwitchRecord("已撤销尚未提交就绪的团购切房");
+            if (_signalRClient == null && !IsStandaloneMode && !_disposing) await ConnectSignalRAsync();
+        }
+        finally { _assistantRoomSwitchGate.Release(); }
     }
 
     private string? GetAssistantRoomIdentity()
@@ -274,15 +305,15 @@ public partial class MainViewModel
             return new(false, false, "切房已取消或原授权已变化，未提交");
         // A metadata-only room must not supersede a pending valid switch or revoke the
         // current completion action before its own credentials have been configured.
-        if (!RoomSwitchBlocksRoomOperations && _config is { StandaloneMode: false } current
+        var recoveringDeparture = orchestration == null && IsPreparingPurchaseTarget();
+        if ((!RoomSwitchBlocksRoomOperations || recoveringDeparture) && _config is { StandaloneMode: false } current
             && current.ActiveRoomProfileId != profileId
             && current.RoomProfiles.Find(p => p is not null && p.Id == profileId) is { } requested
             && GetRoomSwitchCredentialError(current, requested) is { } preflightError)
             return new(false, false, preflightError);
         var replaced = orchestration is null && CancelRoomOrchestrationPending("有更新的手动或流程切房请求", revokeOnline: false);
-        // A manual/flow request superseding an automatic waiter may briefly wait for that
-        // waiter's cancellation to release the existing gate. Other callers retain immediate busy.
-        if (replaced ? !await _assistantRoomSwitchGate.WaitAsync(TimeSpan.FromSeconds(5), ct)
+        // 已离房后撤销还需恢复当前档案连接，给原有的 20 秒连接预算留足时间。
+        if (replaced ? !await _assistantRoomSwitchGate.WaitAsync(TimeSpan.FromSeconds(recoveringDeparture ? 25 : 5), ct)
             : !_assistantRoomSwitchGate.Wait(0)) return new(false, false, "切换忙");
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _assistantRoomSwitchCancellation = cancel;
@@ -291,8 +322,9 @@ public partial class MainViewModel
         var submittedLeave = false;
         var confirmedLeave = false;
         var readyAttempted = false;
+        string? committedPurchaseIdentity = null;
         var connectionGate = false;
-        var restartSource = false;
+        var reconnectActiveRoom = false;
         CancellationToken waitToken = default;
         string? leaveWaitReason = null;
         var logContext = $"目标档案ID={profileId}";
@@ -300,9 +332,15 @@ public partial class MainViewModel
         {
             if (_disposing || _config is not { StandaloneMode: false } config || _configManager is null)
                 return new(false, false, "单机模式或配置未就绪，未切换房间");
-            if (RoomSwitchBlocksRoomOperations) return new(false, true, "切换结果待核对");
+            var purchaseSwitch = orchestration != null && ReadRoomOrchestrationExecution(orchestration.Id) is { IsArtifactsPurchase: true } purchaseRecord
+                ? purchaseRecord : null;
+            var departed = purchaseSwitch is not null && CanResumeDepartedPurchaseSwitch(purchaseSwitch)
+                && _signalRClient is null && !_changingAssistantRoom ? _unconfirmedRoomSwitch : null;
+            // 已持久化且与本请求匹配的离房回执，早于下方任何可以取消的等待。
+            if (departed != null) submittedLeave = confirmedLeave = true;
+            if (RoomSwitchBlocksRoomOperations && departed is null) return new(false, true, "切换结果待核对");
             if (!TryEnterConfigTransferOperation("room_switch", out var transfer))
-                return new(false, false, ConfigTransferBlockedMessage);
+                return new(false, false, ConfigTransferBlockedMessage) { RetryableSourceUnavailable = purchaseSwitch != null };
             using var transferOperation = transfer;
             config.EnsureLocalRoomProfile();
             var source = config.ActiveRoomProfile;
@@ -316,8 +354,8 @@ public partial class MainViewModel
             var old = _signalRClient;
             var identity = GetAssistantRoomIdentity();
             var firstRoom = source is null && old is null && string.IsNullOrEmpty(RoomCode);
-            if ((!firstRoom && (old is null || identity is null || source is null))
-                || expectedSourceRoom is not null && expectedSourceRoom != identity)
+            if (departed is null && ((!firstRoom && (old is null || identity is null || source is null))
+                || expectedSourceRoom is not null && expectedSourceRoom != identity))
                 return new(false, false, "原房间连接已变化，未切换");
             if (source?.Id != target.Id) verifySource ??= await CaptureManualRoomSwitchStopGuardAsync(token);
             if (stillAuthorized is not null)
@@ -331,7 +369,7 @@ public partial class MainViewModel
                     if (!stillAuthorized()) throw new OperationCanceledException("原网页授权或执行端已变化", guardToken);
                 };
             }
-            if (verifySource is not null) await verifySource(token);
+            if (departed is null && verifySource is not null) await verifySource(token);
             token.ThrowIfCancellationRequested();
             if (source?.Id == target.Id) return new(true, false, "已在目标房间", identity);
             if (orchestration is null) await CancelPurchaseForNewManualWorkAsync(includeWaiting: true, releaseHolderForSwitch: token);
@@ -347,13 +385,22 @@ public partial class MainViewModel
             if (!preemptSourceBatch)
                 wait.CancelAfter(waitForOnlineRound ? TimeSpan.FromHours(6) : TimeSpan.FromSeconds(45));
             var comparedTarget = (target.RoomCode, target.Password, Uids: string.Join('\n', target.TeamUids));
-            var record = new RoomSwitchRecord(requestIdentity ?? Guid.NewGuid().ToString("N"), config.ServerUrl, config.PlayerUid,
+            var record = departed ?? new RoomSwitchRecord(requestIdentity ?? Guid.NewGuid().ToString("N"), config.ServerUrl, config.PlayerUid,
                 source?.Id ?? "", target.Id, source?.RoomCode ?? "", target.RoomCode, TargetServerUrl: targetServer,
                 OrchestrationIntentId: orchestration?.Id);
             logContext = $"切房请求ID={record.RequestId}，原房间={source?.RoomCode ?? "无"}，目标房间={target.RoomCode}";
             SetRoomSwitchStatus("等待切换到「" + target.Name + "」");
+            if (departed != null)
+            {
+                await _connectionAttemptGate.WaitAsync(token);
+                connectionGate = true;
+                RequireRoomOrchestrationIntent(orchestration!, token);
+                if (_signalRClient != null || departed != _unconfirmedRoomSwitch || profileId != departed.TargetProfileId
+                    || !CanResumeDepartedPurchaseSwitch(purchaseSwitch!) || !TryBlockAssistantRoomEffects())
+                    return new(false, true, "原团购离房记录或目标档案已变化，未继续切房");
+            }
             Task? retryCleanup = null;
-            while (true)
+            while (!confirmedLeave)
             {
                 wait.Token.ThrowIfCancellationRequested();
                 if (verifySource is not null) await verifySource(wait.Token);
@@ -407,8 +454,11 @@ public partial class MainViewModel
                     await Task.Delay(250, wait.Token);
                     continue;
                 }
-                if (orchestration is not null && !UpdateRoomOrchestrationExecution(orchestration.Id, old => old with
-                    { SwitchState = "switching", Message = "正在确认原房间的离房结果" }))
+                if (orchestration is not null && !UpdateRoomOrchestrationExecution(orchestration.Id, current =>
+                    {
+                        if (purchaseSwitch != null) RequireRoomOrchestrationIntent(orchestration, wait.Token);
+                        return current with { SwitchState = "switching", Message = "正在确认原房间的离房结果" };
+                    }, requireDurable: purchaseSwitch != null))
                     throw new IOException("编排接续记录未保存，未提交离房");
                 RecordAssistantRoomSwitch(record);
                 // An explicit BGI switch also withdraws the source room's waiting online intent.
@@ -416,8 +466,7 @@ public partial class MainViewModel
                 submittedLeave = true;
                 using var leaveBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
                 leaveBudget.CancelAfter(TimeSpan.FromSeconds(12));
-                var purchaseCompletionGeneration = orchestration is not null
-                    && ReadRoomOrchestrationExecution(orchestration.Id) is { IsArtifactsPurchase: true } purchase ? purchase.Generation : 0;
+                var purchaseCompletionGeneration = purchaseSwitch?.Generation ?? 0;
                 var leave = old is null ? (Success: true, Busy: false, Reason: "", PurchaseCompletionStopped: false)
                     : await old.LeaveControlRoomForSwitchAsync(withdrawOnlineIntent, leaveBudget.Token, purchaseCompletionGeneration);
                 if (leave.PurchaseCompletionStopped && orchestration is not null)
@@ -431,6 +480,9 @@ public partial class MainViewModel
                 if (leave.Success)
                 {
                     confirmedLeave = true;
+                    if (purchaseSwitch != null)
+                        UpdateRoomOrchestrationExecution(purchaseSwitch.IntentId, current => current.OnlineRevoked ? current
+                            : current with { ConfirmedLeaveRequestId = record.RequestId, Message = "原房间已确认离房，正在准备目标房间" });
                     ClearDepartedRoomOnlineIntent(sourceKey);
                     break;
                 }
@@ -456,7 +508,9 @@ public partial class MainViewModel
                 _controlAuthority.Revoke(old);
                 old.RetireForReplacement();
                 _signalRClient = null;
-                await old.DisposeAsync();
+                try { await old.DisposeAsync(); }
+                catch (Exception ex) when (purchaseSwitch != null)
+                { AddLog($"[切房上线] 原房间已确认离房，原连接清理异常（{logContext}）。{ex.Message}"); }
             }
             Application.Current.Dispatcher.Invoke(() =>
             {
@@ -468,21 +522,71 @@ public partial class MainViewModel
             SetRoomSwitchStatus("正在进入「" + target.Name + "」");
             token.ThrowIfCancellationRequested();
             using var joinBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
-            joinBudget.CancelAfter(TimeSpan.FromSeconds(20));
-            candidate = CreateWiredSignalRClient();
-            candidate.PrepareRoomSwitch();
-            // Candidate has no batch authority before acceptance. Its join is serialized by the attempt gate.
-            candidate.CoordinateRoomJoin = null;
-            await candidate.ConnectAsync(targetServer, target.RoomCode, target.Password, config.PlayerUid,
-                config.PlayerName, [.. target.TeamUids], config.ObserverMode, config.ClientInstanceId,
-                config.BypassSystemProxy, joinBudget.Token);
-            _roomPreviewClient = candidate;
-            candidate.ApplyRoomSnapshot(candidate.PreparedRoomSnapshot!);
-            if (verifySource is not null) await verifySource(joinBudget.Token);
-            RecordAssistantRoomSwitch(record with { ReadyAttempted = true });
-            readyAttempted = true;
-            var ready = await candidate.ConfirmRoomSwitchAsync(BuildTargetRoomStatus(config, target), joinBudget.Token);
-            if (verifySource is not null) await verifySource(joinBudget.Token);
+            if (purchaseSwitch is null) joinBudget.CancelAfter(TimeSpan.FromSeconds(20));
+            ControlStatus? targetStatus = null;
+            while (true)
+            {
+                // requireReady 只准备只读连接。原房间已确认离开，临时失联只重建候选连接，绝不重发离房或就绪。
+                using var preparation = purchaseSwitch == null ? null : CancellationTokenSource.CreateLinkedTokenSource(token);
+                preparation?.CancelAfter(TimeSpan.FromSeconds(20));
+                var prepareToken = preparation?.Token ?? joinBudget.Token;
+                try
+                {
+                    if (purchaseSwitch != null)
+                    {
+                        if (ReadRoomOrchestrationExecution(purchaseSwitch.IntentId) is not { } switchProgress
+                            || !CanResumeDepartedPurchaseSwitch(switchProgress) || !ReferenceEquals(_config, config)
+                            || !config.RoomProfiles.Contains(target) || comparedTarget != (target.RoomCode, target.Password, string.Join('\n', target.TeamUids)))
+                            throw new OperationCanceledException("原团购离房或目标房间身份已改变", token);
+                        await VerifyRoomOrchestrationStartAsync(orchestration!, afterSwitch: false, prepareToken, allowExecutorRebind: true);
+                    }
+                    candidate = CreateWiredSignalRClient();
+                    candidate.PrepareRoomSwitch();
+                    candidate.CoordinateRoomJoin = null;
+                    await candidate.ConnectAsync(targetServer, target.RoomCode, target.Password, config.PlayerUid,
+                        config.PlayerName, [.. target.TeamUids], config.ObserverMode, config.ClientInstanceId,
+                        config.BypassSystemProxy, prepareToken);
+                    _roomPreviewClient = candidate;
+                    candidate.ApplyRoomSnapshot(candidate.PreparedRoomSnapshot!);
+                    if (verifySource is not null) await verifySource(prepareToken);
+                    if (purchaseSwitch != null)
+                    {
+                        RequireRoomOrchestrationIntent(orchestration!, prepareToken);
+                        if (!candidate.IsConnected || candidate.DesktopControlUid != record.Uid)
+                            throw new ControlChannelUnavailableException("目标房间候选连接已失效");
+                        targetStatus = BuildTargetRoomStatus(config, target);
+                    }
+                    lock (_roomOrchestrationExecutionGate)
+                    {
+                        if (purchaseSwitch != null) RequireRoomOrchestrationIntent(orchestration!, prepareToken);
+                        RecordAssistantRoomSwitch(record with { ReadyAttempted = true });
+                        readyAttempted = true;
+                    }
+                    break;
+                }
+                catch (Exception ex) when (purchaseSwitch != null && !readyAttempted && !token.IsCancellationRequested
+                    && (IsTemporaryPurchasePreparationFailure(ex, prepareToken)
+                        || candidate is { IsConnected: false, PreparedRoomSnapshot: null }
+                            && ex is InvalidOperationException and not SignalRClient.RoomJoinRejectedException))
+                {
+                    _roomPreviewClient = null;
+                    if (candidate != null)
+                    {
+                        try { await candidate.DisposeAsync(); }
+                        catch (Exception cleanup) { AddLog($"[切房上线] 未就绪的候选连接清理异常（{logContext}）。{cleanup.Message}"); }
+                    }
+                    candidate = null;
+                    var detail = "已离开原房间，等待目标房间就绪：" + ex.Message;
+                    UpdateRoomOrchestrationExecution(purchaseSwitch.IntentId, current => current.OnlineRevoked ? current
+                        : current with { Message = detail }, reasonCode: PurchaseFailureCode(ex, "target_prepare_unavailable"));
+                    SetRoomSwitchStatus(detail);
+                    await Task.Delay(1500, token);
+                }
+            }
+            if (purchaseSwitch != null) joinBudget.CancelAfter(TimeSpan.FromSeconds(20));
+            var ready = await candidate.ConfirmRoomSwitchAsync(targetStatus ?? BuildTargetRoomStatus(config, target), joinBudget.Token);
+            // 目标已确认，团购的本机执行条件在后继发送前重新核对。短暂的 BGI 断连不能抹掉切房结果。
+            if (purchaseSwitch == null && verifySource is not null) await verifySource(joinBudget.Token);
             joinBudget.Token.ThrowIfCancellationRequested();
             var originalId = config.ActiveRoomProfileId;
             var oldSuppression = _intentLifecycle.ManuallyClearedOnline;
@@ -517,6 +621,12 @@ public partial class MainViewModel
                 }
                 if (source is not null) _roomScheduleSuppressed[source.Id] = oldSuppression;
                 _roomCode = target.RoomCode;
+                if (purchaseSwitch != null)
+                {
+                    committedPurchaseIdentity = candidate.DesktopControlContext;
+                    ConfirmRoomOrchestrationCutover(orchestration!);
+                    ClearConfirmedPurchaseRoomSwitchRecord();
+                }
                 Interlocked.Increment(ref _controlContextVersion);
                 candidate.ControlContext = CurrentControlContext();
                 candidate.CoordinateRoomJoin = CoordinateControlRoomJoinAsync;
@@ -536,10 +646,11 @@ public partial class MainViewModel
                 candidate.CompleteRoomSwitch();
                 candidate.BeginRoomLogs(config.BgiPath);
                 _controlAuthority.Publish(candidate, candidate.ControlContext);
-                if (orchestration is not null) ConfirmRoomOrchestrationCutover(orchestration);
-                if (orchestration is not null && ReadRoomOrchestrationExecution(orchestration.Id) is { IsArtifactsPurchase: true })
-                    ClearConfirmedPurchaseRoomSwitchRecord();
-                else ClearAssistantRoomSwitchRecord();
+                if (purchaseSwitch == null)
+                {
+                    if (orchestration != null) ConfirmRoomOrchestrationCutover(orchestration);
+                    ClearAssistantRoomSwitchRecord();
+                }
                 IsConnected = true;
                 OnPropertyChanged(nameof(RoomCode));
                 NotifyRoomProfiles();
@@ -566,13 +677,13 @@ public partial class MainViewModel
                     // The target room is already confirmed and the local profile committed. A
                     // cancelled/failed successor eligibility read cannot turn a real switch into
                     // an unknown leave/join transaction or authorize a rollback to the old room.
-                    if (!token.IsCancellationRequested && !orchestration.Lifetime.IsCancellationRequested
-                        && ReadRoomOrchestrationExecution(orchestration.Id) is { IsArtifactsPurchase: true,
-                            Target.RunAfterSwitch: true, OnlineRevoked: false, SubmitAttempted: false } purchase
-                        && IsRoomOrchestrationTarget(purchase, _config, RoomCode))
+                    if (ReadRoomOrchestrationExecution(orchestration.Id) is { IsArtifactsPurchase: true } purchase)
                     {
-                        // 切房事实已确认；第一次读取批次失效不撤回原后继。后继在任何发送前另行复核目标房间和实际占用。
-                        AddLog($"[切房上线] 已切换房间，目标批次暂不可读，保留原团购后继继续核对（{logContext}）。{ex.Message}");
+                        // 切房事实已确认。后继发送前会再次核对目标房间和实际占用，已撤销时保留人工原因。
+                        if (CanResumeUnsentPurchasePost(purchase) && IsRoomOrchestrationTarget(purchase, _config, RoomCode))
+                            UpdateRoomOrchestrationExecution(orchestration.Id, current => !CanResumeUnsentPurchasePost(current) ? current
+                                : current with { Message = "切房已确认，等待目标房间批次恢复：" + ex.Message },
+                                reasonCode: PurchaseFailureCode(ex, "target_batch_unavailable"));
                     }
                     else
                     {
@@ -590,8 +701,22 @@ public partial class MainViewModel
             ObserveOnlineTask(ReportStatusAsync(), "切房后状态上报");
             return new(true, false, RoomSwitchStatus, committed.DesktopControlContext);
         }
+        catch (Exception ex) when (committedPurchaseIdentity != null)
+        {
+            // 就绪回执和档案提交均已成功。连接或界面刷新异常只恢复当前目标房间。
+            if (_unconfirmedRoomSwitch?.OrchestrationIntentId == orchestration!.Id) ClearConfirmedPurchaseRoomSwitchRecord();
+            reconnectActiveRoom = candidate != null || _signalRClient == null;
+            var detail = "切房已确认，目标房间连接或状态刷新待恢复：" + ex.Message;
+            UpdateRoomOrchestrationExecution(orchestration.Id, current => current.OnlineRevoked ? current
+                : current with { SwitchState = "switched", Message = detail }, reasonCode: PurchaseFailureCode(ex, "target_refresh_failed"));
+            SetRoomSwitchStatus(detail);
+            return new(true, false, detail, committedPurchaseIdentity);
+        }
         catch (Exception ex) when (confirmedLeave && !readyAttempted)
         {
+            if (orchestration?.SuspendForShutdown == true && ReadRoomOrchestrationExecution(orchestration.Id) is { } suspended
+                && CanResumeDepartedPurchaseSwitch(suspended))
+                return new(false, false, "已确认离房，保留原请求供重启后准备目标房间");
             // The target is still read-only, even if its preparation reply was lost.
             try
             {
@@ -601,7 +726,7 @@ public partial class MainViewModel
                     candidate = null;
                 }
                 ClearAssistantRoomSwitchRecord();
-                restartSource = !string.IsNullOrEmpty(RoomCode);
+                reconnectActiveRoom = !string.IsNullOrEmpty(RoomCode);
             }
             catch (Exception cleanupError)
             {
@@ -609,7 +734,7 @@ public partial class MainViewModel
                 AddLog($"[切房上线] 目标入房准备中断，清理目标连接或待核对记录时又遇到异常（{logContext}）。入房异常={ex.GetType().Name}，清理异常={cleanupError.GetType().Name}：{cleanupError.Message}");
                 return new(false, true, RoomSwitchStatus);
             }
-            var prefix = restartSource ? "目标入房未完成，尝试恢复原服务器的房间：" : "目标入房未完成：";
+            var prefix = reconnectActiveRoom ? "目标入房未完成，尝试恢复原服务器的房间：" : "目标入房未完成：";
             SetRoomSwitchStatus(prefix + ex.Message);
             AddLog($"[切房上线] {prefix}{ex.Message}（尚未向目标房间提交就绪确认，{logContext}，异常类型={ex.GetType().Name}）");
             return new(false, false, RoomSwitchStatus);
@@ -617,6 +742,10 @@ public partial class MainViewModel
         catch (Exception ex)
         {
             var unknown = submittedLeave || _unconfirmedRoomSwitch is not null;
+            if (!unknown && orchestration != null && ex is IOException && !token.IsCancellationRequested)
+                UpdateRoomOrchestrationExecution(orchestration.Id, current => current is
+                    { IsArtifactsPurchase: true, SwitchState: "switching", OnlineRevoked: false, ConfirmedLeaveRequestId: null }
+                        ? current with { SwitchState = "waiting", Message = ex.Message } : current, reasonCode: "switch_record_unavailable");
             var message = unknown ? "切换结果待核对：" + ex.Message : ex switch
             {
                 OperationCanceledException when token.IsCancellationRequested => "切房已取消",
@@ -656,13 +785,13 @@ public partial class MainViewModel
                 Application.Current?.Dispatcher.Invoke(() => { IsConnected = false; Members.Clear(); ResetRoomMemberRevision(); });
             _changingAssistantRoom = false;
             if (connectionGate) _connectionAttemptGate.Release();
-            try { if (restartSource && !IsStandaloneMode && !_disposing) await ConnectSignalRAsync(); }
+            try { if (reconnectActiveRoom && !IsStandaloneMode && !_disposing) await ConnectSignalRAsync(); }
             finally
             {
                 _assistantRoomSwitchCancellation = null;
                 _assistantRoomSwitchGate.Release();
                 if (!_disposing && Application.Current?.Dispatcher is { HasShutdownStarted: false } ui)
-                    ui.BeginInvoke(new Action(() =>
+                    _ = ui.BeginInvoke(new Action(() =>
                     {
                         OnPropertyChanged(nameof(CanUseAssistantRoomMemberActions));
                         System.Windows.Input.CommandManager.InvalidateRequerySuggested();
@@ -670,6 +799,14 @@ public partial class MainViewModel
             }
         }
     }
+
+    private static bool IsTemporaryPurchasePreparationFailure(Exception error, CancellationToken budget)
+        => error is IOException or TimeoutException or ObjectDisposedException or System.Net.Http.HttpRequestException
+            or System.Net.WebSockets.WebSocketException or TaskCanceledException
+            or BgiNotSentException { EvidenceCode: BgiNotSentException.ChannelNotReady or BgiNotSentException.PipeNotConnected }
+            or GatewayErrorException { Code: "internal_error" or "service_unavailable" or "timeout" }
+            or SignalRClient.RoomJoinRejectedException { Message: "加入控制房间失败，无法确认连接状态" }
+            || error is OperationCanceledException and not BgiStateContinuationStoppedException && budget.IsCancellationRequested;
 
     private ControlStatus BuildTargetRoomStatus(AssistConfig config, AssistantRoomProfile profile)
     {

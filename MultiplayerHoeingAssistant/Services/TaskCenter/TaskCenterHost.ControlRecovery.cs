@@ -39,6 +39,32 @@ public sealed partial class TaskCenterHost
             && read.File?.Diag?.ResidueReconcilePending != true
             && read.File?.Lease is { } lease && (lease.LeaseId, lease.OwnerEpoch) == expected;
 
+    // 电脑休眠等情况可让当前实例自己的心跳过期。旧门面仍非空，直接重试准入会一直命中旧租约。
+    // 只接续本实例刚验证的过期身份。存活的其它写者、正在执行的驱动和更新的手动操作均不让位。
+    private async Task RecoverExpiredPurchaseOwnerAsync(CancellationToken ct)
+    {
+        if (_admissionStore is not { } store || _admissionLeaseId is not { } leaseId
+            || _admissionOwnerEpoch is not { } owner || _admission is null) return;
+        var expected = (leaseId, owner);
+        var revision = Interlocked.Read(ref _controlRevision);
+        if (!MatchesExpiredAdmissionOwner(store.Read(), expected)) return;
+        var previous = _automaticLeaseRecovery.Value;
+        var recovery = new AutomaticLeaseRecovery("", revision);
+        _automaticLeaseRecovery.Value = recovery;
+        try
+        {
+            using var control = EnterControlCall();
+            ThrowIfAutomaticRecoverySuperseded();
+            await EnsureControlOwnershipAsync(ct, expected).ConfigureAwait(false);
+            ThrowIfAutomaticRecoverySuperseded();
+        }
+        finally
+        {
+            Volatile.Write(ref recovery.Active, false);
+            _automaticLeaseRecovery.Value = previous;
+        }
+    }
+
     // Explicit or narrowly qualified automatic recovery installs a new capability;
     // it never upgrades a retained runner/store capability.
     private async Task EnsureControlOwnershipAsync(CancellationToken cancellationToken = default,

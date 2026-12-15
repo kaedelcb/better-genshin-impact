@@ -95,6 +95,9 @@ public partial class App : Application
             return;
         }
 
+        // 在任何执行存储初始化之前固定本实例的运行目录。启动器和转发参数的短进程不参与。
+        AssistantDataDirectory.BindDesktopExecution();
+
         // 启动后台线程监听跨进程弹窗事件（第二个实例触发时，把本窗口弹窗到前台）
         StartShowWindowEventListener();
 

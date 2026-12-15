@@ -106,6 +106,36 @@ public class RunnerContext : Singleton<RunnerContext>
 
     internal CombatScenes? CachedCombatScenes => _combatScenes;
 
+    private CombatScenes? ReadTeam()
+    {
+        using var frame = CaptureToRectArea();
+        var team = new CombatScenes().InitializeTeam(frame);
+        // 团购成员刚退队时，角色栏可能已经出现但还不能构建完整新队伍。
+        if (team.ExpectedTeamAvatarNum > 0 && (AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingScope.Current == null
+            || team.CheckTeamInitialized())) return team;
+        _combatScenes = null; // 退队过渡时旧布局已失效，复验超时也不能留给下一段。
+        team.Dispose();
+        return null;
+    }
+
+    // 进路线和传送后的强制复验共用。人数先于角色栏变化时，只重取画面，不重做传送或路径点。
+    internal static async Task<T> RecognizeTeamAsync<T>(Func<T?> read, ILogger logger, CancellationToken ct,
+        Func<int, CancellationToken, Task>? delay = null) where T : class
+    {
+        delay ??= Task.Delay;
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            if (attempt > 0) await delay(500, ct);
+            ct.ThrowIfCancellationRequested();
+            var team = read();
+            ct.ThrowIfCancellationRequested();
+            if (team != null) return team;
+            if (attempt == 0) logger.LogInformation("队伍布局尚未稳定，等待新画面重新识别角色");
+        }
+        // 旧队伍人数可能已经失效，不能在强制复验时沿用，更不能触发整段重跑。
+        throw new InvalidOperationException("连续 5 次未能确认当前队伍布局");
+    }
+
     public async Task<CombatScenes?> GetCombatScenes(CancellationToken ct,bool? forceRefresh = false)
     {
         if (_combatScenes == null || forceRefresh == true)
@@ -121,7 +151,7 @@ public class RunnerContext : Singleton<RunnerContext>
                 var oldCombatScenes = _combatScenes;
                 for (var i = 0; i < 2; i++)
                 {
-                    var combatScenes = new CombatScenes().InitializeTeam(CaptureToRectArea());
+                    var combatScenes = await RecognizeTeamAsync(ReadTeam, Logger, ct);
                     if (!combatScenes.CheckTeamInitialized() && _combatScenes != null)
                     {
                         if (i == 1)
@@ -158,7 +188,7 @@ public class RunnerContext : Singleton<RunnerContext>
             }
             else
             {
-                _combatScenes = new CombatScenes().InitializeTeam(CaptureToRectArea());
+                _combatScenes = await RecognizeTeamAsync(ReadTeam, Logger, ct);
             }
 
             if (!_combatScenes.CheckTeamInitialized())

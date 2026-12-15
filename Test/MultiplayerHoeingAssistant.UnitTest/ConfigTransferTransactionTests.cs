@@ -10,6 +10,30 @@ namespace MultiplayerHoeingAssistant.UnitTest;
 public sealed class ConfigTransferTransactionTests
 {
     [Fact]
+    public async Task SecondDesktopStartupWaitsForTheFirstRecoveryCheckWithoutReplacingTheLock()
+    {
+        using var fixture = new Fixture();
+        var path = fixture.Target("assistant-config.json");
+        var bytes = Bytes("{}");
+        File.WriteAllBytes(path, bytes);
+        using var started = new ManualResetEventSlim();
+        Task second;
+        using (ConfigTransferTransaction.Acquire(fixture.DataRoot))
+        {
+            second = Task.Run(() =>
+            {
+                started.Set();
+                ConfigTransferService.RecoverInterruptedImport(fixture.DataRoot);
+            });
+            Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+            await Task.Delay(45);
+            Assert.False(second.IsCompleted);
+        }
+        await second.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+    }
+
+    [Fact]
     public void PendingRecoveryRestoresWrittenFilesRemovesNewFilesAndKeepsUnwrittenFiles()
     {
         using var fixture = new Fixture();

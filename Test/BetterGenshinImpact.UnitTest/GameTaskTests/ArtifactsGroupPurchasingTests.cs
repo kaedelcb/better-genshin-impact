@@ -1,8 +1,15 @@
 using System.Text.Json;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
+using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoTrackPath;
+using BetterGenshinImpact.Service.Execution;
+using BetterGenshinImpact.Service.OneDragon;
 using Microsoft.Extensions.Logging.Abstractions;
+using Rect = OpenCvSharp.Rect;
+using UidStatus = BetterGenshinImpact.Service.OneDragon.OneDragonAccountCapability.UidVerifyStatus;
 using Phase = BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingPhase;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests;
@@ -77,6 +84,118 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.Equal(new ArtifactsGroupPurchasingPoint(14031, 440), routes.ReadAnchor(2));
         Assert.True(routes.ReadAnchor(2).IsNear(14031, 460));
         Assert.False(routes.ReadAnchor(2).IsNear(14031, 461));
+    }
+
+    [Fact]
+    public async Task LastHolderLeaves_MissingHostLayoutWaitsForFreshFrame_WithoutBorrowingTwoPlayerSlots()
+    {
+        var host = new MultiGameStatus { IsHost = true, IsInMultiGame = true, PlayerCount = 1 };
+        var two = new Dictionary<string, List<Rect>> { ["1p_2"] = [new(1, 1, 2, 2), new(1, 5, 2, 2)] };
+        var pending = PartyAvatarSideIndexHelper.GetLegacyMultiplayerRects(host, two, two);
+        Assert.Empty(pending.Indices);
+        Assert.Empty(pending.Icons);
+        Assert.Equal(4, host.MaxControlAvatarCount);
+
+        var reads = 0;
+        var waits = 0;
+        var recovered = new List<Rect> { new(1, 1, 2, 2), new(1, 5, 2, 2), new(1, 9, 2, 2), new(1, 13, 2, 2) };
+        var layout = await RunnerContext.RecognizeTeamAsync(() => ++reads < 3 ? null : recovered,
+            NullLogger.Instance, CancellationToken.None, (ms, _) =>
+            {
+                Assert.True(ms >= 100);
+                waits++;
+                return Task.CompletedTask;
+            });
+        Assert.Same(recovered, layout);
+        Assert.Equal(3, reads);
+        Assert.Equal(2, waits);
+
+        host.PlayerCount = 2;
+        var ready = PartyAvatarSideIndexHelper.GetLegacyMultiplayerRects(host, two, two);
+        Assert.Equal(two["1p_2"], ready.Indices);
+        Assert.NotSame(two["1p_2"], ready.Icons);
+        Assert.Empty(PartyAvatarSideIndexHelper.GetLegacyMultiplayerRects(host, two, new Dictionary<string, List<Rect>>()).Indices);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingTeamLayout_IsBoundedAndNeverUsesPreviousTeamOrIgnoresStop(bool cancel)
+    {
+        using var stop = new CancellationTokenSource();
+        var reads = 0;
+        var pending = RunnerContext.RecognizeTeamAsync<object>(() => { reads++; return null; }, NullLogger.Instance,
+            stop.Token, (_, _) => { if (cancel) stop.Cancel(); return Task.CompletedTask; });
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        else await Assert.ThrowsAsync<InvalidOperationException>(() => pending);
+        Assert.Equal(cancel ? 1 : 5, reads);
+    }
+
+    [Fact]
+    public async Task EndOfShortCollectionWaitsForFirstScanAndHonorsCancellation()
+    {
+        var scanned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.False(await ArtifactsGroupPurchasingGame.ConfirmFirstScanAsync(scanned.Task, default, 0));
+        var waiting = ArtifactsGroupPurchasingGame.ConfirmFirstScanAsync(scanned.Task, default);
+        Assert.False(waiting.IsCompleted);
+        scanned.SetResult();
+        Assert.True(await waiting);
+        using var stop = new CancellationTokenSource();
+        var pending = ArtifactsGroupPurchasingGame.ConfirmFirstScanAsync(new TaskCompletionSource().Task, stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ArtifactsGroupPurchasingGame.ConfirmFirstScanAsync(scanned.Task, stop.Token));
+    }
+
+    [Fact]
+    public async Task HandoffPosition_RechecksOnlyObservationOnTransientCaptureOrMapFailure()
+    {
+        var reads = 0;
+        var result = await ArtifactsGroupPurchasingGame.ObserveAsync<bool>(() => ++reads switch
+        {
+            1 => throw new RetryException("截图尚未恢复"),
+            2 => throw new MapPositionNotRecognizedException("坐标暂未知"),
+            3 => Task.FromResult<bool?>(null),
+            _ => Task.FromResult<bool?>(true)
+        }, NullLogger.Instance, CancellationToken.None, attempts: 5, delay: (_, _) => Task.CompletedTask);
+        Assert.True(result);
+        Assert.Equal(4, reads);
+        var missed = await ArtifactsGroupPurchasingGame.ObserveAsync(() => Task.FromResult<bool?>(false),
+            NullLogger.Instance, CancellationToken.None, attempts: 5, delay: (_, _) => throw new Exception("已确认的位置不能当未知重试"));
+        Assert.False(missed);
+    }
+
+    [Fact]
+    public void CollectionOnceStarted_CannotReplayAfterAnUnknownEffect_AndStopPreventsStarting()
+    {
+        var starts = 0;
+        var collection = new PathExecutor.SinglePassCollection(() => { starts++; throw new RetryException("拾取结果未知"); });
+        Assert.ThrowsAny<OperationCanceledException>(() => collection.Start(new CancellationToken(true)));
+        Assert.False(collection.Started);
+        Assert.Equal(0, starts);
+        Assert.Throws<RetryException>(() => collection.Start(CancellationToken.None));
+        Assert.True(collection.Started);
+        collection.Start(CancellationToken.None);
+        Assert.Equal(1, starts);
+    }
+
+    [Fact]
+    public async Task GroupUidGate_RejectsDifferentLocalAccountAndManualStopBeforeAnyGameAccess()
+    {
+        using var round = new ArtifactsGroupPurchasingScope(Context("x"), new Channel(new(true, Positioned()), []));
+        await Assert.ThrowsAsync<AccountMismatchException>(() => ExpectedUidGate.VerifyOrThrowAsync("y", CancellationToken.None));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ExpectedUidGate.VerifyOrThrowAsync("x", new CancellationToken(true)));
+    }
+
+    [Theory]
+    [InlineData(UidStatus.PreparationNotStarted, JobErrorCodes.AccountPreparationNotStarted)]
+    [InlineData(UidStatus.ReadFailed, JobErrorCodes.PrerequisiteOutcomeUnknown)]
+    public void GroupUidGate_DistinguishesPreparationAndReadFailureFromActualMismatch(UidStatus status, string expectedCode)
+    {
+        var failure = Assert.Throws<PrerequisiteFailedException>(() => ExpectedUidGate.RequireGroupUidMatch(new(status, "未确认")));
+        Assert.Equal(expectedCode, failure.Code);
+        Assert.Throws<AccountMismatchException>(() => ExpectedUidGate.RequireGroupUidMatch(new(UidStatus.Mismatch, "账号不符")));
+        ExpectedUidGate.RequireGroupUidMatch(new(UidStatus.Matched, null));
     }
 
     [Fact]
@@ -330,6 +449,29 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.Equal(Phase.Partial, result.Phase);
         Assert.DoesNotContain("Collecting", timeline);
         Assert.DoesNotContain(timeline, entry => entry.StartsWith("route:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LastRegionCollectionUnknown_DoesNotReplayOrSuppressIndependentRoutes()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned()), timeline);
+        const string affected = "踏鞴砂/后执行/001.json";
+        var reports = new List<ArtifactsGroupPurchasingReport>();
+        channel.OnReport = reports.Add;
+        var game = new Game(routes, timeline, observedSeat: 1)
+        {
+            Execute = (path, collect, _) => collect && routes.RouteId(path) == affected
+                ? new(false, true, "采集点执行结果未知") : new(true)
+        };
+        var report = await Runner(Context(), routes, channel, game, new("枫丹高塔", true, true)).RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Partial, report.Phase);
+        Assert.Contains(affected, report.Reason);
+        Assert.Single(timeline, entry => entry == $"route:{affected}:True:False");
+        Assert.DoesNotContain(reports, item => item.Route == affected && item.Phase == Phase.RouteCompleted);
+        AssertBefore(timeline, $"route:{affected}:True:False", "route:额外/前执行/001.json:True:False");
+        AssertBefore(timeline, "route:额外/至冬/001.json:True:False", "rewards:2");
     }
 
     [Fact]

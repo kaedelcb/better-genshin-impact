@@ -1,9 +1,7 @@
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input.Backends.Win32;
 using BetterGenshinImpact.Core.Simulator.Extensions;
-using BetterGenshinImpact.GameTask.Common;
 using Fischless.WindowsInput;
-using Microsoft.Extensions.Logging;
 using System.Collections.Generic;
 using System.Linq;
 using Vanara.PInvoke;
@@ -78,8 +76,9 @@ public static class InputHub
             return;
         }
 
+        // 释放输入时使用现有日志，不触发 TaskControl 和 WPF 宿主初始化，避免覆盖原取消结果。
         try { WindowsInputRetryScope.RunCleanup(release); }
-        catch (WindowsInputBlockedException ex) { TaskControl.Logger.LogDebug(ex, "联机线路抬键未完成"); }
+        catch (WindowsInputBlockedException ex) { Serilog.Log.Debug(ex, "受控输入释放未完成"); }
     }
 
     /// <summary>仅在当前异步调用链内提供可取消输入；退出后旧后台调用也不能再发输入。</summary>

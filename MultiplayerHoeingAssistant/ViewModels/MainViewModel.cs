@@ -8337,6 +8337,12 @@ public partial class MainViewModel : INotifyPropertyChanged
     protected void OnPropertyChanged([CallerMemberName] string? name = null)
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+        if (name == nameof(ArtifactsPurchaseSummary))
+        {
+            OnPropertyChanged(nameof(HasPurchaseFinalWait));
+            OnPropertyChanged(nameof(PurchaseFinalWaitText));
+            OnPropertyChanged(nameof(CanEndPurchaseFinalWait));
+        }
     }
 
     /// <summary>查询只读任务状态；专供启动中心跨会话监控，不授予任何控制权限。</summary>

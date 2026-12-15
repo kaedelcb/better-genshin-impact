@@ -794,6 +794,11 @@ public sealed partial class TaskCenterHost
         return await SubmitExternalStartViaAdmissionCoreAsync(request, sendLifetime.Token).ConfigureAwait(false);
     }
 
+    internal static bool CanRetryPurchaseRegistration(AdmissionResult result) => result is
+        { Kind: AdmissionResultKind.RetryableRejected or AdmissionResultKind.TerminalRejected or AdmissionResultKind.NotSelected,
+          JobId: null or "", ResponsibilityState: not ResponsibilityState.Pending, ExecutionDisposition: ExecutionDisposition.None }
+        && ArtifactsPurchaseLocalState.ClassifyRejection(result.ReasonCode) == PurchaseLaunchResult.Retry;
+
     private static bool CanContinuePurchaseAdmission(OperationRecord? op) => op is
         { RequestState: OperationRequestState.Queued, LastSendSeq: 0, SubmissionIdentity: "",
           PreemptConfirmPending: false, ConflictPending: false, MergedInto: null };
@@ -839,7 +844,16 @@ public sealed partial class TaskCenterHost
         sendToken.ThrowIfCancellationRequested();
 
         ArbitrationAdmissionService facade;
-        try { await EnsureAdmissionFacadeAsync(_shutdownCts.Token).ConfigureAwait(false); facade = _admission!; }
+        try
+        {
+            if (purchaseWaiting) await RecoverExpiredPurchaseOwnerAsync(sendToken).ConfigureAwait(false);
+            await EnsureAdmissionFacadeAsync(purchaseWaiting ? sendToken : _shutdownCts.Token).ConfigureAwait(false);
+            facade = _admission!;
+        }
+        catch (OperationCanceledException) when (purchaseWaiting && !_shutdownCts.IsCancellationRequested)
+        {
+            return AdmissionResult.Of(unavailable, "state_unavailable", "准入等待已被打断，尚未提交本次团购请求。");
+        }
         catch (OperationCanceledException)
         {
             return AdmissionResult.Of(AdmissionResultKind.NeedReconcile, "host_shutdown",
@@ -1326,12 +1340,12 @@ public sealed partial class TaskCenterHost
                 "F11 独立停止闸门激活（租约零副作用；非执行终态诊断）");
             return HostActionResult.Unavailable("F11 独立停止闸门激活（未发生租约副作用）");
         }
-        if (hasUnknown)
+        try
         {
-            try { await EnsureAdmissionFacadeAsync(_shutdownCts.Token).ConfigureAwait(false); }
-            catch (Exception ex) { return Unsent("仲裁面初始化失败（未发送）：" + ex.Message); }
+            if (purchase) await RecoverExpiredPurchaseOwnerAsync(purchaseCancellation).ConfigureAwait(false);
+            if (hasUnknown) await EnsureAdmissionFacadeAsync(_shutdownCts.Token).ConfigureAwait(false);
+            await EnsureRecoveredAsync().ConfigureAwait(false);
         }
-        try { await EnsureRecoveredAsync().ConfigureAwait(false); }
         catch (Exception ex) { return Unsent("仲裁面初始化失败（未发送）：" + ex.Message); }
         if (purchase && !await ReconcilePreviousPurchaseSendAsync(null, purchaseCancellation).ConfigureAwait(false))
             return Unsent("团购原发送待核对，计划表尚未登记");
@@ -1491,8 +1505,16 @@ public sealed partial class TaskCenterHost
 
         // Reconciling=发送已尝试但结果不可考：运行记录不臆断取消（驱动或在飞），留待既有收敛/对账；
         // 其余未受理（确定未发送/未获选/拒绝/闸门）一律终态化清理留痕。
-        if (result.Kind != AdmissionResultKind.Reconciling)
-            CleanupRejectedFlowRun(run, $"仲裁未受理（{result.Kind}/{result.ReasonCode}）");
+        var rejectedRunClosed = result.Kind != AdmissionResultKind.Reconciling
+            && CleanupRejectedFlowRun(run, $"仲裁未受理（{result.Kind}/{result.ReasonCode}）");
+        if (purchase)
+        {
+            // 只重试确认未登记的同一团购请求。原申请结果未决、已有作业或人工撤销均不能新建驱动。
+            var retry = rejectedRunClosed && !purchaseCancellation.IsCancellationRequested
+                && CanRetryPurchaseRegistration(result);
+            return HostActionResult.Unavailable($"计划表未受理（{result.Kind}/{result.ReasonCode}，来源={result.EvidenceSource}，请求={result.RequestIdentity}，发送序号={result.SendSeq}）：{result.Detail}")
+                with { PurchaseRetry = retry };
+        }
         return HostActionResult.Unavailable(result.Kind switch
         {
             AdmissionResultKind.F11Blocked => "F11 独立停止闸门激活（未产生任何租约副作用）",

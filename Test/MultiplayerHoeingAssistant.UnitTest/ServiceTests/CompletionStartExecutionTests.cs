@@ -144,12 +144,19 @@ public sealed class CompletionStartExecutionTests
             using var client = new BgiExternalClient();
             Assert.Equal(BgiExternalLinkState.Ready, await client.StartAsync().WaitAsync(stop.Token));
             var epoch = client.ServerEpoch!;
-            pipe.BodyForTest = (operation, _) => operation == "ext.config.describe"
-                ? (true, null, null, new
+            // The retained queue requires a real job ID. The pipe double's generic fixture-handle-N
+            // deliberately isn't a GUID and must not be accepted as a production receipt.
+            var jobId = Guid.NewGuid().ToString("N");
+            pipe.BodyForTest = (operation, _) => operation switch
+            {
+                "ext.config.describe" => (true, null, null, new
                 {
                     bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
                     configRevision = "r2", tasks = Description("r2").GetProperty("tasks"),
-                }) : null;
+                }),
+                "ext.task.start" => (true, null, null, new { status = "queued", taskHandle = jobId, queuePosition = 0 }),
+                _ => null
+            };
             var batch = Batch(Policy("onedragon", "beginning"), epoch);
             batch.PolicyTicketReleased = true;
             batch.StateContinuationStopVersion = stopVersion;
@@ -165,6 +172,7 @@ public sealed class CompletionStartExecutionTests
 
             var result = await executor.StartRetainedCompletionActionAsync(batch, stop.Token);
             Assert.Equal("success", result.Status);
+            Assert.Equal(jobId, result.JobId);
             var request = Assert.Single(pipe.Received, entry => entry.Operation == "ext.task.start").Data!.Value;
             Assert.Equal("后续任务", request.GetProperty("configName").GetString());
             Assert.Equal("stable-b", request.GetProperty("startFromTaskId").GetString());

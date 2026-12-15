@@ -63,12 +63,15 @@ public partial class CommandExecutor
         try
         {
             await VerifyAsync(ct).ConfigureAwait(false);
-            start = await DescribeCompletionStartAsync(launch.Policy, ext, launch.Epoch, ct).ConfigureAwait(false);
+            start = await DescribeCompletionStartAsync(launch.Policy, ext, launch.Epoch, ct,
+                purchaseAction: launch.IsPurchase).ConfigureAwait(false);
         }
         catch (CompletionStartException ex)
         {
             return new() { ErrorCode = launch.IsPurchase && ex.Code == "stale_epoch" ? "state_unavailable" : ex.Code, Message = ex.Message };
         }
+        catch (TaskCanceledException ex) when (launch.IsPurchase && !ct.IsCancellationRequested)
+        { return new() { ErrorCode = "state_unavailable", Message = "后继发送前核对超时：" + ex.Message }; }
         catch (OperationCanceledException ex) { return new() { Status = "cancelled", ErrorCode = "start_cancelled", Message = ex.Message }; }
         catch (Exception ex) { return new() { ErrorCode = "state_unavailable", Message = "后继发送前校验失败：" + ex.Message }; }
 

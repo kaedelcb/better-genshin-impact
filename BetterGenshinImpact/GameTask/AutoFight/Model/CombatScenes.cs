@@ -153,6 +153,11 @@ public class CombatScenes : IDisposable
             // 队伍角色编号和侧面头像位置（用纠正后的 CurrentMultiGameStatus + 同源帧）
             var (avatarIndexRectList, avatarSideIconRectList) = PartyAvatarSideIndexHelper.GetAllIndexRects(regionForRecognition, CurrentMultiGameStatus, _logger, _systemInfo);
             ExpectedTeamAvatarNum = avatarIndexRectList.Count;
+            if (ExpectedTeamAvatarNum == 0)
+            {
+                Avatars = [];
+                return this;
+            }
 
         // 识别队伍
         var names = new string[avatarSideIconRectList.Count];
@@ -534,15 +539,7 @@ public class CombatScenes : IDisposable
         return this;
     }
 
-    public bool CheckTeamInitialized()
-    {
-        if (Avatars.Length != ExpectedTeamAvatarNum)
-        {
-            return false;
-        }
-
-        return true;
-    }
+    public bool CheckTeamInitialized() => ExpectedTeamAvatarNum > 0 && Avatars.Length == ExpectedTeamAvatarNum;
 
 
     private Avatar[] BuildAvatars(List<string> names, List<Rect>? nameRects = null, List<Rect>? avatarIndexRectList = null, AutoFightConfig? autoFightConfig = null)

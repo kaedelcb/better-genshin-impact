@@ -34,6 +34,8 @@ public sealed class ArtifactsGroupPurchaseState
     public string BatchId { get; private set; } = "";
     public bool Started => BatchId.Length > 0;
     public bool IsTerminal { get; private set; }
+    // 只对当前连续的离线等待有效。重启后先核对执行端，再发新的确认号。
+    internal string? FinalWaitConfirmationId { get; private set; }
     // 本次轮换最后一份真实占位事实，供调用方投影旧轮后沿原台账保存。
     internal ArtifactsGroupPurchaseRoundSnapshot? LastReleasedRound { get; private set; }
 
@@ -158,6 +160,7 @@ public sealed class ArtifactsGroupPurchaseState
     // 先撤销这次所有目标，再推进余下成员。已派工的主号保留原轮身份，等待作业退出及小号释放。
     internal IReadOnlyList<ArtifactsGroupPurchaseAction> ResetMembers(IEnumerable<string> targets, DateTime now)
     {
+        FinalWaitConfirmationId = null;
         var actions = new List<ArtifactsGroupPurchaseAction>();
         foreach (var uid in targets)
         {
@@ -213,6 +216,7 @@ public sealed class ArtifactsGroupPurchaseState
         if (!explicitUserRequest) Expire(now, actions);
         var restartingCancelledMain = explicitUserRequest && RequiresFreshOnlineAfterCancel(uid);
         if (IsTerminal || _closingReason.Length > 0 && !restartingCancelledMain) return actions;
+        if (explicitUserRequest) FinalWaitConfirmationId = null;
         if (restartingCancelledMain)
         {
             var cancelled = _mains[uid];
@@ -317,7 +321,7 @@ public sealed class ArtifactsGroupPurchaseState
         foreach (var uid in targets)
             QueueManualMain(uid, new(runWaitingTask, runCompletionAction), actions);
         _closingReason = "";
-        _finalWaitStarted = null;
+        ClearFinalWait();
         if (_round is null && _selectedMainUid != _queue.FirstOrDefault(uid => !_mains[uid].Deferred || MainReady(uid)))
         {
             ClearSelection();
@@ -388,6 +392,7 @@ public sealed class ArtifactsGroupPurchaseState
     public IReadOnlyList<ArtifactsGroupPurchaseAction> UpdateWaitSettings(ArtifactsGroupPurchaseWaitSettings waits, DateTime now)
     {
         ValidateWaits(waits);
+        if (_waits != waits) FinalWaitConfirmationId = null;
         _waits = waits;
         return Tick(now);
     }
@@ -469,6 +474,7 @@ public sealed class ArtifactsGroupPurchaseState
     {
         var actions = new List<ArtifactsGroupPurchaseAction>();
         if (IsTerminal) return actions;
+        FinalWaitConfirmationId = null;
         foreach (var uid in targets) WithdrawMember(uid, actions);
         Advance(now, actions);
         return actions;
@@ -730,11 +736,17 @@ public sealed class ArtifactsGroupPurchaseState
         _mainWaitStarted = null;
     }
 
+    private void ClearFinalWait()
+    {
+        _finalWaitStarted = null;
+        FinalWaitConfirmationId = null;
+    }
+
     private void ClearWaits()
     {
         ClearSelection();
         _preparationWaitStarted = _hostPreparationWaitStarted = null;
-        _finalWaitStarted = null;
+        ClearFinalWait();
     }
 
     private void Defer(string uid, List<ArtifactsGroupPurchaseAction> actions)
@@ -756,6 +768,25 @@ public sealed class ArtifactsGroupPurchaseState
         foreach (var uid in _queue.ToArray())
             SettleMain(uid, Outcome.NotExecuted, _closingReason, _mains[uid].Registered, actions);
         FinishBatch(actions);
+    }
+
+    private bool OnlyDeferredOfflineMainsRemain => _availabilityKnown && _round is null && _queue.Count > 0
+        && _queue.All(uid => _mains[uid] is { Participating: true, Phase: MainPhase.Waiting, Deferred: true, Available: false })
+        && _mains.Values.All(m => !m.ResetAfterRelease && m.RetryAfterRelease == null
+            && (!m.Participating || m.Phase == MainPhase.Settled || _queue.Contains(m.Uid)));
+
+    internal IReadOnlyList<ArtifactsGroupPurchaseAction> EndFinalWait(string? confirmationId, DateTime now)
+    {
+        if (confirmationId == null || confirmationId != FinalWaitConfirmationId || !Started || IsTerminal
+            || _closingReason.Length != 0 || _finalWaitStarted == null || Due(_finalWaitStarted, _waits.FinalOnlineWaitSeconds, now)
+            || !OnlyDeferredOfflineMainsRemain) return [];
+
+        // 不走整房停止。只结清尚未派工的离线主号，已出轮的结果及小号收尾选项保持不变。
+        var actions = new List<ArtifactsGroupPurchaseAction>();
+        _closingReason = "人工结束本批离线等待";
+        foreach (var uid in _queue.ToArray()) SettleMain(uid, Outcome.NotExecuted, _closingReason, false, actions);
+        FinishBatch(actions);
+        return actions;
     }
 
     private void FinishBatch(List<ArtifactsGroupPurchaseAction> actions)
@@ -911,11 +942,13 @@ public sealed class ArtifactsGroupPurchaseState
                 if (_mains.Values.All(m => m.Phase is MainPhase.Waiting or MainPhase.Settled))
                 {
                     _finalWaitStarted ??= now;
+                    if (OnlyDeferredOfflineMainsRemain) FinalWaitConfirmationId ??= Guid.NewGuid().ToString("N");
+                    else FinalWaitConfirmationId = null;
                     Expire(now, actions);
                 }
                 return;
             }
-            _finalWaitStarted = null;
+            ClearFinalWait();
             if (_selectedMainUid != next)
             {
                 ClearSelection();

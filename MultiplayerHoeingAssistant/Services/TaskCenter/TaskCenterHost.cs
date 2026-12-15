@@ -382,7 +382,7 @@ public sealed partial class TaskCenterHost
                 {
                     if (_shutdown || CapabilityBlockReason() is not null)
                         return HostActionResult.Unavailable("宿主已关闭或当前无本地执行能力");
-                    var dataRoot = _admissionRoot ?? Directory.GetParent(_runsDirPath!)!.FullName;
+                    var dataRoot = Path.GetDirectoryName(_workflows.RootDirectory)!;
                     var report = LegacyMigrationCandidateService.Prepare(sourceUserRoot,
                         Path.Combine(dataRoot,"legacy-migration-candidates"),_workflows);
                     return HostActionResult.Effective((report.Reused ? "已复用" : "已生成") +
@@ -394,7 +394,7 @@ public sealed partial class TaskCenterHost
     }
 
     private string LegacyCandidateRoot()
-        => Path.Combine(_admissionRoot ?? Directory.GetParent(_runsDirPath!)!.FullName, "legacy-migration-candidates");
+        => Path.Combine(Path.GetDirectoryName(_workflows.RootDirectory)!, "legacy-migration-candidates");
 
     public async Task<HostActionResult> RollbackMigrationAsync(string workflowId)
     {

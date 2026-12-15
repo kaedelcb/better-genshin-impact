@@ -7,7 +7,7 @@ using MultiplayerHoeingAssistant.Models;
 namespace MultiplayerHoeingAssistant.Services;
 
 // 仅用于本机派工交接。Accepted 表示已有执行入口接手，任务终态仍由原入口观察。
-internal enum PurchaseLaunchResult { Retry, Unconfirmed, Accepted, Failed }
+internal enum PurchaseLaunchResult { Retry, Unconfirmed, Accepted, Failed, Revoked }
 
 internal sealed record PurchaseResetRecovery(string Id, string? BatchId, int Generation, long IntentTimestamp,
     bool NeedsServerReset, bool BgiRebuilt = false, bool ExecutionReady = false, BgiEpoch? OriginalEpoch = null,
@@ -158,6 +158,23 @@ internal sealed class ArtifactsPurchaseLocalState
     internal static TaskConflictPolicySettings CompletionPolicy(PurchaseInstruction instruction, TaskConflictPolicySettings binding)
         => instruction.RunCompletionAction == false ? new() { Policy = TaskConflictPolicy.Stop } : binding;
 
+    // 仅用于已证实未受理的请求。再次申请前仍须校验原上线意图、停止版本、房间和占用。
+    internal static PurchaseLaunchResult ClassifyRejection(string? code) => code switch
+    {
+        "manual_stop_fence" or "f11_active" or "purchase_withdrawn" or "reset_superseded" or "reset_in_progress"
+            => PurchaseLaunchResult.Revoked,
+        "execution_occupied" or "facade_init_failed" or "config_transfer_in_progress" or "bgi_epoch_unknown"
+            or "task_queue_unavailable" or "state_unavailable" or "numbered_channel_required" or "task_busy"
+            or "manual_stop_cooldown" or "stale_epoch" or "takeover_conflict" or "service_unavailable"
+            or "submission_conflict" or "pending_conflict" or "ticket_suppressed" or "ticket_conflict"
+            or "not_selected" or "not_due" or "window_closed" or "prerequisite_not_ready" or "lease_not_valid"
+            or "eligibility_lost" or "abandoned_before_send"
+            or "queue_full" or "queue_unavailable" or "config_unavailable" => PurchaseLaunchResult.Retry,
+        _ when BgiNotSentException.IsKnownEvidenceCode(code) => PurchaseLaunchResult.Retry,
+        null or "" or "result_unknown" => PurchaseLaunchResult.Unconfirmed,
+        _ => PurchaseLaunchResult.Failed
+    };
+
     [JsonIgnore] internal string Identity { get; set; } = "";
     [JsonIgnore] internal bool IsPurchaseRoom { get; set; }
     [JsonIgnore] internal string? PendingDirectIntent { get; set; }
@@ -168,8 +185,10 @@ internal sealed class ArtifactsPurchaseLocalState
     [JsonIgnore] internal CancellationTokenSource? CompletionCancellation { get; set; }
     [JsonIgnore] internal Task<PurchaseLaunchResult>? WaitingLaunch { get; set; }
     [JsonIgnore] internal CancellationTokenSource? WaitingCancellation { get; set; }
+    // 确定拒绝后只暂停同一派工的同一绑定。可恢复的未受理会清除此标记，未决发送仍由原准入核对。
+    [JsonIgnore] internal string? WaitingBindingAttempted { get; set; }
 
-    private static string StatePath(string identity) => Path.Combine(AssistantDataDirectory.Root,
+    private static string StatePath(string identity) => Path.Combine(AssistantDataDirectory.ExecutionRoot,
         "artifacts-purchase-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)))[..32] + ".json");
 
     internal static ArtifactsPurchaseLocalState Load(string identity)

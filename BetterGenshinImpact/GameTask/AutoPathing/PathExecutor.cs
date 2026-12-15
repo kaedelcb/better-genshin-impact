@@ -61,6 +61,22 @@ public partial class PathExecutor
     //路径追踪完全走完所有路径结束的标识
     public bool SuccessEnd = false;
 
+    // 团购把每个传送段交给独立执行器。进入采集后不能从头重走，其他入口不设置此回调。
+    internal SinglePassCollection? Collection { get; init; }
+
+    internal sealed class SinglePassCollection(Action begin)
+    {
+        public bool Started { get; private set; }
+
+        public void Start(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Started) return;
+            Started = true; // 回调抛错时也无法断定没有发送过拾取输入。
+            begin();
+        }
+    }
+
     /// <summary>联机模式：请求跳到下一个路线段（成员侧异常恢复，需求 1）</summary>
     public volatile bool SkipToNextSegment;
 
@@ -858,6 +874,7 @@ public partial class PathExecutor
                     if (waypoints[0].Type != WaypointType.Teleport.Code)
                     {
                         Navigation.SetPrevPosition((float)waypoints[0].X, (float)waypoints[0].Y);
+                        Collection?.Start(ct);
                     }
                     
                     Waypoint? nextWaypoint = null;
@@ -1115,9 +1132,14 @@ public partial class PathExecutor
                             }
                             else
                             {
-                                await HandleTeleportWaypoint(waypoint);
+                                try { await HandleTeleportWaypoint(waypoint); }
+                                catch (TpPointNotActivate ex) when (Collection is { Started: false } && !ct.IsCancellationRequested)
+                                {
+                                    // 公版传送面板未打开时已退回地图外。仅在还没开始拾取时使用本段的有限重试。
+                                    throw new RetryException($"团购传送点暂未确认：{ex.Message}");
+                                }
                             }
-                            
+
                             // 标记同步点已到达（第一个传送点）
                             if (!_syncPointReached)
                             {
@@ -1130,11 +1152,13 @@ public partial class PathExecutor
                             if (_lastWaypoint == null || waypoint.MapName != _lastWaypoint.MapName)
                             {
                                 var previousTeam = perRouteHook == null ? null : RunnerContext.Instance.CachedCombatScenes;
-                                await ValidateGameWithTask(task, true);
+                                if (!await ValidateGameWithTask(task, true) && Collection is not null)
+                                    throw new InvalidOperationException("传送后未通过队伍校验，未开始采集");
                                 // 强制识别失败时可能返回旧缓存，不能用来判定本次无需换角。
                                 if (perRouteHook != null && !ReferenceEquals(previousTeam, _combatScenes))
                                     recognizedTeam = _combatScenes;
                             }
+                            Collection?.Start(ct);
 
                             // 首次传送完成 → 核对并按需切角 → 再走下方 WaitForAllPlayers 上报到达。
                             if (perRouteHook != null)
@@ -1974,7 +1998,7 @@ public partial class PathExecutor
                     }
                     break;
                 }
-                catch (HandledException handledException)
+                catch (HandledException handledException) when (Collection is null)
                 {
                     SuccessEnd = true;
                     break;
@@ -2003,7 +2027,7 @@ public partial class PathExecutor
                         break;
                     }
                 }
-                catch (RetryException retryException)
+                catch (RetryException retryException) when (Collection?.Started != true)
                 {
                     // 本次重试已开始处理，丢弃后台赶路任务暂存的同类重试，避免同一次复苏重跑两次
                     Interlocked.Exchange(ref _pendingBackgroundRetry, null);
@@ -2310,7 +2334,7 @@ public partial class PathExecutor
                     Logger.LogWarning(retryException.Message);
                     ResetRecoveryStateForNewAttempt();
                 }
-                catch (RetryNoCountException retryException)
+                catch (RetryNoCountException retryException) when (Collection?.Started != true)
                 {
                     //特殊情况下，重试不消耗次数
                     i--;

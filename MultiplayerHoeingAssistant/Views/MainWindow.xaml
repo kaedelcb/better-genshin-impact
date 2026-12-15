@@ -1890,6 +1890,15 @@
                                     </Grid>
                                     <TextBlock Text="{Binding ArtifactsPurchaseSummary}" Foreground="{StaticResource GoldText}" FontSize="11" TextWrapping="Wrap"
                                                Margin="0,0,0,8" Visibility="{Binding IsArtifactsPurchaseRoom, Converter={StaticResource BoolToVis}}"/>
+                                    <DockPanel Visibility="{Binding HasPurchaseFinalWait, Converter={StaticResource BoolToVis}}"
+                                               IsEnabled="{Binding CanOperateDisplayedRoom}" Margin="0,0,0,8">
+                                        <Button DockPanel.Dock="Right" Content="结束本批离线等待" Style="{StaticResource BtnGhost}"
+                                                Padding="8,5" Margin="8,0,0,0" Command="{Binding EndPurchaseFinalWaitCommand}"
+                                                IsEnabled="{Binding CanEndPurchaseFinalWait}" ToolTipService.ShowOnDisabled="True"
+                                                ToolTip="仅在剩余主号均离线且已确认原轮释放后可用，需再次确认"/>
+                                        <TextBlock Text="{Binding PurchaseFinalWaitText}" Foreground="{StaticResource GoldText}" FontSize="12"
+                                                   VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                    </DockPanel>
                                     <Grid x:Name="QuickCommandsGrid" IsEnabled="{Binding CanOperateDisplayedRoom}">
                                         <Grid.Style>
                                             <Style TargetType="Grid">
