@@ -143,10 +143,20 @@ public sealed partial class GatewayDispatcher
             _ops.CurrentCoordinatedBatch(ctx, GetString(env, "batchId")));
 
         _commands[GatewayProtocol.Names.ControlBatchUpdate] = async (env, ctx) =>
-            await _ops.UpdateCoordinatedBatchAsync(ctx, GetInt(env, "generation"), GetString(env, "token") ?? "",
-                GetString(env, "batchId") ?? "", GetString(env, "layout") ?? "",
-                GetInt(env, "index"), GetInt(env, "attempt"), GetString(env, "result") ?? "",
-                GetString(env, "stage"), GetString(env, "reason"));
+        {
+            try
+            {
+                return await _ops.UpdateCoordinatedBatchAsync(ctx, GetInt(env, "generation"), GetString(env, "token") ?? "",
+                    GetString(env, "batchId") ?? "", GetString(env, "layout") ?? "",
+                    GetInt(env, "index"), GetInt(env, "attempt"), GetString(env, "result") ?? "",
+                    GetString(env, "stage"), GetString(env, "reason"), GetBool(env, "restartEligible"),
+                    GetString(env, "restartProof"), GetString(env, "restartEvidence"));
+            }
+            catch (InvalidOperationException ex) when (ex.Message == "batch_restart_waiting")
+            {
+                return new { error = new { code = ex.Message, message = "等待原队伍确认锄地中断" } };
+            }
+        };
 
         _commands[GatewayProtocol.Names.ControlBatchReset] = async (env, ctx) =>
         {

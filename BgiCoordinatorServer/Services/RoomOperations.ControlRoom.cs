@@ -186,6 +186,7 @@ public sealed partial class RoomOperations
                     IEnumerable<string> disarm = command.Target.Contains("*")
                         ? _roomManager.GetControlRoomPlayers(group).Select(player => player.PlayerUid)
                         : command.Target;
+                    if (!_controlBatches.ContainsKey(group)) RevokeRestart(group, command.Target);
                     if (_controlBatches.TryGetValue(group, out var current))
                     {
                         allStopGeneration = current.Generation;

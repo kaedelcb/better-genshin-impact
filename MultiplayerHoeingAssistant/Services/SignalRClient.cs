@@ -794,11 +794,13 @@ public partial class SignalRClient : IAsyncDisposable
 
     internal async Task<CoordinatedBatchSnapshot> UpdateCoordinatedBatchRawAsync(int generation, string token,
         string batchId, string layout, int index, int attempt, string result, CancellationToken ct,
-        string stage = "", string reason = "")
+        string stage = "", string reason = "", bool restartEligible = false, string? restartProof = null,
+        string? restartEvidence = null)
     {
         if (!IsControlRoomReady) throw new ControlChannelUnavailableException("控制房间业务身份暂不可用");
         var response = await _gateway!.InvokeCommandAsync(GatewayProtocol.Names.ControlBatchUpdate,
-            new { generation, token, batchId, layout, index, attempt, result, stage, reason }, ct: ct);
+            new { generation, token, batchId, layout, index, attempt, result, stage, reason,
+                restartEligible, restartProof, restartEvidence }, ct: ct);
         return response.DeserializePayload<CoordinatedBatchSnapshot>()
             ?? throw new InvalidOperationException("全队批次响应为空");
     }

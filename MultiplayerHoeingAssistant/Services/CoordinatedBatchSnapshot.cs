@@ -26,11 +26,74 @@ public sealed record CoordinatedBatchSnapshot(string BatchId, int Generation, in
     public bool EarlyHoeingCompletion { get; init; }
     public bool UseCompletionActions { get; init; }
     public bool CleanupComplete { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RestartProof { get; init; }
 
     /// <summary>执行端冻结完整本机策略后，与受理的动作核对；不得从 Start 摘要重建房间配置。</summary>
     public bool MatchesRoomSwitchCompletion(string uid, TaskConflictPolicySettings settings)
         => CoordinatedCompletionAction.MatchesRoomSwitchConfirmation(
             ConfirmedCompletionActions?.GetValueOrDefault(uid), CoordinatedCompletionAction.FromSettings(settings));
+}
+
+// 仅在原批次循环中使用。断线前的 running 不能代替重连后对同一作业的再次观察。
+internal sealed class HoeingRestartConfirmation
+{
+    private readonly HashSet<string> _groups = new(StringComparer.Ordinal);
+    private (int Index, int Attempt) _item = (-1, -1);
+    private string? _proof, _connection, _confirmingConnection;
+    private long _received;
+    private string _evidence = "pending";
+
+    internal void CheckGroup(string group, JsonElement tasks)
+    {
+        _groups.Remove(group);
+        var enabled = tasks.EnumerateArray().Where(t => t.ValueKind == JsonValueKind.Object
+            && t.TryGetProperty("enabled", out var flag) && flag.ValueKind == JsonValueKind.True).Take(2).ToArray();
+        if (enabled.Length == 1 && enabled[0].TryGetProperty("name", out var name)
+            && name.ValueKind == JsonValueKind.String && name.GetString() is "锄地一条龙（联机）" or "锄地一条龙")
+            _groups.Add(group);
+    }
+
+    internal void Observe(int index, int attempt, BgiTaskQueueStatus job, bool exact)
+    {
+        if (_item != (index, attempt)) return;
+        _evidence = "pending";
+        if (!exact || job.Cancelled || job.StopRequested || job.HoeingEvidence is not
+            { IsValid: true, PlannedNativeCount: 1, Started: 1, Completed: 0, Cancelled: 0 } native) return;
+        if (job.Status == "running" && native.Active == 1 && !native.Sealed) _evidence = "active";
+        if (job.Status == "failed" && job.ExecutionExitConfirmed && native.MatchesTerminal(job)
+            && native.JobResult == "Failed" && native.Failed == 1 && job.ErrorCode is "hoeing_incomplete" or "task_start_failed")
+            _evidence = "incomplete";
+    }
+
+    internal (bool Request, string? Proof, string? Evidence) BeforeUpdate(string group, int index, int attempt,
+        string connection, string result)
+    {
+        if (!_groups.Contains(group)) return default;
+        if (_item != (index, attempt))
+        {
+            _item = (index, attempt);
+            _proof = null;
+            _evidence = "pending";
+        }
+        if (_proof is null || _connection == connection)
+            return (_proof is null || Environment.TickCount64 - _received > 60_000, null, null);
+        if (result == "failed" && _evidence == "incomplete") return (false, _proof, _evidence);
+        if (result != "") return default;
+        var current = _confirmingConnection == connection ? _evidence : "pending";
+        _confirmingConnection = connection;
+        _evidence = "pending"; // 等待期间每次确认都必须有新观察。
+        return (false, _proof, current);
+    }
+
+    internal void Accept(CoordinatedBatchSnapshot reply, string connection)
+    {
+        if (reply.Phase != "running" || _item != (reply.Index, reply.Attempt)) { _proof = null; return; }
+        _connection = connection;
+        if (string.IsNullOrEmpty(reply.RestartProof)) return;
+        _proof = reply.RestartProof;
+        _received = Environment.TickCount64;
+    }
 }
 
 public sealed record CoordinatedHoeingBinding(string Name, string Type);

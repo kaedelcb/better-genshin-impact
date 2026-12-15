@@ -1438,6 +1438,8 @@ public partial class MainViewModel
                     && enabled.ValueKind == System.Text.Json.JsonValueKind.True))
                 throw new InvalidOperationException("没有启用的任务：" + binding.Name);
             batch.FreezeConfigurationRevision(binding.Name, dragon, revision.GetString()!);
+            if (!dragon && batch.PriorityRecoveryEnabled && batch.Start?.QuickCommandKey == "")
+                batch.Restart.CheckGroup(binding.Name, tasks);
         }
         context.Executor = _commandExecutor ?? throw new InvalidOperationException("本机执行器未配置");
         context.Host = IsExecutorMode ? TaskCenterHost : null;

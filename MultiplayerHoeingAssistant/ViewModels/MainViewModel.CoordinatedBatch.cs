@@ -833,6 +833,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             // Projection identities are also required for per-task state and room-switch authorization.
             var exact = terminal.TaskHandle is { } handle && SameJob(handle, _item.JobId)
                 && terminal.IdempotencyKey == _item.RequestKey && SameEpoch(_epoch, terminal.Epoch);
+            batch.Restart.Observe(_index, _attempt, terminal, exact);
             if (batch.Policy?.RoomSwitch is not null && !exact)
             {
                 ObservationUnavailable("本批作业终态身份不完整");

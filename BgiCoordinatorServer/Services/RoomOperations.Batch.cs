@@ -220,7 +220,7 @@ public sealed partial class RoomOperations
             priorityRecovery: selected.All(p => _capabilityLookup?.Supports(p.ConnectionId,
                 GatewayProtocol.HoeingPriorityRecoveryCapability) == true), confirmedCompletionActions: actions,
             earlyHoeingCompletion: selected.All(p => _capabilityLookup?.Supports(p.ConnectionId,
-                GatewayProtocol.EarlyHoeingCompletionCapability) == true));
+                GatewayProtocol.EarlyHoeingCompletionCapability) == true)) { RequestLookupKey = key };
         // The same lock also guards registration. The old batch can only yield after
         // the new request is fully validated and before any old preparation is allowed.
         if (old is { IsTerminal: false })
@@ -228,6 +228,7 @@ public sealed partial class RoomOperations
             old.YieldRegistrationToManualStart();
             superseded = old;
         }
+        if (RestartWindowOpen()) _restartVotes.Remove(group);
         _controlBatches[group] = batch;
         _batchRequests[key] = batch;
         created = true;
@@ -308,8 +309,9 @@ public sealed partial class RoomOperations
 
     public async Task<CoordinatedBatchSnapshot> UpdateCoordinatedBatchAsync(GatewayHandlerContext ctx, int generation,
         string token, string batchId, string layout, int index, int attempt, string result,
-        string stage = "", string reason = "")
+        string stage = "", string reason = "", bool restartEligible = false, string restartProof = "", string restartEvidence = "")
     {
+        string? proof = null;
         if (_capabilityLookup?.Supports(ctx.ConnectionId, GatewayProtocol.HoeingStartCapability) != true)
             throw new InvalidOperationException("hoeing_start_capability_required");
         if (result == "local_tasks_failed"
@@ -326,7 +328,21 @@ public sealed partial class RoomOperations
                 ?? throw new InvalidOperationException("batch_control_room_required");
             var player = _roomManager.GetControlRoomPlayers(group).SingleOrDefault(p => p.ConnectionId == ctx.ConnectionId)
                 ?? throw new InvalidOperationException("batch_identity_required");
-            if (!_controlBatches.TryGetValue(group, out state!) || state.Generation != generation || state.BatchId != batchId)
+            if (!_controlBatches.TryGetValue(group, out state!))
+            {
+                if (restartProof.Length == 0 || reason.Length > 512)
+                {
+                    // 本人完成、撤销或释放原项后，迟到的其他成员不能再使用之前的确认。
+                    if (_restartVotes.TryGetValue(group, out var votes)
+                        && votes.TryGetValue(player.PlayerUid, out var prior) && prior.Connection == ctx.ConnectionId
+                        && prior.Grant.Original.BatchId == batchId && prior.Grant.Token == token)
+                        votes.Remove(player.PlayerUid);
+                    throw new InvalidOperationException("batch_not_found");
+                }
+                state = ConfirmInterruptedBatch(group, player, token, batchId, generation, index, attempt, layout,
+                    result, stage, restartProof, restartEvidence);
+            }
+            if (state.Generation != generation || state.BatchId != batchId)
                 throw new InvalidOperationException("batch_not_found");
             if (!state.MatchesExecutor(player.PlayerUid, player.ClientInstanceId))
                 throw new InvalidOperationException("batch_executor_instance_mismatch");
@@ -336,11 +352,13 @@ public sealed partial class RoomOperations
             completionWaitsChanged = ReleaseOfflineCompletionWaits(group, state);
             if (completionWaitsChanged) snapshot = state.Snapshot();
             notifyTerminal = previousPhase != snapshot.Phase && snapshot.Phase is ("completed" or "aborted");
+            if (restartEligible && state.CanIssueRestartProof(player.PlayerUid, index, attempt))
+                proof = IssueRestartProof(group, player, token, state, snapshot);
         }
         ObserveHoeingBatch(group, snapshot);
         if (completionWaitsChanged) await BroadcastControlRoomPlayersAsync(group, forceFull: true);
         if (notifyTerminal) await PublishBatchSnapshotAsync(group, state, snapshot, GatewayProtocol.Events.ControlBatchState);
-        return snapshot;
+        return proof is null ? snapshot : snapshot with { RestartProof = proof };
     }
     public async Task<CoordinatedBatchSnapshot> ConfirmCoordinatedResetCleanedAsync(
         GatewayHandlerContext ctx, string resetId, string batchId)
@@ -518,6 +536,7 @@ public sealed partial class RoomOperations
             };
             if (!stale) _resetCleanupExecutors[resetKey] = cleanupExecutors;
             RememberResetResult(resetKey, result);
+            if (state is null) RevokeRestart(group, requested);
             if (stale) return result;
 
             // 与批次核对共用锁，不能在核对旧批次后清掉并发新一轮的就绪边沿。

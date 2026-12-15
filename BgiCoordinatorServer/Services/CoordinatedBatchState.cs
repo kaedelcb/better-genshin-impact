@@ -77,6 +77,9 @@ public sealed record CoordinatedBatchSnapshot(string BatchId, int Generation, in
     public bool PriorityRecovery { get; init; }
     public bool EarlyHoeingCompletion { get; init; }
     public bool CleanupComplete { get; init; }
+    // 只在当前执行端的更新响应中返回，不放入房间广播或历史快照。
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RestartProof { get; init; }
 }
 
 public sealed record CoordinatedBatchResetResult
@@ -122,7 +125,42 @@ public sealed class CoordinatedBatchState
     private readonly IReadOnlyDictionary<string, int> _intentGenerations;
     private readonly IReadOnlyDictionary<string, string> _executorInstances;
     private readonly IReadOnlyDictionary<string, CoordinatedCompletionAction> _confirmedCompletionActions;
-    public string BatchId { get; } = Guid.NewGuid().ToString("N");
+    public string BatchId { get; private init; } = Guid.NewGuid().ToString("N");
+    internal string RequestLookupKey { get; init; } = "";
+    private readonly Dictionary<string, int> _restartEligibleItems = new(StringComparer.Ordinal);
+
+    internal bool CanIssueRestartProof(string uid, int index, int attempt)
+    {
+        if (!PriorityRecovery || QuickCommandKey.Length != 0 || index != Index || attempt != Attempt
+            || Phase is not ("preparing" or "takeover" or "running") || RequestLookupKey.Length == 0
+            || !_bindings.TryGetValue(uid, out var items) || index >= items.Count || items[index].Type != "group")
+            return false;
+        _restartEligibleItems[uid] = index;
+        return Phase == "running" && _members.All(p => _restartEligibleItems.GetValueOrDefault(p.Key, -1) == index
+            && p.Value.Stage == "takeoverConfirmed" && p.Value.Result == "" && !p.Value.HoeingFinished
+            && !p.Value.HadLocalTaskError); // 不以新批次覆盖前序普通任务的错误记录。
+    }
+
+    // 仅由服务端核准原班成员后调用。保持原项和尝试号，后续仍由 Apply 等待退出并推进。
+    internal static CoordinatedBatchState ReattachRunning(CoordinatedBatchSnapshot original, string requestKey,
+        IReadOnlyDictionary<string, string> instances, IReadOnlyDictionary<string, string> tokens, DateTime now)
+    {
+        var batch = new CoordinatedBatchState(original.Generation, original.ParticipantUids, now, original.Source,
+            original.RequestId, original.Bindings, original.IntentGenerations, instances, original.UseCompletionActions,
+            priorityRecovery: true, confirmedCompletionActions: original.ConfirmedCompletionActions,
+            earlyHoeingCompletion: original.EarlyHoeingCompletion)
+        {
+            RequestLookupKey = requestKey, BatchId = original.BatchId, Index = original.Index,
+            Attempt = original.Attempt, Revision = original.Revision, Phase = "running"
+        };
+        foreach (var (uid, member) in batch._members)
+        {
+            member.Token = tokens[uid];
+            member.Stage = "takeoverConfirmed";
+            batch._restartEligibleItems[uid] = original.Index;
+        }
+        return batch;
+    }
     public int Generation { get; }
     public string Source { get; }
     public string RequestId { get; }

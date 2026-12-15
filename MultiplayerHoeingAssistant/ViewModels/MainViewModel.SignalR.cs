@@ -233,15 +233,31 @@ public partial class MainViewModel
                 throw new ControlChannelUnavailableException("控制房间正在恢复，原任务保持原身份");
             var grant = _controlAuthority.Capture(client, batch.ControlContext);
             using var call = CancellationTokenSource.CreateLinkedTokenSource(ct, grant.Revoked);
+            var connection = client.DesktopControlContext;
+            var restart = !terminalReport && !batch.RestoredFromRecovery && !batch.ExplicitStopRequested
+                && !batch.IsCancellationRequested && !batch.LocalCompletionReady && !batch.LocalExecutionReleased
+                && batch.PriorityRecoveryEnabled && index >= 0 && index < batch.Bindings.Count
+                && batch.Bindings[index].Type == "group" && stage is "prepared" or "takeoverConfirmed"
+                ? batch.Restart.BeforeUpdate(batch.Bindings[index].Name, index, attempt, connection, result) : default;
             try
             {
                 var state = await client.UpdateCoordinatedBatchRawAsync(batch.Generation, batch.Token, batch.BatchId,
-                    string.Join(",", batch.Bindings.Select(b => b.Type)), index, attempt, result, call.Token, stage, reason);
+                    string.Join(",", batch.Bindings.Select(b => b.Type)), index, attempt, result, call.Token, stage, reason,
+                    restart.Request, restart.Proof, restart.Evidence);
                 RequireCoordinatedControlContext(batch, ct, terminalReport);
                 _controlAuthority.Verify(grant);
                 if (state.BatchId == batch.BatchId && state.Generation == batch.Generation && state.Protocol == "hoeing.start.v2")
+                {
                     batch.ControlGrant = state.Phase == "running" ? grant : null;
-                return state;
+                    batch.Restart.Accept(state, connection);
+                }
+                return state.RestartProof is null ? state : state with { RestartProof = null };
+            }
+            catch (Services.Gateway.GatewayErrorException ex) when (ex.Code == "batch_restart_waiting"
+                && restart.Proof != null && !batch.IsCancellationRequested)
+            {
+                batch.ControlGrant = null;
+                throw new ControlChannelUnavailableException("等待原队伍确认锄地中断", ex);
             }
             catch (Exception ex) when (!batch.IsCancellationRequested && IsTemporaryControlFailure(ex, client, grant))
             { throw new ControlChannelUnavailableException("控制通道暂不可用，按原批次等待恢复", ex); }

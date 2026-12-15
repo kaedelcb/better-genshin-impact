@@ -145,6 +145,8 @@ public sealed class OnlineHoeingBatch
         }
     }
     internal CoordinatedRecoveryProgress? RecoveryProgress { get; set; }
+    // 当前助手进程独有，不写入 CoordinatedRecoverySnapshot。
+    internal readonly HoeingRestartConfirmation Restart = new();
 
     // Only actual, identity-matched BGI success receipts contribute to the new room action.
     // Index advancement and cached UI state are not evidence of local successful execution.

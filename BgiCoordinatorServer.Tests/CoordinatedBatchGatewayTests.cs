@@ -20,6 +20,11 @@ public class CoordinatedBatchGatewayTests
     {
         var h = new GatewayTestHarness();
         var room = "B" + Guid.NewGuid().ToString("N")[..8];
+        return (h, await JoinExecutors(h, room, count), room);
+    }
+
+    private static async Task<GatewayHandlerContext[]> JoinExecutors(GatewayTestHarness h, string room, int count)
+    {
         var clients = Enumerable.Range(0, count).Select(_ => GatewayHandlerContext.V3(Guid.NewGuid().ToString("N"))).ToArray();
         for (var i = 0; i < count; i++)
         {
@@ -31,7 +36,7 @@ public class CoordinatedBatchGatewayTests
                 OnlineHoeingGroupNames = ["group" + i], OnlineHoeingGroupTypes = ["group"],
             });
         }
-        return (h, clients, room);
+        return clients;
     }
 
     private static CoordinatedBatchSnapshot Snapshot(GatewayEnvelope response)
@@ -47,11 +52,13 @@ public class CoordinatedBatchGatewayTests
 
     private static Task<GatewayEnvelope> Update(GatewayTestHarness h, GatewayHandlerContext client,
         CoordinatedBatchSnapshot s, string uid = "u0", string stage = "", string result = "", string reason = "",
-        string? batchId = null, string? token = null)
+        string? batchId = null, string? token = null, bool restartEligible = false, string? restartProof = null,
+        string restartEvidence = "")
         => h.Dispatcher.DispatchAsync(client, Command(GatewayProtocol.Names.ControlBatchUpdate, new
         {
             generation = s.Generation, token = token ?? uid, batchId = batchId ?? s.BatchId,
             layout = "group", index = s.Index, attempt = s.Attempt, stage, result, reason,
+            restartEligible, restartProof, restartEvidence,
         }));
 
     private static async Task<CoordinatedBatchSnapshot> Run(GatewayTestHarness h, GatewayHandlerContext[] clients, CoordinatedBatchSnapshot state)
@@ -626,6 +633,150 @@ public class CoordinatedBatchGatewayTests
         Assert.Contains("u1:preparing:config_missing", failed.Reason);
         Assert.DoesNotContain(failed.Members, m => m.Stage == "takeoverConfirmed");
         Assert.Equal(2, Events(h, GatewayProtocol.Events.ControlBatchState));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejoinAfterInterruption_OnlyLiveBatchAcceptsOrdinaryFailureReports(bool restart)
+    {
+        // 重启只保留控制房间登记。两组使用相同的执行实例，均通过新连接重新入房。
+        var registry = new ControlRoomAuth();
+        var h = new GatewayTestHarness(controlRoomAuth: registry);
+        const string room = "B12345678";
+        string[] uids = ["u0", "u1", "u2", "u3"];
+        var clients = await JoinExecutors(h, room, uids.Length);
+        var original = await Run(h, clients, Snapshot(await Begin(h, clients[0], targets: uids)));
+        if (restart) h = new GatewayTestHarness(controlRoomAuth: registry);
+        else foreach (var client in clients) await h.Ops.HandleDisconnectAsync(client, null);
+        clients = await JoinExecutors(h, room, uids.Length);
+
+        var current = await h.Dispatcher.DispatchAsync(clients[0], Command(GatewayProtocol.Names.ControlBatchCurrent, new { }));
+        Assert.Null(GatewayTestHarness.ErrorCode(current));
+        var failure = await Update(h, clients[0], original, result: "failed", reason: "hoeing_incomplete");
+        if (restart)
+        {
+            // 无法用普通旧回执证明原批次仍有执行权，尤其不能由一个人重新开队。
+            Assert.Null(current.Payload);
+            Assert.Contains("batch_not_found", failure.Payload!.ToJsonString());
+            Assert.Null(h.Ops.CurrentCoordinatedBatch(clients[0]));
+            Assert.Equal(0, Events(h, GatewayProtocol.Events.ControlBatchStart));
+            return;
+        }
+
+        Assert.Equal(original.BatchId, Snapshot(current).BatchId);
+        var next = Snapshot(failure);
+        for (var i = 1; i < clients.Length; i++)
+        {
+            Assert.Equal("stopping", next.Phase);
+            Assert.Equal(original.Attempt, next.Attempt);
+            next = Snapshot(await Update(h, clients[i], original, uids[i], result: "stopped"));
+        }
+        Assert.Equal("shared_recovery", next.Reason);
+        Assert.Equal(original.Index, next.Index);
+        Assert.Equal(original.Attempt + 1, next.Attempt);
+        var duplicate = Snapshot(await Update(h, clients[0], original, result: "failed"));
+        Assert.Equal(next.Attempt, duplicate.Attempt);
+        Assert.Equal("running", duplicate.Phase);
+    }
+
+    [Theory]
+    [InlineData("retry")]
+    [InlineData("allFailed")]
+    [InlineData("reset")]
+    [InlineData("stop")]
+    [InlineData("superseded")]
+    public async Task RestartRequiresEveryOriginalExecutorAndActualFailure(string scenario)
+    {
+        var keys = new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider();
+        var registry = new ControlRoomAuth();
+        GatewayTestHarness Service() => new(controlRoomAuth: registry, dataProtection: keys);
+        var h = Service();
+        const string room = "B12345678";
+        string[] uids = ["u0", "u1", "u2", "u3"];
+        var clients = await JoinExecutors(h, room, uids.Length);
+        var old = await Run(h, clients, Snapshot(await Begin(h, clients[0], targets: uids)));
+        foreach (var i in Enumerable.Range(0, 3))
+            Assert.Null(Snapshot(await Update(h, clients[i], old, uids[i], restartEligible: true)).RestartProof);
+        var proofs = new string[4];
+        foreach (var i in new[] { 3, 0, 1, 2 })
+        {
+            var response = Snapshot(await Update(h, clients[i], old, uids[i], restartEligible: true));
+            proofs[i] = Assert.IsType<string>(response.RestartProof);
+        }
+        Assert.Null(h.Ops.CurrentCoordinatedBatch(clients[0])!.RestartProof);
+        h = Service();
+        clients = await JoinExecutors(h, room, uids.Length);
+        Task<GatewayEnvelope> Confirm(int i, bool failed = false, string? proof = null) =>
+            Update(h, clients[i], old, uids[i], "takeoverConfirmed", failed ? "failed" : "",
+                restartProof: proof ?? proofs[i], restartEvidence: failed ? "incomplete" : "active");
+        Assert.NotNull(GatewayTestHarness.ErrorCode(await Confirm(0, true, proofs[1])));
+        Assert.NotNull(GatewayTestHarness.ErrorCode(await Confirm(0, true, "invalid")));
+        if (scenario == "allFailed")
+        {
+            foreach (var i in new[] { 3, 1, 0, 1 })
+                Assert.Equal("batch_restart_waiting", GatewayTestHarness.ErrorCode(await Confirm(i, true)));
+            Assert.Null(h.Ops.CurrentCoordinatedBatch(clients[0]));
+            Assert.Equal("stopping", Snapshot(await Confirm(2, true)).Phase);
+            foreach (var i in new[] { 0, 1, 3, 2 }) await Confirm(i, true);
+            var retried = h.Ops.CurrentCoordinatedBatch(clients[0])!;
+            Assert.Equal("shared_recovery", retried.Reason);
+            Assert.Equal(old.Attempt + 1, retried.Attempt);
+            return;
+        }
+        foreach (var i in new[] { 3, 1, 0, 2 })
+            Assert.Equal("batch_restart_waiting", GatewayTestHarness.ErrorCode(await Confirm(i)));
+        Assert.Null(h.Ops.CurrentCoordinatedBatch(clients[0]));
+        // 一名队友失去确认后，旧的运行中回执不能用于放行。重新确认后才可进入重试。
+        if (scenario == "retry")
+        {
+            Assert.NotNull(GatewayTestHarness.ErrorCode(await Update(h, clients[3], old, uids[3], result: "unknown")));
+            Assert.Equal("batch_restart_waiting", GatewayTestHarness.ErrorCode(await Confirm(0, true)));
+            Assert.Null(h.Ops.CurrentCoordinatedBatch(clients[0]));
+            Assert.Equal("stopping", Snapshot(await Confirm(3)).Phase);
+        }
+        if (scenario == "stop")
+        {
+            await h.Ops.SendRemoteCommandAsync(clients[0], new RemoteCommand
+            {
+                RoomCode = room, Cmd = "stop", SenderUid = "u0", Sender = "name0", Target = ["*"],
+                CommandId = Guid.NewGuid().ToString("N"), Params = new() { ["stopScope"] = "all" }
+            });
+            Assert.Contains("batch_restart_not_authorized", (await Confirm(0, true)).Payload!.ToJsonString());
+            Assert.Null(h.Ops.CurrentCoordinatedBatch(clients[0]));
+            return;
+        }
+        if (scenario == "reset")
+        {
+            var reset = await h.Dispatcher.DispatchAsync(clients[0], Command(GatewayProtocol.Names.ControlBatchReset,
+                new { resetId = "stop", targetUids = new[] { "*" }, expectedBatchId = old.BatchId }));
+            Assert.Null(GatewayTestHarness.ErrorCode(reset));
+            Assert.NotNull(GatewayTestHarness.ErrorCode(await Confirm(0, true)));
+            Assert.Null(h.Ops.CurrentCoordinatedBatch(clients[0]));
+            return;
+        }
+        if (scenario == "superseded")
+        {
+            var manual = Snapshot(await Begin(h, clients[0], "manual", uids));
+            Assert.NotNull(GatewayTestHarness.ErrorCode(await Confirm(0, true)));
+            Assert.Equal(manual.BatchId, h.Ops.CurrentCoordinatedBatch(clients[0])!.BatchId);
+            return;
+        }
+        var stopping = Snapshot(await Confirm(0, true));
+        Assert.Equal("stopping", stopping.Phase);
+        Assert.Equal(old.BatchId, stopping.BatchId);
+        Assert.True(stopping.Revision > old.Revision);
+        Assert.Equal("stopping", Snapshot(await Confirm(0, true)).Phase);
+        foreach (var i in new[] { 2, 1, 3 })
+        {
+            Assert.Equal(old.Attempt, stopping.Attempt);
+            stopping = Snapshot(await Update(h, clients[i], old, uids[i], result: "stopped"));
+        }
+        Assert.Equal("running", stopping.Phase);
+        Assert.Equal("shared_recovery", stopping.Reason);
+        Assert.Equal(old.Attempt + 1, stopping.Attempt);
+        Assert.Equal(stopping.Attempt, Snapshot(await Confirm(0, true)).Attempt);
+        Assert.Equal(0, Events(h, GatewayProtocol.Events.ControlBatchStart));
     }
 
     [Fact]

@@ -50,7 +50,8 @@ internal sealed class GatewayTestHarness
     public GatewayDispatcher Dispatcher { get; }
 
     public GatewayTestHarness(TimeProvider? worldPlanTimeProvider = null, TimeProvider? screenshotTimeProvider = null,
-        TimeProvider? controlTimeProvider = null, ControlRoomAuth? controlRoomAuth = null, HostLaunchBroker? hostLaunch = null)
+        TimeProvider? controlTimeProvider = null, ControlRoomAuth? controlRoomAuth = null, HostLaunchBroker? hostLaunch = null,
+        Microsoft.AspNetCore.DataProtection.IDataProtectionProvider? dataProtection = null)
     {
         RoomManager = new RoomManager(50, new Mock<ILogger<RoomManager>>().Object, controlTimeProvider);
 
@@ -82,7 +83,7 @@ internal sealed class GatewayTestHarness
         var phaseObserver = new RoomPhaseObserver(new Mock<ILogger<RoomPhaseObserver>>().Object);
         Ops = new RoomOperations(RoomManager, new Mock<ILogger<RoomOperations>>().Object, broadcaster, phaseObserver, Capabilities,
             worldPlanTimeProvider: worldPlanTimeProvider, screenshotTimeProvider: screenshotTimeProvider,
-            controlRoomAuth: controlRoomAuth, hostLaunch: hostLaunch);
+            controlRoomAuth: controlRoomAuth, hostLaunch: hostLaunch, dataProtection: dataProtection);
         Dispatcher = new GatewayDispatcher(Tracker, new Mock<ILogger<GatewayDispatcher>>().Object, Ops);
     }
 
