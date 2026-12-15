@@ -865,6 +865,19 @@
                                                 </UniformGrid>
                                             </StackPanel>
                                         </Border>
+                                        <Border Style="{StaticResource RoomCard}" Margin="0,10,0,0" IsVisibleChanged="LocalShortRoutesVisibleChanged">
+                                            <StackPanel>
+                                                <DockPanel>
+                                                    <Button x:Name="RetryShortRoutes" DockPanel.Dock="Right" Style="{StaticResource RoomAction}"
+                                                            Content="重新读取" Visibility="Collapsed" Click="RetryShortRoutesClick"/>
+                                                    <CheckBox x:Name="LocalShortRoutes" Content="短线调试模式（仅本机）" Style="{StaticResource RoomLaunchCheck}"
+                                                              FocusVisualStyle="{StaticResource RoomFocusVisual}" Foreground="{StaticResource RoomInk}" MinHeight="30"
+                                                              HorizontalAlignment="Left" IsEnabled="False" Click="LocalShortRoutesClick"/>
+                                                </DockPanel>
+                                                <TextBlock x:Name="ShortRoutesStatus" Style="{StaticResource RoomHelperText}" AutomationProperties.LiveSetting="Polite"/>
+                                                <TextBlock Text="本机所有团购房间立即生效，无需保存档案。更新团购订阅前请先关闭。" Style="{StaticResource RoomHelperText}"/>
+                                            </StackPanel>
+                                        </Border>
                                     </StackPanel>
                                 </ScrollViewer>
                             </TabItem>

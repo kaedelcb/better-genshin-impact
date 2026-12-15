@@ -150,8 +150,63 @@ public partial class AssistantRoomProfilesWindow : Window
         ProfilesList.ItemsSource = _profiles.ToList();
         ProfilesList.SelectedItem = _profiles.FirstOrDefault(p => p.Id == activeId) ?? _profiles.FirstOrDefault();
         if (ProfilesList.SelectedItem is null) Fill(null);
-        Closing += (_, e) => { if (_saving || !CanDiscardLaunchChanges()) e.Cancel = true; };
+        Closing += (_, e) => { if (_saving || _switchingRoutes || !CanDiscardLaunchChanges()) e.Cancel = true; };
         Closed += (_, _) => { CancelManagedQuery(); _nicknameQuery?.Cancel(); _nicknameQuery = null; };
+    }
+
+    // 本机线路不属于房间草稿。只在用户点击时切换，读取清单、切换页签不会写文件。
+    private bool _readingRoutes, _switchingRoutes;
+    private PurchaseRouteSwitch? _localRoutes;
+
+    private async void LocalShortRoutesVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is true) await UpdateLocalRoutesAsync();
+    }
+
+    private async void RetryShortRoutesClick(object sender, RoutedEventArgs e) => await UpdateLocalRoutesAsync();
+
+    private async void LocalShortRoutesClick(object sender, RoutedEventArgs e) =>
+        await UpdateLocalRoutesAsync(LocalShortRoutes.IsChecked == true);
+
+    private async Task UpdateLocalRoutesAsync(bool? enable = null)
+    {
+        if (_readingRoutes || _switchingRoutes) return;
+        _switchingRoutes = enable.HasValue;
+        _readingRoutes = !enable.HasValue;
+        LocalShortRoutes.IsEnabled = false;
+        LocalShortRoutes.IsChecked = _localRoutes?.HasBackup;
+        RetryShortRoutes.Visibility = Visibility.Collapsed;
+        ShortRoutesStatus.Text = enable switch { true => "正在暂存线路…", false => "正在恢复原件…", _ => "正在读取本机线路…" };
+        try
+        {
+            var vm = DataContext as ViewModels.MainViewModel;
+            var path = vm?.Config?.BgiPath;
+            if (enable.HasValue && vm?.HasActivePurchaseRound == true)
+                throw new InvalidOperationException("本机团购正在进行，请在本轮结束后切换。");
+            var previous = _localRoutes;
+            var current = await Task.Run(() =>
+            {
+                var user = ViewModels.MainViewModel.TryResolveBgiUserConfigRoot(path)
+                    ?? throw new InvalidOperationException("无法确认本机 BGI 数据目录，请检查助手中的 BGI 路径。");
+                return enable.HasValue && previous != null
+                    ? previous.SetEnabled(user, enable.Value) : new PurchaseRouteSwitch(user);
+            });
+            _localRoutes = current;
+            LocalShortRoutes.IsChecked = current.HasBackup;
+            LocalShortRoutes.IsEnabled = true;
+            ShortRoutesStatus.Text = current.Enabled ? "已开启：主号整轮只跑 1 条采集线，保留占位和交接。"
+                : current.Legacy ? "检测到旧版短线，请先取消勾选恢复原件，再重新开启。"
+                : current.HasBackup ? "上次切换未完成，请取消勾选恢复完整线路。"
+                : "当前为完整线路。开启后，主号整轮只跑 1 条采集线。";
+        }
+        catch (Exception ex)
+        {
+            _localRoutes = null;
+            LocalShortRoutes.IsChecked = null;
+            ShortRoutesStatus.Text = ex.Message;
+            RetryShortRoutes.Visibility = Visibility.Visible;
+        }
+        finally { _readingRoutes = _switchingRoutes = false; }
     }
 
     // 同一组输入控件换行显示，不重建选择、绑定或草稿。
