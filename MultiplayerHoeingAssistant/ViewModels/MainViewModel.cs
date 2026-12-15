@@ -8348,7 +8348,10 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (targets.Length != 1)
             {
                 foreach (var target in targets) target.Dispose();
-                throw new InvalidOperationException("目标会话没有唯一可查询的 BGI 实例");
+                ct.ThrowIfCancellationRequested();
+                if (IsExecutorMode)
+                    AddLog("[IPC] 只读任务状态查询失败：目标会话没有唯一可查询的 BGI 实例");
+                return null;
             }
             using var process = targets[0];
             return await QueryReadOnlyStatusByProcessAsync(process, ct);
