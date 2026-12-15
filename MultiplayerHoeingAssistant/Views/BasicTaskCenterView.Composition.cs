@@ -13,11 +13,11 @@ public partial class BasicTaskCenterView
     internal TaskCenterPanelViewModel? CompositionHost => Host;
 
     public static readonly DependencyProperty RoomSwitchChoicesProviderProperty = DependencyProperty.Register(
-        nameof(RoomSwitchChoicesProvider), typeof(Func<IReadOnlyList<RoomSwitchChoice>>), typeof(BasicTaskCenterView));
+        nameof(RoomSwitchChoicesProvider), typeof(FlowRoomCatalog), typeof(BasicTaskCenterView));
 
-    public Func<IReadOnlyList<RoomSwitchChoice>>? RoomSwitchChoicesProvider
+    public FlowRoomCatalog? RoomSwitchChoicesProvider
     {
-        get => (Func<IReadOnlyList<RoomSwitchChoice>>?)GetValue(RoomSwitchChoicesProviderProperty);
+        get => (FlowRoomCatalog?)GetValue(RoomSwitchChoicesProviderProperty);
         set => SetValue(RoomSwitchChoicesProviderProperty, value);
     }
     // Disclosure is transient view state, scoped to the selected executor and plan.

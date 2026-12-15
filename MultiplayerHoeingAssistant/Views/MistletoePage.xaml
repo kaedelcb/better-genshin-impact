@@ -987,13 +987,8 @@
                                         </Style>
                                     </WrapPanel.Style>
                                     <TextBlock Text="目标房间" Style="{StaticResource FieldLabel}"/>
-                                    <TextBox Style="{StaticResource GoldInput}" Width="200" AutomationProperties.Name="执行端房间档案名"
-                                             Visibility="{Binding UseRoomName, Converter={StaticResource BoolToVis}}"
-                                             ToolTip="填写执行端保存的房间档案名。已选档案留空不修改。"
-                                             Text="{Binding TargetRoomName, UpdateSourceTrigger=PropertyChanged}"/>
                                     <ComboBox Style="{StaticResource GoldComboBox}" Width="240"
-                                              Visibility="{Binding UseRoomPicker, Converter={StaticResource BoolToVis}}"
-                                              AutomationProperties.Name="目标房间"
+                                              AutomationProperties.Name="目标房间" IsEnabled="{Binding CanSelectRoom}"
                                               ItemsSource="{Binding RoomSwitchChoices}" DisplayMemberPath="Display" SelectedValuePath="Id"
                                               SelectedValue="{Binding RoomProfileId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
                                     <TextBlock Text="{Binding RoomHint}" TextWrapping="Wrap" MaxWidth="290" FontSize="10" Foreground="{DynamicResource Dim}"

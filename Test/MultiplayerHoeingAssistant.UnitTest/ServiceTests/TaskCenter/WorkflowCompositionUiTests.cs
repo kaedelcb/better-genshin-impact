@@ -23,7 +23,11 @@ public sealed class WorkflowCompositionUiTests
     public Task FlowRoomActionPickerSupportsLocalAndRemoteTargets(bool local) => OnSta(async () =>
     {
         var window = new TaskFlowEditorWindow(new WorkflowFlowDefinition { Name = "联机" }, [],
-            roomSwitchChoicesProvider: local ? () => [new("id", "测试房", "测试房")] : null);
+            roomSwitchChoicesProvider: new FlowRoomCatalog(async () =>
+            {
+                if (!local) await Dispatcher.Yield(DispatcherPriority.Background);
+                return [new("id", "测试房（1234）", "测试房")];
+            }));
         FormalWpfTheme.Apply(window);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         window.Loaded += async (_, _) =>
@@ -37,14 +41,12 @@ public sealed class WorkflowCompositionUiTests
                 Assert.True(Button(window, "＋ 切换助手房间").IsVisible);
                 Click("＋ 联机锄地上线");
                 await Layout(window);
-                if (local)
-                {
-                    var picker = Assert.Single(Descendants<ComboBox>(window.ParameterPanelForTest));
-                    Assert.Equal("当前房间", picker.SelectedItem!.ToString());
-                    picker.SelectedIndex = 1;
-                }
-                else Descendants<TextBox>(window.ParameterPanelForTest).Single(box =>
-                    System.Windows.Automation.AutomationProperties.GetName(box).StartsWith("执行端房间档案名")).Text = "测试房";
+                var picker = Assert.Single(Descendants<ComboBox>(window.ParameterPanelForTest));
+                Assert.True(picker.IsEnabled && !picker.IsEditable);
+                Assert.Equal("当前房间", picker.SelectedItem!.ToString());
+                Assert.DoesNotContain(Descendants<TextBox>(window.ParameterPanelForTest), box =>
+                    System.Windows.Automation.AutomationProperties.GetName(box).StartsWith("执行端房间档案名"));
+                picker.SelectedIndex = 1;
                 Click("应用到计划");
                 done.SetResult();
             }
@@ -54,9 +56,29 @@ public sealed class WorkflowCompositionUiTests
         await done.Task;
         var step = Assert.Single(window.Result.Steps);
         Assert.Equal(StartupStepKinds.NotifyOnline, step.Kind);
-        Assert.Equal(local ? "id" : null, step.RoomProfileId);
-        Assert.Equal(local ? null : "测试房", step.TargetRoomName);
+        Assert.Equal("id", step.RoomProfileId);
+        Assert.Null(step.TargetRoomName);
     });
+
+    [Fact]
+    public async Task RoomCatalogResolvesLegacyNamesWithoutReplacingMissingIdsOrFallingBackOnError()
+    {
+        var fail = false;
+        var rooms = new FlowRoomCatalog(() => fail ? throw new InvalidOperationException("连接中断")
+            : Task.FromResult<IReadOnlyList<RoomSwitchChoice>>([new("A", "甲（1）", "甲"), new("B", "乙（2）", "乙"), new("C", "乙（3）", "乙")]));
+        await rooms.RefreshAsync();
+        var step = new StartupStep { Kind = StartupStepKinds.NotifyOnline, TargetRoomName = " 甲 " };
+        Assert.Equal("A", rooms.SelectedId(step));
+        Assert.Null(rooms.Resolve("missing", "甲"));
+        Assert.Null(rooms.Resolve(null, "乙"));
+        Assert.Equal("B", rooms.Resolve("B", "乙")?.Id);
+        fail = true;
+        await rooms.RefreshAsync();
+        Assert.Empty(rooms.Choices);
+        Assert.Null(rooms.SelectedId(step));
+        Assert.Contains("连接中断", rooms.Hint(step));
+        Assert.Equal(" 甲 ", step.TargetRoomName);
+    }
 
     [Fact]
     public Task FlowEditorAppliesWeekdayThroughRealControlsAndLeavesOriginalUntouched() => OnSta(async () =>

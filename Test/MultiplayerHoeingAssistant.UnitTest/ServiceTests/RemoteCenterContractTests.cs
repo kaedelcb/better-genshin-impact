@@ -152,6 +152,13 @@ public sealed class RemoteCenterContractTests
             var target = Assert.Single(await monitor.FindLocalCenterExecutorsAsync());
             Assert.Equal(instance, target.ClientInstanceId);
             Assert.True(target.ForceLocal);
+            var rooms = await monitor.ReadFlowRoomChoicesAsync(target);
+            var savedRoom = Assert.Single(config.RoomProfiles);
+            var choice = Assert.Single(rooms);
+            Assert.Equal(savedRoom.Id, choice.Id);
+            Assert.Equal(savedRoom.Name, choice.Name);
+            Assert.Contains(savedRoom.RoomCode, choice.Display);
+            Assert.DoesNotContain(secret, choice.Display);
             var startupBefore = await monitor.RequestRemoteCenterAsync(target, "startup.get");
             Assert.Equal("ok", startupBefore.Status);
             var startupSnapshot = JsonSerializer.Deserialize<RemoteStartupSnapshot>(startupBefore.PayloadJson!,

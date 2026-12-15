@@ -193,6 +193,21 @@ public partial class MainViewModel
         };
     }
 
+    internal async Task<IReadOnlyList<RoomSwitchChoice>> ReadFlowRoomChoicesAsync(RemoteCenterTarget? target)
+    {
+        if (target is null)
+            return RoomSwitchChoices.Select(p => new RoomSwitchChoice(p.Id, $"{p.Name}（{p.RoomCode}）", p.Name)).ToArray();
+
+        // 复用任务编排的只读卡片，不读取监控端档案，也不请求房间凭据。
+        var machine = target.ForceLocal && string.IsNullOrEmpty(target.MachineId) ? HostMachineIdentity.Current : target.MachineId;
+        var reply = await RequestRemoteCenterAsync(target, "room.orchestration.get", expectedMachineId: machine);
+        var snapshot = ReadOrchestrationReply<RemoteOrchestrationSnapshot>(reply);
+        if (snapshot?.Presentation?.Cards is not { } cards || snapshot.PlayerUid != target.PlayerUid
+            || snapshot.InstanceId != target.ClientInstanceId || snapshot.MachineId != machine)
+            throw new InvalidOperationException("执行端身份已变化，请重新选择执行端。");
+        return cards.Select(c => new RoomSwitchChoice(c.Id, $"{c.Name}（{c.Identity}）", c.Name)).ToArray();
+    }
+
     public async Task<RemoteCenterReply> RequestRemoteCenterAsync(RemoteCenterTarget target,
         string operation, object? payload = null, string? expectedRevision = null,
         string? requestId = null, int? flowEditVersion = null, CancellationToken cancellationToken = default,
