@@ -186,6 +186,7 @@ function purchaseMemberNotes(member) {
 function purchaseRoomState(room) {
   if (!hasPurchaseBatch(room)) return ['团购批次待上报', 'waiting'];
   if (room.purchase.ended) return [isPurchaseRoom(room) ? '上一批已结清' : '批次已结清', 'finished'];
+  if (room.purchase.activeRounds?.length > 1) return [`${room.purchase.activeRounds.length} 组服务中`, 'running'];
   if (room.purchase.waitReason) return ['团购等待', 'waiting'];
   if (room.purchase.currentHostUid) return ['占位组服务中', 'running'];
   if (room.purchase.members.some(member => member.state === 'Finishing')) return ['独立收尾中', 'running'];
@@ -199,6 +200,9 @@ function purchaseSummaryText(room) {
 }
 function purchaseHostText(room) {
   if (!hasPurchaseBatch(room)) return '';
+  const rounds = room.purchase.activeRounds;
+  if (rounds?.length && (rounds.length > 1 || room.purchase.members.filter(m => m.role === 'holder').length > 3))
+    return rounds.map(r => `主号 ${r.mainUid} · 占位 ${r.holderUids.join('、')}`).join('；');
   const uid = room.purchase.currentHostUid;
   if (!uid) return '占位组：当前无当班主号';
   const name = room.members.find(member => member.uid === uid)?.name;
@@ -292,7 +296,7 @@ function purchaseBatchDetails(room, historical = false) {
   section.append(node('div', 'batch-code', '批次 ID：' + p.batchId));
   if (p.batchStartedAtUtc) section.append(node('p', 'history-note', '批次开始：' + new Date(p.batchStartedAtUtc).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })));
   if (p.batchEndedAtUtc) section.append(node('p', 'history-note', '批次结清：' + new Date(p.batchEndedAtUtc).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })));
-  if (p.currentRoundId) section.append(node('div', 'batch-code', '当前轮次 ID：' + p.currentRoundId));
+  if (p.currentRoundId) section.append(node('div', 'batch-code', '当前轮次 ID：' + (p.activeRounds?.map(r => r.roundId).join('、') || p.currentRoundId)));
   if (historical) {
     section.append(node('p', 'history-note', purchaseSummaryText(room)));
     for (const state of p.members) {

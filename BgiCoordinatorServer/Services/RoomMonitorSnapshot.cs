@@ -152,7 +152,7 @@ public sealed record RoomMonitorSnapshot(
             if (state is null && settings is not null && names.ContainsKey(member.Uid))
             {
                 var role = settings.HolderUids.Contains(member.Uid, StringComparer.Ordinal) ? "holder"
-                    : settings.HolderUids.Count == 3 ? "main" : "unknown";
+                    : settings.HolderUids.Count >= 3 ? "main" : "unknown";
                 state = new PurchaseMemberView(member.Uid, role, "idle");
             }
             // 本机任务与团购轮次互不代替；未取得任务状态时不将默认 false 当作空闲。

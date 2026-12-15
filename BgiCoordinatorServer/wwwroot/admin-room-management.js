@@ -91,7 +91,7 @@ function renderRoom(room) {
       const item = document.createElement('li');
       item.append(textNode('span', member.name || '昵称未记录'), textNode('small', `UID ${member.uid}`, 'muted'));
       if (purchase) {
-        const configuredRole = holderUids.includes(member.uid) ? '占位小号' : holderUids.length === 3 ? '主号' : '待设置';
+        const configuredRole = holderUids.includes(member.uid) ? '占位小号' : holderUids.length >= 3 ? '主号' : '待设置';
         const role = activeBatch ? room.purchase.members.find(m => m.uid === member.uid)?.role : null;
         if (settings) item.append(textNode('small', `登记角色：${configuredRole}`, 'muted'));
         if (role) item.append(textNode('small', `本批角色：${role === 'holder' ? '占位小号' : role === 'main' ? '主号' : '待确认'}`, 'muted'));
@@ -109,7 +109,7 @@ function renderRoom(room) {
   statusCell.append(textNode('span', room.busy ? '使用中' : '空闲', `room-status ${room.busy ? 'busy' : 'idle'}`));
   if (room.purchase?.batchId) {
     statusCell.append(textNode('small', room.purchase.ended ? '最近团购批次已结清' : '团购批次未结清', 'muted owner-state'));
-    if (room.purchase.currentHostUid) statusCell.append(textNode('small', `当班主号 ${room.purchase.currentHostUid}`, 'muted owner-state'));
+    if (room.purchase.currentHostUid) statusCell.append(textNode('small', `当班主号 ${room.purchase.activeRounds?.map(r => r.mainUid).join('、') || room.purchase.currentHostUid}`, 'muted owner-state'));
   } else if (purchase) statusCell.append(textNode('small', '暂无团购批次上报', 'muted owner-state'));
   const menu = document.createElement('details');
   menu.className = 'room-action-menu';

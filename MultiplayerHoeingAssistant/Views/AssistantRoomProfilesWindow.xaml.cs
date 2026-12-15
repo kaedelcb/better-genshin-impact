@@ -408,6 +408,7 @@ public partial class AssistantRoomProfilesWindow : Window
             PurchaseHolderWait.IsReadOnly = PurchaseGatheringWait.IsReadOnly = !_canEditPurchaseSettings;
         SetEditorTabVisibility(HolderLaunchTab, room != null && _createLaunchCard != null ? Visibility.Visible : Visibility.Collapsed);
         var targetCurrent = _savedTarget != null && CurrentNicknameTarget() == _savedTarget;
+        PurchasePool.IsEnabled = _canEditPurchaseSettings;
         SharedShortRoutes.IsEnabled = _canEditPurchaseSettings && _memberRoom?.PurchaseSettings?.ShortRouteMode != null;
         ShortRoutesUnsupported.Visibility = _canEditPurchaseSettings && !SharedShortRoutes.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         var typeChanged = _roomTypeTouched && _memberRoom != null && purchase != (legacy || _memberRoom.PurchaseSettings != null);
@@ -424,12 +425,12 @@ public partial class AssistantRoomProfilesWindow : Window
         RetryPurchaseButton.Visibility = purchase && _purchaseReadError != null && _savedTarget != null && CurrentNicknameTarget() == _savedTarget
             ? Visibility.Visible : Visibility.Collapsed;
         PurchaseSettingsHint.Text = PurchaseSettingsStatus.Text = room is null
-            ? "保存团购房间后，可设置固定占位和等待时间。"
+            ? "保存团购房间后，可设置占位小号和等待时间。"
             : _readNicknames is null ? "请在联网模式下读取团购设置。"
             : _savedTarget is null ? "请先保存该房间的服务器地址、房间号和密码。"
             : _purchaseReadError ?? (_memberRoom is null ? "正在读取此房间的团购设置…"
                 : !confirmed ? "当前服务器不支持免进房管理，请更新协调服务器。"
-                : "请先保存团购房间类型，再编辑固定占位和等待时间。");
+                : "请先保存团购房间类型，再编辑占位小号和等待时间。");
     }
 
     private void LoadPurchaseSettings(Mistletoe.Shared.PurchaseRoomSettings? settings, IReadOnlyList<string>? members)
@@ -439,6 +440,21 @@ public partial class AssistantRoomProfilesWindow : Window
         {
             holders[i].ItemsSource = members;
             holders[i].SelectedItem = settings?.HolderUids.ElementAtOrDefault(i);
+        }
+        // 七人房继续使用原来的三个下拉框，扩展房间从完整登记名单勾选。
+        PurchasePool.Children.Clear();
+        HolderGrid.Visibility = Visibility.Visible;
+        PurchasePool.Visibility = Visibility.Collapsed;
+        if (members is { Count: > 7 })
+        {
+            HolderGrid.Visibility = Visibility.Collapsed;
+            PurchasePool.Visibility = Visibility.Visible;
+            foreach (var uid in members)
+                PurchasePool.Children.Add(new CheckBox
+                {
+                    Content = uid, Style = (Style)FindResource("RoomLaunchCheck"), Margin = new Thickness(0, 4, 16, 4),
+                    IsChecked = settings?.HolderUids.Contains(uid) == true
+                });
         }
         SharedShortRoutes.IsChecked = settings?.ShortRouteMode == true;
         PurchaseMainWait.Text = settings?.MainOnlineWaitSeconds.ToString() ?? "—";
@@ -485,9 +501,13 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private string ReadPurchaseEditor() => !_canEditPurchaseSettings ? "" : PurchaseEditorValues();
 
+    private IEnumerable<string> PurchaseHolderValues() => PurchasePool.Children.Count > 0
+        ? PurchasePool.Children.OfType<CheckBox>().Where(box => box.IsChecked == true).Select(box => (string)box.Content)
+        : new[] { PurchaseHolder1, PurchaseHolder2, PurchaseHolder3 }.Select(box => box.SelectedItem as string ?? "");
+
     private string PurchaseEditorValues() => string.Join('|', new[]
     {
-        PurchaseHolder1.SelectedItem as string ?? "", PurchaseHolder2.SelectedItem as string ?? "", PurchaseHolder3.SelectedItem as string ?? "",
+        string.Join(",", PurchaseHolderValues()),
         PurchaseMainWait.Text, PurchaseFinalWait.Text, PurchaseHolderWait.Text, PurchaseGatheringWait.Text,
         SharedShortRoutes.IsChecked == true ? "short" : "full"
     });
@@ -954,14 +974,13 @@ public partial class AssistantRoomProfilesWindow : Window
                 ShowResult("房间信息已变化，请重新读取团购设置。");
                 return;
             }
-            var holders = new[] { PurchaseHolder1.SelectedItem, PurchaseHolder2.SelectedItem, PurchaseHolder3.SelectedItem }.OfType<string>()
-                .Distinct(StringComparer.Ordinal).ToList();
-            if (holders.Count != 3 || _memberRoom is { SupportsPurchaseSettings: true } info
+            var holders = PurchaseHolderValues().Where(uid => uid.Length != 0).Distinct(StringComparer.Ordinal).ToList();
+            if (holders.Count != Math.Max(3, PurchasePool.Children.Count - 4) || _memberRoom is { SupportsPurchaseSettings: true } info
                 && holders.Any(uid => info.Members?.Any(member => member.Uid == uid) != true))
             {
                 EditorTabs.SelectedItem = PurchaseTab;
                 PurchaseScroll.ScrollToTop();
-                ShowResult("请选择三个不同的固定占位小号。");
+                ShowResult("请选择至少三个不同的占位小号，剩下四人为主号。");
                 return;
             }
             if (!int.TryParse(PurchaseMainWait.Text, out var mainWait) || mainWait < 0

@@ -186,7 +186,7 @@
                 const ps=p('purchaseSettings')||{}, waiting=p('purchaseWaitingTask')||{};
                 const writable=ready&&!!p('isActiveRoom');
                 const box=purchaseBox=document.createElement('section');box.className='panel';
-                box.innerHTML=`<h3>狗粮团购房间设置</h3><p class="note">主号按成员 UID 填写顺序轮换。小号及等待时间由房间共享。</p><label>占位小号 UID（逗号分隔）<input name="purchaseHolders" value="${e((pick(ps,'holderUids')||[]).join(', '))}"></label><label>主号未上线顺延（秒）<input type="number" min="0" name="purchaseMainSeconds" value="${e(pick(ps,'mainOnlineWaitSeconds')??180)}"></label><label>主号最终等待（分钟）<input type="number" min="0" name="purchaseFinalMinutes" value="${e((pick(ps,'finalOnlineWaitSeconds')??3600)/60)}"></label><label>小号准备等待（分钟）<input type="number" min="0" name="purchasePrepareMinutes" value="${e((pick(ps,'holderPreparationWaitSeconds')??3600)/60)}"></label><label>集合恢复等待（分钟）<input type="number" min="0" name="purchaseGatherMinutes" value="${e((pick(ps,'gatheringRecoveryWaitSeconds')??1200)/60)}"></label><label>等待期间任务<select name="purchaseWaitType"><option value="none">不执行任务</option><option value="group">配置组</option><option value="onedragon">一条龙</option><option value="workflow">计划表</option></select></label><label>指定任务<select name="purchaseWaitName"></select></label>`;
+                box.innerHTML=`<h3>狗粮团购房间设置</h3><p class="note">保留四个主号，至少选择三个小号。每凑齐三个空闲小号，按登记顺序启动一组。</p><label>占位小号 UID（逗号分隔）<input name="purchaseHolders" value="${e((pick(ps,'holderUids')||[]).join(', '))}"></label><label>主号未上线顺延（秒）<input type="number" min="0" name="purchaseMainSeconds" value="${e(pick(ps,'mainOnlineWaitSeconds')??180)}"></label><label>主号最终等待（分钟）<input type="number" min="0" name="purchaseFinalMinutes" value="${e((pick(ps,'finalOnlineWaitSeconds')??3600)/60)}"></label><label>小号准备等待（分钟）<input type="number" min="0" name="purchasePrepareMinutes" value="${e((pick(ps,'holderPreparationWaitSeconds')??3600)/60)}"></label><label>集合恢复等待（分钟）<input type="number" min="0" name="purchaseGatherMinutes" value="${e((pick(ps,'gatheringRecoveryWaitSeconds')??1200)/60)}"></label><label>等待期间任务<select name="purchaseWaitType"><option value="none">不执行任务</option><option value="group">配置组</option><option value="onedragon">一条龙</option><option value="workflow">计划表</option></select></label><label>指定任务<select name="purchaseWaitName"></select></label>`;
                 form.insertBefore(box,form.querySelector('.room-owner-actions'));
                 const type=box.querySelector('[name=purchaseWaitType]'),name=box.querySelector('[name=purchaseWaitName]');
                 type.value=Number(pick(waiting,'policy'))===2?(pick(waiting,'specifiedTaskType')||'group'):'none';
@@ -214,7 +214,7 @@
                     populate();
                 });
                 if(pick(data,'purchaseView')&&p('isActiveRoom')){
-                    const view=pick(data,'purchaseView'),summary=document.createElement('p');summary.className='note';summary.textContent='团购批次：'+(pick(view,'ended')?'已结清':pick(view,'currentHostUid')?'当前占位组服务 '+pick(view,'currentHostUid'):'等待轮次');box.append(summary);
+                    const view=pick(data,'purchaseView'),summary=document.createElement('p');summary.className='note';summary.textContent='团购批次：'+(pick(view,'ended')?'已结清':pick(view,'currentHostUid')?'当前占位组服务 '+((pick(view,'activeRounds')||[]).map(r=>pick(r,'mainUid')).join('、')||pick(view,'currentHostUid')):'等待轮次');box.append(summary);
                 }
             }
             updateType();

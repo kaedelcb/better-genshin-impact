@@ -59,6 +59,115 @@ public class ArtifactsGroupPurchaseStateTests
         return actions;
     }
 
+    private static ArtifactsGroupPurchaseState Pool(int count, ArtifactsGroupPurchaseWaitSettings? waits = null)
+    {
+        string[] holders = [.. HolderUids, .. Enumerable.Range(4, count - 3).Select(i => $"h{i}")];
+        var state = new ArtifactsGroupPurchaseState([.. MainUids, .. holders], MainUids, holders, waits);
+        foreach (var uid in holders) state.Register(uid, Wholesale.Unknown, At(0));
+        foreach (var uid in MainUids) state.Register(uid, Wholesale.A, At(0));
+        return state;
+    }
+
+    [Theory]
+    [InlineData(3, 1)]
+    [InlineData(4, 1)]
+    [InlineData(5, 1)]
+    [InlineData(6, 2)]
+    [InlineData(7, 2)]
+    [InlineData(9, 3)]
+    [InlineData(12, 4)]
+    [InlineData(13, 4)]
+    public void PoolFillsAllAvailableGroupsAndNeverDispatchesOneHolderTwice(int count, int expected)
+    {
+        var state = Pool(count);
+        var rounds = state.Snapshot().ActiveRounds;
+        Assert.Equal(MainUids.Take(expected), rounds.Select(r => r.MainUid));
+        Assert.All(rounds, r => Assert.Equal(3, r.Holders.Count));
+        Assert.Equal(3 * expected, rounds.SelectMany(r => r.Holders).Select(h => h.Uid).Distinct().Count());
+        Assert.Null(state.Snapshot().HolderPreparationDeadline);
+        Assert.Empty(state.Tick(At(1)));
+    }
+
+    [Theory]
+    [InlineData(4, 2)]
+    [InlineData(5, 1)]
+    public void ReuseOnlyAfterBothHandoffAndRealRelease(int count, int needed)
+    {
+        var s = Pool(count);
+        var first = Round(s);
+        Gather(s, first, "a", 1);
+        if (needed == 2) Assert.Empty(Release(s, first, "a", "y", 2));
+        One(Event(s, first, "a", EventKind.RegionHandoffComplete, 3, "x"), ActionKind.ReleaseHolder);
+        Assert.Single(s.Snapshot().ActiveRounds);
+        var second = One(Event(s, first, "x", EventKind.HolderReleased, 4), ActionKind.StartRound);
+        Assert.Equal("b", second.MainUid);
+        Assert.Equal(3, second.HolderUids.Count);
+        Assert.Contains("x", second.HolderUids);
+        Assert.Equal(first, s.Snapshot().OwnerOf("z")!.RoundId);
+        Assert.Empty(Event(s, first, "x", EventKind.HolderReleased, 5));
+        Assert.Empty(Event(s, first, "h4", EventKind.HolderPositioned, 5, seat: 2));
+        Assert.Equal(second.RoundId, s.Snapshot().OwnerOf("x")!.RoundId);
+        s.StopMember("a", At(6));
+        Assert.Equal(MainPhase.Preparing, Main(s, "b").Phase);
+        Assert.All(s.Snapshot().OwnerOf("x")!.Holders, h => Assert.Equal(HolderPhase.Reserved, h.Phase));
+    }
+
+    [Fact]
+    public void PoolMixesTwoGroupsAcrossRestartAndScopesRecoveryDeadline()
+    {
+        var s = Pool(6, new(HolderPreparationWaitSeconds: 0, GatheringRecoveryWaitSeconds: 10));
+        var first = Round(s);
+        var second = Main(s, "b").RoundId;
+        Gather(s, first, "a", 1);
+        Event(s, second, "b", EventKind.HostReady, 1);
+        for (int i = 4; i <= 6; ++i) Event(s, second, $"h{i}", EventKind.HolderPositioned, 1, seat: i - 2);
+        Assert.Empty(Release(s, first, "a", "x", 2));
+        Assert.Empty(Release(s, second, "b", "h4", 3));
+        var snapshot = s.Snapshot();
+        s = ArtifactsGroupPurchaseState.Restore(snapshot);
+        Assert.Empty(s.SetAvailability(MainUids.Concat(snapshot.Holders.Select(h => h.Uid)), At(4)));
+        var third = One(Release(s, first, "a", "y", 5), ActionKind.StartRound);
+        Assert.Equal(new[] { "x", "y", "h4" }, third.HolderUids);
+        Event(s, third.RoundId, "c", EventKind.HostReady, 6);
+        s.SetAvailable("x", false, At(7));
+        Assert.Equal("c", One(s.Tick(At(17)), ActionKind.EndRound).MainUid);
+        Assert.Equal(MainPhase.Collecting, Main(s, "a").Phase);
+        Assert.Equal(MainPhase.Collecting, Main(s, "b").Phase);
+        Assert.Equal(MainPhase.Waiting, Main(s, "d").Phase);
+        Assert.DoesNotContain(s.Stop(At(18)), a => a.Kind == ActionKind.StartRound);
+        Assert.DoesNotContain(Event(s, third.RoundId, "y", EventKind.HolderReleased, 19), a => a.Kind == ActionKind.StartRound);
+    }
+
+    [Fact]
+    public void ParallelBatchFinishesOnceWithoutSendingUnusedSpareACompletion()
+    {
+        var s = Pool(13);
+        var rounds = s.Snapshot().ActiveRounds;
+        s.RequestManual(["d"], false, true, At(1));
+        s.RequestManual(["a"], false, false, At(2));
+        var results = new List<ArtifactsGroupPurchaseAction>();
+        foreach (var r in rounds.Reverse())
+        {
+            results.AddRange(Event(s, r.RoundId, r.MainUid, EventKind.HostSucceeded, 3));
+            foreach (var holder in r.Holders) results.AddRange(Event(s, r.RoundId, holder.Uid, EventKind.HolderReleased, 4));
+        }
+        Assert.True(s.IsTerminal);
+        One(results, ActionKind.BatchCompleted);
+        var completions = results.Where(a => a.Kind == ActionKind.CompletionAction && !MainUids.Contains(a.Uid)).ToArray();
+        Assert.Equal(12, completions.Length);
+        Assert.All(completions, a => Assert.True(a.RunCompletionAction));
+        Assert.DoesNotContain(completions, a => a.Uid == "h13");
+    }
+
+    [Fact]
+    public void LegacySnapshotWithOnlyCurrentRoundRestoresItsOwnershipAndDeadline()
+    {
+        var old = Pool(3).Snapshot() with { ActiveRounds = [] };
+        var restored = ArtifactsGroupPurchaseState.Restore(old);
+        Assert.Equal(old.CurrentRound!.RoundId, restored.Snapshot().OwnerOf("x")!.RoundId);
+        Assert.Equal(old.HostPreparationDeadline, restored.Snapshot().HostPreparationDeadline);
+    }
+
     [Fact]
     public void OnlyFormalMainOnlineStartsBatchAndWholesaleBSettlesIndependently()
     {

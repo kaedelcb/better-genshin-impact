@@ -12,6 +12,51 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 
 public sealed partial class FourMemberFinishEntryTests
 {
+    [Fact]
+    public Task PurchaseRoomEditorSavesTwelveHoldersAndRejectsMissingMain()
+        => RunInIsolatedApplicationAsync(() =>
+        {
+            var app = System.Windows.Application.Current;
+            var oldResources = app.Resources;
+            var root = new DirectoryInfo(AppContext.BaseDirectory);
+            while (root != null && !File.Exists(Path.Combine(root.FullName, "MultiplayerHoeingAssistant", "App.xaml"))) root = root.Parent;
+            var source = System.Xml.Linq.XDocument.Load(Path.Combine(root!.FullName, "MultiplayerHoeingAssistant", "App.xaml"));
+            System.Xml.Linq.XNamespace ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+            var resources = new System.Xml.Linq.XElement(ns + "ResourceDictionary",
+                new System.Xml.Linq.XAttribute(System.Xml.Linq.XNamespace.Xmlns + "x", "http://schemas.microsoft.com/winfx/2006/xaml"),
+                source.Root!.Element(ns + "Application.Resources")!.Elements());
+            var uids = Enumerable.Range(1, 16).Select(i => (100000000 + i).ToString()).ToList();
+            var room = new AssistantRoomProfile { Id = "pool", Name = "并行团购", RoomCode = "BUY001", ServerUrl = "https://rooms.example.test",
+                Password = "fixture", RoomType = "purchase", TeamUids = uids };
+            Views.AssistantRoomDraft? saved = null;
+            Views.AssistantRoomProfilesWindow? dialog = null;
+            try
+            {
+                app.Resources = (System.Windows.ResourceDictionary)System.Windows.Markup.XamlReader.Parse(resources.ToString());
+                dialog = new([room], room.Id, () => room.Id, room.ServerUrl, uids[0],
+                    (selected, draft, _) => { saved = draft; return Task.FromResult((selected!, (string?)null)); },
+                    _ => throw new InvalidOperationException(), null, null,
+                    readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false,
+                        uids.Select(u => new OwnedAssistantRoomMember(u, u)).ToArray(), RoomType: "purchase",
+                        SupportsPurchaseSettings: true, PurchaseSettings: new(uids.Skip(4).ToList()))))
+                    { ShowActivated = false, WindowStartupLocation = System.Windows.WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+                dialog.Show();
+                var pool = (System.Windows.Controls.WrapPanel)dialog.FindName("PurchasePool");
+                var boxes = pool.Children.OfType<System.Windows.Controls.CheckBox>().ToArray();
+                Assert.Equal(16, boxes.Length);
+                Assert.Equal(12, boxes.Count(c => c.IsChecked == true));
+                var save = (System.Windows.Controls.Button)dialog.FindName("SaveProfileButton");
+                boxes[0].IsChecked = true;
+                save.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                Assert.Null(saved);
+                boxes[4].IsChecked = false;
+                save.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                Assert.Equal(new[] { uids[0] }.Concat(uids.Skip(5)), saved!.PurchaseSettings!.HolderUids);
+            }
+            finally { dialog?.Close(); app.Resources = oldResources; }
+            return Task.CompletedTask;
+        });
+
     // 真实协调服务、生产登录与重置轮询。只有 BGI 进程重建和状态读取走隔离管道替身。
     [Theory]
     [InlineData(false)]

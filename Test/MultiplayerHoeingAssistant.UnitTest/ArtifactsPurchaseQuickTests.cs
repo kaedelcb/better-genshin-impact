@@ -36,6 +36,34 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Fact]
+    public void ExpandedRosterUsesActualGroupInsteadOfFirstRoundForRelease()
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = "holder-1";
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        config.ActiveRoomProfile!.ArtifactsPurchaseGroup = "团购配置组";
+        config.OnlineHoeingGroupNames = ["团购配置组"];
+        vm.RoomCode = config.ActiveRoomProfile.RoomCode;
+        var pool = new PurchaseRoomSettings([.. Settings.HolderUids, "holder-4", "holder-5", "holder-6"]);
+        string[] roster = [.. RoomUids, "holder-4", "holder-5", "holder-6"];
+        Assert.Equal(new[] { "main-b", "main-a", "main-d", "main-c" }, ArtifactsPurchaseBinding.MainUids(roster, pool));
+        var view = new PurchaseRoomView("batch", "main-b", false,
+            [new("holder-1", "holder", "Releasing", StartInstructionId: "second")], CurrentRoundId: "batch:1",
+            ActiveRounds: [new("batch:1", "main-b", ["holder-4", "holder-5", "holder-6"]),
+                new("batch:2", "main-a", ["holder-1", "holder-2", "holder-3"])]);
+        Assert.Null(view.RoundFor("main-d"));
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var identity = (string)typeof(MainViewModel).GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!;
+        var state = new ArtifactsPurchaseLocalState { Identity = identity, HolderReleaseRoundId = "batch:2",
+            HolderReleaseStartInstructionId = "second", Revoked = true };
+        typeof(MainViewModel).GetField("_purchaseState", flags)!.SetValue(vm, state);
+        Publish(vm, new(true, pool, view, [], []));
+        var events = new List<PurchaseEvent>();
+        Assert.True(vm.AppendResetHolderRelease(state, events, () => false));
+        Assert.All(events, e => Assert.Equal("batch:2", e.RoundId));
+    }
+
+    [Fact]
     public void PurchaseCardsPutMainsFirstWithoutChangingMemberOrderOrSelection()
     {
         var (vm, config) = Fixture();

@@ -25,9 +25,18 @@ public partial class MainViewModel
         ? identity + "\n" + OnlineHoeingBindingRevision(config.OnlineHoeingGroupNames ?? [], config.OnlineHoeingGroupTypes ?? []) : null;
     public bool IsArtifactsPurchaseRoom => _isArtifactsPurchaseRoom;
     public string ArtifactsPurchaseSummary => !_isArtifactsPurchaseRoom ? ""
-        : CurrentPurchaseSettings?.HolderUids.Count != 3 ? "狗粮团购 · 请在管理房间中设置三个占位小号"
+        : CurrentPurchaseSettings?.HolderUids.Count is not >= 3 ? "狗粮团购 · 请在管理房间中设置至少三个占位小号，保留四个主号"
         : ArtifactsPurchaseBinding.Describe(_purchaseView);
-    private PurchaseRoomSettings? CurrentPurchaseSettings => _config?.ActiveRoomProfile?.ArtifactsPurchaseSettings;
+    private PurchaseRoomSettings? CurrentPurchaseSettings => EffectivePurchaseSettings(
+        _config?.ActiveRoomProfile?.ArtifactsPurchaseSettings, _purchaseView);
+
+    // 配置可供下批编辑；当前批的快捷主号、自动上线和退队仍用实际角色。
+    private static PurchaseRoomSettings? EffectivePurchaseSettings(PurchaseRoomSettings? settings, PurchaseRoomView? view)
+    {
+        if (settings == null || view is not { Ended: false, BatchId.Length: > 0 }) return settings;
+        var holders = view.Members.Where(m => m.Role == "holder").Select(m => m.Uid).ToList();
+        return holders.Count >= 3 ? settings with { HolderUids = holders } : settings;
+    }
 
     private string? PurchaseIdentity() => _config is { ActiveRoomProfile: { } profile, ObserverMode: false } config
         && !IsStandaloneMode ? JsonSerializer.Serialize(new { profile.Id, config.ServerUrl, RoomCode, config.PlayerUid, config.ClientInstanceId }) : null;
@@ -443,7 +452,7 @@ public partial class MainViewModel
             if (state.ResetRecovery is { ExecutionReady: false }) return;
             if (state.RearmHolderAfterReset && state.HolderReleaseIntentId == null
                 && state.LastPurchaseResetId is { } resetId && state.LastPurchaseResetTimestamp is { } issuedAt
-                && _config?.PlayerUid is { } uid && reply.Settings?.HolderUids.Contains(uid, StringComparer.Ordinal) == true)
+                && _config?.PlayerUid is { } uid && EffectivePurchaseSettings(reply.Settings, reply.View)?.HolderUids.Contains(uid, StringComparer.Ordinal) == true)
             {
                 // 复位命令可早于首份房间快照。角色和原占位到达后，继续同一请求的退队与重新登记。
                 lock (_purchaseOnlineGate)
@@ -575,7 +584,7 @@ public partial class MainViewModel
 
     private int TryAutoOnlinePurchaseHolder(ArtifactsPurchaseLocalState state, PurchaseSyncReply reply)
     {
-        if (reply.Settings is not { } settings || state.ResetRecovery != null) return 0;
+        if (EffectivePurchaseSettings(reply.Settings, reply.View) is not { } settings || state.ResetRecovery != null) return 0;
         bool afterReset;
         int version;
         lock (_purchaseOnlineGate)
@@ -649,7 +658,7 @@ public partial class MainViewModel
             state.HolderReleaseRoundId = round.Context.RoundId;
             state.HolderReleaseStartInstructionId = round.InstructionId;
         }
-        else if (_purchaseView is { Ended: false, CurrentRoundId: { Length: > 0 } roundId } view
+        else if (_purchaseView is { Ended: false } view && view.RoundFor(uid) is { Length: > 0 } roundId
             && view.Members.FirstOrDefault(m => m.Uid == uid && m.Role == "holder" && !m.ReleaseConfirmed) is { } member)
         {
             state.HolderReleaseRoundId = roundId;
@@ -715,9 +724,9 @@ public partial class MainViewModel
     {
         lock (_purchaseOnlineGate)
         {
-            if (view is not { Ended: false, CurrentRoundId: { Length: > 0 } id }
+            if (view is not { Ended: false } || _config?.PlayerUid is not { Length: > 0 } uid
+                || view.RoundFor(uid) is not { Length: > 0 } id
                 || id != state.HolderReleaseRoundId || state.Identity != PurchaseIdentity()
-                || _config?.PlayerUid is not { Length: > 0 } uid
                 || state.Round is { } round && (!round.IsHolder || round.Context.LocalUid != uid || round.Context.RoundId != id)) return null;
             var member = view.Members.FirstOrDefault(m => m.Uid == uid && m.Role == "holder" && !m.ReleaseConfirmed
                 && (m.State == "Releasing" || m.State == "Recovering" && (state.Revoked || state.Round == null)
@@ -1117,7 +1126,7 @@ public partial class MainViewModel
                 case "PrioritizeRound":
                     if (state.Round is { IsHolder: false, EndRequested: false } current && current.Context.RoundId == instruction.RoundId)
                         current.ManualTakeover = true;
-                    else if (state.Round == null && reply.View?.CurrentRoundId == instruction.RoundId) continue;
+                    else if (state.Round == null && reply.View?.RoundFor(_config!.PlayerUid) == instruction.RoundId) continue;
                     state.MarkHandled(instruction.Id);
                     break;
                 case "EndRound":
@@ -1152,7 +1161,7 @@ public partial class MainViewModel
                     state.Completion = instruction;
                     break;
                 case "BatchCompleted":
-                    // 批次展示事件不再次启动个人后动作，三名小号由 CompletionAction 单独触发。
+                    // 批次展示事件不再次启动个人后动作，占位小号由 CompletionAction 单独触发。
                     state.MarkHandled(instruction.Id);
                     break;
             }
@@ -1980,7 +1989,7 @@ public partial class MainViewModel
                     SavePurchaseState(state);
                     return;
                 }
-                state.HolderReleaseRoundId ??= state.Round?.Context.RoundId ?? _purchaseView?.CurrentRoundId;
+                state.HolderReleaseRoundId ??= state.Round?.Context.RoundId ?? _purchaseView?.RoundFor(_config!.PlayerUid);
                 state.HolderReleaseStartInstructionId ??= state.Round?.InstructionId
                     ?? _purchaseView?.Members.FirstOrDefault(m => m.Uid == _config!.PlayerUid)?.StartInstructionId;
                 state.RearmHolderAfterReset = true;
@@ -2181,6 +2190,7 @@ public partial class MainViewModel
                 using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
                 var monitorReply = await client.SyncArtifactsPurchaseAsync(new(RoomCode, false, false, 0, Settings: settings), budget.Token);
                 if (monitorReply?.IsPurchaseRoom != true || monitorReply.Settings == null
+                    || !settings.HolderUids.ToHashSet(StringComparer.Ordinal).SetEquals(monitorReply.Settings.HolderUids)
                     || !await PublishPurchaseMonitorReplyAsync(client, context, monitorReply))
                     throw new IOException("服务端未确认团购房间设置保存。");
                 return;
@@ -2189,7 +2199,9 @@ public partial class MainViewModel
             var ready = _intentLifecycle.ArmedOnlineGeneration;
             var reply = await ExchangePurchaseAsync(client, state, ready.HasValue && state?.Revoked != true,
                 ready ?? state?.LastGeneration ?? 0, settings, deliverRoundReports: false, CancellationToken.None);
-            if (reply?.IsPurchaseRoom != true || reply.Settings == null) throw new IOException("服务端未确认团购房间设置保存。");
+            if (reply?.IsPurchaseRoom != true || reply.Settings == null
+                || !settings.HolderUids.ToHashSet(StringComparer.Ordinal).SetEquals(reply.Settings.HolderUids))
+                throw new IOException("服务端未确认团购房间设置保存。");
         }
         finally { _purchaseGate.Release(); }
     }

@@ -41,7 +41,7 @@ public sealed class QuickHoeingConfirmationWindow : Window
         var grid = new Grid { Margin = new Thickness(20) };
         foreach (var size in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto })
             grid.RowDefinitions.Add(new RowDefinition { Height = size });
-        grid.Children.Add(Text(isPurchase ? $"确认安排 {members.Count} 个主号与三个固定占位小号执行狗粮团购？"
+        grid.Children.Add(Text(isPurchase ? $"确认安排 {members.Count} 个主号执行狗粮团购？每组分配三个占位小号。"
             : $"确认对 {members.Count} 个成员下发「一键锄地」？", 15, Brush(0xE8, 0xC9, 0x6D)));
 
         var list = new StackPanel();
@@ -83,7 +83,7 @@ public sealed class QuickHoeingConfirmationWindow : Window
             CompletionOption = Choice("执行各参与成员在“绑定”中设置的完成后动作");
             options.Children.Add(WaitingOption);
             options.Children.Add(CompletionOption);
-            options.Children.Add(Text("等待不勾选：不额外启动任务；已有任务继续。完成后不勾选：本次团购结束后停止；三个小号按实际队列最后一项的选择处理。",
+            options.Children.Add(Text("等待不勾选：不额外启动任务；已有任务继续。完成后不勾选：本次团购结束后停止；占位小号按最后实际开轮的选择处理。",
                 12, Brush(0xB8, 0xB1, 0xD4)));
             options.Children.Add(Text("今日批发收尾标记仅供参考，不影响人工团购。本次选项不修改原绑定。", 12, Brush(0xB8, 0xB1, 0xD4)));
             Grid.SetRow(options, 2);

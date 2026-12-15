@@ -21,7 +21,8 @@ internal sealed record PurchaseSavedRoom(ArtifactsGroupPurchaseSnapshot State,
     Dictionary<string, string>? HolderStartInstructions = null,
     Dictionary<string, string>? MainStartInstructions = null,
     Dictionary<string, PurchaseResetOnline>? ResetOnline = null,
-    Dictionary<string, string>? GenerationClients = null);
+    Dictionary<string, string>? GenerationClients = null,
+    Dictionary<string, Dictionary<string, string>>? RoundNames = null);
 
 // 上线序号只对产生它的执行端有意义。重置时的执行端可能已不同于原团购报名者。
 internal sealed record PurchaseResetOnline(string ResetId, string ConnectionId, string ClientInstanceId,
@@ -48,20 +49,22 @@ public sealed partial class RoomOperations
         public Dictionary<string, PurchaseReport> TerminalReports = new(StringComparer.Ordinal);
         public DateTime? BatchStartedAtUtc;
         public DateTime? BatchEndedAtUtc;
-        public Dictionary<string, string>? CurrentRoundNames;
+        public Dictionary<string, Dictionary<string, string>> RoundNames = new(StringComparer.Ordinal);
         public Dictionary<string, string> HolderStartInstructions = new(StringComparer.Ordinal);
         public Dictionary<string, string> MainStartInstructions = new(StringComparer.Ordinal);
         public Dictionary<string, PurchaseResetOnline> ResetOnline = new(StringComparer.Ordinal);
         public string? LastSaved;
         public PurchaseSavedRoom Save() => new(State.Snapshot(), Instructions, Rounds, Generations,
             ReleasedReports, CompletedRoutes, RunningRoutes, BatchStartedAtUtc, TerminalReports, BatchEndedAtUtc,
-            CurrentRoundNames, HolderStartInstructions, MainStartInstructions, ResetOnline, GenerationClients);
+            null, HolderStartInstructions, MainStartInstructions, ResetOnline, GenerationClients, RoundNames);
         public static PurchaseRoomRuntime Restore(PurchaseSavedRoom saved) => new(ArtifactsGroupPurchaseState.Restore(saved.State))
         {
             Instructions = saved.Instructions, Rounds = saved.Rounds, Generations = saved.Generations,
             ReleasedReports = saved.ReleasedReports, CompletedRoutes = saved.CompletedRoutes, RunningRoutes = saved.RunningRoutes,
             BatchStartedAtUtc = saved.BatchStartedAtUtc, TerminalReports = saved.TerminalReports ?? new(StringComparer.Ordinal),
-            BatchEndedAtUtc = saved.BatchEndedAtUtc, CurrentRoundNames = saved.CurrentRoundNames,
+            BatchEndedAtUtc = saved.BatchEndedAtUtc,
+            RoundNames = saved.RoundNames ?? (saved.State.CurrentRound is { } old && saved.CurrentRoundNames is { } names
+                ? new(StringComparer.Ordinal) { [old.RoundId] = names } : new(StringComparer.Ordinal)),
             HolderStartInstructions = saved.HolderStartInstructions ?? new(StringComparer.Ordinal),
             MainStartInstructions = saved.MainStartInstructions ?? new(StringComparer.Ordinal),
             GenerationClients = saved.GenerationClients ?? new(StringComparer.Ordinal),
@@ -119,8 +122,13 @@ public sealed partial class RoomOperations
     {
         holders = uids.Where(uid => settings.HolderUids.Contains(uid, StringComparer.Ordinal)).ToArray();
         mains = uids.Where(uid => !settings.HolderUids.Contains(uid, StringComparer.Ordinal)).ToArray();
-        return settings.HolderUids.Count == 3 && holders.Length == 3 && mains.Length == 4;
+        return holders.Length >= 3 && settings.HolderUids.Count == holders.Length && mains.Length == 4;
     }
+
+    private static bool ValidPurchaseSettings(string[] uids, PurchaseRoomSettings settings) =>
+        settings.HolderUids is { Count: >= 3 } && settings.MainOnlineWaitSeconds >= 0 && settings.FinalOnlineWaitSeconds >= 0
+        && settings.HolderPreparationWaitSeconds >= 0 && settings.GatheringRecoveryWaitSeconds >= 0
+        && TryPurchaseRoles(uids, settings, out _, out _);
 
     private PurchaseRoomRuntime NewPurchaseRuntime(string group, string[] uids, string[] mains, string[] holders,
         PurchaseRoomSettings settings, PurchaseRoomRuntime? previous = null, bool preserveBatchCompleted = true)
@@ -200,6 +208,8 @@ public sealed partial class RoomOperations
                 _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, false, null);
                 return Ordinary(true);
             }
+            if (request.Settings is { } edit && !ValidPurchaseSettings(registration.Uids, edit))
+                request = request with { Settings = null };
             var settings = request.Binding || request.Settings != null
                 ? _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, request.Settings)
                 : registration.Settings;
@@ -296,7 +306,8 @@ public sealed partial class RoomOperations
             {
                 // 同一份同步附带的已派工事实，优先于这次同步触发的等待超时。
                 foreach (var evt in request.Events ?? [])
-                    if (evt.Kind == "groupStarted" || evt is { Kind: "report", Report.Phase: PurchasePhase.HostReady })
+                    if ((evt.Kind == "groupStarted" || evt is { Kind: "report", Report.Phase: PurchasePhase.HostReady })
+                        && MatchesMainDispatch(runtime, uid, evt))
                         runtime.State.ConfirmHostStarted(evt.RoundId, uid);
                 ApplyPurchaseActions(group, runtime, runtime.State.SetAvailability(players.Where(p => p.Online).Select(p => p.PlayerUid), now), players);
                 if (runtime.State.Snapshot().Waits != waits)
@@ -362,7 +373,7 @@ public sealed partial class RoomOperations
                 return EndPurchaseFinalWait(group, session.PlayerUid, wait, players);
             }
             var runtime = CurrentPurchaseRuntime(group, registration.Uids, settings);
-            if (runtime == null) return new(false, "请先设置三个固定占位小号及四个主号");
+            if (runtime == null) return new(false, "请先设置至少三个不同的占位小号及四个主号");
             var online = players.Where(p => p.Online).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal);
             var requested = (request.MainUids ?? []).ToHashSet(StringComparer.Ordinal);
             var targets = runtime.State.Snapshot().Mains.Select(m => m.Uid)
@@ -372,7 +383,7 @@ public sealed partial class RoomOperations
             {
                 // 旧批真实结清后明确再次启动属于新批；不改旧历史。
                 if (!TryPurchaseRoles(registration.Uids, settings, out var mains, out var holders))
-                    return new(false, "请先设置三个固定占位小号及四个主号");
+                    return new(false, "请先设置至少三个不同的占位小号及四个主号");
                 runtime = NewPurchaseRuntime(group, registration.Uids, mains, holders, settings, runtime);
             }
             var actions = runtime.State.RequestManual(targets, request.RunWaitingTask, request.RunCompletionAction,
@@ -431,7 +442,7 @@ public sealed partial class RoomOperations
             settings = _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, null);
         if (settings == null) return new(false, null, null, [], [], RoomPurposeConfirmed: registration.ExplicitlyDisabled,
             RoomType: registration.RoomType);
-        if (request.Settings is { } edited)
+        if (request.Settings is { } edited && ValidPurchaseSettings(registration.Uids, edited))
             settings = _controlRoomAuth.UpdatePurchaseRoom(request.RoomCode, true, edited) ?? settings;
         var runtime = ApplyMonitorPurchaseSettings(group, registration.Uids, registration.Settings, settings, players, request.Settings != null);
         return new(true, settings, runtime == null ? null : PurchaseView(runtime, players), [], [], RoomPurposeConfirmed: true,
@@ -513,7 +524,7 @@ public sealed partial class RoomOperations
         List<BgiCoordinatorServer.Models.ControlRoomPlayer> players)
     {
         var state = runtime.State.Snapshot();
-        var round = state.CurrentRound;
+        var round = state.OwnerOf(uid) ?? state.ActiveRounds.FirstOrDefault(r => r.MainUid == uid);
         var holding = round?.Holders.Any(p => p.Uid == uid && !p.PhysicallyReleased) == true;
         var main = state.Mains.FirstOrDefault(m => m.Uid == uid && m is { ResetAfterRelease: true, Phase: MainPhase.Ending });
         var roundId = holding ? round!.RoundId : main?.RoundId;
@@ -523,10 +534,10 @@ public sealed partial class RoomOperations
         var start = pending?.Find(i => i.Kind == "StartRound" && i.RoundId == roundId);
         var startId = (holding ? runtime.HolderStartInstructions : runtime.MainStartInstructions).GetValueOrDefault(uid) ?? start?.Id;
         pending?.RemoveAll(i => i.RoundId == roundId && (i.Kind is "EndRound" or "StartRound" or "PrioritizeRound"));
-        var names = round?.RoundId == roundId ? runtime.CurrentRoundNames : null;
+        var names = runtime.RoundNames.GetValueOrDefault(roundId);
         var hostUid = holding ? round!.MainUid : uid;
         var context = start?.Context ?? new PurchaseContext(roundId, uid, hostUid, names
-            ?? PurchaseRoundNames(group, new[] { hostUid }.Concat(state.Holders.Select(h => h.Uid)), players));
+            ?? PurchaseRoundNames(group, new[] { hostUid }.Concat(round?.Holders.Select(h => h.Uid) ?? []), players));
         AddPurchaseInstruction(runtime, uid, "EndRound", roundId, context, reason: "manual_stop",
             supersededStartInstructionId: startId);
     }
@@ -546,7 +557,7 @@ public sealed partial class RoomOperations
         foreach (var uid in stopped)
         {
             var roundId = state.Mains.FirstOrDefault(m => m.Uid == uid && m.Phase != MainPhase.Settled)?.RoundId ?? "";
-            if (state.CurrentRound is { } round && round.Holders.Any(h => h.Uid == uid && h.Phase != HolderPhase.Released))
+            if (state.OwnerOf(uid) is { } round)
                 roundId = round.RoundId;
             runtime.Instructions.TryGetValue(uid, out var pending);
             // 未确认派工可能已送达。保留原轮上下文，执行端可核实占用或补报未启动。
@@ -612,22 +623,29 @@ public sealed partial class RoomOperations
         }
     }
 
+    private static bool MatchesMainDispatch(PurchaseRoomRuntime runtime, string uid, PurchaseEvent evt) =>
+        evt.StartInstructionId is not { Length: > 0 } || !runtime.MainStartInstructions.TryGetValue(uid, out var id)
+        || id == evt.StartInstructionId;
+
     private void ApplyPurchaseEvent(string group, PurchaseRoomRuntime runtime, string uid, PurchaseEvent evt,
         DateTime now, List<BgiCoordinatorServer.Models.ControlRoomPlayer> players)
     {
         var state = runtime.State.Snapshot();
+        if (string.IsNullOrEmpty(evt.RoundId)) return;
         var isMain = state.Mains.Any(m => m.Uid == uid && m.RoundId == evt.RoundId);
+        if (isMain && !MatchesMainDispatch(runtime, uid, evt)) return;
         var pending = runtime.Instructions.GetValueOrDefault(uid);
         var release = pending?.Find(i => i.RoundId == evt.RoundId && IsPurchaseReleaseInstruction(i));
-        var needsHolderProof = !isMain && state.CurrentRound is { MayHaveJoinedWorld: true }
+        var assigned = state.OwnerOf(uid);
+        var needsHolderProof = !isMain && assigned is { MayHaveJoinedWorld: true }
             && (release != null || state.Mains.Any(m => m.RoundId == evt.RoundId && m.ResetAfterRelease)
-                && state.CurrentRound.Holders.Any(h => h.Uid == uid && h.WasPositioned));
+                && assigned.Holders.Any(h => h.Uid == uid && h.WasPositioned));
         if (!isMain)
         {
-            if (state.CurrentRound?.RoundId != evt.RoundId || !state.Holders.Any(h => h.Uid == uid)) return;
+            if (assigned?.RoundId != evt.RoundId) return;
             // 同轮可重派，人工清理已可能入队的作业必须核对当前派工身份和实际退队。
             if (runtime.HolderStartInstructions.TryGetValue(uid, out var current)
-                && (needsHolderProof || evt.StartInstructionId is { Length: > 0 }) && current != evt.StartInstructionId) return;
+                && (needsHolderProof || state.Holders.Count > 3 || evt.StartInstructionId is { Length: > 0 }) && current != evt.StartInstructionId) return;
         }
         else if (release?.SupersededStartInstructionId is { } dispatched
             && evt.StartInstructionId is { Length: > 0 } observed && observed != dispatched) return;
@@ -686,7 +704,7 @@ public sealed partial class RoomOperations
                 if (string.IsNullOrEmpty(reason)) reason = runtime.TerminalReports.GetValueOrDefault(key)?.Reason ?? "";
             }
             else if (runtime.ReleasedReports.Contains(key)
-                || !needsHolderProof && (evt.Kind == "groupNotStarted" || state.CurrentRound is { MayHaveJoinedWorld: false }))
+                || !needsHolderProof && (evt.Kind == "groupNotStarted" || assigned is { MayHaveJoinedWorld: false }))
                 kind = EventKind.HolderReleased;
             else kind = EventKind.HolderRecovering; // 成功的配置组终态同样不能代替真实退队。
         }
@@ -697,7 +715,7 @@ public sealed partial class RoomOperations
             {
                 var remaining = runtime.State.Snapshot();
                 var stillOwned = isMain ? remaining.Mains.Any(m => m.Uid == uid && m.RoundId == evt.RoundId && m.Phase != MainPhase.Settled)
-                    : remaining.CurrentRound is { } active && active.RoundId == evt.RoundId
+                    : remaining.OwnerOf(uid) is { } active && active.RoundId == evt.RoundId
                         && active.Holders.Any(h => h.Uid == uid && !h.PhysicallyReleased);
                 if (!stillOwned) pending!.Remove(release);
             }
@@ -729,9 +747,8 @@ public sealed partial class RoomOperations
             }
             else if (action.Kind == ActionKind.StartRound)
             {
-                runtime.HolderStartInstructions.Clear();
                 var uids = new[] { action.MainUid }.Concat(action.HolderUids).ToArray();
-                var names = runtime.CurrentRoundNames = PurchaseRoundNames(group, uids, players);
+                var names = runtime.RoundNames[action.RoundId] = PurchaseRoundNames(group, uids, players);
                 var manual = runtime.State.Snapshot().Mains.Single(m => m.Uid == action.MainUid).Manual;
                 // 开轮时固定主号模式。占位小号始终执行原站位流程。
                 var shortRoutes = _controlRoomAuth.GetPurchaseRoom(group[5..]).Settings?.ShortRouteMode == true;
@@ -748,8 +765,12 @@ public sealed partial class RoomOperations
             {
                 runtime.ReleasedReports.Remove(action.RoundId + ":" + action.Uid);
                 runtime.TerminalReports.Remove(action.RoundId + ":" + action.Uid);
-                var holders = runtime.State.Snapshot().CurrentRound?.Holders.Select(h => h.Uid) ?? [];
-                var names = runtime.CurrentRoundNames ??= PurchaseRoundNames(group, new[] { action.MainUid }.Concat(holders), players);
+                if (!runtime.RoundNames.TryGetValue(action.RoundId, out var names))
+                {
+                    var holders = runtime.State.Snapshot().ActiveRounds.Single(r => r.RoundId == action.RoundId).Holders;
+                    names = runtime.RoundNames[action.RoundId] = PurchaseRoundNames(group,
+                        new[] { action.MainUid }.Concat(holders.Select(h => h.Uid)), players);
+                }
                 AddPurchaseInstruction(runtime, action.Uid, "StartRound", action.RoundId, new(action.RoundId, action.Uid, action.MainUid, names));
             }
             else if (action.Kind == ActionKind.StartWaitingTask)
@@ -812,7 +833,8 @@ public sealed partial class RoomOperations
             if (context.HostUid == uid) runtime.MainStartInstructions[uid] = instruction.Id;
             else
             {
-                list.RemoveAll(i => i.Kind == "StartRound" && i.RoundId == roundId);
+                // 新占用已在房间锁内确认；原派工回执丢失时也不能重放旧轮启动。
+                list.RemoveAll(i => i.Kind == "StartRound");
                 runtime.HolderStartInstructions[uid] = instruction.Id;
             }
         }
@@ -822,23 +844,15 @@ public sealed partial class RoomOperations
     private static void RefreshPurchaseRound(PurchaseRoomRuntime runtime)
     {
         var state = runtime.State.Snapshot();
-        var round = state.CurrentRound;
-        var released = runtime.State.LastReleasedRound;
-        foreach (var (id, view) in runtime.Rounds.ToArray())
-        {
-            if (id == round?.RoundId) continue;
-            // 轮次模型只在真实三小号占用释放后才交棒；旧主号仍可继续收尾。
-            var owner = state.Mains.Concat(state.PreviousMains).FirstOrDefault(m => m.RoundId == id);
-            runtime.Rounds[id] = view with { Snapshot = view.Snapshot with { Members = view.Snapshot.Members.Select(h => h with
-            {
-                Released = true, ReleaseRequested = true,
-                RegionInvalid = h.RegionInvalid || owner?.InvalidHolderUids.Contains(h.Uid) == true,
-                HandoffComplete = h.HandoffComplete || (released is { } completed && completed.RoundId == id
-                    && completed.Holders.Any(p => p.Uid == h.Uid && p.HandedOff))
-            }).ToArray() } };
-        }
-        if (round == null) return;
-        var main = state.Mains.Single(m => m.Uid == round.MainUid);
+        foreach (var round in state.ActiveRounds.Concat(runtime.State.ReleasedRounds.Values))
+            ProjectRound(runtime, state, round);
+        runtime.State.ReleasedRounds.Clear();
+    }
+
+    private static void ProjectRound(PurchaseRoomRuntime runtime, ArtifactsGroupPurchaseSnapshot state,
+        ArtifactsGroupPurchaseRoundSnapshot round)
+    {
+        var main = state.Mains.Concat(state.PreviousMains).First(m => m.RoundId == round.RoundId);
         var oldMembers = runtime.Rounds.GetValueOrDefault(round.RoundId)?.Snapshot.Members;
         var members = round.Holders.Select(h =>
         {
@@ -874,15 +888,16 @@ public sealed partial class RoomOperations
                 m.Wholesale.ToString(), m.Participating && m.CompletionActionRequested, TaskOf(m.Uid)))
             .Concat(snapshot.Holders.Select(h =>
             {
-                var position = snapshot.CurrentRound?.Holders.FirstOrDefault(p => p.Uid == h.Uid);
+                var position = snapshot.OwnerOf(h.Uid)?.Holders.First(p => p.Uid == h.Uid)
+                    ?? snapshot.ActiveRounds.SelectMany(r => r.Holders).FirstOrDefault(p => p.Uid == h.Uid);
                 return new PurchaseMemberView(h.Uid, "holder", position?.Phase.ToString() ?? (h.Registered ? "waiting" : "offline"),
                     CompletionActionRequested: h.CompletionActionRequested, CurrentTask: TaskOf(h.Uid),
                     ReleaseConfirmed: position?.PhysicallyReleased == true,
                     StartInstructionId: position == null ? null : runtime.HolderStartInstructions.GetValueOrDefault(h.Uid));
             })).ToArray();
-        var recoveryDeadline = snapshot.CurrentRound?.Holders.Select(h => h.RecoveryDeadline).Min();
-        var releasing = snapshot.CurrentRound?.Holders.Where(h => h.Phase == HolderPhase.Releasing)
-            .Select(h => h.Uid).ToArray() ?? [];
+        var recoveryDeadline = snapshot.ActiveRounds.SelectMany(r => r.Holders).Min(h => h.RecoveryDeadline);
+        var releasing = snapshot.ActiveRounds.SelectMany(r => r.Holders).Where(h => h.Phase == HolderPhase.Releasing)
+            .Select(h => h.Uid).ToArray();
         (DateTime? deadline, string? reason) = snapshot switch
         {
             _ when releasing.Length > 0 => ((DateTime?)null, "等待原轮释放：" + string.Join("、", releasing)),
@@ -896,7 +911,9 @@ public sealed partial class RoomOperations
         var finalWait = snapshot is { Ended: false, CurrentRound: null, FinalOnlineDeadline: { } until, PendingQueue.Count: > 0 }
             ? new PurchaseFinalWait(snapshot.BatchId, until, snapshot.PendingQueue, runtime.State.FinalWaitConfirmationId) : null;
         return new(snapshot.BatchId, snapshot.CurrentRound?.MainUid, snapshot.Ended, members, deadline, reason,
-            runtime.BatchStartedAtUtc, snapshot.CurrentRound?.RoundId, runtime.BatchEndedAtUtc, finalWait);
+            runtime.BatchStartedAtUtc, snapshot.CurrentRound?.RoundId, runtime.BatchEndedAtUtc, finalWait,
+            snapshot.ActiveRounds.Select(r => new PurchaseActiveRound(r.RoundId, r.MainUid,
+                r.Holders.Where(h => h.Phase != HolderPhase.Released).Select(h => h.Uid).ToArray())).ToArray());
     }
 
     // 只为实时监控投影，绝不把下一批的登记结果覆写到已结批的历史成员上。

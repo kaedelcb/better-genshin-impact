@@ -1223,12 +1223,14 @@ public partial class MainViewModel
             {
                 if (draft.MemberPurchaseServer is null && (!validated.Active || selected?.IsPurchaseRoom != true))
                     throw new RoomProfileEditRejectedException("请先切到团购房间再保存共享设置");
-                if (purchaseSettings.HolderUids.Distinct(StringComparer.Ordinal).Count() != 3
+                if (purchaseSettings.HolderUids.Count < 3
+                    || purchaseSettings.HolderUids.Distinct(StringComparer.Ordinal).Count() != purchaseSettings.HolderUids.Count
+                    || draft.MemberPurchaseServer is null && draft.MemberUids.Count != purchaseSettings.HolderUids.Count + 4
                     // 免进房编辑使用本次查询的服务器登记名单，写入时由服务器重新核对。
                     || draft.MemberPurchaseServer is null && purchaseSettings.HolderUids.Any(uid => !draft.MemberUids.Contains(uid))
                     || new[] { purchaseSettings.MainOnlineWaitSeconds, purchaseSettings.FinalOnlineWaitSeconds,
                         purchaseSettings.HolderPreparationWaitSeconds, purchaseSettings.GatheringRecoveryWaitSeconds }.Any(v => v < 0))
-                    throw new RoomProfileEditRejectedException("请核对三名固定占位小号和四项等待秒数");
+                    throw new RoomProfileEditRejectedException("请核对四名主号、至少三名占位小号和四项等待秒数");
                 if (draft.MemberPurchaseServer is { } target)
                 {
                     var uid = config.PlayerUid;

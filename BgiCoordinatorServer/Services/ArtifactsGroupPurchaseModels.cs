@@ -102,6 +102,7 @@ public sealed record ArtifactsGroupPurchaseHolderSnapshot(string Uid)
 {
     public bool Registered { get; init; }
     public bool Available { get; init; }
+    public bool Dispatched { get; init; }
     public bool Withdrawn { get; init; }
     public bool AwaitingDispatchAfterReset { get; init; }
     public bool CompletionActionRequested { get; init; }
@@ -127,6 +128,9 @@ public sealed record ArtifactsGroupPurchaseRoundSnapshot(string RoundId, int Num
     // 旧台账缺少这个事实，恢复时仍要求独立退队确认。
     public bool MayHaveJoinedWorld { get; init; } = true;
     public bool HostStarted { get; init; }
+    public DateTime? HostWaitStarted { get; init; }
+    public DateTime? MissingHolderSince { get; init; }
+    public bool Owns(string uid) => Holders.Any(h => h.Uid == uid && h.Phase != ArtifactsGroupPurchaseHolderPhase.Released);
 }
 
 /// <summary>团购在途小台账；保存原等待起点、已确认结果及已请求动作，供同批重连/恢复使用。</summary>
@@ -143,7 +147,10 @@ public sealed record ArtifactsGroupPurchaseSnapshot
     public bool? LastRoundRunCompletionAction { get; init; }
     public IReadOnlyList<ArtifactsGroupPurchaseHolderSnapshot> Holders { get; init; } = [];
     public IReadOnlyList<string> PendingQueue { get; init; } = [];
+    // 兼容旧台账；多轮时不能用第一轮判断某成员的占用。
     public ArtifactsGroupPurchaseRoundSnapshot? CurrentRound { get; init; }
+    public IReadOnlyList<ArtifactsGroupPurchaseRoundSnapshot> ActiveRounds { get; init; } = [];
+    public ArtifactsGroupPurchaseRoundSnapshot? OwnerOf(string uid) => ActiveRounds.FirstOrDefault(r => r.Owns(uid));
     public int RoundsStarted { get; init; }
     public string SelectedMainUid { get; init; } = "";
     public DateTime? MainOnlineWaitStarted { get; init; }

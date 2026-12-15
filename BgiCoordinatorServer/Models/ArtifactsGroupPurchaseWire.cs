@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Mistletoe.Shared;
 
@@ -61,10 +62,17 @@ public sealed record PurchaseMemberView(string Uid, string Role, string State, s
     string? Wholesale = null, bool CompletionActionRequested = false, string? CurrentTask = null,
     bool ReleaseConfirmed = false, string? StartInstructionId = null);
 
+// 只列仍由该轮占用的席位；历史归属见 PurchaseRoundView，不可用于停止或复排。
+public sealed record PurchaseActiveRound(string RoundId, string MainUid, IReadOnlyList<string> HolderUids);
+
 public sealed record PurchaseRoomView(string? BatchId, string? CurrentHostUid, bool Ended,
     IReadOnlyList<PurchaseMemberView> Members, DateTime? WaitUntilUtc = null, string? WaitReason = null,
     DateTime? BatchStartedAtUtc = null, string? CurrentRoundId = null, DateTime? BatchEndedAtUtc = null,
-    PurchaseFinalWait? FinalWait = null);
+    PurchaseFinalWait? FinalWait = null, IReadOnlyList<PurchaseActiveRound>? ActiveRounds = null)
+{
+    public string? RoundFor(string uid) => ActiveRounds == null ? CurrentRoundId : ActiveRounds
+        .FirstOrDefault(r => r.MainUid == uid || r.HolderUids.Contains(uid))?.RoundId;
+}
 
 public sealed record PurchaseHistoryEntry(string RoomCode, PurchaseRoomView View, DateTime EndedAtUtc);
 

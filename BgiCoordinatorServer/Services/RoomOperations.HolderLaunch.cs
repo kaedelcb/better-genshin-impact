@@ -228,7 +228,7 @@ public sealed partial class RoomOperations
             }
             if (request.Operation is "sync" or "peek" or "task" && !_hostLaunch.IsConfigured(scope))
                 return new(SupportsManagement: true);
-            if (ReadHolderRoom(code, scope) is not { } room) return Reject("请先保存团购房间的三个占位小号");
+            if (ReadHolderRoom(code, scope) is not { } room) return Reject("请先设置团购房间的四个主号和至少三个占位小号");
             if (!request.Managed && room.Hoeing) return Reject("请更新助手后管理锄地房小号");
             HolderLaunchRoomReply View() => broker.ManagedView(scope, room.Candidates, room.Online, room.Ready, room.Hoeing)
                 with { Settings = room.Settings };

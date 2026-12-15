@@ -778,7 +778,7 @@
                                                     <TextBlock DockPanel.Dock="Right" Text="随档案保存" Style="{StaticResource RoomHelperText}" VerticalAlignment="Center"
                                                                Visibility="{Binding Visibility, ElementName=PurchaseHolder1}"/>
                                                     <Path Style="{StaticResource RoomIcon}" Data="M2,16 C2,9 12,9 12,16 M7,2 A3,3 0 1 1 6.99,2 M12,2 Q17,5 12,8 M14,10 Q18,11 18,16"/>
-                                                    <TextBlock Text="固定占位小号" Style="{StaticResource RoomSectionHeading}" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="占位小号" Style="{StaticResource RoomSectionHeading}" VerticalAlignment="Center"/>
                                                 </DockPanel>
                                                 <TextBlock x:Name="PurchaseSettingsStatus" Style="{StaticResource RoomHelperText}" Visibility="Collapsed" Margin="0,6,0,0"/>
                                                 <UniformGrid x:Name="HolderGrid" Columns="3" Margin="-4,7,-4,0">
@@ -819,6 +819,7 @@
                                                         </Grid>
                                                     </DockPanel>
                                                 </UniformGrid>
+                                                <WrapPanel x:Name="PurchasePool" Visibility="Collapsed" Margin="0,7,0,0"/>
                                                 <DockPanel Margin="0,5,0,0">
                                                     <Button x:Name="CompactLaunchButton" DockPanel.Dock="Right" Click="OpenLaunchSettingsClick"
                                                             Content="小号管理" MinHeight="24" FontSize="12" Padding="6,1"
@@ -838,7 +839,7 @@
                                                             </Style>
                                                         </Button.Style>
                                                     </Button>
-                                                    <TextBlock Text="其余 4 个主号按登记顺序轮换。" Style="{StaticResource RoomHelperText}" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="留 4 个主号；每凑齐 3 个空闲小号可开一组。" Style="{StaticResource RoomHelperText}" VerticalAlignment="Center"/>
                                                 </DockPanel>
                                                 <Border Background="{StaticResource RoomEdge}" Height="1" Margin="0,8"/>
                                                 <DockPanel Margin="0,0,0,4">

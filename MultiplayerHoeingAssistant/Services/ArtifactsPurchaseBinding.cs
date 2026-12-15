@@ -60,6 +60,8 @@ internal static class ArtifactsPurchaseBinding
     {
         if (view is null) return "狗粮团购 · 待同步";
         var heading = view.Ended ? "狗粮团购 · 本批已结清"
+            : view.ActiveRounds is { Count: > 1 } rounds ? "狗粮团购 · " + string.Join("；", rounds.Select(r =>
+                $"主号 {r.MainUid}（占位：{string.Join("、", r.HolderUids)}）"))
             : !string.IsNullOrEmpty(view.CurrentHostUid) ? "狗粮团购 · 当前主号 " + view.CurrentHostUid
             : "狗粮团购 · 等待轮次";
         return heading + (string.IsNullOrEmpty(view.WaitReason) ? "" : " · " + view.WaitReason)
@@ -68,7 +70,7 @@ internal static class ArtifactsPurchaseBinding
     }
 
     internal static string[] MainUids(IReadOnlyList<string>? roomUids, PurchaseRoomSettings? settings)
-        => settings?.HolderUids.Count == 3 && roomUids != null
+        => settings?.HolderUids.Count >= 3 && roomUids != null
             ? roomUids.Where(uid => !settings.HolderUids.Contains(uid, StringComparer.Ordinal)).ToArray() : [];
 
     internal static (string Role, string Status) DescribeMember(string uid, PurchaseRoomSettings? settings, PurchaseRoomView? view)
@@ -78,7 +80,7 @@ internal static class ArtifactsPurchaseBinding
         if (member != null)
             return (member.Role.ToLowerInvariant(), StateText(member.State)
                 + (string.IsNullOrEmpty(member.Reason) ? "" : " · " + member.Reason));
-        if (settings?.HolderUids.Count != 3) return ("", "等待配置占位小号");
+        if (settings?.HolderUids.Count is not >= 3) return ("", "等待配置占位小号");
         var role = settings.HolderUids.Contains(uid, StringComparer.Ordinal) ? "holder" : "main";
         return (role, "待同步");
     }

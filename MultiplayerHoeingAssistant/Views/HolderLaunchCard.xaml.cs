@@ -378,7 +378,7 @@ public partial class HolderLaunchCard : UserControl
             : "可直接修改小号设置。配对和手动操作需要连接此房间。";
         if (_isHoeing && !_rows.Any(row => row.IsHolder)) LaunchHint.Text = "在「管理设置」勾选要管理的小号。" + LaunchHint.Text;
         RosterHint.Text = _isHoeing ? "勾选登记成员作为小号。可先保存名单，绑定动作后才能启动或下线。"
-            : "三个固定占位小号随「团购共享」中的档案设置更新。同机启动间隔为 60 秒。";
+            : "占位小号名单随「团购共享」中的档案设置更新。同机启动间隔为 60 秒。";
         var rules = ActiveRules;
         RuleHint.Text = rules == null
             ? _isHoeing ? "默认在任一主号报名后启动小号。" : "默认在任一主号进入房间后启动小号。"

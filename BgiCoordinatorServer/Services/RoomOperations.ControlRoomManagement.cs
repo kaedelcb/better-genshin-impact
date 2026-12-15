@@ -69,16 +69,16 @@ public sealed partial class RoomOperations
 
     internal ControlRoomManagementResult SaveMemberPurchaseSettings(string code, string uid, string password, PurchaseRoomSettings? settings)
     {
-        if (settings?.HolderUids is not { Count: 3 } || settings.MainOnlineWaitSeconds < 0 || settings.FinalOnlineWaitSeconds < 0
+        if (settings?.HolderUids is not { Count: >= 3 } || settings.MainOnlineWaitSeconds < 0 || settings.FinalOnlineWaitSeconds < 0
             || settings.HolderPreparationWaitSeconds < 0 || settings.GatheringRecoveryWaitSeconds < 0)
-            return new(false, "请核对三个固定占位小号和四项等待秒数");
+            return new(false, "请核对至少三个不同的占位小号和四项等待秒数");
         var member = _controlRoomAuth.ReadMemberRegistration(code, uid, password);
         lock (_batchGate)
         {
             if (!_controlRoomAuth.IsCurrentMember(member, uid)) return new(false, "未确认登记成员身份，请核对房号和入房密码");
             var reg = _controlRoomAuth.GetPurchaseRoom(code);
             if (reg.Settings is null) return new(false, "该房间当前不是团购房间，请重新读取档案");
-            if (!TryPurchaseRoles(reg.Uids, settings, out _, out _)) return new(false, "请从七名登记成员中选择三个不同的占位小号");
+            if (!TryPurchaseRoles(reg.Uids, settings, out _, out _)) return new(false, "请从登记成员中选择至少三个不同的占位小号，剩下四人为主号");
             var saved = _controlRoomAuth.UpdatePurchaseRoom(code, true, settings);
             if (saved is null) return new(false, "未保存团购设置，请重新读取档案");
             var group = "CTRL_" + code;

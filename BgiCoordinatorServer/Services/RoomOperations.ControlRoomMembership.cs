@@ -275,7 +275,7 @@ public sealed partial class RoomOperations
                         // Keep the source reporter reachable until this actual holder position is released.
                         // Do not wait for display/history or for the other holders once its own proof is recorded.
                         if ((withdrawOnlineIntent || bgiPrioritySwitch) && IsPurchaseRoom(group)
-                            && GetPurchaseRuntime(group)?.State.Snapshot().CurrentRound?.Holders.Any(holder =>
+                            && GetPurchaseRuntime(group)?.State.Snapshot().OwnerOf(session.PlayerUid)?.Holders.Any(holder =>
                                 holder.Uid == session.PlayerUid && !holder.PhysicallyReleased) == true)
                         {
                             WithdrawPurchaseMember(group, ctx.ConnectionId, requireHolderRelease: true);

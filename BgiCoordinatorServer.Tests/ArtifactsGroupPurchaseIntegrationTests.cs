@@ -34,33 +34,34 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
 
     private static async Task<(GatewayTestHarness Harness, string Code, Dictionary<string, GatewayHandlerContext> Clients)> Room(
         Dictionary<string, string>? gameNicknames = null, ControlRoomAuth? auth = null, string? roomType = null,
-        TimeProvider? controlTimeProvider = null)
+        TimeProvider? controlTimeProvider = null, string[]? members = null)
     {
+        members ??= Uids;
         var h = new GatewayTestHarness(controlTimeProvider: controlTimeProvider, controlRoomAuth: auth);
         var clients = new Dictionary<string, GatewayHandlerContext>();
-        foreach (var uid in Uids)
+        foreach (var uid in members)
         {
             var ctx = GatewayHandlerContext.V3(Guid.NewGuid().ToString("N"));
             await h.Dispatcher.DispatchAsync(ctx, GatewayTestHarness.HelloEnvelope());
             clients[uid] = ctx;
         }
         var created = await Command<ControlRoomCreateResult>(h, clients[Uids[0]], "control.createRoom",
-            new { playerUid = Uids[0], password = Password, allowedUids = Uids, gameNicknames, roomType });
+            new { playerUid = Uids[0], password = Password, allowedUids = members, gameNicknames, roomType });
         Assert.True(created.Success);
         Assert.Equal(roomType ?? ControlRoomType.Auto, created.RoomType);
         if (gameNicknames != null) Assert.True(created.NicknamesSaved);
         var code = created.RoomCode;
-        foreach (var uid in Uids) await JoinExecutor(h, code, clients[uid], uid);
+        foreach (var uid in members) await JoinExecutor(h, code, clients[uid], uid, members: members);
         return (h, code, clients);
     }
 
     private static async Task JoinExecutor(GatewayTestHarness h, string code, GatewayHandlerContext ctx, string uid,
-        bool requireReady = true, string? clientInstanceId = null)
+        bool requireReady = true, string? clientInstanceId = null, string[]? members = null)
     {
         var joined = await Command<ControlRoomPlayersResult>(h, ctx, "control.joinRoom", new
         {
             roomCode = code, playerUid = uid, playerName = uid, password = Password,
-            allowedUids = Uids, requireReady, clientInstanceId = clientInstanceId ?? ctx.ConnectionId
+            allowedUids = members ?? Uids, requireReady, clientInstanceId = clientInstanceId ?? ctx.ConnectionId
         });
         Assert.True(joined.Success);
         if (!requireReady) return;
@@ -100,6 +101,75 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
             new { status = new ControlStatus { RoomCode = code, PlayerUid = Uids[0] } });
         Assert.True(ready.Success);
         return monitor;
+    }
+
+    [Fact]
+    public async Task ReleasedSeatCanJoinAnotherLiveGroupAndIgnoresLateFirstRoundReports()
+    {
+        string[] all = [.. Uids, "10008", "10009"];
+        var (h, code, clients) = await Room(roomType: ControlRoomType.Purchase, members: all);
+        var settings = new PurchaseRoomSettings(all.Skip(4).ToList());
+        Task<PurchaseSyncReply> Poll(int i, params PurchaseEvent[] events) =>
+            Sync(h, clients[all[i]], new(code, true, true, 1, "A", Events: events));
+        await Sync(h, clients[all[0]], new(code, true, false, 0, Settings: settings));
+        for (var i = 4; i < all.Length; i++) await Poll(i);
+        var a = Assert.Single((await Poll(0)).Instructions, i => i.Kind == "StartRound");
+        await Poll(1);
+        await Poll(0, new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.HostReady), StartInstructionId: a.Id));
+        var first = Assert.Single((await Poll(4)).Instructions, i => i.Kind == "StartRound");
+        for (var i = 4; i < 7; i++)
+        {
+            var start = Assert.Single((await Poll(i)).Instructions, item => item.Kind == "StartRound");
+            await Poll(i, new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.Positioned, i - 2), StartInstructionId: start.Id));
+        }
+        await Poll(0, new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.ReleaseRequested, 2, all[4]), StartInstructionId: a.Id));
+        var released = new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.Released), StartInstructionId: first.Id);
+        var done = new PurchaseEvent(a.RoundId, "groupCompleted", StartInstructionId: first.Id);
+        Assert.Single((await Poll(4, released)).View!.ActiveRounds!);
+        var next = await Poll(4, done);
+        var replacement = Assert.Single(next.Instructions, i => i.Kind == "StartRound");
+        Assert.Equal(all[1], replacement.Context!.HostUid);
+        Assert.Equal(2, next.View!.ActiveRounds!.Count);
+        var replay = await Poll(4, released, done);
+        Assert.Equal(replacement.RoundId, replay.View!.RoundFor(all[4]));
+        Assert.Single(replay.Rounds.Single(r => r.RoundId == a.RoundId).Snapshot.Members, m => m.Released && m.HandoffComplete);
+        Assert.All(replay.Rounds.Single(r => r.RoundId == replacement.RoundId).Snapshot.Members, m => Assert.False(m.Released));
+    }
+
+    [Fact]
+    public async Task ParallelDispatchFreezesSeparateQuartetsAndOnlyStopsTheAssignedGroup()
+    {
+        string[] all = [.. Uids, "10008", "10009", "10010"];
+        var (h, code, clients) = await Room(roomType: ControlRoomType.Purchase, members: all);
+        var settings = new PurchaseRoomSettings(all.Skip(4).ToList());
+        Task<ControlRoomManagementResult> Save(PurchaseRoomSettings value) => Command<ControlRoomManagementResult>(h,
+            clients[all[0]], GatewayProtocol.Names.ControlRoomMemberPurchase,
+            new { roomCode = code, playerUid = all[0], password = Password, settings = value });
+        Assert.True((await Save(settings)).Success);
+        Assert.False((await Save(new([.. settings.HolderUids, all[4]]))).Success);
+        Assert.False((await Save(new(settings.HolderUids.Take(3).ToList()))).Success);
+        var saved = await Sync(h, clients[all[0]], new(code, true, false, 0));
+        Assert.Equal(settings.HolderUids, saved.Settings!.HolderUids);
+        Task<PurchaseSyncReply> Poll(int i, params PurchaseEvent[] events) =>
+            Sync(h, clients[all[i]], new(code, true, true, 1, "A", Events: events));
+        for (int i = 4; i < all.Length; i++) await Poll(i);
+        var a = Assert.Single((await Poll(0)).Instructions, i => i.Kind == "StartRound");
+        var b = Assert.Single((await Poll(1)).Instructions, i => i.Kind == "StartRound");
+        Assert.NotEqual(a.RoundId, b.RoundId);
+        Assert.Equal(new[] { all[0], all[4], all[5], all[6] }, a.Context!.MemberNames.Keys);
+        Assert.Equal(new[] { all[1], all[7], all[8], all[9] }, b.Context!.MemberNames.Keys);
+        var holder = Assert.Single((await Poll(7)).Instructions, i => i.Kind == "StartRound");
+        var wrong = await Poll(7, new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.Positioning, 2), StartInstructionId: holder.Id));
+        Assert.Equal(2, wrong.View!.ActiveRounds!.Count);
+        Assert.Equal(b.RoundId, wrong.View.RoundFor(all[7]));
+        Assert.All(wrong.Rounds.SelectMany(r => r.Snapshot.Members), m => Assert.False(m.Released || m.ReleaseRequested));
+        await StopPurchase(h, clients[all[0]], code, all[7]);
+        var stopped = await Sync(h, clients[all[7]], new(code, true, false, 1));
+        var stop = Assert.Single(stopped.Instructions, i => i.Kind == "StopPurchase");
+        Assert.Equal(b.RoundId, stop.RoundId);
+        Assert.Equal(holder.Id, stop.SupersededStartInstructionId);
+        Assert.All(stopped.Rounds.Single(r => r.RoundId == a.RoundId).Snapshot.Members,
+            m => Assert.False(m.ReleaseRequested || m.Released));
     }
 
     [Theory]
