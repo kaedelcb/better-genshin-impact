@@ -270,8 +270,8 @@ public partial class FlowChartWindow : Window
 
     // ================= 图构建 =================
 
-    /// <summary>一块已布局的子图：自身大小的画布 + 顶/底接入点（块内坐标）。LooseEnds 仅条件块有（两条分支的底部出口，由父链画汇合线）。Terminal=true 表示流程到此终止（如「结束流程」），父链不再往下画线。</summary>
-    private sealed record Block(Canvas Panel, double Width, double Height, double TopX, double BottomX, List<Point>? LooseEnds, bool Terminal = false);
+    /// <summary>已布局的子图及其块内坐标。Exits 记录需要接到后继节点的顺序流出口；终点没有出口。</summary>
+    private sealed record Block(Canvas Panel, double Width, double Height, double TopX, Point[] Exits);
 
     private void BuildChart(StepChainViewModel root)
     {
@@ -377,81 +377,54 @@ public partial class FlowChartWindow : Window
         }
     }
 
-    /// <summary>布局一条链：节点自上而下，条件块之间画连线；条件块的 LooseEnds 在非末尾时画汇合线到下一个节点。</summary>
+    /// <summary>自上而下布局一条链，把每个顺序流出口接到后继节点。链尾的出口交给外层连接。</summary>
     private Block BuildChain(StepChainViewModel chain)
     {
-        var items = chain.Steps.Select(vm => (vm, b: BuildNode(vm))).ToList();
-        var width = items.Max(t => t.b.Width);
+        var items = chain.Steps.Select(BuildNode).ToList();
+        var width = items.Max(b => b.Width);
 
         var canvas = new Canvas();
         double y = 0;
-        double prevExitX = 0, prevExitY = 0;
-        var prevTerminal = false; // 上一块已终止（结束流程）：它与后续节点之间不画线
-        for (var i = 0; i < items.Count; i++)
+        Point[] exits = [];
+        foreach (var b in items)
         {
-            var b = items[i].b;
             var x = (width - b.Width) / 2;
             Canvas.SetLeft(b.Panel, x);
             Canvas.SetTop(b.Panel, y);
             canvas.Children.Add(b.Panel);
 
-            if (i > 0 && !prevTerminal)
+            var top = new Point(x + b.TopX, y);
+            if (exits.Length == 1)
             {
-                // 上一节点出口 → 本节点顶部（不同列时拐一次弯）
-                var topX = x + b.TopX;
-                if (Math.Abs(prevExitX - topX) < 0.5)
-                    DrawEdge(canvas, [new Point(prevExitX, prevExitY), new Point(topX, y)], EdgeNormal, 1.4, false, true);
+                var from = exits[0];
+                var bendY = y - VGap / 2;
+                if (Math.Abs(from.X - top.X) < 0.5)
+                    DrawEdge(canvas, [from, top], EdgeNormal, 1.4, false, true);
                 else
-                {
-                    var midY = prevExitY + (y - prevExitY) / 2;
-                    DrawEdge(canvas, [new Point(prevExitX, prevExitY), new Point(prevExitX, midY), new Point(topX, midY), new Point(topX, y)],
+                    DrawEdge(canvas, [from, new Point(from.X, bendY), new Point(top.X, bendY), top],
                         EdgeNormal, 1.4, false, true);
+            }
+            else if (exits.Length > 1)
+            {
+                // 横向合流安排在上一块下方的间隙内，避免穿过分支或触发链中的卡片。
+                var mergeY = y - VGap * 0.45;
+                var merge = new Point(top.X, mergeY);
+                foreach (var from in exits)
+                {
+                    DrawEdge(canvas, [from, new Point(from.X, mergeY), merge], EdgeNormal, 1.1, false, false);
                 }
+                DrawEdge(canvas, [merge, top], EdgeNormal, 1.4, false, true);
             }
 
-            if (b.LooseEnds is { Count: > 0 } looseEnds)
-            {
-                var exitX = x + b.BottomX;
-                if (i < items.Count - 1)
-                {
-                    // 分支汇合：未终止的分支底部拐到中线，汇成下一个节点的来路（以「结束流程」收尾的分支不回汇）
-                    var mergeY = y + b.Height + VGap * 0.55;
-                    foreach (var p in looseEnds)
-                    {
-                        var ax = x + p.X;
-                        var ay = y + p.Y;
-                        DrawEdge(canvas, [new Point(ax, ay), new Point(ax, mergeY), new Point(exitX, mergeY)],
-                            EdgeNormal, 1.1, false, false);
-                    }
-                    prevExitX = exitX;
-                    prevExitY = mergeY;
-                }
-                else
-                {
-                    prevExitX = exitX;
-                    prevExitY = y + b.Height;
-                }
-            }
-            else
-            {
-                prevExitX = x + b.BottomX;
-                prevExitY = y + b.Height;
-            }
-            prevTerminal = b.Terminal || (b.LooseEnds != null && b.LooseEnds.Count == 0);
-
+            exits = b.Exits.Select(p => new Point(x + p.X, y + p.Y)).ToArray();
             y += b.Height + VGap;
         }
         y -= VGap;
 
-        var first = items[0].b;
-        var last = items[^1].b;
+        var first = items[0];
         canvas.Width = width;
         canvas.Height = y;
-        return new Block(canvas, width, y,
-            (width - first.Width) / 2 + first.TopX,
-            (width - last.Width) / 2 + last.BottomX,
-            null,
-            last.Terminal || (last.LooseEnds != null && last.LooseEnds.Count == 0));
+        return new Block(canvas, width, y, (width - first.Width) / 2 + first.TopX, exits);
     }
 
     /// <summary>布局一个节点（含条件分支 / 触发子链）。</summary>
@@ -490,11 +463,13 @@ public partial class FlowChartWindow : Window
             var h = by + Math.Max(trueB.Height, falseB.Height);
             canvas.Width = w;
             canvas.Height = h;
-            // 以「结束流程」收尾的分支不回汇合（流程到此终止）；两支都终止则整个条件块也是终点
-            var looseEnds = new List<Point>();
-            if (!trueB.Terminal) looseEnds.Add(new Point(tx + trueB.BottomX, by + trueB.Height));
-            if (!falseB.Terminal) looseEnds.Add(new Point(fx + falseB.BottomX, by + falseB.Height));
-            return new Block(canvas, w, h, nodeCX, nodeCX, looseEnds, trueB.Terminal && falseB.Terminal);
+            // 分支可能以另一个条件收尾，保留其所有实际出口供外层汇合。
+            Point[] exits =
+            [
+                .. trueB.Exits.Select(p => new Point(tx + p.X, by + p.Y)),
+                .. falseB.Exits.Select(p => new Point(fx + p.X, by + p.Y)),
+            ];
+            return new Block(canvas, w, h, nodeCX, exits);
         }
 
         // 普通动作节点；定时触发器/电子狗/日志触发器有触发子链时挂右侧虚线引出
@@ -529,8 +504,9 @@ public partial class FlowChartWindow : Window
         }
         canvas.Width = w2;
         canvas.Height = h2;
-        // 「结束流程」「跳转」是链尾终点：下方不再出现任何连线（包括父链的汇合线/后继连线）
-        return new Block(canvas, w2, h2, NodeW / 2, NodeW / 2, null, StartupStepKinds.IsChainTerminal(vm.Kind));
+        // 顺序流从卡片底边继续；右侧异步子链的高度只影响布局。
+        return new Block(canvas, w2, h2, NodeW / 2,
+            StartupStepKinds.IsChainTerminal(vm.Kind) ? [] : [new Point(NodeW / 2, NodeH)]);
     }
 
     /// <summary>条件的一条分支：非空则布局子链，空则放个「（空）」占位；子链整体绑定未走灰显。</summary>
@@ -555,7 +531,7 @@ public partial class FlowChartWindow : Window
             };
             var c = new Canvas { Width = 90, Height = 26 };
             c.Children.Add(ph);
-            b = new Block(c, 90, 26, 45, 45, null);
+            b = new Block(c, 90, 26, 45, [new Point(45, 26)]);
         }
         // 未走的分支整支灰显（与编辑器分支灰显同口径，跟随运行态实时变化）
         b.Panel.SetBinding(UIElement.OpacityProperty,
