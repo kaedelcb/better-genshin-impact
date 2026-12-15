@@ -22,6 +22,38 @@ class StorageTests(unittest.TestCase):
         p=self.root/'_workflow/storage-policy.json'; p.parent.mkdir(exist_ok=True)
         p.write_bytes(encode(dict(operation_bytes=operation,retained_bytes=total,min_free_bytes=1)))
 
+    def test_bulk_size_counts_overlapping_paths_and_cross_directory_links_once(self):
+        roots=[self.root/f'run-{i}' for i in range(48)]
+        for i,root in enumerate(roots):
+            (root/'obj').mkdir(parents=True)
+            (root/'obj/data').write_bytes(b'x'*(i+1))
+        original=roots[0]/'obj/data'
+        os.link(original,roots[-1]/'alias')
+        extra=self.root/'extra'; extra.write_bytes(b'123')
+        paths=roots + [roots[0],roots[-1]/'obj',original,extra,self.root/'absent']
+        self.assertEqual(s.size(paths),sum(range(1,49))+3)
+        original.write_bytes(b'changed')
+        self.assertEqual(s.size(reversed(paths)),sum(range(1,49))+9)
+
+    def test_bulk_size_rejects_link_in_worker(self):
+        roots=[self.root/f'run-{i}' for i in range(32)]
+        for root in roots: root.mkdir()
+        target=self.root/'outside'; target.write_bytes(b'not an output')
+        try: (roots[-1]/'link').symlink_to(target)
+        except OSError: self.skipTest('symlink unavailable')
+        with self.assertRaisesRegex(Blocked,'link/reparse forbidden'):
+            s.size(roots)
+
+    def test_bulk_size_propagates_worker_errors(self):
+        roots=[self.root/f'run-{i}' for i in range(48)]
+        for root in roots: root.mkdir()
+        scan=os.scandir
+        def denied(path):
+            if Path(path)==roots[-1]: raise PermissionError('fixture denied')
+            return scan(path)
+        with patch.object(os,'scandir',denied), self.assertRaisesRegex(PermissionError,'fixture denied'):
+            s.size(roots)
+
     def test_write_limit_rejects_before_file_creation_and_preserves_previous(self):
         with s.Session(self.root,'fixture') as guard:
             out=self.root/'out'; guard.track(out)

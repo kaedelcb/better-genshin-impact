@@ -31,13 +31,14 @@ def regular_tree(root):
                     'storage link/reparse forbidden: '+str(p))
     return root
 
-def files_under(root, *, volatile=False):
+def files_under(root, *, volatile=False, _paths=True):
     root = regular_tree(root)
     if not root.exists(): return
-    stack = [root]
+    # Bulk accounting needs file identities, not a Path object for every entry.
+    stack = [root if _paths else str(root)]
     while stack:
         p = stack.pop()
-        try: s = p.lstat()
+        try: s = p.lstat() if _paths else os.lstat(p)
         except FileNotFoundError:
             # Running compilers can unlink temporary files after enumeration.
             # Only live measurement may skip paths that no longer occupy space.
@@ -47,7 +48,8 @@ def files_under(root, *, volatile=False):
                 'storage link/reparse forbidden: '+str(p))
         if stat.S_ISDIR(s.st_mode):
             try:
-                with os.scandir(p) as entries: stack.extend(Path(e.path) for e in entries)
+                with os.scandir(p) as entries:
+                    stack.extend(Path(e.path) if _paths else e.path for e in entries)
             except FileNotFoundError:
                 if volatile: continue
                 raise
@@ -55,18 +57,39 @@ def files_under(root, *, volatile=False):
             require(stat.S_ISREG(s.st_mode), 'irregular storage object')
             yield p, s
 
+def _bulk_size(roots):
+    # Windows DirEntry.stat() does not supply reliable volume/file IDs. Overlap
+    # lstat calls instead, sharing one deduplication set across all workers.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+    from itertools import islice
+    seen = set()
+    lock = Lock()
+
+    def measure(root):
+        total = 0
+        entries = ((s.st_dev, s.st_ino, s.st_size) for _, s in files_under(root, _paths=False))
+        while batch := list(islice(entries, 1024)):
+            with lock:
+                for dev, ino, length in batch:
+                    key = (dev, ino)
+                    if key not in seen:
+                        seen.add(key)
+                        total += length
+        return total
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return sum(pool.map(measure, roots))
+
+
 def size(roots, *, volatile=False):
+    # Validate every requested path, including descendants of another root.
+    unique = {regular_tree(root) for root in roots}
+    covering = [root for root in unique if unique.isdisjoint(root.parents)]
+    if os.name == 'nt' and not volatile and len(covering) >= 32:
+        return _bulk_size(covering)
     seen = set(); total = 0
-    # Historical sessions frequently register the same output or its children.
-    # Validate every requested path, but walk each subtree only once.
-    unique = sorted({regular_tree(root) for root in roots}, key=lambda p: len(p.parts))
-    # Thousands of sibling runs share no parent output. Check only ancestors,
-    # not every pair of historical paths, retaining the same link validation.
-    covering = set()
-    for root in unique:
-        if any(parent in covering for parent in root.parents):
-            continue
-        covering.add(root)
+    for root in covering:
         for _, s in files_under(root,volatile=volatile):
             key = (s.st_dev,s.st_ino)
             if key not in seen: total += s.st_size; seen.add(key)
