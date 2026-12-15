@@ -365,9 +365,10 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         var local = Member(snapshot, context.LocalUid);
         var wasPositioned = local?.WasPositioned == true;
         var repairingPosition = wasPositioned && local?.Phase == ArtifactsGroupPurchasingPhase.Positioning;
-        var seatsAssigned = _placeholderUids.Select(uid => Member(snapshot, uid)?.Seat).OrderBy(seat => seat)
-            .SequenceEqual(new int?[] { 2, 3, 4 });
-        _seat = (wasPositioned || seatsAssigned) && local?.Seat is >= 2 and <= 4 ? local.Seat : 0;
+        // 只有已正式到位的区域不可改派。重接时未到位的席位可能已随进退队变化。
+        _seat = wasPositioned && local?.Seat is >= 2 and <= 4 ? local.Seat : 0;
+        var routeCompleted = false;
+        var release = ShouldLeave(snapshot) ? snapshot : null;
         var verifiedHost = false;
         int? lastObservedSeat = null;
         var hostReady = snapshot.HostReady;
@@ -379,15 +380,14 @@ internal sealed class ArtifactsGroupPurchasingRunner(
         {
             ct.ThrowIfCancellationRequested();
             // 通信未知时，占位端仍独立核对本机环境并保持/恢复站位；不把未收到释放命令当作离世。
-            var observation = await ReadAsync(ct);
+            var observation = release ?? await ReadAsync(ct);
             if (observation is not null)
             {
-                snapshot = observation;
-                local = Member(snapshot, context.LocalUid);
-                hostReady = snapshot.HostReady;
-                if (ShouldLeave(snapshot))
+                local = Member(observation, context.LocalUid);
+                hostReady = observation.HostReady;
+                if (ShouldLeave(observation))
                 {
-                    if (snapshot.CollectionTimedOut && !wasPositioned) Incomplete("集合超时，未完成占位");
+                    if (observation.CollectionTimedOut && !wasPositioned) Incomplete("集合超时，未完成占位");
                     if (local?.RegionInvalid == true) Incomplete("已到位后实际离开目标世界，区域失效");
                     await ReleasePlaceholderAsync(ct);
                     return;
@@ -421,12 +421,13 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                     return;
                 }
                 // 尚未确认主号当前节点仍允许加入时，只保留本机恢复，不向其他世界发起申请。
-                if (observation is null || !hostReady) { await PauseAsync(ct); continue; }
+                routeCompleted = false;
+                if (observation is null || local is null || !hostReady) { await PauseAsync(ct); continue; }
                 await ReportAsync(ArtifactsGroupPurchasingPhase.Joining, ct);
                 if (actual == 1 && !await game.LeaveAsync(ct)) { await PauseAsync(ct); continue; }
                 await PrepareTeamOnceAsync(ct);
                 _placeholderWorldInUse = true;
-                var (joined, interrupted) = await ObserveDuringAsync(game.JoinAsync, ShouldLeave, ct);
+                var (joined, interrupted) = await ObserveDuringAsync(game.JoinAsync, ObserveRelease, ct);
                 if (interrupted) continue;
                 if (!joined)
                     await ReportAsync(ArtifactsGroupPurchasingPhase.Recovering, ct, reason: "未能加入本轮房主世界，继续恢复");
@@ -450,6 +451,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                             await ReleasePlaceholderAsync(ct);
                             return;
                         }
+                        routeCompleted = false;
                         await game.LeaveAsync(ct);
                     }
                     await PauseAsync(ct);
@@ -458,29 +460,36 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 verifiedHost = true;
                 _placeholderWorldInUse = true;
             }
-            if (_seat == 0)
+            if (_seat == 0 || !wasPositioned && _seat != actual.Value)
             {
-                // 从本机 HUD 读取席位，不使用房间名单顺序。等待本轮真实三个席位均可核对后冻结映射。
-                await channel.ReportAsync(context, new(ArtifactsGroupPurchasingPhase.Positioning, actual.Value), ct);
-                var latest = await WaitSnapshotAsync(ct);
-                if (ShouldLeave(latest)) continue;
-                var seats = _placeholderUids.Select(uid => Member(latest, uid)?.Seat).OrderBy(seat => seat);
-                var observedLocal = Member(latest, context.LocalUid);
-                if (!seats.SequenceEqual(new int?[] { 2, 3, 4 }) || observedLocal?.Seat != actual.Value)
-                {
-                    await PauseAsync(ct);
-                    continue;
-                }
+                // 核对房主后按本机实际席位先行。正式到位前换席，旧路线和终点都不再适用。
                 _seat = actual.Value;
+                anchor = null;
+                positioningFiles = null;
+                routeCompleted = false;
             }
             anchor ??= routes.ReadAnchor(_seat);
             var atPosition = await game.IsAtAsync(anchor, ct);
-            if (atPosition == true && wasPositioned)
+            if (atPosition == true && (wasPositioned || routeCompleted))
             {
+                if (!wasPositioned)
+                {
+                    // 先到者只等待席位确认，不重复跑路线，也不提前开书或宣告到位。
+                    var latest = await ReadAsync(ct);
+                    if (latest != null && ObserveRelease(latest)) continue;
+                    if (latest is not { HostReady: true } || Member(latest, context.LocalUid)?.Seat != _seat
+                        || !_placeholderUids.Select(uid => Member(latest, uid)?.Seat).OrderBy(seat => seat)
+                            .SequenceEqual(new int?[] { 2, 3, 4 }))
+                    {
+                        await PauseAsync(ct);
+                        continue;
+                    }
+                    wasPositioned = true;
+                }
                 await RestAtPositionAsync();
                 continue;
             }
-            if (wasPositioned && atPosition is null)
+            if ((wasPositioned || routeCompleted) && atPosition is null)
             {
                 // 定位暂未知不等于失位。先重新确认，不为了识图抖动主动离开真实站位。
                 await ReportUnconfirmedPositionAsync("站位坐标暂未确认");
@@ -494,16 +503,40 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             positioningFiles ??= routes.Files(ArtifactsGroupPurchasingRoutes.RegionForSeat(_seat), "占位");
             if (positioningFiles.Count == 0)
                 throw new InvalidDataException($"缺少路线：{routes.Folder(ArtifactsGroupPurchasingRoutes.RegionForSeat(_seat), "占位")}");
+            routeCompleted = false;
             var positioned = true;
-            foreach (var path in positioningFiles)
+            for (var i = 0; i < positioningFiles.Count; i++)
             {
-                var (result, interrupted) = await ObserveDuringAsync(token => game.RunRouteAsync(path, false, false, token), ShouldLeave, ct);
-                if (interrupted) { positioned = false; break; }
+                var path = positioningFiles[i];
+                if (i > 0 && !wasPositioned && await game.ObserveSeatAsync(ct) != _seat)
+                {
+                    verifiedHost = false;
+                    positioned = false;
+                    break;
+                }
+                // 核对房主和定位也耗时。每段出发前再查一次，避免在取消后才启动传送。
+                var latest = await ReadAsync(ct);
+                if (latest != null && ObserveRelease(latest)) break;
+                if (!wasPositioned && (latest is not { HostReady: true } || Member(latest, context.LocalUid) == null))
+                {
+                    positioned = false;
+                    break;
+                }
+                var (result, interrupted) = await ObserveDuringAsync(token => game.RunRouteAsync(path, false, false, token), ObserveRelease, ct);
+                if (interrupted) break;
                 if (result.Completed) continue;
                 if (!result.Retryable) throw new InvalidDataException($"{path}：{result.Reason}");
                 positioned = false;
                 logger.LogWarning("[狗粮团购] 占位路线待恢复 {File}：{Reason}", path, result.Reason);
                 break;
+            }
+            if (release != null) continue;
+            if (positioned && !wasPositioned)
+            {
+                // 回到循环复验本机席位和终点，途中掉线或换席不能沿用出发时的结果。
+                routeCompleted = true;
+                await PauseAsync(ct);
+                continue;
             }
             if (positioned && await game.ObserveSeatAsync(ct) is >= 2 and <= 4 && await game.IsAtAsync(anchor, ct) == true)
             {
@@ -525,6 +558,14 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             if (await game.OpenHandbookForRestAsync(ct))
                 nextStandingCheckAt = Environment.TickCount64 + 15_000;
             await PauseAsync(ct);
+        }
+
+        // 中断子任务后下一次通信可能暂不可读，已收到的释放事实不能丢。
+        bool ObserveRelease(ArtifactsGroupPurchasingSnapshot observed)
+        {
+            if (!ShouldLeave(observed)) return false;
+            release = observed;
+            return true;
         }
 
         bool ShouldLeave(ArtifactsGroupPurchasingSnapshot observed)

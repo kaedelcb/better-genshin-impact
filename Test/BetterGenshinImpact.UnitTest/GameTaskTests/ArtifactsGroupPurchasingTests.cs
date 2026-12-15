@@ -597,6 +597,148 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.Equal(0, game.JoinCalls);
     }
 
+    private static ArtifactsGroupPurchasingSnapshot Joining() => new(true,
+        [new("x", 0, Phase.Joining), new("y", 0, Phase.Joining), new("z", 0, Phase.Joining)]);
+
+    [Fact]
+    public async Task EarlyHolderTravelsBeforeOtherSeatsButOnlyConfirmsOnCompleteDistinctMapping()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var traveled = false;
+        var readsAfterTravel = 0;
+        var channel = new Channel(Joining(), timeline)
+        {
+            OnRead = _ =>
+            {
+                if (!traveled) return null;
+                switch (++readsAfterTravel)
+                {
+                    case 2: // 其他人已出现，但两人重席。
+                        return new(true, [new("x", 2, Phase.Positioning), new("y", 3, Phase.Positioning), new("z", 3, Phase.Positioning)]);
+                    case 4: // 三席齐了，但服务端还未收到本机的席位变化。
+                        return new(true, [new("x", 3, Phase.Positioning), new("y", 2, Phase.Positioning), new("z", 4, Phase.Positioning)]);
+                    case 6:
+                        timeline.Add("seats-confirmed");
+                        return new(true, [new("x", 2, Phase.Positioning), new("y", 3, Phase.Positioning), new("z", 4, Phase.Positioning)]);
+                    default: return null;
+                }
+            }
+        };
+        var hostChecks = 0;
+        var game = new Game(routes, timeline, 0)
+        {
+            VerifyHost = () => { if (++hostChecks == 1) return null; timeline.Add("host-confirmed"); return true; },
+            Execute = (_, _, _) => { traveled = true; return new(true); },
+            OnHandbookOpened = () => channel.RequestRelease("x")
+        };
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(budget.Token);
+        Assert.Equal(Phase.Completed, result.Phase);
+        var path = Assert.Single(timeline, entry => entry.StartsWith("route:"));
+        AssertBefore(timeline, "host-confirmed", path);
+        AssertBefore(timeline, path, "seats-confirmed");
+        AssertBefore(timeline, "seats-confirmed", "Positioned");
+        AssertBefore(timeline, "Positioned", "handbook");
+        AssertBefore(timeline, "leave", "Released");
+    }
+
+    [Fact]
+    public async Task SeatChangesBeforeConfirmationDiscardOldRouteAndRecheckHost()
+    {
+        var routes = CreateRoutes();
+        CreateFile("度假村", "占位", "002.json");
+        var timeline = new List<string>();
+        var moved = false;
+        var checks = 0;
+        var channel = new Channel(Joining(), timeline)
+        {
+            OnRead = _ =>
+            {
+                if (!moved || timeline.Contains("seats-confirmed")) return null;
+                timeline.Add("seats-confirmed");
+                return new(true, [new("x", 3, Phase.Positioning), new("y", 2, Phase.Positioning), new("z", 4, Phase.Positioning)]);
+            }
+        };
+        Game? game = null;
+        game = new Game(routes, timeline, 2)
+        {
+            VerifyHost = () => { checks++; return true; },
+            Execute = (_, _, _) =>
+            {
+                game!.SetSeat(3);
+                moved = true;
+                return new(true);
+            },
+            OnHandbookOpened = () => channel.RequestRelease("x")
+        };
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(budget.Token);
+        Assert.Equal(Phase.Completed, result.Phase);
+        Assert.Equal(3, result.Seat);
+        Assert.Equal(2, checks);
+        Assert.DoesNotContain("route:度假村/占位/002.json:False:False", timeline);
+        AssertBefore(timeline, "route:度假村/占位/001.json:False:False", "route:智障厅/占位/001.json:False:False");
+        AssertBefore(timeline, "route:智障厅/占位/001.json:False:False", "Positioned");
+    }
+
+    [Theory]
+    [InlineData("before")]
+    [InlineData("during")]
+    [InlineData("waiting")]
+    [InlineData("timeout")]
+    [InlineData("manual")]
+    public async Task EarlyHolderStopsWithoutConfirmingOrReplayingWhenInterrupted(string stage)
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var finished = false;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var channel = new Channel(Joining(), timeline)
+        {
+            OnRead = _ => finished && stage == "timeout" ? Joining() with { CollectionTimedOut = true } : null
+        };
+        channel.OnReport = report =>
+        {
+            if (stage == "before" && report.Phase == Phase.Positioning) channel.RequestRelease("x");
+        };
+        var game = new Game(routes, timeline, 2)
+        {
+            RouteOperation = async token =>
+            {
+                if (stage is "manual" or "during")
+                {
+                    if (stage == "manual") stop.Cancel();
+                    else channel.RequestRelease("x");
+                    try { await Task.Delay(Timeout.Infinite, token); }
+                    finally { timeline.Add("route-stopped"); }
+                }
+                finished = true;
+                return new(true);
+            },
+            OnObserveSeat = () => { if (finished && stage == "waiting") channel.RequestRelease("x"); },
+            LeaveResults = new([false, true])
+        };
+        var run = Runner(Context("x"), routes, channel, game).RunAsync(stop.Token);
+        if (stage == "manual")
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+            Assert.Contains("route-stopped", timeline);
+            Assert.DoesNotContain("leave", timeline);
+            Assert.DoesNotContain("Released", timeline);
+        }
+        else
+        {
+            Assert.Equal(stage == "timeout" ? Phase.Partial : Phase.Completed, (await run).Phase);
+            if (stage == "during") AssertBefore(timeline, "route-stopped", "leave");
+            Assert.Equal(2, timeline.Count(entry => entry == "leave"));
+            Assert.True(timeline.LastIndexOf("leave") < timeline.IndexOf("Released"));
+        }
+        Assert.Equal(stage == "before" ? 0 : 1, timeline.Count(entry => entry.StartsWith("route:")));
+        Assert.DoesNotContain("Positioned", timeline);
+        Assert.DoesNotContain("handbook", timeline);
+    }
+
     [Fact]
     public async Task PlaceholderRetriesJoinBeforePositioning_ThenUsesObservedSeatRatherThanRoomOrder()
     {
@@ -920,6 +1062,8 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         public Queue<bool?> Positions { get; init; } = new();
         public Queue<bool> JoinResults { get; init; } = new();
         public Func<CancellationToken, Task<bool>>? JoinOperation { get; init; }
+        public Func<CancellationToken, Task<ArtifactsGroupPurchasingRouteResult>>? RouteOperation { get; init; }
+        public Func<bool?>? VerifyHost { get; init; }
         public Queue<bool> LeaveResults { get; init; } = new();
         public Queue<int?> HostPlayerCounts { get; init; } = new();
         public Func<string, bool, bool, ArtifactsGroupPurchasingRouteResult>? Execute { get; init; }
@@ -959,7 +1103,7 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
             if (joined) _seat = 2;
             return joined;
         }
-        public Task<bool?> VerifyHostAsync(CancellationToken ct) => Task.FromResult<bool?>(true);
+        public Task<bool?> VerifyHostAsync(CancellationToken ct) => Task.FromResult<bool?>(VerifyHost == null ? true : VerifyHost());
         public Task<bool?> IsAtAsync(ArtifactsGroupPurchasingPoint point, CancellationToken ct)
             => Task.FromResult(Positions.TryDequeue(out var result) ? result : true);
         public Task<bool> OpenHandbookForRestAsync(CancellationToken ct)
@@ -977,7 +1121,7 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         public Task<ArtifactsGroupPurchasingRouteResult> RunRouteAsync(string path, bool collect, bool verifyHandoff, CancellationToken ct)
         {
             timeline.Add($"route:{routes.RouteId(path)}:{collect}:{verifyHandoff}");
-            return Task.FromResult(Execute?.Invoke(path, collect, verifyHandoff) ?? new(true));
+            return RouteOperation?.Invoke(ct) ?? Task.FromResult(Execute?.Invoke(path, collect, verifyHandoff) ?? new(true));
         }
         public Task<bool> LeaveAsync(CancellationToken ct)
         {
