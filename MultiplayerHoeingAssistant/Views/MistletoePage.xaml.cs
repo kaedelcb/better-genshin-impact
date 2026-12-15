@@ -20,6 +20,9 @@ public partial class MistletoePage : UserControl
 {
     private MistletoeViewModel? Vm => DataContext as MistletoeViewModel;
 
+    private void HeaderSizeChanged(object sender, SizeChangedEventArgs e)
+        => QuickStartEntry.Summary.Visibility = e.NewSize.Width >= 800 ? Visibility.Visible : Visibility.Collapsed;
+
     private Point _dragStartPoint;
     private StartupStepViewModel? _dragCandidate;
 

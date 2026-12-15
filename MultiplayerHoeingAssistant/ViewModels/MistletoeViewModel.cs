@@ -219,7 +219,13 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         var previousExecutorMode = _mainVm.IsExecutorMode;
         if (!IsRemoteMode) _mainVm.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(MainViewModel.AutoLaunchOnBoot))
+            if (e.PropertyName is nameof(MainViewModel.QuickStart))
+            {
+                if (_launchQuickStart != null && _launchQuickStart != _mainVm.QuickStart) CancelQuickStart();
+                OnPropertyChanged(nameof(QuickStart));
+                OnPropertyChanged(nameof(QuickStartSummary));
+            }
+            else if (e.PropertyName is nameof(MainViewModel.AutoLaunchOnBoot))
             {
                 OnPropertyChanged(nameof(AutoLaunchOnBoot));
                 // 启动方式下拉框的 IsEnabled 依赖开关状态，一并刷新
@@ -239,6 +245,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
                 if (previousExecutorMode != _mainVm.IsExecutorMode)
                 {
                     previousExecutorMode = _mainVm.IsExecutorMode;
+                    CancelQuickStart();
                     CancelStartupBgiCatalog();
                     RefreshSelectedStartupBgiCatalog();
                     _runCts?.Cancel();
@@ -330,6 +337,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         try
         {
             // CLI 命令优先于助手启动时可能已触发的自动流程，避免两条执行链并发竞争。
+            CancelQuickStart();
             CancelStartupFlowForCli();
             TaskCenter.RefreshCommand.Execute(null);
             if (!TaskCenterPanelViewModel.TryResolveContinuousPlan(
@@ -366,6 +374,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         {
             CancelStartupBgiCatalog();
             _runCts?.Cancel();
+            CancelQuickStart();
             var timers = ArmedTimersMutable.ToArray();
             _configuredAutoSource?.StopCurrentRun();
             foreach (var timer in timers) timer.SourceIntent?.StopCurrentRun();
@@ -378,6 +387,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     internal void PrepareForApplicationExit()
     {
         _startupClosing = true;
+        CancelQuickStart();
         CancelStartupBgiCatalog();
         _bgiStatusRefresh.Stop();
         TaskCenter.StopAutoRefresh();
@@ -950,7 +960,12 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     internal void OnAppInitialized()
     {
         TaskCenter.RefreshCommand.Execute(null);
-        if (!App.LaunchIntent.AllowsAutomaticStartup) return;
+        if (!App.LaunchIntent.AllowsAutomaticStartup || _explicitPlanLaunch) return;
+        if (_launchQuickStart is not null)
+        {
+            StartQuickPlanOnce();
+            return;
+        }
         if (!_config.Enabled) return;
         if (_config.Steps.Count == 0)
         {

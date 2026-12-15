@@ -1752,7 +1752,7 @@ public sealed partial class TaskCenterHost
         if (VerifyHandoffRoom(request) is { } staleRoom) return staleRoom;
         if (LedgerGate(request) is { } receipt)
             return await ReplayAccountPreparationAsync(request, receipt, ct).ConfigureAwait(false);
-        RoomOrchestrationNewIntent?.Invoke("启动中心新任务移交");
+        if (!request.IsQuickStart) RoomOrchestrationNewIntent?.Invoke("启动中心新任务移交");
 
         // 环境确保（2026-09-20 修复+会诊处置：台账之后、快照之前——受理事实优先（重放同键由 LedgerGate 先回执，不触发拉起）；
         // 锁外有界等待，取消随调用方 ct 与宿主退出联动。失败经台账复核回执：等待期间同键可能已被并发请求受理，
@@ -1938,7 +1938,8 @@ public sealed partial class TaskCenterHost
                 // 来源权威＝运行台账的受理登记事实（AMD-1-5 第 2 类来源）；epoch 不可用 ⇒ 留空（后继准入
                 // 不签发、不发送，**不得**读当前 epoch 补造），受理本身仍按 R4.9 既有合同成立。
                 run = _runs.CreateRun(request.WorkflowId, snapshot.Revision,
-                    note: $"启动中心移交受理（{request.Mode}，执行 {shortId}）",
+                    note: request.IsQuickStart ? $"快速启动受理（执行 {shortId}）"
+                        : $"启动中心移交受理（{request.Mode}，执行 {shortId}）",
                     handoff: BuildIdentity(request),
                     admissionSourceScope: AdmissionSourceScopeForRun(), stopAuthority: request.StopAuthority);
                 if (request.AssistantRoomIdentity is { } room) FlowRuntime.BindRoomDependency(run.RunId, room);

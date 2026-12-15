@@ -76,6 +76,7 @@ public partial class App : Application
             return;
         }
 
+        var openedAt = DateTimeOffset.Now;
         LaunchIntent = StartupLaunchIntent.FromArguments(e.Args);
         // 单例检测：第二个实例时触发事件让第一个实例弹窗，然后退出
         var ownsInstance = false;
@@ -135,6 +136,7 @@ public partial class App : Application
         viewModel.PrimeStartupRoomView(_appConfig);
         if (HoeingPagePerfLog.IsRequested(e.Args)) viewModel.EnableHoeingPagePerfLog();
         _mainWindow = new MainWindow(viewModel);
+        _mainWindow.Mistletoe.PrepareFirstPage(_appConfig, openedAt, _startContinuousPlanFromArguments);
 
         StartContinuousCliListener();
 

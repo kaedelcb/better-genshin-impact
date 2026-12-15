@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:models="clr-namespace:MultiplayerHoeingAssistant.Models"
              xmlns:vm="clr-namespace:MultiplayerHoeingAssistant.ViewModels"
              d:DataContext="{d:DesignInstance Type=vm:MainViewModel}"
              d:DesignWidth="700"
@@ -475,6 +476,67 @@
 
                     </StackPanel>
                 </Expander>
+            </Border>
+
+            <!-- 展开时用三项选择替换右侧摘要，保持单行。 -->
+            <Border Style="{DynamicResource QuestCard}" Padding="13,6,16,6" Margin="0,0,0,12">
+                <DockPanel LastChildFill="True">
+                    <ListBox x:Name="FirstPageChoices" DockPanel.Dock="Right" Background="Transparent" BorderThickness="0"
+                             AutomationProperties.Name="启动第一页面" IsEnabled="{Binding CanEditConfiguration}"
+                             Visibility="{Binding IsExpanded, ElementName=FirstPageCard, Converter={StaticResource BoolToVis}}"
+                             SelectedValuePath="Tag" SelectedValue="{Binding FirstPage, Mode=TwoWay}"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Foreground" Value="{DynamicResource White}"/>
+                                <Setter Property="Cursor" Value="Hand"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="Box" Padding="10,5" Background="Transparent" CornerRadius="6">
+                                                <ContentPresenter/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Background" Value="{DynamicResource CardEdge}"/></Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="Box" Property="Background" Value="{DynamicResource GoldBtnGrad}"/>
+                                                    <Setter Property="Foreground" Value="#3A2F16"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBoxItem Content="耕地机" Tag="{x:Static models:AssistantFirstPage.Home}"/>
+                        <ListBoxItem Content="启动中心" Tag="{x:Static models:AssistantFirstPage.StartupCenter}"/>
+                        <ListBoxItem Content="任务中心" Tag="{x:Static models:AssistantFirstPage.TaskCenter}"/>
+                    </ListBox>
+                    <Expander x:Name="FirstPageCard" Style="{StaticResource CardExpander}" Focusable="True"
+                              AutomationProperties.Name="启动第一页面" ToolTip="仅选择打开的页面。开启快速启动后优先进入任务中心。">
+                        <Expander.Header>
+                            <DockPanel MinHeight="30" LastChildFill="False">
+                                <TextBlock Text="启动第一页面" FontSize="15" Foreground="{DynamicResource White}" VerticalAlignment="Center"/>
+                                <Path DockPanel.Dock="Right" Style="{StaticResource CardChevron}" Margin="8,0"/>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding FirstPageSummary}" FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource GoldText}" TextTrimming="CharacterEllipsis">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsExpanded, ElementName=FirstPageCard}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </DockPanel>
+                        </Expander.Header>
+                    </Expander>
+                </DockPanel>
             </Border>
 
             <!-- ========== 卡片：奥黛塔桌宠（Pet 挂在 Window 上，绑定走 RelativeSource Window） ========== -->

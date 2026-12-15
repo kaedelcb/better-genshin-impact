@@ -1432,7 +1432,7 @@
         </Grid.RowDefinitions>
 
         <!-- ========== 顶栏：返回 + 标题 + 子页 Tab ========== -->
-        <Grid x:Name="MistletoeHeader" Grid.Row="0" Margin="0,0,0,8">
+        <Grid x:Name="MistletoeHeader" SizeChanged="HeaderSizeChanged" Grid.Row="0" Margin="0,0,0,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -1442,6 +1442,23 @@
                         Command="{Binding BackCommand}"/>
                 <TextBlock Text="槲寄生 · 调度器" FontSize="15" FontWeight="SemiBold"
                            Foreground="{DynamicResource GoldText}" Margin="16,0,0,0" VerticalAlignment="Center"/>
+                <views:QuickStartControl x:Name="QuickStartEntry" Margin="12,0,0,0" VerticalAlignment="Center">
+                    <views:QuickStartControl.Style>
+                        <Style TargetType="views:QuickStartControl">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding SelectedTabIndex}" Value="1"/>
+                                        <Condition Binding="{Binding IsRemoteMode}" Value="False"/>
+                                        <Condition Binding="{Binding CanShowTaskCenter}" Value="True"/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                </MultiDataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </views:QuickStartControl.Style>
+                </views:QuickStartControl>
             </StackPanel>
             <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,0,0">
                 <StackPanel x:Name="RemoteCenterToolbar" Orientation="Horizontal" Margin="0,0,12,0" VerticalAlignment="Center"

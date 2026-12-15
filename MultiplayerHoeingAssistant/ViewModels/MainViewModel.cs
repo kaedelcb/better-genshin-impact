@@ -7124,6 +7124,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     {
         OnPropertyChanged(nameof(ConfigurationScheduledOnlineMessage));
         OnPropertyChanged(nameof(ConfigurationTransferStatusMessage));
+        NotifyStartupPreferences();
         // 启动策略配置可能在界面创建后才加载。
         OnPropertyChanged(nameof(AutoLaunchWithBgi));
         OnPropertyChanged(nameof(AutoLaunchOnBoot));
@@ -7144,6 +7145,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         RestorePurchaseMonitorMemory();
         OnPropertyChanged(nameof(IsObserverMode));
         OnPropertyChanged(nameof(IsExecutorMode));
+        OnPropertyChanged(nameof(FirstPageSummary));
         NotifyRoomOrchestrationModeProperties();
         foreach (var member in Members) member.IsObserverMode = IsObserverMode;
         // 服务器地址/单机开关变化同样影响派生属性（设置弹窗清空地址 = 单机模式）

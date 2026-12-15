@@ -241,6 +241,12 @@ public class AssistConfig : IJsonOnDeserialized
     [JsonPropertyName("guardBgi")]
     public bool GuardBgi { get; set; } = false;
 
+    [JsonPropertyName("firstPage")]
+    public AssistantFirstPage FirstPage { get; set; }
+
+    [JsonPropertyName("quickStart")]
+    public QuickStartSettings QuickStart { get; set; } = new();
+
     [JsonPropertyName("checkBgiUpdatesOnStartup")]
     public bool CheckBgiUpdatesOnStartup { get; set; }
 

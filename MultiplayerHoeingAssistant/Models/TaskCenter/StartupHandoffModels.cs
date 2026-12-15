@@ -86,6 +86,9 @@ public sealed record StartupTriggerInfo(string Kind, string InstanceId, string O
 /// </summary>
 public sealed class StartupHandoffRequest
 {
+    // 快速启动复用任务中心受理，不代表用户发出了新的人工改令。仅限本机调用。
+    [JsonIgnore] internal bool IsQuickStart { get; init; }
+
     /// <summary>继承来源挂载/明确意图的原基线；移交不得刷新当前版本。</summary>
     public WorkflowStopAuthorityRecord? StopAuthority { get; init; }
     /// <summary>上游切房已确认的连接身份；仅供同一进程内的移交，不落盘。</summary>
