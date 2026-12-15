@@ -315,6 +315,67 @@ class ReclamationTests(unittest.TestCase):
                 reclaim.prepare(self.root,s.control_dir(self.root),[out],'not safe')
         self.assertEqual(target.read_bytes(),b'keep')
 
+    def test_isolated_msbuild_cleanup_is_opt_in_and_preserves_evidence(self):
+        generated = ('obj/App/project.assets.json', 'obj/App/App.csproj.nuget.g.props',
+                     'obj/App/release/App.g.resources', 'obj/App/release/Views/Main.g.cs',
+                     'obj/App/release/Views/Main.baml', 'bin/App/release/Assets/Model/item.csv',
+                     'bin/App/release/dicts/STPhrases.txt')
+        keep = ('obj/App/release/notes.txt', 'obj/App/release/Source.cs', 'obj/App/result.json',
+                'obj/App/release/User/App.g.resources', 'bin/App/release/Assets/unknown.csv',
+                'bin/App/release/User/Assets/item.csv', 'bin/App/release/error.txt',
+                'input-snapshot/obj/App/release/App.g.resources', 'proof.log', 'failure.trx')
+        for session in (s.Session, s.IsolatedSession):
+            with session(self.root, 'test') as guard:
+                out=guard.temporary_output()
+                for name in generated + keep:
+                    guard.write(out/name,b'content')
+                manifest = ('bin/App/release/Assets/Model/item.csv', 'bin/App/release/dicts/STPhrases.txt',
+                            'bin/App/release/User/Assets/item.csv', 'bin/App/release/error.txt')
+                guard.write(out/'obj/App/release/App.csproj.FileListAbsolute.txt',
+                            '\n'.join(str(out/name) for name in manifest).encode())
+            for name in generated:
+                self.assertEqual((out/name).exists(), session is s.Session, name)
+            for name in keep:
+                self.assertEqual((out/name).read_bytes(), b'content', name)
+            if session is s.IsolatedSession:
+                entry=load(guard.control/'ledger.json')['entries'][-1]
+                self.assertEqual(entry['actual_retained_bytes'],s.size([out.parent]))
+
+    def test_isolated_retry_after_locked_file_rechecks_identity_and_remaining_bytes(self):
+        original=Path.unlink
+        def locked(path, *args, **kwargs):
+            if path.name in ('App.g.resources','project.assets.json'): raise PermissionError('busy')
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'unlink', locked), s.IsolatedSession(self.root) as guard:
+            out=guard.temporary_output()
+            resource=out/'obj/App/release/App.g.resources'
+            changed=out/'obj/App/project.assets.json'
+            guard.write(resource,b'locked'); guard.write(changed,b'generated')
+        self.assertTrue(resource.exists())
+        changed.write_bytes(b'replaced')
+        with s.IsolatedSession(self.root): pass
+        self.assertFalse(resource.exists())
+        self.assertEqual(changed.read_bytes(),b'replaced')
+        entry=load(guard.control/'ledger.json')['entries'][0]
+        self.assertEqual(entry['actual_retained_bytes'],len(b'replaced'))
+        self.assertEqual(entry['released_unique_bytes'],len(b'locked'))
+
+    def test_isolated_interrupted_cleanup_and_unknown_owner(self):
+        with patch.object(reclaim, 'prepare', side_effect=OSError('interrupted')):
+            with s.IsolatedSession(self.root) as guard:
+                first=guard.temporary_output()/'obj/App/release/App.g.resources'
+                guard.write(first,b'generated')
+        self.assertTrue(first.exists())
+        with s.IsolatedSession(self.root) as guard:
+            self.assertFalse(first.exists())
+            second=guard.temporary_output()/'obj/App/release/App.g.resources'
+            guard.write(second,b'keep'); guard.process_unknown=True
+        entries=load(guard.control/'ledger.json')['entries']
+        self.assertEqual(entries[0]['actual_retained_bytes'],0)
+        self.assertNotIn('cleanup_pending_reason',entries[0])
+        self.assertEqual(entries[1]['state'],'unknown')
+        self.assertEqual(second.read_bytes(),b'keep')
+
     def test_completed_output_recovered_after_interrupted_cleanup(self):
         with patch.object(reclaim,'prepare',side_effect=OSError('interrupted')):
             with s.Session(self.root,'old') as guard:
@@ -332,6 +393,8 @@ class ReclamationTests(unittest.TestCase):
             argv=[sys.executable,'-c',
                 "from pathlib import Path; import sys; p=Path(sys.argv[1]); "
                 "(p/'test.dll').write_bytes(b'generated'); (p/'proof.log').write_text('proof'); "
+                "obj=p/'obj/App/release'; obj.mkdir(parents=True); "
+                "(obj/'App.g.resources').write_bytes(b'partial WPF build'); "
                 "print('real runner'); sys.exit(int(sys.argv[2]))", '{artifacts}',str(code)]
             if code:
                 with self.assertRaises(validate_command.ValidationFailed) as failure:
@@ -341,6 +404,7 @@ class ReclamationTests(unittest.TestCase):
             else:
                 records=validate_command.run(self.root,argv,15)
             self.assertFalse((records.parent/'artifacts/test.dll').exists())
+            self.assertFalse((records.parent/'artifacts/obj/App/release/App.g.resources').exists())
             self.assertEqual((records.parent/'artifacts/proof.log').read_text(),'proof')
             self.assertEqual(load(records/'result.json')['exit_code'],code)
             self.assertIn('real runner',(records/'validation-stdout.log').read_text())

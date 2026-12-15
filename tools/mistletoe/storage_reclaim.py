@@ -105,7 +105,28 @@ def tracked(root):
             for p in result.stdout.split(b'\0') if p}
 
 
-def generated_resources(output, files):
+def temporary_intermediate(output, path):
+    """SDK-owned names under --artifacts-path/obj, including partial WPF builds."""
+    parts = path.relative_to(output).parts
+    if len(parts) < 3 or parts[0].lower() != 'obj':
+        return False
+    name = path.name.lower()
+    if len(parts) == 3:
+        project = parts[1].lower() + '.csproj.nuget.'
+        return name in {'project.assets.json', 'project.nuget.cache', project+'dgspec.json',
+                        project+'g.props', project+'g.targets'}
+    return name.endswith(('.g.resources', '.g.cs', '.g.i.cs', '.baml', '.assets.cache',
+                          '.assemblyinfoinputs.cache', '.generatedmsbuildeditorconfig.editorconfig'))
+
+
+def temporary_asset(output, path):
+    # Only copied assets listed by MSBuild, never arbitrary CSV reports or text logs.
+    parts = path.relative_to(output).parts
+    return (len(parts) >= 5 and parts[0].lower() == 'bin'
+            and parts[3].lower() in {'assets', 'dicts'} and path.suffix.lower() in {'.csv', '.txt'})
+
+
+def generated_resources(output, files, *, temporary=False):
     """MSBuild's explicit output list distinguishes copied assets from screenshots/data."""
     result = {}
     for manifest, _ in files:
@@ -146,13 +167,14 @@ def generated_resources(output, files):
             if (p.is_absolute() and '..' not in p.parts and p.is_relative_to(output)
                     and any(part.lower() in {'bin', 'obj'} for part in p.parts[:-1])
                     and (p.suffix.lower() in RESOURCE_SUFFIXES | BINARY_SUFFIXES or
+                         (temporary and temporary_asset(output, p)) or
                          (generated_suffix(p) and 'obj' in [part.lower() for part in p.parts[:-1]]))):
                 result[os.path.normcase(str(p))] = str(manifest)
     return result
 
 
-def protect_active(control, paths, *, owner=None):
-    """A live/uncertain isolated reservation protects its entire nonce directory."""
+def check_output_scope(root, control, paths, *, owner=None):
+    """Reject live peers; grant extended cleanup only for one registered temporary output."""
     from review_support import load
     import storage_limits as storage
     ledger=control/'ledger.json'
@@ -162,12 +184,13 @@ def protect_active(control, paths, *, owner=None):
                 and not unresolved_recovery(guard.entry)
                 and all(str(p) in guard.entry.get('temporary_outputs',[]) for p in paths),
                 'isolated cleanup needs current owner and terminal proof')
-    if not ledger.exists(): return
+    if not ledger.exists(): return False
     from contextlib import nullcontext
     # Owner cleanup runs outside the short lock; all maintenance callers already
     # hold it. Snapshot active leases before hashing / removing owned files.
     with (storage.ledger_lock(control,transaction=True) if owner else nullcontext()):
-        for entry in storage.active_entries(load(ledger)):
+        snapshot = load(ledger)
+        for entry in storage.active_entries(snapshot):
             if not entry.get('isolated'): continue  # Legacy cleanup holds the exclusive lock.
             namespace=Path(entry['namespace'])
             for path in paths:
@@ -175,6 +198,17 @@ def protect_active(control, paths, *, owner=None):
                 if path.is_relative_to(namespace) or namespace.is_relative_to(path):
                     require(owner==entry['id'] and entry['state']=='reserved' and entry['owner_pid']==os.getpid()
                             and path.is_relative_to(namespace), 'cleanup overlaps active or uncertain isolated validation')
+    if len(paths) != 1:
+        return False
+    out = paths[0]
+    run_id = out.parent.name
+    if out != Path(root).resolve()/'Build'/'validation-runs'/run_id/'artifacts':
+        return False
+    entry = next((e for e in snapshot['entries'] if e['id'] == run_id), {})
+    return (entry.get('isolated') is True and entry.get('temporary_msbuild') is True
+            and entry.get('namespace') == str(out.parent) and entry.get('temporary_outputs') == [str(out)]
+            and (entry['state'] in {'retained', 'failed'} or (owner == run_id and entry['state'] == 'reserved'))
+            and not unresolved_recovery(entry))
 
 
 def prepare(root, control, paths, reason, *, release=None, owner=None):
@@ -183,7 +217,7 @@ def prepare(root, control, paths, reason, *, release=None, owner=None):
     require(bool(reason.strip()), 'cleanup reason required')
     snapshot, snapshot_index = release[1:] if release else (None, set())
     outputs = [output_path(root, p, release_snapshot=snapshot) for p in paths]
-    protect_active(control,outputs,owner=owner)
+    temporary = check_output_scope(root,control,outputs,owner=owner)
     indexed = tracked(root)
     records = {}
     output_files = {output: list(storage.files_under(output)) for output in outputs}
@@ -199,18 +233,19 @@ def prepare(root, control, paths, reason, *, release=None, owner=None):
         if relative[0] == 'Test' and relative[2] == 'bin':
             # Default MSBuild outputs keep their generation lists in sibling obj.
             manifests = generation_lists + list(storage.files_under(Path(root)/'Test'/relative[1]/'obj'))
-        generated = generated_resources(output, manifests)
+        generated = generated_resources(output, manifests, temporary=temporary)
         manifest_hashes = {p: digest(Path(p)) for p in set(generated.values())}
         for p, st in files:
             key = os.path.normcase(str(p))
-            if ((p.suffix.lower() not in BINARY_SUFFIXES and key not in generated)
+            if ((p.suffix.lower() not in BINARY_SUFFIXES and key not in generated
+                 and not (temporary and temporary_intermediate(output, p)))
                     or (release and (key not in generated or key in snapshot_index))
                     or any(part.lower() in PROTECTED for part in p.relative_to(output).parts)
                     or key in indexed):
                 continue
             records[str(p)] = dict(path=str(p), size=st.st_size, sha256=digest(p),
                                    device=st.st_dev, inode=st.st_ino, status='pending')
-            if release or p.suffix.lower() not in BINARY_SUFFIXES:
+            if release or (key in generated and p.suffix.lower() not in BINARY_SUFFIXES):
                 records[str(p)]['generated_by'] = generated[key]
                 records[str(p)]['generated_by_sha256'] = manifest_hashes[records[str(p)]['generated_by']]
     value = dict(id=uuid.uuid4().hex, root=str(Path(root).resolve()), reason=reason,
@@ -413,7 +448,7 @@ def apply(control, value, *, owner=None):
             return value
         snapshot,snapshot_index=verified
     outputs = [output_path(root, p, release_snapshot=snapshot) for p in value['outputs']]
-    protect_active(control,outputs,owner=owner)
+    temporary = check_output_scope(root,control,outputs,owner=owner)
     checked_manifests = {}
     cache_feed = None
     if value.get('kind') == 'nuget-cache':
@@ -437,7 +472,9 @@ def apply(control, value, *, owner=None):
         p = storage.regular_tree(Path(record['path']))
         require(any(p.is_relative_to(o) for o in outputs)
                 and (cache_feed is not None or p.suffix.lower() in BINARY_SUFFIXES or
-                     (generated_suffix(p) and record.get('generated_by'))),
+                     (temporary and temporary_intermediate(outputs[0], p)) or
+                     (record.get('generated_by') and (generated_suffix(p) or
+                         (temporary and temporary_asset(outputs[0], p))))),
                 'cleanup manifest path outside approved output')
         require(not any(part.lower() in PROTECTED for part in p.relative_to(snapshot or root).parts),
                 'protected cleanup path')
@@ -501,7 +538,17 @@ def apply(control, value, *, owner=None):
     return value
 
 
-def pending(root, control):
+def update_retry_accounting(entry, plan):
+    import storage_limits as storage
+    if (entry.get('temporary_msbuild') and entry.get('state') in {'retained', 'failed'}
+            and entry.get('temporary_outputs') == plan['outputs']):
+        entry['actual_retained_bytes'] = storage.size(entry['roots'])
+        entry['released_unique_bytes'] = plan['released_unique_bytes']
+        if plan['state'] == 'complete':
+            entry.pop('cleanup_pending_reason', None)
+
+
+def pending(root, control, ledger):
     """Retry only previously approved, byte-bound files; never discover old data implicitly."""
     import storage_limits as storage
     directory = storage.regular_tree(control / 'reclamation')
@@ -510,6 +557,10 @@ def pending(root, control):
         value = json.loads(path.read_text(encoding='utf-8'))
         if value.get('state') == 'pending' and value.get('root') == str(Path(root).resolve()):
             apply(control, value)
+            for entry in ledger['entries']:
+                if entry.get('reclamation_id') == value['id']:
+                    update_retry_accounting(entry, value)
+                    break
 
 
 def unresolved_recovery(entry):
@@ -596,5 +647,6 @@ def recover_outputs(root, control, ledger):
             plan=prepare(root,control,entry['temporary_outputs'],'recover terminal validation '+entry['id'])
             apply(control,plan)
             entry['reclamation_id']=plan['id']
+            update_retry_accounting(entry, plan)
         except (OSError, storage.Blocked) as error:
             entry['cleanup_pending_reason']=str(error)

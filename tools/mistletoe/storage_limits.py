@@ -190,7 +190,7 @@ def write_reservation(control,entry,*,replace=False):
 def recover_terminal(root,control,ledger):
     import storage_reclaim
     storage_reclaim.recover_outputs(root,control,ledger)
-    storage_reclaim.pending(root,control)
+    storage_reclaim.pending(root,control,ledger)
     storage_reclaim.recover_nuget_caches(root,control,ledger)
     storage_reclaim.recover_release_builds(root,control,ledger)
 
@@ -356,6 +356,9 @@ class Session:
         require(not p.exists(), 'temporary build output already exists')
         self.track(p)
         self.entry.setdefault('temporary_outputs', []).append(str(p))
+        if self.entry.get('isolated'):
+            # Only new, exclusively owned outputs opt in. Never infer this from an old path.
+            self.entry['temporary_msbuild'] = True
         self.save()
         p.mkdir(parents=True, exist_ok=False)
         return p
@@ -547,18 +550,20 @@ class IsolatedSession(Session):
             terminal=not self.process_unknown and not storage_reclaim.unresolved_recovery(self.entry)
             self.entry['state']=('failed' if kind or failure else 'retained') if terminal else 'unknown'
             if failure: self.entry['failure']=str(failure)
-            self.entry['actual_retained_bytes']=size(self.roots)
             # Keep the reservation live until cleanup finishes; no expensive
             # hashing or binary unlinks under the global ledger lock.
             if terminal and self.entry.get('temporary_outputs'):
                 try:
                     plan=storage_reclaim.prepare(self.root,self.control,self.entry['temporary_outputs'],
                         'finished isolated validation '+self.id,owner=self.id)
-                    storage_reclaim.apply(self.control,plan,owner=self.id)
+                    # Retry the frozen file identities, not a new scan of a changed directory.
                     self.entry['reclamation_id']=plan['id']
+                    storage_reclaim.apply(self.control,plan,owner=self.id)
                     self.entry['released_unique_bytes']=plan['released_unique_bytes']
                 except (OSError,Blocked) as ex:
                     self.entry['cleanup_pending_reason']=str(ex)
+            # The ledger reports what remains, not the build's pre-cleanup peak.
+            self.entry['actual_retained_bytes']=size(self.roots)
             self.save()
             if failure: raise failure
         finally:
@@ -695,7 +700,7 @@ if __name__=='__main__':
                 baseline=size(roots)
                 previous=encode(ledger)
                 storage_reclaim.recover_outputs(root,control,ledger)
-                storage_reclaim.pending(root,control)
+                storage_reclaim.pending(root,control,ledger)
                 storage_reclaim.recover_nuget_caches(root,control,ledger)
                 storage_reclaim.recover_release_builds(root,control,ledger)
                 if encode(ledger)!=previous:

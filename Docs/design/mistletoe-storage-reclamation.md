@@ -14,6 +14,8 @@ python -B tools/mistletoe/validate_command.py --root . -- dotnet test Test/Multi
 
 正常终止（包括已确认进程结束的失败）后，Session 自动回收上述独占输出中的 `.dll`、`.pdb`、`.exe`；另外回收 MSBuild `*.FileListAbsolute.txt` 明确登记且位于输出 bin/obj 下的模型、编译资源和复制的图片/本机库等资源。生成清单保留并绑定 SHA256；`.deps.json` 中 runtimeTargets/native 明确列出的本机库和跨平台包也可回收。未列入这些清单的图片、模型或压缩包不自动删除。日志、JSON、TRX、源码、截图、配置、User/data 子目录和受 Git 跟踪文件保留。进程终态未知，或恢复标记缺少同一 Job 的零进程终态证明时不清理。同一验证请求和 Job 已有 active_processes=0 的清理证明时，可以回收明确登记的产物，但原异常、恢复标记和失败状态完整保留，不授权恢复执行或改成成功。文件锁阻挡的项保留待回收清单；无其他活动预约时，后续 Session 在计算配额前自动重试已登记清单。当前隔离任务已确认终态后，仍持有自身预约，因而可以在不持共享账本锁的情况下回收独占输出；其他任务不能回收该范围。异常退出但已证明终态或未启动进程的临时输出，会在后续无活动预约时补做回收。
 
+新建 `IsolatedSession.temporary_output()` 时，账本用 `temporary_msbuild` 标记本轮独占的 `artifacts`。仅此范围额外回收 `obj/<项目>` 下标准命名的 NuGet 还原文件、WPF 编译中间件（含未写入完整生成清单的 `.g.resources` 等），以及 MSBuild 清单明确列出的 `bin/<项目>/<配置>/Assets` 和 `dicts` 下的 CSV、TXT 资源副本。成功和已确认结束的失败都执行；账本按清理后剩余文件计量。文件被占用时按原清单重试，身份或内容变化则保留。旧任务不补标，用户数据、快照、日志和其他证据的保护不变。
+
 这不是任意 bin/obj 的通用清空器。普通 `track()`、产品运行目录、源码快照和收据绑定输出不自动降级为临时目录。已有脚本要使用 `temporary_output()` 或上述入口才有收尾回收；无法安全分类的旧资料不会仅因过期被删除。
 
 ## 历史产物一次性登记与清理
