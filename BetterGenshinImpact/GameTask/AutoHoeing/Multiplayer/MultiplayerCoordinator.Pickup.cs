@@ -11,13 +11,13 @@ public partial class MultiplayerCoordinator
     internal string PreviousEmptyPickup { get; set; } = "";
     internal bool PickupRoundEnded { get; private set; }
 
-    internal async Task<bool> ReportPickupAsync(string point, string previous, bool? obtained, CancellationToken ct)
+    internal async Task<bool> ReportPickupAsync(string point, string previous, bool? obtained, string? incompleteReason, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (!OwnsCurrentRoom || !_config.EnablePickupStop) return false;
         var empty = obtained == false;
         _logger.LogInformation("[联机][采集] {Point} {Result}", point,
-            obtained == true ? "有新增获得，重新计数" : !empty ? "检测不完整，重新计数" :
+            obtained == true ? "有新增获得，重新计数" : !empty ? $"检测不完整，重新计数（{incompleteReason}）" :
             previous.Length == 0 ? "本机空采 1/2" : "本机空采 2/2，核对全员结果");
         var round = PositionRendezvousRound;
         var epoch = _ownedRoomEpoch;

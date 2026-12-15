@@ -27,8 +27,11 @@ internal sealed class PickupWaypointProgress : IDisposable
     private bool _baselineLogged;
     private bool _baselineReady;
     private bool _monitoringEmpty;
-    private bool _uncertain;
+    private string? _emptyCheckIssue;
+    private bool _awaitingClearList;
+    private bool _sawUncertainRow;
     private long _lastValidSample;
+    private const int MaxSampleAgeMs = 350;
 
     // 观察用的达标令牌只用于结束额外等待，不传给移动或动作。
     internal void BeginEmptyCheck()
@@ -37,20 +40,41 @@ internal sealed class PickupWaypointProgress : IDisposable
         {
             if (_monitoringEmpty) return;
             _monitoringEmpty = true;
-            _uncertain = !ActivateCounting() || !_baselineReady || !HasRecentSample() || _tracker.HasPendingRows;
+            _sawUncertainRow = _tracker.HasPendingRows;
+            if (!ActivateCounting() || !_baselineReady || !HasRecentSample() || _sawUncertainRow)
+                _emptyCheckIssue = "靠近时获得列表未稳定";
+        }
+    }
+
+    // 靠近、等队友期间已确认的获得始终保留。仅首次施放前允许用稳定空列表重建基线，
+    // 施放后的断帧不能借补捡动作重新起算。
+    internal void ConfirmCollectionBaseline()
+    {
+        lock (Gate)
+        {
+            if (!_monitoringEmpty || !_counting || _count > 0) return;
+            if (!HasRecentSample())
+                _emptyCheckIssue = "施放前缺少近期画面";
+            else if (!_sawUncertainRow && _tracker.HasStableEmptyList)
+                _emptyCheckIssue = null;
         }
     }
 
     private bool HasRecentSample() => _lastValidSample != 0
-        && Stopwatch.GetElapsedTime(_lastValidSample).TotalMilliseconds <= 350;
+        && Stopwatch.GetElapsedTime(_lastValidSample).TotalMilliseconds <= MaxSampleAgeMs;
 
-    internal bool? AcquisitionResult()
+    internal bool? AcquisitionResult() => AcquisitionResult(out _);
+
+    internal bool? AcquisitionResult(out string? reason)
     {
         lock (Gate)
         {
+            reason = null;
             if (_count > 0) return true;
-            if (!_monitoringEmpty || _uncertain || !HasRecentSample() || _tracker.HasPendingRows) return null;
-            return false;
+            reason = !_monitoringEmpty ? "未开始观察" : _emptyCheckIssue
+                ?? (!HasRecentSample() ? "收尾时缺少近期画面" : _tracker.HasPendingRows || _awaitingClearList
+                    ? "收尾时获得列表未稳定" : null);
+            return reason == null ? false : null;
         }
     }
     private bool _departing;
@@ -272,12 +296,32 @@ internal sealed class PickupWaypointProgress : IDisposable
                     && (!HasDeparturePosition() || (frameTime != 0 && frameTime < _firstDeparturePositionAt))))
                 return;
 
+            var sampleTime = frameTime == 0 ? Stopwatch.GetTimestamp() : frameTime;
+            var available = observation.IsAvailable && !observation.InterruptsContinuity;
+            if (_monitoringEmpty)
+            {
+                // 短暂模糊只允许在两侧都有稳定空列表时消解，不能掩盖真正的捕获中断或候选物品行。
+                if (observation.InterruptsContinuity)
+                    _emptyCheckIssue ??= "采集画面中断";
+                else if (_lastValidSample != 0 && Stopwatch.GetElapsedTime(_lastValidSample, sampleTime).TotalMilliseconds > MaxSampleAgeMs)
+                    _emptyCheckIssue ??= "获得列表连续不可用";
+                if (!available)
+                {
+                    _sawUncertainRow |= _tracker.HasPendingRows;
+                    if (!_awaitingClearList && !_tracker.HasStableEmptyList)
+                        _emptyCheckIssue ??= "列表变化时画面不清晰";
+                    _awaitingClearList = true;
+                }
+                else if (observation.Rows is { Count: > 0 } && (_emptyCheckIssue != null || _awaitingClearList))
+                {
+                    _sawUncertainRow = true;
+                    _emptyCheckIssue ??= "画面恢复时有候选物品行";
+                }
+            }
             update = _tracker.Observe(observation);
             _baselineReady = update.BaselineReady;
-            if (observation.IsAvailable && !observation.InterruptsContinuity)
-                _lastValidSample = frameTime == 0 ? Stopwatch.GetTimestamp() : frameTime;
-            else if (_monitoringEmpty)
-                _uncertain = true;
+            if (available) _lastValidSample = sampleTime;
+            if (_tracker.HasStableEmptyList) _awaitingClearList = false;
             establishedBaseline = update.BaselineReady && !_baselineLogged;
             _baselineLogged |= establishedBaseline;
             if (_counting && update.AddedRows > 0)

@@ -4733,8 +4733,11 @@ public partial class PathExecutor
                 {
                     (InputHub.CurrentOperationToken ?? ct).ThrowIfCancellationRequested();
                     if (pickupStop?.Observing == true && handler is CombatScriptHandler)
+                    {
+                        pickupStop.ActionStarting();
                         pickupStop.ActionFinished(await CombatScriptHandler.RunObservedAsync(
                             InputHub.CurrentOperationToken ?? ct, waypoint, PartyConfig));
+                    }
                     else
                         await handler.RunAsync(InputHub.CurrentOperationToken ?? ct, waypoint, PartyConfig);
                     (InputHub.CurrentOperationToken ?? ct).ThrowIfCancellationRequested();
