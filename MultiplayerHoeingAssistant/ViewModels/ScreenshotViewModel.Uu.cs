@@ -73,7 +73,7 @@ public sealed partial class ScreenshotViewModel
             {
                 "already_console" => "UU 已在主用户会话，无需切换。",
                 "restored" => "已核实 UU 回到主用户会话，可以重新连接。",
-                "not_allowed" => "对方未开启「允许队友请求 UU 切回主用户」。",
+                "not_allowed" => "对方拒绝了切回请求。",
                 "no_console" => "对方没有已登录的物理控制台用户。",
                 "access_denied" => "目标助手没有管理本机 UU 服务的权限。",
                 "service_error" => "UU 服务未正常启动，请在目标电脑检查 UU 服务。",

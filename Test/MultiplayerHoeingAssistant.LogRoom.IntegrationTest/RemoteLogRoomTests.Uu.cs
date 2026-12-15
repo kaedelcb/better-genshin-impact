@@ -174,23 +174,12 @@ public sealed partial class RemoteLogRoomTests
             Assert.Null(monitor.SessionId);
             Invoke(tab);
             await Until(() => window.Dodoco.SelectedTabIndex == 4 && monitor.SessionId != null);
-            var toggle = (CheckBox)page.FindName("AllowUuConsoleToggle");
-            Assert.True(toggle.IsChecked);
-            Assert.True(window.Dodoco.AllowUuConsoleRequests);
-            Assert.True(new UuShortcutStore(url, vm.RoomCode, "own").AllowsConsoleRequests);
-            Assert.True(new UuShortcutStore(url, vm.RoomCode, "peer").AllowsConsoleRequests);
-            Assert.True(new UuShortcutStore(url, "other", "own").AllowsConsoleRequests);
+            Assert.Null(page.FindName("AllowUuConsoleToggle"));
             Assert.Null(monitor.UuContext!.Store.Find("peer"));
             var session = monitor.SessionId;
-            toggle.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, false);
-            await Until(() => !window.Dodoco.AllowUuConsoleRequests);
-            Assert.False(new UuShortcutStore(url, vm.RoomCode, "own").AllowsConsoleRequests);
-            Assert.Equal(4, window.Dodoco.SelectedTabIndex);
-            Assert.Equal(session, monitor.SessionId);
             window.Dodoco.SelectedTabIndex = 0;
             Invoke(tab);
             await Until(() => monitor.SessionId != null && monitor.SessionId != session);
-            Assert.False(toggle.IsChecked);
             var connect = (Button)page.FindName("UuConnectButton");
             Assert.True(connect.IsVisible);
             var dialog = await OpenDialogAsync<UuShortcutWindow>(connect);
@@ -262,7 +251,7 @@ public sealed partial class RemoteLogRoomTests
             Assert.True(sentAfterReady);
             Assert.DoesNotContain("仅尝试直连", monitor.UuStatus);
 
-            // 切回主用户默认允许；本机关闭不影响请求其他成员，目标主动关闭后才拒绝。只模拟 UU 的进程变化，不触碰测试机的实际服务。
+            // 切回主用户固定允许，无需任何本机开关。只模拟 UU 的进程变化，不触碰测试机的实际服务。
             var consoleButton = (Button)page.FindName("UuConsoleButton");
             Assert.True(consoleButton.IsVisible);
             var restarts = 0;
@@ -273,20 +262,9 @@ public sealed partial class RemoteLogRoomTests
                     restarts++;
                     return Task.CompletedTask;
                 }, allowed, ct);
-            var targetStore = new UuShortcutStore(url, vm.RoomCode, "peer");
-            Assert.True(targetStore.AllowsConsoleRequests);
-            Assert.False(window.Dodoco.AllowUuConsoleRequests);
             Invoke(consoleButton);
             await Until(() => monitor.UuAvailable && monitor.UuStatus.Contains("已核实"));
             Assert.Equal(1, restarts);
-            Invoke(consoleButton);
-            await Until(() => monitor.UuAvailable && monitor.UuStatus.Contains("无需切换"));
-            Assert.Equal(1, restarts);
-            Assert.True(targetStore.SetConsoleRequests(false));
-            Invoke(consoleButton);
-            await Until(() => monitor.UuAvailable && monitor.UuStatus.Contains("对方未开启"));
-            Assert.Equal(1, restarts);
-            Assert.True(targetStore.SetConsoleRequests(true));
             Invoke(consoleButton);
             await Until(() => monitor.UuAvailable && monitor.UuStatus.Contains("无需切换"));
             Assert.Equal(1, restarts);

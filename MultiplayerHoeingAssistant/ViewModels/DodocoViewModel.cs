@@ -267,18 +267,7 @@ public sealed class DodocoViewModel : ViewModelBase, IDisposable
 
     private int _selectedTabIndex;
 
-    public bool AllowUuConsoleRequests
-    {
-        get => Monitor.UuContext?.Store.AllowsConsoleRequests == true;
-        set
-        {
-            if (Monitor.UuContext is not { } room || !room.Store.SetConsoleRequests(value))
-                MessageBox.Show("保存失败，请检查房间和本机存储权限。", "UU 切回主用户", MessageBoxButton.OK, MessageBoxImage.Warning);
-            OnPropertyChanged();
-        }
-    }
-
-    // 进入桌面监控只要求本机房间信息完整；UU 切回主用户的授权默认开启，可随时自行关闭，不阻止进入监控。
+    // 进入桌面监控只要求本机房间信息完整。
     private bool CanEnterDesktopMonitor()
     {
         if (_disposed || _mainVm.CurrentPage != AppPage.Dodoco) return false;
@@ -1188,8 +1177,6 @@ public sealed class DodocoViewModel : ViewModelBase, IDisposable
                 else SelectedTabIndex = 0;
             }
         }
-        if (e.PropertyName is nameof(MainViewModel.RoomCode) or nameof(MainViewModel.IsStandaloneMode)
-            or nameof(MainViewModel.IsObserverMode)) RefreshUuPermission();
         if (e.PropertyName == nameof(MainViewModel.IsObserverMode))
         {
             OnPropertyChanged(nameof(IsObserverMode));
@@ -1205,11 +1192,8 @@ public sealed class DodocoViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void RefreshUuPermission() => OnPropertyChanged(nameof(AllowUuConsoleRequests));
-
     private void OnAssistantRoomChanged()
     {
-        RefreshUuPermission();
         Interlocked.Increment(ref _remoteLogRoomVersion);
         _logShare.EnsureHooked();
         _logRelay.EnsureHooked();

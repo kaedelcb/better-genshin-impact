@@ -52,7 +52,6 @@ public sealed class DesktopMonitorOverviewTests
                     .SetValue(mainVm, config);
                 Assert.True(mainVm.IsObserverMode);
                 mainVm.RoomCode = "monitor-test";
-                Assert.True(new UuShortcutStore(config.ServerUrl, mainVm.RoomCode, config.PlayerUid).SetConsoleRequests(true));
                 mainVm.Members.Add(new MemberViewModel { PlayerUid = "owner", PlayerName = "执行端", IsSelf = true });
                 mainVm.Members.Add(new MemberViewModel { PlayerUid = "uidB", PlayerName = "成员 B" });
                 mainVm.Members.Add(new MemberViewModel { PlayerUid = "uidC", PlayerName = "成员 C" });

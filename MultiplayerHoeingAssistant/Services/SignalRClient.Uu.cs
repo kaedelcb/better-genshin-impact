@@ -29,7 +29,7 @@ public partial class SignalRClient
             var reason = "unavailable";
             try
             {
-                bool Allowed() => Current() && (console ? store.AllowsConsoleRequests : store.Find(uid)?.AllowLaunch == true);
+                bool Allowed() => Current() && (console || store.Find(uid)?.AllowLaunch == true);
                 if (!Allowed()) (result, reason) = ("denied", "not_allowed");
                 else if (Interlocked.Exchange(ref _uuLaunching, 1) != 0) reason = "busy";
                 else
