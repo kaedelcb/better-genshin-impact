@@ -47,9 +47,11 @@ public class StartupFlowRunnerHandoffTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task RoomSwitchMustConfirmReadyBeforeHandoff(bool success)
+    [InlineData(true, StartupStepKinds.SwitchAssistantRoom)]
+    [InlineData(false, StartupStepKinds.SwitchAssistantRoom)]
+    [InlineData(true, StartupStepKinds.NotifyOnline)]
+    [InlineData(false, StartupStepKinds.NotifyOnline)]
+    public async Task RoomSwitchMustConfirmReadyBeforeHandoff(bool success, string kind)
     {
         var ready = new TaskCompletionSource<FlowRoomSwitchResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -60,13 +62,13 @@ public class StartupFlowRunnerHandoffTests
             _ => { }, (_, _) => Task.FromResult((true, "测试确认")), _logs.Add, () => null, _ => { },
             switchRoom: async (id, verify, ct) =>
             {
-                Assert.Equal("fixture-room", id);
+                Assert.Equal(new FlowRoomAction("fixture-room", null, kind == StartupStepKinds.NotifyOnline), id);
                 await verify(ct);
                 entered.TrySetResult();
                 return await ready.Task.WaitAsync(ct);
             },
             roomIdentityCurrent: identity => identity == "confirmed-room-session");
-        var room = new StartupStep { Kind = StartupStepKinds.SwitchAssistantRoom, RoomProfileId = "fixture-room" };
+        var room = new StartupStep { Kind = kind, RoomProfileId = "fixture-room" };
         var run = runner.RunAsync([room, Handoff()], budget.Token);
         await entered.Task.WaitAsync(budget.Token);
         Assert.Empty(_handoffRequests);

@@ -27,7 +27,7 @@ public sealed class StartupFlowRunner
     private readonly Func<bool?> _bgiProcessPresenceProbe;
     /// <summary>进入任务中心移交入口（R4.9：携带双重身份请求 → 结构化回执；由宿主 VM 注入，路由到 TaskCenterHost.RegisterHandoffAsync）。</summary>
     private readonly Func<StartupHandoffRequest, CancellationToken, Task<StartupHandoffResult>> _enterTaskCenter;
-    private readonly Func<string, Func<CancellationToken, Task>, CancellationToken, Task<FlowRoomSwitchResult>>? _switchRoom;
+    private readonly FlowRoomActionHandler? _switchRoom;
     private readonly Func<string, bool>? _roomIdentityCurrent;
     private readonly Func<StartupSourceIntent, bool, CancellationToken, Task<WorkflowStopAuthorityRecord?>>? _roomSourceAuthorityProvider;
     /// <summary>定时触发器挂载入口（由宿主 VM 注入：负责登记定时状态、到点执行 FireSteps、取消）。</summary>
@@ -84,7 +84,7 @@ public sealed class StartupFlowRunner
         RegisterBankService? registerBank = null,
         Func<IReadOnlyList<StartupStep>>? jumpRoot = null,
         Func<string, bool>? isTriggerArmed = null,
-        Func<string, Func<CancellationToken, Task>, CancellationToken, Task<FlowRoomSwitchResult>>? switchRoom = null,
+        FlowRoomActionHandler? switchRoom = null,
         Func<string, bool>? roomIdentityCurrent = null,
         Func<StartupSourceIntent, bool, CancellationToken, Task<WorkflowStopAuthorityRecord?>>? roomSourceAuthorityProvider = null,
         Func<CancellationToken, Task<CompletionTargetCatalog>>? bgiCatalogProvider = null,
@@ -216,7 +216,7 @@ public sealed class StartupFlowRunner
             // 新来源的被动触发器由独立循环在触发前核来源；主链后续有副作用的动作仍须先核。
             // 已冻结来源继续逐节点复核，停止后的旧来源连新触发器也不能挂载。
             var frozenSource = ctx.SourceIntent?.Authority is not null;
-            if (_sourceAuthorityProvider is not null && step.Kind != StartupStepKinds.SwitchAssistantRoom
+            if (_sourceAuthorityProvider is not null && !StartupStepKinds.IsRoomAction(step.Kind)
                 && (frozenSource || (ctx.PassiveTriggerMounted && !IsBackgroundTrigger(step.Kind)
                     && NeedsSourceBeforeAction(step))))
                 await VerifySourceAsync(ctx, required: frozenSource && ctx.SourceIntent?.AuxiliaryOnly != true, ct,
@@ -235,9 +235,9 @@ public sealed class StartupFlowRunner
                 Report(step, NodeRunState.Failed, "寄存器节点类型与参数不符");
                 throw new FlowEndException("寄存器节点类型无效，已终止本次流程");
             }
-            if (step.Kind == StartupStepKinds.SwitchAssistantRoom && (!allowRoomSwitch || step.NodeType != "action"))
+            if (StartupStepKinds.IsRoomAction(step.Kind) && (!allowRoomSwitch || step.NodeType != "action"))
             {
-                const string detail = "切换助手房间只支持主链和普通条件分支，未执行此节点";
+                const string detail = "房间动作只支持主链和普通条件分支，未执行此节点";
                 Report(step, NodeRunState.Failed, detail);
                 throw new StartupRoomSwitchException(detail);
             }
@@ -637,6 +637,7 @@ public sealed class StartupFlowRunner
                     _log($"[槲寄生] {indent}关闭 BGI：{r.Message}");
                     return r.Status == "success";
                 }
+                case StartupStepKinds.NotifyOnline:
                 case StartupStepKinds.SwitchAssistantRoom:
                     await SwitchRoomAsync(step, ctx, ct);
                     return true;
@@ -936,8 +937,8 @@ public sealed class StartupFlowRunner
     {
         if (ctx.TaskCenterAccepted || ctx.SourceIntent?.LocalOnly == true)
             throw new StartupRoomSwitchException("当前启动来源无本机切房授权，或已移交任务中心");
-        var profile = step.RoomProfileId;
-        if (string.IsNullOrWhiteSpace(profile)) throw new StartupRoomSwitchException("请选择目标房间档案");
+        var action = FlowRoomAction.From(step, ctx.AssistantRoomIdentity);
+        if (action.Error is { } error) throw new StartupRoomSwitchException(error);
         var switchRoom = _switchRoom ?? throw new StartupRoomSwitchException("助手切房入口未就绪");
         // Switching the assistant room is allowed before BGI starts; once a BGI stop fence
         // exists it must still be positively verified, never refreshed onto another process.
@@ -952,11 +953,11 @@ public sealed class StartupFlowRunner
         }
 
         FlowRoomSwitchResult result;
-        try { result = await switchRoom(profile, Verify, ct); }
+        try { result = await switchRoom(action, Verify, ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex) { throw new StartupRoomSwitchException("切换结果待核对：" + ex.Message); }
+        catch (Exception ex) { throw new StartupRoomSwitchException("房间动作结果待核对：" + ex.Message); }
         if (result.Unknown || result.Success && string.IsNullOrWhiteSpace(result.Identity))
-            throw new StartupRoomSwitchException("切换结果待核对：" + result.Message);
+            throw new StartupRoomSwitchException("房间动作结果待核对：" + result.Message);
         ct.ThrowIfCancellationRequested();
         if (!result.Success) throw new StartupRoomSwitchException(result.Message);
         await Verify(ct);

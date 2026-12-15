@@ -130,7 +130,7 @@ public sealed class LanesEditorWindow : Window
         before.Children.Add(_beforeSummary);
         before.Children.Add(Action("编辑判断前的步骤", () =>
         {
-            var editor = new TaskFlowEditorWindow(new WorkflowFlowDefinition { Name = "判断前的步骤", Steps = _before }, _resources, allowedPrograms: _programs) { Owner = this, Title = "当前车道 · 判断前的步骤" };
+            var editor = new TaskFlowEditorWindow(new WorkflowFlowDefinition { Name = "判断前的步骤", Steps = _before }, _resources, allowedPrograms: _programs, lanePreparation: true) { Owner = this, Title = "当前车道 · 判断前的步骤" };
             editor.ApplyToPlan = result =>
             {
                 if (result.ExitStepId is not null) return "这里设置判断之前的步骤；选择车道的条件请在车道窗口中设置。";

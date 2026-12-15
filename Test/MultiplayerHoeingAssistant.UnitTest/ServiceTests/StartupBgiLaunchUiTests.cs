@@ -34,7 +34,7 @@ public sealed class StartupBgiLaunchUiTests
                 }] });
                 var main = new MainViewModel();
                 typeof(MainViewModel).GetField("_config", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .SetValue(main, new AssistConfig());
+                    .SetValue(main, new AssistConfig { RoomProfiles = [new AssistantRoomProfile { Id = "B", Name = "乙房" }] });
                 window = new MainWindow(main) { Width = 1200, Height = 820, ShowActivated = false, Left = -16000, Top = -16000 };
                 main.CurrentPage = AppPage.Mistletoe;
                 window.Show();
@@ -84,6 +84,21 @@ public sealed class StartupBgiLaunchUiTests
                 var persisted = Assert.Single(store.LoadChecked().Config.Steps);
                 Assert.Equal("arguments", persisted.BgiLaunchMode);
                 Assert.Equal("start --example", persisted.Arguments);
+                foreach (var kind in new[] { StartupStepKinds.SwitchAssistantRoom, StartupStepKinds.NotifyOnline })
+                {
+                    Assert.Contains(shell.RootChain.ActionKinds, k => k.Key == kind);
+                    shell.RootChain.AddStepCommand.Execute(kind);
+                    window.UpdateLayout();
+                    var room = Find<ComboBox>(window, c => c.IsVisible && AutomationProperties.GetName(c) == "目标房间");
+                    Assert.NotNull(room);
+                    room!.SelectedValue = "B";
+                    Assert.Equal("B", shell.RootChain.Steps.Last().Model.RoomProfileId);
+                    if (kind == StartupStepKinds.NotifyOnline)
+                    {
+                        room.SelectedValue = "";
+                        Assert.Null(shell.RootChain.Steps.Last().Model.RoomProfileId);
+                    }
+                }
                 done.SetResult();
             }
             catch (Exception ex) { done.SetException(ex); }

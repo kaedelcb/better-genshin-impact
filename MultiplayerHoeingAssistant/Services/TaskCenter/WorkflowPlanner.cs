@@ -168,6 +168,10 @@ public sealed partial class WorkflowPlan
         blocking.AddRange(WorkflowComposition.Validate(_doc));
         blocking.AddRange(ValidatePaths());
         blocking.AddRange(WorkflowFailurePolicy.Validate(_doc));
+        foreach (var node in _doc.Nodes)
+            if (node.Room is { } room && (!node.Kind.StartsWith("resource.", StringComparison.Ordinal)
+                || string.IsNullOrWhiteSpace(room.Name) || room.ProfileId is not null && string.IsNullOrWhiteSpace(room.ProfileId)))
+                blocking.Add($"任务 {node.Ref?.Config ?? node.NodeId} 的执行前房间设置无效");
         if (_doc.NodeTimeWindowEnabled)
             foreach (var node in _doc.Nodes)
                 if (!WorkflowTimeWindowPolicy.TryValidate(node.TimeWindow, out var error))

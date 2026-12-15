@@ -8,7 +8,35 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests.TaskCenter;
 public sealed class TaskFlowOnlineRuntimeTests
 {
     [Fact]
-    public async Task RoomSwitchWaitReleasesOnlineGateAndResumesTheOriginalRequest()
+    public async Task CurrentRoomOnlineCannotFollowAChangedRoomAndBackgroundActionsAreRejected()
+    {
+        using var f = new Fixture();
+        var online = StartupStepKinds.Create(StartupStepKinds.NotifyOnline);
+        var timer = StartupStepKinds.Create(StartupStepKinds.TimerTrigger);
+        timer.FireSteps.Add(online);
+        Assert.Contains(TaskFlowNodeCatalog.Validate(Flow(timer).Flow!), message => message.Contains("后台"));
+        var change = StartupStepKinds.Create(StartupStepKinds.SwitchAssistantRoom);
+        Assert.NotEmpty(TaskFlowNodeCatalog.Validate(Flow(change).Flow!));
+        change.TargetRoomName = "房间乙";
+        var calls = new List<FlowRoomAction>();
+        var current = true;
+        f.Runtime.IsRoomIdentityCurrent = _ => current;
+        f.Runtime.SwitchRoomAsync = (action, _, _) =>
+        {
+            calls.Add(action);
+            return Task.FromResult(new FlowRoomSwitchResult(true, false, "已切换", "B"));
+        };
+        await f.Runtime.ExecuteAsync(f.Run, Flow(change), 0, () => { }, default);
+        current = false;
+        await Assert.ThrowsAsync<WorkflowObservationUnknownException>(() =>
+            f.Runtime.ExecuteAsync(f.Run, Flow(online), 0, () => { }, default));
+        Assert.Equal("房间乙", Assert.Single(calls).Name);
+    }
+
+    [Theory]
+    [InlineData(StartupStepKinds.SwitchAssistantRoom)]
+    [InlineData(StartupStepKinds.NotifyOnline)]
+    public async Task RoomSwitchWaitReleasesOnlineGateAndResumesTheOriginalRequest(string kind)
     {
         using var f = new Fixture();
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -17,13 +45,13 @@ public sealed class TaskFlowOnlineRuntimeTests
         var submissions = 0;
         f.Runtime.SwitchRoomAsync = async (id, _, ct) =>
         {
-            Assert.Equal("B", id);
+            Assert.Equal(new FlowRoomAction("B", null, kind == StartupStepKinds.NotifyOnline), id);
             Interlocked.Increment(ref submissions);
             entered.TrySetResult();
             return await ready.Task.WaitAsync(ct);
         };
         f.Runtime.IsRoomIdentityCurrent = identity => identity == "B-confirmed-session";
-        var step = StartupStepKinds.Create(StartupStepKinds.SwitchAssistantRoom);
+        var step = StartupStepKinds.Create(kind);
         step.RoomProfileId = "B";
         var flow = Flow(step, Write(1, 1));
         var first = f.Runtime.ExecuteAsync(f.Run, flow, 0, () => { }, budget.Token);

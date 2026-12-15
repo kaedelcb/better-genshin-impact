@@ -425,7 +425,7 @@
                                  否则“启用”表头会比行内勾选框向右偏移。
                                  时段列按完整内容共享宽度，容纳跨日文字、时段外标记和等待/结束图标。 -->
                             <Grid x:Name="ResourceTableHeader" Grid.Row="0" Margin="0,0,20,6">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="44" /><ColumnDefinition Width="*" /><ColumnDefinition Width="100" /><ColumnDefinition Width="Auto" MinWidth="148" SharedSizeGroup="NodeTimeWindowColumn" /><ColumnDefinition Width="96" /><ColumnDefinition Width="44" /></Grid.ColumnDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="44" /><ColumnDefinition Width="*" /><ColumnDefinition Width="100" /><ColumnDefinition Width="Auto" MinWidth="148" SharedSizeGroup="NodeTimeWindowColumn" /><ColumnDefinition Width="96" /><ColumnDefinition Width="100" /><ColumnDefinition Width="44" /></Grid.ColumnDefinitions>
                                 <TextBlock Text="顺序" Grid.Column="0" Foreground="{DynamicResource Dim}" FontSize="10"
                                            HorizontalAlignment="Center" TextAlignment="Center" />
                                 <TextBlock Text="配置单" Grid.Column="1" Foreground="{DynamicResource Dim}" FontSize="10" />
@@ -448,7 +448,9 @@
                                 </StackPanel>
                                 <TextBlock Text="UID/账号" Grid.Column="4" Foreground="{DynamicResource Dim}" FontSize="10"
                                            HorizontalAlignment="Center" TextAlignment="Center" />
-                                <TextBlock Text="启用" Grid.Column="5" Foreground="{DynamicResource Dim}" FontSize="10"
+                                <TextBlock Text="房间" Grid.Column="5" Foreground="{DynamicResource Dim}" FontSize="10"
+                                           HorizontalAlignment="Center" TextAlignment="Center" />
+                                <TextBlock Text="启用" Grid.Column="6" Foreground="{DynamicResource Dim}" FontSize="10"
                                            HorizontalAlignment="Center" TextAlignment="Center" />
                             </Grid>
                              <Grid x:Name="ResourceListViewport" Grid.Row="1">
@@ -507,7 +509,7 @@
                                             <views:CompositionPlanRow>
                                                 <views:CompositionPlanRow.Style><Style TargetType="views:CompositionPlanRow"><Setter Property="Visibility" Value="Collapsed" /><Style.Triggers><DataTrigger Binding="{Binding IsComposition}" Value="True"><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers></Style></views:CompositionPlanRow.Style>
                                             </views:CompositionPlanRow>
-                                             <Grid MinHeight="30" Background="Transparent" Tag="{Binding}" ToolTip="拖动左侧把手调整顺序；点击日期、时段或账号编辑">
+                                             <Grid MinHeight="30" Background="Transparent" Tag="{Binding}" ToolTip="拖动左侧把手调整顺序；点击日期、时段、账号或房间编辑">
                                                     <Grid.Style>
                                                         <Style TargetType="Grid">
                                                             <Style.Triggers>
@@ -518,7 +520,7 @@
                                                             </Style.Triggers>
                                                         </Style>
                                                     </Grid.Style>
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="44" /><ColumnDefinition Width="*" /><ColumnDefinition Width="100" /><ColumnDefinition Width="Auto" MinWidth="148" SharedSizeGroup="NodeTimeWindowColumn" /><ColumnDefinition Width="96" /><ColumnDefinition Width="44" /></Grid.ColumnDefinitions>
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="44" /><ColumnDefinition Width="*" /><ColumnDefinition Width="100" /><ColumnDefinition Width="Auto" MinWidth="148" SharedSizeGroup="NodeTimeWindowColumn" /><ColumnDefinition Width="96" /><ColumnDefinition Width="100" /><ColumnDefinition Width="44" /></Grid.ColumnDefinitions>
                                                      <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center" Style="{StaticResource TimeWindowMutedContent}">
                                                         <TextBlock Text="⋮⋮" Foreground="{DynamicResource Dim}" FontSize="12" Margin="0,0,5,0" />
                                                         <!-- 编号与跳转目标同口径（#N）；没有编号时退回原顺序号。 -->
@@ -662,7 +664,16 @@
                                                                         TextAlignment="Center" VerticalAlignment="Center" />
                                                         </Border>
                                                     </Button>
-                                                     <Grid Grid.Column="5" HorizontalAlignment="Stretch" Style="{StaticResource TimeWindowMutedContent}">
+                                                     <Button x:Name="NodeRoomButton" Grid.Column="5" Style="{StaticResource TimeWindowMutedCellButton}"
+                                                            Background="Transparent" BorderBrush="Transparent" BorderThickness="0" Height="26" Margin="2,0"
+                                                            Padding="0" HorizontalContentAlignment="Stretch" Click="OpenNodeRoomClick" Tag="{Binding}"
+                                                            ToolTip="{Binding RoomDisplay}" AutomationProperties.Name="执行前切换房间">
+                                                        <Border Background="#29233A" BorderBrush="#53475F" BorderThickness="1" CornerRadius="7" Padding="6,2">
+                                                            <TextBlock Text="{Binding RoomDisplay}" Foreground="{DynamicResource White}" FontSize="11"
+                                                                       FontWeight="SemiBold" TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" />
+                                                        </Border>
+                                                    </Button>
+                                                    <Grid Grid.Column="6" HorizontalAlignment="Stretch" Style="{StaticResource TimeWindowMutedContent}">
                                                          <CheckBox IsChecked="{Binding IncludedInPlan, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"
                                                                    VerticalAlignment="Center" HorizontalAlignment="Center" />
                                                      </Grid>
@@ -842,6 +853,21 @@
                                    TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0" />
                     </DockPanel>
                 </Grid>
+            </Border>
+        </Popup>
+        <Popup x:Name="NodeRoomPopup" Placement="Bottom" AllowsTransparency="True" StaysOpen="False" PopupAnimation="Fade" VerticalOffset="6">
+            <Border Style="{StaticResource BasicPopupCard}" Width="320" Padding="16">
+                <StackPanel>
+                    <TextBlock Text="执行前切换房间" Foreground="{DynamicResource GoldText}" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10" />
+                    <ComboBox x:Name="NodeRoomPicker" Style="{DynamicResource GoldComboBox}" DisplayMemberPath="Display" AutomationProperties.Name="目标房间" />
+                    <TextBox x:Name="NodeRoomName" Style="{StaticResource BasicInput}" AutomationProperties.Name="执行端房间档案名" />
+                    <CheckBox x:Name="NodeRoomOnline" Style="{StaticResource BasicCheckBox}" Margin="0,10,0,6" Content="切换后上线" />
+                    <TextBlock x:Name="NodeRoomHint" Foreground="{DynamicResource Dim}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,12" />
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Content="保存房间" Style="{StaticResource BasicPrimaryButton}" Click="ApplyNodeRoomClick" />
+                        <Button Content="不切换" Style="{StaticResource BasicButton}" HorizontalAlignment="Left" Click="ClearNodeRoomClick" />
+                    </DockPanel>
+                </StackPanel>
             </Border>
         </Popup>
         <Popup x:Name="NodeTimeWindowPopup" Placement="Bottom" AllowsTransparency="True" StaysOpen="False"

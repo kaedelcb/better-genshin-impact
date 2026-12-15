@@ -101,7 +101,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
             registerBank: _localRegisterService,
             jumpRoot: () => _config.Steps,
             isTriggerArmed: IsTriggerArmed,
-            switchRoom: IsRemoteMode ? null : mainVm.SwitchAssistantRoomForFlowAsync,
+            switchRoom: IsRemoteMode ? null : mainVm.ExecuteFlowRoomActionAsync,
             roomIdentityCurrent: IsRemoteMode ? null : mainVm.IsAssistantRoomIdentityCurrent,
             roomSourceAuthorityProvider: (source, required, ct) => _mainVm.TaskCenterHost.RefreshStartupStopAuthorityAsync(
                 source, required, ct, allowBgiStartOrRebind: false),
@@ -222,7 +222,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
             {
                 RunOnUi(() =>
                 {
-                    foreach (var step in AllStepVms(RootChain).Where(vm => vm.Kind == StartupStepKinds.SwitchAssistantRoom))
+                    foreach (var step in AllStepVms(RootChain).Where(vm => StartupStepKinds.IsRoomAction(vm.Kind)))
                         step.RefreshRoomSwitchChoices();
                 });
             }
@@ -543,7 +543,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
     public Func<IReadOnlyList<RoomSwitchChoice>>? RoomSwitchChoicesProvider => IsRemoteMode ? null : GetRoomSwitchChoices;
 
     internal IReadOnlyList<RoomSwitchChoice> GetRoomSwitchChoices() => IsRemoteMode ? [] : _mainVm.RoomSwitchChoices
-        .Select(profile => new RoomSwitchChoice(profile.Id, $"{profile.Name}（{profile.RoomCode}）")).ToArray();
+        .Select(profile => new RoomSwitchChoice(profile.Id, $"{profile.Name}（{profile.RoomCode}）", profile.Name)).ToArray();
 
     public bool HasSteps => RootChain.Steps.Count > 0;
 
@@ -664,7 +664,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
             _selectedStep = value;
             if (_selectedStep != null)
             {
-                if (_selectedStep.Kind == StartupStepKinds.SwitchAssistantRoom) _selectedStep.RefreshRoomSwitchChoices();
+                if (StartupStepKinds.IsRoomAction(_selectedStep.Kind)) _selectedStep.RefreshRoomSwitchChoices();
                 _selectedStep.IsSelected = true;
                 // R4.9 §5：选中移交节点时刷新目标流程候选（宿主 ListFlows 的 Ready 条目，仅选择体验，执行时宿主权威校验）
                 if (_selectedStep.Kind == StartupStepKinds.EnterTaskCenter)
@@ -763,9 +763,9 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         }
 
         if (targetChain.IsTriggerChain && StartupStepNumbering.OrdinarySteps([dragged.Model])
-            .Any(s => s.Kind == StartupStepKinds.SwitchAssistantRoom))
+            .Any(s => StartupStepKinds.IsRoomAction(s.Kind)))
         {
-            _mainVm.AddLog("[槲寄生] 切换助手房间只支持主链和普通条件分支，不能移到后台触发链");
+            _mainVm.AddLog("[槲寄生] 房间动作只支持主链和普通条件分支，不能移到后台触发链");
             return;
         }
 
@@ -2718,9 +2718,9 @@ public sealed class StepChainViewModel : ViewModelBase
     internal bool IsTriggerChain => ParentCondition is { } parent
         && (ReferenceEquals(this, parent.FireChain) || parent.OwnerChain.IsTriggerChain);
 
-    private bool AllowsRoomSwitch => !IsTriggerChain && !_owner.IsRemoteMode;
+    private bool AllowsRoomSwitch => !IsTriggerChain;
     public IReadOnlyList<StartupStepKinds.KindInfo> ActionKinds => AllowsRoomSwitch ? _owner.ActionKinds
-        : _owner.ActionKinds.Where(k => k.Key != StartupStepKinds.SwitchAssistantRoom).ToArray();
+        : _owner.ActionKinds.Where(k => !StartupStepKinds.IsRoomAction(k.Key)).ToArray();
 
     internal void RefreshRoomActionAvailability()
     {
@@ -2740,7 +2740,7 @@ public sealed class StepChainViewModel : ViewModelBase
 
     public RelayCommand AddStepCommand => new(p =>
     {
-        if (p is not string kind || kind == StartupStepKinds.SwitchAssistantRoom && !AllowsRoomSwitch) return;
+        if (p is not string kind || StartupStepKinds.IsRoomAction(kind) && !AllowsRoomSwitch) return;
         IsAddPopupOpen = false;
         // 链尾节点（结束流程 / 跳转）：链里已有它时不能再添加任何节点（新节点永远追加在尾，必然落在它后面成为死节点）
         if (HasTerminal)
@@ -3073,13 +3073,34 @@ public sealed partial class StartupStepViewModel : ViewModelBase
         set { Model.WindowsUserName = value; Changed(); }
     }
 
-    public string? RoomProfileId
+    public bool UseRoomName => _owner.IsRemoteMode || Model.TargetRoomName != null;
+    public bool UseRoomPicker => !UseRoomName;
+    public string RoomHint => UseRoomName && !string.IsNullOrEmpty(Model.RoomProfileId)
+        ? "已选执行端档案，输入档案名可替换。"
+        : Kind == StartupStepKinds.NotifyOnline
+            ? "默认在当前房间上线，指定房间时先切换。收到登记确认后继续。"
+            : UseRoomName ? "请填写执行端的房间档案名，房间就绪后继续。" : "请选择目标房间，房间就绪后继续。";
+    public string? TargetRoomName
     {
-        get => Model.RoomProfileId;
+        get => Model.TargetRoomName;
         set
         {
-            if (string.IsNullOrWhiteSpace(value) || Model.RoomProfileId == value) return;
-            Model.RoomProfileId = value;
+            if (Model.TargetRoomName == value) return;
+            Model.RoomProfileId = null;
+            Model.TargetRoomName = value;
+            OnPropertyChanged(nameof(RoomHint));
+            Changed(nameof(TargetRoomName));
+        }
+    }
+
+    public string? RoomProfileId
+    {
+        get => Model.RoomProfileId ?? (Kind == StartupStepKinds.NotifyOnline ? "" : null);
+        set
+        {
+            // 重建下拉列表时 WPF 会短暂清空选中值，只有明确选择“当前房间”才清除档案。
+            if (value is null || RoomProfileId == value || !UseRoomPicker) return;
+            Model.RoomProfileId = value.Length == 0 ? null : value;
             Changed(nameof(RoomProfileId));
         }
     }
@@ -3088,8 +3109,9 @@ public sealed partial class StartupStepViewModel : ViewModelBase
     {
         get
         {
-            if (Kind != StartupStepKinds.SwitchAssistantRoom) return [];
+            if (!StartupStepKinds.IsRoomAction(Kind)) return [];
             var choices = _owner.GetRoomSwitchChoices();
+            if (Kind == StartupStepKinds.NotifyOnline) choices = [new("", "当前房间"), .. choices];
             return RoomProfileId is { Length: > 0 } missing && !choices.Any(c => c.Id == missing)
                 ? [.. choices, new(missing, "已选房间档案不可用")]
                 : choices;
@@ -3350,8 +3372,8 @@ public sealed partial class StartupStepViewModel : ViewModelBase
 
     public string Summary => (IsAfterTerminal ? "【位于链尾节点之后，不会执行，请移走或删除】" : "")
         + (IsJump ? JumpSummary(Model, _owner.StepNumbers, _owner.FindStepVmById(Model.JumpTargetId)?.DisplayName)
-            : Kind == StartupStepKinds.SwitchAssistantRoom
-                ? RoomSwitchChoices.FirstOrDefault(c => c.Id == RoomProfileId)?.Display ?? "（请选择目标房间）"
+            : StartupStepKinds.IsRoomAction(Kind)
+                ? FlowRoomAction.From(Model).Describe(UseRoomPicker ? RoomSwitchChoices.FirstOrDefault(c => c.Id == RoomProfileId)?.Display : null)
                 : Kind == StartupStepKinds.StartBgi
                     ? BuildBgiLaunchSummary(Model, BgiLaunchMode == "workflow" && SelectedBgiLaunchTarget is { Available: true } choice ? choice.Name : null)
                     : BuildSummary(Model));
@@ -3407,7 +3429,7 @@ public sealed partial class StartupStepViewModel : ViewModelBase
         StartupStepKinds.RunCmd => string.IsNullOrWhiteSpace(model.Arguments) ? "（未填写命令）" : model.Arguments,
         StartupStepKinds.KillProgram => string.IsNullOrWhiteSpace(model.ProcessName) ? "（未填写进程名）" : $"结束进程 {model.ProcessName}",
         StartupStepKinds.Wait => $"等待 {model.WaitSeconds} 秒",
-        StartupStepKinds.SwitchAssistantRoom => string.IsNullOrWhiteSpace(model.RoomProfileId) ? "（未选择目标房间）" : "等待已选房间就绪",
+        StartupStepKinds.SwitchAssistantRoom or StartupStepKinds.NotifyOnline => FlowRoomAction.From(model).Describe(),
         StartupStepKinds.TimerTrigger =>
             $"{model.TriggerTime} 触发「到点执行」链（{model.FireSteps.Count} 个节点{(model.RepeatDaily ? "，每天重复" : "")}）",
         StartupStepKinds.Watchdog => model.FireSteps.Count == 0

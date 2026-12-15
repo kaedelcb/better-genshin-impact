@@ -33,6 +33,23 @@ public sealed class WorkflowParticipationTests
     }
 
     [Fact]
+    public void RoomColumnSavesClearsAndUndoesWithoutChangingTheResource()
+    {
+        var edit = Edit(false);
+        var node = Assert.Single(edit.Nodes);
+        Assert.Null(edit.BuildSubmissionCopy().Nodes[0].Room);
+        var room = new WorkflowRoomSettings("房间甲", true, "stable-id");
+        node.SetRoom(room);
+        Assert.Equal(room, edit.BuildSubmissionCopy().Nodes[0].Room);
+        Assert.Contains("上线", node.RoomDisplay);
+        node.SetRoom(null);
+        Assert.Null(edit.BuildSubmissionCopy().Nodes[0].Room);
+        Assert.True(edit.UndoSchedule());
+        Assert.Equal(room, node.Model.Room);
+        Assert.Equal("A", node.Model.Ref!.Config);
+    }
+
+    [Fact]
     public void DisablingOrdinaryTaskSkipsItWithoutChangingItsResource()
     {
         var edit=Edit(false);edit.Nodes[0].IncludedInPlan=false;var saved=edit.BuildSubmissionCopy();

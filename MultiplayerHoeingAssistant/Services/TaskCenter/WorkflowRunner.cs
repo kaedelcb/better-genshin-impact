@@ -1050,8 +1050,8 @@ public sealed partial class WorkflowRunner
                     occurrence = Relocate(run, plan); continue;
                 }
                 // 单配置入口沿用茶包版“直接执行当前行”语义；连续一条龙才应用计划的启用/星期过滤。
-                var gate = plan.EvaluateNode(occurrence, _opt.Clock(), _boundary.SingleNativeSupported,
-                    ignorePlanParticipation: IsSingleNodeRun(run));
+                var gate = finishingRoomSwitch ? NodeGateDecision.ProceedInstance
+                    : plan.EvaluateNode(occurrence, _opt.Clock(), _boundary.SingleNativeSupported, ignorePlanParticipation: IsSingleNodeRun(run));
                 if (gate.Action == NodeGateAction.Skip)
                 {
                     Log(run, $"节点 {occurrence.NodeId}#{occurrence.LoopIteration} 过滤跳过：{gate.Reason}");
@@ -1072,7 +1072,7 @@ public sealed partial class WorkflowRunner
 
                 // 前置策略（D8 + R4.6 结构化结果：Proceed/Failed/Rejected/Cancelled/Unknown；
                 // 前置段已建立叶子令牌，SkipCurrent 可取消在飞前置并经确认链对账）
-                if (await ExecutePrerequisitesAsync(run, plan, node, occurrence, control, ct).ConfigureAwait(false) is { } prereqOutcome)
+                if (!finishingRoomSwitch && await ExecutePrerequisitesAsync(run, plan, node, occurrence, control, ct).ConfigureAwait(false) is { } prereqOutcome)
                 {
                     if (prereqOutcome.Result == "preparationNotStarted")
                     {
@@ -1111,6 +1111,41 @@ public sealed partial class WorkflowRunner
                         && !WorkflowFailurePolicy.Resolve(plan.Document, node, _opt.ContinueOnNodeFailure).ContinueAfterFailure) break;
                     occurrence = Relocate(run, plan); // skippedUser/skippedFilter/失败续跑：推进
                     continue;
+                }
+
+                if (node.Room is not null && (finishingRoomSwitch
+                    || WorkflowTimeWindowPolicy.Evaluate(plan.Document, node, _opt.Clock()).Action == NodeGateAction.Proceed))
+                {
+                    try
+                    {
+                        var runtime = _opt.FlowRuntime ?? throw new TaskFlowRoomSwitchFailedException("任务房间入口未就绪");
+                        var result = await ExecuteTaskFlowRowAsync(runtime, run, node, occurrence, control, ct).ConfigureAwait(false);
+                        if (result == "skippedUser")
+                        {
+                            await CommitTaskFlowOutcomeAsync(run, plan, occurrence, result, ct, "已跳过任务房间操作及本行任务").ConfigureAwait(false);
+                            if (IsSingleNodeTarget(run, occurrence)) break;
+                            occurrence = Relocate(run, plan);
+                            continue;
+                        }
+                        // 先结清停驻前的房间请求，再按当前时间、计划和账号复核本行。
+                        if (finishingRoomSwitch) continue;
+                    }
+                    catch (TaskFlowOnlineParkException) { throw; }
+                    catch (OperationCanceledException) { throw; }
+                    catch (TaskFlowRoomSwitchFailedException ex)
+                    {
+                        await CommitTaskFlowOutcomeAsync(run, plan, occurrence, "failed", ct, Sanitize(ex.Message)).ConfigureAwait(false);
+                        return run;
+                    }
+                    catch (Exception ex)
+                    {
+                        if (_runs.Load(run.RunId) is { } latest) RunStore.RebaseOnto(run, latest);
+                        if (run.StopRequested) throw new OperationCanceledException("原计划已停止", ct);
+                        run.State = WorkflowRunState.Unknown;
+                        run.Note = AppendNote(run.Note, "任务房间操作未确认：" + Sanitize(ex.Message));
+                        _runs.Update(run);
+                        return run;
+                    }
                 }
 
                 // 提交（意图先行 → 提交 → 终态；观察终态+结果+游标单次落盘，B2/B3）
@@ -1433,7 +1468,7 @@ public sealed partial class WorkflowRunner
     {
         string ToOutcome(bool? branch) => branch is { } chosen ? chosen ? "branchYes" : "branchNo" : "succeeded";
         void Save() => SaveTaskFlowProgress(run);
-        if (!TaskFlowNodeCatalog.HasRoomSwitch(node.Flow) && !TaskFlowNodeCatalog.HasManagedHolders(node.Flow))
+        if (node.Room is null && !TaskFlowNodeCatalog.HasRoomSwitch(node.Flow) && !TaskFlowNodeCatalog.HasManagedHolders(node.Flow))
             return ToOutcome(await runtime.ExecuteAsync(run, node, occurrence.LoopIteration, Save, ct).ConfigureAwait(false));
 
         using var leaf = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1447,8 +1482,14 @@ public sealed partial class WorkflowRunner
             leaf.Token.ThrowIfCancellationRequested();
             var runId = run.RunId;
             var source = WorkflowStopAuthority.Current(run);
-            var result = await runtime.ExecuteAsync(run, node, occurrence.LoopIteration, Save, leaf.Token,
-                (key, token) => VerifyRoomSwitchSourceAsync(runId, source, key, token)).ConfigureAwait(false);
+            Task Verify(string key, CancellationToken token) => VerifyRoomSwitchSourceAsync(runId, source, key, token);
+            if (node.Room is { } room)
+            {
+                await runtime.PrepareResourceRoomAsync(run, room, occurrence, Save, leaf.Token, Verify).ConfigureAwait(false);
+                leaf.Token.ThrowIfCancellationRequested();
+                return "succeeded";
+            }
+            var result = await runtime.ExecuteAsync(run, node, occurrence.LoopIteration, Save, leaf.Token, Verify).ConfigureAwait(false);
             leaf.Token.ThrowIfCancellationRequested();
             return ToOutcome(result);
         }
@@ -1514,7 +1555,7 @@ public sealed partial class WorkflowRunner
                 if (result == "failed")
                 {
                     latest.State = WorkflowRunState.Failed;
-                    latest.Note = AppendNote(latest.Note, "切换助手房间失败，已停止后继：" + detail);
+                    latest.Note = AppendNote(latest.Note, "房间动作失败，已停止后继：" + detail);
                 }
                 CommitOutcome(latest, plan, occurrence, result, detail
                     ?? (result == "skippedUser" ? "已取消流程行的切房等待并跳过" : "流程节点与选路结果已确认"));
@@ -1625,6 +1666,8 @@ public sealed partial class WorkflowRunner
         if (timeWindowGate.Action != NodeGateAction.Proceed)
             return (timeWindowGate.Action == NodeGateAction.Skip ? "skippedFilter" : "rejected", timeWindowGate.Reason, null);
 
+        if (node.Room is not null && _opt.FlowRuntime?.VerifyRoomDependency(run) != true)
+            return ("unknown", "任务房间连接已变化，未提交任务", null);
         await using var flowScope = _opt.FlowRuntime is {} runtime
             ? await runtime.BeginTaskAsync(run, node, occurrence, attempt, () => SaveTaskFlowProgress(run), ct).ConfigureAwait(false)
             : null;

@@ -38,6 +38,7 @@ public sealed class TaskFlowEditorWindow : Window
     private TextBlock? _stepPreview;
     private bool _loading;
     private readonly bool _requireExit;
+    private readonly bool _lanePreparation;
     private sealed record Slot(StartupStep Step, List<StartupStep> Chain);
     private sealed record ChainChoice(string Name, List<StartupStep> Chain, bool Background)
     { public override string ToString() => Name; }
@@ -52,10 +53,11 @@ public sealed class TaskFlowEditorWindow : Window
 
     public TaskFlowEditorWindow(WorkflowFlowDefinition source, IEnumerable<WorkflowNode> resources, string? selectedStepId = null,
         IReadOnlyList<StartupStep>? allowedPrograms = null, bool requireExit = false,
-        Func<IReadOnlyList<RoomSwitchChoice>>? roomSwitchChoicesProvider = null)
+        Func<IReadOnlyList<RoomSwitchChoice>>? roomSwitchChoicesProvider = null, bool lanePreparation = false)
     {
         _draft = JsonSerializer.Deserialize<WorkflowFlowDefinition>(JsonSerializer.Serialize(source))!;
         _requireExit = requireExit;
+        _lanePreparation = lanePreparation;
         _allowedPrograms = allowedPrograms ?? [];
         _roomSwitchChoicesProvider = roomSwitchChoicesProvider;
         _resources = resources.Where(n => n.Kind.StartsWith("resource.", StringComparison.Ordinal)).ToArray();
@@ -293,7 +295,7 @@ public sealed class TaskFlowEditorWindow : Window
     {
         StartupStepKinds.ManageHolders => DescribeHolders(s.ManagedHolders),
         StartupStepKinds.Wait => $"等待 {s.WaitSeconds} 秒，再做下一步",
-        StartupStepKinds.SwitchAssistantRoom => string.IsNullOrWhiteSpace(s.RoomProfileId) ? "请选择目标房间" : "等待已选房间就绪",
+        StartupStepKinds.SwitchAssistantRoom or StartupStepKinds.NotifyOnline => FlowRoomAction.From(s).Describe(),
         StartupStepKinds.SetRegister => RegisterText(s.RegisterWrite?.Values, "设为") is { Length: > 0 } v ? v + "；其他位保持" : "尚未选择要设置的寄存器",
         StartupStepKinds.JudgeRegister => RegisterText(s.RegisterCondition?.Values, "=") is { Length: > 0 } v ? v : "请选择要判断的寄存器",
         StartupStepKinds.LogTrigger => (string.IsNullOrWhiteSpace(s.LogKeyword) ? "等待填写日志关键字" : $"出现「{s.LogKeyword}」")
@@ -309,9 +311,9 @@ public sealed class TaskFlowEditorWindow : Window
         _ => s.ExpectRunning ? "判断是否正在运行" : "判断是否未运行"
     };
     private string DescribeStepWithRoom(StartupStep step)
-        => step.Kind == StartupStepKinds.SwitchAssistantRoom && !string.IsNullOrWhiteSpace(step.RoomProfileId)
+        => StartupStepKinds.IsRoomAction(step.Kind) && !string.IsNullOrWhiteSpace(step.RoomProfileId)
             && _roomSwitchChoicesProvider is not null
-            ? _roomSwitchChoicesProvider().FirstOrDefault(c => c.Id == step.RoomProfileId)?.Display ?? "已选房间档案不可用"
+            ? FlowRoomAction.From(step).Describe(_roomSwitchChoicesProvider().FirstOrDefault(c => c.Id == step.RoomProfileId)?.Display ?? "（档案不可用）")
             : DescribeStep(step);
 
     private FrameworkElement StepHeader(StartupStep s, int index)
@@ -444,8 +446,7 @@ public sealed class TaskFlowEditorWindow : Window
         => chain.Any(s => ReferenceEquals(s, target) || Contains(s.TrueSteps.Concat(s.FalseSteps).Concat(s.FireSteps).Concat(s.BeforeAttemptSteps), target));
 
     private bool CanAddRoomSwitch(ChainChoice? choice)
-        => choice?.Background == false && !_requireExit && string.IsNullOrEmpty(_draft.ExitStepId)
-            && _roomSwitchChoicesProvider is not null;
+        => choice?.Background == false && !_requireExit && !_lanePreparation && string.IsNullOrEmpty(_draft.ExitStepId);
 
     private void RefreshCatalog()
     {
@@ -457,7 +458,7 @@ public sealed class TaskFlowEditorWindow : Window
             StartupStepKinds.GameRunning, StartupStepKinds.ProcessRunning, StartupStepKinds.BgiTaskRunning,
             StartupStepKinds.BgiTaskName, StartupStepKinds.ManualConfirm, StartupStepKinds.JudgeRegister,
             StartupStepKinds.TimerTrigger, StartupStepKinds.Watchdog, StartupStepKinds.LogTrigger };
-        if (CanAddRoomSwitch(_addTarget)) permitted.Add(StartupStepKinds.SwitchAssistantRoom);
+        if (CanAddRoomSwitch(_addTarget)) permitted.UnionWith([StartupStepKinds.SwitchAssistantRoom, StartupStepKinds.NotifyOnline]);
         foreach (var group in TaskFlowNodeCatalog.All.Where(k => permitted.Contains(k.Key))
                      .Where(k => !background || k.Key is StartupStepKinds.Wait or StartupStepKinds.SetRegister || k.NodeType == "condition" && k.Key != StartupStepKinds.ManualConfirm)
                      .GroupBy(k => k.NodeType == "condition" ? "判断" : k.Key is StartupStepKinds.TimerTrigger or StartupStepKinds.Watchdog or StartupStepKinds.LogTrigger ? "触发器" : "动作"))
@@ -474,7 +475,7 @@ public sealed class TaskFlowEditorWindow : Window
 
     private void Add(string kind)
     {
-        if (_addTarget is not { } choice || (kind == StartupStepKinds.SwitchAssistantRoom && !CanAddRoomSwitch(choice))) return;
+        if (_addTarget is not { } choice || (StartupStepKinds.IsRoomAction(kind) && !CanAddRoomSwitch(choice))) return;
         var s = StartupStepKinds.Create(kind);
         if (IsTrigger(s)) s.TriggerScope = "round";
         var at = _insertAfter is not null && choice.Chain.Contains(_insertAfter)
@@ -607,6 +608,7 @@ public sealed class TaskFlowEditorWindow : Window
             case StartupStepKinds.JudgeRegister: Register(s, true); break;
             case StartupStepKinds.Wait: Number("等待秒数", s.WaitSeconds, 0, 86400, v => s.WaitSeconds = v); break;
             case StartupStepKinds.ManageHolders: HolderParameters(s); break;
+            case StartupStepKinds.NotifyOnline:
             case StartupStepKinds.SwitchAssistantRoom:
                 RoomSwitchParameters(s);
                 break;
@@ -682,26 +684,38 @@ public sealed class TaskFlowEditorWindow : Window
 
     private void RoomSwitchParameters(StartupStep step)
     {
-        var choices = _roomSwitchChoicesProvider?.Invoke() ?? [];
-        var selected = choices.FirstOrDefault(c => c.Id == step.RoomProfileId);
+        var online = step.Kind == StartupStepKinds.NotifyOnline;
+        if (_roomSwitchChoicesProvider is null || step.TargetRoomName != null)
+        {
+            var hint = !string.IsNullOrEmpty(step.RoomProfileId) ? "留空保留已选档案" : online ? "留空在当前房间上线" : "必填";
+            Text($"执行端房间档案名（{hint}）", step.TargetRoomName ?? "", value =>
+            {
+                step.TargetRoomName = value;
+                step.RoomProfileId = null;
+            });
+            return;
+        }
+        var choices = _roomSwitchChoicesProvider();
+        if (online) choices = [new("", "当前房间"), .. choices];
+        var selected = choices.FirstOrDefault(c => c.Id == (step.RoomProfileId ?? ""));
         if (selected is null && step.RoomProfileId is { Length: > 0 } missing)
         {
             selected = new RoomSwitchChoice(missing, "已选房间档案不可用");
             choices = [.. choices, selected];
         }
         var combo = new ComboBox { ItemsSource = choices, SelectedItem = selected, MinWidth = 180,
-            IsEnabled = _roomSwitchChoicesProvider is not null && choices.Count > 0 };
+            IsEnabled = choices.Count > 0 };
         AutomationProperties.SetName(combo, "目标房间");
         ThemeCombo(combo);
         combo.SelectionChanged += (_, _) =>
         {
             if (combo.SelectedItem is not RoomSwitchChoice choice) return;
-            step.RoomProfileId = choice.Id;
+            step.RoomProfileId = choice.Id.Length == 0 ? null : choice.Id;
             RefreshStepHeaders();
         };
-        var row = Row("目标房间（必选）");
+        var row = Row(online ? "目标房间（可选）" : "目标房间（必选）");
         row.Children.Add(combo);
-        row.Children.Add(new TextBlock { Text = _roomSwitchChoicesProvider is null ? "请在执行端选择本机档案。"
+        row.Children.Add(new TextBlock { Text = online ? "选择其他房间时先切房，收到上线登记确认后继续。"
             : choices.Count == 0 ? "请先在耕地机页保存房间档案。" : "目标房间就绪后才继续。",
             Foreground = Brush("#C9BED5"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) });
     }
@@ -753,8 +767,8 @@ public sealed class TaskFlowEditorWindow : Window
                 if (s.Kind == StartupStepKinds.JudgeRegister) RegisterBank.ValidateSelection(s.RegisterCondition?.Values);
                 if (s.Kind == StartupStepKinds.ManageHolders && TaskFlowNodeCatalog.HolderSettingsError(s.ManagedHolders) is { } holderError)
                     throw new ArgumentException(holderError);
-                if (s.Kind == StartupStepKinds.SwitchAssistantRoom && (string.IsNullOrWhiteSpace(s.RoomProfileId)
-                    || _roomSwitchChoicesProvider is not null && !_roomSwitchChoicesProvider().Any(c => c.Id == s.RoomProfileId)))
+                if (StartupStepKinds.IsRoomAction(s.Kind) && !string.IsNullOrWhiteSpace(s.RoomProfileId)
+                    && _roomSwitchChoicesProvider is not null && !_roomSwitchChoicesProvider().Any(c => c.Id == s.RoomProfileId))
                     throw new ArgumentException("请选择本机已保存的目标房间档案。");
                 if (s.Kind == StartupStepKinds.StartProgram && !_allowedPrograms.Any(p => p.Path == s.Path && p.Arguments == s.Arguments && p.WindowsUserName == s.WindowsUserName)) throw new ArgumentException("请选择执行端启动中心已配置的辅助程序目标。");
                 if (s.Kind == StartupStepKinds.LogTrigger && string.IsNullOrWhiteSpace(s.LogKeyword)) throw new ArgumentException("请填写日志关键字。");

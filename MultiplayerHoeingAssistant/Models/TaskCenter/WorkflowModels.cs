@@ -106,6 +106,10 @@ public sealed class WorkflowNode
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkflowLanesDefinition? Lanes { get; set; }
 
+    [JsonPropertyName("room")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WorkflowRoomSettings? Room { get; set; }
+
     /// <summary>本机每日允许开始的时间段；不设置或起止相同表示全天。</summary>
     [JsonPropertyName("timeWindow")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -118,6 +122,12 @@ public sealed class WorkflowNode
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? ExtensionData { get; set; }
 }
+
+/// <summary>本机选择的档案按 ID 执行，名称仅用于展示。远程手填的名称由执行端唯一匹配。</summary>
+public sealed record WorkflowRoomSettings(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("online")] bool Online,
+    [property: JsonPropertyName("profileId")] string? ProfileId = null);
 
 /// <summary>每日时间段，HH:mm；支持跨午夜，开始包含、结束不包含。</summary>
 public sealed class WorkflowTimeWindow

@@ -17,6 +17,47 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests.TaskCenter;
 [Collection("RegisterBankWpf")]
 public sealed class WorkflowCompositionUiTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task FlowRoomActionPickerSupportsLocalAndRemoteTargets(bool local) => OnSta(async () =>
+    {
+        var window = new TaskFlowEditorWindow(new WorkflowFlowDefinition { Name = "联机" }, [],
+            roomSwitchChoicesProvider: local ? () => [new("id", "测试房", "测试房")] : null);
+        FormalWpfTheme.Apply(window);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.Loaded += async (_, _) =>
+        {
+            try
+            {
+                await Layout(window);
+                void Click(string text) => Button(window, text).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                Click("＋ 添加步骤");
+                await Layout(window);
+                Assert.True(Button(window, "＋ 切换助手房间").IsVisible);
+                Click("＋ 联机锄地上线");
+                await Layout(window);
+                if (local)
+                {
+                    var picker = Assert.Single(Descendants<ComboBox>(window.ParameterPanelForTest));
+                    Assert.Equal("当前房间", picker.SelectedItem!.ToString());
+                    picker.SelectedIndex = 1;
+                }
+                else Descendants<TextBox>(window.ParameterPanelForTest).Single(box =>
+                    System.Windows.Automation.AutomationProperties.GetName(box).StartsWith("执行端房间档案名")).Text = "测试房";
+                Click("应用到计划");
+                done.SetResult();
+            }
+            catch (Exception ex) { done.TrySetException(ex); window.Close(); }
+        };
+        window.ShowDialog();
+        await done.Task;
+        var step = Assert.Single(window.Result.Steps);
+        Assert.Equal(StartupStepKinds.NotifyOnline, step.Kind);
+        Assert.Equal(local ? "id" : null, step.RoomProfileId);
+        Assert.Equal(local ? null : "测试房", step.TargetRoomName);
+    });
+
     [Fact]
     public Task FlowEditorAppliesWeekdayThroughRealControlsAndLeavesOriginalUntouched() => OnSta(async () =>
     {

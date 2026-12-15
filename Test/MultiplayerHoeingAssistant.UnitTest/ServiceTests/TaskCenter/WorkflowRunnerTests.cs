@@ -746,6 +746,74 @@ public class WorkflowRunnerTests : IDisposable
         Assert.Contains(run.NodeOutcomes, o => o.NodeId == "later" && o.LoopIteration == 0 && o.Result == "skippedFilter");
     }
 
+    [Theory]
+    [InlineData(false, true, false, WorkflowRunState.Succeeded)]
+    [InlineData(true, true, false, WorkflowRunState.Succeeded)]
+    [InlineData(true, false, false, WorkflowRunState.Failed)]
+    [InlineData(true, false, true, WorkflowRunState.Unknown)]
+    public async Task RoomColumnGatesOnlyParticipatingTasks(bool online, bool accepted, bool unknown, WorkflowRunState expected)
+    {
+        var disabled = DragonNode("disabled", "停用");
+        disabled.Room = new("不应切换", true);
+        disabled.ExtensionData = new() { ["planDisabled"] = System.Text.Json.JsonSerializer.SerializeToElement(true) };
+        var outside = DragonNode("outside", "时段外");
+        outside.TimeWindow = new() { Start = "01:00", End = "02:00" };
+        outside.Room = disabled.Room;
+        var task = DragonNode("main", "狗粮");
+        task.Room = new("目标房", online, "target-id");
+        var id = SeedFlow(new WorkflowDocument { Name = "房间列", NodeTimeWindowEnabled = true,
+            Nodes = [disabled, outside, task, DragonNode("after", "无房间")] }).Split('|')[1];
+        var events = new List<string>();
+        var runtime = new TaskFlowRuntime { IsRoomIdentityCurrent = identity => identity == "ready" };
+        runtime.SwitchRoomAsync = async (action, verify, ct) =>
+        {
+            await verify(ct);
+            events.Add($"room:{action.ProfileId}:{action.Online}");
+            return new(accepted, unknown, "房间结果", accepted ? "ready" : null);
+        };
+        var (runner, boundary, _) = MakeRunner(now: DateTimeOffset.Now.Date.AddHours(12), roomRuntime: runtime);
+        boundary.OnSubmit = request => { events.Add(request.Node.NodeId); return Task.CompletedTask; };
+        var run = await runner.StartAsync(id);
+        Assert.Equal(expected, run.State);
+        Assert.Equal(accepted ? new[] { $"room:target-id:{online}", "main", "after" } : new[] { $"room:target-id:{online}" }, events);
+    }
+
+    [Theory]
+    [InlineData(WorkflowRunAction.SkipCurrent)]
+    [InlineData(WorkflowRunAction.Stop)]
+    public async Task RoomColumnCancelsBeforeSubmittingTheResource(WorkflowRunAction command)
+    {
+        var task = DragonNode("main", "狗粮");
+        task.Room = new("目标房", true);
+        var id = SeedFlow(new WorkflowDocument { Name = "房间操作中断", Nodes = [task, DragonNode("after", "后续")] }).Split('|')[1];
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runtime = new TaskFlowRuntime();
+        runtime.SwitchRoomAsync = async (_, verify, ct) =>
+        {
+            await verify(ct);
+            entered.SetResult();
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            return new(false, false, "已取消");
+        };
+        var (runner, boundary, _) = MakeRunner(roomRuntime: runtime);
+        var running = runner.StartAsync(id);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        runner.RequestAction(Assert.Single(_runs.List()).RunId, command);
+        var run = await running.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(TaskFlowRuntime.HasPendingRoomSwitch(run));
+        if (command == WorkflowRunAction.Stop)
+        {
+            Assert.Equal(WorkflowRunState.Cancelled, run.State);
+            Assert.Empty(boundary.Submissions);
+        }
+        else
+        {
+            Assert.Equal("skippedUser", run.NodeOutcomes.First().Result);
+            Assert.Equal("after", Assert.Single(boundary.Submissions).NodeId);
+        }
+    }
+
     private static WorkflowNode DragonNode(string id, string config)
         => new() { NodeId = id, Kind = "resource.oneDragonConfig",
             Ref = new WorkflowResourceRef { Config = config, ConfigKey = config + "#k", Revision = "rev-1" } };
@@ -762,7 +830,7 @@ public class WorkflowRunnerTests : IDisposable
         Func<bool>? onlineSendClosed = null,
         Func<WorkflowRunRecord, WorkflowSubmission, BoundaryTerminalResult, CancellationToken,
             Task<BoundaryTerminalResult?>>? onlineContinuation = null,
-        Func<WorkflowNode, CancellationToken, Task<string>>? resolveResourceRevision = null)
+        Func<WorkflowNode, CancellationToken, Task<string>>? resolveResourceRevision = null, TaskFlowRuntime? roomRuntime = null)
     {
         var boundary = new FakeBoundary(_runs);
         var terminal = new FakeTerminal();
@@ -776,6 +844,7 @@ public class WorkflowRunnerTests : IDisposable
                 OnlineHoeingSendClosed = onlineSendClosed,
                 OnlineHoeingContinuation = onlineContinuation,
                 ResolveResourceRevisionAsync = resolveResourceRevision,
+                FlowRuntime = roomRuntime,
             });
         return (runner, boundary, terminal);
     }

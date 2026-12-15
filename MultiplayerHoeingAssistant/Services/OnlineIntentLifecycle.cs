@@ -482,6 +482,17 @@ public sealed class OnlineIntentLifecycle
             ? _armedIntentTimestamp : null;
     }
 
+    internal bool IsCurrentIntent(int generation)
+    {
+        lock (_gate) return _state != OnlineIntentState.Idle && _armedIntentGeneration == generation;
+    }
+
+    internal bool IsReportConfirmed(int generation)
+    {
+        lock (_gate) return _state == OnlineIntentState.Armed && _armedIntentGeneration == generation
+            && _lastReportedOnlineGen == generation && _pendingOnlineReportGen == 0;
+    }
+
     internal int? ArmedOnlineGeneration
     {
         get { lock (_gate) return _state == OnlineIntentState.Armed && _armedIntentGeneration > 0 ? _armedIntentGeneration : null; }

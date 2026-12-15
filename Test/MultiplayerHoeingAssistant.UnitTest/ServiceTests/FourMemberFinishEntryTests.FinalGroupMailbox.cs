@@ -123,6 +123,10 @@ public sealed partial class FourMemberFinishEntryTests
     public Task FinalGroupMailboxLeavesManualRoomSwitchInStandby() =>
         WithFinalGroupMailboxAsync("manual-standby", f => f.VerifyManualSwitchAsync());
 
+    [Fact]
+    public Task FlowRoomOnlineConfirmsTheTargetRegistration() =>
+        WithFinalGroupMailboxAsync("flow-online", f => f.VerifyFlowOnlineAsync());
+
     private const string TailSelf = "100000071", TailPeer = "100000072", TailTargetPeer = "100000073";
 
     private Task WithFinalGroupMailboxAsync(string name, Func<FinalGroupMailbox, Task> scenario) =>
@@ -307,6 +311,22 @@ public sealed partial class FourMemberFinishEntryTests
 
         private async Task<bool> TargetReadyAsync() => (await targetPeer.ReadRoomSnapshotAsync(CancellationToken.None))!.Players!
             .Any(p => p.PlayerUid == TailSelf && p.OnlineReady);
+
+        public async Task VerifyFlowOnlineAsync()
+        {
+            Settle(cleanedReceipt: true);
+            static Task Verify(CancellationToken ct) { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; }
+            var missing = await vm.ExecuteFlowRoomActionAsync(new(null, "不存在", true), Verify, default);
+            Assert.False(missing.Success);
+            Assert.Equal(source.Id, vm.ActiveRoomProfile!.Id);
+            var result = await vm.ExecuteFlowRoomActionAsync(new(null, target.Name, true), Verify, default);
+            Assert.True(result.Success, result.Message + Diagnostics());
+            Assert.True(await TargetReadyAsync());
+            var repeat = await vm.ExecuteFlowRoomActionAsync(new(null, null, true, result.Identity), Verify, default);
+            Assert.True(repeat.Success, repeat.Message + Diagnostics());
+            Assert.Equal(result.Identity, repeat.Identity);
+            Assert.Single(vm.CommandLogs.Where(l => l.Contains("[流程上线]")));
+        }
 
         public async Task VerifyManualSwitchAsync()
         {

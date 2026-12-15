@@ -246,6 +246,7 @@ public sealed class NodeTimeWindowViewTests
         {
             NodeId = "n-preview-" + index, Kind = "resource.oneDragonConfig",
             Ref = new() { Config = name }, TimeWindow = windows[index],
+            Room = index == 1 ? new("甲房", true) : null,
             Strategies = index == 3
                 ? [new() { Kind = "prerequisite.account", Params = new() { ["uid"] = JsonSerializer.SerializeToElement("123456789") } }]
                 : [],
@@ -283,7 +284,10 @@ public sealed class NodeTimeWindowViewTests
                     Assert.True(row.ActualHeight <= 40.5,
                         $"{width}px 下 {node.DisplayName} 的行高应保留原有紧凑布局：{row.ActualHeight:F1}px。");
                     var cells = row.Children.OfType<FrameworkElement>().OrderBy(Grid.GetColumn).ToArray();
-                    Assert.Equal(6, cells.Length);
+                    Assert.Equal(7, cells.Length);
+                    Assert.Equal("NodeRoomButton", cells[5].Name);
+                    Assert.Contains(Descendants<TextBlock>(cells[5]), text => text.Text == node.RoomDisplay);
+                    Assert.Single(Descendants<CheckBox>(cells[6]));
                     var bounds = cells.Select(cell => Bounds(cell, list)).ToArray();
                     for (var column = 1; column < bounds.Length; column++)
                         Assert.True(bounds[column - 1].Right <= bounds[column].Left + 0.5,
@@ -310,6 +314,7 @@ public sealed class NodeTimeWindowViewTests
                             $"{width}px 下 {node.DisplayName} 的时段文字、状态标记和选项图标应完整留在按钮内：{elementBounds}；内容区={contentLeft:F1}..{contentRight:F1}。");
                     }
                     var header = (Grid)view.FindName("ResourceTableHeader");
+                    Assert.InRange(row.ColumnDefinitions[5].ActualWidth - header.ColumnDefinitions[5].ActualWidth, -0.5, 0.5);
                     Assert.InRange(row.ColumnDefinitions[3].ActualWidth - header.ColumnDefinitions[3].ActualWidth, -0.5, 0.5);
                     Assert.DoesNotContain(Descendants<TextBlock>(timeButton), text =>
                         BindingOperations.GetBindingExpression(text, TextBlock.TextProperty)?.ParentBinding.Path?.Path

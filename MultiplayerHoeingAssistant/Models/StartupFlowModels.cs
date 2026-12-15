@@ -210,6 +210,11 @@ public class StartupStep
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RoomProfileId { get; set; }
 
+    /// <summary>按执行端档案名选择房间。与本机档案 ID 互斥，不作为失效 ID 的回退。</summary>
+    [JsonPropertyName("targetRoomName")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetRoomName { get; set; }
+
     /// <summary>任务中心流程专用。其余步骤保持原序列化形状。</summary>
     [JsonPropertyName("managedHolders")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -386,6 +391,26 @@ public static class StartupStatusSource
     public static readonly string[] All = [CurrentSession, StartupOrder, UserName];
 }
 
+public sealed record FlowRoomAction(string? ProfileId, string? Name, bool Online, string? ExpectedIdentity = null)
+{
+    public static FlowRoomAction From(StartupStep step, string? expectedIdentity = null)
+        => new(step.RoomProfileId, step.TargetRoomName?.Trim(), step.Kind == StartupStepKinds.NotifyOnline, expectedIdentity);
+
+    public bool HasTarget => !string.IsNullOrWhiteSpace(ProfileId) || !string.IsNullOrWhiteSpace(Name);
+    public string? Error => !string.IsNullOrWhiteSpace(ProfileId) && !string.IsNullOrWhiteSpace(Name)
+        ? "房间档案 ID 和名称不能同时指定"
+        : !Online && !HasTarget ? "切换助手房间必须选择目标房间档案" : null;
+
+    public string Describe(string? display = null)
+    {
+        var target = display ?? (string.IsNullOrWhiteSpace(Name) ? "已选房间" : Name);
+        return Error ?? (Online ? HasTarget ? $"切换到{target}并上线" : "在当前房间上线" : $"等待{target}就绪");
+    }
+}
+
+public delegate Task<FlowRoomSwitchResult> FlowRoomActionHandler(FlowRoomAction action,
+    Func<CancellationToken, Task> verifySource, CancellationToken ct);
+
 /// <summary>流程只消费业务终态；Identity 是不落盘的已就绪连接身份。</summary>
 public sealed record FlowRoomSwitchResult(bool Success, bool Unknown, string Message, string? Identity = null)
 {
@@ -393,7 +418,7 @@ public sealed record FlowRoomSwitchResult(bool Success, bool Unknown, string Mes
 }
 
 /// <summary>两个本机流程编辑器只消费档案 ID 与展示文本。</summary>
-public sealed record RoomSwitchChoice(string Id, string Display)
+public sealed record RoomSwitchChoice(string Id, string Display, string? Name = null)
 {
     public override string ToString() => Display;
 }
@@ -440,6 +465,8 @@ public static class StartupStepKinds
     public const string RunCmd = "runCmd";
     public const string Wait = "wait";
     public const string SwitchAssistantRoom = "switchAssistantRoom";
+    public const string NotifyOnline = "notifyOnline";
+    public static bool IsRoomAction(string kind) => kind is SwitchAssistantRoom or NotifyOnline;
     // 只加入 TaskFlowNodeCatalog，不出现在启动中心的动作库。
     public const string ManageHolders = "manageHolders";
     internal static readonly KindInfo ManageHoldersInfo = new(ManageHolders, "action", "小号管理", "▶",
@@ -491,6 +518,7 @@ public static class StartupStepKinds
         new(KillProgram, "action", "关闭程序", "▶", "按进程名强制结束当前会话的指定程序（如第三方工具）"),
         new(RunCmd, "action", "执行 CMD 命令", "▶", "以 cmd /c 隐藏窗口执行一条命令，不等待结果"),
         new(Wait, "action", "等待", "▶", "流程内延时 N 秒（等程序就绪时常用）"),
+        new(NotifyOnline, "action", "联机锄地上线", "▶", "默认在当前房间上线，也可先切到指定房间。收到上线登记确认后继续"),
         new(SwitchAssistantRoom, "action", "切换助手房间", "▶", "选择本机房间档案；目标房间就绪后才继续。仅支持主链和普通条件分支"),
         new(EnterTaskCenter, "action", "进入任务中心执行", "➤", "环境准备完毕，移交任务中心受理并接管执行（受理成功后终止本启动链；目标流程与移交语义在节点参数里设置）"),
         new(TimerTrigger, "action", "定时触发器", "⏰", "挂载定时器，到指定时间执行「到点执行」子链；定时中显示状态、可随时取消"),

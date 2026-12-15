@@ -977,18 +977,26 @@
                                     <WrapPanel.Style>
                                         <Style TargetType="WrapPanel" BasedOn="{StaticResource FieldGroup}">
                                             <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Kind}" Value="notifyOnline">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
                                                 <DataTrigger Binding="{Binding Kind}" Value="switchAssistantRoom">
                                                     <Setter Property="Visibility" Value="Visible"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </WrapPanel.Style>
-                                    <TextBlock Text="目标房间（必选）" Style="{StaticResource FieldLabel}"/>
+                                    <TextBlock Text="目标房间" Style="{StaticResource FieldLabel}"/>
+                                    <TextBox Style="{StaticResource GoldInput}" Width="200" AutomationProperties.Name="执行端房间档案名"
+                                             Visibility="{Binding UseRoomName, Converter={StaticResource BoolToVis}}"
+                                             ToolTip="填写执行端保存的房间档案名。已选档案留空不修改。"
+                                             Text="{Binding TargetRoomName, UpdateSourceTrigger=PropertyChanged}"/>
                                     <ComboBox Style="{StaticResource GoldComboBox}" Width="240"
+                                              Visibility="{Binding UseRoomPicker, Converter={StaticResource BoolToVis}}"
                                               AutomationProperties.Name="目标房间"
                                               ItemsSource="{Binding RoomSwitchChoices}" DisplayMemberPath="Display" SelectedValuePath="Id"
                                               SelectedValue="{Binding RoomProfileId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
-                                    <TextBlock Text="房间就绪后才执行后继" FontSize="10" Foreground="{DynamicResource Dim}"
+                                    <TextBlock Text="{Binding RoomHint}" TextWrapping="Wrap" MaxWidth="290" FontSize="10" Foreground="{DynamicResource Dim}"
                                                VerticalAlignment="Center" Margin="10,0,0,0"/>
                                 </WrapPanel>
 

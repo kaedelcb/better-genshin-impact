@@ -342,7 +342,7 @@ public sealed class StartupFlowBgiLaunchTests
             sourceAuthorityProvider: (_, _, _) => throw new InvalidOperationException("切房后不得按普通来源重新绑定 BGI"),
             switchRoom: async (profile, verify, ct) =>
             {
-                Assert.Equal(room.RoomProfileId, profile);
+                Assert.Equal(new FlowRoomAction(room.RoomProfileId, null, false), profile);
                 await verify(ct);
                 return new(true, false, "目标房间已就绪", identity);
             }, roomIdentityCurrent: value => value == identity,

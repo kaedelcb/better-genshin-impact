@@ -42,7 +42,7 @@ public sealed class TaskFlowRuntime
     public Func<StartupStep, CancellationToken, Task>? StartProgramAsync { get; set; }
     /// <summary>Success 表示已满足所选继续条件。受理及限时等待结束时，Message 保留实际进度。</summary>
     public Func<string, string, string[], int, CancellationToken, Task<(bool Success, string Message)>>? RequestManagedHoldersAsync { get; set; }
-    public Func<string, Func<CancellationToken, Task>, CancellationToken, Task<FlowRoomSwitchResult>>? SwitchRoomAsync { get; set; }
+    public FlowRoomActionHandler? SwitchRoomAsync { get; set; }
     public Func<string, bool>? IsRoomIdentityCurrent { get; set; }
     internal Func<bool>? IsRoomSwitchRecoveryClear { get; set; }
     public Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.Now;
@@ -79,10 +79,10 @@ public sealed class TaskFlowRuntime
     private const string RoomSwitchPendingKey = "taskFlowRoomSwitchPending";
     internal const string RoomDependencyKey = "taskFlowRoomDependencyRequired";
 
-    private sealed class RoomSwitchWait(string stepKey, string profileId, string revision, CancellationToken ct)
+    private sealed class RoomSwitchWait(string stepKey, FlowRoomAction action, string revision, CancellationToken ct)
     {
         public string StepKey { get; } = stepKey;
-        public string ProfileId { get; } = profileId;
+        public FlowRoomAction Action { get; } = action;
         public string Revision { get; } = revision;
         public TaskCenterDriveAuthority? Authority { get; } = TaskCenterDriveAuthority.Current;
         public CancellationTokenSource Stop { get; } = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -383,7 +383,7 @@ public sealed class TaskFlowRuntime
                     if (step.Id == exitId) answer = state == "yes";
                     continue;
                 }
-                if (state == "executing" && step.Kind == StartupStepKinds.SwitchAssistantRoom && IsPendingRoomSwitchStep(run, key))
+                if (state == "executing" && StartupStepKinds.IsRoomAction(step.Kind) && IsPendingRoomSwitchStep(run, key))
                 {
                     if (!CanResumeRoomSwitch(run, run.WorkflowRevision))
                         throw new WorkflowObservationUnknownException("切房原请求已中断，结果待核对，不自动重发");
@@ -439,9 +439,9 @@ public sealed class TaskFlowRuntime
                 await ExecuteManagedHoldersAsync(run, step.ManagedHolders!, key, save, ct).ConfigureAwait(false);
                 continue;
             }
-            else if (step.Kind == StartupStepKinds.SwitchAssistantRoom)
+            else if (StartupStepKinds.IsRoomAction(step.Kind))
             {
-                await ExecuteRoomSwitchAsync(run, step, key, save, ct, verifyRoomSource).ConfigureAwait(false);
+                await ExecuteRoomSwitchAsync(run, FlowRoomAction.From(step), key, save, ct, verifyRoomSource).ConfigureAwait(false);
                 continue; // 房间依赖与本步骤结果同一次保存。
             }
             else
@@ -533,20 +533,43 @@ public sealed class TaskFlowRuntime
         return summary.Length == 0 ? null : summary;
     }
 
-    private async Task ExecuteRoomSwitchAsync(WorkflowRunRecord run, StartupStep step, string key,
+    internal async Task PrepareResourceRoomAsync(WorkflowRunRecord run, WorkflowRoomSettings room,
+        WorkflowNodeOccurrence occurrence, Action save, CancellationToken ct, Func<string, CancellationToken, Task> verifyRoomSource)
+    {
+        // 同一任务的等待、联机停驻和重试复用原请求。下一轮、同一任务的另一次出现或新的房间设置独立执行。
+        var fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(room)));
+        var key = $"taskFlowStep:{occurrence.NodeId}:{occurrence.LoopIteration}:room:{occurrence.Occurrence}:{fingerprint}";
+        run.ExtensionData ??= new();
+        if (run.ExtensionData.TryGetValue(key, out var state))
+        {
+            if (state.GetString() == "done")
+            {
+                if (!VerifyRoomDependency(run)) throw new WorkflowObservationUnknownException("任务房间已变化，未提交任务");
+                return;
+            }
+            if (state.GetString() != "executing" || !IsPendingRoomSwitchStep(run, key) || !CanResumeRoomSwitch(run, run.WorkflowRevision))
+                throw new WorkflowObservationUnknownException("原任务房间操作未确认，不能重复提交");
+        }
+        var action = new FlowRoomAction(room.ProfileId, room.ProfileId is null ? room.Name.Trim() : null, room.Online);
+        await ExecuteRoomSwitchAsync(run, action, key, save, ct, verifyRoomSource).ConfigureAwait(false);
+    }
+
+    private async Task ExecuteRoomSwitchAsync(WorkflowRunRecord run, FlowRoomAction action, string key,
         Action save, CancellationToken ct, Func<string, CancellationToken, Task>? verifyRoomSource)
     {
         var switchRoom = SwitchRoomAsync ?? throw new TaskFlowRoomSwitchFailedException("助手切房入口未就绪");
-        var profile = step.RoomProfileId;
-        if (string.IsNullOrWhiteSpace(profile)) throw new TaskFlowRoomSwitchFailedException("切换助手房间必须选择目标档案");
+        if (_roomDependencies.TryGetValue(run.RunId, out var identity)) action = action with { ExpectedIdentity = identity };
+        if (action.Error is { } error) throw new TaskFlowRoomSwitchFailedException(error);
         if (!_roomSwitches.TryGetValue(run.RunId, out var wait))
         {
             if (HasPendingRoomSwitch(run)) throw new WorkflowObservationUnknownException("切房原请求已中断，结果待核对，不自动重发");
+            if (!action.HasTarget && !VerifyRoomDependency(run))
+                throw new WorkflowObservationUnknownException("前序房间已变化，未在其他房间上线");
             if (IsOnlineClosed) throw new TaskFlowOnlineParkException();
             run.ExtensionData![RoomSwitchPendingKey] = JsonSerializer.SerializeToElement(key);
             run.ExtensionData[key] = JsonSerializer.SerializeToElement("executing");
             save();
-            wait = new RoomSwitchWait(key, profile, run.WorkflowRevision, ct);
+            wait = new RoomSwitchWait(key, action, run.WorkflowRevision, ct);
             if (!_roomSwitches.TryAdd(run.RunId, wait))
             {
                 wait.Stop.Dispose();
@@ -555,7 +578,7 @@ public sealed class TaskFlowRuntime
             // 只启动一次调用，不持有 _effectGate，也不把联机停驻传给真实请求。
             _ = ObserveRoomSwitchAsync(wait, switchRoom, token => verifyRoomSource?.Invoke(key, token) ?? Task.CompletedTask);
         }
-        else if (wait.StepKey != key || wait.ProfileId != profile || wait.Revision != run.WorkflowRevision || wait.Authority?.IsRevoked == true)
+        else if (wait.StepKey != key || wait.Action != action || wait.Revision != run.WorkflowRevision || wait.Authority?.IsRevoked == true)
             throw new WorkflowObservationUnknownException("原切房请求与当前步骤身份不一致，禁止重新提交");
 
         var interrupt = OnlineInterruptToken;
@@ -569,7 +592,7 @@ public sealed class TaskFlowRuntime
         if (wait.SkipRequested) throw new OperationCanceledException("已请求跳过原切房等待", ct);
         if (IsOnlineClosed) throw new TaskFlowOnlineParkException();
         if (result.Unknown || result.Success && string.IsNullOrWhiteSpace(result.Identity))
-            throw new WorkflowObservationUnknownException("切换结果待核对：" + result.Message);
+            throw new WorkflowObservationUnknownException("房间动作结果待核对：" + result.Message);
         if (result.Success && verifyRoomSource is not null)
         {
             // 确认回复可能晚于 F11；先复核原来源再让任何后继步骤执行。
@@ -579,6 +602,8 @@ public sealed class TaskFlowRuntime
             if (IsOnlineClosed) throw new TaskFlowOnlineParkException();
         }
 
+        if (result.Success && IsRoomIdentityCurrent?.Invoke(result.Identity!) != true)
+            throw new WorkflowObservationUnknownException("房间动作完成后连接已变化，未执行后继");
         run.ExtensionData!.Remove(RoomSwitchPendingKey);
         run.ExtensionData[key] = JsonSerializer.SerializeToElement(result.Success ? "done" : "failed");
         if (result.Success)
@@ -592,7 +617,7 @@ public sealed class TaskFlowRuntime
     }
 
     private static async Task ObserveRoomSwitchAsync(RoomSwitchWait wait,
-        Func<string, Func<CancellationToken, Task>, CancellationToken, Task<FlowRoomSwitchResult>> switchRoom,
+        FlowRoomActionHandler switchRoom,
         Func<CancellationToken, Task> verifySource)
     {
         FlowRoomSwitchResult result;
@@ -609,10 +634,10 @@ public sealed class TaskFlowRuntime
                     ct.ThrowIfCancellationRequested();
                     return verifySource(ct);
                 }
-                result = await TaskCenterDriveAuthority.StartPortCall(() => switchRoom(wait.ProfileId, Verify, token)).ConfigureAwait(false);
+                result = await TaskCenterDriveAuthority.StartPortCall(() => switchRoom(wait.Action, Verify, token)).ConfigureAwait(false);
             }
         }
-        catch (Exception ex) { result = new(false, true, "切房调用未确认：" + ex.Message); }
+        catch (Exception ex) { result = new(false, true, "房间动作未确认：" + ex.Message); }
         wait.Result.TrySetResult(result);
     }
 

@@ -270,7 +270,7 @@ public static class TaskFlowNodeCatalog
 {
     public static bool IsTrigger(string kind) => kind is StartupStepKinds.TimerTrigger or StartupStepKinds.LogTrigger or StartupStepKinds.Watchdog;
     public static IReadOnlyList<StartupStepKinds.KindInfo> All => StartupStepKinds.All.Where(k => k.NodeType == "condition"
-        || k.Key is StartupStepKinds.SetRegister or StartupStepKinds.Wait or StartupStepKinds.StartProgram or StartupStepKinds.SwitchAssistantRoom
+        || k.Key is StartupStepKinds.SetRegister or StartupStepKinds.Wait or StartupStepKinds.StartProgram or StartupStepKinds.SwitchAssistantRoom or StartupStepKinds.NotifyOnline
         || IsTrigger(k.Key)).Append(StartupStepKinds.ManageHoldersInfo).ToArray();
 
     internal static string? HolderSettingsError(WorkflowHolderSettings? settings)
@@ -299,7 +299,7 @@ public static class TaskFlowNodeCatalog
 
     internal static bool HasRoomSwitch(WorkflowFlowDefinition? flow)
         => flow is not null && StartupStepNumbering.OrdinarySteps(flow.Steps)
-            .Any(s => s.Enabled && s.Kind == StartupStepKinds.SwitchAssistantRoom);
+            .Any(s => s.Enabled && StartupStepKinds.IsRoomAction(s.Kind));
 
     public static IReadOnlyList<string> Validate(WorkflowFlowDefinition flow)
     {
@@ -319,11 +319,11 @@ public static class TaskFlowNodeCatalog
                 if (!ordinarySteps.Contains(s)) errors.Add("小号管理不能放在后台触发器的子链中。");
                 if (HolderSettingsError(s.ManagedHolders) is { } error) errors.Add(error);
             }
-            if (s.Kind == StartupStepKinds.SwitchAssistantRoom)
+            if (StartupStepKinds.IsRoomAction(s.Kind))
             {
-                if (string.IsNullOrWhiteSpace(s.RoomProfileId)) errors.Add("切换助手房间必须选择目标房间档案");
+                if (FlowRoomAction.From(s).Error is { } roomError) errors.Add(roomError);
                 if (!string.IsNullOrEmpty(flow.ExitStepId) || !ordinarySteps.Contains(s))
-                    errors.Add("切换助手房间只支持流程主链和普通条件分支，不支持后台或车道选择步骤");
+                    errors.Add("房间动作只支持流程主链和普通条件分支，不支持后台或车道选择步骤");
             }
             if (IsTrigger(s.Kind))
             {

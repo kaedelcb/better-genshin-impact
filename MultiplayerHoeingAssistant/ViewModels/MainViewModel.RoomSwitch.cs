@@ -283,6 +283,82 @@ public partial class MainViewModel
         if (sourceKey is not null) RevokeRoomOrchestrationOnline("已离开原房间", departed: sourceKey);
     }
 
+    internal async Task<FlowRoomSwitchResult> ExecuteFlowRoomActionAsync(FlowRoomAction action,
+        Func<CancellationToken, Task> verifySource, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!IsExecutorMode || _config is not { StandaloneMode: false })
+            return new(false, false, "请在已加入房间的联机执行端运行房间动作");
+        if (action.Error is { } error) return new(false, false, error);
+        var profileId = action.ProfileId;
+        if (!string.IsNullOrWhiteSpace(action.Name))
+        {
+            var matches = RoomSwitchChoices.Where(p => string.Equals(p.Name, action.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matches.Length != 1 || string.IsNullOrWhiteSpace(matches[0].Id))
+                return new(false, false, $"执行端找不到唯一的房间档案「{action.Name}」");
+            profileId = matches[0].Id;
+        }
+
+        var identity = action.ExpectedIdentity ?? GetAssistantRoomIdentity();
+        if (action.HasTarget)
+        {
+            var switched = await SwitchAssistantRoomCoreAsync(profileId!, verifySource, action.ExpectedIdentity, ct);
+            if (!action.Online || !switched.Success || switched.Unknown) return switched;
+            identity = switched.Identity;
+        }
+        if (identity is null || !IsAssistantRoomIdentityCurrent(identity))
+            return new(false, false, "目标房间未就绪或连接已变化，未提交上线");
+        if (!await _assistantRoomSwitchGate.WaitAsync(0, ct)) return new(false, false, "另一项房间操作正在进行，未提交上线");
+        try
+        {
+            await verifySource(ct);
+            ct.ThrowIfCancellationRequested();
+            if (!IsExecutorMode || _signalRClient is not { SupportsCoordinatedStart: true } client || !IsAssistantRoomIdentityCurrent(identity))
+                return new(false, false, "目标房间已变化或不支持联机锄地，未提交上线");
+            if (AssistantRoomHasBatch()) return new(false, false, "已有联机批次正在执行或清理，未提交上线");
+            if (!TryEnterConfigTransferOperation("online", out var transfer)) return new(false, false, ConfigTransferBlockedMessage);
+            using var configTransfer = transfer;
+            var room = client.CurrentRoomCode;
+            var generation = _intentLifecycle.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
+            if (generation <= 0)
+            {
+                if (_intentLifecycle.ArmedOnlineGeneration is { } armed && _intentLifecycle.IsReportConfirmed(armed))
+                    return new(true, false, $"房间 {room} 已确认上线，无需重复登记", identity);
+                return new(false, true, $"房间 {room} 已有上线请求，登记结果待核对");
+            }
+            try
+            {
+                // 只在原连接上登记。回执丢失由同一入口查询原代次，不重发。
+                if (!await client.ReportRoomChainOnlineAsync(generation, ct))
+                {
+                    _intentLifecycle.RevokeArmedIntent(generation, "房间未受理流程上线");
+                    return new(false, false, $"房间 {room} 未受理上线登记");
+                }
+                await verifySource(ct);
+                ct.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(client, _signalRClient) || !IsAssistantRoomIdentityCurrent(identity)
+                    || !_intentLifecycle.IsCurrentIntent(generation))
+                    throw new InvalidOperationException("原房间或本次上线意图已变化");
+                _intentLifecycle.NoteReportDelivered(generation);
+                ObserveOnlineTask(ReportStatusAsync(), "流程上线状态上报");
+                AddLog($"[流程上线] 房间 {room} 已确认登记（登记号={generation}），开锄结果见联机批次记录");
+                return new(true, false, $"房间 {room} 已确认上线登记", identity);
+            }
+            catch (Exception ex)
+            {
+                if (_intentLifecycle.RevokeArmedIntent(generation, "流程上线发生中断") && IsAssistantRoomIdentityCurrent(identity))
+                {
+                    using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                    try { await client.WithdrawRoomChainOnlineAsync(identity, generation, budget.Token); }
+                    catch (Exception withdraw) { return new(false, true, "原房间上线撤回待核对：" + withdraw.Message); }
+                    return new(false, false, "已撤回本次上线登记：" + ex.Message);
+                }
+                return new(false, true, "上线登记结果待核对：" + ex.Message);
+            }
+        }
+        finally { _assistantRoomSwitchGate.Release(); }
+    }
+
     internal Task<FlowRoomSwitchResult> SwitchAssistantRoomForFlowAsync(string profileId,
         Func<CancellationToken, Task>? verifySource, CancellationToken ct)
         => SwitchAssistantRoomCoreAsync(profileId, verifySource, null, ct);
