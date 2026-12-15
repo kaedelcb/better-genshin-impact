@@ -35,6 +35,22 @@ class StorageTests(unittest.TestCase):
         original.write_bytes(b'changed')
         self.assertEqual(s.size(reversed(paths)),sum(range(1,49))+9)
 
+    def test_size_checks_each_distinct_root_only_once_even_when_nested(self):
+        root=self.root/'out'; nested=root/'nested'; nested.mkdir(parents=True)
+        (nested/'file').write_bytes(b'abc')
+        with patch.object(s,'regular_tree',wraps=s.regular_tree) as check:
+            self.assertEqual(s.size([root,root,nested,nested]),3)
+            self.assertCountEqual([call.args[0] for call in check.call_args_list],[root,nested])
+
+    def test_bulk_size_reads_changes_made_through_an_untracked_alias(self):
+        roots=[self.root/f'run-{i}' for i in range(32)]
+        for root in roots: root.mkdir()
+        outside=self.root/'untracked'; outside.write_bytes(b'a')
+        os.link(outside,roots[0]/'copy')
+        self.assertEqual(s.size(roots),1)
+        outside.write_bytes(b'updated')
+        self.assertEqual(s.size(roots),7)
+
     def test_bulk_size_rejects_link_in_worker(self):
         roots=[self.root/f'run-{i}' for i in range(32)]
         for root in roots: root.mkdir()

@@ -25,10 +25,12 @@ def regular_tree(root):
     """Never traverse a reparse point, including a replaced ancestor."""
     root = Path(root).absolute()
     for p in [root, *root.parents]:
-        if p.exists() or p.is_symlink():
+        try:
             s = p.lstat()
-            require(not stat.S_ISLNK(s.st_mode) and not getattr(s, 'st_file_attributes', 0)&1024,
-                    'storage link/reparse forbidden: '+str(p))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if stat.S_ISLNK(s.st_mode) or getattr(s, 'st_file_attributes', 0)&1024:
+            raise Blocked('storage link/reparse forbidden: '+str(p))
     return root
 
 def files_under(root, *, volatile=False, _paths=True):
@@ -44,8 +46,8 @@ def files_under(root, *, volatile=False, _paths=True):
             # Only live measurement may skip paths that no longer occupy space.
             if volatile: continue
             raise
-        require(not stat.S_ISLNK(s.st_mode) and not getattr(s,'st_file_attributes',0)&1024,
-                'storage link/reparse forbidden: '+str(p))
+        if stat.S_ISLNK(s.st_mode) or getattr(s,'st_file_attributes',0)&1024:
+            raise Blocked('storage link/reparse forbidden: '+str(p))
         if stat.S_ISDIR(s.st_mode):
             try:
                 with os.scandir(p) as entries:
@@ -83,9 +85,16 @@ def _bulk_size(roots):
 
 
 def size(roots, *, volatile=False):
-    # Validate every requested path, including descendants of another root.
-    unique = {regular_tree(root) for root in roots}
-    covering = [root for root in unique if unique.isdisjoint(root.parents)]
+    # files_under validates each walked root immediately before enumeration.
+    # Still check covered paths (including differently cased aliases) explicitly.
+    paths = {str(p): p for p in (Path(root).absolute() for root in roots)}
+    unique = set(paths.values())
+    covering = set()
+    for root in paths.values():
+        if root in covering or not unique.isdisjoint(root.parents):
+            regular_tree(root)
+        else:
+            covering.add(root)
     if os.name == 'nt' and not volatile and len(covering) >= 32:
         return _bulk_size(covering)
     seen = set(); total = 0
