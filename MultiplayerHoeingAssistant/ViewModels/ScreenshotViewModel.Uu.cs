@@ -49,11 +49,11 @@ public sealed partial class ScreenshotViewModel
         if (!UuAvailable) return;
         var member = UuPeers.FirstOrDefault(m => m.PlayerUid == uid);
         if (member is not { Online: true, ClientInstanceId.Length: > 0, MachineId.Length: > 0 }
-            || UuContext is not { } room || !room.Store.AllowsConsoleRequests
+            || UuContext is not { } room
             || _mainVm.SignalR is not { IsControlRoomReady: true } client || client.CurrentRoomCode != room.Room
             || client.DesktopControlUid != room.Owner || !RoomServerAddress.Same(client.CurrentServerUrl, room.Server))
         {
-            UuStatus = "无法切回：请核对本机授权和目标助手是否在当前房间在线。";
+            UuStatus = "无法切回：请核对目标助手是否在当前房间在线。";
             return;
         }
         using var pending = _uuPending = new CancellationTokenSource();

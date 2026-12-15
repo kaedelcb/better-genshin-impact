@@ -266,7 +266,6 @@ public sealed class DodocoViewModel : ViewModelBase, IDisposable
     // ========== Tab 导航 ==========
 
     private int _selectedTabIndex;
-    private Views.UuMonitorPermissionWindow? _permissionWindow;
 
     public bool AllowUuConsoleRequests
     {
@@ -276,33 +275,16 @@ public sealed class DodocoViewModel : ViewModelBase, IDisposable
             if (Monitor.UuContext is not { } room || !room.Store.SetConsoleRequests(value))
                 MessageBox.Show("保存失败，请检查房间和本机存储权限。", "UU 切回主用户", MessageBoxButton.OK, MessageBoxImage.Warning);
             OnPropertyChanged();
-            if (SelectedTabIndex == 4 && !AllowUuConsoleRequests) SelectedTabIndex = 0;
         }
     }
 
-    // 必须先确认本机成员的选择，再改变 Tab、启动截图会话或恢复缓存画面。
+    // 进入桌面监控只要求本机房间信息完整；UU 切回主用户的授权默认开启，可随时自行关闭，不阻止进入监控。
     private bool CanEnterDesktopMonitor()
     {
-        if (_disposed || _permissionWindow != null || _mainVm.CurrentPage != AppPage.Dodoco) return false;
-        if (Monitor.UuContext is not { } room)
-        {
-            MessageBox.Show("请先配置联机房间和本机成员，再进入桌面监控。", "桌面监控", MessageBoxButton.OK, MessageBoxImage.Information);
-            return false;
-        }
-        if (room.Store.AllowsConsoleRequests) return true;
-        var owner = Application.Current.Windows.OfType<Views.MainWindow>().FirstOrDefault(w => w.Dodoco == this && w.IsVisible);
-        if (owner == null) return false;
-        var name = _mainVm.Config?.PlayerName;
-        bool Current() => !_disposed && _mainVm.CurrentPage == AppPage.Dodoco && Monitor.IsCurrent(room);
-        try
-        {
-            _permissionWindow = new Views.UuMonitorPermissionWindow(owner, string.IsNullOrWhiteSpace(name) ? room.Owner : name,
-                room.Room, () => Current() && room.Store.SetConsoleRequests(true));
-            if (_permissionWindow.ShowDialog() != true || !Current() || !room.Store.AllowsConsoleRequests) return false;
-            OnPropertyChanged(nameof(AllowUuConsoleRequests));
-            return true;
-        }
-        finally { _permissionWindow = null; }
+        if (_disposed || _mainVm.CurrentPage != AppPage.Dodoco) return false;
+        if (Monitor.UuContext is not null) return true;
+        MessageBox.Show("请先配置联机房间和本机成员，再进入桌面监控。", "桌面监控", MessageBoxButton.OK, MessageBoxImage.Information);
+        return false;
     }
     /// <summary>当前 Tab：0=实时日志 1=日志浏览 2=异常监控 3=锄地数据 4=桌面监控。</summary>
     public int SelectedTabIndex
@@ -1199,7 +1181,6 @@ public sealed class DodocoViewModel : ViewModelBase, IDisposable
         if (e.PropertyName == nameof(MainViewModel.CurrentPage))
         {
             EvaluateSubscription();
-            if (_mainVm.CurrentPage != AppPage.Dodoco) _permissionWindow?.Close();
             if (SelectedTabIndex == 4)
             {
                 if (_mainVm.CurrentPage != AppPage.Dodoco) Monitor.OnTabDeactivated();
@@ -1224,11 +1205,7 @@ public sealed class DodocoViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void RefreshUuPermission()
-    {
-        OnPropertyChanged(nameof(AllowUuConsoleRequests));
-        if (SelectedTabIndex == 4 && !AllowUuConsoleRequests) SelectedTabIndex = 0;
-    }
+    private void RefreshUuPermission() => OnPropertyChanged(nameof(AllowUuConsoleRequests));
 
     private void OnAssistantRoomChanged()
     {

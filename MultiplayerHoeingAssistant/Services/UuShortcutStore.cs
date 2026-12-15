@@ -28,13 +28,14 @@ internal sealed class UuShortcutStore
     }
 
     // 房间成员自己的选择，和逐个队友代开 UU 的授权分开保存。不随助手配置导出。
+    // 默认允许，只有成员自己关闭（明确写入 deny）后才拒绝。
     internal bool AllowsConsoleRequests
     {
         get
         {
-            try { return File.Exists(_path + ".console") && File.ReadAllText(_path + ".console") == "allow"; }
-            catch (IOException) { return false; }
-            catch (UnauthorizedAccessException) { return false; }
+            try { return !File.Exists(_path + ".console") || File.ReadAllText(_path + ".console") != "deny"; }
+            catch (IOException) { return true; }
+            catch (UnauthorizedAccessException) { return true; }
         }
     }
 

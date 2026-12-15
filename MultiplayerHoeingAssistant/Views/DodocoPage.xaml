@@ -1439,7 +1439,7 @@
                             <CheckBox x:Name="AllowUuConsoleToggle" Content="允许队友请求 UU 切回主用户"
                                       IsChecked="{Binding AllowUuConsoleRequests, Mode=TwoWay}"
                                       Style="{DynamicResource GuildCheckBox}" VerticalAlignment="Center" Margin="12,0,0,0"
-                                      ToolTip="仅对本机当前房间成员生效。关闭后退出桌面监控，下一次进入时重新询问。"/>
+                                      ToolTip="默认开启，仅对本机当前房间成员生效。关闭后队友不能请求切回本机主用户，不影响使用桌面监控。"/>
                             <CheckBox x:Name="AllowDesktopControlToggle" Content="允许控制本机桌面"
                                       IsChecked="{Binding Monitor.AllowDesktopControl, Mode=TwoWay}"
                                       Visibility="{Binding IsExecutorMode, Converter={StaticResource BoolToVis}}"
