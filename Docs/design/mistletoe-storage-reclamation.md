@@ -43,7 +43,9 @@ python -B tools/mistletoe/storage_limits.py --root . --reclaim-pending
 - 普通隔离构建/测试继续使用 `validate_command.py`，默认复用 NuGet 自己的现有依赖缓存，不为每次验证复制整份包库。MSBuild 生成清单明确登记的 obj 中间文件（如 `.g.cs`、`.baml`、`.cache`）也纳入回收；未登记源码、日志、JSON、TRX、User/data 保留。
 - 已登记的 `prepared-local-feed-verification` 独占离线 NuGet 缓存，在结束或下一次 Session 预约前核每个 restore Job 的零进程终态和明确的本地包源。仅当缓存归档与原包源的独立归档字节一致时，逐文件核归档成员内容并回收相同副本；原包源、修改过的文件、元数据及保护路径保留。没有匹配源或终态证据时不删除，不将该规则泛化到其他 `packages` 或共享 NuGet 目录。
 - 回收记录和原失败状态保留，下一次预约前持共享锁处理已批准的回收计划，再按现存文件计量。回收结果在预约失败时也持久化。不以历史预约总量作为占用。
-- `python -B tools/mistletoe/storage_limits.py --root . --status` 只读报告实际终态保留字节、活动/未知预约额度与身份、扣除预约的剩余额度、磁盘余量和短时写者/恢复标记；活跃写者存在时是瞬时读数，不代表可独占容量。`--reclaim-pending` 在无活动预约的共享锁内补做已知终态产物与上述离线缓存的回收并报告净减少量。不得抢现有长锁或回收活动/未知范围。真正的额度异常会报告保留量、活动预约、请求量和上限。
+- `python -B tools/mistletoe/storage_limits.py --root . --status` 查询保留量、预约、可用额度、磁盘余量和锁状态。Windows 本地 NTFS 首次全扫，随后根据只读 USN 日志的文件和父目录编号重扫受影响的登记目录；跨目录硬链接仍按卷和文件身份去重。`measurement` 显示方式、复用和重扫的目录数。仅更新共享控制目录下可重建的 `status-index-v1.z`，不改账本、预约或系统日志。索引损坏、卷日志无权限、断档或变更跨度过大时，受影响范围退回全量扫描。
+- 日常查询是诊断快照，不是配额许可。持续写入可能合并事件；已观察到未关闭的写入会继续复查。需要实时核准时用 `--status --full`，跳过索引且不更新它。预约、扩容和删除检查始终直接核对实际文件，不使用增量结果。
+- `--reclaim-pending` 在无活动预约的共享锁内补做已知终态产物与上述离线缓存的回收并报告净减少量。不得抢现有长锁或回收活动/未知范围。真正的额度异常会报告保留量、活动预约、请求量和上限。
 - 发布源码快照可能包括未提交修改，现有发布脚本只在其输入仍可验证时删除；历史快照不能仅凭已完成或存在 Git 提交就整目录回收。对已登记的 `local-release-package`，要求每个 Job 的零进程终态、明确的构建源码提交及其 Git 文件列表；只回收快照内具体 bin/obj 目录由 MSBuild 清单明确证明的生成文件，并排除原提交及当前索引中的文件、保护路径、未登记文件和收据绑定输出。保留原始源码、日志、最终发布包及其他证据。
 
 2026-11-01 补齐：不再遗漏 MSBuild 生成清单中的资源副本和旧测试配置输出。只读硬链接删除标志参考 [Microsoft 文件处置说明](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex)，本机测试确认保留链接的内容及属性不变。

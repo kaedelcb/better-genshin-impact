@@ -33,7 +33,7 @@ def regular_tree(root):
             raise Blocked('storage link/reparse forbidden: '+str(p))
     return root
 
-def files_under(root, *, volatile=False, _paths=True):
+def files_under(root, *, volatile=False, _paths=True, _directory_ids=None):
     root = regular_tree(root)
     if not root.exists(): return
     # Bulk accounting needs file identities, not a Path object for every entry.
@@ -49,6 +49,8 @@ def files_under(root, *, volatile=False, _paths=True):
         if stat.S_ISLNK(s.st_mode) or getattr(s,'st_file_attributes',0)&1024:
             raise Blocked('storage link/reparse forbidden: '+str(p))
         if stat.S_ISDIR(s.st_mode):
+            if _directory_ids is not None:
+                _directory_ids.append(s.st_ino)
             try:
                 with os.scandir(p) as entries:
                     stack.extend(Path(e.path) if _paths else e.path for e in entries)
@@ -84,7 +86,7 @@ def _bulk_size(roots):
         return sum(pool.map(measure, roots))
 
 
-def size(roots, *, volatile=False):
+def covering_roots(roots):
     # files_under validates each walked root immediately before enumeration.
     # Still check covered paths (including differently cased aliases) explicitly.
     paths = {str(p): p for p in (Path(root).absolute() for root in roots)}
@@ -95,6 +97,11 @@ def size(roots, *, volatile=False):
             regular_tree(root)
         else:
             covering.add(root)
+    return covering
+
+
+def size(roots, *, volatile=False):
+    covering = covering_roots(roots)
     if os.name == 'nt' and not volatile and len(covering) >= 32:
         return _bulk_size(covering)
     seen = set(); total = 0
@@ -712,16 +719,26 @@ if __name__=='__main__':
     commands.add_argument('--reclaim-output', action='append')
     commands.add_argument('--reclaim-pending', action='store_true')
     commands.add_argument('--status', action='store_true')
+    p.add_argument('--full', action='store_true', help='with --status, scan all files without using the status index')
     p.add_argument('--reason', default='')
     a=p.parse_args()
+    if a.full and not a.status:
+        p.error('--full requires --status')
     if a.status:
         guard=Session(a.root,'status')
         ledger_path=guard.control/'ledger.json'
         entries=load(ledger_path)['entries'] if ledger_path.exists() else []
         active=active_entries({'entries':entries})
-        retained=size([p for e in entries if e not in active for p in e['roots']])
+        roots=[p for e in entries if e not in active for p in e['roots']]
+        if a.full or os.name != 'nt' or not roots:
+            retained, measurement = size(roots), {'mode':'full'}
+        else:
+            # Only this diagnostic entry can reuse a prior inventory. Quota checks
+            # and reclamation always call size() against live files.
+            from storage_status import measure
+            retained, measurement = measure(guard, roots, can_publish=not active)
         reserved=sum(e['reserved_bytes'] for e in active)
-        print(json.dumps(dict(policy=guard.policy, retained_bytes=retained,
+        print(json.dumps(dict(policy=guard.policy, retained_bytes=retained, measurement=measurement,
             active_reserved_bytes=reserved,
             active_reservations=[dict(id=e['id'],state=e['state'],owner_pid=e.get('owner_pid'),
                                    reserved_bytes=e['reserved_bytes'],namespace=e.get('namespace')) for e in active],

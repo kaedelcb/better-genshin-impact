@@ -225,6 +225,90 @@ class StorageTests(unittest.TestCase):
             result=subprocess.run(command,capture_output=True,text=True)
             self.assertNotEqual(result.returncode,0); self.assertIn('locked',result.stderr)
 
+class IncrementalStatusTests(unittest.TestCase):
+    set_policy=StorageTests.set_policy
+
+    def setUp(self):
+        StorageTests.setUp(self)
+        import storage_status
+        self.status=storage_status
+        self.guard=s.Session(self.root,'status')
+        self.guard.control.mkdir(parents=True,exist_ok=True)
+        self.a=self.root/'first'; self.b=self.root/'second'
+        self.a.mkdir(); self.b.mkdir()
+        self.roots=[self.a,self.b]
+        self.file=self.a/'file'; self.file.write_bytes(b'abc')
+        (self.b/'stable').write_bytes(b'1234')
+
+    def check(self, hits):
+        total, info=self.status.measure(self.guard,self.roots)
+        self.assertEqual(total,s.size(self.roots))
+        self.assertEqual(info.get('reused_directories',0),hits,info)
+        return info
+
+    def test_new_removed_missing_and_overlapping_roots(self):
+        def journal(drive,old): return [1,1,[]],set() if old else None,set()
+        with patch.object(self.status,'journal_window',journal):
+            self.check(0)
+            with patch.object(self.status.storage,'files_under',side_effect=AssertionError('unneeded scan')):
+                total,info=self.status.measure(self.guard,self.roots)
+            self.assertEqual((total,info['reused_directories']),(7,2))
+            self.roots=[self.a,self.file,self.root/'missing']
+            self.check(1)
+            self.roots.append(self.b)
+            self.check(1)
+            self.file.unlink(); self.a.rmdir()
+            self.check(1)
+
+    def test_index_damage_journal_gap_and_unavailable_fall_back(self):
+        with patch.object(self.status,'journal_window',return_value=([1,1,[]],None,set())):
+            self.check(0)
+            self.file.write_bytes(b'new content')
+            self.check(0)
+        cache=self.guard.control/'status-index-v1.z'
+        cache.write_bytes(b'damaged')
+        with patch.object(self.status,'journal_window',return_value=([1,2,[]],set(),set())):
+            self.check(0)
+        self.file.write_bytes(b'newer')
+        with patch.object(self.status,'journal_window',side_effect=PermissionError):
+            self.assertEqual(self.check(0)['mode'],'full')
+
+    def test_busy_or_unwritable_index_does_not_block_status(self):
+        with patch.object(self.status,'journal_window',return_value=([1,1,[]],None,set())), \
+                patch.object(self.status,'publish',side_effect=PermissionError) as write:
+            total, info=self.status.measure(self.guard,self.roots,can_publish=False)
+            self.assertEqual(total,7)
+            self.assertFalse(info['index_updated'])
+            write.assert_not_called()
+            self.assertFalse(self.check(0)['index_updated'])
+            write.assert_called_once()
+
+    def test_admission_never_trusts_status_index(self):
+        with s.Session(self.root,'seed') as guard: guard.track(self.a)
+        with patch.object(self.status,'journal_window',return_value=([1,1,[]],set(),set())):
+            self.check(0)
+            self.file.write_bytes(b'x'*16384)
+            with self.assertRaisesRegex(Blocked,'retained'):
+                with s.IsolatedSession(self.root,reserve_bytes=1): pass
+
+    @unittest.skipUnless(os.name=='nt','Windows change journal')
+    def test_real_journal_tracks_nested_changes_and_open_hardlinks(self):
+        outside=self.root/'outside'; os.link(self.file,outside)
+        nested=self.b/'nested'; nested.mkdir()
+        if not self.check(0).get('index_updated'):
+            self.skipTest('NTFS journal unavailable')
+        self.check(2)
+        with outside.open('ab') as stream:
+            for _ in range(2):
+                stream.write(b'more'); stream.flush(); os.fsync(stream.fileno())
+                self.check(1)
+        self.check(1); self.check(2)
+        item=nested/'new'; item.write_bytes(b'added'); self.check(1)
+        item.rename(self.a/'moved'); self.check(0)
+        (self.a/'moved').unlink(); self.check(1)
+        os.link(outside,nested/'alias'); self.check(0)
+
+
 class ReservationSizingTests(unittest.TestCase):
     setUp=StorageTests.setUp
     set_policy=StorageTests.set_policy
