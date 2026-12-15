@@ -337,7 +337,7 @@
                                                  IsChecked="{Binding EnablePickupStop, Mode=TwoWay}" />
                                 <ui:TextBlock Margin="12,0,0,0"
                                               Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                              Text="{i18n:T 全员连续2个万叶采集点无新增获得时，提前结束当前世界并继续下一世界。任意成员获得物品（含摩拉）即重新计数。}"
+                                              Text="{i18n:T 可用于至冬罐子线路。若全员在连续两个万叶采集点都没有新收获，则提前结束当前世界，进入下一个世界。任意成员获得物品（含摩拉）即重新计数。}"
                                               TextWrapping="Wrap" />
                             </StackPanel>
                         </ui:CardExpander>
