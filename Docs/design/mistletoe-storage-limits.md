@@ -39,7 +39,7 @@ Serena目前自行复制Roslyn缓存并启动未纳入该Job的后代，因此qu
 
 ## 清理边界
 
-新快照、请求、输入副本、收据引用物、失败证据默认保留，不自动降为临时。工具仅能清理独立scratch命名空间中自己创建、未发布、nonce与路径精确匹配且无链接/外部硬链接的目录，清理与生成共用锁。命令 `python -B tools/mistletoe/storage_limits.py --root <repo> --prune-scratch <entry-id>`；没有确证的候选、活跃/崩溃残锁、已发布材料一律拒绝。旧大目录仍按单独审核清单处理，不能靠本政策整目录删除。
+普通验证默认不生成快照或认证包；自有临时产物按[自动回收说明](mistletoe-storage-reclamation.md)在终态回收。真实数据、原始输入、仍有引用的快照和收据、必要失败证据不自动降为临时。历史材料逐项核准，不整目录删除。`--prune-scratch` 仅清理自建、未发布、身份和路径匹配且无链接或外部硬链接的独立 scratch；不用于其他目录。
 
 所有输入解析入口禁止mistletoe-storage-control命名空间；scratch不能充当合同、recipe、配置或认证输入。其自有预算write仅允许当前nonce目录。预约ID/用途/额度另有逐操作不可覆盖标记，账本漏项、用途漂移或被有效JSON重置也失败关闭；这不是抵抗同时篡改全部文件的安全边界。
 

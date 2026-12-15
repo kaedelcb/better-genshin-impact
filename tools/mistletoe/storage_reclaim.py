@@ -120,10 +120,14 @@ def temporary_intermediate(output, path):
 
 
 def temporary_asset(output, path):
-    # Only copied assets listed by MSBuild, never arbitrary CSV reports or text logs.
-    parts = path.relative_to(output).parts
-    return (len(parts) >= 5 and parts[0].lower() == 'bin'
-            and parts[3].lower() in {'assets', 'dicts'} and path.suffix.lower() in {'.csv', '.txt'})
+    # Only copies listed by MSBuild. Exclude final packages, reports and settings.
+    parts = [part.lower() for part in path.relative_to(output).parts]
+    return (len(parts) >= 3 and parts[0] in {'bin', 'out'} and any(p in {'assets', 'dicts'} for p in parts[1:-1])
+            and path.suffix.lower() in {'.csv', '.txt', '.onnx', '.bin', '.png', '.webp', '.jpg', '.jpeg'})
+
+
+def publish_list(output, path):
+    return path.is_relative_to(output/'obj') and path.match('PublishOutputs.*.txt')
 
 
 def generated_resources(output, files, *, temporary=False):
@@ -156,7 +160,8 @@ def generated_resources(output, files, *, temporary=False):
                             if p.is_relative_to(output) and p.suffix.lower() in RESOURCE_SUFFIXES:
                                 result[os.path.normcase(str(p))] = str(manifest)
             continue
-        if not manifest.name.endswith('.FileListAbsolute.txt'):
+        published = temporary and publish_list(output, manifest)
+        if not published and not manifest.name.endswith('.FileListAbsolute.txt'):
             continue
         try:
             lines = manifest.read_text(encoding='utf-8-sig').splitlines()
@@ -164,10 +169,13 @@ def generated_resources(output, files, *, temporary=False):
             continue
         for line in lines:
             p = Path(line.strip())
-            if (p.is_absolute() and '..' not in p.parts and p.is_relative_to(output)
-                    and any(part.lower() in {'bin', 'obj'} for part in p.parts[:-1])
+            if not p.is_absolute() or '..' in p.parts or not p.is_relative_to(output):
+                continue
+            if temporary and temporary_asset(output, p):
+                result[os.path.normcase(str(p))] = str(manifest)
+                continue
+            if (not published and any(part.lower() in {'bin', 'obj'} for part in p.parts[:-1])
                     and (p.suffix.lower() in RESOURCE_SUFFIXES | BINARY_SUFFIXES or
-                         (temporary and temporary_asset(output, p)) or
                          (generated_suffix(p) and 'obj' in [part.lower() for part in p.parts[:-1]]))):
                 result[os.path.normcase(str(p))] = str(manifest)
     return result
@@ -221,8 +229,9 @@ def prepare(root, control, paths, reason, *, release=None, owner=None):
     indexed = tracked(root)
     records = {}
     output_files = {output: list(storage.files_under(output)) for output in outputs}
-    generation_lists = [(p, st) for files in output_files.values() for p, st in files
-                        if p.name.endswith(('.FileListAbsolute.txt', '.deps.json'))]
+    generation_lists = [(p, st) for output, files in output_files.items() for p, st in files
+                        if p.name.endswith(('.FileListAbsolute.txt', '.deps.json'))
+                        or (temporary and publish_list(output, p))]
     for output in outputs:
         # Refuse a whole output containing an authenticated execution receipt.
         files = output_files[output]

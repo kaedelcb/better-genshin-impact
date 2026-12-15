@@ -341,6 +341,23 @@ class ReclamationTests(unittest.TestCase):
                 entry=load(guard.control/'ledger.json')['entries'][-1]
                 self.assertEqual(entry['actual_retained_bytes'],s.size([out.parent]))
 
+    def test_publish_and_custom_output_reclaim_only_listed_temporary_assets(self):
+        with s.IsolatedSession(self.root) as guard:
+            out=guard.temporary_output()
+            copies=('bin/ReleasePublish/Assets/map.png','bin/App/publish/dicts/items.txt',
+                    'out/Assets/Model/slim.onnx')
+            keep=('bin/ReleasePublish/App.zip','bin/ReleasePublish/User/Assets/mine.png',
+                  'out/Assets/settings.json','out/report.txt','out/Assets/unlisted.png')
+            for name in copies + keep:
+                guard.write(out/name,b'original')
+            guard.write(out/'obj/App/release/PublishOutputs.abc.txt',
+                        '\n'.join(str(out/name) for name in copies[:2]+keep[:-1]).encode())
+            guard.write(out/'obj/App/release/App.csproj.FileListAbsolute.txt',str(out/copies[2]).encode())
+        for name in copies:
+            self.assertFalse((out/name).exists(),name)
+        for name in keep:
+            self.assertEqual((out/name).read_bytes(),b'original',name)
+
     def test_isolated_retry_after_locked_file_rechecks_identity_and_remaining_bytes(self):
         original=Path.unlink
         def locked(path, *args, **kwargs):
@@ -408,6 +425,56 @@ class ReclamationTests(unittest.TestCase):
             self.assertEqual((records.parent/'artifacts/proof.log').read_text(),'proof')
             self.assertEqual(load(records/'result.json')['exit_code'],code)
             self.assertIn('real runner',(records/'validation-stdout.log').read_text())
+
+    def test_wait_only_for_temporary_contention_before_command(self):
+        from contextvars import Context
+        from contextlib import ExitStack
+        import validate_command
+        (self.root/'_workflow/storage-policy.json').write_bytes(encode(
+            dict(operation_bytes=4096,retained_bytes=4096,min_free_bytes=1)))
+        peer=s.IsolatedSession(self.root,reserve_bytes=4096)
+        context=Context()
+        context.run(peer.__enter__)
+        with ExitStack() as stack, self.assertRaises(s.ReservationBusy):
+            validate_command.admit(stack,s.IsolatedSession(self.root),0)
+        def release(_):
+            self.assertFalse((peer.control/'writer.lock').exists())
+            context.run(peer.__exit__,None,None,None)
+        with ExitStack() as stack, patch.object(validate_command, 'time') as clock:
+            clock.monotonic.return_value=0
+            clock.sleep.side_effect=release
+            command=validate_command.admit(stack,s.IsolatedSession(self.root),10)
+            clock.sleep.assert_called_once()
+            self.assertEqual(len(s.active_entries(s.read_ledger(peer.control))),1)
+            command.write(command.temporary_output()/'keep.log',b'proof')
+        with ExitStack() as stack, patch.object(validate_command,'time') as clock:
+            with self.assertRaisesRegex(Blocked,'retained\\+reserved'):
+                validate_command.admit(stack,s.IsolatedSession(self.root,reserve_bytes=4096),10)
+            clock.sleep.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Job Object entry')
+    def test_cli_compacts_only_long_success_stdout(self):
+        import validate_command
+        (self.root/'_workflow/storage-policy.json').write_bytes(encode(
+            dict(operation_bytes=1024*1024,retained_bytes=4*1024*1024,min_free_bytes=1)))
+        text=b'begin\n'+b'line\n'*40000+b'end\n'
+        for code,flags in ((0,[]),(0,['--keep-full-logs']),(7,[])):
+            cmd=[sys.executable,'-B',validate_command.__file__,'--root',str(self.root),*flags,'--',
+                 sys.executable,'-c',"import sys; sys.stdout.buffer.write(b'begin\\n'+b'line\\n'*40000+b'end\\n'); "
+                 "sys.stderr.buffer.write(b'warning'*20000); sys.exit(int(sys.argv[1]))",str(code),'{artifacts}']
+            proc=subprocess.run(cmd,capture_output=True,text=True,timeout=20)
+            self.assertEqual(proc.returncode,code,proc.stderr)
+            records=Path(proc.stdout.strip()); result=load(records/'result.json')
+            data=Path(result['stdout']).read_bytes()
+            self.assertEqual(Path(result['stderr']).read_bytes(),b'warning'*20000)
+            if code or flags:
+                self.assertEqual(data,text)
+                self.assertNotIn('stdout_original_bytes',result)
+            else:
+                self.assertEqual(result['stdout_original_bytes'],len(text))
+                self.assertLess(len(data),66000)
+                self.assertTrue(data.startswith(b'begin\n') and data.endswith(b'end\n'))
+                self.assertIn(b'bytes omitted',data)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows Job Object entry')
     def test_parallel_worktree_validations_hold_independent_quota_and_cleanup(self):

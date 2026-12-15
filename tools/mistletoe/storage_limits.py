@@ -60,11 +60,13 @@ def size(roots, *, volatile=False):
     # Historical sessions frequently register the same output or its children.
     # Validate every requested path, but walk each subtree only once.
     unique = sorted({regular_tree(root) for root in roots}, key=lambda p: len(p.parts))
-    covering = []
+    # Thousands of sibling runs share no parent output. Check only ancestors,
+    # not every pair of historical paths, retaining the same link validation.
+    covering = set()
     for root in unique:
-        if not any(root.is_relative_to(parent) for parent in covering):
-            covering.append(root)
-    for root in covering:
+        if any(parent in covering for parent in root.parents):
+            continue
+        covering.add(root)
         for _, s in files_under(root,volatile=volatile):
             key = (s.st_dev,s.st_ino)
             if key not in seen: total += s.st_size; seen.add(key)
@@ -418,6 +420,13 @@ class Session:
             finally:
                 ACTIVE.reset(self.token); self.lock.__exit__(kind,error,tb)
 
+class ReservationBusy(Blocked):
+    """The request fits without concurrent reservations. Not a command failure."""
+    def __init__(self, message, max_reserved):
+        super().__init__(message)
+        self.max_reserved = max_reserved
+
+
 class IsolatedSession(Session):
     """Concurrent validation: only the fresh nonce directory is writable.
 
@@ -434,11 +443,15 @@ class IsolatedSession(Session):
         others=[e for e in ledger['entries'] if e['id']!=self.id]
         retained=size([p for e in others if e['state'] not in {'reserved','unknown'} for p in e['roots']])
         reserved=sum(e['reserved_bytes'] for e in active_entries({'entries':others}))
-        require(retained+reserved+required<=self.policy['retained_bytes'],
-                'storage retained+reserved budget exceeded: '
-                f'retained={retained} bytes, active_reserved={reserved} bytes, requested={required} bytes, '
-                f'limit={self.policy["retained_bytes"]} bytes')
-        return self.policy['retained_bytes']-retained-reserved
+        available = self.policy['retained_bytes'] - retained
+        if required + reserved > available:
+            message = ('storage retained+reserved budget exceeded: '
+                       f'retained={retained} bytes, active_reserved={reserved} bytes, requested={required} bytes, '
+                       f'limit={self.policy["retained_bytes"]} bytes')
+            if required <= available:
+                raise ReservationBusy(message, available - required)
+            raise Blocked(message)
+        return available - reserved
 
     def _disk(self,ledger,required,measured):
         # Charge other writers' complete reservations conservatively: their
