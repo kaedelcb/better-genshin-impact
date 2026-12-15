@@ -733,12 +733,15 @@ public sealed partial class RoomOperations
                 var uids = new[] { action.MainUid }.Concat(action.HolderUids).ToArray();
                 var names = runtime.CurrentRoundNames = PurchaseRoundNames(group, uids, players);
                 var manual = runtime.State.Snapshot().Mains.Single(m => m.Uid == action.MainUid).Manual;
+                // 开轮时固定主号模式。占位小号始终执行原站位流程。
+                var shortRoutes = _controlRoomAuth.GetPurchaseRoom(group[5..]).Settings?.ShortRouteMode == true;
                 foreach (var member in uids)
                 {
                     if (runtime.Instructions.TryGetValue(member, out var pending))
                         pending.RemoveAll(i => i.Kind == "WaitingTask");
                     AddPurchaseInstruction(runtime, member, "StartRound", action.RoundId,
-                        new(action.RoundId, member, action.MainUid, names), manual: manual && member == action.MainUid);
+                        new(action.RoundId, member, action.MainUid, names, shortRoutes && member == action.MainUid),
+                        manual: manual && member == action.MainUid);
                 }
             }
             else if (action.Kind == ActionKind.RecoverHolder)

@@ -199,6 +199,29 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
     }
 
     [Fact]
+    public async Task SharedShortRoutesRunOneStandaloneCollectionAndAllThreeHandoffs()
+    {
+        var routes = CreateRoutes();
+        var folder = routes.Folder("枫丹高塔", "前执行");
+        File.WriteAllText(Path.Combine(folder, "引导.json"), """{"positions":[{"type":"teleport"}]}""");
+        File.WriteAllText(Path.Combine(folder, "续跑.json"), """{"positions":[{"type":"target"}]}""");
+        Assert.Null(routes.ShortCollectionRoute("枫丹高塔"));
+        File.WriteAllText(Path.Combine(folder, "长线.json"), """{"positions":[{"type":"teleport"},{"type":"path"},{"type":"target"}]}""");
+        File.WriteAllText(Path.Combine(folder, "短线.json"), """{"positions":[{"type":"teleport"},{"type":"target"}]}""");
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned()), timeline);
+        var game = new Game(routes, timeline, observedSeat: 1);
+        var result = await Runner(Context() with { ShortRouteMode = true }, routes, channel, game,
+            new("枫丹高塔", true, true)).RunAsync(CancellationToken.None);
+        Assert.Equal(Phase.Completed, result.Phase);
+        Assert.Equal(new[] { "route:枫丹高塔/前执行/短线.json:True:False", "route:度假村/前执行/9999度假村T人点.json:False:True",
+            "release:x", "route:智障厅/前执行/9999智障厅T人点.json:False:True", "release:y",
+            "route:踏鞴砂/前执行/9999踏鞴砂T人点.json:False:True", "release:z" },
+            timeline.Where(s => s.StartsWith("route:") || s.StartsWith("release:")));
+        Assert.Equal(5, Directory.GetFiles(folder).Length);
+    }
+
+    [Fact]
     public async Task HostReleasesEachRealSeatAfterHandoff_AndRunsPostRoutesWithoutWaitingForOldSlots()
     {
         var routes = CreateRoutes();

@@ -109,6 +109,31 @@ internal sealed class ArtifactsGroupPurchasingRoutes(string assetsDirectory)
             : [];
     }
 
+    // 按 v3 的规则从本轮选定的 1P 线路中选最短独立采集线，不移动或改写订阅包。
+    public string? ShortCollectionRoute(string region)
+    {
+        string? best = null;
+        var shortest = int.MaxValue;
+        foreach (var path in Files(region, "前执行"))
+        {
+            if (IsHandoffRoute(path) || Path.GetFileName(path).Contains("复位程序")) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("positions", out var points)
+                    || points.ValueKind != JsonValueKind.Array || points.GetArrayLength() == 0 || points.GetArrayLength() >= shortest) continue;
+                if (points.EnumerateArray().Any(p => p.ValueKind != JsonValueKind.Object || !p.TryGetProperty("type", out var type)
+                    || type.ValueKind != JsonValueKind.String) || !points[0].GetProperty("type").ValueEquals("teleport")) continue;
+                if (!points.EnumerateArray().Any(p => p.GetProperty("type").ValueEquals("target")
+                    || p.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.String && action.ValueEquals("combat_script"))) continue;
+                best = path;
+                shortest = points.GetArrayLength();
+            }
+            catch (JsonException) { continue; }
+        }
+        return best;
+    }
+
     // 现有包三个区域的前执行末尾各有一条 9999...T人点 单点传送路线。
     // 它不是狗粮数量统计，而是原路线明确提供的交接点；不能在前一条路线结束时提前释放。
     public static bool IsHandoffRoute(string path)

@@ -122,7 +122,7 @@ public sealed class HolderLaunchRoomIntegrationTests
                 Command<ControlRoomManagementResult>(h, editor, "control.roomMemberPurchase", new { roomCode, playerUid, password = pass, settings });
             Task<HolderLaunchRoomReply> Launch(HolderLaunchRoomRequest request, string pass = password) =>
                 Command<HolderLaunchRoomReply>(h, editor, "control.roomMemberHolderLaunch", new { playerUid = uid, password = pass, request });
-            var settings = new PurchaseRoomSettings([.. uids[4..]], 12, 34, 56, 78);
+            var settings = new PurchaseRoomSettings([.. uids[4..]], 12, 34, 56, 78, ShortRouteMode: true);
             Assert.False((await Save(a, settings, uid, password)).Success);
             Assert.False((await Save(b, settings, "99999", password)).Success);
             Assert.False((await Save(b, settings, uid, "wrong")).Success);
@@ -138,6 +138,8 @@ public sealed class HolderLaunchRoomIntegrationTests
             var saved = reply.Payload["room"]!["purchaseSettings"]!.Deserialize<PurchaseRoomSettings>(GatewayJson.Options)!;
             Assert.Equal(settings.HolderUids, saved.HolderUids);
             Assert.Equal(settings, saved with { HolderUids = settings.HolderUids });
+            Assert.True((await Save(b, settings with { ShortRouteMode = null }, uid, password)).Success);
+            Assert.True(auth.GetPurchaseRoom(b).Settings!.ShortRouteMode); // 旧版成员保存等待设置不覆盖开关
             Assert.Empty(h.RoomManager.GetControlRoomPlayers("CTRL_" + b));
             Assert.Null(h.RoomManager.GetRemoteUidByConnectionId("CTRL_" + b, editor.ConnectionId));
             Assert.Null(auth.GetPurchaseRoom(a).Settings);

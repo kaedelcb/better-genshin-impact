@@ -110,7 +110,17 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             rewardsBefore = await game.ReadRewardsAsync(ct);
         }
         await ReportAsync(ArtifactsGroupPurchasingPhase.Collecting, ct);
-        await RunHostFolderAsync(settings.P1EndingRoute, "前执行", null, ct);
+        if (context.ShortRouteMode)
+        {
+            var route = routes.ShortCollectionRoute(settings.P1EndingRoute);
+            if (route == null) Incomplete($"短线调试：{settings.P1EndingRoute} 未找到可独立起跑的采集线");
+            else
+            {
+                logger.LogInformation("[狗粮团购] 全房短线调试：本轮只采集 {Route}，保留三次占位交接，跳过后执行和额外采集", routes.RouteId(route));
+                await RunHostFilesAsync([route], null, ct);
+            }
+        }
+        else await RunHostFolderAsync(settings.P1EndingRoute, "前执行", null, ct);
 
         for (var seat = 2; seat <= 4; seat++)
         {
@@ -147,7 +157,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                     await RequestReleaseAsync(member.Uid, seat, "交接点资源缺失，区域未完成", ct);
                     continue;
                 }
-                var beforeHandoff = await RunHostFilesAsync(preFiles.Where(path => path != handoff), member, ct);
+                var beforeHandoff = context.ShortRouteMode || await RunHostFilesAsync(preFiles.Where(path => path != handoff), member, ct);
                 if (!beforeHandoff)
                 {
                     Incomplete($"{region}：途中必要占位失效，剩余区域跳过");
@@ -169,15 +179,15 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 await ReportAsync(ArtifactsGroupPurchasingPhase.IndependentCleanup, ct);
             if (!member.Released)
                 await WaitForTeamAfterReleaseAsync(maxPlayersAfterRelease, ct);
-            await RunHostFolderAsync(region, "后执行", null, ct);
+            if (!context.ShortRouteMode) await RunHostFolderAsync(region, "后执行", null, ct);
         }
 
         // 客观不能继续的区域也结清其占位资源，不能拖住其他主号。释放命令不是释放事实。
         await ReleaseRemainingAsync("本轮依赖占位的工作已结清", ct);
         await ReportAsync(ArtifactsGroupPurchasingPhase.IndependentCleanup, ct);
         await WaitForSoloAsync(ct);
-        if (settings.RunExtra) await RunHostFolderAsync("额外", "前执行", null, ct);
-        if (settings.RunExtraSnezhnaya) await RunHostFolderAsync("额外", "至冬", null, ct);
+        if (!context.ShortRouteMode && settings.RunExtra) await RunHostFolderAsync("额外", "前执行", null, ct);
+        if (!context.ShortRouteMode && settings.RunExtraSnezhnaya) await RunHostFolderAsync("额外", "至冬", null, ct);
         ct.ThrowIfCancellationRequested();
         var rewardsAfter = await game.ReadRewardsAsync(ct);
         logger.LogInformation("[狗粮团购] 本次执行收益估算：狗粮经验 {Experience}，摩拉 {Mora}",

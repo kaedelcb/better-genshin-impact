@@ -156,6 +156,29 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.False((await Change(ControlRoomType.Hoeing)).Success);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SharedShortRoutesFollowTheRoomAtDispatchAndOnlyChangeHostCollection(bool enabled)
+    {
+        var (h, code, clients) = await Room(roomType: ControlRoomType.Purchase);
+        var monitor = await JoinMonitor(h, code);
+        var holders = Uids.Skip(4).ToList();
+        var settings = new PurchaseRoomSettings(holders, ShortRouteMode: enabled);
+        var saved = await Sync(h, monitor, new(code, false, false, 0, Settings: settings));
+        Assert.Equal(enabled, saved.Settings!.ShortRouteMode);
+        foreach (var uid in holders) await Sync(h, clients[uid], new(code, true, true, 1));
+        var main = await Sync(h, clients[Uids[0]], new(code, true, true, 1, BulkRoute: "A"));
+        var start = Assert.Single(main.Instructions, i => i.Kind == "StartRound");
+        Assert.Equal(enabled, start.Context!.ShortRouteMode);
+        var changed = await Sync(h, clients[Uids[1]], new(code, true, false, 0, Settings: settings with { ShortRouteMode = !enabled }));
+        Assert.Equal(!enabled, changed.Settings!.ShortRouteMode);
+        var repeated = await Sync(h, clients[Uids[0]], new(code, true, true, 1, BulkRoute: "A"));
+        Assert.Equal(enabled, Assert.Single(repeated.Instructions, i => i.Id == start.Id).Context!.ShortRouteMode);
+        var holder = await Sync(h, clients[holders[0]], new(code, true, true, 1));
+        Assert.False(Assert.Single(holder.Instructions, i => i.Kind == "StartRound").Context!.ShortRouteMode);
+    }
+
     [Fact]
     public async Task AuthenticatedMonitorReadsAndSavesSharedPurchaseSettingsWithoutBecomingAnExecutor()
     {

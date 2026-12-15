@@ -58,7 +58,12 @@ public sealed partial class RoomOperations
     {
         var room = _controlRoomAuth.ReadMemberRegistration(code, uid, password);
         if (room is null) return new ControlRoomManagementResult(false, "未确认登记成员身份，请核对房号和入房密码");
-        var view = DescribeRegisteredRooms([room]).Single() with { PurchaseSettings = room.MemberPurchaseSettings };
+        // 显式返回 false，便于助手区分关闭状态和未支持此设置的旧服务器。
+        var settings = room.MemberPurchaseSettings;
+        var view = DescribeRegisteredRooms([room]).Single() with
+        {
+            PurchaseSettings = settings is null ? null : settings with { ShortRouteMode = settings.ShortRouteMode ?? false }
+        };
         return new { success = true, room = view, supportsPurchaseSettings = true };
     }
 

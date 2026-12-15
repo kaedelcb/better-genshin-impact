@@ -103,6 +103,9 @@ public sealed partial class ControlRoomAuth
             var rooms = Load();
             if (!rooms.TryGetValue(code, out var registration) || registration.Deleted) return null;
             if (registration.RoomType == ControlRoomType.Hoeing) return null;
+            // 旧助手没有此字段，编辑等待时间时不应清掉房间已保存的调试模式。
+            if (settings is { ShortRouteMode: null } && registration.PurchaseSettings?.ShortRouteMode is bool mode)
+                settings = settings with { ShortRouteMode = mode };
             if (registration.RoomType == ControlRoomType.Purchase)
             {
                 if (settings != null) SaveRegistration(rooms, code, registration with { PurchaseSettings = settings });

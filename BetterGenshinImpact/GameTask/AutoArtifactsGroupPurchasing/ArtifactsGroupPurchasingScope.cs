@@ -7,7 +7,7 @@ namespace BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
 
 /// <summary>由助手为当前配置组作业分派的轮次身份。昵称用于游戏内组队核对，不是本机角色设置。</summary>
 public sealed record ArtifactsGroupPurchasingContext(string RoundId, string LocalUid, string HostUid,
-    IReadOnlyDictionary<string, string> MemberNames)
+    IReadOnlyDictionary<string, string> MemberNames, bool ShortRouteMode = false)
 {
     public bool IsHost => string.Equals(LocalUid, HostUid, StringComparison.Ordinal);
 }

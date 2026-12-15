@@ -865,17 +865,20 @@
                                                 </UniformGrid>
                                             </StackPanel>
                                         </Border>
-                                        <Border Style="{StaticResource RoomCard}" Margin="0,10,0,0" IsVisibleChanged="LocalShortRoutesVisibleChanged">
+                                        <Border Style="{StaticResource RoomCard}" Margin="0,10,0,0" IsVisibleChanged="ShortRoutesVisibleChanged">
                                             <StackPanel>
                                                 <DockPanel>
-                                                    <Button x:Name="RetryShortRoutes" DockPanel.Dock="Right" Style="{StaticResource RoomAction}"
-                                                            Content="重新读取" Visibility="Collapsed" Click="RetryShortRoutesClick"/>
-                                                    <CheckBox x:Name="LocalShortRoutes" Content="短线调试模式（仅本机）" Style="{StaticResource RoomLaunchCheck}"
+                                                    <TextBlock DockPanel.Dock="Right" Text="随档案保存" Style="{StaticResource RoomHelperText}" VerticalAlignment="Center"/>
+                                                    <CheckBox x:Name="SharedShortRoutes" Content="短线调试模式（全房）" Style="{StaticResource RoomLaunchCheck}"
                                                               FocusVisualStyle="{StaticResource RoomFocusVisual}" Foreground="{StaticResource RoomInk}" MinHeight="30"
-                                                              HorizontalAlignment="Left" IsEnabled="False" Click="LocalShortRoutesClick"/>
+                                                              HorizontalAlignment="Left" IsEnabled="False"/>
                                                 </DockPanel>
-                                                <TextBlock x:Name="ShortRoutesStatus" Style="{StaticResource RoomHelperText}" AutomationProperties.LiveSetting="Polite"/>
-                                                <TextBlock Text="本机所有团购房间立即生效，无需保存档案。更新团购订阅前请先关闭。" Style="{StaticResource RoomHelperText}"/>
+                                                <TextBlock Text="建议 4 人联调时开启。任意一人保存即可，全房主号从各自下一轮起只跑 1 条采集线，保留占位和交接。"
+                                                           Style="{StaticResource RoomHelperText}"/>
+                                                <TextBlock x:Name="ShortRoutesUnsupported" Text="请更新协调服务器后重新读取团购设置。" Visibility="Collapsed"
+                                                           Style="{StaticResource RoomHelperText}" Foreground="{StaticResource RoomWarning}"/>
+                                                <Button x:Name="RestoreLegacyRoutes" Content="恢复本机旧版短线工具暂存的线路" Visibility="Collapsed" Margin="0,6,0,0"
+                                                        HorizontalAlignment="Left" Style="{StaticResource RoomAction}" Click="RestoreLegacyRoutesClick"/>
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>

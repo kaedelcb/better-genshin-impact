@@ -22,7 +22,7 @@ public static class ControlRoomType
 
 public sealed record PurchaseRoomSettings(List<string> HolderUids, int MainOnlineWaitSeconds = 180,
     int FinalOnlineWaitSeconds = 3600, int HolderPreparationWaitSeconds = 3600,
-    int GatheringRecoveryWaitSeconds = 1200);
+    int GatheringRecoveryWaitSeconds = 1200, bool? ShortRouteMode = null);
 
 public sealed record PurchaseMember(string Uid, int Seat, PurchasePhase Phase,
     bool WasPositioned = false, bool RegionInvalid = false, bool ReleaseRequested = false, bool Released = false,
@@ -33,7 +33,7 @@ public sealed record PurchaseSnapshot(bool HostReady, IReadOnlyList<PurchaseMemb
     IReadOnlyList<string>? UnconfirmedRoutes = null);
 
 public sealed record PurchaseContext(string RoundId, string LocalUid, string HostUid,
-    IReadOnlyDictionary<string, string> MemberNames);
+    IReadOnlyDictionary<string, string> MemberNames, bool ShortRouteMode = false);
 
 public sealed record PurchaseReport(PurchasePhase Phase, int Seat = 0, string? MemberUid = null,
     string? Route = null, string? Reason = null);

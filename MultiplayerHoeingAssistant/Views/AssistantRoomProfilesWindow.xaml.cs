@@ -154,59 +154,34 @@ public partial class AssistantRoomProfilesWindow : Window
         Closed += (_, _) => { CancelManagedQuery(); _nicknameQuery?.Cancel(); _nicknameQuery = null; };
     }
 
-    // 本机线路不属于房间草稿。只在用户点击时切换，读取清单、切换页签不会写文件。
-    private bool _readingRoutes, _switchingRoutes;
-    private PurchaseRouteSwitch? _localRoutes;
+    // 旧版曾移动订阅文件；仅给确有暂存的执行端保留恢复入口。全房开关不操作文件。
+    private bool _switchingRoutes;
 
-    private async void LocalShortRoutesVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    private void ShortRoutesVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if (e.NewValue is true) await UpdateLocalRoutesAsync();
+        if (e.NewValue is not true) return;
+        var user = DataContext is ViewModels.MainViewModel { IsExecutorMode: true } vm
+            ? ViewModels.MainViewModel.TryResolveBgiUserConfigRoot(vm.Config?.BgiPath) : null;
+        RestoreLegacyRoutes.Visibility = user != null && System.IO.File.Exists(System.IO.Path.Combine(user, "BGI-PurchaseRouteTest", "original.sha256"))
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async void RetryShortRoutesClick(object sender, RoutedEventArgs e) => await UpdateLocalRoutesAsync();
-
-    private async void LocalShortRoutesClick(object sender, RoutedEventArgs e) =>
-        await UpdateLocalRoutesAsync(LocalShortRoutes.IsChecked == true);
-
-    private async Task UpdateLocalRoutesAsync(bool? enable = null)
+    private async void RestoreLegacyRoutesClick(object sender, RoutedEventArgs e)
     {
-        if (_readingRoutes || _switchingRoutes) return;
-        _switchingRoutes = enable.HasValue;
-        _readingRoutes = !enable.HasValue;
-        LocalShortRoutes.IsEnabled = false;
-        LocalShortRoutes.IsChecked = _localRoutes?.HasBackup;
-        RetryShortRoutes.Visibility = Visibility.Collapsed;
-        ShortRoutesStatus.Text = enable switch { true => "正在暂存线路…", false => "正在恢复原件…", _ => "正在读取本机线路…" };
+        if (_switchingRoutes || DataContext is not ViewModels.MainViewModel { IsExecutorMode: true } vm) return;
+        _switchingRoutes = true;
+        RestoreLegacyRoutes.IsEnabled = false;
         try
         {
-            var vm = DataContext as ViewModels.MainViewModel;
-            var path = vm?.Config?.BgiPath;
-            if (enable.HasValue && vm?.HasActivePurchaseRound == true)
-                throw new InvalidOperationException("本机团购正在进行，请在本轮结束后切换。");
-            var previous = _localRoutes;
-            var current = await Task.Run(() =>
-            {
-                var user = ViewModels.MainViewModel.TryResolveBgiUserConfigRoot(path)
-                    ?? throw new InvalidOperationException("无法确认本机 BGI 数据目录，请检查助手中的 BGI 路径。");
-                return enable.HasValue && previous != null
-                    ? previous.SetEnabled(user, enable.Value) : new PurchaseRouteSwitch(user);
-            });
-            _localRoutes = current;
-            LocalShortRoutes.IsChecked = current.HasBackup;
-            LocalShortRoutes.IsEnabled = true;
-            ShortRoutesStatus.Text = current.Enabled ? "已开启：主号整轮只跑 1 条采集线，保留占位和交接。"
-                : current.Legacy ? "检测到旧版短线，请先取消勾选恢复原件，再重新开启。"
-                : current.HasBackup ? "上次切换未完成，请取消勾选恢复完整线路。"
-                : "当前为完整线路。开启后，主号整轮只跑 1 条采集线。";
+            if (vm.HasActivePurchaseRound) throw new InvalidOperationException("本机团购正在进行，请在本轮结束后恢复。");
+            var user = ViewModels.MainViewModel.TryResolveBgiUserConfigRoot(vm.Config?.BgiPath)
+                ?? throw new InvalidOperationException("无法确认本机 BGI 数据目录，请检查助手中的 BGI 路径。");
+            await Task.Run(() => new PurchaseRouteSwitch(user).SetEnabled(user, false));
+            RestoreLegacyRoutes.Visibility = Visibility.Collapsed;
+            ShowResult("已恢复本机旧版工具暂存的线路。");
         }
-        catch (Exception ex)
-        {
-            _localRoutes = null;
-            LocalShortRoutes.IsChecked = null;
-            ShortRoutesStatus.Text = ex.Message;
-            RetryShortRoutes.Visibility = Visibility.Visible;
-        }
-        finally { _readingRoutes = _switchingRoutes = false; }
+        catch (Exception ex) { ShowResult(ex.Message); }
+        finally { _switchingRoutes = false; RestoreLegacyRoutes.IsEnabled = true; }
     }
 
     // 同一组输入控件换行显示，不重建选择、绑定或草稿。
@@ -433,6 +408,8 @@ public partial class AssistantRoomProfilesWindow : Window
             PurchaseHolderWait.IsReadOnly = PurchaseGatheringWait.IsReadOnly = !_canEditPurchaseSettings;
         SetEditorTabVisibility(HolderLaunchTab, room != null && _createLaunchCard != null ? Visibility.Visible : Visibility.Collapsed);
         var targetCurrent = _savedTarget != null && CurrentNicknameTarget() == _savedTarget;
+        SharedShortRoutes.IsEnabled = _canEditPurchaseSettings && _memberRoom?.PurchaseSettings?.ShortRouteMode != null;
+        ShortRoutesUnsupported.Visibility = _canEditPurchaseSettings && !SharedShortRoutes.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         var typeChanged = _roomTypeTouched && _memberRoom != null && purchase != (legacy || _memberRoom.PurchaseSettings != null);
         var canManage = targetCurrent && _memberRoom != null && !typeChanged && HolderLaunchHost.Content != null;
         HolderLaunchHost.Visibility = canManage ? Visibility.Visible : Visibility.Collapsed;
@@ -463,6 +440,7 @@ public partial class AssistantRoomProfilesWindow : Window
             holders[i].ItemsSource = members;
             holders[i].SelectedItem = settings?.HolderUids.ElementAtOrDefault(i);
         }
+        SharedShortRoutes.IsChecked = settings?.ShortRouteMode == true;
         PurchaseMainWait.Text = settings?.MainOnlineWaitSeconds.ToString() ?? "—";
         PurchaseFinalWait.Text = settings?.FinalOnlineWaitSeconds.ToString() ?? "—";
         PurchaseHolderWait.Text = settings?.HolderPreparationWaitSeconds.ToString() ?? "—";
@@ -510,7 +488,8 @@ public partial class AssistantRoomProfilesWindow : Window
     private string PurchaseEditorValues() => string.Join('|', new[]
     {
         PurchaseHolder1.SelectedItem as string ?? "", PurchaseHolder2.SelectedItem as string ?? "", PurchaseHolder3.SelectedItem as string ?? "",
-        PurchaseMainWait.Text, PurchaseFinalWait.Text, PurchaseHolderWait.Text, PurchaseGatheringWait.Text
+        PurchaseMainWait.Text, PurchaseFinalWait.Text, PurchaseHolderWait.Text, PurchaseGatheringWait.Text,
+        SharedShortRoutes.IsChecked == true ? "short" : "full"
     });
 
     private void UpdateNicknameRows(IReadOnlyList<string> uids)
@@ -1000,7 +979,8 @@ public partial class AssistantRoomProfilesWindow : Window
                 invalid.BringIntoView();
                 return;
             }
-            purchaseSettings = new(holders, mainWait, finalWait, holderWait, gatheringWait);
+            purchaseSettings = new(holders, mainWait, finalWait, holderWait, gatheringWait,
+                SharedShortRoutes.IsEnabled ? SharedShortRoutes.IsChecked == true : null);
         }
         var nicknames = _nicknameRows.Where(row => GameNicknamesPanel.Visibility == Visibility.Visible
                 && (create ? !string.IsNullOrWhiteSpace(row.Nickname) : row.Nickname.Trim() != row.LoadedNickname))
