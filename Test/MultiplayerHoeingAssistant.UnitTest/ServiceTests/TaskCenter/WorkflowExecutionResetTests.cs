@@ -112,6 +112,86 @@ public sealed class WorkflowExecutionResetTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PhysicalReset_PlanResetRetiresAcceptedAndRetryableOperationsOnlyForMatchingRun(bool wrongTarget)
+    {
+        var (id, revision) = Seed();
+        var (otherId, otherRevision) = Seed("另一计划");
+        var boundary = new RecordingBoundary();
+        var host = Host(boundary, admissionWired: true, seams: new() { Epoch = NewLocalEpoch });
+        try
+        {
+            var beforeRestart = new RunStore(Runs);
+            var old = AddRun(beforeRestart, id, revision, WorkflowRunState.Interrupted);
+            var other = AddRun(beforeRestart, otherId, otherRevision, WorkflowRunState.Unknown);
+            beforeRestart.PublishPhysicalResetBarrier(DateTimeOffset.UtcNow);
+            var history = RunBytes(old.RunId);
+            var store = new ArbitrationLeaseStore(Path.Combine(_root, "arbitration"));
+            var owner = store.TryAcquire("before-restart").Lease!;
+            var seeded = store.MutateHandoffLatest(owner.LeaseId, owner.OwnerEpoch, file =>
+            {
+                var handoff = file.Handoff ??= new();
+                foreach (var run in new[] { old, other })
+                {
+                    handoff.Operations.Add(new()
+                    {
+                        RunBinding = run.RunId, RequestIdentity = run.RunId, CandidateId = run.RunId,
+                        Candidate = new() { Scope = OldLocalScope, WorkflowId = run.WorkflowId },
+                        OperationType = OperationType.FlowRegistration, RequestState = OperationRequestState.Accepted,
+                        LastSendSeq = 1, SubmissionIdentity = $"sub:{run.RunId}:1", UpdatedAtUtc = DateTimeOffset.UtcNow,
+                    });
+                }
+                handoff.Operations.Add(new()
+                {
+                    RunBinding = old.RunId, RequestIdentity = "retry", CandidateId = "retry",
+                    Candidate = new() { Scope = OldLocalScope, RunId = old.RunId, WorkflowId = wrongTarget ? otherId : id },
+                    OperationType = OperationType.Recovery, RequestState = OperationRequestState.RetryableRejected,
+                    LastPrecheckResult = new() { Outcome = OperationOutcome.Rejected, Retryable = true,
+                        ReasonCode = "execution_occupied", EvidenceSource = "final_precheck" },
+                    UpdatedAtUtc = DateTimeOffset.UtcNow, RetryWindowDeadlineUtc = DateTimeOffset.UtcNow.AddMinutes(-1),
+                });
+                return null;
+            });
+            Assert.True(seeded.Success, seeded.Reason);
+            Assert.True(store.TryRelease(owner.LeaseId, owner.OwnerEpoch, seeded.File!.Revision).Success);
+
+            var reset = await host.ResetWorkflowExecutionStateAsync(id);
+            var saved = store.Read().File!.Handoff!;
+            Assert.Equal(history, RunBytes(old.RunId));
+            Assert.Empty(boundary.Submissions);
+            Assert.Contains(saved.Operations, op => op.RunBinding == other.RunId);
+            var cleared = host.Runs.ListClearedRunTraceIds([old, other]);
+            Assert.DoesNotContain(other.RunId, cleared);
+            if (wrongTarget)
+            {
+                Assert.False(reset.Ok);
+                Assert.Contains(old.RunId, reset.Message);
+                Assert.Empty(cleared);
+                Assert.Equal(3, saved.Operations.Count);
+                Assert.Empty(saved.RetiredUnknownOperations);
+                return;
+            }
+
+            Assert.True(reset.Ok, reset.Message);
+            Assert.Contains(old.RunId, cleared);
+            var retry = Assert.Single(saved.Operations.Where(op => op.RunBinding == old.RunId));
+            Assert.Equal(OperationRequestState.TerminalRejected, retry.RequestState);
+            Assert.Equal(OperationZone.Tombstone, retry.Zone);
+            Assert.True(retry.LocalCancelRequested);
+            Assert.Equal("execution_occupied", retry.LastPrecheckResult!.ReasonCode);
+            Assert.Equal(OperationRequestState.Accepted, Assert.Single(saved.RetiredUnknownOperations).Operation.RequestState);
+            Assert.True((await host.ResetWorkflowExecutionStateAsync(id)).Ok);
+            Assert.Single(store.Read().File!.Handoff!.RetiredUnknownOperations);
+            Assert.True((await host.StartWorkflowAsync(id)).Ok);
+            await WaitUntilAsync(() => !host.IsDriving(id));
+            Assert.Contains(host.Runs.List(), run => run.WorkflowId == id && run.State == WorkflowRunState.Succeeded);
+            Assert.Equal(history, RunBytes(old.RunId));
+        }
+        finally { await host.ShutdownAsync(); }
+    }
+
     [Fact]
     public async Task Interrupted_ResetPreservesDefinitionAndFailureHistory_AndNewRunStartsAtFirstNode()
     {

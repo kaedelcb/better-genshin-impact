@@ -67,20 +67,24 @@ public sealed partial class TaskCenterHost
             if (_admissionWired)
                 await EnsureControlOwnershipAsync().ConfigureAwait(false);
             var records = ReadResetRecords(workflowId);
+            // 每轮只读一次完整仲裁快照筛选历史记录。具体处置和最终确认均重新读回。
+            var openAdmissions = ReadOpenResetAdmissions();
+            var waiting = LocalWaitQueue.Load().Where(item => item.WorkflowId == workflowId
+                && item.State == LocalWaitItemState.Waiting).Select(item => item.ItemId).ToHashSet(StringComparer.Ordinal);
             var changed = 0;
             foreach (var original in records)
             {
-                if (IsExecutionUnavailable(original)) continue;
-                if (original.ExecutionResetRelease is not null)
+                var unavailable = IsExecutionUnavailable(original);
+                if (!unavailable && original.ExecutionResetRelease is not null)
                     return HostActionResult.Unavailable("已有重置证据与运行事实冲突，原件保留，未宣告重置完成。");
-                // A fully settled historical failure/success is immutable and needs no new audit record.
-                if (original.IsTerminal && !RunStore.HasUnresolvedTerminalResponsibility(original))
+                // 物理复位已撤销旧驱动资格，但等待和仲裁占位可能仍在。只结清原绑定，保留历史原件。
+                if (unavailable || original.IsTerminal && !RunStore.HasUnresolvedTerminalResponsibility(original))
                 {
-                    if (HasUnclosedResetAdmission(original.RunId))
-                    {
-                        var terminalError = RetireResetAdmission(original);
-                        if (terminalError is not null) return HostActionResult.Unavailable("历史运行的受理责任未结清：" + terminalError);
-                    }
+                    if (original.LocalWaitDecision?.Binding is { } oldWait && waiting.Contains(oldWait.ItemId)
+                        && !CancelResetWait(original, workflowId))
+                        return HostActionResult.Unavailable($"历史运行 {original.RunId} 的本地等待身份或载荷冲突，未完成重置。");
+                    if (openAdmissions.Contains(original.RunId) && RetireResetAdmission(original) is { } error)
+                        return HostActionResult.Unavailable($"历史运行 {original.RunId} 的受理责任未结清：{error}");
                     continue;
                 }
 
@@ -139,14 +143,8 @@ public sealed partial class TaskCenterHost
                     }
                 }
 
-                // Only exact immutable wait bindings may be cancelled; unrelated items are never touched.
-                if (run.LocalWaitDecision?.Binding is { } binding)
-                {
-                    if (binding.RunId != run.RunId || binding.WorkflowId != workflowId
-                        || LocalWaitQueue.Cancel(binding, "用户重置此计划执行状态，保留原运行历史", DateTimeOffset.UtcNow)
-                            == LocalWaitBindingCancelResult.PayloadMismatch)
-                        return HostActionResult.Unavailable("本地等待身份或载荷冲突，未完成重置。");
-                }
+                if (!CancelResetWait(run, workflowId))
+                    return HostActionResult.Unavailable("本地等待身份或载荷冲突，未完成重置。");
                 var beforeHash = ExecutionResetEvidence.FactsHash(run);
                 if (_admissionWired)
                 {
@@ -171,11 +169,14 @@ public sealed partial class TaskCenterHost
             }
 
             var finalRecords = ReadResetRecords(workflowId);
-            if (finalRecords.Any(run => !IsExecutionUnavailable(run)
-                    && (!run.IsTerminal || RunStore.HasUnresolvedTerminalResponsibility(run)))
-                || finalRecords.Any(run => HasUnclosedResetAdmission(run.RunId))
-                || LocalWaitQueue.Load().Any(item => item.WorkflowId == workflowId && item.State == LocalWaitItemState.Waiting))
-                return HostActionResult.Unavailable("仍有未结执行、等待或仲裁责任，已保留处置结果；未宣告重置完成。");
+            if (finalRecords.FirstOrDefault(run => !IsExecutionUnavailable(run)
+                    && (!run.IsTerminal || RunStore.HasUnresolvedTerminalResponsibility(run))) is { } active)
+                return HostActionResult.Unavailable($"运行 {active.RunId} 仍有未确认的执行，未完成重置。");
+            var remaining = ReadOpenResetAdmissions();
+            if (finalRecords.FirstOrDefault(run => remaining.Contains(run.RunId)) is { } pending)
+                return HostActionResult.Unavailable($"运行 {pending.RunId} 的仲裁占用尚未解除，未完成重置。");
+            if (LocalWaitQueue.Load().Any(item => item.WorkflowId == workflowId && item.State == LocalWaitItemState.Waiting))
+                return HostActionResult.Unavailable("当前计划仍有未结的本地等待，已保留等待记录，未完成重置。");
             // 仅在整个重置确认成功后清除当前展示；原运行文件与失败历史保持不变。
             _runs.ClearRunTrace(workflowId, finalRecords);
             NotifyStateChanged();
@@ -226,18 +227,35 @@ public sealed partial class TaskCenterHost
     private static IEnumerable<OperationRecord> ResetAdmissionOperations(LeaseHandoffSegment? handoff)
         => AllAdmissionOperations(handoff).Concat(handoff?.RetiredUnknownOperations.Select(r => r.Operation) ?? []);
 
-    private bool HasUnclosedResetAdmission(string runId)
+    private bool CancelResetWait(WorkflowRunRecord run, string workflowId)
+        => run.LocalWaitDecision?.Binding is not { } binding
+            || binding.RunId == run.RunId && binding.WorkflowId == workflowId
+                && LocalWaitQueue.Cancel(binding, "用户重置此计划执行状态，保留原运行历史", DateTimeOffset.UtcNow)
+                    != LocalWaitBindingCancelResult.PayloadMismatch;
+
+    private HashSet<string> ReadOpenResetAdmissions()
     {
-        if (!_admissionWired) return false;
+        if (!_admissionWired) return [];
         var read = _admissionStore?.Read();
-        if (read is null || !IsCompleteAdmissionRead(read)) return true;
-        var handoff = read.File?.Handoff;
-        var operations = AllAdmissionOperations(handoff).Where(op => op.RunBinding == runId).ToList();
-        return operations.Any(op => !IsAdmissionTerminalOrClosed(op) || op.ConflictPending || op.PreemptConfirmPending
-                || op.Zone == OperationZone.Active && op.RequestState == OperationRequestState.RetryableRejected)
-            || handoff?.Pending is { } pending && pending.SuspendedRunIdentity == runId
-            || handoff?.Submission is { } submission && operations.Any(op => op.SubmissionIdentity == submission.SubmissionIdentity
-                && op.LastSendSeq == submission.SendSeq);
+        if (read is null || !IsCompleteAdmissionRead(read))
+            throw new RunRecordConflictException("无法确认仲裁存储中的占用记录。");
+        return OpenResetAdmissions(read.File?.Handoff);
+    }
+
+    private static HashSet<string> OpenResetAdmissions(LeaseHandoffSegment? handoff)
+    {
+        var open = new HashSet<string>(StringComparer.Ordinal);
+        if (handoff?.Pending is { } pending) open.Add(pending.SuspendedRunIdentity);
+        foreach (var op in AllAdmissionOperations(handoff))
+        {
+            if (op.RunBinding is not { } runId) continue;
+            if (!IsAdmissionTerminalOrClosed(op) || op.ConflictPending || op.PreemptConfirmPending
+                || op.Zone == OperationZone.Active && op.RequestState == OperationRequestState.RetryableRejected
+                || handoff?.Submission is { } submission && op.SubmissionIdentity == submission.SubmissionIdentity
+                    && op.LastSendSeq == submission.SendSeq)
+                open.Add(runId);
+        }
+        return open;
     }
 
     private string? ResolveResetSourceScope(WorkflowRunRecord run)
@@ -262,6 +280,16 @@ public sealed partial class TaskCenterHost
         if (!OriginalAdmissionMappingsPresent(run, mappings)) return "原受理映射缺失，不能安全解除执行责任。";
         if (handoff?.Pending is { } pending && pending.SuspendedRunIdentity == run.RunId)
             return "原执行仍有未结交接票据，未解除执行责任。";
+        // 未获受理的恢复请求可能没有写入运行映射，仍须核对它的目标再隔离。
+        foreach (var op in handoff?.Operations ?? [])
+        {
+            if (op.RunBinding != run.RunId || op.Zone != OperationZone.Active) continue;
+            if (op.Candidate?.WorkflowId != run.WorkflowId
+                || op.Candidate.RunId is { Length: > 0 } id && id != run.RunId)
+                return "仲裁操作与原计划或运行身份不一致，已保留原记录。";
+            if (op.ConflictPending || op.PreemptConfirmPending)
+                return "仲裁操作仍有冲突或抢占待确认，已保留原记录。";
+        }
         var retired = _admission!.RetireUnknownSubmission(run.RunId, "用户重置执行状态：原运行历史保留，已确认零外部责任或原BGI进程退出，不重发");
         if (retired.Kind != AdmissionResultKind.Accepted
             && retired.ReasonCode is not ("no_submission" or "submission_owner_mismatch"))
@@ -269,7 +297,7 @@ public sealed partial class TaskCenterHost
         _admission.RetireUnknownOperations(run.RunId,
             "用户重置执行状态：原操作快照保留，已确认零外部责任或原BGI进程退出，不重发", includeRetryableRejected: true);
         var final = _admissionStore!.Read();
-        if (!IsCompleteAdmissionRead(final) || HasUnclosedResetAdmission(run.RunId))
+        if (!IsCompleteAdmissionRead(final) || OpenResetAdmissions(final.File?.Handoff).Contains(run.RunId))
             return "仲裁责任未能全部结清或隔离，未完成重置。";
         var preserved = ResetAdmissionOperations(final.File?.Handoff).Where(op => op.RunBinding == run.RunId).ToList();
         if (!OriginalAdmissionMappingsPresent(run, preserved)

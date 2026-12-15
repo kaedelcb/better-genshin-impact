@@ -109,6 +109,29 @@ public sealed class LocalWaitAutomaticContinuationTests
     }
 
     [Fact]
+    public async Task PhysicalReset_PlanResetCancelsOnlyItsOriginalWaitWithoutSending()
+    {
+        var fixture = new Fixture();
+        try
+        {
+            var parked = await fixture.ParkFlowAsync("待重置");
+            var other = await fixture.ParkFlowAsync("保留等待");
+            var host = fixture.Host;
+            host.Runs.PublishPhysicalResetBarrier(DateTimeOffset.UtcNow);
+
+            var result = await host.ResetWorkflowExecutionStateAsync(parked.WorkflowId);
+
+            Assert.True(result.Ok, result.Message);
+            var queue = host.LocalWaitQueue.Load();
+            Assert.Contains(queue, i => i.ItemId == parked.LocalWaitDecision!.Binding!.ItemId && i.State == LocalWaitItemState.Cancelled);
+            Assert.Contains(queue, i => i.ItemId == other.LocalWaitDecision!.Binding!.ItemId && i.State == LocalWaitItemState.Waiting);
+            Assert.Equal(WorkflowRunState.LocalWaitParking, host.Runs.Load(parked.RunId)!.State);
+            Assert.Empty(fixture.Sends);
+        }
+        finally { await fixture.Host.ShutdownAsync(); }
+    }
+
+    [Fact]
     public async Task OccupancyEnd_SelectsHighestPriority_AndCompletesOriginalRunsOnce()
     {
         var fixture = new Fixture();

@@ -683,8 +683,23 @@ public sealed class ArbitrationAdmissionService
                     && !operation.ConflictPending)
                 .ToList();
             if (candidates.Count == 0) return "no_candidates"; // 不发布只读到的旧租约，也不空耗一次完整文件重写。
+            var closedRetry = false;
             foreach (var operation in candidates)
             {
+                // 人工重置撤销后续重试。已拒绝的操作保留原拒绝依据，按终局迁移，不能写入 Unknown 隔离区。
+                if (operation.RequestState == OperationRequestState.RetryableRejected)
+                {
+                    if (operation.PreemptConfirmPending || handoff.Submission is { } current
+                        && current.SubmissionIdentity == operation.SubmissionIdentity) return "retry_still_pending";
+                    operation.LocalCancelRequested = true;
+                    operation.RequestState = OperationRequestState.TerminalRejected;
+                    operation.Zone = OperationZone.TerminalPendingTransfer;
+                    operation.UpdatedRevision = file.Revision + 1;
+                    operation.UpdatedAtUtc = _utcNow();
+                    closedRetry = true;
+                    retiredCount++;
+                    continue;
+                }
                 if (handoff.Submission is { } submission
                     && string.Equals(submission.SubmissionIdentity, operation.SubmissionIdentity, StringComparison.Ordinal)
                     && submission.SendSeq == operation.LastSendSeq)
@@ -721,6 +736,7 @@ public sealed class ArbitrationAdmissionService
                 handoff.Operations.Remove(operation);
                 retiredCount++;
             }
+            if (closedRetry) MigrateAndClean(file, _utcNow());
             return null;
         });
         return retired.Success ? retiredCount : 0;
