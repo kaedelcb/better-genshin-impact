@@ -313,7 +313,7 @@ public static class BgiRemoteUpdateService
 
     private static string ReceiptPath(string package) => package + ".download-info";
 
-    private static string DownloadIdentity(BgiRemoteUpdateInfo info)
+    internal static string DownloadIdentity(BgiRemoteUpdateInfo info)
     {
         var identity = JsonSerializer.Serialize(new
         {

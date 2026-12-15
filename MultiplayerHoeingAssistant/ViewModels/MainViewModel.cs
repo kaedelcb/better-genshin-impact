@@ -235,7 +235,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     public RelayCommand BindHoeingGroupCommand => new(OnBindHoeingGroup);
     /// <summary>远程编辑成员配置组（成员卡片昵称右侧 ⚙ 按钮）。</summary>
     public RelayCommand RemoteConfigEditCommand => new(OnRemoteConfigEdit);
-    /// <summary>打开"更新BGI"弹窗（成员卡 UID 右侧版本徽章，仅自机可点）。</summary>
+    /// <summary>打开当前登录房间的 BGI 更新窗口。</summary>
     public RelayCommand OpenUpdateBgiCommand => new(OnOpenUpdateBgi);
     public RelayCommand ClearLogCommand => new(_ => ClearLog());
 
@@ -1824,13 +1824,14 @@ public partial class MainViewModel : INotifyPropertyChanged
 
     /// <summary>
     /// 打开"更新BGI"弹窗（成员卡 UID 右侧版本徽章点击）。
-    /// 更新是纯本机操作（本机 BGI 目录 + 本机安装包），他人卡片没有语义，UI 上也只给自机做了可点按钮，这里再拦一道。
+    /// 监控端上的同 UID 卡片指向执行端，不能把它当成本机安装。
     /// </summary>
     private void OnOpenUpdateBgi(object? parameter)
     {
         if (!CanEditConfiguration) { AddLog(ConfigTransferBlockedMessage); return; }
-        if (parameter is MemberViewModel m && (!m.IsSelf || !m.IsActiveRoomMember)) return;
-        var window = new UpdateBgiWindow(this) { Owner = Application.Current.MainWindow };
+        var member = parameter as MemberViewModel;
+        if (member is { IsActiveRoomMember: false } or { IsReadOnlyView: true }) return;
+        var window = new UpdateBgiWindow(this, member) { Owner = Application.Current.MainWindow };
         window.ShowDialog();
     }
 

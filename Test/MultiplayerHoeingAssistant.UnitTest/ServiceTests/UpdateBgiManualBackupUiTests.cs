@@ -132,6 +132,51 @@ public sealed class UpdateBgiManualBackupUiTests
         }
     });
 
+    [Fact]
+    public async Task RoomUpdate_ObserverSelectsExecutorAndCanSwitchBetweenAllAndLocal() => await OnSta(async () =>
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var vm = new MainViewModel();
+        var config = new AssistConfig { ObserverMode = true, ServerUrl = "http://127.0.0.1:1", PlayerUid = "10001",
+            ClientInstanceId = "monitor", BgiUpdateSourceId = BgiUpdateSources.CoordinatorId };
+        typeof(MainViewModel).GetField("_config", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, config);
+        var clicked = new MemberViewModel { IsSelf = true, PlayerName = "执行端 A", PlayerUid = "10001", Online = true,
+            ClientInstanceId = "executor", MachineId = "a", BgiVersion = "0.68.0" };
+        vm.Members.Add(clicked);
+        vm.Members.Add(new MemberViewModel { PlayerName = "执行端 B", PlayerUid = "10002" });
+        // 旁观卡只存在于汇总视图。放入 Members 会被登录房间的集合变更处理标记为本房成员。
+        vm.DisplayedMembers.Add(new MemberViewModel { PlayerName = "其他房间", PlayerUid = "10003", IsActiveRoomMember = false, IsReadOnlyView = true });
+        var window = new UpdateBgiWindow(vm, clicked) { ShowActivated = false, ShowInTaskbar = false };
+        try
+        {
+            window.Show();
+            var targets = (ComboBox)window.FindName("TargetBox");
+            var results = (ItemsControl)window.FindName("RoomResults");
+            var source = (ComboBox)window.FindName("SourceBox");
+            var local = (Border)window.FindName("LocationCard");
+            Assert.Equal(4, targets.Items.Count);
+            Assert.Equal(1, targets.SelectedIndex);
+            Assert.Single(results.Items.Cast<object>());
+            Assert.DoesNotContain(source.Items.Cast<BgiUpdateSource>(), s => s.Kind == BgiUpdateSourceKind.Local);
+            targets.SelectedIndex = 3;
+            Assert.Equal(2, results.Items.Count);
+            Assert.Equal("更新全员", ((Button)window.FindName("UpdateButton")).Content);
+            foreach (var width in new[] { 950d, 520d })
+            {
+                window.Width = width;
+                await Layout(window);
+                Assert.True(results.IsVisible && results.ActualWidth > 0 && !local.IsVisible);
+                Assert.True(targets.ActualWidth > 200);
+            }
+            targets.SelectedIndex = 0;
+            await Layout(window);
+            Assert.True(local.IsVisible && !results.IsVisible);
+            Assert.Contains(source.Items.Cast<BgiUpdateSource>(), s => s.Kind == BgiUpdateSourceKind.Local);
+            Assert.Equal("更新", ((Button)window.FindName("UpdateButton")).Content);
+        }
+        finally { window.Close(); }
+    });
+
     private static async Task Layout(Window window)
     {
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);

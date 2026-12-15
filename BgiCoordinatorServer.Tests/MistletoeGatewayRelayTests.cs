@@ -133,6 +133,56 @@ public class MistletoeGatewayRelayTests
             It.Is<object?[]>(args => args.Length == 1 && IsResult(args[0], "via-dispatch", "dispatched")), It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PcUpdate_UsesRegisteredConnectionAndExactTarget_NotWebFields(bool monitor)
+    {
+        var h = new GatewayTestHarness();
+        var code = h.Ops.CreateControlRoom(Ctx("pc"), "pw", "10001", ["10001", "10002"]).RoomCode;
+        Assert.True((await h.Ops.JoinControlRoomAsync(Ctx("pc"), code, "pw", "10001", "A", isRemote: monitor,
+            clientInstanceId: "caller", machineId: "machine-a")).Success);
+        Assert.True((await h.Ops.JoinControlRoomAsync(Ctx("target"), code, "pw", "10002", "B",
+            clientInstanceId: "inst-b", machineId: "machine-b")).Success);
+        Assert.True((await h.Ops.JoinControlRoomAsync(Ctx("web"), code, "pw", "web_browser", "B",
+            clientInstanceId: "caller", machineId: "machine-a")).Success);
+        foreach (var id in new[] { "pc", "web" })
+            Assert.Null(GatewayTestHarness.ErrorCode(await h.Dispatcher.DispatchAsync(Ctx(id), GatewayTestHarness.HelloEnvelope())));
+        Task<GatewayEnvelope> Send(string caller, string operation, string machine = "machine-b", string route = "bgi.update.request") =>
+            h.Dispatcher.DispatchAsync(Ctx(caller), Command(route, new JsonObject
+            {
+                ["roomCode"] = code, ["targetUid"] = "10002", ["targetInstanceId"] = "inst-b",
+                ["requestId"] = Guid.NewGuid().ToString("N"), ["pcOwner"] = "forged",
+                ["request"] = new JsonObject { ["operation"] = operation, ["machineId"] = machine,
+                    ["targetUid"] = "forged", ["pcOwner"] = "forged" }
+            }));
+        h.GatewayClientProxy.Invocations.Clear();
+        Assert.Equal("denied", GatewayTestHarness.ErrorCode(await Send("web", "bgi.update.start")));
+        Assert.Equal("invalid_args", GatewayTestHarness.ErrorCode(await Send("pc", "task.run.start")));
+        Assert.Equal("target_changed", GatewayTestHarness.ErrorCode(await Send("pc", "bgi.update.start", "old-machine")));
+        Assert.Null(GatewayTestHarness.ErrorCode(await Send("web", "bgi.update.start", route: "mistletoe.request")));
+        Assert.Null(GatewayTestHarness.ErrorCode(await Send("pc", "bgi.update.catalog")));
+        var deliveries = h.GatewayClientProxy.Invocations.Where(i => i.Method.Name == "SendCoreAsync")
+            .Select(i => (GatewayEnvelope)((object[])i.Arguments[1])[0]).ToArray();
+        Assert.Single(deliveries, e => e.Name == "mistletoe.requested" && e.Payload?["pcOwner"] == null);
+        var pc = Assert.Single(deliveries, e => e.Name == "bgi.update.requested");
+        Assert.Contains("10001", pc.Payload!["pcOwner"]!.GetValue<string>());
+        Assert.Equal("10002", pc.Payload["request"]!["targetUid"]!.GetValue<string>());
+        var key = pc.Payload["requestId"]!.GetValue<string>();
+        Assert.Equal("invalid_request", Error(await h.Ops.RespondMistletoeAsync(Ctx("web"), code, key, Reply("fake"))));
+        Assert.True(Accepted(await h.Ops.RespondMistletoeAsync(Ctx("target"), code, key, Reply("ok"))));
+    }
+
+    [Fact]
+    public async Task PcUpdate_RoomPasswordWithoutRegistrationCannotInstall()
+    {
+        var (h, room) = await RoomWithTwoInstancesAsync();
+        var request = Request("bgi.update.start");
+        request["machineId"] = "m1";
+        Assert.Equal("denied", Error(await h.Ops.RequestMistletoeAsync(Ctx("other"), room, "owner", "inst-a",
+            Guid.NewGuid().ToString("N"), request, pcUpdate: true)));
+    }
+
     private static GatewayEnvelope Command(string name, JsonObject payload) => new()
     {
         Type = GatewayProtocol.MessageTypes.Command, Name = name, RequestId = Guid.NewGuid().ToString("N"), Payload = payload

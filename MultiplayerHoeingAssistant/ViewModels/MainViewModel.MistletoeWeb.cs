@@ -29,12 +29,20 @@ public partial class MainViewModel
     private void WireMistletoeWeb(SignalRClient client)
     {
         client.OnConnectionStateChanged += connected => { if (!connected) Interlocked.Increment(ref _mistletoeWebEpoch); };
+        // 只有网关单独投递的 PC 事件可以带房间身份，网页请求体中的同名字段无效。
+        client.OnRoomBgiUpdateRequested += env =>
+        {
+            if (DateTimeOffset.TryParse(env.GetString("expiresAtUtc"), out var deadline)
+                && env.Get<JsonObject>("request") is { } request && env.GetString("pcOwner") is { Length: > 0 } owner)
+                OnMistletoeWebRequested(client, env.GetString("requestId"), request, deadline,
+                    env.GetString("requesterConnectionId"), env.RoomCode ?? "", owner);
+        };
         client.OnMistletoeRequested += (requestId, request, deadline, requester, roomCode)
             => OnMistletoeWebRequested(client, requestId, request, deadline, requester, roomCode);
     }
 
     private void OnMistletoeWebRequested(SignalRClient client, string requestId, JsonObject request, DateTimeOffset deadline,
-        string requesterConnectionId, string roomCode)
+        string requesterConnectionId, string roomCode, string? pcOwner = null)
     {
         var epoch = Interlocked.Read(ref _mistletoeWebEpoch);
         bool CurrentRequest() => DateTimeOffset.UtcNow < deadline && client.IsControlRoomReady
@@ -43,7 +51,7 @@ public partial class MainViewModel
         _ = Task.Run(async () =>
         {
             object reply;
-            var readback = WebRoomRequestCanReadOrRecoverDuringSwitch(request);
+            var readback = pcOwner == null && WebRoomRequestCanReadOrRecoverDuringSwitch(request);
             using var roomEffect = readback ? null : TryEnterAssistantRoomEffect();
             try
             {
@@ -51,8 +59,9 @@ public partial class MainViewModel
                     reply = WebReply("rejected", "请求已过期或连接已变化，未执行");
                 else
                     reply = await Application.Current.Dispatcher.InvokeAsync(
-                        () => CurrentRequest() ? ExecuteMistletoeWebAsync(request, requestId, local: false)
-                            : Task.FromResult(WebReply("rejected", "请求已过期或连接已变化，未执行"))).Task.Unwrap();
+                        () => !CurrentRequest() ? Task.FromResult(WebReply("rejected", "请求已过期或连接已变化，未执行"))
+                            : pcOwner != null ? ExecuteRoomBgiUpdateAsync(request, pcOwner, client)
+                            : ExecuteMistletoeWebAsync(request, requestId, local: false)).Task.Unwrap();
             }
             catch (Exception ex) { reply = WebReply("unknown", "执行端处理异常，结果未确认：" + ex.Message); }
             try { await client.ReportMistletoeAsync(requestId, reply); }

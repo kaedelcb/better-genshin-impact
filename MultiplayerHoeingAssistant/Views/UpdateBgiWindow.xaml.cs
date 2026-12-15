@@ -12,7 +12,7 @@ using MultiplayerHoeingAssistant.ViewModels;
 namespace MultiplayerHoeingAssistant.Views;
 
 /// <summary>
-/// "更新BGI"弹窗（成员卡 UID 右侧版本徽章点击，仅自机）。
+/// "更新BGI"弹窗（成员卡 UID 右侧版本徽章点击，默认选中对应执行端）。
 /// 选择下载来源后，仅列出该来源的安装包；本地目录和手动指定包共用一个来源。
 /// 更新 = 把选中的茶包版 .7z 解压覆盖到 BGI 目录：
 ///   弹窗前置检查（BetterGI.exe 存在、BGI 运行中则经确认后关闭）→ 风险确认弹窗（需求硬约束）→
@@ -34,7 +34,7 @@ public partial class UpdateBgiWindow : Window
     private bool _busy;
     private bool _closeAfterDownload;
 
-    public UpdateBgiWindow(MainViewModel vm)
+    public UpdateBgiWindow(MainViewModel vm, MemberViewModel? member = null)
     {
         InitializeComponent();
         MultiplayerHoeingAssistant.Helpers.DpiAwarenessController.EnsureDpiAware();
@@ -51,12 +51,13 @@ public partial class UpdateBgiWindow : Window
         BackupCheckBox.IsChecked = vm.Config?.BgiUpdateBackupBeforeUpdate ?? true;
         RefreshCurrentVersion();
         BgiDirBox.TextChanged += (_, _) => RefreshCurrentVersion();
-        RebuildSourceChoices(vm.AvailableBgiUpdateSourceId ?? vm.Config?.BgiUpdateSourceId ?? BgiUpdateSources.LocalId);
+        InitializeTargets(member);
         Closed += (_, _) =>
         {
             _sourceCheck?.Cancel();
             _sourceCheck = null;
-            PersistConfig();
+            _roomLifetime.Cancel();
+            if (!IsRoomUpdate) PersistConfig();
         };
         Closing += (_, e) =>
         {
@@ -91,6 +92,7 @@ public partial class UpdateBgiWindow : Window
     {
         _sourcesReady = false;
         var sources = BgiUpdateSources.List(_vm.Config, _customSources);
+        if (IsRoomUpdate) sources.RemoveAll(s => s.Kind == BgiUpdateSourceKind.Local);
         SourceBox.ItemsSource = sources;
         SourceBox.SelectedItem = sources.Find(s => s.Id == selectedId) ?? sources[0];
         _sourcesReady = true;
@@ -363,6 +365,17 @@ public partial class UpdateBgiWindow : Window
 
     private async void DownloadButton_Click(object sender, RoutedEventArgs e)
     {
+        if (IsRoomUpdate)
+        {
+            if (_roomWorking)
+            {
+                _roomUpdate.CancelDownloads();
+                DownloadButton.IsEnabled = false;
+                StatusText.Text = "正在请求取消下载，已开始安装的成员将继续。";
+            }
+            else await RunRoomActionAsync(install: false);
+            return;
+        }
         if (_downloadCancellation != null)
         {
             CancelDownload();
@@ -439,6 +452,7 @@ public partial class UpdateBgiWindow : Window
     private async void UpdateButton_Click(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
+        if (IsRoomUpdate) { await RunRoomActionAsync(install: true); return; }
         if (PackageList.SelectedItem is not BgiUpdatePackage package)
         {
             MessageBox.Show(this, "请先在列表中选择一个安装包。", "更新BGI", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -582,6 +596,7 @@ public partial class UpdateBgiWindow : Window
     private void SetBusy(bool busy, bool installing = false)
     {
         _busy = busy;
+        TargetBox.IsEnabled = !busy;
         UpdateButton.IsEnabled = !busy;
         RefreshPackagesButton.IsEnabled = !busy;
         SourceBox.IsEnabled = !busy;
@@ -604,6 +619,7 @@ public partial class UpdateBgiWindow : Window
 
     private void RefreshDownloadAction()
     {
+        if (IsRoomUpdate) { RefreshRoomActions(); return; }
         DownloadButton.Content = _downloadCancellation != null ? "取消下载" : "仅下载";
         DownloadButton.IsEnabled = _downloadCancellation is { IsCancellationRequested: false }
             || (!_busy && PackageList.SelectedItem is BgiUpdatePackage { Remote: not null, DownloadSource: not null });
@@ -622,7 +638,7 @@ public partial class UpdateBgiWindow : Window
 
     private void PersistConfig()
     {
-        if (_vm.Config == null) return;
+        if (IsRoomUpdate || _vm.Config == null) return;
         _vm.Config.BgiPackageDir = PackageDir;
         _vm.Config.BgiUpdateExcludeDirs = _excludeDirs.ToList();
         _vm.Config.BgiUpdateBackupDirs = _backupDirs.ToList();

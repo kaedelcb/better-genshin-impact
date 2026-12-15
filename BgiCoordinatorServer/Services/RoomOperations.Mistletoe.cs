@@ -7,9 +7,9 @@ using BgiCoordinatorServer.Gateway;
 namespace BgiCoordinatorServer.Services;
 
 /// <summary>
-/// 网页 → 执行端的槲寄生请求中转。服务端只做送达与回投：
+/// 网页槲寄生和 PC 更新共用定向中转。PC 更新由服务器校验房间身份后单独投递。
 /// 目标按 UID + 助手实例精确定位，回复只认目标连接并只投给发起连接。
-/// 是否允许执行（本人凭据、共享开关、修订冲突）全部由执行端判定。
+/// 网页是否允许执行（本人凭据、共享开关、修订冲突）全部由执行端判定。
 /// </summary>
 public sealed partial class RoomOperations
 {
@@ -22,7 +22,7 @@ public sealed partial class RoomOperations
     private static object MistletoeError(string code, string message) => new { error = new { code, message } };
 
     public async Task<object> RequestMistletoeAsync(GatewayHandlerContext ctx, string roomCode, string targetUid,
-        string targetInstanceId, string requestId, JsonObject? request)
+        string targetInstanceId, string requestId, JsonObject? request, bool pcUpdate = false)
     {
         var group = $"CTRL_{roomCode}";
         if (!IsInControlRoomOrRemote(ctx, group)) return MistletoeError("not_in_room", "不在该控制房间");
@@ -37,6 +37,34 @@ public sealed partial class RoomOperations
         if (target is null || string.IsNullOrEmpty(target.ConnectionId))
             return MistletoeError("target_offline", "目标执行端不在线或实例已变化");
 
+        string? pcOwner = null;
+        if (pcUpdate)
+        {
+            if (request["operation"] is not JsonValue op || !op.TryGetValue<string>(out var operation)
+                || operation is not ("bgi.update.catalog" or "bgi.update.start" or "bgi.update.status" or "bgi.update.cancel")
+                || !Guid.TryParseExact(requestId, "N", out _))
+                return MistletoeError("invalid_args", "无效的房间更新请求");
+            lock (_batchGate)
+            {
+                if (!_controlRoomSessions.TryGetValue(ctx.ConnectionId, out var sender)
+                    || sender.Group != group || sender.Stage != ControlRoomStage.Ready
+                    || string.IsNullOrWhiteSpace(sender.ClientInstanceId) || string.IsNullOrWhiteSpace(sender.MachineId)
+                    || !IsInControlRoomOrRemote(ctx, group)
+                    || !_controlRoomAuth.CanUpdateMemberBgi(roomCode, sender.PlayerUid, targetUid))
+                    return MistletoeError("denied", "需要当前控制房间已登记且就绪的 PC 成员身份");
+                if (!_controlRoomSessions.TryGetValue(target.ConnectionId, out var executor)
+                    || executor.Group != group || executor.Stage != ControlRoomStage.Ready || executor.Observer
+                    || executor.PlayerUid != targetUid || executor.ClientInstanceId != targetInstanceId
+                    || string.IsNullOrWhiteSpace(executor.MachineId)
+                    || request["machineId"] is not JsonValue machine || !machine.TryGetValue<string>(out var id) || id != executor.MachineId)
+                    return MistletoeError("target_changed", "目标执行端或机器已变化，请刷新");
+                // 身份只取自已认证连接。普通网页请求无法指定外层事件类型或票据归属。
+                pcOwner = System.Text.Json.JsonSerializer.Serialize(new[] { roomCode, sender.PlayerUid, sender.ClientInstanceId, sender.MachineId });
+                request["targetUid"] = targetUid;
+                request["targetInstanceId"] = targetInstanceId;
+            }
+        }
+
         var now = DateTime.UtcNow;
         foreach (var entry in _mistletoePending)
             if (entry.Value.Expires <= now)
@@ -44,8 +72,8 @@ public sealed partial class RoomOperations
         if (_mistletoePending.Count >= 512) return MistletoeError("busy", "请求过多，请稍后重试");
         var pending = new MistletoePending(group, ctx.ConnectionId, target.ConnectionId, now.AddSeconds(30));
         if (!_mistletoePending.TryAdd(requestId, pending)) return MistletoeError("duplicate_request", "请求编号已在使用");
-        await _broadcaster.SendEventOnlyToConnectionAsync(target.ConnectionId, "mistletoe.requested",
-            new { requestId, request, requesterConnectionId = pending.Requester, expiresAtUtc = pending.Expires }, roomCode);
+        await _broadcaster.SendEventOnlyToConnectionAsync(target.ConnectionId, pcUpdate ? "bgi.update.requested" : "mistletoe.requested",
+            new { requestId, request, pcOwner, requesterConnectionId = pending.Requester, expiresAtUtc = pending.Expires }, roomCode);
         return new { accepted = true };
     }
 

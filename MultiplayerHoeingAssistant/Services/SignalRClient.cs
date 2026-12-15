@@ -144,6 +144,7 @@ public partial class SignalRClient : IAsyncDisposable
     public event Action<string, string, System.Text.Json.Nodes.JsonObject, DateTimeOffset, string, string>? OnDodocoRequested;
     /// <summary>网页经服务端转发的槲寄生请求：requestId, request, deadline, requesterConnectionId, roomCode。</summary>
     public event Action<string, System.Text.Json.Nodes.JsonObject, DateTimeOffset, string, string>? OnMistletoeRequested;
+    internal event Action<GatewayEnvelope>? OnRoomBgiUpdateRequested;
     /// <summary>收到成员日志文件列表应答（远程日志下载·下载端，按 RequestId 认领）。</summary>
     public event Action<MemberLogFileList>? OnMemberLogFileList;
     /// <summary>有成员请求下载我的某个日志文件（被下载端）。参数：requesterUid, requestId, fileName。</summary>
@@ -311,7 +312,7 @@ public partial class SignalRClient : IAsyncDisposable
             }
             // 桌面控制只消费当前传输连接的事件；旧实例的已排队回调不能转到新房间。
             if ((env.Name.StartsWith("desktop.control.", StringComparison.Ordinal)
-                || env.Name is GatewayProtocol.Events.ScreenshotMember or GatewayProtocol.Events.ScreenshotRequested)
+                || env.Name is "bgi.update.requested" or GatewayProtocol.Events.ScreenshotMember or GatewayProtocol.Events.ScreenshotRequested)
                 && !ReferenceEquals(gateway, _gateway)) return;
             DispatchEvt(env);
         };
@@ -558,6 +559,10 @@ public partial class SignalRClient : IAsyncDisposable
                     if (DateTimeOffset.TryParse(env.GetString("expiresAtUtc"), out var deadline))
                         OnDodocoRequested?.Invoke(env.GetString("requestId"), env.GetString("operation"),
                             env.Get<System.Text.Json.Nodes.JsonObject>("args") ?? new(), deadline, env.GetString("requesterConnectionId"), env.RoomCode ?? "");
+                    break;
+                case "bgi.update.requested":
+                    if (!_isRemote && IsControlRoomReady && env.RoomCode == _roomCode)
+                        OnRoomBgiUpdateRequested?.Invoke(env);
                     break;
                 case "mistletoe.requested":
                     if (DateTimeOffset.TryParse(env.GetString("expiresAtUtc"), out var mistletoeDeadline)

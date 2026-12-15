@@ -1509,14 +1509,14 @@
                                                                     <!-- UID 与版本号之间的 · 分隔 -->
                                                                     <TextBlock Text="·" FontSize="10" Foreground="{StaticResource Dim}" Margin="5,0,0,0" VerticalAlignment="Center"/>
                                                                     <!-- BGI 版本号：与 UID 同字号同色的纯文本（无框），未上报显示 "-"。
-                                                                         登录房间自机=可点打开"更新BGI"；他人或只读视图=纯文本不可点 -->
+                                                                         登录房间成员均可打开更新窗口，旁观房间保持只读 -->
                                                                     <TextBlock Text="{Binding BgiVersionDisplay}" FontSize="10" Foreground="#C8C4DD"
                                                                                Margin="4,0,0,0" VerticalAlignment="Center">
                                                                         <TextBlock.Style>
                                                                             <Style TargetType="TextBlock">
                                                                                 <Setter Property="Visibility" Value="Visible"/>
                                                                                 <Style.Triggers>
-                                                                                    <DataTrigger Binding="{Binding CanUpdateLocalBgi}" Value="True">
+                                                                                    <DataTrigger Binding="{Binding IsActiveRoomMember}" Value="True">
                                                                                         <Setter Property="Visibility" Value="Collapsed"/>
                                                                                     </DataTrigger>
                                                                                 </Style.Triggers>
@@ -1525,20 +1525,17 @@
                                                                     </TextBlock>
                                                                     <Button FontSize="10" Padding="0" Margin="4,0,0,0"
                                                                             VerticalAlignment="Center"
-                                                                            AutomationProperties.Name="更新本机 BGI"
+                                                                            AutomationProperties.Name="更新该成员的 BGI"
                                                                             Command="{Binding DataContext.OpenUpdateBgiCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                             CommandParameter="{Binding}">
                                                                         <Button.Style>
                                                                             <Style TargetType="Button" BasedOn="{StaticResource TextAction}">
                                                                                 <Setter Property="Visibility" Value="Visible"/>
                                                                                 <Setter Property="Foreground" Value="#C8C4DD"/>
-                                                                                <Setter Property="ToolTip" Value="点击更新本机 BGI"/>
+                                                                                <Setter Property="ToolTip" Value="点击更新该成员的 BGI"/>
                                                                                 <Style.Triggers>
-                                                                                    <DataTrigger Binding="{Binding CanUpdateLocalBgi}" Value="False">
+                                                                                    <DataTrigger Binding="{Binding IsActiveRoomMember}" Value="False">
                                                                                         <Setter Property="Visibility" Value="Collapsed"/>
-                                                                                    </DataTrigger>
-                                                                                    <DataTrigger Binding="{Binding DataContext.RemoteUpdateAvailable, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
-                                                                                        <Setter Property="ToolTip" Value="有 BGI 更新可用，点击查看"/>
                                                                                     </DataTrigger>
                                                                                 </Style.Triggers>
                                                                             </Style>
@@ -1547,7 +1544,23 @@
                                                                             <TextBlock Text="{Binding BgiVersionDisplay}" VerticalAlignment="Center"/>
                                                                             <Ellipse x:Name="BgiUpdateDot" Width="6" Height="6" Margin="5,0,0,0"
                                                                                      VerticalAlignment="Center" Fill="{StaticResource Gold}"
-                                                                                     Visibility="{Binding DataContext.RemoteUpdateAvailable, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
+                                                                                     ToolTip="本机有可用更新">
+                                                                                <Ellipse.Style>
+                                                                                    <Style TargetType="Ellipse">
+                                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                                        <Style.Triggers>
+                                                                                            <MultiDataTrigger>
+                                                                                                <MultiDataTrigger.Conditions>
+                                                                                                    <Condition Binding="{Binding CanUpdateLocalBgi}" Value="True"/>
+                                                                                                    <Condition Binding="{Binding IsObserverMode}" Value="False"/>
+                                                                                                    <Condition Binding="{Binding DataContext.RemoteUpdateAvailable, RelativeSource={RelativeSource AncestorType=Window}}" Value="True"/>
+                                                                                                </MultiDataTrigger.Conditions>
+                                                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                                            </MultiDataTrigger>
+                                                                                        </Style.Triggers>
+                                                                                    </Style>
+                                                                                </Ellipse.Style>
+                                                                            </Ellipse>
                                                                         </StackPanel>
                                                                     </Button>
                                                                 </StackPanel>

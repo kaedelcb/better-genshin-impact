@@ -96,6 +96,14 @@ public sealed partial class ControlRoomAuth
                 && current.Salt == member.RegistrationSalt && IsRegisteredMember(current, uid);
     }
 
+    // 已通过入房密码校验的连接仍须属于当前有效名单。旧版无名单房间不能跨机更新程序。
+    internal bool CanUpdateMemberBgi(string code, string sender, string target)
+    {
+        lock (_gate)
+            return IsMemberUid(sender) && IsMemberUid(target) && Load().TryGetValue(code, out var room)
+                && IsRegisteredMember(room, sender) && IsRegisteredMember(room, target);
+    }
+
     private bool IsRegisteredMember(Registration room, string uid) => !room.Deleted
         && room.AllowedUids.Contains(uid, StringComparer.Ordinal) && !LoadBlockedUids().Contains(uid);
 

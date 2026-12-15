@@ -277,6 +277,12 @@
         <ScrollViewer Style="{DynamicResource GoldScrollViewer}" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled">
             <StackPanel Margin="18,17,13,16">
+                <DockPanel x:Name="TargetRow" Margin="0,0,0,10" Visibility="Collapsed">
+                    <TextBlock Text="更新目标" Style="{StaticResource Lbl}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                    <ComboBox x:Name="TargetBox" DisplayMemberPath="Label" Height="34" FontSize="13"
+                              Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
+                              AutomationProperties.Name="更新目标" SelectionChanged="TargetBox_SelectionChanged"/>
+                </DockPanel>
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -299,7 +305,37 @@
                                 </Style.Triggers>
                             </Style>
                         </StackPanel.Style>
-                        <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+                        <Border x:Name="RoomUpdateCard" Style="{StaticResource Card}" Visibility="Collapsed" MinHeight="430">
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Top">
+                                    <TextBlock Text="成员更新" Style="{StaticResource Heading}"/>
+                                    <TextBlock x:Name="RoomTargetHint" Style="{StaticResource Hint}"/>
+                                    <TextBlock Style="{StaticResource Hint}" Text="各执行端从自己的网络源下载同一安装包，保留 User，沿用各自的排除和备份设置。同机同目录只处理一次。"/>
+                                    <CheckBox x:Name="RoomCloseBgi" Content="更新前自动关闭目标 BGI" IsChecked="True"
+                                              Style="{StaticResource BackupToggle}" Margin="0,12,0,3"/>
+                                    <TextBlock Style="{StaticResource Hint}" Text="关闭 BGI 会中断运行中的任务。更新成功后，相关助手和原先运行的 BGI 将自动重启。"/>
+                                    <DockPanel Margin="0,14,0,4">
+                                        <Button x:Name="RoomCheckButton" DockPanel.Dock="Right" Content="核对进度" Style="{StaticResource Btn}"
+                                                Height="30" Padding="10,0" Click="RoomCheckButton_Click"/>
+                                        <TextBlock Text="执行进度" Style="{StaticResource Lbl}" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                </StackPanel>
+                                <ScrollViewer Style="{DynamicResource GoldScrollViewer}" VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Disabled" Height="245">
+                                    <ItemsControl x:Name="RoomResults" AutomationProperties.Name="成员更新进度">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Margin="0,5,6,6">
+                                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Foreground="{StaticResource GoldText}"/>
+                                                    <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Style="{StaticResource Hint}"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </DockPanel>
+                        </Border>
+                        <Border x:Name="LocationCard" Style="{StaticResource Card}" Margin="0,0,0,10">
                             <StackPanel>
                                 <Grid Margin="0,0,0,3">
                                     <Grid.ColumnDefinitions>
@@ -350,7 +386,7 @@
                                 </Grid>
                             </StackPanel>
                         </Border>
-                        <Border Style="{StaticResource Card}">
+                        <Border x:Name="BackupCard" Style="{StaticResource Card}">
                             <StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
                                     <Path Data="{StaticResource ShieldIcon}" Width="17" Height="17" Stretch="Uniform"
