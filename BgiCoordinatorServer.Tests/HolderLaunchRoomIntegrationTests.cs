@@ -102,8 +102,10 @@ public sealed class HolderLaunchRoomIntegrationTests
         }
     }
 
-    [Fact]
-    public async Task MemberEditsAnotherRoomWithoutJoiningItOrLaunchingHolders()
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public async Task MemberEditsAnotherRoomWithoutJoiningItOrLaunchingHolders(int mainCount)
     {
         var directory = Directory.CreateTempSubdirectory("member-settings-");
         try
@@ -122,7 +124,7 @@ public sealed class HolderLaunchRoomIntegrationTests
                 Command<ControlRoomManagementResult>(h, editor, "control.roomMemberPurchase", new { roomCode, playerUid, password = pass, settings });
             Task<HolderLaunchRoomReply> Launch(HolderLaunchRoomRequest request, string pass = password) =>
                 Command<HolderLaunchRoomReply>(h, editor, "control.roomMemberHolderLaunch", new { playerUid = uid, password = pass, request });
-            var settings = new PurchaseRoomSettings([.. uids[4..]], 12, 34, 56, 78, ShortRouteMode: true);
+            var settings = new PurchaseRoomSettings([.. uids[mainCount..]], 12, 34, 56, 78, ShortRouteMode: true);
             Assert.False((await Save(a, settings, uid, password)).Success);
             Assert.False((await Save(b, settings, "99999", password)).Success);
             Assert.False((await Save(b, settings, uid, "wrong")).Success);
@@ -148,7 +150,7 @@ public sealed class HolderLaunchRoomIntegrationTests
             Assert.False((await Launch(new(a))).Accepted);
             Assert.False((await Launch(new(b, "pair"))).Accepted);
             Assert.False((await Launch(new(b, "start"))).Accepted);
-            Assert.Equal(3, (await Launch(new(b))).Rows!.Count);
+            Assert.Equal(settings.HolderUids.Count, (await Launch(new(b))).Rows!.Count);
             var scope = auth.GetHostLaunchScope(b)!;
             var device = broker.Pair(new(broker.MakePairCode(scope), "测试设备"))!;
             var action = new HostLaunchActionInfo(Guid.NewGuid().ToString("N"), "测试动作");

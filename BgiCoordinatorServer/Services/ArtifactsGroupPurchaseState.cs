@@ -43,12 +43,13 @@ public sealed class ArtifactsGroupPurchaseState
         IEnumerable<string> holderUids, ArtifactsGroupPurchaseWaitSettings? waits = null)
     {
         var ordered = orderedRoomUids.Where(uid => !string.IsNullOrWhiteSpace(uid)).Distinct(StringComparer.Ordinal).ToArray();
-        var mains = mainUids.ToHashSet(StringComparer.Ordinal);
-        var holders = holderUids.ToHashSet(StringComparer.Ordinal);
-        _mainUids = ordered.Where(mains.Contains).ToArray();
-        _holderUids = ordered.Where(holders.Contains).ToArray();
-        if (_mainUids.Length != 4 || _holderUids.Length < 3 || _mainUids.Intersect(_holderUids).Any())
-            throw new ArgumentException("团购需要房间内四个主号和至少三个不同的小号");
+        var mains = mainUids.ToArray();
+        var holders = holderUids.ToArray();
+        _mainUids = ordered.Intersect(mains, StringComparer.Ordinal).ToArray();
+        _holderUids = ordered.Intersect(holders, StringComparer.Ordinal).ToArray();
+        if (_mainUids.Length < 1 || _holderUids.Length < 3
+            || _mainUids.Length != mains.Length || _holderUids.Length != holders.Length || _mainUids.Intersect(_holderUids).Any())
+            throw new ArgumentException("团购至少需要一个主号和三个占位小号，且必须是房间内不同的成员");
         _mains = _mainUids.ToDictionary(uid => uid, uid => new ArtifactsGroupPurchaseMainSnapshot(uid), StringComparer.Ordinal);
         _holders = _holderUids.ToDictionary(uid => uid, uid => new ArtifactsGroupPurchaseHolderSnapshot(uid), StringComparer.Ordinal);
         _queue = _mainUids.ToList();

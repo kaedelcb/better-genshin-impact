@@ -12,7 +12,7 @@ namespace MultiplayerHoeingAssistant.Views;
 internal sealed record AssistantRoomDraft(string Name, string Note, string ServerUrl, string RoomCode, string Password,
     List<string> MemberUids, int ExpectedPlayers, Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null,
     TaskConflictPolicySettings? PurchaseWaitingTask = null, IReadOnlyDictionary<string, string>? GameNicknames = null,
-    string? RoomType = null, string? MemberPurchaseServer = null)
+    string? RoomType = null, string? MemberPurchaseServer = null, Mistletoe.Shared.PotRoomSettings? PotSettings = null)
 {
     internal static List<string> ParseMemberUids(string text) => text
         .Split([',', '，', ' ', '\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
@@ -58,7 +58,7 @@ public partial class AssistantRoomProfilesWindow : Window
         public string ReportedName { get; set; } = "";
     }
     private List<NicknameRow> _nicknameRows = [];
-    private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected, string Purchase, string Nicknames, string RoomType);
+    private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected, string Purchase, string Nicknames, string RoomType, string Pot);
     private string SelectedRoomType => RoomTypeBox.SelectedValue as string ?? Mistletoe.Shared.ControlRoomType.Auto;
     private bool _roomTypeTouched;
     private bool _canEditPurchaseSettings;
@@ -192,7 +192,6 @@ public partial class AssistantRoomProfilesWindow : Window
         IsCompact = compact;
         SidebarColumn.Width = new GridLength(compact ? 166 : 184);
         ProfileEditorView.Margin = compact ? new Thickness(12, 8, 6, 6) : new Thickness(16, 12, 10, 8);
-        HolderGrid.Columns = compact ? 1 : 3;
         NicknameColumnHeadings.ColumnDefinitions[0].Width = new GridLength(compact ? 0 : 128);
         UidHeading.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         NameHeading.Text = compact ? "上报名称 / 成员 UID" : "上报名称";
@@ -333,6 +332,7 @@ public partial class AssistantRoomProfilesWindow : Window
         _purchaseReadError = null;
         HolderLaunchHost.Content = null;
         _nicknameRows = [];
+        PotEditor.LoadMembers([], new([]));
         UpdateNicknameRows(uids);
         ReadNicknamesButton.IsEnabled = RetryPurchaseButton.IsEnabled = true;
         NicknameStatus.Text = "";
@@ -388,19 +388,24 @@ public partial class AssistantRoomProfilesWindow : Window
         var purchase = SelectedRoomType == Mistletoe.Shared.ControlRoomType.Purchase
             || SelectedRoomType == Mistletoe.Shared.ControlRoomType.Auto
                 && (confirmed ? _memberRoom!.PurchaseSettings != null : room?.IsPurchaseRoom == true);
-        var kind = purchase ? "团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "锄地" : "自动";
+        var pot = SelectedRoomType == Mistletoe.Shared.ControlRoomType.Pot;
+        SetEditorTabVisibility(PotTab, pot ? Visibility.Visible : Visibility.Collapsed);
+        PotEditor.IsEnabled = room == null || _memberRoom != null && CurrentNicknameTarget() == _savedTarget;
+        NicknameHelp.Text = pot ? "自动组队使用游戏昵称。可一键读取并预填，重名或不符时在这里修正。"
+            : "房间成员共享，供团购放人使用。留空沿用上报名称。";
+        var kind = pot ? "罐子" : purchase ? "团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "锄地" : "自动";
         var role = room is null ? "新档案" : room.IsActiveRoom ? "当前房间" : room.IsLocalRoom ? "本机房间" : "正在编辑";
         EditorTitle.Text = $"{role} · {kind}";
-        RoomPurpose.Text = purchase ? "狗粮团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "联机锄地" : "自动识别";
+        RoomPurpose.Text = pot ? "罐子 · 至冬-盗罐者" : purchase ? "狗粮团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "联机锄地" : "自动识别";
         WaitingTaskRow.Visibility = Visibility.Collapsed;
         if (purchase && room?.ArtifactsPurchaseWaitingTask is { Policy: TaskConflictPolicy.RunSpecified } waiting)
         {
             WaitingTask.Text = waiting.SpecifiedTaskName;
             WaitingTaskRow.Visibility = Visibility.Visible;
         }
-        if (!purchase) MemberUidsExpander.IsExpanded = true;
-        ExpectedHoeingCountPanel.Visibility = purchase ? Visibility.Collapsed : Visibility.Visible;
-        GameNicknamesPanel.Visibility = purchase && _readNicknames != null ? Visibility.Visible : Visibility.Collapsed;
+        if (!purchase && !pot) MemberUidsExpander.IsExpanded = true;
+        ExpectedHoeingCountPanel.Visibility = purchase || pot ? Visibility.Collapsed : Visibility.Visible;
+        GameNicknamesPanel.Visibility = (purchase || pot) && _readNicknames != null ? Visibility.Visible : Visibility.Collapsed;
         SetEditorTabVisibility(PurchaseTab, purchase ? Visibility.Visible : Visibility.Collapsed);
         var legacy = _memberRoom is { SupportsPurchaseSettings: false } && room?.IsActiveRoom == true && room.IsPurchaseRoom && HolderLaunchHost.Content != null;
         _canEditPurchaseSettings = purchase && (legacy || _memberRoom?.PurchaseSettings is not null);
@@ -411,7 +416,8 @@ public partial class AssistantRoomProfilesWindow : Window
         PurchasePool.IsEnabled = _canEditPurchaseSettings;
         SharedShortRoutes.IsEnabled = _canEditPurchaseSettings && _memberRoom?.PurchaseSettings?.ShortRouteMode != null;
         ShortRoutesUnsupported.Visibility = _canEditPurchaseSettings && !SharedShortRoutes.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
-        var typeChanged = _roomTypeTouched && _memberRoom != null && purchase != (legacy || _memberRoom.PurchaseSettings != null);
+        var typeChanged = _roomTypeTouched && _memberRoom != null && (purchase != (legacy || _memberRoom.PurchaseSettings != null)
+            || pot != (_memberRoom.RoomType == Mistletoe.Shared.ControlRoomType.Pot));
         var canManage = targetCurrent && _memberRoom != null && !typeChanged && HolderLaunchHost.Content != null;
         HolderLaunchHost.Visibility = canManage ? Visibility.Visible : Visibility.Collapsed;
         LaunchUnavailable.Visibility = canManage ? Visibility.Collapsed : Visibility.Visible;
@@ -420,11 +426,11 @@ public partial class AssistantRoomProfilesWindow : Window
             : typeChanged ? "房间类型已修改，请先保存档案或恢复原类型。"
             : _purchaseReadError ?? (_memberRoom is null && _readNicknames != null ? "正在读取此房间的成员…"
                 : "此房间暂不可管理小号。请检查连接或更新协调服务器后重试。");
-        PurchaseSettingsHint.Visibility = purchase && !_canEditPurchaseSettings ? Visibility.Visible : Visibility.Collapsed;
+        PurchaseSettingsHint.Visibility = (pot && !PotEditor.IsEnabled || purchase && !_canEditPurchaseSettings) ? Visibility.Visible : Visibility.Collapsed;
         PurchaseSettingsStatus.Visibility = PurchaseSettingsHint.Visibility;
         RetryPurchaseButton.Visibility = purchase && _purchaseReadError != null && _savedTarget != null && CurrentNicknameTarget() == _savedTarget
             ? Visibility.Visible : Visibility.Collapsed;
-        PurchaseSettingsHint.Text = PurchaseSettingsStatus.Text = room is null
+        PurchaseSettingsHint.Text = PurchaseSettingsStatus.Text = pot ? _purchaseReadError ?? "正在读取罐子房间设置…" : room is null
             ? "保存团购房间后，可设置占位小号和等待时间。"
             : _readNicknames is null ? "请在联网模式下读取团购设置。"
             : _savedTarget is null ? "请先保存该房间的服务器地址、房间号和密码。"
@@ -435,27 +441,13 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private void LoadPurchaseSettings(Mistletoe.Shared.PurchaseRoomSettings? settings, IReadOnlyList<string>? members)
     {
-        var holders = new[] { PurchaseHolder1, PurchaseHolder2, PurchaseHolder3 };
-        for (var i = 0; i < holders.Length; i++)
-        {
-            holders[i].ItemsSource = members;
-            holders[i].SelectedItem = settings?.HolderUids.ElementAtOrDefault(i);
-        }
-        // 七人房继续使用原来的三个下拉框，扩展房间从完整登记名单勾选。
         PurchasePool.Children.Clear();
-        HolderGrid.Visibility = Visibility.Visible;
-        PurchasePool.Visibility = Visibility.Collapsed;
-        if (members is { Count: > 7 })
-        {
-            HolderGrid.Visibility = Visibility.Collapsed;
-            PurchasePool.Visibility = Visibility.Visible;
-            foreach (var uid in members)
-                PurchasePool.Children.Add(new CheckBox
-                {
-                    Content = uid, Style = (Style)FindResource("RoomLaunchCheck"), Margin = new Thickness(0, 4, 16, 4),
-                    IsChecked = settings?.HolderUids.Contains(uid) == true
-                });
-        }
+        foreach (var uid in members ?? [])
+            PurchasePool.Children.Add(new CheckBox
+            {
+                Content = uid, Style = (Style)FindResource("RoomLaunchCheck"), Margin = new Thickness(0, 4, 16, 4),
+                IsChecked = settings?.HolderUids.Contains(uid) == true
+            });
         SharedShortRoutes.IsChecked = settings?.ShortRouteMode == true;
         PurchaseMainWait.Text = settings?.MainOnlineWaitSeconds.ToString() ?? "—";
         PurchaseFinalWait.Text = settings?.FinalOnlineWaitSeconds.ToString() ?? "—";
@@ -501,9 +493,8 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private string ReadPurchaseEditor() => !_canEditPurchaseSettings ? "" : PurchaseEditorValues();
 
-    private IEnumerable<string> PurchaseHolderValues() => PurchasePool.Children.Count > 0
-        ? PurchasePool.Children.OfType<CheckBox>().Where(box => box.IsChecked == true).Select(box => (string)box.Content)
-        : new[] { PurchaseHolder1, PurchaseHolder2, PurchaseHolder3 }.Select(box => box.SelectedItem as string ?? "");
+    private IEnumerable<string> PurchaseHolderValues() => PurchasePool.Children.OfType<CheckBox>()
+        .Where(box => box.IsChecked == true).Select(box => (string)box.Content);
 
     private string PurchaseEditorValues() => string.Join('|', new[]
     {
@@ -517,6 +508,7 @@ public partial class AssistantRoomProfilesWindow : Window
         MemberCount.Text = $"{uids.Count} 人 · " + (MemberUidsBox.IsReadOnly ? "只读" : "逗号分隔");
         var previous = _nicknameRows.ToDictionary(row => row.Uid, StringComparer.Ordinal);
         _nicknameRows = uids.Select(uid => previous.GetValueOrDefault(uid) ?? new NicknameRow(uid)).ToList();
+        PotEditor.LoadMembers(_nicknameRows.Select(row => new OwnedAssistantRoomMember(row.Uid, row.Nickname)), null);
         NicknameRows.ItemsSource = _nicknameRows;
     }
 
@@ -538,6 +530,12 @@ public partial class AssistantRoomProfilesWindow : Window
         if (target != _savedTarget || ProfilesList.SelectedItem is not AssistantRoomProfile profile || _memberRoom != null) return;
         _memberRoom = info;
         _purchaseReadError = failure;
+        if (info?.Members is { } registered)
+        {
+            PotEditor.LoadMembers(registered.Select(m => m with { Name = info.GameNicknames?.GetValueOrDefault(m.Uid) ?? m.Name }),
+                info.PotSettings ?? new([]));
+            if (_savedEditorFields is { } original) _savedEditorFields = original with { Pot = ReadPotEditor() };
+        }
         var settings = info?.PurchaseSettings;
         if (info != null)
         {
@@ -622,8 +620,11 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private string ReadNicknameEditor() => string.Join('\n', _nicknameRows.Select(row => row.Uid + ":" + row.Nickname));
 
+    private string ReadPotEditor() => SelectedRoomType == Mistletoe.Shared.ControlRoomType.Pot
+        ? System.Text.Json.JsonSerializer.Serialize(PotEditor.Settings) : "";
+
     private EditorFields ReadEditorFields() => new(RoomNameBox.Text, RoomNoteBox.Text, ServerBox.Text, RoomCodeBox.Text,
-        RoomPasswordBox.Password, MemberUidsBox.Text, ExpectedCountBox.SelectedItem ?? 4, ReadPurchaseEditor(), ReadNicknameEditor(), SelectedRoomType);
+        RoomPasswordBox.Password, MemberUidsBox.Text, ExpectedCountBox.SelectedItem ?? 4, ReadPurchaseEditor(), ReadNicknameEditor(), SelectedRoomType, ReadPotEditor());
 
     private bool HasUnsavedEditorChanges => _savedEditorFields != ReadEditorFields() || HolderLaunchHost.Content is HolderLaunchCard { HasPendingChanges: true };
 
@@ -966,6 +967,24 @@ public partial class AssistantRoomProfilesWindow : Window
             return;
         }
         var selected = ProfilesList.SelectedItem as AssistantRoomProfile;
+        Mistletoe.Shared.PotRoomSettings? potSettings = null;
+        if (SelectedRoomType == Mistletoe.Shared.ControlRoomType.Pot && (create || _roomTypeTouched
+            || ReadPotEditor() != _savedEditorFields?.Pot || _memberRoom?.PotSettings != null))
+        {
+            if (!PotEditor.IsEnabled || selected != null && _savedTarget != CurrentNicknameTarget())
+            {
+                ShowResult("请先读取当前房间的成员和罐子设置。");
+                return;
+            }
+            potSettings = PotEditor.Settings;
+            var roster = _memberRoom?.Members?.Select(m => m.Uid).ToList() ?? memberUids;
+            if (PotRoomEditor.Validate(potSettings, roster) is { } error)
+            {
+                EditorTabs.SelectedItem = PotTab;
+                ShowResult(error);
+                return;
+            }
+        }
         Mistletoe.Shared.PurchaseRoomSettings? purchaseSettings = null;
         if (_canEditPurchaseSettings && ReadPurchaseEditor() != _savedEditorFields?.Purchase)
         {
@@ -974,13 +993,15 @@ public partial class AssistantRoomProfilesWindow : Window
                 ShowResult("房间信息已变化，请重新读取团购设置。");
                 return;
             }
-            var holders = PurchaseHolderValues().Where(uid => uid.Length != 0).Distinct(StringComparer.Ordinal).ToList();
-            if (holders.Count != Math.Max(3, PurchasePool.Children.Count - 4) || _memberRoom is { SupportsPurchaseSettings: true } info
-                && holders.Any(uid => info.Members?.Any(member => member.Uid == uid) != true))
+            var holders = PurchaseHolderValues().ToList();
+            if (holders.Count < 3 || holders.Count >= PurchasePool.Children.Count
+                || holders.Distinct(StringComparer.Ordinal).Count() != holders.Count
+                || _memberRoom is { SupportsPurchaseSettings: true } info
+                    && holders.Any(uid => info.Members?.Any(member => member.Uid == uid) != true))
             {
                 EditorTabs.SelectedItem = PurchaseTab;
                 PurchaseScroll.ScrollToTop();
-                ShowResult("请选择至少三个不同的占位小号，剩下四人为主号。");
+                ShowResult("请选择至少三个不同的占位小号，并保留至少一个主号。");
                 return;
             }
             if (!int.TryParse(PurchaseMainWait.Text, out var mainWait) || mainWait < 0
@@ -1017,7 +1038,7 @@ public partial class AssistantRoomProfilesWindow : Window
             memberUids, ExpectedCountBox.SelectedItem is int players ? players : 4, purchaseSettings,
             GameNicknames: nicknames.Count > 0 ? nicknames : null,
             RoomType: create || _roomTypeTouched ? SelectedRoomType : null,
-            MemberPurchaseServer: purchaseSettings != null && _memberRoom?.SupportsPurchaseSettings == true ? _savedTarget?.Server : null);
+            PotSettings: potSettings, MemberPurchaseServer: purchaseSettings != null && _memberRoom?.SupportsPurchaseSettings == true ? _savedTarget?.Server : null);
         _saving = true;
         try
         {
@@ -1029,7 +1050,7 @@ public partial class AssistantRoomProfilesWindow : Window
             if (index < 0) _profiles.Add(saved);
             else _profiles[index] = saved;
             RefreshProfiles(saved);
-            ShowResult((purchaseSettings == null ? $"房间 {saved.RoomCode} 的本机档案已保存。" : $"房间 {saved.RoomCode} 的档案和团购设置已保存。") + notice, string.IsNullOrEmpty(notice) ? "RoomSuccess" : "RoomWarning");
+            ShowResult((potSettings != null ? $"房间 {saved.RoomCode} 已保存。" : purchaseSettings == null ? $"房间 {saved.RoomCode} 的本机档案已保存。" : $"房间 {saved.RoomCode} 的档案和团购设置已保存。") + notice, string.IsNullOrEmpty(notice) ? "RoomSuccess" : "RoomWarning");
         }
         catch (Exception ex)
         {

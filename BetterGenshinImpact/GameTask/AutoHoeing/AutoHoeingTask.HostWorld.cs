@@ -122,6 +122,7 @@ public partial class AutoHoeingTask
                 throw new HoeingStartupException("换世界", "新房间的待机/执行身份与本场开始时不一致");
             if (_hostWorldRoom) _rotationStandbyRoles ??= state;
         }
+        _pot?.RequireRoles(state);
         _usedStandbyRoom |= _hostWorldRoom;
         _standbyAdmissionPending = false;
     }
@@ -198,6 +199,12 @@ public partial class AutoHoeingTask
             if (published.Phase != "aborted")
                 _logger.LogInformation("[借世界] 服务器已确认房主发布的 {Count} 条路线", names.Length);
             _hostWorldManifestDigest = digest;
+            if (_pot != null && _standbyOnly && published.Phase == "running")
+            {
+                // 待机房主不会进入 ProcessRoutesByGroup；只有原房间已确认同一份发布清单才可准备。
+                await SealRoutePackageForExecutionAsync(_ct, routeHashesVerified: true);
+                await WaitForPotPermitAsync(CheckPotPackage(selected), selected.Count);
+            }
         }
         else
         {
@@ -397,6 +404,7 @@ public partial class AutoHoeingTask
     {
         if (!state.IsSuccess)
             throw new HoeingStartupException("借世界收尾", state.Reason ?? "房间中断，未确认正常结束");
+        if (_pot != null && state.Phase == "noRoutes") throw NoPotRoutes();
         if (state.Phase == "expCap")
         {
             _expCapStopTriggered = true;

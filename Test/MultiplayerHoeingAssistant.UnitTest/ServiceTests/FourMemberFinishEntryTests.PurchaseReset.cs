@@ -12,8 +12,14 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 
 public sealed partial class FourMemberFinishEntryTests
 {
-    [Fact]
-    public Task PurchaseRoomEditorSavesTwelveHoldersAndRejectsMissingMain()
+    [Theory]
+    [InlineData(4, 1, 1)]
+    [InlineData(5, 2, 1)]
+    [InlineData(6, 1, 2)]
+    [InlineData(7, 4, 2)]
+    [InlineData(8, 2, 5)]
+    [InlineData(16, 4, 4)]
+    public Task PurchaseRoomEditorReadsAndSavesVariableRoles(int total, int initialMains, int savedMains)
         => RunInIsolatedApplicationAsync(() =>
         {
             var app = System.Windows.Application.Current;
@@ -25,7 +31,7 @@ public sealed partial class FourMemberFinishEntryTests
             var resources = new System.Xml.Linq.XElement(ns + "ResourceDictionary",
                 new System.Xml.Linq.XAttribute(System.Xml.Linq.XNamespace.Xmlns + "x", "http://schemas.microsoft.com/winfx/2006/xaml"),
                 source.Root!.Element(ns + "Application.Resources")!.Elements());
-            var uids = Enumerable.Range(1, 16).Select(i => (100000000 + i).ToString()).ToList();
+            var uids = Enumerable.Range(1, total).Select(i => (100000000 + i).ToString()).ToList();
             var room = new AssistantRoomProfile { Id = "pool", Name = "并行团购", RoomCode = "BUY001", ServerUrl = "https://rooms.example.test",
                 Password = "fixture", RoomType = "purchase", TeamUids = uids };
             Views.AssistantRoomDraft? saved = null;
@@ -38,20 +44,24 @@ public sealed partial class FourMemberFinishEntryTests
                     _ => throw new InvalidOperationException(), null, null,
                     readNicknames: (_, code, _, _) => Task.FromResult(new OwnedAssistantRoom(code, false,
                         uids.Select(u => new OwnedAssistantRoomMember(u, u)).ToArray(), RoomType: "purchase",
-                        SupportsPurchaseSettings: true, PurchaseSettings: new(uids.Skip(4).ToList()))))
+                        SupportsPurchaseSettings: true, PurchaseSettings: new(uids.Skip(initialMains).ToList()))))
                     { ShowActivated = false, WindowStartupLocation = System.Windows.WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
                 dialog.Show();
                 var pool = (System.Windows.Controls.WrapPanel)dialog.FindName("PurchasePool");
                 var boxes = pool.Children.OfType<System.Windows.Controls.CheckBox>().ToArray();
-                Assert.Equal(16, boxes.Length);
-                Assert.Equal(12, boxes.Count(c => c.IsChecked == true));
+                Assert.Equal(total, boxes.Length);
+                Assert.Equal(uids.Skip(initialMains), boxes.Where(c => c.IsChecked == true).Select(c => (string)c.Content));
                 var save = (System.Windows.Controls.Button)dialog.FindName("SaveProfileButton");
-                boxes[0].IsChecked = true;
-                save.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                void Save() => save.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                foreach (var box in boxes) box.IsChecked = true;
+                Save();
                 Assert.Null(saved);
-                boxes[4].IsChecked = false;
-                save.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-                Assert.Equal(new[] { uids[0] }.Concat(uids.Skip(5)), saved!.PurchaseSettings!.HolderUids);
+                foreach (var box in boxes.Skip(2)) box.IsChecked = false;
+                Save();
+                Assert.Null(saved);
+                foreach (var (box, i) in boxes.Select((box, i) => (box, i))) box.IsChecked = i < total - savedMains;
+                Save();
+                Assert.Equal(uids.Take(total - savedMains), saved!.PurchaseSettings!.HolderUids);
             }
             finally { dialog?.Close(); app.Resources = oldResources; }
             return Task.CompletedTask;

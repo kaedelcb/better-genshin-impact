@@ -40,6 +40,7 @@ public class AutoPartyTask
     private GameResourceUpdateWait? _resourceUpdateWait;
     private readonly Action<bool>? _onLocalResourceUpdate;
 
+    internal bool RequireVerifiedApplicant { get; init; }
     public AutoPartyTask() { }
     internal AutoPartyTask(Action<bool> onLocalResourceUpdate) => _onLocalResourceUpdate = onLocalResourceUpdate;
 
@@ -474,6 +475,12 @@ public class AutoPartyTask
         CancellationToken ct, bool allowSkipWait = true, Func<int>? remainingSeconds = null)
     {
         var batchRoster = BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.Current?.ExpectedParticipantUids;
+        if (RequireVerifiedApplicant)
+        {
+            batchRoster = batchRoster?.Where(uid => uid != client.MyPlayerUid).ToArray();
+            if (batchRoster is not { Count: > 0 } || whitelist is not { Length: > 0 })
+                throw new InvalidOperationException("本轮未取得可核对的罐子申请人名单");
+        }
         var strictlyConfirmed = batchRoster is { Count: > 0 };
         Func<string, Mat?, bool>? canAccept = strictlyConfirmed
             ? (applicant, applicantRoi) => TryConfirmBatchApplicant(applicant, applicantRoi, whitelist, batchRoster!, client) : null;
@@ -569,7 +576,7 @@ public class AutoPartyTask
                         var shouldAccept = true;
                         if (canAccept is not null)
                         {
-                            var (applicantName, applicantRoi) = CaptureApplicantRoi();
+                            var (applicantName, applicantRoi) = CaptureApplicantRoi(useCaptureScale: RequireVerifiedApplicant);
                             using (applicantRoi) shouldAccept = canAccept(applicantName, applicantRoi);
                             if (!shouldAccept)
                             {
@@ -587,7 +594,7 @@ public class AutoPartyTask
                         else if (whitelist != null && whitelist.Length > 0)
                         {
                             // 单帧同时取 OCR 文本与弹窗 ROI，供白名单未命中时对同一 ROI 做模板匹配兜底
-                            var (applicantName, applicantRoi) = CaptureApplicantRoi();
+                            var (applicantName, applicantRoi) = CaptureApplicantRoi(useCaptureScale: RequireVerifiedApplicant);
                             using (applicantRoi)
                             {
                                 if (!string.IsNullOrEmpty(applicantName))
@@ -618,7 +625,7 @@ public class AutoPartyTask
                         {
                             ClickConfirmButton();
                             await Delay(300, ct);
-                            if (await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero) ClickConfirmButton();
+                            if (!RequireVerifiedApplicant && await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero) ClickConfirmButton();
                             await Delay(700, ct);
                             _logger.LogDebug("[自动组队-房主] 已点击确认，等待加载...");
 
@@ -1064,10 +1071,16 @@ public class AutoPartyTask
             if (popupFound)
             {
                 _logger.LogInformation("[自动组队] 打开 F2 失败但检测到申请弹窗，处理中");
+                if (RequireVerifiedApplicant && canAccept == null)
+                {
+                    // 罐子成员在搜索房主或退队时没有放人权限。
+                    await Delay(500, ct);
+                    continue;
+                }
                 var shouldAccept = true;
                 if (canAccept is not null)
                 {
-                    var (applicantName, applicantRoi) = CaptureApplicantRoi();
+                    var (applicantName, applicantRoi) = CaptureApplicantRoi(useCaptureScale: RequireVerifiedApplicant);
                     using (applicantRoi) shouldAccept = canAccept(applicantName, applicantRoi);
                     if (!shouldAccept)
                     {
@@ -1080,7 +1093,7 @@ public class AutoPartyTask
                 else if (whitelist != null && whitelist.Length > 0)
                 {
                     // 单帧同时取 OCR 文本与弹窗 ROI，供白名单未命中时对同一 ROI 做模板匹配兜底
-                    var (applicantName, applicantRoi) = CaptureApplicantRoi();
+                    var (applicantName, applicantRoi) = CaptureApplicantRoi(useCaptureScale: RequireVerifiedApplicant);
                     using (applicantRoi)
                     {
                         if (!string.IsNullOrEmpty(applicantName))
@@ -1109,7 +1122,7 @@ public class AutoPartyTask
                 {
                     ClickConfirmButton();
                     await Delay(300, ct);
-                    if (await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero) ClickConfirmButton();
+                    if (!RequireVerifiedApplicant && await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero) ClickConfirmButton();
                     await Delay(700, ct);
                 }
                 else

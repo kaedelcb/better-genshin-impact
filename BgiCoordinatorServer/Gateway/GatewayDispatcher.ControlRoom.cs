@@ -109,6 +109,11 @@ public sealed partial class GatewayDispatcher
                     GetString(env, "quickCommandKey"),
                     Get<Dictionary<string, Services.CoordinatedCompletionAction>>(env, "confirmedCompletionActions"));
             }
+            catch (InvalidOperationException ex) when (ex.Message is "hoeing_room_type_pot" or "participant_pot_active")
+            {
+                return new { error = new { code = GatewayProtocol.ErrorCodes.BadRequest, message = ex.Message == "hoeing_room_type_pot"
+                    ? "当前为罐子房间，请使用上线罐子或一键罐子。" : "所选成员仍有罐子任务正在执行或收尾。" } };
+            }
             catch (InvalidOperationException ex) when (ex.Message == "hoeing_room_type_purchase")
             {
                 return new { error = new { code = GatewayProtocol.ErrorCodes.BadRequest, message = "当前为团购房间，请使用团购上线或快捷指令。" } };
@@ -204,6 +209,11 @@ public sealed partial class GatewayDispatcher
         _commands["control.holderLaunch"] = (env, ctx) => Task.FromResult<object?>(
             Get<Mistletoe.Shared.HolderLaunchRoomRequest>(env, "request") is { } launch
                 ? _ops.ManageHolderLaunch(ctx, launch) : new Mistletoe.Shared.HolderLaunchRoomReply(Accepted: false));
+
+        _commands["control.pot.settings"] = (env, _) => Task.FromResult<object?>(
+            _ops.ManagePotSettings(Get<Mistletoe.Shared.PotSettingsRequest>(env, "request")));
+        _commands["control.pot.sync"] = (env, ctx) => Task.FromResult<object?>(
+            _ops.SyncPot(ctx, Get<Mistletoe.Shared.PotSyncRequest>(env, "request")));
 
         _commands["control.artifactsPurchase.sync"] = (env, ctx) => Task.FromResult<object?>(
             Get<Mistletoe.Shared.PurchaseSyncRequest>(env, "request") is { } request

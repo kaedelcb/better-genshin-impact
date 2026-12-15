@@ -64,6 +64,13 @@ public partial class MainViewModel
         ControlRoomPlayer self, CancellationToken ct)
     {
         var instruction = work.Instruction;
+        if (IsPotRoom)
+        {
+            // 罐子小号由服务器按需分配，不能代它登记主号上线或调用团购报名。
+            if (_potSettings?.HolderUids.Contains(connection.Room.Uid) == true
+                && await RecheckHolderAsync(connection, work, ct, hoeing)) work.Result = "ready";
+            return;
+        }
         if (_intentLifecycle.ArmedOnlineGeneration is { } armed && self.OnlineReady
             && _intentLifecycle.PendingOnlineReportGen == 0 && _intentLifecycle.TryGetReReportGen(out var delivered)
             && delivered == armed && (hoeing || PurchaseHolderRegistered(connection.Room, armed)))

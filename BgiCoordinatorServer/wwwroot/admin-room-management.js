@@ -66,8 +66,8 @@ function renderRoom(room) {
   const row = document.createElement('tr');
   const code = room.roomCode, purchase = room.purpose === 'purchase';
   const roomCell = cell(row, '');
-  roomCell.append(textNode('strong', code, 'room-code'), textNode('span', purchase ? '狗粮团购' : '联机锄地', 'pill'));
-  const modeNames = { auto: '自动', hoeing: '锄地', purchase: '团购' };
+  roomCell.append(textNode('strong', code, 'room-code'), textNode('span', room.purpose === 'pot' ? '罐子' : purchase ? '狗粮团购' : '联机锄地', 'pill'));
+  const modeNames = { auto: '自动', hoeing: '锄地', purchase: '团购', pot: '罐子' };
   roomCell.append(textNode('small', `类型设置：${modeNames[room.roomType] || '自动'}`, 'muted'));
   if (room.note) roomCell.append(textNode('small', room.note, 'muted room-note'));
   const creatorCell = cell(row, '');

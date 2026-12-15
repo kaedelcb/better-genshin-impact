@@ -142,7 +142,7 @@ public partial class MainViewModel
         if (_signalRClient is not { } client || !PurchaseRoomConnectionCurrent(client))
         { AddLog("[狗粮团购] 请先连接当前团购房间"); return; }
         if (CurrentPurchaseSettings?.HolderUids.Count is not >= 3)
-        { AddLog("[狗粮团购] 请在管理房间中设置至少三个占位小号，保留四个主号"); return; }
+        { AddLog("[狗粮团购] 请在管理房间中勾选至少三个占位小号，保留至少一个主号"); return; }
         var targets = GetManualPurchaseTargets(mainUid);
         if (targets.Count == 0)
         { AddLog(mainUid == null ? "[狗粮团购] 请勾选要执行的在线主号" : "[狗粮团购] 此主号当前不在线或不在当前主号名单"); return; }

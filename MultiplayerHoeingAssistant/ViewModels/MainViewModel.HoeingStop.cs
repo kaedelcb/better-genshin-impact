@@ -35,6 +35,9 @@ public partial class MainViewModel
         try
         {
             var remote = IsObserverMode ? selected : selected.Where(t => t != self).ToList();
+            // 罐子报名已被调度端消费，单停本人也须撤销服务器上尚未执行的轮次。
+            if (IsPotRoom && IsExecutorMode && (selected.Count == 0 || selected.Contains(self)) && !remote.Contains(self))
+                remote.Add(self);
             if (broadcastAll) remote = ["*"];
             if (remote.Count > 0)
             {
@@ -128,6 +131,7 @@ public partial class MainViewModel
         }
         try
         {
+            if (IsPotRoom) CancelLocalPot();
             CancelRoomOrchestrationPending("本机全停止", revokeOnline: true);
             CancelArtifactsPurchaseIntent();
             _intentLifecycle.OnManualCleared();

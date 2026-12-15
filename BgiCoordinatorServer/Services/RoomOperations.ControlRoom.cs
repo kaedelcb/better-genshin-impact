@@ -179,7 +179,9 @@ public sealed partial class RoomOperations
                 if (requiresInstanceTarget && targets.Count != 1)
                     throw InstanceTargetUnavailable(command);
 
-                if (isAllStop)
+                if (isAllStop && !StopPotTargets(group, command.Target, command.CommandId))
+                    targets.Clear(); // 旧停止的重发不能撤销后来的任务。
+                else if (isAllStop)
                 {
                     // 全停止撤销本房目标的上线意图。中止共享批次时也撤销该批次的其他参与者，
                     // 但不影响别的房间、不把已中止当作已物理清理。
@@ -215,6 +217,9 @@ public sealed partial class RoomOperations
                                     ?.Find(i => i.Kind == "StopPurchase")?.SupersededResetId), StringComparer.Ordinal);
                     }
                 }
+
+                if (!requiresInstanceTarget && command.Cmd is "start_group" or "start_oneclick" or "clear_online")
+                    StopPotTargets(group, command.Target, command.CommandId);
 
                 // 决定在线投递和缓存时与就绪/离房共锁，避免两条路径都漏掉刚就绪的成员。
                 if (!isRemoteConfigReply && !requiresInstanceTarget && command.Cmd is not ("reset_state" or "stop")
@@ -323,6 +328,8 @@ public sealed partial class RoomOperations
                     throw InstanceTargetUnavailable(command);
                 var outgoing = command.Cmd == "stop" ? FreezeStopTarget(group, connectionId, command) : command;
                 if (outgoing is null) return false;
+                if (command.Cmd is "start_group" or "start_oneclick" or "clear_online")
+                    StopPotExecutor(group, connectionId, command.CommandId);
                 send = SendCommandInRoomAsync(group, connectionId, outgoing);
             }
             await send;
@@ -346,7 +353,7 @@ public sealed partial class RoomOperations
             if (!_processedResetResults.TryGetValue(group + "\0" + resetId, out var reset))
             {
                 // 团购从同步补发持久化重置；过期或未知的实时授权不能退回旧命令路径。
-                return !purchaseRoom && !hasGeneration && batchId.Length == 0 && source.Params?.ContainsKey("purchaseResetRequestedAtUtc") != true
+                return !purchaseRoom && !IsPotRoom(group) && !hasGeneration && batchId.Length == 0 && source.Params?.ContainsKey("purchaseResetRequestedAtUtc") != true
                     && (current is null || !source.Target.Contains("*")
                         && !current.ParticipantUids.Intersect(source.Target, StringComparer.Ordinal).Any())
                     ? source : null;
@@ -364,7 +371,7 @@ public sealed partial class RoomOperations
                     || targetUids.Any(uid => current.ParticipantUids.Contains(uid, StringComparer.Ordinal)
                         && !current.MatchesResetCleanup(uid, resetId))) return null;
             }
-            else if (current is not null && targetUids.Any(uid => purchaseGrant ? current.HasUnsettledParticipant(uid)
+            else if (current is not null && targetUids.Any(uid => purchaseGrant || IsPotRoom(group) ? current.HasUnsettledParticipant(uid)
                 : current.ParticipantUids.Contains(uid, StringComparer.Ordinal)))
                 return null; // An independent reset issued before this batch cannot stop its successor.
             var parameters = source.Params is null ? new Dictionary<string, object>() : new(source.Params);
@@ -396,11 +403,13 @@ public sealed partial class RoomOperations
             var resetKey = group + "\0" + resetId;
             var purchaseRoom = IsPurchaseRoom(group);
             if (!_processedResetResults.TryGetValue(resetKey, out var reset))
-                return !purchaseRoom && command.Params?.ContainsKey("generation") != true;
+                return !purchaseRoom && !IsPotRoom(group) && command.Params?.ContainsKey("generation") != true;
             var players = _roomManager.GetControlRoomPlayers(group);
             var player = players.SingleOrDefault(p => p.ConnectionId == connectionId);
             if (player is null || !_resetCleanupExecutors.TryGetValue(resetKey, out var executors)
                 || !executors.TryGetValue(player.PlayerUid, out var instance) || instance != player.ClientInstanceId) return false;
+            if (IsPotRoom(group) && CurrentPot(group[5..])?.Batch is { End: null } active && !active.Excluded.ContainsKey(player.PlayerUid)
+                && PotIntentBusy(group, player.PlayerUid)) return false;
             if (!purchaseRoom) return true;
             if (GetPurchaseRuntime(group) is { } runtime && runtime.ResetOnline.GetValueOrDefault(player.PlayerUid) is { } purchase)
             {
@@ -435,6 +444,7 @@ public sealed partial class RoomOperations
             var hasExpected = TryReadStopExpectation(source, player.PlayerUid, out var expected);
             if (!hasExpected && batchId.Length != 0) return null;
             if (hasExpected && !string.Equals(batchId, expected, StringComparison.Ordinal)) return null;
+            if (!StopPotExecutor(group, connectionId, source.CommandId)) return null;
         }
         var parameters = source.Params is null ? new Dictionary<string, object>() : new(source.Params);
         parameters.Remove("hoeingBatchIds");
@@ -588,7 +598,8 @@ public sealed partial class RoomOperations
     {
         lock (_batchGate)
             return _roomManager.GetControlRoomGroup(ctx.ConnectionId) == $"CTRL_{roomCode}"
-                && _roomManager.HasOnlineReceipt($"CTRL_{roomCode}", ctx.ConnectionId, generation);
+                && _roomManager.HasOnlineReceipt($"CTRL_{roomCode}", ctx.ConnectionId, generation)
+                && (!IsPotRoom($"CTRL_{roomCode}") || HasPotReceipt($"CTRL_{roomCode}", ctx.ConnectionId, generation));
     }
 
     /// <summary>只有当前就绪连接的成员可登记/撤回上线边沿；ack 不是受理凭据。</summary>
@@ -603,7 +614,10 @@ public sealed partial class RoomOperations
             if (joined is null || (roomCode.Length > 0 && joined != $"CTRL_{roomCode}" && joined != roomCode))
                 return new(false, "当前连接未在该房间就绪");
             group = joined;
+            if (isOnlineReady && IsPotRoom(group)) return RegisterPotIntent(group, ctx.ConnectionId, generation);
             var result = _roomManager.AcceptOnlineEvent(group, ctx.ConnectionId, generation, isOnlineReady, _roomManager.ControlUtcNow);
+            // 撤回先消费已受理的边沿，再读登记用途；两步仍在同一批次锁内。
+            if (!isOnlineReady && IsPotRoom(group)) return WithdrawPotIntent(group, ctx.ConnectionId, generation);
             if (!result.Accepted) return new(false, "上线代序号无效或不属于本连接的当前意图");
             changed = result.Changed;
             if (changed && !isOnlineReady)
@@ -641,7 +655,7 @@ public sealed partial class RoomOperations
         lock (_batchGate)
         {
             var now = _roomManager.ControlUtcNow;
-            if (IsPurchaseRoom(group)) return;
+            if (IsPurchaseRoom(group) || IsPotRoom(group)) return;
             _roomManager.ExpireOnlineIntents(group, now);
             if (!_roomManager.CheckAndTransition(group, now, out intentGeneration)) return;
             var players = _roomManager.GetCoordinatedStartPlayers(group)

@@ -11,7 +11,7 @@ namespace MultiplayerHoeingAssistant.Services;
 internal sealed record OwnedAssistantRoomMember(string Uid, string Name);
 internal sealed record OwnedAssistantRoom(string RoomCode, bool Busy, IReadOnlyList<OwnedAssistantRoomMember>? Members = null,
     bool ViaMembership = false, IReadOnlyDictionary<string, string>? GameNicknames = null, string? RoomType = null,
-    bool SupportsPurchaseSettings = false, PurchaseRoomSettings? PurchaseSettings = null);
+    bool SupportsPurchaseSettings = false, PurchaseRoomSettings? PurchaseSettings = null, PotRoomSettings? PotSettings = null);
 internal sealed record ManagedAssistantRoomList(IReadOnlyList<OwnedAssistantRoom> Rooms, string Notice = "");
 internal sealed record AssistantRoomCredential(string RoomCode, string Password);
 
@@ -93,7 +93,30 @@ internal static class AssistantRoomOwnership
         if (room.GameNicknames == null) throw new InvalidOperationException("此服务器尚未支持房间游戏昵称设置。");
         var supported = reply.Payload?["supportsPurchaseSettings"]?.GetValue<bool>() == true;
         var settings = supported ? reply.Payload?["room"]?["purchaseSettings"]?.Deserialize<PurchaseRoomSettings>(GatewayJson.Options) : null;
-        return room with { SupportsPurchaseSettings = supported, PurchaseSettings = settings };
+        var pot = room.RoomType == ControlRoomType.Pot
+            ? await ExchangePotSettingsAsync(gateway, new(code, uid, password), timeout.Token) : null;
+        return room with { SupportsPurchaseSettings = supported, PurchaseSettings = settings, PotSettings = pot };
+    }
+
+    private static async Task<PotRoomSettings> ExchangePotSettingsAsync(MhaGatewayClient gateway,
+        PotSettingsRequest request, CancellationToken ct)
+    {
+        if (!gateway.ServerCapabilities.Contains("pot.v1", StringComparer.Ordinal))
+            throw new InvalidOperationException("请更新协调服务器后再设置罐子房间。");
+        var response = await gateway.InvokeCommandAsync("control.pot.settings", new { request }, ct: ct);
+        var result = response.DeserializePayload<PotSettingsReply>();
+        return result is { Accepted: true, Settings: { } settings } ? settings
+            : throw new InvalidOperationException(result?.Reason ?? "服务器未确认罐子设置，请刷新后核对。");
+    }
+
+    internal static async Task SavePotSettingsAsync(string server, string uid, string code, string password,
+        bool bypassProxy, PotRoomSettings settings, Action verifyTarget)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await using var gateway = new MhaGatewayClient();
+        await gateway.ConnectAsync(server, bypassProxy, timeout.Token, useUnifiedRoomServer: false);
+        verifyTarget();
+        await ExchangePotSettingsAsync(gateway, new(code, uid, password, settings), timeout.Token);
     }
 
     internal static async Task SaveMemberPurchaseAsync(string server, string uid, string code, string password,

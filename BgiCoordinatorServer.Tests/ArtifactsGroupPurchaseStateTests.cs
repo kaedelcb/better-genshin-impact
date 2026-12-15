@@ -59,6 +59,18 @@ public class ArtifactsGroupPurchaseStateTests
         return actions;
     }
 
+    [Fact]
+    public void RolesMustBeDistinctAndBelongToTheRoom()
+    {
+        string[] room = ["a", "x", "y", "z"];
+        Assert.Throws<ArgumentException>(() => new ArtifactsGroupPurchaseState(room, [], HolderUids));
+        Assert.Throws<ArgumentException>(() => new ArtifactsGroupPurchaseState(room, ["a"], ["x", "y"]));
+        Assert.Throws<ArgumentException>(() => new ArtifactsGroupPurchaseState(room, ["a", "a"], HolderUids));
+        Assert.Throws<ArgumentException>(() => new ArtifactsGroupPurchaseState(room, ["a"], [.. HolderUids, "x"]));
+        Assert.Throws<ArgumentException>(() => new ArtifactsGroupPurchaseState(room, ["a", "x"], HolderUids));
+        Assert.Throws<ArgumentException>(() => new ArtifactsGroupPurchaseState(room, ["a", "outside"], HolderUids));
+    }
+
     private static ArtifactsGroupPurchaseState Pool(int count, ArtifactsGroupPurchaseWaitSettings? waits = null)
     {
         string[] holders = [.. HolderUids, .. Enumerable.Range(4, count - 3).Select(i => $"h{i}")];

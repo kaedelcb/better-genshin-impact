@@ -100,6 +100,28 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Theory]
+    [InlineData(1, 3)]
+    [InlineData(2, 6)]
+    [InlineData(3, 4)]
+    [InlineData(5, 3)]
+    [InlineData(61, 3)]
+    public void ShortcutsAndOneClickIncludeEveryConfiguredMain(int mainCount, int holderCount)
+    {
+        var (vm, config) = Fixture();
+        var mains = Enumerable.Range(1, mainCount).Select(i => $"main-{i}").ToArray();
+        var settings = new PurchaseRoomSettings(Enumerable.Range(1, holderCount).Select(i => $"holder-{i}").ToList());
+        config.PlayerUid = mains[0];
+        config.TeamUids = [.. mains, .. settings.HolderUids];
+        config.ActiveRoomProfile!.TeamUids = [.. config.TeamUids];
+        foreach (var uid in config.TeamUids)
+            vm.Members.Add(new() { PlayerUid = uid, Online = true, IsSelected = true });
+        Publish(vm, new(true, settings, null, [], []));
+        Assert.Equal(mains, vm.PurchaseMainShortcuts.Select(m => m.Uid));
+        Assert.Equal(mains, vm.GetManualPurchaseTargets().Select(m => m.PlayerUid));
+        Assert.Equal(mains[^1], Assert.Single(vm.GetManualPurchaseTargets(mains[^1])).PlayerUid);
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(4)]

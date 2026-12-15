@@ -1,0 +1,31 @@
+<UserControl x:Class="MultiplayerHoeingAssistant.Views.PotRoomEditor"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel Margin="0,0,8,4">
+        <Border Style="{DynamicResource RoomCard}">
+            <StackPanel>
+                <TextBlock Text="采集哪些世界" Style="{DynamicResource RoomSectionHeading}"/>
+                <WrapPanel Margin="0,8,0,4">
+                    <CheckBox x:Name="MainWorlds" Content="主号的世界" IsChecked="True" Style="{DynamicResource RoomLaunchCheck}" Margin="0,4,20,4"/>
+                    <CheckBox x:Name="HolderWorlds" Content="小号的世界" IsChecked="True" Style="{DynamicResource RoomLaunchCheck}" Margin="0,4,0,4"/>
+                </WrapPanel>
+                <DockPanel Margin="0,6,0,8" LastChildFill="False">
+                    <Label Content="每位主号本次采集上限" Target="{Binding ElementName=Limit}" Style="{DynamicResource RoomFormLabel}" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="Limit" Width="68" Height="33" Margin="12,0,0,0" Style="{DynamicResource GoldComboBox}"/>
+                    <TextBlock Text="个世界" Margin="6,0,0,0" VerticalAlignment="Center" Style="{DynamicResource RoomHelperText}"/>
+                </DockPanel>
+                <TextBlock Text="锄地一条龙自动使用「至冬-盗罐者」。每个世界每天只采一次，补跑时可只选小号世界。" Style="{DynamicResource RoomHelperText}" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+        <Border Style="{DynamicResource RoomCard}" Margin="0,12,0,0">
+            <StackPanel>
+                <TextBlock Text="选择提供世界的小号" Style="{DynamicResource RoomSectionHeading}"/>
+                <TextBlock Margin="0,4,0,6" Text="未勾选的是主号。小号自动开启「仅组队，不跟跑」，无需绑定配置组。" Style="{DynamicResource RoomHelperText}" TextWrapping="Wrap"/>
+                <TextBox x:Name="Search" Margin="0,4,0,6" Visibility="Collapsed" AutomationProperties.Name="搜索小号昵称或 UID" ToolTip="按昵称或 UID 搜索" TextChanged="SearchChanged"/>
+                <WrapPanel x:Name="Pool"/>
+                <TextBlock x:Name="Count" Style="{DynamicResource RoomHelperText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <TextBlock x:Name="Issue" Foreground="{DynamicResource RoomWarning}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

@@ -59,7 +59,8 @@ public sealed class AssistantRoomProfile
 
     [JsonIgnore]
     public bool IsPurchaseRoom => RoomType == Mistletoe.Shared.ControlRoomType.Purchase
-        || RoomType != Mistletoe.Shared.ControlRoomType.Hoeing && (ArtifactsPurchaseGroup != null || ArtifactsPurchaseSettings != null);
+        || RoomType is not (Mistletoe.Shared.ControlRoomType.Hoeing or Mistletoe.Shared.ControlRoomType.Pot)
+            && (ArtifactsPurchaseGroup != null || ArtifactsPurchaseSettings != null);
 
     [JsonPropertyName("artifactsPurchaseGroup")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

@@ -39,6 +39,7 @@ public class TemplatePickupService
     /// 获取已加载的物品模板列表（供黑名单检测使用）
     /// </summary>
     public IReadOnlyList<TargetItem> TargetItems => _targetItems;
+    internal bool HasPickupTemplates => _fIconRo != null && _targetItems.Count > 0;
 
     /// <summary>
     /// 加载拾取模板图片

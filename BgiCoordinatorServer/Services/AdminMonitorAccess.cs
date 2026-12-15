@@ -110,7 +110,7 @@ public static partial class AdminMonitorRoutes
             {
                 var readiness = new Dictionary<(string Code, string Uid), string>();
                 var views = rooms.GetPurchaseRoomViews(readiness);
-                snapshot = RoomMonitorSnapshot.Create(manager, now, timeout, history, notes, auth, views, readiness);
+                snapshot = RoomMonitorSnapshot.Create(manager, now, timeout, history, notes, auth, views, readiness, rooms.GetPotRoomViews());
             }
             catch (Exception exception) when (IsNotesStorageError(exception))
             {
@@ -136,7 +136,7 @@ public static partial class AdminMonitorRoutes
                 history.GetTodayRoomCodes(DateTime.UtcNow).Contains(code, StringComparer.Ordinal);
             try
             {
-                knownRoom = knownRoom || rooms.IsPurchaseRoom("CTRL_" + code) || rooms.GetPurchaseRoomViews().ContainsKey(code);
+                knownRoom = knownRoom || rooms.IsPotRoom("CTRL_" + code) || rooms.IsPurchaseRoom("CTRL_" + code) || rooms.GetPurchaseRoomViews().ContainsKey(code);
                 return store.TrySet(code, note!, knownRoom)
                     ? Results.Json(new { note })
                     : Results.Problem("找不到此助手房间，请刷新房间列表。", statusCode: 404);

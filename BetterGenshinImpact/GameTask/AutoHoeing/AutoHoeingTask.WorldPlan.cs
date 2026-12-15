@@ -62,7 +62,8 @@ public partial class AutoHoeingTask
         _config.RoomWhitelist = hostConfig.RoomWhitelist ?? "";
 
         // === 执行期参数房主同步（hoeing-multiplayer-sync-execution-params §C2）===
-        ApplyHostExecParams(hostConfig);
+        // 罐子只采纳房主的协同参数，不覆盖本机拾取偏好或回写全局战斗配置。
+        if (_pot == null) ApplyHostExecParams(hostConfig);
 
         // 联机模式：设置战斗超时覆盖值（不修改原始配置）
         PathingConditionConfig.MultiplayerFightTimeoutOverride = hostConfig.FightTimeoutSeconds;
@@ -208,8 +209,10 @@ public partial class AutoHoeingTask
 
     private async Task ApplyPinnedHostConfigAsync(RoomConfig hostConfig, CancellationToken ct)
     {
+        _pot?.RequireHostSettings(hostConfig);
         ApplyWorldHostConfig(hostConfig);
         await RunAutoUpdateRoutesAsync(operationToken: ct);
+        if (_pot != null) CheckPotPackage(LoadRoutesBasedOnConfig());
     }
 
     // Only set after the server confirmed a partial-party Legacy decision. Network and F2
@@ -264,7 +267,7 @@ public partial class AutoHoeingTask
             if (RouteKeywordFilterDecisions.ShouldSkip(Path.GetFileNameWithoutExtension(route.FileName), keywords))
                 return false;
             var cdRoute = route;
-            if (preview || _worldStartPlan != null || (_hostWorldRoom && _standbyOnly))
+            if (preview || _pot != null || _worldStartPlan != null || (_hostWorldRoom && _standbyOnly))
             {
                 var (actual, _) = ResolveAndLoadActualVariant(route.FileName, route.FullPath,
                     Path.GetDirectoryName(route.FullPath) ?? "");

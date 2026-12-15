@@ -448,6 +448,7 @@ public partial class MainViewModel
             if (departed is null && verifySource is not null) await verifySource(token);
             token.ThrowIfCancellationRequested();
             if (source?.Id == target.Id) return new(true, false, "已在目标房间", identity);
+            if (orchestration is null && IsPotRoom && !waitForOnlineRound) CancelLocalPot();
             if (orchestration is null) await CancelPurchaseForNewManualWorkAsync(includeWaiting: true, releaseHolderForSwitch: token);
             if (preemptSourceBatch && old is { SupportsPriorityRoomSwitch: false })
             {
@@ -1270,6 +1271,7 @@ public partial class MainViewModel
         if (!_roomProfileEditGate.Wait(0)) throw new RoomProfileEditRejectedException("另一个房间档案正在保存，请稍后重新读取");
         string? createdRoomCode = null;
         bool memberPurchaseSaved = false;
+        bool potSettingsSaved = false;
         string? notice = null;
         try
         {
@@ -1295,18 +1297,21 @@ public partial class MainViewModel
                 if (waiting.Policy == TaskConflictPolicy.RunSpecified && CompletionTargetCatalogService.ValidateShape(waiting) is { } error)
                     throw new RoomProfileEditRejectedException(error);
             }
+            if (draft.PotSettings != null && (config.StandaloneMode || draft.RoomType is not (null or ControlRoomType.Pot)
+                || draft.PurchaseSettings != null || draft.PurchaseWaitingTask != null))
+                throw new RoomProfileEditRejectedException("罐子设置只能保存到联网的罐子房间");
             if (draft.PurchaseSettings is { } purchaseSettings)
             {
                 if (draft.MemberPurchaseServer is null && (!validated.Active || selected?.IsPurchaseRoom != true))
                     throw new RoomProfileEditRejectedException("请先切到团购房间再保存共享设置");
-                if (purchaseSettings.HolderUids.Count < 3
+                if (purchaseSettings.HolderUids is not { Count: >= 3 }
                     || purchaseSettings.HolderUids.Distinct(StringComparer.Ordinal).Count() != purchaseSettings.HolderUids.Count
-                    || draft.MemberPurchaseServer is null && draft.MemberUids.Count != purchaseSettings.HolderUids.Count + 4
+                    || draft.MemberPurchaseServer is null && draft.MemberUids.Count <= purchaseSettings.HolderUids.Count
                     // 免进房编辑使用本次查询的服务器登记名单，写入时由服务器重新核对。
                     || draft.MemberPurchaseServer is null && purchaseSettings.HolderUids.Any(uid => !draft.MemberUids.Contains(uid))
                     || new[] { purchaseSettings.MainOnlineWaitSeconds, purchaseSettings.FinalOnlineWaitSeconds,
                         purchaseSettings.HolderPreparationWaitSeconds, purchaseSettings.GatheringRecoveryWaitSeconds }.Any(v => v < 0))
-                    throw new RoomProfileEditRejectedException("请核对四名主号、至少三名占位小号和四项等待秒数");
+                    throw new RoomProfileEditRejectedException("请核对至少一个主号、至少三个不同的占位小号和四项等待秒数");
                 if (draft.MemberPurchaseServer is { } target)
                 {
                     var uid = config.PlayerUid;
@@ -1351,7 +1356,12 @@ public partial class MainViewModel
                 createdRoomCode = code;
                 selected = FindSavedRoom(code);
                 var actualType = reply.GetString("roomType");
-                if (draft.RoomType is ControlRoomType.Hoeing or ControlRoomType.Purchase && actualType != draft.RoomType)
+                if (draft.PotSettings != null && (actualType != ControlRoomType.Pot || reply.Payload?["created"]?.GetValue<bool>() != true))
+                {
+                    notice = "该名单已存在，未覆盖服务器设置。请打开已有档案核对。";
+                    draft = draft with { PotSettings = null };
+                }
+                if (draft.RoomType is ControlRoomType.Hoeing or ControlRoomType.Purchase or ControlRoomType.Pot && actualType != draft.RoomType)
                     notice = "未应用表单中的房间类型，以服务器为准。";
                 if (draft.GameNicknames is { Count: > 0 } && reply.Payload?["nicknamesSaved"]?.ToJsonString() != "true")
                     notice += "未应用表单中的游戏昵称，以服务器为准。";
@@ -1377,6 +1387,23 @@ public partial class MainViewModel
                 VerifyEditable();
             }
 
+            if (draft.PotSettings is { } potSettings)
+            {
+                var server = UnifiedRoomServer.Apply(validated.Server);
+                var targetCode = createdRoomCode ?? validated.Code;
+                var uid = config.PlayerUid;
+                void VerifyPotTarget()
+                {
+                    VerifyEditable();
+                    if (config.PlayerUid != uid || !RoomServerAddress.Same(UnifiedRoomServer.Apply(validated.Server), server)
+                        || !create && selected != null && !MatchesSavedPurchaseRoom(config, selected, server, targetCode, draft.Password))
+                        throw new RoomProfileEditRejectedException("罐子房间已变化，请重新读取档案");
+                }
+                await AssistantRoomOwnership.SavePotSettingsAsync(server, uid, targetCode, draft.Password,
+                    config.BypassSystemProxy, potSettings, VerifyPotTarget);
+                potSettingsSaved = true;
+                VerifyEditable();
+            }
             AssistantRoomProfile profile;
             bool reconnectWithSavedPassword;
             lock (_batchGate)
@@ -1436,12 +1463,17 @@ public partial class MainViewModel
                 ObserveOnlineTask(RefreshAsync(), "使用已确认的房间密码重新连接");
             else if (profile.Id == config.ActiveRoomProfileId)
             {
-                if (draft.RoomType != null && _signalRClient is { } client)
-                    await PollArtifactsPurchaseRoomAsync(client);
+                if (draft.RoomType != null || potSettingsSaved)
+                {
+                    if (_signalRClient is { SupportsPot: true } potClient) await PollPotAsync(potClient);
+                    if (_signalRClient is { } client) await PollArtifactsPurchaseRoomAsync(client);
+                }
                 ObserveOnlineTask(ReportStatusAsync(), "更新当前房间人数");
             }
             return (profile, notice);
         }
+        catch (Exception ex) when (potSettingsSaved)
+        { throw new IOException("罐子设置已保存，其他档案修改未完全确认，请重新读取。" + ex.Message, ex); }
         catch (Exception ex) when (memberPurchaseSaved)
         { throw new IOException("团购设置已保存，其他档案修改未完全确认，请重新读取。" + ex.Message, ex); }
         catch (Exception ex) when (createdRoomCode is not null)

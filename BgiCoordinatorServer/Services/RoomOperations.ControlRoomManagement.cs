@@ -78,7 +78,7 @@ public sealed partial class RoomOperations
             if (!_controlRoomAuth.IsCurrentMember(member, uid)) return new(false, "未确认登记成员身份，请核对房号和入房密码");
             var reg = _controlRoomAuth.GetPurchaseRoom(code);
             if (reg.Settings is null) return new(false, "该房间当前不是团购房间，请重新读取档案");
-            if (!TryPurchaseRoles(reg.Uids, settings, out _, out _)) return new(false, "请从登记成员中选择至少三个不同的占位小号，剩下四人为主号");
+            if (!TryPurchaseRoles(reg.Uids, settings, out _, out _)) return new(false, "请从登记成员中选择至少三个不同的占位小号，并保留至少一个主号");
             var saved = _controlRoomAuth.UpdatePurchaseRoom(code, true, settings);
             if (saved is null) return new(false, "未保存团购设置，请重新读取档案");
             var group = "CTRL_" + code;
@@ -117,7 +117,7 @@ public sealed partial class RoomOperations
             var previous = _controlRoomAuth.GetPurchaseRoom(code);
             var result = _controlRoomAuth.SetRoomType(code, roomType, () =>
                 (_controlBatches.TryGetValue(group, out var batch) && !batch.IsTerminal)
-                || PurchaseRoomBusy(group)
+                || PotRoomBusy(group) || PurchaseRoomBusy(group)
                 || _roomManager.GetControlRoomPlayers(group).Any(player => player.Online && player.AutoHoeingRunning
                     || RoomManager.HasLiveOnlineIntent(player, _roomManager.ControlUtcNow)), memberUid);
             if (result.Success && previous.RoomType != roomType && previous.Settings == null
@@ -171,7 +171,7 @@ public sealed partial class RoomOperations
             var purchase = purchases.GetValueOrDefault(room.RoomCode);
             return room with { Note = notes?.GetValueOrDefault(room.RoomCode),
                 LogBackupEnabled = _controlRoomAuth.LogBackupAllowed(room.RoomCode),
-                Purpose = settings is not null || purchase is { Ended: false } && !string.IsNullOrEmpty(purchase.BatchId)
+                Purpose = room.RoomType == ControlRoomType.Pot ? "pot" : settings is not null || purchase is { Ended: false } && !string.IsNullOrEmpty(purchase.BatchId)
                     ? "purchase" : "hoeing", PurchaseSettings = settings, Purchase = purchase };
         });
         var matches = views.Where(room => (status is null || room.Busy == (status == "busy"))
@@ -245,7 +245,7 @@ public sealed partial class RoomOperations
             || _controlRoomSessions.Values.Any(session => session.Group == group && session.Stage != ControlRoomStage.Left)
             || (_controlBatches.TryGetValue(group, out var batch) && !batch.IsTerminal)
             || _roomManager.GetControlRoomPlayers(group).Any(player => RoomManager.HasLiveOnlineIntent(player, _roomManager.ControlUtcNow))
-            || PurchaseRoomBusy(group);
+            || PotRoomBusy(group) || PurchaseRoomBusy(group);
     }
 
     private static bool ValidOwnerOperation(string action, string uid, string code) => ControlRoomAuth.IsMemberUid(uid)

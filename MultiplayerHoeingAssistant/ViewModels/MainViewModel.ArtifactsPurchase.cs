@@ -25,7 +25,7 @@ public partial class MainViewModel
         ? identity + "\n" + OnlineHoeingBindingRevision(config.OnlineHoeingGroupNames ?? [], config.OnlineHoeingGroupTypes ?? []) : null;
     public bool IsArtifactsPurchaseRoom => _isArtifactsPurchaseRoom;
     public string ArtifactsPurchaseSummary => !_isArtifactsPurchaseRoom ? ""
-        : CurrentPurchaseSettings?.HolderUids.Count is not >= 3 ? "狗粮团购 · 请在管理房间中设置至少三个占位小号，保留四个主号"
+        : CurrentPurchaseSettings?.HolderUids.Count is not >= 3 ? "狗粮团购 · 请在管理房间中勾选至少三个占位小号，保留至少一个主号"
         : ArtifactsPurchaseBinding.Describe(_purchaseView);
     private PurchaseRoomSettings? CurrentPurchaseSettings => EffectivePurchaseSettings(
         _config?.ActiveRoomProfile?.ArtifactsPurchaseSettings, _purchaseView);
@@ -43,7 +43,7 @@ public partial class MainViewModel
 
     private string? ActualPurchaseGroup => _config?.ActiveRoomProfile?.ArtifactsPurchaseGroup is { } group
         && _config.OnlineHoeingGroupNames?.Contains(group, StringComparer.Ordinal) == true ? group : null;
-    private string? CurrentPurchaseGroup => _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Hoeing ? null : ActualPurchaseGroup;
+    private string? CurrentPurchaseGroup => IsPotRoom || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Hoeing ? null : ActualPurchaseGroup;
 
     private bool PurchaseRoomConnectionCurrent(SignalRClient client) => !_disposing && !IsStandaloneMode
         && !RoomSwitchBlocksRoomOperations && ReferenceEquals(client, _signalRClient) && client.IsControlRoomReady
@@ -105,7 +105,7 @@ public partial class MainViewModel
 
     private void UpdateActualPurchaseBinding(IReadOnlyDictionary<string, List<object>> tasks)
     {
-        if (_config?.ActiveRoomProfile is not { } profile) return;
+        if (IsPotRoom || _config?.ActiveRoomProfile is not { } profile) return;
         var names = _config.OnlineHoeingGroupNames ?? [];
         var types = _config.OnlineHoeingGroupTypes ?? [];
         var (found, known) = ArtifactsPurchaseBinding.ResolveGroup(names, types, tasks);
@@ -172,7 +172,7 @@ public partial class MainViewModel
             // 先识别房间用途再发原上线事件。团购 RPC 未确认时只保留原报名待补报；普通房不受新增通道影响。
             var reply = await ExchangePurchaseAsync(client, state, preregister && online && _intentLifecycle.ArmedOnlineGeneration == generation,
                 preregister ? generation : 0, settings: null, deliverRoundReports: false, ct);
-            if (reply?.RoomType == ControlRoomType.Hoeing) return true;
+            if (reply?.RoomType is ControlRoomType.Hoeing or ControlRoomType.Pot) return true;
             if (online && reply is { IsPurchaseRoom: true } && (state ?? GetPurchaseState(create: true)) is { } current
                 && ObserveAuthorizedPurchaseReset(current, reply, onlineIntentVersion)) return false;
             return binding || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Purchase
@@ -251,6 +251,12 @@ public partial class MainViewModel
 
     private void PublishPurchaseRoom(PurchaseSyncReply reply)
     {
+        if (reply.RoomType == ControlRoomType.Pot)
+        {
+            if (_config?.ActiveRoomProfile is { } pot) pot.RoomType = ControlRoomType.Pot;
+            if (_isArtifactsPurchaseRoom) ApplyPurchaseRoom(false, null, null);
+            return;
+        }
         var previousType = _config?.ActiveRoomProfile?.RoomType;
         if (_config?.ActiveRoomProfile is { } active && ControlRoomType.IsValid(reply.RoomType))
             active.RoomType = reply.RoomType;
@@ -290,7 +296,7 @@ public partial class MainViewModel
         _isArtifactsPurchaseRoom = purchase;
         _purchaseView = purchase ? view : null;
         if (_config?.ActiveRoomProfile is { } profile)
-            profile.ArtifactsPurchaseSettings = purchase ? settings : null;
+            if (profile.RoomType != ControlRoomType.Pot) profile.ArtifactsPurchaseSettings = purchase ? settings : null;
         if (purchase) EnsurePurchaseTimer();
         if (!changed) return;
         InvokeOnUiThread(() =>

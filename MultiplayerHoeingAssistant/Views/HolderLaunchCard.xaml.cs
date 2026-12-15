@@ -31,7 +31,7 @@ public partial class HolderLaunchCard : UserControl
     private long _pollAfter;
     private TextBlock? _pendingFeedback;
     private bool _hasCurrentView;
-    private bool _isHoeing, _supportsManagement, _applying, _editingRules;
+    private bool _isHoeing, _isPot, _supportsManagement, _applying, _editingRules;
     private HolderLaunchSettings? _savedSettings;
     private IReadOnlyList<HolderRule>? _rules;
     private IReadOnlyList<int> _disabledRules = [];
@@ -232,7 +232,7 @@ public partial class HolderLaunchCard : UserControl
         }
 
         var confirmedSave = operation == "save";
-        if (_savedSettings != null && (_isHoeing != reply.IsHoeing || _supportsManagement != reply.SupportsManagement)
+        if (_savedSettings != null && (_isHoeing != reply.IsHoeing || _isPot != reply.IsPot || _supportsManagement != reply.SupportsManagement)
             && (OptionsDirty || _rows.Any(row => row.IsDirty)))
         {
             ReportUnavailable("房间类型或管理功能已变化。原草稿已保留，请核对后重新打开该档案。");
@@ -245,6 +245,7 @@ public partial class HolderLaunchCard : UserControl
         }
         var previous = confirmedSave ? null : _savedSettings;
         _isHoeing = reply.IsHoeing;
+        _isPot = reply.IsPot;
         _supportsManagement = reply.SupportsManagement;
         _applying = true;
         try
@@ -385,6 +386,12 @@ public partial class HolderLaunchCard : UserControl
             : $"启动规则 {rules.Count(rule => rule.Operation == "start")} 条  ·  下线规则 {rules.Count(rule => rule.Operation == "stop")} 条。";
         if (_disabledRules.Count > 0) RuleHint.Text += $"已停用 {_disabledRules.Count} 条，保存后仍可重新启用。";
         if (HasStopRules && !StopEnabled) RuleHint.Text += "自动下线已暂停，保存后保留下线规则。";
+        if (_isPot)
+        {
+            RosterHint.Text = "小号名单随「罐子设置」保存。每轮只唤醒本次提供世界的小号。";
+            RuleHint.Text = "开启自动启动并绑定设备动作后，按罐子调度需要启动，不使用锄地或团购规则。";
+            AutomaticStop.Visibility = RulesButton.Visibility = Visibility.Collapsed;
+        }
         var requestInProgress = _pendingFeedback is not null;
         var editable = _hasCurrentView && !requestInProgress;
         var dirtyBindings = _rows.Any(row => row.IsDirty);

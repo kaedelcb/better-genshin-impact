@@ -1,6 +1,7 @@
 <Window x:Class="MultiplayerHoeingAssistant.Views.AssistantRoomProfilesWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:rooms="clr-namespace:MultiplayerHoeingAssistant.Views"
         Title="助手房间档案" Width="700" Height="654" MinWidth="570" MinHeight="490"
         WindowStartupLocation="CenterOwner" WindowStyle="None" ResizeMode="CanResize"
         ShowInTaskbar="False" Background="#191735" Foreground="#F4F2FA"
@@ -355,35 +356,6 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="RoomPurchaseHolder" TargetType="ComboBox" BasedOn="{StaticResource GoldComboBox}">
-            <Setter Property="FontFamily" Value="Consolas"/>
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Height" Value="33"/>
-            <Setter Property="FontWeight" Value="Normal"/>
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
-                    <Setter Property="Height" Value="30"/>
-                </DataTrigger>
-                <DataTrigger Binding="{Binding IsReadOnly, ElementName=PurchaseMainWait}" Value="True">
-                    <Setter Property="Visibility" Value="Collapsed"/>
-                    <Setter Property="IsEnabled" Value="False"/>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-        <Style x:Key="RoomPurchaseValue" TargetType="Border">
-            <Setter Property="Visibility" Value="Collapsed"/>
-            <Setter Property="MinHeight" Value="33"/>
-            <Setter Property="CornerRadius" Value="7"/>
-            <Setter Property="Padding" Value="8,2"/>
-            <Setter Property="Background" Value="{StaticResource RoomReadOnlySurface}"/>
-            <Setter Property="BorderBrush" Value="{StaticResource RoomEdge}"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsReadOnly, ElementName=PurchaseMainWait}" Value="True">
-                    <Setter Property="Visibility" Value="Visible"/>
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
         <Style x:Key="WaitLabel" TargetType="Label" BasedOn="{StaticResource RoomFormLabel}">
             <Setter Property="DockPanel.Dock" Value="Top"/>
             <Style.Triggers>
@@ -651,6 +623,7 @@
                                                             <ComboBoxItem Content="自动（默认）" Tag="auto"/>
                                                             <ComboBoxItem Content="锄地" Tag="hoeing"/>
                                                             <ComboBoxItem Content="团购" Tag="purchase"/>
+                                                            <ComboBoxItem Content="罐子" Tag="pot"/>
                                                         </ComboBox>
                                                     </StackPanel>
                                                 </Grid>
@@ -717,7 +690,7 @@
                                                 <Button x:Name="ReadNicknamesButton" DockPanel.Dock="Right" Padding="8,3" FontSize="12" MinHeight="28" Content="读取并预填昵称" Style="{StaticResource RoomAction}" Click="ReadNicknamesClick" Margin="8,0,0,0"/>
                                                 <TextBlock Text="游戏昵称白名单" Style="{StaticResource RoomSectionHeading}" VerticalAlignment="Center"/>
                                             </DockPanel>
-                                            <TextBlock Text="房间成员共享，供团购放人使用。留空沿用上报名称。"
+                                            <TextBlock x:Name="NicknameHelp" Text="房间成员共享，供团购放人使用。留空沿用上报名称。"
                                                        Style="{StaticResource RoomHelperText}" Margin="0,4,0,8"/>
                                             <Border Background="{StaticResource RoomSurface}" CornerRadius="6,6,0,0">
                                                 <Grid x:Name="NicknameColumnHeadings">
@@ -758,6 +731,11 @@
                                     </StackPanel>
                                 </ScrollViewer>
                             </TabItem>
+                            <TabItem x:Name="PotTab" Header="罐子设置" Style="{StaticResource RoomSectionTab}" Visibility="Collapsed">
+                                <ScrollViewer Style="{StaticResource RoomEditorSectionScroll}">
+                                    <rooms:PotRoomEditor x:Name="PotEditor"/>
+                                </ScrollViewer>
+                            </TabItem>
                             <TabItem x:Name="PurchaseTab" Header="团购共享" Style="{StaticResource RoomSectionTab}">
                                 <ScrollViewer x:Name="PurchaseScroll" Style="{StaticResource RoomEditorSectionScroll}">
                                     <StackPanel Margin="0,0,8,4">
@@ -776,50 +754,12 @@
                                                     <Button x:Name="RetryPurchaseButton" DockPanel.Dock="Right" Content="重新读取" Click="RetryPurchaseClick"
                                                             Style="{StaticResource RoomAction}" Visibility="Collapsed" Margin="8,0,0,0"/>
                                                     <TextBlock DockPanel.Dock="Right" Text="随档案保存" Style="{StaticResource RoomHelperText}" VerticalAlignment="Center"
-                                                               Visibility="{Binding Visibility, ElementName=PurchaseHolder1}"/>
+                                                               Visibility="{Binding IsEnabled, ElementName=PurchasePool, Converter={StaticResource BoolVisibility}}"/>
                                                     <Path Style="{StaticResource RoomIcon}" Data="M2,16 C2,9 12,9 12,16 M7,2 A3,3 0 1 1 6.99,2 M12,2 Q17,5 12,8 M14,10 Q18,11 18,16"/>
                                                     <TextBlock Text="占位小号" Style="{StaticResource RoomSectionHeading}" VerticalAlignment="Center"/>
                                                 </DockPanel>
                                                 <TextBlock x:Name="PurchaseSettingsStatus" Style="{StaticResource RoomHelperText}" Visibility="Collapsed" Margin="0,6,0,0"/>
-                                                <UniformGrid x:Name="HolderGrid" Columns="3" Margin="-4,7,-4,0">
-                                                    <DockPanel Margin="4,2">
-                                                        <Label Content="占位小号 1" Style="{StaticResource RoomFormLabel}" Target="{Binding ElementName=PurchaseHolder1}"
-                                                               Width="84" Margin="0" VerticalAlignment="Center" Visibility="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolVisibility}}"/>
-                                                        <Grid>
-                                                            <ComboBox x:Name="PurchaseHolder1" AutomationProperties.Name="占位小号 1" Style="{StaticResource RoomPurchaseHolder}"
-                                                                      ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}"/>
-                                                            <Border Style="{StaticResource RoomPurchaseValue}">
-                                                                <TextBlock Text="{Binding SelectedItem, ElementName=PurchaseHolder1, TargetNullValue=—}"
-                                                                           FontSize="12" Foreground="{StaticResource RoomMuted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-                                                            </Border>
-                                                        </Grid>
-                                                    </DockPanel>
-                                                    <DockPanel Margin="4,2">
-                                                        <Label Content="占位小号 2" Style="{StaticResource RoomFormLabel}" Target="{Binding ElementName=PurchaseHolder2}"
-                                                               Width="84" Margin="0" VerticalAlignment="Center" Visibility="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolVisibility}}"/>
-                                                        <Grid>
-                                                            <ComboBox x:Name="PurchaseHolder2" AutomationProperties.Name="占位小号 2" Style="{StaticResource RoomPurchaseHolder}"
-                                                                      ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}"/>
-                                                            <Border Style="{StaticResource RoomPurchaseValue}">
-                                                                <TextBlock Text="{Binding SelectedItem, ElementName=PurchaseHolder2, TargetNullValue=—}"
-                                                                           FontSize="12" Foreground="{StaticResource RoomMuted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-                                                            </Border>
-                                                        </Grid>
-                                                    </DockPanel>
-                                                    <DockPanel Margin="4,2">
-                                                        <Label Content="占位小号 3" Style="{StaticResource RoomFormLabel}" Target="{Binding ElementName=PurchaseHolder3}"
-                                                               Width="84" Margin="0" VerticalAlignment="Center" Visibility="{Binding IsCompact, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolVisibility}}"/>
-                                                        <Grid>
-                                                            <ComboBox x:Name="PurchaseHolder3" AutomationProperties.Name="占位小号 3" Style="{StaticResource RoomPurchaseHolder}"
-                                                                      ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}"/>
-                                                            <Border Style="{StaticResource RoomPurchaseValue}">
-                                                                <TextBlock Text="{Binding SelectedItem, ElementName=PurchaseHolder3, TargetNullValue=—}"
-                                                                           FontSize="12" Foreground="{StaticResource RoomMuted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-                                                            </Border>
-                                                        </Grid>
-                                                    </DockPanel>
-                                                </UniformGrid>
-                                                <WrapPanel x:Name="PurchasePool" Visibility="Collapsed" Margin="0,7,0,0"/>
+                                                <WrapPanel x:Name="PurchasePool" Margin="0,7,0,0"/>
                                                 <DockPanel Margin="0,5,0,0">
                                                     <Button x:Name="CompactLaunchButton" DockPanel.Dock="Right" Click="OpenLaunchSettingsClick"
                                                             Content="小号管理" MinHeight="24" FontSize="12" Padding="6,1"
@@ -839,7 +779,7 @@
                                                             </Style>
                                                         </Button.Style>
                                                     </Button>
-                                                    <TextBlock Text="留 4 个主号；每凑齐 3 个空闲小号可开一组。" Style="{StaticResource RoomHelperText}" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="勾选至少 3 个小号，未勾选的为主号（至少 1 个）。每轮 1 主 3 小。" Style="{StaticResource RoomHelperText}" VerticalAlignment="Center"/>
                                                 </DockPanel>
                                                 <Border Background="{StaticResource RoomEdge}" Height="1" Margin="0,8"/>
                                                 <DockPanel Margin="0,0,0,4">

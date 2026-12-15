@@ -18,7 +18,8 @@ public static class ControlRoomType
     public const string Auto = "auto";
     public const string Hoeing = "hoeing";
     public const string Purchase = "purchase";
-    public static bool IsValid(string? value) => value is Auto or Hoeing or Purchase;
+    public const string Pot = "pot";
+    public static bool IsValid(string? value) => value is Auto or Hoeing or Purchase or Pot;
 }
 
 public sealed record PurchaseRoomSettings(List<string> HolderUids, int MainOnlineWaitSeconds = 180,

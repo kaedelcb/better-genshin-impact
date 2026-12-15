@@ -79,6 +79,7 @@ public sealed partial class RoomOperations
             || original.BatchId != batchId || original.Generation != generation || original.Index != index
             || original.Attempt != attempt || !original.ParticipantUids.Contains(uid, StringComparer.Ordinal)
             || layout != string.Join(",", original.Bindings[uid].Select(i => i.Type)) || IsPurchaseRoom(group)
+            || IsPotRoom(group) || original.ParticipantUids.Any(PotMemberBusy)
             || _batchRequests.ContainsKey(grant.RequestKey) || _controlBatches.Count >= 4096 || _batchRequests.Count >= 16384
             || _revokedRestarts.Contains((group, "*"))
             || original.ParticipantUids.Any(id => _revokedRestarts.Contains((group, id)))

@@ -16,7 +16,7 @@ public sealed partial class ControlRoomAuth
             var type = registration.RoomType ?? ControlRoomType.Auto;
             var enabled = type == ControlRoomType.Purchase || type == ControlRoomType.Auto && AutoPurchaseEnabled(registration);
             return (registration.AllowedUids.ToArray(), enabled ? registration.PurchaseSettings ?? new PurchaseRoomSettings([]) : null,
-                type == ControlRoomType.Hoeing || type == ControlRoomType.Auto && registration.PurchaseEnabled == false, type);
+                type is ControlRoomType.Hoeing or ControlRoomType.Pot || type == ControlRoomType.Auto && registration.PurchaseEnabled == false, type);
         }
     }
 
@@ -102,7 +102,7 @@ public sealed partial class ControlRoomAuth
         {
             var rooms = Load();
             if (!rooms.TryGetValue(code, out var registration) || registration.Deleted) return null;
-            if (registration.RoomType == ControlRoomType.Hoeing) return null;
+            if (registration.RoomType is ControlRoomType.Hoeing or ControlRoomType.Pot) return null;
             // 旧助手没有此字段，编辑等待时间时不应清掉房间已保存的调试模式。
             if (settings is { ShortRouteMode: null } && registration.PurchaseSettings?.ShortRouteMode is bool mode)
                 settings = settings with { ShortRouteMode = mode };

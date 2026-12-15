@@ -23,7 +23,7 @@ public sealed class MhaGatewayClient : IAsyncDisposable
 {
     private HubConnection? _connection;
     internal string[]? AdvertisedCapabilitiesForTest { get; init; }
-    internal static string[] DefaultCapabilities => ["hoeing.start.v2", GatewayProtocol.CompletionChoiceCapability,
+    internal static string[] DefaultCapabilities => ["hoeing.start.v2", "pot.v1", GatewayProtocol.CompletionChoiceCapability,
         GatewayProtocol.QuickCommandCompletionCapability, GatewayProtocol.LocalFinishCapability,
         GatewayProtocol.LocalTaskFailureCapability, GatewayProtocol.HoeingPriorityRecoveryCapability,
         GatewayProtocol.EarlyHoeingCompletionCapability];

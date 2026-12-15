@@ -64,6 +64,8 @@ public sealed partial class RoomOperations
             var senderUid = _roomManager.GetUidByConnectionId(group, ctx.ConnectionId)
                 ?? _roomManager.GetRemoteUidByConnectionId(group, ctx.ConnectionId)
                 ?? throw new InvalidOperationException("batch_identity_required");
+            if (quickCommandKey.Length == 0 && IsPotRoom(group))
+                throw new InvalidOperationException("hoeing_room_type_pot");
             if (quickCommandKey.Length == 0 && group.StartsWith("CTRL_", StringComparison.Ordinal)
                 && _controlRoomAuth.GetPurchaseRoom(group[5..]).RoomType == Mistletoe.Shared.ControlRoomType.Purchase)
                 throw new InvalidOperationException("hoeing_room_type_purchase");
@@ -140,6 +142,7 @@ public sealed partial class RoomOperations
         }
         if (expiresAtUtc is { } expiry && expiry <= _roomManager.ControlUtcNow)
             throw new InvalidOperationException("request_expired");
+        if (uids.Any(PotMemberBusy)) throw new InvalidOperationException("participant_pot_active");
         if (_controlBatches.Any(pair => pair.Key != group && !pair.Value.IsTerminal && uids.Any(pair.Value.BlocksAdmissionInOtherRoom)))
             throw new InvalidOperationException("participant_batch_active_in_another_room");
         _controlBatches.TryGetValue(group, out var old);
@@ -484,8 +487,11 @@ public sealed partial class RoomOperations
                 return processed;
             _controlBatches.TryGetValue(group, out var state);
             var purchaseRoom = IsPurchaseRoom(group);
+            var potRoom = IsPotRoom(group);
+            if (potRoom && CurrentPot(group[5..])?.Stops.Contains("reset:" + resetId) == true)
+                return new() { ResetId = resetId, Reason = "stale_reset" };
             targetUids = requested.Contains("*", StringComparer.Ordinal)
-                ? (purchaseRoom ? _controlRoomAuth.GetPurchaseRoom(group[5..]).Uids
+                ? (purchaseRoom || potRoom ? _controlRoomAuth.GetPurchaseRoom(group[5..]).Uids
                     : state?.ParticipantUids ?? _roomManager.GetControlRoomPlayers(group).Select(p => p.PlayerUid)
                         .Where(static uid => !string.IsNullOrWhiteSpace(uid)).Distinct(StringComparer.Ordinal).ToArray())
                 : requested;
@@ -499,7 +505,7 @@ public sealed partial class RoomOperations
             // Resetting an unrelated executor (or an empty selection) must not abort,
             // disarm or acquire cleanup ownership over the room's current batch.
             // 团购可能仍有历史普通联机批次。只有实际尚未结清的普通占用需要原批次授权，不能在重置时重建已清理的屏障。
-            if (state is not null && (purchaseRoom ? targetUids.Any(state.HasUnsettledParticipant)
+            if (state is not null && (purchaseRoom || potRoom ? targetUids.Any(state.HasUnsettledParticipant)
                 : state.ParticipantUids.Intersect(targetUids, StringComparer.Ordinal).Any()))
             {
                 resetBatch = state;
@@ -547,6 +553,11 @@ public sealed partial class RoomOperations
             if (wasActive) _roomManager.MarkExhausted(group);
             if (purchaseRoom)
                 ResetPurchaseTargets(group, result);
+            if (potRoom && targetUids.Count > 0)
+            {
+                StopPotTargets(group, targetUids, "reset:" + resetId);
+                CancelHolderRequestsOnStop(group, requested.Contains("*") ? null : targetUids);
+            }
         }
 
         if (resetBatch is not null && snapshot is not null)

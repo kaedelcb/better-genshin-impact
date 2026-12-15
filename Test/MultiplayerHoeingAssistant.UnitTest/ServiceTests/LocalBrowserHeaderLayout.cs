@@ -649,7 +649,8 @@ internal static class LocalBrowserHeaderLayout
             Layout();
             if (!a.IsActiveRoom || b.IsActiveRoom || !tab.IsVisible || wait.IsReadOnly || wait.Text != "31"
                 || Get<TextBox>("PurchaseFinalWait").Text != "62" || Get<TextBox>("PurchaseHolderWait").Text != "93"
-                || Get<TextBox>("PurchaseGatheringWait").Text != "124" || Get<ComboBox>("PurchaseHolder1").SelectedItem as string != uids[4])
+                || Get<TextBox>("PurchaseGatheringWait").Text != "124" || !Get<WrapPanel>("PurchasePool").Children.OfType<CheckBox>()
+                    .Where(box => box.IsChecked == true).Select(box => (string)box.Content).SequenceEqual(settings.HolderUids))
                 throw new InvalidOperationException("未切入的自动团购档案必须读取自己的占位及四项等待时间");
             var card = (HolderLaunchCard)Get<ContentControl>("HolderLaunchHost").Content;
             var launchTab = Get<TabItem>("HolderLaunchTab");

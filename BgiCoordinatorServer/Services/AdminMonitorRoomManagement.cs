@@ -45,7 +45,7 @@ public static partial class AdminMonitorRoutes
             if (query.Length > 128 || pageSize is not (null or 10 or 20 or 40)
                 || status is not (null or "idle" or "busy") || owner is not (null or "bound" or "unbound" or "unknown")
                 || sort is not (null or "code" or "idle" or "busy" or "members")
-                || purpose is not (null or "hoeing" or "purchase"))
+                || purpose is not (null or "hoeing" or "purchase" or "pot"))
                 return Results.Problem("搜索内容或筛选条件无效。", statusCode: 400);
             IReadOnlyDictionary<string, string>? notes = null;
             try { notes = noteStore.Read(); }

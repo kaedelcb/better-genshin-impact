@@ -73,7 +73,7 @@ public sealed record ArtifactsGroupPurchaseAction(ArtifactsGroupPurchaseActionKi
 
 public sealed record ArtifactsGroupPurchaseMainSnapshot(string Uid)
 {
-    // 自动批默认全体四主参与，以兼容原在途台账；手工开批只标记明确指定的主号。
+    // 自动批默认所有登记主号参与，以兼容原在途台账；手工开批只标记明确指定的主号。
     public bool Participating { get; init; } = true;
     public bool Manual { get; init; }
     public bool RunWaitingTask { get; init; }

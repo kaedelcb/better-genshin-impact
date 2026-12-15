@@ -147,11 +147,15 @@ function route(room) {
   return `第 ${min}${min === max ? '' : '–' + max} / ${room.totalRoutes} 条`;
 }
 function isPurchaseRoom(room) { return room.purpose === 'purchase'; }
-function purposeLabel(room) { return isPurchaseRoom(room) ? '狗粮团购' : room.purpose === 'unknown' ? '用途未确认' : '联机锄地'; }
+function potState(room) {
+  return room.pot?.active ? pill('罐子执行中', 'running') : pill(room.pot ? '罐子 · 空闲' : '罐子 · 状态待确认');
+}
+function purposeLabel(room) { return room.purpose === 'pot' ? '罐子' : isPurchaseRoom(room) ? '狗粮团购' : room.purpose === 'unknown' ? '用途未确认' : '联机锄地'; }
 function hasPurchaseBatch(room) { return Boolean(room.purchase?.batchId); }
 function purchaseActive(room) { return hasPurchaseBatch(room) && !room.purchase.ended; }
 function liveRoomActive(entry) {
   return entry.type === 'game' ? entry.room.status === 'started' :
+    entry.room.purpose === 'pot' ? Boolean(entry.room.pot?.active) :
     isPurchaseRoom(entry.room) ? purchaseActive(entry.room) : entry.room.autoHoeingRunning;
 }
 const purchaseStateLabels = {
@@ -370,7 +374,8 @@ function liveFilter(entry) {
   const type = $('roomType').value, filter = $('filter').value, r = entry.room;
   const purchase = entry.type === 'control' && isPurchaseRoom(r);
   if (type === 'purchase') { if (!purchase) return false; }
-  else if (type === 'hoeing') { if (purchase || r.purpose === 'unknown') return false; }
+  else if (type === 'pot') { if (r.purpose !== 'pot') return false; }
+  else if (type === 'hoeing') { if (purchase || r.purpose === 'pot' || r.purpose === 'unknown') return false; }
   else if (type !== 'all' && entry.type !== type) return false;
   return filter === 'all' || filter === 'connected' && r.onlineCount > 0 || filter === 'disconnected' && r.onlineCount === 0 ||
     filter === 'started' && !purchase && (entry.type === 'control' ? r.autoHoeingRunning : r.status === 'started') ||
@@ -393,7 +398,8 @@ function option(entry) {
   button.setAttribute('aria-pressed', String(selected[view] === entry.key));
   const top = node('div', 'room-option-top'); top.append(node('strong', entry.type === 'unlinked' ? '' : 'mono', entry.code)); const r = entry.room;
   if (entry.type === 'control') {
-    if (isPurchaseRoom(r)) top.append(pill(...purchaseRoomState(r)));
+    if (r.purpose === 'pot') top.append(potState(r));
+    else if (isPurchaseRoom(r)) top.append(pill(...purchaseRoomState(r)));
     else top.append(pill(r.autoHoeingRunning ? '锄地中' : r.onlineCount ? '已连接' : '无人在线', r.onlineCount ? 'connected' : 'disconnected'));
   }
   else if (entry.type === 'game') top.append(pill(labels[r.status] || '未知', r.status));
@@ -465,14 +471,14 @@ function renderOverview() {
     const card = node('article', 'overview-card' + (running ? ' running' : ''));
     card.dataset.key = entry.key;
     const top = node('div', 'overview-card-top');
-    top.append(roomCodeTitle('h3', r, !game), purchase ? pill(...purchaseRoomState(r)) : pill(game ? (labels[r.status] || '未知') : running ? '锄地中' :
+    top.append(roomCodeTitle('h3', r, !game), r.purpose === 'pot' ? potState(r) : purchase ? pill(...purchaseRoomState(r)) : pill(game ? (labels[r.status] || '未知') : running ? '锄地中' :
       r.onlineCount ? (r.purpose === 'unknown' ? '在线 · 用途未确认' : '在线 · 未锄地') : '无人在线', game ? r.status : running ? 'running' : r.onlineCount ? '' : 'disconnected'));
     const meta = node('div', 'overview-card-meta');
     meta.append(node('span', 'history-note', `${game ? '世界房间' : '助手房间 · ' + purposeLabel(r)} · 在线 ${r.onlineCount} / ${r.memberCount}`));
     if (!game) meta.append(roomNoteButton(r, true));
     card.append(top, meta);
     card.append(memberSummary(r.members, purchase), node('div', 'history-note', game ?
-      (r.worldRound ? `世界轮次 ${r.worldRound} · ` : '') + `线路 ${route(r)}` : purchase ? purchaseSummaryText(r) : cardHoeing(r.todayHoeing)));
+      (r.worldRound ? `世界轮次 ${r.worldRound} · ` : '') + `线路 ${route(r)}` : r.purpose === 'pot' ? (r.pot?.summary || '等待罐子房间状态') : purchase ? purchaseSummaryText(r) : cardHoeing(r.todayHoeing)));
     if (purchase) {
       const host = purchaseHostText(r), wait = purchaseWaitText(r);
       if (host) card.append(node('div', 'history-note', host));
@@ -542,7 +548,7 @@ function revealSelection() {
 }
 function renderLive(panel, entry) {
   const room = entry.room, game = entry.type === 'game', purchase = !game && isPurchaseRoom(room), top = node('div', 'detail-top'), title = node('div'), buttons = node('div', 'detail-actions');
-  const state = purchase ? pill(...purchaseRoomState(room)) : pill(game ? (labels[room.status] || '未知') : room.autoHoeingRunning ? '有成员锄地中' :
+  const state = room.purpose === 'pot' ? potState(room) : purchase ? pill(...purchaseRoomState(room)) : pill(game ? (labels[room.status] || '未知') : room.autoHoeingRunning ? '有成员锄地中' :
     room.onlineCount ? '已连接' : '无人在线', game ? room.status : room.onlineCount ? 'connected' : 'disconnected'), titleRow = node('div', 'detail-title');
   titleRow.append(roomCodeTitle('h2', room, !game), state);
   title.append(node('div', 'detail-eyebrow', game ? '当前游戏世界房间' : '当前助手房间 · ' + purposeLabel(room)), titleRow);
@@ -555,6 +561,14 @@ function renderLive(panel, entry) {
     else buttons.append(action('历史与日志', () => showHistoryFor(room.code), 'button compact'));
   }
   top.append(title, buttons); panel.append(top);
+  if (!game && room.purpose === 'pot') {
+    panel.append(node('p', 'history-note', room.pot?.summary || '等待罐子房间状态'), heading('罐子成员'));
+    for (const member of room.pot?.members || []) {
+      const player = room.members.find(m => m.uid === member.uid);
+      const role = member.holder ? '小号 · 仅组队' : `主号 · 本次完成 ${member.completed} · 今日参与 ${member.usedToday}/6`;
+      panel.append(node('p', 'history-note', `${player?.name || member.uid} · ${role} · ${member.worldState} · ${member.status}`));
+    }
+  }
   if (purchase) {
     panel.append(summaryLine([`在线 ${room.onlineCount} / ${room.memberCount}`, `最近状态 ${heartbeat(room.lastHeartbeatUtc)}`]),
       node('p', 'history-note', purchaseSummaryText(room)));

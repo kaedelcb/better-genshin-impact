@@ -317,7 +317,9 @@ public partial class MainViewModel
         var client = new SignalRClient();
         client.ControlContext = CurrentControlContext();
         client.CoordinateRoomJoin = CoordinateControlRoomJoinAsync;
-        client.PrepareArtifactsPurchaseOnline = PrepareArtifactsPurchaseOnlineAsync;
+        client.PrepareArtifactsPurchaseOnline = (source, generation, online, ct) => IsPotRoom
+            ? Task.FromResult(!online || source.SupportsPot)
+            : PrepareArtifactsPurchaseOnlineAsync(source, generation, online, ct);
         client.CoordinateBatchUpdate = CoordinateBatchUpdateAsync;
         client.RemainingBatchRecoveryBudget = () =>
         {

@@ -103,35 +103,84 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         return monitor;
     }
 
-    [Fact]
-    public async Task ReleasedSeatCanJoinAnotherLiveGroupAndIgnoresLateFirstRoundReports()
+    [Theory]
+    [InlineData(1, 3, false)]
+    [InlineData(1, 3, true)]
+    [InlineData(2, 6, false)]
+    [InlineData(2, 6, true)]
+    [InlineData(3, 4, false)]
+    [InlineData(4, 3, true)]
+    [InlineData(5, 15, false)]
+    [InlineData(6, 3, true)]
+    public async Task SavedRolesDriveAutomaticAndManualQuartets(int mainCount, int holderCount, bool manual)
     {
-        string[] all = [.. Uids, "10008", "10009"];
+        var all = Enumerable.Range(10001, mainCount + holderCount).Select(i => i.ToString()).ToArray();
         var (h, code, clients) = await Room(roomType: ControlRoomType.Purchase, members: all);
-        var settings = new PurchaseRoomSettings(all.Skip(4).ToList());
+        var mains = all[..mainCount];
+        var holders = all[mainCount..];
+        var settings = new PurchaseRoomSettings([.. holders], MainOnlineWaitSeconds: 42, ShortRouteMode: true);
+        var save = await Command<ControlRoomManagementResult>(h, clients[all[0]], GatewayProtocol.Names.ControlRoomMemberPurchase,
+            new { roomCode = code, playerUid = all[0], password = Password, settings });
+        Assert.True(save.Success);
+        var read = await Sync(h, clients[all[^1]], new(code, false, false, 0));
+        Assert.Equal(holders, read.Settings!.HolderUids);
+        Assert.Equal(42, read.Settings.MainOnlineWaitSeconds);
+        Assert.True(read.Settings.ShortRouteMode);
+        Assert.Equal(mains, read.View!.Members.Where(m => m.Role == "main").Select(m => m.Uid));
+        foreach (var holder in holders)
+            await Sync(h, clients[holder], new(code, true, true, 1, AutomaticHolderOnline: true));
+
+        // 手工优先选名单末尾的主号，自动按登记顺序；不要求其余主号先上线。
+        var groups = Math.Min(mainCount, holderCount / 3);
+        var targets = manual ? mains[^groups..] : mains[..groups];
+        if (manual) Assert.True((await Manual(h, clients[all[0]], new(code, targets))).Accepted);
+        foreach (var (uid, index) in targets.Select((uid, index) => (uid, index)))
+        {
+            string[] ack = [];
+            if (manual)
+            {
+                var pending = await Sync(h, clients[uid], new(code, true, false, 0));
+                ack = [Assert.Single(pending.Instructions, i => i.Kind == "ManualOnline").Id];
+            }
+            var result = await Sync(h, clients[uid], new(code, true, true, 1, "A", Acknowledged: ack));
+            var start = Assert.Single(result.Instructions, i => i.Kind == "StartRound");
+            Assert.Equal(uid, start.Context!.HostUid);
+            Assert.Equal(new[] { uid }.Concat(holders.Skip(3 * index).Take(3)), start.Context.MemberNames.Keys);
+            Assert.Equal(index + 1, result.View!.ActiveRounds!.Count);
+        }
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public async Task ReleasedSeatCanJoinAnotherLiveGroupAndIgnoresLateFirstRoundReports(int mainCount)
+    {
+        var all = Enumerable.Range(10001, mainCount + 5).Select(i => i.ToString()).ToArray();
+        var (h, code, clients) = await Room(roomType: ControlRoomType.Purchase, members: all);
+        var settings = new PurchaseRoomSettings(all.Skip(mainCount).ToList());
         Task<PurchaseSyncReply> Poll(int i, params PurchaseEvent[] events) =>
             Sync(h, clients[all[i]], new(code, true, true, 1, "A", Events: events));
         await Sync(h, clients[all[0]], new(code, true, false, 0, Settings: settings));
-        for (var i = 4; i < all.Length; i++) await Poll(i);
+        for (var i = mainCount; i < all.Length; i++) await Poll(i);
         var a = Assert.Single((await Poll(0)).Instructions, i => i.Kind == "StartRound");
         await Poll(1);
         await Poll(0, new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.HostReady), StartInstructionId: a.Id));
-        var first = Assert.Single((await Poll(4)).Instructions, i => i.Kind == "StartRound");
-        for (var i = 4; i < 7; i++)
+        var first = Assert.Single((await Poll(mainCount)).Instructions, i => i.Kind == "StartRound");
+        for (var i = mainCount; i < mainCount + 3; i++)
         {
             var start = Assert.Single((await Poll(i)).Instructions, item => item.Kind == "StartRound");
-            await Poll(i, new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.Positioned, i - 2), StartInstructionId: start.Id));
+            await Poll(i, new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.Positioned, i - mainCount + 2), StartInstructionId: start.Id));
         }
-        await Poll(0, new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.ReleaseRequested, 2, all[4]), StartInstructionId: a.Id));
+        await Poll(0, new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.ReleaseRequested, 2, all[mainCount]), StartInstructionId: a.Id));
         var released = new PurchaseEvent(a.RoundId, "report", new(PurchasePhase.Released), StartInstructionId: first.Id);
         var done = new PurchaseEvent(a.RoundId, "groupCompleted", StartInstructionId: first.Id);
-        Assert.Single((await Poll(4, released)).View!.ActiveRounds!);
-        var next = await Poll(4, done);
+        Assert.Single((await Poll(mainCount, released)).View!.ActiveRounds!);
+        var next = await Poll(mainCount, done);
         var replacement = Assert.Single(next.Instructions, i => i.Kind == "StartRound");
         Assert.Equal(all[1], replacement.Context!.HostUid);
         Assert.Equal(2, next.View!.ActiveRounds!.Count);
-        var replay = await Poll(4, released, done);
-        Assert.Equal(replacement.RoundId, replay.View!.RoundFor(all[4]));
+        var replay = await Poll(mainCount, released, done);
+        Assert.Equal(replacement.RoundId, replay.View!.RoundFor(all[mainCount]));
         Assert.Single(replay.Rounds.Single(r => r.RoundId == a.RoundId).Snapshot.Members, m => m.Released && m.HandoffComplete);
         Assert.All(replay.Rounds.Single(r => r.RoundId == replacement.RoundId).Snapshot.Members, m => Assert.False(m.Released));
     }
@@ -147,7 +196,9 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
             new { roomCode = code, playerUid = all[0], password = Password, settings = value });
         Assert.True((await Save(settings)).Success);
         Assert.False((await Save(new([.. settings.HolderUids, all[4]]))).Success);
-        Assert.False((await Save(new(settings.HolderUids.Take(3).ToList()))).Success);
+        Assert.False((await Save(new(settings.HolderUids.Take(2).ToList()))).Success);
+        Assert.False((await Save(new([.. all]))).Success);
+        Assert.False((await Save(new([.. settings.HolderUids, "99999"]))).Success);
         var saved = await Sync(h, clients[all[0]], new(code, true, false, 0));
         Assert.Equal(settings.HolderUids, saved.Settings!.HolderUids);
         Task<PurchaseSyncReply> Poll(int i, params PurchaseEvent[] events) =>

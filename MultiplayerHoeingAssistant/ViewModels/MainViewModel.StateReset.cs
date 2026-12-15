@@ -305,9 +305,9 @@ public partial class MainViewModel
         finally { _localResetGate.Release(); }
     }
 
-    private bool HasPurchaseResetContext => _isArtifactsPurchaseRoom || CurrentPurchaseGroup != null
+    private bool HasPurchaseResetContext => !IsPotRoom && (_isArtifactsPurchaseRoom || CurrentPurchaseGroup != null
         || _config?.ActiveRoomProfile?.RoomType == Mistletoe.Shared.ControlRoomType.Purchase
-        || _purchaseState is { IsPurchaseRoom: true } state && state.Identity == PurchaseIdentity();
+        || _purchaseState is { IsPurchaseRoom: true } state && state.Identity == PurchaseIdentity());
 
     private (ArtifactsPurchaseLocalState State, PurchaseResetRecovery Recovery)? BeginLocalPurchaseReset(
         string? resetId, string? batchId, int generation, bool needsServerReset, long? requestedAt, bool resetAll)

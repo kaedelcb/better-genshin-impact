@@ -79,6 +79,17 @@ internal sealed class ExternalInterfaceSession
                     if (!_helloCompleted || !RoomActionMailbox.IsPeerCurrent(SessionId))
                         return InstanceIpcEnvelope.Failure(request, "holder_action_peer_required", "仅当前本机助手连接可接收小号管理请求");
                     return HolderActionMailbox.Exchange(request, SessionId, cancellationToken);
+                case PotRoomIpc.StartOperation:
+                case PotRoomIpc.ExchangeOperation:
+                case PotRoomIpc.SoloOperation:
+                    if (!_helloCompleted)
+                        return InstanceIpcEnvelope.Failure(request, "handshake_required", "罐子任务需要先完成 ext.hello");
+                    if (request.Operation == PotRoomIpc.SoloOperation)
+                        return await PotRoomIpc.SoloAsync(request, cancellationToken).ConfigureAwait(false);
+                    // 同一个派工键用于启动、查询及撤销；交换不能重放首次启动响应。
+                    return request.Operation == PotRoomIpc.StartOperation
+                        ? PotRoomIpc.Instance.Start(request)
+                        : await PotRoomIpc.Instance.ExchangeAsync(request, cancellationToken).ConfigureAwait(false);
                 case "ext.artifactsGroupPurchasing.exchange":
                 case "ext.artifactsGroupPurchasing.bulkRoute":
                 case ArtifactsGroupPurchasingIpc.SoloOperation:

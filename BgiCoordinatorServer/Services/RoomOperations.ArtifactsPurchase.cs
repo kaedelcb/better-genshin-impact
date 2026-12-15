@@ -122,7 +122,8 @@ public sealed partial class RoomOperations
     {
         holders = uids.Where(uid => settings.HolderUids.Contains(uid, StringComparer.Ordinal)).ToArray();
         mains = uids.Where(uid => !settings.HolderUids.Contains(uid, StringComparer.Ordinal)).ToArray();
-        return holders.Length >= 3 && settings.HolderUids.Count == holders.Length && mains.Length == 4;
+        return holders.Length >= 3 && settings.HolderUids.Count == holders.Length && mains.Length >= 1
+            && uids.Distinct(StringComparer.Ordinal).Count() == uids.Length;
     }
 
     private static bool ValidPurchaseSettings(string[] uids, PurchaseRoomSettings settings) =>
@@ -199,7 +200,7 @@ public sealed partial class RoomOperations
             var registration = _controlRoomAuth.GetPurchaseRoom(request.RoomCode);
             PurchaseSyncReply Ordinary(bool confirmed) => new(false, null, null, [], [],
                 RoomPurposeConfirmed: confirmed, RoomType: registration.RoomType);
-            if (registration.RoomType == ControlRoomType.Hoeing) return Ordinary(true);
+            if (registration.RoomType is ControlRoomType.Hoeing or ControlRoomType.Pot) return Ordinary(true);
             if (!request.Binding && registration.Settings == null) return Ordinary(registration.ExplicitlyDisabled);
             if (registration.RoomType == ControlRoomType.Auto && !request.Binding && request.BindingKnown
                 && request.Settings == null && !PurchaseRoomBusy(group))
@@ -269,10 +270,10 @@ public sealed partial class RoomOperations
             if (runtime.State.IsTerminal && TryPurchaseRoles(registration.Uids, settings, out var mains, out var holders)
                 && mains.Contains(uid, StringComparer.Ordinal) && online && (request.OnlineGeneration != previousGeneration || awaitingResetOnline))
             {
-                // 一个新的明确自动上线请求建立新批，沿用原四主范围和小号有效意图恢复路径。
+                // 一个新的明确自动上线请求建立新批，使用当前主号名单，沿用小号有效意图恢复路径。
                 runtime = NewPurchaseRuntime(group, registration.Uids, mains, holders, settings, runtime, preserveBatchCompleted: false);
                 // 仍在收尾的小号会在确认原指令后自动重新报名，不能提前使用旧上线状态占位。
-                foreach (var holder in holders.Where(h => !HasPurchaseInstruction(runtime, h, "CompletionAction")
+                foreach (var holder in holders.Where(h => !PotMemberBusy(h) && !HasPurchaseInstruction(runtime, h, "CompletionAction")
                     && !HasCurrentPurchaseStop(runtime, h) && runtime.ResetOnline.GetValueOrDefault(h)?.AwaitingOnline != true
                     && players.Any(p => p.PlayerUid == h && p.Online && p.OnlineReady)))
                     ApplyPurchaseActions(group, runtime, runtime.State.Register(holder, ArtifactsGroupPurchaseWholesale.Unknown, now), players);
@@ -309,7 +310,7 @@ public sealed partial class RoomOperations
                     if ((evt.Kind == "groupStarted" || evt is { Kind: "report", Report.Phase: PurchasePhase.HostReady })
                         && MatchesMainDispatch(runtime, uid, evt))
                         runtime.State.ConfirmHostStarted(evt.RoundId, uid);
-                ApplyPurchaseActions(group, runtime, runtime.State.SetAvailability(players.Where(p => p.Online).Select(p => p.PlayerUid), now), players);
+                ApplyPurchaseActions(group, runtime, runtime.State.SetAvailability(players.Where(p => p.Online && !PotMemberBusy(p.PlayerUid)).Select(p => p.PlayerUid), now), players);
                 if (runtime.State.Snapshot().Waits != waits)
                     ApplyPurchaseActions(group, runtime, runtime.State.UpdateWaitSettings(waits, now), players);
                 var snapshot = runtime.State.Snapshot();
@@ -317,7 +318,7 @@ public sealed partial class RoomOperations
                     && m.Phase == MainPhase.Waiting && !m.Registered);
                 var holderRegistration = snapshot.Holders.Any(h => h.Uid == uid && !h.Registered && !h.Withdrawn);
                 // 手工通知必须经目标本机建立/沿用上线意图后才登记；新批的占位小号也不能拿未消费的旧结清动作冒充准备完成。
-                if (online && !HasPurchaseInstruction(runtime, uid, "CompletionAction")
+                if (online && !PotMemberBusy(uid) && !HasPurchaseInstruction(runtime, uid, "CompletionAction")
                     && (!manualRegistration || !manualPending || liveManualAck)
                     && (request.OnlineGeneration != previousGeneration || manualRegistration || holderRegistration || awaitingResetOnline))
                 {
@@ -373,8 +374,8 @@ public sealed partial class RoomOperations
                 return EndPurchaseFinalWait(group, session.PlayerUid, wait, players);
             }
             var runtime = CurrentPurchaseRuntime(group, registration.Uids, settings);
-            if (runtime == null) return new(false, "请先设置至少三个不同的占位小号及四个主号");
-            var online = players.Where(p => p.Online).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal);
+            if (runtime == null) return new(false, "请先设置至少三个不同的占位小号，并保留至少一个主号");
+            var online = players.Where(p => p.Online && !PotMemberBusy(p.PlayerUid)).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal);
             var requested = (request.MainUids ?? []).ToHashSet(StringComparer.Ordinal);
             var targets = runtime.State.Snapshot().Mains.Select(m => m.Uid)
                 .Where(uid => requested.Contains(uid) && online.Contains(uid)).ToArray();
@@ -383,7 +384,7 @@ public sealed partial class RoomOperations
             {
                 // 旧批真实结清后明确再次启动属于新批；不改旧历史。
                 if (!TryPurchaseRoles(registration.Uids, settings, out var mains, out var holders))
-                    return new(false, "请先设置至少三个不同的占位小号及四个主号");
+                    return new(false, "请先设置至少三个不同的占位小号，并保留至少一个主号");
                 runtime = NewPurchaseRuntime(group, registration.Uids, mains, holders, settings, runtime);
             }
             var actions = runtime.State.RequestManual(targets, request.RunWaitingTask, request.RunCompletionAction,
@@ -606,7 +607,7 @@ public sealed partial class RoomOperations
     private void UpdatePurchaseAvailability(string group, PurchaseRoomRuntime runtime, DateTime observedAtUtc)
     {
         var players = _roomManager.GetControlRoomPlayers(group);
-        var online = players.Where(p => p.Online).Select(p => p.PlayerUid);
+        var online = players.Where(p => p.Online && !PotMemberBusy(p.PlayerUid)).Select(p => p.PlayerUid);
         ApplyPurchaseActions(group, runtime, runtime.State.SetAvailability(online, observedAtUtc), players);
         PersistPurchaseRoom(group, runtime);
     }

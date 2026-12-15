@@ -5,7 +5,7 @@ public sealed record ControlRoomCreateResult(bool Success, string RoomCode = "",
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     bool? NicknamesSaved = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    string? RoomType = null)
+    string? RoomType = null, bool Created = false)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool Rebuilt { get; init; }

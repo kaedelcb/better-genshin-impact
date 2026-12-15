@@ -10,7 +10,7 @@ public sealed partial class RoomOperations
     private readonly Dictionary<string, (string Scope, string Instance, DateTime At)> _holderDisconnects = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<int, HashSet<string>>> _holderLaunchPresence = new(StringComparer.Ordinal);
     private sealed record HolderRoom(string Code, string Scope, bool Hoeing, string[] Members, string[] Holders,
-        HolderLaunchSettings Settings, HashSet<string> Online, HashSet<string> Ready)
+        HolderLaunchSettings Settings, HashSet<string> Online, HashSet<string> Ready, bool Pot)
     {
         public string[] Candidates => Hoeing ? Members : Holders;
         public string[] Mains => Members.Except(Holders).ToArray();
@@ -22,7 +22,14 @@ public sealed partial class RoomOperations
         var reg = _controlRoomAuth.GetPurchaseRoom(code);
         var settings = _hostLaunch!.ReadSettings(scope);
         string[] holders;
-        if (reg.Settings != null)
+        var pot = reg.RoomType == ControlRoomType.Pot;
+        if (pot)
+        {
+            holders = (ReadPotSettings(code)?.HolderUids ?? []).Intersect(reg.Uids).ToArray();
+            // 旧房型的成员规则不参与罐子调度，也不据此自动启动整池。
+            settings = settings with { HolderUids = null, Rules = null, DisabledRules = null, AutoReady = true };
+        }
+        else if (reg.Settings != null)
         {
             if (!TryPurchaseRoles(reg.Uids, reg.Settings, out _, out holders)) return null;
             if (settings.HolderUids != null) settings = new(false, []);
@@ -35,9 +42,9 @@ public sealed partial class RoomOperations
         settings = settings with { Bindings = settings.Bindings.Where(b => holders.Contains(b.Uid)).ToArray() };
         var connected = _roomManager.GetControlRoomPlayers("CTRL_" + code)
             .Where(p => p.Online && !string.IsNullOrEmpty(p.ConnectionId)).ToList();
-        return new(code, scope, reg.Settings == null, reg.Uids, holders, settings,
+        return new(code, scope, !pot && reg.Settings == null, reg.Uids, holders, settings,
             connected.Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal),
-            connected.Where(p => reg.Settings == null ? RoomManager.HasLiveOnlineIntent(p, _roomManager.ControlUtcNow) : p.OnlineReady).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal));
+            connected.Where(p => reg.Settings == null ? RoomManager.HasLiveOnlineIntent(p, _roomManager.ControlUtcNow) : p.OnlineReady).Select(p => p.PlayerUid).ToHashSet(StringComparer.Ordinal), pot);
     }
 
     private HashSet<string> Elsewhere(HolderRoom room) => _roomManager.GetAllControlRoomGroups()
@@ -92,6 +99,23 @@ public sealed partial class RoomOperations
         var newlyNeeded = new HashSet<string>();
         var toStop = new HashSet<string>();
         var configured = room.Settings;
+        if (room.Pot)
+        {
+            if (configured.Automatic && PotHolderDemand(room.Code) is { } uid && room.Holders.Contains(uid))
+                demand.Add(uid);
+            var outside = Elsewhere(room);
+            // 只有调度产生新的唤醒需求才发一次。查看/同步房间不重试已失败的启动动作。
+            const int potSlot = -1;
+            var last = _holderLaunchPresence.GetValueOrDefault(room.Scope)?.GetValueOrDefault(potSlot);
+            var wake = seed && demand.Count != 0 && !demand.Overlaps(room.Online) && !demand.Overlaps(outside)
+                && (last == null || !last.SetEquals(demand) || newBindings?.Overlaps(demand) == true);
+            broker.Observe(room.Scope, room.Holders, room.Online, demand.Count != 0, false);
+            broker.Reconcile(room.Scope, room.Holders, room.Online, outside, demand, wake);
+            if (wake)
+                broker.Request(room.Scope, demand, room.Online, "start", true, false, followPresence: true, newCycle: true, elsewhere: outside);
+            if (seed) _holderLaunchPresence[room.Scope] = demand.Count == 0 ? [] : new() { [potSlot] = demand };
+            return;
+        }
         var rules = configured.EffectiveRules() ?? [new HolderRule(room.Hoeing ? "ready" : "joined", "start")];
         var previous = _holderLaunchPresence.GetValueOrDefault(room.Scope);
         var active = new Dictionary<int, HashSet<string>>();
@@ -189,7 +213,7 @@ public sealed partial class RoomOperations
 
     private bool HolderBatchActive(HolderRoom room) => room.Hoeing
         ? _controlBatches.GetValueOrDefault("CTRL_" + room.Code) is { IsTerminal: false }
-        : PurchaseRoomBusy("CTRL_" + room.Code);
+        : room.Pot ? PotRoomBusy("CTRL_" + room.Code) : PurchaseRoomBusy("CTRL_" + room.Code);
 
     internal HolderLaunchRoomReply ManageMemberHolderLaunch(string uid, string password, HolderLaunchRoomRequest? request)
     {
@@ -223,15 +247,17 @@ public sealed partial class RoomOperations
                 return Reject("请先连接此房间");
             if (request.Operation == "withdrawSelf" && request.Managed && executor != null)
             {
+                if (IsPotRoom(group)) StopPotTargets(group, [sender]);
                 if (broker.IsConfigured(scope)) broker.CancelForUserStop(scope, [sender]);
                 return new(SupportsManagement: true);
             }
             if (request.Operation is "sync" or "peek" or "task" && !_hostLaunch.IsConfigured(scope))
                 return new(SupportsManagement: true);
-            if (ReadHolderRoom(code, scope) is not { } room) return Reject("请先设置团购房间的四个主号和至少三个占位小号");
+            if (ReadHolderRoom(code, scope) is not { } room) return Reject("请先设置团购房间的至少一个主号和至少三个占位小号");
+            if (!request.Managed && room.Pot) return Reject("请更新助手后管理罐子房小号");
             if (!request.Managed && room.Hoeing) return Reject("请更新助手后管理锄地房小号");
             HolderLaunchRoomReply View() => broker.ManagedView(scope, room.Candidates, room.Online, room.Ready, room.Hoeing)
-                with { Settings = room.Settings };
+                with { Settings = room.Settings, IsPot = room.Pot };
             switch (request.Operation)
             {
                 case "peek" when ctx == null && request.Managed:
@@ -250,7 +276,7 @@ public sealed partial class RoomOperations
                         instruction = null;
                     }
                     return new(IsHoeing: room.Hoeing, Instruction: instruction, SupportsManagement: true,
-                        TaskRules: ctx == null ? null : TaskRulesFor(room, sender));
+                        TaskRules: ctx == null ? null : TaskRulesFor(room, sender), IsPot: room.Pot);
                 case "report" when executor != null && request.Managed && room.Holders.Contains(sender):
                     return new(Accepted: broker.Report(scope, sender, request.RequestId, request.Result), SupportsManagement: true);
                 case "task" when executor != null && request.Managed && request.TaskEvent is
@@ -266,6 +292,7 @@ public sealed partial class RoomOperations
                 case "pair" when ctx != null:
                     return View() with { PairCode = broker.MakePairCode(scope) };
                 case "save" when request.Settings is { } edited:
+                    if (room.Pot) edited = edited with { Rules = null, DisabledRules = null, AutoStop = false };
                     var selected = room.Hoeing ? edited.HolderUids ?? [] : room.Holders;
                     if (selected.Count > room.Members.Length || selected.Distinct().Count() != selected.Count
                         || selected.Except(room.Members).Any()) return Reject("小号必须从本房间的登记成员中选择");
@@ -287,6 +314,7 @@ public sealed partial class RoomOperations
                     ObserveHolders(room);
                     var other = Elsewhere(room);
                     if (request.Operation == "stop" && targets.All(other.Contains)) return Reject("目标正在其他房间，不执行原房间下线");
+                    if (room.Pot && request.Operation is "cancelStart" or "stop") StopPotTargets(group, targets);
                     broker.Request(scope, targets, room.Online, request.Operation, false, request.Uid != null, elsewhere: other);
                     return View() with { Message = "已受理小号操作，请查看各小号状态" };
                 default: return Reject("当前连接不支持此小号操作");

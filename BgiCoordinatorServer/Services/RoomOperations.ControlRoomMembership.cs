@@ -268,6 +268,13 @@ public sealed partial class RoomOperations
                                 i.Kind == "ResetLocal" || i.Kind == "StopPurchase"
                                     && (i.OnlineGeneration is not { } stopped || stopped >= purchaseCompletionGeneration)) == true)
                             return new(false, Reason: "原团购后继已被人工停止或重置", PurchaseCompletionStopped: true);
+                        if (IsPotRoom(group))
+                        {
+                            // 只对明确离房让位。传输断开走 DisconnectControlRoomAsync，不推断已退出或已退队。
+                            if (withdrawOnlineIntent || bgiPrioritySwitch) StopPotExecutor(group, ctx.ConnectionId, "");
+                            if (PotIntentBusy(group, session.PlayerUid))
+                                return new(false, true, "原房间的罐子任务尚未结清，请保持连接等待作业退出和退队");
+                        }
                         if (HasUnsettledControlRoomBatch(group, session.PlayerUid))
                             return new(false, true, "本机在原房间的联机批次仍在执行或收尾");
                         if (!withdrawOnlineIntent && _roomManager.HasLiveOnlineIntent(group, session.PlayerUid, _roomManager.ControlUtcNow))
@@ -357,7 +364,7 @@ public sealed partial class RoomOperations
     }
 
     private bool IsControlRoomUidBusy(string group, string uid, DateTime utcNow) =>
-        _roomManager.HasLiveOnlineIntent(group, uid, utcNow) || HasUnsettledControlRoomBatch(group, uid);
+        _roomManager.HasLiveOnlineIntent(group, uid, utcNow) || HasUnsettledControlRoomBatch(group, uid) || PotIntentBusy(group, uid);
 
     private bool HasUnsettledControlRoomBatch(string group, string uid) =>
         _controlBatches.TryGetValue(group, out var batch) && batch.HasUnsettledParticipant(uid);

@@ -387,6 +387,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         await PrepareManagedHolderAsync();
         await ConnectSignalRAsync();
         StartManagedHolderLoop();
+        StartPotRoomLoop();
         SyncRoomViewSessions();
         RebuildDisplayedMembers();
 
@@ -2331,13 +2332,14 @@ public partial class MainViewModel : INotifyPropertyChanged
     }
 
     private (bool confirmed, bool broadcastAll, bool closeBgi) ShowStopStartConfirmDialogCore(
-        string title, string message, bool showCloseBgi, bool showBroadcastAll = true)
+        string title, string message, bool showCloseBgi, bool showBroadcastAll = true, bool fitMessage = false)
     {
         bool confirmed = false, broadcastAll = false, closeBgi = false;
         var window = new Window
         {
             Title = title,
-            Width = 330, Height = showCloseBgi ? (showBroadcastAll ? 215 : 195) : (showBroadcastAll ? 190 : 170),
+            Width = fitMessage ? 420 : 330, Height = fitMessage ? double.NaN : showCloseBgi ? (showBroadcastAll ? 215 : 195) : (showBroadcastAll ? 190 : 170),
+            SizeToContent = fitMessage ? SizeToContent.Height : SizeToContent.Manual,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Application.Current.MainWindow,
             WindowStyle = WindowStyle.SingleBorderWindow,
@@ -3414,6 +3416,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             await _localResetGate.WaitAsync();
         else if (!await _localResetGate.WaitAsync(0))
             return new CommandResult { Status = "failed", ErrorCode = "reset_in_progress", Message = "本机已有一轮状态重置正在执行" };
+        if (IsPotRoom) CancelLocalPot();
         Interlocked.Increment(ref _ordinaryStopInProgress);
         try
         {
@@ -5088,6 +5091,8 @@ public partial class MainViewModel : INotifyPropertyChanged
     {
         _disposing = true; // R4.8 二轮（阻断4）：此后的日志回调跳过 UI 派发，避免与退出路径等待互等
         Interlocked.Exchange(ref _hoeingPagePerfLog, null)?.Dispose();
+        _potLifetime.Cancel();
+        _potTimer?.Dispose();
         StopManagedHolderLoop();
         StopAllRoomSpectators();
         StopRoomOrchestrationMonitor();
@@ -7795,6 +7800,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     private async Task ExecuteQuickHoeingAsync()
     {
         if (!CanOperateDisplayedRoom) return;
+        if (IsPotRoom) { await StartPotManualAsync(); return; }
         if (IsArtifactsPurchaseRoom || CurrentPurchaseGroup != null)
         { AddLog("狗粮团购按主号上线和房间轮值开始，不使用一键锄地。"); return; }
         if (!TryEnterConfigTransferOperation("quick_hoeing", out var transferOperation))
@@ -8567,6 +8573,20 @@ public class MemberViewModel : INotifyPropertyChanged
 
     private string _playerName = "";
     public string PlayerName { get => _playerName; set { if (_playerName != value) { _playerName = value; OnPropertyChanged(); } } }
+
+    private string _potStatus = "";
+    public bool IsPotMember => _potStatus.Length != 0;
+    public string PotStatus
+    {
+        get => _potStatus;
+        set
+        {
+            if (_potStatus == value) return;
+            _potStatus = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsPotMember));
+        }
+    }
 
     private bool _isArtifactsPurchaseMember;
     public bool IsArtifactsPurchaseMember

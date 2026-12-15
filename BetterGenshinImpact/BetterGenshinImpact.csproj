@@ -30,6 +30,7 @@
 
 	<ItemGroup>
 		<Compile Include="..\BgiCoordinatorServer\RoutePackages\*.cs" Link="GameTask\AutoHoeing\RoutePackages\%(Filename)%(Extension)" />
+		<Compile Include="..\BgiCoordinatorServer\Models\PotRoomWire.cs" Link="Shared\PotRoomWire.cs" />
 		<Compile Include="..\Mistletoe.Shared\ContinuousCliCommandRelay.cs" Link="Shared\ContinuousCliCommandRelay.cs" />
 		<Compile Include="..\Mistletoe.Shared\CoordinatedStopSignal.cs" Link="Shared\CoordinatedStopSignal.cs" />
 		<Compile Include="..\Mistletoe.Shared\AssistantRoomPickerPipe.cs" Link="Shared\AssistantRoomPickerPipe.cs" />

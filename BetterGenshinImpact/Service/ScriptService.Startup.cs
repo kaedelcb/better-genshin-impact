@@ -96,7 +96,7 @@ public partial class ScriptService
     public static Task<TaskRunResult> StartGameTask(bool waitForMainUi = true)
         => StartGameTask(waitForMainUi, remoteColdStart: false);
 
-    private static async Task<TaskRunResult> StartGameTask(bool waitForMainUi, bool remoteColdStart)
+    internal static async Task<TaskRunResult> StartGameTask(bool waitForMainUi, bool remoteColdStart)
     {
         var scope = ExecutionScope.Current;
         var stopVersion = ExecutionScope.StopVersionNow;

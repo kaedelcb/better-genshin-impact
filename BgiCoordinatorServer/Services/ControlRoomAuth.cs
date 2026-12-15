@@ -95,7 +95,7 @@ public sealed partial class ControlRoomAuth
                 Rebuilt = prior is not null
             };
             SaveRegistration(rooms, roomCode, registration);
-            return Receipt(roomCode, registration) with { Rebuilt = registration.Rebuilt };
+            return Receipt(roomCode, registration) with { Rebuilt = registration.Rebuilt, Created = true };
         }
 
         ControlRoomCreateResult ExistingReceipt(string code, Registration registration) => PasswordMatches(registration, password)

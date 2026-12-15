@@ -958,6 +958,19 @@ public partial class SignalRClient : IAsyncDisposable
         }
     }
 
+    internal bool SupportsPot => _gateway?.ServerCapabilities.Contains("pot.v1", StringComparer.Ordinal) == true;
+
+    internal async Task<Mistletoe.Shared.PotSyncReply?> SyncPotAsync(Mistletoe.Shared.PotSyncRequest request,
+        CancellationToken ct)
+    {
+        if (!SupportsPot || _gateway is not { IsConnected: true } gateway || !IsControlRoomReady
+            || _awaitingRoomSwitchCommit || request.RoomCode != _roomCode) return null;
+        var context = DesktopControlContext;
+        var reply = await gateway.InvokeCommandAsync("control.pot.sync", new { request }, ct: ct);
+        return context == DesktopControlContext && request.RoomCode == _roomCode && IsControlRoomReady
+            ? reply.DeserializePayload<Mistletoe.Shared.PotSyncReply>() : null;
+    }
+
     private bool _artifactsPurchaseUnsupported;
 
     internal async Task<Mistletoe.Shared.PurchaseSyncReply?> SyncArtifactsPurchaseAsync(Mistletoe.Shared.PurchaseSyncRequest request,

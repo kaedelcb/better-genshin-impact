@@ -172,13 +172,15 @@
             const purchase=!!p('isArtifactsPurchase');
             const typeLabel=document.createElement('label');typeLabel.textContent='房间类型';
             const roomType=document.createElement('select');roomType.name='roomType';
-            for(const [value,label] of [['auto','自动（默认）'],['hoeing','锄地'],['purchase','团购']])roomType.add(new Option(label,value));
-            roomType.value=['auto','hoeing','purchase'].includes(p('roomType'))?p('roomType'):'auto';
+            for(const [value,label] of [['auto','自动（默认）'],['hoeing','锄地'],['purchase','团购'],['pot','罐子']])roomType.add(new Option(label,value));
+            roomType.value=['auto','hoeing','purchase','pot'].includes(p('roomType'))?p('roomType'):'auto';
             typeLabel.append(roomType);form.elements.expectedPlayers.closest('label').before(typeLabel);
+            const potHint=document.createElement('p');potHint.className='note';potHint.textContent='罐子房间自动使用至冬盗罐者线路。请到联机助手「管理房间 → 罐子设置」选择小号、世界来源和采集数量。';typeLabel.after(potHint);
             const typeHint=document.createElement('p');typeHint.className='note';typeHint.textContent='手动类型优先于自动识别，由服务器统一保存。';typeLabel.after(typeHint);
             function updateType(){
                 const selectedPurchase=roomType.value==='purchase'||roomType.value==='auto'&&purchase;
-                form.elements.expectedPlayers.closest('label').hidden=selectedPurchase;
+                form.elements.expectedPlayers.closest('label').hidden=selectedPurchase||roomType.value==='pot';
+                potHint.hidden=roomType.value!=='pot';
                 if(purchaseBox)purchaseBox.hidden=!selectedPurchase;
             }
             roomType.addEventListener('change',()=>{roomTypeTouched=true;dirty=true;updateType();});
@@ -186,7 +188,21 @@
                 const ps=p('purchaseSettings')||{}, waiting=p('purchaseWaitingTask')||{};
                 const writable=ready&&!!p('isActiveRoom');
                 const box=purchaseBox=document.createElement('section');box.className='panel';
-                box.innerHTML=`<h3>狗粮团购房间设置</h3><p class="note">保留四个主号，至少选择三个小号。每凑齐三个空闲小号，按登记顺序启动一组。</p><label>占位小号 UID（逗号分隔）<input name="purchaseHolders" value="${e((pick(ps,'holderUids')||[]).join(', '))}"></label><label>主号未上线顺延（秒）<input type="number" min="0" name="purchaseMainSeconds" value="${e(pick(ps,'mainOnlineWaitSeconds')??180)}"></label><label>主号最终等待（分钟）<input type="number" min="0" name="purchaseFinalMinutes" value="${e((pick(ps,'finalOnlineWaitSeconds')??3600)/60)}"></label><label>小号准备等待（分钟）<input type="number" min="0" name="purchasePrepareMinutes" value="${e((pick(ps,'holderPreparationWaitSeconds')??3600)/60)}"></label><label>集合恢复等待（分钟）<input type="number" min="0" name="purchaseGatherMinutes" value="${e((pick(ps,'gatheringRecoveryWaitSeconds')??1200)/60)}"></label><label>等待期间任务<select name="purchaseWaitType"><option value="none">不执行任务</option><option value="group">配置组</option><option value="onedragon">一条龙</option><option value="workflow">计划表</option></select></label><label>指定任务<select name="purchaseWaitName"></select></label>`;
+                box.innerHTML=`<h3>狗粮团购房间设置</h3><p class="note">勾选至少 3 个占位小号，未勾选的为主号（至少 1 个）。每轮 1 主 3 小。</p><div class="room-owner-pool" role="group" aria-label="占位小号"></div><p class="note" data-role-count aria-live="polite"></p><label>主号未上线顺延（秒）<input type="number" min="0" name="purchaseMainSeconds" value="${e(pick(ps,'mainOnlineWaitSeconds')??180)}"></label><label>主号最终等待（分钟）<input type="number" min="0" step="any" name="purchaseFinalMinutes" value="${e((pick(ps,'finalOnlineWaitSeconds')??3600)/60)}"></label><label>小号准备等待（分钟）<input type="number" min="0" step="any" name="purchasePrepareMinutes" value="${e((pick(ps,'holderPreparationWaitSeconds')??3600)/60)}"></label><label>集合恢复等待（分钟）<input type="number" min="0" step="any" name="purchaseGatherMinutes" value="${e((pick(ps,'gatheringRecoveryWaitSeconds')??1200)/60)}"></label><label>等待期间任务<select name="purchaseWaitType"><option value="none">不执行任务</option><option value="group">配置组</option><option value="onedragon">一条龙</option><option value="workflow">计划表</option></select></label><label>指定任务<select name="purchaseWaitName"></select></label>`;
+                const pool=box.querySelector('.room-owner-pool'), holders=pick(ps,'holderUids')||[];
+                for(const uid of new Set(p('memberUids')||[])){
+                    const label=document.createElement('label'), check=document.createElement('input');
+                    check.type='checkbox';check.name='purchaseHolders';check.value=uid;check.checked=holders.includes(uid);
+                    label.append(check,uid);pool.append(label);
+                }
+                function showRoles(){
+                    const count=pool.querySelectorAll(':checked').length;
+                    const mains=pool.childElementCount-count, summary=box.querySelector('[data-role-count]');
+                    const error=count<3?'请至少勾选 3 个占位小号':mains<1?'请至少保留 1 个主号':'';
+                    summary.textContent=`主号 ${mains} 个 · 占位小号 ${count} 个`+(error?' · '+error:'');
+                    summary.classList.toggle('error',!!error);
+                }
+                pool.addEventListener('change',showRoles);showRoles();
                 form.insertBefore(box,form.querySelector('.room-owner-actions'));
                 const type=box.querySelector('[name=purchaseWaitType]'),name=box.querySelector('[name=purchaseWaitName]');
                 type.value=Number(pick(waiting,'policy'))===2?(pick(waiting,'specifiedTaskType')||'group'):'none';
@@ -222,7 +238,7 @@
             else if(room&&ready&&p('hasPassword'))void adapter.read('room.profiles.type',p('id')).then(reply=>{
                 if(!form.isConnected||roomTypeTouched||saving)return;
                 const mode=pick(reply.data,'roomType');
-                if(['auto','hoeing','purchase'].includes(mode)){roomType.value=mode;updateType();}
+                if(['auto','hoeing','purchase','pot'].includes(mode)){roomType.value=mode;updateType();}
                 else typeHint.textContent='暂未确认服务器类型，手动更改需要服务器支持。';
             }).catch(()=>{if(form.isConnected)typeHint.textContent='暂未确认服务器类型，手动更改需要服务器支持。';});
             const changeSelection=id=>{if(saving||dirty&&!confirm('放弃尚未保存的修改？'))return;selected=id;dirty=false;mobileEditing=true;draw();};
@@ -254,11 +270,19 @@
             }
             function payload(create){const f=new FormData(form);const result={profileId:selected||undefined,name:String(f.get('name')||''),note:String(f.get('note')||''),serverUrl:String(f.get('serverUrl')||''),roomCode:create?'':String(f.get('roomCode')||''),password:String(f.get('password')||''),memberUids:String(f.get('memberUids')||'').split(/[,，\s]+/).filter(Boolean),expectedPlayers:Number(f.get('expectedPlayers'))};
                 if(create||roomTypeTouched)result.roomType=roomType.value;
-                if(purchase&&roomType.value!=='hoeing'&&purchaseSettingsTouched){result.purchaseSettings={holderUids:String(f.get('purchaseHolders')||'').split(/[,，\s]+/).filter(Boolean),mainOnlineWaitSeconds:Number(f.get('purchaseMainSeconds')),finalOnlineWaitSeconds:Math.round(Number(f.get('purchaseFinalMinutes'))*60),holderPreparationWaitSeconds:Math.round(Number(f.get('purchasePrepareMinutes'))*60),gatheringRecoveryWaitSeconds:Math.round(Number(f.get('purchaseGatherMinutes'))*60)};}
-                if(purchase&&roomType.value!=='hoeing'&&purchaseWaitingTouched){const type=String(f.get('purchaseWaitType')||'none'),target=String(f.get('purchaseWaitName')||''),label=form.elements.purchaseWaitName?.selectedOptions?.[0]?.text||'';
+                if(purchase&&roomType.value!=='hoeing'&&roomType.value!=='pot'&&purchaseSettingsTouched){result.purchaseSettings={holderUids:f.getAll('purchaseHolders'),mainOnlineWaitSeconds:Number(f.get('purchaseMainSeconds')),finalOnlineWaitSeconds:Math.round(Number(f.get('purchaseFinalMinutes'))*60),holderPreparationWaitSeconds:Math.round(Number(f.get('purchasePrepareMinutes'))*60),gatheringRecoveryWaitSeconds:Math.round(Number(f.get('purchaseGatherMinutes'))*60)};}
+                if(purchase&&roomType.value!=='hoeing'&&roomType.value!=='pot'&&purchaseWaitingTouched){const type=String(f.get('purchaseWaitType')||'none'),target=String(f.get('purchaseWaitName')||''),label=form.elements.purchaseWaitName?.selectedOptions?.[0]?.text||'';
                     result.purchaseWaitingTask=type==='none'?{policy:1}:{policy:2,specifiedTaskType:type,specifiedTaskName:type==='workflow'?label:target,specifiedWorkflowId:type==='workflow'?target:'',specifiedStartMode:'default'};}
                 return result;}
-            form.onsubmit=ev=>{ev.preventDefault();submit('room.profiles.save',payload(false));};
+            form.onsubmit=ev=>{
+                ev.preventDefault();
+                const edit=payload(false), holders=edit.purchaseSettings?.holderUids;
+                if(holders && (holders.length<3 || holders.length>=new Set(edit.memberUids).size)){
+                    message('请勾选至少三个不同的占位小号，并保留至少一个主号。');
+                    purchaseBox.querySelector('input')?.focus();return;
+                }
+                submit('room.profiles.save',edit);
+            };
             const create=host.querySelector('[data-create]');if(create)create.onclick=()=>{if(code.value.trim()&&code.value.trim()!==calculated){message('已填写现有房间号，请选择保存已有房间。');return;}if(form.reportValidity())submit('room.profiles.create',payload(true),'由执行端创建新房间并保存档案？');};
             const remove=host.querySelector('[data-remove]');if(remove)remove.onclick=()=>submit('room.profiles.remove',selected,'仅移除本机档案，不删除服务器房间或历史。继续？');
             const sw=host.querySelector('[data-switch]');if(sw){sw.disabled=!adapter.ready()||!pick(data,'canSwitch');sw.onclick=()=>{if(dirty){message('请先保存或取消修改。');return;}submit('room.switch.start',selected,'将此执行端实际切换到所选房间？切房不等于上线。');};}

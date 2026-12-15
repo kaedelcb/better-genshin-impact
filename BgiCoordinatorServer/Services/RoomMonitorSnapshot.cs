@@ -22,7 +22,8 @@ public sealed record RoomMonitorSnapshot(
     public static RoomMonitorSnapshot Create(RoomManager manager, DateTime utcNow, TimeSpan onlineTimeout,
         RoomHoeingHistory? history = null, IReadOnlyDictionary<string, string>? notes = null,
         ControlRoomAuth? auth = null, IReadOnlyDictionary<string, PurchaseRoomView>? purchaseRooms = null,
-        IReadOnlyDictionary<(string Code, string Uid), string>? readiness = null)
+        IReadOnlyDictionary<(string Code, string Uid), string>? readiness = null,
+        IReadOnlyDictionary<string, PotRoomView>? potRooms = null)
     {
         // 已连接/有备注/今日记录仍按原规则展示；历史团购由历史页查看，不累积进实时列表。
         var today = RoomLogArchive.GetDate(utcNow);
@@ -38,16 +39,21 @@ public sealed record RoomMonitorSnapshot(
         // 有备注、今日锄地记录或当前/今日团购批次的助手房间在离线后也可查询。
         var savedCodes = history?.GetTodayRoomCodes(utcNow) ?? [];
         var visibleCodes = controlRooms.Select(room => room.Code).ToHashSet(StringComparer.Ordinal);
-        foreach (var code in savedCodes.Concat(notes?.Keys ?? []).Concat(visiblePurchases ?? []))
+        var visiblePots = potRooms?.Where(pair => pair.Value.Active).Select(pair => pair.Key) ?? [];
+        foreach (var code in savedCodes.Concat(notes?.Keys ?? []).Concat(visiblePurchases ?? []).Concat(visiblePots))
             if (visibleCodes.Add(code))
                 controlRooms.Add(new RoomMonitorControlRoom(code, 0, 0, false, null, []));
-        if (auth is not null || purchaseRooms is not null)
+        if (auth is not null || purchaseRooms is not null || potRooms is not null)
         {
             Dictionary<string, RegisteredControlRoom>? registrations = null;
             controlRooms = controlRooms.Select(room =>
             {
+                var pot = potRooms?.GetValueOrDefault(room.Code);
+                var registrationType = auth?.GetPurchaseRoom(room.Code);
+                if (pot != null || registrationType?.RoomType == ControlRoomType.Pot)
+                    return room with { Purpose = ControlRoomType.Pot, Pot = pot };
                 var purchase = purchaseRooms?.GetValueOrDefault(room.Code);
-                var settings = auth is not null ? auth.GetPurchaseRoom(room.Code).Settings : null;
+                var settings = registrationType?.Settings;
                 if (purchase is null && settings is null) return room;
                 if (auth is not null) registrations ??= auth.ReadRegistrations().ToDictionary(item => item.RoomCode, StringComparer.Ordinal);
                 var registration = registrations?.GetValueOrDefault(room.Code);
@@ -63,7 +69,7 @@ public sealed record RoomMonitorSnapshot(
             controlRooms = controlRooms.Select(room =>
             {
                 var day = history.ReadToday(room.Code, utcNow);
-                if (room.Members.Count == 0 && room.Purpose != "purchase")
+                if (room.Members.Count == 0 && room.Purpose == "hoeing")
                 {
                     var members = day.Runs.SelectMany(run => run.Members)
                         .GroupBy(member => member.Uid, StringComparer.Ordinal)
@@ -227,6 +233,8 @@ public sealed record RoomMonitorControlRoom(
     public RoomHoeingDay? TodayHoeing { get; init; }
     public string? Note { get; init; }
     public string Purpose { get; init; } = "hoeing";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PotRoomView? Pot { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PurchaseRoomSettings? PurchaseSettings { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

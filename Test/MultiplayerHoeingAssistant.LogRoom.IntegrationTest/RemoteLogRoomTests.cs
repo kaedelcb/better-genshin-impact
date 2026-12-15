@@ -461,9 +461,11 @@ public sealed partial class RemoteLogRoomTests
         }
     }
 
-    private static WebApplication CreateLogServer(string root, ControlRoomAuth? registration = null, HostLaunchBroker? broker = null)
+    private static WebApplication CreateLogServer(string root, ControlRoomAuth? registration = null,
+        HostLaunchBroker? broker = null, bool trackCapabilities = false)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = root });
+        if (trackCapabilities) builder.Services.AddSingleton<IClientCapabilityLookup, GatewayCapabilityLookup>();
         if (registration != null) builder.Services.AddSingleton(registration);
         if (broker != null) builder.Services.AddSingleton(broker);
         builder.WebHost.UseUrls("http://127.0.0.1:0");
