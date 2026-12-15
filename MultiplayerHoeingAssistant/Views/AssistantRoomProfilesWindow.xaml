@@ -402,6 +402,8 @@
             <Setter Property="Margin" Value="0,13"/>
         </Style>
         <Style x:Key="RoomLaunchCheck" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{StaticResource RoomInk}"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource RoomFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
@@ -811,8 +813,7 @@
                                                 <DockPanel>
                                                     <TextBlock DockPanel.Dock="Right" Text="随档案保存" Style="{StaticResource RoomHelperText}" VerticalAlignment="Center"/>
                                                     <CheckBox x:Name="SharedShortRoutes" Content="短线调试模式（全房）" Style="{StaticResource RoomLaunchCheck}"
-                                                              FocusVisualStyle="{StaticResource RoomFocusVisual}" Foreground="{StaticResource RoomInk}" MinHeight="30"
-                                                              HorizontalAlignment="Left" IsEnabled="False"/>
+                                                              MinHeight="30" HorizontalAlignment="Left" IsEnabled="False"/>
                                                 </DockPanel>
                                                 <TextBlock Text="建议 4 人联调时开启。任意一人保存即可，全房主号从各自下一轮起只跑 1 条采集线，保留占位和交接。"
                                                            Style="{StaticResource RoomHelperText}"/>

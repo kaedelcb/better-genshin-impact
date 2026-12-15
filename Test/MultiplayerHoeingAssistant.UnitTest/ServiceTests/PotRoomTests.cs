@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Models;
@@ -61,6 +62,14 @@ public sealed class PotRoomTests
         Assert.Throws<InvalidOperationException>(() => next.Reject("不能伪造释放"));
     }
 
+    private static IEnumerable<TextBlock> VisualLabels(DependencyObject root)
+    {
+        if (root is TextBlock label) yield return label;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            foreach (var child in VisualLabels(VisualTreeHelper.GetChild(root, i)))
+                yield return child;
+    }
+
     [Fact]
     public async Task RoomEditorUsesRemoteRosterAndSavesOnlyChosenWorlds()
     {
@@ -107,6 +116,16 @@ public sealed class PotRoomTests
                     var rows = ((WrapPanel)editor.FindName("Pool")).Children.OfType<CheckBox>().ToArray();
                     Assert.Equal(3, rows.Length);
                     Assert.Contains("成员2", rows[1].Content.ToString());
+
+                    // 同时检查已选和未选的文字，覆盖固定选项和按名单动态生成的复选框。
+                    var ink = (SolidColorBrush)dialog.FindResource("RoomInk");
+                    foreach (var check in rows.Append(editor.MainWorlds).Append(editor.HolderWorlds))
+                    {
+                        var label = Assert.Single(VisualLabels(check));
+                        Assert.Equal(check.Content, label.Text);
+                        Assert.Equal(ink.Color, Assert.IsType<SolidColorBrush>(label.Foreground).Color);
+                    }
+
                     rows[1].IsChecked = true;
                     var save = (Button)dialog.FindName("SaveProfileButton");
                     save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
