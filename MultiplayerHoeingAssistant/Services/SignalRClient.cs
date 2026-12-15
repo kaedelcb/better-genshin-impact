@@ -312,7 +312,7 @@ public partial class SignalRClient : IAsyncDisposable
             }
             // 桌面控制只消费当前传输连接的事件；旧实例的已排队回调不能转到新房间。
             if ((env.Name.StartsWith("desktop.control.", StringComparison.Ordinal)
-                || env.Name is "bgi.update.requested" or GatewayProtocol.Events.ScreenshotMember or GatewayProtocol.Events.ScreenshotRequested)
+                || env.Name is "bgi.update.requested" or "uu.launch.requested" or "uu.console.requested" or GatewayProtocol.Events.ScreenshotMember or GatewayProtocol.Events.ScreenshotRequested)
                 && !ReferenceEquals(gateway, _gateway)) return;
             DispatchEvt(env);
         };
@@ -559,6 +559,11 @@ public partial class SignalRClient : IAsyncDisposable
                     if (DateTimeOffset.TryParse(env.GetString("expiresAtUtc"), out var deadline))
                         OnDodocoRequested?.Invoke(env.GetString("requestId"), env.GetString("operation"),
                             env.Get<System.Text.Json.Nodes.JsonObject>("args") ?? new(), deadline, env.GetString("requesterConnectionId"), env.RoomCode ?? "");
+                    break;
+                case "uu.launch.requested":
+                case "uu.console.requested":
+                    if (!_isRemote && IsControlRoomReady && env.RoomCode == _roomCode)
+                        ReceiveUuRequest(env);
                     break;
                 case "bgi.update.requested":
                     if (!_isRemote && IsControlRoomReady && env.RoomCode == _roomCode)

@@ -15,7 +15,7 @@ public sealed partial class RoomOperations
     {
         "watch.read", "watch.records", "watch.rule.upsert", "watch.rule.delete", "watch.settings",
         "watch.clear", "watch.incidents", "watch.frame", "watch.diagnostic.start", "watch.diagnostic.chunk",
-        "report.dates", "report.day"
+        "report.dates", "report.day", "uu.launch", "uu.console"
     };
 
     private static object DodocoError(string code, string message) => new { error = new { code, message } };
@@ -35,6 +35,28 @@ public sealed partial class RoomOperations
                 .Any(p => p.ConnectionId == target && p.PlayerUid == targetUid && p.Online))
             return DodocoError("target_offline", "目标成员不在线");
 
+        // UU 操作只接受当前 PC 会话。发起人由服务端认领，不转发程序、路径或启动参数。
+        string? requesterUid = null;
+        if (operation is "uu.launch" or "uu.console")
+        {
+            if (!Guid.TryParseExact(requestId, "N", out _) || args.Count != 2)
+                return DodocoError("invalid_args", "UU 启动请求无效");
+            lock (_batchGate)
+            {
+                if (!_controlRoomSessions.TryGetValue(ctx.ConnectionId, out var sender) || sender.Group != group
+                    || sender.Stage != ControlRoomStage.Ready || !ControlRoomAuth.IsMemberUid(sender.PlayerUid)
+                    || sender.PlayerUid == targetUid || string.IsNullOrWhiteSpace(sender.ClientInstanceId)
+                    || string.IsNullOrWhiteSpace(sender.MachineId) || !IsInControlRoomOrRemote(ctx, group))
+                    return DodocoError("denied", "需要已就绪的房间成员身份");
+                if (!_controlRoomSessions.TryGetValue(target, out var executor) || executor.Group != group
+                    || executor.Stage != ControlRoomStage.Ready || executor.Observer || executor.PlayerUid != targetUid
+                    || string.IsNullOrWhiteSpace(executor.ClientInstanceId) || string.IsNullOrWhiteSpace(executor.MachineId)
+                    || args["instance"]?.ToString() != executor.ClientInstanceId || args["machine"]?.ToString() != executor.MachineId)
+                    return DodocoError("target_changed", "目标电脑已变化");
+                requesterUid = sender.PlayerUid;
+            }
+        }
+
         var now = DateTime.UtcNow;
         foreach (var entry in _dodocoPending)
             if (entry.Value.Expires <= now)
@@ -42,8 +64,12 @@ public sealed partial class RoomOperations
         if (_dodocoPending.Count >= 512) return DodocoError("busy", "请求过多，请稍后重试");
         var pending = new DodocoPending(group, ctx.ConnectionId, target, now.AddSeconds(30));
         if (!_dodocoPending.TryAdd(requestId, pending)) return DodocoError("duplicate_request", "请求编号已在使用");
-        await _broadcaster.SendEventOnlyToConnectionAsync(target, "dodoco.requested",
-            new { requestId, operation, args, requesterConnectionId = pending.Requester, expiresAtUtc = pending.Expires }, roomCode);
+        if (requesterUid != null)
+            await _broadcaster.SendEventOnlyToConnectionAsync(target, operation == "uu.console" ? "uu.console.requested" : "uu.launch.requested",
+                new { requestId, requesterUid, targetUid, instance = args["instance"]!.ToString(), expiresAtUtc = pending.Expires }, roomCode);
+        else
+            await _broadcaster.SendEventOnlyToConnectionAsync(target, "dodoco.requested",
+                new { requestId, operation, args, requesterConnectionId = pending.Requester, expiresAtUtc = pending.Expires }, roomCode);
         return new { accepted = true };
     }
 

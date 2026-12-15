@@ -23,7 +23,7 @@ namespace MultiplayerHoeingAssistant.ViewModels;
 /// 历史帧按画面源分桶（本机 / 每个成员 uid 各保留最近 10 帧），底部缩略图条只显示当前选中画面源的历史。
 /// 已加入房间的成员可按需查看彼此的 JPEG 桌面帧；服务端仅向请求者单播，不存储。
 /// </summary>
-public sealed class ScreenshotViewModel : ViewModelBase, IDisposable
+public sealed partial class ScreenshotViewModel : ViewModelBase, IDisposable
 {
     /// <summary>自动刷新间隔选项（秒），下标即 IntervalIndex。</summary>
     public static readonly int[] IntervalOptions = { 1, 3, 5, 10 };
@@ -305,6 +305,7 @@ public sealed class ScreenshotViewModel : ViewModelBase, IDisposable
     {
         OnPropertyChanged(nameof(IsOverviewSelected));
         OnPropertyChanged(nameof(IsSingleSelected));
+        OnPropertyChanged(nameof(IsUuPeerSelected));
         OnPropertyChanged(nameof(CaptureButtonText));
     }
 
@@ -961,6 +962,7 @@ public sealed class ScreenshotViewModel : ViewModelBase, IDisposable
         if (e.PropertyName is nameof(MainViewModel.IsObserverMode) or nameof(MainViewModel.IsStandaloneMode)
             or nameof(MainViewModel.RoomCode))
         {
+            CancelUuWait();
             InvalidateControlFrames();
             DisableControlMode("连接或运行模式已变化，控制模式已关闭；请刷新画面");
         }
@@ -1115,6 +1117,7 @@ public sealed class ScreenshotViewModel : ViewModelBase, IDisposable
     internal void OnTabDeactivated()
     {
         _tabActive = false;
+        _uuPending?.Cancel();
         DisableControlMode("已离开桌面监控，控制模式已关闭");
         _sessionId = null;
         _autoTimer.Stop();
@@ -1316,6 +1319,7 @@ public sealed class MonitorTile : ViewModelBase
 
     public string Key { get; }
     public string? TargetUid { get; set; }
+    public bool IsUuPeer => Key != ScreenshotViewModel.LocalKey;
     public bool IsLocalCapture { get; set; }
     public bool IsOnline { get; set; }
 

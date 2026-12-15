@@ -347,7 +347,7 @@
                         </Style>
                     </Button.Style>
                 </Button>
-                <Button Content="桌面监控" Command="{Binding SelectTabCommand}" CommandParameter="4">
+                <Button x:Name="DesktopMonitorTab" Content="桌面监控" Command="{Binding SelectTabCommand}" CommandParameter="4">
                     <Button.Style>
                         <Style TargetType="Button" BasedOn="{StaticResource DodocoTabButton}">
                             <Style.Triggers>
@@ -1404,6 +1404,17 @@
                                     Click="MonitorBgiHotkey_Click" Margin="0,0,6,0"
                                     Visibility="{Binding Monitor.IsSingleSelected, Converter={StaticResource BoolToVis}}"
                                     ToolTip="复用耕地机的快捷键选择与执行，可手动暂停或停止所选成员的 BGI；无需开启桌面点击控制"/>
+                            <Button x:Name="UuConnectButton" Content="UU 远控" Style="{DynamicResource BtnGhost}" Padding="10,4"
+                                    Margin="0,0,6,0" Click="UuConnect_Click" Tag="{Binding Monitor.SelectedMonitor.Key}"
+                                    IsEnabled="{Binding Monitor.UuAvailable}" Visibility="{Binding Monitor.IsUuPeerSelected, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="首次绑定队友的 UU，之后一键连接"/>
+                            <Button x:Name="UuConsoleButton" Content="UU 切回主用户" Style="{DynamicResource BtnGhost}" Padding="10,4"
+                                    Margin="0,0,6,0" Click="UuConsole_Click" Tag="{Binding Monitor.SelectedMonitor.Key}"
+                                    IsEnabled="{Binding Monitor.UuAvailable}" Visibility="{Binding Monitor.IsUuPeerSelected, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="让所选电脑的 UU 回到物理控制台。可能重启对方 UU 服务并中断现有连接。"/>
+                            <Button x:Name="UuSettingsButton" Style="{DynamicResource BtnGhost}" Padding="10,4"
+                                    Margin="0,0,6,0" Click="UuSettings_Click" Content="{Binding Monitor.UuActionText}"
+                                    ToolTip="{Binding Monitor.UuActionHint}"/>
                             <Button Content="清空历史" Style="{DynamicResource BtnGhost}" Padding="10,4"
                                     Command="{Binding Monitor.ClearHistoryCommand}" Margin="0,0,6,0"
                                     Visibility="{Binding Monitor.IsSingleSelected, Converter={StaticResource BoolToVis}}"/>
@@ -1425,6 +1436,10 @@
                                 <ComboBoxItem Content="1280px" Style="{DynamicResource GoldComboItem}"/>
                                 <ComboBoxItem Content="1920px" Style="{DynamicResource GoldComboItem}"/>
                             </ComboBox>
+                            <CheckBox x:Name="AllowUuConsoleToggle" Content="允许队友请求 UU 切回主用户"
+                                      IsChecked="{Binding AllowUuConsoleRequests, Mode=TwoWay}"
+                                      Style="{DynamicResource GuildCheckBox}" VerticalAlignment="Center" Margin="12,0,0,0"
+                                      ToolTip="仅对本机当前房间成员生效。关闭后退出桌面监控，下一次进入时重新询问。"/>
                             <CheckBox x:Name="AllowDesktopControlToggle" Content="允许控制本机桌面"
                                       IsChecked="{Binding Monitor.AllowDesktopControl, Mode=TwoWay}"
                                       Visibility="{Binding IsExecutorMode, Converter={StaticResource BoolToVis}}"
@@ -1465,9 +1480,20 @@
                                                     <RowDefinition Height="*"/>
                                                     <RowDefinition Height="Auto"/>
                                                 </Grid.RowDefinitions>
-                                                <TextBlock Text="{Binding Label}" Foreground="{DynamicResource Gold}"
-                                                           FontSize="12" FontWeight="SemiBold" Margin="2,0,0,3"
-                                                           TextTrimming="CharacterEllipsis"/>
+                                                <DockPanel Margin="2,0,0,3">
+                                                    <Button DockPanel.Dock="Right" Style="{DynamicResource BtnGhost}" Content="UU 远控"
+                                                            Padding="8,3" Click="UuConnect_Click" Tag="{Binding Key}"
+                                                            IsEnabled="{Binding DataContext.Monitor.UuAvailable, RelativeSource={RelativeSource AncestorType=views:DodocoPage}}"
+                                                            Visibility="{Binding IsUuPeer, Converter={StaticResource BoolToVis}}"
+                                                            ToolTip="首次绑定队友的 UU，之后一键连接"/>
+                                                    <Button DockPanel.Dock="Right" Style="{DynamicResource BtnGhost}" Content="切回主用户"
+                                                            Padding="8,3" Margin="0,0,6,0" Click="UuConsole_Click" Tag="{Binding Key}"
+                                                            IsEnabled="{Binding DataContext.Monitor.UuAvailable, RelativeSource={RelativeSource AncestorType=views:DodocoPage}}"
+                                                            Visibility="{Binding IsUuPeer, Converter={StaticResource BoolToVis}}"
+                                                            ToolTip="让这台电脑的 UU 回到物理控制台，可能中断现有 UU 连接"/>
+                                                    <TextBlock Text="{Binding Label}" Foreground="{DynamicResource Gold}" VerticalAlignment="Center"
+                                                               FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                </DockPanel>
                                                 <Border Grid.Row="1" Background="#1E191C32" CornerRadius="4">
                                                     <Image Source="{Binding Image}" Stretch="Uniform" StretchDirection="Both"
                                                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
@@ -1514,6 +1540,11 @@
                                             </StackPanel>
                                         </Border.ToolTip>
                                         <DockPanel LastChildFill="True" VerticalAlignment="Center">
+                                            <Button DockPanel.Dock="Right" Style="{DynamicResource BtnGhost}" Content="UU 远控"
+                                                    Padding="7,3" Click="UuConnect_Click" Tag="{Binding Key}"
+                                                    IsEnabled="{Binding DataContext.Monitor.UuAvailable, RelativeSource={RelativeSource AncestorType=views:DodocoPage}}"
+                                                    Visibility="{Binding IsUuPeer, Converter={StaticResource BoolToVis}}"
+                                                    ToolTip="即使助手离线，也可尝试用已保存的快捷方式直连"/>
                                             <TextBlock DockPanel.Dock="Left" Text="{Binding Label}" Foreground="{DynamicResource Gold}"
                                                        FontSize="11" FontWeight="SemiBold" MaxWidth="150"
                                                        TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
@@ -1612,8 +1643,21 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="{Binding Monitor.StatusText}" FontSize="11" Foreground="{DynamicResource Dim}"
-                               VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Monitor.UuStatus}" FontSize="12" Foreground="{DynamicResource Water}"
+                                   AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Monitor.UuStatus}" Value="">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding Monitor.StatusText}" FontSize="11" Foreground="{DynamicResource Dim}" TextWrapping="Wrap"/>
+                    </StackPanel>
                     <TextBlock Grid.Column="1" Text="{Binding Monitor.CurrentFrameInfo}" FontSize="11" Foreground="{DynamicResource Gold}"
                                HorizontalAlignment="Right" VerticalAlignment="Center">
                         <TextBlock.Style>

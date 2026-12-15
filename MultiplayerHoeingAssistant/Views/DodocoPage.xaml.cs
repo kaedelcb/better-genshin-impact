@@ -379,6 +379,52 @@ public partial class DodocoPage : UserControl
         if (DataContext is DodocoViewModel vm) vm.Monitor.ExecuteBgiHotkey();
     }
 
+    private async void UuConsole_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is Button { Tag: string uid } && DataContext is DodocoViewModel vm)
+            await vm.Monitor.RestoreUuConsoleAsync(uid);
+    }
+
+    private async void UuConnect_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is Button { Tag: string uid }) await OpenUuAsync(uid, true);
+    }
+
+    private async void UuSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is DodocoViewModel vm && !vm.Monitor.UuAvailable) vm.Monitor.CancelUuWait();
+        else await OpenUuAsync(null, false);
+    }
+
+    private async Task OpenUuAsync(string? uid, bool connect)
+    {
+        if (DataContext is not DodocoViewModel vm || !vm.Monitor.UuAvailable) return;
+        var monitor = vm.Monitor;
+        if (monitor.UuContext is not { } room) { monitor.UuStatus = "请先选择联机房间，再设置 UU 快捷方式。"; return; }
+        try
+        {
+            var members = monitor.UuMembers(room.Store);
+            if (members.Count == 0) { monitor.UuStatus = "当前房间还没有可绑定的队友。"; return; }
+            uid ??= monitor.SelectedMonitor?.Key;
+            var selected = members.FirstOrDefault(m => m.Uid == uid);
+            if (connect && selected == null) { monitor.UuStatus = "队友列表已变化，请重新选择。"; return; }
+            var entry = selected == null ? null : room.Store.Find(selected.Uid);
+            if (!connect || entry?.Bound != true)
+            {
+                var owner = Window.GetWindow(this);
+                var dialog = new UuShortcutWindow(monitor, room, members, selected) { Owner = owner };
+                if (owner != null) dialog.Resources.MergedDictionaries.Add(owner.Resources);
+                dialog.Resources.MergedDictionaries.Add(Resources);
+                if (dialog.ShowDialog() != true || dialog.ConnectEntry is not { } saved) return;
+                entry = saved;
+            }
+            await monitor.ConnectUuAsync(room, entry);
+        }
+        catch (Exception) { monitor.UuStatus = "无法读取本机 UU 快捷方式，请检查 Windows 用户和存储权限。"; }
+    }
+
     private void MonitorZoom_Click(object sender, RoutedEventArgs e) => OpenMonitorZoom();
 
     private void MonitorTile_Click(object sender, MouseButtonEventArgs e)

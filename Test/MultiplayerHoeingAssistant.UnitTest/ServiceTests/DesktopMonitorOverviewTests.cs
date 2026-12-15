@@ -51,6 +51,8 @@ public sealed class DesktopMonitorOverviewTests
                 typeof(MainViewModel).GetField("_config", BindingFlags.NonPublic | BindingFlags.Instance)!
                     .SetValue(mainVm, config);
                 Assert.True(mainVm.IsObserverMode);
+                mainVm.RoomCode = "monitor-test";
+                Assert.True(new UuShortcutStore(config.ServerUrl, mainVm.RoomCode, config.PlayerUid).SetConsoleRequests(true));
                 mainVm.Members.Add(new MemberViewModel { PlayerUid = "owner", PlayerName = "执行端", IsSelf = true });
                 mainVm.Members.Add(new MemberViewModel { PlayerUid = "uidB", PlayerName = "成员 B" });
                 mainVm.Members.Add(new MemberViewModel { PlayerUid = "uidC", PlayerName = "成员 C" });
@@ -164,12 +166,12 @@ public sealed class DesktopMonitorOverviewTests
                     try
                     {
                         dialog = app.Windows.OfType<Window>().Single(w => w.Title == "选择快捷键");
-                        var panel = Assert.IsType<StackPanel>(dialog.Content);
-                        var list = panel.Children.OfType<ListBox>().Single();
+                        var picker = Assert.IsType<RemoteConfigGroupSelectWindow>(dialog);
+                        var list = Assert.IsType<ListBox>(picker.FindName("GroupList"));
                         Assert.Equal("暂停当前脚本/独立任务 (D9)", list.Items[0]);
                         hotkeyDialogShown = true;
-                        var cancel = panel.Children.OfType<StackPanel>().SelectMany(p => p.Children.OfType<Button>())
-                            .Single(b => Equals(b.Content, "取消"));
+                        var cancel = Assert.IsType<Button>(picker.FindName("CancelButton"));
+                        Assert.Equal("取消", cancel.Content);
                         cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }
                     catch (Exception ex) { hotkeyDialogError = ex; dialog?.Close(); }
@@ -188,6 +190,8 @@ public sealed class DesktopMonitorOverviewTests
                 Assert.Equal("未配置本机 UID，无法向执行端取图",
                     monitor.OverviewTiles.Single(tile => tile.Key == ScreenshotViewModel.LocalKey).Info);
                 Assert.Equal(retainedFrameCount, monitor.RemoteFrameCount); // 监控端缺 UID 时不截当前桌面
+                config.PlayerUid = "owner"; // 后续重入使用已明确开启权限的原成员身份。
+                monitor.RefreshForObserverModeChange();
 
                 // 验证实际页面入口的三分钟约定；推进单调时钟，不等待三分钟、不截当前桌面。
                 // 自动刷新关闭时仍必须主动提示，重复激活/配置重载/切成员不能续期。
