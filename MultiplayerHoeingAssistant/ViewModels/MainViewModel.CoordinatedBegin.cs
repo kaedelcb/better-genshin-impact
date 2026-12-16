@@ -8,6 +8,16 @@ public partial class MainViewModel
 {
     private CancellationTokenSource? _pendingCoordinatedBegin;
     private string? _pendingCoordinatedBeginRequestId;
+    private string[]? _pendingCoordinatedBeginTargets;
+
+    private void CancelBeginForReset(string? uid)
+    {
+        lock (_batchGate)
+        {
+            if (uid == null || _pendingCoordinatedBeginTargets?.Contains(uid, StringComparer.Ordinal) == true)
+                CancelPendingCoordinatedBegin();
+        }
+    }
     // The switch can finish waiting before a lost Begin reply is reconciled. Keep its scope on that request.
     private CancellationTokenSource? _beginCancelledByBgiRoomSwitch;
     internal Func<CoordinatedBatchSnapshot, Task>? BeforeCoordinatedBeginReplyForTest;
@@ -47,10 +57,12 @@ public partial class MainViewModel
         {
             if (_bgiRoomSwitchPreempting)
                 throw new InvalidOperationException("BGI 正在切换房间，未在旧房间开始新批次");
-            if (_pendingCoordinatedBegin is not null)
-                throw new InvalidOperationException("已有开始请求正在接续，未创建第二批");
+            // 后确认的人工开始接管重试。旧请求仍按自己的 requestId 核对并撤销迟到的受理，
+            // ReleasePending 的引用检查保证旧请求不会清掉新请求。
+            if (_pendingCoordinatedBegin is not null) CancelPendingCoordinatedBegin();
             pending = _pendingCoordinatedBegin = new();
             _pendingCoordinatedBeginRequestId = requestId;
+            _pendingCoordinatedBeginTargets = targets.ToArray();
         }
         string? lastMessage = null;
         SignalRClient Client() => _signalRClient is { IsControlRoomReady: true } client
@@ -94,6 +106,11 @@ public partial class MainViewModel
         }
         async Task<CoordinatedBatchSnapshot> Begin(CancellationToken token)
         {
+            // 在重置刷新、授权或本机重建期间保留这次点击，按同一请求接续。
+            await _resetRequestGate.WaitAsync(token).ConfigureAwait(false);
+            _resetRequestGate.Release();
+            await _localResetGate.WaitAsync(token).ConfigureAwait(false);
+            _localResetGate.Release();
             Task<CoordinatedBatchSnapshot> submission;
             lock (_batchGate)
             {
@@ -116,6 +133,7 @@ public partial class MainViewModel
                     return false;
                 _pendingCoordinatedBegin = null;
                 _pendingCoordinatedBeginRequestId = null;
+                _pendingCoordinatedBeginTargets = null;
                 _beginCancelledByBgiRoomSwitch = null;
                 return true;
             }

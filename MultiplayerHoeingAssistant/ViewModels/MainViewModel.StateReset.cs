@@ -7,6 +7,7 @@ namespace MultiplayerHoeingAssistant.ViewModels;
 public partial class MainViewModel
 {
     private readonly SemaphoreSlim _resetRequestGate = new(1, 1);
+    private long _localResetVersion;
     // 刷新房间会重建卡片；以房间和 UID 保留正在等待的复位，null UID 表示全房间。
     private readonly List<(string ProfileId, string? Uid)> _pendingCardResets = [];
 
@@ -205,7 +206,7 @@ public partial class MainViewModel
         {
             var state = await current();
             if (state is null || state.BatchId != batchId) return;
-            var repairId = "reset_cleanup_" + Guid.NewGuid().ToString("N");
+            var repairId = $"reset_cleanup_{Guid.NewGuid():N}_{resetId}";
             var repair = await authorize(repairId, state.Generation, batchId, selfUid);
             if (repair.Reason == "stale_reset")
             {

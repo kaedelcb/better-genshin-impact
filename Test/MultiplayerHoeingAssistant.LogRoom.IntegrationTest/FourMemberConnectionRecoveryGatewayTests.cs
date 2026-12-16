@@ -775,8 +775,9 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var ct = budget.Token;
         await using var creator = await Connect();
-        var a = await CreateRoom();
-        var b = await CreateRoom();
+        // 同一名单会复用同一房号，切换目标必须使用不同的成员名单。
+        var a = await CreateRoom("222222222");
+        var b = await CreateRoom("333333333");
         Assert.NotEqual(a, b);
         await using var source = await Connect();
         await PrepareAndReady(source, a, "A 的绑定");
@@ -809,10 +810,10 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
             await client.ConnectAsync(server.Url, false, ct);
             return client;
         }
-        async Task<string> CreateRoom()
+        async Task<string> CreateRoom(string peer)
         {
             var created = await creator.InvokeCommandAsync("control.createRoom", new
-            { playerUid = uid, password, allowedUids = new[] { uid, "222222222" } }, ct: ct);
+            { playerUid = uid, password, allowedUids = new[] { uid, peer } }, ct: ct);
             Assert.True(created.Payload!["success"]!.GetValue<bool>());
             return created.GetString("roomCode");
         }

@@ -2782,19 +2782,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             await ResetOtherRoomCardStateAsync(other);
             return;
         }
-        // 团购按目标与 resetId 分别跟踪。不能让一个掉线成员的回执占住全房的重置按钮。
-        if (HasPurchaseResetContext)
-        {
-            await ResetStateRequestAsync(parameter);
-            return;
-        }
-        if (!await _resetRequestGate.WaitAsync(0))
-        {
-            AddLog("[状态重置] 正在恢复执行环境，请等待本轮结果");
-            return;
-        }
-        try { await ResetStateRequestAsync(parameter); }
-        finally { _resetRequestGate.Release(); }
+        await ResetStateRequestAsync(parameter);
     }
 
     private async Task ResetStateRequestAsync(object? parameter)
@@ -2809,8 +2797,19 @@ public partial class MainViewModel : INotifyPropertyChanged
                 ? "将停止目标成员当前任务并重置团购状态。主号可重新报名，占位小号会在确认退出旧任务和退队后自动上线待命。勾选下方选项可同时重置全房成员。确定继续吗？" : null);
         if (originalRoom != GetConfiguredResetRoom() || originalProfile != _config.ActiveRoomProfileId) return;
         if (!confirmed) return;
-        using var cardReset = BeginCardReset(_config.ActiveRoomProfileId,
-            resetAll ? null : targetMember?.PlayerUid ?? _config.PlayerUid);
+        var purchaseReset = HasPurchaseResetContext;
+        var selfUid = _config.PlayerUid;
+        var selectedUid = targetMember?.PlayerUid ?? selfUid;
+        var observer = _config.ObserverMode == true;
+        bool InOriginalRoom() => !_disposing && originalRoom == GetConfiguredResetRoom()
+            && originalProfile == _config?.ActiveRoomProfileId && _config?.PlayerUid == selfUid
+            && (_config.ObserverMode == true) == observer;
+        // 确认后立即撤回冲突的旧开锄，包括监控端仍在接续的请求。只串行刷新和授权。
+        if (!purchaseReset) CancelBeginForReset(resetAll ? null : selectedUid);
+        if (!purchaseReset) await _resetRequestGate.WaitAsync();
+        using var admission = purchaseReset ? null : new ActionDisposable(() => _resetRequestGate.Release());
+        if (!InOriginalRoom()) return;
+        using var cardReset = BeginCardReset(originalProfile, resetAll ? null : selectedUid);
         if ((isSelf || resetAll) && IsExecutorMode)
         {
             CancelWaitingAssistantRoomSwitch();
@@ -2818,9 +2817,10 @@ public partial class MainViewModel : INotifyPropertyChanged
         }
         var resetContext = CurrentControlContext();
         var resetRequestTime = System.Diagnostics.Stopwatch.GetTimestamp();
-        var purchaseReset = HasPurchaseResetContext;
-
         var resetId = "reset_" + Guid.NewGuid().ToString("N");
+        var ordinaryAll = resetAll && !purchaseReset && !IsPotRoom;
+        IReadOnlyList<string>? roomTargets = null;
+        string? localBatchId = null;
         var requestedTargets = resetAll
             ? (IReadOnlyList<string>)["*"]
             : [isSelf ? _config.PlayerUid : targetMember!.PlayerUid];
@@ -2834,8 +2834,8 @@ public partial class MainViewModel : INotifyPropertyChanged
             AdvanceCoordinatedResetFence(expectedGeneration, resetContext);
         var serverResetGeneration = expectedGeneration;
         var serverResetConfirmed = false;
-        bool InOriginalRoom() => !purchaseReset || originalRoom == GetConfiguredResetRoom()
-            && originalProfile == _config?.ActiveRoomProfileId && !_disposing;
+        bool waitingForMembers;
+        lock (_resetAckGate) waitingForMembers = _pendingResetAcks.Count > 0;
         var purchaseLocalReset = purchaseReset && (isSelf || resetAll) && IsExecutorMode
             ? RequestLocalExecutionResetAsync(resetId, expectedBatchId, expectedGeneration,
                 explicitPurchaseReset: true, needsPurchaseServerReset: true, requestedAt: resetRequestTime, resetAll: resetAll)
@@ -2843,7 +2843,8 @@ public partial class MainViewModel : INotifyPropertyChanged
 
         // 先封住旧批次，再重建房间连接、接收完整成员状态；避免沿用失效身份发送重置。
         // 刷新失败也要继续本机清理，不能把断线变成无法重置本机的条件。
-        if (!IsStandaloneMode && !purchaseReset)
+        // 仍有其他成员在本连接上回报时不要换掉回执通道。
+        if (!IsStandaloneMode && !purchaseReset && !(waitingForMembers && _signalRClient?.IsControlRoomReady == true))
         {
             AddLog("[状态重置] 正在刷新房间连接和成员状态...");
             bool roomRefreshed;
@@ -2856,17 +2857,32 @@ public partial class MainViewModel : INotifyPropertyChanged
         }
 
         // 服务端先失效共享批次；即使后续某个助手没有响应，也不会继续被服务端批次推进。
-        if (_signalRClient is { } resetClient)
+        if (InOriginalRoom() && !IsStandaloneMode && _signalRClient is { } resetClient)
         {
             try
             {
-                using var resetBudget = purchaseReset ? new CancellationTokenSource(TimeSpan.FromSeconds(8)) : null;
-                var ct = resetBudget?.Token ?? CancellationToken.None;
+                using var resetBudget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var ct = resetBudget.Token;
+                if (ordinaryAll)
+                {
+                    // 授权、发送、等待共用一次快照。旧服务端也能按显式名单处理跨批次成员。
+                    var snapshot = await resetClient.ReadRoomSnapshotAsync(ct);
+                    if (snapshot is not { Full: true, Players: { } players })
+                        throw new IOException("未取得本房成员快照");
+                    roomTargets = players.Where(p => p.Online).Select(p => p.PlayerUid)
+                        .Where(uid => !string.IsNullOrWhiteSpace(uid)).Distinct(StringComparer.Ordinal).ToArray();
+                    if (roomTargets.Count == 0 && observer)
+                    {
+                        AddLog("[状态重置] 房间没有在线执行端，未发送重置");
+                        return;
+                    }
+                    if (!observer && !roomTargets.Contains(selfUid)) roomTargets = [.. roomTargets, selfUid];
+                }
                 var current = await resetClient.GetCurrentCoordinatedBatchAsync(ct);
                 if (!InOriginalRoom() || !ReferenceEquals(resetClient, _signalRClient))
                     throw new IOException("重置目标房间连接已变化");
                 if (current != null) expectedBatchId = current.BatchId;
-                var targets = purchaseReset ? CurrentPurchaseResetTargets(resetId) : requestedTargets;
+                var targets = purchaseReset ? CurrentPurchaseResetTargets(resetId) : roomTargets ?? requestedTargets;
                 if (targets.Count == 0)
                 {
                     if (purchaseLocalReset != null) await purchaseLocalReset;
@@ -2885,7 +2901,10 @@ public partial class MainViewModel : INotifyPropertyChanged
                     }
                     throw new IOException("房间旧批次身份变化，本机团购重置将继续并补办原房登记");
                 }
+                if (!InOriginalRoom() || !ReferenceEquals(resetClient, _signalRClient) || reset.ResetId != resetId)
+                    throw new IOException("重置回执所属房间或请求已变化");
                 serverResetConfirmed = true;
+                localBatchId = ordinaryAll && current?.ParticipantUids.Contains(selfUid) != true ? "" : reset.BatchId;
                 if (purchaseLocalReset != null && InOriginalRoom())
                     RecordPurchaseRoomResetConfirmed(resetId);
                 serverResetGeneration = reset.Generation; // Forward the exact server grant, not a local high-water mark.
@@ -2912,7 +2931,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         if (!InOriginalRoom())
         {
             if (purchaseLocalReset != null) await purchaseLocalReset;
-            AddLog("[状态重置] 原团购房间或账号已切换，结束原房重置请求");
+            AddLog("[状态重置] 原房间或账号已切换，结束原房重置请求");
             return;
         }
         if (purchaseReset && !serverResetConfirmed && purchaseLocalReset == null)
@@ -2922,34 +2941,33 @@ public partial class MainViewModel : INotifyPropertyChanged
             await RetryRemotePurchaseResetAsync(resetId, expectedBatchId, expectedGeneration, InOriginalRoom);
             return;
         }
-        var selfUid = _config.PlayerUid;
-        var remoteTargets = new List<string>();
-        if (resetAll)
+        var remoteTargets = resetAll
+            ? (roomTargets ?? Members.Where(m => m.Online).Select(m => m.PlayerUid).ToArray())
+                .Where(uid => !string.IsNullOrWhiteSpace(uid) && (observer || uid != selfUid))
+                .Distinct(StringComparer.Ordinal).ToArray()
+            : !isSelf || observer ? new[] { selectedUid } : Array.Empty<string>();
+        // 这里只等待房间授权。各端的实际复位和回执独立进行，后续人工命令可以立即接管。
+        admission?.Dispose();
+        if (!serverResetConfirmed && !purchaseReset && (observer || !isSelf && !resetAll))
         {
-            remoteTargets.AddRange(Members.Where(m => m.Online
-                    && (m.PlayerUid != selfUid || _config.ObserverMode == true))
-                .Select(m => m.PlayerUid)
-                .Where(static uid => !string.IsNullOrWhiteSpace(uid))
-                .Distinct(StringComparer.Ordinal));
-        }
-        else if (!isSelf && targetMember is not null)
-        {
-            remoteTargets.Add(targetMember.PlayerUid);
-        }
-        else if (_config.ObserverMode == true)
-        {
-            remoteTargets.Add(selfUid);
+            AddLog("[状态重置] 未取得原房间授权，未向远端发送重置");
+            return;
         }
 
         if (resetAll)
         {
             AddLog("[状态重置] 正在并行恢复本机和所有在线成员的执行环境");
             // 所有人包含本机，与从哪张成员卡进入无关；不让一个成员的冷启动拖住其他成员。
-            var localReset = purchaseLocalReset ?? (_config.ObserverMode != true
-                ? RequestLocalExecutionResetAsync(resetId, expectedBatchId, serverResetGeneration,
-                    purchaseReset, purchaseReset && !serverResetConfirmed, resetRequestTime)
-                : Task.FromResult(new CommandResult { Status = "success", Message = "遥控端无需本机复位" }));
-            var remoteReset = _signalRClient != null
+            if (ordinaryAll) cardReset.Dispose();
+            async Task<CommandResult> ResetSelfAsync()
+            {
+                if (observer) return new() { Status = "success", Message = "监控端无需本机复位" };
+                using var localCard = ordinaryAll ? BeginCardReset(originalProfile, selfUid) : null;
+                return await RequestLocalExecutionResetAsync(resetId, localBatchId ?? expectedBatchId, serverResetGeneration,
+                    purchaseReset, purchaseReset && !serverResetConfirmed, resetRequestTime);
+            }
+            var localReset = purchaseLocalReset ?? ResetSelfAsync();
+            var remoteReset = serverResetConfirmed && _signalRClient != null
                 ? SendAndWaitResetAcksAsync(resetId, remoteTargets, serverResetGeneration, expectedBatchId)
                 : Task.FromResult<IReadOnlyList<string>>(remoteTargets);
             var localResult = await localReset;
@@ -2995,10 +3013,32 @@ public partial class MainViewModel : INotifyPropertyChanged
         IReadOnlyList<string> targets, int generation, string? batchId)
     {
         if (targets.Count == 0) return [];
+        if (_signalRClient is not { IsControlRoomReady: true } client || _config == null) return targets;
+        var profile = _config.ActiveRoomProfileId;
         RegisterResetAckWaiters(resetId, targets);
+        void OnDelivery(string id, int count, string[]? delivered, string message)
+        {
+            // 服务器返回的是投递结果。只有执行端自身的 ack 可以报告执行成功。
+            if (id != resetId || delivered == null && count != 0) return;
+            lock (_resetAckGate)
+                foreach (var uid in targets)
+                    if (delivered?.Contains(uid, StringComparer.Ordinal) != true
+                        && _pendingResetAcks.TryGetValue($"{id}\0{uid}", out var waiter))
+                        waiter.TrySetResult(new() { Status = "failed", ErrorCode = "reset_not_delivered",
+                            Message = string.IsNullOrEmpty(message) ? "服务器未确认投递重置" : message });
+        }
+        async Task TrackCardAsync(string uid)
+        {
+            using var card = BeginCardReset(profile, uid);
+            Task<CommandResult> pending;
+            lock (_resetAckGate) pending = _pendingResetAcks[$"{resetId}\0{uid}"].Task;
+            await pending;
+        }
+        var cards = Task.WhenAll(targets.Select(TrackCardAsync));
+        client.OnCommandDelivery += OnDelivery;
         try
         {
-            await SendResetStateCommandAsync(resetId, targets, generation, batchId);
+            await SendResetStateCommandAsync(client, resetId, targets, generation, batchId);
             return await WaitForResetAcksAsync(resetId, targets);
         }
         catch (Exception ex)
@@ -3008,20 +3048,28 @@ public partial class MainViewModel : INotifyPropertyChanged
         }
         finally
         {
+            client.OnCommandDelivery -= OnDelivery;
             lock (_resetAckGate)
                 foreach (var uid in targets)
-                    _pendingResetAcks.Remove($"{resetId}\0{uid}");
+                {
+                    if (_pendingResetAcks.Remove($"{resetId}\0{uid}", out var pending))
+                        pending.TrySetResult(new() { Status = "failed", Message = "重置结果未确认" });
+                    if (_latestResetByMember.GetValueOrDefault((profile, uid)) == resetId)
+                        _latestResetByMember.Remove((profile, uid));
+                }
+            await cards;
         }
     }
 
-    private async Task SendResetStateCommandAsync(string resetId, IReadOnlyList<string> targets,
+    private async Task SendResetStateCommandAsync(SignalRClient client, string resetId, IReadOnlyList<string> targets,
         int generation, string? batchId)
     {
-        if (_signalRClient == null || _config == null || targets.Count == 0) return;
+        if (!ReferenceEquals(client, _signalRClient) || _config == null || !client.IsControlRoomReady)
+            throw new IOException("重置目标房间连接已变化");
         var parameters = new Dictionary<string, object> { ["resetId"] = resetId };
         if (generation > 0) parameters["generation"] = generation;
         if (!string.IsNullOrWhiteSpace(batchId)) parameters["batchId"] = batchId;
-        await _signalRClient.SendRemoteCommandAsync(new RemoteCommand
+        await client.SendRemoteCommandAsync(new RemoteCommand
         {
             Cmd = "reset_state",
             Sender = _config.PlayerName ?? "",
@@ -3032,13 +3080,22 @@ public partial class MainViewModel : INotifyPropertyChanged
         });
     }
 
+    private readonly Dictionary<(string Profile, string Uid), string> _latestResetByMember = new();
+
     private void RegisterResetAckWaiters(string resetId, IReadOnlyList<string> targetUids)
     {
         lock (_resetAckGate)
         {
             foreach (var uid in targetUids.Distinct(StringComparer.Ordinal))
+            {
+                var member = (_config!.ActiveRoomProfileId, uid);
+                if (_latestResetByMember.TryGetValue(member, out var prior)
+                    && _pendingResetAcks.TryGetValue($"{prior}\0{uid}", out var old))
+                    old.TrySetResult(new() { Status = "cancelled", ErrorCode = "reset_superseded", Message = "已由新的重置请求接管" });
+                _latestResetByMember[member] = resetId;
                 _pendingResetAcks[$"{resetId}\0{uid}"] =
                     new TaskCompletionSource<CommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
         }
     }
 
@@ -3073,7 +3130,6 @@ public partial class MainViewModel : INotifyPropertyChanged
                     failures.Add(waiter.Uid + "：" + (waiter.Task.IsCompletedSuccessfully
                         ? waiter.Task.Result.Message : "等待恢复结果超时，未冒认恢复成功"));
                 }
-                _pendingResetAcks.Remove($"{resetId}\0{waiter.Uid}");
             }
         }
         foreach (var failure in failures) AddLog("[状态重置] " + failure);
@@ -3333,7 +3389,8 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// [P1] 状态部分（含 int.MaxValue 封口语义）收编进 OnlineIntentLifecycle；BGI 实际 gen 的 IPC 读取留在本类。</summary>
     private async Task ClearLocalOnline(bool preserveScheduledOnline = false)
     {
-        CancelPendingCoordinatedBegin();
+        // 重置在确认时已撤销旧开始。物理重建结束时不能再撤销期间新下达的开始。
+        if (!preserveScheduledOnline) CancelPendingCoordinatedBegin();
         var roomClient = _signalRClient;
         var onlineGeneration = _intentLifecycle.ArmedOnlineGeneration;
         CancelArtifactsPurchaseIntent(fromReset: preserveScheduledOnline);
@@ -3412,14 +3469,29 @@ public partial class MainViewModel : INotifyPropertyChanged
         using var requestAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();
         var purchaseIdentity = HasPurchaseResetContext ? PurchaseIdentity() : null;
         var cancelVersion = Volatile.Read(ref _purchaseWithdrawalVersion);
-        if (explicitPurchaseReset || pendingPurchaseReset != null || requestedAt.HasValue && purchaseIdentity != null)
-            await _localResetGate.WaitAsync();
-        else if (!await _localResetGate.WaitAsync(0))
-            return new CommandResult { Status = "failed", ErrorCode = "reset_in_progress", Message = "本机已有一轮状态重置正在执行" };
-        if (IsPotRoom) CancelLocalPot();
+        var entryContext = CurrentControlContext();
+        var ordinary = purchaseIdentity == null && !explicitPurchaseReset && pendingPurchaseReset == null;
+        long requestVersion = 0;
+        if (ordinary)
+        {
+            lock (_batchGate)
+            {
+                if (IsCoordinatedResetStale(expectedBatchId, expectedGeneration))
+                    return new() { Status = "failed", ErrorCode = "stale_reset", Message = "批次身份已改变，未影响当前任务" };
+                // 本机按钮已在确认时撤回原请求，远程指令则在首次收到时撤回。
+                if (!requestedAt.HasValue) CancelBeginForReset(_config?.PlayerUid);
+                requestVersion = Interlocked.Increment(ref _localResetVersion);
+            }
+        }
+        // 正在重建的 BGI 必须先退出临界区。后到的人工重置接手续办，不因占用直接失败。
+        await _localResetGate.WaitAsync();
         Interlocked.Increment(ref _ordinaryStopInProgress);
         try
         {
+            if (ordinary && (_disposing || entryContext != CurrentControlContext()
+                || requestVersion != Volatile.Read(ref _localResetVersion)))
+                return new() { Status = "cancelled", ErrorCode = "reset_superseded", Message = "原房间已切换或已有更新的重置请求" };
+            if (IsPotRoom) CancelLocalPot();
             // 同一请求的补办若在排队时已经结清或让位，不得再影响新房或当前驱动。
             bool StillCurrent() => (purchaseIdentity == null || purchaseIdentity == PurchaseIdentity()
                     && cancelVersion == Volatile.Read(ref _purchaseWithdrawalVersion))
@@ -3483,7 +3555,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 AddLog(purchaseReset == null ? "[状态重置] " + message : "[状态重置] " + message + "，会继续恢复团购");
                 return new() { Status = "failed", ErrorCode = "executor_unavailable", Message = message };
             }
-            CancelPendingCoordinatedBegin();
+            if (!ordinary) CancelPendingCoordinatedBegin();
             _intentLifecycle.OnResetCleared();
             _intentLifecycle.SealBaselineAfterManualClear(int.MaxValue);
             _resumeTimeoutTimer?.Dispose();

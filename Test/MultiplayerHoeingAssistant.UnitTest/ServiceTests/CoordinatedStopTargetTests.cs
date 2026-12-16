@@ -39,6 +39,54 @@ public sealed class CoordinatedStopTargetTests
             .Invoke(vm, new object[] { command })!;
     }
 
+    [Fact]
+    public async Task QueuedReset_AfterRoomSwitchCannotTouchNewTarget()
+    {
+        var original = Batch("original");
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var vm = new MainViewModel();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(MainViewModel).GetField("_config", flags)!.SetValue(vm,
+            new AssistConfig { PlayerUid = "self", ServerUrl = "http://127.0.0.1:1" });
+        vm.RoomCode = "A12345";
+        typeof(MainViewModel).GetField("_activeBatch", flags)!.SetValue(vm, original);
+        var gate = (SemaphoreSlim)typeof(MainViewModel).GetField("_localResetGate", flags)!.GetValue(vm)!;
+        await gate.WaitAsync();
+        Task<CommandResult> Reset(string id) => (Task<CommandResult>)typeof(MainViewModel)
+            .GetMethod("ResetLocalExecutionStateAsync", flags)!.Invoke(vm, [id, "original", 1])!;
+        var first = Reset("first");
+        var second = Reset("second");
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+        Assert.False(original.IsCancellationRequested);
+        var successor = Batch("successor");
+        var originalCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = original.Cts.Token.Register(() => originalCancelled.TrySetResult());
+        vm.RoomCode = "B12345";
+        await originalCancelled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        typeof(MainViewModel).GetField("_activeBatch", flags)!.SetValue(vm, successor);
+        gate.Release();
+        var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.All(results, result => Assert.Equal("reset_superseded", result.ErrorCode));
+        Assert.False(successor.IsCancellationRequested);
+        Assert.True(original.IsCancellationRequested); // 切房只撤销原房间的批次。
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("self", true)]
+    [InlineData("other", false)]
+    public void ManualReset_WithdrawsOnlyConflictingPendingBegin(string? uid, bool cancelled)
+    {
+        var vm = Vm(Batch("old-room"));
+        using var pending = new CancellationTokenSource();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(MainViewModel).GetField("_pendingCoordinatedBegin", flags)!.SetValue(vm, pending);
+        typeof(MainViewModel).GetField("_pendingCoordinatedBeginTargets", flags)!.SetValue(vm, new[] { "self", "peer" });
+        typeof(MainViewModel).GetMethod("CancelBeginForReset", flags)!.Invoke(vm, [uid]);
+        Assert.Equal(cancelled, pending.IsCancellationRequested);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

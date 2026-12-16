@@ -81,6 +81,74 @@ public sealed class ResetStateAckRoutingTests
     }
 
     [Fact]
+    public async Task WholeRoomReset_TwoParticipantsFourOnline_ReleasesOnlyAfterBothCleanups()
+    {
+        var h = new GatewayTestHarness();
+        var room = NewRoom();
+        string[] members = ["u0", "u1", "u2", "u3"];
+        foreach (var uid in members)
+        {
+            await h.Ops.JoinControlRoomAsync(Ctx(uid), room, "pw", uid, uid, clientInstanceId: "instance" + uid);
+            await h.Ops.ReportControlStatusAsync(Ctx(uid), new ControlStatus
+            { RoomCode = room, PlayerUid = uid, OnlineHoeingGroupNames = ["group"], OnlineHoeingGroupTypes = ["group"] });
+        }
+        await h.Ops.JoinControlRoomAsync(Ctx("monitor"), room, "pw", "u0", "监控端", isRemote: true);
+        var first = await h.Ops.BeginManualCoordinatedBatchAsync(Ctx("monitor"), "first", ["u0", "u1"], DateTimeOffset.UtcNow.AddMinutes(1));
+        var grant = await h.Ops.ResetCoordinatedBatchAsync(Ctx("monitor"), "all", ["*"], first.Generation, first.BatchId);
+        Assert.Equal(members, grant.TargetUids.Order().ToArray());
+        var command = NewCommand(room, "u0", "*", "reset_state");
+        command.Target = members.ToList();
+        command.Params = new() { ["resetId"] = grant.ResetId, ["generation"] = grant.Generation, ["batchId"] = grant.BatchId };
+        await h.Ops.SendRemoteCommandAsync(Ctx("monitor"), command);
+        var sent = Delivered(h);
+        Assert.Equal(4, sent.Length);
+        Assert.Equal(2, sent.Count(c => Equals(c.Params!["batchId"], first.BatchId)));
+        Assert.Equal(new[] { "u2", "u3" }, sent.Where(c => Equals(c.Params!["batchId"], "")).Select(c => c.Target.Single()).Order());
+        Assert.False((await h.Ops.ConfirmCoordinatedResetCleanedAsync(Ctx("u0"), "all", first.BatchId)).CleanupComplete);
+        Assert.True((await h.Ops.ConfirmCoordinatedResetCleanedAsync(Ctx("u1"), "all", first.BatchId)).CleanupComplete);
+        var next = await h.Ops.BeginManualCoordinatedBatchAsync(Ctx("monitor"), "next", ["u0", "u1"], DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.NotEqual(first.BatchId, next.BatchId);
+        await h.Ops.SendRemoteCommandAsync(Ctx("monitor"), command);
+        Assert.Equal(4, Delivered(h).Length);
+    }
+
+    [Fact]
+    public async Task LaterSingleReset_RevokesOnlyThatTarget_AndOldRepairCannotTakeItBack()
+    {
+        var (h, room, batch) = await SetupBatch();
+        await h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"), "old", ["*"], batch.Generation, batch.BatchId);
+        await h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"), "new", ["u0"], batch.Generation, batch.BatchId);
+        var command = NewCommand(room, "u0", "*", "reset_state");
+        command.Params = new() { ["resetId"] = "old" };
+        await h.Ops.SendRemoteCommandAsync(Ctx("owner"), command);
+        Assert.Equal("u1", Assert.Single(Assert.Single(Delivered(h)).Target));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"),
+            $"reset_cleanup_{Guid.NewGuid():N}_old", ["u0"], batch.Generation, batch.BatchId));
+        Assert.True((await h.Ops.ConfirmCoordinatedResetCleanedAsync(Ctx("owner"), "new", batch.BatchId)).CleanupComplete);
+    }
+
+    [Fact]
+    public async Task LostCleanupReceipt_OnlyOriginalMemberCanRepair_WithoutReissuingReset()
+    {
+        var (h, room, batch) = await SetupBatch();
+        const string original = "reset_original";
+        await h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"), original, ["u0"], batch.Generation, batch.BatchId);
+        var repair = $"reset_cleanup_{Guid.NewGuid():N}_{original}";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Ops.ResetCoordinatedBatchAsync(Ctx("peer"),
+            repair, ["u0"], batch.Generation, batch.BatchId));
+        Assert.True((await h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"), repair, ["u0"], batch.Generation, batch.BatchId)).Found);
+        var replay = NewCommand(room, "u0", "u0", "reset_state");
+        replay.Params = new() { ["resetId"] = repair };
+        await h.Ops.SendRemoteCommandAsync(Ctx("owner"), replay);
+        Assert.Empty(Delivered(h));
+        Assert.True((await h.Ops.ConfirmCoordinatedResetCleanedAsync(Ctx("owner"), repair, batch.BatchId)).CleanupComplete);
+        var late = await h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"), $"reset_cleanup_{Guid.NewGuid():N}_{original}",
+            ["u0"], batch.Generation, batch.BatchId);
+        Assert.False(late.Found);
+        Assert.True(h.Ops.CurrentCoordinatedBatch(Ctx("owner"))!.CleanupComplete);
+    }
+
+    [Fact]
     public async Task IssuedResetState_NormalizesServerIdentityAndLimitsWildcardToAuthorizedTargets()
     {
         var (h, room, batch) = await SetupBatch();

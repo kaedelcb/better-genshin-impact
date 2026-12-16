@@ -76,6 +76,7 @@ public sealed class ResetRoomRefreshEntryTests
         builder.Services.AddSingleton<GatewaySessionTracker>();
         builder.Services.AddSingleton<GatewayBroadcaster>();
         builder.Services.AddSingleton<RoomPhaseObserver>();
+        builder.Services.AddSingleton<IClientCapabilityLookup, GatewayCapabilityLookup>();
         builder.Services.AddSingleton<RoomOperations>();
         builder.Services.AddSingleton<GatewayDispatcher>();
         builder.Services.AddSignalR();
@@ -86,41 +87,54 @@ public sealed class ResetRoomRefreshEntryTests
         const string uid = "refresh-owner";
         const string password = "isolated-reset-room";
         var room = "reset-room-" + Guid.NewGuid().ToString("N");
+        var wholeRoom = !disconnect;
+        string[] uids = wholeRoom ? [uid, "peer", "extra1", "extra2"] : [uid];
         var vm = new MainViewModel();
         var config = new AssistConfig
         {
             ServerUrl = server.Urls.Single(), PlayerUid = uid, PlayerName = "重置监控端",
-            TeamUids = [uid], ControlRoomPassword = password, ObserverMode = true,
+            TeamUids = uids.ToList(), ControlRoomPassword = password, ObserverMode = true,
             DisclaimerAccepted = true, BypassSystemProxy = true,
             BgiPath = Path.Combine(root, "unused", "BetterGI.exe"),
         };
         Set(vm, "_config", config);
         vm.RoomCode = room;
-        await using var executor = new SignalRClient();
+        var executors = uids.ToDictionary(key => key, _ => new SignalRClient());
+        var replies = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+        string? batchId = null;
         SignalRClient? old = null;
         DispatcherTimer? confirmTimer = null;
         var resetReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
-            await executor.ConnectAsync(config.ServerUrl, room, password, uid, "实际执行端", [uid],
-                clientInstanceId: "executor", bypassSystemProxy: true);
-            executor.OnRemoteCommand += command =>
+            foreach (var (member, client) in executors)
             {
-                if (command.Cmd != "reset_state") return;
-                _ = ReplyAsync(command);
-            };
-            async Task ReplyAsync(RemoteCommand command)
+                await client.ConnectAsync(config.ServerUrl, room, password, member, member, uids.ToList(),
+                    clientInstanceId: "executor-" + member, bypassSystemProxy: true);
+                await client.ReportControlStatusAsync(new ControlStatus { PlayerUid = member, PlayerName = member,
+                    OnlineHoeingGroupNames = ["group"], OnlineHoeingGroupTypes = ["group"], ExpectedHoeingPlayers = 2 });
+                client.OnRemoteCommand += command =>
+                {
+                    if (command.Cmd == "reset_state") _ = ReplyAsync(member, client, command);
+                };
+            }
+            async Task ReplyAsync(string member, SignalRClient executor, RemoteCommand command)
             {
                 try
                 {
                     Assert.NotSame(old, Get<SignalRClient?>(vm, "_signalRClient"));
+                    var expected = wholeRoom && (member == uid || member == "peer") ? batchId : "";
+                    Assert.Equal(expected, command.Params!["batchId"].ToString());
+                    if (!string.IsNullOrEmpty(expected))
+                        await executor.ConfirmCoordinatedResetCleanedAsync(command.CommandId, expected);
                     await executor.SendRemoteCommandAsync(new RemoteCommand
                     {
-                        Cmd = "ack", Sender = uid, SenderUid = uid, Target = [command.SenderUid],
+                        Cmd = "ack", Sender = member, SenderUid = member, Target = [command.SenderUid],
                         CommandId = command.CommandId,
                         Params = new() { ["status"] = "success", ["message"] = "隔离执行端重置完成" },
                     });
-                    resetReceived.TrySetResult();
+                    Assert.True(replies.TryAdd(member, command.CommandId));
+                    if (replies.Count == uids.Length) resetReceived.TrySetResult();
                 }
                 catch (Exception ex) { resetReceived.TrySetException(ex); }
             }
@@ -129,14 +143,17 @@ public sealed class ResetRoomRefreshEntryTests
                 .WaitAsync(TimeSpan.FromSeconds(15));
             await UntilAsync(() => vm.Members.Any(m => m.PlayerUid == uid && m.Online));
             var self = vm.Members.Single(m => m.PlayerUid == uid);
+            if (wholeRoom)
+                batchId = (await old.BeginCoordinatedBatchAsync("old", [uid, "peer"], DateTimeOffset.UtcNow.AddMinutes(1))).BatchId;
             if (disconnect) await old.DisposeAsync();
             if (rejectRefresh)
             {
                 // 拒绝入房必须抛出失败，不能把正常命令响应当作成功；直接客户端避免交互式错误弹窗。
                 await using var rejected = new SignalRClient();
-                var rejection = await Assert.ThrowsAnyAsync<IOException>(() => rejected.ConnectAsync(
+                var rejection = await Assert.ThrowsAsync<SignalRClient.RoomJoinRejectedException>(() => rejected.ConnectAsync(
                     config.ServerUrl, room, "wrong-password", uid, "错误密码", [uid], isRemote: true, bypassSystemProxy: true));
-                Assert.Contains("加入控制房间失败", rejection.Message);
+                Assert.Contains("密码错误或 UID 不在白名单中", rejection.Message);
+                Assert.False(rejected.IsControlRoomReady);
                 // 正式重置入口验证服务器不可达，仍必须收口而不误报房间刷新成功。
                 config.ServerUrl = "http://127.0.0.1:0";
             }
@@ -153,6 +170,7 @@ public sealed class ResetRoomRefreshEntryTests
                 try
                 {
                     Assert.Contains(Descendants(dialog).OfType<TextBlock>(), text => text.Text.Contains("先刷新房间连接和成员状态"));
+                    if (wholeRoom) Assert.Single(Descendants(dialog).OfType<CheckBox>()).IsChecked = true;
                     var button = Assert.Single(Descendants(dialog).OfType<Button>().Where(b => Equals(b.Content, "确定")));
                     confirmTimer.Stop();
                     ((IInvokeProvider)new ButtonAutomationPeer(button)).Invoke();
@@ -178,7 +196,30 @@ public sealed class ResetRoomRefreshEntryTests
                 Assert.True(vm.Members.Single(m => m.PlayerUid == uid).Online);
                 Assert.NotEqual("过期成员状态", vm.Members.Single(m => m.PlayerUid == uid).PlayerName);
                 Assert.Contains("房间状态已刷新", vm.CommandLogsText);
-                Assert.Contains("服务端已撤销旧批次", vm.CommandLogsText);
+                Assert.Single(replies.Values.Distinct());
+                if (wholeRoom)
+                {
+                    await UntilAsync(() => vm.CommandLogsText.Contains("所有在线执行端已恢复"));
+                    Assert.Contains("服务端已处理普通联机批次重置", vm.CommandLogsText);
+                    var active = Get<SignalRClient>(vm, "_signalRClient");
+                    Assert.True((await active.GetCurrentCoordinatedBatchAsync())!.CleanupComplete);
+                    // 上一条开始还在等待本机重建，后确认的开始必须接管，释放后只执行后一条。
+                    var gate = Get<SemaphoreSlim>(vm, "_localResetGate");
+                    await gate.WaitAsync();
+                    Task<MultiplayerHoeingAssistant.Services.CoordinatedBatchSnapshot> Start(string id) =>
+                        (Task<MultiplayerHoeingAssistant.Services.CoordinatedBatchSnapshot>)Call(vm,
+                            "BeginCoordinatedWithContinuationAsync", id, new[] { uid, "peer" }, false, "", null)!;
+                    var previous = Start("previous");
+                    var next = Start("next");
+                    Assert.False(previous.IsCompleted);
+                    Assert.False(next.IsCompleted);
+                    gate.Release();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => previous.WaitAsync(TimeSpan.FromSeconds(5)));
+                    var accepted = await next.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.Equal("next", accepted.RequestId);
+                    Assert.NotEqual(batchId, accepted.BatchId);
+                }
+                else Assert.Contains("服务端已处理目标就绪重置", vm.CommandLogsText);
                 Assert.DoesNotContain("远端执行端未确认", vm.CommandLogsText);
             }
         }
@@ -191,6 +232,7 @@ public sealed class ResetRoomRefreshEntryTests
             Get<System.Threading.Timer?>(vm, "_statusTimer")?.Dispose();
             if (Get<SignalRClient?>(vm, "_signalRClient") is { } current) await current.DisposeAsync();
             if (old != null) await old.DisposeAsync();
+            foreach (var executor in executors.Values) await executor.DisposeAsync();
             await server.StopAsync();
         }
     }

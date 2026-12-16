@@ -9,7 +9,7 @@ public sealed partial class RoomOperations
     private readonly Dictionary<string, CoordinatedBatchResetResult> _processedResetResults = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, string>> _resetCleanupExecutors = new(StringComparer.Ordinal);
     // 补报只允许当前连接确认原授权。它没有发送 reset_state 的执行端授权，也不能顶替新重置。
-    private readonly Dictionary<string, (string OriginalResetId, string ConnectionId)> _purchaseCleanupRepairs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string OriginalResetId, string ConnectionId)> _resetCleanupRepairs = new(StringComparer.Ordinal);
 
     private static int _nextBatchGeneration = checked((int)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
     private readonly Dictionary<string, CoordinatedBatchState> _batchRequests = new(StringComparer.Ordinal);
@@ -377,7 +377,7 @@ public sealed partial class RoomOperations
             var player = players.SingleOrDefault(p => p.ConnectionId == ctx.ConnectionId)
                 ?? throw new InvalidOperationException("batch_identity_required");
             var resetKey = group + "\0" + resetId;
-            var repairing = _purchaseCleanupRepairs.TryGetValue(resetKey, out var repair);
+            var repairing = _resetCleanupRepairs.TryGetValue(resetKey, out var repair);
             var originalId = repairing ? repair.OriginalResetId : resetId;
             if (!_processedResetResults.TryGetValue(resetKey, out var reset)
                 || !reset.Found || reset.Reason == "stale_reset" || reset.BatchId != batchId
@@ -405,7 +405,7 @@ public sealed partial class RoomOperations
     }
 
     // reset_cleanup_* 是执行端补报已完成的本机清理，不能作为第二次人工重置投递或撤销后续上线。
-    private CoordinatedBatchResetResult AuthorizePurchaseCleanupRepair(string group, string connectionId,
+    private CoordinatedBatchResetResult AuthorizeCleanupRepair(string group, string connectionId,
         string resetId, string[] requested, int? expectedGeneration, string? expectedBatchId)
     {
         if (requested.Length != 1 || requested[0] == "*")
@@ -419,14 +419,18 @@ public sealed partial class RoomOperations
             return new() { ResetId = resetId, Reason = "stale_reset" };
         if (!state.HasUnsettledParticipant(uid))
             return new() { ResetId = resetId, Reason = "no_active_batch" };
-        var originalId = GetPurchaseRuntime(group)?.ResetOnline.GetValueOrDefault(uid)?.ResetId;
+        // 普通房补报携带原重置编号。旧回执不能再次发起人工重置、覆盖后来的清理责任。
+        var repairParts = resetId.Split('_', 4);
+        var originalId = IsPurchaseRoom(group)
+            ? GetPurchaseRuntime(group)?.ResetOnline.GetValueOrDefault(uid)?.ResetId
+            : repairParts.Length == 4 && Guid.TryParseExact(repairParts[2], "N", out _) ? repairParts[3] : null;
         if (!state.ExecutionEnded || originalId == null || !state.MatchesResetCleanup(uid, originalId))
             throw new InvalidOperationException("batch_reset_cleanup_not_authorized");
 
         var key = group + "\0" + resetId;
         if (_processedResetResults.TryGetValue(key, out var processed))
         {
-            if (!_purchaseCleanupRepairs.TryGetValue(key, out var repair) || repair != (originalId, connectionId)
+            if (!_resetCleanupRepairs.TryGetValue(key, out var repair) || repair != (originalId, connectionId)
                 || processed.BatchId != state.BatchId || !processed.TargetUids.Contains(uid, StringComparer.Ordinal))
                 throw new InvalidOperationException("batch_reset_cleanup_not_authorized");
             return processed;
@@ -436,7 +440,7 @@ public sealed partial class RoomOperations
             ResetId = resetId, Found = true, BatchId = state.BatchId, Generation = state.Generation,
             Phase = state.Phase, Reason = state.Reason, TargetUids = requested
         };
-        _purchaseCleanupRepairs[key] = (originalId, connectionId);
+        _resetCleanupRepairs[key] = (originalId, connectionId);
         RememberResetResult(key, result);
         return result;
     }
@@ -449,7 +453,7 @@ public sealed partial class RoomOperations
             var expiredKey = _processedResetResults.Keys.First();
             _processedResetResults.Remove(expiredKey);
             _resetCleanupExecutors.Remove(expiredKey);
-            _purchaseCleanupRepairs.Remove(expiredKey);
+            _resetCleanupRepairs.Remove(expiredKey);
         }
         _processedResetResults[key] = result;
     }
@@ -481,8 +485,8 @@ public sealed partial class RoomOperations
             group = _roomManager.GetControlRoomGroupOrRemote(ctx.ConnectionId)
                 ?? throw new InvalidOperationException("batch_control_room_required");
             var resetKey = group + "\0" + resetId;
-            if (resetId.StartsWith("reset_cleanup_", StringComparison.Ordinal) && IsPurchaseRoom(group))
-                return AuthorizePurchaseCleanupRepair(group, ctx.ConnectionId, resetId, requested, expectedGeneration, expectedBatchId);
+            if (resetId.StartsWith("reset_cleanup_", StringComparison.Ordinal))
+                return AuthorizeCleanupRepair(group, ctx.ConnectionId, resetId, requested, expectedGeneration, expectedBatchId);
             if (_processedResetResults.TryGetValue(resetKey, out var processed))
                 return processed;
             _controlBatches.TryGetValue(group, out var state);
@@ -490,15 +494,16 @@ public sealed partial class RoomOperations
             var potRoom = IsPotRoom(group);
             if (potRoom && CurrentPot(group[5..])?.Stops.Contains("reset:" + resetId) == true)
                 return new() { ResetId = resetId, Reason = "stale_reset" };
+            // 全房复位按当前执行端授权。旧批次名单只决定哪些人还要确认该批次的清理。
+            var players = _roomManager.GetControlRoomPlayers(group);
             targetUids = requested.Contains("*", StringComparer.Ordinal)
                 ? (purchaseRoom || potRoom ? _controlRoomAuth.GetPurchaseRoom(group[5..]).Uids
-                    : state?.ParticipantUids ?? _roomManager.GetControlRoomPlayers(group).Select(p => p.PlayerUid)
+                    : players.Where(p => p.Online).Select(p => p.PlayerUid).Concat(state?.ParticipantUids ?? [])
                         .Where(static uid => !string.IsNullOrWhiteSpace(uid)).Distinct(StringComparer.Ordinal).ToArray())
                 : requested;
             // Bind the physical barrier to executors that can actually receive this
             // reset. An offline target is not silently considered physically reset.
-            var cleanupExecutors = _roomManager.GetControlRoomPlayers(group)
-                .Where(p => p.Online && targetUids.Contains(p.PlayerUid, StringComparer.Ordinal))
+            var cleanupExecutors = players.Where(p => p.Online && targetUids.Contains(p.PlayerUid, StringComparer.Ordinal))
                 .GroupBy(p => p.PlayerUid, StringComparer.Ordinal)
                 .Where(players => players.Count() == 1)
                 .ToDictionary(players => players.Key, players => players.First().ClientInstanceId, StringComparer.Ordinal);
@@ -540,14 +545,27 @@ public sealed partial class RoomOperations
                 TargetUids = targetUids,
                 MissingRegistrationUids = snapshot?.MissingRegistrationUids ?? []
             };
-            if (!stale) _resetCleanupExecutors[resetKey] = cleanupExecutors;
+            if (!stale)
+            {
+                // 同一房间仅撤销重叠成员的旧投递资格，保留其余成员和已记录的幂等回执。
+                if (!purchaseRoom && !potRoom)
+                {
+                    var prefix = group + "\0";
+                    foreach (var (key, executors) in _resetCleanupExecutors)
+                        if (key.StartsWith(prefix, StringComparison.Ordinal))
+                            foreach (var uid in targetUids) executors.Remove(uid);
+                }
+                _resetCleanupExecutors[resetKey] = cleanupExecutors;
+            }
             RememberResetResult(resetKey, result);
             if (state is null) RevokeRestart(group, requested);
             if (stale) return result;
 
             // 与批次核对共用锁，不能在核对旧批次后清掉并发新一轮的就绪边沿。
             // 共享批次被任一成员重置后，整轮参与者均解除服务端就绪边沿。
-            var disarmUids = wasActive && participants.Count > 0 ? participants : targetUids;
+            var disarmUids = wasActive && participants.Count > 0
+                ? purchaseRoom || potRoom ? participants : participants.Union(targetUids, StringComparer.Ordinal).ToArray()
+                : targetUids;
             if (disarmUids.Count > 0 && (!purchaseRoom || wasActive))
                 _roomManager.DisarmOnlineEvents(group, disarmUids);
             if (wasActive) _roomManager.MarkExhausted(group);

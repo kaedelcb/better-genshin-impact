@@ -110,6 +110,46 @@ public sealed class ResetStateGatewayTests
             Assert.Equal(2, manager.GetControlRoomPlayers("CTRL_" + room).Count);
             Assert.Empty(manager.GetAndClearPendingCommands("CTRL_" + room, "owner"));
             Assert.Empty(manager.GetAndClearPendingCommands("CTRL_" + room, "peer"));
+
+            // 授权范围不符和离线目标均应通过投递回执立即结束，不能等满 90 秒。
+            foreach (var target in new[] { "peer", "offline" })
+            {
+                var id = "reset_" + Guid.NewGuid().ToString("N");
+                var limited = await observer.ResetCoordinatedBatchAsync(id, [target == "peer" ? "owner" : target]);
+                var rejected = (Task<IReadOnlyList<string>>)Method("SendAndWaitResetAcksAsync")
+                    .Invoke(vm, [id, new[] { target }, limited.Generation, limited.BatchId])!;
+                Assert.Equal(target, Assert.Single(await rejected.WaitAsync(TimeSpan.FromSeconds(4))));
+                Assert.Empty((IDictionary)Field("_pendingResetAcks").GetValue(vm)!);
+            }
+            Assert.Equal(1, peer.ResetCount);
+            Assert.Empty(manager.GetAndClearPendingCommands("CTRL_" + room, "offline"));
+
+            // 第一轮已经投递但没有执行回执。最新操作不应被它占用 90 秒。
+            await using var slow = new SignalRClient();
+            await slow.ConnectAsync(url, room, password, "slow", "延迟成员", [], clientInstanceId: "slow-" + suffix);
+            var firstReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            slow.OnRemoteCommand += cmd =>
+            {
+                if (cmd.Cmd != "reset_state") return;
+                if (cmd.CommandId == "first") firstReceived.TrySetResult();
+                else if (cmd.CommandId == "latest") _ = slow.SendRemoteCommandAsync(new RemoteCommand
+                {
+                    Cmd = "ack", SenderUid = "slow", Sender = "延迟成员", Target = ["owner"], CommandId = "latest",
+                    Params = new() { ["status"] = "success", ["message"] = "新请求已完成" }
+                });
+            };
+            async Task<IReadOnlyList<string>> ResetSlow(string id)
+            {
+                var current = await observer.ResetCoordinatedBatchAsync(id, ["slow"]);
+                return await (Task<IReadOnlyList<string>>)Method("SendAndWaitResetAcksAsync")
+                    .Invoke(vm, [id, new[] { "slow" }, current.Generation, current.BatchId])!;
+            }
+            var first = ResetSlow("first");
+            await firstReceived.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.False(first.IsCompleted);
+            Assert.Empty(await ResetSlow("latest").WaitAsync(TimeSpan.FromSeconds(4)));
+            Assert.Equal("slow", Assert.Single(await first.WaitAsync(TimeSpan.FromSeconds(4))));
+            Assert.Empty((IDictionary)Field("_pendingResetAcks").GetValue(vm)!);
         }
         finally { await server.StopAsync(); }
     }

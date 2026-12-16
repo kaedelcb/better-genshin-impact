@@ -122,6 +122,7 @@ public partial class SignalRClient : IAsyncDisposable
 
     public event Action<ControlRoomPlayersUpdate>? OnPlayersUpdated;
     public event Action<RemoteCommand>? OnRemoteCommand;
+    internal event Action<string, int, string[]?, string>? OnCommandDelivery;
     /// <summary>收到远端任务下发结果回执（发起方侧；服务端 control.remoteCommandResult 定向回投）。</summary>
     public event Action<RemoteCommandResult>? OnRemoteCommandResult;
     public event Action<string>? OnJoinRejected;
@@ -486,6 +487,10 @@ public partial class SignalRClient : IAsyncDisposable
                     if (update != null) OnPlayersUpdated?.Invoke(update);
                     break;
                 }
+                case "control.remoteCommandAck":
+                    OnCommandDelivery?.Invoke(env.GetString("commandId"), env.GetInt("deliveredTo", -1),
+                        env.Get<string[]>("resetDeliveredUids"), env.GetString("message"));
+                    break;
                 case GatewayProtocol.Events.ControlRemoteCommand:
                 {
                     var cmd = env.Get<RemoteCommand>("command");
@@ -863,7 +868,11 @@ public partial class SignalRClient : IAsyncDisposable
     public async Task SendRemoteCommandAsync(RemoteCommand command)
     {
         if (_gateway == null || _retired || _awaitingRoomSwitchCommit
-            || !string.IsNullOrEmpty(command.RoomCode) && command.RoomCode != _roomCode) return;
+            || !string.IsNullOrEmpty(command.RoomCode) && command.RoomCode != _roomCode)
+        {
+            if (command.Cmd == "reset_state") throw new ControlChannelUnavailableException("重置目标房间连接不可用");
+            return;
+        }
         command.RoomCode = _roomCode;
         try
         {
@@ -871,7 +880,9 @@ public partial class SignalRClient : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            // 发送瞬间断连等异常仅记日志不 throw：调用方多在 async void 事件处理器里，上抛会导致进程崩溃
+            // 重置调用方会核对投递和执行结果，不能吞掉明确的发送失败。
+            if (command.Cmd == "reset_state") throw;
+            // 其余调用方多在 async void 事件处理器里，仅记日志。
             OnLog?.Invoke($"[探针助手] SendRemoteCommand({command.Cmd}) 调用失败: " + ex.Message);
         }
     }

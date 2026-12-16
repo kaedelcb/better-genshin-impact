@@ -145,6 +145,8 @@ public sealed partial class RoomOperations
                 var authorized = FreezeResetCommand(group, command);
                 if (authorized is null)
                 {
+                    _logger.LogWarning("重置未转发：group={Group}, resetId={ResetId}, targets={Targets}，授权已失效或不匹配",
+                        group, command.CommandId, string.Join(",", command.Target));
                     var rejected = new { commandId = command.CommandId, deliveredTo = 0,
                         message = "重置授权已失效或不匹配，未影响当前任务" };
                     await _broadcaster.SendToCallerAsync(ctx, "RemoteCommandAck", rejected, rejected);
@@ -234,6 +236,7 @@ public sealed partial class RoomOperations
             if (isAllStop) await BroadcastControlRoomPlayersAsync(group, forceFull: false);
 
             var deliveredTo = 0;
+            List<string>? resetDeliveredUids = command.Cmd == "reset_state" ? [] : null;
             var changedStopTargets = 0;
             foreach (var connectionId in targets)
             {
@@ -246,8 +249,31 @@ public sealed partial class RoomOperations
                 if (!IsInControlRoomOrRemote(ctx, group) || command.ExpiresAtUtc <= _roomManager.ControlUtcNow) break;
                 if (!_roomManager.IsInControlRoom(group, connectionId)
                     && !(isRemoteConfigReply && _roomManager.IsRemoteConnection(group, connectionId))) continue;
-                if (command.Cmd == "reset_state" && !MatchesResetCommandExecutor(group, connectionId, command)) continue;
                 var outgoing = command;
+                if (resetDeliveredUids != null)
+                {
+                    if (!MatchesResetCommandExecutor(group, connectionId, command, out var uid, out var independent)) continue;
+                    // 非参批者只复位本机，不得为别人的批次补报清理。
+                    if (independent)
+                        outgoing = new RemoteCommand
+                        {
+                            RoomCode = command.RoomCode, Cmd = command.Cmd, Sender = command.Sender,
+                            SenderUid = command.SenderUid, Target = [uid], CommandId = command.CommandId,
+                            Timestamp = command.Timestamp, ExpiresAtUtc = command.ExpiresAtUtc,
+                            Params = new(command.Params!) { ["batchId"] = "" }
+                        };
+                    try
+                    {
+                        await SendCommandInRoomAsync(group, connectionId, outgoing);
+                        resetDeliveredUids.Add(uid);
+                        deliveredTo++;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "重置投递未确认：resetId={ResetId}, uid={Uid}", command.CommandId, uid);
+                    }
+                    continue;
+                }
                 if (isAllStop)
                 {
                     var parameters = new Dictionary<string, object>(command.Params!);
@@ -283,7 +309,9 @@ public sealed partial class RoomOperations
             {
                 commandId = command.CommandId,
                 deliveredTo,
-                message = changedStopTargets > 0 ? $"{changedStopTargets} 个停止目标已变化，未影响其当前任务"
+                resetDeliveredUids,
+                message = resetDeliveredUids != null && deliveredTo < command.Target.Count ? "部分或全部执行端未确认投递，请核对连接和最新重置请求"
+                    : changedStopTargets > 0 ? $"{changedStopTargets} 个停止目标已变化，未影响其当前任务"
                     : deliveredTo == 0 ? "没有在线目标" : ""
             };
             await _broadcaster.SendToCallerAsync(ctx, "RemoteCommandAck", ack, ack);
@@ -367,9 +395,8 @@ public sealed partial class RoomOperations
             if (targetUids.Any(uid => !reset.TargetUids.Contains(uid, StringComparer.Ordinal))) return null;
             if (reset.Found)
             {
-                if (current is null || current.BatchId != reset.BatchId || current.Generation != reset.Generation
-                    || targetUids.Any(uid => current.ParticipantUids.Contains(uid, StringComparer.Ordinal)
-                        && !current.MatchesResetCleanup(uid, resetId))) return null;
+                // 批次身份整体验证，成员是否被后续单人重置取代在逐个投递时核对。
+                if (current is null || current.BatchId != reset.BatchId || current.Generation != reset.Generation) return null;
             }
             else if (current is not null && targetUids.Any(uid => purchaseGrant || IsPotRoom(group) ? current.HasUnsettledParticipant(uid)
                 : current.ParticipantUids.Contains(uid, StringComparer.Ordinal)))
@@ -395,22 +422,34 @@ public sealed partial class RoomOperations
     private static PurchaseInstruction? FindPendingPurchaseReset(PurchaseRoomRuntime runtime, string uid, string resetId) =>
         runtime.Instructions.GetValueOrDefault(uid)?.Find(i => i.Kind == "ResetLocal" && i.Id == resetId);
 
-    private bool MatchesResetCommandExecutor(string group, string connectionId, RemoteCommand command)
+    private bool MatchesResetCommandExecutor(string group, string connectionId, RemoteCommand command,
+        out string uid, out bool independent)
     {
+        uid = "";
+        independent = false;
         var resetId = command.Params?.GetValueOrDefault("resetId")?.ToString() ?? command.CommandId;
         lock (_batchGate)
         {
             var resetKey = group + "\0" + resetId;
             var purchaseRoom = IsPurchaseRoom(group);
-            if (!_processedResetResults.TryGetValue(resetKey, out var reset))
-                return !purchaseRoom && !IsPotRoom(group) && command.Params?.ContainsKey("generation") != true;
             var players = _roomManager.GetControlRoomPlayers(group);
             var player = players.SingleOrDefault(p => p.ConnectionId == connectionId);
-            if (player is null || !_resetCleanupExecutors.TryGetValue(resetKey, out var executors)
+            if (player is not { Online: true } || players.Count(p => p.Online && p.PlayerUid == player.PlayerUid) != 1) return false;
+            uid = player.PlayerUid;
+            if (!_processedResetResults.TryGetValue(resetKey, out var reset))
+                return !purchaseRoom && !IsPotRoom(group) && command.Params?.ContainsKey("generation") != true;
+            if (!_resetCleanupExecutors.TryGetValue(resetKey, out var executors)
                 || !executors.TryGetValue(player.PlayerUid, out var instance) || instance != player.ClientInstanceId) return false;
             if (IsPotRoom(group) && CurrentPot(group[5..])?.Batch is { End: null } active && !active.Excluded.ContainsKey(player.PlayerUid)
                 && PotIntentBusy(group, player.PlayerUid)) return false;
-            if (!purchaseRoom) return true;
+            if (!purchaseRoom)
+            {
+                _controlBatches.TryGetValue(group, out var batch);
+                if (!reset.Found) return batch?.ParticipantUids.Contains(uid, StringComparer.Ordinal) != true || IsPotRoom(group);
+                if (batch == null || batch.BatchId != reset.BatchId || batch.Generation != reset.Generation) return false;
+                independent = !batch.ParticipantUids.Contains(uid, StringComparer.Ordinal);
+                return independent || batch.MatchesResetCleanup(uid, resetId);
+            }
             if (GetPurchaseRuntime(group) is { } runtime && runtime.ResetOnline.GetValueOrDefault(player.PlayerUid) is { } purchase)
             {
                 if (purchase.ResetId != resetId || !purchase.AwaitingOnline || !player.Online
