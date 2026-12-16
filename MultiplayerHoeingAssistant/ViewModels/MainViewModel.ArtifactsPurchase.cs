@@ -1204,9 +1204,23 @@ public partial class MainViewModel
         if (round.EverSubmitted || System.Windows.Application.Current is not { } app) return;
         await app.Dispatcher.InvokeAsync(() =>
         {
-            if (!ReferenceEquals(_purchaseState?.Round, round) || !HasActivePurchaseRound
-                || app.MainWindow is not Views.MainWindow { IsVisible: true } window
+            bool Current() => IsExecutorMode && !_disposing && !ct.IsCancellationRequested
+                && ReferenceEquals(_purchaseState?.Round, round) && HasActivePurchaseRound
+                && !round.EndRequested && !round.StopRequested && !RoomSwitchHasPendingRequest
+                && Volatile.Read(ref _ordinaryStopInProgress) == 0;
+            if (!Current() || app.MainWindow is not Views.MainWindow { IsVisible: true } window
                 || !ReferenceEquals(window.ViewModel, this) || window.WindowState == System.Windows.WindowState.Minimized) return;
+            if (PurchaseForegroundHandoff.IsForeground(window))
+            {
+                // 先授权再派工，不能先把前台让给桌面。只认本轮绑定的进程和本机窗口。
+                if (round.Epoch is not { } epoch || !CoordinatedBatchLoop.SameEpoch(epoch, GetBoundTaskCenterClient()?.ServerEpoch)) return;
+                PurchaseForegroundHandoff.Grant(window, epoch.ProcessId, AddLog);
+                ObserveOnlineTask(PurchaseForegroundHandoff.MinimizeOnceGameActiveAsync(window,
+                    () => Current() && ReferenceEquals(app.MainWindow, window)
+                        && CoordinatedBatchLoop.SameEpoch(epoch, GetBoundTaskCenterClient()?.ServerEpoch),
+                    PurchaseForegroundHandoff.IsLocalGame, AddLog, ct), "团购窗口交接");
+                return;
+            }
             window.WindowState = System.Windows.WindowState.Minimized;
             AddLog("[狗粮团购] 本轮启动前已最小化助手主窗口");
         }, System.Windows.Threading.DispatcherPriority.Normal, ct);

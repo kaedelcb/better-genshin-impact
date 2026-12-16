@@ -39,6 +39,7 @@ public sealed class AutoArtifactsGroupPurchasingTask(PathingPartyConfig? partyCo
             // 配置组前置普通项目结束后，再复验本机当前账号并进入实际团购节点。
             using var inputScope = InputHub.BeginOperation(ct);
             await ExpectedUidGate.VerifyOrThrowAsync(context.LocalUid, ct);
+            scope.Preparing = false;
             Logger.LogInformation("[狗粮团购] 开始当前轮 {Round} 的{Role}任务，外部资源 {Path}",
                 context.RoundId, context.IsHost ? "主号" : "占位", resources.AssetsDirectory);
             using var game = new ArtifactsGroupPurchasingGame(context, resources, partyConfig, _settings.Pickup);

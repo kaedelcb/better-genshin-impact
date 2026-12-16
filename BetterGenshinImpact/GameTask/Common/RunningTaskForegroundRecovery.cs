@@ -3,6 +3,7 @@ using System.Threading;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.Runtime.Win32;
 using BetterGenshinImpact.Service.Execution;
@@ -54,6 +55,19 @@ internal sealed class RunningTaskForegroundRecovery : IDisposable
         var active = Volatile.Read(ref _active);
         if (active == null || gameHandle != active._window.Handle || !ReferenceEquals(ExecutionScope.Current, active._scope)
             || active._window.IsForeground || !TaskContext.Instance().Config.OtherConfig.RestoreFocusOnLostEnabled) return;
+
+        // 换队等前置脚本在工作线程发输入；不占用 UI 线程等焦点，也不重启脚本。
+        if (ArtifactsGroupPurchasingScope.Current is { Preparing: true } round && !TaskControl.IsSuspendedByNetwork
+            && System.Windows.Application.Current?.Dispatcher.CheckAccess() != true)
+        {
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(active._ct, active._scope.Token,
+                InputHub.CurrentOperationToken ?? default);
+            active.CheckTask();
+            PurchaseForeground.PrepareAsync(round, active._runtime, lifetime.Token).GetAwaiter().GetResult();
+            active.CheckTask();
+            InputHub.ThrowIfOperationCancelled();
+            if (active._window.IsForeground && !RunnerContext.Instance.IsSuspend) return;
+        }
 
         var deadline = Environment.TickCount64 + 10_000;
         var nextOrdinaryActivation = Environment.TickCount64;

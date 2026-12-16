@@ -77,6 +77,7 @@ public sealed class ArtifactsGroupPurchasingScope : IDisposable
     public ArtifactsGroupPurchasingContext Context { get; }
     public IArtifactsGroupPurchasingChannel Channel { get; }
     public static ArtifactsGroupPurchasingScope? Current => Ambient.Value;
+    internal bool Preparing { get; set; } = true;
 
     public void Dispose()
     {

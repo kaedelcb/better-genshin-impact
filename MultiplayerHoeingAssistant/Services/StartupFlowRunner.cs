@@ -65,6 +65,7 @@ public sealed class StartupFlowRunner
     /// <summary>游戏进程名（国服 Yuanshen / 国际服 GenshinImpact），与 ScreenshotService 口径一致。</summary>
     private static readonly string[] GameProcessNames = ["Yuanshen", "GenshinImpact"];
     private static readonly string[] PurchaseGameProcessNames = [.. GameProcessNames, "Genshin Impact Cloud Game", "Genshin Impact Cloud"];
+    internal static bool IsPurchaseGameProcess(string name) => PurchaseGameProcessNames.Contains(name, StringComparer.OrdinalIgnoreCase);
 
     public StartupFlowRunner(
         Func<string, Dictionary<string, object>?, Task<CommandResult>> bgiExecutor,

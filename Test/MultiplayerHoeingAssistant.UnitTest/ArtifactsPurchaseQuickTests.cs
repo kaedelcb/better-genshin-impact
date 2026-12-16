@@ -297,6 +297,18 @@ public sealed class ArtifactsPurchaseQuickTests
                         Assert.Equal(System.Windows.WindowState.Normal, window.WindowState);
                         state.Revoked = true;
                         Assert.False(vm.HasActivePurchaseRound);
+
+                        state.Revoked = false;
+                        window.Show();
+                        config.ObserverMode = true;
+                        foreach (var connected in new[] { false, true })
+                        {
+                            vm.IsConnected = connected;
+                            await Prepare();
+                            Assert.Equal(System.Windows.WindowState.Normal, window.WindowState);
+                        }
+                        config.ObserverMode = false;
+                        vm.IsConnected = false;
                     }
                     catch (Exception e) { done.TrySetException(e); }
                     finally { window.Close(); vm.Shutdown(); app.Shutdown(); }

@@ -43,8 +43,18 @@ internal static class ExpectedUidGate
             }
 
             EnsureCurrent();
-            var verified = await new OneDragonAccountCapability().VerifyAccountUidStrictAsync(expectedUid, token, EnsureCurrent);
-            EnsureCurrent();
+            var handoff = round.Preparing && runtime.Window.RequiresForeground
+                && TaskContext.Instance().Config.OtherConfig.RestoreFocusOnLostEnabled;
+            var account = new OneDragonAccountCapability();
+            OneDragonAccountCapability.UidVerifyResult verified;
+            do
+            {
+                if (handoff) await PurchaseForeground.PrepareAsync(round, runtime, token);
+                EnsureCurrent();
+                verified = await account.VerifyAccountUidStrictAsync(expectedUid, token, EnsureCurrent);
+                EnsureCurrent();
+                // 仅在明确未发出任何游戏输入时重试。已点击后读不到 UID 或账号不符不能重放。
+            } while (handoff && verified.Status == OneDragonAccountCapability.UidVerifyStatus.PreparationNotStarted);
             RequireGroupUidMatch(verified);
             return;
         }

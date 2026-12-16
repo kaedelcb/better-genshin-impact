@@ -1,6 +1,7 @@
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
 
 using BetterGenshinImpact.View;
 using Microsoft.Extensions.Logging;
@@ -153,7 +154,7 @@ public class TaskRunner
         var failuresBefore = scope.FailureCount;
         var interrupted = false;
         var wasCancelled = false;
-        // 冷启动未确认焦点时，连收尾的全局抬键也不能发给其他窗口。
+        // 热启动团购也要在换队脚本之前完成前台交接。未确认前连收尾的全局抬键都不能发给其他窗口。
         var inputPrepared = !confirmColdStartForeground;
         try
         {
@@ -162,13 +163,21 @@ public class TaskRunner
             // 初始化
             if (requireGame || TaskContext.Instance().IsInitialized)
             {
-                if (confirmColdStartForeground)
+                var purchase = requireGame ? ArtifactsGroupPurchasingScope.Current : null;
+                var purchaseRuntime = purchase is { Preparing: true }
+                    && TaskContext.Instance().Runtime is { Kind: GameRuntimeKind.Win32Window, Window.RequiresForeground: true } game
+                    && TaskContext.Instance().Config.OtherConfig.RestoreFocusOnLostEnabled ? game : null;
+                if (confirmColdStartForeground || purchaseRuntime != null)
                 {
+                    inputPrepared = false;
                     using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, CancellationContext.Instance.Token);
                     scope.ThrowIfStopped();
                     lifetime.Token.ThrowIfCancellationRequested();
                     PrepareTaskWindow(activateGame: false);
-                    await ConfirmColdStartForegroundAsync(scope, lifetime.Token);
+                    if (purchaseRuntime != null)
+                        await PurchaseForeground.PrepareAsync(purchase!, purchaseRuntime, lifetime.Token, settleMs: 500);
+                    else
+                        await ConfirmColdStartForegroundAsync(scope, lifetime.Token);
                     lifetime.Token.ThrowIfCancellationRequested();
                     inputPrepared = true;
                     InputHub.ReleaseAll();
