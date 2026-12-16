@@ -375,6 +375,14 @@ public sealed partial class TaskCenterHost
 
     private bool _admissionAdministrativeRecoveryPending;
 
+    private sealed class LeaseReadException(ArbitrationLeaseStore store, LeaseReadResult read, string? reason)
+        : InvalidOperationException($"仲裁租约获取失败：{reason}；{read.Detail}")
+    {
+        internal ArbitrationLeaseStore Store { get; } = store;
+        internal string? InvalidContent { get; } = read.InvalidContent;
+        internal bool Unreadable { get; } = read.Status == ArbitrationLeaseStatus.Corrupt && read.InvalidContent is null;
+    }
+
     private Task EnsureAdmissionFacadeAsync(CancellationToken ct) => EnsureAdmissionFacadeCoreAsync(ct, null);
 
     private async Task EnsureAdmissionFacadeCoreAsync(CancellationToken ct,
@@ -693,6 +701,8 @@ public sealed partial class TaskCenterHost
                 _admission = facade; // 保持恢复后赋值：并发首调者不得早退复用未完成恢复的实例
                 pendingObservationRecovery = facade; // 出锁后执行（见下方）；心跳同样先于该对齐启动
             }
+            else if (acq.FailedRead is { } failed)
+                throw new LeaseReadException(store, failed, acq.Reason);
             else if (acq.Reason != "held")
                 throw new InvalidOperationException("仲裁租约获取失败：" + acq.Reason);
         }

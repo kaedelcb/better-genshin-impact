@@ -19,6 +19,8 @@ public sealed class LeaseReadResult
     public LogicalOwnerLeaseFile? File { get; set; }
     /// <summary>诊断明细（含残件留痕；只写内存，绝不落盘）。</summary>
     public string? Detail { get; set; }
+    // 仅完整读到、但解析或校验失败的快照才可在人工物理复位后隔离。读取失败没有此凭据。
+    internal string? InvalidContent { get; set; }
     /// <summary>正式文件缺失但存在崩窗残件（§6.4：不得据此宣称没有未决动作）——持续准入约束，须先 QuarantineResidues 才允许新获取。</summary>
     public bool UncertainResidue { get; set; }
 }
@@ -34,6 +36,7 @@ public sealed class LeaseOpResult
     /// <summary>操作后的所有权段（拒绝时 null；释放成功时亦为 null）。</summary>
     public LeaseSegment? Lease { get; set; }
     public LeaseOwnerCapability? Ownership { get; internal set; }
+    internal LeaseReadResult? FailedRead { get; init; }
 }
 
 /// <summary>R5.2 锁内原子变更结果（MutateHandoff：成功返回变更后文件快照——含新 Revision，供链式变更/断言；拒绝时文件保持不变）。</summary>
@@ -232,6 +235,13 @@ public sealed class ArbitrationLeaseStore
             return new LeaseReadResult { Status = ArbitrationLeaseStatus.Corrupt, File = null, Detail = "租约文件读取失败，原件保留留痕：" + ex.Message };
         }
 
+        var result = ParseSnapshot(text, now);
+        if (result.Status == ArbitrationLeaseStatus.Corrupt) result.InvalidContent = text;
+        return result;
+    }
+
+    private static LeaseReadResult ParseSnapshot(string text, DateTimeOffset now)
+    {
         int version;
         try
         {
@@ -331,6 +341,60 @@ public sealed class ArbitrationLeaseStore
         };
     }
 
+    // 只允许已撤销旧驱动并持久化物理复位屏障的宿主调用。普通获取、等待重试均不能清除旧责任。
+    internal string RebuildAfterPhysicalReset(string invalidContent, Action verifyReset) => WithLock(read =>
+    {
+        if (read.InvalidContent != invalidContent || read.Status != ArbitrationLeaseStatus.Corrupt)
+            throw new RunRecordConflictException("租约已改变或不可读，未重建：" + read.Detail);
+        if ((File.GetAttributes(_leasePath) & FileAttributes.ReparsePoint) != 0
+            || Directory.EnumerateFiles(_configDir).Any(p => IsLeaseResidueFileName(Path.GetFileName(p))))
+            throw new RunRecordConflictException("租约路径或残留文件尚待核对，未重建。");
+
+        // 可读的切换保护和代次不能因其它字段损坏而被清除。旧交接只留作历史，绝不重放。
+        var fresh = new LogicalOwnerLeaseFile();
+        JsonElement root;
+        try { root = JsonSerializer.Deserialize<JsonElement>(invalidContent); }
+        catch (JsonException) { root = default; } // 无法解析的原件只作备份，不猜测旧任务结果。
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("diag", out var diag) && diag.ValueKind != JsonValueKind.Null)
+            {
+                fresh.Diag = diag.Deserialize<LeaseDiagSegment>(JsonOptions);
+                if (fresh.Diag is { SwitchGateActive: true } or { ResidueReconcilePending: true })
+                    throw new RunRecordConflictException("租约仍有切换或残件保护，未重建。");
+            }
+            if (root.TryGetProperty("lease", out var lease) && lease.ValueKind == JsonValueKind.Object
+                && lease.TryGetProperty("ownerEpoch", out var owner) && owner.GetString() is { Length: > 0 } key)
+            {
+                if (!key.StartsWith("pid:", StringComparison.Ordinal) || !int.TryParse(key.AsSpan(4), out var pid) || pid <= 0)
+                    throw new RunRecordConflictException("无法确认原仲裁进程身份，未重建。");
+                if (pid != Environment.ProcessId)
+                {
+                    try
+                    {
+                        using var process = System.Diagnostics.Process.GetProcessById(pid);
+                        if (!process.HasExited) throw new RunRecordConflictException("其他仲裁进程仍在运行，未重建。");
+                    }
+                    catch (ArgumentException) { /* 原进程已退出。 */ }
+                }
+            }
+            if (root.TryGetProperty("lastGeneration", out var generation) && generation.ValueKind == JsonValueKind.Number
+                && generation.TryGetInt32(out var last)) fresh.LastGeneration = Math.Max(0, last);
+            if (root.TryGetProperty("revision", out var revision) && revision.ValueKind == JsonValueKind.Number
+                && revision.TryGetInt64(out var prior)) fresh.Revision = checked(Math.Max(0, prior) + 1);
+            if (fresh.LastGeneration == int.MaxValue || fresh.Revision == long.MaxValue)
+                throw new RunRecordConflictException("仲裁记录代次异常，未重建。");
+        }
+
+        using var permission = TaskCenterDriveAuthority.EnterPublication();
+        verifyReset();
+        var backup = _leasePath + ".invalid-" + Guid.NewGuid().ToString("N");
+        File.Copy(_leasePath, backup, overwrite: false);
+        verifyReset();
+        Publish(fresh);
+        return Path.GetFileName(backup);
+    });
+
     // ============================================================
     // 所有权操作（§6.1/§6.2）
     // ============================================================
@@ -351,8 +415,8 @@ public sealed class ArbitrationLeaseStore
 
         return WithLock(read =>
         {
-            if (read.Status == ArbitrationLeaseStatus.Corrupt) return Reject("corrupt");
-            if (read.Status == ArbitrationLeaseStatus.Unsupported) return Reject("unsupported_version");
+            if (read.Status is ArbitrationLeaseStatus.Corrupt or ArbitrationLeaseStatus.Unsupported)
+                return new LeaseOpResult { Reason = read.Status == ArbitrationLeaseStatus.Corrupt ? "corrupt" : "unsupported_version", FailedRead = read };
 
             var now = _utcNow();
             var file = read.File;

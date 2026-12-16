@@ -872,8 +872,9 @@ public sealed partial class TaskCenterHost
         FlowRuntime.ForgetRevokedDrivesAfterPhysicalReset();
 
         var abandoned = 0;
-        // Owner acquisition and bookkeeping share one deadline; neither a stale owner
-        // nor a missing reply can retain the physical reset's closed gate forever.
+        var resetEpoch = _admissionWired ? CurrentBgiEpoch() : "";
+        // 旧历史回写可以滞后；新一代能否取得实际写入权必须单独确认。
+        var ownershipConfirmed = !_admissionWired;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token);
         budget.CancelAfter(TimeSpan.FromSeconds(5));
         var barrier = Task.Run(() => _runs.PublishPhysicalResetBarrier(resetAt));
@@ -884,16 +885,40 @@ public sealed partial class TaskCenterHost
             TryLog("[任务中心] 旧驱动已撤权，但物理复位屏障未能持久化，发送闸门仍关闭：" + ex.Message);
             return (0, false);
         }
+        // 已退出的旧助手仍须观察满一个心跳周期；不能让 5 秒历史写回期限永远早于 15 秒租约到期。
+        var token = budget.Token;
+        if (_admissionWired) budget.CancelAfter(TimeSpan.FromSeconds((_admissionSeams?.OwnershipTtlSeconds ?? 15) + 5));
         var bookkeeping = Task.Run(async () =>
         {
             using var authorityScope = successor.Enter();
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await EnsureControlOwnershipAsync(token).ConfigureAwait(false);
+                    break;
+                }
+                catch (LeaseReadException ex) when (ex.InvalidContent is not null)
+                {
+                    TryLog("[任务中心] " + ex.Message);
+                    await RepairResetLeaseAsync(ex, resetEpoch, resetRevision, token).ConfigureAwait(false);
+                    await EnsureControlOwnershipAsync(token).ConfigureAwait(false);
+                    break;
+                }
+                catch (LeaseReadException ex) when (ex.Unreadable && attempt < 3)
+                {
+                    TryLog("[任务中心] 暂时无法读取仲裁记录，保留原件重试：" + ex.Message);
+                    await Task.Delay(200 * attempt, token).ConfigureAwait(false);
+                }
+            }
+            Volatile.Write(ref ownershipConfirmed, true);
+            budget.CancelAfter(TimeSpan.FromSeconds(5));
             var oldRuns = _runs.List().Where(run => _runs.IsPhysicallyAbandoned(run) && !IsExecutionResetReleased(run)
                 && (ActiveStates.Contains(run.State) || run.OnlineHoeingHandoff is not null || run.OnlineHoeingGateParked))
                 .Select(run => run.RunId).ToArray();
-            await EnsureControlOwnershipAsync(budget.Token).ConfigureAwait(false);
             foreach (var runId in oldRuns)
             {
-                budget.Token.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 if (_runs.UpdateMergingIf(runId, latest =>
                     {
                         if (IsExecutionResetReleased(latest)) return false;
@@ -919,6 +944,11 @@ public sealed partial class TaskCenterHost
             // Observe a late fault too. Its context keeps this exact generation and may
             // update only the captured old runs; the next reset revokes it as usual.
             _ = ObserveManualResetBookkeepingAsync(bookkeeping);
+            if (!Volatile.Read(ref ownershipConfirmed))
+            {
+                TryLog("[任务中心] BGI 已重建，但尚未取得新任务执行权，未放行新任务：" + ex.Message);
+                return (0, false);
+            }
             TryLog("[任务中心] 物理复位已完成，旧驱动已隔离；原运行记录待恢复，未伪造成功：" + ex.Message);
         }
 
@@ -933,6 +963,33 @@ public sealed partial class TaskCenterHost
         }
         NotifyStateChanged();
         return (Volatile.Read(ref abandoned), true);
+    }
+
+    private async Task RepairResetLeaseAsync(LeaseReadException failure, string epoch, long revision, CancellationToken ct)
+    {
+        // 调用方已确认本会话 BGI 物理重建、空队列，且旧运行已被持久屏障隔离。
+        // 再核实当前连接与占用，不把普通启动失败、切房或旧重置当成丢弃交接责任的授权。
+        void VerifyReset()
+        {
+            ct.ThrowIfCancellationRequested();
+            TaskCenterDriveAuthority.VerifyCurrent();
+            if (revision != Interlocked.Read(ref _manualResetRevision) || !_onlineSendGate.IsClosed
+                || Volatile.Read(ref _manualResetActive) == 0 || !ExecutionResetEvidence.TryEpoch(epoch, out _, out _)
+                || _localExecutionCapability?.Invoke() != true || CurrentBgiEpoch() != epoch || _admission is not null)
+                throw new RunRecordConflictException("重置或执行端已变化，未重建仲裁记录。");
+        }
+
+        VerifyReset();
+        var client = _clientAccessor() ?? throw new RunRecordConflictException("执行端连接未确认，未重建仲裁记录。");
+        await client.RefreshStatusSnapshotAsync("reset-lease", ct).ConfigureAwait(false);
+        var jobs = await client.QueryJobListAsync(ct).ConfigureAwait(false);
+        if (jobs is null || WorkflowStopAuthority.Epoch(jobs.Epoch) != epoch
+            || jobs.Jobs.Any(job => !BgiJobTerminalPolling.IsTerminal(job.State) || !job.ExecutionExitConfirmed))
+            throw new RunRecordConflictException("当前作业未确认退出，未重建仲裁记录。");
+        if (ReadArbitrationFacts(epoch) is not { ExecutionOccupied: false, ExecutionFactsUnknown: false, F11Active: false })
+            throw new RunRecordConflictException("执行端未确认空闲或已停止，未重建仲裁记录。");
+        var backup = failure.Store.RebuildAfterPhysicalReset(failure.InvalidContent!, VerifyReset);
+        TryLog($"[任务中心] 已隔离损坏的仲裁记录（{backup}），重新申请执行权；未重放旧任务。");
     }
 
     private async Task ObserveManualResetBookkeepingAsync(Task bookkeeping)
