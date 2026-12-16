@@ -6,11 +6,18 @@
         Foreground="{DynamicResource White}" FontFamily="Microsoft YaHei" FontSize="13">
     <StackPanel Margin="22,18" KeyboardNavigation.TabNavigation="Cycle">
         <TextBlock Text="连接队友的 UU" Foreground="{DynamicResource Gold}" FontSize="16" FontWeight="SemiBold"/>
-        <TextBlock Text="选择队友，填写对方分享的控制号和验证码。仅在本机加密保存，不上传到房间。"
+        <TextBlock Text="控制号和验证码仅在本机加密保存。同一服务器的各房间共用这位队友的快捷方式。"
                    Margin="0,6,0,12" TextWrapping="Wrap" Foreground="{DynamicResource White}"/>
         <ComboBox x:Name="Peer" DisplayMemberPath="Display" AutomationProperties.Name="选择队友" MinHeight="32"
                   Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
                   SelectionChanged="Peer_Changed"/>
+        <StackPanel x:Name="Conflict" Visibility="Collapsed" Margin="0,12,0,0">
+            <TextBlock Text="各房间保存的信息不同。请选择要共用的记录，或直接填写新信息。"
+                       Foreground="{DynamicResource Gold}" TextWrapping="Wrap" Margin="0,0,0,5"/>
+            <ComboBox x:Name="SavedRoom" AutomationProperties.Name="选择已保存的房间记录" MinHeight="32"
+                      Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
+                      SelectionChanged="SavedRoom_Changed"/>
+        </StackPanel>
         <TextBlock Text="对方的 UU 控制号（协助 ID）" Margin="0,14,0,5"/>
         <TextBox x:Name="AssistId" Style="{DynamicResource GoldInput}" AutomationProperties.Name="对方的 UU 控制号"
                  MinHeight="32" Padding="9,6" InputMethod.IsInputMethodEnabled="False"/>
@@ -22,7 +29,7 @@
         <Border x:Name="Permission" Background="{DynamicResource Card}" Padding="12" Margin="0,16,0,0" CornerRadius="8">
             <StackPanel>
                 <CheckBox x:Name="AllowLaunch" Content="允许这位队友启动我电脑上的 UU" Style="{DynamicResource GuildCheckBox}"/>
-                <TextBlock Text="仅允许打开 UU，不会开启远程协助或分享验证码。可单独保存此授权。"
+                <TextBlock Text="授权仅在当前房间生效。只允许打开 UU，不会开启远程协助或分享验证码。"
                            Margin="0,6,0,0" Foreground="{DynamicResource White}" TextWrapping="Wrap" FontSize="12"/>
             </StackPanel>
         </Border>

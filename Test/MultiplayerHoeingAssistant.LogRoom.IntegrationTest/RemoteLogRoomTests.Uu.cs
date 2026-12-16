@@ -1,5 +1,7 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
@@ -18,6 +20,65 @@ public sealed partial class RemoteLogRoomTests
     {
         ["serviceStatus"] = "running", ["networkStatus"] = "connected", ["isLoggedIn"] = loggedIn
     };
+
+    private static void SaveLegacyUu(string server, string room, string owner, UuShortcut entry)
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        Assert.True(RoomServerAddress.TryNormalize(server, out var address));
+        var scope = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { address, room, owner }));
+        var folder = Directory.CreateDirectory(Path.Combine(AssistantDataDirectory.Root, "UuShortcuts"));
+        File.WriteAllBytes(Path.Combine(folder.FullName, Convert.ToHexString(scope) + ".dat"),
+            ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(new[] { entry }), scope, DataProtectionScope.CurrentUser));
+    }
+
+    [Fact]
+    public void UuShortcut_BrokenLegacyFileDoesNotBlockOtherRoomsOrGrantPermission()
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        Assert.True(RoomServerAddress.TryNormalize("https://uu.example.test", out var server));
+        var owner = Guid.NewGuid().ToString("N");
+        var entry = new UuShortcut("peer", "队友", "123456789", "FIRST", true);
+        SaveLegacyUu(server, "a", owner, entry);
+        var scope = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { server, "b", owner }));
+        var path = Path.Combine(AssistantDataDirectory.Root, "UuShortcuts", Convert.ToHexString(scope) + ".dat");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        var rooms = new Dictionary<string, string> { ["a"] = "甲", ["b"] = "乙" };
+        Assert.Equal(entry with { AllowLaunch = false }, new UuShortcutStore(server, "c", owner, rooms).Find("peer"));
+        Assert.Throws<CryptographicException>(() => new UuShortcutStore(server, "b", owner, rooms).Find("peer"));
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void UuShortcut_SharedCredentialsKeepRoomPermissionsAndUnbindOverridesLegacy()
+    {
+        const string server = "https://uu.example.test";
+        var owner = Guid.NewGuid().ToString("N");
+        var entry = new UuShortcut("peer", "队友", "123456789", "FIRST", true);
+        SaveLegacyUu(server, "a", owner, entry);
+        SaveLegacyUu(server, "b", owner, entry with { Name = "别名", AllowLaunch = false });
+        var rooms = new Dictionary<string, string> { ["a"] = "甲", ["b"] = "乙" };
+        var a = new UuShortcutStore(server, "a", owner, rooms);
+        var c = new UuShortcutStore(server + "/", "c", owner, rooms);
+        Assert.Equal(entry, a.Find("peer"));
+        var previous = c.Find("peer")!;
+        Assert.Equal(entry with { AllowLaunch = false }, previous);
+        Assert.Empty(c.Read([]));
+        Assert.Equal(previous, Assert.Single(c.Read(["peer"])));
+        var changed = previous with { Code = "NEW" };
+        c.Save(changed, previous);
+        Assert.Equal(changed with { AllowLaunch = true }, a.Find("peer"));
+        Assert.Throws<InvalidOperationException>(() => a.Save(entry, entry));
+        Assert.Null(new UuShortcutStore(server, "a", "other", rooms).Find("peer"));
+        Assert.Null(new UuShortcutStore(server + "/other", "a", owner, rooms).Find("peer"));
+        Assert.Null(c.Find("namesake"));
+        c.Save(changed with { AssistId = "", Code = "" }, changed);
+        Assert.Null(new UuShortcutStore(server, "b", owner, rooms).Find("peer"));
+        var grant = a.Find("peer")!;
+        Assert.False(grant.Bound);
+        Assert.True(grant.AllowLaunch);
+        a.Save(grant with { AllowLaunch = false }, grant);
+        Assert.Null(new UuShortcutStore(server, "a", owner, rooms).Find("peer"));
+    }
 
     [Fact]
     public async Task UuLaunch_GatewayRequiresPermissionAndExactTarget()
@@ -224,6 +285,7 @@ public sealed partial class RemoteLogRoomTests
             await Until(() => monitor.UuAvailable && monitor.UuStatus.Contains("已停止等待"));
             Assert.Single(calls.Where(x => x.Args.Contains("start")));
 
+            await CheckUuRoomSwitch(vm, monitor, connect, wait, url);
             await own.ConnectAsync(url, vm.RoomCode, "test-only", "own", "本人", [], clientInstanceId: "controller");
             await peer.ConnectAsync(url, vm.RoomCode, "test-only", "peer", "队友", [], clientInstanceId: "executor");
             SetField(vm, "_signalRClient", own);
@@ -270,7 +332,75 @@ public sealed partial class RemoteLogRoomTests
             Assert.Equal(1, restarts);
             Assert.Equal("target_changed", await own.RequestUuConsoleAsync("peer", "stale", HostMachineIdentity.Current, default));
             Assert.Equal(1, restarts);
+
+            await using var observer = new SignalRClient();
+            await observer.ConnectAsync(url, vm.RoomCode, "test-only", "own", "监控端", [], isRemote: true, clientInstanceId: "monitor");
+            SetField(vm, "_signalRClient", observer);
+            SetObserverRole(vm, true);
+            var connectedEdit = await OpenDialogAsync<UuShortcutWindow>(wait);
+            Assert.False(connectedEdit.Permission.IsVisible);
+            Assert.Equal("987654321", connectedEdit.AssistId.Text);
+            connectedEdit.Code.Password = "OBSERVER";
+            Invoke(connectedEdit.Save);
+            await Until(() => !connectedEdit.IsVisible);
+            Assert.Equal("OBSERVER", store.Find("peer")!.Code);
+            Assert.False(new UuShortcutStore(url, vm.RoomCode, "peer").Find("own")!.Bound);
         }
         finally { window.Hide(); await server.StopAsync(); }
+    }
+
+    private static async Task CheckUuRoomSwitch(MainViewModel vm, ScreenshotViewModel monitor, Button connect, Button settings, string url)
+    {
+        var original = vm.RoomCode;
+        vm.RoomCode = "second-room";
+        SetObserverRole(vm, true);
+        var edit = await OpenDialogAsync<UuShortcutWindow>(settings);
+        Assert.False(edit.Permission.IsVisible);
+        Assert.Equal("123456789", edit.AssistId.Text);
+        Assert.Empty(edit.Code.Password);
+        edit.Code.Password = "CHANGED";
+        Invoke(edit.Save);
+        await Until(() => !edit.IsVisible);
+        vm.RoomCode = original;
+        var starts = new List<string?>();
+        monitor.LocalUu = () => new UuRemoteClient((args, code, _) =>
+        {
+            if (args.Contains("start")) starts.Add(code);
+            return Task.FromResult<JsonNode?>(args[0] == "status" ? UuReady(true) : new JsonObject());
+        }, () => throw new InvalidOperationException());
+        Invoke(connect);
+        await Until(() => monitor.UuAvailable && monitor.UuStatus.Contains("已发起协助"));
+        Assert.Equal("CHANGED", Assert.Single(starts));
+        edit = await OpenDialogAsync<UuShortcutWindow>(settings);
+        edit.AssistId.Text = "987654321";
+        Invoke(edit.Save);
+        await Until(() => edit.Error.Text.Contains("验证码"));
+        edit.Code.Password = "REPLACED";
+        Invoke(edit.Save);
+        await Until(() => !edit.IsVisible);
+        Assert.Equal("REPLACED", new UuShortcutStore(url, "second-room", "own").Find("peer")!.Code);
+
+        SetObserverRole(vm, false);
+        vm.Config!.RoomProfiles = [new() { RoomCode = "legacy-a", Name = "甲" }, new() { RoomCode = "legacy-b", Name = "乙" }];
+        var other = new UuShortcut("other", "队友", "555666777", "FIRST", true);
+        SaveLegacyUu(url, "legacy-a", "own", other);
+        SaveLegacyUu(url, "legacy-b", "own", other with { Code = "SECOND" });
+        vm.Members.Add(new MemberViewModel { PlayerUid = "other", PlayerName = "队友" });
+        edit = await OpenDialogAsync<UuShortcutWindow>(settings);
+        edit.Peer.SelectedItem = edit.Peer.Items.Cast<UuMember>().Single(x => x.Uid == "other");
+        Assert.True(edit.Conflict.IsVisible);
+        Assert.Empty(edit.AssistId.Text);
+        Assert.False(edit.AllowLaunch.IsChecked);
+        Assert.Equal(2, edit.SavedRoom.Items.Count);
+        edit.SavedRoom.SelectedIndex = 1;
+        Assert.Equal(other.AssistId, edit.AssistId.Text);
+        Assert.Empty(edit.Code.Password);
+        Invoke(edit.Save);
+        await Until(() => !edit.IsVisible);
+        Assert.Equal("SECOND", monitor.UuContext!.Store.Find("other")!.Code);
+        Assert.False(monitor.UuContext!.Store.Find("other")!.AllowLaunch);
+        Assert.Equal("REPLACED", monitor.UuContext!.Store.Find("peer")!.Code);
+        vm.Config.RoomProfiles = [];
+        monitor.SelectedMonitor = monitor.MonitorOptions.Single(x => x.Key == "peer");
     }
 }

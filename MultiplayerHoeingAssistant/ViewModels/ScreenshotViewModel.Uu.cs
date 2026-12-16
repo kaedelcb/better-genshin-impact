@@ -3,9 +3,12 @@ using MultiplayerHoeingAssistant.Services;
 namespace MultiplayerHoeingAssistant.ViewModels;
 
 internal sealed record UuMember(string Uid, string Name, string Display);
-internal sealed record UuRoom(string Server, string Room, string Owner, bool Observer)
+internal sealed record UuRoom(string Server, string Room, string Owner, bool Observer, Models.AssistConfig Config)
 {
-    internal UuShortcutStore Store { get; } = new(Server, Room, Owner);
+    private UuShortcutStore? _store;
+    internal UuShortcutStore Store => _store ??= new(Server, Room, Owner, Config.RoomProfiles
+        .Where(p => p != null && !string.IsNullOrWhiteSpace(p.RoomCode) && RoomServerAddress.Same(Server, Config.GetRoomServerUrl(p)))
+        .DistinctBy(p => p.RoomCode).ToDictionary(p => p.RoomCode, p => string.IsNullOrWhiteSpace(p.Name) ? p.RoomCode : p.Name));
 }
 
 public sealed partial class ScreenshotViewModel
@@ -30,15 +33,16 @@ public sealed partial class ScreenshotViewModel
     internal UuRoom? UuContext => !_disposed && !_mainVm.IsStandaloneMode && _mainVm.Config is { } config
         && RoomServerAddress.TryNormalize(config.ServerUrl, out var server) && !string.IsNullOrWhiteSpace(_mainVm.RoomCode)
         && !string.IsNullOrWhiteSpace(config.PlayerUid)
-            ? new(server, _mainVm.RoomCode, config.PlayerUid, _mainVm.IsObserverMode) : null;
+            ? new(server, _mainVm.RoomCode, config.PlayerUid, _mainVm.IsObserverMode, config) : null;
 
     private IEnumerable<MemberViewModel> UuPeers => _mainVm.Members.Where(m => m.IsActiveRoomMember && !m.IsReadOnlyView
         && !m.IsSelf && !string.IsNullOrWhiteSpace(m.PlayerUid) && m.PlayerUid != _mainVm.Config?.PlayerUid);
 
     internal List<UuMember> UuMembers(UuShortcutStore store)
     {
-        var saved = store.Read();
-        return UuPeers.Select(m => new UuMember(m.PlayerUid, m.PlayerName, $"{m.PlayerName} · {m.DisplayUid}"))
+        var peers = UuPeers.ToList();
+        var saved = store.Read(peers.Select(m => m.PlayerUid));
+        return peers.Select(m => new UuMember(m.PlayerUid, m.PlayerName, $"{m.PlayerName} · {m.DisplayUid}"))
             .Concat(saved.Select(x => new UuMember(x.Uid, x.Name, $"{x.Name} · 已保存（不在列表）")))
             .DistinctBy(m => m.Uid).Select(m => saved.Any(s => s.Uid == m.Uid && s.Bound)
                 ? m with { Display = m.Display + " · 已绑定" } : m).ToList();

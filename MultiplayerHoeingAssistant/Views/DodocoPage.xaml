@@ -1407,7 +1407,7 @@
                             <Button x:Name="UuConnectButton" Content="UU 远控" Style="{DynamicResource BtnGhost}" Padding="10,4"
                                     Margin="0,0,6,0" Click="UuConnect_Click" Tag="{Binding Monitor.SelectedMonitor.Key}"
                                     IsEnabled="{Binding Monitor.UuAvailable}" Visibility="{Binding Monitor.IsUuPeerSelected, Converter={StaticResource BoolToVis}}"
-                                    ToolTip="首次绑定队友的 UU，之后一键连接"/>
+                                    ToolTip="首次绑定后可跨房间一键连接。修改控制号或验证码请点工具栏的「UU 快捷方式」"/>
                             <Button x:Name="UuConsoleButton" Content="UU 切回主用户" Style="{DynamicResource BtnGhost}" Padding="10,4"
                                     Margin="0,0,6,0" Click="UuConsole_Click" Tag="{Binding Monitor.SelectedMonitor.Key}"
                                     IsEnabled="{Binding Monitor.UuAvailable}" Visibility="{Binding Monitor.IsUuPeerSelected, Converter={StaticResource BoolToVis}}"
@@ -1481,7 +1481,7 @@
                                                             Padding="8,3" Click="UuConnect_Click" Tag="{Binding Key}"
                                                             IsEnabled="{Binding DataContext.Monitor.UuAvailable, RelativeSource={RelativeSource AncestorType=views:DodocoPage}}"
                                                             Visibility="{Binding IsUuPeer, Converter={StaticResource BoolToVis}}"
-                                                            ToolTip="首次绑定队友的 UU，之后一键连接"/>
+                                                            ToolTip="首次绑定后可跨房间一键连接。修改控制号或验证码请点工具栏的「UU 快捷方式」"/>
                                                     <Button DockPanel.Dock="Right" Style="{DynamicResource BtnGhost}" Content="切回主用户"
                                                             Padding="8,3" Margin="0,0,6,0" Click="UuConsole_Click" Tag="{Binding Key}"
                                                             IsEnabled="{Binding DataContext.Monitor.UuAvailable, RelativeSource={RelativeSource AncestorType=views:DodocoPage}}"
@@ -1540,7 +1540,7 @@
                                                     Padding="7,3" Click="UuConnect_Click" Tag="{Binding Key}"
                                                     IsEnabled="{Binding DataContext.Monitor.UuAvailable, RelativeSource={RelativeSource AncestorType=views:DodocoPage}}"
                                                     Visibility="{Binding IsUuPeer, Converter={StaticResource BoolToVis}}"
-                                                    ToolTip="即使助手离线，也可尝试用已保存的快捷方式直连"/>
+                                                    ToolTip="助手离线时也可尝试直连。修改控制号或验证码请点工具栏的「UU 快捷方式」"/>
                                             <TextBlock DockPanel.Dock="Left" Text="{Binding Label}" Foreground="{DynamicResource Gold}"
                                                        FontSize="11" FontWeight="SemiBold" MaxWidth="150"
                                                        TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
