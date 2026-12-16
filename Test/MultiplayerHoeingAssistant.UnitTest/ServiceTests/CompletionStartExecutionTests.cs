@@ -58,21 +58,22 @@ public sealed class CompletionStartExecutionTests
     public void HoeingBeginningUsesCurrentGroupRevisionAndFirstEnabledIndex()
     {
         var start = CommandExecutor.ResolveCompletionStart(Policy(mode: "beginning"), Description("r2"),
-            resolveSavedHoeingBeginning: true);
+            resolveCurrentStart: true);
         Assert.Equal(4, start.Index);
         Assert.Equal("r2", start.Revision);
     }
 
     [Theory]
-    [InlineData("node", "r1")]
-    [InlineData("beginning", "")]
-    public void HoeingStillRejectsStalePinnedNodesAndUnconfirmedBeginnings(string mode, string savedRevision)
+    [InlineData("node", "r1", "specified_task_missing")]
+    [InlineData("node", "", "configuration_revision_mismatch")]
+    [InlineData("beginning", "", "configuration_revision_mismatch")]
+    public void HoeingRejectsChangedNodeNameOrMissingSavedRevision(string mode, string savedRevision, string error)
     {
         var policy = Policy(mode: mode);
         policy.SpecifiedConfigRevision = savedRevision;
         var failure = Assert.Throws<CommandExecutor.CompletionStartException>(() =>
-            CommandExecutor.ResolveCompletionStart(policy, Description("r2"), resolveSavedHoeingBeginning: true));
-        Assert.Equal("configuration_revision_mismatch", failure.Code);
+            CommandExecutor.ResolveCompletionStart(policy, Description("r2"), resolveCurrentStart: true));
+        Assert.Equal(error, failure.Code);
     }
 
     [Fact]
@@ -129,12 +130,66 @@ public sealed class CompletionStartExecutionTests
         return batch;
     }
 
-    [Theory]
-    [InlineData(0L, true)]
-    [InlineData(1L, false)]
-    public async Task StaleSavedDragonBeginningSubmitsCurrentStartOnlyWithOriginalStopFence(long stopVersion, bool starts)
+    private static TaskConflictPolicySettings SavedHoeingPolicy(string type, string mode)
     {
-        await using var pipe = new BgiInstancePipeDouble { StateContinuationForTest = true };
+        var policy = Policy(type, mode);
+        policy.SpecifiedStartTaskName = mode == "node" ? "重名" : "";
+        if (mode == "node") policy.SpecifiedStartTaskId = "stable-c";
+        return policy;
+    }
+
+    private static void AssertHoeingStart(JsonElement request, string type, string mode)
+    {
+        Assert.Equal("后续任务", request.GetProperty(type == "group" ? "groupName" : "configName").GetString());
+        Assert.Equal("r2", request.GetProperty("expectedConfigRevision").GetString());
+        if (type == "group") Assert.Equal(mode == "node" ? 7 : 4, request.GetProperty("startFromIndex").GetInt32());
+        else Assert.Equal(mode == "node" ? "stable-c" : "stable-b", request.GetProperty("startFromTaskId").GetString());
+    }
+
+    [Theory]
+    [InlineData("group", "beginning")]
+    [InlineData("group", "node")]
+    [InlineData("onedragon", "beginning")]
+    [InlineData("onedragon", "node")]
+    public async Task LegacyHoeingAdmissionUsesLiveStartAndPreservesQueueRefusal(string type, string mode)
+    {
+        await using var pipe = new BgiInstancePipeDouble { ExplicitGroupStartForTest = true, AcceptTaskStart = false };
+        var previousPipe = BgiExternalClient.PipeNameOverrideForTest;
+        BgiExternalClient.PipeNameOverrideForTest = pipe.PipeName;
+        pipe.Start();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            using var client = new BgiExternalClient();
+            Assert.Equal(BgiExternalLinkState.Ready, await client.StartAsync().WaitAsync(stop.Token));
+            var epoch = client.ServerEpoch!;
+            pipe.BodyForTest = (op, _) => op == "ext.config.describe" ? (true, null, null, new
+            {
+                bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
+                configRevision = "r2", tasks = Description("r2").GetProperty("tasks")
+            }) : null;
+            var executor = new CommandExecutor(null!, "unused", () => client);
+            var result = await executor.StartSpecifiedTaskViaAdmissionAsync(SavedHoeingPolicy(type, mode), async (request, ct) =>
+            {
+                var reply = await request.ExecuteAsync(ct);
+                return new ExternalStartAdmissionOutcome(ExternalStartAdmissionStatus.Rejected, reply.Reason!, "队列已满");
+            }, stop.Token);
+            Assert.Equal("queue_full", result.ErrorCode);
+            AssertHoeingStart(Assert.Single(pipe.Received, entry => entry.Operation == "ext.task.start").Data!.Value, type, mode);
+        }
+        finally { BgiExternalClient.PipeNameOverrideForTest = previousPipe; }
+    }
+
+    [Theory]
+    [InlineData("onedragon", "beginning", 0L, true)]
+    [InlineData("onedragon", "beginning", 1L, false)]
+    [InlineData("group", "beginning", 0L, true)]
+    [InlineData("group", "node", 0L, true)]
+    [InlineData("onedragon", "node", 0L, true)]
+    [InlineData("group", "node", 1L, false)]
+    public async Task StaleHoeingBindingSubmitsCurrentStartOnlyWithOriginalStopFence(string type, string mode, long stopVersion, bool starts)
+    {
+        await using var pipe = new BgiInstancePipeDouble { StateContinuationForTest = true, ExplicitGroupStartForTest = true };
         var previousPipe = BgiExternalClient.PipeNameOverrideForTest;
         BgiExternalClient.PipeNameOverrideForTest = pipe.PipeName;
         pipe.Start();
@@ -157,7 +212,7 @@ public sealed class CompletionStartExecutionTests
                 "ext.task.start" => (true, null, null, new { status = "queued", taskHandle = jobId, queuePosition = 0 }),
                 _ => null
             };
-            var batch = Batch(Policy("onedragon", "beginning"), epoch);
+            var batch = Batch(SavedHoeingPolicy(type, mode), epoch);
             batch.PolicyTicketReleased = true;
             batch.StateContinuationStopVersion = stopVersion;
             var executor = new CommandExecutor(null!, "unused", () => client);
@@ -174,9 +229,7 @@ public sealed class CompletionStartExecutionTests
             Assert.Equal("success", result.Status);
             Assert.Equal(jobId, result.JobId);
             var request = Assert.Single(pipe.Received, entry => entry.Operation == "ext.task.start").Data!.Value;
-            Assert.Equal("后续任务", request.GetProperty("configName").GetString());
-            Assert.Equal("stable-b", request.GetProperty("startFromTaskId").GetString());
-            Assert.Equal("r2", request.GetProperty("expectedConfigRevision").GetString());
+            AssertHoeingStart(request, type, mode);
             Assert.Equal(batch.PolicyRequestKey, request.GetProperty("idempotencyKey").GetString());
             Assert.Equal(stopVersion, request.GetProperty("expectedStopVersion").GetInt64());
             Assert.Equal("r1", batch.Policy!.SpecifiedConfigRevision);

@@ -71,8 +71,14 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
     [InlineData("onedragon", true, "beginning", "normal", null)]
     [InlineData("group", true, "node", "moved", null)]
     [InlineData("onedragon", true, "node", "moved", null)]
-    [InlineData("group", false, "node", "moved", "configuration_revision_mismatch")]
-    [InlineData("onedragon", false, "beginning", "normal", "configuration_revision_mismatch")]
+    [InlineData("group", false, "beginning", "normal", null)]
+    [InlineData("onedragon", false, "beginning", "normal", null)]
+    [InlineData("group", false, "node", "moved", null)]
+    [InlineData("onedragon", false, "node", "moved", null)]
+    [InlineData("group", false, "node", "disabled", "specified_task_missing")]
+    [InlineData("onedragon", false, "node", "removed", "specified_task_missing")]
+    [InlineData("onedragon", false, "node", "replaced", "specified_task_missing")]
+    [InlineData("group", false, "node", "duplicateProject", "specified_task_missing")]
     [InlineData("group", true, "beginning", "disabled", "specified_task_missing")]
     [InlineData("group", true, "node", "disabled", "specified_task_missing")]
     [InlineData("onedragon", true, "node", "removed", "specified_task_missing")]
@@ -81,7 +87,7 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
     [InlineData("group", true, "node", "duplicateId", "specified_task_missing")]
     [InlineData("group", true, "node", "duplicateIndex", "specified_task_missing")]
     [InlineData("group", true, "node", "duplicateProject", "specified_task_missing")]
-    public async Task ChangedRevisionResolvesOnlyConfirmedPurchaseStarts(string type, bool purchase, string mode, string scenario, string? error)
+    public async Task ChangedRevisionResolvesOnlyConfirmedRoomSuccessors(string type, bool purchase, string mode, string scenario, string? error)
     {
         var launch = Launch(type: type);
         if (purchase) launch = launch with { IntentId = "room-orch-purchase-" + Guid.NewGuid().ToString("N") };

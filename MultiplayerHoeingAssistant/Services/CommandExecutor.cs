@@ -3870,7 +3870,7 @@ public partial class CommandExecutor
                     if (external is not { State: BgiExternalLinkState.Ready } || epoch is null)
                         return (ExternalStartExecution.RejectedWith("state_unavailable", evidenceSource: "adapter:completion_directory"), null);
                     try { start = await DescribeCompletionStartAsync(policy, external, epoch, sendToken,
-                        purchaseAction: purchaseAuthority != null).ConfigureAwait(false); }
+                        resolveCurrentStart: purchaseAuthority == null, purchaseAction: purchaseAuthority != null).ConfigureAwait(false); }
                     catch (CompletionStartException ex)
                     {
                         directoryError = ex.Message;

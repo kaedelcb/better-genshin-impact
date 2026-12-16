@@ -64,7 +64,7 @@ public partial class CommandExecutor
         {
             await VerifyAsync(ct).ConfigureAwait(false);
             start = await DescribeCompletionStartAsync(launch.Policy, ext, launch.Epoch, ct,
-                purchaseRoomSuccessor: launch.IsPurchase).ConfigureAwait(false);
+                resolveCurrentStart: true, purchaseAction: launch.IsPurchase).ConfigureAwait(false);
         }
         catch (CompletionStartException ex)
         {

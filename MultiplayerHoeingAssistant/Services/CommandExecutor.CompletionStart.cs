@@ -12,7 +12,7 @@ public partial class CommandExecutor
     // Resolve stable identities against the execution endpoint's current, revision-bound directory.
     // Zero/null is deliberately reserved for legacy default semantics (which may use a saved cursor).
     internal static CompletionStart ResolveCompletionStart(TaskConflictPolicySettings policy, JsonElement description,
-        bool resolveSavedHoeingBeginning = false, bool purchaseRoomSuccessor = false)
+        bool resolveCurrentStart = false)
     {
         var name = policy.SpecifiedTaskName?.Trim() ?? "";
         if (policy.SpecifiedTaskType is not ("group" or "onedragon") || name.Length == 0)
@@ -26,9 +26,8 @@ public partial class CommandExecutor
             throw new CompletionStartException("state_unavailable", "配置目录或修订尚未确认");
         var revision = revisionValue.GetString()!;
         var savedRevision = policy.SpecifiedConfigRevision;
-        // 团购切房可以用实时目录重新定位原节点，普通锄地只允许重新解析从头执行。
-        var canResolveCurrent = purchaseRoomSuccessor && mode is ("beginning" or "node")
-            || resolveSavedHoeingBeginning && mode == "beginning";
+        // 锄地收尾和切房后继只在首次解析时使用当前目录；已冻结的启动请求不重新选点。
+        var canResolveCurrent = resolveCurrentStart && mode is ("beginning" or "node");
         if (string.IsNullOrWhiteSpace(savedRevision) ? mode != "default" : savedRevision != revision && !canResolveCurrent)
             throw new CompletionStartException("configuration_revision_mismatch", "指定配置修订已改变，请重新选择起点");
         var entries = tasks.EnumerateArray().ToArray();
@@ -42,7 +41,7 @@ public partial class CommandExecutor
         var idValue = TaskId(selected);
         if (string.IsNullOrWhiteSpace(idValue) || entries.Count(entry => TaskId(entry) == idValue) != 1 || !Enabled(selected))
             throw new CompletionStartException("specified_task_missing", "指定起点已不存在、已禁用或身份不唯一");
-        if (purchaseRoomSuccessor && mode == "node" && savedRevision != revision)
+        if (mode == "node" && savedRevision != revision)
         {
             // 旧一条龙的标识可能来自位置。名称只用于核对，不能用同名任务替代原 ID。
             var savedName = policy.SpecifiedStartTaskName;
@@ -71,8 +70,7 @@ public partial class CommandExecutor
     }
 
     private async Task<CompletionStart> DescribeCompletionStartAsync(TaskConflictPolicySettings policy,
-        BgiExternalClient ext, BgiEpoch epoch, CancellationToken ct, bool resolveSavedHoeingBeginning = false,
-        bool purchaseAction = false, bool purchaseRoomSuccessor = false)
+        BgiExternalClient ext, BgiEpoch epoch, CancellationToken ct, bool resolveCurrentStart, bool purchaseAction = false)
     {
         if (policy.SpecifiedTaskType is not ("group" or "onedragon"))
             throw new CompletionStartException("invalid_request", "此入口只接受配置组或一条龙");
@@ -90,7 +88,7 @@ public partial class CommandExecutor
             var missing = described.ErrorCode is "configuration_not_found" or "file_not_found"
                 || described is { ErrorCode: "configuration_failed", ErrorMessage: "configuration_not_found" };
             if (missing) throw new CompletionStartException("specified_task_missing", $"指定配置不存在：{policy.SpecifiedTaskName}");
-            if (!purchaseAction && !purchaseRoomSuccessor) throw new CompletionStartException("state_unavailable", described.ErrorMessage ?? "完成动作配置暂不可读");
+            if (!purchaseAction) throw new CompletionStartException("state_unavailable", described.ErrorMessage ?? "完成动作配置暂不可读");
             var code = described.ErrorCode switch
             {
                 "task_not_found" or "task_disabled_or_missing" => "specified_task_missing",
@@ -104,7 +102,7 @@ public partial class CommandExecutor
         if (!TryParseEpoch(described.Data, out var pid, out var ticks) || pid != epoch.ProcessId || ticks != epoch.StartTicksUtc)
             throw new CompletionStartException("stale_epoch", "配置目录不属于本批原 BGI");
         using var document = JsonDocument.Parse(described.Data);
-        return ResolveCompletionStart(policy, document.RootElement, resolveSavedHoeingBeginning, purchaseRoomSuccessor);
+        return ResolveCompletionStart(policy, document.RootElement, resolveCurrentStart);
     }
 
     internal static CompletionStart ReadFrozenCompletionStart(IReadOnlyDictionary<string, object?> frozen)
