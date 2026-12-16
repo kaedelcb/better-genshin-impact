@@ -13,6 +13,7 @@ public partial class MainViewModel
 {
     private IReadOnlyList<PurchaseMainShortcut> _purchaseMainShortcuts = [];
     public IReadOnlyList<PurchaseMainShortcut> PurchaseMainShortcuts => _purchaseMainShortcuts;
+    public bool ShowPurchaseDebugIndicator { get; private set; }
     public RelayCommand QuickPurchaseCommand => new(uid => _ = ExecuteQuickPurchaseAsync(uid as string));
 
     private string[] CurrentPurchaseMainUids() => IsArtifactsPurchaseRoom
@@ -27,6 +28,13 @@ public partial class MainViewModel
         // Members 只包含登录房间；其他房间旁观卡和同 UID 的旁观缓存不继承本房的团购标识。
         var purchase = IsArtifactsPurchaseRoom;
         var settings = CurrentPurchaseSettings;
+        // 调试开关可单独变化，即使主号快捷列表未变也要更新。
+        var showDebug = purchase && settings?.ShortRouteMode == true && !IsViewingReadOnlyRoom;
+        if (ShowPurchaseDebugIndicator != showDebug)
+        {
+            ShowPurchaseDebugIndicator = showDebug;
+            OnPropertyChanged(nameof(ShowPurchaseDebugIndicator));
+        }
         var view = _purchaseView;
         var rolesChanged = false;
         foreach (var member in Members)

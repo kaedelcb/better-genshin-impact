@@ -1905,7 +1905,16 @@
                                 <StackPanel>
                                     <Grid Margin="0,0,0,9">
                                         <TextBlock Text="快捷指令" Style="{StaticResource SectionTitle}"/>
-                                        <Border Height="1" Background="#40D4AF37" VerticalAlignment="Center" Margin="64,0,0,0"/>
+                                        <DockPanel Margin="64,0,0,0">
+                                            <StackPanel x:Name="PurchaseDebugIndicator" DockPanel.Dock="Right" Orientation="Horizontal"
+                                                        Margin="8,0,0,0" VerticalAlignment="Center"
+                                                        Visibility="{Binding ShowPurchaseDebugIndicator, Converter={StaticResource BoolToVis}}"
+                                                        ToolTip="当前登录房间已开启短线调试。各主号从下一轮起只跑 1 条采集线，保留占位和交接。">
+                                                <Ellipse Width="6" Height="6" Fill="{StaticResource Orange}" Margin="0,0,5,0"/>
+                                                <TextBlock Text="短线调试模式" FontSize="11" Foreground="{StaticResource GoldText}"/>
+                                            </StackPanel>
+                                            <Border Height="1" Background="#40D4AF37" VerticalAlignment="Center"/>
+                                        </DockPanel>
                                     </Grid>
                                     <ScrollViewer MaxHeight="96" VerticalScrollBarVisibility="Auto" Style="{StaticResource GoldScrollViewer}"
                                                   Margin="0,0,0,8" Visibility="{Binding IsArtifactsPurchaseRoom, Converter={StaticResource BoolToVis}}">

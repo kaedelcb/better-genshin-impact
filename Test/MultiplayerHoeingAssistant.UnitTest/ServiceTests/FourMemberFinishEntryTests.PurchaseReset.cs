@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
@@ -47,9 +50,24 @@ public sealed partial class FourMemberFinishEntryTests
                         SupportsPurchaseSettings: true, PurchaseSettings: new(uids.Skip(initialMains).ToList()))))
                     { ShowActivated = false, WindowStartupLocation = System.Windows.WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
                 dialog.Show();
+                ((TabItem)dialog.FindName("PurchaseTab")).IsSelected = true;
+                dialog.UpdateLayout();
                 var pool = (System.Windows.Controls.WrapPanel)dialog.FindName("PurchasePool");
                 var boxes = pool.Children.OfType<System.Windows.Controls.CheckBox>().ToArray();
                 Assert.Equal(total, boxes.Length);
+                static IEnumerable<TextBlock> Labels(DependencyObject node)
+                {
+                    if (node is TextBlock text) yield return text;
+                    for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                        foreach (var child in Labels(VisualTreeHelper.GetChild(node, i))) yield return child;
+                }
+                var ink = (SolidColorBrush)dialog.FindResource("RoomInk");
+                foreach (var box in boxes)
+                {
+                    var label = Assert.Single(Labels(box));
+                    Assert.Equal(box.Content, label.Text);
+                    Assert.Equal(ink.Color, Assert.IsType<SolidColorBrush>(label.Foreground).Color);
+                }
                 Assert.Equal(uids.Skip(initialMains), boxes.Where(c => c.IsChecked == true).Select(c => (string)c.Content));
                 var save = (System.Windows.Controls.Button)dialog.FindName("SaveProfileButton");
                 void Save() => save.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
@@ -64,6 +82,57 @@ public sealed partial class FourMemberFinishEntryTests
                 Assert.Equal(uids.Take(total - savedMains), saved!.PurchaseSettings!.HolderUids);
             }
             finally { dialog?.Close(); app.Resources = oldResources; }
+            return Task.CompletedTask;
+        });
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task PurchaseDebugIndicatorFollowsRoomWithoutMovingCards(bool observer, bool connected)
+        => RunInIsolatedApplicationAsync(() =>
+        {
+            List<string> uids = ["100000001", "100000002", "100000003", "100000004"];
+            var room = new AssistantRoomProfile { Id = "buy", RoomCode = Guid.NewGuid().ToString("N"), TeamUids = uids };
+            var other = new AssistantRoomProfile { Id = "other", RoomCode = "OTHER" };
+            var config = new AssistConfig { ObserverMode = observer, ServerUrl = "https://rooms.example.test", TeamUids = uids,
+                RoomProfiles = [room, other], ActiveRoomProfileId = room.Id, ViewedRoomProfileId = room.Id };
+            var vm = new MainViewModel { RoomCode = room.RoomCode, IsConnected = connected };
+            Set(vm, "_config", config);
+            foreach (var uid in uids) vm.Members.Add(new MemberViewModel { PlayerUid = uid });
+            var window = new Views.MainWindow(vm) { ShowActivated = false, ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+            try
+            {
+                window.Show();
+                var badge = (StackPanel)window.FindName("PurchaseDebugIndicator");
+                var cards = (ItemsControl)window.FindName("DisplayedMembersControl");
+                var list = (ScrollViewer)cards.Parent;
+                void Sync(bool? enabled)
+                {
+                    Call(vm, "PublishPurchaseRoom", new PurchaseSyncReply(true, new(uids.Skip(1).ToList(), ShortRouteMode: enabled), null, [], []));
+                    window.UpdateLayout();
+                }
+                Sync(false);
+                Assert.False(badge.IsVisible);
+                Assert.Equal(4, cards.Items.Count);
+                var size = list.RenderSize;
+                Sync(true);
+                Assert.True(badge.IsVisible);
+                Assert.Equal(size, list.RenderSize);
+                config.ViewedRoomProfileId = other.Id;
+                vm.RebuildDisplayedMembers();
+                Assert.False(badge.IsVisible);
+                config.ViewedRoomProfileId = AssistConfig.AllRoomsViewId;
+                vm.RebuildDisplayedMembers();
+                Assert.True(badge.IsVisible);
+                Sync(false);
+                Assert.False(badge.IsVisible);
+                Sync(true);
+                Sync(null);
+                Assert.False(badge.IsVisible);
+            }
+            finally { window.Close(); vm.Shutdown(); }
             return Task.CompletedTask;
         });
 
