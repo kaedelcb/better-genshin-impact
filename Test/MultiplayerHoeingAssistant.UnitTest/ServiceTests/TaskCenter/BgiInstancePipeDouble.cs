@@ -67,6 +67,7 @@ internal sealed class BgiInstancePipeDouble : IAsyncDisposable
     public long? ReportedStartTicksOverride { get; set; }
     public bool OmitHelloData { get; set; }
     internal bool StateContinuationForTest { get; set; }
+    internal bool ExplicitGroupStartForTest { get; set; }
     // Process the request normally but omit its response frame. Later requests use the same connection.
     internal string? DropReplyForOperation { get; set; }
     internal bool RoomMailboxForTest { get; set; }
@@ -316,6 +317,7 @@ internal sealed class BgiInstancePipeDouble : IAsyncDisposable
                             ["event.push"] = true,
                             ["roomAction.mailbox.v1"] = RoomMailboxForTest,
                             ["task.queue"] = true,
+                            ["task.start.explicitGroupStart.v1"] = ExplicitGroupStartForTest,
                             ["task.stateContinuation.v1"] = StateContinuationForTest,
                             ["execution.manualStopFence.v1"] = StateContinuationForTest,
                             ["task.coordinatedRecoverySnapshot.v1"] = StateContinuationForTest,

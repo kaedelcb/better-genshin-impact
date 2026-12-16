@@ -15,7 +15,7 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 [Collection("TaskCenterPipeTransport")]
 public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
 {
-    private readonly BgiInstancePipeDouble _pipe = new() { StateContinuationForTest = true };
+    private readonly BgiInstancePipeDouble _pipe = new() { StateContinuationForTest = true, ExplicitGroupStartForTest = true };
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "room-successor-" + Guid.NewGuid().ToString("N"));
     private string? _previousPipe;
     private BgiExternalClient _client = null!;
@@ -64,6 +64,55 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
         if (scenario == "ready") await Prepare();
         else await Assert.ThrowsAsync<BgiNotSentException>(Prepare);
         Assert.Equal(scenario == "ready" ? 1 : 0, marked);
+    }
+
+    [Theory]
+    [InlineData("group", true, "beginning", true, null)]
+    [InlineData("onedragon", true, "beginning", true, null)]
+    [InlineData("group", true, "node", true, "configuration_revision_mismatch")]
+    [InlineData("onedragon", false, "beginning", true, "configuration_revision_mismatch")]
+    [InlineData("group", true, "beginning", false, "specified_task_missing")]
+    public async Task ChangedRevisionOnlyRebindsPurchaseBeginnings(string type, bool purchase, string mode, bool enabled, string? error)
+    {
+        var launch = Launch(type: type);
+        if (purchase) launch = launch with { IntentId = "room-orch-purchase-" + Guid.NewGuid().ToString("N") };
+        launch.Policy.SpecifiedStartMode = mode;
+        if (mode == "node") launch.Policy.SpecifiedStartTaskId = "enabled-node";
+        var job = Guid.NewGuid().ToString("N");
+        _pipe.BodyForTest = (op, _) => op switch
+        {
+            "ext.config.describe" => (true, null, null, new { bgiEpoch = WireEpoch, configRevision = "r2",
+                tasks = new[] {
+                    new { taskId = "disabled-node", enabled = false, legacyIndex = 1 },
+                    new { taskId = "enabled-node", enabled, legacyIndex = 3 }
+                } }),
+            "ext.task.start" => (true, null, null, new { status = "queued", taskHandle = job }),
+            _ => null
+        };
+        var host = new TaskCenterHost(Path.Combine(_directory, "flows"), Path.Combine(_directory, "runs"),
+            Path.Combine(_directory, "catalog.json"), () => _client, null, null, () => (true, null),
+            admissionWired: true, admissionSeams: new() { Epoch = WorkflowStopAuthority.Epoch(Epoch), Occupied = false });
+        host.FlowRuntime.IsRoomIdentityCurrent = identity => identity == launch.RoomIdentity;
+        try
+        {
+            var executor = new CommandExecutor(null!, "unused", () => _client, roomOrchestrationAdmission: host.AdmitExternalStartAsync);
+            var result = await executor.StartRoomOrchestrationTaskAsync(launch, _ => Task.CompletedTask, CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("r1", launch.Policy.SpecifiedConfigRevision);
+            if (error != null)
+            {
+                Assert.Equal(error, result.ErrorCode);
+                Assert.Equal(0, _pipe.CountOf("ext.task.start"));
+                return;
+            }
+            Assert.Equal(job, result.JobId);
+            var sent = Assert.Single(_pipe.Received.Where(r => r.Operation == "ext.task.start")).Data!.Value;
+            Assert.Equal("r2", sent.GetProperty("expectedConfigRevision").GetString());
+            Assert.Equal(CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId), sent.GetProperty("idempotencyKey").GetString());
+            if (type == "group") Assert.Equal(3, sent.GetProperty("startFromIndex").GetInt32());
+            else Assert.Equal("enabled-node", sent.GetProperty("startFromTaskId").GetString());
+        }
+        finally { await host.ShutdownAsync(); }
     }
 
     [Theory]
