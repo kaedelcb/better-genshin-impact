@@ -63,9 +63,8 @@ public partial class CommandExecutor
         try
         {
             await VerifyAsync(ct).ConfigureAwait(false);
-            // 团购切房后从头执行按当前目录取首个启用任务；指定节点仍须匹配原修订。
             start = await DescribeCompletionStartAsync(launch.Policy, ext, launch.Epoch, ct,
-                resolveSavedHoeingBeginning: launch.IsPurchase, purchaseAction: launch.IsPurchase).ConfigureAwait(false);
+                purchaseRoomSuccessor: launch.IsPurchase).ConfigureAwait(false);
         }
         catch (CompletionStartException ex)
         {

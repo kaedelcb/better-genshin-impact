@@ -67,25 +67,43 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("group", true, "beginning", true, null)]
-    [InlineData("onedragon", true, "beginning", true, null)]
-    [InlineData("group", true, "node", true, "configuration_revision_mismatch")]
-    [InlineData("onedragon", false, "beginning", true, "configuration_revision_mismatch")]
-    [InlineData("group", true, "beginning", false, "specified_task_missing")]
-    public async Task ChangedRevisionOnlyRebindsPurchaseBeginnings(string type, bool purchase, string mode, bool enabled, string? error)
+    [InlineData("group", true, "beginning", "normal", null)]
+    [InlineData("onedragon", true, "beginning", "normal", null)]
+    [InlineData("group", true, "node", "moved", null)]
+    [InlineData("onedragon", true, "node", "moved", null)]
+    [InlineData("group", false, "node", "moved", "configuration_revision_mismatch")]
+    [InlineData("onedragon", false, "beginning", "normal", "configuration_revision_mismatch")]
+    [InlineData("group", true, "beginning", "disabled", "specified_task_missing")]
+    [InlineData("group", true, "node", "disabled", "specified_task_missing")]
+    [InlineData("onedragon", true, "node", "removed", "specified_task_missing")]
+    [InlineData("onedragon", true, "node", "replaced", "specified_task_missing")]
+    [InlineData("onedragon", true, "node", "legacyNoName", "specified_task_missing")]
+    [InlineData("group", true, "node", "duplicateId", "specified_task_missing")]
+    [InlineData("group", true, "node", "duplicateIndex", "specified_task_missing")]
+    [InlineData("group", true, "node", "duplicateProject", "specified_task_missing")]
+    public async Task ChangedRevisionResolvesOnlyConfirmedPurchaseStarts(string type, bool purchase, string mode, string scenario, string? error)
     {
         var launch = Launch(type: type);
         if (purchase) launch = launch with { IntentId = "room-orch-purchase-" + Guid.NewGuid().ToString("N") };
+        var targetId = type == "group" ? "project:ABC:1" : scenario == "legacyNoName" ? "legacy:3" : "stable-node";
         launch.Policy.SpecifiedStartMode = mode;
-        if (mode == "node") launch.Policy.SpecifiedStartTaskId = "enabled-node";
+        if (mode == "node")
+        {
+            launch.Policy.SpecifiedStartTaskId = targetId;
+            if (scenario != "legacyNoName") launch.Policy.SpecifiedStartTaskName = "领取邮件";
+        }
+        // 指定节点之前有同名且启用的任务，不能按名称或首项代替原节点。
+        var tasks = new[]
+        {
+            new { taskId = scenario switch { "duplicateId" => targetId, "duplicateProject" => "project:ABC:2", _ => "other" },
+                name = "领取邮件", enabled = mode == "node", legacyIndex = scenario == "duplicateIndex" ? 3 : 1 },
+            new { taskId = scenario == "removed" ? "replacement" : targetId,
+                name = scenario == "replaced" ? "其他任务" : "领取邮件", enabled = scenario != "disabled", legacyIndex = 3 }
+        };
         var job = Guid.NewGuid().ToString("N");
         _pipe.BodyForTest = (op, _) => op switch
         {
-            "ext.config.describe" => (true, null, null, new { bgiEpoch = WireEpoch, configRevision = "r2",
-                tasks = new[] {
-                    new { taskId = "disabled-node", enabled = false, legacyIndex = 1 },
-                    new { taskId = "enabled-node", enabled, legacyIndex = 3 }
-                } }),
+            "ext.config.describe" => (true, null, null, new { bgiEpoch = WireEpoch, configRevision = "r2", tasks }),
             "ext.task.start" => (true, null, null, new { status = "queued", taskHandle = job }),
             _ => null
         };
@@ -110,7 +128,7 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
             Assert.Equal("r2", sent.GetProperty("expectedConfigRevision").GetString());
             Assert.Equal(CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId), sent.GetProperty("idempotencyKey").GetString());
             if (type == "group") Assert.Equal(3, sent.GetProperty("startFromIndex").GetInt32());
-            else Assert.Equal("enabled-node", sent.GetProperty("startFromTaskId").GetString());
+            else Assert.Equal(targetId, sent.GetProperty("startFromTaskId").GetString());
         }
         finally { await host.ShutdownAsync(); }
     }

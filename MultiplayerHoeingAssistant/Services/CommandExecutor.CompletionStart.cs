@@ -12,7 +12,7 @@ public partial class CommandExecutor
     // Resolve stable identities against the execution endpoint's current, revision-bound directory.
     // Zero/null is deliberately reserved for legacy default semantics (which may use a saved cursor).
     internal static CompletionStart ResolveCompletionStart(TaskConflictPolicySettings policy, JsonElement description,
-        bool resolveSavedHoeingBeginning = false)
+        bool resolveSavedHoeingBeginning = false, bool purchaseRoomSuccessor = false)
     {
         var name = policy.SpecifiedTaskName?.Trim() ?? "";
         if (policy.SpecifiedTaskType is not ("group" or "onedragon") || name.Length == 0)
@@ -26,23 +26,41 @@ public partial class CommandExecutor
             throw new CompletionStartException("state_unavailable", "配置目录或修订尚未确认");
         var revision = revisionValue.GetString()!;
         var savedRevision = policy.SpecifiedConfigRevision;
-        // A saved "from beginning" binding has no pinned node. Resolve the first enabled
-        // task once against the live directory, then submit with that exact revision.
-        var canResolveSavedBeginning = resolveSavedHoeingBeginning && mode == "beginning";
-        if (string.IsNullOrWhiteSpace(savedRevision) ? mode != "default" : savedRevision != revision && !canResolveSavedBeginning)
+        // 团购切房可以用实时目录重新定位原节点，普通锄地只允许重新解析从头执行。
+        var canResolveCurrent = purchaseRoomSuccessor && mode is ("beginning" or "node")
+            || resolveSavedHoeingBeginning && mode == "beginning";
+        if (string.IsNullOrWhiteSpace(savedRevision) ? mode != "default" : savedRevision != revision && !canResolveCurrent)
             throw new CompletionStartException("configuration_revision_mismatch", "指定配置修订已改变，请重新选择起点");
         var entries = tasks.EnumerateArray().ToArray();
         static bool Enabled(JsonElement entry) => entry.TryGetProperty("enabled", out var value) && value.ValueKind == JsonValueKind.True;
         if (!entries.Any(Enabled)) throw new CompletionStartException("specified_task_missing", "指定配置没有启用任务");
         var oneDragon = policy.SpecifiedTaskType == "onedragon";
         if (mode == "default") return new(name, oneDragon, revision, 0, null);
-        var selected = mode == "beginning" ? entries.First(Enabled) : entries.FirstOrDefault(entry =>
-            entry.TryGetProperty("taskId", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() == policy.SpecifiedStartTaskId);
-        var idValue = selected.ValueKind == JsonValueKind.Object && selected.TryGetProperty("taskId", out var taskId)
-            && taskId.ValueKind == JsonValueKind.String ? taskId.GetString() : null;
-        if (string.IsNullOrWhiteSpace(idValue) || entries.Count(entry => entry.TryGetProperty("taskId", out var id)
-            && id.ValueKind == JsonValueKind.String && id.GetString() == idValue) != 1 || !Enabled(selected))
+        static string? TaskId(JsonElement entry) => entry.ValueKind == JsonValueKind.Object
+            && entry.TryGetProperty("taskId", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+        var selected = mode == "beginning" ? entries.First(Enabled) : entries.FirstOrDefault(entry => TaskId(entry) == policy.SpecifiedStartTaskId);
+        var idValue = TaskId(selected);
+        if (string.IsNullOrWhiteSpace(idValue) || entries.Count(entry => TaskId(entry) == idValue) != 1 || !Enabled(selected))
             throw new CompletionStartException("specified_task_missing", "指定起点已不存在、已禁用或身份不唯一");
+        if (purchaseRoomSuccessor && mode == "node" && savedRevision != revision)
+        {
+            // 旧一条龙的标识可能来自位置。名称只用于核对，不能用同名任务替代原 ID。
+            var savedName = policy.SpecifiedStartTaskName;
+            var currentName = selected.TryGetProperty("name", out var label) && label.ValueKind == JsonValueKind.String
+                ? label.GetString() : null;
+            if (string.IsNullOrWhiteSpace(savedName) ? idValue.StartsWith("legacy:", StringComparison.Ordinal) : savedName != currentName)
+                throw new CompletionStartException("specified_task_missing", $"配置「{name}」无法确认原起点，请重新选择起点");
+
+            // 无持久 ID 的配置组按 project:内容哈希:出现次序编号，同类项重排后序号不能证明身份。
+            var separator = !oneDragon && idValue.StartsWith("project:", StringComparison.Ordinal)
+                ? idValue.IndexOf(':', "project:".Length) : -1;
+            if (separator > 0)
+            {
+                var prefix = idValue[..(separator + 1)];
+                if (entries.Count(entry => TaskId(entry)?.StartsWith(prefix, StringComparison.Ordinal) == true) != 1)
+                    throw new CompletionStartException("specified_task_missing", $"配置组「{name}」存在重复任务，无法确认原起点「{savedName}」");
+            }
+        }
         if (oneDragon) return new(name, true, revision, 0, idValue);
         if (!selected.TryGetProperty("legacyIndex", out var indexValue) || indexValue.ValueKind != JsonValueKind.Number
             || !indexValue.TryGetInt32(out var index) || index <= 0
@@ -54,7 +72,7 @@ public partial class CommandExecutor
 
     private async Task<CompletionStart> DescribeCompletionStartAsync(TaskConflictPolicySettings policy,
         BgiExternalClient ext, BgiEpoch epoch, CancellationToken ct, bool resolveSavedHoeingBeginning = false,
-        bool purchaseAction = false)
+        bool purchaseAction = false, bool purchaseRoomSuccessor = false)
     {
         if (policy.SpecifiedTaskType is not ("group" or "onedragon"))
             throw new CompletionStartException("invalid_request", "此入口只接受配置组或一条龙");
@@ -72,7 +90,7 @@ public partial class CommandExecutor
             var missing = described.ErrorCode is "configuration_not_found" or "file_not_found"
                 || described is { ErrorCode: "configuration_failed", ErrorMessage: "configuration_not_found" };
             if (missing) throw new CompletionStartException("specified_task_missing", $"指定配置不存在：{policy.SpecifiedTaskName}");
-            if (!purchaseAction) throw new CompletionStartException("state_unavailable", described.ErrorMessage ?? "完成动作配置暂不可读");
+            if (!purchaseAction && !purchaseRoomSuccessor) throw new CompletionStartException("state_unavailable", described.ErrorMessage ?? "完成动作配置暂不可读");
             var code = described.ErrorCode switch
             {
                 "task_not_found" or "task_disabled_or_missing" => "specified_task_missing",
@@ -86,7 +104,7 @@ public partial class CommandExecutor
         if (!TryParseEpoch(described.Data, out var pid, out var ticks) || pid != epoch.ProcessId || ticks != epoch.StartTicksUtc)
             throw new CompletionStartException("stale_epoch", "配置目录不属于本批原 BGI");
         using var document = JsonDocument.Parse(described.Data);
-        return ResolveCompletionStart(policy, document.RootElement, resolveSavedHoeingBeginning);
+        return ResolveCompletionStart(policy, document.RootElement, resolveSavedHoeingBeginning, purchaseRoomSuccessor);
     }
 
     internal static CompletionStart ReadFrozenCompletionStart(IReadOnlyDictionary<string, object?> frozen)
