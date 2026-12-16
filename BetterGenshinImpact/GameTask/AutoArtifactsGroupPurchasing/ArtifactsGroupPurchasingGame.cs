@@ -485,7 +485,10 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
                 catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
                 {
                     failures.Add($"第 {index + 1} 段：{ex.Message}");
-                    Logger.LogWarning(ex, "[狗粮团购] 路线 {File} 第 {Segment} 段失败，继续可独立的段", path, index + 1);
+                    if (collect && ex is RetryException { Message: "回血完成后重试路线-1" or "回血完成后重试路线-2" })
+                        Logger.LogWarning(ex, "[狗粮团购] 路线 {File} 第 {Segment} 段因回神像中断。回血已完成；为避免重复采集，本段不重跑，记为未完整采集，继续后续可独立执行的段。", path, index + 1);
+                    else
+                        Logger.LogWarning(ex, "[狗粮团购] 路线 {File} 第 {Segment} 段失败，继续可独立的段", path, index + 1);
                 }
                 finally
                 {

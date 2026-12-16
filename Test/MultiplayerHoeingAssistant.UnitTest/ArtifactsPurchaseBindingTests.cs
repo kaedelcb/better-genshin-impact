@@ -52,6 +52,23 @@ public sealed class ArtifactsPurchaseBindingTests
         }));
 
     [Fact]
+    public void PartialGroupPreservesRouteReasonWithoutChangingFailureOrCancellation()
+    {
+        const string generic = "task_start_failed: 任务未成功完成: Failed";
+        const string route = "踏鞴砂/前执行/305【收尾】稻妻-踏鞴砂①-10.json：第 1 段：回血完成后重试路线-1";
+        var kind = ArtifactsPurchaseBinding.GroupTerminalKind(new() { Status = "failed", ExecutionExitConfirmed = true });
+        Assert.Equal("groupFailed", kind);
+        Assert.Equal(route, ArtifactsPurchaseBinding.TerminalReason(kind, PurchasePhase.Partial, route, generic));
+        Assert.Equal("原神未取得焦点", ArtifactsPurchaseBinding.TerminalReason(kind, PurchasePhase.Failed, "原神未取得焦点", generic));
+        Assert.Equal("人工停止", ArtifactsPurchaseBinding.TerminalReason("groupCancelled", PurchasePhase.Partial, route, "人工停止"));
+        Assert.Equal("后置脚本异常", ArtifactsPurchaseBinding.TerminalReason(kind, PurchasePhase.Partial, route, "后置脚本异常"));
+        Assert.Equal(generic, ArtifactsPurchaseBinding.TerminalReason(kind, PurchasePhase.Completed, null, generic));
+        Assert.Equal("本轮未全部完成，具体原因请查看该成员的 BGI 日志", ArtifactsPurchaseBinding.ReasonText("Partial", generic));
+        Assert.Equal("第 2 段：复苏后回神像，回血后未重跑本段", ArtifactsPurchaseBinding.ReasonText("partial", "第 2 段：回血完成后重试路线-2"));
+        Assert.Equal("集合超时", ArtifactsPurchaseBinding.ReasonText("partial", "集合超时"));
+    }
+
+    [Fact]
     public void PurchaseWaitingTaskStaysWithItsRoomAndDoesNotReplaceCompletionPolicy()
     {
         var room = new AssistantRoomProfile

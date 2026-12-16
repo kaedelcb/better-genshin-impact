@@ -56,6 +56,32 @@ internal static class ArtifactsPurchaseBinding
             _ => null
         };
 
+    private static bool GenericGroupFailure(string? message) => message?.Trim() is
+        "task_start_failed: 任务未成功完成: Failed" or "任务未成功完成: Failed" or "task_start_failed" or "Failed";
+
+    // 只选择说明文字，不改变配置组终态、个人结算或完成后动作。
+    internal static string? TerminalReason(string? kind, PurchasePhase? phase, string? nativeReason, string? groupMessage)
+        => kind == "groupFailed" && phase is PurchasePhase.Partial or PurchasePhase.Failed
+            && !string.IsNullOrWhiteSpace(nativeReason) && (string.IsNullOrWhiteSpace(groupMessage) || GenericGroupFailure(groupMessage))
+            ? nativeReason : groupMessage ?? nativeReason;
+
+    internal static string ReasonText(string state, string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason)) return "";
+        var partial = state.Equals("partial", StringComparison.OrdinalIgnoreCase);
+        if (!partial && !state.Equals("failed", StringComparison.OrdinalIgnoreCase)) return reason;
+        if (GenericGroupFailure(reason)) return partial
+            ? "本轮未全部完成，具体原因请查看该成员的 BGI 日志"
+            : "团购配置组执行失败，具体原因请查看该成员的 BGI 日志";
+        if (!partial || !reason.Contains("回血完成后重试路线-", StringComparison.Ordinal)) return reason;
+
+        // 兼容已有 BGI 的重试异常文案。仅压缩能明确识别的路线名，未知格式保留原文。
+        var text = System.Text.RegularExpressions.Regex.Replace(reason,
+            @"(^|；)([^/；]+)/[^/；]+/[^/；]+-\2([①-⑳])-\d+\.json：第 (\d+) 段：", "$1$2$3 第$4段：");
+        return text.Replace("回血完成后重试路线-1", "低血量回神像，回血后未重跑本段")
+            .Replace("回血完成后重试路线-2", "复苏后回神像，回血后未重跑本段");
+    }
+
     internal static string Describe(PurchaseRoomView? view)
     {
         if (view is null) return "狗粮团购 · 待同步";
@@ -66,7 +92,8 @@ internal static class ArtifactsPurchaseBinding
             : "狗粮团购 · 等待轮次";
         return heading + (string.IsNullOrEmpty(view.WaitReason) ? "" : " · " + view.WaitReason)
             + (view.WaitUntilUtc is { } until ? $"（剩余 {Math.Max(0, (int)Math.Ceiling((until.ToUniversalTime() - DateTime.UtcNow).TotalSeconds))} 秒）" : "")
-            + (view.Members.Count == 0 ? "" : "\n" + string.Join("；", view.Members.Select(m => $"{m.Uid} {RoleText(m.Role)}：{StateText(m.State)}" + (string.IsNullOrEmpty(m.Reason) ? "" : "（" + m.Reason + "）"))));
+            + (view.Members.Count == 0 ? "" : "\n" + string.Join("；", view.Members.Select(m =>
+                $"{m.Uid} {RoleText(m.Role)}：{StateText(m.State)}" + (ReasonText(m.State, m.Reason) is { Length: > 0 } reason ? "（" + reason + "）" : ""))));
     }
 
     internal static string[] MainUids(IReadOnlyList<string>? roomUids, PurchaseRoomSettings? settings)
@@ -79,7 +106,7 @@ internal static class ArtifactsPurchaseBinding
         var member = view?.Members.FirstOrDefault(m => m.Uid == uid);
         if (member != null)
             return (member.Role.ToLowerInvariant(), StateText(member.State)
-                + (string.IsNullOrEmpty(member.Reason) ? "" : " · " + member.Reason));
+                + (ReasonText(member.State, member.Reason) is { Length: > 0 } reason ? " · " + reason : ""));
         if (settings?.HolderUids.Count is not >= 3) return ("", "等待配置占位小号");
         var role = settings.HolderUids.Contains(uid, StringComparer.Ordinal) ? "holder" : "main";
         return (role, "待同步");

@@ -886,7 +886,8 @@ public partial class MainViewModel
                         knownNeverStarted |= round.QueueCancellationProvesNoExecution(terminal);
                         round.TerminalKind = kind == "groupCompleted" && round.NativeTerminal is (PurchasePhase.Partial or PurchasePhase.Failed)
                             ? "groupFailed" : kind;
-                        round.TerminalReason = terminal!.ErrorMessage ?? round.TerminalReason;
+                        round.TerminalReason = ArtifactsPurchaseBinding.TerminalReason(round.TerminalKind,
+                            round.NativeTerminal, round.TerminalReason, terminal!.ErrorMessage);
                         if (kind == "groupCancelled" && !round.StopRequested) RevokePurchaseState(state);
                         if (kind == "groupCancelled" && round.StopRequested && round.EndRequested && !state.Revoked)
                         {
@@ -975,6 +976,11 @@ public partial class MainViewModel
                         }
                         catch (Exception ex) { ObservePurchaseError("原游戏报告确认待补：" + ex.Message); }
                         ObserveOnlineTask(ext.AcknowledgeTaskResultAsync(round.Key, job, round.Epoch), "团购作业终态已同步后的回收");
+                    }
+                    if (round.TerminalKind == "groupFailed" && round.NativeTerminal == PurchasePhase.Partial)
+                    {
+                        var detail = ArtifactsPurchaseBinding.ReasonText("partial", round.TerminalReason);
+                        AddLog($"[狗粮团购] 本轮部分完成：{(detail.Length == 0 ? "未收到具体原因" : detail)}（轮次={round.Context.RoundId}，配置组「{round.Group}」）。此结果仅指本轮团购，不代表切房或后续任务失败。");
                     }
                     state.ReleaseStoppedTakeover |= round.StopRequested;
                     state.Round = null;

@@ -89,6 +89,51 @@ public sealed partial class FourMemberFinishEntryTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
+    public Task PartialPurchaseShowsTheSameRouteOnTheCardAndInTheRoomSummary(bool observer, bool connected)
+        => RunInIsolatedApplicationAsync(() =>
+        {
+            List<string> uids = ["100000001", "100000002", "100000003", "100000004"];
+            var room = new AssistantRoomProfile { Id = "buy", RoomCode = Guid.NewGuid().ToString("N"), TeamUids = uids };
+            var config = new AssistConfig { ObserverMode = observer, TeamUids = uids, RoomProfiles = [room],
+                ActiveRoomProfileId = room.Id, ViewedRoomProfileId = room.Id, ServerUrl = "https://rooms.example.test" };
+            var vm = new MainViewModel { RoomCode = room.RoomCode, IsConnected = connected };
+            Set(vm, "_config", config);
+            foreach (var uid in uids) vm.Members.Add(new MemberViewModel { PlayerUid = uid });
+            var window = new Views.MainWindow(vm) { ShowActivated = false, ShowInTaskbar = false,
+                WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+            try
+            {
+                window.Show();
+                var cards = (ItemsControl)window.FindName("DisplayedMembersControl");
+                void Sync(string uid, string state, string? reason)
+                {
+                    var view = new PurchaseRoomView("batch", null, true, [new(uid, "main", state, reason)]);
+                    Call(vm, "PublishPurchaseRoom", new PurchaseSyncReply(true, new(uids.Skip(1).ToList()), view, [], []));
+                    window.UpdateLayout();
+                }
+                static IEnumerable<TextBlock> Labels(DependencyObject node)
+                {
+                    if (node is TextBlock label) yield return label;
+                    for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                        foreach (var child in Labels(VisualTreeHelper.GetChild(node, i))) yield return child;
+                }
+                const string expected = "踏鞴砂① 第1段：低血量回神像，回血后未重跑本段";
+                Sync(uids[0], "Partial", "踏鞴砂/前执行/305【收尾】稻妻-踏鞴砂①-10.json：第 1 段：回血完成后重试路线-1");
+                Assert.Contains(Labels(cards), t => t.IsVisible && t.Text == "部分完成 · " + expected);
+                Assert.Contains(expected, vm.ArtifactsPurchaseSummary);
+                Sync(uids[1], "Succeeded", null);
+                Assert.DoesNotContain(Labels(cards), t => t.Text.Contains(expected));
+                Assert.DoesNotContain(expected, vm.ArtifactsPurchaseSummary);
+                Assert.Equal("已完成", vm.Members.Single(m => m.PlayerUid == uids[1]).ArtifactsPurchaseStatus);
+            }
+            finally { window.Close(); vm.Shutdown(); }
+            return Task.CompletedTask;
+        });
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
     public Task PurchaseDebugIndicatorFollowsRoomWithoutMovingCards(bool observer, bool connected)
         => RunInIsolatedApplicationAsync(() =>
         {
