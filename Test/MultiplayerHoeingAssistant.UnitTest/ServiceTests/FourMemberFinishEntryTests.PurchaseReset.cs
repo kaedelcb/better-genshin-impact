@@ -89,7 +89,7 @@ public sealed partial class FourMemberFinishEntryTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public Task PartialPurchaseShowsTheSameRouteOnTheCardAndInTheRoomSummary(bool observer, bool connected)
+    public Task PartialPurchaseKeepsRouteReasonOnCardAndCountsItInHeader(bool observer, bool connected)
         => RunInIsolatedApplicationAsync(() =>
         {
             List<string> uids = ["100000001", "100000002", "100000003", "100000004"];
@@ -105,6 +105,7 @@ public sealed partial class FourMemberFinishEntryTests
             {
                 window.Show();
                 var cards = (ItemsControl)window.FindName("DisplayedMembersControl");
+                var counts = (TextBlock)window.FindName("PurchaseHeaderCounts");
                 void Sync(string uid, string state, string? reason)
                 {
                     var view = new PurchaseRoomView("batch", null, true, [new(uid, "main", state, reason)]);
@@ -120,10 +121,12 @@ public sealed partial class FourMemberFinishEntryTests
                 const string expected = "踏鞴砂① 第1段：低血量回神像，回血后未重跑本段";
                 Sync(uids[0], "Partial", "踏鞴砂/前执行/305【收尾】稻妻-踏鞴砂①-10.json：第 1 段：回血完成后重试路线-1");
                 Assert.Contains(Labels(cards), t => t.IsVisible && t.Text == "部分完成 · " + expected);
-                Assert.Contains(expected, vm.ArtifactsPurchaseSummary);
+                Assert.True(counts.IsVisible);
+                Assert.Equal("异常 1", counts.Text);
+                Assert.DoesNotContain(expected, vm.ArtifactsPurchaseSummary);
                 Sync(uids[1], "Succeeded", null);
                 Assert.DoesNotContain(Labels(cards), t => t.Text.Contains(expected));
-                Assert.DoesNotContain(expected, vm.ArtifactsPurchaseSummary);
+                Assert.Empty(counts.Text);
                 Assert.Equal("已完成", vm.Members.Single(m => m.PlayerUid == uids[1]).ArtifactsPurchaseStatus);
             }
             finally { window.Close(); vm.Shutdown(); }

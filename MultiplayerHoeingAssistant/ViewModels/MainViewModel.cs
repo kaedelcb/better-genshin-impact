@@ -8423,6 +8423,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
         if (name == nameof(ArtifactsPurchaseSummary))
         {
+            OnPropertyChanged(nameof(ArtifactsPurchaseCounts));
+            OnPropertyChanged(nameof(ArtifactsPurchaseHeaderToolTip));
             OnPropertyChanged(nameof(HasPurchaseFinalWait));
             OnPropertyChanged(nameof(PurchaseFinalWaitText));
             OnPropertyChanged(nameof(CanEndPurchaseFinalWait));
@@ -8670,6 +8672,7 @@ public class MemberViewModel : INotifyPropertyChanged
             _isArtifactsPurchaseMember = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(OnlineBindingToolTip));
+            OnPropertyChanged(nameof(TaskDisplayText));
         }
     }
     public string OnlineBindingToolTip => IsArtifactsPurchaseMember ? "绑定狗粮团购配置组（所有人可编辑）" : "绑定联机锄地配置组（所有人可编辑）";
@@ -8853,6 +8856,13 @@ public class MemberViewModel : INotifyPropertyChanged
         get
         {
             if (!TaskRunning) return null;
+            if (IsArtifactsPurchaseMember)
+            {
+                if (TaskStatusAvailable == false) return "线路待确认";
+                if (!string.IsNullOrWhiteSpace(CurrentRouteDisplay)) return CurrentRouteDisplay;
+                return string.IsNullOrWhiteSpace(CurrentScriptRouteName) ? "暂无线路" : CurrentScriptRouteName;
+            }
+
             var parts = new List<string>();
             if (!string.IsNullOrEmpty(CurrentTaskGroupName)) parts.Add(CurrentTaskGroupName);
             if (!string.IsNullOrEmpty(CurrentScriptRouteName))

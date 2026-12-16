@@ -209,7 +209,7 @@ public sealed class ArtifactsPurchaseQuickTests
         var (restarted, config) = Monitor(roomCode);
         Assert.True(restarted.IsArtifactsPurchaseRoom);
         Assert.True(Assert.Single(restarted.Members).IsArtifactsPurchaseMember);
-        Assert.Equal("狗粮团购 · 待同步", restarted.ArtifactsPurchaseSummary);
+        Assert.Equal("待同步", restarted.ArtifactsPurchaseSummary);
         Assert.Equal(4, restarted.PurchaseMainShortcuts.Count);
         Assert.All(restarted.PurchaseMainShortcuts, m => Assert.False(m.Online));
         Assert.Empty(restarted.GetManualPurchaseTargets());
@@ -248,6 +248,127 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.False(Assert.Single(restarted.Members).IsArtifactsPurchaseMember);
         Assert.Empty(restarted.PurchaseMainShortcuts);
         Assert.False(Monitor(roomCode).Vm.IsArtifactsPurchaseRoom);
+    }
+
+    [Fact]
+    public async Task PurchaseHeaderStaysOnTitleRowAndCardUsesReportedRoute()
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var app = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                var (vm, config) = Fixture();
+                config.ViewedRoomProfileId = config.ActiveRoomProfileId;
+                vm.CurrentPage = AppPage.Home;
+                var main = new MemberViewModel
+                {
+                    PlayerUid = "main-b", PlayerName = "采集主号", Online = true, BgiStatus = "running",
+                    TaskRunning = true, TaskStatusAvailable = true, CurrentTaskName = "狗粮团购",
+                    CurrentTaskGroupName = "联机狗粮团购", CurrentRouteDisplay = "第 3/12 条线路 · 枫丹西线"
+                };
+                vm.Members.Add(main);
+                var window = new Views.MainWindow(vm)
+                {
+                    ShowActivated = false, ShowInTaskbar = false, Width = 1200, Height = 850,
+                    WindowStartupLocation = System.Windows.WindowStartupLocation.Manual, Left = -20000, Top = -20000
+                };
+                try
+                {
+                    window.Pet.Shutdown();
+                    window.Show();
+                    window.UpdateLayout();
+                    var header = Assert.IsType<System.Windows.Controls.DockPanel>(window.FindName("PurchaseHeader"));
+                    var titleRow = Assert.IsType<System.Windows.Controls.Grid>(window.FindName("QuickCommandsHeader"));
+                    Assert.False(header.IsVisible);
+                    var initialHeight = titleRow.ActualHeight;
+                    Assert.True(initialHeight > 0);
+
+                    var view = new PurchaseRoomView("batch", main.PlayerUid, false,
+                    [new(main.PlayerUid, "main", "Collecting"), new("main-a", "main", "Waiting"),
+                        new("main-c", "main", "Partial", "测试错误"), new("holder-1", "holder", "Positioned")]);
+                    Publish(vm, new(true, Settings, view, [], []));
+                    window.UpdateLayout();
+                    var summary = Assert.IsType<System.Windows.Controls.TextBlock>(window.FindName("PurchaseHeaderSummary"));
+                    var counts = Assert.IsType<System.Windows.Controls.TextBlock>(window.FindName("PurchaseHeaderCounts"));
+                    Assert.True(header.IsVisible);
+                    Assert.Equal(initialHeight, titleRow.ActualHeight);
+                    Assert.Equal("采集主号 · 采集", summary.Text);
+                    Assert.Equal("采集 1 · 等待 1 · 已占位 1 · 异常 1", counts.Text);
+
+                    main.PlayerName = string.Concat(Enumerable.Repeat("成员昵称", 20));
+                    Publish(vm, new(true, Settings, view, [], []));
+                    window.Width = window.MinWidth;
+                    window.UpdateLayout();
+                    Assert.Equal(initialHeight, titleRow.ActualHeight);
+                    Assert.Equal(System.Windows.TextTrimming.CharacterEllipsis, summary.TextTrimming);
+                    Assert.True(counts.ActualWidth > 0);
+
+                    var items = Assert.IsType<System.Windows.Controls.ItemsControl>(window.FindName("DisplayedMembersControl"));
+                    var card = Assert.IsType<System.Windows.Controls.ContentPresenter>(items.ItemContainerGenerator.ContainerFromItem(main));
+                    var badge = Assert.IsType<System.Windows.Controls.TextBlock>(card.ContentTemplate.FindName("MemberTaskBadge", card));
+                    Assert.Equal(main.CurrentRouteDisplay, badge.Text);
+                    main.CurrentRouteDisplay = null;
+                    Assert.Equal("暂无线路", badge.Text);
+                    main.CurrentScriptRouteName = "璃月北线";
+                    Assert.Equal("璃月北线", badge.Text);
+                    main.TaskStatusAvailable = false;
+                    Assert.Equal("线路待确认", badge.Text);
+                    main.Online = false;
+                    Assert.Equal("离线", badge.Text);
+
+                    Publish(vm, new(false, null, null, [], []));
+                    Assert.False(header.IsVisible);
+
+                    config.ObserverMode = true;
+                    config.ServerUrl = "https://purchase-status.example.test";
+                    config.ClientInstanceId = Guid.NewGuid().ToString("N");
+                    vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+                    vm.Members.Clear();
+                    Publish(vm, new(true, Settings, null, [], [], RoomPurposeConfirmed: true, RoomType: ControlRoomType.Purchase));
+                    window.UpdateLayout();
+                    Assert.Equal("待同步", summary.Text);
+                    Assert.Empty(items.Items);
+
+                    // 模拟当前连接接收的真实成员快照，不调用线上服务。
+                    var client = new SignalRClient();
+                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                    client.ControlContext = (string)typeof(MainViewModel).GetMethod("CurrentControlContext", flags)!.Invoke(vm, null)!;
+                    typeof(SignalRClient).GetField("_roomCode", flags)!.SetValue(client, vm.RoomCode);
+                    typeof(SignalRClient).GetField("_serverUrl", flags)!.SetValue(client, config.ServerUrl);
+                    typeof(MainViewModel).GetField("_signalRClient", flags)!.SetValue(vm, client);
+                    typeof(MainViewModel).GetMethod("WireSignalRClient", flags)!.Invoke(vm, [client]);
+                    vm.IsConnected = true;
+                    Publish(vm, new(true, Settings, view, [], [], RoomPurposeConfirmed: true, RoomType: ControlRoomType.Purchase));
+                    ControlRoomPlayer Packet(string? route) => new()
+                    {
+                        PlayerUid = main.PlayerUid, PlayerName = "目标执行端", Online = true, BgiStatus = "running",
+                        TaskRunning = true, TaskStatusAvailable = true, CurrentTaskName = "狗粮团购", CurrentRouteDisplay = route
+                    };
+                    client.ApplyRoomSnapshot(new() { Full = true, Revision = 1, Players = [Packet("远端南线")] });
+                    window.UpdateLayout();
+                    var remote = Assert.Single(vm.Members);
+                    var remoteCard = Assert.IsType<System.Windows.Controls.ContentPresenter>(items.ItemContainerGenerator.ContainerFromItem(remote));
+                    var remoteBadge = Assert.IsType<System.Windows.Controls.TextBlock>(remoteCard.ContentTemplate.FindName("MemberTaskBadge", remoteCard));
+                    Assert.Equal("远端南线", remoteBadge.Text);
+                    client.ApplyRoomSnapshot(new() { Full = false, Revision = 2, Changed = [Packet(null)] });
+                    Assert.Equal("暂无线路", remoteBadge.Text);
+                    var previousRoom = vm.RoomCode;
+                    config.ActiveRoomProfile.RoomCode = "ROOM-B";
+                    vm.RoomCode = "ROOM-B";
+                    client.ApplyRoomSnapshot(new() { Full = false, Revision = 3, Changed = [Packet("旧房间线路")] });
+                    Assert.Equal("暂无线路", remoteBadge.Text);
+                    Assert.NotEqual(previousRoom, vm.RoomCode);
+                }
+                finally { window.Close(); vm.Shutdown(); app.Shutdown(); }
+                done.TrySetResult();
+            }
+            catch (Exception error) { done.TrySetException(error); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(60));
     }
 
     [Fact]

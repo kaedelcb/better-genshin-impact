@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
 using BetterGenshinImpact.GameTask.AutoHoeing;
 using BetterGenshinImpact.GameTask.AutoOnline;
 using BetterGenshinImpact.Service.ExternalInterface;
@@ -1192,9 +1193,10 @@ internal sealed class InstanceRequestHandler
                 }
             }
 
+            // 原生团购复用现有线路字段，不置联机锄地运行标记。
+            string? currentRouteDisplay = isCancelled ? null : ArtifactsGroupPurchasingRouteProgress.Current;
             // 联机锄地进度
             string? hoeingProgress = null;
-            string? currentRouteDisplay = null;
             lock (AutoHoeingProgress.Sync)
             {
                 if (hoeing)

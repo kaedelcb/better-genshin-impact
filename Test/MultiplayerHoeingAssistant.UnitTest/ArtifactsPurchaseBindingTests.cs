@@ -69,6 +69,25 @@ public sealed class ArtifactsPurchaseBindingTests
     }
 
     [Fact]
+    public void PurchaseHeaderShowsCurrentHostAndOperationalCounts()
+    {
+        var view = new PurchaseRoomView("batch", "101", false,
+        [
+            new("101", "main", "Collecting"), new("102", "main", "Waiting"),
+            new("103", "main", "IndependentCleanup"), new("104", "main", "Partial", "原始错误"),
+            new("201", "holder", "Positioned"), new("202", "holder", "Waiting")
+        ]);
+        Assert.Equal("队长 · 采集", ArtifactsPurchaseBinding.Describe(view, _ => "队长"));
+        Assert.Equal("主号 · 采集", ArtifactsPurchaseBinding.Describe(view, _ => null));
+        Assert.Equal("采集 1 · 等待 1 · 已占位 1 · 异常 1", ArtifactsPurchaseBinding.DescribeCounts(view));
+        Assert.Equal("本批已结清", ArtifactsPurchaseBinding.Describe(view with { Ended = true }, _ => null));
+        Assert.Equal("异常 1", ArtifactsPurchaseBinding.DescribeCounts(view with { Ended = true }));
+        Assert.Empty(ArtifactsPurchaseBinding.DescribeCounts(null));
+        var concurrent = view with { ActiveRounds = [new("a", "101", ["201"]), new("b", "103", ["202"])] };
+        Assert.Equal("并行 2 轮", ArtifactsPurchaseBinding.Describe(concurrent, _ => null));
+    }
+
+    [Fact]
     public void PurchaseWaitingTaskStaysWithItsRoomAndDoesNotReplaceCompletionPolicy()
     {
         var room = new AssistantRoomProfile

@@ -25,8 +25,15 @@ public partial class MainViewModel
         ? identity + "\n" + OnlineHoeingBindingRevision(config.OnlineHoeingGroupNames ?? [], config.OnlineHoeingGroupTypes ?? []) : null;
     public bool IsArtifactsPurchaseRoom => _isArtifactsPurchaseRoom;
     public string ArtifactsPurchaseSummary => !_isArtifactsPurchaseRoom ? ""
-        : CurrentPurchaseSettings?.HolderUids.Count is not >= 3 ? "狗粮团购 · 请在管理房间中勾选至少三个占位小号，保留至少一个主号"
-        : ArtifactsPurchaseBinding.Describe(_purchaseView);
+        : CurrentPurchaseSettings?.HolderUids.Count is not >= 3 ? "请在管理房间设置至少 3 个占位小号和 1 个主号"
+        : ArtifactsPurchaseBinding.Describe(_purchaseView, uid => Members.FirstOrDefault(member => member.PlayerUid == uid)?.PlayerName);
+    public string ArtifactsPurchaseCounts => ArtifactsPurchaseBinding.DescribeCounts(_purchaseView);
+    public string ArtifactsPurchaseHeaderToolTip => _purchaseView switch
+    {
+        { WaitReason.Length: > 0, WaitUntilUtc: { } until } view => $"{ArtifactsPurchaseSummary} · {view.WaitReason}，截止 {until.ToLocalTime():MM-dd HH:mm:ss}",
+        { WaitReason.Length: > 0 } view => $"{ArtifactsPurchaseSummary} · {view.WaitReason}",
+        _ => ArtifactsPurchaseSummary
+    };
     private PurchaseRoomSettings? CurrentPurchaseSettings => EffectivePurchaseSettings(
         _config?.ActiveRoomProfile?.ArtifactsPurchaseSettings, _purchaseView);
 

@@ -1,7 +1,9 @@
 using System.Reflection;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
 using BetterGenshinImpact.GameTask.AutoHoeing;
 using BetterGenshinImpact.Service;
+using BetterGenshinImpact.Service.ExternalInterface;
 using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.Service.Instance.MessageHandlers;
@@ -115,6 +117,49 @@ public sealed class HoeingModeStatusTests : IDisposable
         AutoHoeingProgress.IsRunning = true;
         using var root = ExecutionScope.Start(new JobDescriptor(JobKind.Solo, "未确认模式", JobSource.Ui));
         AssertStatus(root.ExecutionInstanceId, null, true);
+    }
+
+    [Fact]
+    public void PurchaseRouteIsReportedAndClearsWhileTheConfigurationGroupStaysRunning()
+    {
+        using var root = ExecutionScope.Start(new JobDescriptor(JobKind.Group, "团购配置组", JobSource.Ui));
+        using var cancellation = new CancellationTokenSource();
+        var hub = ExternalInterfaceEventHub.Instance;
+        var observer = new ExternalInterfaceEventObserver();
+        var tick = typeof(ExternalInterfaceEventObserver).GetMethod("Tick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        void AssertRoute(string? route, bool refresh)
+        {
+            var packet = _handler.HandleTaskStatus(null!, InstanceIpcEnvelope.Request(InstanceOperations.TaskStatus));
+            Assert.True(packet.Success);
+            Assert.True((bool)packet.Data!["running"]!);
+            Assert.False((bool)packet.Data["autoHoeingRunning"]!);
+            Assert.Equal(route, (string?)packet.Data["currentRouteDisplay"]);
+            var readOnly = _handler.CreateReadOnlyStatusSnapshot();
+            Assert.Equal(route, readOnly.GetType().GetProperty("currentRouteDisplay")!.GetValue(readOnly));
+
+            var before = hub.CurrentRevision;
+            tick.Invoke(observer, null);
+            var (events, resync) = hub.GetReplayEvents(before, name => name == ExternalInterfaceEventNames.TaskProgress);
+            Assert.False(resync);
+            if (refresh) Assert.Equal(route, (string?)Assert.Single(events)["payload"]!["currentRouteDisplay"]);
+            else Assert.Empty(events);
+        }
+
+        AssertRoute(null, refresh: false);
+        using (ArtifactsGroupPurchasingRouteProgress.Begin("采集/枫丹西线.json", cancellation.Token))
+        {
+            AssertRoute("枫丹西线", refresh: true);
+            AssertRoute("枫丹西线", refresh: false);
+        }
+        AssertRoute(null, refresh: true);
+
+        using var old = ArtifactsGroupPurchasingRouteProgress.Begin("旧线.json", CancellationToken.None);
+        using var next = ArtifactsGroupPurchasingRouteProgress.Begin("交接/新线.json", cancellation.Token);
+        old.Dispose();
+        AssertRoute("新线", refresh: true);
+        cancellation.Cancel();
+        AssertRoute(null, refresh: true);
     }
 
     private void AssertStatus(Guid instanceId, bool? mode, bool progressRunning)

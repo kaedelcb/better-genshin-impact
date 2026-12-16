@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
 using BetterGenshinImpact.GameTask.AutoHoeing;
 using BetterGenshinImpact.GameTask.AutoOnline;
 using BetterGenshinImpact.GameTask.Common;
@@ -31,6 +32,7 @@ internal sealed class ExternalInterfaceEventObserver
     private bool _lastTaskPaused;
     private string _lastProjectKey = string.Empty;
     private string? _lastRouteDisplay;
+    private string? _lastPurchaseRoute;
     private int _lastOnlineGeneration;
     private DateTime _lastHoeingPushUtc = DateTime.MinValue;
     private string? _lastFriendshipText;
@@ -194,6 +196,14 @@ internal sealed class ExternalInterfaceEventObserver
                     ExternalInterfaceEventNames.HoeingProgress,
                     new { currentRouteDisplay = routeDisplay });
             }
+        }
+
+        // 团购的线路退出也是变化：即使配置组继续跑后续项目，也要刷新并清除旧线。
+        var purchaseRoute = ArtifactsGroupPurchasingRouteProgress.Current;
+        if (!string.Equals(purchaseRoute, _lastPurchaseRoute, StringComparison.Ordinal))
+        {
+            _lastPurchaseRoute = purchaseRoute;
+            hub.Publish(ExternalInterfaceEventNames.TaskProgress, new { currentRouteDisplay = purchaseRoute });
         }
 
         // 3.5 好感任务进度：文本变化且 1s 节流 → 发 task.progress 触发助手快照刷新。

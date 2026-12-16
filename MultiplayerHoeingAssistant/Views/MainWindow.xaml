@@ -1593,7 +1593,7 @@
                                                                     </Style.Triggers>
                                                                 </Style>
                                                             </Border.Style>
-                                                            <TextBlock FontSize="10" FontWeight="Medium" VerticalAlignment="Center"
+                                                            <TextBlock x:Name="MemberTaskBadge" FontSize="10" FontWeight="Medium" VerticalAlignment="Center"
                                                                        MaxWidth="400" TextTrimming="CharacterEllipsis">
                                                                 <TextBlock.Style>
                                                                     <Style TargetType="TextBlock">
@@ -1625,6 +1625,22 @@
                                                                                 </MultiDataTrigger.Conditions>
                                                                                 <Setter Property="Text" Value="BGI任务状态待确认"/>
                                                                                 <Setter Property="Foreground" Value="{StaticResource Orange}"/>
+                                                                            </MultiDataTrigger>
+                                                                            <MultiDataTrigger>
+                                                                                <MultiDataTrigger.Conditions>
+                                                                                    <Condition Binding="{Binding IsArtifactsPurchaseMember}" Value="True"/>
+                                                                                    <Condition Binding="{Binding TaskRunning}" Value="True"/>
+                                                                                </MultiDataTrigger.Conditions>
+                                                                                <Setter Property="ToolTip" Value="{Binding TaskDisplayText}"/>
+                                                                            </MultiDataTrigger>
+                                                                            <MultiDataTrigger>
+                                                                                <MultiDataTrigger.Conditions>
+                                                                                    <Condition Binding="{Binding IsArtifactsPurchaseMember}" Value="True"/>
+                                                                                    <Condition Binding="{Binding Online}" Value="False"/>
+                                                                                </MultiDataTrigger.Conditions>
+                                                                                <Setter Property="Text" Value="离线"/>
+                                                                                <Setter Property="Foreground" Value="{StaticResource Pyro}"/>
+                                                                                <Setter Property="ToolTip" Value="{x:Null}"/>
                                                                             </MultiDataTrigger>
                                                                         </Style.Triggers>
                                                                     </Style>
@@ -1903,7 +1919,7 @@
                             <!-- 快捷指令 -->
                             <Border Grid.Row="2" Style="{StaticResource QuestCard}" Padding="14,11">
                                 <StackPanel>
-                                    <Grid Margin="0,0,0,9">
+                                    <Grid x:Name="QuickCommandsHeader" Margin="0,0,0,9">
                                         <TextBlock Text="快捷指令" Style="{StaticResource SectionTitle}"/>
                                         <DockPanel Margin="64,0,0,0">
                                             <StackPanel x:Name="PurchaseDebugIndicator" DockPanel.Dock="Right" Orientation="Horizontal"
@@ -1913,13 +1929,42 @@
                                                 <Ellipse Width="6" Height="6" Fill="{StaticResource Orange}" Margin="0,0,5,0"/>
                                                 <TextBlock Text="短线调试模式" FontSize="11" Foreground="{StaticResource GoldText}"/>
                                             </StackPanel>
-                                            <Border Height="1" Background="#40D4AF37" VerticalAlignment="Center"/>
+                                            <Grid>
+                                                <Border Height="1" Background="#40D4AF37" VerticalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding ElementName=PurchaseHeader, Path=Visibility}" Value="Visible">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                </Border>
+                                                <DockPanel x:Name="PurchaseHeader" VerticalAlignment="Center" ToolTip="{Binding ArtifactsPurchaseHeaderToolTip}">
+                                                    <DockPanel.Style>
+                                                        <Style TargetType="DockPanel">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <MultiDataTrigger>
+                                                                    <MultiDataTrigger.Conditions>
+                                                                        <Condition Binding="{Binding IsArtifactsPurchaseRoom}" Value="True"/>
+                                                                        <Condition Binding="{Binding CanOperateDisplayedRoom}" Value="True"/>
+                                                                    </MultiDataTrigger.Conditions>
+                                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                                </MultiDataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </DockPanel.Style>
+                                                    <TextBlock DockPanel.Dock="Left" Text="团购" Foreground="{StaticResource Dim}" FontSize="11" Margin="0,0,8,0"/>
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding ArtifactsPurchaseCounts}" Foreground="{StaticResource GoldText}"
+                                                               FontSize="11" Margin="8,0,0,0" x:Name="PurchaseHeaderCounts"/>
+                                                    <TextBlock Text="{Binding ArtifactsPurchaseSummary}" Foreground="{StaticResource GoldText}"
+                                                               FontSize="11" TextTrimming="CharacterEllipsis" x:Name="PurchaseHeaderSummary"/>
+                                                </DockPanel>
+                                            </Grid>
                                         </DockPanel>
                                     </Grid>
-                                    <ScrollViewer MaxHeight="96" VerticalScrollBarVisibility="Auto" Style="{StaticResource GoldScrollViewer}"
-                                                  Margin="0,0,0,8" Visibility="{Binding IsArtifactsPurchaseRoom, Converter={StaticResource BoolToVis}}">
-                                        <TextBlock Text="{Binding ArtifactsPurchaseSummary}" Foreground="{StaticResource GoldText}" FontSize="11" TextWrapping="Wrap"/>
-                                    </ScrollViewer>
                                     <DockPanel Visibility="{Binding HasPurchaseFinalWait, Converter={StaticResource BoolToVis}}"
                                                IsEnabled="{Binding CanOperateDisplayedRoom}" Margin="0,0,0,8">
                                         <Button DockPanel.Dock="Right" Content="结束本批离线等待" Style="{StaticResource BtnGhost}"

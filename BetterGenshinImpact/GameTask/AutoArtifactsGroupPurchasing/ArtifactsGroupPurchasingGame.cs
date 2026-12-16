@@ -421,6 +421,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
             return new(false, Reason: $"读取路线失败 {path}：{ex.Message}");
         }
 
+        using var routeProgress = ArtifactsGroupPurchasingRouteProgress.Begin(path, ct);
         using var inputScope = InputHub.BeginOperation(ct);
         PathingPartyConfig partyConfig;
         try

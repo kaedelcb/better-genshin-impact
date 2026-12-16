@@ -82,18 +82,41 @@ internal static class ArtifactsPurchaseBinding
             .Replace("回血完成后重试路线-2", "复苏后回神像，回血后未重跑本段");
     }
 
-    internal static string Describe(PurchaseRoomView? view)
+    internal static string Describe(PurchaseRoomView? view, Func<string, string?> memberName)
     {
-        if (view is null) return "狗粮团购 · 待同步";
-        var heading = view.Ended ? "狗粮团购 · 本批已结清"
-            : view.ActiveRounds is { Count: > 1 } rounds ? "狗粮团购 · " + string.Join("；", rounds.Select(r =>
-                $"主号 {r.MainUid}（占位：{string.Join("、", r.HolderUids)}）"))
-            : !string.IsNullOrEmpty(view.CurrentHostUid) ? "狗粮团购 · 当前主号 " + view.CurrentHostUid
-            : "狗粮团购 · 等待轮次";
-        return heading + (string.IsNullOrEmpty(view.WaitReason) ? "" : " · " + view.WaitReason)
-            + (view.WaitUntilUtc is { } until ? $"（剩余 {Math.Max(0, (int)Math.Ceiling((until.ToUniversalTime() - DateTime.UtcNow).TotalSeconds))} 秒）" : "")
-            + (view.Members.Count == 0 ? "" : "\n" + string.Join("；", view.Members.Select(m =>
-                $"{m.Uid} {RoleText(m.Role)}：{StateText(m.State)}" + (ReasonText(m.State, m.Reason) is { Length: > 0 } reason ? "（" + reason + "）" : ""))));
+        if (view is null) return "待同步";
+        if (view.Ended) return "本批已结清";
+        if (view.ActiveRounds is { Count: > 1 } rounds) return $"并行 {rounds.Count} 轮";
+        var uid = view.ActiveRounds?.FirstOrDefault()?.MainUid ?? view.CurrentHostUid;
+        if (string.IsNullOrEmpty(uid)) return "等待轮次";
+
+        var name = memberName(uid);
+        if (string.IsNullOrWhiteSpace(name)) name = "主号";
+        var host = view.Members.FirstOrDefault(member => member.Uid == uid);
+        return host is null ? name : $"{name} · {StateText(host.State)}";
+    }
+
+    internal static string DescribeCounts(PurchaseRoomView? view)
+    {
+        if (view is null) return "";
+        int collecting = 0, waiting = 0, positioned = 0, exceptions = 0;
+        foreach (var member in view.Members)
+        {
+            switch (member.State.ToLowerInvariant())
+            {
+                case "collecting": collecting++; break;
+                case "waiting" or "deferred" when member.Role.Equals("main", StringComparison.OrdinalIgnoreCase): waiting++; break;
+                case "positioned": positioned++; break;
+                case "partial" or "failed": exceptions++; break;
+            }
+        }
+
+        List<string> counts = [];
+        if (collecting > 0 && !view.Ended) counts.Add($"采集 {collecting}");
+        if (waiting > 0 && !view.Ended) counts.Add($"等待 {waiting}");
+        if (positioned > 0 && !view.Ended) counts.Add($"已占位 {positioned}");
+        if (exceptions > 0) counts.Add($"异常 {exceptions}");
+        return string.Join(" · ", counts);
     }
 
     internal static string[] MainUids(IReadOnlyList<string>? roomUids, PurchaseRoomSettings? settings)
