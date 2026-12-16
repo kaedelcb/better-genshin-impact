@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text.RegularExpressions;
@@ -7,9 +8,9 @@ namespace MultiplayerHoeingAssistant.Services;
 
 /// <summary>
 /// 远程成员完整日志下载·被下载端（与 MemberLogRelayService 的"实时流"互补：本服务是按需文件传输）。
-/// 1) 收到 MemberLogFilesRequested：ShareLogFiles 关闭 → 回空列表；否则枚举本机
-///    BGI 日志（复用 <see cref="LogFileBrowser.BgiLogFileNameRegex"/>）+ 助手日志
-///    assistant_runtime.*.log，回文件名/大小/修改时间，并刷新"允许下载"白名单映射。
+/// 1) 收到 MemberLogFilesRequested：ShareLogFiles 关闭 → 回空列表；普通请求只枚举本房间分段；
+///    带完整日期范围的请求按所选日期枚举本机 BGI 日志（复用 <see cref="LogFileBrowser.BgiLogFileNameRegex"/>）
+///    和助手日志原文件，附带范围能力标记，并刷新对应范围的"允许下载"白名单映射（两套范围不串用）。
 /// 2) 收到 MemberLogDownloadRequested：文件名白名单 + 必须在刚枚举的集合内（防伪造路径）；
 ///    共享读打开 → 后台读入内存 → gzip（日志文本压缩比高）→ base64 按 192KB 原始字节分块，
 ///    每 ~160ms 发一块（远低于服务端 30 块/秒限流）。
@@ -21,6 +22,44 @@ public sealed class MemberLogShareService : IDisposable
     /// <summary>日志文件名白名单（含中文）：与服务端 CoordinatorHub.LogFileNameRegex 同款，防目录穿越。</summary>
     public static readonly Regex FileNameRegex = new(
         @"^[\w\-.一-鿿]{1,120}\.log$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>完整日志响应标记；仅用于确认对端助手支持按日期跨房间范围，不会作为文件下载。</summary>
+    internal const string FullDayMarkerName = "assistant_runtime.0000-00-00.full-day-scope.log";
+    private const string FullDayPrefix = "full.";
+    /// <summary>与 RoomLogDownloadService 的助手日志日期命名一致。</summary>
+    private static readonly Regex AssistantLogFileNameRegex = new(
+        @"^assistant_runtime\.(\d{4}-\d{2}-\d{2})(?:\.(?:s\d+|\d+))*\.log$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    internal static string FullDayRequestId(DateTime date, string suffix) =>
+        $"{FullDayPrefix}{date:yyyyMMdd}.{suffix}";
+
+    /// <summary>解析完整日志请求编号（沿用现有服务端转发，不改协议字段）。</summary>
+    internal static bool TryParseFullDayRequestId(string? requestId, out DateTime date)
+    {
+        date = default;
+        if (string.IsNullOrEmpty(requestId) || requestId.Length != 46
+            || !requestId.StartsWith(FullDayPrefix, StringComparison.Ordinal) || requestId[13] != '.')
+            return false;
+        if (!Guid.TryParseExact(requestId.AsSpan(14), "N", out _)) return false;
+        return DateTime.TryParseExact(requestId.AsSpan(5, 8), "yyyyMMdd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out date);
+    }
+
+    private static DateTime FileNameDate(string name, DateTime lastWrite)
+    {
+        if (LogFileBrowser.BgiLogFileNameRegex.Match(name) is { Success: true } bgi)
+        {
+            var day = bgi.Groups[1].Value;
+            if (day.Length == 8 && DateTime.TryParseExact(day, "yyyyMMdd", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var parsed)) return parsed.Date;
+            return lastWrite.Date;
+        }
+        var assistant = AssistantLogFileNameRegex.Match(name);
+        if (assistant.Success && DateTime.TryParseExact(assistant.Groups[1].Value, "yyyy-MM-dd",
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var assistantDay)) return assistantDay.Date;
+        return lastWrite.Date;
+    }
 
     /// <summary>单文件原始大小上限（超出回忙标记）。</summary>
     private const long MaxRawBytes = 200L * 1024 * 1024;
@@ -37,8 +76,10 @@ public sealed class MemberLogShareService : IDisposable
     private readonly bool _requireRoomScope;
     private Action<string>? _backupHandler;
     internal event Action<string>? BackupStatus;
-    /// <summary>允许下载的文件全集（文件名 → 完整路径），每次应答文件列表时刷新。仅在有锁保护下读写。</summary>
+    /// <summary>仅本房间分段允许下载的文件（每次本房间列表应答刷新）。</summary>
     private readonly Dictionary<string, string> _allowedFiles = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>明确完整日志请求允许下载的文件；与本房间分段白名单严格分开。</summary>
+    private readonly Dictionary<string, string> _allowedFullDayFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _allowedLock = new();
     /// <summary>下载任务并发守卫（0=空闲 1=传输中）。</summary>
     private int _downloadRunning;
@@ -66,7 +107,11 @@ public sealed class MemberLogShareService : IDisposable
             _hooked.OnMemberLogFilesRequested -= HandleFilesRequested;
             _hooked.OnMemberLogDownloadRequested -= HandleDownloadRequested;
         }
-        lock (_allowedLock) _allowedFiles.Clear();
+        lock (_allowedLock)
+        {
+            _allowedFiles.Clear();
+            _allowedFullDayFiles.Clear();
+        }
         _hooked = client;
         if (_hooked != null)
         {
@@ -93,12 +138,19 @@ public sealed class MemberLogShareService : IDisposable
         }
     }
 
-    /// <summary>枚举本机可分享的日志文件（BGI 日志 + 助手日志），同时刷新允许下载映射（先清后填，删掉消失的文件）。</summary>
-    private List<MemberLogFileDescriptor> EnumerateShareableFiles(SignalRClient client)
+    /// <summary>枚举本机可分享的日志文件：普通请求仅本房间分段；明确完整请求按所选日期取磁盘原文件。</summary>
+    private List<MemberLogFileDescriptor> EnumerateShareableFiles(SignalRClient client, DateTime? fullDay = null)
     {
         var result = new List<MemberLogFileDescriptor>();
         var allowed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+        void AddFile(string name, FileInfo info, bool checkDay)
+        {
+            if (!FileNameRegex.IsMatch(name)) return;
+            if (checkDay && FileNameDate(name, info.LastWriteTime) != fullDay!.Value.Date) return;
+            result.Add(new MemberLogFileDescriptor { Name = name, Size = info.Length, LastWrite = info.LastWriteTime });
+            allowed[name] = info.FullName; // 同名（理论上 BGI/助手两套命名不重叠）后者覆盖前者
+        }
         void Collect(string dir, string pattern, bool filterByBgiRegex)
         {
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
@@ -106,22 +158,20 @@ public sealed class MemberLogShareService : IDisposable
             {
                 var name = Path.GetFileName(f);
                 if (filterByBgiRegex && !LogFileBrowser.BgiLogFileNameRegex.IsMatch(name)) continue;
+                if (fullDay.HasValue && !filterByBgiRegex && !AssistantLogFileNameRegex.IsMatch(name)) continue;
                 // 双保险：传输协议白名单（含中文/长度/后缀约束）不通过的也不分享
                 if (!FileNameRegex.IsMatch(name)) continue;
-                try
-                {
-                    var fi = new FileInfo(f);
-                    result.Add(new MemberLogFileDescriptor
-                    {
-                        Name = name, Size = fi.Length, LastWrite = fi.LastWriteTime
-                    });
-                    allowed[name] = fi.FullName; // 同名（理论上 BGI/助手两套命名不重叠）后者覆盖前者
-                }
+                try { AddFile(name, new FileInfo(f), fullDay.HasValue); }
                 catch { /* 单文件读取元数据失败不影响其它 */ }
             }
         }
 
-        if (_requireRoomScope || client.LogSegments != null)
+        if (fullDay.HasValue)
+        {
+            Collect(_bgiLogDirProvider() ?? "", "better-genshin-impact*.log", filterByBgiRegex: true);
+            Collect(LogFileBrowser.AssistantLogDir, "assistant_runtime.*.log", filterByBgiRegex: false);
+        }
+        else if (_requireRoomScope || client.LogSegments != null)
         {
             foreach (var source in client.LogSegments?.Capture() ?? [])
             {
@@ -139,10 +189,15 @@ public sealed class MemberLogShareService : IDisposable
         lock (_allowedLock)
         {
             if (_hooked != client) return [];
-            _allowedFiles.Clear();
-            foreach (var kv in allowed) _allowedFiles[kv.Key] = kv.Value;
+            var target = fullDay.HasValue ? _allowedFullDayFiles : _allowedFiles;
+            target.Clear();
+            foreach (var kv in allowed) target[kv.Key] = kv.Value;
         }
-        return result.OrderByDescending(f => f.LastWrite).ToList();
+        var ordered = result.OrderByDescending(f => f.LastWrite).ToList();
+        if (fullDay.HasValue)
+            ordered.Insert(0, new MemberLogFileDescriptor
+            { Name = FullDayMarkerName, Size = 0, LastWrite = fullDay.Value.Date });
+        return ordered;
     }
 
     /// <summary>文件列表请求（SignalR 回调线程）：ShareLogFiles 关闭回空列表；枚举放后台线程避免阻塞回调。</summary>
@@ -154,9 +209,10 @@ public sealed class MemberLogShareService : IDisposable
             try
             {
                 if (client?.IsConnected != true || client != _clientProvider()) return;
+                var fullDay = TryParseFullDayRequestId(requestId, out var day);
                 // 共享关闭 → 回空列表（观众端显示"对方未共享日志文件"语义由空列表+超时区分）
                 List<MemberLogFileDescriptor> files = _settingsService.Current.ShareLogFiles
-                    ? EnumerateShareableFiles(client)
+                    ? EnumerateShareableFiles(client, fullDay ? day : null)
                     : new List<MemberLogFileDescriptor>();
                 _ = client.ReportMemberLogFilesAsync(requestId, files);
             }
@@ -173,12 +229,13 @@ public sealed class MemberLogShareService : IDisposable
         var client = _clientProvider();
         if (client?.IsConnected != true) return;
 
-        // 校验：ShareLogFiles 开关 + 文件名白名单 + 必须在最近枚举的集合内（防伪造）
+        // 校验：ShareLogFiles 开关 + 文件名白名单 + 必须在对应范围的最近枚举集合内（防伪造/跨范围串用）
+        var fullDay = TryParseFullDayRequestId(requestId, out _);
         string? path = null;
         if (_settingsService.Current.ShareLogFiles && FileNameRegex.IsMatch(fileName))
         {
             lock (_allowedLock)
-                _allowedFiles.TryGetValue(fileName, out path);
+                (fullDay ? _allowedFullDayFiles : _allowedFiles).TryGetValue(fileName, out path);
         }
 
         // 正忙（同时间只允许一个下载任务）或校验失败 → 回忙标记块（协议：done=true, totalChunks=0）
@@ -192,7 +249,7 @@ public sealed class MemberLogShareService : IDisposable
         {
             try
             {
-                await SendFileAsync(client, requestId, fileName, path, _cts.Token);
+                await SendFileAsync(client, requestId, fileName, path, fullDay, _cts.Token);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
@@ -214,7 +271,7 @@ public sealed class MemberLogShareService : IDisposable
     /// 峰值内存 ≈ 压缩后体积（日志文本压缩比高，通常远小于 200MB 原始），不再整读+整压双缓冲。
     /// 注：协议要求首块带 totalChunks，因此必须压缩完再发；边压边发需要对端先收未知总数，不改协议的前提下这是最优形态。</summary>
     private async Task SendFileAsync(SignalRClient client, string requestId, string fileName,
-        string path, CancellationToken ct)
+        string path, bool fullDay, CancellationToken ct)
     {
         var chunks = new List<byte[]>();
         using (var src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -228,7 +285,7 @@ public sealed class MemberLogShareService : IDisposable
             using var collector = new ChunkCollector(chunks, ChunkRawBytes);
             using (var gz = new GZipStream(collector, CompressionLevel.Fastest, leaveOpen: true))
             {
-                if (_requireRoomScope || client.LogSegments != null)
+                if (!fullDay && (_requireRoomScope || client.LogSegments != null))
                 {
                     var source = client.LogSegments?.Capture().SingleOrDefault(s => s.Path == path)
                         ?? throw new IOException("本房间没有可分享的日志片段");
@@ -321,6 +378,11 @@ public sealed class MemberLogShareService : IDisposable
         var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(500);
         while (Volatile.Read(ref _downloadRunning) != 0 && DateTime.UtcNow < deadline)
             Thread.Sleep(20);
+        lock (_allowedLock)
+        {
+            _allowedFiles.Clear();
+            _allowedFullDayFiles.Clear();
+        }
         _cts.Dispose();
         if (_hooked != null)
         {

@@ -16,7 +16,9 @@ public sealed record RoomLogMember(string Uid, string Name, bool Online)
 public sealed record RoomLogMemberResult(string Uid, string Name, int BgiFiles, int AssistantFiles,
     int FailedFiles, string Message)
 {
-    public bool Complete => FailedFiles == 0 && BgiFiles > 0 && AssistantFiles > 0;
+    /// <summary>仅取得分房备份等不完整来源，不能算作全天完整日志。</summary>
+    public bool Partial { get; init; }
+    public bool Complete => !Partial && FailedFiles == 0 && BgiFiles > 0 && AssistantFiles > 0;
 }
 
 public sealed record RoomLogDownloadProgress(double Fraction, string Message);
@@ -60,17 +62,19 @@ public sealed class RoomLogDownloadService
     public async Task<RoomLogDownloadResult> DownloadAsync(string roomName,
         IReadOnlyList<RoomLogMember> members, DateTime date, string outputParent,
         IProgress<RoomLogDownloadProgress>? progress, CancellationToken cancellationToken,
-        Mistletoe.Shared.HostLogList? hosts = null, string? launcherListError = null)
+        Mistletoe.Shared.HostLogList? hosts = null, string? launcherListError = null, bool fullDay = false)
     {
         ArgumentNullException.ThrowIfNull(members);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputParent);
+        if (fullDay && (hosts != null || launcherListError != null))
+            throw new ArgumentException("完整日志下载不包含启动器范围", nameof(hosts));
         if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
             throw new InvalidOperationException("该房间日志下载仍在进行中");
         try
         {
             var snapshot = members.ToArray();
             return await Task.Run(() => DownloadCoreAsync(roomName, snapshot, date.Date,
-                outputParent, progress, cancellationToken, hosts, launcherListError)).ConfigureAwait(false);
+                outputParent, progress, cancellationToken, hosts, launcherListError, fullDay)).ConfigureAwait(false);
         }
         finally
         {
@@ -78,12 +82,19 @@ public sealed class RoomLogDownloadService
         }
     }
 
+    /// <summary>下载所选日期成员执行端原文件，覆盖跨房间和未连接期间；离线只回退当天分房备份并标记不完整。</summary>
+    public Task<RoomLogDownloadResult> DownloadFullDayAsync(string roomName, IReadOnlyList<RoomLogMember> members,
+        DateTime date, string outputParent, IProgress<RoomLogDownloadProgress>? progress,
+        CancellationToken cancellationToken)
+        => DownloadAsync(roomName, members, date, outputParent, progress, cancellationToken, fullDay: true);
+
     private async Task<RoomLogDownloadResult> DownloadCoreAsync(string roomName, RoomLogMember[] members,
         DateTime date, string outputParent, IProgress<RoomLogDownloadProgress>? progress,
-        CancellationToken cancellationToken, Mistletoe.Shared.HostLogList? hosts, string? launcherListError)
+        CancellationToken cancellationToken, Mistletoe.Shared.HostLogList? hosts, string? launcherListError,
+        bool fullDay)
     {
         var outputDirectory = Path.Combine(Path.GetFullPath(outputParent),
-            $"房间-{SafeName(roomName, 40)}-{date:yyyy-MM-dd}-{DateTime.Now:HHmmss}-{Guid.NewGuid():N}");
+            $"{(fullDay ? "完整日志" : "房间")}-{SafeName(roomName, 40)}-{date:yyyy-MM-dd}-{DateTime.Now:HHmmss}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(outputDirectory);
         var launcherMessages = new List<string>();
         if (launcherListError != null) launcherMessages.Add(launcherListError);
@@ -120,13 +131,16 @@ public sealed class RoomLogDownloadService
                 {
                     if (!state.Member.Online)
                     {
+                        if (fullDay) state.Partial = true;
                         if (state.Member.Backup is { Version.Length: > 0 } backup)
-                            await DownloadBackupAsync(state, backup, directory, date, linked.Token).ConfigureAwait(false);
-                        else state.Messages.Add("成员离线，已跳过，未备份或备份不可用");
+                            await DownloadBackupAsync(state, backup, directory, date, linked.Token, fullDay).ConfigureAwait(false);
+                        else state.Messages.Add(fullDay
+                            ? $"成员离线，未取得所选日期完整日志；无 {date:yyyy-MM-dd} 可用的当天分房备份（不完整）"
+                            : "成员离线，已跳过，未备份或备份不可用");
                     }
                     else await DownloadMemberAsync(state, directory, date, (fraction, message) =>
                         Report(progress, (i + fraction) / Math.Max(1, states.Length + (hosts?.Devices.Length ?? 0)), message),
-                        StopReason, linked.Token).ConfigureAwait(false);
+                        StopReason, linked.Token, fullDay).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (linked.IsCancellationRequested)
                 {
@@ -139,10 +153,10 @@ public sealed class RoomLogDownloadService
                     AppendUnfinishedTargets(state);
                     state.Messages.Add("成员日志收集失败：" + ex.Message);
                 }
-                AppendMissingKinds(state);
+                AppendMissingKinds(state, fullDay);
                 Report(progress, (i + 1d) / Math.Max(1, states.Length + (hosts?.Devices.Length ?? 0)), $"{state.Member.Name}：{state.Describe()}");
             }
-            if (hosts != null)
+            if (hosts != null && !fullDay)
             {
                 foreach (var device in hosts.Devices)
                 {
@@ -175,12 +189,12 @@ public sealed class RoomLogDownloadService
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
-            if (hosts != null) launcherMessages.Add("启动器日志收集未完成，" + StopReason());
+            if (hosts != null && !fullDay) launcherMessages.Add("启动器日志收集未完成，" + StopReason());
             foreach (var state in states)
             {
                 if (!state.Started) state.Messages.Add(StopReason() + "，尚未开始该成员");
-                if (state.Started && !state.Messages.Any(m => m.StartsWith("未取得当天", StringComparison.Ordinal)))
-                    AppendMissingKinds(state);
+                if (state.Started && !state.Messages.Any(m => m.StartsWith(fullDay ? "未取得所选日期" : "未取得当天", StringComparison.Ordinal)))
+                    AppendMissingKinds(state, fullDay);
             }
         }
         finally
@@ -193,7 +207,10 @@ public sealed class RoomLogDownloadService
         var cancelled = linked.IsCancellationRequested;
         var manifest = new StringBuilder()
             .AppendLine($"房间：{roomName}")
-            .AppendLine($"日志日期：{date:yyyy-MM-dd}（按成员上报的文件修改日期筛选）")
+            .AppendLine(fullDay
+                ? "范围：所选日期的成员完整日志（在线成员执行端磁盘原文件，包含入房前、离房后、其他房间和未连接期间；离线成员仅有当天分房备份时明确标为不完整）"
+                : "范围：本房间日志")
+            .AppendLine($"日志日期：{date:yyyy-MM-dd}（{(fullDay ? "按文件日期筛选" : "按成员上报的文件修改日期筛选")}）")
             .AppendLine($"结束时间：{DateTime.Now:yyyy-MM-dd HH:mm:ss}")
             .AppendLine($"状态：{(cancelled ? StopReason() : "收集结束，请核对各成员结果")}")
             .AppendLine($"成员快照：{members.Length} 人；BGI {results.Sum(r => r.BgiFiles)} 个，助手 {results.Sum(r => r.AssistantFiles)} 个，文件失败 {results.Sum(r => r.FailedFiles)} 个")
@@ -201,8 +218,13 @@ public sealed class RoomLogDownloadService
             .AppendLine();
         foreach (var result in results)
         {
+            var stateText = result.Partial
+                ? "不完整（仅有本房间分房备份，不能视为全天完整日志）"
+                : result.Complete
+                    ? (fullDay ? "所选日期完整 BGI 和助手日志均已下载" : "两类当天日志均已下载")
+                    : (fullDay ? "未完整取得所选日期 BGI 或助手日志" : "未完整取得两类当天日志");
             manifest.AppendLine($"{result.Name}（UID：{result.Uid}）")
-                .AppendLine($"  BGI：{result.BgiFiles} 个；助手：{result.AssistantFiles} 个；文件失败：{result.FailedFiles} 个；{(result.Complete ? "两类当天日志均已下载" : "未完整取得两类当天日志")}")
+                .AppendLine($"  BGI：{result.BgiFiles} 个；助手：{result.AssistantFiles} 个；文件失败：{result.FailedFiles} 个；{stateText}")
                 .AppendLine("  " + result.Message)
                 .AppendLine();
         }
@@ -219,7 +241,7 @@ public sealed class RoomLogDownloadService
     }
 
     private async Task DownloadBackupAsync(MemberState state, BackupMember backup, string directory,
-        DateTime date, CancellationToken token)
+        DateTime date, CancellationToken token, bool fullDay)
     {
         using var content = await _client.GetBackupAsync(date.ToString("yyyy-MM-dd"), backup, token).ConfigureAwait(false);
         using var archive = new ZipArchive(content, ZipArchiveMode.Read);
@@ -258,17 +280,25 @@ public sealed class RoomLogDownloadService
                 throw;
             }
         }
-        state.Messages.Add("成员离线，已下载当天手动备份，仅含备份时已有的本房间日志");
+        if (fullDay)
+        {
+            state.Partial = true;
+            state.Messages.Add("成员离线，仅下载当天本房间手动备份（备份时已有内容）；不含入房前、离房后、其他房间和未连接期间，不完整，不能视为全天完整日志");
+        }
+        else state.Messages.Add("成员离线，已下载当天手动备份，仅含备份时已有的本房间日志");
     }
 
     private async Task DownloadMemberAsync(MemberState state, string directory, DateTime date,
-        Action<double, string> report, Func<string> stopReason, CancellationToken cancellationToken)
+        Action<double, string> report, Func<string> stopReason, CancellationToken cancellationToken, bool fullDay)
     {
-        report(0, $"正在获取 {state.Member.Name} 的日志列表…");
+        report(0, fullDay ? $"正在获取 {state.Member.Name} 的 {date:yyyy-MM-dd} 完整日志列表…" : $"正在获取 {state.Member.Name} 的日志列表…");
         MemberLogFileDescriptor[] files;
         try
         {
-            files = await RequestFilesAsync(state.Member.Uid, cancellationToken).ConfigureAwait(false);
+            var requestId = fullDay
+                ? MemberLogShareService.FullDayRequestId(date, Guid.NewGuid().ToString("N"))
+                : Guid.NewGuid().ToString("N");
+            files = await RequestFilesAsync(state.Member.Uid, requestId, cancellationToken, fullDay, date).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
@@ -279,16 +309,20 @@ public sealed class RoomLogDownloadService
 
         if (files.Length == 0)
         {
-            state.Messages.Add("收到空列表：对方可能未开启共享或没有可分享日志，无法区分");
+            state.Messages.Add(fullDay
+                ? $"所选日期 {date:yyyy-MM-dd} 没有可分享的 BGI 或助手日志（不完整；空列表也可能代表未开启共享）"
+                : "收到空列表：对方可能未开启共享或没有可分享日志，无法区分");
             return;
         }
 
-        var selected = files.Where(f => f.LastWrite.Date == date && IsAllowedLog(f.Name))
+        var selected = files.Where(f => (fullDay || f.LastWrite.Date == date) && IsAllowedLog(f.Name))
             .GroupBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.First())
             .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToArray();
         if (selected.Length == 0)
         {
-            state.Messages.Add($"列表中没有修改日期为 {date:yyyy-MM-dd} 的 BGI 或助手日志");
+            state.Messages.Add(fullDay
+                ? $"所选日期 {date:yyyy-MM-dd} 没有可分享的 BGI 或助手日志（不完整）"
+                : $"列表中没有修改日期为 {date:yyyy-MM-dd} 的 BGI 或助手日志");
             return;
         }
         state.PendingFiles = selected.Length;
@@ -302,7 +336,10 @@ public sealed class RoomLogDownloadService
             {
                 if (file.Size < 0 || file.Size > MaxRawBytes)
                     throw new InvalidDataException("文件大小无效或超过 200MiB 上限");
-                await DownloadFileAsync(state.Member.Uid, file.Name, directory,
+                var fileRequestId = fullDay
+                    ? MemberLogShareService.FullDayRequestId(date, Guid.NewGuid().ToString("N"))
+                    : Guid.NewGuid().ToString("N");
+                await DownloadFileAsync(state.Member.Uid, file.Name, directory, fileRequestId,
                     warning => state.Messages.Add(file.Name + "：" + warning), cancellationToken).ConfigureAwait(false);
                 if (LogFileBrowser.BgiLogFileNameRegex.IsMatch(file.Name)) state.BgiFiles++;
                 else state.AssistantFiles++;
@@ -324,13 +361,15 @@ public sealed class RoomLogDownloadService
                 await Task.Delay(BetweenFiles, cancellationToken).ConfigureAwait(false);
         }
         if (state.BgiFiles > 0 && state.AssistantFiles > 0 && state.FailedFiles == 0)
-            state.Messages.Add("当天 BGI 和助手日志均已下载");
+            state.Messages.Add(fullDay
+                ? $"{date:yyyy-MM-dd} 完整 BGI 和助手日志均已下载"
+                : "当天 BGI 和助手日志均已下载");
     }
 
-    private async Task<MemberLogFileDescriptor[]> RequestFilesAsync(string uid, CancellationToken cancellationToken)
+    private async Task<MemberLogFileDescriptor[]> RequestFilesAsync(string uid, string requestId,
+        CancellationToken cancellationToken, bool fullDay, DateTime date)
     {
         CheckConnection();
-        var requestId = Guid.NewGuid().ToString("N");
         var completion = new TaskCompletionSource<FileListReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         void FileList(MemberLogFileList list)
         {
@@ -345,7 +384,18 @@ public sealed class RoomLogDownloadService
                 completion.TrySetResult(new FileListReply([], "文件列表超过协议 200 项上限"));
                 return;
             }
-            completion.TrySetResult(new FileListReply(list.Files.Where(f => f != null).Select(f => new MemberLogFileDescriptor
+            var raw = list.Files.Where(f => f != null).ToArray();
+            if (fullDay)
+            {
+                if (!raw.Any(f => f.Name == MemberLogShareService.FullDayMarkerName))
+                {
+                    completion.TrySetResult(new FileListReply([],
+                        "未取得所选日期完整日志：对方未开启共享日志文件，或助手版本不支持（需双方新版助手）；未将本房间分段结果当作全天日志"));
+                    return;
+                }
+                raw = raw.Where(f => f.Name != MemberLogShareService.FullDayMarkerName).ToArray();
+            }
+            completion.TrySetResult(new FileListReply(raw.Select(f => new MemberLogFileDescriptor
             {
                 Name = f.Name ?? "", Size = f.Size, LastWrite = f.LastWrite
             }).ToArray(), null));
@@ -371,11 +421,10 @@ public sealed class RoomLogDownloadService
         }
     }
 
-    private async Task DownloadFileAsync(string uid, string fileName, string directory,
+    private async Task DownloadFileAsync(string uid, string fileName, string directory, string requestId,
         Action<string> warning, CancellationToken cancellationToken)
     {
         CheckConnection();
-        var requestId = Guid.NewGuid().ToString("N");
         var compressedPath = Path.Combine(directory, fileName + "." + requestId + ".gzip.part");
         var temporaryPath = Path.Combine(directory, fileName + "." + requestId + ".part");
         var targetPath = Path.Combine(directory, fileName);
@@ -543,12 +592,13 @@ public sealed class RoomLogDownloadService
         && MemberLogShareService.FileNameRegex.IsMatch(name)
         && (LogFileBrowser.BgiLogFileNameRegex.IsMatch(name) || AssistantLogFileNameRegex.IsMatch(name));
 
-    private static void AppendMissingKinds(MemberState state)
+    private static void AppendMissingKinds(MemberState state, bool fullDay = false)
     {
+        var prefix = fullDay ? "未取得所选日期完整 " : "未取得当天 ";
         if (state.BgiFiles == 0 && state.AssistantFiles == 0)
-            state.Messages.Add("未取得当天 BGI 和助手日志");
-        else if (state.BgiFiles == 0) state.Messages.Add("未取得当天 BGI 日志");
-        else if (state.AssistantFiles == 0) state.Messages.Add("未取得当天助手日志");
+            state.Messages.Add(prefix + "BGI 和助手日志");
+        else if (state.BgiFiles == 0) state.Messages.Add(prefix + "BGI 日志");
+        else if (state.AssistantFiles == 0) state.Messages.Add(prefix + "助手日志");
     }
 
     private static void AppendUnfinishedTargets(MemberState state)
@@ -600,9 +650,10 @@ public sealed class RoomLogDownloadService
         public int AssistantFiles;
         public int FailedFiles;
         public int PendingFiles;
+        public bool Partial;
         public List<string> Messages { get; } = [];
-        public string Describe() => $"BGI {BgiFiles} 个，助手 {AssistantFiles} 个，文件失败 {FailedFiles} 个";
+        public string Describe() => $"BGI {BgiFiles} 个，助手 {AssistantFiles} 个，文件失败 {FailedFiles} 个{(Partial ? "，不完整" : "")}";
         public RoomLogMemberResult ToResult() => new(Member.Uid, Member.Name, BgiFiles, AssistantFiles,
-            FailedFiles, string.Join("；", Messages));
+            FailedFiles, string.Join("；", Messages)) { Partial = Partial };
     }
 }

@@ -434,7 +434,7 @@
                         <CheckBox Content="共享日志文件" IsChecked="{Binding ShareLogFiles, Mode=TwoWay}"
                                   Visibility="{Binding IsExecutorMode, Converter={StaticResource BoolToVis}}"
                                   Style="{DynamicResource GuildCheckBox}" VerticalAlignment="Center" Margin="6,0,0,0"
-                                  ToolTip="允许房间成员请求你的日志文件列表并下载完整日志（gzip 分块传输）。注意：完整日志可能包含本机路径等环境信息"/>
+                                  ToolTip="允许房间成员请求你的日志文件列表并下载完整日志（gzip 分块传输）。开启后包括入房前、离房后、其他房间和未连接期间的本机日志，可能包含本机路径等环境信息，可按需关闭"/>
                         <TextBlock Text="监控模式：本机无日志/截图可共享，共享设置已隐藏" FontSize="10" Foreground="{DynamicResource Dim}"
                                    VerticalAlignment="Center" Margin="12,0,0,0"
                                    Visibility="{Binding IsObserverMode, Converter={StaticResource BoolToVis}}"/>

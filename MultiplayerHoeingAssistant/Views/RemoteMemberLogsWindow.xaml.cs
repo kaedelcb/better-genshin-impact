@@ -34,6 +34,22 @@ public partial class RemoteMemberLogsWindow : Window
         catch (Exception ex) { _browser.RemoteStatus = "无法选择房间：" + ex.Message; }
     }
 
+    private async void PackMembers_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await _browser.RefreshBackupsAsync();
+            var snapshot = _browser.BuildFullLogSnapshot();
+            if (snapshot == null) return;
+            var dialog = new MemberLogPackPickerWindow(snapshot.Members) { Owner = this };
+            dialog.Resources.MergedDictionaries.Add(Resources);
+            if (dialog.ShowDialog() == true)
+                await _browser.DownloadFullMemberLogsAsync(snapshot,
+                    snapshot.Members.Where(member => member.Selected).ToArray(), dialog.SelectedDate);
+        }
+        catch (Exception ex) { _browser.RemoteStatus = "无法选择成员：" + ex.Message; }
+    }
+
     private void AssistLogRoom_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new RemoteLogRoomWindow(_browser) { Owner = this };
