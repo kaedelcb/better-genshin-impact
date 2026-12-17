@@ -46,7 +46,7 @@ public sealed partial class BgiExternalClient
 
     private async Task<Dictionary<string, object?>> FreezeRetainedStartPayloadAsync(
         Dictionary<string, object?> payload, string? key, CancellationToken cancellationToken,
-        bool useSharedTakeoverTicket = true, string? cacheEpoch = null)
+        bool useSharedTakeoverTicket = true, string? cacheEpoch = null, Func<bool>? isUnwritten = null)
     {
         if (string.IsNullOrWhiteSpace(key) || !HasCapability(StateContinuationCapability))
             throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "原请求编号或状态续办能力缺失，未发送");
@@ -57,10 +57,20 @@ public sealed partial class BgiExternalClient
         {
             if (_retainedStartPayloads.TryGetValue(cacheKey, out var frozen))
             {
-                if (frozen.Input != input)
-                    throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "同一请求编号的任务内容已经冻结，未发送变更内容");
                 RequireRetainedStartEpoch(frozen.Payload);
-                return new Dictionary<string, object?>(frozen.Payload);
+                if (frozen.Input == input) return new Dictionary<string, object?>(frozen.Payload);
+                // 仅团购切房在确认未发送或原入队前拒绝已结清后，允许重新定位同一目标的起点。
+                // 房间、配置名称、进程、停止版本等其他原始字段仍须完全一致。
+                bool SameUnwrittenTarget()
+                {
+                    if (cacheEpoch == null || isUnwritten?.Invoke() != true) return false;
+                    var previousStart = new Dictionary<string, object?>(payload);
+                    foreach (var field in new[] { "expectedConfigRevision", "startFromIndex", "startFromTaskId" })
+                        previousStart[field] = frozen.Payload[field];
+                    return JsonSerializer.Serialize(previousStart) == frozen.Input;
+                }
+                if (!SameUnwrittenTarget())
+                    throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "同一请求编号的任务内容已经冻结，未发送变更内容");
             }
             var epoch = RequireRetainedStartEpoch(payload);
             var stopVersion = await ReadStateContinuationStopVersionAsync(epoch, cancellationToken).ConfigureAwait(false);
@@ -81,7 +91,7 @@ public sealed partial class BgiExternalClient
             };
             if (copy.GetValueOrDefault("bgiEpoch") is null)
                 copy["bgiEpoch"] = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc };
-            _retainedStartPayloads.Add(cacheKey, (input, copy));
+            _retainedStartPayloads[cacheKey] = (input, copy);
             return new Dictionary<string, object?>(copy);
         }
         finally { _retainedStartPayloadGate.Release(); }
@@ -135,7 +145,7 @@ public sealed partial class BgiExternalClient
             // The wire key is stable. A newly authorized, previously unwritten attempt can target a replacement epoch.
             var cacheEpoch = launch.IsPurchase && launch.BeforeWriting is not null ? WorkflowStopAuthority.Epoch(launch.Epoch) : null;
             payload = await FreezeRetainedStartPayloadAsync(payload, key, ct, useSharedTakeoverTicket: false,
-                cacheEpoch: cacheEpoch).ConfigureAwait(false);
+                cacheEpoch: cacheEpoch, isUnwritten: launch.IsUnwritten).ConfigureAwait(false);
             await verify(ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             RequireRetainedStartEpoch(payload);

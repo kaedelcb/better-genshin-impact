@@ -358,13 +358,31 @@ public sealed class CompletionStartExecutionTests
 
     [Theory]
     [InlineData("missing", "r1", "specified_task_missing")]
-    [InlineData("stable-b", "old", "configuration_revision_mismatch")]
+    [InlineData("missing", "old", "specified_task_missing")]
+    [InlineData("stable-b", "", "configuration_revision_mismatch")]
     public void WorkflowInvalidSelectionNeverFallsBackToHead(string nodeId, string revision, string error)
     {
         var policy = Policy("workflow"); policy.SpecifiedStartTaskId = nodeId; policy.SpecifiedConfigRevision = revision;
         var document = new WorkflowDocument { WorkflowId = "flow-test", Nodes = [new() { NodeId = "stable-b", Kind = "resource.oneDragonConfig" }] };
         Assert.Equal(error, Assert.Throws<CommandExecutor.CompletionStartException>(() =>
             TaskCenterHost.ResolveCompletionWorkflowCursor(policy, new(document, "r1"))).Code);
+    }
+
+    [Fact]
+    public void WorkflowChangedRevisionDoesNotPermitAReplacedOrDisabledNode()
+    {
+        var policy = Policy("workflow");
+        var document = new WorkflowDocument { WorkflowId = "flow-test", Nodes =
+        [
+            new() { NodeId = "other", Kind = "resource.oneDragonConfig" },
+            new() { NodeId = "stable-b", Kind = "resource.oneDragonConfig",
+                ExtensionData = new() { ["planDisabled"] = JsonSerializer.SerializeToElement(true) } }
+        ] };
+        Assert.Equal("specified_task_missing", Assert.Throws<CommandExecutor.CompletionStartException>(() =>
+            TaskCenterHost.ResolveCompletionWorkflowCursor(policy, new(document, "r2"))).Code);
+        document.WorkflowId = "replacement";
+        Assert.Equal("invalid_request", Assert.Throws<CommandExecutor.CompletionStartException>(() =>
+            TaskCenterHost.ResolveCompletionWorkflowCursor(policy, new(document, "r2"))).Code);
     }
 
     [Theory]

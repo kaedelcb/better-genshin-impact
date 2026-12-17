@@ -196,6 +196,8 @@ public partial class MainViewModel
         {
             RoomOrchestrationLaunch.PurchaseSuccessorQueueFull => "BGI 队列暂满，原后继未受理",
             "task_busy" => "BGI 正忙，原后继未受理",
+            "takeover_conflict" => "BGI 原接管尚未释放，后继未受理",
+            "service_unavailable" => "BGI 脚本服务暂不可用，后继未受理",
             _ => "BGI 队列暂不可用，原后继未受理"
         };
         return record with

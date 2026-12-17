@@ -1622,10 +1622,7 @@ public partial class MainViewModel
         }
         if (policy.SpecifiedTaskType == "workflow")
         {
-            var result = await host.StartWorkflowAsync(policy.SpecifiedWorkflowId,
-                policy.SpecifiedStartMode == "node" ? policy.SpecifiedStartTaskId : null,
-                string.IsNullOrWhiteSpace(policy.SpecifiedConfigRevision) ? null : policy.SpecifiedConfigRevision,
-                purchaseIntentId: authority.IntentId, purchaseCancellation: ct, purchaseAuthority: authority);
+            var result = await host.StartPurchaseWorkflowAsync(policy, authority, ct);
             if (result.Ok) AddLog($"[狗粮团购] {action} 计划表已受理，{result.Message}");
             else ObservePurchaseError($"{action} {(result.PurchaseRetry ? "保留原请求核对" : waiting ? "未受理，更新等待绑定后再核对" : "未受理")}，{result.Message}");
             return result.Ok ? PurchaseLaunchResult.Accepted

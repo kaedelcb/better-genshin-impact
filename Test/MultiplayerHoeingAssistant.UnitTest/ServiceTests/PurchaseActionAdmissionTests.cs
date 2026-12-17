@@ -164,8 +164,7 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
         });
     }
 
-    private (MainViewModel Vm, ArtifactsPurchaseLocalState State, Func<Task> Poll) PrepareWaiting(
-        TaskConflictPolicySettings policy, string job, Func<bool>? stopped = null)
+    private void PreparePurchasePipe(string job, Func<bool>? stopped = null)
     {
         Assert.True(AssistantDataDirectory.IsExplicit);
         _pipe.BodyForTest = (op, data) => op switch
@@ -188,6 +187,12 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
                 monotonicFrequency = Stopwatch.Frequency, lastManualStopTimestamp = Stopwatch.GetTimestamp() }),
             _ => null
         };
+    }
+
+    private (MainViewModel Vm, ArtifactsPurchaseLocalState State, Func<Task> Poll) PrepareWaiting(
+        TaskConflictPolicySettings policy, string job, Func<bool>? stopped = null)
+    {
+        PreparePurchasePipe(job, stopped);
         var config = new AssistConfig { BgiPath = Environment.ProcessPath!, ClientInstanceId = _id, PlayerUid = "main",
             ActiveRoomProfileId = "purchase", RoomProfiles = [new() { Id = "purchase", RoomCode = "A", ArtifactsPurchaseWaitingTask = policy }] };
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -233,14 +238,35 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
         else Assert.Equal(mode == "node" ? "second" : "first", packet.GetProperty("startFromTaskId").GetString());
     }
 
-    [Fact]
-    public async Task DirectPurchaseCompletionStillRequiresTheBoundRevision()
+    [Theory]
+    [InlineData("group", "beginning")]
+    [InlineData("group", "node")]
+    [InlineData("onedragon", "beginning")]
+    [InlineData("onedragon", "node")]
+    public async Task DirectPurchaseCompletionResolvesTheCurrentRevisionBeforeAdmission(string type, string mode)
     {
-        _pipe.BodyForTest = (op, _) => op == "ext.config.describe" ? (true, null, null, new
-            { bgiEpoch = WireEpoch, configRevision = "r2", tasks = new[] { new { taskId = "first", enabled = true } } }) : null;
-        var result = await StartAsync(describe: true).WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal("configuration_revision_mismatch", result.ErrorCode);
-        Assert.Equal(0, _pipe.CountOf("ext.task.start"));
+        var policy = new TaskConflictPolicySettings
+        {
+            Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskName = "个人收尾", SpecifiedTaskType = type,
+            SpecifiedStartMode = mode, SpecifiedConfigRevision = "r1",
+            SpecifiedStartTaskId = mode == "node" ? "second" : "", SpecifiedStartTaskName = mode == "node" ? "同名任务" : ""
+        };
+        var job = Guid.NewGuid().ToString("N");
+        PreparePurchasePipe(job);
+        var executor = new CommandExecutor(null!, "unused", () => _client);
+        var accepted = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var execution = executor.StartSpecifiedTaskViaAdmissionAsync(policy, _host.AdmitPurchaseWaitingStartAsync,
+            executionAccepted: (result, _) => { accepted.TrySetResult(result.JobId); return Task.CompletedTask; },
+            purchaseAuthority: new(WorkflowStopAuthority.Epoch(Epoch)!, 7, _id, 123, Stopwatch.Frequency));
+        Assert.Equal(job, await accepted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        await _pipe.PushEventAsync("task.completed", job);
+        Assert.Equal("success", (await execution.WaitAsync(TimeSpan.FromSeconds(5))).Status);
+        var packet = Assert.Single(_pipe.Received.Where(p => p.Operation == "ext.task.start")).Data!.Value;
+        Assert.Equal("r2", packet.GetProperty("expectedConfigRevision").GetString());
+        Assert.Equal(7, packet.GetProperty("expectedStopVersion").GetInt32());
+        Assert.Equal(Key, packet.GetProperty("idempotencyKey").GetString());
+        if (type == "group") Assert.Equal(mode == "node" ? 5 : 2, packet.GetProperty("startFromIndex").GetInt32());
+        else Assert.Equal(mode == "node" ? "second" : "first", packet.GetProperty("startFromTaskId").GetString());
     }
 
     [Theory]

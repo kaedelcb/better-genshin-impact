@@ -346,6 +346,111 @@ public sealed class CompletionWorkflowHostTests : IDisposable
         finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
     }
 
+    [Theory]
+    [InlineData("purchase", "beginning")]
+    [InlineData("purchase", "node")]
+    [InlineData("switch", "beginning")]
+    [InlineData("switch", "node")]
+    [InlineData("hoeing", "beginning")]
+    [InlineData("hoeing", "node")]
+    public async Task AutomaticWorkflowUsesCurrentRevisionAndKeepsItsRunOnReplay(string path, string mode)
+    {
+        var boundary = new Boundary();
+        var host = Host(boundary);
+        host.FlowRuntime.IsRoomIdentityCurrent = room => room == "confirmed-b";
+        try
+        {
+            var snapshot = Seed(host);
+            var batch = Batch(snapshot, mode);
+            var policy = batch.Policy!;
+            const string savedRevision = "old";
+            policy.SpecifiedConfigRevision = savedRevision;
+            Assert.Null(CompletionTargetCatalogService.ValidateShape(policy));
+            var launch = RoomLaunch(snapshot, "room-orch-purchase-updated") with { Policy = policy };
+            var authority = new WorkflowStopAuthorityRecord("41:410", 3, "direct-purchase", 1234, System.Diagnostics.Stopwatch.Frequency);
+            async Task Start()
+            {
+                if (path == "purchase")
+                {
+                    var reply = await host.StartPurchaseWorkflowAsync(policy, authority, CancellationToken.None);
+                    Assert.True(reply.Ok, reply.Message);
+                }
+                else if (path == "switch")
+                {
+                    var reply = await host.StartRoomOrchestrationWorkflowAsync(launch, _ => Task.CompletedTask, CancellationToken.None);
+                    Assert.Equal(Assert.Single(host.Runs.List()).RunId, reply.JobId);
+                }
+                else Assert.Equal("success", (await host.StartCompletionWorkflowAsync(batch, CancellationToken.None)).Status);
+            }
+            await Start().WaitAsync(TimeSpan.FromSeconds(5));
+            await (mode == "node" ? boundary.SecondStarted : boundary.FirstStarted).Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var run = Assert.Single(host.Runs.List());
+            Assert.Equal(snapshot.Revision, run.WorkflowRevision);
+            Assert.Equal(mode == "node" ? "second" : "first", Assert.Single(boundary.Nodes));
+            if (path == "hoeing") batch = OnlineHoeingBatch.Restore(batch.CaptureRecovery());
+            await Start().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(run.RunId, Assert.Single(host.Runs.List()).RunId);
+            Assert.Single(boundary.Nodes);
+            Assert.Equal(savedRevision, policy.SpecifiedConfigRevision);
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyAnUnregisteredRoomPreparationCanFollowAChangedPlan(bool changedAfterPreparation)
+    {
+        var boundary = new Boundary();
+        var host = Host(boundary);
+        host.FlowRuntime.IsRoomIdentityCurrent = room => room == "confirmed-b";
+        try
+        {
+            var snapshot = Seed(host);
+            host.EnsureRecovered();
+            var launch = RoomLaunch(snapshot, "room-orch-purchase-recovery") with { IsUnwritten = () => true };
+            launch.Policy.SpecifiedConfigRevision = "saved";
+            var original = host.Runs.CreateRun(snapshot.Document.WorkflowId!, changedAfterPreparation ? "previous" : snapshot.Revision,
+                handoff: new HandoffIdentity
+                {
+                    IntentKey = launch.IntentId, ExecutionId = launch.IntentId, StepId = "room-orchestration", Mode = StartupHandoffModes.Start,
+                    ExtensionData = new() { ["roomOrchestrationRoomIdentity"] = System.Text.Json.JsonSerializer.SerializeToElement(launch.RoomIdentity) }
+                }, stopAuthority: new("41:410", 3, launch.IntentId, launch.IntentTimestamp, System.Diagnostics.Stopwatch.Frequency),
+                initialCursor: TaskCenterHost.ResolveCompletionWorkflowCursor(launch.Policy, snapshot));
+            var reply = await host.StartRoomOrchestrationWorkflowAsync(launch, _ => Task.CompletedTask, CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(reply.Status == "success", reply.Message);
+            await boundary.SecondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(changedAfterPreparation, reply.JobId != original.RunId);
+            if (changedAfterPreparation) Assert.Equal(WorkflowRunState.Cancelled, host.Runs.Load(original.RunId)!.State);
+            Assert.Equal(snapshot.Revision, host.Runs.Load(reply.JobId!)!.WorkflowRevision);
+            Assert.Equal("second", Assert.Single(boundary.Nodes));
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
+
+    [Theory]
+    [InlineData("default", "")]
+    [InlineData("node", "deleted")]
+    public async Task PurchaseWorkflowCannotGuessAnUnconfirmedEntry(string mode, string node)
+    {
+        var boundary = new Boundary();
+        var host = Host(boundary);
+        try
+        {
+            var policy = Batch(Seed(host), mode).Policy!;
+            policy.SpecifiedStartTaskId = node;
+            policy.SpecifiedConfigRevision = mode == "default" ? "" : "old";
+            var authority = new WorkflowStopAuthorityRecord("41:410", 3, "direct-purchase", 1234, System.Diagnostics.Stopwatch.Frequency);
+            var result = await host.StartPurchaseWorkflowAsync(policy, authority, CancellationToken.None);
+            Assert.False(result.Ok);
+            Assert.False(result.PurchaseRetry);
+            Assert.Empty(host.Runs.List());
+            Assert.Empty(boundary.Nodes);
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
+
     [Fact]
     public async Task DirectPurchaseWorkflowCannotRenewItsAuthorityAfterF11()
     {

@@ -636,9 +636,13 @@ public sealed class ArtifactsPurchaseQuickTests
             {
                 var plan = new WorkflowDocument { Name = "团购收尾计划", Activation = new() { Status = "active" },
                     Nodes = [new() { NodeId = "after", Kind = "resource.oneDragonConfig", Ref = new() { Config = "收尾", Revision = "a" } }] };
-                host.SaveFlow(plan, null);
+                var revision = host.SaveFlow(plan, null);
                 state.Policy.SpecifiedTaskType = "workflow";
+                state.Policy.SpecifiedTaskName = plan.Name;
                 state.Policy.SpecifiedWorkflowId = plan.WorkflowId!;
+                state.Policy.SpecifiedStartMode = "beginning";
+                state.Policy.SpecifiedConfigRevision = revision;
+                Assert.Null(CompletionTargetCatalogService.ValidateShape(state.Policy));
                 if (scenario == "workflow_init")
                 {
                     facts.Occupied = false;

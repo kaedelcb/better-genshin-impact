@@ -185,8 +185,12 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
         finally { await host.ShutdownAsync(); }
     }
 
-    [Fact]
-    public async Task QueueFullClosesTheFirstPurchaseAdmissionAndAllowsTheSameOriginalKeyToRetry()
+    [Theory]
+    [InlineData("queue_full", false)]
+    [InlineData("queue_full", true)]
+    [InlineData("service_unavailable", true)]
+    [InlineData("takeover_conflict", true)]
+    public async Task ClosedPurchaseRefusalAllowsTheSameOriginalKeyToRetry(string refusal, bool changed)
     {
         var marked = false;
         var accepted = Guid.NewGuid().ToString("N");
@@ -197,11 +201,15 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
             BeforeWriting = () => marked = true,
             IsUnwritten = () => !marked,
         };
-        _pipe.BodyForTest = (op, _) => op switch
+        _pipe.BodyForTest = (op, data) => op switch
         {
-            "ext.config.describe" => (true, null, null, new { bgiEpoch = WireEpoch, configRevision = "r1",
-                tasks = new[] { new { taskId = "node-1", enabled = true } } }),
-            "ext.task.start" when ++starts == 1 => (false, "queue_full", "队列暂满", null),
+            "ext.config.describe" => (true, null, null, new { bgiEpoch = WireEpoch, configRevision = changed && starts > 0 ? "r2" : "r1",
+                tasks = new[] { new { taskId = changed && starts > 0 ? "node-2" : "node-1", enabled = true } } }),
+            "ext.task.start" when ++starts == 1 => (false, refusal, "暂不可用", refusal == "queue_full" ? null : new
+            {
+                executionDisposition = "server_rejected_before_acceptance", accepted = false,
+                operation = op, bgiEpoch = WireEpoch, request = data
+            }),
             "ext.task.start" => (true, null, null, new { status = "queued", taskHandle = accepted }),
             _ => null
         };
@@ -215,23 +223,43 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
             Task<CommandResult> Submit() => executor.StartRoomOrchestrationTaskAsync(launch, _ => Task.CompletedTask, CancellationToken.None);
             var first = await Submit().WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(marked);
-            Assert.True(RoomOrchestrationLaunch.CanRetryRejectedQueueFull(first));
+            Assert.Equal(refusal == "queue_full", RoomOrchestrationLaunch.CanRetryRejectedQueueFull(first));
             Assert.False(RoomOrchestrationLaunch.CanRetryRejectedQueueFull(new() { ErrorCode = first.ErrorCode,
                 ResponsibilityState = ResponsibilityState.Pending }));
-            Assert.True(host.HasBoundPurchaseSuccessorQueueFull(launch.IntentId, Epoch));
-            Assert.False(host.HasBoundPurchaseSuccessorQueueFull(launch.IntentId, new BgiEpoch
+            Assert.True(TaskCenterHost.CanRetryPurchaseQueueRefusal(first), first.Message);
+            Assert.Equal(first.ErrorCode, host.BoundPurchaseQueueRefusal(launch.IntentId, Epoch));
+            Assert.Null(host.BoundPurchaseQueueRefusal(launch.IntentId, new BgiEpoch
                 { ProcessId = Epoch.ProcessId, StartTicksUtc = Epoch.StartTicksUtc - 1 }));
-            Assert.False(host.HasBoundPurchaseSuccessorQueueFull(launch.IntentId + "-other", Epoch));
+            Assert.Null(host.BoundPurchaseQueueRefusal(launch.IntentId + "-other", Epoch));
             marked = false; // The caller can now clear the write marker only on the closed refusal receipt.
             Assert.Equal(accepted, (await Submit().WaitAsync(TimeSpan.FromSeconds(5))).JobId);
-            Assert.False(host.HasBoundPurchaseSuccessorQueueFull(launch.IntentId, Epoch));
+            Assert.Null(host.BoundPurchaseQueueRefusal(launch.IntentId, Epoch));
             var attempts = _pipe.Received.Where(x => x.Operation == "ext.task.start").ToArray();
             Assert.Equal(2, attempts.Length);
+            Assert.Equal(changed ? "r2" : "r1", attempts[1].Data!.Value.GetProperty("expectedConfigRevision").GetString());
+            Assert.Equal(changed ? "node-2" : "node-1", attempts[1].Data!.Value.GetProperty("startFromTaskId").GetString());
             Assert.All(attempts, packet => Assert.Equal(CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId),
                 packet.Data!.Value.GetProperty("idempotencyKey").GetString()));
             Assert.True(marked);
         }
         finally { await host.ShutdownAsync(); }
+    }
+
+    [Theory]
+    [InlineData("takeover_conflict", false)]
+    [InlineData("service_unavailable", false)]
+    [InlineData("manual_stop_fence", true)]
+    public void UnconfirmedRefusalOrManualStopCannotReopenTheSwitch(string code, bool verified)
+    {
+        var result = new CommandResult
+        {
+            Status = "failed", ErrorCode = code, ResponsibilityState = ResponsibilityState.Settled,
+            EvidenceSource = verified ? "ext:room-orchestration:before_acceptance" : "ext:unknown"
+        };
+        Assert.False(TaskCenterHost.CanRetryPurchaseQueueRefusal(result));
+        result.EvidenceSource = "ext:room-orchestration:before_acceptance";
+        result.ResponsibilityState = ResponsibilityState.Pending;
+        Assert.False(TaskCenterHost.CanRetryPurchaseQueueRefusal(result));
     }
 
     [Theory]

@@ -120,7 +120,7 @@ public sealed partial class TaskCenterHost
                 if (!launch.IsPurchase || launch.IsUnwritten?.Invoke() != true || existing.StopRequested
                     || existing.State is not (WorkflowRunState.Planned or WorkflowRunState.Interrupted)
                     || IsExecutionUnavailable(existing) || !IsUnregisteredRoomOrchestrationRun(existing)
-                    || existing.WorkflowId != policy.SpecifiedWorkflowId || existing.WorkflowRevision != policy.SpecifiedConfigRevision
+                    || existing.WorkflowId != policy.SpecifiedWorkflowId
                     || existing.StopAuthority is not { } original || original.IntentId != launch.IntentId
                     || original.IntentTimestamp != authority.IntentTimestamp || ReadRoomOrchestrationRoomIdentity(existing, launch.IntentId) is null)
                     return RoomOrchestrationWorkflowUnknown(launch, existing, "只核对已有运行");
@@ -181,6 +181,17 @@ public sealed partial class TaskCenterHost
             { return new() { ErrorCode = "specified_task_missing", Message = ex.Message }; }
             if (snapshot.Document.Activation?.Status == "candidate-ready")
                 return new() { ErrorCode = "specified_task_missing", Message = "候选计划表尚未激活" };
+            // 仅上面已核实尚未登记的预建运行可撤回。改版后用同一意图重新准备，不能改写旧运行的版本。
+            if (existing is not null && existing.WorkflowRevision != snapshot.Revision)
+            {
+                if (priorRequest is not null && await _admission!.RevokeRoomOrchestrationUnacceptedAsync(priorRequest, key)
+                    .ConfigureAwait(false) is not { Kind: AdmissionResultKind.TerminalRejected })
+                    return RoomOrchestrationWorkflowUnknown(launch, existing, "原预建运行的准入尚未结清");
+                if (!CancelUnregisteredRoomOrchestrationRun(existing.RunId, "计划表已更新，重新核对起点", deferredPreparation: true))
+                    return RoomOrchestrationWorkflowUnknown(launch, existing, "原预建运行尚未结清");
+                existing = null;
+                priorRequest = null;
+            }
             var cursor = ResolveCompletionWorkflowCursor(policy, snapshot);
             var runner = CreateRunner(_clientAccessor());
             try { await runner.ValidateInheritedStopAuthorityAsync(authority, ct).ConfigureAwait(false); }

@@ -584,9 +584,20 @@ public sealed partial class TaskCenterHost
         catch (OperationCanceledException) { /* Existing arbitration still decides unresolved occupancy. */ }
     }
 
-    public async Task<HostActionResult> StartWorkflowAsync(string workflowId, string? entryNodeId = null, string? expectedRevision = null,
+    public Task<HostActionResult> StartWorkflowAsync(string workflowId, string? entryNodeId = null, string? expectedRevision = null,
         string? stopAfterNodeId = null, string? purchaseIntentId = null, CancellationToken purchaseCancellation = default,
         WorkflowStopAuthorityRecord? purchaseAuthority = null)
+        => StartWorkflowCoreAsync(workflowId, entryNodeId, expectedRevision, stopAfterNodeId, purchaseIntentId,
+            purchaseCancellation, purchaseAuthority, null);
+
+    internal Task<HostActionResult> StartPurchaseWorkflowAsync(TaskConflictPolicySettings policy,
+        WorkflowStopAuthorityRecord authority, CancellationToken ct)
+        => StartWorkflowCoreAsync(policy.SpecifiedWorkflowId, null, null, null, authority.IntentId, ct,
+            authority, policy.PostSwitchTask());
+
+    private async Task<HostActionResult> StartWorkflowCoreAsync(string workflowId, string? entryNodeId, string? expectedRevision,
+        string? stopAfterNodeId, string? purchaseIntentId, CancellationToken purchaseCancellation,
+        WorkflowStopAuthorityRecord? purchaseAuthority, TaskConflictPolicySettings? purchasePolicy)
     {
         if (purchaseIntentId != purchaseAuthority?.IntentId || purchaseAuthority != null && !_admissionWired)
             return HostActionResult.Unavailable("团购原上线授权或计划表准入未确认，未启动");
@@ -646,7 +657,9 @@ public sealed partial class TaskCenterHost
         {
             if (expectedRevision is not null && !string.Equals(expectedRevision, snapshot.Revision, StringComparison.OrdinalIgnoreCase))
                 return HostActionResult.Unavailable("流程修订已改变，请重新预览并选择起点。");
-            initialCursor = new WorkflowPlan(snapshot.Document).ExplicitEntryCursor(entryNodeId);
+            initialCursor = purchasePolicy is null
+                ? new WorkflowPlan(snapshot.Document).ExplicitEntryCursor(entryNodeId)
+                : ResolveCompletionWorkflowCursor(purchasePolicy, snapshot);
             if (stopAfterNodeId is not null)
             {
                 if (entryNodeId is null || !string.Equals(entryNodeId, stopAfterNodeId, StringComparison.Ordinal))

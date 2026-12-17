@@ -10,7 +10,8 @@ public sealed partial class TaskCenterHost
     // 只接受本次提交的入队前拒绝。未确认或已有作业编号的响应不能解除发送标记。
     private static bool IsPurchaseQueueRefusal(string? code, string? evidence)
         => evidence == "ext:room-orchestration:before_acceptance"
-            && code is RoomOrchestrationLaunch.PurchaseSuccessorQueueFull or "queue_unavailable" or "task_busy";
+            && code is RoomOrchestrationLaunch.PurchaseSuccessorQueueFull or "queue_unavailable" or "task_busy"
+                or "takeover_conflict" or "service_unavailable";
 
     internal static bool CanRetryPurchaseQueueRefusal(CommandResult result)
         => result is { JobId: null or "", ResponsibilityState: ResponsibilityState.Settled, IsTerminal: false,

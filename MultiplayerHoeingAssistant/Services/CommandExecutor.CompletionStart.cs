@@ -26,7 +26,7 @@ public partial class CommandExecutor
             throw new CompletionStartException("state_unavailable", "配置目录或修订尚未确认");
         var revision = revisionValue.GetString()!;
         var savedRevision = policy.SpecifiedConfigRevision;
-        // 锄地收尾和切房后继只在首次解析时使用当前目录；已冻结的启动请求不重新选点。
+        // 团购等待、直接收尾和切房后继在提交前核对当前目录。已受理或发送结果未知的任务不重新选点。
         var canResolveCurrent = resolveCurrentStart && mode is ("beginning" or "node");
         if (string.IsNullOrWhiteSpace(savedRevision) ? mode != "default" : savedRevision != revision && !canResolveCurrent)
             throw new CompletionStartException("configuration_revision_mismatch", "指定配置修订已改变，请重新选择起点");
