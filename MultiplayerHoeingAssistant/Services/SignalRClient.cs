@@ -209,7 +209,133 @@ public partial class SignalRClient : IAsyncDisposable
 
     internal void ApplyRoomSnapshot(ControlRoomPlayersUpdate snapshot) => OnPlayersUpdated?.Invoke(snapshot);
 
-    internal async Task<ControlRoomPlayersUpdate> ConfirmRoomSwitchAsync(ControlStatus status, CancellationToken ct)
+    // 只有同一请求的否定证据才允许再写。查询超时、缺字段或连接变化都不能推断未受理。
+    internal static async Task<T> ResolvePurchaseRoomWriteAsync<T>(Func<CancellationToken, Task<T>> write,
+        Func<CancellationToken, Task<(bool? Applied, T Result)>> read, Action verify, CancellationToken ct,
+        bool queryFirst = false)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            verify();
+            using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            call.CancelAfter(TimeSpan.FromSeconds(queryFirst ? 5 : 12));
+            try
+            {
+                if (!queryFirst) return await write(call.Token);
+                var observation = await read(call.Token);
+                verify();
+                if (observation.Applied == true) return observation.Result;
+                if (observation.Applied == false) queryFirst = false;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && (ex is TimeoutException or System.IO.IOException
+                or System.Net.Http.HttpRequestException or System.Net.WebSockets.WebSocketException or ObjectDisposedException
+                or Microsoft.AspNetCore.SignalR.HubException or GatewayErrorException { Code: "internal_error" or "timeout" or "service_unavailable" }
+                || ex is OperationCanceledException && call.IsCancellationRequested))
+            {
+                queryFirst = true;
+            }
+            await Task.Delay(750, ct);
+        }
+    }
+
+    internal static bool? PurchaseSessionPresent(ControlRoomPlayersUpdate? snapshot, string? connectionId,
+        string uid, string instance)
+    {
+        if (snapshot is not { Full: true, Players: { } players } || string.IsNullOrEmpty(connectionId)
+            || string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(instance)) return null;
+        var matches = players.Where(p => p.Online && (p.PlayerUid == uid || p.ConnectionId == connectionId)).Take(2).ToArray();
+        if (matches.Length == 0) return false;
+        return matches.Length == 1 && matches[0].PlayerUid == uid && matches[0].ConnectionId == connectionId
+            && matches[0].ClientInstanceId == instance ? true : null;
+    }
+
+    internal async Task<bool> HasCurrentPurchaseSessionAsync(CancellationToken ct)
+    {
+        var connection = _gateway?.ConnectionId;
+        var snapshot = await ReadRoomSnapshotAsync(ct);
+        return IsControlRoomReady && _gateway?.ConnectionId == connection
+            && PurchaseSessionPresent(snapshot, connection, _playerUid, _clientInstanceId) == true;
+    }
+
+    internal async Task<ControlRoomPlayersUpdate> ConfirmPurchaseRoomSwitchAsync(ControlStatus status, Action verify,
+        CancellationToken ct)
+    {
+        var gateway = _gateway ?? throw new ControlChannelUnavailableException("目标房间没有连接");
+        var connection = gateway.ConnectionId;
+        void Check()
+        {
+            verify();
+            if (!_awaitingRoomSwitchCommit || _preparedRoomEpoch != DesktopControlEpoch || !gateway.IsConnected
+                || !ReferenceEquals(gateway, _gateway) || connection == null || connection != gateway.ConnectionId)
+                throw new ControlChannelUnavailableException("目标房间连接已变化，原就绪结果待核对");
+        }
+        var snapshot = await ResolvePurchaseRoomWriteAsync<ControlRoomPlayersUpdate>(
+            token => ConfirmRoomSwitchAsync(status, token), async token =>
+            {
+                // 此查询和 readyRoom 在服务端按连接串行。候选连接也能查询，必须见到本连接本人。
+                var reply = await gateway.QueryAsync("control.roomSnapshot", new { roomCode = _roomCode }, ct: token);
+                var full = reply.Payload?["success"]?.GetValue<bool>() == true ? reply.Get<ControlRoomPlayersUpdate>("playersUpdate") : null;
+                return (PurchaseSessionPresent(full, connection, _playerUid, _clientInstanceId), full!);
+            }, Check, ct);
+        Check();
+        _roomReady = true;
+        return snapshot;
+    }
+
+    internal sealed record PurchaseRoomAccess(bool Joined, bool Busy, string? RoomInstanceId);
+
+    internal static async Task<PurchaseRoomAccess> ReadPurchaseRoomAccessAsync(MhaGatewayClient gateway,
+        string room, string password, string uid, CancellationToken ct)
+    {
+        var reply = await gateway.QueryAsync("control.roomAccess", new { roomCode = room, password, playerUid = uid }, ct: ct);
+        if (reply.Payload?["success"]?.GetValue<bool>() == false)
+            throw new RoomJoinRejectedException(reply.GetString("reason", "房间授权已变化"));
+        if (reply.Payload?["success"]?.GetValue<bool>() != true || reply.Payload["joined"] == null || reply.Payload["busy"] == null)
+            throw new ControlChannelUnavailableException("未确认原房间的成员和占用状态");
+        return new(reply.Payload["joined"]!.GetValue<bool>(), reply.Payload["busy"]!.GetValue<bool>(),
+            reply.Payload["roomInstanceId"]?.GetValue<string>());
+    }
+
+    internal Task<PurchaseRoomAccess> ReadPurchaseRoomAccessAsync(CancellationToken ct)
+        => ReadPurchaseRoomAccessAsync(_gateway ?? throw new ControlChannelUnavailableException("房间没有连接"),
+            _roomCode, _password, _playerUid, ct);
+
+    internal async Task<(bool Success, bool Busy, string Reason, bool PurchaseCompletionStopped)> LeavePurchaseRoomAsync(
+        int generation, Action verify, CancellationToken ct)
+    {
+        var gateway = _gateway ?? throw new ControlChannelUnavailableException("原房间没有连接");
+        var connection = gateway.ConnectionId;
+        var context = DesktopControlContext;
+        void Check()
+        {
+            verify();
+            if (!IsControlRoomReady || !ReferenceEquals(gateway, _gateway) || context != DesktopControlContext
+                || connection == null || gateway.ConnectionId != connection)
+                throw new ControlChannelUnavailableException("原房间连接已变化，离房结果待核对");
+        }
+        return await ResolvePurchaseRoomWriteAsync<(bool, bool, string, bool)>(
+            token => LeaveControlRoomForSwitchAsync(false, token, generation), async token =>
+            {
+                var snapshot = await ReadRoomSnapshotAsync(token);
+                if (PurchaseSessionPresent(snapshot, connection, _playerUid, _clientInstanceId) == true)
+                    return (true, (false, true, "仍在原房间，重新核对本人的团购和停止状态", false));
+                var access = await ReadPurchaseRoomAccessAsync(token);
+                return (!access.Joined && !access.Busy ? true : null, (true, false, "", false));
+            }, Check, ct);
+    }
+
+    internal async Task<bool?> ReadRoomChainReceiptAsync(string originalContext, int generation, CancellationToken ct)
+    {
+        if (_gateway is not { } gateway || !IsControlRoomReady || _awaitingRoomSwitchCommit
+            || DesktopControlContext != originalContext) return null;
+        var receipt = await gateway.QueryAsync(GatewayProtocol.Names.ControlOnlineReceipt,
+            new { roomCode = _roomCode, generation }, ct: ct);
+        return ReferenceEquals(gateway, _gateway) && IsControlRoomReady && DesktopControlContext == originalContext
+            ? receipt.Payload?["accepted"]?.GetValue<bool>() : null;
+    }
+
+    internal virtual async Task<ControlRoomPlayersUpdate> ConfirmRoomSwitchAsync(ControlStatus status, CancellationToken ct)
     {
         var gateway = _gateway ?? throw new ControlChannelUnavailableException("目标房间没有连接");
         if (!_awaitingRoomSwitchCommit || !gateway.IsConnected || _preparedRoomEpoch != DesktopControlEpoch)
@@ -226,7 +352,7 @@ public partial class SignalRClient : IAsyncDisposable
         return snapshot;
     }
 
-    internal async Task<(bool Success, bool Busy, string Reason, bool PurchaseCompletionStopped)> LeaveControlRoomForSwitchAsync(
+    internal virtual async Task<(bool Success, bool Busy, string Reason, bool PurchaseCompletionStopped)> LeaveControlRoomForSwitchAsync(
         bool withdrawOnlineIntent, CancellationToken ct, int purchaseCompletionGeneration = 0)
     {
         var gateway = _gateway ?? throw new ControlChannelUnavailableException("原房间没有连接");
@@ -991,8 +1117,10 @@ public partial class SignalRClient : IAsyncDisposable
             return null;
         try
         {
+            var context = DesktopControlContext;
             var reply = await gateway.InvokeCommandAsync("control.artifactsPurchase.sync", new { request }, ct: ct);
-            return reply.DeserializePayload<Mistletoe.Shared.PurchaseSyncReply>();
+            return ReferenceEquals(gateway, _gateway) && IsControlRoomReady && context == DesktopControlContext
+                && request.RoomCode == _roomCode ? reply.DeserializePayload<Mistletoe.Shared.PurchaseSyncReply>() : null;
         }
         catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
         {

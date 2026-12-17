@@ -50,7 +50,8 @@ internal static class GameTaskStartupGate
         Func<CancellationToken, Action, Task>? softRecover = null,
         TimeSpan? softRecoverAfter = null,
         ILogger? logger = null,
-        GameResourceUpdateWait? existingResourceUpdateWait = null)
+        GameResourceUpdateWait? existingResourceUpdateWait = null,
+        Func<CancellationToken, Task>? waitForPurchase = null)
     {
         void Verify()
         {
@@ -117,6 +118,13 @@ internal static class GameTaskStartupGate
             while (true)
             {
                 Verify();
+                if (waitForPurchase != null)
+                {
+                    var before = timeProvider.GetTimestamp();
+                    await waitForPurchase(ct);
+                    start += timeProvider.GetTimestamp() - before;
+                    Verify();
+                }
                 var inspected = false;
                 var ready = false;
                 var recover = false;

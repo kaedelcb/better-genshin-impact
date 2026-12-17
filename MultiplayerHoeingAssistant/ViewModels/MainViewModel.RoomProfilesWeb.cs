@@ -110,7 +110,10 @@ public partial class MainViewModel
     // The revision covers the editable room fields and hidden credentials (but not unrelated
     // runtime/schedule/task fields). A process-local keyed digest must not be an offline password
     // verifier. It is stable until a relevant setting changes; a restart invalidates old drafts.
-    private static string RoomProfilesWebRevision(AssistConfig config)
+    private static string RoomProfilesWebRevision(AssistConfig config) => RoomProfilesRevisionWithPurchase(config, null, null);
+
+    private static string RoomProfilesRevisionWithPurchase(AssistConfig config, string? editedId,
+        Mistletoe.Shared.PurchaseRoomSettings? editedSettings)
         => Convert.ToHexString(HMACSHA256.HashData(RoomProfilesRevisionKey, JsonSerializer.SerializeToUtf8Bytes(new
         {
             config.ClientInstanceId, config.PlayerUid, config.ObserverMode, config.StandaloneMode,
@@ -118,7 +121,9 @@ public partial class MainViewModel
             config.ServerUrl, config.ControlRoomPassword, config.TeamUids, config.ExpectedHoeingPlayers,
             Profiles = config.RoomProfiles.Select(p => p is null ? null : new
             {
-                p.Id, p.Name, p.Note, ServerUrl = config.GetRoomServerUrl(p), p.RoomCode, p.PreserveRoomCode, p.Password, p.TeamUids, p.ExpectedHoeingPlayers
+                p.Id, p.Name, p.Note, ServerUrl = config.GetRoomServerUrl(p), p.RoomCode, p.PreserveRoomCode, p.Password, p.TeamUids, p.ExpectedHoeingPlayers,
+                p.RoomType, p.ArtifactsPurchaseGroup, p.ArtifactsPurchaseWaitingTask,
+                PurchaseSettings = p.Id == editedId ? editedSettings : p.ArtifactsPurchaseSettings
             }).ToArray()
         })));
 
@@ -154,6 +159,7 @@ public partial class MainViewModel
             canEditCredentials = !local && !active,
             roomType = profile.RoomType ?? Mistletoe.Shared.ControlRoomType.Auto,
             isArtifactsPurchase = profile.IsPurchaseRoom,
+            canEditPurchaseWaitingTask = MayEditPurchaseWaitingTask(config, profile),
             purchaseSettings = profile.ArtifactsPurchaseSettings,
             purchaseWaitingTask = profile.ArtifactsPurchaseWaitingTask
         };
@@ -205,7 +211,8 @@ public partial class MainViewModel
                         activeRoomConfirmed = ActiveRoomProfile is not null && GetAssistantRoomIdentity() is not null,
                         switchPending = RoomSwitchHasPendingRequest, switchBlocked = RoomSwitchBlocksRoomOperations,
                         switchOperationId = VisibleWebSwitchId(context.Prefixes),
-                        purchaseView = _purchaseView
+                        purchaseView = _purchaseView,
+                        purchaseViewHistorical = IsPurchaseViewHistorical || GetAssistantRoomIdentity() == null
                     }, RoomProfilesWebRevision(config));
                 case "room.profiles.type":
                 {
@@ -241,10 +248,40 @@ public partial class MainViewModel
                     var password = edit.Password;
                     if (string.IsNullOrEmpty(password) && selected is not null)
                         password = selected.Id == config.ActiveRoomProfileId ? config.ControlRoomPassword : selected.Password;
+                    var settings = edit.PurchaseSettings;
+                    if (settings != null || edit.PurchaseWaitingTask != null)
+                    {
+                        if (create || selected?.IsPurchaseRoom != true || edit.RoomType is Mistletoe.Shared.ControlRoomType.Hoeing or Mistletoe.Shared.ControlRoomType.Pot
+                            || selected.RoomCode != edit.RoomCode || !RoomServerAddress.Same(config.GetRoomServerUrl(selected), edit.ServerUrl))
+                            return RemoteCenterReply.Rejected("原团购房间已变化，请重新读取后设置。");
+                        if (settings is { ShortRouteMode: null })
+                            settings = settings with { ShortRouteMode = selected.ArtifactsPurchaseSettings?.ShortRouteMode };
+                        if (edit.PurchaseWaitingTask is { } waiting)
+                        {
+                            if (!MayEditPurchaseWaitingTask(config, selected) || settings?.HolderUids?.Contains(config.PlayerUid) == true)
+                                return RemoteCenterReply.Rejected("只有团购主号可以设置等待期间任务。");
+                            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                            if (await ValidatePurchaseWaitingTaskAsync(waiting, budget.Token) is { } error)
+                                return RemoteCenterReply.Rejected("等待期间任务：" + error);
+                            if (!context.StillAuthorized() || !ReferenceEquals(config, _config) || !config.RoomProfiles.Contains(selected))
+                                return RemoteCenterReply.Rejected("原执行端或房间已变化，本次未保存。");
+                            RequireWebRoomProfileRevision(config, request.ExpectedRevision);
+                        }
+                    }
                     var draft = new AssistantRoomDraft(edit.Name, edit.Note ?? "", edit.ServerUrl, edit.RoomCode, password ?? "",
-                        NormalizeWebRoomUids(edit.MemberUids), edit.ExpectedPlayers, edit.PurchaseSettings, edit.PurchaseWaitingTask,
+                        NormalizeWebRoomUids(edit.MemberUids), edit.ExpectedPlayers, settings, edit.PurchaseWaitingTask,
                         RoomType: edit.RoomType);
-                    var (saved, notice) = await SaveAssistantRoomProfileAsync(config, selected, draft, create, request.ExpectedRevision, context.StillAuthorized);
+                    // 保存共享设置会同步更新内存中的房间字段。只放行本次精确写入后的修订，仍拦截其他并发编辑。
+                    var applied = settings == null ? null : RoomProfilesRevisionWithPurchase(config, selected!.Id, settings);
+                    bool StillAuthorized()
+                    {
+                        if (!context.StillAuthorized()) return false;
+                        if (applied == null) return true;
+                        var current = RoomProfilesWebRevision(config);
+                        return current == request.ExpectedRevision || current == applied;
+                    }
+                    var (saved, notice) = await SaveAssistantRoomProfileAsync(config, selected, draft, create,
+                        applied == null ? request.ExpectedRevision : null, StillAuthorized);
                     return RemoteCenterReply.Ok(ProjectWebRoomProfile(config, saved), RoomProfilesWebRevision(config), "房间档案已保存。" + notice);
                 }
                 case "room.profiles.remove":

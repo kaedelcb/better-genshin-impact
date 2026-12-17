@@ -8,6 +8,7 @@ public sealed partial class TaskCenterHost
     private sealed record AutomaticLeaseRecovery(string RunId, long ControlRevision, bool OrdinaryDrive = false)
     {
         public bool Active = true;
+        internal Func<bool>? PurchaseCurrent { get; init; }
     }
     private readonly AsyncLocal<AutomaticLeaseRecovery?> _automaticLeaseRecovery = new();
 
@@ -19,6 +20,7 @@ public sealed partial class TaskCenterHost
     private bool AutomaticRecoverySuperseded()
         => _automaticLeaseRecovery.Value is { } recovery && Volatile.Read(ref recovery.Active)
             && (_shutdown || Interlocked.Read(ref _controlRevision) != recovery.ControlRevision
+                || recovery.PurchaseCurrent?.Invoke() == false
                 || recovery.OrdinaryDrive && OnlineBatchOwnsExpiredDrive(recovery.RunId));
 
     private void ThrowIfAutomaticRecoverySuperseded()

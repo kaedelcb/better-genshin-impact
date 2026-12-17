@@ -154,6 +154,8 @@ public class TaskRunner
         var failuresBefore = scope.FailureCount;
         var interrupted = false;
         var wasCancelled = false;
+        var purchaseGroup = requireGame ? scope.Purchase : null;
+        string? purchaseError = null;
         // 热启动团购也要在换队脚本之前完成前台交接。未确认前连收尾的全局抬键都不能发给其他窗口。
         var inputPrepared = !confirmColdStartForeground;
         try
@@ -163,6 +165,7 @@ public class TaskRunner
             // 初始化
             if (requireGame || TaskContext.Instance().IsInitialized)
             {
+                if (purchaseGroup != null) await purchaseGroup.WaitForInputAsync(CancellationContext.Instance.Token);
                 var purchase = requireGame ? ArtifactsGroupPurchasingScope.Current : null;
                 var purchaseRuntime = purchase is { Preparing: true }
                     && TaskContext.Instance().Runtime is { Kind: GameRuntimeKind.Win32Window, Window.RequiresForeground: true } game
@@ -188,16 +191,36 @@ public class TaskRunner
                     Init();
                 }
             }
-            if (resetCancellationContext)
+            // 团购的启动令牌已由 RunMulti 绑定执行根。交接期间的游戏退出不能被 Set 重置。
+            if (resetCancellationContext && purchaseGroup == null)
             {
                 CancellationContext.Instance.Set();
             }
             RunnerContext.Instance.Clear();
-            BeginEnvironmentRecovery(CancellationContext.Instance.Token);
-            using var runningForeground = requireGame
-                ? RunningTaskForegroundRecovery.Begin(scope, TaskContext.Instance().Runtime, CancellationContext.Instance.Token)
-                : null;
-            await action();
+            // 组内前后项目、账号校验和后台伴随输入同样受团购暂停及原窗口约束。
+            using var purchaseInput = purchaseGroup == null ? null : PurchaseInput.Begin(CancellationContext.Instance.Token);
+            async Task RunPreparedAsync()
+            {
+                if (purchaseGroup != null)
+                {
+                    await purchaseGroup.WaitForInputAsync(CancellationContext.Instance.Token);
+                    inputPrepared = true;
+                }
+                BeginEnvironmentRecovery(CancellationContext.Instance.Token);
+                using var runningForeground = requireGame
+                    ? RunningTaskForegroundRecovery.Begin(scope, TaskContext.Instance().Runtime, CancellationContext.Instance.Token)
+                    : null;
+                await action();
+            }
+            if (purchaseGroup == null) await RunPreparedAsync();
+            else
+            {
+                inputPrepared = false;
+                var token = CancellationContext.Instance.Token;
+                await purchaseGroup.WaitForInputAsync(token);
+                await ExpectedUidGate.RunPurchaseGroupAsync(ArtifactsGroupPurchasingScope.Current!.Context,
+                    scope.ExpectedUid, token, RunPreparedAsync);
+            }
         }
         catch (NormalEndException e)
         {
@@ -208,6 +231,27 @@ public class TaskRunner
                 // 连续执行时，抛出异常，终止执行
                 throw;
             }
+        }
+        catch (PurchaseEnvironmentLostException) when (purchaseGroup != null)
+        {
+            purchaseGroup.ObserveWindowLoss();
+            _logger.LogWarning("团购原窗口已失效，停止本组输入并保留当前派工进度");
+        }
+        catch (Exception ex) when (purchaseGroup != null && ex is AccountMismatchException or PrerequisiteFailedException)
+        {
+            inputPrepared = false;
+            faulted = true;
+            scope.Observe(TaskRunResult.Failed);
+            purchaseError = ex is PrerequisiteFailedException failure ? failure.Code : JobErrorCodes.AccountMismatch;
+            _logger.LogWarning("本轮团购未通过账号校验，停止该组后续操作：{Reason}", ex.Message);
+            throw;
+        }
+        catch (OperationCanceledException) when (purchaseGroup is { Stopped: false })
+        {
+            // 截图器丢失会取消叶子令牌。步骤自身取消也不能当成本机手动撤回。
+            faulted = true;
+            scope.Observe(TaskRunResult.Failed);
+            _logger.LogWarning("团购任务中断，正在核对原窗口与停止状态");
         }
         catch (OperationCanceledException)
         {
@@ -244,6 +288,25 @@ public class TaskRunner
 
             faulted |= scope.FailureCount > failuresBefore;
             wasCancelled |= interrupted || !scope.IsCurrentOwner;
+            if (purchaseGroup != null)
+            {
+                if (purchaseGroup.Stopped)
+                {
+                    wasCancelled = true;
+                    faulted = false;
+                }
+                else if (purchaseGroup.EnvironmentLost || wasCancelled)
+                {
+                    wasCancelled = false;
+                    faulted = true;
+                    if (purchaseGroup.EnvironmentLost)
+                    {
+                        inputPrepared = false;
+                        purchaseError = PurchaseEnvironmentLostException.Code;
+                    }
+                    scope.Observe(TaskRunResult.Failed);
+                }
+            }
             if (wasCancelled && scope.Result != TaskRunResult.Preempted) scope.Observe(TaskRunResult.Cancelled);
             try { await EndEnvironmentRecoveryAsync(); }
             catch (Exception ex)
@@ -283,7 +346,7 @@ public class TaskRunner
             {
                 TryRegistryTerminal(registeredJob.JobId,
                     faulted ? JobState.Failed : wasCancelled ? JobState.Cancelled : reportedSkipped ? JobState.Skipped : JobState.Succeeded,
-                    faulted ? JobErrorCodes.TaskStartFailed : wasCancelled ? (scope.Result == TaskRunResult.Preempted ? JobErrorCodes.Preempted : scope.StopReason) : reportedSkipped ? JobErrorCodes.SkippedNormal : null,
+                    faulted ? purchaseError ?? JobErrorCodes.TaskStartFailed : wasCancelled ? (scope.Result == TaskRunResult.Preempted ? JobErrorCodes.Preempted : scope.StopReason) : reportedSkipped ? JobErrorCodes.SkippedNormal : null,
                     reportedSkipped ? itemResultChannel?.Reason : null, wasCancelled);
             }
 

@@ -35,8 +35,9 @@ public partial class MainViewModel
         try
         {
             var remote = IsObserverMode ? selected : selected.Where(t => t != self).ToList();
-            // 罐子报名已被调度端消费，单停本人也须撤销服务器上尚未执行的轮次。
-            if (IsPotRoom && IsExecutorMode && (selected.Count == 0 || selected.Contains(self)) && !remote.Contains(self))
+            // 本机先停；再以同一命令号撤销服务端尚未被本机轮询领取的指令。回声沿同一停止去重。
+            if ((IsPotRoom || IsArtifactsPurchaseRoom || CurrentPurchaseGroup != null) && IsExecutorMode
+                && (selected.Count == 0 || selected.Contains(self)) && !remote.Contains(self))
                 remote.Add(self);
             if (broadcastAll) remote = ["*"];
             if (remote.Count > 0)
@@ -55,7 +56,9 @@ public partial class MainViewModel
 
         async Task StopLocalAsync()
         {
-            // 本机单独停止不走服务端的全停止广播。并行撤销首轮同步前的旧请求，不能等网络才停本机。
+            // 本机先封住首轮同步前的旧请求；小号托管与团购报名分别撤销。
+            if ((IsArtifactsPurchaseRoom || CurrentPurchaseGroup != null) && GetPurchaseState(true) is { } current)
+                current.LastLocalStopUtc = DateTimeOffset.UtcNow;
             if (!broadcastAll && !selected.Contains("*") && _signalRClient is { IsControlRoomReady: true } client)
                 ObserveOnlineTask(WithdrawOwnHolderRequestAsync(client), "本机停止撤销小号请求");
             var result = await ExecuteCommandWithHoeingStopAsync(stop);
@@ -220,6 +223,9 @@ public partial class MainViewModel
             && Volatile.Read(ref _ordinaryStopInProgress) > 0)
             return new CommandResult { ErrorCode = "stop_in_progress", Message = "正在完成停止，本次启动未发送" };
         if (IsAllStop(command)) return await ExecuteAllStopAsync(command);
+        if (command.Cmd == "hotkey_execute" && command.Params?.GetValueOrDefault("hotkeyConfigName")?.ToString() == "SuspendHotkey"
+            && (IsArtifactsPurchaseRoom || command.Params.ContainsKey("purchasePauseInstruction")))
+            return await TogglePurchasePauseAsync(command);
         if (command.Cmd is ("start_group" or "start_oneclick" or "start_bgi" or "hotkey_execute"))
         {
             var executor = _commandExecutor;
@@ -227,9 +233,33 @@ public partial class MainViewModel
             var stopVersion = executor.CaptureStopVersion();
             var startVersion = executor.BeginManualStart();
             NoteRoomOrchestrationNewIntent("有更新的本机任务指令");
-            await CancelPurchaseForNewManualWorkAsync(includeWaiting: command.Cmd is "start_group" or "start_oneclick" or "hotkey_execute");
-            if (_taskCenterHost is { } host) await host.DrainCancelledPurchasePostAdmissionAsync();
-            return await executor.ExecuteAsync(command, stopVersion, startVersion);
+            var workAt = DateTimeOffset.UtcNow;
+            ArtifactsPurchaseLocalState? sideWork = null;
+            if (command.Cmd is "start_group" or "start_oneclick" or "hotkey_execute")
+            {
+                try { sideWork = await BeginPurchaseSideWorkAsync(workAt); }
+                catch (OperationCanceledException)
+                { return new() { ErrorCode = "not_current", Message = "核对期间原团购派工或停止状态已变化，未操作新任务" }; }
+            }
+            CommandResult? result = null;
+            try
+            {
+                if (sideWork == null)
+                    await CancelPurchaseForNewManualWorkAsync(includeWaiting: command.Cmd != "start_bgi");
+                else
+                {
+                    if (_signalRClient is { } connection)
+                        ObserveOnlineTask(PollArtifactsPurchaseRoomAsync(connection), "保留轮候并优先执行人工任务");
+                    if (sideWork.PendingActionStops() is { Length: > 0 } stops)
+                        await FinishStoppedPurchaseActionsAsync(sideWork, stops);
+                }
+                if (_taskCenterHost is { } host) await host.DrainCancelledPurchasePostAdmissionAsync();
+                return result = await executor.ExecuteAsync(command, stopVersion, startVersion);
+            }
+            finally
+            {
+                if (sideWork != null) EndPurchaseSideWork(sideWork, workAt, result);
+            }
         }
         if (command.Cmd != "stop")
             return _commandExecutor is not null

@@ -43,10 +43,11 @@ public sealed partial class RoomOperations
         var participants = snapshot.Mains.Where(m => m.Participating).ToArray();
         var success = participants.All(m => m.Outcome is ArtifactsGroupPurchaseOutcome.Succeeded or ArtifactsGroupPurchaseOutcome.SkippedWholesaleB);
         HolderBatchEvent(group, new("purchase", "狗粮团购", snapshot.BatchId, !finished ? "start" : success ? "success" : "failed"),
-            participants.Select(m => m.Uid).ToArray(), finished);
+            participants.Select(m => m.Uid).ToArray(), finished, snapshot);
     }
 
-    private void HolderBatchEvent(string group, HolderTaskEvent evt, IReadOnlyCollection<string> participants, bool batchEnd)
+    private void HolderBatchEvent(string group, HolderTaskEvent evt, IReadOnlyCollection<string> participants, bool batchEnd,
+        ArtifactsGroupPurchaseSnapshot? purchaseBatch = null)
     {
         if (_hostLaunch == null || !group.StartsWith("CTRL_", StringComparison.Ordinal)) return;
         try
@@ -55,10 +56,10 @@ public sealed partial class RoomOperations
             {
                 var code = group[5..];
                 if (_controlRoomAuth.GetHostLaunchScope(code) is not { } scope || !_hostLaunch.IsConfigured(scope)
-                    || ReadHolderRoom(code, scope) is not { } room || room.Settings.Rules is not { Count: > 0 }
+                    || ReadHolderRoom(code, scope, purchaseBatch) is not { } room || room.Settings.Rules is not { Count: > 0 }
                     || room.Hoeing != (evt.Type == "hoeing")) return;
                 if (room.Hoeing && _controlBatches.GetValueOrDefault(group)?.BatchId != evt.RunId) return;
-                _hostLaunch.Evaluate(scope, room.Holders, room.Mains, room.Online, Elsewhere(room), evt, participants, batchEnd);
+                _hostLaunch.Evaluate(scope, room.AutomaticHolders, room.Mains, room.Online, Elsewhere(room), evt, participants, batchEnd);
             }
         }
         catch (Exception e) { _logger.LogWarning(e, "小号规则观察失败，原批次继续结清"); }

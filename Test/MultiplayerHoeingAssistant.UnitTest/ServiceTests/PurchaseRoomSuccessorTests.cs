@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.UnitTest.ServiceTests.TaskCenter;
@@ -254,11 +255,263 @@ public sealed class PurchaseRoomSuccessorTests
         }
     }
 
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    public async Task LostSwitchReplyQueriesAgainBeforeConsideringAnotherWrite(bool applied, int expectedWrites)
+    {
+        var writes = 0;
+        var queries = 0;
+        var effects = 0;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var answer = await SignalRClient.ResolvePurchaseRoomWriteAsync<string>(_ =>
+        {
+            if (++writes == 1)
+            {
+                if (applied) effects++;
+                throw new IOException("写回执丢失");
+            }
+            effects++;
+            return Task.FromResult("同一请求补交");
+        }, _ => ++queries switch
+        {
+            1 => throw new TimeoutException("首次核对也掉线"),
+            2 => Task.FromResult<(bool?, string)>((null, "未知")),
+            _ => Task.FromResult<(bool?, string)>((applied, "原请求已经生效"))
+        }, () => { }, timeout.Token);
+        Assert.Equal(applied ? "原请求已经生效" : "同一请求补交", answer);
+        Assert.Equal(3, queries);
+        Assert.Equal(expectedWrites, writes);
+        Assert.Equal(1, effects);
+    }
+
+    [Fact]
+    public async Task SupersessionDuringReadbackPreventsOldSwitchAndDoesNotConsumeItsLateReply()
+    {
+        var writes = 0;
+        using var cancelled = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SignalRClient.ResolvePurchaseRoomWriteAsync<string>(
+            _ => { writes++; return Task.FromResult("不应提交"); }, _ =>
+            {
+                cancelled.Cancel();
+                return Task.FromResult<(bool?, string)>((true, "旧请求的迟到回执"));
+            }, cancelled.Token.ThrowIfCancellationRequested, cancelled.Token, queryFirst: true));
+        Assert.Equal(0, writes);
+    }
+
+    [Fact]
+    public void PreparedConnectionSnapshotRequiresThisUidThisInstanceAndThisConnection()
+    {
+        var player = new ControlRoomPlayer { ConnectionId = "old", PlayerUid = "self", ClientInstanceId = "executor", Online = true };
+        var full = new ControlRoomPlayersUpdate { Full = true, Players = [player] };
+        bool? Present() => SignalRClient.PurchaseSessionPresent(full, "old", "self", "executor");
+        Assert.True(Present());
+        player.ConnectionId = "replacement";
+        Assert.Null(Present());
+        player.ConnectionId = "old";
+        player.ClientInstanceId = "another";
+        Assert.Null(Present());
+        player.ClientInstanceId = "executor";
+        player.PlayerUid = "wrong-uid";
+        Assert.Null(Present());
+        player.Online = false;
+        Assert.False(Present());
+        full.Full = false;
+        Assert.Null(Present());
+    }
+
+    [Theory]
+    [InlineData("ManualOnline", 0, false, true)]
+    [InlineData("ManualOnline", 0, true, false)]
+    [InlineData("ResetLocal", 0, false, true)]
+    [InlineData("StopPurchase", 6, false, false)]
+    [InlineData("StopPurchase", 7, false, true)]
+    [InlineData("CompletionAction", 7, false, false)]
+    public void NewInstructionFencesTheOldPurchaseDeparture(string kind, int generation, bool consumed, bool superseded)
+    {
+        var instruction = new PurchaseInstruction("command", kind, "batch:1", OnlineGeneration: generation);
+        var reply = new PurchaseSyncReply(true, null, null, [instruction], []);
+        Assert.Equal(superseded, MainViewModel.PurchaseDepartureSuperseded(reply, "self", "batch:1", 7, _ => consumed));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RestartOnlyQueriesMatchedSwitchWritesAndNewManualIntentPreventsRecovery(bool ready)
+    {
+        using var saved = new SavedSwitch();
+        saved.Record["PurchaseSwitchRequestId"] = "request";
+        saved.Record["ConfirmedLeaveRequestId"] = ready ? "request" : null;
+        saved.Pending["ReadyAttempted"] = ready;
+        var target = saved.Record["Policy"]!.Deserialize<TaskConflictPolicySettings>()!.RoomSwitch!;
+        saved.Record["PurchaseTargetBinding"] = (string)Vm.GetMethod("PurchaseTargetBinding", Static)!.Invoke(null, [saved.Config, target])!;
+        saved.Write();
+        var vm = saved.Reopen();
+        var record = Call(vm, "ReadRoomOrchestrationExecution", saved.Intent)!;
+        Assert.Equal(true, Call(vm, "CanRecheckPurchaseSwitch", record));
+        Assert.Equal(false, Call(vm, "CanResumeDepartedPurchaseSwitch", record));
+        Assert.Equal(false, Call(vm, "CanResumeUnstartedPurchaseSwitch", record));
+        saved.Config.ClientInstanceId = "replacement";
+        Assert.Equal(false, Call(vm, "CanRecheckPurchaseSwitch", record));
+        saved.Config.ClientInstanceId = "executor";
+        var profile = saved.Config.RoomProfiles.Single(p => p.Id == target.TargetProfileId);
+        profile.Password = "changed";
+        Assert.Equal(false, Call(vm, "CanRecheckPurchaseSwitch", record));
+        profile.Password = "";
+        Assert.Equal(true, Call(vm, "CanRecheckPurchaseSwitch", record));
+        Call(vm, "NoteRoomOrchestrationNewIntent", "用户取消");
+        var next = saved.Reopen();
+        var cancelled = Call(next, "ReadRoomOrchestrationExecution", saved.Intent)!;
+        Assert.Equal(false, Call(next, "CanRecheckPurchaseSwitch", cancelled));
+        Assert.Equal("cancelled", cancelled.GetType().GetProperty("PostState")!.GetValue(cancelled));
+    }
+
+    [Theory]
+    [InlineData("original", true)]
+    [InlineData("partly-migrated", true)]
+    [InlineData("other-room", false)]
+    [InlineData("other-run", false)]
+    [InlineData("other-wire-run", false)]
+    [InlineData("other-stop", false)]
+    [InlineData("other-intent", false)]
+    [InlineData("ordinary", false)]
+    [InlineData("downgrade", false)]
+    public void LegacyWorkflowObservationOnlyRecognizesItsOwnMigration(string scenario, bool matches)
+    {
+        using var saved = new SavedSwitch(switched: true);
+        var wire = Guid.NewGuid().ToString("N");
+        var room = "purchase-workflow/" + saved.Intent;
+        saved.Record["IsArtifactsPurchase"] = scenario != "ordinary";
+        saved.Record["RunId"] = "original-run";
+        saved.Record["WireRunId"] = wire;
+        saved.Record["SubmitAttempted"] = true;
+        if (scenario == "downgrade") saved.Record["PurchaseWorkflowIdentity"] = room;
+        saved.Write();
+        var original = Call(saved.Reopen(), "ReadRoomOrchestrationExecution", saved.Intent)!;
+        var status = new BgiTaskQueueStatus
+        {
+            TaskHandle = scenario == "other-run" ? "different-run" : "original-run",
+            WorkflowRunId = scenario == "other-wire-run" ? Guid.NewGuid().ToString("N") : wire,
+            StopVersion = scenario == "other-stop" ? 1 : 0,
+            RoomIdentity = scenario switch
+            {
+                "original" or "downgrade" => "target", "other-room" => "replacement",
+                "other-intent" => room + "-other", _ => room
+            }
+        };
+        Assert.Equal(matches, Vm.GetMethod("MatchesRoomWorkflow", Static)!.Invoke(null, [original, status]));
+    }
+
+    [Fact]
+    public void ReplacementProcessCannotUseAnotherBootsTimestampOrAnOlderRoomRegistration()
+    {
+        var origin = DateTime.UtcNow.AddDays(-1).Ticks;
+        Assert.True(MainViewModel.PurchaseClockComparable(origin, origin, 10, 30));
+        Assert.False(MainViewModel.PurchaseClockComparable(origin, origin, 31, 30));
+        Assert.False(MainViewModel.PurchaseClockComparable(origin, DateTime.UtcNow.Ticks, 10, 30));
+        var verify = Vm.GetMethod("RequireSamePurchaseRoomInstance", Static)!;
+        verify.Invoke(null, ["original", new SignalRClient.PurchaseRoomAccess(true, false, "original")]);
+        var rejected = Assert.Throws<TargetInvocationException>(() => verify.Invoke(null,
+            ["original", new SignalRClient.PurchaseRoomAccess(true, false, "rebuilt")]));
+        Assert.IsType<SignalRClient.RoomJoinRejectedException>(rejected.InnerException);
+        var unavailable = Assert.Throws<TargetInvocationException>(() => verify.Invoke(null,
+            ["original", new SignalRClient.PurchaseRoomAccess(true, false, null)]));
+        Assert.IsType<ControlChannelUnavailableException>(unavailable.InnerException);
+    }
+
+    [Fact]
+    public void ReplacementSessionRequiresTheExactPurchaseRegistrationOrClearProofOfNoAcceptance()
+    {
+        var current = new PurchaseMemberView("self", "main", "Waiting", Registered: false);
+        var reply = new PurchaseSyncReply(true, null, new("batch", null, false, [current], ActiveRounds: []), [], [],
+            Registration: new(false, BlockedReason: "等待正式报名"), Persisted: true, RecoveryVersion: 1);
+        Assert.False(MainViewModel.PurchaseDirectRegistrationProof(reply, "self"));
+        Assert.True(MainViewModel.PurchaseDirectRegistrationProof(reply with { Registration = new(true) }, "self"));
+        Assert.Null(MainViewModel.PurchaseDirectRegistrationProof(reply with { RecoveryVersion = 0 }, "self"));
+        Assert.Null(MainViewModel.PurchaseDirectRegistrationProof(reply with { Registration = new(false, 45) }, "self"));
+        Assert.Null(MainViewModel.PurchaseDirectRegistrationProof(reply with { Persisted = false }, "self"));
+        Assert.Null(MainViewModel.PurchaseDirectRegistrationProof(reply, "another"));
+        Assert.Null(MainViewModel.PurchaseDirectRegistrationProof(reply with
+            { View = reply.View! with { ActiveRounds = [new("batch:2", "self", [])] } }, "self"));
+        Assert.Null(MainViewModel.PurchaseDirectRegistrationProof(reply with
+            { Registration = new(true), Instructions = [new("later", "StopPurchase", "")] }, "self"));
+    }
+
+    [Theory]
+    [InlineData("unwritten")]
+    [InlineData("unknown")]
+    [InlineData("running")]
+    [InlineData("completed")]
+    public void AcceptedManualRerunKeepsOldResultAndOnlyRevokesUnfinishedWork(string stage)
+    {
+        using var saved = new SavedSwitch(switched: true);
+        var job = stage is "running" or "completed" ? Guid.NewGuid().ToString("N") : null;
+        saved.Record["JobId"] = job;
+        saved.Record["Policy"]!["SpecifiedTaskType"] = "group";
+        saved.Record["SubmitAttempted"] = stage != "unwritten";
+        saved.Record["PostState"] = stage == "unwritten" ? "pending" : stage;
+        saved.Record["ResultAcknowledged"] = stage == "completed";
+        saved.Write();
+        var vm = saved.Reopen();
+        var intents = (OnlineIntentLifecycle)Vm.GetField("_intentLifecycle", Instance)!.GetValue(vm)!;
+        var state = new ArtifactsPurchaseLocalState { Identity = (string)Call(vm, "PurchaseIdentity")!, IsPurchaseRoom = true };
+        Vm.GetField("_purchaseState", Instance)!.SetValue(vm, state);
+        intents.RestoreArtifactsPurchaseIntent(92);
+        Assert.Equal(92, state.AcceptManualOnline(new("rerun", "ManualOnline", "batch:2"), intents));
+        Call(vm, "CancelRoomOrchestrationPending", "收到新的人工安排", false, false, null);
+        var restarted = saved.Reopen();
+        var old = JsonSerializer.SerializeToNode(Call(restarted, "ReadRoomOrchestrationExecution", saved.Intent))!;
+        Assert.Equal("batch:1", old["BatchId"]!.GetValue<string>());
+        Assert.Equal(job, old["JobId"]?.GetValue<string>());
+        Assert.Equal(stage is "running" or "unknown", old["PurchaseStopRequested"]!.GetValue<bool>());
+        Assert.Equal(stage == "unwritten" ? "cancelled" : stage == "completed" ? "completed" : "unknown", old["PostState"]!.GetValue<string>());
+        Assert.Equal(92, intents.ArmedOnlineGeneration);
+    }
+
+    [Theory]
+    [InlineData("registered", true)]
+    [InlineData("preflight", false)]
+    [InlineData("reset", false)]
+    [InlineData("other-uid", false)]
+    [InlineData("different-generation", false)]
+    public void OriginalGroupExitCanOnlyLeaveTheExactFormalPurchaseArmed(string mode, bool remainsArmed)
+    {
+        using var saved = new SavedSwitch(switched: true);
+        saved.Record["SubmitAttempted"] = true;
+        saved.Record["OnlineGeneration"] = 91;
+        saved.Record["OnlineConfirmed"] = true;
+        saved.Record["OnlineIntentTimestamp"] = 12345;
+        saved.Record["JobId"] = Guid.NewGuid().ToString("N");
+        saved.Record["Policy"]!["SpecifiedTaskType"] = "group";
+        saved.Write();
+        var vm = saved.Reopen();
+        var intents = (OnlineIntentLifecycle)Vm.GetField("_intentLifecycle", Instance)!.GetValue(vm)!;
+        intents.RestoreArtifactsPurchaseIntent(91, new(saved.Intent, 91, (string)Call(vm, "CurrentControlContext")!), 12345);
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = (string)Call(vm, "PurchaseIdentity")!, OnlineGeneration = mode == "different-generation" ? 90 : 91,
+            LastGeneration = 91, IsPurchaseRoom = true, Revoked = mode == "reset", RegistrationPending = mode == "preflight"
+        };
+        Vm.GetField("_purchaseState", Instance)!.SetValue(vm, state);
+        if (mode == "other-uid") saved.Config.PlayerUid = "other";
+        var old = Call(vm, "ReadRoomOrchestrationExecution", saved.Intent)!;
+        Call(vm, "ObserveExitedRoomSuccessor", old);
+        var current = Call(vm, "ReadRoomOrchestrationExecution", saved.Intent)!;
+        Assert.Equal(!remainsArmed, current.GetType().GetProperty("OnlineRevoked")!.GetValue(current));
+        Assert.Equal("unknown", current.GetType().GetProperty("PostState")!.GetValue(current));
+        if (!remainsArmed) return;
+        Assert.Equal(91, intents.ArmedOnlineGeneration);
+        Assert.Equal(12345L, intents.ReadArmedIntentTimestamp(91));
+        Call(vm, "CancelRoomOrchestrationPending", "人工停止", true, true, null);
+        Assert.Null(intents.ArmedOnlineGeneration);
+    }
+
     private sealed class SavedSwitch : IDisposable
     {
         private readonly string _path = (string)Vm.GetField("RoomOrchestrationExecutionPath", Static)!.GetValue(null)!;
         private readonly byte[]? _previous;
         private readonly AssistConfig _config;
+        public AssistConfig Config => _config;
         public string Intent { get; } = "room-orch-purchase-" + Guid.NewGuid().ToString("N");
         public JsonObject Record { get; }
         public JsonObject Pending { get; }
@@ -270,7 +523,7 @@ public sealed class PurchaseRoomSuccessorTests
             _previous = File.Exists(_path) ? File.ReadAllBytes(_path) : null;
             var source = new AssistantRoomProfile { Id = "source", RoomCode = "ROOM-A" };
             var target = new AssistantRoomProfile { Id = "target", RoomCode = "ROOM-B" };
-            _config = new AssistConfig { ServerUrl = "https://purchase-switch.example.test", PlayerUid = "local",
+            _config = new AssistConfig { ServerUrl = "https://purchase-switch.example.test", PlayerUid = "local", ClientInstanceId = "executor",
                 RoomProfiles = [source, target], ActiveRoomProfileId = switched ? target.Id : source.Id };
             var now = DateTime.UtcNow.AddSeconds(-1).Ticks;
             Record = JsonSerializer.SerializeToNode(new
@@ -308,6 +561,91 @@ public sealed class PurchaseRoomSuccessorTests
         {
             if (_previous == null) File.Delete(_path);
             else File.WriteAllBytes(_path, _previous);
+        }
+    }
+}
+
+public sealed partial class FourMemberFinishEntryTests
+{
+    internal static async Task WithPurchaseWorkflowRoomAsync(Func<AssistConfig, SignalRClient, Task> check)
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        await using var server = await IsolatedCoordinator.StartAsync("purchase-workflow-restart");
+        const string uid = "100000031", password = "fixture-password";
+        List<string> members = [uid, "100000032"];
+        var target = new AssistantRoomProfile { Id = "target", RoomCode = AssistConfig.GenerateLegacyRoomCode(members),
+            TeamUids = members, Password = password };
+        var config = new AssistConfig { ServerUrl = server.Url, PlayerUid = uid, ClientInstanceId = Guid.NewGuid().ToString("N"),
+            ActiveRoomProfileId = target.Id, RoomProfiles = [new() { Id = "source", RoomCode = "ROOM-A" }, target],
+            BgiPath = Environment.ProcessPath!, BypassSystemProxy = true };
+        await using var client = new SignalRClient();
+        await client.ConnectAsync(server.Url, target.RoomCode, password, uid, uid, members,
+            clientInstanceId: config.ClientInstanceId, bypassSystemProxy: true);
+        await check(config, client);
+    }
+
+    // 使用既有隔离协调服，丢弃实际写入之后的回复。查询走生产网关，不替换成员快照。
+    [Fact]
+    public Task PurchaseRoomLostLeaveAndReadyRepliesUseOriginalMembershipAndOnlyWriteOnce()
+        => RunInIsolatedApplicationAsync(async () =>
+        {
+            await using var server = await IsolatedCoordinator.StartAsync("purchase-switch-lost-replies");
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            const string self = "100000051";
+            const string password = "fixture-password";
+            List<string> from = [self, "100000052", "100000054", "100000055"], to = [self, "100000053"];
+            var source = AssistConfig.GenerateLegacyRoomCode(from);
+            var target = AssistConfig.GenerateLegacyRoomCode(to);
+            var instance = Guid.NewGuid().ToString("N");
+            await using var original = new LostPurchaseReplyClient();
+            await using var peer = new SignalRClient();
+            await using var candidate = new LostPurchaseReplyClient();
+            await original.ConnectAsync(server.Url, source, password, self, self, from, clientInstanceId: instance,
+                bypassSystemProxy: true, cancellationToken: budget.Token);
+            await peer.ConnectAsync(server.Url, target, password, to[1], to[1], to, clientInstanceId: to[1],
+                bypassSystemProxy: true, cancellationToken: budget.Token);
+            Assert.True(await original.HasCurrentPurchaseSessionAsync(budget.Token));
+            var completion = await RegisterPurchaseSourceAsync(original, source, from, 7);
+            var left = await original.LeavePurchaseRoomAsync(completion.OnlineGeneration!.Value, () => { }, budget.Token);
+            Assert.True(left.Success, server.Output);
+            Assert.Equal(1, original.LeaveWrites);
+            Assert.False((await original.ReadPurchaseRoomAccessAsync(budget.Token)).Joined);
+            candidate.PrepareRoomSwitch();
+            await candidate.ConnectAsync(server.Url, target, password, self, self, to, clientInstanceId: instance,
+                bypassSystemProxy: true, cancellationToken: budget.Token);
+            var ready = await candidate.ConfirmPurchaseRoomSwitchAsync(new ControlStatus
+            {
+                PlayerUid = self, PlayerName = self, BgiStatus = "running", BgiVersion = CoordinatorEntryServerData.BgiVersion,
+                OnlineHoeingGroupNames = ["目标任务"], OnlineHoeingGroupTypes = ["group"], ExpectedHoeingPlayers = 2
+            }, () => { }, budget.Token);
+            Assert.Equal(1, candidate.ReadyWrites);
+            Assert.Equal(instance, Assert.Single(ready.Players!, p => p.PlayerUid == self && p.Online).ClientInstanceId);
+            candidate.CompleteRoomSwitch();
+            var context = candidate.DesktopControlContext;
+            Assert.True(await candidate.ReportRoomChainOnlineAsync(91, budget.Token));
+            Assert.True(await candidate.ReadRoomChainReceiptAsync(context, 91, budget.Token));
+            Assert.False(await candidate.ReadRoomChainReceiptAsync(context, 92, budget.Token));
+            Assert.Null(await candidate.ReadRoomChainReceiptAsync(original.DesktopControlContext, 91, budget.Token));
+        });
+
+    private sealed class LostPurchaseReplyClient : SignalRClient
+    {
+        public int LeaveWrites { get; private set; }
+        public int ReadyWrites { get; private set; }
+
+        internal override async Task<(bool Success, bool Busy, string Reason, bool PurchaseCompletionStopped)> LeaveControlRoomForSwitchAsync(
+            bool withdrawOnlineIntent, CancellationToken ct, int purchaseCompletionGeneration = 0)
+        {
+            var result = await base.LeaveControlRoomForSwitchAsync(withdrawOnlineIntent, ct, purchaseCompletionGeneration);
+            if (++LeaveWrites == 1 && result.Success) throw new IOException("丢失离房回执");
+            return result;
+        }
+
+        internal override async Task<ControlRoomPlayersUpdate> ConfirmRoomSwitchAsync(ControlStatus status, CancellationToken ct)
+        {
+            var result = await base.ConfirmRoomSwitchAsync(status, ct);
+            if (++ReadyWrites == 1) throw new TimeoutException("丢失就绪回执");
+            return result;
         }
     }
 }

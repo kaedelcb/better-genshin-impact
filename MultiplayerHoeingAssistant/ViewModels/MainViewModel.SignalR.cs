@@ -92,6 +92,7 @@ public partial class MainViewModel
         if (changed)
         {
             IsConnected = false;
+            MarkPurchaseViewDisconnected();
             Members.Clear();
             ResetRoomMemberRevision();
             MemberOnlineChanged?.Invoke();
@@ -333,7 +334,13 @@ public partial class MainViewModel
             // 旧客户端在刷新/自愈换代后仍可能迟到回调；它无权覆盖新客户端的在线状态。
             if (!ReferenceEquals(_signalRClient, client))
                 return;
-            Application.Current.Dispatcher.Invoke(() => IsConnected = connected);
+            Application.Current.Dispatcher.Invoke(() =>
+            {
+                if (!ReferenceEquals(_signalRClient, client)) return;
+                IsConnected = connected;
+                if (!connected) MarkPurchaseViewDisconnected();
+                else if (IsArtifactsPurchaseRoom) System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+            });
             if (connected)
             {
                 StopSignalRRecovery();
@@ -417,6 +424,8 @@ public partial class MainViewModel
         // Never run callbacks, queries, or disposal while holding the transition gate.
         Application.Current.Dispatcher.Invoke(() =>
         {
+            if (!ReferenceEquals(_signalRClient, client)) return;
+            if (_purchaseView != null) MarkPurchaseViewDisconnected();
             IsConnected = true;
             client.BeginRoomLogs(_config?.BgiPath);
             AddLog(logMessage);
@@ -579,6 +588,7 @@ public partial class MainViewModel
         _retryTimer = null;
         var old = _signalRClient;
         _signalRClient = null;
+        MarkPurchaseViewDisconnected();
         if (old != null)
         {
             await old.DisposeAsync();

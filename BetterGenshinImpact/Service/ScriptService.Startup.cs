@@ -110,6 +110,7 @@ public partial class ScriptService
         {
             ct.ThrowIfCancellationRequested();
             scope?.ThrowIfStopped();
+            scope?.Purchase?.CheckWindow();
             if (stopVersion != ExecutionScope.StopVersionNow)
                 throw new OperationCanceledException("启动等待已被停止", ct);
         }
@@ -123,6 +124,7 @@ public partial class ScriptService
             var restartCfg = waitForMainUi && BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.IsActive
                              && TaskContext.Instance().Config.GenshinStartConfig is { RestartGameWhenNotReadyInMultiplayer: true } cfg
                 ? cfg : null;
+            if (scope?.Purchase is { } purchase) await purchase.WaitForInputAsync(ct);
             await GameTaskStartupGate.PrepareWithResourceUpdateAsync(waitForMainUi,
                 token => runtime.IsRunning ? Task.FromResult(true)
                     : remoteColdStart ? runtime.StartForRemoteColdGroupAsync(token) : runtime.StartAsync(token),
@@ -133,6 +135,8 @@ public partial class ScriptService
                     using var pause = TaskTriggerDispatcher.Instance().PauseForInference();
                     VerifyOwnership();
                     if (runtime.Current is not { } bound || !TaskContext.Instance().IsInitialized) return;
+                    using var purchaseInput = scope?.Purchase == null ? null
+                        : BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing.PurchaseInput.Begin(token);
                     var remoteWindow = overlayRecovery != null ? bound.Window as Win32GameWindow : null;
                     void VerifyWindow()
                     {
@@ -151,6 +155,7 @@ public partial class ScriptService
                     VerifyWindow();
                     inspect(observation, requireMainUi =>
                     {
+                        if (scope?.Purchase?.Progress.Paused == true) return false;
                         if (remoteWindow != null && (!overlayRecovery!.PrepareGameForeground(remoteWindow, VerifyWindow, TaskControl.Logger)
                                                      || !wasForeground)) return false;
                         if (frame == null) return false;
@@ -167,9 +172,16 @@ public partial class ScriptService
                 restartAfter: restartCfg == null ? null : TimeSpan.FromSeconds(Math.Max(30, restartCfg.MultiplayerRestartGameAfterSeconds)),
                 softRecover: restartCfg == null ? null : (token, verifyNoUpdate) => SoftRecoverToMainUiAsync(token, VerifyOwnership, verifyNoUpdate),
                 softRecoverAfter: restartCfg == null ? null : TimeSpan.FromSeconds(Math.Min(60, Math.Max(30, restartCfg.MultiplayerRestartGameAfterSeconds) / 2)),
-                logger: TaskControl.Logger);
+                logger: TaskControl.Logger, waitForPurchase: scope?.Purchase is { } run ? run.WaitForInputAsync : null);
             VerifyOwnership();
             return TaskRunResult.Ran;
+        }
+        catch (OperationCanceledException) when (scope?.Purchase is { Stopped: false })
+        {
+            // 仅启动步骤中断，未收到本轮撤销。环境失效由持有原窗口身份的配置组单独上报。
+            scope.Observe(TaskRunResult.Failed);
+            TaskControl.Logger.LogWarning("团购启动等待中断，未进入配置组，正在核对原游戏窗口");
+            return TaskRunResult.Failed;
         }
         catch (OperationCanceledException)
         {
@@ -295,6 +307,7 @@ public partial class ScriptService
         if (click is not null)
         {
             verifyOwnership();
+            if (ExecutionScope.Current?.Purchase?.Progress.Paused == true) return false;
             click();
             TaskControl.Logger.LogInformation("任务启动前：识别到{Screen}，点击后等待游戏就绪", screenName);
         }

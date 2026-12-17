@@ -12,4 +12,5 @@ public sealed record ControlRoomCreateResult(bool Success, string RoomCode = "",
 }
 public sealed record ControlRoomPlayersResult(bool Success, string Reason = "", ControlRoomPlayersUpdate? PlayersUpdate = null);
 public sealed record ControlRoomLeaveResult(bool Success, bool Busy = false, string Reason = "", bool PurchaseCompletionStopped = false);
-public sealed record ControlRoomAccessResult(bool Success, bool Busy = false, bool Joined = false, string Reason = "");
+public sealed record ControlRoomAccessResult(bool Success, bool Busy = false, bool Joined = false, string Reason = "",
+    string? RoomInstanceId = null);

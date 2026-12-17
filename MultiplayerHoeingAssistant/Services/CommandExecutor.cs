@@ -136,7 +136,7 @@ public partial class CommandExecutor
         Guid? RunId = null, Guid? JobId = null, long StateRevision = 0, string? SubmissionKey = null);
     internal readonly record struct ExecutionBoundarySnapshot(bool Known, bool SlotOccupied,
         int ProcessId, long StartTicksUtc, ExecutionIdentity? Active, bool AutoHoeingRunning = false,
-        bool? AutoHoeingMultiplayer = null);
+        bool? AutoHoeingMultiplayer = null, string? PlanCheckpointPhase = null);
 
     /// <summary>
     /// 助手侧"执行根已退出"的**证据**：只由 BGI 的按身份退出查询产生，**不等于**"看到空闲"。
@@ -1909,7 +1909,9 @@ public partial class CommandExecutor
             await ipcClient.ConnectAsync(3000);
             var blocked = CheckCrossSessionBlock(ipcClient, $"快捷键「{hotkeyConfigName}」");
             if (blocked != null) return blocked;
-            var payload = System.Text.Json.JsonSerializer.Serialize(new { hotkeyConfigName });
+            var expectedPurchaseJob = hotkeyConfigName == "SuspendHotkey"
+                ? GetStringParam(_requestContext.Value?.Params, "expectedPurchaseJob") : null;
+            var payload = System.Text.Json.JsonSerializer.Serialize(new { hotkeyConfigName, expectedPurchaseJob });
             ThrowIfStartStopped();
             var response = await ipcClient.SendCommandAsync(new IpcRequest { OpCode = "action.execute_hotkey", Payload = payload });
             if (response.Success)
@@ -2070,16 +2072,18 @@ public partial class CommandExecutor
         finally { _suspendGate.Release(); }
     }
 
-    internal async Task<CommandResult> ExecuteSuspendAsync(string description, ExecutionBoundarySnapshot expected, bool retainUntilAcknowledged = false, long? expectedStopVersion = null, string? recoveryStopSignal = null)
+    internal async Task<CommandResult> ExecuteSuspendAsync(string description, ExecutionBoundarySnapshot expected, bool retainUntilAcknowledged = false, long? expectedStopVersion = null, string? recoveryStopSignal = null,
+        Func<string, bool>? beforePurchaseSuspend = null)
     {
         var resetVersion = Volatile.Read(ref _resetVersion);
         if (IsManualResetActive) return ResetInProgress();
         await _suspendGate.WaitAsync();
-        try { return await ExecuteSuspendCoreAsync(description, expected, resetVersion, retainUntilAcknowledged, expectedStopVersion, recoveryStopSignal); }
+        try { return await ExecuteSuspendCoreAsync(description, expected, resetVersion, retainUntilAcknowledged, expectedStopVersion, recoveryStopSignal, beforePurchaseSuspend); }
         finally { _suspendGate.Release(); }
     }
 
-    private async Task<CommandResult> ExecuteSuspendCoreAsync(string hoeingGroupName, ExecutionBoundarySnapshot expected, int resetVersion, bool retainUntilAcknowledged = false, long? expectedStopVersion = null, string? recoveryStopSignal = null)
+    private async Task<CommandResult> ExecuteSuspendCoreAsync(string hoeingGroupName, ExecutionBoundarySnapshot expected, int resetVersion, bool retainUntilAcknowledged = false, long? expectedStopVersion = null, string? recoveryStopSignal = null,
+        Func<string, bool>? beforePurchaseSuspend = null)
     {
         if (WasResetSuperseded(resetVersion)) return ResetSuperseded();
         if (_externalClientProvider?.Invoke() is not { State: BgiExternalLinkState.Ready } capable
@@ -2117,7 +2121,12 @@ public partial class CommandExecutor
                 ticket = _takeoverTicket;
                 if (_externalClientProvider?.Invoke() is { } ext) ext.TakeoverTicket = ticket;
             }
-            if (retainUntilAcknowledged)
+            if (beforePurchaseSuspend != null && !beforePurchaseSuspend(ticket!))
+            {
+                if (createdTicket) ClearTicket(ticket!);
+                return new CommandResult { ErrorCode = "purchase_withdrawn", Message = "团购已让位，本次没有发送挂起请求" };
+            }
+            if (retainUntilAcknowledged && beforePurchaseSuspend == null)
                 CoordinatedTakeoverAllocated?.Invoke(ticket!, new BgiEpoch
                     { ProcessId = expected.ProcessId, StartTicksUtc = expected.StartTicksUtc });
             var suspendFields = new Dictionary<string, object?>
@@ -2823,7 +2832,9 @@ public partial class CommandExecutor
             bool? multiplayer = data.TryGetProperty("autoHoeingMultiplayer", out var mode)
                 && mode.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False
                     ? mode.GetBoolean() : null;
-            return new ExecutionBoundarySnapshot(true, occupied.GetBoolean(), processId, startTicksUtc, identity, hoeing, multiplayer);
+            var phase = data.TryGetProperty("planCheckpointPhase", out var checkpoint)
+                && checkpoint.ValueKind == System.Text.Json.JsonValueKind.String ? checkpoint.GetString() : null;
+            return new ExecutionBoundarySnapshot(true, occupied.GetBoolean(), processId, startTicksUtc, identity, hoeing, multiplayer, phase);
         }
         catch (System.Text.Json.JsonException) { return default; }
     }

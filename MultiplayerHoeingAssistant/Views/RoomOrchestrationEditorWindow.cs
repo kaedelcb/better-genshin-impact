@@ -179,11 +179,11 @@ internal sealed class RoomOrchestrationEditorWindow : Window
             createCombo: () => createCombo(0), refreshCatalog: (type, name, workflowId, ct) =>
                 ReadCompletionAsync(type, name, workflowId, true, ct), roomSwitchChoices: switchChoices);
         _body.Children.Add(_completionPanel.Root);
-        if (_remote is null && opened.CanEditPurchaseWaitingTask)
+        if (opened.CanEditPurchaseWaitingTask)
         {
             var waiting = JsonSerializer.Deserialize<TaskConflictPolicySettings>(opened.PurchaseWaitingTaskJson) ?? new();
             _waitingPanel = new CompletionActionPanel(waiting, [], [],
-                "本机主号上线但未轮到时执行；已有普通任务则继续原任务，轮到时按正常接管处理。",
+                $"{DirectoryOwner}主号上线候场时，空闲才执行等待任务。已有任务会继续，轮到时再接管。",
                 (type, name, workflowId) => ReadCompletionAsync(type, name, workflowId, false, _closedToken),
                 createCombo: () => createCombo(0), refreshCatalog: (type, name, workflowId, ct) =>
                     ReadCompletionAsync(type, name, workflowId, true, ct), waitingTaskOnly: true);
@@ -418,8 +418,14 @@ internal sealed class RoomOrchestrationEditorWindow : Window
             TaskConflictPolicySettings? waiting = null;
             if (_waitingPanel is not null && !_waitingPanel.TryGetChanges(out waiting, out var waitingError))
                 throw new InvalidOperationException("等待期间任务：" + (waitingError ?? "尚未确认。"));
-            if (waiting?.HasSpecifiedTask == true && await _vm.ValidateRoomOrchestrationCompletionAsync(waiting, _closedToken) is { } waitingTargetError)
-                throw new InvalidOperationException("等待期间任务：" + waitingTargetError);
+            if (waiting?.HasSpecifiedTask == true)
+            {
+                var catalog = await ReadCompletionAsync(waiting.SpecifiedTaskType, waiting.SpecifiedTaskName,
+                    waiting.SpecifiedWorkflowId, false, _closedToken);
+                if (catalog == null) throw new InvalidOperationException($"暂未取得{DirectoryOwner}的等待任务目录。");
+                if (CompletionTargetCatalogService.Validate(waiting, catalog) is { } waitingTargetError)
+                    throw new InvalidOperationException("等待期间任务：" + waitingTargetError);
+            }
             // The same fresh directory populates the visible candidates and validates the changed
             // references. Completion-only, count-only or schedule-only edits do not require it.
             if (bindings is not null || quick.Values.Any(v => v.Length != 0))

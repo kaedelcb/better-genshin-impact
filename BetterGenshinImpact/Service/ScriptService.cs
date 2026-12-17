@@ -123,7 +123,15 @@ public partial class ScriptService : IScriptService
             
         }
         string skipMessage;
-        if (ExecutionRecordStorage.IsSkipTask(project,out skipMessage))
+        bool skip;
+        try { skip = ExecutionRecordStorage.IsSkipTask(project, out skipMessage); }
+        catch (Exception error) when (ExecutionScope.Current?.Purchase != null && IsRecordError(error))
+        {
+            _logger.LogWarning(error, "团购组无法核对普通项目 {Name} 的完成记录，保留该项待核对，继续独立项目", project.Name);
+            ExecutionScope.Current?.Observe(TaskRunResult.Failed);
+            return true;
+        }
+        if (skip)
         {
             TaskControl.Logger.LogInformation($"{project.Name}:{skipMessage},跳过此任务！");
             return true;
@@ -134,6 +142,18 @@ public partial class ScriptService : IScriptService
     
     
     
+    private static bool IsRecordError(Exception error) => error is IOException or UnauthorizedAccessException
+        or System.Text.Json.JsonException or Newtonsoft.Json.JsonException or NotSupportedException;
+
+    internal static void SaveGroupProgress(bool purchase, Action save, ILogger logger)
+    {
+        try { save(); }
+        catch (Exception error) when (purchase && IsRecordError(error))
+        {
+            logger.LogWarning(error, "团购组进度记录暂未写入，保留内存进度，继续执行");
+        }
+    }
+
     //优先执行的配置组，统计每个project执行次数
     private readonly Dictionary<string, int> _projectExecutionCount = new();
 
@@ -192,6 +212,7 @@ public partial class ScriptService : IScriptService
         }
         using var rootLifetime = owned;
         var scope = ExecutionScope.Current!;
+        var purchase = scope.Purchase;
         scope.ThrowIfStopped();
         var configurationPath = Global.Absolute(System.IO.Path.Combine("User", "ScriptGroup", groupName + ".json"));
         if (System.IO.File.Exists(configurationPath)) scope.TrackConfigurationFile(configurationPath);
@@ -283,9 +304,12 @@ public partial class ScriptService : IScriptService
 
         using var switchResult = requestedProjects.Count == list.Count && IsPreparatoryRoomSwitch(scope, job, list)
             ? OneDragonItemResultChannel.OpenScoped() : null;
+        var nextContinue = purchase?.Progress.NextContinue;
         var runResult = await new TaskRunner()
             .RunThreadAsync(async () =>
             {
+                // TaskRunner 已完成首次 UID 核对。复验沿用此处的原轮次、输入通道及任务令牌。
+                await using var resumeCheck = purchase?.WatchContinues(nextContinue!, CancellationContext.Instance.Cts);
                 var firstRoomActionRow = list.FindIndex(IsEnabledRoomAction);
                 // 原进程的联机让位可核对收件事实；仅有恢复游标不能证明可以继续交接房间动作。
                 using var roomActions = firstRoomActionRow >= 0
@@ -336,10 +360,19 @@ public partial class ScriptService : IScriptService
                             foreach (var group in scriptGroups)
                             {
                                 var skipConfig = group.Config.PathingConfig.TaskCompletionSkipRuleConfig;
-                                var records = ExecutionRecordStorage.GetRecentExecutionRecordsByConfig(skipConfig);
+                                List<DailyExecutionRecord> records;
+                                try { records = ExecutionRecordStorage.GetRecentExecutionRecordsByConfig(skipConfig); }
+                                catch (Exception error) when (purchase != null && IsRecordError(error))
+                                {
+                                    _logger.LogWarning(error, "团购组读取优先项目记录失败，暂不插入 {Name}，继续本组", group.Name);
+                                    scope.Observe(TaskRunResult.Failed);
+                                    continue;
+                                }
 
                                 foreach (var p in group.Projects)
                                 {
+                                    // 正式派工只运行绑定组内的原生项目，不能由优先组再插入一次。
+                                    if (purchase != null && PurchaseGroupExecution.IsNative(p)) continue;
                                     // 检查是否应该跳过任务
                                     if (ExecutionRecordStorage.IsSkipTask(p, out _, records))
                                         continue;
@@ -432,6 +465,8 @@ public partial class ScriptService : IScriptService
                         if (enabledProject)
                             onlyCycleSkipped = false;
 
+                        if (purchase != null)
+                            await purchase.WaitForInputAsync(CancellationContext.Instance.Token);
                         //月卡检测（截图器未启动的纯 Shell 组无画面可查）
                         if (TaskContext.Instance().IsInitialized)
                         {
@@ -463,7 +498,7 @@ public partial class ScriptService : IScriptService
                                 FolderName = exeProject.FolderName, Index = configurationIndex,
                                 GroupName = taskProgress?.CurrentScriptGroupName ?? ""
                             };
-                            TaskProgressManager.SaveTaskProgress(taskProgress);
+                            SaveGroupProgress(purchase != null, () => TaskProgressManager.SaveTaskProgress(taskProgress), _logger);
                         }
 
                         //优先执行的任务，需要计数
@@ -483,7 +518,8 @@ public partial class ScriptService : IScriptService
 
                         var roomActionFailed = false;
                         var purchaseIncomplete = false;
-                        for (var i = 0; i < exeProject.RunNum; i++)
+                        var runCount = purchase != null ? PurchaseGroupExecution.EffectiveRepeatCount(exeProject) : exeProject.RunNum;
+                        for (var i = 0; i < runCount; i++)
                         {
                             try
                             {
@@ -517,10 +553,32 @@ public partial class ScriptService : IScriptService
                                     PlanNextFolderName: nextOnlineProject?.FolderName,
                                     PlanNextProjectName: nextOnlineProject?.Name,
                                     PlanPreExecution: preExecution));
+                                string? ordinaryKey = null;
+                                if (purchase != null)
+                                {
+                                    await purchase.WaitForInputAsync(CancellationContext.Instance.Token);
+                                    if (!PurchaseGroupExecution.IsNative(exeProject))
+                                    {
+                                        ordinaryKey = PurchaseGroupProgress.ItemKey(exeProject, x, preExecution ? y : -1, i, project);
+                                        if (!purchase.Progress.TryBegin(ordinaryKey, out var completed))
+                                        {
+                                            if (!completed) throw new InvalidOperationException($"普通项目 {exeProject.Name} 上次结果未确认，已避免重复执行");
+                                            _logger.LogInformation("团购接续跳过本轮已完成的普通项目 {Name}", exeProject.Name);
+                                            continue;
+                                        }
+                                        await purchase.WaitForInputAsync(CancellationContext.Instance.Token);
+                                    }
+                                }
                                 await ExecuteProject(exeProject);
+                                if (purchase != null)
+                                {
+                                    purchase.CheckWindow();
+                                    CancellationContext.Instance.Token.ThrowIfCancellationRequested();
+                                    if (ordinaryKey != null) purchase.Progress.Complete(ordinaryKey);
+                                }
                                 executedProjects++;
                                 // 在项目确实返回后立即推进任务中心的空隙水位；不能等后面的 1 秒延时。
-                                if (i == exeProject.RunNum - 1 && !RunnerContext.Instance.IsPreExecution
+                                if (i == runCount - 1 && !RunnerContext.Instance.IsPreExecution
                                     && (scope.Result is TaskRunResult.Ran or TaskRunResult.Skipped))
                                     scope.MarkPlanGroupProjectCompleted(checkpointIndex + 2,
                                         x + 1 < list.Count ? list[x + 1].FolderName : null,
@@ -541,8 +599,15 @@ public partial class ScriptService : IScriptService
                                 _logger.LogInformation("取消执行配置组: {Msg}", e.Message);
                                 throw;
                             }
+                            catch (Exception e) when (purchase != null && e is AccountMismatchException
+                                or PrerequisiteFailedException or PurchaseEnvironmentLostException)
+                            {
+                                // 原生节点复验失败必须终止整个组，不能把错号或失效窗口交给后置任务。
+                                throw;
+                            }
                             catch (Exception e)
                             {
+                                purchase?.CheckWindow();
                                 roomActionFailed |= e is RoomActionHandoffException;
                                 // 团购按用户确认的异常结清仍继续其他项目及助手后动作，不触发全局异常重启。
                                 purchaseIncomplete |= e is BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingIncompleteException;
@@ -571,7 +636,7 @@ public partial class ScriptService : IScriptService
                                 _logger.LogInformation("------------------------------");
                             }
 
-                            await Task.Delay(1000);
+                            await Task.Delay(1000, purchase == null ? CancellationToken.None : CancellationContext.Instance.Token);
                         }
 
                         if (!RunnerContext.Instance.IsPreExecution && taskProgress != null)
@@ -595,12 +660,13 @@ public partial class ScriptService : IScriptService
                                 }
 
                                 taskProgress?.History?.Add(taskProgress.CurrentScriptGroupProjectInfo);
-                                TaskProgressManager.SaveTaskProgress(taskProgress);
+                                SaveGroupProgress(purchase != null, () => TaskProgressManager.SaveTaskProgress(taskProgress), _logger);
                             }
 
                             //异常达到一次次数，重启bgi
                             var autoconfig = TaskContext.Instance().Config.OtherConfig.AutoRestartConfig;
-                            if (!roomActionFailed && !purchaseIncomplete && autoconfig.Enabled && taskProgress.ConsecutiveFailureCount >= autoconfig.FailureCount)
+                            // 正式团购只按原派工接续，普通异常重启会绕过助手并丢失本轮角色上下文。
+                            if (purchase == null && !roomActionFailed && !purchaseIncomplete && autoconfig.Enabled && taskProgress.ConsecutiveFailureCount >= autoconfig.FailureCount)
                             {
                                 _logger.LogInformation("调度器任务出现未预期的异常，自动重启bgi");
                                 Notify.Event(NotificationEvent.GroupEnd).Error("调度器任务出现未预期的异常，自动重启bgi");
@@ -617,6 +683,7 @@ public partial class ScriptService : IScriptService
                         }
                     }
                 }
+                if (purchase != null) await purchase.WaitForInputAsync(CancellationContext.Instance.Token);
                 if (executedProjects == 0)
                 {
                     // 最后一次快速跳过后也可能收到停止；不能让 no_work 把停止改记成失败。
@@ -633,6 +700,7 @@ public partial class ScriptService : IScriptService
                     _logger.LogInformation("配置组 {Name} 的 {Cnt} 个项目全部按执行周期跳过，本组正常结束", groupName, cycleSkippedProjects);
                 }
             }, job: job, requireGame: requiresGame, confirmColdStartForeground: confirmColdStartForeground);
+        if (purchase is { Stopped: false }) purchase.Progress.ThrowIfResumeFailed();
         
 
         // 还原定时器
@@ -757,6 +825,7 @@ public partial class ScriptService : IScriptService
     private void CopyProjectProperties(ScriptGroupProject source, ScriptGroupProject target)
     {
         target.Status = source.Status;
+        if (ExecutionScope.Current?.Purchase != null) target.TaskCenterTaskId = source.TaskCenterTaskId;
         target.Schedule = source.Schedule;
         target.RunNum = source.RunNum;
         target.JsScriptSettingsObject = source.JsScriptSettingsObject;
@@ -808,6 +877,7 @@ public partial class ScriptService : IScriptService
                 }
                 finally
                 {
+                    ArtifactBulkEndingRoute.EndObservation(project);
                     SaveScriptGroupAfterJsRun(project, hasSettingsBeforeRun);
                 }
             }

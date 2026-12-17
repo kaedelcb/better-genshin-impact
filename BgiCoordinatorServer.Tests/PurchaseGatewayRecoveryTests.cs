@@ -1,0 +1,509 @@
+using System.Text.Json;
+using BgiCoordinatorServer.Gateway;
+using BgiCoordinatorServer.Models;
+using BgiCoordinatorServer.Services;
+using Mistletoe.Shared;
+using Xunit;
+
+namespace BgiCoordinatorServer.Tests;
+
+public sealed class PurchaseGatewayRecoveryTests : IDisposable
+{
+    private const string Password = "purchase-recovery-fixture";
+    private const string A = "10001", B = "10002", X = "10003", Y = "10004", Z = "10005";
+    private readonly string _root = Directory.CreateTempSubdirectory("purchase-gateway-").FullName;
+    private readonly string[] _uids = [A, B, X, Y, Z, "10006", "10007", "10008"];
+    private readonly GatewayHandlerContext _monitor = GatewayHandlerContext.V3("monitor");
+    private GatewayTestHarness _h = null!;
+    private string _code = "";
+    private string StatePath => Path.Combine(_root, _code + ".purchase.json");
+    private static GatewayHandlerContext Client(string uid) => GatewayHandlerContext.V3("connection-" + uid);
+    private static PurchaseMemberView Member(PurchaseSyncReply reply, string uid) => reply.View!.Members.Single(m => m.Uid == uid);
+    private static PurchaseInstruction Instruction(PurchaseSyncReply reply, string kind) => Assert.Single(reply.Instructions, i => i.Kind == kind);
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    private async Task Join(string uid, GatewayHandlerContext? context = null, string? instance = null)
+    {
+        var client = context ?? Client(uid);
+        await _h.Dispatcher.DispatchAsync(client, GatewayTestHarness.HelloEnvelope());
+        Assert.True((await _h.Ops.JoinControlRoomAsync(client, _code, Password, uid, uid, [.. _uids],
+            clientInstanceId: instance ?? "executor-" + uid)).Success);
+    }
+
+    private async Task Connect(bool create = true, bool expanded = false)
+    {
+        _h = new(controlRoomAuth: new ControlRoomAuth(_root));
+        if (create)
+        {
+            var created = _h.Ops.CreateControlRoom(_monitor, Password, A, _uids, roomType: ControlRoomType.Purchase);
+            Assert.True(created.Success);
+            _code = created.RoomCode;
+        }
+        await _h.Dispatcher.DispatchAsync(_monitor, GatewayTestHarness.HelloEnvelope());
+        Assert.True((await _h.Ops.JoinControlRoomAsync(_monitor, _code, Password, A, A, [.. _uids], isRemote: true)).Success);
+        if (create)
+        {
+            var holders = expanded ? _uids[2..] : _uids[2..5];
+            Assert.True(_h.Ops.SyncArtifactsPurchase(_monitor, new(_code, false, false, 0, Settings: new([.. holders]))).IsPurchaseRoom);
+        }
+    }
+
+    private async Task Online(string uid, int generation = 1) =>
+        Assert.True((await _h.Ops.ReportOnlineEventAsync(Client(uid), generation, true, _code)).Success);
+
+    private PurchaseSyncReply Sync(string uid, int generation = 0, string[]? ack = null, PurchaseEvent[]? events = null,
+        bool probe = false, bool deferred = false, bool? ready = null, string route = "A", int version = 1) =>
+        _h.Ops.SyncArtifactsPurchase(Client(uid), new(_code, true, ready ?? generation > 0, generation, route,
+            Events: events, Acknowledged: ack, RecoveryVersion: version, DeferForManualWork: deferred, RegistrationProbe: probe));
+
+    private PurchaseSyncReply View() => _h.Ops.SyncArtifactsPurchase(_monitor, new(_code, false, false, 0, RecoveryVersion: 1));
+
+    private PurchaseManualRequest Select(string operation, params string[] uids)
+    {
+        var current = View();
+        return new(_code, uids, OperationId: operation, ExpectedAttempts: uids.ToDictionary(uid => uid, uid => Member(current, uid).AttemptId!));
+    }
+
+    private async Task<PurchaseManualReply> Manual(PurchaseManualRequest request)
+    {
+        var reply = await _h.Dispatcher.DispatchAsync(_monitor, new GatewayEnvelope
+        {
+            Type = GatewayProtocol.MessageTypes.Command, Name = "control.artifactsPurchase.manual",
+            RequestId = Guid.NewGuid().ToString("N"), Payload = GatewayEnvelope.ToPayload(new { request })
+        });
+        Assert.Null(GatewayTestHarness.ErrorCode(reply));
+        return Assert.IsType<PurchaseManualReply>(reply.Payload!.Deserialize<PurchaseManualReply>(GatewayJson.Options));
+    }
+
+    private Task Stop(string id, string target) => _h.Ops.SendRemoteCommandAsync(_monitor, new RemoteCommand
+    {
+        RoomCode = _code, SenderUid = A, Cmd = "stop", Target = [target], CommandId = id,
+        Params = new() { ["stopScope"] = "all" }
+    });
+
+    private async Task PrepareHolders(params string[] holders)
+    {
+        foreach (var uid in holders)
+        {
+            await Join(uid);
+            await Online(uid);
+            var status = Sync(uid, 1);
+            Assert.True(status.Registration!.Registered, $"{uid}：{status.Registration.BlockedReason}，下限={status.Registration.GenerationFloor}，指令={string.Join(',', status.Instructions.Select(i => i.Kind))}");
+        }
+    }
+
+    [Fact]
+    public async Task FirstDecisionIncludesOfflineMembersAcrossReconnectRestartAndChangedContent()
+    {
+        await Connect();
+        await Join(A);
+        var request = Select("first", A, B);
+        var first = await Manual(request);
+        Assert.True(first.Accepted);
+        Assert.Contains("不在线", first.Results![B]);
+        var original = Instruction(Sync(A), "ManualOnline");
+        await Connect(create: false);
+        await Join(A);
+        await Join(B);
+        var replay = await Manual(request);
+        Assert.Equal(first.Results[B], replay.Results![B]);
+        Assert.Equal(original.Id, Instruction(Sync(A), "ManualOnline").Id);
+        Assert.False(Member(Sync(B), B).Participating);
+        Assert.False((await Manual(request with { RunCompletionAction = true })).Accepted);
+        Assert.Empty(Sync(B).Instructions);
+        Assert.True((await Manual(Select("second", B))).Accepted);
+        Assert.True(Member(Sync(B), B).Participating);
+        Assert.Equal(original.Id, Instruction(Sync(A), "ManualOnline").Id);
+    }
+
+    [Fact]
+    public async Task ProbeAndEarlyAcknowledgementWaitForReceiptAndDoNotWithdrawTheCurrentRegistration()
+    {
+        await Connect();
+        await Join(A);
+        Assert.True((await Manual(Select("join", A) with { RunWaitingTask = true })).Accepted);
+        var manual = Instruction(Sync(A), "ManualOnline");
+        var pending = Sync(A, 7, [manual.Id]);
+        Assert.False(pending.Registration!.Registered);
+        Assert.Equal(0, pending.Registration.GenerationFloor);
+        Assert.Equal(manual.Id, Instruction(pending, "ManualOnline").Id);
+        await Online(A, 7);
+        var probe = Sync(A, 7, [manual.Id], probe: true, route: "B");
+        Assert.False(Member(probe, A).Registered);
+        Assert.Equal(manual.Id, Instruction(probe, "ManualOnline").Id);
+        var registered = Sync(A, 7);
+        Assert.True(registered.Registration!.Registered);
+        Assert.DoesNotContain(registered.Instructions, i => i.Kind == "ManualOnline");
+        var waiting = Instruction(registered, "WaitingTask");
+        var stale = Sync(A, 7, [waiting.Id], probe: true, ready: false);
+        Assert.True(Member(stale, A).Registered);
+        Assert.Equal(waiting.Id, Instruction(Sync(A, 7), "WaitingTask").Id);
+        Assert.True((await Manual(Select("update", A) with { RunWaitingTask = true })).Accepted);
+        Assert.Equal(Member(registered, A).AttemptId, Member(Sync(A, 7), A).AttemptId);
+    }
+
+    [Fact]
+    public async Task DelayedChangeCannotCreateARetryAndAnOldStopCannotCancelANewOrder()
+    {
+        await Connect();
+        await Join(A);
+        var original = Select("initial", A);
+        Assert.True((await Manual(original)).Accepted);
+        var oldChange = Select("old-change", A) with { RunWaitingTask = true };
+        var first = Instruction(Sync(A), "ManualOnline");
+        await Stop("stop-K", "*");
+        var cancelled = Sync(A);
+        Assert.Equal("Cancelled", Member(cancelled, A).State);
+        Assert.False((await Manual(oldChange)).Accepted);
+        Assert.True((await Manual(original)).Accepted);
+        Assert.DoesNotContain(Sync(A).Instructions, i => i.Kind == "ManualOnline");
+        Assert.True((await Manual(Select("retry", A))).Accepted);
+        var pending = Sync(A);
+        var replacement = Instruction(pending, "ManualOnline");
+        Assert.NotEqual(first.Id, replacement.Id);
+        Assert.False((await Manual(oldChange with { OperationId = "second-delay" })).Accepted);
+        await Connect(create: false);
+        await Join(A);
+        await Stop("stop-K", "*");
+        Assert.Equal(replacement.Id, Instruction(Sync(A), "ManualOnline").Id);
+        await Online(A, 2);
+        var registered = Sync(A, 2, [replacement.Id, Instruction(pending, "StopPurchase").Id]);
+        Assert.True(registered.Registration!.Registered);
+        Assert.DoesNotContain(registered.Instructions, i => i.Kind == "WaitingTask");
+        await Stop("stop-K2", "*");
+        Assert.Equal("Cancelled", Member(Sync(A), A).State);
+    }
+
+    [Fact]
+    public async Task RunningFeedbackAndRetriedStopPreserveTheSameDispatchUntilAFreshStop()
+    {
+        await Connect();
+        await Join(A);
+        Assert.True((await Manual(Select("first", A))).Accepted);
+        await Stop("K", "*");
+        Assert.True((await Manual(Select("second", A))).Accepted);
+        var next = Sync(A);
+        await PrepareHolders(X, Y, Z);
+        await Online(A, 2);
+        var opened = Sync(A, 2, [Instruction(next, "ManualOnline").Id, Instruction(next, "StopPurchase").Id]);
+        var start = Instruction(opened, "StartRound");
+        Sync(A, 2, [start.Id], [new(start.RoundId, "groupStarted", StartInstructionId: start.Id)]);
+        var click = await Manual(Select("already-running", A));
+        Assert.True(click.Accepted);
+        Assert.Contains("已在执行", click.Results![A]);
+        await Stop("K", "*");
+        var stillRunning = Sync(A, 2);
+        Assert.Equal(start.RoundId, stillRunning.View!.RoundFor(A));
+        Assert.Equal(start.Id, Member(stillRunning, A).StartInstructionId);
+        Assert.DoesNotContain(stillRunning.Instructions, i => i.Kind is "StopPurchase" or "StartRound" or "PrioritizeRound");
+        await Stop("K2", A);
+        var stopped = Sync(A);
+        Assert.Equal(start.Id, Instruction(stopped, "StopPurchase").SupersededStartInstructionId);
+        var settled = Sync(A, events: [new(start.RoundId, "groupCancelled", StartInstructionId: start.Id)]);
+        Assert.Equal("Cancelled", Member(settled, A).State);
+        Assert.DoesNotContain(settled.Instructions, i => i.Kind == "CompletionAction");
+    }
+
+    [Fact]
+    public async Task NewRegistrationCanBypassOlderWorkButCannotConsumeAnUnrelatedDispatch()
+    {
+        await Connect(expanded: true);
+        await Join(A);
+        await Join(B);
+        await PrepareHolders(X, Y, Z, _uids[5], _uids[6], _uids[7]);
+        await Online(A);
+        await Online(B);
+        var waiting = Sync(A, 1, deferred: true);
+        Assert.True(waiting.Registration!.Registered);
+        Assert.Empty(waiting.View!.ActiveRounds!);
+        var first = Instruction(Sync(B, 1), "StartRound");
+        var second = Instruction(Sync(A, 1), "StartRound");
+        Assert.NotEqual(first.RoundId, second.RoundId);
+        var other = GatewayHandlerContext.V3("different-instance");
+        await Join(A, other, "other");
+        var terminal = new PurchaseEvent(second.RoundId, "groupCompleted", StartInstructionId: second.Id);
+        var wrong = _h.Ops.SyncArtifactsPurchase(other, new(_code, true, true, 1, Acknowledged: [second.Id],
+            Events: [terminal], RecoveryVersion: 1));
+        Assert.Empty(wrong.Instructions);
+        Assert.False(wrong.Persisted);
+        var downgrade = Sync(A, 1, [second.Id], [terminal], version: 0);
+        Assert.Empty(downgrade.Instructions);
+        Assert.Empty(downgrade.Rounds);
+        Assert.Contains("版本", downgrade.Registration!.BlockedReason);
+        var owner = Sync(A, 1, events: [terminal with { StartInstructionId = null }, terminal with { StartInstructionId = first.Id }]);
+        Assert.Equal(second.Id, Instruction(owner, "StartRound").Id);
+        Assert.Equal(2, owner.View!.ActiveRounds!.Count);
+        Assert.Equal("Preparing", Member(owner, A).State);
+        var ended = Sync(A, 1, [second.Id], [terminal]);
+        Assert.Equal("Failed", Member(ended, A).State);
+        Assert.Contains("原生", Member(ended, A).Reason);
+        Assert.Equal(first.RoundId, ended.View!.RoundFor(B));
+    }
+
+    [Fact]
+    public async Task OnlyCurrentVisitCanReleaseAHolderWhenGroupExitArrivesFirst()
+    {
+        await Connect();
+        await Join(A);
+        await PrepareHolders(X, Y, Z);
+        await Online(A);
+        var host = Instruction(Sync(A, 1), "StartRound");
+        Sync(A, 1, [host.Id], [new(host.RoundId, "report", new(PurchasePhase.HostReady), StartInstructionId: host.Id)]);
+        var holder = Instruction(Sync(X, 1), "StartRound");
+        PurchaseEvent Report(PurchasePhase phase, long visit) => new(host.RoundId, "report", new(phase, 2, Visit: visit), StartInstructionId: holder.Id);
+        PurchaseMember Seat(PurchaseSyncReply reply) => reply.Rounds.Single(r => r.RoundId == host.RoundId).Snapshot.Members.Single(m => m.Uid == X);
+        var arrived = Sync(X, 1, [holder.Id], [Report(PurchasePhase.Positioning, 1), Report(PurchasePhase.LeftWorld, 1),
+            Report(PurchasePhase.Positioned, 2), Report(PurchasePhase.LeftWorld, 1)]);
+        Assert.Equal(2L, Seat(arrived).Visit);
+        Assert.True(Seat(arrived).WasPositioned);
+        Assert.False(Seat(arrived).RegionInvalid);
+        var groupOnly = Sync(X, 1, events: [new(host.RoundId, "groupFailed", StartInstructionId: holder.Id), Report(PurchasePhase.Released, 1)]);
+        Assert.False(Member(groupOnly, X).ReleaseConfirmed);
+        var released = Sync(X, 1, events: [Report(PurchasePhase.Released, 2)]);
+        Assert.True(Member(released, X).ReleaseConfirmed);
+        Assert.True(Seat(released).RegionInvalid);
+        Assert.False(Seat(released).HandoffComplete);
+    }
+
+    [Fact]
+    public async Task CaptureOfKnownResultIsRequiredForMakeupAndOldCompletionCannotSwitchRooms()
+    {
+        await Connect();
+        await Join(A);
+        await Online(A, 3);
+        var skipped = Sync(A, 3, route: "B");
+        Assert.Equal("SkippedWholesaleB", Member(skipped, A).State);
+        var completion = Instruction(skipped, "CompletionAction");
+        var request = Select("makeup", A);
+        Assert.True((await Manual(request)).Accepted);
+        var pending = Sync(A, 3);
+        Assert.DoesNotContain(pending.Instructions, i => i.Id == completion.Id);
+        Assert.Equal(3, pending.Registration!.GenerationFloor);
+        var leave = await _h.Ops.LeaveControlRoomAsync(Client(A), _code, bgiPrioritySwitch: true, purchaseCompletionGeneration: 3);
+        Assert.False(leave.Success);
+        Assert.True(leave.PurchaseCompletionStopped);
+        await Online(A, 4);
+        var next = Sync(A, 4, [Instruction(pending, "ManualOnline").Id]);
+        Assert.True(next.Registration!.Registered);
+        Assert.Equal("Waiting", Member(next, A).State);
+        Assert.False((await Manual(request with { OperationId = "stale-makeup" })).Accepted);
+    }
+
+    [Fact]
+    public async Task LocalStopBeforeDeliveryDeclinesOnlyTheOriginalManualOffer()
+    {
+        await Connect();
+        await Join(A);
+        Assert.True((await Manual(Select("manual-before-stop", A))).Accepted);
+        var old = Instruction(Sync(A), "ManualOnline");
+        var decline = new PurchaseEvent("", "declineManual", StartInstructionId: old.Id);
+        var cancelled = Sync(A, events: [decline]);
+        Assert.DoesNotContain(cancelled.Instructions, i => i.Kind == "ManualOnline");
+        Assert.Equal("Cancelled", Member(cancelled, A).State);
+        Assert.True((await Manual(Select("manual-after-stop", A))).Accepted);
+        var next = Instruction(Sync(A, events: [decline]), "ManualOnline");
+        Assert.NotEqual(old.Id, next.Id);
+        await Online(A, 2);
+        Assert.True(Sync(A, 2, [next.Id]).Registration!.Registered);
+    }
+
+    [Fact]
+    public async Task UnselectedAutomaticPollIsNotACollisionAndCannotReopenTheNextBatch()
+    {
+        await Connect();
+        await Join(A);
+        await Join(B);
+        Assert.True((await Manual(Select("only-a", A))).Accepted);
+        await Online(B, 9);
+        for (var i = 0; i < 3; i++)
+        {
+            var excluded = Sync(B, 9);
+            Assert.False(excluded.Registration!.Registered);
+            Assert.Equal(0, excluded.Registration.GenerationFloor);
+            Assert.False(Member(excluded, B).Participating);
+        }
+        await Stop("stop-only-a", A);
+        var previous = View().View!;
+        Assert.True(previous.Ended);
+        var late = Sync(B, 9);
+        Assert.Equal(previous.BatchId, late.View!.BatchId);
+        Assert.Equal(0, late.Registration!.GenerationFloor);
+        await Online(B, 10);
+        var fresh = Sync(B, 10);
+        Assert.True(fresh.Registration!.Registered);
+        Assert.NotEqual(previous.BatchId, fresh.View!.BatchId);
+    }
+
+    [Fact]
+    public async Task DamagedAndLockedStateSurviveBothMonitorAndExecutorReadThenResume()
+    {
+        await Connect();
+        await Join(A);
+        Assert.True((await Manual(Select("first", A))).Accepted);
+        var id = Instruction(Sync(A), "ManualOnline").Id;
+        var original = File.ReadAllBytes(StatePath);
+        await Connect(create: false);
+        File.WriteAllText(StatePath, "{\"state\":null}");
+        await Join(A);
+        Assert.Null(View().View);
+        Assert.Empty(_h.Ops.GetPurchaseRoomViews());
+        var damaged = Sync(A);
+        Assert.False(damaged.Persisted);
+        Assert.Contains("损坏", damaged.Registration!.BlockedReason);
+        Assert.Equal("{\"state\":null}", File.ReadAllText(StatePath));
+        File.WriteAllBytes(StatePath, original);
+        using (File.Open(StatePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.Null(View().View);
+            Assert.False(Sync(A).Persisted);
+        }
+        Assert.NotNull(View().View);
+        Assert.Equal(original, File.ReadAllBytes(StatePath));
+        Assert.Equal(id, Instruction(Sync(A), "ManualOnline").Id);
+    }
+
+    [Fact]
+    public async Task StopWhileLedgerLockedSurvivesRestartWithoutCancellingAFreshRequest()
+    {
+        await Connect();
+        await Join(A);
+        Assert.True((await Manual(Select("first", A))).Accepted);
+        var original = Instruction(Sync(A), "ManualOnline");
+        using (File.Open(StatePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await Connect(create: false);
+            await Join(A);
+            Assert.False(Sync(A).Persisted);
+            await Stop("offline-stop", A);
+        }
+        await Connect(create: false);
+        await Join(A);
+        var restored = Sync(A);
+        Assert.DoesNotContain(restored.Instructions, i => i.Id == original.Id);
+        var stop = Instruction(restored, "StopPurchase");
+        Sync(A, ack: [stop.Id]);
+        Assert.True((await Manual(Select("second", A))).Accepted);
+        var fresh = Instruction(Sync(A), "ManualOnline");
+        await Connect(create: false);
+        await Join(A);
+        await Stop("offline-stop", A);
+        Assert.Equal(fresh.Id, Instruction(Sync(A), "ManualOnline").Id);
+    }
+
+    [Fact]
+    public async Task OrdinaryBatchCollisionIsOnlyForTheSameExecutorAndOnlyWithAnOnlineRequest()
+    {
+        await Connect(expanded: true);
+        foreach (var uid in new[] { A, B })
+        {
+            await Join(uid);
+            await Online(uid, 5);
+            var skipped = Sync(uid, 5, route: "B");
+            Sync(uid, 5, [Instruction(skipped, "CompletionAction").Id], ready: false);
+        }
+        var ended = View().View!;
+        Assert.True(ended.Ended);
+        Assert.Equal(0, Sync(A, 5, ready: false).Registration!.GenerationFloor);
+        var replay = Sync(A, 5, probe: true);
+        Assert.False(replay.Registration!.Registered);
+        Assert.Equal(5, replay.Registration.GenerationFloor);
+        Assert.Equal(ended.BatchId, Sync(A, 5).View!.BatchId);
+        await _h.Ops.HandleDisconnectAsync(Client(A), null);
+        await Join(A, instance: "replacement");
+        await Online(A, 5);
+        var fresh = Sync(A, 5);
+        Assert.True(fresh.Registration!.Registered);
+        Assert.Equal(0, fresh.Registration.GenerationFloor);
+        Assert.NotEqual(ended.BatchId, fresh.View!.BatchId);
+    }
+
+    [Fact]
+    public async Task OnlyAnAuthorizedNewOperationCanActInARebuiltRoom()
+    {
+        await Connect();
+        await Join(A);
+        var prior = _h.Ops.GetControlRoomAccess(_code, Password, A);
+        Assert.False(string.IsNullOrWhiteSpace(prior.RoomInstanceId));
+        Assert.Null(_h.Ops.GetControlRoomAccess(_code, Password + "wrong", A).RoomInstanceId);
+        Assert.Equal(prior.RoomInstanceId, _h.Ops.GetControlRoomAccess(_code, Password, A).RoomInstanceId);
+        var request = Select("old-operation", A);
+        Assert.True((await Manual(request)).Accepted);
+        await Stop("stop-before-rebuild", "*");
+        await _h.Ops.HandleDisconnectAsync(Client(A), null);
+        await _h.Ops.HandleDisconnectAsync(_monitor, null);
+        var auth = new ControlRoomAuth(_root);
+        Assert.True(auth.Delete(_code, () => false, verifiedMemberUid: A).Success);
+        await Connect();
+        await Join(A);
+        Assert.NotEqual(prior.RoomInstanceId, _h.Ops.GetControlRoomAccess(_code, Password, A).RoomInstanceId);
+        Assert.False((await Manual(request)).Accepted);
+        Assert.DoesNotContain(Sync(A).Instructions, i => i.Kind == "ManualOnline");
+        Assert.True((await Manual(Select("fresh", A))).Accepted);
+        var id = Instruction(Sync(A), "ManualOnline").Id;
+        await Stop("stop-before-rebuild", "*");
+        Assert.Equal(id, Instruction(Sync(A), "ManualOnline").Id);
+    }
+
+    [Fact]
+    public async Task InterruptedMainDepartureWaitsForItsOwnOriginalTerminalOnly()
+    {
+        await Connect();
+        await Join(A);
+        await PrepareHolders(X, Y, Z);
+        await Online(A);
+        var host = Instruction(Sync(A, 1), "StartRound");
+        Sync(A, 1, [host.Id], [new(host.RoundId, "groupStarted", StartInstructionId: host.Id)]);
+        Task<ControlRoomLeaveResult> Leave() => _h.Ops.LeaveControlRoomAsync(Client(A), _code,
+            withdrawOnlineIntent: true, bgiPrioritySwitch: true);
+        Assert.True((await Leave()).Busy);
+        var end = Instruction(Sync(A), "EndRound");
+        Assert.Equal(host.Id, end.SupersededStartInstructionId);
+        var cancelled = Sync(A, events: [new(host.RoundId, "groupCancelled", StartInstructionId: host.Id)]);
+        Assert.Equal("Cancelled", Member(cancelled, A).State);
+        Assert.DoesNotContain(cancelled.Instructions, i => i.Kind == "CompletionAction");
+        Assert.True((await Leave()).Success);
+        Assert.Equal(host.RoundId, View().View!.RoundFor(X));
+    }
+
+    [Fact]
+    public async Task StopDuringReadFailurePrecedesDeliveryAfterTheFileIsAvailable()
+    {
+        await Connect();
+        await Join(A);
+        Assert.True((await Manual(Select("pending", A))).Accepted);
+        await Connect(create: false);
+        using (File.Open(StatePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await Stop("while-locked", A);
+            Assert.Null(View().View);
+        }
+        await Join(A);
+        var reply = Sync(A);
+        Assert.Equal("Cancelled", Member(reply, A).State);
+        Assert.DoesNotContain(reply.Instructions, i => i.Kind == "ManualOnline");
+        Instruction(reply, "StopPurchase");
+    }
+
+    [Fact]
+    public async Task FailedWriteDoesNotAcknowledgeEvidenceAndSameReportIsSafeAfterRecovery()
+    {
+        await Connect();
+        await Join(A);
+        await PrepareHolders(X, Y, Z);
+        await Online(A);
+        var host = Instruction(Sync(A, 1), "StartRound");
+        var report = new PurchaseEvent(host.RoundId, "report", new(PurchasePhase.RouteStarted, Route: "segment-1"), StartInstructionId: host.Id);
+        File.Move(StatePath, StatePath + ".previous");
+        Directory.CreateDirectory(StatePath);
+        var failed = Sync(A, 1, [host.Id], [report]);
+        Assert.False(failed.Persisted);
+        Directory.Delete(StatePath);
+        File.Move(StatePath + ".previous", StatePath);
+        var retried = Sync(A, 1, [host.Id], [report]);
+        Assert.True(retried.Persisted);
+        Assert.DoesNotContain(retried.Instructions, i => i.Kind == "StartRound");
+        var saved = new ControlRoomAuth(_root).ReadPurchaseState(_code)!;
+        Assert.Equal("segment-1", Assert.Single(saved.RunningRoutes[host.RoundId + ":" + A]));
+    }
+}

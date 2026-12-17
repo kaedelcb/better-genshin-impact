@@ -162,11 +162,17 @@ const purchaseStateLabels = {
   Waiting: '轮候/待上线', Preparing: '准备团购', Gathering: '集合', Collecting: '团购采集中',
   Finishing: '独立收尾', Ending: '结清处理中', Succeeded: '已完成', Partial: '部分完成', Failed: '异常失败',
   SkippedWholesaleB: '无需团购（批发B）', NotExecuted: '未执行', Cancelled: '已取消',
-  Reserved: '本轮预留', Positioned: '实际到位', Recovering: '恢复占位', Releasing: '退队/释放中', Released: '本轮已释放',
-  waiting: '等待服务', offline: '未报名/已撤回', idle: '尚未开始'
+  Reserved: '本轮预留', Positioning: '正在站位', Positioned: '实际到位', Recovering: '恢复占位', Releasing: '退队/释放中', Released: '本轮已释放',
+  Deferred: '顺延待补轮', waiting: '等待服务', offline: '未报名/已撤回', idle: '待命'
 };
 function purchaseRoleText(member) { return member?.role === 'main' ? '主号' : member?.role === 'holder' ? '占位小号' : '角色待确认'; }
-function purchaseStateText(member) { return purchaseStateLabels[member?.state] || '状态待确认'; }
+function purchaseStateText(member) {
+  if (member?.role === 'main') {
+    if (member.participating === false && member.state !== 'idle') return '本次未参与';
+    if (member.state === 'Waiting' && member.registered != null) return member.registered ? '已登记排队' : '等待登记';
+  }
+  return purchaseStateLabels[member?.state] || '状态待确认';
+}
 function purchaseLiveState(member) {
   const current = member.purchaseReadiness;
   if (!current) return purchaseStateText(member.purchase);
@@ -175,7 +181,9 @@ function purchaseLiveState(member) {
     withdrawn: '未报名/已撤回', disconnected: '等待重连', idle: '待报名', completionPending: '等待执行收尾' })[current] || '状态待确认';
 }
 function purchaseReasonText(reason) {
-  return ({ wholesale_extra_b: '当天批发采用收尾额外B', manual_stop: '人工停止',
+  return ({ wholesale_extra_b: '当天批发采用收尾额外B', manual_stop: '人工停止', manual_reset: '人工重置',
+    manual_work_priority: '已让位给新的人工任务', host_preparation_timeout: '主号准备超时',
+    holder_left_before_main_arrived: '主号到达前占位小号已离队',
     holders_preparation_timeout: '等待小号准备超时', gathering_recovery_timeout: '集合恢复超时',
     final_online_wait_timeout: '最后等待主号上线超时', region_invalid: '部分占位区域不可用' })[reason] || reason || '';
 }
@@ -200,7 +208,13 @@ function purchaseSummaryText(room) {
   const s = room.purchaseSummary;
   if (!s) return '暂无团购批次';
   const scope = isPurchaseRoom(room) && room.purchase?.ended ? '上一批 · ' : '';
-  return `${scope}主号结清 ${s.settledCount} / ${s.mainCount} · 实际完成 ${s.completedCount} · 批发B跳过 ${s.skippedCount} · 异常/未执行 ${s.abnormalCount} · 取消 ${s.cancelledCount} · 未结清 ${s.pendingCount}`;
+  // 旧协调服没有本批参与分母，不把全房人数标成本批已选人数。
+  if (s.roomMainCount == null) return `${scope}主号结清 ${s.settledCount} / ${s.mainCount} · 实际完成 ${s.completedCount} · 批发B跳过 ${s.skippedCount} · 异常/未执行 ${s.abnormalCount} · 取消 ${s.cancelledCount} · 未结清 ${s.pendingCount}`;
+  const abnormal = s.notExecutedCount == null ? `异常/未执行 ${s.abnormalCount}` :
+    `部分完成 ${s.partialCount} · 失败 ${s.failedCount} · 未执行 ${s.notExecutedCount}`;
+  const requested = room.purchase?.members?.filter(m => m.completionActionRequested).length || 0;
+  const followup = requested ? ` · 后动作已请求 ${requested} 人，实际完成待确认` : '';
+  return `${scope}房间主号 ${s.roomMainCount ?? s.mainCount} · 本批参与 ${s.mainCount} · 已结清 ${s.settledCount} · 未结清 ${s.pendingCount} · 采集成功 ${s.completedCount} · 批发B跳过 ${s.skippedCount} · ${abnormal} · 取消 ${s.cancelledCount}${followup}`;
 }
 function purchaseHostText(room) {
   if (!hasPurchaseBatch(room)) return '';
@@ -364,7 +378,8 @@ function entryMatches(entry, query) {
   if (entry.type === 'history') return !query || matches(r.code, query) || r.worlds.some(w => [w.code, w.batchId, w.hostName, w.hostUid].some(v => matches(v, query))) ||
     r.hoeing.runs.some(run => matches(run.id, query) || run.members.some(m => matches(m.name, query) || matches(m.uid, query)));
   if (entry.type === 'purchase-history') return !query || matches(r.code, query) || r.batches.some(batch =>
-    matches(batch.view.batchId, query) || matches(batch.view.currentRoundId, query) || batch.view.members.some(m => matches(m.uid, query)));
+    matches(batch.view.batchId, query) || matches(batch.view.currentRoundId, query) || batch.view.members.some(m => matches(m.uid, query)) ||
+    batch.previousMains?.some(m => matches(m.uid, query)));
   return !query || matches(r.code, query) || matches(r.note, query) || matches(r.hostName, query) || matches(r.purchase?.batchId, query) ||
     r.members.some(m => matches(m.name, query) || matches(m.uid, query)) ||
     !!r.purchase?.members?.some(m => matches(m.uid, query));
@@ -632,7 +647,18 @@ function renderPurchaseHistory(panel, room) {
     first.append(node('strong', '', '团购批次'), pill(...purchaseRoomState(viewRoom)));
     summary.append(first, node('div', 'history-note', `开始 ${AdminHoeingHistory.time(batch.view.batchStartedAtUtc, date)} · ${batch.endedAtUtc ? '结清 ' + AdminHoeingHistory.time(batch.endedAtUtc, date) : '当前未结清'}`));
     summary.append(node('div', 'history-note', purchaseSummaryText(viewRoom)));
-    body.append(purchaseBatchDetails(viewRoom, true), purchaseHistoryLogButton(room.code, date, batch));
+    body.append(purchaseBatchDetails(viewRoom, true));
+    if (batch.previousMains?.length) {
+      body.append(heading('先前尝试（同一主号只计一人）'));
+      const outcomes = [null, 'Succeeded', 'Partial', 'Failed', 'SkippedWholesaleB', 'NotExecuted', 'Cancelled'];
+      for (const attempt of batch.previousMains) {
+        const state = outcomes[attempt.outcome];
+        const round = attempt.roundNumber > 0 ? `第 ${attempt.roundNumber} 轮` : '未开轮';
+        body.append(node('p', 'history-note', [attempt.uid, round, purchaseStateText({ state }),
+          purchaseReasonText(attempt.reason)].filter(Boolean).join(' · ')));
+      }
+    }
+    body.append(purchaseHistoryLogButton(room.code, date, batch));
     details.append(summary, body);
     details.addEventListener('toggle', () => { if (details.isConnected) openBatches.set(key, details.open); });
     panel.append(details);

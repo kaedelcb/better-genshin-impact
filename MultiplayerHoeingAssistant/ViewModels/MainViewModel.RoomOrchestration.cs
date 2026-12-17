@@ -25,8 +25,8 @@ internal sealed record RoomOrchestrationEditSnapshot(RoomOrchestrationRoomKey Ke
     string[] Names, string[] Types, int ExpectedPlayers, string Schedule, bool ScheduleRequiresConfirmation,
     bool ScheduleSuppressed, TaskConflictPolicySettings Completion, Dictionary<string, string> QuickCommands)
 {
-    [JsonIgnore] public bool CanEditPurchaseWaitingTask { get; init; }
-    [JsonIgnore] public string PurchaseWaitingTaskJson { get; init; } = "null";
+    public bool CanEditPurchaseWaitingTask { get; init; }
+    public string PurchaseWaitingTaskJson { get; init; } = "null";
 }
 
 /// <summary>Null means that the editor did not change the corresponding field. An empty schedule explicitly disables it.</summary>
@@ -34,7 +34,7 @@ internal sealed record RoomOrchestrationEditChanges(RoomOrchestrationBinding[]? 
     int? ExpectedPlayers = null, string? Schedule = null, TaskConflictPolicySettings? Completion = null,
     IReadOnlyDictionary<string, string>? QuickCommands = null)
 {
-    [JsonIgnore] public TaskConflictPolicySettings? PurchaseWaitingTask { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public TaskConflictPolicySettings? PurchaseWaitingTask { get; init; }
 
     internal bool IsEmpty => Bindings is null && ExpectedPlayers is null && Schedule is null
         && Completion is null && QuickCommands is not { Count: > 0 } && PurchaseWaitingTask is null;
@@ -182,8 +182,7 @@ public partial class MainViewModel
             suppressed, CompletionPolicyFields.SnapshotForProfile(config, profileId),
             new Dictionary<string, string>((active ? config.QuickCommands : profile.QuickCommands) ?? new()))
         {
-            CanEditPurchaseWaitingTask = profile.IsPurchaseRoom
-                && profile.ArtifactsPurchaseSettings?.HolderUids.Contains(config.PlayerUid) != true,
+            CanEditPurchaseWaitingTask = MayEditPurchaseWaitingTask(config, profile),
             PurchaseWaitingTaskJson = JsonSerializer.Serialize(profile.ArtifactsPurchaseWaitingTask)
         };
     }
@@ -250,6 +249,25 @@ public partial class MainViewModel
         if (!settings.HasSpecifiedTask) return null;
         return await GetCompletionTargetCatalogService().ValidateAsync(settings.RoomSwitch?.RunAfterSwitch == true
             ? settings.PostSwitchTask() : settings, ct);
+    }
+
+    private static bool MayEditPurchaseWaitingTask(AssistConfig config, AssistantRoomProfile profile) =>
+        profile.IsPurchaseRoom && profile.ArtifactsPurchaseSettings?.HolderUids.Contains(config.PlayerUid) != true;
+
+    internal static string? ValidatePurchaseWaitingShape(TaskConflictPolicySettings waiting)
+    {
+        if (waiting.RoomSwitch != null || waiting.Policy is not (TaskConflictPolicy.Stop or TaskConflictPolicy.RunSpecified))
+            return "等待期间请选择不执行额外任务或执行指定任务。";
+        if (waiting.Policy != TaskConflictPolicy.RunSpecified) return null;
+        if (waiting.SpecifiedStartMode is not ("beginning" or "node"))
+            return "等待期间任务必须明确选择执行起点。";
+        return CompletionTargetCatalogService.ValidateShape(waiting);
+    }
+
+    internal async Task<string?> ValidatePurchaseWaitingTaskAsync(TaskConflictPolicySettings waiting, CancellationToken ct)
+    {
+        if (ValidatePurchaseWaitingShape(waiting) is { } error) return error;
+        return await ValidateRoomOrchestrationCompletionAsync(waiting, ct);
     }
 
     internal bool HasRoomOrchestrationPeerSnapshot(string profileId) => TryReadRoomOrchestrationPeers(profileId, out _);
@@ -355,7 +373,7 @@ public partial class MainViewModel
                 var currentFields = CaptureRoomFields(current, profileId, IsScheduleSuppressed(current, profileId));
                 var diskFields = CaptureRoomFields(disk, profileId, currentFields.ScheduleSuppressed);
                 if (changes.PurchaseWaitingTask is not null && (!opened.CanEditPurchaseWaitingTask
-                    || !currentFields.CanEditPurchaseWaitingTask || OrchestrationProfile(disk, profileId).RoomType == ControlRoomType.Hoeing))
+                    || !currentFields.CanEditPurchaseWaitingTask || OrchestrationProfile(disk, profileId).RoomType is ControlRoomType.Hoeing or ControlRoomType.Pot))
                     throw new InvalidOperationException("只有团购主号可以设置等待期间任务，请重新核对房间和成员角色。");
                 ValidateChangedFields(opened, currentFields, changes);
                 ValidateChangedFields(opened, diskFields, changes);
@@ -476,18 +494,8 @@ public partial class MainViewModel
         if (changes.Completion is { HasSpecifiedTask: true } completion && CompletionTargetCatalogService.ValidateShape(
             completion.RoomSwitch?.RunAfterSwitch == true ? completion.PostSwitchTask() : completion) is { } shapeError)
             throw new InvalidOperationException(shapeError);
-        if (changes.PurchaseWaitingTask is { } waiting)
-        {
-            if (waiting.RoomSwitch is not null || waiting.Policy is not (TaskConflictPolicy.Stop or TaskConflictPolicy.RunSpecified))
-                throw new InvalidOperationException("等待期间请选择不执行额外任务或执行指定任务。");
-            if (waiting.Policy == TaskConflictPolicy.RunSpecified)
-            {
-                if (waiting.SpecifiedStartMode is not ("beginning" or "node"))
-                    throw new InvalidOperationException("等待期间任务必须明确选择执行起点。");
-                if (CompletionTargetCatalogService.ValidateShape(waiting) is { } waitingError)
-                    throw new InvalidOperationException(waitingError);
-            }
-        }
+        if (changes.PurchaseWaitingTask is { } waiting && ValidatePurchaseWaitingShape(waiting) is { } waitingError)
+            throw new InvalidOperationException(waitingError);
     }
 
     private static void ApplyChangedRoomFields(AssistConfig config, string profileId, RoomOrchestrationEditChanges changes, DateTime? fireDate)
@@ -545,7 +553,13 @@ public partial class MainViewModel
             && _roomMemberEpoch == client.DesktopControlContext && _appliedRoomMemberRevision > 0
             && _intentLifecycle.PendingOnlineReportGen <= 0
             && Members.FirstOrDefault(m => m.IsSelf && m.Online && m.ClientInstanceId == config.ClientInstanceId) is { OnlineReady: true })
-            serverOnline = $"已上线等队友（{Members.Count(m => m.Online && m.OnlineReady)}/{config.ExpectedHoeingPlayers}）";
+        {
+            if (!IsArtifactsPurchaseRoom)
+                serverOnline = $"已上线等队友（{Members.Count(m => m.Online && m.OnlineReady)}/{config.ExpectedHoeingPlayers}）";
+            else if (IsPurchaseViewHistorical) serverOnline = "团购历史 · 待同步";
+            else serverOnline = _purchaseView?.Members.FirstOrDefault(m => m.Uid == config.PlayerUid) is { } member
+                ? ArtifactsPurchaseBinding.DescribeMember(member.Uid, CurrentPurchaseSettings, _purchaseView).Status : "团购登记待确认";
+        }
         else if (confirmed is not null && _intentLifecycle.IsOnlineReady)
             serverOnline = "上线待确认";
         return RoomOrchestrationPresentation.Create(config, confirmed, serverOnline, RoomSwitchStatus,

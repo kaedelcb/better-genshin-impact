@@ -638,6 +638,13 @@ public class OneDragonAccountCapability
                     return new UidVerifyResult(UidVerifyStatus.ReadFailed,
                         "UID 复制前游戏窗口失去焦点，未继续点击");
                 copiedText = copied.Text;
+                if (BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingScope.Current != null
+                    && NormalizeUid(copiedText) is { } observed && observed != expected)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    // 已知错号时连返回主界面的按键也不再发。
+                    return new UidVerifyResult(UidVerifyStatus.Mismatch, "当前账号 UID 与期望不符");
+                }
                 await returnMain.Start(ct);
                 if (ensureCurrent is not null) await Task.Delay(120, ct);
                 break;

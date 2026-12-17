@@ -39,7 +39,13 @@ public class RunnerContext : Singleton<RunnerContext>
     /// <summary>
     /// 暂停逻辑
     /// </summary>
-    public bool IsSuspend { get; set; }
+    private volatile bool _isSuspend;
+    public bool IsSuspend
+    {
+        // Clear 和网络环境恢复只能清本次临时暂停，不能替用户继续同一份团购派工。
+        get => _isSuspend || Service.Execution.PurchaseGroupProgress.ManuallyPaused;
+        set => _isSuspend = value;
+    }
 
     /// <summary>
     /// 优先执行配置组

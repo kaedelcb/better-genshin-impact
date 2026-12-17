@@ -210,8 +210,8 @@ public partial class MainViewModel
     }
 
     private bool IsPreparingPurchaseTarget()
-        => _unconfirmedRoomSwitch is { ReadyAttempted: false, OrchestrationIntentId: { } id }
-            && ReadRoomOrchestrationExecution(id) is { } record && CanResumeDepartedPurchaseSwitch(record);
+        => _unconfirmedRoomSwitch is { OrchestrationIntentId: { } id }
+            && ReadRoomOrchestrationExecution(id) is { } record && (CanResumeDepartedPurchaseSwitch(record) || CanRecheckPurchaseSwitch(record));
 
     private async Task RestoreRoomAfterCancelledPurchaseDepartureAsync(string requestId, string intentId)
     {
@@ -238,7 +238,9 @@ public partial class MainViewModel
             ? current.DesktopControlContext : null;
     }
 
-    internal bool IsAssistantRoomIdentityCurrent(string identity) => identity == GetAssistantRoomIdentity();
+    internal bool IsAssistantRoomIdentityCurrent(string identity)
+        => identity == GetAssistantRoomIdentity() || identity?.StartsWith(PurchaseWorkflowPrefix, StringComparison.Ordinal) == true
+            && IsPurchaseWorkflowRoomCurrent(identity);
 
     // Protected by _batchGate. Keep old-room cleanup callbacks enabled while blocking new starts.
     private bool _bgiRoomSwitchPreempting;
@@ -462,7 +464,7 @@ public partial class MainViewModel
             if (!preemptSourceBatch)
                 wait.CancelAfter(waitForOnlineRound ? TimeSpan.FromHours(6) : TimeSpan.FromSeconds(45));
             var comparedTarget = (target.RoomCode, target.Password, Uids: string.Join('\n', target.TeamUids));
-            var record = departed ?? new RoomSwitchRecord(requestIdentity ?? Guid.NewGuid().ToString("N"), config.ServerUrl, config.PlayerUid,
+            var record = departed ?? new RoomSwitchRecord(purchaseSwitch?.PurchaseSwitchRequestId ?? requestIdentity ?? Guid.NewGuid().ToString("N"), config.ServerUrl, config.PlayerUid,
                 source?.Id ?? "", target.Id, source?.RoomCode ?? "", target.RoomCode, TargetServerUrl: targetServer,
                 OrchestrationIntentId: orchestration?.Id);
             logContext = $"切房请求ID={record.RequestId}，原房间={source?.RoomCode ?? "无"}，目标房间={target.RoomCode}";
@@ -522,6 +524,15 @@ public partial class MainViewModel
                 }
                 if (orchestration is null && old is not null)
                     await FlushPurchaseHolderReleaseBeforeLeavingAsync(old, wait.Token);
+                if (purchaseSwitch != null && old != null)
+                {
+                    // 持有切房锁期间普通团购轮询会让行，必须在离房前主动读出最新的补跑和停止。
+                    using var probe = CancellationTokenSource.CreateLinkedTokenSource(wait.Token);
+                    probe.CancelAfter(TimeSpan.FromSeconds(8));
+                    await CheckPurchaseDepartureAsync(old, purchaseSwitch, orchestration!, probe.Token);
+                    if (identity != GetAssistantRoomIdentity() || !ReferenceEquals(old, _signalRClient))
+                        throw new ControlChannelUnavailableException("原团购房间连接已变化");
+                }
                 if (verifySource is not null) await verifySource(wait.Token);
                 wait.Token.ThrowIfCancellationRequested();
                 if (!TryBlockAssistantRoomEffects())
@@ -545,7 +556,10 @@ public partial class MainViewModel
                 leaveBudget.CancelAfter(TimeSpan.FromSeconds(12));
                 var purchaseCompletionGeneration = purchaseSwitch?.Generation ?? 0;
                 var leave = old is null ? (Success: true, Busy: false, Reason: "", PurchaseCompletionStopped: false)
-                    : await old.LeaveControlRoomForSwitchAsync(withdrawOnlineIntent, leaveBudget.Token, purchaseCompletionGeneration);
+                    : purchaseSwitch != null
+                        ? await old.LeavePurchaseRoomAsync(purchaseCompletionGeneration,
+                            () => RequireRoomOrchestrationIntent(orchestration!, wait.Token), wait.Token)
+                        : await old.LeaveControlRoomForSwitchAsync(withdrawOnlineIntent, leaveBudget.Token, purchaseCompletionGeneration);
                 if (leave.PurchaseCompletionStopped && orchestration is not null)
                 {
                     submittedLeave = false; // 服务端在同一把锁内确认未离房，不进入未知切房恢复。
@@ -631,6 +645,15 @@ public partial class MainViewModel
                         RequireRoomOrchestrationIntent(orchestration!, prepareToken);
                         if (!candidate.IsConnected || candidate.DesktopControlUid != record.Uid)
                             throw new ControlChannelUnavailableException("目标房间候选连接已失效");
+                        var access = await candidate.ReadPurchaseRoomAccessAsync(prepareToken);
+                        var latest = ReadRoomOrchestrationExecution(purchaseSwitch.IntentId);
+                        if (latest == null || !CanResumeDepartedPurchaseSwitch(latest))
+                            throw new OperationCanceledException("核对期间原切房已被取代", token);
+                        RequireSamePurchaseRoomInstance(latest.TargetRoomInstanceId, access);
+                        if (!access.Joined) throw new ControlChannelUnavailableException("目标房间尚未确认候选成员");
+                        if (access.RoomInstanceId != null && !UpdateRoomOrchestrationExecution(purchaseSwitch.IntentId,
+                            current => current with { TargetRoomInstanceId = access.RoomInstanceId }, requireDurable: true))
+                            throw new IOException("目标房间实例暂未保存，尚未提交就绪");
                         targetStatus = BuildTargetRoomStatus(config, target);
                     }
                     lock (_roomOrchestrationExecutionGate)
@@ -660,8 +683,16 @@ public partial class MainViewModel
                     await Task.Delay(1500, token);
                 }
             }
+            var ready = purchaseSwitch == null
+                ? await candidate.ConfirmRoomSwitchAsync(BuildTargetRoomStatus(config, target), joinBudget.Token)
+                : await candidate.ConfirmPurchaseRoomSwitchAsync(targetStatus!, () =>
+                {
+                    RequireRoomOrchestrationIntent(orchestration!, token);
+                    if (!ReferenceEquals(_config, config) || !PurchaseBindingMatches(purchaseSwitch, config)
+                        || _unconfirmedRoomSwitch?.RequestId != record.RequestId)
+                        throw new OperationCanceledException("原目标房间或切换授权已改变", token);
+                }, token);
             if (purchaseSwitch != null) joinBudget.CancelAfter(TimeSpan.FromSeconds(20));
-            var ready = await candidate.ConfirmRoomSwitchAsync(targetStatus ?? BuildTargetRoomStatus(config, target), joinBudget.Token);
             // 目标已确认，团购的本机执行条件在后继发送前重新核对。短暂的 BGI 断连不能抹掉切房结果。
             if (purchaseSwitch == null && verifySource is not null) await verifySource(joinBudget.Token);
             joinBudget.Token.ThrowIfCancellationRequested();
@@ -674,6 +705,11 @@ public partial class MainViewModel
                 joinBudget.Token.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(_config, config) || config.StandaloneMode || _disposing)
                     throw new OperationCanceledException("设置或运行模式已变化");
+                if (purchaseSwitch != null)
+                {
+                    RequireRoomOrchestrationIntent(orchestration!, joinBudget.Token);
+                    if (!PurchaseBindingMatches(purchaseSwitch, config)) throw new OperationCanceledException("目标房间授权已改变");
+                }
                 if (orchestration is not null)
                     PrepareRoomOrchestrationCutover(orchestration, candidate.DesktopControlContext);
                 var previous = source ?? new AssistantRoomProfile();
@@ -694,6 +730,9 @@ public partial class MainViewModel
                     previous.ApplyTo(config);
                     config.ActiveRoomProfileId = originalId;
                     config.LocalRoomProfileId = originalLocalId;
+                    if (purchaseSwitch != null)
+                        UpdateRoomOrchestrationExecution(purchaseSwitch.IntentId, current => current with
+                            { CommittedAtUtc = 0, TargetIdentity = null, CutoverIdentity = null });
                     throw new IOException("目标档案未写入，切换结果待核对");
                 }
                 if (source is not null) _roomScheduleSuppressed[source.Id] = oldSuppression;
@@ -840,7 +879,8 @@ public partial class MainViewModel
             return new(false, unknown, message)
             {
                 RetryableSourceUnavailable = !unknown && !confirmedLeave && !token.IsCancellationRequested
-                    && ex is (BgiNotSentException or IOException or TimeoutException or ObjectDisposedException)
+                    && (ex is BgiNotSentException or IOException or TimeoutException or ObjectDisposedException
+                        || orchestration != null && ex is TaskCanceledException && !waitToken.IsCancellationRequested)
             };
         }
         finally
@@ -875,6 +915,46 @@ public partial class MainViewModel
                     }));
             }
         }
+    }
+
+    private static void RequireSamePurchaseRoomInstance(string? expected, SignalRClient.PurchaseRoomAccess access)
+    {
+        if (expected == null) return;
+        if (string.IsNullOrEmpty(access.RoomInstanceId)) throw new ControlChannelUnavailableException("房间实例暂未确认");
+        if (expected != access.RoomInstanceId) throw new SignalRClient.RoomJoinRejectedException("原房间已被重建，已取消旧团购接续");
+    }
+
+    private async Task CheckPurchaseDepartureAsync(SignalRClient client, RoomOrchestrationExecutionRecord record,
+        RoomOrchestrationIntent intent, CancellationToken ct)
+    {
+        var access = await client.ReadPurchaseRoomAccessAsync(ct);
+        RequireSamePurchaseRoomInstance(record.SourceRoomInstanceId, access);
+        if (!access.Joined) throw new ControlChannelUnavailableException("原房间成员状态待核对");
+        if (access.RoomInstanceId != null && !UpdateRoomOrchestrationExecution(record.IntentId,
+            old => old with { SourceRoomInstanceId = access.RoomInstanceId }, requireDurable: true))
+            throw new IOException("原房间实例未能保存，尚未离房");
+        var facts = await client.SyncArtifactsPurchaseAsync(new(RoomCode, false, false, 0,
+            RegistrationProbe: true, RecoveryVersion: 1), ct);
+        if (facts == null || facts.View == null && (facts.IsPurchaseRoom || facts.Persisted == false))
+            throw new ControlChannelUnavailableException(facts?.Registration?.BlockedReason ?? "正在核对团购补跑和停止指令");
+        if (PurchaseDepartureSuperseded(facts, record.Source.PlayerUid, record.BatchId, record.Generation,
+            id => _purchaseState?.IsHandled(id) == true))
+        {
+            intent.CancellationReason = "已有新的团购请求、停止或重置，未执行旧轮切房";
+            await intent.Lifetime.CancelAsync();
+            throw new OperationCanceledException(intent.CancellationReason, ct);
+        }
+    }
+
+    internal static bool PurchaseDepartureSuperseded(PurchaseSyncReply reply, string uid, string roundId, int generation,
+        Func<string, bool> handled)
+    {
+        if (reply.Instructions.Any(i => !handled(i.Id) && (i.Kind is "ManualOnline" or "ResetLocal"
+            || i.Kind == "StopPurchase" && (i.OnlineGeneration == null || i.OnlineGeneration >= generation)
+            || i.Kind == "StartRound" && i.Context?.LocalUid == uid && i.RoundId != roundId))) return true;
+        var view = reply.View;
+        return view is { Ended: false } && view.Members.Any(m => m.Uid == uid && m.Role == "main" && m.Registered == true
+            && (m.State is "Waiting" or "Deferred" || view.ActiveRounds?.Any(round => round.MainUid == uid && round.RoundId != roundId) == true));
     }
 
     private static bool IsTemporaryPurchasePreparationFailure(Exception error, CancellationToken budget)

@@ -77,6 +77,33 @@ public sealed class OnlineHoeingAtomicSuspendTests : IDisposable
         return new(host, run, original);
     }
 
+    [Theory]
+    [InlineData("preExecution")]
+    [InlineData("groupComplete")]
+    [InlineData("dragonComplete")]
+    public async Task PurchaseTakeoverWaitsForARecoverableCheckpointAndExactRoot(string checkpoint)
+    {
+        var f = await Prepare();
+        try
+        {
+            Assert.True(f.Host.RefreshUnacceptedOnlineHoeingPreparation(7));
+            var root = new CommandExecutor.ExecutionIdentity(Guid.NewGuid(), 42, 99, Guid.Parse(f.Run.WireRunId),
+                f.OriginalJob, 3, f.Run.CurrentSubmission!.Key);
+            var snapshot = new CommandExecutor.ExecutionBoundarySnapshot(true, true, 42, 99, root);
+            Assert.False(f.Host.PrepareArtifactsPurchase(8, snapshot, checkpointPhase: checkpoint).Ready);
+            Assert.False(f.Host.PrepareArtifactsPurchase(8, snapshot with { Active = root with { JobId = Guid.NewGuid() } }).Ready);
+            Assert.False(f.Host.PrepareArtifactsPurchase(8, snapshot with { Active = root with { SubmissionKey = "other" } }).Ready);
+            Assert.Null(f.Host.Runs.Load(f.Run.RunId)!.OnlineHoeingHandoff);
+            var safe = f.Host.PrepareArtifactsPurchase(8, snapshot, checkpointPhase: "inside");
+            Assert.True(safe.Ready, safe.Reason);
+            Assert.Equal(f.Run.RunId, safe.ManagedRunId);
+            Assert.Equal(f.Run.CurrentSubmission.Key, f.Host.Runs.Load(f.Run.RunId)!.OnlineHoeingHandoff!.OriginalSubmissionKey);
+            Assert.False(f.Host.PrepareArtifactsPurchase(9, snapshot).Ready);
+            Assert.Equal(8, f.Host.Runs.Load(f.Run.RunId)!.OnlineHoeingHandoff!.Generation);
+        }
+        finally { await f.Host.ShutdownAsync(); }
+    }
+
     [Fact]
     public async Task PriorityPreparation_UnreadableRecordsStillAllowsActualIdleTakeover()
     {

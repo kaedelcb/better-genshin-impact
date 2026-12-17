@@ -322,6 +322,7 @@ public sealed partial class TaskCenterHost
                 continue;
             }
 
+            if (RetainPurchaseAdmission(run)) continue;
             var retired = facade.RetireUnknownSubmission(run.RunId,
                 "startup:owner_takeover_unknown_retirement");
             if (retired.Kind == AdmissionResultKind.Accepted)
@@ -1047,6 +1048,7 @@ public sealed partial class TaskCenterHost
                         // Drain progress with one original write per lock hold. Renew between writes
                         // and yield so a long disk-recovery backlog cannot starve explicit stop.
                         RetryPriorityWaiterWake();
+                        RetryPurchaseObservations();
                         while (!ct.IsCancellationRequested && runs.FlushOneRetainedPriorityProgress())
                         {
                             await Task.Delay(1, ct).ConfigureAwait(false);
@@ -1331,7 +1333,8 @@ public sealed partial class TaskCenterHost
 
     private async Task<HostActionResult> SubmitFlowStartViaAdmissionAsync(string workflowId, WorkflowSnapshot snapshot,
         string explicitIntentId, long explicitIntentTimestamp, WorkflowNodeCursor? initialCursor = null,
-        string? stopAfterNodeId = null, WorkflowStopAuthorityRecord? purchaseAuthority = null, CancellationToken purchaseCancellation = default)
+        string? stopAfterNodeId = null, WorkflowStopAuthorityRecord? purchaseAuthority = null, CancellationToken purchaseCancellation = default,
+        int purchasePriority = 0)
     {
         var purchase = purchaseAuthority != null;
         HostActionResult Unsent(string message) => HostActionResult.Unavailable(message) with { PurchaseRetry = purchase };
@@ -1357,7 +1360,8 @@ public sealed partial class TaskCenterHost
             await EnsureRecoveredAsync().ConfigureAwait(false);
         }
         catch (Exception ex) { return Unsent("仲裁面初始化失败（未发送）：" + ex.Message); }
-        if (purchase && !await ReconcilePreviousPurchaseSendAsync(null, purchaseCancellation).ConfigureAwait(false))
+        if ((purchase || _admissionStore?.Read().File?.Handoff?.Submission is { } previous && previous.TargetEpoch != CurrentBgiEpoch())
+            && !await ReconcilePreviousPurchaseSendAsync(purchase ? "purchase-action/" + explicitIntentId : null, purchaseCancellation).ConfigureAwait(false))
             return Unsent("团购原发送待核对，计划表尚未登记");
         var purchaseEpoch = purchaseAuthority?.Epoch;
         BgiJobListSnapshot? purchaseJobs = null;
@@ -1485,6 +1489,7 @@ public sealed partial class TaskCenterHost
                 Intent = "start",
                 // R5.4 IP1：结构性层级由根级触发器决定（trigger.timeFixed => Fixed；其余 => Plan）
                 Tier = ArbitrationTier.Plan, // 面板登记尚未到点；Fixed在实际触发后的节点候选上生效
+                Priority = purchasePriority,
             },
         };
 
@@ -2907,6 +2912,7 @@ public sealed partial class TaskCenterHost
         {
             // 分类与补终局语义归**门面**（§24.12-3；`TakeoverLedgerScan` 提供台账事实）：本方法只调用＋记日志。
             var report = await facade.RecoverExternalStartObservationsAsync(ct).ConfigureAwait(false);
+            RetryPurchaseObservations(startup: true);
             if (report.AnythingReported)
                 TryLog("[任务中心] 外部启动观察恢复（§24.12-3）：" + report);
         }

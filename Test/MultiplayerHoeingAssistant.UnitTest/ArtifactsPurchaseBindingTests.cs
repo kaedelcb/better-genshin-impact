@@ -2,6 +2,7 @@ using System.Text.Json;
 using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
+using MultiplayerHoeingAssistant.ViewModels;
 using Xunit;
 
 namespace MultiplayerHoeingAssistant.UnitTest;
@@ -10,6 +11,26 @@ public sealed class ArtifactsPurchaseBindingTests
 {
     private static List<object> Tasks(params object[] entries)
         => entries.Select(entry => (object)JsonSerializer.SerializeToElement(entry)).ToList();
+
+    [Fact]
+    public void LegacySingleRoundAndParallelDispatchRequireTheCorrectOwner()
+    {
+        string[] trio = ["x", "y", "z"];
+        var names = trio.Append("b").ToDictionary(uid => uid);
+        var start = new PurchaseInstruction("dispatch", "StartRound", "r2", new("r2", "x", "b", names));
+        var view = new PurchaseRoomView("batch", "b", false, [new("x", "holder", "Reserved")], CurrentRoundId: "r2");
+        var reply = new PurchaseSyncReply(true, new([.. trio]), view, [start], []);
+        Assert.True(ArtifactsPurchaseBinding.MatchesDispatch(reply, start));
+        var pool = reply with { Settings = new([.. trio, "u", "v", "w"]) };
+        Assert.False(ArtifactsPurchaseBinding.MatchesDispatch(pool, start));
+        var first = new PurchaseActiveRound("r1", "a", ["u", "v", "w"]);
+        var second = new PurchaseActiveRound("r2", "b", trio);
+        var parallel = view with { CurrentRoundId = "r1", CurrentHostUid = "a", ActiveRounds = [first, second] };
+        Assert.True(ArtifactsPurchaseBinding.MatchesDispatch(pool with { View = parallel }, start));
+        Assert.False(ArtifactsPurchaseBinding.MatchesDispatch(pool with { View = parallel with { ActiveRounds = [first] } }, start));
+        Assert.False(ArtifactsPurchaseBinding.MatchesDispatch(pool with { View = parallel with
+            { Members = [new("x", "holder", "Reserved", StartInstructionId: "new-dispatch")] } }, start));
+    }
 
     [Fact]
     public void PurposeComesFromNativeNodeAndNotTheGroupName()
@@ -88,6 +109,91 @@ public sealed class ArtifactsPurchaseBindingTests
     }
 
     [Fact]
+    public void MemberCardsSeparateRegistrationWaitingAndOutcomesWithoutCountingNonParticipants()
+    {
+        var view = new PurchaseRoomView("batch", null, false,
+            [new("a", "main", "Waiting", Registered: false), new("b", "main", "Waiting", Registered: true),
+             new("c", "main", "NotExecuted", "final_online_wait_timeout"), new("d", "main", "Cancelled", "manual_stop"),
+             new("e", "main", "Waiting", Participating: false), new("f", "main", "Ending"),
+             new("g", "holder", "Reserved"), new("h", "holder", "Positioning")],
+            WaitUntilUtc: DateTime.UtcNow.AddMinutes(4), WaitReason: "等待小号 5 退队");
+        string Status(string uid) => ArtifactsPurchaseBinding.DescribeMember(uid, null, view).Status;
+        Assert.Equal("等待 2 · 异常 1 · 取消 1", ArtifactsPurchaseBinding.DescribeCounts(view));
+        Assert.StartsWith("等待登记", Status("a"));
+        Assert.Contains("等待小号 5 退队", Status("a"));
+        Assert.Contains("截止", Status("b"));
+        Assert.StartsWith("已登记排队", Status("b"));
+        Assert.Equal("本批未执行 · 最终等待主号上线超时", Status("c"));
+        Assert.Equal("已取消 · 人工停止", Status("d"));
+        Assert.Equal("本次未参与", Status("e"));
+        Assert.StartsWith("结清处理中", Status("f"));
+        Assert.Equal("本轮预留", Status("g"));
+        Assert.Equal("正在站位", Status("h"));
+        Assert.Contains("更新本次选项", ArtifactsPurchaseBinding.ManualActionText(view.Members[0]));
+        Assert.Contains("补跑", ArtifactsPurchaseBinding.ManualActionText(view.Members[2]));
+        Assert.Contains("不重复启动", ArtifactsPurchaseBinding.ManualActionText(new("i", "main", "Collecting")));
+    }
+
+    [Fact]
+    public async Task ManualRequest_FreezesAttemptsAndRetriesLostReceiptWithSameTargetsAndOperation()
+    {
+        var members = new List<PurchaseMemberView> { new("a", "main", "Waiting", AttemptId: "first"),
+            new("b", "main", "idle", AttemptId: ""), new("c", "main", "Waiting", AttemptId: "ignored") };
+        var view = new PurchaseRoomView("batch", null, false, members);
+        var request = MainViewModel.CaptureManualPurchaseRequest("room", ["a", "b"], view, true) with { RunWaitingTask = true };
+        members[0] = members[0] with { AttemptId = "successor" };
+        Assert.Equal("first", request.ExpectedAttempts!["a"]);
+        Assert.Equal("", request.ExpectedAttempts["b"]);
+        Assert.False(request.ExpectedAttempts.ContainsKey("c"));
+        Assert.False(string.IsNullOrWhiteSpace(request.OperationId));
+        Assert.False(request.RunCompletionAction);
+        var calls = new List<PurchaseManualRequest>();
+        Task<PurchaseManualReply?> Send(PurchaseManualRequest current, CancellationToken token)
+        {
+            calls.Add(current);
+            if (calls.Count == 1) throw new TimeoutException();
+            return Task.FromResult<PurchaseManualReply?>(new(true, "受理一人", new Dictionary<string, string>
+                { ["a"] = "已登记排队", ["b"] = "目标不在线，未安排" }));
+        }
+        var reply = await MainViewModel.SendManualPurchaseAsync(request, Send, () => true);
+        Assert.Equal(2, calls.Count);
+        Assert.Same(calls[0], calls[1]);
+        Assert.Equal("已登记排队", MainViewModel.PurchaseReceiptText(reply, "a"));
+        Assert.Equal("目标不在线，未安排", MainViewModel.PurchaseReceiptText(reply, "b"));
+        Assert.Equal("受理结果待确认", MainViewModel.PurchaseReceiptText(reply, "unknown"));
+        var next = MainViewModel.CaptureManualPurchaseRequest("room", ["a", "b"], view, true);
+        Assert.NotEqual(next.OperationId, request.OperationId);
+        Assert.Equal("successor", next.ExpectedAttempts!["a"]);
+    }
+
+    [Fact]
+    public async Task ManualRequest_StopsOnContextChangeAndDoesNotRetryLegacyOrExplicitRejection()
+    {
+        var view = new PurchaseRoomView("old", "a", false, [new("a", "main", "Waiting", StartInstructionId: "old-dispatch")]);
+        var legacy = MainViewModel.CaptureManualPurchaseRequest("room", ["a"], view, false);
+        Assert.Null(legacy.ExpectedAttempts);
+        var calls = 0;
+        Task<PurchaseManualReply?> Lose(PurchaseManualRequest request, CancellationToken token)
+        {
+            calls++;
+            return Task.FromResult<PurchaseManualReply?>(null);
+        }
+        Assert.Null(await MainViewModel.SendManualPurchaseAsync(legacy, Lose, () => true));
+        Assert.Equal(1, calls);
+        var request = MainViewModel.CaptureManualPurchaseRequest("room", ["a"], view, true);
+        Assert.Equal("", request.ExpectedAttempts!["a"]);
+        Assert.Null(await MainViewModel.SendManualPurchaseAsync(request, Lose, () => calls == 1));
+        Assert.Equal(2, calls);
+        var rejected = await MainViewModel.SendManualPurchaseAsync(request, (_, _) =>
+        {
+            calls++;
+            return Task.FromResult<PurchaseManualReply?>(new(false, "原待办已变化"));
+        }, () => true);
+        Assert.Equal(3, calls);
+        Assert.Equal("原待办已变化", MainViewModel.PurchaseReceiptText(rejected, "a"));
+    }
+
+    [Fact]
     public void PurchaseWaitingTaskStaysWithItsRoomAndDoesNotReplaceCompletionPolicy()
     {
         var room = new AssistantRoomProfile
@@ -110,6 +216,29 @@ public sealed class ArtifactsPurchaseBindingTests
         Assert.Null(saved.ArtifactsPurchaseSettings); // 共享四时长/角色以服务器读取为准
         Assert.Equal("本地团购组", Assert.Single(saved.OnlineHoeingGroupNames));
         Assert.Null(JsonSerializer.Deserialize<AssistantRoomProfile>("{\"id\":\"legacy\"}")!.ArtifactsPurchaseGroup);
+    }
+
+    [Theory]
+    [InlineData("group")]
+    [InlineData("onedragon")]
+    [InlineData("workflow")]
+    public void WaitingWritesRequireAnExplicitStartWithTheSelectedCatalogRevision(string type)
+    {
+        var settings = new TaskConflictPolicySettings { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = type,
+            SpecifiedTaskName = "等待任务", SpecifiedWorkflowId = type == "workflow" ? "flow" : "" };
+        Assert.NotNull(MainViewModel.ValidatePurchaseWaitingShape(settings));
+        settings.SpecifiedStartMode = "beginning";
+        Assert.NotNull(MainViewModel.ValidatePurchaseWaitingShape(settings));
+        settings.SpecifiedConfigRevision = "version";
+        Assert.Null(MainViewModel.ValidatePurchaseWaitingShape(settings));
+        settings.SpecifiedStartMode = "node";
+        Assert.NotNull(MainViewModel.ValidatePurchaseWaitingShape(settings));
+        settings.SpecifiedStartTaskId = "start";
+        Assert.Null(MainViewModel.ValidatePurchaseWaitingShape(settings));
+        settings.Policy = TaskConflictPolicy.Resume;
+        Assert.NotNull(MainViewModel.ValidatePurchaseWaitingShape(settings));
+        settings.Policy = TaskConflictPolicy.Stop;
+        Assert.Null(MainViewModel.ValidatePurchaseWaitingShape(settings));
     }
 
     [Fact]

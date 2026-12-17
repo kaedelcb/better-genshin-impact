@@ -486,6 +486,75 @@ public sealed class StateContinuationPlanResumeTests : IDisposable
     }
 
     [Fact]
+    public async Task PurchaseReconnectBindsLostReceiptToParkedJobAndContinuesNextNodeOnlyOnce()
+    {
+        var first = Host(out var workflows, out var document);
+        var body = new Body(first.Runs, true) { HostTakeover = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var port = new Port { Missing = 0 };
+        var boundary = new BgiWorkflowExecutionBoundary(port, first.Runs);
+        var runner = new WorkflowRunner(workflows, first.Runs, body, new Prerequisite(), new Terminal(),
+            new WorkflowRunnerOptions { OnlineHoeingContinuation = (run, sub, result, token)
+                => first.AwaitOnlineHoeingContinuationAsync(boundary, run, sub, result, token) });
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var driving = runner.StartAsync(document.WorkflowId!, ct: budget.Token);
+        await Until(() => first.Runs.List().Any(r => r.CurrentSubmission?.JobId != null));
+        var original = Assert.Single(first.Runs.List());
+        var job = original.CurrentSubmission!;
+        var active = new CommandExecutor.ExecutionIdentity(Guid.NewGuid(), 42, 99, Guid.Parse(original.WireRunId),
+            Guid.Parse(job.JobId!), 2, job.Key);
+        await first.CloseOnlineHoeingSendAsync(budget.Token, priority: true);
+        var prepared = first.PrepareArtifactsPurchase(7, new(true, true, 42, 99, active, PlanCheckpointPhase: "inside"));
+        Assert.True(prepared.Ready, prepared.Reason);
+        Assert.Equal(original.RunId, prepared.ManagedRunId);
+        body.HostTakeover.SetResult();
+        await Until(() => first.Runs.Load(original.RunId)?.OnlineHoeingHandoff?.Phase == "parked");
+        // BGI 已让位，回执尚未并入计划表。模拟原观察进程中断，不用 Stop 修改本次接管的授权。
+        first.Runs.BeforeLoadForTest = _ => throw new InvalidOperationException("原观察中断");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => driving.WaitAsync(budget.Token));
+        first.Runs.BeforeLoadForTest = null;
+        await first.ShutdownAsync();
+
+        const string ticket = "purchase-ticket";
+        var receipt = System.Text.Json.JsonSerializer.Serialize(new { status = "suspended", takeoverTicket = ticket,
+            workflowRunId = original.WireRunId, nodeId = job.NodeId, originalJobId = job.JobId, occurrence = job.Occurrence,
+            iteration = job.LoopIteration, attempt = job.Attempt, planCheckpointPhase = "inside", planNextTaskIndex = 4 });
+        Body? after = null;
+        TaskCenterHost? restored = null;
+        restored = new TaskCenterHost(Path.Combine(_root, "flows"), Path.Combine(_root, "runs"), Path.Combine(_root, "new.json"),
+            () => null, null, (_, w, r) => new WorkflowRunner(w, r, after = new Body(r), new Prerequisite(), new Terminal(),
+                new WorkflowRunnerOptions { OnlineHoeingContinuation = (run, sub, result, token)
+                    => restored!.AwaitOnlineHoeingContinuationAsync(new(port, r), run, sub, result, token) }),
+            () => (true, null), onlineEpochProvider: () => port.ServerEpoch);
+        try
+        {
+            var policy = new TaskConflictPolicySettings { Policy = TaskConflictPolicy.Resume };
+            await restored.CloseOnlineHoeingSendAsync(budget.Token, priority: true);
+            Task<string?> Restore(string? data) => restored.RestoreArtifactsPurchasePlanAsync(7, original.RunId, ticket,
+                port.ServerEpoch!, policy, data);
+            Assert.Null(await Restore(null));
+            Assert.False(restored.ConfirmOnlineHoeingSuspend(7, "wrong-ticket", receipt));
+            Assert.False(restored.ConfirmOnlineHoeingSuspend(7, ticket, receipt.Replace(ticket, "wrong-ticket")));
+            Assert.Null(after);
+            Assert.True(restored.ConfirmOnlineHoeingSuspend(7, ticket, receipt));
+            Assert.Equal(original.RunId, restored.OnlineHoeingManagedRun(7));
+            var resumed = await restored.PreparePlanResumeAsync(original.RunId, ticket, budget.Token);
+            Assert.NotNull(resumed);
+            Assert.Equal(original.RunId, await Restore(receipt));
+            Assert.Equal(resumed!["idempotencyKey"], (await restored.PreparePlanResumeAsync(original.RunId, ticket, budget.Token))!["idempotencyKey"]);
+            var resumeJob = Guid.NewGuid().ToString("D");
+            port.Job = Finished(original, (string)resumed["idempotencyKey"]!, resumeJob);
+            Assert.True(restored.AcceptPlanResumeJob(original.RunId, ticket, resumeJob));
+            await restored.OpenOnlineHoeingSendAsync(priorityRecovery: true);
+            await Until(() => restored.Runs.Load(original.RunId)?.State == WorkflowRunState.Succeeded);
+            Assert.Equal(new[] { "B" }, body.Submitted);
+            Assert.Equal(new[] { "C" }, after!.Submitted);
+            Assert.Single(restored.Runs.Load(original.RunId)!.OnlineHoeingHistory);
+            Assert.Equal(0, port.Sends);
+        }
+        finally { await restored.ShutdownAsync(); }
+    }
+
+    [Fact]
     public async Task LiveHostPriorityPreparationRetainsOriginalRunnerWhenRecordDirectoryFails()
     {
         var flows = Path.Combine(_root, "host-flows");

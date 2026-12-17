@@ -32,7 +32,8 @@ public sealed partial class FourMemberFinishEntryTests
             const string peer = "100000053";
             const string targetBinding = "目标房联机任务";
             await using var server = await IsolatedCoordinator.StartAsync("direct-online-" + scenario);
-            var source = Profile("原房", [self, "100000052"]);
+            var purchase = scenario.StartsWith("purchase", StringComparison.Ordinal);
+            var source = Profile("原房", purchase ? [self, "100000052", "100000054", "100000055"] : [self, "100000052"]);
             var target = Profile("目标房", [self, peer]);
             var config = new AssistConfig { ServerUrl = server.Url, PlayerUid = self, PlayerName = "隔离成员",
                 ClientInstanceId = Guid.NewGuid().ToString("N"), BypassSystemProxy = true, DisclaimerAccepted = true,
@@ -42,7 +43,6 @@ public sealed partial class FourMemberFinishEntryTests
             {
                 RoomSwitch = Assert.Single(RoomSwitchCompletion.Choices(config, source.Id)) with { DirectOnline = true },
             };
-            var purchase = scenario.StartsWith("purchase", StringComparison.Ordinal);
             if (purchase)
             {
                 config.BgiPath = Environment.ProcessPath!;
@@ -125,11 +125,12 @@ public sealed partial class FourMemberFinishEntryTests
                     Set(vm, "_taskCenterHost", host);
                     Set(vm, "_commandExecutor", new CommandExecutor(null!, config.BgiPath, () => external,
                         roomOrchestrationAdmission: host.AdmitRoomOrchestrationStartAsync));
+                    // 用真实原房间颁发的完成指令验证切房，而不是在普通两人房伪造一个团购批次。
+                    var completion = await RegisterPurchaseSourceAsync(CurrentClient(vm), source.RoomCode, source.TeamUids, 13);
                     var state = new ArtifactsPurchaseLocalState
                     {
                         Identity = (string)Call(vm, "PurchaseIdentity")!, OnlineGeneration = 13, LastGeneration = 13,
-                        Epoch = external.ServerEpoch, StopVersion = 0, Policy = policy,
-                        Completion = new(Guid.NewGuid().ToString("N"), "CompletionAction", "batch:2")
+                        Epoch = external.ServerEpoch, StopVersion = 0, Policy = policy, Completion = completion
                     };
                     Set(vm, "_purchaseState", state);
                     await (Task)Call(vm, "ApplyPurchaseCompletionAsync", CurrentClient(vm), state)!;
@@ -240,6 +241,18 @@ public sealed partial class FourMemberFinishEntryTests
                 Password = "test-room-password", ExpectedHoeingPlayers = 2,
             };
         });
+
+    private static async Task<Mistletoe.Shared.PurchaseInstruction> RegisterPurchaseSourceAsync(
+        SignalRClient client, string code, IEnumerable<string> roster, int generation)
+    {
+        // 原有单轮端正式报批发 B，不需操纵游戏也能走通个人结清及离房授权。
+        var result = await client.SyncArtifactsPurchaseAsync(new(code, true, true, generation, "B",
+            Settings: new(roster.Skip(1).ToList())));
+        Assert.True(result?.IsPurchaseRoom);
+        var completion = Assert.Single(result!.Instructions, i => i.Kind == "CompletionAction");
+        Assert.Equal(generation, completion.OnlineGeneration);
+        return completion;
+    }
 
     private static OnlineHoeingBatch CompletedRoomSwitchBatch(string self, TaskConflictPolicySettings policy, BgiEpoch epoch, string context)
     {

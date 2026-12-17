@@ -649,6 +649,52 @@ public sealed class ArbitrationAdmissionService
         };
     }
 
+    // 团购的组/一条龙没有 RunBinding。原进程证实退出后，只把这笔无受理证据的发送移入现有隔离区。
+    // 原键仍能查到 Reconciling，不能拿空队列当成未送达，或再发一次。
+    internal bool RetireExitedPurchaseSend(OperationRecord original, string currentEpoch, Func<int, long, bool?> processAlive)
+    {
+        if (!WorkflowStopAuthority.TryEpoch(currentEpoch, out _) || original.TargetEpoch == currentEpoch
+            || !WorkflowStopAuthority.TryEpoch(original.TargetEpoch, out var old)
+            || processAlive(old.ProcessId, old.StartTicksUtc) != false || !_gate.Wait(0)) return false;
+        try
+        {
+            using var responsibility = BeginOwnerResponsibility();
+            if (OwnerEntryReject() != null || _hooks.BgiEpochProvider() != currentEpoch
+                || _store.Read().File?.Lease is not { } lease
+                || _hooks.TakeoverLedgerScan?.Invoke() is not { Readable: true } ledger
+                || ledger.Facts.Any(fact => fact.SubmissionIdentity == original.SubmissionIdentity)) return false;
+            lock (_queueLock) if (_inflight.Contains(original.RequestIdentity)) return false;
+            return MutateOwned(lease.LeaseId, lease.OwnerEpoch, file =>
+            {
+                if (file.Handoff is not { Submission: { State: SubmissionState.Reconciling } send } handoff
+                    || send.SubmissionIdentity != original.SubmissionIdentity || send.SendSeq != original.LastSendSeq
+                    || send.TargetEpoch != original.TargetEpoch || send.CandidateId != original.CandidateId
+                    || FindSubmissionOwner(file, send) is not { Zone: OperationZone.Active, OperationType: OperationType.ExternalStart,
+                        RequestState: OperationRequestState.Reconciling, ConflictPending: false, PreemptConfirmPending: false,
+                        AcceptanceClaim: null, PendingTerminal: null, ExecutionResult: null, TakeoverRef: null, ObservationJobId: null,
+                        RunBinding: null, WireSubmitKey: { } key } op
+                    || op.RequestIdentity != original.RequestIdentity || op.TargetEpoch != send.TargetEpoch
+                    || op.CandidateId != send.CandidateId || op.Candidate?.Scope != "bgi:local:" + send.TargetEpoch
+                    || op.LastResult?.Outcome == OperationOutcome.Accepted || op.WireSubmitKey != original.WireSubmitKey
+                    || !TaskCenterHost.IsPurchaseActionKey(key) || handoff.Operations.Any(item => item.MergedInto == op.RequestIdentity)
+                    || handoff.RetiredUnknownSubmissions.Any(item => item.Submission.SubmissionIdentity == send.SubmissionIdentity)
+                    || handoff.PreObservations.SingleOrDefault(p => p.SubmissionIdentity == send.SubmissionIdentity
+                        && p.SendSeq == send.SendSeq && p.State == "pending") is not { } observation)
+                    return "purchase_submission_changed";
+                const string reason = "purchase:original_process_exited";
+                var now = _utcNow();
+                handoff.RetiredUnknownSubmissions.Add(new() { Submission = send, OwnerRequestIdentity = op.RequestIdentity,
+                    Reason = reason, RetiredAtUtc = now });
+                handoff.RetiredUnknownOperations.Add(new() { Operation = op, Reason = reason, RetiredAtUtc = now });
+                observation.State = "completed";
+                handoff.Operations.Remove(op);
+                handoff.Submission = null;
+                return null;
+            }).Success;
+        }
+        finally { _gate.Release(); }
+    }
+
     /// <summary>
     /// Unknown 运行已经没有可继续对账的当前 Submission 时，把仍占用主槽位的 Accepted/Reconciling
     /// 操作移入追加式行政隔离区。原操作快照完整保留，不伪造远端成功/失败，也不允许自动重发；

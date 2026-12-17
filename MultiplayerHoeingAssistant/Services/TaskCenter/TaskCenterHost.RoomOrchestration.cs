@@ -7,6 +7,7 @@ namespace MultiplayerHoeingAssistant.Services;
 
 public sealed partial class TaskCenterHost
 {
+    internal const string PurchaseWorkflowPrefix = "purchase-workflow/";
     private const string RoomOrchestrationHandoffStep = "room-orchestration";
     private const string RoomOrchestrationRoomIdentityKey = "roomOrchestrationRoomIdentity";
     private const string RoomOrchestrationExitedPreparationKey = "roomOrchestrationExitedBeforeRegistration"; // 已存在的旧进程证明
@@ -40,6 +41,48 @@ public sealed partial class TaskCenterHost
             && registeredRoom.ValueKind == JsonValueKind.String) return registeredRoom.GetString();
         return bindings[0].ExtensionData is { } fields && fields.TryGetValue(RoomOrchestrationRoomIdentityKey, out var room)
             && room.ValueKind == JsonValueKind.String ? room.GetString() : null;
+    }
+
+    // 旧版把连接身份用作计划表的房间依赖。只替换已登记运行的依赖，保留原移交、授权和游标。
+    internal async Task<bool> TryMigratePurchaseWorkflowRoomAsync(WorkflowRunRecord original, string originalRoom,
+        string room, Func<bool> isCurrent, CancellationToken ct)
+    {
+        if (!_admissionWired || _shutdown || CapabilityBlockReason() != null || original.StopAuthority is not { } authority
+            || !authority.IntentId.StartsWith("room-orch-purchase-", StringComparison.Ordinal)
+            || room != PurchaseWorkflowPrefix + authority.IntentId || string.IsNullOrWhiteSpace(originalRoom)
+            || !IsRegisteredPurchaseWorkflow(original) || !isCurrent()) return false;
+        var control = Interlocked.Read(ref _controlRevision);
+        using var scope = EnterExecutionAuthorityScope();
+        await RecoverExpiredPurchaseOwnerAsync(ct).ConfigureAwait(false);
+        await EnsureRecoveredAsync().ConfigureAwait(false);
+        if (_runs.Load(original.RunId) is not { } run || run.StopAuthority != authority
+            || run.WorkflowId != original.WorkflowId || run.WorkflowRevision != original.WorkflowRevision
+            || run.WireRunId != original.WireRunId || !isCurrent()) return false;
+        var key = CommandExecutor.RoomOrchestrationTaskKey(authority.IntentId);
+        var registrations = TryReadAdmissionSources(includeRetired: true)?.Where(op => op.WireSubmitKey == key
+            && ClosedPurchaseRejection(op) == null).Take(2).ToArray();
+        if (registrations is not [{ RequestState: OperationRequestState.Accepted } registration]
+            || !MatchesPurchaseRegistration(registration, run) || _runs.IsStartupSourceRevoked(authority, run.RunId)) return false;
+
+        await CreateRunner(_clientAccessor()).ValidateInheritedStopAuthorityAsync(authority, ct).ConfigureAwait(false);
+        if (!isCurrent()) return false;
+        lock (_gate)
+        {
+            if (_shutdown || _manualResetActive != 0 || control != Interlocked.Read(ref _controlRevision)
+                || CurrentBgiEpoch() != authority.Epoch
+                || _reservedWorkflows.Contains(run.WorkflowId) || _drives.ContainsKey(run.WorkflowId)
+                || run.IsTerminal || run.StopRequested || run.State == WorkflowRunState.Paused || IsExecutionUnavailable(run)
+                || run.OnlineHoeingHandoff != null || run.OnlineHoeingGateParked || TaskFlowRuntime.HasPendingRoomSwitch(run)) return false;
+            var saved = ReadRoomOrchestrationRoomIdentity(run, authority.IntentId);
+            if (saved == room) return true; // 上次写完运行记录后中断，助手尚未补存。
+            return saved == originalRoom && _runs.UpdateMergingIf(run.RunId, latest =>
+            {
+                if (latest.RecordRevision != run.RecordRevision || latest.StopRequested || latest.IsTerminal
+                    || latest.StopAuthority != authority || ReadRoomOrchestrationRoomIdentity(latest, authority.IntentId) != originalRoom) return false;
+                (latest.ExtensionData ??= new())[RoomOrchestrationRoomIdentityKey] = JsonSerializer.SerializeToElement(room);
+                return true;
+            }, out _);
+        }
     }
 
     private WorkflowRunRecord? FindRoomOrchestrationWorkflowRun(string intentId, string? runId = null)
@@ -111,12 +154,23 @@ public sealed partial class TaskCenterHost
             RequireRoomOrchestrationAuthority(launch, ct);
             var policy = launch.Policy;
             var key = CommandExecutor.RoomOrchestrationTaskKey(launch.IntentId);
+            if (launch.IsPurchase && !await ReconcilePreviousPurchaseSendAsync(key, ct).ConfigureAwait(false))
+                return new() { ErrorCode = "state_unavailable", Message = "团购原发送待核对，切房后计划表尚未登记" };
             var authority = new WorkflowStopAuthorityRecord(WorkflowStopAuthority.Epoch(launch.Epoch)!,
                 launch.StopVersion, launch.IntentId, launch.IntentTimestamp, Stopwatch.Frequency);
             string? priorRequest = null;
             var existing = FindRoomOrchestrationWorkflowRun(launch.IntentId);
             if (existing is not null)
             {
+                if (launch.IsPurchase && existing.WorkflowId == policy.SpecifiedWorkflowId && existing.StopAuthority == authority
+                    && IsRegisteredPurchaseWorkflow(existing) && !existing.StopRequested && !IsExecutionUnavailable(existing)
+                    && ReadRoomOrchestrationRoomIdentity(existing, launch.IntentId) == launch.CurrentRoomIdentity)
+                {
+                    var room = launch.CurrentRoomIdentity;
+                    var status = await ContinuePurchaseWorkflowAsync(launch.IntentId, () => launch.CurrentRoomIdentity == room,
+                        ct, existing.RunId, room).ConfigureAwait(false);
+                    return RoomOrchestrationWorkflowUnknown(launch, existing, "沿原运行核对，状态=" + (status?.Status ?? "未知"));
+                }
                 if (!launch.IsPurchase || launch.IsUnwritten?.Invoke() != true || existing.StopRequested
                     || existing.State is not (WorkflowRunState.Planned or WorkflowRunState.Interrupted)
                     || IsExecutionUnavailable(existing) || !IsUnregisteredRoomOrchestrationRun(existing)

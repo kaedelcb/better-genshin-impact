@@ -31,7 +31,7 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
         await ConnectAsync();
     }
 
-    private async Task ConnectAsync(bool replacement = false)
+    private async Task ConnectAsync(bool replacement = false, Func<int, long, bool?>? processAlive = null)
     {
         _client = new BgiExternalClient();
         Assert.Equal(BgiExternalLinkState.Ready, await _client.StartAsync().WaitAsync(TimeSpan.FromSeconds(5)));
@@ -41,7 +41,8 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
             new BgiEpoch { ProcessId = Epoch.ProcessId, StartTicksUtc = Epoch.StartTicksUtc + 1 });
         _host = new TaskCenterHost(Path.Combine(_root, "flows"), Path.Combine(_root, "runs"), Path.Combine(_root, "catalog.json"),
             () => _client, null, null, () => (true, null), admissionWired: true,
-            admissionSeams: new() { Epoch = WorkflowStopAuthority.Epoch(Epoch), Occupied = false });
+            admissionSeams: new() { Epoch = WorkflowStopAuthority.Epoch(Epoch), Occupied = false },
+            onlineHandoffProcessAlive: processAlive);
     }
 
     public async Task DisposeAsync()
@@ -463,6 +464,80 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
         Assert.Equal(OperationRequestState.TerminalCompleted, operation.RequestState);
         Assert.Equal(handle, operation.ExecutionResult!.JobId);
         if (terminal == "rejected") Assert.Equal("configuration_changed", operation.ExecutionResult.ExecutionErrorCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(null)]
+    public async Task OnlyProvenProcessExitFreesTheUnconfirmedSendForAnotherInstruction(bool? initiallyAlive)
+    {
+        var old = Epoch;
+        _pipe.BodyForTest = (op, _) => op == "ext.task.start" ? (false, "result_unknown", "原发送回执丢失", null) : null;
+        Assert.Equal("result_unknown", (await StartAsync()).ErrorCode);
+        var original = Handoff.Submission!;
+        await _host.ShutdownAsync();
+        _client.Dispose();
+        _pipe.BodyForTest = null;
+        _pipe.AcceptTaskStart = false;
+        bool? alive = initiallyAlive;
+        await ConnectAsync(replacement: true, processAlive: (pid, ticks) =>
+            (pid, ticks) == (old.ProcessId, old.StartTicksUtc) ? alive : true);
+        var next = Guid.NewGuid().ToString("N");
+        Assert.Equal("state_unavailable", (await StartAsync(instructionId: next)).ErrorCode);
+        Assert.Equal(original.SubmissionIdentity, Handoff.Submission!.SubmissionIdentity);
+        Assert.Equal(1, _pipe.CountOf("ext.task.start"));
+
+        alive = false;
+        Assert.Equal("queue_full", (await StartAsync(instructionId: next)).ErrorCode);
+        var after = Handoff;
+        Assert.Null(after.Submission);
+        var retired = Assert.Single(after.RetiredUnknownOperations).Operation;
+        Assert.Equal(Key, retired.WireSubmitKey);
+        Assert.Equal(OperationRequestState.Reconciling, retired.RequestState);
+        Assert.Null(retired.ExecutionResult);
+        Assert.Equal(original.SubmissionIdentity, Assert.Single(after.RetiredUnknownSubmissions).Submission.SubmissionIdentity);
+        Assert.Equal(PurchaseLaunchResult.Unconfirmed, await _host.ReconcilePurchaseActionAsync(Key, default));
+        Assert.Equal(PurchaseLaunchResult.Unconfirmed, MainViewModel.ClassifyPurchaseLaunch(await StartAsync()));
+        Assert.Equal(new[] { Key, "purchase-action/" + next }, _pipe.Received.Where(p => p.Operation == "ext.task.start")
+            .Select(p => p.Data!.Value.GetProperty("idempotencyKey").GetString()).ToArray());
+    }
+
+    [Fact]
+    public async Task RestartRechecksAcceptedPurchaseUntilItsOwnExecutionHasExited()
+    {
+        var handle = Guid.NewGuid().ToString("N");
+        _pipe.BodyForTest = (op, _) => op == "ext.task.start" ? (false, "result_unknown", "回执丢失", null) : null;
+        Assert.Equal("result_unknown", (await StartAsync()).ErrorCode);
+        _pipe.BodyForTest = (op, _) => op == "ext.task.queueStatus" ? (true, null, null, new
+            { status = "running", taskHandle = handle, idempotencyKey = Key, bgiEpoch = WireEpoch }) : null;
+        Assert.Equal(PurchaseLaunchResult.Accepted, await _host.ReconcilePurchaseActionAsync(Key, default));
+        var original = Assert.Single(Handoff.Operations.Where(op => op.WireSubmitKey == Key));
+        await _host.ShutdownAsync();
+        _client.Dispose();
+        await ConnectAsync();
+        var queried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var confirmed = false;
+        _pipe.BodyForTest = (op, data) =>
+        {
+            if (op != "ext.task.queueStatus" || data?.GetProperty("idempotencyKey").GetString() != Key) return null;
+            var match = Volatile.Read(ref confirmed);
+            queried.TrySetResult();
+            return (true, null, null, new { status = "failed", errorCode = "successor_failed", executionExitConfirmed = true,
+                taskHandle = match ? handle : Guid.NewGuid().ToString("N"), idempotencyKey = Key, bgiEpoch = WireEpoch });
+        };
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await Task.Run(_host.EnsureRecovered).WaitAsync(budget.Token);
+        await queried.Task.WaitAsync(budget.Token);
+        Assert.Null(Assert.Single(Handoff.Operations.Where(op => op.WireSubmitKey == Key)).ExecutionResult);
+        Volatile.Write(ref confirmed, true);
+        OperationRecord settled;
+        while ((settled = Assert.Single(Handoff.Operations.Where(op => op.WireSubmitKey == Key))).RequestState
+            != OperationRequestState.TerminalCompleted) await Task.Delay(20, budget.Token);
+        Assert.Equal(original.SubmissionIdentity, settled.SubmissionIdentity);
+        Assert.Equal(handle, settled.ExecutionResult!.JobId);
+        Assert.Equal(ExecutionResultKind.Failed, settled.ExecutionResult.Kind);
+        Assert.Equal("successor_failed", settled.ExecutionResult.ExecutionErrorCode);
+        Assert.Equal(1, _pipe.CountOf("ext.task.start"));
     }
 
     [Fact]

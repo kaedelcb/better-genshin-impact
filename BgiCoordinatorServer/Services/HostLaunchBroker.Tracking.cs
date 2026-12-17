@@ -5,7 +5,8 @@ namespace BgiCoordinatorServer.Services;
 public sealed partial class HostLaunchBroker
 {
     internal void Reconcile(string scope, IReadOnlyCollection<string> holders, IReadOnlySet<string> online,
-        IReadOnlySet<string> elsewhere, IReadOnlySet<string> demand, bool resumeCycle)
+        IReadOnlySet<string> elsewhere, IReadOnlySet<string> demand, bool resumeCycle,
+        Func<string, string?>? purchaseReconnect = null)
     {
         lock (_gate)
         {
@@ -45,6 +46,14 @@ public sealed partial class HostLaunchBroker
                 {
                     run.ConnectedLease = run.Lease;
                     changed = true;
+                }
+                // 团购助手已进房、尚未确认报名时断网。只保留原请求给原实例，沿用原期限，不重发宿主启动。
+                if (!here && run.Status == "started" && now - run.Changed < QueueLifetime && !elsewhere.Contains(uid)
+                    && purchaseReconnect?.Invoke(uid) is { Length: > 0 } lost
+                    && (run.PurchaseInstance == null || run.PurchaseInstance == lost))
+                {
+                    if (run.PurchaseInstance == null) { run.PurchaseInstance = lost; changed = true; }
+                    continue;
                 }
                 // 连接过再掉线不是仍在等首次上线；仅允许下次入场补启，不在离房瞬间重开。
                 if (!here && (run.Status == "online" || run.Status is "started" or "connected"
@@ -139,7 +148,8 @@ public sealed partial class HostLaunchBroker
     }
 
     internal HolderLaunchRoomReply ManagedView(string scope, IReadOnlyList<string> candidates,
-        IReadOnlySet<string> online, IReadOnlySet<string> ready, bool hoeing)
+        IReadOnlySet<string> online, IReadOnlySet<string> ready, bool hoeing, bool pot = false,
+        IReadOnlyDictionary<string, string>? purchaseInstances = null)
     {
         lock (_gate)
         {
@@ -159,10 +169,21 @@ public sealed partial class HostLaunchBroker
                     status = "notOnline";
                 if (stop && run.AwaitDeparture && here) status = "stopping";
                 else if (stop && here && status is "stopped" or "closed" && ready.Contains(row.Uid)) status = "online";
-                var detail = run.Detail ?? (!stop && here && !registered && run.Status != "online" && run.Instruction.AutoReady
-                    ? (hoeing ? "助手已连接，等待锄地报名" : "助手已连接，等待团购报名") : null);
+                // 团购每次读取都看当前成员登记，历史 ready 只用于核对原请求的回执。
+                if (here && purchaseInstances != null && run.PurchaseInstance is { } owner
+                    && purchaseInstances.TryGetValue(row.Uid, out var current) && current != owner)
+                    return row with { Status = "stale", Detail = "执行端已变化，原小号请求不再适用", RequestId = run.Instruction.Id };
+                var purchase = !hoeing && !pot;
+                var detail = run.Detail;
+                if (detail == null && !stop && here && !registered)
+                {
+                    if (purchase && status == "online") detail = purchaseInstances?.ContainsKey(row.Uid) == false
+                        ? "等待确认当前小号的唯一执行端" : "助手已连接，等待团购报名";
+                    else if (!purchase && run.Status != "online" && run.Instruction.AutoReady)
+                        detail = hoeing ? "助手已连接，等待锄地报名" : "助手已连接，等待团购报名";
+                }
                 return row with { Status = status, Detail = detail, RequestId = run.Instruction.Id,
-                    Ready = registered || here && !stop && run.Status == "online" };
+                    Ready = registered || !purchase && here && !stop && run.Status == "online" };
             }).ToArray();
             return view with { Rows = rows, SupportsManagement = true, IsHoeing = hoeing };
         }

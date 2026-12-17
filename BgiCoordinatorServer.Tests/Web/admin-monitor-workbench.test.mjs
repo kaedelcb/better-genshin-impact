@@ -100,6 +100,15 @@ test('purchase card keeps the current holder-group host distinct from prior clea
     assert.match(api.purchaseSummaryText(ended), /实际完成 2.*批发B跳过 1.*异常\/未执行 1/);
 });
 
+test('manual purchase counts participants separately and does not claim a requested follow-up completed', () => {
+    const { api } = harness(), room = purchaseRoom(true);
+    room.purchaseSummary = {roomMainCount: 4, mainCount: 3, settledCount: 3, pendingCount: 0,
+        completedCount: 1, skippedCount: 0, partialCount: 1, failedCount: 0, notExecutedCount: 1, cancelledCount: 0};
+    const summary = api.purchaseSummaryText(room);
+    assert.match(summary, /房间主号 4 · 本批参与 3 · 已结清 3 · 未结清 0/);
+    assert.match(summary, /采集成功 1.*部分完成 1.*未执行 1.*后动作已请求 1 人，实际完成待确认/);
+});
+
 test('a live holder is not classified by the last batch or just by the transport', () => {
     const { api } = harness();
     const holder = { online: true, purchase: { role: 'holder', state: 'offline' } };

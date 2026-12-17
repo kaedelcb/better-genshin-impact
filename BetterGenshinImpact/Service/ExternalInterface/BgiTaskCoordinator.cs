@@ -59,6 +59,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
         /// <summary>带发送键的请求缺少可信请求指纹；未入队。</summary>
         InvalidSubmission,
         PurchaseWithdrawn,
+        PurchaseStopped,
+        PurchaseTicketLost,
     }
 
     public enum CancelOutcome
@@ -68,6 +70,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
 
         /// <summary>在跑且句柄匹配：调用方应走等价 task.stop 的全局取消。</summary>
         StopRequestedRunning,
+        StopRequestedPurchase,
 
         GameRecoveryPending,
 
@@ -108,6 +111,9 @@ internal sealed class BgiTaskCoordinator : IDisposable
         public bool ProjectRegistryOutcome { get; init; }
         /// <summary>Set by the trusted task.start route, never inferred from a name or a generic exception.</summary>
         public bool CoordinatedHoeing { get; init; }
+        internal string? PurchaseAssignment { get; init; }
+        internal bool IsPurchase => PurchaseAssignment != null
+            || IdempotencyKey is { } key && IsPurchaseActionWithdrawalKey(key);
         /// <summary>本次动作及真实结果保留到调用方确认；未确认不能按缓存期限遗忘。</summary>
         public bool RetainUntilAcknowledged { get; init; }
         public Action<Guid>? OnCancelledBeforeStart { get; init; }
@@ -172,7 +178,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
     }
 
     private readonly Channel<PendingTask> _channel = Channel.CreateBounded<PendingTask>(
-        new BoundedChannelOptions(QueueCapacity)
+        // 逻辑容量仍由 _pending 限为 8，通知也要能容纳已核准的接管者。
+        new BoundedChannelOptions(QueueCapacity + 1)
         {
             SingleReader = true,
             SingleWriter = false,
@@ -194,6 +201,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
     private readonly object _pumpLock = new();
 
     private PendingTask? _current;
+    private string? _purchaseTicket;
     private Task? _pumpTask;
     // Only the single pump touches deferred notifications. Pending remains the capacity authority.
     private readonly Queue<PendingTask> _deferredNotifications = new();
@@ -605,6 +613,24 @@ internal sealed class BgiTaskCoordinator : IDisposable
             if (submission.ProjectRegistryOutcome && _unresolvedByKey.Count >= QueueCapacity)
                 return new SubmitResult(SubmitStatus.QueueFull, Guid.Empty, 0);
 
+            var purchaseResume = submission.RegistrySource == JobSource.Resume
+                && submission.TakeoverTicket != null && submission.TakeoverTicket == _purchaseTicket;
+            if ((submission.IsPurchase || purchaseResume) && submission.ExpectedStopVersion is { } stopVersion
+                && stopVersion != ExecutionScope.StopVersionNow)
+                return new SubmitResult(SubmitStatus.PurchaseStopped, Guid.Empty, 0);
+            var purchaseOwner = (submission.PurchaseAssignment != null || purchaseResume)
+                && submission.RetainUntilAcknowledged && submission.ExpectedStopVersion != null
+                && submission.TakeoverTicket is { Length: > 0 } ticket && PreemptionGate.Authorize(ticket);
+            if (submission.PurchaseAssignment != null && !purchaseOwner)
+                return new SubmitResult(SubmitStatus.PurchaseTicketLost, Guid.Empty, 0);
+            if (purchaseOwner && _pending.Count >= QueueCapacity)
+            {
+                // 旧票据撤回后立即接管时，原派工可能还在八个普通任务之后，不能永久占着预留位置。
+                foreach (var previous in _pending.Values.Where(task => task.Submission.PurchaseAssignment != null
+                             && task.Submission.TakeoverTicket != submission.TakeoverTicket).ToArray())
+                    RemoveRevokedPurchase(previous);
+            }
+
             var item = new PendingTask
             {
                 TaskHandle = Guid.NewGuid(),
@@ -616,28 +642,22 @@ internal sealed class BgiTaskCoordinator : IDisposable
             // "等槽位中的项"误判为已消化——实测姿势见 BgiTaskCoordinatorTests.Backpressure）。
             // One reserved entry lets the takeover owner pass a full ordinary queue.
             // It does not create a second dispatcher or bypass the physical execution slot.
-            if (_pending.Count >= QueueCapacity + (submission.CoordinatedHoeing ? 1 : 0))
+            if (_pending.Count >= QueueCapacity + (submission.CoordinatedHoeing || purchaseOwner ? 1 : 0)
+                || !_channel.Writer.TryWrite(item))
             {
                 item.DisposeCtsOnce();
-            if (JobRegistry.IsCreated) JobRegistry.Instance.TryConfirmNeverStarted(item.TaskHandle);
                 _logger.LogWarning("[task.queue] BGI 队列已满，{Name} 本次未入队、未启动。可等队列腾出位置后再提交（queue_full）。", TaskDisplayName(submission));
-                // [A2.4] 连"被拒"也是注册表里的一条事实（Rejected 终态），与漏斗 Rejected(task_busy) 同哲学
-                TryRegistrySubmitQueued(item);
-                TryRegistryTerminal(item.TaskHandle, JobState.Rejected, JobErrorCodes.QueueFull, "队列已满", false);
+                // 团购按原键重试。未入队时没有可确认的句柄，不留下冒充已受理的保留作业。
+                if (!submission.IsPurchase && !purchaseResume)
+                {
+                    if (JobRegistry.IsCreated) JobRegistry.Instance.TryConfirmNeverStarted(item.TaskHandle);
+                    TryRegistrySubmitQueued(item);
+                    TryRegistryTerminal(item.TaskHandle, JobState.Rejected, JobErrorCodes.QueueFull, "队列已满", false);
+                }
                 return new SubmitResult(SubmitStatus.QueueFull, Guid.Empty, 0);
             }
 
-            if (!_channel.Writer.TryWrite(item))
-            {
-                // 兜底：Channel 物理满（与登记数不同步的极端竞态），同样不阻塞
-                item.DisposeCtsOnce();
-            if (JobRegistry.IsCreated) JobRegistry.Instance.TryConfirmNeverStarted(item.TaskHandle);
-                _logger.LogWarning("[task.queue] BGI 队列已满，{Name} 本次未入队、未启动。可等队列腾出位置后再提交（queue_full）。", TaskDisplayName(submission));
-                TryRegistrySubmitQueued(item);
-                TryRegistryTerminal(item.TaskHandle, JobState.Rejected, JobErrorCodes.QueueFull, "队列已满", false);
-                return new SubmitResult(SubmitStatus.QueueFull, Guid.Empty, 0);
-            }
-
+            if (submission.PurchaseAssignment != null) _purchaseTicket = submission.TakeoverTicket;
             _pending[item.TaskHandle] = item;
             if (submission.RetainUntilAcknowledged)
             {
@@ -680,6 +700,13 @@ internal sealed class BgiTaskCoordinator : IDisposable
             }
             else if (_current is { } current && current.TaskHandle == taskHandle)
             {
+                if (current.Submission.IsPurchase)
+                {
+                    // 精确句柄撤回不能再转为一次全局 ManualCancel，旧作业退出后可能已有新根。
+                    current.OwnedCancellationRequested = true;
+                    current.Cts.Cancel();
+                    return ownedOnly ? CancelOutcome.StopRequestedRunning : CancelOutcome.StopRequestedPurchase;
+                }
                 if (ownedOnly)
                 {
                     // The old native attempt is already unwinding. Let only this member finish
@@ -711,6 +738,87 @@ internal sealed class BgiTaskCoordinator : IDisposable
         _logger.LogInformation("[task.queue] {Name} 在排队期间已取消，本次未启动（taskHandle={Handle:N}）。", TaskDisplayName(queued.Submission), taskHandle);
         return CancelOutcome.CancelledQueued;
     }
+
+    private PendingTask? PurchasePauseTarget()
+    {
+        lock (_submitLock)
+        {
+            var target = _current ?? (ExecutionScope.HasActive ? null : _pending.Values.FirstOrDefault(item =>
+                item.Submission.PurchaseAssignment != null && PreemptionGate.Authorize(item.Submission.TakeoverTicket)));
+            return target?.Submission.PurchaseAssignment != null ? target : null;
+        }
+    }
+
+    internal Guid? PurchasePauseHandle => PurchasePauseTarget()?.TaskHandle;
+
+    internal bool TryTogglePurchasePause(Guid? expectedHandle = null)
+    {
+        var target = PurchasePauseTarget();
+        if (target?.Submission.PurchaseAssignment == null || expectedHandle != null && expectedHandle != target.TaskHandle) return false;
+        // 捕获句柄后不再选取目标。读盘期间发生换轮也不能将迟到的继续套给新作业。
+        var progress = PurchaseGroupProgress.Open(target.Submission.PurchaseAssignment);
+        bool Current() => !target.Cts.IsCancellationRequested && target.Outcome == null
+            && PreemptionGate.Authorize(target.Submission.TakeoverTicket) && ReferenceEquals(target, PurchasePauseTarget());
+        if (target.Submission.ExpectedStopVersion is not { } version || !Current()) return expectedHandle == null;
+        var temporary = !progress.Paused && GameTask.RunnerContext.Instance.IsSuspend;
+        if (progress.TogglePause(version, Current, temporary))
+        {
+            if (!progress.ManualPauseRequested && Current()) GameTask.RunnerContext.Instance.IsSuspend = false;
+            return true;
+        }
+        if (version == ExecutionScope.StopVersionNow && Current())
+        {
+            const string message = "团购暂停状态未能保存，本机仍暂停，重启后的状态尚未确认";
+            _logger.LogWarning("[狗粮团购] {Reason}", message);
+            if (expectedHandle != null) throw new System.IO.IOException(message);
+        }
+        // 本机热键返回值仅表示已消费，不能再切换一次普通任务的暂停开关。
+        return expectedHandle == null;
+    }
+
+    // 热键停止不经过 ext.task.stop。只取该停止之前的团购句柄，迟到的清理不能碰新任务。
+    internal void CancelPurchasesBefore(long version)
+    {
+        Guid[] handles;
+        lock (_submitLock)
+        {
+            handles = _pending.Values.Append(_current).OfType<PendingTask>()
+                .Where(item => item.Submission.ExpectedStopVersion < version && (item.Submission.IsPurchase
+                    || item.Submission.RegistrySource == JobSource.Resume && item.Submission.TakeoverTicket != null
+                        && item.Submission.TakeoverTicket == _purchaseTicket))
+                .Select(item => item.TaskHandle).ToArray();
+        }
+        foreach (var handle in handles) CancelByHandle(handle, ownedOnly: true);
+    }
+
+    private void RemoveRevokedPurchase(PendingTask item)
+    {
+        lock (_submitLock)
+        {
+            if (PurchaseStopped(item))
+            {
+                CancelByHandle(item.TaskHandle, ownedOnly: true);
+                return;
+            }
+            if (PreemptionGate.Authorize(item.Submission.TakeoverTicket) || !_pending.TryRemove(item.TaskHandle, out _)) return;
+            var publish = item.TryMarkTerminalEventPublished();
+            item.Cts.Cancel();
+            if (publish)
+            {
+                const string message = "原团购接管已撤销，未执行";
+                RecordTerminal(item.TaskHandle, "failed", errorCode: "takeover_conflict", message: message);
+                PublishSafe(ExternalInterfaceEventNames.TaskFailed, new
+                {
+                    taskHandle = item.TaskHandle.ToString("N"), errorCode = "takeover_conflict", message
+                });
+            }
+            item.DisposeCtsOnce();
+            if (JobRegistry.IsCreated) JobRegistry.Instance.TryConfirmNeverStarted(item.TaskHandle);
+        }
+    }
+
+    private static bool PurchaseStopped(PendingTask item) => item.Submission.IsPurchase
+        && item.Submission.ExpectedStopVersion is { } version && version != ExecutionScope.StopVersionNow;
 
     /// <summary>用户全停止同时取消已派发但尚未建立执行根的在途项。</summary>
     public int StopAll()
@@ -802,7 +910,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
         }
     }
 
-    private bool ConsumePriorityNotification(PendingTask priority)
+    private bool ConsumePriorityNotification(PendingTask? priority)
     {
         var found = false;
         var deferredCount = _deferredNotifications.Count;
@@ -830,11 +938,26 @@ internal sealed class BgiTaskCoordinator : IDisposable
             {
                 // A priority item may have consumed its original channel notification later.
                 if (!_pending.ContainsKey(item.TaskHandle)) return;
+                if (PurchaseStopped(item))
+                {
+                    CancelByHandle(item.TaskHandle, ownedOnly: true);
+                    return;
+                }
+                if (item.Submission.PurchaseAssignment != null && !PreemptionGate.Authorize(item.Submission.TakeoverTicket))
+                {
+                    RemoveRevokedPurchase(item);
+                    return;
+                }
                 if (PreemptionGate.IsArmed && !PreemptionGate.Authorize(item.Submission.TakeoverTicket))
+                {
                     priority = _pending.Values.FirstOrDefault(candidate => candidate != item
                         && PreemptionGate.Authorize(candidate.Submission.TakeoverTicket));
+                    // 撤掉的待办仍可能占用通道通知。门内等待时由唯一读者清走失效通知，保留普通项顺序。
+                    if (priority != null || _channel.Reader.Count >= QueueCapacity)
+                        if (!ConsumePriorityNotification(priority)) priority = null;
+                }
             }
-            if (priority is not null && ConsumePriorityNotification(priority))
+            if (priority is not null)
                 await DispatchItemAsync(priority, pumpToken).ConfigureAwait(false);
             else if (await DispatchItemOnceAsync(item, pumpToken).ConfigureAwait(false)) return;
             await Task.Delay(_slotPollInterval, pumpToken).ConfigureAwait(false);
@@ -864,7 +987,17 @@ internal sealed class BgiTaskCoordinator : IDisposable
         // 1. 等槽位空（只读轮询 CurrentCount，绝不 WaitAsync 抢占；15s 兜底防旧任务卡死）
         // [A6] preempt 项：3s 短窗（租约门让位点通常即刻腾槽），未果不判死，转入执行段主动抢占
         var slotFree = await WaitSlotFreeAsync(item, pumpToken).ConfigureAwait(false);
+        if (PurchaseStopped(item))
+        {
+            CancelByHandle(item.TaskHandle, ownedOnly: true);
+            return true;
+        }
         if (PreemptionGate.IsArmed && !PreemptionGate.Authorize(item.Submission.TakeoverTicket)) return false;
+        if (item.Submission.PurchaseAssignment != null && !PreemptionGate.Authorize(item.Submission.TakeoverTicket))
+        {
+            RemoveRevokedPurchase(item);
+            return true;
+        }
         if (!slotFree && item.Submission.Preempt && !item.Cts.IsCancellationRequested)
         {
             _logger.LogInformation("[task.queue] {Name} 等待原任务让位后仍未取得执行位置，BGI 将在启动前再次核对能否接管（taskHandle={Handle:N}）。",
@@ -937,6 +1070,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
         var typedNeverStarted = false;
         try
         {
+            if (item.Submission.IsPurchase && (item.Cts.IsCancellationRequested || PurchaseStopped(item)))
+                throw new ExecutionNotStartedException(item.TaskHandle, "本轮团购在派发前已停止");
             PublishSafe(ExternalInterfaceEventNames.TaskStarted, new
             {
                 taskHandle = item.TaskHandle.ToString("N"),
@@ -948,9 +1083,12 @@ internal sealed class BgiTaskCoordinator : IDisposable
             // 期间若仍显示 Queued 是假象。漏斗拿锁后的重复 TryMarkRunning 为幂等无操作。
             TryRegistryRunning(item.TaskHandle);
 
+            if (item.Submission.IsPurchase && (item.Cts.IsCancellationRequested || PurchaseStopped(item)))
+                throw new ExecutionNotStartedException(item.TaskHandle, "本轮团购在启动前已停止");
             executorWasInvoked = true;
             if (JobRegistry.IsCreated) JobRegistry.Instance.RecordExecutorEntered(item.TaskHandle);
             var cancelled = await item.Submission.Executor(item.TaskHandle, item.Cts.Token).ConfigureAwait(false);
+            if (item.Submission.IsPurchase && (item.Cts.IsCancellationRequested || PurchaseStopped(item))) cancelled = true;
             if (item.Submission.ProjectRegistryOutcome)
             {
                 PublishProjectedRegistryOutcome(item, cancelled, startedAt);
@@ -971,7 +1109,7 @@ internal sealed class BgiTaskCoordinator : IDisposable
         }
         catch (Exception exception)
         {
-            if (item.Submission.RetainUntilAcknowledged && exception is ExecutionNotStartedException stoppedBeforeStart
+            if ((item.Submission.RetainUntilAcknowledged || item.Submission.IsPurchase) && exception is ExecutionNotStartedException stoppedBeforeStart
                 && stoppedBeforeStart.JobId == item.TaskHandle
                 && (item.Cts.IsCancellationRequested || item.Submission.ExpectedStopVersion is { } fence && fence != ExecutionScope.StopVersionNow))
             {
@@ -1018,6 +1156,16 @@ internal sealed class BgiTaskCoordinator : IDisposable
                     TaskDisplayName(item.Submission), DescribeExecutionError(refusal), refusal.ReasonCode, item.TaskHandle);
                 return true;
             }
+            if (item.Submission.IsPurchase && (item.Cts.IsCancellationRequested || PurchaseStopped(item)))
+            {
+                RecordTerminal(item.TaskHandle, "completed", cancelled: true);
+                PublishSafe(ExternalInterfaceEventNames.TaskCompleted, new
+                {
+                    taskHandle = item.TaskHandle.ToString("N"), groupName = item.Submission.GroupName,
+                    cancelled = true, durationMs = (long)(DateTime.UtcNow - startedAt).TotalMilliseconds,
+                });
+                return true;
+            }
             if (exception is OperationCanceledException && item.Submission.CoordinatedHoeing
                 && _hoeingEvidence.TryGetValue(item.TaskHandle, out var cancelledEvidence)
                 && cancelledEvidence.Sealed && cancelledEvidence.Active == 0
@@ -1052,9 +1200,15 @@ internal sealed class BgiTaskCoordinator : IDisposable
             if (item.TryMarkTerminalEventPublished())
             {
                 // [A6] 抢占超界是可重试瞬态（reconcile 按 ADR-2026-09-16 分类重试），错误码独立于通用失败
-                var errorCode = item.OwnedCancellationRequested ? "task_cancelled" : exception is BetterGenshinImpact.Service.Execution.PreemptTimeoutException
-                    ? "preempt_timeout"
-                    : exception is BetterGenshinImpact.Service.Execution.HoeingIncompleteException ? "hoeing_incomplete" : "task_start_failed";
+                var errorCode = item.OwnedCancellationRequested ? "task_cancelled" : exception switch
+                {
+                    PurchaseEnvironmentLostException when item.Submission.PurchaseAssignment != null => PurchaseEnvironmentLostException.Code,
+                    AccountMismatchException when item.Submission.PurchaseAssignment != null => JobErrorCodes.AccountMismatch,
+                    PrerequisiteFailedException error when item.Submission.PurchaseAssignment != null => error.Code,
+                    PreemptTimeoutException => "preempt_timeout",
+                    HoeingIncompleteException => "hoeing_incomplete",
+                    _ => "task_start_failed"
+                };
                 RecordTerminal(item.TaskHandle, "failed", errorCode: errorCode, message: exception.GetBaseException().Message);
                 _logger.LogError(exception, "[task.queue] {Name} {Outcome:l}。原因：{Reason}（错误码 {Code}，taskHandle={Handle:N}）。",
                     TaskDisplayName(item.Submission), errorCode == "task_cancelled" ? "执行期间收到取消请求" : "执行失败",
@@ -1162,7 +1316,8 @@ internal sealed class BgiTaskCoordinator : IDisposable
                 return true;
             }
 
-            if (item.Cts.IsCancellationRequested)
+            if (item.Cts.IsCancellationRequested || PurchaseStopped(item)
+                || item.Submission.PurchaseAssignment != null && !PreemptionGate.Authorize(item.Submission.TakeoverTicket))
             {
                 return false;
             }

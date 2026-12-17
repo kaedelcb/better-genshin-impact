@@ -420,7 +420,12 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             nameof(Config.HotKeyConfig.SuspendHotkey),
             Config.HotKeyConfig.SuspendHotkey,
             Config.HotKeyConfig.SuspendHotkeyType,
-            (_, _) => { RunnerContext.Instance.IsSuspend = !RunnerContext.Instance.IsSuspend; }
+            (_, _) =>
+            {
+                if (BetterGenshinImpact.Service.ExternalInterface.BgiTaskCoordinator.IsCreated
+                    && BetterGenshinImpact.Service.ExternalInterface.BgiTaskCoordinator.Instance.TryTogglePurchasePause()) return;
+                RunnerContext.Instance.IsSuspend = !RunnerContext.Instance.IsSuspend;
+            }
         ));
         var takeScreenshotHotKeySettingModel = new HotKeySettingModel(
             "游戏截图",

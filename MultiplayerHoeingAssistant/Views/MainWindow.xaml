@@ -1956,7 +1956,18 @@
                                                             </Style.Triggers>
                                                         </Style>
                                                     </DockPanel.Style>
-                                                    <TextBlock DockPanel.Dock="Left" Text="团购" Foreground="{StaticResource Dim}" FontSize="11" Margin="0,0,8,0"/>
+                                                    <TextBlock DockPanel.Dock="Left" Foreground="{StaticResource Dim}" FontSize="11" Margin="0,0,8,0">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Text" Value="团购"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsPurchaseViewHistorical}" Value="True">
+                                                                        <Setter Property="Text" Value="团购历史 · 待同步"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
                                                     <TextBlock DockPanel.Dock="Right" Text="{Binding ArtifactsPurchaseCounts}" Foreground="{StaticResource GoldText}"
                                                                FontSize="11" Margin="8,0,0,0" x:Name="PurchaseHeaderCounts"/>
                                                     <TextBlock Text="{Binding ArtifactsPurchaseSummary}" Foreground="{StaticResource GoldText}"

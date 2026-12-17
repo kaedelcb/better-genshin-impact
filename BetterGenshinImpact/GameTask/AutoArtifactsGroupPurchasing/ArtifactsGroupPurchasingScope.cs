@@ -36,17 +36,20 @@ public enum ArtifactsGroupPurchasingPhase
 /// <summary>Seat 记录本轮初次实测席位，退队后 HUD 编号变化不会改变区域归属。HandoffComplete 由服务器确认该区域已完成交接。</summary>
 public sealed record ArtifactsGroupPurchasingMember(string Uid, int Seat, ArtifactsGroupPurchasingPhase Phase,
     bool WasPositioned = false, bool RegionInvalid = false, bool ReleaseRequested = false, bool Released = false,
-    bool HandoffComplete = false);
+    bool HandoffComplete = false, long Visit = 0, long ObservationId = 0, DateTime? PositionedAtUtc = null,
+    bool ExitPending = false);
 
 /// <summary>
 /// 当前轮真实事实。通信暂不可用时 ReadAsync 返回 null，不得把掉线当作 LeftWorld 或 Released。
 /// 路线 ID 是相对于 assets/ArtifactsPath 的路径（使用 /）；已完成与中断结果未知的路线随轮次接续。
 /// </summary>
 public sealed record ArtifactsGroupPurchasingSnapshot(bool HostReady, IReadOnlyList<ArtifactsGroupPurchasingMember> Members,
-    bool CollectionTimedOut = false, IReadOnlyList<string>? CompletedRoutes = null, IReadOnlyList<string>? UnconfirmedRoutes = null);
+    bool CollectionTimedOut = false, IReadOnlyList<string>? CompletedRoutes = null, IReadOnlyList<string>? UnconfirmedRoutes = null, DateTime? ServerTimeUtc = null);
 
+// 时间界限由同轮服务端快照和本机经过时长推导；不比较两台游戏机的系统时间。
 public sealed record ArtifactsGroupPurchasingReport(ArtifactsGroupPurchasingPhase Phase, int Seat = 0,
-    string? MemberUid = null, string? Route = null, string? Reason = null);
+    string? MemberUid = null, string? Route = null, string? Reason = null, long Visit = 0, long ObservationId = 0,
+    DateTime? ObservedAfterUtc = null, DateTime? ObservedByUtc = null);
 
 /// <summary>
 /// 本机助手 IPC 适配点。每次读取/回报只归属当前作业的轮次和 UID。
@@ -58,6 +61,13 @@ public interface IArtifactsGroupPurchasingChannel
 {
     Task<ArtifactsGroupPurchasingSnapshot?> ReadAsync(ArtifactsGroupPurchasingContext context, CancellationToken ct);
     Task ReportAsync(ArtifactsGroupPurchasingContext context, ArtifactsGroupPurchasingReport report, CancellationToken ct);
+
+    // 异步通道须等原作业确认。若远端已证实采集段完成则返回 false，调用方不可重放。
+    async Task<bool> CheckpointAsync(ArtifactsGroupPurchasingContext context, ArtifactsGroupPurchasingReport report, CancellationToken ct)
+    {
+        await ReportAsync(context, report, ct);
+        return true;
+    }
 }
 
 /// <summary>随现有配置组执行链流动，各轮之间不使用进程全局角色开关。</summary>

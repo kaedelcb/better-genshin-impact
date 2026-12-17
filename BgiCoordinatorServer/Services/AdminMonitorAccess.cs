@@ -38,9 +38,10 @@ public static partial class AdminMonitorRoutes
 {
     private sealed record LoginRequest(string? Password);
     private sealed record RoomNoteRequest(string? Note);
-    private sealed record AdminPurchaseHistoryBatch(PurchaseRoomView View, DateTime? EndedAtUtc)
+    internal sealed record AdminPurchaseHistoryBatch(PurchaseRoomView View, DateTime? EndedAtUtc,
+        IReadOnlyList<PurchasePastAttempt>? PreviousMains = null)
     {
-        public RoomMonitorPurchaseSummary? Summary => RoomMonitorPurchaseSummary.Create(View);
+        public RoomMonitorPurchaseSummary? Summary => RoomMonitorPurchaseSummary.Create(View, PreviousMains);
     }
 
     private static bool IsNotesStorageError(Exception exception) =>
@@ -193,7 +194,7 @@ public static partial class AdminMonitorRoutes
                 try
                 {
                     purchases.AddRange(auth.ReadPurchaseHistory(day).Select(entry =>
-                        (entry.RoomCode, new AdminPurchaseHistoryBatch(entry.View, entry.EndedAtUtc))));
+                        (entry.RoomCode, new AdminPurchaseHistoryBatch(entry.View, entry.EndedAtUtc, entry.PreviousMains))));
                     if (day == today)
                     {
                         foreach (var (code, view) in rooms.GetPurchaseRoomViews())

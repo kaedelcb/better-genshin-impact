@@ -41,6 +41,8 @@ public class AutoPartyTask
     private readonly Action<bool>? _onLocalResourceUpdate;
 
     internal bool RequireVerifiedApplicant { get; init; }
+    private bool GroupPurchasing { get; init; }
+    internal static AutoPartyTask ForGroupPurchasing() => new() { GroupPurchasing = true, RequireVerifiedApplicant = true };
     public AutoPartyTask() { }
     internal AutoPartyTask(Action<bool> onLocalResourceUpdate) => _onLocalResourceUpdate = onLocalResourceUpdate;
 
@@ -928,28 +930,45 @@ public class AutoPartyTask
     /// 仍复用已有的 F2 / Y、申请者 OCR、名单唯一归属与模板兜底。
     /// </summary>
     internal async Task AcceptGroupPurchasingMemberAsync(IReadOnlyDictionary<string, string> memberNames,
-        IReadOnlyList<string> waitingUids, CancellationToken ct)
+        IReadOnlyList<string> waitingUids, CancellationToken ct, Func<string, Task<bool>> stillWaiting)
     {
-        if (waitingUids.Count == 0) return;
+        if (!GroupPurchasing || waitingUids.Count == 0) return;
         var players = memberNames.Select(pair => (PlayerUid: pair.Key, PlayerName: pair.Value)).ToArray();
         var whitelist = memberNames.Values.Where(name => !string.IsNullOrWhiteSpace(name)).ToArray();
-        bool CanAccept(string name, Mat? roi)
+        string? Applicant(ImageRegion frame)
         {
-            // 已有锄地调用保持旧行为；团购模板采用实际 CaptureToRectArea 的 <=1080P 坐标。
-            if (TaskContext.Instance().SystemInfo.AssetScale != TaskContext.Instance().SystemInfo.ScaleTo1080PRatio)
+            var (name, roi) = CaptureApplicantRoi(useCaptureScale: true, frame);
+            using (roi)
             {
-                var (captureName, captureRoi) = CaptureApplicantRoi(useCaptureScale: true);
-                using (captureRoi) return MatchApplicant(captureName, captureRoi);
+                var matches = waitingUids.Where(uid => TryConfirmBatchApplicant(name, roi, whitelist, [uid], players)).Take(2).ToArray();
+                return matches.Length == 1 ? matches[0] : null;
             }
-            return MatchApplicant(name, roi);
         }
-        bool MatchApplicant(string name, Mat? roi)
-            => TryConfirmBatchApplicant(name, roi, whitelist, waitingUids, players);
+
+        async Task ConfirmApplicantAsync(ImageRegion frame)
+        {
+            if (Applicant(frame) is not { } uid || !await stillWaiting(uid)) return;
+            // OCR 和成员同步期间弹窗可能换人。确认按钮和第二次申请者识别共用新帧，只点一次。
+            await Delay(100, ct);
+            using var fresh = CaptureToRectArea();
+            using var confirm = fresh.Find(ConfirmBtnRo);
+            if (!confirm.IsExist() || Applicant(fresh) != uid || !await stillWaiting(uid)) return;
+            ct.ThrowIfCancellationRequested();
+            if (RunnerContext.Instance.IsSuspend || IsSuspendedByNetwork) return;
+            confirm.Click();
+            await Delay(1000, ct);
+        }
 
         await WaitForResourceUpdateAsync(ct);
         bool alreadyInCoOpScreen;
         using (var screen = CaptureToRectArea())
         {
+            using var popup = screen.Find(ConfirmBtnRo);
+            if (popup.IsExist())
+            {
+                await ConfirmApplicantAsync(screen);
+                return;
+            }
             alreadyInCoOpScreen = IsCoOpScreen(screen);
             if (!alreadyInCoOpScreen)
             {
@@ -959,7 +978,7 @@ public class AutoPartyTask
                 if (!inMainUi)
                     await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask()
                         .Start(ct, token => WaitForResourceUpdateAsync(token));
-                if (!await WaitForMainUi(ct, 10) || !await OpenCoOpScreen(ct, whitelist, CanAccept)) return;
+                if (!await WaitForMainUi(ct, 10) || !await OpenCoOpScreen(ct)) return;
             }
         }
 
@@ -989,15 +1008,7 @@ public class AutoPartyTask
         using var current = CaptureToRectArea();
         using var confirmation = current.Find(ConfirmBtnRo);
         if (!confirmation.IsExist()) return;
-        var (name, roi) = CaptureApplicantRoi(useCaptureScale: true);
-        using (roi)
-        {
-            if (!MatchApplicant(name, roi)) return;
-        }
-        ClickConfirmButton();
-        await Delay(300, ct);
-        if (await WaitForResourceUpdateAsync(ct) == TimeSpan.Zero) ClickConfirmButton();
-        await Delay(700, ct);
+        await ConfirmApplicantAsync(current);
     }
 
     /// <summary>
@@ -1058,6 +1069,15 @@ public class AutoPartyTask
                 using var current = CaptureToRectArea();
                 if (IsCoOpScreen(current)) return true;
                 i--;
+                continue;
+            }
+            if (GroupPurchasing)
+            {
+                // 搜索、核对房主、退队均不能放人。主号也只在专用入口重新识别当前申请。
+                using var confirmation = ra.Find(ConfirmBtnRo);
+                if (confirmation.IsExist()) return false;
+                if (IsCoOpScreen(ra)) return true;
+                await Delay(500, ct);
                 continue;
             }
             if (!Bv.IsInMainUi(ra))
@@ -1279,11 +1299,12 @@ public class AutoPartyTask
     /// 输出 text（OCR 玩家名，空串=识别失败/无文本）与 roi（灰度转化前的原图 ROI Mat，调用方负责 using）。
     /// 单帧同时产出 text 与 roi，供弹窗块"白名单未命中时对同一 ROI 做模板匹配兜底"复用，避免重复截图。
     /// </summary>
-    private (string Text, Mat? Roi) CaptureApplicantRoi(bool useCaptureScale = false)
+    private (string Text, Mat? Roi) CaptureApplicantRoi(bool useCaptureScale = false, ImageRegion? frame = null)
     {
         try
         {
-            using var ra = CaptureToRectArea();
+            using var captured = frame == null ? CaptureToRectArea() : null;
+            var ra = frame ?? captured!;
             var systemInfo = TaskContext.Instance().SystemInfo;
             var scale = useCaptureScale ? systemInfo.AssetScale : systemInfo.ScaleTo1080PRatio;
             var x = (int)(ApplicantNameRoiX1080P * scale);
@@ -1578,6 +1599,12 @@ public class AutoPartyTask
                 continue;
             }
 
+            if (GroupPurchasing)
+            {
+                using var fresh = CaptureToRectArea();
+                using var popup = fresh.Find(ConfirmBtnRo);
+                if (popup.IsExist() || !IsCoOpScreen(fresh)) continue;
+            }
             // 点击"离开队伍/回到自己世界"按钮（1080P 坐标 1600,1020）
             _logger.LogInformation("[自动组队] 点击离开队伍按钮 (1600,1020)");
             GameCaptureRegion.GameRegion1080PPosClick(1600, 1020);
@@ -1767,6 +1794,14 @@ public class AutoPartyTask
             var totalElapsed = Environment.TickCount - totalStart;
 
             bool popupVisible;
+            using var leaveFrame = GroupPurchasing ? CaptureToRectArea() : null;
+            using var leaveButton = leaveFrame?.Find(ConfirmBtnRo);
+            if (leaveFrame != null)
+            {
+                if (await WaitForResourceUpdateAsync(ct, leaveFrame) > TimeSpan.Zero || Bv.IsInMainUi(leaveFrame)) return;
+                popupVisible = leaveButton!.IsExist();
+            }
+            else
             using (var ra = CaptureToRectArea())
             {
                 if (await WaitForResourceUpdateAsync(ct, ra) > TimeSpan.Zero) return;
@@ -1779,7 +1814,8 @@ public class AutoPartyTask
             {
                 case LeaveWorldConfirmPopupTickDecision.ClickFirstConfirm:
                     _logger.LogInformation("[自动组队] 第一弹窗出现，点击确认（首次）");
-                    ClickConfirmButton();
+                    if (leaveButton != null) leaveButton.Click();
+                    else ClickConfirmButton();
                     phase = LeaveWorldConfirmPopupPhase.WaitingForFirstGone;
                     phaseStart = Environment.TickCount;
                     break;
@@ -1795,7 +1831,8 @@ public class AutoPartyTask
 
                 case LeaveWorldConfirmPopupTickDecision.ClickSecondConfirm:
                     _logger.LogInformation("[自动组队] 第二弹窗出现，点击确认（二次）");
-                    ClickConfirmButton();
+                    if (leaveButton != null) leaveButton.Click();
+                    else ClickConfirmButton();
                     return;
 
                 case LeaveWorldConfirmPopupTickDecision.Idle:

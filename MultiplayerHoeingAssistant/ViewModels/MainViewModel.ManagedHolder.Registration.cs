@@ -24,11 +24,17 @@ public partial class MainViewModel
         using var effect = TryEnterAssistantRoomEffect();
         if (effect is null || !TryEnterConfigTransferOperation("holder", out var transfer)) return;
         using var operation = transfer;
-        if (work.Result is null)
+        // 断线前未确认的 ready 不能直接补报。重新看本次连接的成员和正式报名，不再据旧结果开放报名。
+        var retryReady = !hoeing && !IsPotRoom && work.Result == "ready";
+        if (work.Result is null || retryReady)
         {
             var self = await ReadHolderSelfAsync(connection, ct);
             if (self is null) { HolderNotice("本机房间成员或执行实例尚未确认，暂不操作。"); return; }
             if (!HolderWorkCurrent(work)) work.Result = "stale";
+            else if (retryReady)
+            {
+                if (!ManagedHolderRegistered(connection.Room, self, hoeing)) { work.Result = null; return; }
+            }
             else if (instruction.Operation == "start") await RegisterManagedHolderAsync(connection, work, hoeing, self, ct);
             else await StopManagedHolderAsync(connection, work, ct);
         }
@@ -39,6 +45,13 @@ public partial class MainViewModel
         if (accepted is null) return;
         if (!accepted.Value)
         {
+            // 控制房上线可能先于团购登记，不能用一次暂未确认把仍在交付的同一请求改报为失效。
+            if (!hoeing && !IsPotRoom && result == "ready")
+            {
+                work.Result = null;
+                HolderNotice("正在核对当前小号的团购报名，确认后再回报就绪。");
+                return;
+            }
             // 只有服务端明确拒绝原意图才撤回本机为它创建的登记，不干预人工上线或团购报名。
             work.Result = "stale";
             if (work.Registration is { } generation) await WithdrawHolderRegistrationAsync(connection, generation, ct);
@@ -71,16 +84,37 @@ public partial class MainViewModel
                 && await RecheckHolderAsync(connection, work, ct, hoeing)) work.Result = "ready";
             return;
         }
-        if (_intentLifecycle.ArmedOnlineGeneration is { } armed && self.OnlineReady
-            && _intentLifecycle.PendingOnlineReportGen == 0 && _intentLifecycle.TryGetReReportGen(out var delivered)
-            && delivered == armed && (hoeing || PurchaseHolderRegistered(connection.Room, armed)))
+        if (ManagedHolderRegistered(connection.Room, self, hoeing))
         {
             work.Result = "ready";
             return;
         }
         if (hoeing && !instruction.AutoReady) return; // 仅进房，等待本机真实上线，不能把连通当成就绪。
-        if (HolderLocalBusy() || _intentLifecycle.IsOnlineReady) return;
-        if (!await RecheckHolderAsync(connection, work, ct, hoeing) || HolderLocalBusy() || _intentLifecycle.IsOnlineReady) return;
+        if (HolderLocalBusy()) return;
+        if (_intentLifecycle.ArmedOnlineGeneration is { } armed)
+        {
+            // 明确启动可能晚于小号自动待命。单独撤回过的成员需要本次人工授权，不能一直重报自动请求。
+            if (hoeing || instruction.Automatic || _purchaseState is not { RegistrationPending: true } pending
+                || pending.AutomaticHolderGeneration != armed || !await RecheckHolderAsync(connection, work, ct, hoeing)
+                || !await _purchaseGate.WaitAsync(0, ct)) return;
+            try
+            {
+                lock (_purchaseOnlineGate)
+                {
+                    if (connection != CurrentHolderConnection() || !HolderWorkCurrent(work) || pending != _purchaseState
+                        || pending.Identity != PurchaseIdentity() || _intentLifecycle.ArmedOnlineGeneration != armed
+                        || CurrentPurchaseGroup == null || CurrentPurchaseSettings?.HolderUids.Contains(connection.Room.Uid) != true
+                        || !ConfirmManualHolderStart(pending, instruction, armed)) return;
+                    SavePurchaseState(pending);
+                    work.PurchaseChecked = true;
+                }
+            }
+            finally { _purchaseGate.Release(); }
+            await PollArtifactsPurchaseRoomAsync(connection.Client);
+            return;
+        }
+        if (_intentLifecycle.IsOnlineReady || !await RecheckHolderAsync(connection, work, ct, hoeing)
+            || HolderLocalBusy() || _intentLifecycle.IsOnlineReady) return;
         if (!hoeing)
         {
             // 团购走已有小号自动报名。仅新的、已复核的启动请求可重新开放上次撤回后的报名机会。
@@ -90,10 +124,22 @@ public partial class MainViewModel
             {
                 try
                 {
-                    if (GetPurchaseState(true) is { OnlineGeneration: 0, Round: null, Ticket: null, Completion: null,
-                        SendGateClosed: false } state && HolderWorkCurrent(work) && !_intentLifecycle.IsOnlineReady)
-                        state.OnlineGeneration = null;
-                    work.PurchaseChecked = true;
+                    lock (_purchaseOnlineGate)
+                    {
+                        if (GetPurchaseState(true) is { OnlineGeneration: 0, Round: null, Ticket: null, Completion: null,
+                            ResetRecovery: null, RearmHolderAfterReset: false, SendGateClosed: false } state
+                            && connection == CurrentHolderConnection() && HolderWorkCurrent(work) && !_intentLifecycle.IsOnlineReady)
+                        {
+                            if (state.Revoked && instruction.Automatic)
+                            {
+                                HolderNotice("本机已撤回团购，自动启动请求不能恢复已停止的报名。");
+                                work.Result = "stale";
+                                return;
+                            }
+                            state.OnlineGeneration = null;
+                        }
+                        work.PurchaseChecked = true;
+                    }
                 }
                 finally { _purchaseGate.Release(); }
             }
@@ -138,9 +184,33 @@ public partial class MainViewModel
         }
     }
 
-    private bool PurchaseHolderRegistered(HolderRoom room, int generation) => _isArtifactsPurchaseRoom
-        && CurrentPurchaseGroup is not null && CurrentPurchaseSettings?.HolderUids.Contains(room.Uid) == true
-        && _purchaseState is { Revoked: false } state && state.Identity == PurchaseIdentity() && state.OnlineGeneration == generation;
+    internal static bool ConfirmManualHolderStart(ArtifactsPurchaseLocalState state, HolderInstruction instruction, int generation)
+    {
+        if (instruction is not { Operation: "start", Automatic: false } || generation <= 0
+            || state is not { RegistrationPending: true, Revoked: false, Round: null, Completion: null, Ticket: null,
+                ResetRecovery: null, SendGateClosed: false } || state.Lifetime.IsCancellationRequested
+            || state.OnlineGeneration != generation || state.LastGeneration != generation
+            || state.AutomaticHolderGeneration != generation) return false;
+        state.AutomaticHolderGeneration = null;
+        return true;
+    }
+
+    private bool ManagedHolderRegistered(HolderRoom room, ControlRoomPlayer self, bool hoeing) => self.OnlineReady
+        && _intentLifecycle.ArmedOnlineGeneration is { } armed && _intentLifecycle.IsReportConfirmed(armed)
+        && (hoeing || _isArtifactsPurchaseRoom && CurrentPurchaseGroup is not null
+            && CurrentPurchaseSettings?.HolderUids.Contains(room.Uid) == true
+            && PurchaseHolderRegistered(_purchaseState, PurchaseIdentity(), _purchaseView, room.Uid, armed));
+
+    internal static bool PurchaseHolderRegistered(ArtifactsPurchaseLocalState? state, string? identity,
+        PurchaseRoomView? view, string uid, int generation)
+    {
+        if (generation <= 0 || identity == null || state is not { Revoked: false, ResetRecovery: null, Completion: null }
+            || state.Identity != identity || state.OnlineGeneration != generation || state.LastGeneration != generation
+            || view?.Members.FirstOrDefault(m => m.Uid == uid) is not { Role: "holder" } member) return false;
+        // 结批视图保留上批结果，重新待命看本次正式登记。旧端无登记字段时仅采信明确的待命状态。
+        if (view.Ended) return !state.RegistrationPending;
+        return member.Registered is { } registered ? registered && !state.RegistrationPending : member.State == "waiting";
+    }
 
     private async Task WithdrawHolderRegistrationAsync(HolderConnection connection, int generation, CancellationToken ct)
     {

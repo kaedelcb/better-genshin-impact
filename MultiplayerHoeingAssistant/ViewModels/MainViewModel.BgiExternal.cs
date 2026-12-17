@@ -43,6 +43,7 @@ public partial class MainViewModel
                 // R5.8 §21.4：注入**真实 BGI User 配置根来源**（迁移演练隔离校验用）；未配置/无法解析 ⇒ null ⇒ 演练**保守拒绝**。
                 host.UserConfigRootProvider ??= ResolveBgiUserConfigRoot;
                 host.RoomOrchestrationNewIntent ??= NoteRoomOrchestrationNewIntent;
+                host.BeforeManualWorkflowAsync ??= YieldPurchaseForManualWorkflowAsync;
                 host.CancelledPurchasePostNeedsAdmissionDrain ??= CancelledPurchasePostNeedsAdmissionDrain;
                 host.HolderTaskObserved ??= ObserveHolderTask;
             }

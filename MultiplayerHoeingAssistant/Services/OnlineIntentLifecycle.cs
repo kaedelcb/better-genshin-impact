@@ -177,7 +177,8 @@ public sealed class OnlineIntentLifecycle
         => ApplyEdge(gen, triggeredAtUtc, out genToReport, null, null);
 
     internal OnlineEdgeResult ApplyEdge(int gen, DateTime? triggeredAtUtc, out int genToReport,
-        string? orchestrationIntentId, string? orchestrationContext, long? monotonicTimestamp = null)
+        string? orchestrationIntentId, string? orchestrationContext, long? monotonicTimestamp = null,
+        bool purchase = false)
     {
         string? pendingLog = null;
         string? transitionLog = null;
@@ -202,6 +203,7 @@ public sealed class OnlineIntentLifecycle
             }
             else
             {
+                var registrationHighWater = _localOnlineGeneration;
                 _highestSeenOnlineGeneration = gen;
                 _lastOnlineGeneration = gen;
                 // [双来源对齐] BGI 计数器与助手本地计数器（定时上线用）共用服务端同一槽位，
@@ -245,8 +247,9 @@ public sealed class OnlineIntentLifecycle
                 {
                     // 意图被接受：置 Armed（命令模式）并清零 AllReady 执行守卫的旧轮次残留，
                     // 避免历史高 gen 压住本轮（守卫只应防同一轮重复执行，不应跨轮压制新轮）
-                    // 原始 BGI 序号已在上面去重。重置前的直接上线可能用过同号，仅替换本次房间登记号。
-                    if (_resetPurchaseGeneration > 0 && gen <= _resetPurchaseGeneration)
+                    // 原始边沿只去重，不与助手快捷/切房登记共用序号。已结批或切过房也可能撞号。
+                    if ((gen <= _resetPurchaseGeneration || purchase && gen <= registrationHighWater)
+                        && _localOnlineGeneration < int.MaxValue - 1)
                     {
                         gen = ++_localOnlineGeneration;
                         PersistLocalGenerationLocked(gen);
@@ -474,6 +477,35 @@ public sealed class OnlineIntentLifecycle
             transition = TransitionLocked(OnlineIntentState.Armed, $"接续团购上线 generation={generation}");
         }
         if (transition != null) _log(transition);
+    }
+
+    // 仅修正仍有效的团购登记。原触发时间、停止顺序、BGI 边沿和编排身份不得重新生成。
+    internal int RenewPurchaseRegistration(int expected, int floor)
+    {
+        lock (_gate)
+        {
+            if (expected <= 0 || floor < expected || _state != OnlineIntentState.Armed
+                || _armedIntentGeneration != expected || _activeCoordinatedBatchId != null
+                || _roomChainOrigin?.RegistrationInFlight == true) return 0;
+            var used = Math.Max(floor, Math.Max(_localOnlineGeneration, _lastReportedOnlineGen));
+            if (used >= int.MaxValue - 1) return 0;
+            _armedIntentGeneration = _pendingOnlineReportGen = _localOnlineGeneration = used + 1;
+            if (_orchestrationOrigin != null)
+                _orchestrationOrigin = _orchestrationOrigin with { Generation = _armedIntentGeneration };
+            PersistLocalGenerationLocked(_armedIntentGeneration);
+            return _armedIntentGeneration;
+        }
+    }
+
+    internal void RestorePurchaseBaseline(int raw, int registration)
+    {
+        lock (_gate)
+        {
+            if (raw is > 0 and < int.MaxValue)
+                _highestSeenOnlineGeneration = Math.Max(_highestSeenOnlineGeneration, raw);
+            if (registration is > 0 and < int.MaxValue)
+                _localOnlineGeneration = Math.Max(_localOnlineGeneration, registration);
+        }
     }
 
     internal long? ReadArmedIntentTimestamp(int generation)

@@ -38,7 +38,9 @@ public sealed partial class ControlRoomAuth
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         bool Rebuilt = false,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-        bool LogBackupEnabled = false);
+        bool LogBackupEnabled = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        PendingPurchaseStop[]? PendingPurchaseStops = null);
 
     private static string RosterHash(IEnumerable<string> roster)
     {
@@ -104,6 +106,19 @@ public sealed partial class ControlRoomAuth
         ControlRoomCreateResult Receipt(string code, Registration registration) => new(true, code,
             NicknamesSaved: gameNicknames?.All(pair => (registration.GameNicknames?.GetValueOrDefault(pair.Key) ?? "") == pair.Value.Trim()),
             RoomType: registration.RoomType ?? ControlRoomType.Auto);
+    }
+
+    // 只给已核准的房间访问回执附带不可逆的实例标签。重建即换签，不暴露口令或登记原件。
+    internal ControlRoomAuthResult AuthenticateRoomAccess(string code, string password, string uid, out string? instance)
+    {
+        instance = null;
+        lock (_gate)
+        {
+            var result = Authenticate(code, password, uid, []);
+            if (result == ControlRoomAuthResult.Joined && Load().GetValueOrDefault(code) is { Deleted: false } room)
+                instance = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("room-instance:v1:" + code + ":" + room.Salt)));
+            return result;
+        }
     }
 
     internal ControlRoomAuthResult Authenticate(string roomCode, string password, string playerUid,

@@ -79,6 +79,7 @@ public sealed class ExecutionScope : IDisposable
     private string? _nextDragonTaskId;
     private string? _dragonConfigSnapshotJson;
     internal SuspendContextCapture.Snapshot? Checkpoint { get; private set; }
+    internal PurchaseGroupExecution? Purchase { get; set; }
     public static ExecutionScope? Current => Ambient.Value;
     public static bool HasActive { get { lock (Sync) return _active != null; } }
     public static long StopVersionNow { get { lock (Sync) return _stopVersion; } }
@@ -111,7 +112,7 @@ public sealed class ExecutionScope : IDisposable
             return new ExecutionScopeSnapshot(active.ExecutionInstanceId, active.StateRevision, active.RunId,
                 active.Descriptor.JobId, active.Descriptor.Kind, active.Descriptor.Source,
                 active.Descriptor.Name, active._stopRequested, active.Result, active._hoeingConfig?.MultiplayerEnabled,
-                active.Descriptor.IdempotencyKey);
+                active.Descriptor.IdempotencyKey) { PlanCheckpointPhase = active.Checkpoint?.PlanCheckpointPhase };
         }
     }
 
@@ -487,11 +488,12 @@ public sealed class ExecutionScope : IDisposable
     {
         ExecutionScope? active;
         long? manualTimestamp = null;
+        long stoppedBefore = 0;
         lock (Sync)
         {
             if (manual)
             {
-                _stopVersion++;
+                stoppedBefore = ++_stopVersion;
                 foreach (var signal in CoordinatedStops.Values) signal.Stop();
                 _lastManualStopTimestamp = manualTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
             }
@@ -504,7 +506,12 @@ public sealed class ExecutionScope : IDisposable
         }
         // Cancellation callbacks can reenter execution; never invoke them under the admission lock.
         try { active?._stop.Cancel(); } catch (AggregateException) { }
-        if (manualTimestamp.HasValue) PurchaseManualStopHistory.Record(manualTimestamp.Value);
+        if (manualTimestamp.HasValue)
+        {
+            if (ExternalInterface.BgiTaskCoordinator.IsCreated)
+                ExternalInterface.BgiTaskCoordinator.Instance.CancelPurchasesBefore(stoppedBefore);
+            PurchaseManualStopHistory.Record(manualTimestamp.Value);
+        }
     }
 
     /// <summary>
@@ -688,7 +695,10 @@ public sealed record ExecutionScopeSnapshot(
     bool StopRequested,
     TaskRunResult Result,
     bool? AutoHoeingMultiplayer = null,
-    string? SubmissionKey = null);
+    string? SubmissionKey = null)
+{
+    public string? PlanCheckpointPhase { get; init; }
+}
 
 /// <summary>只由建根前的明确拒绝产生，绑定拒绝的job；普通OCE不代表零执行。</summary>
 internal sealed class ExecutionNotStartedException : OperationCanceledException

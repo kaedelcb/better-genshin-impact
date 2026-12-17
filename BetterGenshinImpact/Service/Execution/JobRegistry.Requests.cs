@@ -107,7 +107,9 @@ public sealed partial class JobRegistry
             retain = response.Success == true || response.ErrorCode is not
                 ("queue_full" or "task_busy" or "task_already_running" or "takeover_conflict"
                  or "manual_stop_cooldown" or "service_unavailable" or "invalid_request"
-                 or "configuration_changed" or "task_not_found");
+                 or "configuration_changed" or "task_not_found")
+                && !(response.ErrorCode == "queue_unavailable" && ExternalInterface.ExternalInterfaceCommandPlane.IsPurchaseStart(request)
+                    && response.Data?["executionDisposition"]?.Value<string>() == "server_rejected_before_acceptance");
         }
         catch (Exception ex)
         {

@@ -107,6 +107,9 @@ public partial class MainViewModel
                         if (args.Changes.Completion is { } completion
                             && await ValidateRoomOrchestrationCompletionAsync(completion, ct) is { } error)
                             return RemoteCenterReply.Rejected(error);
+                        if (args.Changes.PurchaseWaitingTask is { } waiting
+                            && await ValidatePurchaseWaitingTaskAsync(waiting, ct) is { } waitingError)
+                            return RemoteCenterReply.Rejected("等待期间任务：" + waitingError);
                         // Never trust a catalog supplied by the monitor. The actual executor checks
                         // every changed task reference and the same current room edit revision.
                         RoomOrchestrationNameCatalog? names = null;

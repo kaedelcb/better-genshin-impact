@@ -407,13 +407,26 @@ public partial class MainViewModel : INotifyPropertyChanged
         var committed = Volatile.Read(ref _roomSwitchCommittedAtUtc);
         if (committed != 0 && (!triggeredAtUtc.HasValue || triggeredAtUtc.Value.ToUniversalTime().Ticks <= committed)) return;
         if (SuppressPersistedRoomOrchestrationSignal(gen, triggeredAtUtc, epoch)) return;
-        if (HandleRoomOrchestrationOnlineSignal(gen, triggeredAtUtc, workflowRunId, jobId, submissionKey, stopVersion, epoch)) return;
+        if (HandleRoomOrchestrationOnlineSignal(gen, triggeredAtUtc, workflowRunId, jobId, submissionKey, stopVersion, epoch, monotonicTimestamp)) return;
         if (workflowRunId is not null && !TaskCenterHost.VerifyFlowRoomDependency(workflowRunId))
         {
             AddLog("BGI 上线未提交：原任务中心流程的房间连接未确认");
             return;
         }
-        var edgeResult = _intentLifecycle.ApplyEdge(gen, triggeredAtUtc, out var genToReport, null, null, monotonicTimestamp);
+        var purchase = IsArtifactsPurchaseRoom || CurrentPurchaseGroup != null || _config?.ActiveRoomProfile?.RoomType == Mistletoe.Shared.ControlRoomType.Purchase;
+        var purchaseState = purchase ? GetPurchaseState(true) : null;
+        var edgeResult = _intentLifecycle.ApplyEdge(gen, triggeredAtUtc, out var genToReport, null, null, monotonicTimestamp,
+            purchase: purchase);
+        if (purchaseState != null && gen is > 0 and < int.MaxValue && gen > purchaseState.LastRawGeneration)
+        {
+            purchaseState.LastRawGeneration = gen;
+            if (edgeResult == OnlineEdgeResult.Accepted)
+            {
+                purchaseState.RegistrationPending = true;
+                purchaseState.ClearManualWork();
+            }
+            else SavePurchaseState(purchaseState);
+        }
         if (edgeResult == OnlineEdgeResult.Accepted)
         {
             CancelRoomOrchestrationPending("本机产生新的普通命令上线", revokeOnline: false);
@@ -2600,9 +2613,13 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
                 else
                 {
-                    _ = ExecuteLocalCommandAsync("hotkey_execute",
-                        new Dictionary<string, object> { { "hotkeyConfigName", selected } },
-                        [member.PlayerUid]);
+                    var args = new Dictionary<string, object> { ["hotkeyConfigName"] = selected };
+                    if (selected == "SuspendHotkey" && IsArtifactsPurchaseRoom && _purchaseView is { } purchase)
+                    {
+                        var current = purchase.Members.FirstOrDefault(m => m.Uid == member.PlayerUid);
+                        args["purchasePauseInstruction"] = current?.StartInstructionId ?? "";
+                    }
+                    _ = ExecuteLocalCommandAsync("hotkey_execute", args, [member.PlayerUid]);
                 }
             }
         }
@@ -3525,7 +3542,9 @@ public partial class MainViewModel : INotifyPropertyChanged
                     catch (Exception ex) { ObservePurchaseError("重置前停止状态暂不可读：" + ex.Message); }
                 }
                 if (!StillCurrent()) return SupersededPurchaseReset();
-                if (laterStop || state is { LastPurchaseResetTimestamp: { } latestReset }
+                if (laterStop || state?.LastManualStartTimestamp is { } laterManual && laterManual > issuedAt
+                        && laterManual <= System.Diagnostics.Stopwatch.GetTimestamp()
+                    || state is { LastPurchaseResetTimestamp: { } latestReset }
                     && latestReset > issuedAt && state.LastPurchaseResetId != resetId)
                 {
                     if (state != null && state.Identity == PurchaseIdentity() && resetId is { } obsolete)
@@ -4737,7 +4756,9 @@ public partial class MainViewModel : INotifyPropertyChanged
                     + (editsLocal ? "" : $"\n此处设置 {policyPullDesc} 的团购完成后动作。房间和任务来自该成员的执行端，保存至该执行端。")
                     + completionScopeHint
                 : ordinaryCompletionHint;
-            var showWaiting = purchase && purchaseRoomProfile?.ArtifactsPurchaseSettings?.HolderUids.Contains(bindingTargetUid) != true;
+            var bindingRoles = isOtherRoom ? purchaseRoomProfile?.ArtifactsPurchaseSettings
+                : EffectivePurchaseSettings(purchaseRoomProfile?.ArtifactsPurchaseSettings, _purchaseView);
+            var showWaiting = purchase && bindingRoles?.HolderUids.Contains(bindingTargetUid) != true;
             if (showWaiting && initialPurchaseWaiting != null)
             {
                 if (waitingPanel == null)
@@ -5367,6 +5388,14 @@ public partial class MainViewModel : INotifyPropertyChanged
         if (!string.IsNullOrEmpty(player.ClientInstanceId)
             && !string.Equals(player.ClientInstanceId, _config.ClientInstanceId, StringComparison.Ordinal)) return;
         if (player.OnlineReady || player.ExpiredOnlineEventGeneration <= 0) return;
+        // 控制房租约超时不是用户撤回；团购先向原房间查询实际登记、派工与停止事实。
+        if (IsArtifactsPurchaseRoom && _purchaseState is { Revoked: false, OnlineGeneration: > 0 } state
+            && state.Identity == PurchaseIdentity() && state.OnlineGeneration == player.ExpiredOnlineEventGeneration
+            && _intentLifecycle.ArmedOnlineGeneration == state.OnlineGeneration)
+        {
+            ObserveOnlineTask(PollArtifactsPurchaseRoomAsync(client), "控制房上线过期后复核团购");
+            return;
+        }
         _intentLifecycle.OnServerOnlineExpired(player.ExpiredOnlineEventGeneration);
     }
 

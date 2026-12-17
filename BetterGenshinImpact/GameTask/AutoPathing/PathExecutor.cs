@@ -67,6 +67,10 @@ public partial class PathExecutor
     internal sealed class SinglePassCollection(Action begin)
     {
         public bool Started { get; private set; }
+        public string? FirstFailure { get; private set; }
+
+        // 已经调查的点不能整段重跑。保留首个缺项，并让余下独立点继续。
+        internal void MarkIncomplete(int index, string reason) => FirstFailure ??= $"第 {index + 1} 点：{reason}";
 
         public void Start(CancellationToken token)
         {
@@ -1425,6 +1429,7 @@ public partial class PathExecutor
                                     fastSyncId: __nextPendingSyncId, fastSyncWaypoint: __nextPendingSyncWaypoint,
                                     arrivalPickup: PartyConfig.EnablePickupTargetCount ? pickupWindow.GetForArrival(waypointIndex) : null);
                                 pickupStop?.Arrive(waypointIndex, arrivedAtTarget);
+                                if (!arrivedAtTarget) Collection?.MarkIncomplete(waypointIndex, "未确认抵达调查点");
                             }
 
                             await CheckMultiplayerBoundaryAsync();
@@ -1994,7 +1999,8 @@ public partial class PathExecutor
                     // ============================================================================
                     if (waypoints == waypointsList.Last())
                     {
-                        SuccessEnd = true;
+                        SuccessEnd = Collection?.FirstFailure == null;
+                        if (Collection?.FirstFailure is { } failure) Logger.LogWarning("[狗粮团购] 本段未完整执行：{Failure}", failure);
                     }
                     break;
                 }
@@ -2771,7 +2777,9 @@ public partial class PathExecutor
         {
             // 组内节点行为独立于“强制行走配置”总开关。
             var enablePickupTargetCount = PartyConfig.EnablePickupTargetCount;
+            var purchaseNoDispatch = PartyConfig.DisableAutoFetchDispatch && AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingScope.Current != null;
             PartyConfig = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
+            if (purchaseNoDispatch) PartyConfig.DisableAutoFetchDispatch = true;
             PartyConfig.SkipPartySwitch = skipPartySwitch;
             PartyConfig.EnablePickupTargetCount = enablePickupTargetCount;
         }
@@ -3017,7 +3025,7 @@ public partial class PathExecutor
             && int.TryParse(PartyConfig.RecoverAvatarIndex, out var recoverIdx))
         {
             var recoverAvatar = _combatScenes.SelectAvatar(recoverIdx);
-            Task.Run(async () =>
+            var burst = Task.Run(async () =>
             {
                 try
                 {
@@ -3038,6 +3046,8 @@ public partial class PathExecutor
                     Logger.LogWarning(ex, "[联机] 直接放Q回血异步执行异常");
                 }
             }, ct);
+            // 采集段不可无条件回放；等本次治疗动作真正结束，再取新帧判断是否需要回神像。
+            if (Collection != null) await burst;
             await Delay(500, ct);
             return true;
         }
@@ -3153,16 +3163,15 @@ public partial class PathExecutor
         return false;
     }
 
-    /// <summary>
-    /// 吃奶（TryPartyHealing）后用【新帧】复核是否仍低血。
-    /// 修复：原实现第二次低血判定复用吃药前捕获的 region（陈旧帧），"吃药后仍低血"判断失真。
-    /// 语义与公版原式一致：低血 && !(吃奶成功 && 吃奶后已不低血) → 才走切人/神像。
-    /// </summary>
-    private async Task<bool> TryPartyHealingThenStillLowAsync()
+    // 团购只在没有完成治疗或新画面仍低血时回神像。保留非团购入口的原有判定。
+    internal static bool NeedsHealingFallback(bool collecting, bool attempted, bool stillLow)
+        => !attempted || (collecting ? stillLow : !stillLow);
+
+    private async Task<bool> NeedsHealingFallbackAsync()
     {
-        if (!await TryPartyHealing()) return false;
-        using var regionAfterHeal = CaptureToRectArea();
-        return Bv.CurrentAvatarIsLowHp(regionAfterHeal);
+        var attempted = await TryPartyHealing();
+        using var regionAfterHeal = attempted ? CaptureToRectArea() : null;
+        return NeedsHealingFallback(Collection != null, attempted, regionAfterHeal != null && Bv.CurrentAvatarIsLowHp(regionAfterHeal));
     }
 
     private async Task RecoverWhenLowHp(WaypointForTrack waypoint,bool switchOnly = false)
@@ -3178,7 +3187,7 @@ public partial class PathExecutor
             return;
         }
         using var region = CaptureToRectArea();
-        if (Bv.CurrentAvatarIsLowHp(region) && !await TryPartyHealingThenStillLowAsync())
+        if (Bv.CurrentAvatarIsLowHp(region) && await NeedsHealingFallbackAsync())
         {
             Logger.LogInformation("当前角色血量过低，去七天神像恢复-1 {t}", PathingConditionConfig.AutoEatCount);
 
@@ -4732,7 +4741,12 @@ public partial class PathExecutor
                 try
                 {
                     (InputHub.CurrentOperationToken ?? ct).ThrowIfCancellationRequested();
-                    if (pickupStop?.Observing == true && handler is CombatScriptHandler)
+                    if (Collection != null && handler is CombatScriptHandler)
+                    {
+                        if (!await CombatScriptHandler.RunObservedAsync(InputHub.CurrentOperationToken ?? ct, waypoint, PartyConfig))
+                            Collection.MarkIncomplete(CurWaypoint.Item1, "必要的简易策略未执行完成");
+                    }
+                    else if (pickupStop?.Observing == true && handler is CombatScriptHandler)
                     {
                         pickupStop.ActionStarting();
                         pickupStop.ActionFinished(await CombatScriptHandler.RunObservedAsync(

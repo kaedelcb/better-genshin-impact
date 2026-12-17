@@ -22,12 +22,17 @@ internal static class PurchaseForeground
         var overlay = new RemoteStartOverlayRecovery(duringTask: true);
         void Verify()
         {
+            owner?.Purchase?.CheckWindow();
             ct.ThrowIfCancellationRequested();
             owner?.ThrowIfStopped();
-            if (!ReferenceEquals(round, ArtifactsGroupPurchasingScope.Current) || !ReferenceEquals(runtime, TaskContext.Instance().Runtime)
-                || runtime.StopRequested || !window.IsAlive || handle == 0 || window.Handle != handle
+            if (!ReferenceEquals(round, ArtifactsGroupPurchasingScope.Current) || runtime.StopRequested)
+                throw new OperationCanceledException("团购轮次已更换或游戏已停止，停止前台交接", ct);
+            if (!ReferenceEquals(runtime, TaskContext.Instance().Runtime) || !window.IsAlive || handle == 0 || window.Handle != handle
                 || handle != TaskContext.Instance().GameHandle || !RemoteGameForeground.IsBoundWindow(window))
-                throw new OperationCanceledException("团购轮次或原游戏窗口已失效，停止前台交接", ct);
+            {
+                owner?.Purchase?.ObserveWindowLoss();
+                throw new PurchaseEnvironmentLostException();
+            }
         }
         var requested = false;
         await WaitAsync(round, Verify, () => window.IsForeground && !window.IsMinimized,

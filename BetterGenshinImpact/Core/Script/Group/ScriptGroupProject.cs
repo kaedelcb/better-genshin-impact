@@ -238,7 +238,8 @@ public partial class ScriptGroupProject : ObservableObject
             ProjectName = Name,
             Type = Type
         };
-        ExecutionRecordStorage.SaveExecutionRecord(executionRecord);
+        Service.ScriptService.SaveGroupProgress(Service.Execution.ExecutionScope.Current?.Purchase != null,
+            () => ExecutionRecordStorage.SaveExecutionRecord(executionRecord), TaskControl.Logger);
         if (Type == "Javascript")
         {
             if (Project == null)
@@ -373,7 +374,8 @@ public partial class ScriptGroupProject : ObservableObject
                 ? ServerTimeHelper.GetServerTimeNow()
                 : DateTimeOffset.Now;
         executionRecord.EndTime = DateTime.Now;
-        ExecutionRecordStorage.SaveExecutionRecord(executionRecord);
+        Service.ScriptService.SaveGroupProgress(Service.Execution.ExecutionScope.Current?.Purchase != null,
+            () => ExecutionRecordStorage.SaveExecutionRecord(executionRecord), TaskControl.Logger);
     }
 
     partial void OnTypeChanged(string value)

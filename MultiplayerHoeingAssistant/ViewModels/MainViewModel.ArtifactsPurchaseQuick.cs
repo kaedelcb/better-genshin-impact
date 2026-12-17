@@ -14,7 +14,34 @@ public partial class MainViewModel
     private IReadOnlyList<PurchaseMainShortcut> _purchaseMainShortcuts = [];
     public IReadOnlyList<PurchaseMainShortcut> PurchaseMainShortcuts => _purchaseMainShortcuts;
     public bool ShowPurchaseDebugIndicator { get; private set; }
-    public RelayCommand QuickPurchaseCommand => new(uid => _ = ExecuteQuickPurchaseAsync(uid as string));
+    private bool _sendingQuickPurchase;
+    private PurchaseRoomView? _disconnectedPurchaseView;
+    public bool IsPurchaseViewHistorical => _purchaseMonitorRestored
+        || _purchaseView != null && ReferenceEquals(_purchaseView, _disconnectedPurchaseView);
+    public RelayCommand QuickPurchaseCommand => new(uid => ObserveOnlineTask(ExecuteQuickPurchaseAsync(uid as string), "人工团购"),
+        _ => !_sendingQuickPurchase && !IsPurchaseViewHistorical && IsConnected && CanOperateDisplayedRoom
+            && _signalRClient is { } client && PurchaseRoomConnectionCurrent(client));
+
+    // 只标记失去连接时的视图，保留执行端核对占用、退队所需的原轮事实。重连后等新的团购同步。
+    internal void MarkPurchaseViewDisconnected()
+    {
+        if (!IsArtifactsPurchaseRoom) return;
+        _disconnectedPurchaseView = _purchaseView;
+        RefreshPurchaseMembers();
+        OnPropertyChanged(nameof(ArtifactsPurchaseSummary));
+        System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+    }
+
+    private sealed record PurchaseCommandScope(string Context, string Epoch, string? Profile, int Cancellation, long Reset);
+
+    private PurchaseCommandScope CapturePurchaseScope(SignalRClient client) => new(CurrentControlContext(),
+        client.DesktopControlContext, _config?.ActiveRoomProfileId, Volatile.Read(ref _purchaseOnlineCancellationVersion),
+        Volatile.Read(ref _localResetVersion));
+
+    private bool PurchaseScopeCurrent(SignalRClient client, PurchaseCommandScope scope) =>
+        CanOperateDisplayedRoom && IsArtifactsPurchaseRoom && !IsPurchaseViewHistorical && IsConnected
+        && PurchaseRoomConnectionCurrent(client) && client.ControlContext == scope.Context && scope == CapturePurchaseScope(client)
+        && _roomMemberEpoch == scope.Epoch && !RoomSwitchHasPendingRequest && Volatile.Read(ref _ordinaryStopInProgress) == 0;
 
     private string[] CurrentPurchaseMainUids() => IsArtifactsPurchaseRoom
         ? ArtifactsPurchaseBinding.MainUids(_config?.TeamUids, CurrentPurchaseSettings) : [];
@@ -36,14 +63,27 @@ public partial class MainViewModel
             OnPropertyChanged(nameof(ShowPurchaseDebugIndicator));
         }
         var view = _purchaseView;
+        if (purchase && _disconnectedPurchaseView != null && !ReferenceEquals(view, _disconnectedPurchaseView))
+            System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+        if (!ReferenceEquals(view, _disconnectedPurchaseView)) _disconnectedPurchaseView = null;
+        var historical = IsPurchaseViewHistorical;
+        OnPropertyChanged(nameof(IsPurchaseViewHistorical));
+        if (!purchase || historical) _purchaseReceipts.Clear();
         var rolesChanged = false;
         foreach (var member in Members)
         {
             var (role, status) = purchase ? ArtifactsPurchaseBinding.DescribeMember(member.PlayerUid, settings, view) : ("", "");
+            if (_purchaseReceipts.TryGetValue(member.PlayerUid, out var receipt))
+            {
+                var state = view?.Members.FirstOrDefault(m => m.Uid == member.PlayerUid);
+                if (member.Online && receipt.Target == PurchaseTarget(member) && receipt.Batch == view?.BatchId && receipt.View == state)
+                    status += " · 本次回执 " + receipt.Text;
+                else _purchaseReceipts.Remove(member.PlayerUid);
+            }
             rolesChanged |= member.ArtifactsPurchaseRole != role;
             member.IsArtifactsPurchaseMember = purchase;
             member.ArtifactsPurchaseRole = role;
-            member.ArtifactsPurchaseStatus = status;
+            member.ArtifactsPurchaseStatus = historical && purchase ? "历史 · " + status : status;
         }
         // 团购同步可能只变更角色，不会触发 Members.CollectionChanged。
         if (rolesChanged && !rebuildingList && (_config?.RoomProfiles is not { Count: > 0 } || IsViewingActiveRoom))
@@ -52,15 +92,16 @@ public partial class MainViewModel
         {
             var member = Members.FirstOrDefault(m => m.PlayerUid == uid);
             var name = member?.PlayerName;
-            return new PurchaseMainShortcut(uid, string.IsNullOrWhiteSpace(name) ? uid : name, member?.Online == true);
+            return new PurchaseMainShortcut(uid, string.IsNullOrWhiteSpace(name) ? uid : name, !historical && member?.Online == true);
         }).ToArray();
+        if (view?.FinalWait != null) OnPropertyChanged(nameof(CanEndPurchaseFinalWait));
         if (_purchaseMainShortcuts.SequenceEqual(shortcuts)) return;
         _purchaseMainShortcuts = shortcuts;
         OnPropertyChanged(nameof(PurchaseMainShortcuts));
     }
 
     internal List<MemberViewModel> GetManualPurchaseTargets(string? mainUid = null)
-        => CurrentPurchaseMainUids().Where(uid => mainUid == null || uid == mainUid)
+        => CurrentPurchaseMainUids().Where(uid => !IsPurchaseViewHistorical && (mainUid == null || uid == mainUid))
             .Select(uid => Members.FirstOrDefault(m => m.PlayerUid == uid && m.Online && (mainUid != null || m.IsSelected)))
             .OfType<MemberViewModel>().ToList();
 
@@ -108,8 +149,9 @@ public partial class MainViewModel
     }
 
     private async Task ReadPurchaseConfirmationMemberAsync(MemberViewModel member, QuickHoeingConfirmationMember initial,
-        QuickHoeingConfirmationWindow dialog, CancellationToken ct)
+        MemberBindingTarget target, QuickHoeingConfirmationWindow dialog, CancellationToken ct)
     {
+        if (!SamePurchaseTarget(target)) return;
         var summary = initial with { PurchaseBulkRoute = "无法判定" };
         try
         {
@@ -119,8 +161,7 @@ public partial class MainViewModel
             }
             else
             {
-                var target = new MemberBindingTarget(member.PlayerUid, member.ClientInstanceId, member.MachineId, RoomCode);
-                var read = await GetTaskPolicySync().PullMemberAsync(member.PlayerUid, target, cancellationToken: ct, readPurchaseBulkRoute: true);
+                var read = await GetTaskPolicySync().PullMemberAsync(target.Uid, target, cancellationToken: ct, readPurchaseBulkRoute: true);
                 if (read == null) AddLog($"[狗粮团购] 未取得 {member.PlayerName} 的确认信息，今日批发标记无法判定");
                 summary = summary with
                 {
@@ -138,46 +179,145 @@ public partial class MainViewModel
             summary = summary with { PurchaseWaitingTask = "尚未取得" };
             AddLog($"[狗粮团购] {member.PlayerName} 的团购确认信息暂不可读：{ex.Message}");
         }
-        if (!ct.IsCancellationRequested) dialog.UpdatePurchaseMember(summary);
+        if (!ct.IsCancellationRequested && !IsPurchaseViewHistorical && SamePurchaseTarget(target)) dialog.UpdatePurchaseMember(summary);
     }
+
+    private readonly Dictionary<string, (MemberBindingTarget Target, string? Batch, PurchaseMemberView? View, string Text)>
+        _purchaseReceipts = new(StringComparer.Ordinal);
+
+    private MemberBindingTarget PurchaseTarget(MemberViewModel member) =>
+        new(member.PlayerUid, member.ClientInstanceId, member.MachineId, RoomCode);
+
+    private bool SamePurchaseTarget(MemberBindingTarget target)
+    {
+        var matches = Members.Where(m => m.PlayerUid == target.Uid && m.Online).Take(2).ToArray();
+        return matches.Length == 1 && PurchaseTarget(matches[0]) == target;
+    }
+
+    internal static PurchaseManualRequest CaptureManualPurchaseRequest(string room, IEnumerable<string> targets,
+        PurchaseRoomView? view, bool supportsAttempts)
+    {
+        // 在弹窗打开时复制服务端给出的待办身份。结清后的新操作也须明确针对看到的那次结果。
+        var uids = targets.Distinct(StringComparer.Ordinal).ToArray();
+        var attempts = supportsAttempts ? uids.ToDictionary(uid => uid,
+            uid => view?.Members.FirstOrDefault(m => m.Role == "main" && m.Uid == uid)?.AttemptId ?? "", StringComparer.Ordinal) : null;
+        return new(room, uids, OperationId: Guid.NewGuid().ToString("N"), ExpectedAttempts: attempts);
+    }
+
+    internal static async Task<PurchaseManualReply?> SendManualPurchaseAsync(PurchaseManualRequest request,
+        Func<PurchaseManualRequest, CancellationToken, Task<PurchaseManualReply?>> send, Func<bool> stillCurrent)
+    {
+        // 仅支持按操作号查回首次裁决的服务端可在回执丢失后重投。旧端不能因重投发起补跑。
+        var canRetry = request.ExpectedAttempts != null && !string.IsNullOrWhiteSpace(request.OperationId);
+        while (stillCurrent())
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            try
+            {
+                var reply = await send(request, budget.Token);
+                if (reply != null || !canRetry) return reply;
+            }
+            catch (Exception ex) when (canRetry && ex is TimeoutException or OperationCanceledException
+                or System.IO.IOException or System.Net.WebSockets.WebSocketException) { }
+            canRetry = false;
+        }
+        return null;
+    }
+
+    internal static string PurchaseReceiptText(PurchaseManualReply? reply, string uid) =>
+        reply?.Results?.GetValueOrDefault(uid) is { Length: > 0 } text ? text
+        : reply is { Accepted: false } ? reply.Reason ?? "未受理"
+        : "受理结果待确认";
 
     private async Task ExecuteQuickPurchaseAsync(string? mainUid)
     {
-        if (!CanOperateDisplayedRoom || !IsArtifactsPurchaseRoom) return;
+        if (_sendingQuickPurchase || !CanOperateDisplayedRoom || !IsArtifactsPurchaseRoom) return;
         if (!TryEnterConfigTransferOperation("quick_purchase", out var transferOperation))
         { AddLog(ConfigTransferBlockedMessage); return; }
         using var configTransferOperation = transferOperation;
-        if (_signalRClient is not { } client || !PurchaseRoomConnectionCurrent(client))
-        { AddLog("[狗粮团购] 请先连接当前团购房间"); return; }
+        if (_signalRClient is not { } client || !PurchaseRoomConnectionCurrent(client) || IsPurchaseViewHistorical)
+        { AddLog("[狗粮团购] 请先连接当前团购房间并等待状态同步"); return; }
         if (CurrentPurchaseSettings?.HolderUids.Count is not >= 3)
         { AddLog("[狗粮团购] 请在管理房间中勾选至少三个占位小号，保留至少一个主号"); return; }
         var targets = GetManualPurchaseTargets(mainUid);
+        if (mainUid == null)
+            foreach (var skipped in Members.Where(m => m.IsSelected && !m.Online && m.ArtifactsPurchaseRole == "main"))
+                AddLog($"[狗粮团购] {skipped.PlayerName}（{skipped.PlayerUid}）不在线，本次未安排");
         if (targets.Count == 0)
         { AddLog(mainUid == null ? "[狗粮团购] 请勾选要执行的在线主号" : "[狗粮团购] 此主号当前不在线或不在当前主号名单"); return; }
 
-        var context = CurrentControlContext();
-        var summaries = targets.Select(PurchaseConfirmationMember).ToArray();
-        var dialog = new QuickHoeingConfirmationWindow(summaries, supportsCompletionChoice: true, isPurchase: true)
-        { Owner = Application.Current.MainWindow };
-        // 先打开原风格确认窗口；只读信息异步填充，未知或超时不拦截人工安排。
-        using var cancellation = new CancellationTokenSource();
-        dialog.Loaded += (_, _) => ObserveOnlineTask(Task.WhenAll(targets.Zip(summaries,
-            (member, summary) => ReadPurchaseConfirmationMemberAsync(member, summary, dialog, cancellation.Token))), "读取人工团购确认信息");
-        dialog.ShowDialog();
-        cancellation.Cancel();
-        if (!dialog.Confirmed) { AddLog("已取消人工团购下发"); return; }
-        if (context != CurrentControlContext() || !PurchaseRoomConnectionCurrent(client) || !IsArtifactsPurchaseRoom)
-        { AddLog("[狗粮团购] 当前房间已变化，未发送原确认窗口的指令"); return; }
-
-        var request = new PurchaseManualRequest(RoomCode, summaries.Select(m => m.Uid).ToArray(), dialog.UseWaitingTasks, dialog.UseCompletionActions);
-        SupersedeRemotePurchaseResets(request.MainUids);
+        var scope = CapturePurchaseScope(client);
+        var addresses = targets.Select(PurchaseTarget).ToArray();
+        _sendingQuickPurchase = true;
         try
         {
-            var reply = await client.RequestManualArtifactsPurchaseAsync(request);
-            AddLog(reply?.Accepted == true ? "[狗粮团购] " + (reply.Reason ?? "人工团购请求已受理，等待实际派工")
-                : reply == null ? "[狗粮团购] 人工请求受理尚未确认，请查看本房间轮候状态"
-                : "[狗粮团购] 人工请求未受理：" + reply.Reason);
+            var view = _purchaseView;
+            var supportsAttempts = view?.Members.Any(m => m.Role == "main" && m.AttemptId != null) == true;
+            if (!supportsAttempts)
+            {
+                // 旧视图和没有待办的新版视图都可能缺少身份，先核实能力，不从批次号或派工号推算。
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                if (!PurchaseScopeCurrent(client, scope)) { AddLog("[狗粮团购] 请等待当前房间成员同步"); return; }
+                var probe = await client.SyncArtifactsPurchaseAsync(new(RoomCode, false, false, 0,
+                    RecoveryVersion: 1, RegistrationProbe: true), budget.Token);
+                if (probe is not { IsPurchaseRoom: true }) { AddLog("[狗粮团购] 团购房间暂未确认，本次未发送"); return; }
+                view = probe.View;
+                supportsAttempts = probe.RecoveryVersion >= 1;
+            }
+            if (!PurchaseScopeCurrent(client, scope)) { AddLog("[狗粮团购] 原房间或操作状态已变化，本次未发送"); return; }
+            var opened = CaptureManualPurchaseRequest(RoomCode, addresses.Select(t => t.Uid), view, supportsAttempts);
+            var summaries = targets.Select(PurchaseConfirmationMember).ToArray();
+            var rows = summaries.Select(summary =>
+            {
+                var action = ArtifactsPurchaseBinding.ManualActionText(view?.Members.FirstOrDefault(m => m.Uid == summary.Uid));
+                return action.Length == 0 ? summary : summary with { Name = summary.Name + " · " + action };
+            }).ToArray();
+            var dialog = new QuickHoeingConfirmationWindow(rows, supportsCompletionChoice: true, isPurchase: true)
+            { Owner = Application.Current.MainWindow };
+            using var cancellation = new CancellationTokenSource();
+            dialog.Loaded += (_, _) => ObserveOnlineTask(Task.WhenAll(targets.Select((member, i) =>
+                ReadPurchaseConfirmationMemberAsync(member, summaries[i], addresses[i], dialog, cancellation.Token))), "读取人工团购确认信息");
+            dialog.ShowDialog();
+            cancellation.Cancel();
+            if (!dialog.Confirmed) { AddLog("已取消人工团购下发"); return; }
+            if (!PurchaseScopeCurrent(client, scope))
+            { AddLog("[狗粮团购] 房间、连接或操作状态已变化，未发送原确认窗口的指令"); return; }
+
+            var mains = CurrentPurchaseMainUids();
+            var confirmed = addresses.Where(t => mains.Contains(t.Uid) && SamePurchaseTarget(t)).ToArray();
+            foreach (var skipped in addresses.Except(confirmed))
+                AddLog($"[狗粮团购] {skipped.Uid} 已离线、角色或执行端已变化，本次未安排");
+            if (confirmed.Length == 0) return;
+            var request = opened with
+            {
+                MainUids = confirmed.Select(t => t.Uid).ToArray(),
+                ExpectedAttempts = opened.ExpectedAttempts is { } expected
+                    ? confirmed.ToDictionary(t => t.Uid, t => expected[t.Uid], StringComparer.Ordinal) : null,
+                RunWaitingTask = dialog.UseWaitingTasks, RunCompletionAction = dialog.UseCompletionActions
+            };
+            // 已经能确认原待办变化时，不让旧弹窗撤销该成员更新的重置。最终仍由服务端按首次裁决逐人答复。
+            var latest = _purchaseView;
+            SupersedeRemotePurchaseResets(request.MainUids.Where(uid => request.ExpectedAttempts == null ||
+                latest?.Members.FirstOrDefault(m => m.Uid == uid)?.AttemptId == request.ExpectedAttempts[uid]));
+            var reply = await SendManualPurchaseAsync(request, client.RequestManualArtifactsPurchaseAsync,
+                () => PurchaseScopeCurrent(client, scope) && confirmed.All(SamePurchaseTarget));
+            if (!PurchaseScopeCurrent(client, scope)) { AddLog($"[狗粮团购] 原房间 {request.RoomCode} 的回执未应用到当前视图"); return; }
+            if (!string.IsNullOrWhiteSpace(reply?.Reason)) AddLog("[狗粮团购] " + reply.Reason);
+            foreach (var target in confirmed)
+            {
+                var text = PurchaseReceiptText(reply, target.Uid);
+                var name = summaries.First(m => m.Uid == target.Uid).Name;
+                AddLog($"[狗粮团购] {name} · {text}");
+                if (SamePurchaseTarget(target)) _purchaseReceipts[target.Uid] = (target, view?.BatchId,
+                    view?.Members.FirstOrDefault(m => m.Uid == target.Uid), text);
+            }
+            RefreshPurchaseMembers();
         }
-        catch (Exception ex) { AddLog("[狗粮团购] 人工请求受理未确认：" + ex.Message); }
+        catch (Exception ex) { AddLog("[狗粮团购] 人工请求未确认，正在同步当前房间状态。" + ex.Message); }
+        finally
+        {
+            _sendingQuickPurchase = false;
+            System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+        }
     }
 }

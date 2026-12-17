@@ -134,6 +134,8 @@
             name:text(raw,'Name'), bindings:names.map((name,i) => ({ Name:str(name), Type:bindingTypes.length ? str(bindingTypes[i]) : 'group' })),
             people:get(raw,'ExpectedPlayers'), schedule:get(raw,'Schedule'), requiresConfirmation:get(raw,'ScheduleRequiresConfirmation'),
             suppressed:get(raw,'ScheduleSuppressed'), completion:readCompletion(get(raw,'Completion')),
+            canEditWaiting:get(raw,'CanEditPurchaseWaitingTask') === true,
+            waiting:readWaiting(get(raw,'PurchaseWaitingTaskJson')),
             quick:new Map(Object.entries(commands)), hasPeers:get(data,'HasPeerSnapshot') === true,
             supportsDirectOnline:get(data,'SupportsDirectOnline') === true,
             choices:list(data,'Choices').map(roomSwitch).filter(r => r && r.SourceProfileId === profileId && r.TargetProfileId
@@ -163,6 +165,118 @@
         const flows = list(raw,'Workflows').map(w => ({ id:text(w,'WorkflowId'), name:text(w,'Name') })).filter(w => w.id && w.name);
         return flows.filter(w => flows.filter(f => f.id === w.id).length === 1);
     }
+    // 档案页和编排页共用执行端目录。原值只用于回显，目录刷新本身不改写旧起点。
+    function readWaiting(value) {
+        const raw = typeof value === 'string' ? JSON.parse(value) : value;
+        const normalized = emptyCompletion();
+        if (raw) for (const key of Object.keys(normalized)) normalized[key] = get(raw,key) ?? normalized[key];
+        return readCompletion(normalized);
+    }
+    function purchaseWaitingEditor({host, profileId, initial, read, current, field, changed, writable = true}) {
+        const original = readWaiting(initial);
+        function select(name,label) {
+            const control = el('select',''); control.name = name;
+            if (field) host.append(field(label,control));
+            else { const row = el('label','',label); row.append(control); host.append(row); }
+            return control;
+        }
+        const type = select('purchaseWaitType','等待期间任务');
+        const name = select('purchaseWaitName','指定任务');
+        const start = select('purchaseWaitStart','执行起点');
+        const note = live(hint('')); host.append(note);
+        for (const [key,label] of [['none','不执行任务'],...Object.entries(types)]) type.add(new Option(label,key));
+        type.value = original.Policy === 2 ? original.SpecifiedTaskType : 'none';
+        type.disabled = !writable;
+        let selected = type.value === 'workflow' ? original.SpecifiedWorkflowId : original.SpecifiedTaskName;
+        let target = null, serial = 0, touched = false;
+        const touch = () => { touched = true; changed?.(); };
+        const valid = ticket => ticket === serial && current();
+        function showTargets(items) {
+            name.replaceChildren(new Option('选择任务',''));
+            for (const item of items) name.add(new Option(item.name,item.id));
+            if (selected && !items.some(i => i.id === selected))
+                name.add(new Option((original.SpecifiedTaskName || selected) + '（待核对）',selected));
+            name.value = selected;
+        }
+        function showStarts() {
+            const enabled = target?.nodes.some(n => n.enabled);
+            start.replaceChildren(new Option('请选择执行起点',''));
+            if (target) {
+                start.add(new Option('从头执行','beginning'));
+                for (const n of target.nodes) {
+                    const option = new Option(`${n.number}. ${n.name}${n.enabled ? '' : '（未启用）'}`,'node:' + n.id);
+                    option.disabled = !n.enabled; start.add(option);
+                }
+            }
+            const old = original.SpecifiedStartMode;
+            if (!touched && original.Policy === 2) {
+                const key = old === 'node' ? 'node:' + original.SpecifiedStartTaskId : old;
+                if (!enabled || target.revision !== original.SpecifiedConfigRevision || old === 'default'
+                    || !Array.from(start.options).some(o => o.value === key && !o.disabled)) {
+                    const label = old === 'node' ? original.SpecifiedStartTaskName || '指定节点' : old === 'beginning' ? '从头执行' : '旧配置起点';
+                    start.options[0].text = `${label}（原设置，修改时请重选）`;
+                } else start.value = key;
+            }
+            start.disabled = !writable || !enabled;
+        }
+        async function loadTarget() {
+            const ticket = ++serial;
+            target = null; showStarts();
+            if (!selected || type.value === 'none') { note.textContent = ''; return; }
+            const workflow = type.value === 'workflow';
+            const request = catalogRequest(profileId,type.value,workflow ? '' : selected,workflow ? selected : '');
+            note.textContent = '正在读取执行端任务起点…';
+            try {
+                const data = get(await read(OP.catalog,request),'Data');
+                if (!valid(ticket)) return;
+                target = readCatalogTarget(data,request);
+                showStarts();
+                note.textContent = !target ? text(data,'Error') || '未能确认执行端任务，请重新选择。'
+                    : !target.nodes.some(n => n.enabled) ? '任务没有已启用的节点。'
+                    : !touched && original.SpecifiedConfigRevision !== target.revision ? '保留原设置，修改此任务时请选择当前起点。' : '';
+            } catch (err) { if (valid(ticket)) note.textContent = errorText(err); }
+        }
+        async function loadNames() {
+            const ticket = ++serial;
+            name.disabled = true; target = null;
+            if (type.value === 'none') selected = '';
+            showTargets([]); showStarts();
+            if (!writable || type.value === 'none') { note.textContent = ''; return; }
+            const workflow = type.value === 'workflow';
+            note.textContent = '正在读取执行端任务目录…';
+            try {
+                const data = get(await read(workflow ? OP.catalog : OP.names,catalogRequest(profileId,workflow ? 'workflow' : 'group')),'Data');
+                if (!valid(ticket)) return;
+                const items = workflow ? readWorkflows(data) : (namesFrom(data) || []).filter(x => x.Type === type.value)
+                    .map(x => ({id:x.Name,name:x.Name}));
+                showTargets(items); name.disabled = !items.length;
+                if (!items.length) { note.textContent = '未读到可选任务，请核对执行端目录。'; return; }
+                if (selected && !items.some(x => x.id === selected)) { note.textContent = '原任务不在当前目录中，修改时请重新选择。'; return; }
+                await loadTarget();
+            } catch (err) { if (valid(ticket)) note.textContent = errorText(err); }
+        }
+        type.onchange = () => { touch(); selected = ''; void loadNames(); };
+        name.onchange = () => { touch(); selected = name.value; void loadTarget(); };
+        start.onchange = touch;
+        void loadNames();
+        return {
+            changes(validate) {
+                if (!touched || !writable) return null;
+                if (type.value === 'none') return original.Policy === 1 ? null : { ...original, Policy:1, RoomSwitch:null };
+                const fromBeginning = start.value === 'beginning';
+                const node = target?.nodes.find(n => n.enabled && 'node:' + n.id === start.value);
+                if (!target || !target.nodes.some(n => n.enabled) || !fromBeginning && !node) {
+                    if (validate) throw new Error('请在等待期间任务中选择有效的执行端任务和起点。');
+                    return {};
+                }
+                const result = { ...emptyCompletion(), Policy:2, SpecifiedTaskType:target.type, SpecifiedTaskName:target.name,
+                    SpecifiedWorkflowId:target.workflowId, SpecifiedConfigRevision:target.revision,
+                    SpecifiedStartMode:fromBeginning ? 'beginning' : 'node', SpecifiedStartTaskId:node?.id || '',
+                    SpecifiedStartTaskName:node?.name || '', SpecifiedTaskPriority:original.SpecifiedTaskPriority };
+                return sameCompletion(result,original) ? null : result;
+            }
+        };
+    }
     const quickValue = b => (b.Type === 'onedragon' ? 'ONEDRAGON:' : 'GROUP:') + b.Name;
     const quickLabel = value => {
         const raw = str(value);
@@ -176,6 +290,7 @@
             && (!has(changes,'ExpectedPlayers') || changes.ExpectedPlayers === after.people)
             && (!has(changes,'Schedule') || changes.Schedule === after.schedule && !after.requiresConfirmation && !after.suppressed)
             && (!has(changes,'Completion') || sameCompletion(changes.Completion,after.completion))
+            && (!has(changes,'PurchaseWaitingTask') || after.canEditWaiting && sameCompletion(changes.PurchaseWaitingTask,after.waiting))
             && (!has(changes,'QuickCommands') || Object.entries(changes.QuickCommands).every(([key,value]) => after.quick.get(key) === value));
     }
 
@@ -807,6 +922,14 @@
             const addRow = el('div','ro-add-row'); addRow.append(this.label('添加执行端配置组或一条龙',this.bindingSelect),this.addBindingButton);
             this.bindingSelectionHint = hint(''); bindings.append(addRow,this.bindingSelectionHint);
             this.buildCompletion();
+            if (o.canEditWaiting) {
+                this.waitingEditor = purchaseWaitingEditor({
+                    host:this.section('团购候场','仅当前主号空闲时执行，等待任务与完成后动作分别保存。'),
+                    profileId:this.profileId, initial:o.waiting, read:(op,payload) => this.view.read(op,payload),
+                    current:() => this.active() && !this.stale && this.view.epoch === this.epoch,
+                    field:(label,control) => this.label(label,control)
+                });
+            }
             const quick = this.section('本房间的快捷指令','快捷指令仅保存绑定，不在这里执行。清除某条绑定不依赖任务目录。');
             this.quickList = el('div','ro-quick-list'); quick.append(this.quickList);
             this.renderBindings(); this.renderNames(); this.renderCompletion();
@@ -1119,6 +1242,7 @@
                 changes.Schedule = schedule;
             }
             const completion = this.completionChanges(validate); if (completion) changes.Completion = completion;
+            const waiting = this.waitingEditor?.changes(validate); if (waiting) changes.PurchaseWaitingTask = waiting;
             const quick = Object.fromEntries([...this.quick].filter(([key,value]) => value !== (o.quick.has(key) ? o.quick.get(key) : '')));
             if (Object.keys(quick).length) changes.QuickCommands = quick;
             return changes;
@@ -1169,6 +1293,15 @@
                     if (!names) throw new Error('修改联机绑定或快捷指令目标前，请刷新执行端 BGI 任务目录。');
                     this.validateNames(changes,names);
                 } else this.validateNames(changes,null);
+                if (changes.PurchaseWaitingTask?.Policy === 2) {
+                    const waiting = changes.PurchaseWaitingTask;
+                    const request = catalogRequest(this.profileId,waiting.SpecifiedTaskType,waiting.SpecifiedTaskName,waiting.SpecifiedWorkflowId);
+                    const reply = await this.view.read(OP.catalog,request); this.assertUsable();
+                    const target = readCatalogTarget(get(reply,'Data'),request);
+                    if (!target || waiting.SpecifiedConfigRevision !== target.revision || !target.nodes.some(n => n.enabled
+                        && (waiting.SpecifiedStartMode === 'beginning' || n.id === waiting.SpecifiedStartTaskId)))
+                        throw new Error('等待任务或起点已变化，请重新选择执行端任务。');
+                }
                 if (changes.Completion && isSpecified(changes.Completion)) {
                     const c = changes.Completion;
                     const requested = catalogRequest(this.profileId,c.SpecifiedTaskType,c.SpecifiedTaskName,c.SpecifiedWorkflowId);
@@ -1248,7 +1381,7 @@
     // read/operate take (operation,payload,{requestId,expectedRevision,timeout,waitBudget,scope,label,onStage,allowWhilePending}).
     // read('operation.get', id) returns the actual reply, including a matching rejected terminal receipt.
     // ready() must be false on lost authorization/route/instance; adapter must not silently retarget.
-    window.roomOrchestration = Object.freeze({ mount(host,adapter) {
+    window.roomOrchestration = Object.freeze({ purchaseWaitingEditor, mount(host,adapter) {
         if (!host || !adapter?.target || typeof adapter.read !== 'function' || typeof adapter.operate !== 'function' || typeof adapter.ready !== 'function')
             throw new TypeError('任务编排需要所选执行端的已授权传输适配器。');
         mounts.get(host)?.dispose();

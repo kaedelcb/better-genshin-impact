@@ -10,9 +10,13 @@ internal sealed class PurchaseColdStartGate(ArtifactsPurchaseLocalRound round, F
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(60);
     private Mutex? _marker;
 
+    private bool Ended => round.StopRequested || round.EndRequested || round.TerminalKind != null;
+
     internal bool TryEnter()
     {
-        if (!round.IsHolder || _marker != null || gameRunning()) return true;
+        if (!round.IsHolder) return true;
+        if (Ended) return false;
+        if (_marker != null || gameRunning()) return true;
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(round.Context.RoundId)));
         try
         {
@@ -38,7 +42,7 @@ internal sealed class PurchaseColdStartGate(ArtifactsPurchaseLocalRound round, F
         using var marker = _marker;
         _marker = null;
         delay ??= Task.Delay;
-        // 已入队的作业可能尚未启动游戏。回执一直不明时最多保留一个间隔，避免阻塞其他小号。
+        // 作业句柄只证明入队。未观察到游戏时从提交起最多等一个间隔，观察到则从实际启动再计时。
         for (var seconds = 0; ; seconds++)
         {
             bool running;
@@ -54,8 +58,7 @@ internal sealed class PurchaseColdStartGate(ArtifactsPurchaseLocalRound round, F
                 await delay(Interval).ConfigureAwait(false);
                 return;
             }
-            if (cancellation.IsCancellationRequested || round.EndRequested || round.TerminalKind != null
-                || seconds >= Interval.TotalSeconds && round.JobId == null) return;
+            if (cancellation.IsCancellationRequested || Ended || seconds >= Interval.TotalSeconds) return;
             await delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
         }
     }

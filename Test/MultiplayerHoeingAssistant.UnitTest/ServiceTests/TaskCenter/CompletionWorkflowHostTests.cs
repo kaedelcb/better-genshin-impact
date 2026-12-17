@@ -16,6 +16,8 @@ public sealed class CompletionWorkflowHostTests : IDisposable
     private sealed class Boundary : IWorkflowExecutionBoundary
     {
         public string ExpectedEpoch { get; init; } = "41:410";
+        public bool FailSecond { get; set; }
+        public bool GateClosed { get; set; }
         public ConcurrentQueue<string> Nodes { get; } = new();
         public TaskCompletionSource FirstStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SecondStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -39,7 +41,7 @@ public sealed class CompletionWorkflowHostTests : IDisposable
         public async Task<BoundaryTerminalResult> AwaitTerminalAsync(string jobId, CancellationToken ct)
         {
             await (jobId == "first" ? FirstExit.Task : SecondExit.Task).WaitAsync(ct);
-            return BoundaryTerminalResult.Observed("succeeded");
+            return BoundaryTerminalResult.Observed(FailSecond && jobId == "second" ? "failed" : "succeeded");
         }
         public Task RequestCancelAsync(string jobId, CancellationToken ct)
         { FirstExit.TrySetResult(); SecondExit.TrySetResult(); return Task.CompletedTask; }
@@ -57,8 +59,9 @@ public sealed class CompletionWorkflowHostTests : IDisposable
 
     private TaskCenterHost Host(Boundary boundary, TaskCenterAdmissionSeams? admissionSeams = null) => new(
         Path.Combine(_directory, "flows"), Path.Combine(_directory, "runs"), Path.Combine(_directory, "catalog.json"),
-        () => null, null, (_, workflows, runs) => new WorkflowRunner(workflows, runs, boundary, new Prerequisites(), new Completion()),
-        () => (true, null), admissionWired: true,
+        () => null, null, (_, workflows, runs) => new WorkflowRunner(workflows, runs, boundary, new Prerequisites(), new Completion(),
+            new WorkflowRunnerOptions { OnlineHoeingSendClosed = () => boundary.GateClosed }),
+        () => (true, null), admissionWired: true, onlineEpochProvider: () => Epoch,
         admissionSeams: admissionSeams ?? new TaskCenterAdmissionSeams { Epoch = "41:410", Occupied = false, FactsUnknown = false });
 
     // The round sees idle, then another task occupies the slot before the final atomic check.
@@ -319,6 +322,238 @@ public sealed class CompletionWorkflowHostTests : IDisposable
         Assert.Equal(_directory, TaskCenterExecutionScope.Bind(_directory, self.SessionId));
         Assert.Equal(secondary, TaskCenterExecutionScope.Bind(_directory, other));
         Assert.Equal(lease.Lease!.LeaseId, new ArbitrationLeaseStore(dir).Read().File!.Lease!.LeaseId);
+    }
+
+    private static WorkflowStopAuthorityRecord PurchaseAuthority() => new("41:410", 3, "direct-purchase", 1234,
+        System.Diagnostics.Stopwatch.Frequency);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PurchaseWorkflowRestartResumesOnlyTheOriginalUnfinishedNodeAndReportsFailure(bool switched)
+    {
+        var boundary = new Boundary { FailSecond = true };
+        var host = Host(boundary);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        const string room = "confirmed-b";
+        var permitted = true;
+        try
+        {
+            host.FlowRuntime.IsRoomIdentityCurrent = identity => permitted && identity == room;
+            var snapshot = Seed(host);
+            var policy = Batch(snapshot).Policy!;
+            policy.SpecifiedTaskPriority = 9;
+            var launch = RoomLaunch(snapshot, "room-orch-purchase-successor") with { Policy = policy };
+            var authority = PurchaseAuthority();
+            var intent = switched ? launch.IntentId : authority.IntentId;
+            if (switched)
+                Assert.Equal("success", (await host.StartRoomOrchestrationWorkflowAsync(launch, _ => Task.CompletedTask, budget.Token)).Status);
+            else Assert.True((await host.StartPurchaseWorkflowAsync(policy, authority, budget.Token)).Ok);
+            await boundary.FirstStarted.Task.WaitAsync(budget.Token);
+            var run = Assert.Single(host.Runs.List());
+            var lease = new ArbitrationLeaseStore(Path.Combine(_directory, "arbitration"));
+            var registration = Assert.Single(lease.Read().File!.Handoff!.Operations.Where(op => op.OperationType == OperationType.FlowRegistration));
+            Assert.Equal(9, registration.Candidate!.Priority);
+            // 第二项的首次发送意图落盘前中断。宿主必须沿已完成的第一项之后接回，不能重建整条计划。
+            host.Runs.PublishFaultForTest = current => current.CurrentSubmission?.NodeId == "second"
+                ? new IOException("节点提交前中断") : null;
+            boundary.FirstExit.TrySetResult();
+            while (host.IsDriving(run.WorkflowId)) await Task.Delay(10, budget.Token);
+            Assert.Equal(WorkflowRunState.Interrupted, host.Runs.Load(run.RunId)!.State);
+            Assert.Equal("first", Assert.Single(boundary.Nodes));
+            await host.ShutdownAsync();
+            host = Host(boundary);
+            var manual = 0;
+            host.BeforeManualWorkflowAsync = _ => { manual++; return Task.CompletedTask; };
+            host.FlowRuntime.IsRoomIdentityCurrent = identity => permitted && identity == room;
+            Task<BgiTaskQueueStatus?> Recheck(bool current = true) => host.ContinuePurchaseWorkflowAsync(intent,
+                () => current, budget.Token, run.RunId, switched ? room : null);
+            await Recheck(current: false);
+            Assert.Null(await host.ContinuePurchaseWorkflowAsync(intent + "-another", () => true, budget.Token, run.RunId));
+            if (switched)
+            {
+                permitted = false;
+                await Recheck();
+                Assert.Null(await host.ContinuePurchaseWorkflowAsync(intent, () => true, budget.Token, run.RunId, "rebuilt-b"));
+                permitted = true;
+            }
+            Assert.False(host.IsDriving(run.WorkflowId));
+            Assert.Single(boundary.Nodes);
+            await Recheck();
+            await boundary.SecondStarted.Task.WaitAsync(budget.Token);
+            Assert.False((await Recheck())!.ExecutionExitConfirmed);
+            boundary.SecondExit.TrySetResult();
+            while (host.IsDriving(run.WorkflowId)) await Task.Delay(10, budget.Token);
+            var status = await Recheck();
+            Assert.Equal("failed", status!.Status);
+            Assert.True(status.ExecutionExitConfirmed);
+            Assert.Equal(run.RunId, status.TaskHandle);
+            if (switched) Assert.Equal("workflow_node_failed", status.ErrorCode);
+            Assert.Equal(new[] { "first", "second" }, boundary.Nodes.ToArray());
+            Assert.Equal(0, manual);
+            Assert.Equal(run.RunId, Assert.Single(host.Runs.List()).RunId);
+            Assert.Equal(registration.RequestIdentity, Assert.Single(lease.Read().File!.Handoff!.Operations
+                .Where(op => op.OperationType == OperationType.FlowRegistration)).RequestIdentity);
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
+
+    [Fact]
+    public async Task PurchaseRerunWithSameWorkflowKeepsItsOwnResultAndNeverReplaysTheFailedPredecessor()
+    {
+        var boundary = new Boundary { FailSecond = true };
+        var host = Host(boundary);
+        host.FlowRuntime.IsRoomIdentityCurrent = room => room == "confirmed-b";
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var snapshot = Seed(host);
+            var first = RoomLaunch(snapshot, "room-orch-purchase-first");
+            var old = await host.StartRoomOrchestrationWorkflowAsync(first, _ => Task.CompletedTask, budget.Token);
+            Assert.Equal("success", old.Status);
+            await boundary.SecondStarted.Task.WaitAsync(budget.Token);
+            boundary.SecondExit.TrySetResult();
+            while (host.IsDriving(first.Policy.SpecifiedWorkflowId)) await Task.Delay(10, budget.Token);
+            var failed = await host.QueryRoomOrchestrationWorkflowAsync(old.JobId!, first.IntentId, budget.Token);
+            Assert.Equal("failed", failed!.Status);
+            Assert.Equal("workflow_node_failed", failed.ErrorCode);
+            boundary.FailSecond = false;
+            var second = RoomLaunch(snapshot, "room-orch-purchase-second");
+            var next = await host.StartRoomOrchestrationWorkflowAsync(second, _ => Task.CompletedTask, budget.Token);
+            Assert.Equal("success", next.Status);
+            Assert.NotEqual(old.JobId, next.JobId);
+            while (host.IsDriving(second.Policy.SpecifiedWorkflowId)) await Task.Delay(10, budget.Token);
+            Assert.Null(await host.ContinuePurchaseWorkflowAsync(first.IntentId, () => true, budget.Token,
+                next.JobId, first.RoomIdentity));
+            var previous = await host.ContinuePurchaseWorkflowAsync(first.IntentId, () => false, budget.Token,
+                old.JobId, first.RoomIdentity);
+            Assert.Equal("failed", previous!.Status);
+            Assert.Equal("completed", (await host.QueryRoomOrchestrationWorkflowAsync(next.JobId!, second.IntentId, budget.Token))!.Status);
+            Assert.Equal(new[] { "second", "second" }, boundary.Nodes.ToArray());
+        }
+        finally { boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
+
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("receipt")]
+    [InlineData("tail")]
+    [InlineData("switch")]
+    [InlineData("stop")]
+    public async Task PurchaseWaitingPlanAtGapHonorsOnlyTheOriginalTicketAfterRestart(string next)
+    {
+        var boundary = new Boundary();
+        var host = Host(boundary);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        try
+        {
+            var waiting = Batch(Seed(host)).Policy!;
+            var authority = PurchaseAuthority();
+            Assert.True((await host.StartPurchaseWorkflowAsync(waiting, authority, budget.Token)).Ok);
+            await boundary.FirstStarted.Task.WaitAsync(budget.Token);
+            var run = Assert.Single(host.Runs.List());
+            if (next == "tail")
+            {
+                boundary.FirstExit.TrySetResult();
+                await boundary.SecondStarted.Task.WaitAsync(budget.Token);
+            }
+            await host.CloseOnlineHoeingSendAsync(budget.Token, priority: true);
+            boundary.GateClosed = true;
+            if (next == "tail") boundary.SecondExit.TrySetResult();
+            else boundary.FirstExit.TrySetResult();
+            while (host.IsDriving(run.WorkflowId)) await Task.Delay(10, budget.Token);
+            var parked = host.Runs.Load(run.RunId)!;
+            Assert.True(parked.OnlineHoeingGateParked);
+            Assert.Equal(next == "tail", parked.TailReached);
+            if (next == "tail") Assert.Null(parked.Cursor);
+            var prepared = host.PrepareArtifactsPurchase(7, new(true, false, 41, 410, null));
+            Assert.True(prepared.Ready, prepared.Reason);
+            Assert.Equal(run.RunId, prepared.ManagedRunId);
+            const string ticket = "purchase-gap";
+            const string receipt = "{\"status\":\"no_task\",\"takeoverTicket\":\"purchase-gap\",\"liveTask\":false}";
+            if (next != "receipt") Assert.True(host.ConfirmOnlineHoeingSuspend(7, ticket, receipt));
+            await host.ShutdownAsync();
+            host = Host(boundary);
+            await host.CloseOnlineHoeingSendAsync(budget.Token, priority: true);
+            var policy = new TaskConflictPolicySettings { Policy = TaskConflictPolicy.Resume };
+            if (next == "switch") policy.RoomSwitch = new();
+            Assert.Null(await host.RestoreArtifactsPurchasePlanAsync(7, run.RunId, "another", Epoch, policy, receipt));
+            Assert.Equal(run.RunId, await host.RestoreArtifactsPurchasePlanAsync(7, run.RunId, ticket, Epoch, policy, receipt));
+            Assert.True((await host.StartPurchaseWorkflowAsync(waiting, authority, budget.Token)).Ok);
+            if (next == "tail") Assert.Equal(new[] { "first", "second" }, boundary.Nodes.ToArray());
+            else Assert.Equal("first", Assert.Single(boundary.Nodes));
+            boundary.GateClosed = false;
+            if (next is "switch" or "stop")
+            {
+                Assert.True(await host.SettleFailedOnlineHoeingAsync(7, run.RunId, true, "团购取消或切房", ticket, receipt, ct: budget.Token));
+                await host.OpenOnlineHoeingSendAsync(priorityRecovery: true);
+                Assert.False((await host.StartPurchaseWorkflowAsync(waiting, authority, budget.Token)).Ok);
+                Assert.Equal(WorkflowRunState.Cancelled, host.Runs.Load(run.RunId)!.State);
+                Assert.Single(boundary.Nodes);
+                return;
+            }
+            Assert.True(await host.FinishOnlineGapAfterReleaseAsync(run.RunId, ticket));
+            await boundary.SecondStarted.Task.WaitAsync(budget.Token);
+            Assert.True(await host.FinishOnlineGapAfterReleaseAsync(run.RunId, ticket));
+            Assert.True((await host.StartPurchaseWorkflowAsync(waiting, authority, budget.Token)).Ok);
+            boundary.SecondExit.TrySetResult();
+            while (host.IsDriving(run.WorkflowId)) await Task.Delay(10, budget.Token);
+            var finished = Assert.Single(host.Runs.List());
+            Assert.Equal(run.RunId, finished.RunId);
+            Assert.Equal(WorkflowRunState.Succeeded, finished.State);
+            Assert.Equal(new[] { "first", "second" }, boundary.Nodes.ToArray());
+            Assert.Equal("released", Assert.Single(finished.OnlineHoeingHistory).Phase);
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
+    }
+
+    [Fact]
+    public async Task PurchasePauseSurvivesRestartAndOnlyExplicitPlanOperationsYieldManualWork()
+    {
+        var boundary = new Boundary();
+        var host = Host(boundary);
+        var manual = new List<(long Timestamp, string? RunId)>();
+        Task Yield(long timestamp)
+        {
+            Assert.True(host.TryGetPendingManualWorkflow(timestamp, out var runId));
+            manual.Add((timestamp, runId));
+            return Task.CompletedTask;
+        }
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            host.BeforeManualWorkflowAsync = Yield;
+            var policy = Batch(Seed(host)).Policy!;
+            var authority = PurchaseAuthority();
+            Assert.True((await host.StartPurchaseWorkflowAsync(policy, authority, budget.Token)).Ok);
+            await boundary.FirstStarted.Task.WaitAsync(budget.Token);
+            var original = Assert.Single(host.Runs.List());
+            Assert.True((await host.RequestRunActionAsync(original.RunId, WorkflowRunAction.Pause)).Ok);
+            boundary.FirstExit.TrySetResult();
+            while (host.IsDriving(original.WorkflowId)) await Task.Delay(10, budget.Token);
+            Assert.Equal(WorkflowRunState.Paused, host.Runs.Load(original.RunId)!.State);
+            await host.ShutdownAsync();
+            host = Host(boundary);
+            host.BeforeManualWorkflowAsync = Yield;
+            await host.ContinuePurchaseWorkflowAsync(authority.IntentId, () => true, budget.Token);
+            Assert.True((await host.StartPurchaseWorkflowAsync(policy, authority, budget.Token)).Ok);
+            Assert.Empty(manual);
+            Assert.Single(boundary.Nodes);
+            Assert.Equal(WorkflowRunState.Paused, host.Runs.Load(original.RunId)!.State);
+            var resumed = await host.ResumeRunAsync(original.RunId);
+            Assert.True(resumed.Ok, resumed.Message);
+            await boundary.SecondStarted.Task.WaitAsync(budget.Token);
+            var resume = Assert.Single(manual);
+            Assert.Equal(original.RunId, resume.RunId);
+            Assert.True(resume.Timestamp > 0);
+            Assert.False(host.TryGetPendingManualWorkflow(resume.Timestamp, out _));
+            Assert.False((await host.StartWorkflowAsync(original.WorkflowId)).Ok);
+            Assert.Equal(2, manual.Count);
+            Assert.Null(manual[1].RunId);
+            Assert.False(host.TryGetPendingManualWorkflow(manual[1].Timestamp, out _));
+            Assert.Equal(new[] { "first", "second" }, boundary.Nodes.ToArray());
+        }
+        finally { boundary.FirstExit.TrySetResult(); boundary.SecondExit.TrySetResult(); await host.ShutdownAsync(); }
     }
 
     [Fact]

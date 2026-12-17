@@ -158,6 +158,7 @@ public sealed partial class RoomOperations
             // 配置/回执仍可回投同房监控端，执行命令只走已就绪执行端。
             var isRemoteConfigReply = IsRequestReplyCommand(command.Cmd);
             var isAllStop = command.Cmd == "stop" && command.Params?.GetValueOrDefault("stopScope")?.ToString() == "all";
+            Dictionary<string, string>? pauseTargets = null;
             var allStopGeneration = 0;
             Dictionary<string, (int Generation, DateTimeOffset RequestedAtUtc, string? SupersededResetId)>? purchaseStops = null;
             CoordinatedBatchState? stoppedBatch = null;
@@ -181,7 +182,8 @@ public sealed partial class RoomOperations
                 if (requiresInstanceTarget && targets.Count != 1)
                     throw InstanceTargetUnavailable(command);
 
-                if (isAllStop && !StopPotTargets(group, command.Target, command.CommandId))
+                if (isAllStop && (!AcceptPurchaseStop(group, ctx.ConnectionId, command)
+                    || !StopPotTargets(group, command.Target, command.CommandId)))
                     targets.Clear(); // 旧停止的重发不能撤销后来的任务。
                 else if (isAllStop)
                 {
@@ -211,20 +213,44 @@ public sealed partial class RoomOperations
                         var requestedAt = _roomManager.ControlUtcNow;
                         StopPurchaseTargets(group, command.Target, requestedAt);
                         var runtime = GetPurchaseRuntime(group);
-                        purchaseStops = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online && targets.Contains(p.ConnectionId))
-                            .GroupBy(p => p.ConnectionId, StringComparer.Ordinal)
-                            .ToDictionary(g => g.Key, g => (g.Max(p => Math.Max(p.OnlineEventGeneration,
-                                    runtime?.Generations.GetValueOrDefault(p.PlayerUid) ?? 0)), (DateTimeOffset)requestedAt,
-                                runtime?.Instructions.GetValueOrDefault(g.First().PlayerUid)
+                        var purchaseState = runtime?.State.Snapshot();
+                        var recipients = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online && targets.Contains(p.ConnectionId)
+                            && (runtime == null || PurchaseOwnerMatches(runtime, purchaseState!, p))).ToArray();
+                        purchaseStops = recipients.ToDictionary(p => p.ConnectionId,
+                            p => (Math.Max(p.OnlineEventGeneration, runtime != null && SamePurchaseSource(runtime, p)
+                                    ? runtime.Generations.GetValueOrDefault(p.PlayerUid) : 0), (DateTimeOffset)requestedAt,
+                                runtime?.Instructions.GetValueOrDefault(p.PlayerUid)
                                     ?.Find(i => i.Kind == "StopPurchase")?.SupersededResetId), StringComparer.Ordinal);
+                        targets.RemoveAll(connection => !purchaseStops.ContainsKey(connection));
                     }
                 }
 
                 if (!requiresInstanceTarget && command.Cmd is "start_group" or "start_oneclick" or "clear_online")
                     StopPotTargets(group, command.Target, command.CommandId);
 
+                // 其他房间的卡片与旧控制端没有派工号。按当前成员分别固定，暂停开关不得缓存给重连后的新作业。
+                if (command.Cmd == "hotkey_execute" && command.Params?.GetValueOrDefault("hotkeyConfigName")?.ToString() == "SuspendHotkey"
+                    && IsPurchaseRoom(group))
+                {
+                    pauseTargets = new(StringComparer.Ordinal);
+                    var expected = command.Params.GetValueOrDefault("purchasePauseInstruction")?.ToString();
+                    var room = GetPurchaseRuntime(group, readOnly: true);
+                    var state = room?.State.Snapshot();
+                    foreach (var player in _roomManager.GetControlRoomPlayers(group).Where(p => p.Online && targets.Contains(p.ConnectionId)))
+                    {
+                        var id = "";
+                        if (room != null && state != null && HasPurchaseWork(state, player.PlayerUid))
+                        {
+                            if (!PurchaseOwnerMatches(room, state, player)) continue;
+                            var instructions = state.OwnerOf(player.PlayerUid) == null ? room.MainStartInstructions : room.HolderStartInstructions;
+                            if (!instructions.TryGetValue(player.PlayerUid, out id)) continue;
+                        }
+                        if (expected == null || expected == id) pauseTargets[player.ConnectionId] = id;
+                    }
+                    targets.RemoveAll(connection => !pauseTargets.ContainsKey(connection));
+                }
                 // 决定在线投递和缓存时与就绪/离房共锁，避免两条路径都漏掉刚就绪的成员。
-                if (!isRemoteConfigReply && !requiresInstanceTarget && command.Cmd is not ("reset_state" or "stop")
+                if (pauseTargets == null && !isRemoteConfigReply && !requiresInstanceTarget && command.Cmd is not ("reset_state" or "stop")
                     && !command.Target.Contains("*"))
                 {
                     foreach (var uid in command.Target.Distinct(StringComparer.Ordinal))
@@ -240,16 +266,23 @@ public sealed partial class RoomOperations
             var changedStopTargets = 0;
             foreach (var connectionId in targets)
             {
+                var addressed = pauseTargets == null ? command : new RemoteCommand
+                {
+                    RoomCode = command.RoomCode, Cmd = command.Cmd, Sender = command.Sender, SenderUid = command.SenderUid,
+                    Target = command.Target, TargetInstanceId = command.TargetInstanceId, CommandId = command.CommandId,
+                    Timestamp = command.Timestamp, ExpiresAtUtc = command.ExpiresAtUtc,
+                    Params = new(command.Params!) { ["purchasePauseInstruction"] = pauseTargets[connectionId] }
+                };
                 if (requiresInstanceTarget)
                 {
-                    if (await SendInstanceBoundCommandAsync(ctx, group, connectionId, command)) deliveredTo++;
+                    if (await SendInstanceBoundCommandAsync(ctx, group, connectionId, addressed)) deliveredTo++;
                     else changedStopTargets++;
                     continue;
                 }
                 if (!IsInControlRoomOrRemote(ctx, group) || command.ExpiresAtUtc <= _roomManager.ControlUtcNow) break;
                 if (!_roomManager.IsInControlRoom(group, connectionId)
                     && !(isRemoteConfigReply && _roomManager.IsRemoteConnection(group, connectionId))) continue;
-                var outgoing = command;
+                var outgoing = addressed;
                 if (resetDeliveredUids != null)
                 {
                     if (!MatchesResetCommandExecutor(group, connectionId, command, out var uid, out var independent)) continue;

@@ -431,6 +431,168 @@ public sealed class HolderLaunchRoomIntegrationTests
     }
 
     [Fact]
+    public async Task PurchaseReadyRuleWaitsForFormalMainSignupButDoesNotRepeatAfterConfirmation()
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        await room.Save(owner, new(true, [room.E], Rules: [new("ready", "start")]));
+        Assert.True((await room.H.Ops.ReportOnlineEventAsync(owner, 4, true, room.Code)).Success);
+        var signup = new PurchaseSyncRequest(room.Code, true, true, 4, "A", RecoveryVersion: 1);
+        room.H.Ops.SyncArtifactsPurchase(owner, signup with { RegistrationProbe = true });
+        Assert.Null(room.Poll());
+        Assert.True(room.H.Ops.SyncArtifactsPurchase(owner, signup).Registration!.Registered);
+        room.ConfirmDeviceStartOfE();
+        room.Advance(65);
+        Assert.True(room.H.Ops.SyncArtifactsPurchase(owner, signup).Registration!.Registered);
+        Assert.Null(room.Poll());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PurchaseIndividualStopSurvivesMainReentryWithoutBlockingOtherHolders(bool holderStop)
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        await room.Save(owner, new(true, [room.E, room.F]));
+        if (holderStop)
+            Assert.True((await HolderOp(room.H, owner, new(room.Code, "stop", Uid: room.E.Uid, Managed: true))).Accepted);
+        else
+            await room.StopPurchase(owner, room.E.Uid);
+        Assert.True((await room.H.Ops.LeaveControlRoomAsync(owner, room.Code)).Success);
+        room.Advance(65);
+        var returning = await room.Enter(1);
+        var launched = Assert.IsType<HostLaunchJob>(room.Poll());
+        Assert.Equal(room.F.Uid, launched.Uid);
+        Assert.Null(room.Poll(new(launched.RequestId, true)));
+        room.Advance(65);
+        Assert.Null(room.Poll());
+        Assert.True((await HolderOp(room.H, returning, new(room.Code, "start", Uid: room.E.Uid, Managed: true))).Accepted);
+        Assert.Equal(room.E.Uid, Assert.IsType<HostLaunchJob>(room.Poll()).Uid);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PurchaseReadyRequiresCurrentRegistrationAndCannotOutliveWithdrawal(bool stop)
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        var holder = await room.Enter(4);
+        await room.Save(owner, new(false, [room.E]));
+        Assert.True((await HolderOp(room.H, owner, new(room.Code, "start", Uid: room.E.Uid, Managed: true))).Accepted);
+        var start = Assert.IsType<HolderInstruction>(await room.Sync(holder));
+        var ready = new HolderLaunchRoomRequest(room.Code, "report", RequestId: start.Id, Result: "ready", Managed: true);
+        async Task<HolderLaunchRow> Read() => (await HolderOp(room.H, owner, new(room.Code, Managed: true)))
+            .Rows!.Single(r => r.Uid == room.E.Uid);
+
+        Assert.False((await HolderOp(room.H, holder, ready)).Accepted);
+        Assert.True((await room.H.Ops.ReportOnlineEventAsync(holder, 7, true, room.Code)).Success);
+        var signup = new PurchaseSyncRequest(room.Code, true, true, 7, AutomaticHolderOnline: true, RecoveryVersion: 1);
+        room.H.Ops.SyncArtifactsPurchase(holder, signup with { RegistrationProbe = true });
+        Assert.False((await Read()).Ready);
+        Assert.False((await HolderOp(room.H, holder, ready)).Accepted);
+        Assert.Equal(start, await room.Sync(holder));
+
+        Assert.True(room.H.Ops.SyncArtifactsPurchase(holder, signup).Registration!.Registered);
+        Assert.True((await HolderOp(room.H, holder, ready)).Accepted);
+        Assert.True((await HolderOp(room.H, holder, ready)).Accepted);
+        Assert.True((await Read()).Ready);
+        if (stop)
+            await room.StopPurchase(owner, room.E.Uid);
+        else Assert.True((await room.H.Ops.ReportOnlineEventAsync(holder, 7, false, room.Code)).Success);
+        var withdrawn = await Read();
+        Assert.Equal(stop ? "cancelled" : "online", withdrawn.Status); // 助手仍在房间，业务报名已撤回。
+        Assert.False(withdrawn.Ready);
+        Assert.False((await HolderOp(room.H, holder, ready)).Accepted);
+        Assert.Null(await room.Sync(holder));
+        Assert.Null(room.Poll());
+    }
+
+    [Fact]
+    public async Task PurchasePendingStartSurvivesDisconnectOnlyForOriginalInstanceAndDoesNotRelaunch()
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        await room.Save(owner, new(true, [room.E]));
+        room.ConfirmDeviceStartOfE();
+        var holder = await room.Enter(4);
+        var start = Assert.IsType<HolderInstruction>(await room.Sync(holder));
+        var ready = new HolderLaunchRoomRequest(room.Code, "report", RequestId: start.Id, Result: "ready", Managed: true);
+        async Task<HolderLaunchRow> Read() => (await HolderOp(room.H, owner, new(room.Code, Managed: true)))
+            .Rows!.Single(r => r.Uid == room.E.Uid);
+        await room.H.Ops.HandleDisconnectAsync(holder, null);
+        room.Advance(65);
+        Assert.False((await Read()).Ready);
+        Assert.Null(room.Poll());
+
+        var other = await room.Enter(4);
+        Assert.Null(await room.Sync(other));
+        Assert.False((await HolderOp(room.H, other, ready)).Accepted);
+        var resumed = await Client(room.H);
+        await Join(room.H, resumed, room.Code, room.E.Uid, LaunchRoom.Password, room.Uids,
+            remote: false, instance: holder.ConnectionId);
+        Assert.Null(await room.Sync(resumed)); // 同一 UID 双在线，等待确认唯一执行端。
+        Assert.True((await room.H.Ops.LeaveControlRoomAsync(other, room.Code)).Success);
+        Assert.Equal(start, await room.Sync(resumed));
+        Assert.False((await HolderOp(room.H, resumed, ready)).Accepted);
+        Assert.True((await room.H.Ops.ReportOnlineEventAsync(resumed, 9, true, room.Code)).Success);
+        var signup = new PurchaseSyncRequest(room.Code, true, true, 9, AutomaticHolderOnline: true, RecoveryVersion: 1);
+        Assert.True(room.H.Ops.SyncArtifactsPurchase(resumed, signup).Registration!.Registered);
+        Assert.True((await HolderOp(room.H, resumed, ready)).Accepted);
+        Assert.True((await Read()).Ready);
+
+        // 同实例直接替换旧连接，尚未广播任何离线状态，也必须重新核验当前连接、代次和团购报名。
+        var reconnected = await Client(room.H);
+        await Join(room.H, reconnected, room.Code, room.E.Uid, LaunchRoom.Password, room.Uids,
+            remote: false, instance: holder.ConnectionId);
+        Assert.False((await Read()).Ready);
+        Assert.False((await HolderOp(room.H, reconnected, ready)).Accepted);
+        Assert.True((await room.H.Ops.ReportOnlineEventAsync(reconnected, 10, true, room.Code)).Success);
+        Assert.False((await Read()).Ready);
+        Assert.True(room.H.Ops.SyncArtifactsPurchase(reconnected, signup with { OnlineGeneration = 10 }).Registration!.Registered);
+        Assert.True((await Read()).Ready);
+        Assert.Null(room.Poll());
+    }
+
+    [Fact]
+    public async Task PurchaseRoleEditsLeavePendingHolderRulesAndCurrentBatchRosterIntact()
+    {
+        using var room = new LaunchRoom();
+        var owner = await room.Enter(0);
+        var nextHolder = room.Uids[1];
+        await room.Save(owner, new(true, [room.E], Rules: [new("joined", "start", Members: [nextHolder])]));
+        Assert.True((await room.H.Ops.ReportOnlineEventAsync(owner, 1, true, room.Code)).Success);
+        var batch = room.H.Ops.SyncArtifactsPurchase(owner, new(room.Code, true, true, 1, "A", RecoveryVersion: 1));
+        Assert.False(string.IsNullOrEmpty(batch.View!.BatchId));
+        var edited = new PurchaseRoomSettings([nextHolder, room.F.Uid, room.G.Uid]);
+        Assert.True(room.H.Ops.SaveMemberPurchaseSettings(room.Code, room.Uids[0], LaunchRoom.Password, edited).Success);
+        var current = await HolderOp(room.H, owner, new(room.Code, Managed: true));
+        Assert.Equal(room.Uids[4..], current.Rows!.Select(r => r.Uid));
+        Assert.Equal(room.E, Assert.Single(current.Settings!.Bindings));
+        Assert.Null(room.Poll());
+
+        var stillMain = await room.Enter(1);
+        Assert.Null(await room.Sync(stillMain));
+        room.ConfirmDeviceStartOfE();
+        var holder = await room.Enter(4);
+        var start = Assert.IsType<HolderInstruction>(await room.Sync(holder));
+        Assert.True(start.Automatic);
+        Assert.Equal(room.E.Uid, start.Uid);
+        Assert.True((await room.H.Ops.ReportOnlineEventAsync(holder, 2, true, room.Code)).Success);
+        var signed = room.H.Ops.SyncArtifactsPurchase(holder,
+            new(room.Code, true, true, 2, AutomaticHolderOnline: true, RecoveryVersion: 1));
+        Assert.Equal(batch.View.BatchId, signed.View!.BatchId);
+        Assert.True((await HolderOp(room.H, holder, new(room.Code, "report", RequestId: start.Id,
+            Result: "ready", Managed: true))).Accepted);
+        await room.StopPurchase(owner, "*");
+        var after = await HolderOp(room.H, owner, new(room.Code, Managed: true));
+        Assert.Equal(edited.HolderUids, after.Rows!.Select(r => r.Uid));
+        Assert.Empty(after.Settings!.Bindings);
+        Assert.Null(await room.Sync(holder));
+    }
+
+    [Fact]
     public async Task WholesaleBOnlyBatchWaitsForHolderCompletionAcknowledgementBeforeAutomaticStop()
     {
         using var room = new LaunchRoom();
@@ -641,6 +803,12 @@ public sealed class HolderLaunchRoomIntegrationTests
             Assert.True(saved.Accepted, saved.Message);
             return saved;
         }
+
+        public Task StopPurchase(GatewayHandlerContext owner, string target) => H.Ops.SendRemoteCommandAsync(owner, new RemoteCommand
+        {
+            Cmd = "stop", Sender = Uids[0], SenderUid = Uids[0], RoomCode = Code, Target = [target],
+            CommandId = Guid.NewGuid().ToString("N"), Params = new() { ["stopScope"] = JsonSerializer.SerializeToElement("all") }
+        });
 
         public async Task<HolderInstruction?> Sync(GatewayHandlerContext holder)
         {

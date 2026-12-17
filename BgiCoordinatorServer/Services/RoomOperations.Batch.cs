@@ -66,9 +66,13 @@ public sealed partial class RoomOperations
                 ?? throw new InvalidOperationException("batch_identity_required");
             if (quickCommandKey.Length == 0 && IsPotRoom(group))
                 throw new InvalidOperationException("hoeing_room_type_pot");
-            if (quickCommandKey.Length == 0 && group.StartsWith("CTRL_", StringComparison.Ordinal)
-                && _controlRoomAuth.GetPurchaseRoom(group[5..]).RoomType == Mistletoe.Shared.ControlRoomType.Purchase)
-                throw new InvalidOperationException("hoeing_room_type_purchase");
+            if (quickCommandKey.Length == 0 && group.StartsWith("CTRL_", StringComparison.Ordinal))
+            {
+                // 与监控端一致，自动房间在首次同步前也按在线执行端实际绑定的原生节点识别。
+                var room = _controlRoomAuth.GetPurchaseRoom(group[5..]);
+                if (room.Settings != null || !room.ExplicitlyDisabled && _roomManager.GetControlRoomPlayers(group).Any(HasActualPurchaseBinding))
+                    throw new InvalidOperationException("hoeing_room_type_purchase");
+            }
             _roomManager.ExpireOnlineIntents(group, _roomManager.ControlUtcNow);
             batch = BeginCoordinatedBatch(group, "manual", senderUid + "\0" + requestId,
                 requestId, targetUids, null, expiresAtUtc, out created, out superseded, useCompletionActions, quickCommandKey,

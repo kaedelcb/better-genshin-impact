@@ -1064,7 +1064,250 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Fact]
-    public async Task NewManualWorkWithdrawsAnEarlierPurchaseThatHasNotBeenDispatched()
+    public void PurchaseRenewalChangesOnlyTheCollidingRegistrationAndKeepsTheOriginalStopOrder()
+    {
+        var intent = new OnlineIntentLifecycle(_ => { });
+        const long original = 123456;
+        intent.RestoreArtifactsPurchaseIntent(45, monotonicTimestamp: original);
+        var state = new ArtifactsPurchaseLocalState { OnlineGeneration = 45, LastGeneration = 45, RegistrationPending = true };
+        var request = new PurchaseInstruction("new-request", "ManualOnline", "");
+        Assert.Equal(45, state.AcceptManualOnline(request, intent));
+        var source = state.OnlineIntentTimestamp;
+        var next = state.RenewRegistration(intent, 45, new(false, 45));
+        Assert.True(next > 45);
+        Assert.Equal(next, intent.ArmedOnlineGeneration);
+        Assert.Equal(original, intent.ReadArmedIntentTimestamp(next));
+        Assert.Equal(source, state.OnlineIntentTimestamp);
+        Assert.Equal("new-request", Assert.Single(state.LiveManualOnlineAcks(next)));
+        Assert.Empty(state.LiveManualOnlineAcks(45));
+        Assert.Equal(0, state.RenewRegistration(intent, 45, new(false, 45)));
+        Assert.Equal(0, state.RenewRegistration(intent, next, new(true, next)));
+        Assert.False(intent.RevokeArmedIntent(45, "迟到的旧撤回"));
+        Assert.True(intent.RevokeArmedIntent(next, "人工停止"));
+        Assert.Equal(0, state.RenewRegistration(intent, next, new(false, next)));
+        Assert.Null(intent.ArmedOnlineGeneration);
+    }
+
+    [Fact]
+    public void PurchaseFreshEdgeAfterSwitchIsNotAnOldRegistrationOrAnOldReplay()
+    {
+        var intent = new OnlineIntentLifecycle(_ => { });
+        intent.RestorePurchaseBaseline(44, 45);
+        intent.ChangeAssistantRoom();
+        Assert.Equal(OnlineEdgeResult.NoEdge, intent.ApplyEdge(44, DateTime.UtcNow, out _, null, null, purchase: true));
+        Assert.Equal(OnlineEdgeResult.Accepted, intent.ApplyEdge(45, DateTime.UtcNow, out var registration, null, null, purchase: true));
+        Assert.True(registration > 45);
+        Assert.Equal(45, intent.CurrentOnlineGeneration);
+        Assert.True(intent.RevokeArmedIntent(registration, "已取消"));
+        Assert.Equal(OnlineEdgeResult.NoEdge, intent.ApplyEdge(45, DateTime.UtcNow, out _, null, null, purchase: true));
+        Assert.Null(intent.ArmedOnlineGeneration);
+    }
+
+    [Theory]
+    [InlineData(null, "groupFailed")]
+    [InlineData(PurchasePhase.Partial, "groupFailed")]
+    [InlineData(PurchasePhase.Failed, "groupFailed")]
+    [InlineData(PurchasePhase.Cancelled, "groupFailed")]
+    [InlineData(PurchasePhase.Completed, "groupCompleted")]
+    public void PurchaseGroupCannotSubstituteForNativeEvidence(PurchasePhase? phase, string expected)
+    {
+        Assert.Equal(expected, MainViewModel.VerifiedPurchaseGroupOutcome("groupCompleted", false, phase));
+        Assert.Equal("groupCancelled", MainViewModel.VerifiedPurchaseGroupOutcome("groupCancelled", false, phase));
+    }
+
+    [Fact]
+    public void PurchaseEnvironmentRecoveryUsesANewSubmissionOnlyForConfirmedEnvironmentLoss()
+    {
+        var round = new ArtifactsPurchaseLocalRound
+        {
+            Context = new("round:1", "main", "main", new Dictionary<string, string>()), Group = "团购",
+            InstructionId = "dispatch", Epoch = new() { ProcessId = 125, StartTicksUtc = 12345 },
+            Submitted = true, EverSubmitted = true, JobId = "old", ConfigStarted = true, AcknowledgedSequence = 7
+        };
+        var original = round.Key;
+        Assert.False(round.CanRecoverEnvironment(new() { Status = "failed", ErrorCode = "purchase_environment_lost" }));
+        Assert.False(round.CanRecoverEnvironment(new() { Status = "completed", Cancelled = true, ExecutionExitConfirmed = true }));
+        var lost = new BgiTaskQueueStatus { Status = "failed", ErrorCode = "purchase_environment_lost", ExecutionExitConfirmed = true };
+        Assert.True(round.CanRecoverEnvironment(lost));
+        round.BeginEnvironmentRecovery();
+        Assert.NotEqual(original, round.Key);
+        Assert.StartsWith("purchase/round:1/main/dispatch/", round.Key);
+        Assert.EndsWith("/12345", round.Key);
+        Assert.False(round.HasProvenNeverStarted);
+        Assert.False(round.Submitted);
+        Assert.Null(round.JobId);
+        Assert.Equal(0, round.AcknowledgedSequence);
+        round.StopRequested = true;
+        Assert.False(round.CanRecoverEnvironment(lost));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PurchaseSideWorkNeverWithdrawsWaitingMainAndExplicitStopStillWins(bool succeeded)
+    {
+        var (vm, config) = Fixture();
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        Publish(vm, new(true, Settings, new("batch", null, false, [new(config.PlayerUid, "main", "Waiting")]), [], []));
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var intent = (OnlineIntentLifecycle)type.GetField("_intentLifecycle", flags)!.GetValue(vm)!;
+        var generation = intent.RaiseLocalIntent("command");
+        var state = new ArtifactsPurchaseLocalState { OnlineGeneration = generation, LastGeneration = generation,
+            Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!, Waiting = new("wait", "WaitingTask", "") };
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        var now = DateTimeOffset.UtcNow;
+        Assert.Same(state, type.GetMethod("BeginPurchaseSideWork", flags)!.Invoke(vm, [now, null]));
+        Assert.True(state.ManualWorkPending);
+        Assert.True(state.IsHandled("wait"));
+        Assert.Null(state.Waiting);
+        Assert.Equal(generation, intent.ArmedOnlineGeneration);
+        type.GetMethod("EndPurchaseSideWork", flags)!.Invoke(vm, [state, now,
+            new CommandResult { Status = succeeded ? "success" : "failed", IsTerminal = succeeded }]);
+        Assert.False(state.ManualWorkPending);
+        Assert.False(state.Revoked);
+        Assert.Equal(generation, intent.ArmedOnlineGeneration);
+        type.GetMethod("CancelArtifactsPurchaseIntent", flags)!.Invoke(vm, [false]);
+        Assert.True(state.Revoked);
+        Assert.Null(intent.ArmedOnlineGeneration);
+    }
+
+    [Theory]
+    [InlineData("queueCancelled", true)]
+    [InlineData("running", false)]
+    [InlineData("unknown", false)]
+    public async Task PurchaseQueuedHandoffNeedsOriginalQueueExit(string afterCancel, bool keepWaiting)
+    {
+        var (vm, config) = Fixture();
+        config.BgiPath = Environment.ProcessPath!;
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        Publish(vm, new(true, Settings, new("batch", config.PlayerUid, false, []), [], []));
+        await using var pipe = new ServiceTests.TaskCenter.BgiInstancePipeDouble { StateContinuationForTest = true };
+        var previous = BgiExternalClient.PipeNameOverrideForTest;
+        try
+        {
+            BgiExternalClient.PipeNameOverrideForTest = pipe.PipeName;
+            using var ext = new BgiExternalClient();
+            pipe.Start();
+            Assert.Equal(BgiExternalLinkState.Ready, await ext.StartAsync().WaitAsync(TimeSpan.FromSeconds(5)));
+            await ext.SubscribeAsync([]);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(MainViewModel);
+            type.GetField("_externalClient", flags)!.SetValue(vm, ext);
+            var round = new ArtifactsPurchaseLocalRound
+            {
+                Context = new("batch:1", config.PlayerUid, config.PlayerUid, new Dictionary<string, string>()),
+                InstructionId = "dispatch", Group = "团购", Epoch = ext.ServerEpoch, Submitted = true, EverSubmitted = true
+            };
+            var state = new ArtifactsPurchaseLocalState { Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!,
+                OnlineGeneration = 42, LastGeneration = 42, Round = round };
+            type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+            var handle = Guid.NewGuid().ToString("N");
+            var cancelled = false;
+            pipe.BodyForTest = (op, data) =>
+            {
+                if (op == "ext.task.cancel" && data?.GetProperty("taskHandle").GetString() == handle)
+                {
+                    cancelled = true;
+                    return (true, null, null, new { status = "cancel_requested" });
+                }
+                if (op != "ext.task.queueStatus") return null;
+                return (true, null, null, new { taskHandle = handle, idempotencyKey = round.Key,
+                    bgiEpoch = new { processId = round.Epoch!.ProcessId, startTicksUtc = round.Epoch.StartTicksUtc },
+                    status = cancelled ? afterCancel : "pending", executionExitConfirmed = cancelled && afterCancel == "queueCancelled" });
+            };
+            var work = await (Task<ArtifactsPurchaseLocalState?>)type.GetMethod("BeginPurchaseSideWorkAsync", flags)!
+                .Invoke(vm, [DateTimeOffset.UtcNow, null])!;
+            Assert.True(cancelled);
+            Assert.Equal(keepWaiting, work == state);
+            Assert.Equal(keepWaiting, round.YieldBeforeStart);
+            Assert.Equal(keepWaiting ? "groupNotStarted" : null, round.TerminalKind);
+            Assert.Equal(42, state.OnlineGeneration);
+            Assert.Equal(1, pipe.CountOf("ext.task.cancel"));
+        }
+        finally { BgiExternalClient.PipeNameOverrideForTest = previous; }
+    }
+
+    [Theory]
+    [InlineData(-20)]
+    [InlineData(20)]
+    public void ManualOrderUsesServerAgeDespiteDifferentClocks(int offsetMinutes)
+    {
+        var sent = DateTimeOffset.UtcNow;
+        var server = sent.AddMinutes(offsetMinutes);
+        var state = new ArtifactsPurchaseLocalState { LastLocalStopUtc = sent.AddSeconds(-5) };
+        PurchaseInstruction Offer(int age) => ArtifactsPurchaseLocalState.LocalManualTime(
+            new("op", "ManualOnline", "", RequestedAtUtc: server.AddSeconds(-age)), server, sent);
+        Assert.True(state.IsObsoleteManual(Offer(8)));
+        Assert.False(state.IsObsoleteManual(Offer(2)));
+    }
+
+    [Fact]
+    public async Task PurchasePauseIsNotANewManualTaskAndCannotToggleANewerDispatch()
+    {
+        var (vm, config) = Fixture();
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        Publish(vm, new(true, Settings, new("batch", config.PlayerUid, false, []), [], []));
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!,
+            OnlineGeneration = 8, LastGeneration = 8,
+            Round = new() { Context = new("batch:1", config.PlayerUid, config.PlayerUid, new Dictionary<string,string>()),
+                Group = "团购", InstructionId = "job-a" }
+        };
+        type.GetField("_commandExecutor", flags)!.SetValue(vm, new CommandExecutor(null!, "unused"));
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        Task<CommandResult> Pause(string operation, string target) => (Task<CommandResult>)type.GetMethod("ExecuteCommandWithHoeingStopAsync", flags)!
+            .Invoke(vm, [new RemoteCommand { Cmd = "hotkey_execute", CommandId = operation,
+                Params = new() { ["hotkeyConfigName"] = "SuspendHotkey", ["purchasePauseInstruction"] = target } }])!;
+        Assert.Equal("success", (await Pause("p", "job-a")).Status);
+        Assert.True(state.Round.PausedBeforeStart);
+        Assert.Equal("success", (await Pause("p", "job-a")).Status);
+        Assert.True(state.Round.PausedBeforeStart);
+        Assert.Equal("not_current", (await Pause("q", "other-job")).ErrorCode);
+        Assert.True(state.Round.PausedBeforeStart);
+        Assert.Equal("success", (await Pause("continue", "job-a")).Status);
+        Assert.False(state.Round.PausedBeforeStart);
+        Assert.Equal("success", (await Pause("p", "job-a")).Status);
+        Assert.False(state.Round.PausedBeforeStart);
+        Assert.False(state.Revoked);
+        Assert.Equal(8, state.OnlineGeneration);
+    }
+
+    [Fact]
+    public void OldPurchaseCompletionDoesNotConsumeNewRegistrationAndResumedWaitingIsNotStopped()
+    {
+        var (vm, config) = Fixture();
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!,
+            LastGeneration = 46, OnlineGeneration = 46, RegistrationPending = true,
+            LastWaitingActionId = "original-workflow", LastWaitingActionGeneration = 46
+        };
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        var old = new PurchaseInstruction("old", "CompletionAction", "old-batch:3", OnlineGeneration: 44);
+        var reply = new PurchaseSyncReply(true, Settings, new("new-batch", null, false, []), [old], []);
+        Publish(vm, reply);
+        type.GetMethod("AcceptPurchaseInstructions", flags)!.Invoke(vm, [state, reply]);
+        Assert.True(state.IsHandled(old.Id));
+        Assert.Null(state.Completion);
+        Assert.Equal(46, state.OnlineGeneration);
+        Assert.True(state.RegistrationPending);
+        Assert.Same(state, type.GetMethod("BeginPurchaseSideWork", flags)!.Invoke(vm, [DateTimeOffset.UtcNow, "original-workflow"]));
+        Assert.Empty(state.PendingActionStops());
+    }
+
+    [Fact]
+    public async Task ExplicitPurchaseWithdrawalCancelsAnEarlierPurchaseThatHasNotBeenDispatched()
     {
         var (vm, config) = Fixture();
         config.ActiveRoomProfile!.ArtifactsPurchaseGroup = "团购配置组";

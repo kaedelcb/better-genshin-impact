@@ -56,7 +56,7 @@ public sealed class ArtifactsGroupPurchaseFinalWaitTests
         var start = Assert.Single(Poll(0).Instructions, i => i.Kind == "StartRound");
         for (var i = 1; i < 3; i++) { await Join(i); Poll(i, "B"); }
         var finished = Poll(0, events: [new(start.RoundId, "report", new(PurchasePhase.HostReady)),
-            new(start.RoundId, "groupCompleted")], ack: [start.Id]);
+            new(start.RoundId, "report", new(PurchasePhase.Completed)), new(start.RoundId, "groupCompleted")], ack: [start.Id]);
         var original = Assert.Single(finished.Instructions, i => i.Kind == "CompletionAction");
         for (var i = 4; i < 7; i++)
         {
@@ -164,6 +164,152 @@ public sealed class ArtifactsGroupPurchaseFinalWaitTests
         var actions = restored.EndFinalWait(restored.FinalWaitConfirmationId, now.AddSeconds(4));
         Assert.True(restored.IsTerminal);
         Assert.Equal(Uids[5..], actions.Where(a => a.Kind == ArtifactsGroupPurchaseActionKind.CompletionAction).Select(a => a.Uid));
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0, 10)]
+    [InlineData(10, 0)]
+    public async Task ConnectedManualRequestWaitsForFormalRegistrationEvenWithZeroWaits(int mainWait, int finalWait)
+    {
+        await Prepare();
+        _h.Ops.SyncArtifactsPurchase(_monitor, new(_code, false, false, 0,
+            Settings: new(Uids[4..].ToList(), mainWait, finalWait, 0)));
+        var request = new PurchaseManualRequest(_code, [Uids[0]], RunCompletionAction: true);
+        Assert.True(_h.Ops.RequestManualArtifactsPurchase(_monitor, request).Accepted);
+        var pending = Assert.Single(Poll(0).Instructions, i => i.Kind == "ManualOnline");
+        for (var i = 0; i < 4; i++)
+        {
+            _clock.Now = _clock.Now.AddMinutes(1);
+            Assert.True(_h.Ops.RequestManualArtifactsPurchase(_monitor, request).Accepted);
+            var before = Poll(0);
+            Assert.Equal(pending.Id, Assert.Single(before.Instructions, i => i.Kind == "ManualOnline").Id);
+            Assert.Null(before.View!.WaitUntilUtc);
+            Assert.Null(before.View.CurrentRoundId);
+            Assert.False(before.View.Ended);
+        }
+        var ready = Poll(0, "B", ack: [pending.Id]);
+        var round = Assert.Single(ready.Instructions, i => i.Kind == "StartRound");
+        Assert.Equal(Uids[0], round.Context!.HostUid);
+        Assert.DoesNotContain(ready.Instructions, i => i.Kind is "ManualOnline" or "CompletionAction");
+        foreach (var holder in Enumerable.Range(4, 3))
+            Assert.Equal(round.RoundId, Assert.Single(Poll(holder).Instructions, i => i.Kind == "StartRound").RoundId);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task InvalidOrEndedSeatRequiresBothWorldAndGroupExitInEitherOrder(bool invalidated, bool groupFirst)
+    {
+        await Prepare();
+        var host = Assert.Single(Poll(0).Instructions, i => i.Kind == "StartRound");
+        var r = host.RoundId;
+        var x = Assert.Single(Poll(4).Instructions, i => i.Kind == "StartRound");
+        Poll(0, events: [new(r, "report", new(PurchasePhase.HostReady), StartInstructionId: host.Id)], ack: [host.Id]);
+        Poll(4, events: [new(r, "report", new(PurchasePhase.Positioned, 2, Visit: 1), StartInstructionId: x.Id)], ack: [x.Id]);
+        if (invalidated)
+            Poll(4, events: [new(r, "report", new(PurchasePhase.LeftWorld, 2, Visit: 1), StartInstructionId: x.Id)]);
+        else Poll(0, events: [new(r, "groupFailed", StartInstructionId: host.Id)]);
+        var world = new PurchaseEvent(r, "report", new(PurchasePhase.Released, 2, Visit: 1), StartInstructionId: x.Id);
+        var group = new PurchaseEvent(r, "groupCancelled", StartInstructionId: x.Id);
+        var first = groupFirst ? group : world;
+        var last = groupFirst ? world : group;
+        PurchaseMember Seat(PurchaseSyncReply reply) => reply.Rounds.Single(v => v.RoundId == r).Snapshot.Members.Single(m => m.Uid == Uids[4]);
+        var partial = Poll(4, events: [first, first]);
+        Assert.True(Seat(partial).ReleaseRequested);
+        Assert.False(Seat(partial).Released);
+        Assert.Equal(r, partial.View!.RoundFor(Uids[4]));
+        Assert.DoesNotContain(partial.Instructions, i => i.Kind == "StartRound");
+        var complete = Poll(4, events: [last, last, first]);
+        Assert.True(Seat(complete).Released);
+        Assert.False(Seat(complete).HandoffComplete);
+        Assert.Equal(invalidated, Seat(complete).RegionInvalid);
+        Assert.Null(complete.View!.RoundFor(Uids[4]));
+        Assert.DoesNotContain(complete.Instructions, i => i.Kind == "StartRound");
+        Assert.Null(complete.View.FinalWait);
+    }
+
+    [Fact]
+    public async Task EachTimelyWholesaleBStartsANewFinalWaitAndOnlyActualParticipantsFinish()
+    {
+        await Prepare();
+        var first = Assert.IsType<PurchaseFinalWait>(Poll(0, "B").View!.FinalWait);
+        _clock.Now = _clock.Now.AddMinutes(59);
+        await Join(1);
+        Assert.Equal(first.WaitUntilUtc, View().FinalWait!.WaitUntilUtc);
+        var next = Assert.IsType<PurchaseFinalWait>(Poll(1, "B").View!.FinalWait);
+        Assert.Equal(first.BatchId, next.BatchId);
+        Assert.Equal(_clock.Now.AddHours(1).UtcDateTime, next.WaitUntilUtc);
+        Assert.NotEqual(first.ConfirmationId, next.ConfirmationId);
+        Assert.False(End(first).Accepted);
+        _clock.Now = _clock.Now.AddMinutes(59);
+        await Join(2);
+        var last = Assert.IsType<PurchaseFinalWait>(Poll(2, "B").View!.FinalWait);
+        Assert.Equal(Uids[3], Assert.Single(last.MainUids));
+        Assert.Equal(_clock.Now.AddHours(1).UtcDateTime, last.WaitUntilUtc);
+        _clock.Now = _clock.Now.AddHours(1);
+        await _h.Ops.ScanControlRoomTimeoutsAsync();
+        var ended = View();
+        Assert.True(ended.Ended);
+        Assert.Equal("NotExecuted", ended.Members.Single(m => m.Uid == Uids[3]).State);
+        Assert.False(ended.Members.Single(m => m.Uid == Uids[3]).CompletionActionRequested);
+        foreach (var i in new[] { 0, 1, 2, 4, 5, 6 })
+        {
+            var reply = Poll(i, "B");
+            Assert.DoesNotContain(reply.Instructions, action => action.Kind == "StartRound");
+            var completion = Assert.Single(reply.Instructions, action => action.Kind == "CompletionAction");
+            Assert.Equal(first.BatchId, completion.RoundId);
+            Assert.Null(completion.RunCompletionAction);
+            Assert.DoesNotContain(Poll(i, "B", ack: [completion.Id]).Instructions, action => action.Kind == "CompletionAction");
+        }
+    }
+
+    [Theory]
+    [InlineData(9, true)]
+    [InlineData(10, false)]
+    [InlineData(11, false)]
+    public void RestoreJudgesFirstReconnectAgainstSavedDeadlineBeforeApplyingAvailability(int seconds, bool timely)
+    {
+        var now = _clock.Now.UtcDateTime;
+        var state = new ArtifactsGroupPurchaseState(Uids, Uids[..4], Uids[4..], new(0, 10));
+        foreach (var uid in Uids[4..]) state.Register(uid, ArtifactsGroupPurchaseWholesale.Unknown, now);
+        state.Register(Uids[0], ArtifactsGroupPurchaseWholesale.B, now);
+        state.Register(Uids[1], ArtifactsGroupPurchaseWholesale.A, now, available: false);
+        Assert.Equal(now.AddSeconds(10), state.Snapshot().FinalOnlineDeadline);
+        var restored = ArtifactsGroupPurchaseState.Restore(state.Snapshot());
+        var actions = restored.SetAvailability([Uids[1], .. Uids[4..]], now.AddSeconds(seconds));
+        Assert.Equal(!timely, restored.IsTerminal);
+        if (timely)
+        {
+            Assert.Equal(Uids[1], Assert.Single(actions, a => a.Kind == ArtifactsGroupPurchaseActionKind.StartRound).MainUid);
+            Assert.Null(restored.Snapshot().FinalOnlineDeadline);
+        }
+        else
+        {
+            Assert.DoesNotContain(actions, a => a.Kind == ArtifactsGroupPurchaseActionKind.StartRound);
+            Assert.Equal("final_online_wait_timeout", restored.Snapshot().Mains.Single(m => m.Uid == Uids[1]).Reason);
+            Assert.Empty(restored.Register(Uids[1], ArtifactsGroupPurchaseWholesale.B, now.AddSeconds(seconds), explicitUserRequest: true));
+            Assert.Empty(restored.RequestManual([Uids[1]], true, true, now.AddSeconds(seconds)));
+        }
+    }
+
+    [Fact]
+    public void FinalWaitEditsReuseItsStartAndCannotReopenAnExpiredBatch()
+    {
+        var now = _clock.Now.UtcDateTime;
+        var state = new ArtifactsGroupPurchaseState(Uids, Uids[..4], Uids[4..], new(0, 10));
+        state.Register(Uids[0], ArtifactsGroupPurchaseWholesale.B, now);
+        var old = state.FinalWaitConfirmationId;
+        state.UpdateWaitSettings(new(0, 7), now.AddSeconds(6));
+        Assert.Equal(now.AddSeconds(7), state.Snapshot().FinalOnlineDeadline);
+        Assert.NotEqual(old, state.FinalWaitConfirmationId);
+        Assert.Empty(state.EndFinalWait(old, now.AddSeconds(6)));
+        var expired = state.UpdateWaitSettings(new(0, 30), now.AddSeconds(7));
+        Assert.Single(expired, a => a.Kind == ArtifactsGroupPurchaseActionKind.BatchCompleted);
+        Assert.True(state.IsTerminal);
+        Assert.All(state.Snapshot().Mains.Skip(1), m => Assert.Equal("final_online_wait_timeout", m.Reason));
     }
 
     [Fact]

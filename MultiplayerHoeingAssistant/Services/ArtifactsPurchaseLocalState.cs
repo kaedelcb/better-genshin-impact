@@ -22,6 +22,67 @@ internal sealed class ArtifactsPurchaseLocalState
 {
     public int? OnlineGeneration { get; set; } // null=尚未自动上线；0=已人工撤回/本批已结清
     public int LastGeneration { get; set; }
+    public int LastRawGeneration { get; set; }
+    public bool RegistrationPending { get; set; }
+    public DateTimeOffset? LastLocalStopUtc { get; set; }
+    // 指令尚未领取时本机已明确停止。必须按原指令补交撤销，而不是把迟到通知当作普通受理。
+    public string? DeclinedManualId { get; set; }
+    public DateTimeOffset? ManualWorkUtc { get; set; }
+    public long? ManualWorkflowTimestamp { get; set; }
+    public string? ManualWorkflowRunId { get; set; }
+    public long? LastManualStartTimestamp { get; set; }
+    public string? ManualWorkJob { get; set; }
+    public BgiEpoch? ManualWorkEpoch { get; set; }
+    [JsonIgnore] internal int ManualWorkInFlight;
+    [JsonIgnore] internal bool ReadFailed;
+    [JsonIgnore] internal DateTime NextBulkCheckUtc;
+
+    internal bool ManualWorkPending => ManualWorkUtc != null;
+
+    internal void ClearManualWork()
+    {
+        ManualWorkUtc = null;
+        ManualWorkflowTimestamp = null;
+        ManualWorkflowRunId = null;
+        ManualWorkEpoch = null;
+        ManualWorkJob = null;
+    }
+
+    internal void MarkWaitingStop(string id)
+    {
+        lock (_ackGate) StoppedActionIds.Add(id);
+    }
+
+    // 用同一次回复中指令的年龄换算成本机时间。与本机操作重叠的在途请求优先保留本机操作。
+    internal static PurchaseInstruction LocalManualTime(PurchaseInstruction instruction, DateTimeOffset? serverTime,
+        DateTimeOffset sentAt)
+    {
+        if (instruction.Kind != "ManualOnline" || instruction.RequestedAtUtc is not { } issued || serverTime is not { } now)
+            return instruction;
+        var age = now > issued ? now - issued : TimeSpan.Zero;
+        return instruction with { RequestedAtUtc = age < sentAt - DateTimeOffset.MinValue ? sentAt - age : DateTimeOffset.MinValue };
+    }
+
+    internal bool IsObsoleteManual(PurchaseInstruction instruction) => LastLocalStopUtc is { } stopped
+        && instruction.RequestedAtUtc is { } issued && issued <= stopped;
+
+    internal int RenewRegistration(OnlineIntentLifecycle intents, int expected, PurchaseRegistration? registration)
+    {
+        lock (_ackGate)
+        {
+            if (registration is not { Registered: false, GenerationFloor: > 0 } || !RegistrationPending
+                || Revoked || OnlineGeneration != expected || LastGeneration != expected || Round != null
+                || Ticket != null || Completion != null || ResetRecovery != null || Lifetime.IsCancellationRequested) return 0;
+            int next = intents.RenewPurchaseRegistration(expected, registration.GenerationFloor);
+            if (next == 0) return 0;
+            foreach (var id in _liveManualOnlineAcks.Keys.ToArray())
+                if (_liveManualOnlineAcks[id] == expected) _liveManualOnlineAcks[id] = next;
+            if (AutomaticHolderGeneration == expected) AutomaticHolderGeneration = next;
+            if (HolderResetOnlineGeneration == expected) HolderResetOnlineGeneration = next;
+            OnlineGeneration = LastGeneration = next;
+            return next;
+        }
+    }
     public long? OnlineIntentTimestamp { get; set; }
     public PurchaseResetRecovery? ResetRecovery { get; set; }
     public int? ResetWithdrawnGeneration { get; set; }
@@ -38,6 +99,7 @@ internal sealed class ArtifactsPurchaseLocalState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? ResetBgiGeneration { get; set; }
     public string? HolderReleaseRoundId { get; set; }
+    public PurchaseContext? ExitedHolderContext { get; set; }
     public string? HolderReleaseStartInstructionId { get; set; }
     public bool RearmHolderAfterReset { get; set; }
     public string? BulkRoute { get; set; }
@@ -80,6 +142,8 @@ internal sealed class ArtifactsPurchaseLocalState
     public string? LastWaitingActionId { get; set; }
     public int LastWaitingActionGeneration { get; set; }
     public string? LastCompletionActionId { get; set; }
+    public string? WaitingWorkflow { get; set; }
+    public string? CompletionWorkflow { get; set; }
     public int LastCompletionActionGeneration { get; set; }
     public HashSet<string> StoppedActionIds { get; set; } = new(StringComparer.Ordinal);
     public bool ReleaseStoppedTakeover { get; set; }
@@ -124,7 +188,7 @@ internal sealed class ArtifactsPurchaseLocalState
     // 新的人工上线指令允许解除旧撤回；仍保持现有已上线代次，不重复启动原轮次。
     internal int AcceptManualOnline(PurchaseInstruction instruction, OnlineIntentLifecycle intents)
     {
-        if (IsHandled(instruction.Id) || Round != null || Completion != null || Ticket != null || SendGateClosed) return 0;
+        if (IsHandled(instruction.Id) || IsObsoleteManual(instruction) || Round != null || Completion != null || Ticket != null || SendGateClosed) return 0;
         var generation = intents.ArmedOnlineGeneration ?? intents.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
         if (generation <= 0) return 0;
         if (LastGeneration != generation || Revoked)
@@ -136,7 +200,10 @@ internal sealed class ArtifactsPurchaseLocalState
             CompletionLaunch = null;
         }
         LastGeneration = generation;
+        RegistrationPending = true;
+        if (instruction.RequestedAtUtc is { } issued && ManualWorkUtc <= issued) ClearManualWork();
         OnlineIntentTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        LastManualStartTimestamp = OnlineIntentTimestamp;
         StopVersion = null;
         AutomaticHolderGeneration = null;
         HolderResetOnlineGeneration = null;
@@ -194,8 +261,14 @@ internal sealed class ArtifactsPurchaseLocalState
     internal static ArtifactsPurchaseLocalState Load(string identity)
     {
         var path = StatePath(identity);
-        var state = File.Exists(path) ? JsonSerializer.Deserialize<ArtifactsPurchaseLocalState>(File.ReadAllText(path)) : null;
-        state ??= new();
+        ArtifactsPurchaseLocalState state;
+        try
+        {
+            state = JsonSerializer.Deserialize<ArtifactsPurchaseLocalState>(File.ReadAllText(path))
+                ?? throw new JsonException("团购记录为空");
+        }
+        catch (FileNotFoundException) { state = new(); }
+        catch (DirectoryNotFoundException) { state = new(); }
         state.Identity = identity;
         state.Revoked = state.OnlineGeneration == 0 && state.CompletedBatchId == null;
         return state;
@@ -208,6 +281,7 @@ internal sealed class ArtifactsPurchaseLocalState
     {
         lock (_ackGate)
         {
+            if (ReadFailed) return false; // 读取失败不能拿临时空对象覆盖原有未决作业。
             var json = JsonSerializer.Serialize(this);
             if (json == _lastSaved) return true;
             if (!LocalPeerSyncService.WriteFileAtomic(StatePath(Identity), json)) return false;
@@ -222,7 +296,27 @@ internal sealed class ArtifactsPurchaseLocalRound
     public required PurchaseContext Context { get; init; }
     public required string Group { get; init; }
     public string InstructionId { get; init; } = "";
-    public string Key => "purchase/" + Context.RoundId + "/" + Context.LocalUid + "/" + InstructionId + "/" + Epoch?.StartTicksUtc;
+    public int RecoveryAttempt { get; set; }
+    public string Key => "purchase/" + Context.RoundId + "/" + Context.LocalUid + "/" + InstructionId
+        + (RecoveryAttempt == 0 ? "" : "/resume-" + RecoveryAttempt) + "/" + Epoch?.StartTicksUtc;
+
+    internal bool CanRecoverEnvironment(BgiTaskQueueStatus? terminal) => !StopRequested && !EndRequested
+        && !NeedsStopObservation && !ShouldReleaseBeforeStart && terminal is
+            { ErrorCode: "purchase_environment_lost", Status: "failed", ExecutionExitConfirmed: true }
+        && (!IsHolder || !Snapshot.Members.Any(m => m.Uid == Context.LocalUid
+            && (m.ReleaseRequested || m.Released || m.RegionInvalid)));
+
+    internal void BeginEnvironmentRecovery()
+    {
+        RecoveryAttempt++;
+        PreviousProcessMayHaveStarted = true;
+        JobId = null;
+        Submitted = false;
+        AcknowledgedSequence = 0;
+        AppliedSnapshotAtUtc = default;
+        NativeTerminal = null;
+        TerminalKind = TerminalReason = null;
+    }
     public BgiEpoch? Epoch { get; set; }
     public string? JobId { get; set; }
     public bool Submitted { get; set; }
@@ -232,6 +326,10 @@ internal sealed class ArtifactsPurchaseLocalRound
     public bool EndRequested { get; set; }
     public bool StopRequested { get; set; }
     public bool NeedsStopObservation { get; set; }
+    public bool YieldBeforeStart { get; set; }
+    public bool PausedBeforeStart { get; set; }
+    // 开关命令可能在继续之后再次送达，按本次派工保存已生效的操作号。
+    public HashSet<string> AppliedPauseCommands { get; set; } = [];
     public bool PreviousProcessMayHaveStarted { get; set; }
     [JsonIgnore] internal bool HasProvenNeverStarted => !NeedsStopObservation && !Submitted && !EverSubmitted
         && !PreviousProcessMayHaveStarted && !ConfigStarted && !NativeStarted;

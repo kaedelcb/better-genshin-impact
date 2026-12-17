@@ -7,11 +7,13 @@ public sealed class PurchaseColdStartGateTests
 {
     private readonly string _roundId = Guid.NewGuid().ToString("N") + ":1";
 
+    private ArtifactsPurchaseLocalRound Round(string uid, string? roundId = null) => new()
+    {
+        Context = new(roundId ?? _roundId, uid, "main", new Dictionary<string, string>()), Group = "团购"
+    };
+
     private PurchaseColdStartGate Gate(string uid, Func<bool>? running = null, string? roundId = null) =>
-        new(new ArtifactsPurchaseLocalRound
-        {
-            Context = new(roundId ?? _roundId, uid, "main", new Dictionary<string, string>()), Group = "团购"
-        }, running ?? (() => false));
+        new(Round(uid, roundId), running ?? (() => false));
 
     [Fact]
     public async Task ThreeColdHoldersOnlyAdmitOneAtATimeAndMeasureFromGameDetection()
@@ -70,6 +72,56 @@ public sealed class PurchaseColdStartGateTests
             return Task.CompletedTask;
         });
         Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), waited);
+        Assert.True(next.TryEnter());
+    }
+
+    [Theory]
+    [InlineData(false, 60)]
+    [InlineData(true, 120)]
+    public async Task JobHandleAloneDoesNotExtendTheWaitButGameAtDeadlineStartsAFullInterval(bool detected, int expectedSeconds)
+    {
+        var round = Round("one");
+        var elapsed = TimeSpan.Zero;
+        using var owner = new PurchaseColdStartGate(round, () => detected && elapsed.TotalSeconds >= 60);
+        using var next = Gate("two");
+        using var last = Gate("three");
+        Assert.True(owner.TryEnter());
+        await owner.HoldForLaunchAsync(CancellationToken.None, duration =>
+        {
+            round.JobId = "queued"; // 真实入口在开始观察之后才填入句柄。
+            Assert.False(next.TryEnter());
+            Assert.False(last.TryEnter());
+            elapsed += duration;
+            Assert.True(elapsed.TotalSeconds <= expectedSeconds, "仅有作业句柄不能无限占用冷启动标记");
+            return Task.CompletedTask;
+        });
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), elapsed);
+        Assert.Equal("queued", round.JobId);
+        Assert.True(next.TryEnter());
+        Assert.False(last.TryEnter());
+        await next.HoldForLaunchAsync(CancellationToken.None, _ => Task.CompletedTask);
+        Assert.True(last.TryEnter());
+    }
+
+    [Fact]
+    public async Task StopWhileWaitingPreventsAdmissionAfterThePreviousHolderReleases()
+    {
+        var first = Round("one");
+        var waiting = Round("two");
+        using var owner = new PurchaseColdStartGate(first, () => false);
+        using var stopped = new PurchaseColdStartGate(waiting, () => false);
+        using var next = Gate("three");
+        Assert.True(owner.TryEnter());
+        Assert.False(stopped.TryEnter());
+        var ticks = 0;
+        await owner.HoldForLaunchAsync(CancellationToken.None, _ =>
+        {
+            ticks++;
+            first.StopRequested = waiting.StopRequested = true;
+            return Task.CompletedTask;
+        });
+        Assert.Equal(1, ticks);
+        Assert.False(stopped.TryEnter());
         Assert.True(next.TryEnter());
     }
 

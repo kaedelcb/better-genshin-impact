@@ -46,6 +46,51 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
     }, Epoch, stop, Stopwatch.GetTimestamp(), "confirmed-B");
 
     [Theory]
+    [InlineData("not_found", false, true)]
+    [InlineData("pending", true, false)]
+    [InlineData("running", true, false)]
+    [InlineData("completed", false, false)]
+    public async Task NewPurchaseOnlyWithdrawsItsExactPriorSuccessor(string stage, bool cancelByHandle, bool withdrawByKey)
+    {
+        var old = "room-orch-purchase-" + Guid.NewGuid().ToString("N");
+        var next = "room-orch-purchase-" + Guid.NewGuid().ToString("N");
+        var key = CommandExecutor.RoomOrchestrationTaskKey(old);
+        var handle = stage == "not_found" ? null : Guid.NewGuid().ToString("N");
+        _pipe.BodyForTest = (op, _) => op switch
+        {
+            "ext.task.queueStatus" => (true, null, null, new { status = stage, bgiEpoch = WireEpoch, taskHandle = handle,
+                idempotencyKey = key, executionExitConfirmed = stage == "completed" }),
+            "ext.task.cancel" => (true, null, null, new { status = "purchase_withdrawn", purchaseKey = key }),
+            _ => null
+        };
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var status = await _client.QueryTaskQueueStatusByKeyAsync(key, budget.Token);
+        Assert.NotNull(status);
+        // 同名计划的新轮、进程替换和未确认的原查询均不得停止其他任务。
+        Assert.False(await MainViewModel.StopPurchaseRoomJobAsync(_client, next, Epoch, handle, status, budget.Token));
+        Assert.False(await MainViewModel.StopPurchaseRoomJobAsync(_client, old, new BgiEpoch
+            { ProcessId = Epoch.ProcessId, StartTicksUtc = Epoch.StartTicksUtc - 1 }, handle, status, budget.Token));
+        Assert.False(await MainViewModel.StopPurchaseRoomJobAsync(_client, old, Epoch, Guid.NewGuid().ToString("N"), status, budget.Token));
+        Assert.False(await MainViewModel.StopPurchaseRoomJobAsync(_client, old, Epoch, handle, null, budget.Token));
+        Assert.Equal(0, _pipe.CountOf("ext.task.cancel"));
+        Assert.Equal(withdrawByKey, await MainViewModel.StopPurchaseRoomJobAsync(_client, old, Epoch, handle, status, budget.Token));
+        Assert.Equal(0, _pipe.CountOf("ext.task.start"));
+        var cancels = _pipe.Received.Where(frame => frame.Operation == "ext.task.cancel").ToList();
+        if (cancelByHandle || withdrawByKey)
+        {
+            var data = Assert.Single(cancels).Data!.Value;
+            Assert.Equal(Epoch.ProcessId, data.GetProperty("bgiEpoch").GetProperty("processId").GetInt32());
+            if (withdrawByKey) Assert.Equal(key, data.GetProperty("withdrawUnacceptedPurchase").GetString());
+            else
+            {
+                Assert.Equal(handle, data.GetProperty("taskHandle").GetString());
+                Assert.Equal("v1", data.GetProperty("ownedOnly").GetString());
+            }
+        }
+        else Assert.Empty(cancels);
+    }
+
+    [Theory]
     [InlineData("not-ready")]
     [InlineData("reconnected")]
     [InlineData("ready")]
@@ -376,7 +421,8 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
         public string IntentId { get; }
         public string Path { get; }
 
-        public CommittedPurchaseFile(RoomOrchestrationLaunch launch, bool directOnline)
+        public CommittedPurchaseFile(RoomOrchestrationLaunch launch, bool directOnline, AssistConfig? config = null,
+            string? roomInstanceId = null)
         {
             Assert.True(AssistantDataDirectory.IsExplicit);
             Path = (string)VmType.GetField("RoomOrchestrationExecutionPath", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
@@ -384,7 +430,7 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
             IntentId = launch.IntentId;
             var source = new AssistantRoomProfile { Id = "source", RoomCode = "ROOM-A" };
             var target = new AssistantRoomProfile { Id = "target", RoomCode = "ROOM-B" };
-            _config = new AssistConfig { PlayerUid = "100000031", ServerUrl = "https://orchestration-restart.example.test",
+            _config = config ?? new AssistConfig { PlayerUid = "100000031", ServerUrl = "https://orchestration-restart.example.test",
                 ActiveRoomProfileId = target.Id, RoomProfiles = [source, target] };
             var policy = launch.Policy.PostSwitchTask();
             policy.RoomSwitch = Assert.Single(RoomSwitchCompletion.Choices(_config, source.Id)) with
@@ -398,6 +444,7 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
             Set("SwitchState", "switched");
             Set("CommittedAtUtc", at);
             Set("TargetIdentity", launch.RoomIdentity);
+            if (roomInstanceId != null) Set("TargetRoomInstanceId", roomInstanceId);
             Set("SubmitAttempted", !directOnline);
             var records = Array.CreateInstance(RecordType, 1);
             records.SetValue(record, 0);
@@ -407,13 +454,18 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
             Assert.True(LocalPeerSyncService.WriteFileAtomic(Path, JsonSerializer.Serialize(snapshot, fileType)));
         }
 
-        public MainViewModel Reopen(BgiExternalClient ext, TaskCenterHost? host = null)
+        public MainViewModel Reopen(BgiExternalClient ext, TaskCenterHost? host = null, SignalRClient? room = null)
         {
             var vm = new MainViewModel { RoomCode = _config.ActiveRoomProfile!.RoomCode };
             VmType.GetField("_config", Instance)!.SetValue(vm, _config);
             VmType.GetField("_externalClient", Instance)!.SetValue(vm, ext);
             VmType.GetField("_taskCenterHost", Instance)!.SetValue(vm, host);
-            VmType.GetField("_disposing", Instance)!.SetValue(vm, true); // Stop detached observation; this fixture drives the readback.
+            if (room == null) VmType.GetField("_disposing", Instance)!.SetValue(vm, true); // Fixture drives the readback.
+            else
+            {
+                VmType.GetField("_signalRClient", Instance)!.SetValue(vm, room);
+                host!.FlowRuntime.IsRoomIdentityCurrent = vm.IsAssistantRoomIdentityCurrent;
+            }
             Call(vm, "LoadRoomOrchestrationExecution");
             return vm;
         }
@@ -501,6 +553,112 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
             Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "workflow", SpecifiedTaskName = snapshot.Document.Name,
             SpecifiedWorkflowId = snapshot.Document.WorkflowId, SpecifiedConfigRevision = snapshot.Revision, SpecifiedStartMode = "beginning",
         }, Epoch, 0, Stopwatch.GetTimestamp(), "confirmed-B");
+
+    private sealed class WorkflowProbe(BgiExternalClient client) : IWorkflowExecutionBoundary, IWorkflowPrerequisiteAdapter, IWorkflowTerminalExecutor
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Nodes { get; } = new();
+        public bool SingleNativeSupported => false;
+        public bool RequiresStopAuthority => true;
+        public async Task<bool?> InspectStopAuthorityAsync(WorkflowStopAuthorityRecord authority, CancellationToken ct)
+            => await client.ReadStateContinuationStopVersionAsync(client.ServerEpoch!, ct) is { } version
+                ? version == authority.Version : null;
+        public Task<BoundarySubmitResult> SubmitAsync(WorkflowSubmitRequest request, CancellationToken ct)
+        {
+            TerminalReleaseFixtureFacts.FreezeBody(request);
+            Nodes.Enqueue(request.Occurrence.NodeId);
+            return Task.FromResult(BoundarySubmitResult.AcceptedWith(request.Occurrence.NodeId));
+        }
+        public TaskCompletionSource Registered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<BoundaryTerminalResult> AwaitTerminalAsync(string jobId, CancellationToken ct)
+        {
+            await Registered.Task.WaitAsync(ct);
+            return BoundaryTerminalResult.Observed("succeeded");
+        }
+        public Task<PrerequisiteResult> ExecuteAsync(WorkflowStrategy strategy, WorkflowRunRecord run,
+            WorkflowNodeOccurrence occurrence, CancellationToken ct) => Task.FromResult(PrerequisiteResult.ProceedInstance);
+        public Task<TerminalExecutionResult> ExecuteAsync(WorkflowTerminalAction action, WorkflowRunRecord run, CancellationToken ct)
+            => Task.FromResult(TerminalExecutionResult.Executed("terminal"));
+    }
+
+    [Fact]
+    public Task LegacyPurchaseWorkflowResumesOnlyItsRegisteredUnfinishedNodeAfterRestart()
+        => FourMemberFinishEntryTests.WithPurchaseWorkflowRoomAsync(async (config, client) =>
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            var ct = budget.Token;
+            var instance = (await client.ReadPurchaseRoomAccessAsync(ct)).RoomInstanceId;
+            Assert.False(string.IsNullOrWhiteSpace(instance));
+            foreach (var scenario in new[] { "same", "reconnected", "between-writes", "completed", "missing", "rebuilt", "stopped" })
+            {
+                var root = Path.Combine(_directory, scenario);
+                var probe = new WorkflowProbe(_client);
+                TaskCenterHost Open() => new(Path.Combine(root, "flows"), Path.Combine(root, "runs"), Path.Combine(root, "catalog.json"),
+                    () => _client, null, (_, flows, runs) => new WorkflowRunner(flows, runs, probe, probe, probe), () => (true, null),
+                    admissionWired: true, admissionSeams: new() { Epoch = WorkflowStopAuthority.Epoch(Epoch), Occupied = false, FactsUnknown = false });
+                var host = Open();
+                MainViewModel? vm = null;
+                try
+                {
+                    var flow = new WorkflowDocument { Name = "切房后计划", Activation = new() { Status = "active" }, Nodes =
+                    [
+                        new() { NodeId = "first", Kind = "resource.oneDragonConfig", Ref = new() { Config = "A", Revision = "a" } },
+                        new() { NodeId = "second", Kind = "resource.oneDragonConfig", Ref = new() { Config = "B", Revision = "b" } }
+                    ] };
+                    host.SaveFlow(flow, null);
+                    var launch = PurchaseWorkflowLaunch(host.LoadFlowSnapshot(flow.WorkflowId!));
+                    if (scenario == "same") launch = launch with { RoomIdentity = client.DesktopControlContext };
+                    host.FlowRuntime.IsRoomIdentityCurrent = identity => identity == launch.RoomIdentity;
+                    var completed = scenario == "completed";
+                    if (!completed) host.Runs.PublishFaultForTest = run => run.CurrentSubmission?.NodeId == "second" ? new IOException("发送前中断") : null;
+                    var started = await host.StartRoomOrchestrationWorkflowAsync(launch, _ => Task.CompletedTask, ct);
+                    probe.Registered.TrySetResult();
+                    Assert.Equal("success", started.Status);
+                    while (host.IsDriving(flow.WorkflowId!)) await Task.Delay(10, ct);
+                    var original = Assert.Single(host.Runs.List());
+                    Assert.Equal(completed ? WorkflowRunState.Succeeded : WorkflowRunState.Interrupted, original.State);
+                    if (!completed) Assert.Equal("first", Assert.Single(probe.Nodes));
+                    await host.ShutdownAsync();
+                    host = Open();
+                    var stable = "purchase-workflow/" + launch.IntentId;
+                    if (scenario == "between-writes")
+                        Assert.True(await host.TryMigratePurchaseWorkflowRoomAsync(original, launch.RoomIdentity, stable, () => true, ct));
+                    if (scenario == "stopped") _pipe.BodyForTest = (op, _) => op == "ext.execution.manualStopFence"
+                        ? (true, null, null, new { bgiEpoch = WireEpoch, stopVersion = 1L, lastManualStopTimestamp = Stopwatch.GetTimestamp(),
+                            monotonicFrequency = Stopwatch.Frequency }) : null;
+                    // 旧助手在收到运行号前退出。重启由实际观察入口查原登记，不能依靠计划名称重新启动。
+                    using var file = new CommittedPurchaseFile(launch, false, config, scenario switch
+                        { "same" or "missing" => null, "rebuilt" => "another-instance", _ => instance });
+                    vm = file.Reopen(_client, host, client);
+                    var blocked = scenario is "missing" or "rebuilt" or "stopped";
+                    while (blocked ? file.Property(vm, "FirstFailure") == null : !Equals(file.Property(vm, "ResultAcknowledged"), true))
+                        await Task.Delay(25, ct);
+                    var observed = await host.QueryRoomOrchestrationWorkflowAsync(original.RunId, launch.IntentId, ct);
+                    Assert.Equal(blocked || completed ? launch.RoomIdentity : stable, observed!.RoomIdentity);
+                    Assert.Equal(original.RunId, Assert.Single(host.Runs.List()).RunId);
+                    if (blocked)
+                    {
+                        Assert.Contains(scenario switch { "missing" => "缺少切房", "rebuilt" => "重建", _ => "停止授权" }, (string)file.Property(vm, "Message")!);
+                        Assert.Null(file.Property(vm, "PurchaseWorkflowIdentity"));
+                        Assert.Equal("first", Assert.Single(probe.Nodes));
+                        continue;
+                    }
+                    Assert.Equal("completed", observed.Status);
+                    var saved = file.Reopen(_client, host);
+                    Assert.Equal(completed ? null : stable, file.Property(saved, "PurchaseWorkflowIdentity"));
+                    Assert.Equal(completed ? launch.RoomIdentity : client.DesktopControlContext, file.Property(saved, "TargetIdentity"));
+                    Assert.Equal(instance, file.Property(saved, "TargetRoomInstanceId"));
+                    Assert.Equal(original.RunId, file.Property(saved, "RunId"));
+                    Assert.Equal(original.WireRunId, file.Property(saved, "WireRunId"));
+                    Assert.Equal("completed", file.Property(saved, "PostState"));
+                    Assert.Equal(new[] { "first", "second" }, probe.Nodes.ToArray());
+                }
+                finally
+                {
+                    if (vm != null) VmType.GetField("_disposing", Instance)!.SetValue(vm, true);
+                    await host.ShutdownAsync();
+                }
+            }
+        });
 
     [Fact]
     public async Task CancellingAnUnwrittenSuccessorClosesItsSubmissionAndDoesNotBlockTheNextWorkflow()

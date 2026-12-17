@@ -162,12 +162,13 @@ public sealed record RoomMonitorSnapshot(
                 state = new PurchaseMemberView(member.Uid, role, "idle");
             }
             // 本机任务与团购轮次互不代替；未取得任务状态时不将默认 false 当作空闲。
-            var player = member.Online ? players.FirstOrDefault(p => p.PlayerUid == member.Uid) : null;
+            var matches = players.Where(p => p.PlayerUid == member.Uid).Take(2).ToArray();
+            var player = member.Online && matches.Length == 1 ? matches[0] : null;
             var taskKnown = player is not null && (player.TaskStatusAvailable == true || player.BgiStatus == "stopped");
             return member with
             {
                 Purchase = state,
-                PurchaseReadiness = readiness?.GetValueOrDefault((room.Code, member.Uid)),
+                PurchaseReadiness = matches.Length > 1 ? "unknown" : readiness?.GetValueOrDefault((room.Code, member.Uid)),
                 TaskRunning = taskKnown ? player!.TaskRunning : null,
                 TaskPaused = taskKnown ? player!.TaskPaused : null,
                 CurrentTaskName = taskKnown ? player!.CurrentTaskName : null,
@@ -246,19 +247,37 @@ public sealed record RoomMonitorControlRoom(
 public sealed record RoomMonitorPurchaseSummary(int MainCount, int SettledCount, int CompletedCount,
     int SkippedCount, int AbnormalCount, int CancelledCount)
 {
+    public int RoomMainCount { get; init; } = MainCount;
     public int PendingCount => MainCount - SettledCount;
+    public int PartialCount { get; init; }
+    public int FailedCount { get; init; }
+    public int NotExecutedCount => AbnormalCount - PartialCount - FailedCount;
 
-    internal static RoomMonitorPurchaseSummary? Create(PurchaseRoomView? purchase)
+    internal static RoomMonitorPurchaseSummary? Create(PurchaseRoomView? purchase,
+        IReadOnlyList<PurchasePastAttempt>? previousMains = null)
     {
         if (purchase is null || string.IsNullOrEmpty(purchase.BatchId)) return null;
         var mains = purchase.Members.Where(member => member.Role == "main").ToArray();
-        var completed = mains.Count(member => member.State == nameof(ArtifactsGroupPurchaseOutcome.Succeeded));
-        var skipped = mains.Count(member => member.State == nameof(ArtifactsGroupPurchaseOutcome.SkippedWholesaleB));
-        var abnormal = mains.Count(member => member.State is nameof(ArtifactsGroupPurchaseOutcome.Partial)
-            or nameof(ArtifactsGroupPurchaseOutcome.Failed) or nameof(ArtifactsGroupPurchaseOutcome.NotExecuted));
-        var cancelled = mains.Count(member => member.State == nameof(ArtifactsGroupPurchaseOutcome.Cancelled));
-        // 只汇总权威成员终态；结清人数不反推占位组释放、整房批次完成或个人采集成功。
-        return new(mains.Length, completed + skipped + abnormal + cancelled, completed, skipped, abnormal, cancelled);
+        var results = new Dictionary<string, string>(StringComparer.Ordinal);
+        // 重置可能使最终视图回到待命。只用该人最近一次实际尝试补足历史，补跑中的人以本次为准。
+        foreach (var previous in previousMains ?? [])
+            results[previous.Uid] = ((ArtifactsGroupPurchaseOutcome)previous.Outcome).ToString();
+        foreach (var main in mains)
+            if (main.Participating ?? !string.Equals(main.State, "idle", StringComparison.OrdinalIgnoreCase))
+                results[main.Uid] = main.State;
+
+        int Count(ArtifactsGroupPurchaseOutcome outcome) => results.Values.Count(state => state == outcome.ToString());
+        var completed = Count(ArtifactsGroupPurchaseOutcome.Succeeded);
+        var skipped = Count(ArtifactsGroupPurchaseOutcome.SkippedWholesaleB);
+        var partial = Count(ArtifactsGroupPurchaseOutcome.Partial);
+        var failed = Count(ArtifactsGroupPurchaseOutcome.Failed);
+        var abnormal = partial + failed + Count(ArtifactsGroupPurchaseOutcome.NotExecuted);
+        var cancelled = Count(ArtifactsGroupPurchaseOutcome.Cancelled);
+        return new(results.Count, completed + skipped + abnormal + cancelled, completed, skipped, abnormal, cancelled)
+        {
+            RoomMainCount = mains.Select(m => m.Uid).Distinct(StringComparer.Ordinal).Count(),
+            PartialCount = partial, FailedCount = failed
+        };
     }
 }
 

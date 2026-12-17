@@ -1,3 +1,4 @@
+using BgiCoordinatorServer.Gateway;
 using BgiCoordinatorServer.Models;
 using BgiCoordinatorServer.Services;
 using Mistletoe.Shared;
@@ -221,8 +222,127 @@ public class AdminMonitorTests
             [new("a", "main", "Partial"), new("b", "main", "Failed"), new("c", "main", "NotExecuted"),
              new("d", "main", "Cancelled"), new("x", "holder", "Released")]);
         var summary = RoomMonitorPurchaseSummary.Create(view)!;
-        Assert.Equal(new RoomMonitorPurchaseSummary(4, 4, 0, 0, 3, 1), summary);
+        Assert.Equal(new RoomMonitorPurchaseSummary(4, 4, 0, 0, 3, 1) { PartialCount = 1, FailedCount = 1 }, summary);
+        Assert.Equal(1, summary.NotExecutedCount);
         Assert.Equal(0, summary.PendingCount);
+    }
+
+    [Fact]
+    public void PurchaseRoom_DoesNotDisplayOneInstancesTaskForAnotherWithTheSameUid()
+    {
+        var auth = new ControlRoomAuth();
+        var code = auth.Create("fixture-password", "10001", ["10001", "20001", "20002", "20003"]).RoomCode;
+        auth.UpdatePurchaseRoom(code, true, new(["20001", "20002", "20003"]));
+        var manager = new RoomManager();
+        foreach (var instance in new[] { "a", "b" })
+            manager.AddToControlRoom("CTRL_" + code, instance, "10001", "主号", instance,
+                initialStatus: new ControlStatus { BgiStatus = "running", TaskStatusAvailable = true, TaskRunning = true, CurrentTaskName = instance });
+        var snapshot = RoomMonitorSnapshot.Create(manager, DateTime.UtcNow, TimeSpan.FromMinutes(2), auth: auth);
+        var members = Assert.Single(snapshot.ControlRooms).Members.Where(m => m.Uid == "10001").ToArray();
+        Assert.NotEmpty(members);
+        Assert.All(members, member =>
+        {
+            Assert.Equal("unknown", member.PurchaseReadiness);
+            Assert.Null(member.CurrentTaskName);
+            Assert.Null(member.TaskRunning);
+        });
+    }
+
+    [Fact]
+    public void PurchaseSummary_OnlyCountsParticipantsAndDoesNotLetAnEarlierAttemptSettleARetry()
+    {
+        var view = new PurchaseRoomView("batch", null, true,
+            [new("a", "main", "Partial"), new("b", "main", "Succeeded"), new("c", "main", "Cancelled"),
+             new("d", "main", "idle"), new("x", "holder", "Released")]);
+        var summary = RoomMonitorPurchaseSummary.Create(view)!;
+        Assert.Equal(4, summary.RoomMainCount);
+        Assert.Equal(3, summary.MainCount);
+        Assert.Equal(3, summary.SettledCount);
+        Assert.Equal(0, summary.PendingCount);
+        Assert.Equal(1, summary.CompletedCount);
+        Assert.Equal(1, summary.PartialCount);
+        var retry = view with { Ended = false, Members = [new("a", "main", "Waiting", Participating: true),
+            new("b", "main", "Waiting", Participating: false)] };
+        var active = RoomMonitorPurchaseSummary.Create(retry,
+            [new("a", 1, (int)ArtifactsGroupPurchaseOutcome.Cancelled, "manual_stop")])!;
+        Assert.Equal(1, active.MainCount);
+        Assert.Equal(0, active.CancelledCount);
+        Assert.Equal(1, active.PendingCount);
+    }
+
+    [Fact]
+    public void PurchaseHistory_ReadsPriorAttemptsFromSavedSnapshotsWithoutCountingOnePersonTwice()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "bgi-purchase-history-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var auth = new ControlRoomAuth(root);
+            var ended = DateTime.UtcNow;
+            var view = new PurchaseRoomView(Guid.NewGuid().ToString("N"), null, true,
+                [new("10001", "main", "idle"), new("10002", "main", "Succeeded"), new("10003", "main", "idle")]);
+            auth.SavePurchaseHistory(new("123456", view, ended),
+                [new("10001") { RoundNumber = 1, Outcome = ArtifactsGroupPurchaseOutcome.Cancelled, Reason = "manual_stop" },
+                 new("10002") { RoundNumber = 2, Outcome = ArtifactsGroupPurchaseOutcome.Partial, Reason = "旧轮缺项" },
+                 new("10002") { RoundNumber = 3, Outcome = ArtifactsGroupPurchaseOutcome.Cancelled }]);
+            var saved = Assert.Single(new ControlRoomAuth(root).ReadPurchaseHistory(RoomLogArchive.GetDate(ended)));
+            var batch = new AdminMonitorRoutes.AdminPurchaseHistoryBatch(saved.View, saved.EndedAtUtc, saved.PreviousMains);
+            Assert.Equal(3, batch.PreviousMains!.Count);
+            Assert.Equal(new PurchasePastAttempt("10002", 2, (int)ArtifactsGroupPurchaseOutcome.Partial, "旧轮缺项"), batch.PreviousMains[1]);
+            Assert.Equal(new RoomMonitorPurchaseSummary(2, 2, 1, 0, 0, 1) { RoomMainCount = 3 }, batch.Summary);
+            Assert.Equal("idle", batch.View.Members[0].State);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task AutoPurchaseRoom_RejectsWebHoeingBeforeAdmissionAndAllowsItAfterRebinding()
+    {
+        var auth = new ControlRoomAuth();
+        var code = auth.Create("fixture-password", "10001", ["10001", "20001", "20002", "20003"]).RoomCode;
+        auth.UpdatePurchaseRoom(code, true, new(["20001", "20002", "20003"]));
+        Assert.Equal(ControlRoomType.Auto, auth.GetPurchaseRoom(code).RoomType);
+        var h = new GatewayTestHarness(controlRoomAuth: auth);
+        var client = GatewayHandlerContext.V3("executor");
+        await h.Dispatcher.DispatchAsync(client, GatewayTestHarness.HelloEnvelope());
+        Assert.True((await h.Ops.JoinControlRoomAsync(client, code, "fixture-password", "10001", "主号",
+            ["10001", "20001", "20002", "20003"], clientInstanceId: "assistant")).Success);
+        await h.Ops.ReportControlStatusAsync(client, new ControlStatus { RoomCode = code, PlayerUid = "10001",
+            OnlineHoeingGroupNames = ["锄地"], OnlineHoeingGroupTypes = ["group"] });
+        var browser = GatewayHandlerContext.V3("browser");
+        await h.Dispatcher.DispatchAsync(browser, GatewayTestHarness.HelloEnvelope());
+        Assert.True((await h.Ops.JoinControlRoomAsync(browser, code, "fixture-password", "web_browser", "主号")).Success);
+        var reply = await h.Dispatcher.DispatchAsync(browser, new GatewayEnvelope
+        {
+            Type = "command", Name = GatewayProtocol.Names.ControlBatchBegin, RequestId = Guid.NewGuid().ToString("N"),
+            Payload = GatewayEnvelope.ToPayload(new { requestId = "web_hoeing_test", targetUids = new[] { "10001" } })
+        });
+        Assert.Contains("团购房间", reply.Payload!["error"]!["message"]!.GetValue<string>());
+        Assert.Null(h.Ops.CurrentCoordinatedBatch(client));
+        auth.UpdatePurchaseRoom(code, false, null);
+        Assert.False(h.Ops.IsPurchaseRoom("CTRL_" + code));
+        Assert.NotNull(await h.Ops.BeginManualCoordinatedBatchAsync(client, "after-rebind", ["10001"], null));
+    }
+
+    [Theory]
+    [InlineData("SoloTask", true)]
+    [InlineData("Javascript", false)]
+    public async Task AutoPurchaseRoom_BeforeFirstSyncChecksTheNativeTaskAndNeverInfersFromName(string kind, bool purchase)
+    {
+        var auth = new ControlRoomAuth();
+        var code = auth.Create("fixture-password", "10001", ["10001"]).RoomCode;
+        var h = new GatewayTestHarness(controlRoomAuth: auth);
+        var executor = GatewayHandlerContext.Legacy("assistant");
+        Assert.True((await h.Ops.JoinControlRoomAsync(executor, code, "fixture-password", "10001", "主号", ["10001"], clientInstanceId: "executor")).Success);
+        await h.Ops.ReportControlStatusAsync(executor, new ControlStatus { RoomCode = code, PlayerUid = "10001", BgiStatus = "running",
+            OnlineHoeingGroupNames = ["绑定组"], OnlineHoeingGroupTypes = ["group"],
+            ConfigGroupTasksWithStatus = new() { ["绑定组"] = [new { name = "狗粮团购", type = kind }] } });
+        if (purchase)
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => h.Ops.BeginManualCoordinatedBatchAsync(executor, "start", ["10001"], null));
+            Assert.Equal("hoeing_room_type_purchase", error.Message);
+            Assert.Null(h.Ops.CurrentCoordinatedBatch(executor));
+        }
+        else Assert.NotNull(await h.Ops.BeginManualCoordinatedBatchAsync(executor, "start", ["10001"], null));
     }
 
     [Fact]

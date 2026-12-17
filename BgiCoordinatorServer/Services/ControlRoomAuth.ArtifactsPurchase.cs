@@ -51,8 +51,65 @@ public sealed partial class ControlRoomAuth
     internal PurchaseSavedRoom? ReadPurchaseState(string code)
     {
         var file = PurchaseStatePath(code);
-        if (!File.Exists(file)) return null;
-        return System.Text.Json.JsonSerializer.Deserialize<PurchaseSavedRoom>(File.ReadAllText(file!), JsonOptions);
+        if (file == null) return null;
+        // File.Exists 在文件被锁、拒绝访问等情况下也可能返回 false，不能据此创建一份新台账。
+        try
+        {
+            using var input = File.OpenRead(file);
+            var saved = System.Text.Json.JsonSerializer.Deserialize<PurchaseSavedRoom>(input, JsonOptions);
+            if (saved is not { State: { Mains.Count: > 0, Holders.Count: >= 3, Waits: not null,
+                    ActiveRounds: not null, PendingQueue: not null, PreviousMains: not null },
+                    Instructions: not null, Rounds: not null, Generations: not null, ReleasedReports: not null,
+                    CompletedRoutes: not null, RunningRoutes: not null }
+                || saved.Instructions.Values.Any(list => list == null || list.Any(i => i == null))
+                || saved.State.Mains.Any(m => m == null || string.IsNullOrWhiteSpace(m.Uid) || m.RoundId == null)
+                || saved.State.Holders.Any(h => h == null || string.IsNullOrWhiteSpace(h.Uid))
+                || saved.State.ActiveRounds.Any(r => r == null || r.Holders is not { Count: 3 } || r.Holders.Any(h => h == null))
+                || saved.Recovery != null && saved.Recovery is not { Decisions: not null, Stops: not null, HighestUsed: not null,
+                    ManualReceipts: not null, Owners: not null, Completions: not null, CompletionGenerations: not null,
+                    VersionedExecutors: not null, ExitedGroups: not null, Redispatched: not null, WithdrawnHolders: not null })
+                throw new System.Text.Json.JsonException("团购记录缺少必要的成员、派工或执行进度");
+            return saved;
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    // 同名房间重建时只读取旧操作号用于拒绝重放，绝不恢复原房名单、指令或派工。
+    internal HashSet<string> RetiredPurchaseOperations(string code)
+    {
+        var operations = new HashSet<string>(StringComparer.Ordinal);
+        if (PurchaseStatePath(code) is not { } current || Path.GetFileName(current) == code + ".purchase.json")
+            return operations;
+        foreach (var file in Directory.EnumerateFiles(Path.GetDirectoryName(current)!, code + ".*purchase.json"))
+        {
+            if (file == current) continue;
+            using var input = File.OpenRead(file);
+            using var saved = System.Text.Json.JsonDocument.Parse(input);
+            if (!saved.RootElement.TryGetProperty("recovery", out var recovery)
+                || recovery.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+            if (recovery.TryGetProperty("decisions", out var decisions))
+                foreach (var entry in decisions.EnumerateObject()) operations.Add(entry.Name);
+            if (recovery.TryGetProperty("stops", out var stops))
+                foreach (var stop in stops.EnumerateArray()) if (stop.GetString() is { } key) operations.Add(key);
+        }
+        return operations;
+    }
+
+    // 主台账被锁或损坏期间，停止随当前房间登记保留。删除后重建的同名房间不会继承。
+    internal PendingPurchaseStop[] ReadPurchaseStops(string code)
+    {
+        lock (_gate) return Load().GetValueOrDefault(code)?.PendingPurchaseStops ?? [];
+    }
+
+    internal void SavePurchaseStops(string code, PendingPurchaseStop[]? stops)
+    {
+        lock (_gate)
+        {
+            var rooms = Load();
+            if (rooms.TryGetValue(code, out var room) && !room.Deleted && room.PendingPurchaseStops != stops)
+                SaveRegistration(rooms, code, room with { PendingPurchaseStops = stops });
+        }
     }
 
     internal void SavePurchaseState(string code, PurchaseSavedRoom state)

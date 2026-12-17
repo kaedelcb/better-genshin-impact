@@ -81,7 +81,12 @@ public sealed record ArtifactsGroupPurchaseMainSnapshot(string Uid)
     public bool Registered { get; init; }
     public bool Available { get; init; }
     public ArtifactsGroupPurchaseWholesale Wholesale { get; init; }
+    // 离线顺延与本机正在执行更新的人工任务相互独立。后者不挪动队列位置。
     public bool Deferred { get; init; }
+    public DateTime? OnlineWaitStarted { get; init; }
+    public bool DeferForManualWork { get; init; }
+    public bool ResumeAfterRelease { get; init; }
+    public long ManualOrder { get; init; }
     public ArtifactsGroupPurchaseMainPhase Phase { get; init; }
     public string RoundId { get; init; } = "";
     public int RoundNumber { get; init; }
@@ -90,6 +95,7 @@ public sealed record ArtifactsGroupPurchaseMainSnapshot(string Uid)
     public string Reason { get; init; } = "";
     public IReadOnlyList<string> InvalidHolderUids { get; init; } = [];
     public bool WaitingActionRequested { get; init; }
+    public bool WaitingActionAcknowledged { get; init; }
     public bool CompletionActionRequested { get; init; }
     public ArtifactsGroupPurchaseRetry? RetryAfterRelease { get; init; }
     public bool ResetAfterRelease { get; init; }
@@ -102,6 +108,7 @@ public sealed record ArtifactsGroupPurchaseHolderSnapshot(string Uid)
 {
     public bool Registered { get; init; }
     public bool Available { get; init; }
+    public bool DeferForManualWork { get; init; }
     public bool Dispatched { get; init; }
     public bool Withdrawn { get; init; }
     public bool AwaitingDispatchAfterReset { get; init; }
@@ -113,8 +120,20 @@ public sealed record ArtifactsGroupPurchasePositionSnapshot(string Uid)
     // Seat 是实际核对后冻结的 2/3/4P 区域，不是房间 UID 顺序。
     public int Seat { get; init; }
     public ArtifactsGroupPurchaseHolderPhase Phase { get; init; }
+    // 同一派工内的入世次数。旧端为 0，重新派工后从头计。
+    public long Visit { get; init; }
+    public bool VisitExited { get; init; }
+    public long ObservationId { get; init; }
+    public DateTime? FirstPositionReceivedUtc { get; init; }
+    public DateTime? LastPositionedAtUtc { get; init; }
+    // 原始到点上界、离世下界都在协调服时基。缺证据时只暂缓该席位，重连不重置等待。
+    public DateTime? MainReachedByUtc { get; init; }
+    public DateTime? ExitedAfterUtc { get; init; }
+    public DateTime? HandoffPendingSinceUtc { get; init; }
     public bool WasPositioned { get; init; }
     public bool MainReached { get; init; }
+    public bool PositionConfirmedAtArrival { get; init; }
+    public bool HandoffRequested { get; init; }
     public bool HandedOff { get; init; }
     public bool Invalidated { get; init; }
     public bool PhysicallyReleased { get; init; }
@@ -154,6 +173,8 @@ public sealed record ArtifactsGroupPurchaseSnapshot
     public int RoundsStarted { get; init; }
     public string SelectedMainUid { get; init; } = "";
     public DateTime? MainOnlineWaitStarted { get; init; }
+    // 对外显示最早的准备截止，候场缺员的独立起点不能与已预留轮次的 MissingHolderSince 混用。
+    public DateTime? PendingHolderWaitStarted { get; init; }
     public DateTime? HolderPreparationWaitStarted { get; init; }
     public DateTime? HostPreparationWaitStarted { get; init; }
     public DateTime? FinalOnlineWaitStarted { get; init; }

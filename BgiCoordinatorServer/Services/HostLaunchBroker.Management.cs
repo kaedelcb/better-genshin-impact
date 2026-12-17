@@ -16,6 +16,8 @@ public sealed partial class HostLaunchBroker
         public string? Lease { get; set; }
         // 已实际进过房的这次启动，不再处于“等待首次上线”的防重窗口。
         public string? ConnectedLease { get; set; }
+        // 团购首次向唯一执行端交付后允许同实例换连接，不把原请求交给同 UID 的另一台助手。
+        public string? PurchaseInstance { get; set; }
         public bool Suppressed { get; set; }
         public bool FollowPresence { get; set; }
         public bool Bypass { get; set; }
@@ -62,6 +64,13 @@ public sealed partial class HostLaunchBroker
         run.Changed = _clock.GetUtcNow();
     }
 
+    internal HashSet<string> ManuallyStoppedPurchaseHolders(string scope)
+    {
+        lock (_gate) return State(scope).Runs.Values
+            .Where(run => run.Instruction is { Operation: "stop", Automatic: false } && run.Status is not ("cancelled" or "stale"))
+            .Select(run => run.Binding.Uid).ToHashSet(StringComparer.Ordinal);
+    }
+
     internal void CancelReconnectStop(string scope, string uid)
     {
         lock (_gate)
@@ -82,8 +91,10 @@ public sealed partial class HostLaunchBroker
             var changed = state.Delayed.RemoveAll(d => Affected(d.Uid)) != 0;
             foreach (var run in state.Runs.Values)
             {
+                var purchaseStart = run.PurchaseInstance != null && run.Instruction.Operation == "start"
+                    && run.Status is "online" or "offline";
                 if (!Affected(run.Binding.Uid) || run.Status == "closing"
-                    || !Pending(run) && run.Status != "unknown") continue;
+                    || !Pending(run) && run.Status != "unknown" && !purchaseStart) continue;
                 // 已经交给设备的动作只能结账，不能重试；保留回执以便其它小号沿用实际启动间隔。
                 var key = (scope, PurchaseCaller, run.Binding.Uid);
                 var sent = _work.GetValueOrDefault(key);
@@ -222,28 +233,36 @@ public sealed partial class HostLaunchBroker
         }
     }
 
-    internal HolderInstruction? InstructionFor(string scope, string uid, bool peek)
+    internal HolderInstruction? InstructionFor(string scope, string uid, bool peek, string? purchaseInstance = null)
     {
         lock (_gate)
         {
             var run = State(scope).Runs.GetValueOrDefault(uid);
-            if (run == null || !Current(run, ReadSettings(scope))) return null;
-            if (run.Instruction.Operation == "start" && run.Status is "dispatching" or "started" or "unknown"
-                && _clock.GetUtcNow() - run.Changed < QueueLifetime) return run.Instruction;
-            if (!peek && run.Status is "waitingIdle" or "stopping") return run.Instruction;
-            return null;
+            if (run == null || !Current(run, ReadSettings(scope))
+                || run.PurchaseInstance != null && run.PurchaseInstance != purchaseInstance) return null;
+            var start = run.Instruction.Operation == "start" && run.Status is "dispatching" or "started" or "unknown"
+                && _clock.GetUtcNow() - run.Changed < QueueLifetime;
+            if (!start && (peek || run.Status is not ("waitingIdle" or "stopping"))) return null;
+            if (!peek && purchaseInstance != null && run.PurchaseInstance == null)
+            {
+                run.PurchaseInstance = purchaseInstance;
+                SaveActivity();
+            }
+            return run.Instruction;
         }
     }
 
-    internal bool Report(string scope, string uid, string? id, string? result, bool waitingForRoom = false)
+    internal bool Report(string scope, string uid, string? id, string? result, bool waitingForRoom = false,
+        string? purchaseInstance = null)
     {
         lock (_gate)
         {
             var run = State(scope).Runs.GetValueOrDefault(uid);
-            if (run == null || id != run.Instruction.Id || !Current(run, ReadSettings(scope))) return false;
+            if (run == null || id != run.Instruction.Id || !Current(run, ReadSettings(scope))
+                || run.PurchaseInstance != purchaseInstance) return false;
             if (run.Status is "closed" or "stopped" or "closeQueued" or "closing" or "closeSent" or "online")
                 return result == (run.Status == "online" ? "ready" : run.Status == "closeSent" ? "closeSent" : "stopped");
-            if (InstructionFor(scope, uid, false) is not { } instruction) return false;
+            if (InstructionFor(scope, uid, false, purchaseInstance) is not { } instruction) return false;
             var next = result switch
             {
                 "ready" when instruction.Operation == "start" => "online",
