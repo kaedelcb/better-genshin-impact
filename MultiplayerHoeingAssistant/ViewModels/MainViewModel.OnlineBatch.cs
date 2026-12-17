@@ -405,6 +405,60 @@ public partial class MainViewModel
         => start.Source == "manual" && !start.UseCompletionActions
             ? new TaskConflictPolicySettings() : SnapshotOnlineHoeingPolicy();
 
+    // 切房上线要先核对 BGI 才能登记，不能等到全队登记后的准备阶段才补启动。
+    private async Task TryStartBgiForRoomRegistrationAsync(CoordinatedBatchSnapshot start, int generation,
+        OnlineIntentLifecycle.RoomChainOrigin origin)
+    {
+        if (origin.Registration is not { AllowBgiRestart: true } registration || origin.RegistrationInFlight
+            || _signalRClient is not { IsControlRoomReady: true } client || _commandExecutor is not { } executor
+            || _processMonitor is not { } monitor || _externalClient?.State == BgiExternalLinkState.Ready
+            || start.Phase != "registering" || start.Source != "online"
+            || CommandExecutor.ProbeOriginalBgiProcess(origin.Epoch) != false
+            || executor.ProbeCurrentSessionBgiPresence() != false) return;
+
+        // 延迟到达的开始通知可能已被手动停止、重置或新批次取代。
+        CoordinatedBatchSnapshot? current;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            current = await client.GetCurrentCoordinatedBatchAsync(timeout.Token);
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException
+            or InvalidOperationException or Services.Gateway.GatewayErrorException or System.Text.Json.JsonException)
+        {
+            AddLog($"[切房上线] 暂无法确认当前开锄批次，等待重试（批次={start.BatchId}）：{ex.Message}");
+            return;
+        }
+        if (current is not { Phase: "registering", Source: "online", CleanupComplete: false }
+            || current.BatchId != start.BatchId || current.Generation != start.Generation
+            || !current.IntentGenerations.TryGetValue(registration.Uid, out var intent) || intent != generation
+            || !current.Members.Any(m => m.Uid == registration.Uid && m.Stage == "pending")) return;
+
+        bool CanStart()
+        {
+            if (executor.ProbeCurrentSessionBgiPresence() != false) return false;
+            lock (_batchGate)
+                return !_disposing && IsExecutorMode && ReferenceEquals(client, _signalRClient)
+                    && ReferenceEquals(executor, _commandExecutor) && ReferenceEquals(monitor, _processMonitor)
+                    && _externalClient?.State != BgiExternalLinkState.Ready && GetAssistantRoomIdentity() is not null
+                    && registration.ControlContext == CurrentControlContext() && registration.Uid == _config?.PlayerUid
+                    && string.Equals(registration.BgiPath, _config?.BgiPath, StringComparison.OrdinalIgnoreCase)
+                    && ReferenceEquals(origin, _intentLifecycle.GetRoomChainOrigin(generation))
+                    && _intentLifecycle.ArmedOnlineGeneration == generation && !_bgiRoomSwitchPreempting
+                    && Volatile.Read(ref _ordinaryStopInProgress) == 0 && Volatile.Read(ref _resetRoomRefreshRunning) == 0
+                    && _localResetGate.CurrentCount != 0 && _activeBatch is null
+                    && start.Generation > ReadCoordinatedResetFence() && !_settledHoeingBatchIds.Contains(start.BatchId);
+        }
+
+        if (!_bgiEnsureGate.Wait(0)) return;
+        try
+        {
+            if (monitor.TryStartForOnlineRegistration(registration.BgiPath, CanStart) is { } started)
+                AddLog($"[切房上线] 原 BGI 已退出，{(started ? "已请求启动 BGI，等待连接后继续登记" : "启动 BGI 失败，保留登记等待重试")}（批次={start.BatchId}，上线代次={generation}）");
+        }
+        finally { _bgiEnsureGate.Release(); }
+    }
+
     private async Task OnCoordinatedBatchStartAsync(CoordinatedBatchSnapshot start)
     {
         // The validated server start is a new admission, not a child of the
@@ -525,7 +579,11 @@ public partial class MainViewModel
             if (incomingRoomChain is { } fence && !await VerifyRoomChainOnlineFenceAsync(onlineGeneration, fence))
             {
                 var continuation = await CheckRoomOnlineContinuationAsync(onlineGeneration, fence);
-                if (continuation.Pending) return;
+                if (continuation.Pending)
+                {
+                    await TryStartBgiForRoomRegistrationAsync(start, onlineGeneration, fence);
+                    return; // 启动不等于就绪。重连或重播时仍须核验新进程身份和停止版本。
+                }
                 continuedEpoch = continuation.Epoch;
                 continuedStopVersion = continuation.StopVersion;
                 freshRoomChain = continuation.Fresh;

@@ -1943,7 +1943,7 @@ public partial class CommandExecutor
     }
 
     /// <summary>本会话 BGI 进程是否存在：true/false；枚举不完整返回 null（按 BGI 可能在运行处理）。</summary>
-    private bool? ProbeCurrentSessionBgiPresence()
+    internal bool? ProbeCurrentSessionBgiPresence()
     {
         if (TaskStartBgiPresenceProbeOverride is { } probe) return probe();
         if (!BgiProcessMonitor.TryGetCurrentSessionBgiProcessesStrict(out var processes, out _)) return null;

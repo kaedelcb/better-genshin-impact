@@ -472,6 +472,19 @@ public class BgiProcessMonitor : IDisposable
         }
     }
 
+    // 登记重播只能补启动，不能杀进程。让路给在途启停和刚启动、尚未能枚举到的实例。
+    internal bool? TryStartForOnlineRegistration(string expectedPath, Func<bool> canStart)
+    {
+        if (!string.Equals(expectedPath, _bgiPath, StringComparison.OrdinalIgnoreCase) || !_processGate.Wait(0))
+            return null;
+        try
+        {
+            if (DateTime.UtcNow < _guardSuppressUntilUtc || !canStart() || _userStopHeld) return null;
+            return RestartBgi();
+        }
+        finally { _processGate.Release(); }
+    }
+
     private readonly object _unresponsiveGate = new();
     private (int Pid, long Ticks)? _unresponsiveOwner;
     private DateTime _unresponsiveSince;
