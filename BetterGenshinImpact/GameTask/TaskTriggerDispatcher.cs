@@ -555,10 +555,16 @@ namespace BetterGenshinImpact.GameTask
                 using var content = new CaptureContent(bitmap, _frameIndex, _timer.Interval);
                 ChatUiHotkeyGuard.UpdateVisualState(Bv.DetectChatUi(content.CaptureRectArea));
 
-                pickup?.AcceptSample(pickupSample, content.CaptureRectArea,
-                    (!active && window.RequiresForeground) || RunnerContext.Instance.IsSuspend
-                        || IsSuspendedByNetwork || IsSuspendedByWindow,
-                    pickupFrameTime, _timer.Interval);
+                if (pickup != null)
+                {
+                    var interruptionReason = (!active && window.RequiresForeground) ? "游戏窗口失去前台"
+                        : IsSuspendedByNetwork ? "网络异常暂停"
+                        : IsSuspendedByWindow ? "游戏窗口异常暂停"
+                        : RunnerContext.Instance.IsSuspend ? "任务已暂停"
+                        : null;
+                    pickup.AcceptSample(pickupSample, content.CaptureRectArea, interruptionReason,
+                        pickupFrameTime, _timer.Interval);
+                }
 
                 if (!hasEnabledTriggers)
                 {

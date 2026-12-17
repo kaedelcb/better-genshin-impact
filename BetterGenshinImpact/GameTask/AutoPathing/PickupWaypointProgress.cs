@@ -231,19 +231,14 @@ internal sealed class PickupWaypointProgress : IDisposable
 
     internal void AcceptSample(
         (PickupRowObservation Observation, PickupObtainedRowDetectionStats Detection)? sample,
-        ImageRegion gameView, bool interrupted, long frameTime, double interval)
+        ImageRegion gameView, string? interruptionReason, long frameTime, double interval)
     {
         try
         {
-            if (interrupted)
-                Observe(PickupRowObservation.Interrupted);
+            if (interruptionReason != null)
+                Observe(PickupRowObservation.Interrupted, frameTime: frameTime, interruptionReason: interruptionReason);
             else if (sample is { } rawFrame)
-            {
-                if (Bv.IsInMainUi(gameView))
-                    ObserveFrame(rawFrame.Observation, rawFrame.Detection, frameTime, interval);
-                else
-                    Observe(PickupRowObservation.Interrupted);
-            }
+                ObserveFrame(rawFrame.Observation, rawFrame.Detection, frameTime, interval, Bv.IsInMainUi(gameView));
         }
         catch (Exception ex)
         {
@@ -252,7 +247,7 @@ internal sealed class PickupWaypointProgress : IDisposable
     }
 
     internal void ObserveFrame(PickupRowObservation observation, PickupObtainedRowDetectionStats detection,
-        long frameTime, double interval)
+        long frameTime, double interval, bool mainUiRecognized = true)
     {
         if (!ReferenceEquals(Capture(), this))
             return;
@@ -261,9 +256,9 @@ internal sealed class PickupWaypointProgress : IDisposable
         {
             // 截图或窗口长时间中断后先重新建立基线，期间出现的行不猜测归属。
             if (_lastFrameTime != 0 && Stopwatch.GetElapsedTime(_lastFrameTime, frameTime).TotalMilliseconds > Math.Max(300, interval * 3))
-                Observe(PickupRowObservation.Interrupted);
+                Observe(PickupRowObservation.Interrupted, frameTime: frameTime, interruptionReason: "新截图间隔过长");
             _lastFrameTime = frameTime;
-            Observe(observation, detection, frameTime);
+            Observe(observation, detection, frameTime, mainUiRecognized: mainUiRecognized);
         }
         catch (Exception ex)
         {
@@ -273,7 +268,7 @@ internal sealed class PickupWaypointProgress : IDisposable
 
     internal void ReportFrameError(Exception ex)
     {
-        Observe(PickupRowObservation.Interrupted);
+        Observe(PickupRowObservation.Interrupted, interruptionReason: $"画面识别异常（{ex.GetType().Name}）");
         if (!_frameErrorReported)
         {
             _frameErrorReported = true;
@@ -282,7 +277,7 @@ internal sealed class PickupWaypointProgress : IDisposable
     }
 
     internal void Observe(PickupRowObservation observation, PickupObtainedRowDetectionStats detection = default,
-        long frameTime = 0)
+        long frameTime = 0, bool mainUiRecognized = true, string? interruptionReason = null)
     {
         PickupRowUpdate update;
         bool establishedBaseline;
@@ -290,6 +285,15 @@ internal sealed class PickupWaypointProgress : IDisposable
         int count;
         lock (Gate)
         {
+            if (!mainUiRecognized)
+            {
+                // 没识别出主界面时，仅允许空采观察等待恢复。新截图没有候选物品行，
+                // 也必须等前后的可信画面共同确认空列表。
+                observation = _monitoringEmpty && observation is { IsAvailable: true, Rows.Count: 0 }
+                    ? default : PickupRowObservation.Interrupted;
+                interruptionReason = "未识别游戏主界面且无法确认拾取区域为空";
+            }
+
             if (!ReferenceEquals(_active, this) || _count >= _target || _routeToken.IsCancellationRequested
                 || (_counting && frameTime != 0 && _countingStartedAt != 0 && frameTime < _countingStartedAt)
                 || (_departing && !observation.InterruptsContinuity
@@ -300,11 +304,10 @@ internal sealed class PickupWaypointProgress : IDisposable
             var available = observation.IsAvailable && !observation.InterruptsContinuity;
             if (_monitoringEmpty)
             {
-                // 短暂模糊只允许在两侧都有稳定空列表时消解，不能掩盖真正的捕获中断或候选物品行。
                 if (observation.InterruptsContinuity)
-                    _emptyCheckIssue ??= "采集画面中断";
+                    _emptyCheckIssue ??= interruptionReason ?? "采集画面中断";
                 else if (_lastValidSample != 0 && Stopwatch.GetElapsedTime(_lastValidSample, sampleTime).TotalMilliseconds > MaxSampleAgeMs)
-                    _emptyCheckIssue ??= "获得列表连续不可用";
+                    _emptyCheckIssue ??= !mainUiRecognized ? "游戏主界面持续未识别" : "获得列表连续不可用";
                 if (!available)
                 {
                     _sawUncertainRow |= _tracker.HasPendingRows;

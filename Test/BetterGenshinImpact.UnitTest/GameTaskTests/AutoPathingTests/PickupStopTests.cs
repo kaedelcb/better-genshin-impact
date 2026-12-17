@@ -94,6 +94,50 @@ public sealed class PickupStopTests
         Assert.NotNull(reason);
     }
 
+    [Theory]
+    [InlineData(1, true, true)]
+    [InlineData(1, false, false)]
+    [InlineData(8, true, false)]
+    public void FreshFramesWithoutMainUiOnlyRecoverWhenBriefAndFreeOfCandidates(
+        int missedFrames, bool emptyPickupArea, bool confirmedEmpty)
+    {
+        using var progress = PickupWaypointProgress.TryBegin(1, counting: false)!;
+        StableEmpty(progress);
+        progress.BeginEmptyCheck();
+        progress.ConfirmCollectionBaseline();
+        var empty = new PickupRowObservation(true, []);
+        var unrecognized = emptyPickupArea ? empty : new PickupRowObservation(true, [new PickupVisualRow(560, 123)]);
+        var frameTime = System.Diagnostics.Stopwatch.GetTimestamp();
+        var frameInterval = System.Diagnostics.Stopwatch.Frequency / 20;
+        progress.ObserveFrame(empty, default, frameTime, 50);
+        for (var frame = 1; frame <= missedFrames; frame++)
+            progress.ObserveFrame(unrecognized, default, frameTime + frame * frameInterval, 50, mainUiRecognized: false);
+
+        Assert.Null(progress.AcquisitionResult());
+        for (var frame = missedFrames + 1; frame <= missedFrames + 3; frame++)
+            progress.ObserveFrame(empty, default, frameTime + frame * frameInterval, 50);
+        if (confirmedEmpty)
+            Assert.False(progress.AcquisitionResult());
+        else
+            Assert.Null(progress.AcquisitionResult());
+    }
+
+    [Fact]
+    public void MissingFreshFramesAfterSkillCannotProveEmpty()
+    {
+        using var progress = PickupWaypointProgress.TryBegin(1, counting: false)!;
+        StableEmpty(progress);
+        progress.BeginEmptyCheck();
+        progress.ConfirmCollectionBaseline();
+        var empty = new PickupRowObservation(true, []);
+        var frameTime = System.Diagnostics.Stopwatch.GetTimestamp();
+        progress.ObserveFrame(empty, default, frameTime, 50);
+        progress.ObserveFrame(empty, default, frameTime + System.Diagnostics.Stopwatch.Frequency, 50);
+        StableEmpty(progress);
+        Assert.Null(progress.AcquisitionResult(out var reason));
+        Assert.Equal("新截图间隔过长", reason);
+    }
+
     [Fact]
     public void ApproachPickupSurvivesRendezvous()
     {
@@ -108,10 +152,12 @@ public sealed class PickupStopTests
     }
 
     [Theory]
-    [InlineData(true, false, true)]
-    [InlineData(false, false, false)]
-    [InlineData(true, true, false)]
-    public async Task FirstRoundAcrossRoutesRequiresFourConfirmedEmptyReports(bool teammateEmpty, bool interruptedAfterSkill, bool skip)
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(true, false, true, true)]
+    public async Task FirstRoundAcrossRoutesRequiresFourConfirmedEmptyReports(
+        bool teammateEmpty, bool interruptedAfterSkill, bool briefMainUiMiss, bool skip)
     {
         string[] team = ["A", "B", "C", "D"];
         const string first = "2:09.json:9";
@@ -149,6 +195,12 @@ public sealed class PickupStopTests
         window.ActionFinished(true);
         Assert.False(await window.FinishAsync(2, default));
         if (interruptedAfterSkill) progress.Observe(PickupRowObservation.Interrupted);
+        if (briefMainUiMiss)
+        {
+            progress.ObserveFrame(new PickupRowObservation(true, []), default,
+                System.Diagnostics.Stopwatch.GetTimestamp(), 50, mainUiRecognized: false);
+            Assert.Null(progress.AcquisitionResult());
+        }
         StableEmpty(progress);
         window.Arrive(3, true);
         window.ActionStarting();
