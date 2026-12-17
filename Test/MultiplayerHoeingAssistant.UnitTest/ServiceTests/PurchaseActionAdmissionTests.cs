@@ -13,7 +13,7 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "purchase-action-" + Guid.NewGuid().ToString("N"));
-    private readonly BgiInstancePipeDouble _pipe = new() { StateContinuationForTest = true, QueueStatus = "not_found" };
+    private readonly BgiInstancePipeDouble _pipe = new() { StateContinuationForTest = true, ExplicitGroupStartForTest = true, QueueStatus = "not_found" };
     private readonly string _id = Guid.NewGuid().ToString("N");
     private string Key => "purchase-action/" + _id;
     private string? _previous;
@@ -164,34 +164,30 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
         });
     }
 
-    [Theory]
-    [InlineData("repair")]
-    [InlineData("legacy")]
-    [InlineData("stop")]
-    [InlineData("round")]
-    public async Task InvalidWaitingBindingKeepsTheDispatchOnlyWhileStillWaiting(string next)
+    private (MainViewModel Vm, ArtifactsPurchaseLocalState State, Func<Task> Poll) PrepareWaiting(
+        TaskConflictPolicySettings policy, string job, Func<bool>? stopped = null)
     {
         Assert.True(AssistantDataDirectory.IsExplicit);
-        var job = Guid.NewGuid().ToString("N");
-        var stopped = false;
-        var legacy = next == "legacy";
         _pipe.BodyForTest = (op, data) => op switch
         {
             "ext.task.status" or "task.status" => (true, null, null, new
                 { bgiEpoch = WireEpoch, running = false, slotOccupied = false, executionIdentityAvailable = false }),
-            "ext.config.describe" when legacy && data?.GetProperty("groupName").GetString() == "旧配置组"
+            "ext.config.describe" when data?.GetProperty("groupName").GetString() == "旧配置组"
                 => (false, "configuration_failed", "configuration_not_found", null),
             "ext.config.describe" => (true, null, null, new
-                { bgiEpoch = WireEpoch, configRevision = "r2", tasks = new[] { new { taskId = "first", enabled = true } } }),
+            {
+                bgiEpoch = WireEpoch, configRevision = "r2", tasks = new[]
+                {
+                    new { taskId = "disabled", name = "已禁用", enabled = false, legacyIndex = 1 },
+                    new { taskId = "first", name = "同名任务", enabled = true, legacyIndex = 2 },
+                    new { taskId = "second", name = "同名任务", enabled = true, legacyIndex = 5 }
+                }
+            }),
             "ext.task.start" => (true, null, null, new { status = "queued", taskHandle = job, queuePosition = 1 }),
-            "ext.execution.manualStopFence" when stopped => (true, null, null, new { bgiEpoch = WireEpoch, stopVersion = 1L,
+            "ext.execution.manualStopFence" when stopped?.Invoke() == true => (true, null, null, new { bgiEpoch = WireEpoch, stopVersion = 1L,
                 monotonicFrequency = Stopwatch.Frequency, lastManualStopTimestamp = Stopwatch.GetTimestamp() }),
             _ => null
         };
-        var policy = legacy
-            ? new TaskConflictPolicySettings { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskName = "旧配置组" }
-            : new TaskConflictPolicySettings { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "onedragon",
-                SpecifiedTaskName = "等待脚本", SpecifiedConfigRevision = "r1", SpecifiedStartMode = "node", SpecifiedStartTaskId = "first" };
         var config = new AssistConfig { BgiPath = Environment.ProcessPath!, ClientInstanceId = _id, PlayerUid = "main",
             ActiveRoomProfileId = "purchase", RoomProfiles = [new() { Id = "purchase", RoomCode = "A", ArtifactsPurchaseWaitingTask = policy }] };
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -209,7 +205,62 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
         };
         Set("_purchaseState", state);
         var advance = typeof(MainViewModel).GetMethod("StartPurchaseWaitingAsync", flags)!;
-        Task Poll() => (Task)advance.Invoke(vm, [state])!;
+        return (vm, state, () => (Task)advance.Invoke(vm, [state])!);
+    }
+
+    [Theory]
+    [InlineData("group", "beginning")]
+    [InlineData("group", "node")]
+    [InlineData("onedragon", "beginning")]
+    [InlineData("onedragon", "node")]
+    public async Task WaitingDispatchUsesCurrentStartOnceWithoutRebinding(string type, string mode)
+    {
+        var job = Guid.NewGuid().ToString("N");
+        var policy = new TaskConflictPolicySettings
+        {
+            Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = type, SpecifiedTaskName = "落单小怪",
+            SpecifiedConfigRevision = "r1", SpecifiedStartMode = mode,
+            SpecifiedStartTaskId = mode == "node" ? "second" : "", SpecifiedStartTaskName = mode == "node" ? "同名任务" : ""
+        };
+        var (_, state, poll) = PrepareWaiting(policy, job);
+        await poll();
+        var packet = await ConfirmWaitingAsync(state, poll, job);
+        Assert.Equal("r1", policy.SpecifiedConfigRevision);
+        Assert.Equal(1, _pipe.CountOf("ext.config.describe"));
+        Assert.Equal("落单小怪", packet.GetProperty(type == "group" ? "groupName" : "configName").GetString());
+        Assert.Equal(0L, packet.GetProperty("expectedStopVersion").GetInt64());
+        if (type == "group") Assert.Equal(mode == "node" ? 5 : 2, packet.GetProperty("startFromIndex").GetInt32());
+        else Assert.Equal(mode == "node" ? "second" : "first", packet.GetProperty("startFromTaskId").GetString());
+    }
+
+    [Fact]
+    public async Task DirectPurchaseCompletionStillRequiresTheBoundRevision()
+    {
+        _pipe.BodyForTest = (op, _) => op == "ext.config.describe" ? (true, null, null, new
+            { bgiEpoch = WireEpoch, configRevision = "r2", tasks = new[] { new { taskId = "first", enabled = true } } }) : null;
+        var result = await StartAsync(describe: true).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("configuration_revision_mismatch", result.ErrorCode);
+        Assert.Equal(0, _pipe.CountOf("ext.task.start"));
+    }
+
+    [Theory]
+    [InlineData("repair")]
+    [InlineData("legacy")]
+    [InlineData("stop")]
+    [InlineData("round")]
+    public async Task InvalidWaitingBindingKeepsTheDispatchOnlyWhileStillWaiting(string next)
+    {
+        var job = Guid.NewGuid().ToString("N");
+        var stopped = false;
+        var legacy = next == "legacy";
+        var policy = legacy
+            ? new TaskConflictPolicySettings { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskName = "旧配置组" }
+            : new TaskConflictPolicySettings { Policy = TaskConflictPolicy.RunSpecified, SpecifiedTaskType = "onedragon",
+                SpecifiedTaskName = "等待脚本", SpecifiedConfigRevision = "r1", SpecifiedStartMode = "node",
+                SpecifiedStartTaskId = "removed", SpecifiedStartTaskName = "同名任务" };
+        var (vm, state, Poll) = PrepareWaiting(policy, job, () => stopped);
+        var instruction = state.Waiting!;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         await Poll();
         Assert.Equal(PurchaseLaunchResult.Failed, await state.WaitingLaunch!.WaitAsync(TimeSpan.FromSeconds(5)));
         await Poll();
@@ -219,8 +270,8 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
         Assert.Equal(1, _pipe.CountOf("ext.config.describe"));
         Assert.Equal(0, _pipe.CountOf("ext.task.start"));
         var error = (string)typeof(MainViewModel).GetField("_purchaseLastError", flags)!.GetValue(vm)!;
-        Assert.Contains(legacy ? "specified_task_missing" : "configuration_revision_mismatch", error);
-        Assert.Contains(legacy ? "指定配置不存在" : "重新选择起点", error);
+        Assert.Contains("specified_task_missing", error);
+        Assert.Contains(legacy ? "指定配置不存在" : "指定起点已不存在", error);
         Assert.Contains(_id, error);
 
         if (next == "round")
@@ -234,7 +285,7 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
         }
         stopped = next == "stop";
         if (legacy) policy.SpecifiedTaskName = "可用配置组";
-        else policy.SpecifiedConfigRevision = "r2";
+        else { policy.SpecifiedConfigRevision = "r2"; policy.SpecifiedStartTaskId = "first"; }
         await Poll();
         if (next is "stop" or "round")
         {
@@ -242,23 +293,30 @@ public sealed class PurchaseActionAdmissionTests : IAsyncLifetime
             Assert.Equal(0, _pipe.CountOf("ext.task.start"));
             return;
         }
-        Assert.Equal(PurchaseLaunchResult.Accepted, await state.WaitingLaunch!.WaitAsync(TimeSpan.FromSeconds(5)));
-        await _pipe.PushEventAsync("task.completed", job);
-        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (!Handoff.Operations.Any(op => op.WireSubmitKey == Key && op.RequestState == OperationRequestState.TerminalCompleted))
-            await Task.Delay(20, budget.Token);
-        await Poll();
-        await Poll();
-        Assert.Null(state.Waiting);
-        Assert.Equal(_id, Assert.Single(state.PendingAcks()));
-        var startPacket = Assert.Single(_pipe.Received.Where(p => p.Operation == "ext.task.start")).Data!.Value;
-        Assert.Equal(Key, startPacket.GetProperty("idempotencyKey").GetString());
-        Assert.Equal("r2", startPacket.GetProperty("expectedConfigRevision").GetString());
+        var startPacket = await ConfirmWaitingAsync(state, Poll, job);
         if (legacy)
         {
             Assert.Equal("可用配置组", startPacket.GetProperty("groupName").GetString());
             Assert.Equal(0, startPacket.GetProperty("startFromIndex").GetInt32());
         }
+        else Assert.Equal("first", startPacket.GetProperty("startFromTaskId").GetString());
+    }
+
+    private async Task<System.Text.Json.JsonElement> ConfirmWaitingAsync(ArtifactsPurchaseLocalState state, Func<Task> poll, string job)
+    {
+        Assert.Equal(PurchaseLaunchResult.Accepted, await state.WaitingLaunch!.WaitAsync(TimeSpan.FromSeconds(5)));
+        await _pipe.PushEventAsync("task.completed", job);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!Handoff.Operations.Any(op => op.WireSubmitKey == Key && op.RequestState == OperationRequestState.TerminalCompleted))
+            await Task.Delay(20, budget.Token);
+        await poll();
+        await poll();
+        Assert.Null(state.Waiting);
+        Assert.Equal(_id, Assert.Single(state.PendingAcks()));
+        var startPacket = Assert.Single(_pipe.Received.Where(p => p.Operation == "ext.task.start")).Data!.Value;
+        Assert.Equal(Key, startPacket.GetProperty("idempotencyKey").GetString());
+        Assert.Equal("r2", startPacket.GetProperty("expectedConfigRevision").GetString());
+        return startPacket;
     }
 
     [Fact]

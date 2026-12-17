@@ -3869,8 +3869,9 @@ public partial class CommandExecutor
                 {
                     if (external is not { State: BgiExternalLinkState.Ready } || epoch is null)
                         return (ExternalStartExecution.RejectedWith("state_unavailable", evidenceSource: "adapter:completion_directory"), null);
+                    // 团购等待按执行端当前目录核对起点，个人收尾仍使用本轮绑定的修订。
                     try { start = await DescribeCompletionStartAsync(policy, external, epoch, sendToken,
-                        resolveCurrentStart: purchaseAuthority == null, purchaseAction: purchaseAuthority != null).ConfigureAwait(false); }
+                        resolveCurrentStart: purchaseAuthority == null || purchaseWaiting, purchaseAction: purchaseAuthority != null).ConfigureAwait(false); }
                     catch (CompletionStartException ex)
                     {
                         directoryError = ex.Message;
