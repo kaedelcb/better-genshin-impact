@@ -37,8 +37,7 @@ internal sealed class PickupStopWindow(MultiplayerCoordinator coordinator) : IDi
     {
         if (!IsCollection(point)) return;
         Dispose();
-        _previous = coordinator.PreviousEmptyPickup;
-        coordinator.PreviousEmptyPickup = "";
+        _previous = coordinator.ConsumePreviousEmptyPickup();
         _point = $"{route}:{routeName}:{offset + index + 1}";
         _owner = index;
         _last = IsTail(next) ? index + 1 : index;

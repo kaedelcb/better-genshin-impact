@@ -8,29 +8,47 @@ namespace BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer;
 
 public partial class MultiplayerCoordinator
 {
-    internal string PreviousEmptyPickup { get; set; } = "";
-    internal bool PickupRoundEnded { get; private set; }
+    private readonly PotPickupStopState _pickupStopState = new();
+
+    internal string PreviousEmptyPickup => _pickupStopState.PreviousEmptyPoint;
+    internal bool PickupRoundEnded => _pickupStopState.Ended;
+
+    internal string ConsumePreviousEmptyPickup() => _pickupStopState.ConsumePreviousEmptyPoint();
 
     internal async Task<bool> ReportPickupAsync(string point, string previous, bool? obtained, string? incompleteReason, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!OwnsCurrentRoom || !_config.EnablePickupStop) return false;
+        var round = PositionRendezvousRound;
+        _pickupStopState.BeginRound(round);
+        if (!OwnsCurrentRoom || !_config.EnablePickupStop)
+        {
+            _logger.LogDebug("[联机][采集] 忽略上报 {Point}：房间归属={OwnsRoom}，提前停止开关={Enabled}",
+                point, OwnsCurrentRoom, _config.EnablePickupStop);
+            return false;
+        }
+
         var empty = obtained == false;
         _logger.LogInformation("[联机][采集] {Point} {Result}", point,
             obtained == true ? "有新增获得，重新计数" : !empty ? $"检测不完整，重新计数（{incompleteReason}）" :
             previous.Length == 0 ? "本机空采 1/2" : "本机空采 2/2，核对全员结果");
-        var round = PositionRendezvousRound;
         var epoch = _ownedRoomEpoch;
         var decision = await _client.ReportPickupAsync(epoch, round, point, empty ? previous : "", empty, ct);
         ct.ThrowIfCancellationRequested();
-        if (!OwnsCurrentRoom || round != PositionRendezvousRound) return false;
-        if (decision == "skip" && empty && previous.Length != 0)
+        if (!OwnsCurrentRoom || round != PositionRendezvousRound)
         {
-            PickupRoundEnded = true;
+            _logger.LogWarning("[联机][采集] 丢弃过期判定 {Point}：上报轮次={ReportRound}，当前轮次={CurrentRound}，仍持有房间={OwnsRoom}",
+                point, round, PositionRendezvousRound, OwnsCurrentRoom);
+            return false;
+        }
+
+        if (_pickupStopState.Apply(point, previous, empty, decision))
+        {
             _logger.LogInformation("[联机][采集] 全员连续两个采集点无新增获得，提前结束当前世界");
             return true;
         }
-        PreviousEmptyPickup = empty && decision == "continue" ? point : "";
+
+        if (decision is not ("continue" or "pending" or "skip"))
+            _logger.LogWarning("[联机][采集] 服务端返回未知判定 {Decision}，本点不计入连续空采", decision);
         return false;
     }
 }

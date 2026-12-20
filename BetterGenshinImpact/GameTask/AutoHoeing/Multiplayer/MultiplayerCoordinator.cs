@@ -633,8 +633,7 @@ public partial class MultiplayerCoordinator : IAsyncDisposable
         _skipNextSyncPoint = false;
         _positionRendezvousWait = null;
         PositionRendezvousRound = -1;
-        PreviousEmptyPickup = "";
-        PickupRoundEnded = false;
+        _pickupStopState.Reset();
         IsExitTriggered = false;
         Interlocked.Exchange(ref _stopRequested, 0);
         _stopNotification = null;

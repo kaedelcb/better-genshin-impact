@@ -887,9 +887,19 @@ public partial class PathExecutor
                     Point2f teleportOrigin = default; // 仅本次尝试中实际完成的联机传送可用于原地转向。
                     WaypointForTrack? pickupJumpFrom = null;
                     using var pickupWindow = new PickupWaypointApproachWindow();
-                    using var pickupStop = MultiplayerCoordinator?.EffectiveConfig.EnablePickupStop == true
-                        && task.Info.Type == PathingTaskType.Collect.Code && CooperativeContext?.IsReplay != true
-                        && string.IsNullOrEmpty(RerunSyncIdSuffix) ? new PickupStopWindow(MultiplayerCoordinator) : null;
+                    var pickupStopActivation = PickupStopActivation.Evaluate(
+                        MultiplayerCoordinator?.EffectiveConfig, task, CooperativeContext?.IsReplay == true, RerunSyncIdSuffix);
+                    using var pickupStop = pickupStopActivation.Enabled && MultiplayerCoordinator != null
+                        ? new PickupStopWindow(MultiplayerCoordinator) : null;
+                    if (MultiplayerCoordinator?.EffectiveConfig.EnablePickupStop == true)
+                    {
+                        if (pickupStop != null)
+                            Logger.LogInformation("[联机][采集] 路线 {Route} 已启用空采检查：{Reason}",
+                                pickupRouteName, pickupStopActivation.Reason);
+                        else
+                            Logger.LogWarning("[联机][采集] 路线 {Route} 未启用空采检查：{Reason}",
+                                pickupRouteName, pickupStopActivation.Reason);
+                    }
                     for (var waypointIndex = 0; waypointIndex < waypoints.Count; waypointIndex++)
                     {
                         var moveBeforeMainAvatarConfirmation = pickupWindow.EnterPoint(waypointIndex)
