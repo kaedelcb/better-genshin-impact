@@ -11,6 +11,25 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 
 public sealed class RemoteCenterContractTests
 {
+    [Theory]
+    [InlineData("task.list")]
+    [InlineData("task.flow.get")]
+    [InlineData("operation.get")]
+    [InlineData("startup.status")]
+    public void ReadOnlyRemoteCenterOperationsMayFallbackToNetwork(string operation)
+    {
+        Assert.True(MainViewModel.CanFallbackRemoteCenterRead(operation));
+    }
+
+    [Theory]
+    [InlineData("task.run.start")]
+    [InlineData("task.flow.save")]
+    [InlineData("task.run.action")]
+    public void RemoteCenterWritesKeepLocalOnlyBoundary(string operation)
+    {
+        Assert.False(MainViewModel.CanFallbackRemoteCenterRead(operation));
+    }
+
     [Fact]
     public void ExecutorOperationJournal_RestartKeepsTerminal_AndTreatsAcceptedAsUnknown()
     {

@@ -23,6 +23,13 @@ public partial class MainViewModel
     private static bool MatchesCenterTargetScope(CenterTargetScope scope, string server, string room) =>
         scope.RoomCode == room && RoomServerAddress.Same(scope.ServerUrl, server);
 
+    // Read-only monitor refreshes may use the room transport when the same-machine pipe
+    // disappears. Writes keep the local-only failure boundary to avoid duplicate effects.
+    internal static bool CanFallbackRemoteCenterRead(string operation) => operation is
+        "task.list" or "task.flow.get" or "task.resource.layout.get" or "task.resource.revision.get"
+        or "task.bgiPath.get" or "operation.get" or "startup.get" or "startup.status"
+        or "registers.get" or "room.orchestration.get";
+
     private bool TryGetCachedCenterEndpoint(RemoteCenterTarget target, string key, string server,
         [NotNullWhen(true)] out LocalConfigEditChannel.Endpoint? endpoint)
     {
@@ -208,6 +215,28 @@ public partial class MainViewModel
         return cards.Select(c => new RoomSwitchChoice(c.Id, $"{c.Name}（{c.Identity}）", c.Name)).ToArray();
     }
 
+    private async Task<RemoteCenterReply> RequestRemoteCenterOverNetworkAsync(
+        RemoteCenterTarget target, string room, string server, RemoteCommand command, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(target.MachineId))
+            return RemoteCenterReply.Rejected("目标未上报机器身份，无法确定网络通道");
+        var client = _signalRClient;
+        if (client is not { IsConnected: true } || client.CurrentRoomCode != room
+            || !RoomServerAddress.Same(client.CurrentServerUrl, server))
+            return RemoteCenterReply.Rejected("当前服务器的控制房间网络未连接");
+        var completion = new TaskCompletionSource<RemoteCenterReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new PendingCenterReply(target.PlayerUid, target.ClientInstanceId, completion);
+        if (!_pendingCenterReplies.TryAdd(command.CommandId, pending))
+            return RemoteCenterReply.Rejected("远程中心请求身份冲突");
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await client.SendRemoteCenterCommandAsync(command, cancellationToken);
+            return await completion.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
+        }
+        finally { _pendingCenterReplies.TryRemove(command.CommandId, out _); }
+    }
+
     public async Task<RemoteCenterReply> RequestRemoteCenterAsync(RemoteCenterTarget target,
         string operation, object? payload = null, string? expectedRevision = null,
         string? requestId = null, int? flowEditVersion = null, CancellationToken cancellationToken = default,
@@ -250,48 +279,50 @@ public partial class MainViewModel
                 if (string.IsNullOrEmpty(secret))
                     return RemoteCenterReply.Rejected("同机远程中心需要配置控制房间密码");
                 var authentication = new LocalConfigEditChannel.RoomAuthentication(server, secret);
+                if (!IsCurrentCenterCaller(room, senderUid, authentication))
+                    return RemoteCenterReply.Rejected("监控端房间或服务器已变化，请重新选择目标");
                 var key = GetRemoteCenterScopeKey(target);
                 if (!TryGetCachedCenterEndpoint(target, key, server, out var endpoint))
                 {
                     var probe = RemoteCenterProtocol.Request(room, senderUid, config.PlayerName,
                         target.PlayerUid, new RemoteCenterRequest
                         { Operation = "probe", TargetInstanceId = target.ClientInstanceId });
-                    endpoint = await LocalConfigEditChannel.FindAsync(probe, secret,
-                        RemoteCenterProtocol.ReplyCommand, "center", server);
+                    try
+                    {
+                        endpoint = await LocalConfigEditChannel.FindAsync(probe, secret,
+                            RemoteCenterProtocol.ReplyCommand, "center", server);
+                    }
+                    catch when (CanFallbackRemoteCenterRead(operation))
+                    {
+                        reply = await RequestRemoteCenterOverNetworkAsync(target, room, server, command, cancellationToken);
+                        goto ReplyValidation;
+                    }
                     if (endpoint is null)
-                        return RemoteCenterReply.Rejected("同机执行端本地通道不可用；未改走网络重发");
+                    {
+                        if (!CanFallbackRemoteCenterRead(operation))
+                            return RemoteCenterReply.Rejected("同机执行端本地通道不可用；未改走网络重发");
+                        reply = await RequestRemoteCenterOverNetworkAsync(target, room, server, command, cancellationToken);
+                        goto ReplyValidation;
+                    }
                     _localCenterEndpoints[key] = endpoint;
                 }
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!IsCurrentCenterCaller(room, senderUid, authentication))
-                    return RemoteCenterReply.Rejected("监控端房间或服务器已变化，请重新选择目标");
                 try
                 {
                     reply = ParseCenterReply(await LocalConfigEditChannel.SendAsync(endpoint, command, secret, serverUrl: server,
                         cancellationToken: cancellationToken));
                 }
-                catch { _localCenterEndpoints.TryRemove(key, out _); throw; }
+                catch when (CanFallbackRemoteCenterRead(operation))
+                {
+                    _localCenterEndpoints.TryRemove(key, out _);
+                    reply = await RequestRemoteCenterOverNetworkAsync(target, room, server, command, cancellationToken);
+                }
             }
             else
             {
-                if (string.IsNullOrEmpty(target.MachineId))
-                    return RemoteCenterReply.Rejected("目标未上报机器身份，无法确定本地或网络通道");
-                var client = _signalRClient;
-                if (client is not { IsConnected: true } || client.CurrentRoomCode != room
-                    || !RoomServerAddress.Same(client.CurrentServerUrl, server))
-                    return RemoteCenterReply.Rejected("当前服务器的控制房间网络未连接");
-                var completion = new TaskCompletionSource<RemoteCenterReply>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var pending = new PendingCenterReply(target.PlayerUid, target.ClientInstanceId, completion);
-                if (!_pendingCenterReplies.TryAdd(command.CommandId, pending))
-                    return RemoteCenterReply.Rejected("远程中心请求身份冲突");
-                try
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    await client.SendRemoteCenterCommandAsync(command, cancellationToken);
-                    reply = await completion.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
-                }
-                finally { _pendingCenterReplies.TryRemove(command.CommandId, out _); }
+                reply = await RequestRemoteCenterOverNetworkAsync(target, room, server, command, cancellationToken);
             }
+        ReplyValidation:
             if (reply.TargetInstanceId != target.ClientInstanceId)
                 return RemoteCenterReply.Rejected("执行端实例已变化，回复未采用");
             return reply;
