@@ -391,8 +391,8 @@ public class SystemControl
 
     public static void ActivateWindow(nint hWnd)
     {
-        User32.ShowWindow(hWnd, ShowWindowCommand.SW_RESTORE);
-        User32.SetForegroundWindow(hWnd);
+        if (!RemoteGameForeground.TryActivateWindow(hWnd, out _, expectedProcessId: 0))
+            Logger.LogDebug("窗口激活请求未确认前台：目标={Target} 前台={Foreground}", hWnd, GetForegroundWindowHandle());
     }
 
     /// <summary>
@@ -452,17 +452,8 @@ public class SystemControl
     }
     public static void FocusWindow(nint hWnd)
     {
-        if (User32.IsWindow(hWnd))
-        {
-            _ = User32.SendMessage(hWnd, User32.WindowMessage.WM_SYSCOMMAND, User32.SysCommand.SC_RESTORE, 0);
-            _ = User32.SetForegroundWindow(hWnd);
-
-            // 移除 while (User32.IsIconic(hWnd)) { continue; } busy-spin。
-            // 若 SC_RESTORE 后仍为 Iconic，由上层 CheckAndActivateGameWindow 下一轮 iter 通过
-            // TryRestoreIconic 路径处理（每秒一次，无上限直到成功）。
-            _ = User32.BringWindowToTop(hWnd);
-            _ = User32.SetActiveWindow(hWnd);
-        }
+        if (!RemoteGameForeground.TryActivateWindow(hWnd, out _, expectedProcessId: 0))
+            Logger.LogDebug("焦点恢复请求未确认前台：目标={Target} 前台={Foreground}", hWnd, GetForegroundWindowHandle());
     }
     public static void MinimizeAndActivateWindow(nint hWnd)
     {

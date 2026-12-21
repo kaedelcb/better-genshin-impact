@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -80,18 +81,65 @@ internal static class RemoteGameForeground
         verifyOwnership();
         if (!IsBoundWindow(window)) return;
         var target = window.Handle;
-        if (window.IsMinimized)
-        {
-            _ = User32.ShowWindowAsync(target, ShowWindowCommand.SW_RESTORE);
-            return;
-        }
-
         if (window.IsForeground) return;
+        if (User32.IsHungAppWindow(target)) return;
+
         var previous = (nint)User32.GetForegroundWindow();
-        if (previous == target || User32.IsHungAppWindow(target)) return;
-        var requested = User32.SetForegroundWindow(target);
-        logger.LogDebug("[远程冷启动焦点] 窗口激活：目标={Target} 前台前={Before} 前台后={After} 返回={Requested}",
-            target, previous, (nint)User32.GetForegroundWindow(), requested);
+        var requested = TryActivateWindow(target, out var after, window.ProcessId);
+        logger.LogDebug("[远程冷启动焦点] 窗口激活：目标={Target} 目标PID={TargetPid} 前台前={Before} 前台后={After} 返回={Requested} 已确认={Confirmed}",
+            target, window.ProcessId, DescribeWindow(previous), DescribeWindow(after), requested, IsForegroundProcess(after, window.ProcessId));
+    }
+
+    /// <summary>
+    /// 使用当前前台线程把激活权限交给目标窗口，并以最终前台所属进程作为成功条件。
+    /// Windows 的 SetForegroundWindow 返回 true 只表示请求被接受，不能代表前台已经切换。
+    /// </summary>
+    internal static bool TryActivateWindow(nint target, out nint after, int expectedProcessId = 0)
+    {
+        after = (nint)User32.GetForegroundWindow();
+        if (target == 0 || !User32.IsWindow(target)) return false;
+        var targetThread = User32.GetWindowThreadProcessId(target, out var targetPid);
+        if (targetThread == 0 || expectedProcessId > 0 && targetPid != (uint)expectedProcessId) return false;
+        expectedProcessId = expectedProcessId > 0 ? expectedProcessId : (int)targetPid;
+        if (IsForegroundProcess(after, expectedProcessId)) return true;
+
+        var foregroundThread = User32.GetWindowThreadProcessId(after, out _);
+        var attached = foregroundThread != 0 && foregroundThread != targetThread
+            && User32.AttachThreadInput(foregroundThread, targetThread, true);
+        try
+        {
+            if (User32.IsIconic(target)) User32.ShowWindow(target, ShowWindowCommand.SW_RESTORE);
+            _ = User32.BringWindowToTop(target);
+            if (attached) _ = User32.SetActiveWindow(target);
+            _ = User32.SetForegroundWindow(target);
+            after = (nint)User32.GetForegroundWindow();
+            return IsForegroundProcess(after, expectedProcessId);
+        }
+        finally
+        {
+            if (attached) _ = User32.AttachThreadInput(foregroundThread, targetThread, false);
+        }
+    }
+
+    internal static bool IsForegroundProcess(nint foreground, int expectedProcessId)
+    {
+        if (foreground == 0 || expectedProcessId <= 0
+            || User32.GetWindowThreadProcessId(foreground, out var foregroundPid) == 0) return false;
+        return foregroundPid == (uint)expectedProcessId;
+    }
+
+    private static string DescribeWindow(nint handle)
+    {
+        if (handle == 0 || User32.GetWindowThreadProcessId(handle, out var pid) == 0) return $"{handle}(pid=0)";
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            return $"{handle}(pid={pid},name={process.ProcessName})";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return $"{handle}(pid={pid},name=unknown)";
+        }
     }
 
     private static bool TryGetIdleShell(HWND foreground, out uint shellPid)
