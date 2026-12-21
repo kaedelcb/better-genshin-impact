@@ -63,7 +63,10 @@ public partial class MainViewModel
                 || _disposing || RoomSwitchHasPendingRequest || Volatile.Read(ref _ordinaryStopInProgress) != 0) return 0;
             if (registration.Registered)
             {
-                if (state.RegistrationPending)
+                // 正式报名和控制房上线回执是两个独立事实。重置后首次同步可能先收到
+                // 正式报名成功，ReportOnlineEventTrackedAsync 还在异步提交。此时保留
+                // RegistrationPending，避免下一次同步把同一代登记误判为历史冲突后闩死。
+                if (state.RegistrationPending && _intentLifecycle.IsReportConfirmed(generation))
                 {
                     state.RegistrationPending = false;
                     SavePurchaseState(state);

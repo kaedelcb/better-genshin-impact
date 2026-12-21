@@ -1089,6 +1089,37 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Fact]
+    public void PurchaseRegistrationWaitsForOnlineReceiptAfterReset()
+    {
+        var (vm, config) = Fixture();
+        config.ServerUrl = "https://purchase-reset.example.test";
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!;
+        var intents = (OnlineIntentLifecycle)type.GetField("_intentLifecycle", flags)!.GetValue(vm)!;
+        var generation = intents.RaiseLocalIntent("command");
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = identity,
+            OnlineGeneration = generation,
+            LastGeneration = generation,
+            RegistrationPending = true,
+            IsPurchaseRoom = true
+        };
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        var reply = new PurchaseSyncReply(true, Settings, null, [], [], Registration: new(true), RecoveryVersion: 1);
+        var reconcile = type.GetMethod("ReconcilePurchaseRegistration", flags)!;
+
+        reconcile.Invoke(vm, [state, reply, generation, 0]);
+        Assert.True(state.RegistrationPending);
+
+        intents.NoteReportDelivered(generation);
+        reconcile.Invoke(vm, [state, reply, generation, 0]);
+        Assert.False(state.RegistrationPending);
+    }
+
+    [Fact]
     public void PurchaseFreshEdgeAfterSwitchIsNotAnOldRegistrationOrAnOldReplay()
     {
         var intent = new OnlineIntentLifecycle(_ => { });
