@@ -1216,6 +1216,15 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
     }
 
     [Theory]
+    [InlineData(Phase.Completed, false)]
+    [InlineData(Phase.Partial, false)]
+    [InlineData(Phase.Failed, true)]
+    public void PartialNativeResultDoesNotAbortCompletionChain(Phase phase, bool abort)
+    {
+        Assert.Equal(abort, AutoArtifactsGroupPurchasingTask.ShouldAbortAfterTerminalReport(phase));
+    }
+
+    [Theory]
     [InlineData(false, true, Phase.Recovering)]
     [InlineData(false, false, Phase.Failed)]
     [InlineData(true, true, Phase.Cancelled)]

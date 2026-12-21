@@ -64,10 +64,16 @@ public sealed class AutoArtifactsGroupPurchasingTask(PathingPartyConfig? partyCo
             throw;
         }
         await ReportTerminalAsync(scope, result);
-        if (result.Phase != ArtifactsGroupPurchasingPhase.Completed)
-            throw new ArtifactsGroupPurchasingIncompleteException(result.Reason ?? "本轮狗粮团购未完整执行");
-        Logger.LogInformation("[狗粮团购] 当前轮{Role}原生流程已完成", context.IsHost ? "主号" : "占位");
+        if (ShouldAbortAfterTerminalReport(result.Phase))
+            throw new ArtifactsGroupPurchasingIncompleteException(result.Reason ?? "本轮狗粮团购执行失败");
+        Logger.LogInformation(result.Phase == ArtifactsGroupPurchasingPhase.Partial
+            ? "[狗粮团购] 当前轮{Role}已完成，存在部分未确认路线：{Reason}"
+            : "[狗粮团购] 当前轮{Role}原生流程已完成",
+            context.IsHost ? "主号" : "占位", result.Reason ?? "");
     }
+
+    internal static bool ShouldAbortAfterTerminalReport(ArtifactsGroupPurchasingPhase phase)
+        => phase == ArtifactsGroupPurchasingPhase.Failed;
 
     internal static ArtifactsGroupPurchasingReport InterruptedReport(bool stopped, bool environmentLost, string reason, long visit)
         => stopped ? new(ArtifactsGroupPurchasingPhase.Cancelled, Reason: "当前作业已停止或让位", Visit: visit)
