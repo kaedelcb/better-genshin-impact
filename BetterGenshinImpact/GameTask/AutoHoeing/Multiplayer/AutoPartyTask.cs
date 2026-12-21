@@ -1023,7 +1023,7 @@ public class AutoPartyTask
         await returnMain.Start(ct, token => WaitForResourceUpdateAsync(token));
         if (!await WaitForMainUi(ct, 10)) return null;
         // 访客不需要自动同意其他人进入自己的世界。
-        if (!await OpenCoOpScreen(ct, canAccept: (_, _) => false)) return null;
+        if (!await OpenCoOpScreen(ct, canAccept: (_, _) => false, purchasePurpose: "核对房主")) return null;
         try
         {
             await Delay(300, ct);
@@ -1049,7 +1049,7 @@ public class AutoPartyTask
 
     /// <summary>打开 F2 多人游戏界面，重试 3 次。每次重试间隙检测申请弹窗并处理。</summary>
     private async Task<bool> OpenCoOpScreen(CancellationToken ct, string[]? whitelist = null,
-        Func<string, Mat?, bool>? canAccept = null, bool leavingPurchase = false)
+        Func<string, Mat?, bool>? canAccept = null, string? purchasePurpose = null)
     {
         for (int i = 0; i < 3; i++)
         {
@@ -1059,13 +1059,21 @@ public class AutoPartyTask
                 if (IsCoOpScreen(current)) return true;
                 if (!Bv.IsInMainUi(current) && !await WaitForMainUi(ct, 10)) return false;
             }
-            if (leavingPurchase)
+            if (purchasePurpose != null)
             {
-                // 冒险之证可能延迟打开。每次退队按键前再取帧，非主界面交回外层关书，避免连续按 F2。
+                // 冒险之证可能延迟打开。每次 F2 前重新取帧，界面未恢复则交回调用方。
                 using var beforeKey = CaptureToRectArea();
-                if (!Bv.IsInMainUi(beforeKey)) return IsCoOpScreen(beforeKey);
+                if (!Bv.IsInMainUi(beforeKey))
+                {
+                    using var popup = beforeKey.Find(ConfirmBtnRo);
+                    if (!popup.IsExist() && IsCoOpScreen(beforeKey)) return true;
+                    _logger.LogInformation("[狗粮团购] {Purpose}：未确认主界面，本次跳过 F2", purchasePurpose);
+                    return false;
+                }
             }
             InputHub.Foreground.SimulateAction(GIActions.OpenCoOpScreen);
+            if (purchasePurpose != null)
+                _logger.LogInformation("[狗粮团购] {Purpose}：已确认主界面，发送 F2（第 {Attempt} 次）", purchasePurpose, i + 1);
             await Delay(1500, ct);
 
             // 更新画面不属于 F2；更新后用新截图重新确认。
@@ -1577,7 +1585,11 @@ public class AutoPartyTask
             _logger.LogInformation("[自动组队] 退出尝试 {Attempt}/5", attempt);
 
             // 确保在主界面
-            try { await new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask().Start(ct, token => WaitForResourceUpdateAsync(token)); }
+            var returnMain = new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask
+            {
+                BeforeInput = releasingPlaceholder ? () => _logger.LogInformation("[狗粮团购] 释放占位：执行返回主界面操作（关闭节能界面）") : null
+            };
+            try { await returnMain.Start(ct, token => WaitForResourceUpdateAsync(token)); }
             catch (OperationCanceledException) { throw; }
             catch (GameResourceUpdateTimeoutException) { throw; }
             catch { /* 忽略 */ }
@@ -1600,7 +1612,7 @@ public class AutoPartyTask
             }
 
             // 打开 F2
-            if (!await OpenCoOpScreen(ct, leavingPurchase: releasingPlaceholder))
+            if (!await OpenCoOpScreen(ct, purchasePurpose: releasingPlaceholder ? "释放占位" : null))
             {
                 _logger.LogWarning("[自动组队] 打开 F2 失败，重试");
                 await Delay(1000, ct);

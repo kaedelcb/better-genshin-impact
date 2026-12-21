@@ -62,7 +62,7 @@ public interface IArtifactsGroupPurchasingChannel
     Task<ArtifactsGroupPurchasingSnapshot?> ReadAsync(ArtifactsGroupPurchasingContext context, CancellationToken ct);
     Task ReportAsync(ArtifactsGroupPurchasingContext context, ArtifactsGroupPurchasingReport report, CancellationToken ct);
 
-    // 异步通道须等原作业确认。若远端已证实采集段完成则返回 false，调用方不可重放。
+    // 异步通道须等原作业确认。站位需读回本次观察，已完成的采集段返回 false。
     async Task<bool> CheckpointAsync(ArtifactsGroupPurchasingContext context, ArtifactsGroupPurchasingReport report, CancellationToken ct)
     {
         await ReportAsync(context, report, ct);

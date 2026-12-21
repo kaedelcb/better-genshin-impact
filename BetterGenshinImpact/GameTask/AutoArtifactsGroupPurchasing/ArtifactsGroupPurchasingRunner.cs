@@ -471,6 +471,8 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 {
                     if (observation.CollectionTimedOut && !wasPositioned) Incomplete("集合超时，未完成占位");
                     if (local?.RegionInvalid == true) Incomplete("已到位后实际离开目标世界，区域失效");
+                    logger.LogInformation("[狗粮团购] 本轮 {Round} 席位 {Seat} 收到释放状态，停止 F1 节能和占位复验",
+                        context.RoundId, _seat);
                     await ReleasePlaceholderAsync(ct);
                     return;
                 }
@@ -530,6 +532,7 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             lastObservedSeat = actual;
             if (!verifiedHost)
             {
+                if (wasPositioned && await ReadReleaseAsync()) continue;
                 var verified = await game.VerifyHostAsync(ct);
                 if (verified != true)
                 {
@@ -631,35 +634,52 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 await PauseAsync(ct);
                 continue;
             }
-            if (positioned && await game.ObserveSeatAsync(ct) is >= 2 and <= 4 && await game.VerifyHostAsync(ct) == true
-                && await game.IsAtAsync(anchor, ct) == true)
+            if (positioned && await game.ObserveSeatAsync(ct) is >= 2 and <= 4 && !await ReadReleaseAsync()
+                && await game.VerifyHostAsync(ct) == true && await game.IsAtAsync(anchor, ct) == true)
             {
                 wasPositioned = true;
                 await RestAtPositionAsync();
                 continue;
             }
+            if (release != null) continue;
             await ReportUnconfirmedPositionAsync("占位终点尚未确认");
             await PauseAsync(ct);
         }
+
+        async Task<bool> ReadReleaseAsync() => await ReadAsync(ct) is { } latest && ObserveRelease(latest);
 
         Task ReportUnconfirmedPositionAsync(string reason) => ReportAsync(
             repairingPosition ? ArtifactsGroupPurchasingPhase.Positioning : ArtifactsGroupPurchasingPhase.Recovering, ct, reason: reason);
 
         async Task RestAtPositionAsync()
         {
-            await ReportAsync(ArtifactsGroupPurchasingPhase.Positioned, ct, observedAfterUtc: observedAfterUtc);
             repairingPosition = false;
             verifiedHost = false; // 同一席位也可能已经换世界，下一次站位报告必须重新核对。
-            // 复验期间可能已收到释放。到位回报也可能触发交接，把原来的轮询等待放在开书前。
+            var checkAt = Environment.TickCount64 + 7_000;
+            var report = new ArtifactsGroupPurchasingReport(ArtifactsGroupPurchasingPhase.Positioned, _seat,
+                Visit: _visit, ObservedAfterUtc: observedAfterUtc);
+            var (confirmed, interrupted) = await ObserveDuringAsync(ConfirmStandingAsync, ObserveRelease, ct);
+            if (interrupted) return;
             var latest = await ReadAsync(ct);
             if (latest != null && ObserveRelease(latest)) return;
-            var checkAt = Environment.TickCount64 + 5_000;
-            await PauseAsync(ct);
-            latest = await ReadAsync(ct);
-            if (latest == null || ObserveRelease(latest) || !latest.HostReady || Member(latest, context.LocalUid) == null) return;
-            ct.ThrowIfCancellationRequested();
-            if (await game.OpenHandbookForRestAsync(ct))
+            if (confirmed && latest is { HostReady: true }
+                && Member(latest, context.LocalUid) is { Phase: ArtifactsGroupPurchasingPhase.Positioned } member
+                && member.Seat == _seat && (member.Visit == 0 || member.Visit == _visit)
+                && await game.OpenHandbookForRestAsync(ct))
                 nextStandingCheckAt = checkAt;
+            await PauseAsync(ct);
+
+            async Task<bool> ConfirmStandingAsync(CancellationToken token)
+            {
+                // 等待期间不按 F1，超时后照常复验站位，避免断线使占位停止。
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+                budget.CancelAfter(TimeSpan.FromSeconds(7));
+                try { return await channel.CheckpointAsync(context, report, budget.Token); }
+                catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested)
+                {
+                    return false;
+                }
+            }
         }
 
         // 中断子任务后下一次通信可能暂不可读，已收到的释放事实不能丢。

@@ -92,22 +92,28 @@ internal sealed class ArtifactsGroupPurchasingIpc : IArtifactsGroupPurchasingCha
         {
             RequireCurrent(context);
             if (_lastReport == report && report.Phase != ArtifactsGroupPurchasingPhase.Positioned) return Task.CompletedTask;
-            _lastReport = report;
-            if (report.Phase == ArtifactsGroupPurchasingPhase.Positioned)
-            {
-                // 只在新复验入队时编号。断线期间仅合并同一次入世、同一席位连续的站位报告。
-                if (_reports.Count > 0 && _reports[^1].Report is { Phase: ArtifactsGroupPurchasingPhase.Positioned } prior
-                    && prior.Visit == report.Visit && prior.Seat == report.Seat) _reports.RemoveAt(_reports.Count - 1);
-                report = report with { ObservationId = ++_observationId };
-            }
-            else if (report.Phase == ArtifactsGroupPurchasingPhase.Collecting && report.MemberUid != null && _confirmed is { } sample)
-            {
-                // 上次本机入队一定早于该次服务端确认。因此确认时刻加上此后本机经过时长是到点上界。
-                report = report with { ObservedByUtc = sample.ServerTime + Stopwatch.GetElapsedTime(sample.QueuedAt) };
-            }
-            _reports.Add((++_sequence, report, Stopwatch.GetTimestamp()));
+            EnqueueReport(report);
         }
         return Task.CompletedTask;
+    }
+
+    private (long Sequence, ArtifactsGroupPurchasingReport Report) EnqueueReport(ArtifactsGroupPurchasingReport report)
+    {
+        _lastReport = report;
+        if (report.Phase == ArtifactsGroupPurchasingPhase.Positioned)
+        {
+            // 只在新复验入队时编号。断线期间仅合并同一次入世、同一席位连续的站位报告。
+            if (_reports.Count > 0 && _reports[^1].Report is { Phase: ArtifactsGroupPurchasingPhase.Positioned } prior
+                && prior.Visit == report.Visit && prior.Seat == report.Seat) _reports.RemoveAt(_reports.Count - 1);
+            report = report with { ObservationId = ++_observationId };
+        }
+        else if (report.Phase == ArtifactsGroupPurchasingPhase.Collecting && report.MemberUid != null && _confirmed is { } sample)
+        {
+            // 上次本机入队一定早于该次服务端确认。因此确认时刻加上此后本机经过时长是到点上界。
+            report = report with { ObservedByUtc = sample.ServerTime + Stopwatch.GetElapsedTime(sample.QueuedAt) };
+        }
+        _reports.Add((++_sequence, report, Stopwatch.GetTimestamp()));
+        return (_sequence, report);
     }
 
     public async Task<bool> CheckpointAsync(ArtifactsGroupPurchasingContext context, ArtifactsGroupPurchasingReport report, CancellationToken ct)
@@ -117,11 +123,9 @@ internal sealed class ArtifactsGroupPurchasingIpc : IArtifactsGroupPurchasingCha
         {
             ct.ThrowIfCancellationRequested();
             RequireCurrent(context);
-            _lastReport = report;
-            sequence = ++_sequence;
-            _reports.Add((sequence, report, Stopwatch.GetTimestamp()));
+            (sequence, report) = EnqueueReport(report);
         }
-        // 报告仍在 BGI 内存里时不能开始调查。助手只在同轮同步已获确认后才推进 acknowledged。
+        // 助手只在同轮同步确认后推进回执。站位开书和采集还需要核对服务端快照。
         while (true)
         {
             Task changed;
@@ -131,18 +135,27 @@ internal sealed class ArtifactsGroupPurchasingIpc : IArtifactsGroupPurchasingCha
                 RequireCurrent(context);
                 if (_acknowledged >= sequence)
                 {
-                    if (report.Phase != ArtifactsGroupPurchasingPhase.RouteStarted) return true;
-                    // 本机保存失败时，通用回执不足以证明该段已登记，必须读回这条断点。
-                    if (_snapshot?.CollectionTimedOut == true)
-                        throw new ArtifactsGroupPurchasingIncompleteException("本轮已结束，未再启动采集");
-                    if (_snapshot?.CompletedRoutes?.Contains(report.Route!, StringComparer.Ordinal) == true) return false;
-                    if (_snapshot?.UnconfirmedRoutes?.Contains(report.Route!, StringComparer.Ordinal) == true) return true;
-                    if (_snapshot != null)
+                    if (report.Phase == ArtifactsGroupPurchasingPhase.Positioned)
                     {
-                        // 同轮仍未查到，随下一次交换补交同一条断点，不发送游戏输入。
-                        sequence = ++_sequence;
-                        _reports.Add((sequence, report, Stopwatch.GetTimestamp()));
+                        if (_snapshot?.Members.Any(member => member.Uid == context.LocalUid && member.Visit == report.Visit
+                            && member.Seat == report.Seat && member.ObservationId == report.ObservationId) == true)
+                            return true;
                     }
+                    else if (report.Phase == ArtifactsGroupPurchasingPhase.RouteStarted)
+                    {
+                        // 本机保存失败时，通用回执不足以证明该段已登记，必须读回这条断点。
+                        if (_snapshot?.CollectionTimedOut == true)
+                            throw new ArtifactsGroupPurchasingIncompleteException("本轮已结束，未再启动采集");
+                        if (_snapshot?.CompletedRoutes?.Contains(report.Route!, StringComparer.Ordinal) == true) return false;
+                        if (_snapshot?.UnconfirmedRoutes?.Contains(report.Route!, StringComparer.Ordinal) == true) return true;
+                        if (_snapshot != null)
+                        {
+                            // 同轮仍未查到，随下一次交换补交同一条断点，不发送游戏输入。
+                            sequence = ++_sequence;
+                            _reports.Add((sequence, report, Stopwatch.GetTimestamp()));
+                        }
+                    }
+                    else return true;
                 }
                 changed = (_confirmation ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             }

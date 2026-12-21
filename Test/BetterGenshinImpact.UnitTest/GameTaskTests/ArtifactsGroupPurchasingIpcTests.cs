@@ -128,6 +128,41 @@ public class ArtifactsGroupPurchasingIpcTests
     }
 
     [Fact]
+    public async Task StandingCheckpointRequiresReceiptAndTheExactObservationForTheCurrentVisit()
+    {
+        var context = new PurchaseContext("standing-checkpoint", "x", "a", new Dictionary<string, string>
+            { ["a"] = "a", ["x"] = "x", ["y"] = "y", ["z"] = "z" });
+        using var scope = ArtifactsGroupPurchasingIpc.Enter(InstanceIpcEnvelope.Request("ext.task.start",
+            new { artifactsGroupPurchasing = context, idempotencyKey = "holder" }));
+        var active = Assert.IsType<ArtifactsGroupPurchasingScope>(ArtifactsGroupPurchasingScope.Current);
+        var prior = new PurchaseMember("x", 2, PurchasePhase.Positioned, true, Visit: 3, ObservationId: 7);
+        JToken Exchange(long acknowledged, PurchaseMember member) => ArtifactsGroupPurchasingIpc.Exchange(
+            InstanceIpcEnvelope.Request("ext.artifactsGroupPurchasing.exchange", new
+            {
+                roundId = context.RoundId, idempotencyKey = "holder", acknowledged,
+                snapshot = new PurchaseSnapshot(true, [member])
+            })).Data!["reports"]!;
+        Assert.Empty(Exchange(0, prior));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var checkpoint = active.Channel.CheckpointAsync(active.Context,
+            new(ArtifactsGroupPurchasingPhase.Positioned, 2, Visit: 3), timeout.Token);
+
+        var entry = Assert.Single(Exchange(0, prior));
+        Assert.Equal(8L, entry["report"]!["observationId"]!.Value<long>());
+        var confirmed = prior with { ObservationId = 8 };
+        Exchange(0, confirmed);
+        Assert.False(checkpoint.IsCompleted);
+        Assert.Empty(Exchange(1, prior));
+        Assert.False(checkpoint.IsCompleted);
+        Exchange(1, confirmed with { Visit = 2 });
+        Assert.False(checkpoint.IsCompleted);
+        Exchange(1, confirmed with { Seat = 4 });
+        Assert.False(checkpoint.IsCompleted);
+        Exchange(1, confirmed);
+        Assert.True(await checkpoint);
+    }
+
+    [Fact]
     public async Task FreshStandingObservationsKeepTheirVisitAndRefreshAfterEachAcknowledgement()
     {
         var context = new PurchaseContext("standing", "x", "a", new Dictionary<string, string>

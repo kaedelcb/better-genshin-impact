@@ -143,7 +143,14 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
             if (!Bv.IsInMainUi(frame))
             {
                 if (Bv.ClickIfInReviveModal(frame, ct)) await Delay(1500, ct);
-                else await new ReturnMainUiTask().Start(ct, token => _party.WaitForResourceUpdateAsync(token));
+                else
+                {
+                    var returnMain = new ReturnMainUiTask
+                    {
+                        BeforeInput = _context.IsHost ? null : () => Logger.LogInformation("[狗粮团购] 占位复验：执行返回主界面操作（关闭节能界面）")
+                    };
+                    await returnMain.Start(ct, token => _party.WaitForResourceUpdateAsync(token));
+                }
                 await Delay(300, ct);
             }
         }
@@ -381,6 +388,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
                 if (!Bv.IsInMainUi(frame)) return false;
             }
             InputHub.Foreground.SimulateAction(GIActions.OpenAdventurerHandbook);
+            Logger.LogInformation("[狗粮团购] 已确认本次站位，发送 F1 开冒险之证节能");
             await Delay(700, ct);
             using var opened = CaptureToRectArea();
             return !Bv.IsInMainUi(opened);
