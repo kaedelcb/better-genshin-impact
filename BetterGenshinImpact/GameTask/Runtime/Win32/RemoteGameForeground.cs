@@ -16,6 +16,27 @@ internal static class RemoteGameForeground
     private static readonly Guid ShellWindowsClass = new("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
     private const int DesktopWindowClass = 8;
     private const int NeedDispatch = 1;
+    private const uint PeekMessageNoRemove = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowMessage
+    {
+        public nint Window;
+        public uint Message;
+        public nuint WParam;
+        public nint LParam;
+        public uint Time;
+        public int X;
+        public int Y;
+        public uint Private;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool PeekMessageW(out WindowMessage message, nint window, uint minimum, uint maximum,
+        uint remove);
 
     internal enum ShellLaunch { NotDispatched, Dispatched, OutcomeUnknown }
 
@@ -91,7 +112,7 @@ internal static class RemoteGameForeground
     }
 
     /// <summary>
-    /// 使用当前前台线程把激活权限交给目标窗口，并以最终前台所属进程作为成功条件。
+    /// 从当前调用线程发起目标窗口激活，并以最终前台所属进程作为成功条件。
     /// Windows 的 SetForegroundWindow 返回 true 只表示请求被接受，不能代表前台已经切换。
     /// </summary>
     internal static bool TryActivateWindow(nint target, out nint after, int expectedProcessId = 0)
@@ -103,21 +124,29 @@ internal static class RemoteGameForeground
         expectedProcessId = expectedProcessId > 0 ? expectedProcessId : (int)targetPid;
         if (IsForegroundProcess(after, expectedProcessId)) return true;
 
+        // 焦点恢复通常由后台任务线程触发。Windows 只允许前台线程或与前台线程
+        // 共享输入队列的线程可靠地调用 SetForegroundWindow。之前错误地把
+        // "前台线程" 和 "游戏线程" 互相绑定，实际调用激活的 BGI 线程仍不具备
+        // 前台权限，导致 GameViewer 等任意前台程序占用焦点时长期切不回来。
+        // 让当前线程接入当前前台线程，调用完成后立即解除，避免长期改变输入队列。
         var foregroundThread = User32.GetWindowThreadProcessId(after, out _);
-        var attached = foregroundThread != 0 && foregroundThread != targetThread
-            && User32.AttachThreadInput(foregroundThread, targetThread, true);
+        var currentThread = GetCurrentThreadId();
+        if (currentThread == 0 || foregroundThread == 0) return false;
+        _ = PeekMessageW(out _, 0, 0, 0, PeekMessageNoRemove);
+        var attached = currentThread != foregroundThread
+            && User32.AttachThreadInput(currentThread, foregroundThread, true);
         try
         {
+            if (User32.GetForegroundWindow() != after) return false;
             if (User32.IsIconic(target)) User32.ShowWindow(target, ShowWindowCommand.SW_RESTORE);
             _ = User32.BringWindowToTop(target);
-            if (attached) _ = User32.SetActiveWindow(target);
             _ = User32.SetForegroundWindow(target);
             after = (nint)User32.GetForegroundWindow();
             return IsForegroundProcess(after, expectedProcessId);
         }
         finally
         {
-            if (attached) _ = User32.AttachThreadInput(foregroundThread, targetThread, false);
+            if (attached) _ = User32.AttachThreadInput(currentThread, foregroundThread, false);
         }
     }
 
