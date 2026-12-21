@@ -609,6 +609,10 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         var completed = await Sync(h, clients[b], new(code, true, true, 1, Events: [new(start.RoundId, "groupCompleted")]));
         Assert.True(completed.View!.Ended);
         Assert.Equal(true, Assert.Single(completed.Instructions.Where(i => i.Kind == "CompletionAction")).RunCompletionAction);
+        Assert.True((await h.Ops.ReportOnlineEventAsync(clients[b], 1, true, code)).Success);
+        var settledOffline = await Sync(h, clients[b], new(code, true, false, 1));
+        Assert.Contains(settledOffline.Instructions, instruction => instruction.Kind == "CompletionAction");
+        Assert.False(h.RoomManager.HasLiveOnlineIntent("CTRL_" + code, b, h.RoomManager.ControlUtcNow));
         Assert.Empty((await Sync(h, clients[a], new(code, true, true, 1))).Instructions);
         foreach (var holder in holders)
         {
@@ -626,6 +630,10 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         // 旧后动作和上线撤回不是对本次新手工项的取消。各端真实消费旧动作后以自己的新代次继续。
         await Sync(h, clients[b], new(code, true, false, 1, Acknowledged: makeup.Instructions.Where(i => i.Kind != "ManualOnline").Select(i => i.Id).ToArray()));
         await Sync(h, clients[b], new(code, true, true, 2, BulkRoute: "B", Acknowledged: [makeupManual.Id]));
+        Assert.True((await h.Ops.ReportOnlineEventAsync(clients[b], 2, true, code)).Success);
+        var staleOffline = await Sync(h, clients[b], new(code, true, false, 1));
+        Assert.Empty(staleOffline.Instructions);
+        Assert.True(h.RoomManager.HasLiveOnlineIntent("CTRL_" + code, b, h.RoomManager.ControlUtcNow));
         foreach (var holder in holders)
         {
             var oldCompletion = await Sync(h, clients[holder], new(code, true, true, 1));

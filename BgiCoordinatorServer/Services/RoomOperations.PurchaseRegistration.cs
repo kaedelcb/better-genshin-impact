@@ -150,9 +150,16 @@ public sealed partial class RoomOperations
         if (!request.RegistrationProbe)
         {
             var online = request.OnlineReady && blocked == null;
+            var newerOnline = player.OnlineEventGeneration > generation
+                && RoomManager.HasLiveOnlineIntent(player, now);
             if (stop != null && request.AutomaticHolderOnline && hasReceipt && unique)
                 _roomManager.DisarmOnlineEvents(group, [uid]);
             if (stop != null && online && hasReceipt) pending!.Remove(stop);
+            // 结批后主号的 registered 已经变为 false，但同一代次的上线意图仍可能保留在房间服务端。
+            // 只清除当前连接确实持有的同代次意图，避免旧的迟到同步撤销新的上线。
+            if (room.State.IsTerminal && !request.OnlineReady && unique && manual == null && hasReceipt
+                && !newerOnline && generation == player.OnlineEventGeneration)
+                _roomManager.DisarmOnlineEvents(group, [uid]);
             if (room.State.IsTerminal && online && !registered && TryPurchaseRoles(uids, settings, out var mains, out var holders)
                 && mains.Contains(uid, StringComparer.Ordinal))
             {
@@ -172,7 +179,6 @@ public sealed partial class RoomOperations
             {
                 if (registered || online || generation == 0 && request.DeferForManualWork)
                     room.State.SetManualDeferral(uid, request.DeferForManualWork);
-                var newerOnline = player.OnlineEventGeneration > previousGeneration && RoomManager.HasLiveOnlineIntent(player, now);
                 if (!request.OnlineReady && registered && manual == null && !newerOnline
                     && !snapshot.Mains.Any(m => m.Uid == uid && m.RetryAfterRelease != null))
                 {
