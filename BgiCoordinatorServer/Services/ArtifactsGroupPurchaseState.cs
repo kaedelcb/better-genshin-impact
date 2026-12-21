@@ -607,6 +607,9 @@ public sealed class ArtifactsGroupPurchaseState
 
     // 与助手的团购快照有效期一致。只有小号的真实到位观察能续期，主号轮询和连接恢复都不能。
     private static readonly TimeSpan PositionLifetime = TimeSpan.FromSeconds(20);
+    // 前台、冷启动或首次入世的瞬时故障允许在同一主号轮次内自动重试两次。
+    // 再失败才隔离区域并结清当前主号，避免无限重放同一故障。
+    private const int MaxAutomaticHolderRetries = 2;
     private bool HasCurrentPosition(ArtifactsGroupPurchasePositionSnapshot position, DateTime now) =>
         position.Phase == HolderPhase.Positioned && HolderReady(position.Uid)
         && position.LastPositionedAtUtc is { } observed && observed <= now && now - observed <= PositionLifetime;
@@ -750,6 +753,29 @@ public sealed class ArtifactsGroupPurchaseState
                 if (!holder.Withdrawn && (!position.WasPositioned || position.Phase != HolderPhase.Positioning))
                     PutPosition(round, position with { Phase = HolderPhase.Recovering });
                 if (reason.Length > 0) EmitRound(round, ActionKind.Log, actions, holder.Uid, position, reason);
+                break;
+            case EventKind.HolderFailed:
+                if (!holder.Withdrawn && !position.HandedOff && !position.Invalidated)
+                {
+                    if (position.AutomaticRetryCount < MaxAutomaticHolderRetries)
+                    {
+                        // 先要求当前作业和游戏回到单人，再由 AdvanceRound 发同一轮的新派工。
+                        // 当前主号轮次保持 Gathering/Preparing，不会因为一次启动失败立即收口。
+                        PutPosition(round, position with
+                        {
+                            Phase = HolderPhase.Releasing,
+                            RecoveryWaitStarted = null,
+                            AutomaticRetryCount = position.AutomaticRetryCount + 1
+                        });
+                        if (!position.PhysicallyReleased)
+                            EmitRound(round, ActionKind.ReleaseHolder, actions, position.Uid, position,
+                                $"占位启动失败，自动重试 {position.AutomaticRetryCount + 1}/{MaxAutomaticHolderRetries}");
+                        break;
+                    }
+
+                    // 重试耗尽才隔离该区域。主号会按部分完成结清本轮，其他区域结果保留。
+                    InvalidateRegion(round, position, reason.Length > 0 ? reason : "holder_execution_failed", actions);
+                }
                 break;
             case EventKind.HolderExitedWorld:
                 if (position.WasPositioned && seat != 0 && seat != position.Seat) return;
@@ -1043,7 +1069,30 @@ public sealed class ArtifactsGroupPurchaseState
         if (main.Phase is MainPhase.Preparing or MainPhase.Gathering or MainPhase.Collecting)
             foreach (var position in round.Holders.ToArray())
             {
-                if (position.Phase is HolderPhase.Releasing or HolderPhase.Released) continue;
+                if (position.Phase is HolderPhase.Releasing or HolderPhase.Released)
+                {
+                    // HolderFailed 已确认原作业/游戏释放后，保持当前主号轮次，
+                    // 重新派同一席位。第一次失败不会把主号直接结清。
+                    if (main.Phase is not (MainPhase.Ending or MainPhase.Settled)
+                        && position.PhysicallyReleased && !position.WasPositioned
+                        && position.AutomaticRetryCount is > 0 and <= MaxAutomaticHolderRetries
+                        && HolderReady(position.Uid))
+                    {
+                        var retry = position with
+                        {
+                            PhysicallyReleased = false, Phase = HolderPhase.Recovering, Visit = 0,
+                            VisitExited = false, Seat = 0, ObservationId = 0,
+                            FirstPositionReceivedUtc = null, LastPositionedAtUtc = null,
+                            RecoveryWaitStarted = main.Phase == MainPhase.Gathering
+                                ? position.RecoveryWaitStarted ?? now : position.RecoveryWaitStarted
+                        };
+                        PutPosition(round, retry);
+                        MarkHolderDispatched(retry.Uid);
+                        EmitRound(round, ActionKind.RecoverHolder, actions, retry.Uid, retry,
+                            $"占位启动失败后自动重试 {retry.AutomaticRetryCount}/{MaxAutomaticHolderRetries}");
+                    }
+                    continue;
+                }
                 if (position.HandoffPendingSinceUtc is { } since && now - since >= PositionLifetime)
                 {
                     InvalidateRegion(round, position, "holder_handoff_unconfirmed", actions);

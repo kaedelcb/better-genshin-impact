@@ -86,6 +86,7 @@ internal static class RemoteGameForeground
             return;
         }
 
+        if (window.IsForeground) return;
         var previous = (nint)User32.GetForegroundWindow();
         if (previous == target || User32.IsHungAppWindow(target)) return;
         var requested = User32.SetForegroundWindow(target);

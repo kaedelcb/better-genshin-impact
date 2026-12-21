@@ -237,6 +237,27 @@ public class TaskRunner
             purchaseGroup.ObserveWindowLoss();
             _logger.LogWarning("团购原窗口已失效，停止本组输入并保留当前派工进度");
         }
+        catch (ArtifactsGroupPurchasingIncompleteException ex) when (purchaseGroup != null
+            && ex.Message.StartsWith("团购前台恢复超时", StringComparison.Ordinal))
+        {
+            // 前台闸门位于原生团购任务调用之前，不能依赖 AutoArtifactsGroupPurchasingTask.Start
+            // 的 catch 回报。直接把当前派工标成成员失败，让协调服隔离该小号并释放本轮席位。
+            faulted = true;
+            scope.Observe(TaskRunResult.Failed);
+            purchaseError = JobErrorCodes.TaskStartFailed;
+            try
+            {
+                if (ArtifactsGroupPurchasingScope.Current is { } round)
+                    await round.Channel.ReportAsync(round.Context,
+                        new ArtifactsGroupPurchasingReport(ArtifactsGroupPurchasingPhase.Failed, Reason: ex.Message),
+                        CancellationToken.None);
+            }
+            catch (Exception reportError)
+            {
+                _logger.LogWarning(reportError, "团购前台恢复失败回报未确认，继续按任务失败收口");
+            }
+            _logger.LogWarning("团购小号前台恢复超时，已回报成员失败并隔离当前席位：{Reason}", ex.Message);
+        }
         catch (Exception ex) when (purchaseGroup != null && ex is AccountMismatchException or PrerequisiteFailedException)
         {
             inputPrepared = false;

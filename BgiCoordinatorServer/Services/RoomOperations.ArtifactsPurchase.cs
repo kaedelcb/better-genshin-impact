@@ -627,6 +627,7 @@ public sealed partial class RoomOperations
                 PurchasePhase.Positioning when !isMain => EventKind.HolderPositioning,
                 PurchasePhase.Positioned when !isMain => EventKind.HolderPositioned,
                 PurchasePhase.Recovering => isMain ? EventKind.HostRecovering : EventKind.HolderRecovering,
+                PurchasePhase.Failed when !isMain => EventKind.HolderFailed,
                 PurchasePhase.LeftWorld when !isMain => EventKind.HolderExitedWorld,
                 PurchasePhase.Released when !isMain && runtime.Recovery.ExitedGroups.Contains(key) => EventKind.HolderReleased,
                 // 先到的退队证明也必须归入本次 Visit。此时仍未核实作业退出，不能复用。
@@ -662,10 +663,19 @@ public sealed partial class RoomOperations
                 // 两份证据可以乱序到达。已可能入世且需清理时，单独声称未启动不能替代原作业终态。
                 var neverStarted = evt.Kind == "groupNotStarted" && !needsHolderProof
                     && assigned!.Holders.All(h => h.Uid != uid || !h.WasPositioned && h.Visit == 0);
-                if (evt.Kind != "groupNotStarted" || neverStarted) runtime.Recovery.ExitedGroups.Add(key);
-                kind = runtime.ReleasedReports.Contains(key) && runtime.Recovery.ExitedGroups.Contains(key)
-                    || neverStarted || !modern && !needsHolderProof && assigned is { MayHaveJoinedWorld: false }
-                    ? EventKind.HolderReleased : EventKind.HolderRecovering;
+                var native = runtime.TerminalReports.GetValueOrDefault(key);
+                if (native?.Phase == PurchasePhase.Failed)
+                {
+                    runtime.Recovery.ExitedGroups.Add(key);
+                    kind = EventKind.HolderFailed;
+                }
+                else
+                {
+                    if (evt.Kind != "groupNotStarted" || neverStarted) runtime.Recovery.ExitedGroups.Add(key);
+                    kind = runtime.ReleasedReports.Contains(key) && runtime.Recovery.ExitedGroups.Contains(key)
+                        || neverStarted || !modern && !needsHolderProof && assigned is { MayHaveJoinedWorld: false }
+                        ? EventKind.HolderReleased : EventKind.HolderRecovering;
+                }
             }
         }
         if (kind is { } actual)

@@ -86,7 +86,19 @@ public class Win32GameWindow : IGameWindow
         }
     }
 
-    public bool IsForeground => (nint)User32.GetForegroundWindow() == Handle;
+    public bool IsForeground
+    {
+        get
+        {
+            var foreground = (nint)User32.GetForegroundWindow();
+            if (foreground == Handle) return true;
+            if (foreground == 0 || User32.GetWindowThreadProcessId(foreground, out var foregroundPid) == 0)
+                return false;
+            // 原神在启动、全屏切换和 Unity 窗口重建时可能把前台切到同进程的另一个顶层窗口。
+            // 此时用户已经在原神内，不能因为 HWND 与启动时绑定值不同而阻断团购输入。
+            return foregroundPid == ProcessId;
+        }
+    }
 
     public bool IsMinimized => User32.IsIconic(Handle);
 

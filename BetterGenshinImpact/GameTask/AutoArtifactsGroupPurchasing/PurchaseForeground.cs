@@ -14,10 +14,11 @@ namespace BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
 internal static class PurchaseForeground
 {
     internal static async Task PrepareAsync(ArtifactsGroupPurchasingScope round, GameRuntime runtime, CancellationToken ct,
-        int settleMs = 100)
+        int settleMs = 100, TimeSpan? focusRecoveryTimeout = null)
     {
         var owner = ExecutionScope.Current;
         var window = runtime.Window;
+        focusRecoveryTimeout ??= TimeSpan.FromSeconds(45);
         var handle = window.Handle;
         var overlay = new RemoteStartOverlayRecovery(duringTask: true);
         void Verify()
@@ -43,16 +44,18 @@ internal static class PurchaseForeground
                 requested = true;
                 TaskControl.Logger.LogInformation("[团购前台] 等待绑定窗口 {Target}，当前前台 {Foreground}，已尝试 {Count} 次，保留本轮",
                     handle, SystemControl.GetForegroundWindowHandle(), attempt);
-            }, ct, settleMs).ConfigureAwait(false);
+            }, ct, settleMs, null, focusRecoveryTimeout).ConfigureAwait(false);
         if (requested) TaskControl.Logger.LogInformation("[团购前台] 已确认原神窗口 {Target} 稳定在前台，继续原任务", handle);
     }
 
     internal static async Task WaitAsync(ArtifactsGroupPurchasingScope round, Action verify, Func<bool> focused,
         Func<bool> paused, Action activate, Action<int> report, CancellationToken ct, int settleMs,
-        Func<int, CancellationToken, Task>? delay = null)
+        Func<int, CancellationToken, Task>? delay = null,
+        TimeSpan? focusRecoveryTimeout = null)
     {
         delay ??= Task.Delay;
         var attempts = 0;
+        long? firstUnfocusedAt = null;
         async Task VerifyRoundAsync()
         {
             var snapshot = await round.Channel.ReadAsync(round.Context, ct).ConfigureAwait(false);
@@ -69,14 +72,23 @@ internal static class PurchaseForeground
             if (poll % 4 == 0) await VerifyRoundAsync().ConfigureAwait(false);
             if (!paused() && focused())
             {
+                firstUnfocusedAt = null;
                 await delay(settleMs, ct).ConfigureAwait(false);
                 await VerifyRoundAsync().ConfigureAwait(false);
                 if (!paused() && focused()) return;
             }
-            else if (poll % 4 == 0 && !paused())
+            else if (!paused())
             {
-                activate();
-                if (++attempts == 1 || attempts % 10 == 0) report(attempts);
+                firstUnfocusedAt ??= Environment.TickCount64;
+                if (focusRecoveryTimeout is { } timeout
+                    && Environment.TickCount64 - firstUnfocusedAt.Value >= timeout.TotalMilliseconds)
+                    throw new ArtifactsGroupPurchasingIncompleteException(
+                        $"团购前台恢复超时（已尝试 {attempts} 次），本轮隔离当前小号并继续房间调度");
+                if (poll % 4 == 0)
+                {
+                    activate();
+                    if (++attempts == 1 || attempts % 10 == 0) report(attempts);
+                }
             }
             await delay(250, ct).ConfigureAwait(false);
         }

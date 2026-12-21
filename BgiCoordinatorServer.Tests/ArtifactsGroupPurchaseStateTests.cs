@@ -203,6 +203,34 @@ public class ArtifactsGroupPurchaseStateTests
     }
 
     [Fact]
+    public void FailedHolderRetriesSameMainRoundBeforeIsolatingRegion()
+    {
+        var s = Ready();
+        var round = One(s.Register("a", Wholesale.A, At(0)), ActionKind.StartRound).RoundId;
+
+        var firstFailure = Event(s, round, "x", EventKind.HolderFailed, 1);
+        Assert.Contains(firstFailure, action => action.Kind == ActionKind.ReleaseHolder && action.Uid == "x");
+        Assert.DoesNotContain(firstFailure, action => action.Kind == ActionKind.SkipRegion);
+        Assert.Equal(1, Position(s, "x").AutomaticRetryCount);
+
+        var firstReleased = Event(s, round, "x", EventKind.HolderReleased, 2);
+        Assert.Contains(firstReleased, action => action.Kind == ActionKind.RecoverHolder && action.Uid == "x");
+        Assert.Equal(round, s.Snapshot().OwnerOf("x")!.RoundId);
+
+        var secondFailure = Event(s, round, "x", EventKind.HolderFailed, 3);
+        Assert.DoesNotContain(secondFailure, action => action.Kind == ActionKind.SkipRegion);
+        Assert.Equal(2, Position(s, "x").AutomaticRetryCount);
+
+        var secondReleased = Event(s, round, "x", EventKind.HolderReleased, 4);
+        Assert.Contains(secondReleased, action => action.Kind == ActionKind.RecoverHolder && action.Uid == "x");
+
+        var exhausted = Event(s, round, "x", EventKind.HolderFailed, 5);
+        Assert.Contains(exhausted, action => action.Kind == ActionKind.SkipRegion && action.HolderUid == "x");
+        Assert.Contains("x", Main(s, "a").InvalidHolderUids);
+        Assert.True(Position(s, "x").Invalidated);
+    }
+
+    [Fact]
     public void UnverifiedOldReleaseKeepsOwnershipButCannotSuspendTheMissingPoolDeadlineAcrossRestore()
     {
         var s = Pool(3, new(HolderPreparationWaitSeconds: 7));

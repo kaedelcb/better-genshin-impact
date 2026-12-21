@@ -24,6 +24,7 @@ public enum ArtifactsGroupPurchaseEvent
     HostReady,
     HolderPositioned,
     HolderRecovering,
+    HolderFailed,
     HolderExitedWorld,
     HostReachedRegion,
     RegionHandoffComplete,
@@ -137,6 +138,8 @@ public sealed record ArtifactsGroupPurchasePositionSnapshot(string Uid)
     public bool HandedOff { get; init; }
     public bool Invalidated { get; init; }
     public bool PhysicallyReleased { get; init; }
+    // 同一轮启动前/入世失败的自动重试次数。超过上限才隔离该区域。
+    public int AutomaticRetryCount { get; init; }
     public DateTime? RecoveryWaitStarted { get; init; }
     public DateTime? RecoveryDeadline { get; init; }
 }

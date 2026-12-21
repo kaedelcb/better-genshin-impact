@@ -36,6 +36,21 @@ public class PurchaseForegroundTests : IArtifactsGroupPurchasingChannel
     }
 
     [Fact]
+    public async Task FocusRecoveryTimeoutStopsThisMemberAttempt()
+    {
+        using var round = Round("holder");
+        var attempts = 0;
+        var error = await Assert.ThrowsAsync<ArtifactsGroupPurchasingIncompleteException>(() =>
+            PurchaseForeground.WaitAsync(round, () => { }, () => false, () => false, () => { }, _ => attempts++,
+                default, 100, (ms, _) =>
+                {
+                    return Task.CompletedTask;
+                }, TimeSpan.FromMilliseconds(500)));
+        Assert.Contains("隔离当前小号", error.Message);
+        Assert.True(attempts > 0);
+    }
+
+    [Fact]
     public async Task PausedAndBriefActivationDoNotPermitInput()
     {
         using var round = Round();
