@@ -266,6 +266,65 @@ public sealed class PurchaseGatewayRecoveryTests : IDisposable
         Assert.False(Seat(released).HandoffComplete);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task SettledMainCanLeaveDuringNextRoundOnlyForItsOwnGeneration(bool lostFinalSync, bool newerOnline)
+    {
+        await Connect();
+        await Join(A);
+        await Join(B);
+        await PrepareHolders(X, Y, Z);
+        Assert.True((await Manual(Select("both", A, B) with { RunCompletionAction = true })).Accepted);
+        await Online(A, 3);
+        await Online(B);
+        var host = Instruction(Sync(A, 3, [Instruction(Sync(A), "ManualOnline").Id]), "StartRound");
+        Sync(B, 1, [Instruction(Sync(B), "ManualOnline").Id]);
+        PurchaseEvent Report(PurchaseReport report) => new(host.RoundId, "report", report, StartInstructionId: host.Id);
+        Task<ControlRoomLeaveResult> Leave() => _h.Ops.LeaveControlRoomAsync(Client(A), _code,
+            bgiPrioritySwitch: true, purchaseCompletionGeneration: 3);
+        Sync(A, 3, [host.Id], [Report(new(PurchasePhase.HostReady))]);
+        var holders = new[] { X, Y, Z };
+        var starts = holders.ToDictionary(uid => uid, uid => Instruction(Sync(uid, 1), "StartRound").Id);
+        for (var i = 0; i < holders.Length; i++)
+        {
+            var id = starts[holders[i]];
+            Sync(holders[i], 1, [id], [new(host.RoundId, "report", new(PurchasePhase.Positioned, i + 2), StartInstructionId: id)]);
+        }
+        foreach (var uid in holders)
+        {
+            Sync(A, 3, events: [Report(new(PurchasePhase.ReleaseRequested, MemberUid: uid))]);
+            Sync(uid, 1, events: [new(host.RoundId, "report", new(PurchasePhase.Released), StartInstructionId: starts[uid]),
+                new(host.RoundId, "groupCompleted", StartInstructionId: starts[uid])]);
+        }
+
+        // 小号已转给下一位，第一位的独立额外路线仍未结束。
+        var next = Instruction(Sync(B, 1), "StartRound");
+        var finishing = Sync(A, 3, events: [Report(new(PurchasePhase.RouteStarted, Route: "额外"))]);
+        Assert.Equal("Finishing", Member(finishing, A).State);
+        Assert.DoesNotContain(finishing.Instructions, i => i.Kind == "CompletionAction");
+        var premature = await Leave();
+        Assert.False(premature.Success);
+        Assert.True(premature.PurchaseCompletionStopped);
+        var settled = Sync(A, 3, events: [Report(new(PurchasePhase.RouteCompleted, Route: "额外")),
+            Report(new(PurchasePhase.Completed)), new(host.RoundId, "groupCompleted", StartInstructionId: host.Id)]);
+        var completion = Instruction(settled, "CompletionAction");
+        Assert.Equal(3, completion.OnlineGeneration);
+        if (newerOnline) await Online(A, 4);
+        if (!lostFinalSync) Sync(A, 3, [completion.Id], ready: false);
+        Sync(A, probe: true);
+        var leave = await Leave();
+        Assert.Equal(!newerOnline, leave.Success);
+        Assert.Equal(newerOnline, _h.RoomManager.HasLiveOnlineIntent("CTRL_" + _code, A, _h.RoomManager.ControlUtcNow));
+        var current = View();
+        Assert.False(current.View!.Ended);
+        Assert.Equal("Succeeded", Member(current, A).State);
+        Assert.Equal(next.RoundId, current.View.RoundFor(B));
+        Assert.Equal(next.Id, Instruction(Sync(B, 1), "StartRound").Id);
+        Assert.True(_h.RoomManager.HasLiveOnlineIntent("CTRL_" + _code, B, _h.RoomManager.ControlUtcNow));
+    }
+
     [Fact]
     public async Task CaptureOfKnownResultIsRequiredForMakeupAndOldCompletionCannotSwitchRooms()
     {
