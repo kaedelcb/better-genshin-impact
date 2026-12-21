@@ -623,8 +623,23 @@ public partial class MainViewModel
             return false;
         if (state.ResetRecovery?.Id == reset.Id) RecordPurchaseRoomResetConfirmed(reset.Id);
         else if (onlineIntentVersion == Volatile.Read(ref _purchaseOnlineCancellationVersion))
+        {
+            // 目标房间首次轮询可能先于直接上线。只结清已被新锄地指令取代的那一笔离线重置。
+            if (state.ResetRecovery == null && !state.ReadFailed && state.Round == null && state.Ticket == null
+                && !state.SendGateClosed && state.Identity == PurchaseIdentity()
+                && string.IsNullOrEmpty(reset.ResetBatchId) && reset.ResetGeneration is > 0
+                && reset.RequestedAtUtc is { } issued && reply.ServerTimeUtc is { } serverNow
+                && reply.View?.Members.Any(m => m.Uid == _config?.PlayerUid && m.Role == "main") == true
+                && NewerManualHoeingDirectOnline(reset.ResetGeneration.Value, serverNow - issued) is { } batchId)
+            {
+                state.MarkHandled(reset.Id);
+                SavePurchaseState(state);
+                AddLog($"[狗粮团购] 旧重置 {reset.Id} 早于一键锄地批次 {batchId}，继续切房直接上线");
+                return false;
+            }
             ObserveOnlineTask(RequestLocalExecutionResetAsync(reset.Id, reset.ResetBatchId, reset.ResetGeneration ?? 0,
                 requestedAt: PurchaseResetTimestamp(reset.RequestedAtUtc)), "补办房间已受理的团购重置");
+        }
         return true;
     }
 

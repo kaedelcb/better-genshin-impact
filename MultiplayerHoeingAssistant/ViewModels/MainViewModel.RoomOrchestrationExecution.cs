@@ -66,6 +66,8 @@ public partial class MainViewModel
         public long Revision { get; init; }
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         public bool IsArtifactsPurchase { get; init; }
+        // 仅在本次助手进程内比较原批次受理时间，不用历史切房记录覆盖重置。
+        internal bool FromManualHoeing { get; init; }
         public RoomSwitchCompletion Target => Policy.RoomSwitch!;
     }
 
@@ -581,8 +583,34 @@ public partial class MainViewModel
         var intentId = RoomOrchestrationIntentPrefix + batch.BatchId;
         var record = new RoomOrchestrationExecutionRecord(source, batch.BatchId, batch.Generation, intentId,
             batch.Policy, batch.ExecutionEpoch!, batch.StateContinuationStopVersion!.Value, batch.CompletionIntentTimestamp,
-            batch.RoomReleaseBoundaryUtc, batch.ControlContext, identity);
+            batch.RoomReleaseBoundaryUtc, batch.ControlContext, identity)
+        {
+            FromManualHoeing = !batch.RestoredFromRecovery && batch.Start is
+                { Source: "manual", UseCompletionActions: true, QuickCommandKey: "" }
+        };
         return ReserveRoomOrchestrationCompletion(config, owner, record);
+    }
+
+    private string? NewerManualHoeingDirectOnline(int resetGeneration, TimeSpan resetAge)
+    {
+        // 轮询可能早于直接上线。只认正在切房的请求或仍生效的同代上线，不查历史批次。
+        lock (_roomOrchestrationExecutionGate)
+        {
+            var origin = _intentLifecycle.CurrentOrchestrationOrigin;
+            var id = _pendingRoomOrchestration?.Id ?? origin?.IntentId;
+            if (id == null || _pendingRoomOrchestration?.Lifetime.IsCancellationRequested == true
+                || !_roomOrchestrationExecutions.TryGetValue(id, out var record)
+                || !record.FromManualHoeing || !record.Target.DirectOnline || record.OnlineRevoked
+                || record.SwitchState != "switched" || !IsDirectOnlineTargetCurrent(record)
+                || record.OnlineGeneration > 0 && (origin?.IntentId != id || origin.Generation != record.OnlineGeneration))
+                return null;
+
+            // 同一协调服的独立重置和新批次共用递增代次。再核对两段已过时间，避免重启后代次回退误判。
+            var now = Stopwatch.GetTimestamp();
+            return RoomServerAddress.Same(record.Target.SourceServerUrl, record.Target.TargetServerUrl)
+                && resetGeneration < record.Generation && record.IntentTimestamp > 0 && record.IntentTimestamp <= now
+                && resetAge > Stopwatch.GetElapsedTime(record.IntentTimestamp, now) ? record.BatchId : null;
+        }
     }
 
     private RoomOrchestrationIntent? ReserveRoomOrchestrationCompletion(AssistConfig config, CommandExecutor owner, RoomOrchestrationExecutionRecord record)

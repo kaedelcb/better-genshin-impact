@@ -25,6 +25,120 @@ public sealed partial class FourMemberFinishEntryTests
     [InlineData("purchaseManual")]
     public Task PurchaseReturnsOnceAndStartsOnlyAfterIdleUnlessStopped(string scenario) => RunRoomSwitchAsync(scenario);
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public Task PurchaseDirectOnlineHonorsResetOrder(bool resetFirst, bool manual)
+        => RunInIsolatedApplicationAsync(async () =>
+        {
+            await using var server = await IsolatedCoordinator.StartAsync($"purchase-direct-reset-{resetFirst}-{manual}");
+            var room = new RecoveryRoom(server.Url);
+            await using var x = new SignalRClient();
+            await using var y = new SignalRClient();
+            await using var z = new SignalRClient();
+            SignalRClient[] holders = [x, y, z];
+            for (var i = 0; i < holders.Length; i++) await room.JoinAsync(holders[i], room.Holders[i]);
+            await room.ConfigureAsync(x);
+            foreach (var holder in holders)
+            {
+                Assert.True(await holder.ReportOnlineEventAsync(1, true));
+                await room.SyncAsync(holder, new(room.Code, true, true, 1, RecoveryVersion: 1));
+            }
+
+            await using var bgi = new RecoveryBgi(executor: true);
+            var vm = room.CreateAssistant(observer: false);
+            var config = vm.Config!;
+            var target = config.ActiveRoomProfile!;
+            List<string> roster = [room.Main, room.Other];
+            var source = new AssistantRoomProfile { Id = Guid.NewGuid().ToString("N"), Name = "锄地", ServerUrl = server.Url,
+                RoomCode = AssistConfig.GenerateLegacyRoomCode(roster), TeamUids = roster, Password = "source-password" };
+            config.RoomProfiles.Add(source);
+            config.ActiveRoomProfileId = config.ViewedRoomProfileId = source.Id;
+            source.ApplyTo(config);
+            vm.RoomCode = source.RoomCode;
+            var policy = new TaskConflictPolicySettings
+            {
+                RoomSwitch = Assert.Single(RoomSwitchCompletion.Choices(config, source.Id)) with { DirectOnline = true }
+            };
+            CompletionPolicyFields.Apply(config, policy);
+            var restarts = 0;
+            var root = Path.Combine(AssistantDataDirectory.Root, config.ClientInstanceId);
+            var host = new TaskCenterHost(Path.Combine(root, "flows"), Path.Combine(root, "runs"), Path.Combine(root, "catalog.json"),
+                () => bgi.External, null, null, () => (true, null), admissionWired: true, admissionSeams: new() { Occupied = false });
+            using var monitor = new BgiProcessMonitor(config.BgiPath, launchGuard: (_, _) => throw new InvalidOperationException());
+            try
+            {
+                await bgi.StartAsync();
+                Set(vm, "_externalClient", bgi.External);
+                Set(vm, "_taskCenterHost", host);
+                Set(vm, "_commandExecutor", new CommandExecutor(monitor, config.BgiPath, () => bgi.External, logger: vm.AddLog)
+                {
+                    BgiRunningProbeOverride = () => true, TaskStartBgiPresenceProbeOverride = () => true,
+                    StopProcessOverrideForTest = _ => throw new InvalidOperationException(),
+                    ResetProcessOverrideForTest = () => Task.FromResult(Interlocked.Increment(ref restarts) == 1),
+                    ResetReadyTimeoutForTest = TimeSpan.FromMilliseconds(200),
+                    ResetStatusQueryOverrideForTest = _ => Task.FromResult<IpcResponse?>(new() { Success = true,
+                        Data = System.Text.Json.JsonSerializer.Serialize(new { executionIdle = true, running = false, slotOccupied = false,
+                            takeoverActive = false, hasSuspendedTaskContext = false, queueDepth = 0, onlineGeneration = 0,
+                            currentTaskHandle = (string?)null, bgiEpoch = new { processId = bgi.External.ServerEpoch!.ProcessId,
+                                startTicksUtc = bgi.External.ServerEpoch.StartTicksUtc } }) })
+                });
+                await ConnectProductionClientAsync(vm);
+                var resetId = "reset_" + Guid.NewGuid().ToString("N");
+                async Task<int> Reset()
+                {
+                    // 与现场一致，所有主号都在外房。只重置本人会排在另一名离线主号之后。
+                    var reset = await x.ResetCoordinatedBatchAsync(resetId, [room.Main, room.Other]);
+                    Assert.Equal(resetId, reset.ResetId);
+                    Assert.False(reset.Found);
+                    Assert.True(reset.Generation > 0);
+                    return reset.Generation;
+                }
+                var generation = resetFirst ? await Reset() + 1 : 23;
+                var batch = CompletedRoomSwitchBatch(room.Main, policy, bgi.External.ServerEpoch!,
+                    (string)Call(vm, "CurrentControlContext")!, manual, generation);
+                if (!resetFirst) await Reset();
+                Set(vm, "_activeBatch", batch);
+                Call(vm, "CompleteCoordinatedCleanup", batch, true);
+                string Diagnostics() => vm.RoomSwitchStatus + "\n" + vm.CommandLogsText + "\n" + server.Output;
+                await WaitAsync(() => config.ActiveRoomProfileId == target.Id && CurrentClient(vm)?.IsControlRoomReady == true, Diagnostics);
+                var client = CurrentClient(vm);
+                await client.ReportControlStatusAsync(room.Status(room.Main));
+                Task Poll() => (Task)Call(vm, "PollArtifactsPurchaseRoomAsync", client, null!)!;
+                var state = (ArtifactsPurchaseLocalState)Call(vm, "GetPurchaseState", true)!;
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                while (!deadline.IsCancellationRequested && !(manual && resetFirst ? state.Round?.NativeStarted == true : state.IsHandled(resetId)))
+                {
+                    if (state.ResetRecovery != null) await (Task)Call(vm, "ResumePendingPurchaseResetAsync", state)!;
+                    await Poll();
+                    await Task.Delay(50);
+                }
+                Assert.True(state.IsHandled(resetId), Diagnostics());
+                await Poll();
+                Assert.DoesNotContain((await room.ReadAsync(client)).Instructions, i => i.Id == resetId);
+                if (manual && resetFirst)
+                {
+                    Assert.Equal(0, restarts);
+                    Assert.True(state.Round is { NativeStarted: true, ManualTakeover: false }, Diagnostics());
+                    bgi.AssertPurchaseStart(state.Round!, room);
+                    Assert.Equal(state.Round!.Context.RoundId, (await room.ReadAsync(x)).View!.RoundFor(room.Main));
+                    var replay = await (Task<CommandResult>)Call(vm, "ResetLocalExecutionStateAsync", resetId, "", 0)!;
+                    Assert.Equal("reset_superseded", replay.ErrorCode);
+                    await Poll();
+                    Assert.Equal(0, restarts);
+                    Assert.Equal(1, bgi.Jobs.ManualStarts);
+                }
+                else
+                {
+                    Assert.Equal(1, restarts);
+                    Assert.True(state.Revoked);
+                    Assert.Equal(0, bgi.Pipe.CountOf("ext.task.start"));
+                }
+            }
+            finally { await DisposeRecoveryAssistantAsync(vm, host); }
+        });
+
     private Task RunRoomSwitchAsync(string scenario)
         => RunInIsolatedApplicationAsync(async () =>
         {
@@ -254,11 +368,12 @@ public sealed partial class FourMemberFinishEntryTests
         return completion;
     }
 
-    private static OnlineHoeingBatch CompletedRoomSwitchBatch(string self, TaskConflictPolicySettings policy, BgiEpoch epoch, string context)
+    private static OnlineHoeingBatch CompletedRoomSwitchBatch(string self, TaskConflictPolicySettings policy, BgiEpoch epoch, string context,
+        bool manual = false, int generation = 23)
     {
-        var finished = new CoordinatedBatchSnapshot(Guid.NewGuid().ToString("N"), 23, 1, 0, 1, "completed", "")
+        var finished = new CoordinatedBatchSnapshot(Guid.NewGuid().ToString("N"), generation, 1, 0, 1, "completed", "")
         {
-            Protocol = "hoeing.start.v2", ParticipantUids = [self],
+            Protocol = "hoeing.start.v2", ParticipantUids = [self], Source = manual ? "manual" : "online", UseCompletionActions = manual,
             Bindings = new Dictionary<string, IReadOnlyList<CoordinatedHoeingBinding>> { [self] = [new("锄地", "group")] },
             Members = [new(self, "cleaned", "") { Result = "succeeded" }],
         };
