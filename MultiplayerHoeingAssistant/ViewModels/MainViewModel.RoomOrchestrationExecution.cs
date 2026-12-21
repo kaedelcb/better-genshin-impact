@@ -591,25 +591,32 @@ public partial class MainViewModel
         return ReserveRoomOrchestrationCompletion(config, owner, record);
     }
 
-    private string? NewerManualHoeingDirectOnline(int resetGeneration, TimeSpan resetAge)
+    private string? NewerManualHoeingDirectOnline(int resetGeneration, long resetAt, out string? reason)
     {
+        reason = null;
         // 轮询可能早于直接上线。只认正在切房的请求或仍生效的同代上线，不查历史批次。
         lock (_roomOrchestrationExecutionGate)
         {
             var origin = _intentLifecycle.CurrentOrchestrationOrigin;
-            var id = _pendingRoomOrchestration?.Id ?? origin?.IntentId;
-            if (id == null || _pendingRoomOrchestration?.Lifetime.IsCancellationRequested == true
-                || !_roomOrchestrationExecutions.TryGetValue(id, out var record)
-                || !record.FromManualHoeing || !record.Target.DirectOnline || record.OnlineRevoked
-                || record.SwitchState != "switched" || !IsDirectOnlineTargetCurrent(record)
-                || record.OnlineGeneration > 0 && (origin?.IntentId != id || origin.Generation != record.OnlineGeneration))
+            var pending = _pendingRoomOrchestration;
+            var id = pending?.Id ?? origin?.IntentId;
+            if (id == null || !_roomOrchestrationExecutions.TryGetValue(id, out var record) || !record.Target.DirectOnline)
                 return null;
 
-            // 同一协调服的独立重置和新批次共用递增代次。再核对两段已过时间，避免重启后代次回退误判。
-            var now = Stopwatch.GetTimestamp();
-            return RoomServerAddress.Same(record.Target.SourceServerUrl, record.Target.TargetServerUrl)
-                && resetGeneration < record.Generation && record.IntentTimestamp > 0 && record.IntentTimestamp <= now
-                && resetAge > Stopwatch.GetElapsedTime(record.IntentTimestamp, now) ? record.BatchId : null;
+            // 首次写出前短暂失败会撤下本地上线边沿，但仍由同一切房请求持有原编号等待重试。
+            var retry = origin == null && pending?.Id == id && _intentLifecycle.State == OnlineIntentState.Idle
+                && record.PostState == "pending" && HasUnwrittenPurchaseDirectOnline(record);
+            // 同一协调服的独立重置和新批次共用递增代次。再核对受理时点，避免服务重启后代次回退误判。
+            if (pending?.Lifetime.IsCancellationRequested == true || record.OnlineRevoked) reason = "原上线已撤销";
+            else if (!record.FromManualHoeing) reason = "非本次人工一键锄地";
+            else if (record.SwitchState != "switched" || !IsDirectOnlineTargetCurrent(record)) reason = "目标房间身份未确认";
+            else if (record.OnlineGeneration > 0 && !retry && (origin?.IntentId != id || origin.Generation != record.OnlineGeneration))
+                reason = "上线编号已变化";
+            else if (!RoomServerAddress.Same(record.Target.SourceServerUrl, record.Target.TargetServerUrl)) reason = "源房和目标房协调服不同";
+            else if (resetGeneration >= record.Generation) reason = $"重置不早于锄地代次 {record.Generation}";
+            else if (record.IntentTimestamp <= 0 || record.IntentTimestamp > Stopwatch.GetTimestamp()) reason = "原受理时间无效";
+            else if (resetAt >= record.IntentTimestamp) reason = $"重置时间不早于锄地受理时间（{resetAt} ≥ {record.IntentTimestamp}）";
+            return reason == null ? record.BatchId : null;
         }
     }
 

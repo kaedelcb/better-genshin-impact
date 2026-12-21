@@ -624,22 +624,37 @@ public partial class MainViewModel
         if (state.ResetRecovery?.Id == reset.Id) RecordPurchaseRoomResetConfirmed(reset.Id);
         else if (onlineIntentVersion == Volatile.Read(ref _purchaseOnlineCancellationVersion))
         {
-            // 目标房间首次轮询可能先于直接上线。只结清已被新锄地指令取代的那一笔离线重置。
-            if (state.ResetRecovery == null && !state.ReadFailed && state.Round == null && state.Ticket == null
-                && !state.SendGateClosed && state.Identity == PurchaseIdentity()
-                && string.IsNullOrEmpty(reset.ResetBatchId) && reset.ResetGeneration is > 0
-                && reset.RequestedAtUtc is { } issued && reply.ServerTimeUtc is { } serverNow
-                && reply.View?.Members.Any(m => m.Uid == _config?.PlayerUid && m.Role == "main") == true
-                && NewerManualHoeingDirectOnline(reset.ResetGeneration.Value, serverNow - issued) is { } batchId)
-            {
-                state.MarkHandled(reset.Id);
-                SavePurchaseState(state);
-                AddLog($"[狗粮团购] 旧重置 {reset.Id} 早于一键锄地批次 {batchId}，继续切房直接上线");
-                return false;
-            }
+            if (SupersedeEarlierDirectOnlineReset(state, reply, reset)) return false;
             ObserveOnlineTask(RequestLocalExecutionResetAsync(reset.Id, reset.ResetBatchId, reset.ResetGeneration ?? 0,
                 requestedAt: PurchaseResetTimestamp(reset.RequestedAtUtc)), "补办房间已受理的团购重置");
         }
+        return true;
+    }
+
+    private bool SupersedeEarlierDirectOnlineReset(ArtifactsPurchaseLocalState state, PurchaseSyncReply reply, PurchaseInstruction reset)
+    {
+        // 只确认当前主号的旧独立重置。接管已实际释放但清理尚未写完时，沿用轮询的收尾入口，不能重启 BGI。
+        if (state.ResetRecovery != null || state.ReadFailed || state.Round != null || state.Identity != PurchaseIdentity()
+            || !string.IsNullOrEmpty(reset.ResetBatchId) || reset.ResetGeneration is not > 0
+            || reply.ServerTimeUtc == null || PurchaseResetTimestamp(reset.RequestedAtUtc) is not { } resetAt
+            || reply.View?.Members.Any(m => m.Uid == _config?.PlayerUid && m.Role == "main") != true) return false;
+        // 两个入口都已把请求时间换算到本机。比较同一时钟上的时点，避免把回包及处理耗时只算给锄地。
+        if (NewerManualHoeingDirectOnline(reset.ResetGeneration.Value, resetAt, out var reason) is not { } batchId)
+        {
+            if (reason != null) AddLog($"[狗粮团购] 重置 {reset.Id}（代次={reset.ResetGeneration}）未跳过，{reason}");
+            return false;
+        }
+
+        if (state.Ticket != null || state.SendGateClosed)
+        {
+            // 只有明确释放或确认原 BGI 进程已退出，才能交给原接管清理流程。进程未知仍保留原保护。
+            if (!state.TakeoverReleased && (state.Epoch == null || CommandExecutor.ProbeOriginalBgiProcess(state.Epoch) != false))
+                return false;
+            state.ReleaseStoppedTakeover = true;
+        }
+        state.MarkHandled(reset.Id);
+        SavePurchaseState(state);
+        AddLog($"[狗粮团购] 旧重置 {reset.Id}（代次={reset.ResetGeneration}）早于一键锄地批次 {batchId}，继续切房直接上线，待清理接管={state.ReleaseStoppedTakeover}");
         return true;
     }
 

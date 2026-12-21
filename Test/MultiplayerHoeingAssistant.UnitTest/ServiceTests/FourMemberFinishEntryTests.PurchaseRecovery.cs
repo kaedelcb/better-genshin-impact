@@ -343,14 +343,14 @@ public sealed partial class FourMemberFinishEntryTests
         }
     }
 
-    private sealed class RecoveryRoom(string serverUrl)
+    private sealed class RecoveryRoom(string serverUrl, params string[] extraMains)
     {
-        private readonly List<string> _roster = ["100000071", "100000072", "100000073", "100000074", "100000075"];
+        private readonly List<string> _roster = ["100000071", "100000072", .. extraMains, "100000073", "100000074", "100000075"];
         private const string Password = "isolated-purchase-only";
         internal string Code => AssistConfig.GenerateLegacyRoomCode(_roster);
         internal string Main => _roster[0];
         internal string Other => _roster[1];
-        internal List<string> Holders => _roster.Skip(2).ToList();
+        internal List<string> Holders => _roster.TakeLast(3).ToList();
         private readonly string _instance = Guid.NewGuid().ToString("N");
         internal PurchaseMemberView Member(PurchaseRoomView view) => view.Members.Single(m => m.Uid == Main);
         private string Group(string uid) => uid == Other ? "另一个执行端的团购组" : PurchaseGroup;

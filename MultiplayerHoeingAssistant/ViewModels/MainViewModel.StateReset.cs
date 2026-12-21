@@ -518,7 +518,9 @@ public partial class MainViewModel
                     EnsurePurchaseTimer();
                     return new() { ErrorCode = "reset_unconfirmed", Message = "尚未核实当前房间的重置授权，将继续同步核对" };
                 }
-                requestedAt = ArtifactsPurchaseLocalState.LocalManualTime(reset, reply.ServerTimeUtc, sentAt).RequestedAtUtc ?? requestedAt;
+                var localReset = ArtifactsPurchaseLocalState.LocalManualTime(reset, reply.ServerTimeUtc, sentAt);
+                if (SupersedeEarlierDirectOnlineReset(state, reply, localReset)) return SupersededPurchaseReset();
+                requestedAt = localReset.RequestedAtUtc ?? requestedAt;
             }
         }
         return await RequestLocalExecutionResetAsync(resetId, batchId, generation, requestedAt: PurchaseResetTimestamp(requestedAt));

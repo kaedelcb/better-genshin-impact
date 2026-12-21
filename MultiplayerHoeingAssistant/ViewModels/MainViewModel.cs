@@ -3559,6 +3559,13 @@ public partial class MainViewModel : INotifyPropertyChanged
                     return new() { Status = "cancelled", ErrorCode = "reset_superseded", Message = $"晚到的重置已被更新的{reason}取代" };
                 }
             }
+            // 等待本机重置锁或查询停止状态时，切房轮询可能已确认该重置早于新的一键锄地。
+            if (!explicitPurchaseReset && pendingPurchaseReset == null && resetId != null && purchaseIdentity != null
+                && _purchaseState is { } currentPurchase && currentPurchase.Identity == purchaseIdentity)
+            {
+                if (currentPurchase.IsHandled(resetId)) return SupersededPurchaseReset();
+                AddLog($"[状态重置] 执行团购重置 {resetId}，代次={expectedGeneration}，原批次={expectedBatchId}，上线={_intentLifecycle.ArmedOnlineGeneration}，轮次={currentPurchase.Round?.Context.RoundId}，接管={currentPurchase.Ticket != null}，已释放={currentPurchase.TakeoverReleased}，发送门关闭={currentPurchase.SendGateClosed}");
+            }
             CancelWaitingAssistantRoomSwitch();
             CancelRoomOrchestrationPending("本机状态重置", revokeOnline: true);
             (ArtifactsPurchaseLocalState State, PurchaseResetRecovery Recovery)? purchaseReset;
