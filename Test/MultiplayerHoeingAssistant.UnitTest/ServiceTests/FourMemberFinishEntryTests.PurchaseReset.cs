@@ -186,9 +186,10 @@ public sealed partial class FourMemberFinishEntryTests
 
     // 真实协调服务、生产登录与重置轮询。只有 BGI 进程重建和状态读取走隔离管道替身。
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public Task PurchaseResetRearmsAStoppedHolderThroughTheRealRoom(bool delayedReadiness)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public Task PurchaseResetRearmsAStoppedHolderThroughTheRealRoom(bool delayedReadiness, bool liveMonitor)
         => RunInIsolatedApplicationAsync(async () =>
         {
             await using var server = await IsolatedCoordinator.StartAsync("purchase-reset-" + delayedReadiness);
@@ -215,7 +216,9 @@ public sealed partial class FourMemberFinishEntryTests
             var first = await owner.SyncArtifactsPurchaseAsync(new(room.RoomCode, true, false, 0, Settings: settings));
             Assert.True(first?.IsPurchaseRoom, server.Output);
             var resetId = "reset_" + Guid.NewGuid().ToString("N");
-            await owner.ResetCoordinatedBatchAsync(resetId, [uid]); // 此时小号尚未连接，必须从同步收到重置。
+            await using var monitor = new SignalRClient();
+            if (!liveMonitor) await owner.ResetCoordinatedBatchAsync(resetId, [uid]); // 小号离线，从同步收到重置。
+            else await Assert.ThrowsAsync<InvalidOperationException>(() => monitor.ResetCoordinatedBatchAsync(resetId, [uid]));
 
             await using var pipe = new BgiInstancePipeDouble { StateContinuationForTest = true };
             var previousExt = BgiExternalClient.PipeNameOverrideForTest;
@@ -261,10 +264,39 @@ public sealed partial class FourMemberFinishEntryTests
                     Identity = (string)Call(vm, "PurchaseIdentity")!, OnlineGeneration = 0, LastGeneration = 17,
                     Revoked = true, IsPurchaseRoom = true, Ticket = "old-ticket", SendGateClosed = true
                 };
+                if (liveMonitor)
+                {
+                    // 清除上线后重开助手，旧系统的计时值远大于本次启动的读数。
+                    state.LastPurchaseResetId = "prior-boot";
+                    state.LastPurchaseResetTimestamp = long.MaxValue;
+                    Assert.True(state.Save());
+                    state = ArtifactsPurchaseLocalState.Load(state.Identity);
+                    Assert.True(state.Revoked);
+                }
                 Set(vm, "_purchaseState", state);
                 var client = await ConnectProductionClientAsync(vm);
                 Task Poll() => (Task)Call(vm, "PollArtifactsPurchaseRoomAsync", client, null!)!;
                 string Diagnostics() => vm.CommandLogsText + "\n" + server.Output;
+                if (liveMonitor)
+                {
+                    await monitor.ConnectAsync(server.Url, room.RoomCode, room.Password, roster[1], "监控", roster,
+                        isRemote: true, clientInstanceId: Guid.NewGuid().ToString("N"), bypassSystemProxy: true);
+                    var ack = new TaskCompletionSource<RemoteCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    monitor.OnRemoteCommand += command =>
+                    {
+                        if (command.Cmd == "ack" && command.CommandId == resetId) ack.TrySetResult(command);
+                    };
+                    Assert.Equal(0, restarts);
+                    var grant = await monitor.ResetCoordinatedBatchAsync(resetId, [uid]);
+                    await monitor.SendRemoteCommandAsync(new RemoteCommand
+                    {
+                        Cmd = "reset_state", CommandId = resetId, Target = [uid], SenderUid = roster[1],
+                        Params = new() { ["resetId"] = resetId, ["generation"] = grant.Generation, ["batchId"] = grant.BatchId ?? "" }
+                    });
+                    var receipt = await ack.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                    Assert.Equal(uid, receipt.SenderUid);
+                    Assert.True(receipt.Params!["status"].ToString() == "success", receipt.Params["message"] + "\n" + Diagnostics());
+                }
                 await Poll();
                 if (delayedReadiness)
                 {
@@ -292,6 +324,30 @@ public sealed partial class FourMemberFinishEntryTests
                 Assert.False(state.SendGateClosed);
                 Assert.False(state.Revoked);
                 Assert.Equal(before, state.OnlineGeneration);
+                if (liveMonitor)
+                {
+                    // 同一助手上补发三份旧请求，分别检查三类更新操作以及实际诊断日志。
+                    var old = state.LastPurchaseResetTimestamp!.Value - 1;
+                    async Task CheckRejected(string id, string reason)
+                    {
+                        var result = await (Task<CommandResult>)Call(vm, "RequestLocalExecutionResetAsync",
+                            id, null!, 0, false, false, old, false)!;
+                        Assert.Equal("reset_superseded", result.ErrorCode);
+                        Assert.Contains(reason, result.Message);
+                        Assert.Contains($"{id} 已让位给{reason}，本机计时值：请求={old}", vm.CommandLogsText);
+                        Assert.Equal(1, restarts);
+                        Assert.Equal(before, state.OnlineGeneration);
+                    }
+                    await CheckRejected("stale-reset", "其他重置");
+                    state.LastManualStartTimestamp = Stopwatch.GetTimestamp();
+                    await CheckRejected("stale-start", "人工启动");
+                    pipe.BodyForTest = (op, _) => op == "ext.execution.manualStopFence" ? (true, null, null, new
+                    {
+                        bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
+                        stopVersion = 1, lastManualStopTimestamp = Stopwatch.GetTimestamp(), monotonicFrequency = Stopwatch.Frequency
+                    }) : null;
+                    await CheckRejected("stale-stop", "人工停止");
+                }
                 Assert.Equal(0, pipe.CountOf("ext.task.start"));
             }
             finally

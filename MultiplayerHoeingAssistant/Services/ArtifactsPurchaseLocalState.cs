@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -31,6 +32,8 @@ internal sealed class ArtifactsPurchaseLocalState
     public long? ManualWorkflowTimestamp { get; set; }
     public string? ManualWorkflowRunId { get; set; }
     public long? LastManualStartTimestamp { get; set; }
+    // 只用于判断本机启动、重置记录能否与当前 Stopwatch 读数比较。不要用作任务身份。
+    public long? OperationClockOriginUtcTicks { get; set; }
     public string? ManualWorkJob { get; set; }
     public BgiEpoch? ManualWorkEpoch { get; set; }
     [JsonIgnore] internal int ManualWorkInFlight;
@@ -57,7 +60,8 @@ internal sealed class ArtifactsPurchaseLocalState
     internal static PurchaseInstruction LocalManualTime(PurchaseInstruction instruction, DateTimeOffset? serverTime,
         DateTimeOffset sentAt)
     {
-        if (instruction.Kind != "ManualOnline" || instruction.RequestedAtUtc is not { } issued || serverTime is not { } now)
+        if (instruction.Kind is not ("ManualOnline" or "ResetLocal" or "StopPurchase")
+            || instruction.RequestedAtUtc is not { } issued || serverTime is not { } now)
             return instruction;
         var age = now > issued ? now - issued : TimeSpan.Zero;
         return instruction with { RequestedAtUtc = age < sentAt - DateTimeOffset.MinValue ? sentAt - age : DateTimeOffset.MinValue };
@@ -270,6 +274,19 @@ internal sealed class ArtifactsPurchaseLocalState
         catch (FileNotFoundException) { state = new(); }
         catch (DirectoryNotFoundException) { state = new(); }
         state.Identity = identity;
+        if (state.LastPurchaseResetTimestamp != null || state.LastManualStartTimestamp != null)
+        {
+            var now = Stopwatch.GetTimestamp();
+            var origin = DateTime.UtcNow.Ticks - Stopwatch.GetElapsedTime(0, now).Ticks;
+            // 旧记录没有时钟基准。文件早于本次开机，或读数在未来时，不能据此拒绝新重置。
+            var tolerance = TimeSpan.FromSeconds(5).Ticks;
+            var differentClock = state.OperationClockOriginUtcTicks is { } saved
+                ? Math.Abs((double)saved - origin) > tolerance
+                : File.GetLastWriteTimeUtc(path).Ticks < origin - tolerance;
+            if (differentClock || state.LastPurchaseResetTimestamp > now) state.LastPurchaseResetTimestamp = null;
+            if (differentClock || state.LastManualStartTimestamp > now) state.LastManualStartTimestamp = null;
+            state.OperationClockOriginUtcTicks = origin;
+        }
         state.Revoked = state.OnlineGeneration == 0 && state.CompletedBatchId == null;
         return state;
     }
@@ -282,6 +299,8 @@ internal sealed class ArtifactsPurchaseLocalState
         lock (_ackGate)
         {
             if (ReadFailed) return false; // 读取失败不能拿临时空对象覆盖原有未决作业。
+            if (LastPurchaseResetTimestamp == null && LastManualStartTimestamp == null) OperationClockOriginUtcTicks = null;
+            else OperationClockOriginUtcTicks ??= DateTime.UtcNow.Ticks - Stopwatch.GetElapsedTime(0).Ticks;
             var json = JsonSerializer.Serialize(this);
             if (json == _lastSaved) return true;
             if (!LocalPeerSyncService.WriteFileAtomic(StatePath(Identity), json)) return false;

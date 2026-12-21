@@ -1738,6 +1738,67 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Fact]
+    public void HolderReloadDiscardsImpossibleResetClockWithoutLosingWithdrawalOrReceipts()
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = Guid.NewGuid().ToString("N"), OnlineGeneration = 0, LastGeneration = 17,
+            LastPurchaseResetId = "previous", LastPurchaseResetTimestamp = long.MaxValue,
+            LastManualStartTimestamp = long.MaxValue
+        };
+        state.MarkHandled("previous");
+        Assert.True(state.Save());
+        var loaded = ArtifactsPurchaseLocalState.Load(state.Identity);
+        Assert.Null(loaded.LastPurchaseResetTimestamp);
+        Assert.Null(loaded.LastManualStartTimestamp);
+        Assert.True(loaded.IsHandled("previous"));
+        Assert.True(loaded.Revoked);
+        Assert.Equal(17, loaded.LastGeneration);
+
+        // 旧系统读数也可能恰好落在本次运行时长内，不能只检查未来值。
+        state.OperationClockOriginUtcTicks -= TimeSpan.FromDays(1).Ticks;
+        state.LastPurchaseResetTimestamp = state.LastManualStartTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        Assert.True(state.Save());
+        loaded = ArtifactsPurchaseLocalState.Load(state.Identity);
+        Assert.Null(loaded.LastPurchaseResetTimestamp);
+        Assert.Null(loaded.LastManualStartTimestamp);
+    }
+
+    [Theory]
+    [InlineData(-20, "人工启动")]
+    [InlineData(20, "其他重置")]
+    public async Task OlderRemoteResetStillYieldsAfterAssistantRestart(int offsetMinutes, string reason)
+    {
+        var (vm, config) = Fixture();
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        config.ActiveRoomProfile!.RoomType = ControlRoomType.Purchase;
+        vm.RoomCode = config.ActiveRoomProfile.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var state = (ArtifactsPurchaseLocalState)type.GetMethod("GetPurchaseState", flags)!.Invoke(vm, [true])!;
+        var sent = DateTimeOffset.UtcNow;
+        var server = sent.AddMinutes(offsetMinutes);
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (reason == "人工启动") state.LastManualStartTimestamp = now;
+        else { state.LastPurchaseResetId = "latest"; state.LastPurchaseResetTimestamp = now; }
+        Assert.True(state.Save());
+        var loaded = ArtifactsPurchaseLocalState.Load(state.Identity);
+        type.GetField("_purchaseState", flags)!.SetValue(vm, loaded);
+        var old = ArtifactsPurchaseLocalState.LocalManualTime(new("old", "ResetLocal", "",
+            RequestedAtUtc: server.AddSeconds(-10)), server, sent);
+        Assert.Equal(sent.AddSeconds(-10), old.RequestedAtUtc);
+        var stamp = type.GetMethod("PurchaseResetTimestamp", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [old.RequestedAtUtc]);
+        var result = await (Task<CommandResult>)type.GetMethod("RequestLocalExecutionResetAsync", flags)!
+            .Invoke(vm, [old.Id, null, 0, false, false, stamp, false])!;
+        Assert.Equal("reset_superseded", result.ErrorCode);
+        Assert.True(loaded.IsHandled(old.Id));
+        Assert.Null(loaded.ResetRecovery);
+        Assert.Contains(reason, result.Message);
+    }
+
+    [Fact]
     public async Task NewestQueuedHolderResetSurvivesEarlierResetTakingTheGate()
     {
         var (vm, config) = Fixture();

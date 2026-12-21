@@ -118,9 +118,10 @@ public partial class CommandExecutor
                 catch (Exception) { /* 冷启动期间的断流仍由同一个就绪期限覆盖。 */ }
 
                 remaining = timeout - clock.Elapsed;
-                if (remaining > TimeSpan.Zero)
-                    await Task.Delay(remaining < TimeSpan.FromMilliseconds(250) ? remaining : TimeSpan.FromMilliseconds(250))
-                        .ConfigureAwait(false);
+                // 不足 1 ms 时延时会退化为零，也不够下一次最短 IPC 超时，避免到期前反复探测。
+                if (remaining < TimeSpan.FromMilliseconds(1)) break;
+                await Task.Delay(remaining < TimeSpan.FromMilliseconds(250) ? remaining : TimeSpan.FromMilliseconds(250))
+                    .ConfigureAwait(false);
             }
 
             return new() { ErrorCode = "bgi_reset_not_ready", Message = "BGI 已重建，但尚未确认新执行环境就绪且全部队列、接管现场为空" };

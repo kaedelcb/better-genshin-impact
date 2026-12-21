@@ -3530,29 +3530,33 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (!explicitPurchaseReset && pendingPurchaseReset == null && requestedAt is { } issuedAt && HasPurchaseResetContext)
             {
                 var state = GetPurchaseState(create: true);
-                var laterStop = false;
+                long? stoppedAt = null;
                 if (GetBoundTaskCenterClient() is { ServerEpoch: { } epoch } peer)
                 {
                     using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
                     try
                     {
                         var fence = await peer.ReadStateContinuationStopFenceAsync(epoch, budget.Token);
-                        laterStop = fence?.PurchaseStopTimestamp >= issuedAt;
+                        stoppedAt = fence?.PurchaseStopTimestamp;
                     }
                     catch (Exception ex) { ObservePurchaseError("重置前停止状态暂不可读：" + ex.Message); }
                 }
                 if (!StillCurrent()) return SupersededPurchaseReset();
-                if (laterStop || state?.LastManualStartTimestamp is { } laterManual && laterManual > issuedAt
-                        && laterManual <= System.Diagnostics.Stopwatch.GetTimestamp()
-                    || state is { LastPurchaseResetTimestamp: { } latestReset }
-                    && latestReset > issuedAt && state.LastPurchaseResetId != resetId)
+                var now = Stopwatch.GetTimestamp();
+                var manualAt = state?.LastManualStartTimestamp;
+                var resetAt = state?.LastPurchaseResetTimestamp;
+                var reason = stoppedAt >= issuedAt ? "人工停止"
+                    : manualAt > issuedAt && manualAt <= now ? "人工启动"
+                    : resetAt > issuedAt && resetAt <= now && state?.LastPurchaseResetId != resetId ? "其他重置" : null;
+                if (reason != null)
                 {
+                    AddLog($"[状态重置] {resetId} 已让位给{reason}，本机计时值：请求={issuedAt}，停止={stoppedAt}，启动={manualAt}，重置={resetAt}，当前={now}，上次重置={state?.LastPurchaseResetId}");
                     if (state != null && state.Identity == PurchaseIdentity() && resetId is { } obsolete)
                     {
                         state.MarkHandled(obsolete);
                         SavePurchaseState(state);
                     }
-                    return new() { Status = "cancelled", ErrorCode = "reset_superseded", Message = "晚到的重置已被更新的人工操作取代" };
+                    return new() { Status = "cancelled", ErrorCode = "reset_superseded", Message = $"晚到的重置已被更新的{reason}取代" };
                 }
             }
             CancelWaitingAssistantRoomSwitch();
@@ -5901,9 +5905,13 @@ public partial class MainViewModel : INotifyPropertyChanged
                     DateTimeOffset? requestedAt = DateTimeOffset.TryParse(cmd.Params?.GetValueOrDefault("purchaseResetRequestedAtUtc")?.ToString(),
                         out var time) ? time : null;
                     // 服务端团购重置可早于首次房间状态同步；仍要保留小号自动恢复步骤。
-                    if (requestedAt.HasValue && GetPurchaseState(create: true) is { } purchaseState)
+                    CommandResult result;
+                    if (requestedAt is { } issued && GetPurchaseState(create: true) is { } purchaseState)
+                    {
                         purchaseState.IsPurchaseRoom = true;
-                    var result = await RequestLocalExecutionResetAsync(resetId, resetBatchId, resetGeneration,
+                        result = await ReceivePurchaseResetAsync(client, purchaseState, resetId, resetBatchId, resetGeneration, issued);
+                    }
+                    else result = await RequestLocalExecutionResetAsync(resetId, resetBatchId, resetGeneration,
                         requestedAt: PurchaseResetTimestamp(requestedAt));
                     await SendAckAsync(cmd, result.Status, result.Message);
                 }

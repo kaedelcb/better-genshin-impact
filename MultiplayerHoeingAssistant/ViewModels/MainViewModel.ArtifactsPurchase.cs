@@ -1050,9 +1050,12 @@ public partial class MainViewModel
             DeferForManualWork: state is { Revoked: false } && (state.ManualWorkPending || round?.YieldBeforeStart == true),
             RegistrationProbe: registrationProbe), ct);
         if (reply == null || !PurchaseClientCurrent(client)) return null;
-        if (reply.ServerTimeUtc != null && reply.Instructions.Any(i => i.Kind == "ManualOnline"))
-            reply = reply with { Instructions = reply.Instructions.Select(i =>
-                ArtifactsPurchaseLocalState.LocalManualTime(i, reply.ServerTimeUtc, sentAt)).ToArray() };
+        if (reply.ServerTimeUtc is { } serverTime && reply.Instructions.Any(i => i.Kind is "ManualOnline" or "ResetLocal" or "StopPurchase"))
+        {
+            // 重置和它所取代的停止用同一时间基准。同步换算参考时刻，保持切房判断使用的指令年龄不变。
+            reply = reply with { ServerTimeUtc = sentAt, Instructions = reply.Instructions.Select(i =>
+                ArtifactsPurchaseLocalState.LocalManualTime(i, serverTime, sentAt)).ToArray() };
+        }
         PublishPurchaseRoom(reply);
         if (!reply.IsPurchaseRoom && (!binding || reply.RoomType == ControlRoomType.Hoeing)
             && state is { Round: null, Ticket: null, SendGateClosed: false })

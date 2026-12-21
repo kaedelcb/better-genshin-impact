@@ -490,6 +490,40 @@ public partial class MainViewModel
             && (state.ResetRecovery != null || state.RearmHolderAfterReset || state.ResetBgiGeneration.HasValue
                 || state.HolderResetOnlineGeneration == generation);
 
+    private async Task<CommandResult> ReceivePurchaseResetAsync(SignalRClient client, ArtifactsPurchaseLocalState state,
+        string resetId, string? batchId, int generation, DateTimeOffset requestedAt)
+    {
+        // 实时通知只有服务端发出时间。用同一房间的只读探测核对原指令和服务端当前时间，
+        // 避免把两台机器的时差算成传输延迟。同步先接手时仍复用同一笔复位。
+        bool Known() => state.IsHandled(resetId) || state.ResetRecovery?.Id == resetId;
+        if (!Known())
+        {
+            var version = Volatile.Read(ref _purchaseWithdrawalVersion);
+            var sentAt = DateTimeOffset.UtcNow;
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            Mistletoe.Shared.PurchaseSyncReply? reply = null;
+            try
+            {
+                reply = await client.SyncArtifactsPurchaseAsync(new(RoomCode, false, false, 0,
+                    RecoveryVersion: 1, RegistrationProbe: true), budget.Token);
+            }
+            catch (Exception ex) { AddLog($"[状态重置] 核对远程重置 {resetId} 暂未成功：{ex.Message}"); }
+            if (!PurchaseClientCurrent(client) || state.Identity != PurchaseIdentity() || !ReferenceEquals(state, _purchaseState))
+                return SupersededPurchaseReset();
+            if (!Known())
+            {
+                if (version != Volatile.Read(ref _purchaseWithdrawalVersion)) return SupersededPurchaseReset();
+                if (reply?.Instructions.FirstOrDefault(i => i.Kind == "ResetLocal" && i.Id == resetId) is not { } reset)
+                {
+                    EnsurePurchaseTimer();
+                    return new() { ErrorCode = "reset_unconfirmed", Message = "尚未核实当前房间的重置授权，将继续同步核对" };
+                }
+                requestedAt = ArtifactsPurchaseLocalState.LocalManualTime(reset, reply.ServerTimeUtc, sentAt).RequestedAtUtc ?? requestedAt;
+            }
+        }
+        return await RequestLocalExecutionResetAsync(resetId, batchId, generation, requestedAt: PurchaseResetTimestamp(requestedAt));
+    }
+
     private static long? PurchaseResetTimestamp(DateTimeOffset? requestedAt)
     {
         if (requestedAt == null) return null;
