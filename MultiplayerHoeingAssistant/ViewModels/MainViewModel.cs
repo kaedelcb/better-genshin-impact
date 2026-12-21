@@ -5665,6 +5665,12 @@ public partial class MainViewModel : INotifyPropertyChanged
             try
             {
             if (!ReferenceEquals(client, _signalRClient) || cmd.RoomCode != RoomCode) return;
+            if (cmd.Cmd == "task_policy.pull" && cmd.Params?.ContainsKey(TaskPolicySyncService.MemberRoomSwitchField) == true)
+            {
+                using var memberSwitchAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();
+                await Application.Current.Dispatcher.InvokeAsync(() => HandleMemberRoomSwitchCommandAsync(client, cmd)).Task.Unwrap();
+                return;
+            }
             using var roomEffect = cmd.Cmd == "stop" ? null : TryEnterAssistantRoomEffect();
             if (roomEffect is null && cmd.Cmd != "stop") return;
             if (!ReferenceEquals(client, _signalRClient) || cmd.RoomCode != RoomCode

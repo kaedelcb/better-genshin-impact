@@ -1472,7 +1472,23 @@
                                                                             IsEnabled="{Binding CanRemoteEdit}"
                                                                             Command="{Binding DataContext.RemoteConfigEditCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                             CommandParameter="{Binding}"/>
-                                                                    <!-- 所有房间视图下：在设置齿轮右侧显示成员登录房间标签 -->
+                                                                    <Button x:Name="MemberRoomSwitchButton" Content="切房"
+                                                                            FontSize="11" Padding="4,0" MinHeight="22" Margin="4,0,0,0" VerticalAlignment="Center"
+                                                                            ToolTip="切换该成员的房间" AutomationProperties.Name="切换房间" ToolTipService.ShowOnDisabled="True"
+                                                                            Command="{Binding DataContext.MemberRoomSwitchCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                            CommandParameter="{Binding}">
+                                                                        <Button.Style>
+                                                                            <Style TargetType="Button" BasedOn="{StaticResource TextAction}">
+                                                                                <Style.Triggers>
+                                                                                    <Trigger Property="IsEnabled" Value="False">
+                                                                                        <Setter Property="Opacity" Value="0.5"/>
+                                                                                        <Setter Property="Cursor" Value="Arrow"/>
+                                                                                    </Trigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </Button.Style>
+                                                                    </Button>
+                                                                    <!-- 所有房间视图下：显示成员登录房间标签 -->
                                                                     <Border x:Name="MemberRoomLabelBadge" CornerRadius="6" Padding="7,1.5" Margin="8,0,0,0"
                                                                             BorderThickness="1" VerticalAlignment="Center"
                                                                             ToolTip="{Binding RoomLabelToolTip}"

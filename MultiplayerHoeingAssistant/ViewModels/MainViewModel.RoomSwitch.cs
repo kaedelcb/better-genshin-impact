@@ -377,7 +377,8 @@ public partial class MainViewModel
     private async Task<FlowRoomSwitchResult> SwitchAssistantRoomCoreAsync(string profileId,
         Func<CancellationToken, Task>? verifySource, string? expectedSourceRoom, CancellationToken ct,
         bool waitForOnlineRound = false, RoomOrchestrationIntent? orchestration = null,
-        string? requestIdentity = null, Func<bool>? stillAuthorized = null, bool preemptSourceBatch = false)
+        string? requestIdentity = null, Func<bool>? stillAuthorized = null, bool preemptSourceBatch = false,
+        bool restoreTargetBatchInBackground = true)
     {
         if (ct.IsCancellationRequested || stillAuthorized?.Invoke() == false)
             return new(false, false, "切房已取消或原授权已变化，未提交");
@@ -813,7 +814,7 @@ public partial class MainViewModel
                     }
                 }
             }
-            else ObserveOnlineTask(committed.RestoreCoordinatedAuthorityAsync(), "核对目标房间联机批次");
+            else if (restoreTargetBatchInBackground) ObserveOnlineTask(committed.RestoreCoordinatedAuthorityAsync(), "核对目标房间联机批次");
             ObserveOnlineTask(ReportStatusAsync(), "切房后状态上报");
             return new(true, false, RoomSwitchStatus, committed.DesktopControlContext);
         }

@@ -993,9 +993,11 @@ public partial class SignalRClient : IAsyncDisposable
 
     public async Task SendRemoteCommandAsync(RemoteCommand command)
     {
-        if (_gateway == null || _retired || _awaitingRoomSwitchCommit
+        var memberSwitch = command.Params?.ContainsKey(TaskPolicySyncService.MemberRoomSwitchField) == true;
+        if (_gateway == null || _retired || _awaitingRoomSwitchCommit || memberSwitch && !IsControlRoomReady
             || !string.IsNullOrEmpty(command.RoomCode) && command.RoomCode != _roomCode)
         {
+            if (memberSwitch) throw new ControlChannelUnavailableException("成员切房通道不可用");
             if (command.Cmd == "reset_state") throw new ControlChannelUnavailableException("重置目标房间连接不可用");
             return;
         }
@@ -1007,7 +1009,7 @@ public partial class SignalRClient : IAsyncDisposable
         catch (Exception ex)
         {
             // 重置调用方会核对投递和执行结果，不能吞掉明确的发送失败。
-            if (command.Cmd == "reset_state") throw;
+            if (command.Cmd == "reset_state" || memberSwitch) throw;
             // 其余调用方多在 async void 事件处理器里，仅记日志。
             OnLog?.Invoke($"[探针助手] SendRemoteCommand({command.Cmd}) 调用失败: " + ex.Message);
         }

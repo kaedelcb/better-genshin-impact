@@ -216,6 +216,43 @@ public class TaskPolicySyncService
         catch { /* Cancellation is best effort on disconnect; the executor still has its own bounded budget. */ }
     }
 
+    internal const string MemberRoomSwitchField = "memberRoomSwitchV1";
+
+    // 复用成员实例定向的读取通道。旧执行端只会走原有的设置读取，不会执行切房或写入设置。
+    internal async Task<MemberRoomSwitchReply> RequestMemberRoomSwitchAsync(MemberBindingTarget member,
+        RoomSwitchCompletion? room = null, bool online = false, CancellationToken ct = default)
+    {
+        var request = NewCommand("task_policy.pull", member.Uid, new()
+        {
+            [MemberRoomSwitchField] = System.Text.Json.JsonSerializer.Serialize(new MemberRoomSwitchRequest(room, online)),
+            ["memberBindingSettingsOnly"] = "true"
+        });
+        member.Address(request, requestCatalog: true);
+        request.ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(15);
+        var (reply, sent) = await SendAndWaitReplyAsync(request, room is null ? PullTimeout : TimeSpan.FromSeconds(115),
+            ct, member: member);
+        if (!sent) return new("rejected", "原房间连接不可用，未发送请求");
+        if (reply is null) return room is null ? new("rejected", "未收到执行端的房间列表")
+            : new("unknown", "切房结果待核对，请查看执行端当前房间及上线状态");
+        var payload = GetStringParam(reply.Params, MemberRoomSwitchField);
+        if (payload is null) return new("rejected", "执行端未确认支持成员切房，请核对执行端版本及连接");
+        var invalid = new MemberRoomSwitchReply("unknown", "执行端回执无法核对，请查看执行端当前房间及上线状态");
+        if (reply.TargetInstanceId != member.InstanceId || GetStringParam(reply.Params, MemberBindingTarget.VersionField) != MemberBindingTarget.Version
+            || GetStringParam(reply.Params, MemberBindingTarget.MachineField) != member.MachineId
+            || GetStringParam(reply.Params, MemberBindingTarget.ProfileField) is not { Length: > 0 } sourceProfileId
+            || (member.ProfileId.Length > 0 && sourceProfileId != member.ProfileId)) return invalid;
+        try
+        {
+            var result = System.Text.Json.JsonSerializer.Deserialize<MemberRoomSwitchReply>(payload);
+            if (result is null || result.Message is null || result.Status is not ("ok" or "partial" or "unknown" or "rejected")) return invalid;
+            if (room is null && result.Status == "ok" && (result.Choices is not { } choices
+                || choices.Any(choice => choice is null || !choice.IsValid || choice.HasPostAction
+                    || choice.SourceProfileId != sourceProfileId || choice.SourceRoomCode != member.RoomCode))) return invalid;
+            return result;
+        }
+        catch (System.Text.Json.JsonException) { return invalid; }
+    }
+
     private RemoteCommand NewCommand(string cmdName, string targetUid, Dictionary<string, object> prms) => new()
     {
         Cmd = cmdName,
