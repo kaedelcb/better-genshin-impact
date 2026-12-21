@@ -650,11 +650,16 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             await ReportAsync(ArtifactsGroupPurchasingPhase.Positioned, ct, observedAfterUtc: observedAfterUtc);
             repairingPosition = false;
             verifiedHost = false; // 同一席位也可能已经换世界，下一次站位报告必须重新核对。
+            // 复验期间可能已收到释放。到位回报也可能触发交接，把原来的轮询等待放在开书前。
+            var latest = await ReadAsync(ct);
+            if (latest != null && ObserveRelease(latest)) return;
+            var checkAt = Environment.TickCount64 + 5_000;
+            await PauseAsync(ct);
+            latest = await ReadAsync(ct);
+            if (latest == null || ObserveRelease(latest) || !latest.HostReady || Member(latest, context.LocalUid) == null) return;
             ct.ThrowIfCancellationRequested();
             if (await game.OpenHandbookForRestAsync(ct))
-                // 给关书、复验房主和位置、助手同步留出时间，避免上一份驻留观察过期。
-                nextStandingCheckAt = Environment.TickCount64 + 5_000;
-            await PauseAsync(ct);
+                nextStandingCheckAt = checkAt;
         }
 
         // 中断子任务后下一次通信可能暂不可读，已收到的释放事实不能丢。

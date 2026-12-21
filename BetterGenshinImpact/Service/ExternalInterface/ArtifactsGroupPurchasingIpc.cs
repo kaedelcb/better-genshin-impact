@@ -237,7 +237,7 @@ internal sealed class ArtifactsGroupPurchasingIpc : IArtifactsGroupPurchasingCha
                             || await party.VerifyGroupPurchasingHostAsync(previous.HostUid, previous.MemberNames, token).ConfigureAwait(false) != true)
                             return; // 不退出后来由用户加入的其他世界。
                     }
-                    await party.LeaveWorldAsync(token).ConfigureAwait(false);
+                    await party.LeaveWorldAsync(token, releasingPlaceholder: true).ConfigureAwait(false);
                     RunnerContext.Instance.ClearCombatScenes();
                     solo = await ArtifactsGroupPurchasingGame.ObserveSoloAsync(token).ConfigureAwait(false) == true;
                 }

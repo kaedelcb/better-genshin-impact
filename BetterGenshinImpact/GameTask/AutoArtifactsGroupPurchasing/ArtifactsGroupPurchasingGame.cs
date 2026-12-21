@@ -361,7 +361,7 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
 
     public async Task<bool> LeaveAsync(CancellationToken ct)
     {
-        await _party.LeaveWorldAsync(ct);
+        await _party.LeaveWorldAsync(ct, releasingPlaceholder: !_context.IsHost);
         RunnerContext.Instance.ClearCombatScenes();
         // 最后一次点击也可能晚于辅助流程的等待窗口才生效。只按当前两帧 HUD 确认。
         return await ObserveSeatAsync(ct) == 0;

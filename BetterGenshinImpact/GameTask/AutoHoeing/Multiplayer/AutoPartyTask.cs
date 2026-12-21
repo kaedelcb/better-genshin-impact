@@ -1049,7 +1049,7 @@ public class AutoPartyTask
 
     /// <summary>打开 F2 多人游戏界面，重试 3 次。每次重试间隙检测申请弹窗并处理。</summary>
     private async Task<bool> OpenCoOpScreen(CancellationToken ct, string[]? whitelist = null,
-        Func<string, Mat?, bool>? canAccept = null)
+        Func<string, Mat?, bool>? canAccept = null, bool leavingPurchase = false)
     {
         for (int i = 0; i < 3; i++)
         {
@@ -1058,6 +1058,12 @@ public class AutoPartyTask
                 using var current = CaptureToRectArea();
                 if (IsCoOpScreen(current)) return true;
                 if (!Bv.IsInMainUi(current) && !await WaitForMainUi(ct, 10)) return false;
+            }
+            if (leavingPurchase)
+            {
+                // 冒险之证可能延迟打开。每次退队按键前再取帧，非主界面交回外层关书，避免连续按 F2。
+                using var beforeKey = CaptureToRectArea();
+                if (!Bv.IsInMainUi(beforeKey)) return IsCoOpScreen(beforeKey);
             }
             InputHub.Foreground.SimulateAction(GIActions.OpenCoOpScreen);
             await Delay(1500, ct);
@@ -1558,7 +1564,9 @@ public class AutoPartyTask
     /// 操作：确保在主界面 → 打开 F2 → 点击"离开队伍"坐标(1600,1020) → 等待加载回到自己世界
     /// 持续重试直到成功回到自己世界或超时
     /// </summary>
-    public async Task<bool> LeaveWorldAsync(CancellationToken ct)
+    public Task<bool> LeaveWorldAsync(CancellationToken ct) => LeaveWorldAsync(ct, releasingPlaceholder: false);
+
+    internal async Task<bool> LeaveWorldAsync(CancellationToken ct, bool releasingPlaceholder)
     {
         _logger.LogInformation("[自动组队] 开始退出多人游戏，回到自己的世界");
 
@@ -1592,7 +1600,7 @@ public class AutoPartyTask
             }
 
             // 打开 F2
-            if (!await OpenCoOpScreen(ct))
+            if (!await OpenCoOpScreen(ct, leavingPurchase: releasingPlaceholder))
             {
                 _logger.LogWarning("[自动组队] 打开 F2 失败，重试");
                 await Delay(1000, ct);

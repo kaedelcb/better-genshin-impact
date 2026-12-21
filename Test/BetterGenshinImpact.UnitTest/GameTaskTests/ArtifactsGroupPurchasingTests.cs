@@ -824,6 +824,49 @@ public sealed class ArtifactsGroupPurchasingTests : IDisposable
         Assert.Contains("route:智障厅/后执行/001.json:True:False", timeline);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task PlaceholderSkipsHandbookWhenReleaseArrivesBeforeRest(int releaseRead)
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var readsAfterPositioned = 0;
+        var members = Positioned();
+        var channel = new Channel(new(true, members), timeline)
+        {
+            OnRead = _ =>
+            {
+                if (!timeline.Contains("Positioned") || ++readsAfterPositioned != releaseRead) return null;
+                return new(true, [members[0] with { ReleaseRequested = true }, members[1], members[2]]);
+            }
+        };
+        var game = new Game(routes, timeline, 2) { LeaveResults = new([false, true]) };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(timeout.Token);
+
+        Assert.Equal(Phase.Completed, result.Phase);
+        Assert.Equal(new[] { "Positioned", "Releasing", "leave", "Recovering", "leave", "Released" }, timeline);
+    }
+
+    [Fact]
+    public async Task ReleaseWhileOpeningHandbookNeverReopensItDuringExitRetries()
+    {
+        var routes = CreateRoutes();
+        var timeline = new List<string>();
+        var channel = new Channel(new(true, Positioned()), timeline);
+        var game = new Game(routes, timeline, 2)
+        {
+            OnHandbookOpened = () => channel.RequestRelease("x"),
+            LeaveResults = new([false, true])
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await Runner(Context("x"), routes, channel, game).RunAsync(timeout.Token);
+
+        Assert.Equal(Phase.Completed, result.Phase);
+        Assert.Equal(new[] { "Positioned", "handbook", "Releasing", "leave", "Recovering", "leave", "Released" }, timeline);
+    }
+
     [Fact]
     public async Task PlaceholderWaitsOnUnknownPositionAndKeepsConfirmedDriftUntilRepositioned()
     {
