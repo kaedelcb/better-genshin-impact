@@ -27,6 +27,7 @@
     <Style TargetType="CheckBox">
         <Setter Property="Foreground" Value="#F4F2FA"/>
         <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
@@ -63,6 +64,7 @@
     <Style TargetType="RadioButton">
         <Setter Property="Foreground" Value="#F4F2FA"/>
         <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">

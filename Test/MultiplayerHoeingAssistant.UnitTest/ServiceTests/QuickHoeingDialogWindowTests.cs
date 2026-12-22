@@ -248,6 +248,20 @@ public sealed class QuickHoeingDialogWindowTests
                 }, "重置状态", $"reset-{roomType}-{observer}", dialog =>
                 {
                     var check = All<CheckBox>(dialog).Single(c => c.IsVisible && Equals(c.Content, "重置后上线"));
+                    var allMembers = All<CheckBox>(dialog).Single(c => c.IsVisible && c != check);
+                    var firstBox = (Border)allMembers.Template.FindName("Box", allMembers);
+                    var secondBox = (Border)check.Template.FindName("Box", check);
+                    Assert.InRange(Math.Abs(firstBox.TranslatePoint(new Point(), dialog).X
+                        - secondBox.TranslatePoint(new Point(), dialog).X), 0, 0.5);
+                    Assert.Equal(allMembers.FontSize, check.FontSize);
+                    Assert.Equal(allMembers.ActualHeight, check.ActualHeight, 1);
+                    Assert.Null(allMembers.FocusVisualStyle);
+                    Assert.Null(check.FocusVisualStyle);
+                    allMembers.Focus();
+                    dialog.UpdateLayout();
+                    Assert.True(allMembers.IsKeyboardFocused);
+                    Assert.Equal(new Thickness(2), firstBox.BorderThickness);
+                    Save(dialog, Path.Combine(AssistantDataDirectory.Root, $"reset-aligned-{roomType}-{observer}.png"));
                     Assert.False(check.IsChecked);
                     check.IsChecked = true;
                     Assert.Contains(All<TextBlock>(dialog), t => t.Text.Contains("所选在线执行端自动上线"));

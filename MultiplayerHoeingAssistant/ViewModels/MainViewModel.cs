@@ -3427,7 +3427,10 @@ public partial class MainViewModel : INotifyPropertyChanged
             Content = resetState ? "同时重置所有成员（停止其任务并恢复初始状态）" : "同时清除所有成员已上线状态",
             FontSize = 12,
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xB8, 0xB1, 0xD4)),
-            HorizontalAlignment = HorizontalAlignment.Center,
+            HorizontalAlignment = resetState ? HorizontalAlignment.Left : HorizontalAlignment.Center,
+            Margin = resetState ? new Thickness(4, 0, 4, 0) : new Thickness(0),
+            MinHeight = resetState ? 26 : 0,
+            VerticalContentAlignment = VerticalAlignment.Center,
             IsChecked = false,
             Visibility = showAllCheckbox && purchaseChoices == null ? Visibility.Visible : Visibility.Collapsed
         };
@@ -3474,7 +3477,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             var onlineCheckBox = new CheckBox
             {
-                Content = "重置后上线", FontSize = 13, Foreground = syncCheckBox.Foreground,
+                Content = "重置后上线", FontSize = purchaseChoices == null ? syncCheckBox.FontSize : 13,
+                Foreground = syncCheckBox.Foreground, HorizontalAlignment = HorizontalAlignment.Left,
                 IsChecked = false, Margin = new Thickness(4, 8, 4, 16),
                 MinHeight = 26, VerticalContentAlignment = VerticalAlignment.Center
             };
