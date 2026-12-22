@@ -28,7 +28,7 @@ internal interface IRoomSpectatorSession : IAsyncDisposable
     Task<CoordinatedBatchSnapshot?> GetCurrentCoordinatedBatchAsync(CancellationToken ct = default);
     Task<CoordinatedBatchResetResult?> ResetCoordinatedBatchAsync(
         string resetId, IReadOnlyList<string> requestedTargets,
-        int? expectedGeneration = null, string? expectedBatchId = null, CancellationToken ct = default);
+        int? expectedGeneration = null, string? expectedBatchId = null, CancellationToken ct = default, bool onlineAfterReset = false);
 }
 
 /// <summary>
@@ -305,11 +305,11 @@ internal sealed class RoomSpectatorSession : IRoomSpectatorSession
 
     public async Task<CoordinatedBatchResetResult?> ResetCoordinatedBatchAsync(
         string resetId, IReadOnlyList<string> requestedTargets,
-        int? expectedGeneration = null, string? expectedBatchId = null, CancellationToken ct = default)
+        int? expectedGeneration = null, string? expectedBatchId = null, CancellationToken ct = default, bool onlineAfterReset = false)
     {
         var client = GetReadyClient();
         if (client is null || !client.IsConnected) return null;
-        return await client.ResetCoordinatedBatchAsync(resetId, requestedTargets, expectedGeneration, expectedBatchId, ct)
+        return await client.ResetCoordinatedBatchAsync(resetId, requestedTargets, expectedGeneration, expectedBatchId, ct, onlineAfterReset)
             .ConfigureAwait(false);
     }
 

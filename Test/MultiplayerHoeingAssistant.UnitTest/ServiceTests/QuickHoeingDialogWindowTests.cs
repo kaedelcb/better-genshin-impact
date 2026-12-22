@@ -197,13 +197,26 @@ public sealed class QuickHoeingDialogWindowTests
             {
                 var title = reset ? "重置状态" : "清除上线";
                 var result = (System.Runtime.CompilerServices.ITuple)Modal(() => Call("ShowClearOnlineConfirmDialog", true,
-                    reset, true, null, null), title, reset ? "reset-themed" : "clear-themed", dialog =>
+                    reset, true, null, null, false), title, reset ? "reset-themed" : "clear-themed", dialog =>
                 {
                     All<CheckBox>(dialog).Single().IsChecked = true;
                     Click(dialog, reset ? "取消" : "确定");
                 })!;
                 Assert.Equal(!reset, result[0]);
                 Assert.Equal(true, result[1]);
+            }
+            foreach (var selected in new[] { false, true })
+            {
+                var result = (System.Runtime.CompilerServices.ITuple)Modal(() => Call("ShowClearOnlineConfirmDialog", true, true,
+                    false, "测试重置后上线", null, true), "重置状态", "reset-online-themed", dialog =>
+                {
+                    var option = All<CheckBox>(dialog).Single(c => c.IsVisible && Equals(c.Content, "重置后上线"));
+                    Assert.False(option.IsChecked);
+                    option.IsChecked = selected;
+                    Click(dialog, "确定");
+                })!;
+                Assert.Equal(true, result[0]);
+                Assert.Equal(selected, result[3]);
             }
             foreach (var action in new[] { "确定", "清除定时", "取消" })
             {
@@ -236,6 +249,9 @@ public sealed class QuickHoeingDialogWindowTests
                     title, defaultYes ? "close-game-themed" : "purchase-final-wait-themed", dialog =>
                     {
                         var buttons = All<Button>(dialog).ToArray();
+                        var work = MultiplayerHoeingAssistant.Helpers.DpiAwarenessController.GetLogicalWorkAreaRect(dialog, owner)!.Value;
+                        Assert.InRange(dialog.Top, work.Top + (work.Height - dialog.ActualHeight) / 2 - 2,
+                            work.Top + (work.Height - dialog.ActualHeight) / 2 + 2);
                         Assert.Equal(defaultYes ? "是(_Y)" : "否(_N)", ((AccessText)buttons.Single(b => b.IsDefault).Content).Text);
                         buttons.Single(b => ((AccessText)b.Content).Text == (yes ? "是(_Y)" : "否(_N)"))
                             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

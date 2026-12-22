@@ -638,7 +638,7 @@ public partial class MainViewModel
         {
             if (SupersedeEarlierDirectOnlineReset(state, reply, reset)) return false;
             ObserveOnlineTask(RequestLocalExecutionResetAsync(reset.Id, reset.ResetBatchId, reset.ResetGeneration ?? 0,
-                requestedAt: PurchaseResetTimestamp(reset.RequestedAtUtc)), "补办房间已受理的团购重置");
+                requestedAt: PurchaseResetTimestamp(reset.RequestedAtUtc), onlineAfterReset: reset.OnlineAfterReset), "补办房间已受理的团购重置");
         }
         return true;
     }
@@ -672,7 +672,9 @@ public partial class MainViewModel
 
     private async Task<bool> CanRearmHolderAfterPurchaseResetAsync(ArtifactsPurchaseLocalState state, CancellationToken ct)
     {
-        if (!state.RearmHolderAfterReset || state.HolderReleaseIntentTimestamp is not { } requestedAt) return true;
+        if (!state.RearmAfterReset) return true;
+        var intentTimestamp = state.RearmMainAfterReset ? state.LastPurchaseResetTimestamp : state.HolderReleaseIntentTimestamp;
+        if (intentTimestamp is not { } requestedAt) return !state.RearmMainAfterReset;
         if (GetBoundTaskCenterClient() is not { ServerEpoch: { } epoch } ext) return false;
         using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
         probe.CancelAfter(TimeSpan.FromSeconds(2));
@@ -680,8 +682,8 @@ public partial class MainViewModel
         if (fence == null || !CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch)) return false;
         lock (_purchaseOnlineGate)
         {
-            if (!state.RearmHolderAfterReset || state.Identity != PurchaseIdentity()
-                || state.HolderReleaseIntentTimestamp != requestedAt) return false;
+            if (!state.RearmAfterReset || state.Identity != PurchaseIdentity()
+                || (state.RearmMainAfterReset ? state.LastPurchaseResetTimestamp : state.HolderReleaseIntentTimestamp) != requestedAt) return false;
             if (PurchaseIntentSurvivesStop(requestedAt, null, fence)) return true;
             CancelArtifactsPurchaseIntent();
             return false;
@@ -692,18 +694,20 @@ public partial class MainViewModel
     {
         if (EffectivePurchaseSettings(reply.Settings, reply.View) is not { } settings || state.ResetRecovery != null) return 0;
         bool afterReset;
+        bool holder;
         int version;
         lock (_purchaseOnlineGate)
         {
-            afterReset = state.RearmHolderAfterReset;
-            if (!settings.HolderUids.Contains(_config!.PlayerUid, StringComparer.Ordinal)) return 0;
+            holder = settings.HolderUids.Contains(_config!.PlayerUid, StringComparer.Ordinal);
+            afterReset = holder ? state.RearmAfterReset : state.RearmMainAfterReset;
+            if (!holder && !afterReset) return 0;
             version = _purchaseOnlineCancellationVersion;
         }
 
         // 重置撤回的旧轮仍走正常结清。只有本机清理结束后才能建立新一代上线意图。
         var resetReady = afterReset && state.Revoked && state.Round == null && state.Ticket == null && !state.SendGateClosed;
         // 旧版可能已消费作业终态，却没能上报退队。等服务端确认原轮释放后再重新登记。
-        if (resetReady && PendingHolderRelease(state, reply.View) != null) return 0;
+        if (afterReset && !resetReady || resetReady && holder && PendingHolderRelease(state, reply.View) != null) return 0;
         var nextBatch = !state.Revoked && state.CompletedBatchId != null
             && reply.View is { Ended: false, BatchId: { Length: > 0 } batchId } && state.CompletedBatchId != batchId;
         if (HasPendingPurchaseRoomSuccessor()) return 0; // 自动占位不能撤回已确认切房的原后继；人工上线仍走自己的入口。
@@ -722,6 +726,7 @@ public partial class MainViewModel
             if (accepted)
             {
                 state.RearmHolderAfterReset = false;
+                state.RearmMainAfterReset = false;
                 state.ResetBgiGeneration = null;
                 state.ResetWithdrawnGeneration = null;
                 state.HolderReleaseRoundId = null;
@@ -729,7 +734,7 @@ public partial class MainViewModel
                 state.OnlineGeneration = state.LastGeneration = generation;
                 state.RegistrationPending = true;
                 // 排队延迟不能把原重置补签成比途中 F11 更新的人工授权。
-                state.OnlineIntentTimestamp = (afterReset ? state.HolderReleaseIntentTimestamp : null)
+                state.OnlineIntentTimestamp = (afterReset ? state.LastPurchaseResetTimestamp ?? state.HolderReleaseIntentTimestamp : null)
                     ?? _intentLifecycle.ReadArmedIntentTimestamp(generation);
                 state.HolderReleaseIntentId = null;
                 state.HolderReleaseIntentTimestamp = null;
@@ -747,7 +752,7 @@ public partial class MainViewModel
             return 0;
         }
         SavePurchaseState(state);
-        AddLog(afterReset ? "[狗粮团购] 状态重置完成，正在重新登记占位小号上线" : "[狗粮团购] 本机为占位小号，已自动上线待命");
+        AddLog(afterReset ? "[狗粮团购] 状态重置完成，正在重新登记上线" : "[狗粮团购] 本机为占位小号，已自动上线待命");
         return generation;
     }
 
@@ -1230,7 +1235,7 @@ public partial class MainViewModel
             var supersededByLegacyReset = stop.RequestedAtUtc == null && !stopsExactReset
                 && state.ResetWithdrawnGeneration is { } withdrawn
                 && stop.OnlineGeneration is { } stoppedGeneration && stoppedGeneration <= withdrawn
-                && (state.ResetRecovery != null || state.RearmHolderAfterReset || state.ResetBgiGeneration.HasValue);
+                && (state.ResetRecovery != null || state.RearmAfterReset || state.ResetBgiGeneration.HasValue);
             if (stop.Kind == "StopPurchase" && !supersededByLegacyReset
                 && (stopsExactReset || onlineIntentVersion == _purchaseOnlineCancellationVersion)
                 && (stopsExactReset || stop.OnlineGeneration is not { } generation || latestGeneration <= generation
@@ -1239,6 +1244,7 @@ public partial class MainViewModel
                 onlineIntentVersion = ++_purchaseOnlineCancellationVersion;
                 _purchaseWithdrawalVersion++;
                 state.RearmHolderAfterReset = false;
+                state.RearmMainAfterReset = false;
                 if (state.ResetRecovery is { } reset) state.MarkHandled(reset.Id);
                 state.ResetRecovery = null;
                 state.HolderResetOnlineGeneration = null;
@@ -2223,6 +2229,7 @@ public partial class MainViewModel
                 if (state != null)
                 {
                     state.RearmHolderAfterReset = false;
+                    state.RearmMainAfterReset = false;
                     if (state.ResetRecovery is { } reset) state.MarkHandled(reset.Id);
                     state.ResetRecovery = null;
                     state.ResetWithdrawnGeneration = null;
@@ -2250,9 +2257,10 @@ public partial class MainViewModel
             if (reset.Version == _purchaseOnlineCancellationVersion && reset.State is { } state
                 && ReferenceEquals(_purchaseState, state) && state.Identity == PurchaseIdentity())
             {
+                state.RearmMainAfterReset = state.ResetRecovery?.OnlineAfterReset == true;
                 if (CurrentPurchaseMainUids().Contains(_config!.PlayerUid, StringComparer.Ordinal))
                 {
-                    // 主号保持待命，只有下一次真实上线才报名。占位小号仍按原逻辑自动恢复。
+                    // 勾选重置后上线时，主号在原清理结清后重新登记；未勾选则保留原待命行为。
                     state.ResetBgiGeneration ??= _intentLifecycle.CurrentOnlineGeneration ?? 0;
                     _intentLifecycle.NotePurchaseMainReset(state.LastGeneration);
                     SavePurchaseState(state);
@@ -2428,6 +2436,8 @@ public partial class MainViewModel
         {
             state.ResetBgiGeneration = null;
             state.ResetRecovery = null;
+            state.RearmMainAfterReset = false;
+            state.RearmHolderAfterReset = false;
             state.ResetWithdrawnGeneration = null;
             state.LastPurchaseResetId = null;
             state.LastPurchaseResetTimestamp = null;

@@ -45,7 +45,7 @@ public sealed class MultiRoomReadOnlyViewWindowTests
             => Task.FromResult<CoordinatedBatchSnapshot?>(null);
         public Task<CoordinatedBatchResetResult?> ResetCoordinatedBatchAsync(
             string resetId, IReadOnlyList<string> requestedTargets,
-            int? expectedGeneration = null, string? expectedBatchId = null, CancellationToken ct = default)
+            int? expectedGeneration = null, string? expectedBatchId = null, CancellationToken ct = default, bool onlineAfterReset = false)
             => Task.FromResult<CoordinatedBatchResetResult?>(null);
         public void SetPlayers(params ControlRoomPlayer[] players)
         {

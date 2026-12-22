@@ -29,42 +29,52 @@ internal sealed class MemberRoomSwitchWindow : Window
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.Height;
         Width = 410;
-        Background = (Brush)owner.FindResource("Card");
-        Foreground = (Brush)owner.FindResource("White");
+        FontFamily = new FontFamily("HarmonyOS Sans SC, Microsoft YaHei");
+        Background = new SolidColorBrush(Color.FromRgb(0x1B, 0x19, 0x43));
+        Foreground = new SolidColorBrush(Color.FromRgb(0xF4, 0xF2, 0xFA));
+        var muted = new SolidColorBrush(Color.FromRgb(0xB8, 0xB1, 0xD4));
+        var gold = new SolidColorBrush(Color.FromRgb(0xE8, 0xC9, 0x6D));
+        MemberDialogTheme.Apply(this);
+        QuickHoeingConfirmationWindow.FitToOwnerWorkArea(this);
 
-        var panel = new StackPanel { Margin = new Thickness(18) };
+        var panel = new StackPanel { Margin = new Thickness(20) };
         panel.Children.Add(new TextBlock
         {
-            Text = $"成员：{member}\n当前房间：{source}", TextWrapping = TextWrapping.Wrap,
-            FontSize = 13, Foreground = Foreground, Margin = new Thickness(0, 0, 0, 12)
+            Text = "切换房间", FontSize = 15, FontWeight = FontWeights.SemiBold,
+            Foreground = gold, HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 16)
         });
-        var label = new Label { Content = "目标房间", Padding = new Thickness(0, 0, 0, 4), Target = rooms, Foreground = Foreground };
+        var identity = new StackPanel();
+        identity.Children.Add(new TextBlock { Text = member, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Foreground, TextWrapping = TextWrapping.Wrap });
+        identity.Children.Add(new TextBlock { Text = $"当前房间：{source}", FontSize = 12, Foreground = muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+        panel.Children.Add(new Border { Style = (Style)FindResource("MemberDialogCard"), Child = identity, Margin = new Thickness(0, 0, 0, 14) });
+        var label = new Label { Content = "目标房间", FontSize = 12, Padding = new Thickness(0, 0, 0, 6), Target = rooms, Foreground = muted };
         AutomationProperties.SetLabeledBy(rooms, label);
         panel.Children.Add(label);
         rooms.DisplayMemberPath = nameof(Choice.Label);
         rooms.MinHeight = 30;
         rooms.IsEnabled = false;
         panel.Children.Add(rooms);
-        var online = new CheckBox { Content = "切换后上线", IsChecked = false, Foreground = Foreground, Margin = new Thickness(0, 12, 0, 6) };
-        var all = new CheckBox { Content = "同步给所有成员", IsChecked = false, Foreground = Foreground, Margin = new Thickness(0, 0, 0, 4),
+        var online = new CheckBox { Content = "切换后上线", FontSize = 13, IsChecked = false, Foreground = Foreground, Margin = new Thickness(0, 14, 0, 8) };
+        var all = new CheckBox { Content = "同步给所有成员", FontSize = 13, IsChecked = false, Foreground = Foreground, Margin = new Thickness(0, 0, 0, 4),
             ToolTip = "切换这张卡片所在房间的全体成员" };
         panel.Children.Add(online);
         panel.Children.Add(all);
-        var scope = new TextBlock { Foreground = (Brush)owner.FindResource("Dim"), TextWrapping = TextWrapping.Wrap };
+        var scope = new TextBlock { Foreground = muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(23, 0, 0, 0) };
         void UpdateScope() => scope.Text = all.IsChecked == true ? $"应用给「{source}」的所有成员" : $"仅应用给 {member}";
         all.Checked += (_, _) => UpdateScope();
         all.Unchecked += (_, _) => UpdateScope();
         UpdateScope();
         panel.Children.Add(scope);
-        var status = new TextBlock { Text = "正在读取执行端的房间列表…", TextWrapping = TextWrapping.Wrap, Foreground = Foreground };
+        var status = new TextBlock { Text = "正在读取执行端的房间列表…", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = muted };
         var statusScroll = new ScrollViewer { MaxHeight = 180, Margin = new Thickness(0, 10, 0, 12),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = status };
         panel.Children.Add(statusScroll);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var confirm = new Button { Content = "确认", IsDefault = true, IsEnabled = false, MinWidth = 72,
-            Style = (Style)owner.FindResource("BtnGold"), Margin = new Thickness(0, 0, 8, 0) };
-        var close = new Button { Content = "取消", MinWidth = 72, Style = (Style)owner.FindResource("BtnGhost") };
+        var confirm = new Button { Content = "确认", IsDefault = true, IsEnabled = false, Width = 80, Height = 30,
+            Style = (Style)FindResource("MemberDialogPrimaryButton") };
+        var close = new Button { Content = "取消", Width = 80, Height = 30, Margin = new Thickness(0, 0, 10, 0) };
         close.Click += (_, _) => Close();
         KeyDown += (_, e) =>
         {
@@ -72,8 +82,8 @@ internal sealed class MemberRoomSwitchWindow : Window
             e.Handled = true;
             Close();
         };
-        buttons.Children.Add(confirm);
         buttons.Children.Add(close);
+        buttons.Children.Add(confirm);
         panel.Children.Add(buttons);
         Content = panel;
 

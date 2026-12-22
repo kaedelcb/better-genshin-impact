@@ -48,7 +48,8 @@ public sealed record PurchaseEvent(string RoundId, string Kind, PurchaseReport? 
 public sealed record PurchaseInstruction(string Id, string Kind, string RoundId, PurchaseContext? Context = null,
     string? Reason = null, bool? RunCompletionAction = null, bool Manual = false, int? OnlineGeneration = null,
     string? SupersededStartInstructionId = null, DateTimeOffset? RequestedAtUtc = null,
-    string? SupersededResetId = null, string? ResetBatchId = null, int? ResetGeneration = null);
+    string? SupersededResetId = null, string? ResetBatchId = null, int? ResetGeneration = null,
+    bool OnlineAfterReset = false);
 
 // 最终等待只允许确认当前整份离线名单。没有确认号时仅展示，不能人工结批。
 public sealed record PurchaseFinalWait(string BatchId, DateTime WaitUntilUtc, IReadOnlyList<string> MainUids,

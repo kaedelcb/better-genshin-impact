@@ -469,7 +469,7 @@ public sealed partial class RoomOperations
     /// </summary>
     public async Task<CoordinatedBatchResetResult> ResetCoordinatedBatchAsync(
         GatewayHandlerContext ctx, string resetId, IReadOnlyList<string> requestedTargets,
-        int? expectedGeneration = null, string? expectedBatchId = null)
+        int? expectedGeneration = null, string? expectedBatchId = null, bool onlineAfterReset = false)
     {
         if (string.IsNullOrWhiteSpace(resetId) || resetId.Length > 128)
             throw new InvalidOperationException("reset_id");
@@ -541,6 +541,7 @@ public sealed partial class RoomOperations
             result = new CoordinatedBatchResetResult
             {
                 ResetId = resetId,
+                OnlineAfterReset = onlineAfterReset && (purchaseRoom || potRoom),
                 Found = snapshot != null,
                 BatchId = snapshot?.BatchId ?? "",
                 Generation = resetGeneration,
@@ -552,7 +553,7 @@ public sealed partial class RoomOperations
             if (!stale)
             {
                 // 同一房间仅撤销重叠成员的旧投递资格，保留其余成员和已记录的幂等回执。
-                if (!purchaseRoom && !potRoom)
+                if (!purchaseRoom)
                 {
                     var prefix = group + "\0";
                     foreach (var (key, executors) in _resetCleanupExecutors)
@@ -577,7 +578,7 @@ public sealed partial class RoomOperations
                 ResetPurchaseTargets(group, result);
             if (potRoom && targetUids.Count > 0)
             {
-                StopPotTargets(group, targetUids, "reset:" + resetId);
+                StopPotTargets(group, targetUids, "reset:" + resetId, preserveResetId: resetId);
                 CancelHolderRequestsOnStop(group, requested.Contains("*") ? null : targetUids);
             }
         }

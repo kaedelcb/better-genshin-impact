@@ -440,6 +440,7 @@ public sealed partial class RoomOperations
             parameters["resetId"] = reset.ResetId;
             parameters["generation"] = reset.Generation;
             parameters["batchId"] = reset.BatchId;
+            parameters["onlineAfterReset"] = reset.OnlineAfterReset;
             parameters.Remove("purchaseResetRequestedAtUtc");
             if (purchase != null && targetUids.Select(uid => FindPendingPurchaseReset(purchase, uid, resetId)?.RequestedAtUtc)
                     .FirstOrDefault(at => at.HasValue) is { } requestedAt)

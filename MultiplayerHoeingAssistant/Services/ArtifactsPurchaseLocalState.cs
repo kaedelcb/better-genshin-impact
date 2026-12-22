@@ -13,7 +13,7 @@ internal enum PurchaseLaunchResult { Retry, Unconfirmed, Accepted, Failed, Revok
 internal sealed record PurchaseResetRecovery(string Id, string? BatchId, int Generation, long IntentTimestamp,
     bool NeedsServerReset, bool BgiRebuilt = false, bool ExecutionReady = false, BgiEpoch? OriginalEpoch = null,
     string? ServerRetryId = null, bool ResetAll = false, string[]? RemainingTargets = null,
-    int? WorldCleanupBaseline = null)
+    int? WorldCleanupBaseline = null, bool OnlineAfterReset = false)
 {
     internal IReadOnlyList<string> Targets(string uid) => ResetAll ? RemainingTargets ?? ["*"] : [uid];
 }
@@ -107,6 +107,8 @@ internal sealed class ArtifactsPurchaseLocalState
     public PurchaseContext? ExitedHolderContext { get; set; }
     public string? HolderReleaseStartInstructionId { get; set; }
     public bool RearmHolderAfterReset { get; set; }
+    public bool RearmMainAfterReset { get; set; }
+    [JsonIgnore] internal bool RearmAfterReset => RearmHolderAfterReset || RearmMainAfterReset;
     public string? BulkRoute { get; set; }
     public bool BulkRouteChecked { get; set; }
     public string? CompletedBatchId { get; set; }
@@ -212,6 +214,8 @@ internal sealed class ArtifactsPurchaseLocalState
         StopVersion = null;
         AutomaticHolderGeneration = null;
         HolderResetOnlineGeneration = null;
+        RearmMainAfterReset = false;
+        RearmHolderAfterReset = false;
         ResetBgiGeneration = null;
         PendingDirectIntent = null;
         OnlineGeneration = generation;

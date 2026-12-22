@@ -186,7 +186,7 @@ public sealed partial class GatewayDispatcher
                     GetString(env, "resetId") ?? "",
                     GetStringList(env, "targetUids") ?? [],
                     expectedGeneration,
-                    GetString(env, "expectedBatchId"));
+                    GetString(env, "expectedBatchId"), GetBool(env, "onlineAfterReset"));
             }
             catch (InvalidOperationException ex)
             {

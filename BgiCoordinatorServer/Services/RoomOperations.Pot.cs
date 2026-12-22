@@ -207,7 +207,7 @@ public sealed partial class RoomOperations
     }
 
     // 指令撤销与报名、预留和放行共锁。未向任何人派发的预留可直接撤销，否则保留原轮直到实际释放。
-    internal bool StopPotTargets(string group, IEnumerable<string> targets, string? commandId = null)
+    internal bool StopPotTargets(string group, IEnumerable<string> targets, string? commandId = null, string? preserveResetId = null)
     {
         lock (_batchGate)
         {
@@ -221,6 +221,14 @@ public sealed partial class RoomOperations
             }
             var stopped = targets.ToHashSet(StringComparer.Ordinal);
             var all = stopped.Contains("*");
+            // 更新的停止、清除或启动撤回尚未投递的旧复位资格，防止旧请求重新上线。
+            var prefix = group + "\0";
+            foreach (var (key, executors) in _resetCleanupExecutors)
+            {
+                if (!key.StartsWith(prefix, StringComparison.Ordinal) || key == prefix + preserveResetId) continue;
+                if (all) executors.Clear();
+                else foreach (var uid in stopped) executors.Remove(uid);
+            }
             if (room.Batch is { End: null } batch)
             {
                 var excluded = batch.Excluded;

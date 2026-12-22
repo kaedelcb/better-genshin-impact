@@ -285,17 +285,157 @@ public sealed partial class FourMemberFinishEntryTests
             return Task.CompletedTask;
         });
 
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public Task PotResetRegistersOnlyAfterSuccessfulReset(bool remote, bool onlineAfterReset, bool resetSucceeds)
+        => RunInIsolatedApplicationAsync(async () =>
+        {
+            await using var server = await IsolatedCoordinator.StartAsync("pot-reset-online");
+            const string uid = "100000031", holder = "100000032", password = "pot-reset-fixture";
+            List<string> roster = [uid, holder];
+            string code;
+            await using (var gateway = new MultiplayerHoeingAssistant.Services.Gateway.MhaGatewayClient())
+            {
+                await gateway.ConnectAsync(server.Url, true, useUnifiedRoomServer: false);
+                var created = await gateway.InvokeCommandAsync("control.createRoom", new
+                {
+                    password, playerUid = uid, allowedUids = roster, roomType = ControlRoomType.Pot,
+                    gameNicknames = new Dictionary<string, string> { [uid] = "主号", [holder] = "小号" }
+                });
+                Assert.True(created.Payload?["success"]?.GetValue<bool>() == true);
+                code = created.Payload!["roomCode"]!.GetValue<string>();
+            }
+            await AssistantRoomOwnership.SavePotSettingsAsync(server.Url, uid, code, password, true,
+                new PotRoomSettings([holder], false, true), () => { });
+            var room = new AssistantRoomProfile
+            {
+                Id = Guid.NewGuid().ToString("N"), Name = "罐子", ServerUrl = server.Url,
+                RoomCode = code, TeamUids = roster, Password = password, RoomType = ControlRoomType.Pot
+            };
+            var config = new AssistConfig
+            {
+                ServerUrl = server.Url, PlayerUid = uid, PlayerName = "主号", BgiPath = Environment.ProcessPath!,
+                ClientInstanceId = Guid.NewGuid().ToString("N"), BypassSystemProxy = true, DisclaimerAccepted = true,
+                RoomProfiles = [room], ActiveRoomProfileId = room.Id
+            };
+            room.ApplyTo(config);
+            await using var pipe = new BgiInstancePipeDouble { StateContinuationForTest = true };
+            var oldExt = BgiExternalClient.PipeNameOverrideForTest;
+            var oldIpc = IpcClient.PipeNameOverrideForTest;
+            pipe.Start();
+            BgiExternalClient.PipeNameOverrideForTest = IpcClient.PipeNameOverrideForTest = pipe.PipeName;
+            using var ext = new BgiExternalClient();
+            var vm = new MainViewModel();
+            var root = Path.Combine(AssistantDataDirectory.Root, config.ClientInstanceId);
+            var host = new TaskCenterHost(Path.Combine(root, "flows"), Path.Combine(root, "runs"), Path.Combine(root, "catalog.json"),
+                () => ext, null, null, () => (true, null), admissionWired: true, admissionSeams: new() { Occupied = false });
+            var resetEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowReset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                Assert.Equal(BgiExternalLinkState.Ready, await ext.StartAsync());
+                await ext.SubscribeAsync([]);
+                var epoch = ext.ServerEpoch!;
+                var executor = new CommandExecutor(null!, config.BgiPath, () => ext)
+                {
+                    ResetProcessOverrideForTest = async () =>
+                    {
+                        resetEntered.TrySetResult();
+                        await allowReset.Task;
+                        return resetSucceeds;
+                    },
+                    ResetReadyTimeoutForTest = TimeSpan.FromSeconds(2),
+                    ResetStatusQueryOverrideForTest = _ => Task.FromResult<IpcResponse?>(new()
+                    {
+                        Success = true, Data = JsonSerializer.Serialize(new
+                        {
+                            executionIdle = true, running = false, slotOccupied = false, takeoverActive = false,
+                            hasSuspendedTaskContext = false, queueDepth = 0, currentTaskHandle = (string?)null,
+                            onlineGeneration = 0, bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc }
+                        })
+                    })
+                };
+                executor.SeedTakeoverStateForTest("old-ticket", new() { ProcessId = epoch.ProcessId, StartTicksUtc = epoch.StartTicksUtc - 1 });
+                Set(vm, "_config", config);
+                Set(vm, "_configManager", new AssistConfigManager());
+                Set(vm, "_reportStatusRunning", 1);
+                Set(vm, "_externalClient", ext);
+                Set(vm, "_taskCenterHost", host);
+                Set(vm, "_commandExecutor", executor);
+                vm.RoomCode = code;
+                var local = await ConnectProductionClientAsync(vm);
+                StopFixtureTimers(vm);
+                await using var monitor = new SignalRClient();
+                await monitor.ConnectAsync(server.Url, code, password, uid, "监控", roster, isRemote: true,
+                    clientInstanceId: Guid.NewGuid().ToString("N"), bypassSystemProxy: true);
+                var resetId = "reset_" + Guid.NewGuid().ToString("N");
+                var grant = await (remote ? monitor : local).ResetCoordinatedBatchAsync(resetId, [uid], onlineAfterReset: onlineAfterReset);
+                Assert.Equal(onlineAfterReset, grant.OnlineAfterReset);
+                Task<CommandResult>? localResult = null;
+                var ack = new TaskCompletionSource<RemoteCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (remote)
+                {
+                    monitor.OnRemoteCommand += command =>
+                    {
+                        if (command.Cmd == "ack" && command.CommandId == resetId) ack.TrySetResult(command);
+                    };
+                    await monitor.SendRemoteCommandAsync(new RemoteCommand
+                    {
+                        Cmd = "reset_state", CommandId = resetId, Target = [uid], SenderUid = uid,
+                        Params = new() { ["resetId"] = resetId, ["generation"] = grant.Generation }
+                    });
+                }
+                else localResult = (Task<CommandResult>)Call(vm, "RequestLocalExecutionResetAsync",
+                    resetId, "", grant.Generation, false, false, Stopwatch.GetTimestamp(), false, onlineAfterReset)!;
+                await resetEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                Task<PotSyncReply?> ReadRoom() => monitor.SyncPotAsync(new(code), deadline.Token);
+                Assert.False((await ReadRoom())!.View!.Active);
+                allowReset.TrySetResult();
+                var status = remote ? (await ack.Task.WaitAsync(deadline.Token)).Params!["status"].ToString()
+                    : (await localResult!.WaitAsync(deadline.Token)).Status;
+                Assert.Equal(resetSucceeds, status == "success");
+                if (onlineAfterReset && resetSucceeds)
+                {
+                    while (!(await ReadRoom())!.View!.Active) await Task.Delay(100, deadline.Token);
+                }
+                else
+                {
+                    Assert.False((await ReadRoom())!.View!.Active);
+                    Assert.False(vm.CommandLogsText.Contains("状态重置完成，正在重新上线"));
+                }
+            }
+            finally
+            {
+                allowReset.TrySetResult();
+                Set(vm, "_disposing", true);
+                StopFixtureTimers(vm);
+                try
+                {
+                    await host.ShutdownAsync();
+                    if (CurrentClient(vm) is { } client) await client.DisposeAsync();
+                }
+                finally { BgiExternalClient.PipeNameOverrideForTest = oldExt; IpcClient.PipeNameOverrideForTest = oldIpc; }
+            }
+        });
+
     // 真实协调服务、生产登录与重置轮询。只有 BGI 进程重建和状态读取走隔离管道替身。
     [Theory]
-    [InlineData(false, false, false, "solo")]
-    [InlineData(true, false, false, "solo")]
-    [InlineData(false, true, false, "multi")]
-    [InlineData(false, true, true, "multi")]
-    [InlineData(false, false, false, "retry")]
-    [InlineData(false, true, true, "unknown")]
-    [InlineData(false, false, false, "stop")]
-    [InlineData(false, false, false, "no-game")]
-    public Task PurchaseResetConfirmsSoloThroughTheRealRoom(bool delayedReadiness, bool liveMonitor, bool main, string world)
+    [InlineData(false, false, false, "solo", false)]
+    [InlineData(true, false, false, "solo", false)]
+    [InlineData(false, true, false, "multi", false)]
+    [InlineData(false, true, true, "multi", false)]
+    [InlineData(false, false, false, "retry", false)]
+    [InlineData(false, true, true, "unknown", false)]
+    [InlineData(false, false, false, "stop", false)]
+    [InlineData(false, false, false, "no-game", false)]
+    [InlineData(false, true, true, "multi", true)]
+    [InlineData(true, false, true, "retry", true)]
+    [InlineData(false, false, true, "stop", true)]
+    public Task PurchaseResetConfirmsSoloThroughTheRealRoom(bool delayedReadiness, bool liveMonitor, bool main, string world, bool onlineAfterReset)
         => RunInIsolatedApplicationAsync(async () =>
         {
             await using var server = await IsolatedCoordinator.StartAsync("purchase-reset-" + delayedReadiness);
@@ -323,7 +463,7 @@ public sealed partial class FourMemberFinishEntryTests
             Assert.True(first?.IsPurchaseRoom, server.Output);
             var resetId = "reset_" + Guid.NewGuid().ToString("N");
             await using var monitor = new SignalRClient();
-            if (!liveMonitor) await owner.ResetCoordinatedBatchAsync(resetId, [uid]); // 小号离线，从同步收到重置。
+            if (!liveMonitor) await owner.ResetCoordinatedBatchAsync(resetId, [uid], onlineAfterReset: onlineAfterReset); // 小号离线，从同步收到重置。
             else await Assert.ThrowsAsync<InvalidOperationException>(() => monitor.ResetCoordinatedBatchAsync(resetId, [uid]));
 
             await using var pipe = new BgiInstancePipeDouble { StateContinuationForTest = true };
@@ -417,7 +557,8 @@ public sealed partial class FourMemberFinishEntryTests
                         if (command.Cmd == "ack" && command.CommandId == resetId) ack.TrySetResult(command);
                     };
                     Assert.Equal(0, restarts);
-                    var grant = await monitor.ResetCoordinatedBatchAsync(resetId, [uid]);
+                    var grant = await monitor.ResetCoordinatedBatchAsync(resetId, [uid], onlineAfterReset: onlineAfterReset);
+                    Assert.Equal(onlineAfterReset, grant.OnlineAfterReset);
                     await monitor.SendRemoteCommandAsync(new RemoteCommand
                     {
                         Cmd = "reset_state", CommandId = resetId, Target = [uid], SenderUid = roster[1],
@@ -457,7 +598,8 @@ public sealed partial class FourMemberFinishEntryTests
                     }
                     Volatile.Write(ref allowRelease, true);
                 }
-                await WaitAsync(() => state.IsHandled(resetId) && (main || state.OnlineGeneration > 17), Diagnostics);
+                var expectOnline = !main || onlineAfterReset;
+                await WaitAsync(() => state.IsHandled(resetId) && (!expectOnline || state.OnlineGeneration > 17), Diagnostics);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                 while (true)
                 {
@@ -466,7 +608,7 @@ public sealed partial class FourMemberFinishEntryTests
                     var purchase = await owner.SyncArtifactsPurchaseAsync(new(room.RoomCode, true, false, 0), deadline.Token);
                     var online = snapshot?.Players?.SingleOrDefault(p => p.PlayerUid == uid)?.OnlineReady;
                     var member = purchase?.View?.Members.SingleOrDefault(m => m.Uid == uid);
-                    if (main ? online == false && member?.Registered == false : online == true && member?.State == "waiting") break;
+                    if (!expectOnline ? online == false && member?.Registered == false : online == true && member?.Registered == true) break;
                     await Task.Delay(100, deadline.Token);
                 }
                 Assert.Equal(!absent, Volatile.Read(ref solo));
@@ -492,7 +634,7 @@ public sealed partial class FourMemberFinishEntryTests
                 Assert.Equal(1, restarts);
                 Assert.Null(state.Ticket);
                 Assert.False(state.SendGateClosed);
-                Assert.Equal(main, state.Revoked);
+                Assert.Equal(!expectOnline, state.Revoked);
                 Assert.Equal(before, state.OnlineGeneration);
                 if (main) Assert.False(state.RearmHolderAfterReset);
                 if (liveMonitor)
@@ -502,7 +644,7 @@ public sealed partial class FourMemberFinishEntryTests
                     async Task CheckRejected(string id, string reason)
                     {
                         var result = await (Task<CommandResult>)Call(vm, "RequestLocalExecutionResetAsync",
-                            id, null!, 0, false, false, old, false)!;
+                            id, null!, 0, false, false, old, false, false)!;
                         Assert.Equal("reset_superseded", result.ErrorCode);
                         Assert.Contains(reason, result.Message);
                         Assert.Contains($"{id} 已让位给{reason}，本机计时值：请求={old}", vm.CommandLogsText);

@@ -150,13 +150,15 @@ public sealed class QuickHoeingConfirmationWindow : Window
             if (window.SizeToContent == SizeToContent.Height)
             {
                 window.MaxHeight = Math.Min(window.MaxHeight, availableHeight);
-                window.Loaded += (_, _) => Helpers.DpiAwarenessController.PlaceWithinWorkArea(window, work, window.ActualHeight, margin);
+                // 自适应窗口先由 WPF 按属主居中，最终内容渲染后再用实测高度定位。
+                // 使用 MaxHeight 提前定位会让很矮的确认框停在屏幕顶端。
+                window.ContentRendered += (_, _) =>
+                    Helpers.DpiAwarenessController.PlaceWithinWorkArea(window, work, window.ActualHeight, margin);
                 window.SizeChanged += (_, e) =>
                 {
                     if (window.IsLoaded && e.HeightChanged && window.Top + window.ActualHeight > work.Bottom - margin)
                         Helpers.DpiAwarenessController.PlaceWithinWorkArea(window, work, window.ActualHeight, margin);
                 };
-                Helpers.DpiAwarenessController.PlaceWithinWorkArea(window, work, window.MaxHeight, margin);
             }
             else
             {

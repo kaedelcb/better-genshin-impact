@@ -996,11 +996,11 @@ public partial class SignalRClient : IAsyncDisposable
 
     public async Task<CoordinatedBatchResetResult> ResetCoordinatedBatchAsync(
         string resetId, IReadOnlyList<string> targetUids, int? expectedGeneration = null,
-        string? expectedBatchId = null, CancellationToken ct = default)
+        string? expectedBatchId = null, CancellationToken ct = default, bool onlineAfterReset = false)
     {
         if (_gateway?.IsConnected != true) throw new InvalidOperationException("控制房间连接不可用");
         var response = await _gateway.InvokeCommandAsync(GatewayProtocol.Names.ControlBatchReset,
-            new { resetId, targetUids, expectedGeneration, expectedBatchId }, ct: ct);
+            new { resetId, targetUids, expectedGeneration, expectedBatchId, onlineAfterReset }, ct: ct);
         return response.DeserializePayload<CoordinatedBatchResetResult>()
             ?? throw new InvalidOperationException("重置状态响应为空");
     }

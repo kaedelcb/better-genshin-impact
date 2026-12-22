@@ -106,6 +106,7 @@ public sealed record CoordinatedHoeingMember(string Uid, string Stage, string Re
 public sealed record CoordinatedBatchResetResult
 {
     public string ResetId { get; init; } = "";
+    public bool OnlineAfterReset { get; init; }
     public bool Found { get; init; }
     public string BatchId { get; init; } = "";
     public int Generation { get; init; }

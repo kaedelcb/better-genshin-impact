@@ -80,7 +80,7 @@ public sealed class MultiRoomReadOnlyViewTests
 
         public Task<CoordinatedBatchResetResult?> ResetCoordinatedBatchAsync(
             string resetId, IReadOnlyList<string> requestedTargets,
-            int? expectedGeneration = null, string? expectedBatchId = null, CancellationToken ct = default)
+            int? expectedGeneration = null, string? expectedBatchId = null, CancellationToken ct = default, bool onlineAfterReset = false)
         {
             if (!IsConnected) return Task.FromResult<CoordinatedBatchResetResult?>(null);
             BatchResets.Add((resetId, requestedTargets));
@@ -90,6 +90,7 @@ public sealed class MultiRoomReadOnlyViewTests
                 BatchId = CurrentBatch?.BatchId ?? "",
                 Generation = CurrentBatch?.Generation ?? 1,
                 ResetId = resetId,
+                OnlineAfterReset = onlineAfterReset,
                 TargetUids = [.. requestedTargets]
             });
         }

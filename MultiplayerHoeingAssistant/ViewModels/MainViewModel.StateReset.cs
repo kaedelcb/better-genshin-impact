@@ -87,7 +87,7 @@ public partial class MainViewModel
             return _pendingPurchaseResets.Where(pair => pair.Value == resetId).Select(pair => pair.Key).ToArray();
     }
 
-    private async Task RetryRemotePurchaseResetAsync(string resetId, string batchId, int generation, Func<bool> inOriginalRoom)
+    private async Task RetryRemotePurchaseResetAsync(string resetId, string batchId, int generation, Func<bool> inOriginalRoom, bool onlineAfterReset)
     {
         var requestId = resetId;
         while (inOriginalRoom() && CurrentPurchaseResetTargets(resetId).Length != 0)
@@ -107,7 +107,7 @@ public partial class MainViewModel
                     current = current.Except(batch.ParticipantUids, StringComparer.Ordinal).ToArray();
                     if (current.Length == 0) return;
                 }
-                var receipt = await client.ResetCoordinatedBatchAsync(requestId, current, batch?.Generation, batch?.BatchId, budget.Token);
+                var receipt = await client.ResetCoordinatedBatchAsync(requestId, current, batch?.Generation, batch?.BatchId, budget.Token, onlineAfterReset);
                 if (receipt.Reason == "stale_reset") { requestId = "reset_" + Guid.NewGuid().ToString("N"); continue; }
                 AddLog("[状态重置] 服务端已受理补办请求，等待各目标成员同步并执行复位");
                 return;
@@ -339,17 +339,18 @@ public partial class MainViewModel
     }
 
     private (ArtifactsPurchaseLocalState State, PurchaseResetRecovery Recovery)? BeginLocalPurchaseReset(
-        string? resetId, string? batchId, int generation, bool needsServerReset, long? requestedAt, bool resetAll)
+        string? resetId, string? batchId, int generation, bool needsServerReset, long? requestedAt, bool resetAll, bool onlineAfterReset)
     {
         if (!HasPurchaseResetContext || GetPurchaseState(create: true) is not { } state) return null;
         var recovery = new PurchaseResetRecovery(resetId ?? "reset_" + Guid.NewGuid().ToString("N"), batchId, generation,
             requestedAt ?? System.Diagnostics.Stopwatch.GetTimestamp(), needsServerReset,
             OriginalEpoch: GetBoundTaskCenterClient()?.ServerEpoch ?? state.Round?.Epoch ?? state.Epoch, ResetAll: resetAll,
-            RemainingTargets: resetAll ? CurrentPurchaseResetTargets(resetId ?? "") : null);
+            RemainingTargets: resetAll ? CurrentPurchaseResetTargets(resetId ?? "") : null, OnlineAfterReset: onlineAfterReset);
         lock (_purchaseOnlineGate)
         {
             _purchaseOnlineCancellationVersion++;
             state.RearmHolderAfterReset = false;
+            state.RearmMainAfterReset = false;
             state.ResetWithdrawnGeneration = state.LastGeneration;
             state.LastPurchaseResetId = recovery.Id;
             state.LastPurchaseResetTimestamp = recovery.IntentTimestamp;
@@ -590,7 +591,7 @@ public partial class MainViewModel
                 return;
             }
             var serverId = recovery.ServerRetryId ?? recovery.Id;
-            var result = await client.ResetCoordinatedBatchAsync(serverId, targets, batch?.Generation, batch?.BatchId, budget.Token);
+            var result = await client.ResetCoordinatedBatchAsync(serverId, targets, batch?.Generation, batch?.BatchId, budget.Token, recovery.OnlineAfterReset);
             if (!PurchaseClientCurrent(client)) return;
             if (result.Reason == "stale_reset")
             {
@@ -620,7 +621,7 @@ public partial class MainViewModel
 
     internal static bool StopsCurrentPurchaseReset(ArtifactsPurchaseLocalState state, string? resetId, int generation)
         => resetId != null && resetId == state.LastPurchaseResetId
-            && (state.ResetRecovery != null || state.RearmHolderAfterReset || state.ResetBgiGeneration.HasValue
+            && (state.ResetRecovery != null || state.RearmAfterReset || state.ResetBgiGeneration.HasValue
                 || state.HolderResetOnlineGeneration == generation);
 
     private async Task<CommandResult> ReceivePurchaseResetAsync(SignalRClient client, ArtifactsPurchaseLocalState state,
@@ -629,6 +630,7 @@ public partial class MainViewModel
         // 实时通知只有服务端发出时间。用同一房间的只读探测核对原指令和服务端当前时间，
         // 避免把两台机器的时差算成传输延迟。同步先接手时仍复用同一笔复位。
         bool Known() => state.IsHandled(resetId) || state.ResetRecovery?.Id == resetId;
+        var onlineAfterReset = false;
         if (!Known())
         {
             var version = Volatile.Read(ref _purchaseWithdrawalVersion);
@@ -654,9 +656,11 @@ public partial class MainViewModel
                 var localReset = ArtifactsPurchaseLocalState.LocalManualTime(reset, reply.ServerTimeUtc, sentAt);
                 if (SupersedeEarlierDirectOnlineReset(state, reply, localReset)) return SupersededPurchaseReset();
                 requestedAt = localReset.RequestedAtUtc ?? requestedAt;
+                onlineAfterReset = reset.OnlineAfterReset;
             }
         }
-        return await RequestLocalExecutionResetAsync(resetId, batchId, generation, requestedAt: PurchaseResetTimestamp(requestedAt));
+        return await RequestLocalExecutionResetAsync(resetId, batchId, generation, requestedAt: PurchaseResetTimestamp(requestedAt),
+            onlineAfterReset: onlineAfterReset);
     }
 
     private static long? PurchaseResetTimestamp(DateTimeOffset? requestedAt)
@@ -693,11 +697,11 @@ public partial class MainViewModel
 
     private Task<CommandResult> RequestLocalExecutionResetAsync(string? resetId, string? expectedBatchId,
         int expectedGeneration, bool explicitPurchaseReset = false, bool needsPurchaseServerReset = false,
-        long? requestedAt = null, bool resetAll = false)
+        long? requestedAt = null, bool resetAll = false, bool onlineAfterReset = false)
     {
         if (string.IsNullOrWhiteSpace(resetId))
             return ResetLocalExecutionStateCoreAsync(resetId, expectedBatchId, expectedGeneration,
-                explicitPurchaseReset, needsPurchaseServerReset, requestedAt, resetAll: resetAll);
+                explicitPurchaseReset, needsPurchaseServerReset, requestedAt, resetAll: resetAll, onlineAfterReset: onlineAfterReset);
         if (HasPurchaseResetContext && GetPurchaseState(create: true) is { } state)
         {
             if (state.IsHandled(resetId))
@@ -733,7 +737,7 @@ public partial class MainViewModel
         async Task CompleteAsync()
         {
             try { completion.TrySetResult(await ResetLocalExecutionStateCoreAsync(resetId, expectedBatchId, expectedGeneration,
-                explicitPurchaseReset, needsPurchaseServerReset, requestedAt, resetAll: resetAll)); }
+                explicitPurchaseReset, needsPurchaseServerReset, requestedAt, resetAll: resetAll, onlineAfterReset: onlineAfterReset)); }
             catch (Exception ex)
             {
                 completion.TrySetResult(new() { ErrorCode = "reset_unconfirmed", Message = "状态重置未完成：" + ex.Message });

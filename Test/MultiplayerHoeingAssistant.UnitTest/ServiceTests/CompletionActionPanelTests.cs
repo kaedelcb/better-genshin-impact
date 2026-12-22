@@ -47,6 +47,11 @@ public sealed class CompletionActionPanelTests
         {
             await SettleLayout(dialog);
             Assert.Equal(2, combo.Items.Count);
+            foreach (var check in VisualDescendants<CheckBox>(dialog))
+            {
+                Assert.False(check.IsChecked);
+                Assert.NotNull(check.Template.FindName("Box", check));
+            }
             await AssertThemedPopup(dialog, combo, resources, "乙房（BBBBBB）", "丙房（CCCCCC）");
             combo.SelectedIndex = 0;
             await SettleLayout(dialog);

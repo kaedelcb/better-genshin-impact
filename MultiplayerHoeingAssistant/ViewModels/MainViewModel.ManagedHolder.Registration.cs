@@ -127,7 +127,7 @@ public partial class MainViewModel
                     lock (_purchaseOnlineGate)
                     {
                         if (GetPurchaseState(true) is { OnlineGeneration: 0, Round: null, Ticket: null, Completion: null,
-                            ResetRecovery: null, RearmHolderAfterReset: false, SendGateClosed: false } state
+                            ResetRecovery: null, RearmAfterReset: false, SendGateClosed: false } state
                             && connection == CurrentHolderConnection() && HolderWorkCurrent(work) && !_intentLifecycle.IsOnlineReady)
                         {
                             if (state.Revoked && instruction.Automatic)

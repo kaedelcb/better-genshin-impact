@@ -785,7 +785,7 @@ public partial class MainViewModel
         }
     }
 
-    internal async Task<bool> ResetOtherRoomCardStateAsync(MemberViewModel member)
+    internal async Task<bool> ResetOtherRoomCardStateAsync(MemberViewModel member, bool onlineAfterReset = false)
     {
         if (!TryGetOtherRoomSession(member, out var session, out var roomLabel)) return false;
 
@@ -802,7 +802,7 @@ public partial class MainViewModel
             var reset = await session.ResetCoordinatedBatchAsync(
                 resetId, [member.PlayerUid],
                 expectedGeneration: current?.Generation,
-                expectedBatchId: current?.BatchId);
+                expectedBatchId: current?.BatchId, onlineAfterReset: onlineAfterReset);
             if (reset != null)
             {
                 if (reset.Reason == "stale_reset")
@@ -811,6 +811,8 @@ public partial class MainViewModel
                     return false;
                 }
                 serverResetConfirmed = true;
+                if (onlineAfterReset && !reset.OnlineAfterReset)
+                    AddLog($"[状态重置][{roomLabel}] 服务端未确认重置后上线选项，请核对协调服务端版本");
                 expectedGeneration = reset.Generation;
                 expectedBatchId = reset.BatchId;
                 AddLog($"[状态重置][{roomLabel}] 服务端已处理单人重置 resetId={resetId}，批次={reset.BatchId}");
@@ -846,7 +848,7 @@ public partial class MainViewModel
                 return false;
             }
 
-            var completed = await Task.WhenAny(waiter.Task, Task.Delay(TimeSpan.FromSeconds(18)));
+            var completed = await Task.WhenAny(waiter.Task, Task.Delay(TimeSpan.FromSeconds(90)));
             if (completed == waiter.Task && waiter.Task.IsCompletedSuccessfully && waiter.Task.Result.Status == "success")
             {
                 AddLog($"[状态重置][{roomLabel}] {member.PlayerName} 已完成单人复位");

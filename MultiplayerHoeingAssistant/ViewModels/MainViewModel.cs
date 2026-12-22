@@ -496,10 +496,11 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// <summary>[B157] 上报上线事件并跟踪结果：送达则记入状态机送达台账（防抖与重连补报基准）；
     /// 未送达（无客户端/未连接/调用失败）则挂起待补报，由 10s 轮询与重连钩子自动补报。
     /// 替代旧的 fire-and-forget 静默丢弃（那是"偶发执行了不上线"的直接根因）。</summary>
-    private async Task<bool> ReportOnlineEventTrackedAsync(int gen, string? expectedOrchestrationIntentId = null)
+    private async Task<bool> ReportOnlineEventTrackedAsync(int gen, string? expectedOrchestrationIntentId = null,
+        Func<bool>? resetStillCurrent = null)
     {
         using var roomEffect = TryEnterAssistantRoomEffect();
-        if (roomEffect is null) return false;
+        if (roomEffect is null || resetStillCurrent?.Invoke() == false) return false;
         var orchestration = GetRoomOrchestrationOnlineOrigin(gen);
         if (orchestration?.IntentId != expectedOrchestrationIntentId) return false;
         var client = _signalRClient;
@@ -513,6 +514,11 @@ public partial class MainViewModel : INotifyPropertyChanged
         if (!ReferenceEquals(client, _signalRClient) || client.ControlContext != roomIdentity || RoomSwitchBlocksRoomOperations) return false;
         var ok = await client.ReportOnlineEventAsync(gen, true);
         if (!ReferenceEquals(client, _signalRClient) || client.ControlContext != roomIdentity || RoomSwitchBlocksRoomOperations) return false;
+        if (resetStillCurrent?.Invoke() == false)
+        {
+            if (ok) await client.ReportOnlineEventAsync(gen, false);
+            return false;
+        }
         if (orchestration is not null && !await VerifyRoomOrchestrationOnlineReportAsync(gen, orchestration.IntentId))
         {
             if (ok) await RetractRoomOrchestrationOnlineReportAsync(gen, client, orchestration.IntentId);
@@ -2792,12 +2798,27 @@ public partial class MainViewModel : INotifyPropertyChanged
     {
         if (parameter is MemberViewModel other && IsOtherRoomCard(other))
         {
-            var roomLabel = ResolveOtherRoomLabel(other.SourceRoomProfileId, other.RoomLabel);
-            var (otherConfirmed, _, _) = ShowClearOnlineConfirmDialog(isSelf: false, resetState: true,
-                showAllCheckbox: false,
+            if (!TryGetOtherRoomSession(other, out var originalSession, out var roomLabel)) return;
+            var profile = _config?.RoomProfiles.FirstOrDefault(p => p.Id == other.SourceRoomProfileId);
+            var otherSupportsOnline = profile?.IsPurchaseRoom == true || profile?.RoomType == Mistletoe.Shared.ControlRoomType.Pot;
+            if (profile != null && profile.RoomType is null or Mistletoe.Shared.ControlRoomType.Auto)
+            {
+                try
+                {
+                    var room = await AssistantRoomOwnership.ReadMemberRoomAsync(originalSession.ServerUrl, other.PlayerUid,
+                        originalSession.RoomCode, profile.Password, originalSession.BypassSystemProxy, CancellationToken.None);
+                    otherSupportsOnline = room.RoomType is Mistletoe.Shared.ControlRoomType.Purchase or Mistletoe.Shared.ControlRoomType.Pot
+                        || room.RoomType == Mistletoe.Shared.ControlRoomType.Auto && room.PurchaseSettings != null;
+                }
+                catch (Exception ex) { AddLog($"[状态重置][{roomLabel}] 房间类型暂未确认：{ex.Message}"); }
+            }
+            if (!TryGetOtherRoomSession(other, out var currentSession, out _) || !ReferenceEquals(currentSession, originalSession)) return;
+            var (otherConfirmed, _, _, afterResetOnline) = ShowClearOnlineConfirmDialog(isSelf: false, resetState: true,
+                showAllCheckbox: false, showOnlineAfterReset: otherSupportsOnline,
                 customTip: $"将向「{roomLabel}」中的 {other.PlayerName} 发送单人状态重置请求（仅重置该成员，不影响当前登录房间与本机）。确定继续吗？");
-            if (!otherConfirmed) return;
-            await ResetOtherRoomCardStateAsync(other);
+            if (!otherConfirmed || !TryGetOtherRoomSession(other, out currentSession, out _)
+                || !ReferenceEquals(currentSession, originalSession)) return;
+            await ResetOtherRoomCardStateAsync(other, afterResetOnline);
             return;
         }
         await ResetStateRequestAsync(parameter);
@@ -2812,6 +2833,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         var originalProfile = _config.ActiveRoomProfileId;
         var originalContext = CurrentControlContext();
         var purchaseReset = HasPurchaseResetContext;
+        var potReset = IsPotRoom;
         var selfUid = _config.PlayerUid;
         var selectedUid = targetMember?.PlayerUid ?? selfUid;
         var observer = _config.ObserverMode == true;
@@ -2829,11 +2851,12 @@ public partial class MainViewModel : INotifyPropertyChanged
                 return;
             }
         }
-        var (confirmed, resetAll, purchaseChoice) = ShowClearOnlineConfirmDialog(isSelf, resetState: true,
-            purchaseChoices: purchaseReset ? CapturePurchaseResetChoices(selectedUid) : null);
+        var (confirmed, resetAll, purchaseChoice, onlineAfterReset) = ShowClearOnlineConfirmDialog(isSelf, resetState: true,
+            purchaseChoices: purchaseReset ? CapturePurchaseResetChoices(selectedUid) : null,
+            showOnlineAfterReset: purchaseReset || potReset);
         if (!confirmed || originalRoom != GetConfiguredResetRoom() || originalProfile != _config.ActiveRoomProfileId
             || selfUid != _config.PlayerUid || observer != (_config.ObserverMode == true)
-            || originalContext != CurrentControlContext() || purchaseReset != HasPurchaseResetContext) return;
+            || originalContext != CurrentControlContext() || purchaseReset != HasPurchaseResetContext || potReset != IsPotRoom) return;
         if (purchaseReset && (purchaseChoice == null || purchaseChoice.Targets.Length == 0
             || !CapturePurchaseResetChoices(selectedUid).Any(choice => choice.Scope == purchaseChoice.Scope
                 && choice.Targets.ToHashSet(StringComparer.Ordinal).SetEquals(purchaseChoice.Targets))))
@@ -2882,7 +2905,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         lock (_resetAckGate) waitingForMembers = _pendingResetAcks.Count > 0;
         var purchaseLocalReset = purchaseReset && resetLocal
             ? RequestLocalExecutionResetAsync(resetId, expectedBatchId, expectedGeneration,
-                explicitPurchaseReset: true, needsPurchaseServerReset: true, requestedAt: resetRequestTime, resetAll: resetAll)
+                explicitPurchaseReset: true, needsPurchaseServerReset: true, requestedAt: resetRequestTime, resetAll: resetAll,
+                onlineAfterReset: onlineAfterReset)
             : null;
 
         // 先封住旧批次，再重建房间连接、接收完整成员状态；避免沿用失效身份发送重置。
@@ -2935,7 +2959,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 var reset = await resetClient.ResetCoordinatedBatchAsync(
                     resetId, targets,
                     expectedGeneration: current?.Generation,
-                    expectedBatchId: current?.BatchId, ct: ct);
+                    expectedBatchId: current?.BatchId, ct: ct, onlineAfterReset: onlineAfterReset);
                 if (reset.Reason == "stale_reset")
                 {
                     if (!purchaseReset)
@@ -2948,6 +2972,8 @@ public partial class MainViewModel : INotifyPropertyChanged
                 if (!InOriginalRoom() || !ReferenceEquals(resetClient, _signalRClient) || reset.ResetId != resetId)
                     throw new IOException("重置回执所属房间或请求已变化");
                 serverResetConfirmed = true;
+                if (onlineAfterReset && !reset.OnlineAfterReset)
+                    AddLog("[状态重置] 服务端未确认重置后上线选项，请核对协调服务端版本");
                 if (purchaseReset) confirmedPurchaseTargets = reset.TargetUids;
                 localBatchId = ordinaryAll && current?.ParticipantUids.Contains(selfUid) != true ? "" : reset.BatchId;
                 if (purchaseLocalReset != null && InOriginalRoom())
@@ -2983,9 +3009,11 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             // 团购房的实时命令必须有服务端授权。只补办原房、原目标，不向新连接盲发无授权命令。
             AddLog("[状态重置] 等待原团购房间连接恢复，将继续提交目标成员的重置请求");
-            await RetryRemotePurchaseResetAsync(resetId, expectedBatchId, expectedGeneration, InOriginalRoom);
+            await RetryRemotePurchaseResetAsync(resetId, expectedBatchId, expectedGeneration, InOriginalRoom, onlineAfterReset);
             return;
         }
+        if (potReset && onlineAfterReset && !serverResetConfirmed)
+            AddLog("[状态重置] 服务端尚未确认原罐子批次撤回，本次本机清理后需重新上线");
         if (purchaseReset)
         {
             // 服务端已保存所选成员的授权；实时命令只发给本房当前在线的原目标，离线成员由服务端规则处理。
@@ -3029,7 +3057,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 if (observer) return new() { Status = "success", Message = "监控端无需本机复位" };
                 using var localCard = ordinaryAll ? BeginCardReset(originalProfile, selfUid) : null;
                 return await RequestLocalExecutionResetAsync(resetId, localBatchId ?? expectedBatchId, serverResetGeneration,
-                    requestedAt: resetRequestTime);
+                    requestedAt: resetRequestTime, onlineAfterReset: onlineAfterReset && serverResetConfirmed);
             }
             var localReset = ResetSelfAsync();
             var remoteReset = serverResetConfirmed && _signalRClient != null
@@ -3060,7 +3088,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             }
             else
             {
-                await RequestLocalExecutionResetAsync(resetId, expectedBatchId, serverResetGeneration, requestedAt: resetRequestTime);
+                await RequestLocalExecutionResetAsync(resetId, expectedBatchId, serverResetGeneration, requestedAt: resetRequestTime, onlineAfterReset: onlineAfterReset && serverResetConfirmed);
             }
         }
         else if (_signalRClient != null)
@@ -3217,7 +3245,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         if (parameter is MemberViewModel other && IsOtherRoomCard(other))
         {
             var roomLabel = ResolveOtherRoomLabel(other.SourceRoomProfileId, other.RoomLabel);
-            var (otherConfirmed, _, _) = ShowClearOnlineConfirmDialog(isSelf: false, resetState: false,
+            var (otherConfirmed, _, _, _) = ShowClearOnlineConfirmDialog(isSelf: false, resetState: false,
                 showAllCheckbox: false,
                 customTip: $"确定要清除「{roomLabel}」中 {other.PlayerName} 的已上线状态吗？");
             if (!otherConfirmed) return;
@@ -3230,7 +3258,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         var isSelf = targetMember == null || targetMember.PlayerUid == _config.PlayerUid;
 
         // 清除前弹窗确认，可选择是否同步清除所有成员已上线状态
-        var (confirmed, clearAll, _) = ShowClearOnlineConfirmDialog(isSelf);
+        var (confirmed, clearAll, _, _) = ShowClearOnlineConfirmDialog(isSelf);
         if (!confirmed) return; // 用户取消
         SupersedeRemotePurchaseResets(clearAll ? ["*"] : [targetMember?.PlayerUid ?? _config.PlayerUid]);
 
@@ -3321,10 +3349,10 @@ public partial class MainViewModel : INotifyPropertyChanged
 
     /// <summary>清除上线确认弹窗（深色鎏金主题）。
     /// 返回值：confirmed=是否确认，clearAll=是否同时清除所有成员已上线状态。</summary>
-    private (bool confirmed, bool clearAll, PurchaseResetChoice? purchaseChoice) ShowClearOnlineConfirmDialog(bool isSelf, bool resetState = false,
-        bool showAllCheckbox = true, string? customTip = null, PurchaseResetChoice[]? purchaseChoices = null)
+    private (bool confirmed, bool clearAll, PurchaseResetChoice? purchaseChoice, bool onlineAfterReset) ShowClearOnlineConfirmDialog(bool isSelf, bool resetState = false,
+        bool showAllCheckbox = true, string? customTip = null, PurchaseResetChoice[]? purchaseChoices = null, bool showOnlineAfterReset = false)
     {
-        bool confirmed = false, clearAll = false;
+        bool confirmed = false, clearAll = false, onlineAfterReset = false;
         var purchaseChoice = purchaseChoices?.FirstOrDefault();
         var window = new Window
         {
@@ -3357,7 +3385,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 2 提示文字
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(12) }); // 3 间距
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 4 同步勾选框
-        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16) }); // 5 按钮上方间距
+        panel.RowDefinitions.Add(new RowDefinition { Height = showOnlineAfterReset ? GridLength.Auto : new GridLength(16) }); // 5 重置后上线
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 6 按钮
 
         var titleLabel = new TextBlock
@@ -3397,6 +3425,13 @@ public partial class MainViewModel : INotifyPropertyChanged
         syncCheckBox.Unchecked += (_, _) => clearAll = false;
         Grid.SetRow(syncCheckBox, 4);
         panel.Children.Add(syncCheckBox);
+        void UpdateResetTip()
+        {
+            if (purchaseChoice != null)
+                tip.Text = onlineAfterReset
+                    ? "清除所选成员的旧报名和任务，复位并确认回到单人世界后自动上线。离线成员恢复连接后补办。"
+                    : purchaseChoice.Tip;
+        }
         if (purchaseChoices != null)
         {
             var choices = new StackPanel { Margin = new Thickness(4, 0, 4, 12) };
@@ -3415,11 +3450,24 @@ public partial class MainViewModel : INotifyPropertyChanged
                     IsEnabled = choice.Targets.Length > 0
                 };
                 if (!option.IsEnabled) option.ToolTip = "尚无已确认的该类成员";
-                option.Checked += (_, _) => { purchaseChoice = choice; tip.Text = choice.Tip; };
+                option.Checked += (_, _) => { purchaseChoice = choice; UpdateResetTip(); };
                 choices.Children.Add(option);
             }
             Grid.SetRow(choices, 4);
             panel.Children.Add(choices);
+        }
+        if (resetState && showOnlineAfterReset)
+        {
+            var onlineCheckBox = new CheckBox
+            {
+                Content = "重置后上线", FontSize = 13, Foreground = syncCheckBox.Foreground,
+                IsChecked = false, Margin = new Thickness(4, 8, 4, 16),
+                MinHeight = 26, VerticalContentAlignment = VerticalAlignment.Center
+            };
+            onlineCheckBox.Checked += (_, _) => { onlineAfterReset = true; UpdateResetTip(); };
+            onlineCheckBox.Unchecked += (_, _) => { onlineAfterReset = false; UpdateResetTip(); };
+            Grid.SetRow(onlineCheckBox, 5);
+            panel.Children.Add(onlineCheckBox);
         }
 
         var btnPanel = new StackPanel
@@ -3471,7 +3519,7 @@ public partial class MainViewModel : INotifyPropertyChanged
 
         window.Content = panel;
         window.ShowDialog();
-        return (confirmed, clearAll, purchaseChoice);
+        return (confirmed, clearAll, purchaseChoice, onlineAfterReset);
     }
 
     /// <summary>本地清除已上线状态：状态机复位为 Idle 并封口边沿基线，然后上报服务端。
@@ -3551,7 +3599,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// </summary>
     private async Task<CommandResult> ResetLocalExecutionStateCoreAsync(string? resetId, string? expectedBatchId, int expectedGeneration,
         bool explicitPurchaseReset = false, bool needsPurchaseServerReset = false, long? requestedAt = null,
-        PurchaseResetRecovery? pendingPurchaseReset = null, bool resetAll = false)
+        PurchaseResetRecovery? pendingPurchaseReset = null, bool resetAll = false, bool onlineAfterReset = false)
     {
         // This is an explicit reset request, not a continuation of the driver it
         // is about to revoke. The room/generation fence below still applies.
@@ -3561,6 +3609,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         var entryContext = CurrentControlContext();
         var ordinary = purchaseIdentity == null && !explicitPurchaseReset && pendingPurchaseReset == null;
         long requestVersion = 0;
+        int potOnlineGeneration = 0;
+        Func<bool>? potResetStillCurrent = null;
         if (ordinary)
         {
             lock (_batchGate)
@@ -3581,6 +3631,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 || requestVersion != Volatile.Read(ref _localResetVersion)))
                 return new() { Status = "cancelled", ErrorCode = "reset_superseded", Message = "原房间已切换或已有更新的重置请求" };
             if (IsPotRoom) CancelLocalPot();
+            var potStopVersion = Volatile.Read(ref _potStopVersion);
             // 同一请求的补办若在排队时已经结清或让位，不得再影响新房或当前驱动。
             bool StillCurrent() => (purchaseIdentity == null || purchaseIdentity == PurchaseIdentity()
                     && cancelVersion == Volatile.Read(ref _purchaseWithdrawalVersion))
@@ -3650,8 +3701,9 @@ public partial class MainViewModel : INotifyPropertyChanged
                 purchaseReset = (current, pending);
             }
             else purchaseReset = BeginLocalPurchaseReset(resetId, expectedBatchId, expectedGeneration,
-                needsPurchaseServerReset, requestedAt, resetAll);
+                needsPurchaseServerReset, requestedAt, resetAll, onlineAfterReset);
             if (purchaseReset == null) CancelArtifactsPurchaseIntent();
+            var resetWithdrawalVersion = Volatile.Read(ref _purchaseWithdrawalVersion);
             if (_commandExecutor == null)
             {
                 if (purchaseReset == null) await ClearLocalOnline(preserveScheduledOnline: true);
@@ -3751,6 +3803,26 @@ public partial class MainViewModel : INotifyPropertyChanged
                 result = worldReset;
             }
             else if (worldReset is { Status: not "success" }) result.Message += "；" + worldReset.Message;
+            if (result.Status == "success" && onlineAfterReset && IsPotRoom && ordinary)
+            {
+                potResetStillCurrent = () => !_disposing && entryContext == CurrentControlContext() && !RoomSwitchHasPendingRequest
+                    && requestVersion == Volatile.Read(ref _localResetVersion)
+                    && potStopVersion == Volatile.Read(ref _potStopVersion)
+                    && resetWithdrawalVersion == Volatile.Read(ref _purchaseWithdrawalVersion);
+                lock (_purchaseOnlineGate)
+                {
+                    if (potResetStillCurrent() && _ordinaryStopInProgress == 1)
+                    {
+                        potOnlineGeneration = _intentLifecycle.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
+                        if (potOnlineGeneration > 0) _intentLifecycle.NoteReportPending(potOnlineGeneration);
+                    }
+                }
+                if (potOnlineGeneration > 0)
+                {
+                    result.Message += "；已生成罐子上线请求，等待服务端登记";
+                    AddLog("[罐子] 状态重置完成，正在重新上线");
+                }
+            }
             AddLog(result.Status == "success"
                 ? $"[状态重置] 本机执行状态已收口：{result.Message}"
                 : $"[状态重置] 本机执行状态未完全收口：{result.Message}");
@@ -3765,6 +3837,9 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             Interlocked.Decrement(ref _ordinaryStopInProgress);
             _localResetGate.Release();
+            if (potOnlineGeneration > 0 && _intentLifecycle.ArmedOnlineGeneration == potOnlineGeneration
+                && entryContext == CurrentControlContext())
+                ObserveOnlineTask(ReportOnlineEventTrackedAsync(potOnlineGeneration, resetStillCurrent: potResetStillCurrent), "罐子重置后上线");
         }
     }
 
@@ -6022,7 +6097,8 @@ public partial class MainViewModel : INotifyPropertyChanged
                         result = await ReceivePurchaseResetAsync(client, purchaseState, resetId, resetBatchId, resetGeneration, issued);
                     }
                     else result = await RequestLocalExecutionResetAsync(resetId, resetBatchId, resetGeneration,
-                        requestedAt: PurchaseResetTimestamp(requestedAt));
+                        requestedAt: PurchaseResetTimestamp(requestedAt),
+                        onlineAfterReset: IsPotRoom && bool.TryParse(cmd.Params?.GetValueOrDefault("onlineAfterReset")?.ToString(), out var rearm) && rearm);
                     await SendAckAsync(cmd, result.Status, result.Message);
                 }
                 else

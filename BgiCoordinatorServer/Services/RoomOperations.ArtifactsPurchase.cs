@@ -433,7 +433,7 @@ public sealed partial class RoomOperations
             var player = online.Length == 1 ? online[0] : candidates.Length == 1 ? candidates[0] : null;
             // 占位小号恢复待命需要补办重置。离线主号只有原团购仍有执行责任时才需要本机复位。
             // 普通快捷批次另有物理清理授权，也不得因团购角色而遗漏。
-            var localResetRequired = online.Length > 0 || state.Holders.Any(h => h.Uid == uid)
+            var localResetRequired = reset.OnlineAfterReset || online.Length > 0 || state.Holders.Any(h => h.Uid == uid)
                 || HasPurchaseWork(state, uid)
                 || state.Mains.Any(m => m.Uid == uid && m.Phase == MainPhase.Waiting
                     && (m.Registered || m.Manual || m.WaitingActionRequested))
@@ -454,7 +454,7 @@ public sealed partial class RoomOperations
                 or "PrioritizeRound" or "BatchCompleted" or "ResetLocal");
             if (localResetRequired)
                 pending.Add(new(reset.ResetId, "ResetLocal", "", RequestedAtUtc: now,
-                    ResetBatchId: reset.BatchId, ResetGeneration: reset.Generation));
+                    ResetBatchId: reset.BatchId, ResetGeneration: reset.Generation, OnlineAfterReset: reset.OnlineAfterReset));
         }
         _roomManager.DisarmOnlineEvents(group, resetUids);
         ApplyPurchaseActions(group, runtime, runtime.State.ResetMembers(resetUids, now), players);

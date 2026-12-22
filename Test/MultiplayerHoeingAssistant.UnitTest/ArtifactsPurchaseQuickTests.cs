@@ -1637,7 +1637,7 @@ public sealed class ArtifactsPurchaseQuickTests
         type.GetField("_purchaseState", flags)!.SetValue(vm, state);
         var selected = new[] { "holder-1", "holder-2", "holder-3" };
         using var tracking = (IDisposable)type.GetMethod("TrackPurchaseReset", flags)!.Invoke(vm, ["reset-7", selected])!;
-        type.GetMethod("BeginLocalPurchaseReset", flags)!.Invoke(vm, ["reset-7", null, 0, true, 200L, true]);
+        type.GetMethod("BeginLocalPurchaseReset", flags)!.Invoke(vm, ["reset-7", null, 0, true, 200L, true, false]);
         var recovery = Assert.IsType<PurchaseResetRecovery>(state.ResetRecovery);
         Assert.True(state.Revoked);
         Assert.False(state.RearmHolderAfterReset);
@@ -1793,7 +1793,7 @@ public sealed class ArtifactsPurchaseQuickTests
         var stamp = type.GetMethod("PurchaseResetTimestamp", BindingFlags.Static | BindingFlags.NonPublic)!
             .Invoke(null, [old.RequestedAtUtc]);
         var result = await (Task<CommandResult>)type.GetMethod("RequestLocalExecutionResetAsync", flags)!
-            .Invoke(vm, [old.Id, null, 0, false, false, stamp, false])!;
+            .Invoke(vm, [old.Id, null, 0, false, false, stamp, false, false])!;
         Assert.Equal("reset_superseded", result.ErrorCode);
         Assert.True(loaded.IsHandled(old.Id));
         Assert.Null(loaded.ResetRecovery);
@@ -1842,7 +1842,7 @@ public sealed class ArtifactsPurchaseQuickTests
         };
         type.GetField("_commandExecutor", flags)!.SetValue(vm, executor);
         Task<CommandResult> Reset(string id, long stamp) => (Task<CommandResult>)type.GetMethod("RequestLocalExecutionResetAsync", flags)!
-            .Invoke(vm, [id, null, 0, true, false, stamp, false])!;
+            .Invoke(vm, [id, null, 0, true, false, stamp, false, false])!;
         try
         {
             var a = Reset("first", 100);
