@@ -114,40 +114,90 @@ internal static class TeapotRelayDecisions
     }
 }
 
-internal enum TeapotStallAction { None, Jump, ExitAnastasya }
+internal enum TeapotStallAction { None, Jump, ExitHurry }
+internal enum TeapotStallExit { None, Dismount, Brake, LeaveSkill }
 
-/// <summary>连续有效坐标移动不足 1：2 秒跳跃，冰神仍卡住到 4 秒则退出长 E，跳跃不重置这 4 秒。</summary>
+/// <summary>茶包版单角色与接力共用：2 秒跳跃，技能赶路仍卡住到 4 秒则退出，跳跃不重置四秒计时。</summary>
 internal sealed class TeapotStallJump
 {
     private (double X, double Y)? _anchor;
+    private (double X, double Y)? _blockedAt;
     private TimeSpan _since;
     private TimeSpan _lastSample;
-    private bool _jumped;
-    private bool _anastasya;
+    private TimeSpan _lastJump;
+    private TimeSpan _jumpGraceUntil;
+    internal (double X, double Y)? Anchor => _anchor;
+    internal (double X, double Y)? BlockedAt => _blockedAt;
+    internal void MarkJumpIssued(TimeSpan now) => _jumpGraceUntil = now.Add(TimeSpan.FromSeconds(2.5));
 
-    internal TeapotStallAction Observe(double x, double y, TimeSpan now, bool eligible, bool anastasya = false)
+    internal static bool ValidPosition(double x, double y) => double.IsFinite(x) && double.IsFinite(y) && (x != 0 || y != 0);
+    internal static bool Moved(double x, double y, double fromX, double fromY) => (x - fromX) * (x - fromX) + (y - fromY) * (y - fromY) >= 1;
+
+    internal static TeapotStallExit ExitForRole(string? name) => name switch
     {
-        if (!eligible || !double.IsFinite(x) || !double.IsFinite(y) || (x == 0 && y == 0))
+        "玛薇卡" => TeapotStallExit.Dismount,
+        "瓦雷莎" => TeapotStallExit.Brake,
+        "希诺宁" or TeapotRelayDecisions.Anastasya => TeapotStallExit.LeaveSkill,
+        _ => TeapotStallExit.None
+    };
+
+    internal void BlockAt(double x, double y)
+    {
+        _blockedAt = (x, y);
+        _anchor = null;
+        _jumpGraceUntil = TimeSpan.MinValue;
+    }
+
+    internal bool IsBlocked(double x, double y, bool fresh)
+    {
+        if (_blockedAt is not { } blocked) return false;
+        if (!fresh || !ValidPosition(x, y) || !Moved(x, y, blocked.X, blocked.Y)) return true;
+        _blockedAt = null;
+        return false;
+    }
+
+    internal void Reset()
+    {
+        _anchor = _blockedAt = null;
+        _jumpGraceUntil = TimeSpan.MinValue;
+    }
+
+    internal TeapotStallAction Observe(double x, double y, TimeSpan now, bool eligible, bool skillActive = false, bool allowJumpGrace = false)
+    {
+        bool valid = ValidPosition(x, y);
+        bool preserve = allowJumpGrace && _anchor != null && now >= _since && now <= _jumpGraceUntil;
+        if (!eligible || !valid)
         {
+            // 自己触发的跳跃可能短暂出现飞行/攀爬图标或定位漏检。保留起点与 4 秒时钟，
+            // 但不能拿无效坐标当作未移动，也不能在空中执行退出。有效坐标若已移动则清掉旧窗口。
+            if (preserve)
+            {
+                if (valid && _anchor is { } old && Moved(x, y, old.X, old.Y))
+                {
+                    _anchor = null;
+                    _jumpGraceUntil = TimeSpan.MinValue;
+                }
+                else if (valid) _lastSample = now;
+                return TeapotStallAction.None;
+            }
             _anchor = null;
+            _jumpGraceUntil = TimeSpan.MinValue;
             return TeapotStallAction.None;
         }
-        if (_anchor is not { } anchor || (x - anchor.X) * (x - anchor.X) + (y - anchor.Y) * (y - anchor.Y) >= 1 || now < _since ||
-            now - _lastSample > TimeSpan.FromSeconds(2) || anastasya != _anastasya)
+        if (_anchor is not { } anchor || Moved(x, y, anchor.X, anchor.Y) || now < _since ||
+            !preserve && now - _lastSample > TimeSpan.FromSeconds(2))
         {
             _anchor = (x, y);
-            _since = _lastSample = now;
-            _jumped = false;
-            _anastasya = anastasya;
+            _since = _lastSample = _lastJump = now;
+            _jumpGraceUntil = TimeSpan.MinValue;
             return TeapotStallAction.None;
         }
         _lastSample = now;
-        if (anastasya && now - _since >= TimeSpan.FromSeconds(4))
-            return TeapotStallAction.ExitAnastasya; // 调用方确认当前图标并执行退出后重置。
-        if (!_jumped && now - _since >= TimeSpan.FromSeconds(2))
+        if (skillActive && now - _since >= TimeSpan.FromSeconds(4))
+            return TeapotStallAction.ExitHurry;
+        if (now - _lastJump >= TimeSpan.FromSeconds(2))
         {
-            if (anastasya) _jumped = true;
-            else _since = now;
+            _lastJump = now;
             return TeapotStallAction.Jump;
         }
         return TeapotStallAction.None;

@@ -3538,12 +3538,16 @@ public partial class PathExecutor
         }
         var travelAvatar = relay == null && isPoint && !PartyConfig.UseNewHurrySystem && _hurryOnAvatar == "玛薇卡"
             ? _combatScenes?.SelectAvatar(_hurryOnAvatar) : null;
+        bool soloStallManaged = relay == null && isPoint && !PartyConfig.UseNewHurrySystem &&
+            TeapotRelayDecisions.Supported(_hurryOnAvatar) && TeapotRelayDecisions.GroundTravel(originalMove) &&
+            _combatScenes?.SelectAvatar(_hurryOnAvatar) != null;
+        if (soloStallManaged) _teapotSoloStall.Observe(0, 0, TimeSpan.Zero, false);
         await using var teapotState = new TeapotHurryOnState
         {
-            SoloMavuika = IsSoloMavuikaHurry(travelAvatar), RelayManaged = relay != null,
+            SoloMavuika = IsSoloMavuikaHurry(travelAvatar), RelayManaged = relay != null, StallManaged = soloStallManaged,
             RelayCdProbe = relay?.CdProbe, RelayWaypoint = relay != null ? waypoint : null, RelayOriginalMove = originalMove
         };
-        _relayActionPoint = relay != null ? teapotState : null;
+        _relayActionPoint = relay != null || soloStallManaged ? teapotState : null;
         bool soloMain = teapotState.SoloMavuika && int.TryParse(PartyConfig.MainAvatarIndex, out var mainSlot)
             && travelAvatar!.Index == mainSlot;
         bool fastReported = false;  // 抢报一次性短路 bool（fastsync-redesign-parameter-passing spec）
@@ -3683,7 +3687,7 @@ public partial class PathExecutor
         
         while (!ct.IsCancellationRequested)
         {
-            if (trustedPosition == null && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+            if (!teapotState.StallMovementPaused && trustedPosition == null && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
             {
                 if (!flyDelay) InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
             }
@@ -3721,7 +3725,7 @@ public partial class PathExecutor
             if ((DateTime.UtcNow - moveToStartTime).TotalSeconds > 240)
             {
                 Logger.LogWarning("执行超时，放弃此次追踪");
-                if (relay != null) await teapotState.StopRelayActionAsync(ct);
+                if (relay != null || soloStallManaged) await teapotState.StopRelayActionAsync(ct);
                 if (isPoint && await TryRecoverPathEnvironmentAsync(ct))
                     throw new RetryNoCountException("环境恢复后重试当前路线段，不消耗重试次数");
                 throw new RetryException("路径点执行超时，放弃整条路径");
@@ -3729,7 +3733,7 @@ public partial class PathExecutor
 
             using var screen2 = CaptureToRectArea();
 
-            if (relay != null && !Bv.IsInMainUi(screen2)) await teapotState.StopRelayActionAsync(ct);
+            if ((relay != null || soloStallManaged) && !Bv.IsInMainUi(screen2)) await teapotState.StopRelayActionAsync(ct);
             EndJudgment(screen2);
 
             // hoeing-return-fightpoint-climb-detect-drop:
@@ -3766,17 +3770,27 @@ public partial class PathExecutor
              if (trustedPosition != null)
              {
                  if (position == default) return; // 可选回点失败，不继续使用哨兵坐标。
-                 if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+                 if (!teapotState.StallMovementPaused && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
                  {
                      fastMode = false;
                      double stopDistance = isPoint ? (teapotState.HurryOnLogo ? 4 : 6) : closeDistance ?? (retryDis > 6 ? 15 : 4);
                      if (!flyDelay && Navigation.GetDistance(waypoint, position) >= stopDistance)
                      {
-                         await WaitUntilRotatedTo(Navigation.GetTargetOrientation(waypoint, position), 5);
-                         await CheckMovementInterruptionAsync(isPoint);
-                         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                         await Delay(moveLoopDelayMs, ct);
-                         continue; // 转向后的旧截图不能继续用于视角/距离判定。
+                         if (teapotState.StallPauseUntil != 0 && additionalTimeInMs == 0)
+                         {
+                             // 瓦雷莎短暂刹车已到期且本帧定位可信，恢复 W 后照常执行本轮转向，不另行站定等待。
+                             teapotState.StallPauseUntil = 0;
+                             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                         }
+                         else
+                         {
+                             teapotState.StallPauseUntil = 0;
+                             await WaitUntilRotatedTo(Navigation.GetTargetOrientation(waypoint, position), 5);
+                             await CheckMovementInterruptionAsync(isPoint);
+                             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                             await Delay(moveLoopDelayMs, ct);
+                             continue; // 转向后的旧截图不能继续用于视角/距离判定。
+                         }
                      }
                  }
                  flyDelay = false;
@@ -3790,7 +3804,7 @@ public partial class PathExecutor
              relocalizeNextFrame = false;
              if (trustedPosition == null && additionalTimeInMs>0)
              {
-                 if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+                 if (!teapotState.StallMovementPaused && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
                  {
                      if (!flyDelay)InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                  }
@@ -3927,20 +3941,42 @@ public partial class PathExecutor
                 }
             }
 
-            if(relay == null && runToDash == false && distance > 40 && waypoint.MoveMode == MoveModeEnum.Run.Code && avatar?.Name == "玛薇卡")
+            // 原单角色入口仍用旧赶路动作，但每帧先复用已取得的小地图坐标判断脱困。
+            bool skipSoloHurryForStall = false;
+            if (soloStallManaged)
+            {
+                bool groundRoute = !yellowBlood && Bv.IsInMainUi(screen2) && !CannotUseHurryConfirm(screen2) && !SwimmingConfirm(screen2);
+                bool groundTravel = groundRoute && Bv.GetMotionStatus(screen2) == MotionStatus.Normal;
+                var actualTravelAvatar = groundRoute && avatar != null && avatar.IsActive(screen2) ? avatar : null;
+                var suppressedBefore = teapotState.StallSuppressSprint;
+                skipSoloHurryForStall = await HandleTeapotStallAsync(_teapotSoloStall, teapotState, waypoint, originalMove,
+                    position, distance, trustedPosition != null || _prePositionUpdateTime > priorRelayPositionTime,
+                    groundTravel, groundRoute, actualTravelAvatar, screen2);
+                if (suppressedBefore != teapotState.StallSuppressSprint) fastMode = false;
+            }
+
+            if(relay == null && !skipSoloHurryForStall && runToDash == false && distance > 40 && waypoint.MoveMode == MoveModeEnum.Run.Code && avatar?.Name == "玛薇卡")
             {
                 runToDash = true;
                 distanceHalf = distance*2/4;
                 waypoint.MoveMode = MoveModeEnum.Dash.Code;
             }
-            else if (runToDash == true && distance < distanceHalf)
+            else if (!skipSoloHurryForStall && runToDash == true && distance < distanceHalf)
             {
                 waypoint.MoveMode = MoveModeEnum.Run.Code;
-                Task.Run(async () =>
+                if (soloStallManaged)
+                {
+                    if (teapotState.MovementAction.IsCompleted)
+                    {
+                        await teapotState.MovementAction;
+                        teapotState.MovementAction = SimulateHoldActionAsync(GIActions.SprintMouse, 1000, teapotState.RelayToken(ct));
+                    }
+                }
+                else Task.Run(async () =>
                 {
                     InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
                     await Delay(1000, ct);
-                    InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);  
+                    InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
                 }, ct);
                 runToDash = null;
             }
@@ -3954,6 +3990,7 @@ public partial class PathExecutor
             if (relay != null)
             {
                 var sprintBefore = teapotState.SprintMouseLogo;
+                var suppressedBefore = teapotState.StallSuppressSprint;
                 if (await ExecuteTeapotRelayAsync(relay, teapotState, waypoint, nextWaypoint, nextDistance, distance, position,
                     additionalTimeInMs, screen2, num, yellowBlood, originalMove,
                     trustedPosition != null || _prePositionUpdateTime > priorRelayPositionTime))
@@ -3961,14 +3998,14 @@ public partial class PathExecutor
                     fastMode = false;
                     continue; // 切人、启停技能和脱困后重新取画面与位置。
                 }
-                if (teapotState.SprintMouseLogo != sprintBefore) fastMode = false;
+                if (teapotState.SprintMouseLogo != sprintBefore || teapotState.StallSuppressSprint != suppressedBefore) fastMode = false;
             }
 
             if ((avatar != null || relay != null) && isPoint && !yellowBlood)
             {
                 // 新赶路系统启用时跳过旧版赶路逻辑（公版赶路放在下方到达判断与视角旋转之后执行）
                 bool skipOldHurry = PartyConfig.UseNewHurrySystem;
-                if (relay == null && !PartyConfig.UseNewHurrySystem && avatar != null)
+                if (relay == null && !skipSoloHurryForStall && !PartyConfig.UseNewHurrySystem && avatar != null)
                 {
                     // 茶包版赶路逻辑已抽离到 TeapotHurryOnHelper.cs（选项1：position/additionalTimeInMs 按值传入）。
                     // 返回 true 表示原"赶路靠近超时-2"应 break 主循环。
@@ -3999,7 +4036,7 @@ public partial class PathExecutor
                         }
 
                         Logger.LogInformation("当前行走角色血量仍过低，尝试切换人-2");
-                        if (teapotState.AnastasyaActionOwned) await teapotState.StopRelayActionAsync(ct);
+                        if (teapotState.AnastasyaActionOwned || soloStallManaged) await teapotState.StopRelayActionAsync(ct);
                         await SurvivalAvatarSwitchService.SwitchAwayFromLowHpAsync(_combatScenes, PartyConfig,
                             index => SwitchAvatar(index));
                     }
@@ -4036,6 +4073,7 @@ public partial class PathExecutor
                     relay.ContinueAtNextPoint = TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, nextWaypoint, nextDistance)
                         && !RelayTurnTooSharp(waypoint, nextWaypoint, relay.LastActive);
                 }
+                else if (soloStallManaged) await teapotState.StopRelayActionAsync(ct);
                 if (teapotState.HurryOnIn)
                 {
                     using (var bitmap2 = CaptureToRectArea())
@@ -4205,7 +4243,7 @@ public partial class PathExecutor
                         var delta = prevPositions[^1] - prevPositions[^8];
                         if (Math.Abs(delta.X) + Math.Abs(delta.Y) < 3)
                         {
-                            if (relay != null) await teapotState.StopRelayActionAsync(ct);
+                            if (relay != null || soloStallManaged) await teapotState.StopRelayActionAsync(ct);
                             // === 联机模式：路上复苏后卡住的统一处理 ===
                             // 优先于原有随机脱困逻辑：复苏后残血玩家随机扭动 / 跳跃大概率走不动，
                             // 直接传送神像回血 + 抛 RetryException 跳到下一段汇合更可靠
@@ -4332,11 +4370,11 @@ public partial class PathExecutor
                 if (consecutiveRotationCountBeyondAngle > 10)
                 {
                     // 必须站定重转时不让冰神的异步技能/冲刺继续争用输入。
-                    if (teapotState.AnastasyaActionOwned) await teapotState.StopRelayActionAsync(ct);
+                    if (teapotState.AnastasyaActionOwned || soloStallManaged) await teapotState.StopRelayActionAsync(ct);
                     // 松W键，站定好转向，转完重新按下W继续走
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                     await WaitUntilRotatedTo(targetOrientation, 2);
-                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                    if (!teapotState.StallMovementPaused) InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                 }
             }
 
@@ -4354,8 +4392,9 @@ public partial class PathExecutor
 
             // 冰神启动动作独占 E/右键，主循环已经完成本轮定位、到达判断和转向，W 仍由主循环维持。
             // 跳过普通冲刺/其他按键，尤其避免在最后一次 800ms 右键长按中途发 KeyUp。
-            if (teapotState.AnastasyaActionOwned)
+            if (teapotState.AnastasyaActionOwned || teapotState.StallSuppressSprint || teapotState.StallMovementPaused)
             {
+                // 脱困期间只保留 W（瓦雷莎短暂松 W）和视角更新，不抢发 E/冲刺或其它动作。
                 await Delay(moveLoopDelayMs, ct);
                 continue;
             }
@@ -4413,7 +4452,21 @@ public partial class PathExecutor
                         if (relay == null && !teapotState.HurryOnLogo && dushed && teapotState.Mwktiao)
                         {
                             dushed = false;
-                            Task.Run(async () =>
+                            if (soloStallManaged)
+                            {
+                                if (teapotState.MovementAction.IsCompleted)
+                                {
+                                    await teapotState.MovementAction;
+                                    teapotState.MovementAction = HoldLegacyDashAsync(teapotState.RelayToken(ct));
+                                    async Task HoldLegacyDashAsync(CancellationToken token)
+                                    {
+                                        try { await SimulateHoldActionAsync(GIActions.SprintMouse, 200, token); }
+                                        finally { dushed = true; }
+                                    }
+                                }
+                                else dushed = true;
+                            }
+                            else Task.Run(async () =>
                             {
                                 InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
                                 await Delay(200, ct);
@@ -5176,7 +5229,7 @@ public partial class PathExecutor
                 }
             }else if (waypoint.Misidentification.HandlingMode == "mapRecognition"){
                 //大地图识别坐标：先结束冰神异步输入，避免 E/右键延续到地图界面。
-                if (_relayActionPoint?.AnastasyaActionOwned == true) await _relayActionPoint.StopRelayActionAsync(ct);
+                if (_relayActionPoint is { } hurryPoint && (hurryPoint.AnastasyaActionOwned || hurryPoint.StallManaged)) await _relayActionPoint.StopRelayActionAsync(ct);
                 DateTime start = DateTime.UtcNow;
                 TpTask tpTask = new TpTask(ct);
                 await tpTask.OpenBigMapUi(mapName: waypoint.MapName);
@@ -5257,7 +5310,7 @@ public partial class PathExecutor
      */
     public async Task ResolveAnomalies(ImageRegion? imageRegion = null)
     {
-        if (_relayActionPoint?.AnastasyaActionOwned == true)
+        if (_relayActionPoint is { } hurryPoint && (hurryPoint.AnastasyaActionOwned || hurryPoint.StallManaged))
         {
             await _relayActionPoint.StopRelayActionAsync(ct);
             imageRegion = null; // 动作松开后重新截图，不能拿取消前的画面点击。

@@ -53,6 +53,19 @@ public partial class PathExecutor
         public bool RefreshFrame;
         // 接力时仍复用玛薇卡原有动作，但子任务必须在切人/路点退出前结束。
         public bool RelayManaged;
+        // 旧单角色地面赶路仍走原动作分支，只纳入脱困时可收回的输入所有权。
+        public bool StallManaged;
+        public Task MovementAction = Task.CompletedTask;
+        public bool HurryInputBusy => !SoloAction.IsCompleted || !MovementAction.IsCompleted;
+        public bool StallCancelling;
+        public bool StallSuppressSprint;
+        public bool StallBlockedLastFrame;
+        public long StallPauseUntil;
+        public bool StallMovementPaused => Environment.TickCount64 < StallPauseUntil;
+        public TeapotStallAction PendingStallAction;
+        public Point2f PendingStallPosition;
+        public string? PendingStallAvatar;
+        private bool _stopRequested;
         public TeapotCooldownProbe? RelayCdProbe;
         public bool RelayApproaching;
         public bool RelayApproachSwitchAttempted;
@@ -71,20 +84,31 @@ public partial class PathExecutor
         public CancellationToken RelayToken(CancellationToken parent) =>
             (_relayStop ??= CancellationTokenSource.CreateLinkedTokenSource(parent)).Token;
 
+        // 脱困只请求取消，不在寻路帧中等待后台动作；完成后由下一帧收尾。
+        public void RequestHurryStop()
+        {
+            if (_relayStop == null || !HurryInputBusy) return;
+            _stopRequested = true;
+            _relayStop.Cancel();
+        }
+
         public async Task StopRelayActionAsync(CancellationToken parent)
         {
-            if (!RelayManaged) return;
+            if (!RelayManaged && !StallManaged) return;
             RelayCdProbe?.Invalidate(); // 读屏没有输入权，不等待 OCR 完成，只废弃旧结果。
             if (_relayStop == null) return;
-            bool cancelling = !SoloAction.IsCompleted;
-            if (cancelling) _relayStop.Cancel();
-            try { await SoloAction; }
-            catch (Exception ex) when (cancelling && !parent.IsCancellationRequested && ex is (OperationCanceledException or NormalEndException)) { }
+            RequestHurryStop();
+            var actions = Task.WhenAll(SoloAction, MovementAction);
+            try { await actions; }
+            catch (Exception ex) when (_stopRequested && !parent.IsCancellationRequested &&
+                ex is (OperationCanceledException or NormalEndException) &&
+                (actions.Exception == null || actions.Exception.Flatten().InnerExceptions.All(e => e is OperationCanceledException or NormalEndException))) { }
             finally
             {
                 _relayStop.Dispose();
                 _relayStop = null;
-                SoloAction = Task.CompletedTask;
+                SoloAction = MovementAction = Task.CompletedTask;
+                _stopRequested = false;
                 AnastasyaActionOwned = false;
                 if (RelayWaypoint != null && RelayOriginalMove != null) RelayWaypoint.MoveMode = RelayOriginalMove;
             }
@@ -92,7 +116,7 @@ public partial class PathExecutor
 
         public async ValueTask DisposeAsync()
         {
-            if (RelayManaged)
+            if (RelayManaged || StallManaged)
             {
                 try { await StopRelayActionAsync(CancellationToken.None); }
                 finally { InputHub.ReleaseAll(); }
@@ -170,15 +194,15 @@ public partial class PathExecutor
         TeapotHurryOnState st)
     {
                 var soloMavuika = st.SoloMavuika;
-                var ownedAction = soloMavuika || st.RelayManaged;
-                var ct = st.RelayManaged ? st.RelayToken(this.ct) : this.ct;
+                var ownedAction = soloMavuika || st.RelayManaged || st.StallManaged;
+                var ct = st.RelayManaged || st.StallManaged ? st.RelayToken(this.ct) : this.ct;
                 if (ownedAction)
                 {
                     if (st.SkipSoloHurry || !st.SoloAction.IsCompleted) return false;
                     await st.SoloAction; // 传播本路点动作的取消/异常，不启动第二个输入者
                 }
 
-                Task<bool> ReadMavuikaSkillAsync(int probes) => ownedAction
+                Task<bool> ReadMavuikaSkillAsync(int probes) => soloMavuika || st.RelayManaged
                     ? AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, probes, ct)
                     : AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, probes, ct);
 
@@ -214,10 +238,11 @@ public partial class PathExecutor
                                     }
                                     else if (!isFlying)
                                     {
-                                        Task.Run(async () =>
+                                        var approachAction = Task.Run(async () =>
                                         {
                                           try
                                           {
+                                            ct.ThrowIfCancellationRequested();
                                             var switchedAvatar = await SwitchAvatar2(nextAvatarIndexStop);
                                            if( switchedAvatar == null)
                                            {
@@ -237,7 +262,8 @@ public partial class PathExecutor
                                               // 已暂存，由主循环重新抛出
                                           }
                                         }, ct);
-                                    }   
+                                        if (st.StallManaged) { st.SoloAction = approachAction; st.HurryOnIn = false; return false; }
+                                    }
                                 }
                             }
                         }
@@ -340,7 +366,7 @@ public partial class PathExecutor
                             if (st.MavikaFlyCount > 2 && avatar.IsActive(screen2))
                             {
                                 st.HurryOnLogo = true;
-                                Task.Run(async () =>
+                                var landingAction = Task.Run(async () =>
                                 {
                                     await Delay(1000, ct);
                                     using var region3 = CaptureToRectArea();
@@ -358,6 +384,7 @@ public partial class PathExecutor
                                     }
                                     st.MavikaFlyCount = 0;
                                 }, ct);
+                                if (st.StallManaged) { st.SoloAction = landingAction; return false; }
                             }
                         }
                     }
@@ -404,6 +431,7 @@ public partial class PathExecutor
                             {
                               try
                               {
+                                ct.ThrowIfCancellationRequested();
                                 if (!isOnMoto)
                                 {
                                     if ((DateTime.UtcNow - st.LastElementalSkillTime).TotalMilliseconds > 600  && notflying)

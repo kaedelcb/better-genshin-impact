@@ -52,7 +52,6 @@ public partial class PathExecutor
         public string? LastActive;
         public bool ContinueAtNextPoint;
         public DateTime SwitchAfter;
-        public Point2f? BlockSkillsAt;
         public TravelRecord Record(string name)
         {
             if (!Records.TryGetValue(name, out var record)) Records[name] = record = new();
@@ -66,6 +65,7 @@ public partial class PathExecutor
     private void InitializeTeapotRelay()
     {
         _teapotRelay?.CdProbe.Invalidate();
+        _teapotSoloStall.Reset();
         _teapotRelay = null;
         if (PartyConfig.UseNewHurrySystem || string.IsNullOrEmpty(PartyConfig.TeapotHurryOnAvatar)) return;
         var secondary = PartyConfig.TeapotRelayAvatar;
@@ -80,6 +80,7 @@ public partial class PathExecutor
 
     private void InvalidateTeapotRelayAfterCombat()
     {
+        _teapotSoloStall.Reset();
         if (_teapotRelay is not { } relay) return;
         // 战斗/简易策略可能重新施放 E 或换人。不能让战前就绪缓存覆盖战后的 Avatar CD 记录。
         relay.CdProbe.Invalidate();
@@ -87,8 +88,7 @@ public partial class PathExecutor
         relay.LastActive = null;
         relay.ContinueAtNextPoint = false;
         relay.SwitchAfter = DateTime.MinValue;
-        relay.BlockSkillsAt = null;
-        relay.Stall.Observe(0, 0, TimeSpan.Zero, false);
+        relay.Stall.Reset();
     }
 
     private string[] ResolveRelayCandidates(TeapotRelayState relay) => TeapotRelayDecisions.Resolve(
@@ -121,19 +121,13 @@ public partial class PathExecutor
         return AnastasyaHurryIcon.Classify(pixels);
     }
 
-    private bool IsRelayTravelActive(Avatar avatar, ImageRegion frame, TravelRecord record)
+    private bool IsRelayTravelActive(Avatar avatar, ImageRegion frame, TravelRecord record, bool? confirmed = null)
     {
-        var anastasyaIcon = avatar.Name == TeapotRelayDecisions.Anastasya ? ReadAnastasyaIcon(frame) : AnastasyaHurryIcon.State.Unknown;
+        var anastasyaIcon = avatar.Name == TeapotRelayDecisions.Anastasya && confirmed != true
+            ? ReadAnastasyaIcon(frame) : AnastasyaHurryIcon.State.Unknown;
         var now = DateTime.UtcNow;
-        bool observed = avatar.Name switch
-        {
-            "玛薇卡" => IsMavuikaOnMotorcycleByTemplate(frame) || GetMavikaESkillIconState(frame) == 3,
-            "瓦雷莎" => CountVaresaNightsoulPixels(frame) >= VaresaNightsoulSeenPixels,
-            "希诺宁" => frame.Width > 1584 && frame.Height > 1028 &&
-                      frame.SrcMat.At<Vec3b>(1028, 1584) is var pixel && pixel.Item0 >= 250 && pixel.Item1 >= 250 && pixel.Item2 >= 250,
-            TeapotRelayDecisions.Anastasya => anastasyaIcon == AnastasyaHurryIcon.State.TravelIcon,
-            _ => false
-        };
+        bool observed = confirmed ?? (avatar.Name == TeapotRelayDecisions.Anastasya
+            ? anastasyaIcon == AnastasyaHurryIcon.State.TravelIcon : IsTeapotTravelActiveByFrame(avatar, frame));
         if (observed)
         {
             if (!record.Active)
@@ -409,7 +403,11 @@ public partial class PathExecutor
         if (activeIndex < 1 || activeIndex > _combatScenes.AvatarCount)
         {
             await point.StopRelayActionAsync(ct);
-            relay.Stall.Observe(0, 0, TimeSpan.Zero, false);
+            // 跳跃窗口内出战位短暂漏检不清除四秒计时，但没有确认身份时绝不发送退出技能。
+            var sample = freshPosition ? position : default;
+            relay.Stall.Observe(sample.X, sample.Y, TimeSpan.FromMilliseconds(Environment.TickCount64), false,
+                allowJumpGrace: TeapotRelayDecisions.GroundTravel(originalMove) &&
+                    InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()));
             return false;
         }
         var current = _combatScenes.SelectAvatar(activeIndex);
@@ -439,6 +437,21 @@ public partial class PathExecutor
         }
         if (active == null && candidates.Length == 0) return false;
 
+        // 在后台技能动作检查之前采样，避免玛薇卡/冰神连续异步动作使四秒窗口收不到坐标。
+        bool groundRoute = TeapotRelayDecisions.GroundTravel(originalMove) && eligible;
+        bool groundTravel = groundRoute && canSwitch;
+        bool? confirmedTravel = active != null && groundRoute && point.SoloAction.IsCompleted && !point.AnastasyaActionOwned
+            ? IsTeapotTravelActiveByFrame(active, frame) : null;
+        if (await HandleTeapotStallAsync(relay.Stall, point, waypoint, originalMove, position, distance,
+                freshPosition, groundTravel, groundRoute, active, frame, confirmedTravel, () =>
+                {
+                    if (active == null) return;
+                    var record = relay.Record(active.Name);
+                    record.ProbeAfter = now.AddSeconds(2);
+                    record.SprintStarted = false;
+                    ResetLiveCd(record);
+                })) return false; // 只跳过技能动作，仍执行当前帧的定位/到达/转向及下帧采样。
+
         // 玛薇卡和冰神的受控动作未结束时允许定位、视角调整，但禁止切换或启动第二个动作。
         if (!point.SoloAction.IsCompleted)
         {
@@ -462,34 +475,10 @@ public partial class PathExecutor
             return false;
         }
 
-        bool travelActive = active != null && IsRelayTravelActive(active, frame, relay.Record(active.Name));
+        bool travelActive = active != null && IsRelayTravelActive(active, frame, relay.Record(active.Name),
+            groundRoute ? confirmedTravel : null);
         if (travelActive) relay.CdProbe.Invalidate(); // 特殊赶路态本身已有效，不再使用旧 CD 截图。
         bool incompatibleActive = travelActive && active != null && !TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly);
-        // 2 秒跳跃、4 秒退出也适用于仍在赶路状态的接近段；不使用历史回退坐标或飞行/攀爬帧。
-        bool groundTravel = TeapotRelayDecisions.GroundTravel(originalMove) && canSwitch;
-        var stall = relay.Stall.Observe(position.X, position.Y, TimeSpan.FromMilliseconds(Environment.TickCount64),
-            freshPosition && groundTravel && distance > 6 && InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()),
-            travelActive && active?.Name == TeapotRelayDecisions.Anastasya);
-        if (stall == TeapotStallAction.Jump)
-        {
-            InputHub.Foreground.SimulateAction(GIActions.Jump);
-            Logger.LogInformation("自动赶路：2 秒坐标变化不足 1，尝试跳跃脱困");
-            await Delay(150, ct);
-            return true;
-        }
-        if (stall == TeapotStallAction.ExitAnastasya && active != null)
-        {
-            // 去抖记录只说明前几帧处于赶路态；退出前必须再次确认当前中间 E 图标，避免点按反而启动普通战技。
-            if (ReadAnastasyaIcon(frame) != AnastasyaHurryIcon.State.TravelIcon) return false;
-            relay.Stall.Observe(0, 0, TimeSpan.Zero, false);
-            InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-            relay.BlockSkillsAt = position;
-            relay.Record(active.Name).ProbeAfter = now.AddSeconds(2);
-            Logger.LogInformation("自动赶路：安娜丝塔夏 4 秒坐标变化不足 1，点按 E 退出赶路，普通移动脱困");
-            await Delay(300, ct);
-            return true;
-        }
 
         if (point.RelayApproaching || incompatibleActive)
         {
@@ -539,12 +528,6 @@ public partial class PathExecutor
         point.HurryOnLogo = true;
         point.SprintMouseLogo = !(travelActive && active?.Name is "瓦雷莎" or TeapotRelayDecisions.Anastasya);
         if (!point.SprintMouseLogo) InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-        if (relay.BlockSkillsAt is { } blocked)
-        {
-            var delta = position - blocked;
-            if (delta.X * delta.X + delta.Y * delta.Y < 1) return false;
-            relay.BlockSkillsAt = null;
-        }
         if (distance <= PartyConfig.Distance && !travelActive) return false;
         if (travelActive && active != null && TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly))
         {

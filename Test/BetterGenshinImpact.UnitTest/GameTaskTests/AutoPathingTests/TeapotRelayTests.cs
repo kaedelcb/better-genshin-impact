@@ -372,14 +372,89 @@ public class TeapotRelayTests
     }
 
     [Fact]
-    public void IceQueenJumpsAtTwoSecondsAndExitsAtFourWithoutRestartingTimer()
+    public void AllSupportedRolesJumpAtTwoSecondsAndExitAtFourWithoutRestartingTimer()
+    {
+        foreach (string role in new[] { "玛薇卡", "瓦雷莎", "希诺宁", "安娜丝塔夏" })
+        {
+            var stall = new TeapotStallJump();
+            bool travelRole = TeapotStallJump.ExitForRole(role) != TeapotStallExit.None;
+            Assert.Equal(TeapotStallAction.None, stall.Observe(100, 100, TimeSpan.Zero, true, travelRole));
+            Assert.Equal(TeapotStallAction.None, stall.Observe(100.1, 100.1, TimeSpan.FromSeconds(1.9), true, travelRole));
+            Assert.Equal(TeapotStallAction.Jump, stall.Observe(100.2, 100.2, TimeSpan.FromSeconds(2), true, travelRole));
+            Assert.Equal(TeapotStallAction.None, stall.Observe(100.3, 100.3, TimeSpan.FromSeconds(3), true, travelRole));
+            Assert.Equal(TeapotStallAction.ExitHurry, stall.Observe(100.3, 100.4, TimeSpan.FromSeconds(4), true, travelRole));
+        }
+        Assert.Equal(TeapotStallExit.Dismount, TeapotStallJump.ExitForRole("玛薇卡"));
+        Assert.Equal(TeapotStallExit.Brake, TeapotStallJump.ExitForRole("瓦雷莎"));
+        Assert.Equal(TeapotStallExit.LeaveSkill, TeapotStallJump.ExitForRole("希诺宁"));
+        Assert.Equal(TeapotStallExit.LeaveSkill, TeapotStallJump.ExitForRole("安娜丝塔夏"));
+        Assert.Equal(TeapotStallExit.None, TeapotStallJump.ExitForRole("班尼特"));
+    }
+
+    [Fact]
+    public void OwnJumpTransientFlightAndMissingCoordinatesDoNotResetFourSecondWindow()
     {
         var stall = new TeapotStallJump();
         Assert.Equal(TeapotStallAction.None, stall.Observe(100, 100, TimeSpan.Zero, true, true));
-        Assert.Equal(TeapotStallAction.None, stall.Observe(100.1, 100.1, TimeSpan.FromSeconds(1.9), true, true));
-        Assert.Equal(TeapotStallAction.Jump, stall.Observe(100.2, 100.2, TimeSpan.FromSeconds(2), true, true));
-        Assert.Equal(TeapotStallAction.None, stall.Observe(100.3, 100.3, TimeSpan.FromSeconds(3), true, true));
-        Assert.Equal(TeapotStallAction.ExitAnastasya, stall.Observe(100.3, 100.4, TimeSpan.FromSeconds(4), true, true));
+        Assert.Equal(TeapotStallAction.Jump, stall.Observe(100.2, 100, TimeSpan.FromSeconds(2), true, true));
+        stall.MarkJumpIssued(TimeSpan.FromSeconds(2));
+        // 真实跳跃可能暂时被识别为飞行/攀爬，或小地图丢帧。期间绝不执行退出，但保留原窗口。
+        Assert.Equal(TeapotStallAction.None, stall.Observe(100.3, 100, TimeSpan.FromSeconds(2.4), false, false, true));
+        Assert.Equal(TeapotStallAction.None, stall.Observe(0, 0, TimeSpan.FromSeconds(3.1), false, false, true));
+        Assert.Equal(TeapotStallAction.None, stall.Observe(100.4, 100, TimeSpan.FromSeconds(3.8), false, true, true));
+        Assert.Equal(TeapotStallAction.ExitHurry, stall.Observe(100.4, 100, TimeSpan.FromSeconds(4.1), true, true, true));
+    }
+
+    [Fact]
+    public void TravelStateFlickerDoesNotRestartCoordinateTimer()
+    {
+        var stall = new TeapotStallJump();
+        stall.Observe(100, 100, TimeSpan.Zero, true, true);
+        Assert.Equal(TeapotStallAction.Jump, stall.Observe(100, 100, TimeSpan.FromSeconds(2), true, true));
+        Assert.Equal(TeapotStallAction.None, stall.Observe(100, 100, TimeSpan.FromSeconds(3), true, false));
+        Assert.Equal(TeapotStallAction.ExitHurry, stall.Observe(100, 100, TimeSpan.FromSeconds(4), true, true));
+    }
+
+    [Fact]
+    public void JumpThatActuallyMovesAtLeastOneStartsNewWindowAndBlockRequiresFreshProgress()
+    {
+        var stall = new TeapotStallJump();
+        stall.Observe(100, 100, TimeSpan.Zero, true, true);
+        Assert.Equal(TeapotStallAction.Jump, stall.Observe(100, 100, TimeSpan.FromSeconds(2), true, true));
+        stall.MarkJumpIssued(TimeSpan.FromSeconds(2));
+        Assert.Equal(TeapotStallAction.None, stall.Observe(101, 100, TimeSpan.FromSeconds(2.5), false, true, true));
+        Assert.Equal(TeapotStallAction.None, stall.Observe(101, 100, TimeSpan.FromSeconds(4), true, true, true));
+        stall.BlockAt(100, 100);
+        Assert.True(stall.IsBlocked(101.2, 100, false));
+        Assert.True(stall.IsBlocked(100.99, 100, true));
+        Assert.True(stall.IsBlocked(0, 0, true));
+        Assert.False(stall.IsBlocked(101, 100, true));
+        Assert.False(stall.IsBlocked(100, 100, true));
+    }
+
+    [Fact]
+    public async Task StallCancellationRequestReturnsBeforeBothInputOwnersRelease()
+    {
+        var point = new PathExecutor.TeapotHurryOnState { StallManaged = true };
+        var token = point.RelayToken(CancellationToken.None);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var skillReleased = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var movementReleased = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        point.SoloAction = HoldUntilCancelled(skillReleased);
+        point.MovementAction = HoldUntilCancelled(movementReleased);
+        point.RequestHurryStop();
+        Assert.True(token.IsCancellationRequested);
+        Assert.True(point.HurryInputBusy); // cleanup is deliberately delayed; the navigation thread did not wait.
+        release.SetResult(true);
+        await Task.WhenAll(skillReleased.Task, movementReleased.Task).WaitAsync(TimeSpan.FromSeconds(5));
+        await point.StopRelayActionAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(point.HurryInputBusy);
+
+        async Task HoldUntilCancelled(TaskCompletionSource<bool> released)
+        {
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { await release.Task; released.SetResult(true); }
+        }
     }
 
     [Fact]
