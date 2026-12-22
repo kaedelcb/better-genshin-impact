@@ -1472,14 +1472,17 @@
                                                                             IsEnabled="{Binding CanRemoteEdit}"
                                                                             Command="{Binding DataContext.RemoteConfigEditCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                             CommandParameter="{Binding}"/>
-                                                                    <Button x:Name="MemberRoomSwitchButton" Content="切房"
-                                                                            FontSize="11" Padding="4,0" MinHeight="22" Margin="4,0,0,0" VerticalAlignment="Center"
+                                                                    <Button x:Name="MemberRoomSwitchButton"
+                                                                            Padding="4,0" MinHeight="22" Margin="4,0,0,0" VerticalAlignment="Center"
                                                                             ToolTip="切换该成员的房间" AutomationProperties.Name="切换房间" ToolTipService.ShowOnDisabled="True"
                                                                             Command="{Binding DataContext.MemberRoomSwitchCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                             CommandParameter="{Binding}">
                                                                         <Button.Style>
                                                                             <Style TargetType="Button" BasedOn="{StaticResource TextAction}">
                                                                                 <Style.Triggers>
+                                                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                                                        <Setter Property="Foreground" Value="{StaticResource White}"/>
+                                                                                    </Trigger>
                                                                                     <Trigger Property="IsEnabled" Value="False">
                                                                                         <Setter Property="Opacity" Value="0.5"/>
                                                                                         <Setter Property="Cursor" Value="Arrow"/>
@@ -1487,6 +1490,15 @@
                                                                                 </Style.Triggers>
                                                                             </Style>
                                                                         </Button.Style>
+                                                                        <Border Width="22" Height="22" Background="Transparent">
+                                                                            <Viewbox Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                                                <Canvas Width="24" Height="24">
+                                                                                    <Path Data="M 4.2,3.5 H 10.9 A 1.4,1.4 0 0 1 12.3,4.9 V 12.1 A 1.4,1.4 0 0 1 10.9,13.5 H 4.2 A 1.4,1.4 0 0 1 2.8,12.1 V 4.9 A 1.4,1.4 0 0 1 4.2,3.5 Z M 13.1,11 H 19.8 A 1.4,1.4 0 0 1 21.2,12.4 V 19.6 A 1.4,1.4 0 0 1 19.8,21 H 13.1 A 1.4,1.4 0 0 1 11.7,19.6 V 12.4 A 1.4,1.4 0 0 1 13.1,11 Z M 15,4 H 21 V 10 M 21,4 L 17,8 M 9,20 H 3 V 14 M 3,20 L 7,16"
+                                                                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8"
+                                                                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                                                                </Canvas>
+                                                                            </Viewbox>
+                                                                        </Border>
                                                                     </Button>
                                                                     <!-- 所有房间视图下：显示成员登录房间标签 -->
                                                                     <Border x:Name="MemberRoomLabelBadge" CornerRadius="6" Padding="7,1.5" Margin="8,0,0,0"
