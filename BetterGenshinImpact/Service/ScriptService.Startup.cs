@@ -119,6 +119,7 @@ public partial class ScriptService
         {
             var runtime = App.GetService<GameRuntimeService>()!;
             var waitingLogged = false;
+            var windowRecoveryLogged = false;
             var overlayRecovery = remoteColdStart ? new RemoteStartOverlayRecovery() : null;
             // 只在联机锄地批次（组队阶段）启用；单人任务和手动任务保持原行为。
             var restartCfg = waitForMainUi && BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.IsActive
@@ -141,24 +142,37 @@ public partial class ScriptService
                     void VerifyWindow()
                     {
                         VerifyOwnership();
-                        if (remoteWindow != null && (!ReferenceEquals(runtime.Current, bound) || !remoteWindow.IsAlive
-                            || !RemoteGameForeground.IsBoundWindow(remoteWindow)))
-                            throw new InvalidOperationException("远程冷启动的游戏窗口已失效，未执行配置组");
+                        if (!ReferenceEquals(runtime.Current, bound) || bound.StopRequested
+                            || (bound.Kind == GameRuntimeKind.Win32Window && (!bound.Window.IsAlive || !RemoteGameForeground.IsBoundWindow(bound.Window))))
+                            throw new InvalidOperationException("启动等待期间游戏窗口已失效，未执行任务");
                     }
 
                     VerifyWindow();
+                    // 已绑定的游戏也可能被最小化。先还原窗口，普通任务先确认前台；远程冷启动仍由原有的系统界面交接负责。
+                    if (!PrepareStartupWindow(bound.Window, RunnerContext.Instance.IsSuspend,
+                            requireForeground: remoteWindow == null && !waitingForUpdate, VerifyWindow))
+                    {
+                        if (!windowRecoveryLogged && !RunnerContext.Instance.IsSuspend)
+                        {
+                            windowRecoveryLogged = true;
+                            TaskControl.Logger.LogInformation("游戏窗口最小化或未在前台，正在恢复窗口并等待新画面");
+                        }
+                        return;
+                    }
                     var wasForeground = remoteWindow?.IsForeground ?? true;
-                    // 先观察游戏画面；资源更新期间不发前台恢复输入，未切回前台时也不使用旧帧点击登录。
+                    // 窗口恢复后沿用截图器的有界恢复（必要时重建 session）；更新期间或远程前台未确认时只探测画面。
                     using var frame = CaptureStartupFrame(bound, noRetry: waitingForUpdate || !wasForeground);
                     var observation = frame == null ? default
                         : GameResourceUpdateDetector.Observe(frame, recognizeNonUpdate: waitingForUpdate);
                     VerifyWindow();
+                    if (frame != null) windowRecoveryLogged = false;
                     inspect(observation, requireMainUi =>
                     {
-                        if (scope?.Purchase?.Progress.Paused == true) return false;
+                        if (RunnerContext.Instance.IsSuspend || scope?.Purchase?.Progress.Paused == true) return false;
                         if (remoteWindow != null && (!overlayRecovery!.PrepareGameForeground(remoteWindow, VerifyWindow, TaskControl.Logger)
                                                      || !wasForeground)) return false;
-                        if (frame == null) return false;
+                        if (frame == null || bound.Window.IsMinimized
+                            || (bound.Window.RequiresForeground && !bound.Window.IsForeground)) return false;
                         var ready = CheckStartupScreen(frame, VerifyWindow, remoteWindow, requireMainUi);
                         if (!ready && !waitingLogged)
                         {
@@ -172,7 +186,10 @@ public partial class ScriptService
                 restartAfter: restartCfg == null ? null : TimeSpan.FromSeconds(Math.Max(30, restartCfg.MultiplayerRestartGameAfterSeconds)),
                 softRecover: restartCfg == null ? null : (token, verifyNoUpdate) => SoftRecoverToMainUiAsync(token, VerifyOwnership, verifyNoUpdate),
                 softRecoverAfter: restartCfg == null ? null : TimeSpan.FromSeconds(Math.Min(60, Math.Max(30, restartCfg.MultiplayerRestartGameAfterSeconds) / 2)),
-                logger: TaskControl.Logger, waitForPurchase: scope?.Purchase is { } run ? run.WaitForInputAsync : null);
+                logger: TaskControl.Logger, waitForPurchase: scope?.Purchase is { } run ? run.WaitForInputAsync : null,
+                canRecover: () => !windowRecoveryLogged && !RunnerContext.Instance.IsSuspend
+                    && runtime.Current?.Window is { IsMinimized: false } window
+                    && (!window.RequiresForeground || window.IsForeground));
             VerifyOwnership();
             return TaskRunResult.Ran;
         }
@@ -244,6 +261,17 @@ public partial class ScriptService
                     return ready;
                 });
             }, ct, verifyRecovery, logger: TaskControl.Logger, existingResourceUpdateWait: existingResourceUpdateWait);
+    }
+
+    // 启动指令主动准备窗口，不依赖运行期间的失焦恢复开关。恢复请求后必须等下一轮新画面。
+    internal static bool PrepareStartupWindow(IGameWindow window, bool paused, bool requireForeground, Action verifyOwnership)
+    {
+        verifyOwnership();
+        if (paused) return false;
+        if (!window.IsMinimized && (!requireForeground || !window.RequiresForeground || window.IsForeground)) return true;
+        verifyOwnership();
+        window.Activate();
+        return false;
     }
 
     private static ImageRegion? CaptureStartupFrame(GameRuntime runtime, bool noRetry)

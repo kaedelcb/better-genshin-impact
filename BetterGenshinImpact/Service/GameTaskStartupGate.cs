@@ -14,7 +14,7 @@ internal static class GameTaskStartupGate
     internal delegate void FrameInspector(GameResourceUpdateObservation observation, Func<bool, bool> checkReady);
     internal delegate void ScreenProbe(CancellationToken ct, bool waitingForUpdate, FrameInspector inspect);
 
-    private sealed class ResourceUpdateInterruptedRecoveryException : Exception
+    private sealed class StartupRecoveryDeferredException : Exception
     {
     }
 
@@ -51,7 +51,8 @@ internal static class GameTaskStartupGate
         TimeSpan? softRecoverAfter = null,
         ILogger? logger = null,
         GameResourceUpdateWait? existingResourceUpdateWait = null,
-        Func<CancellationToken, Task>? waitForPurchase = null)
+        Func<CancellationToken, Task>? waitForPurchase = null,
+        Func<bool>? canRecover = null)
     {
         void Verify()
         {
@@ -104,9 +105,10 @@ internal static class GameTaskStartupGate
             probeScreen(ct, updateWait.IsWaiting, (observation, _) =>
             {
                 if (ObserveUpdate(observation) != GameResourceUpdateWaitStatus.NotUpdating)
-                    throw new ResourceUpdateInterruptedRecoveryException();
+                    throw new StartupRecoveryDeferredException();
             });
             Verify();
+            if (canRecover?.Invoke() == false) throw new StartupRecoveryDeferredException();
         }
 
         // 到点仍未就绪时只重启一次；重启后重新计时，给新游戏完整的就绪等待时间。
@@ -138,12 +140,13 @@ internal static class GameTaskStartupGate
                     var elapsed = timeProvider.GetElapsedTime(start);
                     var fresh = !updateExitFrame.HasValue || observation.FrameIdentity != updateExitFrame;
                     if (fresh && observation.FrameIdentity.HasValue) updateExitFrame = null;
-                    if (fresh && softRecoverPending && elapsed >= softRecoverAfter!.Value)
+                    // 窗口尚在还原或任务暂停时，只等待窗口和新画面，保留原有的一次恢复/重启机会。
+                    if (fresh && softRecoverPending && elapsed >= softRecoverAfter!.Value && canRecover?.Invoke() != false)
                     {
                         recover = true;
                         return;
                     }
-                    if (fresh && restartPending && elapsed >= restartAfter!.Value)
+                    if (fresh && restartPending && elapsed >= restartAfter!.Value && canRecover?.Invoke() != false)
                     {
                         restart = true;
                         return;
@@ -173,7 +176,7 @@ internal static class GameTaskStartupGate
                 {
                     softRecoverPending = false;
                     try { await softRecover!(ct, VerifyNoUpdateBeforeInput); }
-                    catch (ResourceUpdateInterruptedRecoveryException) { }
+                    catch (StartupRecoveryDeferredException) { }
                     catch (GameResourceUpdateTimeoutException) { throw; }
                     catch (OperationCanceledException) { throw; }
                     catch { Verify(); }
@@ -186,9 +189,9 @@ internal static class GameTaskStartupGate
                     restartPending = false;
                     bool restarted;
                     try { restarted = await restartGame!(ct, VerifyNoUpdateBeforeInput); }
-                    catch (ResourceUpdateInterruptedRecoveryException)
+                    catch (StartupRecoveryDeferredException)
                     {
-                        // 在停止运行环境前发现更新，本次尚未重启；下载后若再次卡住仍可按配置恢复。
+                        // 停止运行环境前发现更新或窗口不可操作，本次尚未重启；窗口就绪后仍可按配置恢复。
                         restartPending = true;
                         continue;
                     }

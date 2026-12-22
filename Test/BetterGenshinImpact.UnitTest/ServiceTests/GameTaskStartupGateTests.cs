@@ -1,7 +1,9 @@
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.GameTask.GameLoading;
 using BetterGenshinImpact.GameTask.I18n;
+using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Service;
+using Moq;
 using OpenCvSharp;
 using Xunit;
 
@@ -78,6 +80,116 @@ public class GameTaskStartupGateTests
             _ => ++restartReads == 3, CancellationToken.None, delay: clock.Delay, timeProvider: clock);
         Assert.Equal(1, starts);
         Assert.Equal(3, restartReads);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task AlreadyBoundWindow_RecoversBeforeReadingScreen(bool minimized, bool foreground)
+    {
+        var clock = new Clock();
+        var window = new Mock<IGameWindow>();
+        window.SetupGet(w => w.RequiresForeground).Returns(true);
+        window.SetupGet(w => w.IsMinimized).Returns(() => minimized);
+        window.SetupGet(w => w.IsForeground).Returns(() => foreground);
+        var events = new List<string>();
+        window.Setup(w => w.Activate()).Callback(() =>
+        {
+            events.Add("activate");
+            minimized = false;
+            foreground = true;
+        });
+
+        await GameTaskStartupGate.PrepareAsync(true, _ => Task.FromResult(true), token =>
+        {
+            if (!ScriptService.PrepareStartupWindow(window.Object, false, true, token.ThrowIfCancellationRequested))
+                return false;
+            events.Add("capture");
+            return true;
+        }, CancellationToken.None, delay: (duration, token) =>
+        {
+            events.Add("wait");
+            return clock.Delay(duration, token);
+        }, timeProvider: clock);
+
+        Assert.Equal(["activate", "wait", "capture"], events);
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    public void ReadyOrBackgroundCapableWindow_DoesNotRequestActivation(bool requiresForeground, bool foreground, bool requireForeground)
+    {
+        var window = new Mock<IGameWindow>();
+        window.SetupGet(w => w.RequiresForeground).Returns(requiresForeground);
+        window.SetupGet(w => w.IsForeground).Returns(foreground);
+        Assert.True(ScriptService.PrepareStartupWindow(window.Object, false, requireForeground, () => { }));
+        window.Verify(w => w.Activate(), Times.Never);
+    }
+
+    [Fact]
+    public void PausedOrStoppedStartup_DoesNotRestoreWindow()
+    {
+        var window = new Mock<IGameWindow>();
+        window.SetupGet(w => w.IsMinimized).Returns(true);
+        Assert.False(ScriptService.PrepareStartupWindow(window.Object, true, true, () => { }));
+        var checks = 0;
+        Assert.Throws<OperationCanceledException>(() => ScriptService.PrepareStartupWindow(window.Object, false, true, () =>
+        {
+            if (++checks == 2) throw new OperationCanceledException();
+        }));
+        window.Verify(w => w.Activate(), Times.Never);
+    }
+
+    [Fact]
+    public async Task WindowRecoveryInProgress_DefersConfiguredRecoveryAndRestart()
+    {
+        var clock = new Clock();
+        var probes = 0;
+        var windowReady = false;
+        var actions = new List<string>();
+        await GameTaskStartupGate.PrepareWithResourceUpdateAsync(true, _ => Task.FromResult(true),
+            (_, _, inspect) =>
+            {
+                if (++probes < 4) return;
+                windowReady = true;
+                inspect(new(GameResourceUpdateState.NotUpdating), _ => true);
+            }, CancellationToken.None, delay: clock.Delay, timeProvider: clock,
+            softRecover: (_, _) => { actions.Add("recover"); return Task.CompletedTask; }, softRecoverAfter: TimeSpan.FromSeconds(1),
+            restartGame: (_, _) => { actions.Add("restart"); return Task.FromResult(true); }, restartAfter: TimeSpan.FromSeconds(2),
+            canRecover: () => windowReady);
+        Assert.Equal(["recover", "restart"], actions);
+        Assert.Equal(6, probes);
+    }
+
+    [Fact]
+    public async Task WindowLostImmediatelyBeforeRestart_RequiresNewReadyProbe()
+    {
+        var clock = new Clock();
+        var probes = 0;
+        var ready = true;
+        var restarted = 0;
+        var requests = 0;
+        await GameTaskStartupGate.PrepareWithResourceUpdateAsync(true, _ => Task.FromResult(true),
+            (_, _, inspect) =>
+            {
+                probes++;
+                // 第一次重启请求的实际执行前，窗口再次最小化。
+                ready = probes != 3;
+                if (ready) inspect(new(GameResourceUpdateState.NotUpdating), _ => restarted > 0);
+            }, CancellationToken.None, delay: clock.Delay, timeProvider: clock,
+            restartGame: (_, verify) =>
+            {
+                requests++;
+                verify();
+                restarted++;
+                return Task.FromResult(true);
+            }, restartAfter: TimeSpan.FromSeconds(1), canRecover: () => ready);
+        Assert.Equal(2, requests);
+        Assert.Equal(1, restarted);
+        Assert.Equal(6, probes);
     }
 
     [Fact]

@@ -102,7 +102,7 @@ internal static class RemoteGameForeground
         verifyOwnership();
         if (!IsBoundWindow(window)) return;
         var target = window.Handle;
-        if (window.IsForeground) return;
+        if (window.IsForeground && !window.IsMinimized) return;
         if (User32.IsHungAppWindow(target)) return;
 
         var previous = (nint)User32.GetForegroundWindow();
@@ -122,7 +122,13 @@ internal static class RemoteGameForeground
         var targetThread = User32.GetWindowThreadProcessId(target, out var targetPid);
         if (targetThread == 0 || expectedProcessId > 0 && targetPid != (uint)expectedProcessId) return false;
         expectedProcessId = expectedProcessId > 0 ? expectedProcessId : (int)targetPid;
-        if (IsForegroundProcess(after, expectedProcessId)) return true;
+        // 最小化还原不依赖当前是否存在前台线程。还原后重新读取前台，避免使用旧输入队列。
+        if (User32.IsIconic(target))
+        {
+            _ = User32.ShowWindow(target, ShowWindowCommand.SW_RESTORE);
+            after = (nint)User32.GetForegroundWindow();
+        }
+        if (IsForegroundProcess(after, expectedProcessId)) return !User32.IsIconic(target);
 
         // 焦点恢复通常由后台任务线程触发。Windows 只允许前台线程或与前台线程
         // 共享输入队列的线程可靠地调用 SetForegroundWindow。之前错误地把
@@ -131,9 +137,10 @@ internal static class RemoteGameForeground
         // 让当前线程接入当前前台线程，调用完成后立即解除，避免长期改变输入队列。
         var foregroundThread = User32.GetWindowThreadProcessId(after, out _);
         var currentThread = GetCurrentThreadId();
-        if (currentThread == 0 || foregroundThread == 0) return false;
+        if (currentThread == 0) return false;
         _ = PeekMessageW(out _, 0, 0, 0, PeekMessageNoRemove);
-        var attached = currentThread != foregroundThread
+        // 前台暂为空时也可直接请求激活，随后以实际前台确认结果。
+        var attached = foregroundThread != 0 && currentThread != foregroundThread
             && User32.AttachThreadInput(currentThread, foregroundThread, true);
         try
         {
@@ -142,7 +149,7 @@ internal static class RemoteGameForeground
             _ = User32.BringWindowToTop(target);
             _ = User32.SetForegroundWindow(target);
             after = (nint)User32.GetForegroundWindow();
-            return IsForegroundProcess(after, expectedProcessId);
+            return !User32.IsIconic(target) && IsForegroundProcess(after, expectedProcessId);
         }
         finally
         {
