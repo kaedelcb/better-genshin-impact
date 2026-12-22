@@ -80,6 +80,7 @@ public class TpTaskOfficial
     private const double MapDragFastStepRatio = 0.42d;
     private const double MapDragFastDistanceRatio = 0.85d;
     private const double MapClickSafeMargin = 35d;
+    private const double MapCenterTolerance = 10d; // 团购找小号使用的原神坐标距离（米）
     private const double MapUiForbiddenAreaWidth = 360d;
     private const double MapUiForbiddenAreaHeight = 430d;
     private const double MapLayerPanelWidth = 140d;
@@ -1312,6 +1313,11 @@ public class TpTaskOfficial
         await MoveMapToCore(x, y, mapName, finalZoomLevel, true, 0);
     }
 
+    internal Task MoveMapToCenter(double x, double y, string mapName)
+    {
+        return MoveMapToCore(x, y, mapName, 2, true, 0, centerOnTarget: true);
+    }
+
     /// <summary>
     /// 点击大地图上的指定坐标。
     /// </summary>
@@ -1345,7 +1351,8 @@ public class TpTaskOfficial
         string mapName,
         double finalZoomLevel,
         bool allowZoom,
-        double requiredVisibleRadius)
+        double requiredVisibleRadius,
+        bool centerOnTarget = false)
     {
         // 参数初始化
         double minZoomLevel = ClampTeleportZoomLevel(finalZoomLevel);
@@ -1369,11 +1376,57 @@ public class TpTaskOfficial
             }
         }
 
-        // 开始移动并放大地图
-        for (var iteration = 0; iteration < _tpConfig.MaxIterations; iteration++)
+        int dragCount = 0;
+        // 开始移动并放大地图；居中模式多保留一轮识别，用于复核最后一次拖动。
+        for (var iteration = 0; iteration < _tpConfig.MaxIterations + (centerOnTarget ? 1 : 0); iteration++)
         {
-            var targetClickable = TryGetClickableTargetPosition(mapName, x, y, requiredVisibleRadius, out var targetBigMapRect, out _, out _);
-            if (targetClickable)
+            Rect targetBigMapRect = default;
+            if (centerOnTarget)
+            {
+                ct.ThrowIfCancellationRequested();
+                currentZoomLevel = GetCurrentBigMapZoomLevel();
+                // 每轮重新识别，避免用切区预设坐标或拖动惯性预测来确认居中。
+                bool centerRecognized = TryGetRecognizedMoveMapState(mapName, x, y, currentZoomLevel, out var actualState);
+                if (centerRecognized)
+                {
+                    moveState = actualState;
+                    exceptionTimes = 0;
+                }
+                else
+                {
+                    moveState = GetMoveMapState(moveState.CenterPoint, x, y, currentZoomLevel);
+                }
+
+                var centerDistance = GetMapCenterDistance(moveState.CenterPoint, x, y);
+                var zoomReached = IsZoomCloseEnough(currentZoomLevel, minZoomLevel);
+                Logger.LogDebug("[团购拖图] iteration={Iteration} drags={Drags} target=({X:0.##},{Y:0.##}) center=({CX:0.##},{CY:0.##}) distance={Distance:0.##} zoom={Zoom:0.00} recognized={Recognized}",
+                    iteration, dragCount, x, y, moveState.CenterPoint.X, moveState.CenterPoint.Y,
+                    centerDistance, currentZoomLevel, centerRecognized);
+
+                if (CanFinishCenteredMapMove(centerDistance, centerRecognized, zoomReached))
+                {
+                    Logger.LogInformation("[团购拖图] 已居中：目标=({X:0.##},{Y:0.##})，中心=({CX:0.##},{CY:0.##})，偏差={Distance:0.##} 米，缩放={Zoom:0.00}，拖动={Drags}次",
+                        x, y, moveState.CenterPoint.X, moveState.CenterPoint.Y, centerDistance, currentZoomLevel, dragCount);
+                    return;
+                }
+
+                if (iteration == _tpConfig.MaxIterations)
+                {
+                    break;
+                }
+
+                if (centerDistance <= MapCenterTolerance)
+                {
+                    if (!zoomReached)
+                    {
+                        await AdjustMapZoomLevel(currentZoomLevel, minZoomLevel);
+                    }
+
+                    await Delay(120, ct);
+                    continue;
+                }
+            }
+            else if (TryGetClickableTargetPosition(mapName, x, y, requiredVisibleRadius, out targetBigMapRect, out _, out _))
             {
                 if (allowZoom && _tpConfig.MapZoomEnabled && currentZoomLevel > minZoomLevel + _tpConfig.PrecisionThreshold)
                 {
@@ -1410,8 +1463,8 @@ public class TpTaskOfficial
                 }
             }
 
-            // 非常接近目标点，不再进一步调整
-            if (moveState.MouseDistance < _tpConfig.Tolerance)
+            // 传送的容差较大；团购居中只接受重新识别后的 10 米精度。
+            if (!centerOnTarget && moveState.MouseDistance < _tpConfig.Tolerance)
             {
                 if (requiredVisibleRadius <= 0 ||
                     !TryGetMoveStateForTargetScreenPosition(
@@ -1436,7 +1489,8 @@ public class TpTaskOfficial
             int effectiveMoveMouseY = GetDisplayScaleAdjustedMouseDelta(moveMouseY);
 
             var mouseMoveResult = await MouseMoveMap(effectiveMoveMouseX, effectiveMoveMouseY);
-            await Delay(30, ct);
+            dragCount++;
+            await Delay(centerOnTarget ? 120 : 30, ct);
 
             // 推算理论上的移动后坐标 (惯性预测)
             Point2f predictedPoint = moveState.CenterPoint + new Point2f(
@@ -1477,7 +1531,18 @@ public class TpTaskOfficial
                 moveState = GetMoveMapState(predictedPoint, x, y, currentZoomLevel);
             }
         }
+
+        if (centerOnTarget)
+        {
+            throw new InvalidOperationException($"团购地图居中失败：{mapName} 目标=({x:0.##},{y:0.##})，未能确认地图中心偏差在 {MapCenterTolerance} 米内且缩放达到 {minZoomLevel:0.##}");
+        }
     }
+
+    private static double GetMapCenterDistance(Point2f centerPoint, double x, double y) =>
+        Math.Sqrt(Math.Pow(x - centerPoint.X, 2) + Math.Pow(y - centerPoint.Y, 2));
+
+    internal static bool CanFinishCenteredMapMove(double centerDistance, bool centerRecognized, bool zoomReached) =>
+        centerRecognized && zoomReached && centerDistance <= MapCenterTolerance;
 
     private MapMoveState GetMoveMapState(
         Point2f mapCenterPoint,

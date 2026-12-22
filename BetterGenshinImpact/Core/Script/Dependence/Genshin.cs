@@ -24,6 +24,16 @@ public class Genshin
 {
     private RECT captureAreaRect = TaskContext.Instance().SystemInfo.CaptureAreaRect;
     private readonly ILogger<Genshin> _logger = App.GetLogger<Genshin>();
+    private readonly bool _centerMapMoves;
+
+    public Genshin() : this(false)
+    {
+    }
+
+    internal Genshin(bool centerMapMoves)
+    {
+        _centerMapMoves = centerMapMoves;
+    }
 
     /// <summary>
     /// 游戏宽度
@@ -120,7 +130,14 @@ public class Genshin
         TpTaskOfficial tpTask = new TpTaskOfficial(CancellationContext.Instance.Cts.Token);
         await tpTask.CheckInBigMapUi();
         await tpTask.SwitchRecentlyCountryMap(x, y, forceCountry);
-        await tpTask.MoveMapTo(x, y, MapTypes.Teyvat.ToString());
+        if (_centerMapMoves)
+        {
+            await tpTask.MoveMapToCenter(x, y, MapTypes.Teyvat.ToString());
+        }
+        else
+        {
+            await tpTask.MoveMapTo(x, y, MapTypes.Teyvat.ToString());
+        }
     }
 
     /// <summary>

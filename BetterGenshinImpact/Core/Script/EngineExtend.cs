@@ -27,6 +27,11 @@ namespace BetterGenshinImpact.Core.Script;
 
 public class EngineExtend
 {
+    // 该脚本用 MoveMapTo 定位占位小号，并以目标坐标为地图中心计算距离。
+    internal static bool RequiresCenteredMapMove(string workDir) =>
+        string.Equals(System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(workDir)),
+            "AAA狗粮联机团购", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// ！！！ 注意：这个方法会添加一些全局方法和对象，不要随便添加，以免安全风险！！！
     /// </summary>
@@ -40,7 +45,7 @@ public class EngineExtend
         // 添加我的自定义实例化对象
         engine.AddHostObject("keyMouseScript", new KeyMouseScript(workDir));
         engine.AddHostObject("pathingScript", new AutoPathingScript(workDir, config));
-        engine.AddHostObject("genshin", new Dependence.Genshin());
+        engine.AddHostObject("genshin", new Dependence.Genshin(RequiresCenteredMapMove(workDir)));
         engine.AddHostObject("characterDevelopmentTask", new CharacterDevelopmentTask());
         engine.AddHostObject("log", new Log());
         engine.AddHostObject("file", new LimitedFile(workDir)); // 限制文件访问

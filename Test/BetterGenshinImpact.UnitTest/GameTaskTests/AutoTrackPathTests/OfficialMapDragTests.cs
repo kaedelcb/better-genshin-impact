@@ -1,4 +1,5 @@
 using System.Reflection;
+using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
 using OpenCvSharp;
 
@@ -8,6 +9,30 @@ public class OfficialMapDragTests
 {
     private static readonly MethodInfo PickStart = typeof(TpTaskOfficial)
         .GetMethod("TryPickSafeMapDragStart", BindingFlags.NonPublic | BindingFlags.Static)!;
+
+    [Theory]
+    [InlineData(@"C:\User\JsScript\AAA狗粮联机团购", true)]
+    [InlineData(@"C:\User\JsScript\AAA狗粮联机团购\", true)]
+    [InlineData(@"C:\User\JsScript\AAA狗粮联机团购备份", false)]
+    [InlineData(@"C:\User\JsScript\AAA狗粮联机团购\OtherScript", false)]
+    [InlineData(@"C:\User\JsScript\AAA-Artifacts-Bulk-Supply", false)]
+    [InlineData(@"C:\User\JsScript\其他脚本", false)]
+    public void OnlyGroupPurchaseScriptUsesCenteredMapMove(string workDir, bool expected)
+    {
+        Assert.Equal(expected, EngineExtend.RequiresCenteredMapMove(workDir));
+    }
+
+    [Theory]
+    [InlineData(0, true, true, true)]
+    [InlineData(10, true, true, true)]
+    [InlineData(10.01, true, true, false)]
+    [InlineData(775.89, true, true, false)] // 目标可见但远离中心
+    [InlineData(0, false, true, false)] // 预测已居中，实际中心识别失败
+    [InlineData(5, true, false, false)] // 还需要调整缩放并重新识别
+    public void CenteredMoveRequiresRecognizedCenterAndFinalZoom(double distance, bool recognized, bool zoomReached, bool expected)
+    {
+        Assert.Equal(expected, TpTaskOfficial.CanFinishCenteredMapMove(distance, recognized, zoomReached));
+    }
 
     [Theory]
     [InlineData(1795, -300, 1774)] // 起点在分层按钮栏内
