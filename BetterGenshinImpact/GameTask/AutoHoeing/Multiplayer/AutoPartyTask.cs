@@ -1047,6 +1047,33 @@ public class AutoPartyTask
         }
     }
 
+    // F1 和 F2 共用相同的画面门。切换中的旧 HUD 或仍有确认弹窗时不发送下一次菜单输入。
+    internal Task<bool> TrySendPurchaseMenuActionAsync(GIActions action, CancellationToken ct, Func<Task<bool>>? canSend = null)
+        => TrySendPurchaseMenuActionAsync(() =>
+        {
+            using var frame = CaptureToRectArea();
+            using var popup = frame.Find(ConfirmBtnRo);
+            return (Bv.IsInMainUi(frame) && !popup.IsExist(), frame.CaptureFrameIdentity);
+        }, () => InputHub.Foreground.SimulateAction(action), Delay, ct, canSend);
+
+    internal static async Task<bool> TrySendPurchaseMenuActionAsync(
+        Func<(bool MainUi, long? FrameIdentity)> observe, Action send,
+        Func<int, CancellationToken, Task> delay, CancellationToken ct, Func<Task<bool>>? canSend = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        var first = observe();
+        if (!first.MainUi) return false;
+        await delay(500, ct);
+        ct.ThrowIfCancellationRequested();
+        var second = observe();
+        if (!second.MainUi || first.FrameIdentity.HasValue && first.FrameIdentity == second.FrameIdentity)
+            return false;
+        if (canSend != null && !await canSend()) return false;
+        ct.ThrowIfCancellationRequested();
+        send();
+        return true;
+    }
+
     /// <summary>打开 F2 多人游戏界面，重试 3 次。每次重试间隙检测申请弹窗并处理。</summary>
     private async Task<bool> OpenCoOpScreen(CancellationToken ct, string[]? whitelist = null,
         Func<string, Mat?, bool>? canAccept = null, string? purchasePurpose = null)
@@ -1061,19 +1088,22 @@ public class AutoPartyTask
             }
             if (purchasePurpose != null)
             {
-                // 冒险之证可能延迟打开。每次 F2 前重新取帧，界面未恢复则交回调用方。
-                using var beforeKey = CaptureToRectArea();
-                if (!Bv.IsInMainUi(beforeKey))
+                using (var beforeKey = CaptureToRectArea())
                 {
-                    using var popup = beforeKey.Find(ConfirmBtnRo);
-                    if (!popup.IsExist() && IsCoOpScreen(beforeKey)) return true;
-                    _logger.LogInformation("[狗粮团购] {Purpose}：未确认主界面，本次跳过 F2", purchasePurpose);
+                    if (!Bv.IsInMainUi(beforeKey))
+                    {
+                        using var popup = beforeKey.Find(ConfirmBtnRo);
+                        if (!popup.IsExist() && IsCoOpScreen(beforeKey)) return true;
+                    }
+                }
+                if (!await TrySendPurchaseMenuActionAsync(GIActions.OpenCoOpScreen, ct))
+                {
+                    _logger.LogInformation("[狗粮团购] {Purpose}：主界面未稳定，本次跳过 F2", purchasePurpose);
                     return false;
                 }
-            }
-            InputHub.Foreground.SimulateAction(GIActions.OpenCoOpScreen);
-            if (purchasePurpose != null)
                 _logger.LogInformation("[狗粮团购] {Purpose}：已确认主界面，发送 F2（第 {Attempt} 次）", purchasePurpose, i + 1);
+            }
+            else InputHub.Foreground.SimulateAction(GIActions.OpenCoOpScreen);
             await Delay(1500, ct);
 
             // 更新画面不属于 F2；更新后用新截图重新确认。

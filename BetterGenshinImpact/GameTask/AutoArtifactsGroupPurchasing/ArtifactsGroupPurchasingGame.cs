@@ -44,7 +44,7 @@ internal interface IArtifactsGroupPurchasingGame
     Task<bool> JoinAsync(CancellationToken ct);
     Task<bool?> VerifyHostAsync(CancellationToken ct);
     Task<bool?> IsAtAsync(ArtifactsGroupPurchasingPoint point, CancellationToken ct);
-    Task<bool> OpenHandbookForRestAsync(CancellationToken ct);
+    Task<bool> OpenHandbookForRestAsync(Func<Task<bool>> canOpen, CancellationToken ct);
     Task<ArtifactsGroupPurchasingRewards> ReadRewardsAsync(CancellationToken ct);
     Task<ArtifactsGroupPurchasingRouteResult> RunRouteAsync(string path, bool collect, bool verifyHandoff, CancellationToken ct,
         ArtifactsGroupPurchasingSegments? progress = null);
@@ -363,8 +363,11 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
         return joined;
     }
 
-    public Task<bool?> VerifyHostAsync(CancellationToken ct)
-        => ObserveAsync(() => _party.VerifyGroupPurchasingHostAsync(_context.HostUid, _context.MemberNames, ct), Logger, ct);
+    public async Task<bool?> VerifyHostAsync(CancellationToken ct)
+    {
+        using var inputScope = InputHub.BeginOperation(ct);
+        return await ObserveAsync(() => _party.VerifyGroupPurchasingHostAsync(_context.HostUid, _context.MemberNames, ct), Logger, ct);
+    }
 
     public async Task<bool> LeaveAsync(CancellationToken ct)
     {
@@ -378,16 +381,12 @@ internal sealed class ArtifactsGroupPurchasingGame : IArtifactsGroupPurchasingGa
         => ObserveAsync(() => Task.FromResult(ObservePosition(point, "Teyvat",
             TaskContext.Instance().Config.PathingConditionConfig.MapMatchingMethod, ct)), Logger, ct);
 
-    public async Task<bool> OpenHandbookForRestAsync(CancellationToken ct)
+    public async Task<bool> OpenHandbookForRestAsync(Func<Task<bool>> canOpen, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         try
         {
-            using (var frame = CaptureToRectArea())
-            {
-                if (!Bv.IsInMainUi(frame)) return false;
-            }
-            InputHub.Foreground.SimulateAction(GIActions.OpenAdventurerHandbook);
+            if (!await _party.TrySendPurchaseMenuActionAsync(GIActions.OpenAdventurerHandbook, ct, canOpen)) return false;
             Logger.LogInformation("[狗粮团购] 已确认本次站位，发送 F1 开冒险之证节能");
             await Delay(700, ct);
             using var opened = CaptureToRectArea();

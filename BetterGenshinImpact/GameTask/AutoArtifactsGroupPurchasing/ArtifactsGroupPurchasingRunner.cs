@@ -532,8 +532,8 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             lastObservedSeat = actual;
             if (!verifiedHost)
             {
-                if (wasPositioned && await ReadReleaseAsync()) continue;
-                var verified = await game.VerifyHostAsync(ct);
+                var verified = await VerifyPlaceholderHostAsync();
+                if (release != null) continue;
                 if (verified != true)
                 {
                     await ReportUnconfirmedPositionAsync("尚未核对到本轮目标房主");
@@ -634,8 +634,8 @@ internal sealed class ArtifactsGroupPurchasingRunner(
                 await PauseAsync(ct);
                 continue;
             }
-            if (positioned && await game.ObserveSeatAsync(ct) is >= 2 and <= 4 && !await ReadReleaseAsync()
-                && await game.VerifyHostAsync(ct) == true && await game.IsAtAsync(anchor, ct) == true)
+            if (positioned && await game.ObserveSeatAsync(ct) is >= 2 and <= 4
+                && await VerifyPlaceholderHostAsync() == true && await game.IsAtAsync(anchor, ct) == true)
             {
                 wasPositioned = true;
                 await RestAtPositionAsync();
@@ -646,7 +646,13 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             await PauseAsync(ct);
         }
 
-        async Task<bool> ReadReleaseAsync() => await ReadAsync(ct) is { } latest && ObserveRelease(latest);
+        async Task<bool?> VerifyPlaceholderHostAsync()
+        {
+            if (await ReadAsync(ct) is { } before && ObserveRelease(before)) return null;
+            var (verified, interrupted) = await ObserveDuringAsync(game.VerifyHostAsync, ObserveRelease, ct);
+            if (interrupted || await ReadAsync(ct) is { } after && ObserveRelease(after)) return null;
+            return verified;
+        }
 
         Task ReportUnconfirmedPositionAsync(string reason) => ReportAsync(
             repairingPosition ? ArtifactsGroupPurchasingPhase.Positioning : ArtifactsGroupPurchasingPhase.Recovering, ct, reason: reason);
@@ -662,12 +668,26 @@ internal sealed class ArtifactsGroupPurchasingRunner(
             if (interrupted) return;
             var latest = await ReadAsync(ct);
             if (latest != null && ObserveRelease(latest)) return;
-            if (confirmed && latest is { HostReady: true }
-                && Member(latest, context.LocalUid) is { Phase: ArtifactsGroupPurchasingPhase.Positioned } member
-                && member.Seat == _seat && (member.Visit == 0 || member.Visit == _visit)
-                && await game.OpenHandbookForRestAsync(ct))
-                nextStandingCheckAt = checkAt;
+            if (confirmed && CanRest(latest))
+            {
+                // 确认晚到时继续在主界面驻留，避免刚开 F1 就立即关书进行下一次 F2 复验。
+                // 预留两帧确认、开书动画和至少一个完整的协调状态轮询。
+                if (checkAt - Environment.TickCount64 < 3_500 || await game.OpenHandbookForRestAsync(CanOpenNowAsync, ct))
+                    nextStandingCheckAt = checkAt;
+                if (release != null) return;
+            }
             await PauseAsync(ct);
+
+            bool CanRest(ArtifactsGroupPurchasingSnapshot? current) => current is { HostReady: true }
+                && Member(current, context.LocalUid) is { Phase: ArtifactsGroupPurchasingPhase.Positioned } member
+                && member.Seat == _seat && (member.Visit == 0 || member.Visit == _visit);
+
+            async Task<bool> CanOpenNowAsync()
+            {
+                var current = await ReadAsync(ct);
+                if (current != null && ObserveRelease(current)) return false;
+                return CanRest(current) && checkAt - Environment.TickCount64 >= 2_700;
+            }
 
             async Task<bool> ConfirmStandingAsync(CancellationToken token)
             {
