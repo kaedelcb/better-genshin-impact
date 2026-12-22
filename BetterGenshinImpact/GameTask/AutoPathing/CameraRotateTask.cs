@@ -20,11 +20,14 @@ public class CameraRotateTask(CancellationToken ct)
     /// <param name="imageRegion"></param>
     /// <returns></returns>
     public float RotateToApproach(float targetOrientation, ImageRegion imageRegion)
+        => RotateToApproach(targetOrientation, imageRegion, null);
+
+    internal float RotateToApproach(float targetOrientation, ImageRegion imageRegion, float? stopBeforeAngle)
     {
         var cao = CameraOrientation.Compute(imageRegion.SrcMat);
         var diff = (cao - targetOrientation + 180) % 360 - 180;
         diff += diff < -180 ? 360 : 0;
-        if (diff == 0)
+        if (diff == 0 || (stopBeforeAngle.HasValue && Math.Abs(diff) >= stopBeforeAngle.Value))
         {
             return diff;
         }

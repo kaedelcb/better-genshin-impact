@@ -86,7 +86,12 @@ public class NavigationInstance
 
     internal Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
         Point2f recoveryAnchor, Func<Point2f, bool>? isUsable)
+        => GetPosition(imageRegion, mapName, mapMatchMethod, recoveryAnchor, isUsable, out _);
+
+    internal Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
+        Point2f recoveryAnchor, Func<Point2f, bool>? isUsable, out bool matched)
     {
+        matched = false;
         bool recovering = isUsable != null;
         var lockTimeoutMs = GetPositionLockTimeoutMs;
         if (Monitor.TryEnter(GetPositionLock, lockTimeoutMs))
@@ -170,6 +175,7 @@ public class NavigationInstance
 
                 WeakReferenceMessenger.Default.Send(new PropertyChangedMessage<object>(typeof(Navigation),
                     "SendCurrentPosition", new object(), p));
+                matched = p != default;
                 return p;
             }
             catch (Exception ex)

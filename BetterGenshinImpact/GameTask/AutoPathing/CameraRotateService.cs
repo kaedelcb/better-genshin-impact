@@ -49,7 +49,7 @@ public static class CameraRotateDecisions
 }
 
 /// <summary>
-/// 相机旋转执行体（自 CameraRotateTask 收拢；公版 CameraRotateTask.cs 逐字节保持公版原样，
+/// 相机旋转执行体（自 CameraRotateTask 收拢，保留公版的默认旋转行为；
 /// 本服务以包装层形式提供茶包修复：两级抢锁 + float? null 语义 + 超时 ESC 兜底）。
 /// </summary>
 public static class CameraRotateService
@@ -62,16 +62,19 @@ public static class CameraRotateService
     private static readonly object _zLock = new object();
 
     /// <summary>
-    /// 包装层：抢 _rLock 后调用公版原方法 <see cref="CameraRotateTask.RotateToApproach"/>（float 返回、逐字节原样），
+    /// 包装层：抢 _rLock 后调用 <see cref="CameraRotateTask.RotateToApproach(float, ImageRegion)"/>（默认行为不变），
     /// 异常转 null。语义与收拢前内联实现（TryEnter + try/catch + null）逐项一致。
     /// </summary>
     public static float? TryRotateToApproach(CameraRotateTask rotateTask, float targetOrientation, ImageRegion imageRegion)
+        => TryRotateToApproach(rotateTask, targetOrientation, imageRegion, null);
+
+    internal static float? TryRotateToApproach(CameraRotateTask rotateTask, float targetOrientation, ImageRegion imageRegion, float? stopBeforeAngle)
     {
         if (Monitor.TryEnter(_rLock))
         {
             try
             {
-                return rotateTask.RotateToApproach(targetOrientation, imageRegion);
+                return rotateTask.RotateToApproach(targetOrientation, imageRegion, stopBeforeAngle);
             }
             catch (Exception e)
             {

@@ -47,6 +47,10 @@ public class Navigation
         return _instance.GetPosition(imageRegion, mapName, mapMatchMethod);
     }
 
+    // 保留普通寻路的缓存兜底，仅把是否真实匹配的事实交给需要连续疾冲的调用方。
+    internal static Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod, out bool matched)
+        => _instance.GetPosition(imageRegion, mapName, mapMatchMethod, default, null, out matched);
+
     internal static Point2f GetTrustedPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
         Point2f anchor, Func<Point2f, bool> isUsable, Action? beforeGlobal, bool allowGlobal, CancellationToken token,
         Action<string>? reportFailure = null)

@@ -56,7 +56,10 @@ public partial class PathExecutor
         public bool RelayManaged;
         // 旧单角色地面赶路仍走原动作分支，只纳入脱困时可收回的输入所有权。
         public bool StallManaged;
-        public readonly VaresaHurryState LegacyVaresa = new(); // 仅为旧单角色的四秒退出提供实际施放证据。
+        public VaresaHurryState LegacyVaresa = new(); // 旧单角色的实际施放证据，可交给紧邻的持续疾冲路段。
+        public int LegacyVaresaMissingFrames;
+        public bool KeepForwardOnDispose;
+        public CancellationToken MovementToken;
         public Task MovementAction = Task.CompletedTask;
         public bool HurryInputBusy => !SoloAction.IsCompleted || !MovementAction.IsCompleted;
         public bool StallCancelling;
@@ -122,8 +125,19 @@ public partial class PathExecutor
         {
             if (RelayManaged || StallManaged)
             {
-                try { await StopRelayActionAsync(CancellationToken.None); }
-                finally { InputHub.ReleaseAll(); }
+                bool transfer = false;
+                try
+                {
+                    await StopRelayActionAsync(CancellationToken.None);
+                    // 正常疾冲交接时没有未结束的技能动作。只保留 W，E/右键仍完成抬键。
+                    if (KeepForwardOnDispose && !MovementToken.IsCancellationRequested)
+                    {
+                        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+                        InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
+                        transfer = true;
+                    }
+                }
+                finally { if (!transfer) InputHub.ReleaseAll(); }
             }
             else await SoloAction;
         }
@@ -745,6 +759,17 @@ public partial class PathExecutor
                             using var beforeFrame = CaptureToRectArea();
                             if (!Bv.IsInMainUi(beforeFrame) || !avatar.IsActive(beforeFrame)) return false;
                             before = ReadTeapotVaresaCharges(beforeFrame);
+                            if (PartyConfig.TravelMode == "连续赶路" && st.LegacyVaresa.HasAttemptOrConfirmed)
+                            {
+                                // 300ms 内充能可能刚刷新：先复核上一发实际施放，不能覆盖其亮→灰证据再长 E。
+                                if (st.LegacyVaresa.Observe(before, VaresaBarVisible(beforeFrame), Environment.TickCount64))
+                                {
+                                    st.HurryOnLogo = true;
+                                    st.SprintMouseLogo = false;
+                                    return false;
+                                }
+                                if (!st.LegacyVaresa.CanRetry(before)) return false;
+                            }
                             shouldCast = before.BothKnown && before.ReadyCount > 0;
                         }
                         else shouldCast = !await AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, 2, ct);

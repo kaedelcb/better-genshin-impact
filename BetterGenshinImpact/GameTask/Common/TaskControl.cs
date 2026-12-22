@@ -624,12 +624,13 @@ public partial class TaskControl
 
     public static Mat CaptureGameImage(IGameCapture? gameCapture) => CaptureGameFrame(gameCapture).Frame;
 
-    private static GameCaptureFrame CaptureGameFrame(IGameCapture? gameCapture)
+    private static GameCaptureFrame CaptureGameFrame(IGameCapture? gameCapture, Action? beforeRecovery = null)
     {
         ThrowIfTeleportStepInterrupted();
         // 第 1 次尝试（正常路径，零延迟、零日志、零副作用）
         var image = gameCapture?.Capture();
         if (image != null) return image;
+        beforeRecovery?.Invoke(); // 仅持有跨点移动键的调用方提供；等待截图恢复前先收回输入。
         if (RecoveryProbeToken.Value.CanBeCanceled)
         {
             RecoveryProbeToken.Value.ThrowIfCancellationRequested();
@@ -650,11 +651,13 @@ public partial class TaskControl
     /// 自动判断当前运行上下文中截图方式，并选择合适的截图方式返回
     /// </summary>
     /// <returns></returns>
-    public static ImageRegion CaptureToRectArea(bool forceNew = false)
+    public static ImageRegion CaptureToRectArea(bool forceNew = false) => CaptureToRectArea(null);
+
+    internal static ImageRegion CaptureToRectArea(Action? beforeRecovery)
     {
         var capture = TaskContext.Instance().Runtime?.Capture
                       ?? throw new InvalidOperationException("截图器未初始化!");
-        var frame = CaptureGameFrame(capture);
+        var frame = CaptureGameFrame(capture, beforeRecovery);
         var content = new CaptureContent(frame.Frame, 0, 0);
         content.CaptureRectArea.CaptureFrameIdentity = frame.FrameIdentity;
         return content.CaptureRectArea;

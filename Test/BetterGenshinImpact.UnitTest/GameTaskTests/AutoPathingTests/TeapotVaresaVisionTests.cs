@@ -1,12 +1,170 @@
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Input;
+using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
+using BetterGenshinImpact.Service;
+using Moq;
+using OpenCvSharp;
+using Vanara.PInvoke;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 
+[Collection("GlobalConfigService")]
 public class TeapotVaresaVisionTests
 {
     private static readonly VaresaCharges Full = new(VaresaChargeDot.Ready, VaresaChargeDot.Ready);
     private static readonly VaresaCharges One = new(VaresaChargeDot.Ready, VaresaChargeDot.Depleted);
     private static readonly VaresaCharges Empty = new(VaresaChargeDot.Depleted, VaresaChargeDot.Depleted);
+
+    [Theory]
+    [InlineData("连续赶路", "瓦雷莎", true, true, true, false, 60, true)]
+    [InlineData("精准靠近", "瓦雷莎", true, true, true, false, 60, false)]
+    [InlineData("连续赶路", "玛薇卡", true, true, true, false, 60, false)]
+    [InlineData("连续赶路", "瓦雷莎", false, true, true, false, 60, false)]
+    [InlineData("连续赶路", "瓦雷莎", true, false, true, false, 60, false)]
+    [InlineData("连续赶路", "瓦雷莎", true, true, false, false, 60, false)]
+    [InlineData("连续赶路", "瓦雷莎", true, true, true, true, 60, false)]
+    [InlineData("连续赶路", "瓦雷莎", true, true, true, false, 24, false)]
+    public void ForwardHandoffOnlyCarriesConfirmedDashAcrossSafeContinuousNodes(string mode, string avatar,
+        bool confirmed, bool forwardDown, bool safeBoundary, bool sharpTurn, double nextDistance, bool expected)
+    {
+        var current = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Run.Code };
+        var next = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Dash.Code };
+        Assert.Equal(expected, VaresaForwardHandoff.CanCarry(mode, current, next, nextDistance,
+            avatar, confirmed, forwardDown, safeBoundary, sharpTurn));
+    }
+
+    [Fact]
+    public void ForwardHandoffStopsBeforeActionTargetClimbAndEndOfRoute()
+    {
+        var current = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Run.Code };
+        var next = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Run.Code };
+        bool CanCarry(Waypoint? following) => VaresaForwardHandoff.CanCarry("连续赶路", current, following, 60,
+            "瓦雷莎", true, true, true, false);
+        Assert.True(CanCarry(next));
+        Assert.False(CanCarry(null));
+        next.Type = WaypointType.Target.Code;
+        Assert.False(CanCarry(next));
+        next.Type = WaypointType.Path.Code;
+        next.Action = ActionEnum.Fight.Code;
+        Assert.False(CanCarry(next));
+        next.Action = string.Empty;
+        next.MoveMode = MoveModeEnum.Climb.Code;
+        Assert.False(CanCarry(next));
+        next.MoveMode = MoveModeEnum.Run.Code;
+        current.Action = ActionEnum.CombatScript.Code;
+        Assert.False(CanCarry(next));
+    }
+
+    [Fact]
+    public void ForwardHandoffClaimsOnlyExactNextNodeAndPreservesConfirmedLegacyDash()
+    {
+        var handoff = new VaresaForwardHandoff();
+        var legacy = new VaresaHurryState();
+        legacy.BeginAttempt(Full);
+        Assert.True(legacy.Observe(One, true, 100));
+        var next = new Waypoint { X = 20, Y = 30 };
+        handoff.Arm(next, legacy);
+        Assert.True(handoff.Pending);
+        Assert.False(handoff.TryClaim(new Waypoint { X = 20, Y = 30 }, out _));
+        Assert.True(handoff.Pending);
+        Assert.True(handoff.TryClaim(next, out var carried));
+        Assert.Same(legacy, carried);
+        Assert.True(carried!.Observe(One, true, 2000));
+        Assert.False(handoff.Pending);
+        Assert.False(handoff.Clear()); // 已接手的 W 由下一路段拥有，旧交接不能再松键。
+        Assert.False(handoff.TryClaim(next, out _));
+    }
+
+    [Fact]
+    public void ForwardHandoffCanBeAbandonedBeforeClaimAndCannotBeReused()
+    {
+        var handoff = new VaresaForwardHandoff();
+        var next = new Waypoint();
+        handoff.Arm(next, null);
+        Assert.True(handoff.Clear()); // 等待、取消或定位失败时通知调用方松开 W。
+        Assert.False(handoff.Pending);
+        Assert.False(handoff.Clear());
+        Assert.False(handoff.TryClaim(next, out _));
+    }
+
+    [Fact]
+    public void RepeatedFrameAtHandoffCanBeIgnoredBeforeTrustedPositionRead()
+    {
+        var seed = new Point2f(100, 100);
+        var next = new Point2f(105, 100);
+        var scope = new TrustedMiniMapPosition("Teyvat", "SIFT", seed);
+        Assert.False(scope.IsRepeatedFrame(10));
+        Assert.Equal(seed, scope.Sample(true, 20, (_, accept) => accept(seed) ? seed : default, 10));
+        Assert.True(scope.IsRepeatedFrame(10));
+        Assert.True(scope.IsRepeatedFrame(10)); // 预检查不消耗独立帧，也不改变可信锚点。
+        Assert.Equal(seed, scope.Anchor);
+        Assert.False(scope.IsRepeatedFrame(11));
+        Assert.Equal(next, scope.Sample(true, 20, (_, accept) => accept(next) ? next : default, 11));
+        Assert.True(scope.IsRepeatedFrame(11));
+        Assert.False(scope.IsRepeatedFrame(null)); // 无原始帧标识的截图后端保留原行为。
+    }
+
+    [Theory]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    public async Task PointDisposalKeepsOnlyForwardOnValidHandoff(bool relay, bool keep, bool cancelled)
+    {
+        // 使用实际点状态 DisposeAsync 和可取消输入作用域，模拟记录按键，绝不触碰真实键盘。
+        var property = typeof(ConfigService).GetProperty(nameof(ConfigService.Config))!;
+        var previous = ConfigService.Config;
+        property.SetValue(null, new AllConfig());
+        try
+        {
+            var pressed = new HashSet<User32.VK>();
+            var ups = new List<User32.VK>();
+            var channel = new Mock<IInputChannel>(MockBehavior.Strict);
+            var keyboard = new Mock<IKeyboardInput>(MockBehavior.Strict);
+            void Release(User32.VK key) { pressed.Remove(key); ups.Add(key); }
+            channel.SetupGet(c => c.Keyboard).Returns(keyboard.Object);
+            channel.Setup(c => c.IsKeyDown(It.IsAny<User32.VK>())).Returns((User32.VK key) => pressed.Contains(key));
+            keyboard.Setup(k => k.KeyUp(It.IsAny<User32.VK>())).Callback((User32.VK key) => Release(key)).Returns(keyboard.Object);
+            channel.Setup(c => c.SimulateAction(It.IsAny<GIActions>(), It.IsAny<KeyType>())).Callback((GIActions action, KeyType type) =>
+            {
+                var key = action.ToActionKey().ToVK();
+                if (type == KeyType.KeyDown) pressed.Add(key);
+                else if (type == KeyType.KeyUp) Release(key);
+            }).Returns(channel.Object);
+            using var stop = new CancellationTokenSource();
+            var forward = GIActions.MoveForward.ToActionKey().ToVK();
+            using (InputHub.BeginOperation(CancellationToken.None, channel.Object))
+            {
+                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
+                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
+                var point = new PathExecutor.TeapotHurryOnState
+                {
+                    RelayManaged = relay, StallManaged = !relay, KeepForwardOnDispose = keep, MovementToken = stop.Token
+                };
+                if (cancelled) stop.Cancel();
+                await point.DisposeAsync();
+                if (keep && !cancelled)
+                {
+                    Assert.Equal(new[] { forward }, pressed);
+                    Assert.DoesNotContain(forward, ups);
+                }
+                else
+                {
+                    Assert.Empty(pressed);
+                    Assert.Contains(forward, ups);
+                }
+            }
+            Assert.Empty(pressed); // 路线收尾仍释放前进，交接不能泄漏到路线外。
+            Assert.Equal(1, ups.Count(key => key == forward));
+        }
+        finally { property.SetValue(null, previous); }
+    }
 
     // 仅保存两枚菱形各 13×13 RGB 裁区：双亮来自用户提供的高清原图；一亮一灰/双灰来自现场连续观察。
     // 不含角色名单、地图、UID 或其他原始画面。

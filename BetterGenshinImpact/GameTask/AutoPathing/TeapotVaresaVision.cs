@@ -88,6 +88,7 @@ internal sealed class VaresaHurryState
     private VaresaCharges _before;
     private long _confirmedAt;
     internal bool DashConfirmed { get; private set; }
+    internal bool HasAttemptOrConfirmed => _attempted || DashConfirmed;
 
     internal void BeginAttempt(VaresaCharges before)
     {

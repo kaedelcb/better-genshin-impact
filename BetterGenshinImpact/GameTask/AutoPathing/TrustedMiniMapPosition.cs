@@ -59,6 +59,7 @@ internal sealed class TrustedMiniMapPosition
         _seed == new Point2f((float)waypoint.X, (float)waypoint.Y);
 
     internal Point2f Anchor => _anchor;
+    internal bool IsRepeatedFrame(long? frameIdentity) => frameIdentity.HasValue && frameIdentity == _lastFrameIdentity;
 
     internal Point2f Read(ImageRegion frame, Action? stopOnLoss = null, bool allowGlobal = true,
         CancellationToken token = default)
@@ -102,7 +103,7 @@ internal sealed class TrustedMiniMapPosition
             return default;
         }
         // WGC 可以多次返回同一原始帧；绝不能把它算作第二次确认。
-        if (frameIdentity.HasValue && frameIdentity == _lastFrameIdentity)
+        if (IsRepeatedFrame(frameIdentity))
         {
             LastFailureReason = "重复截图帧";
             return default;
