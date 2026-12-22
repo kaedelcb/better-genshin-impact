@@ -536,11 +536,12 @@ public class Avatar
     /// <param name="tryTimes"></param>
     /// <param name="needLog"></param>
     /// <returns></returns>
-    public bool TrySwitch2(int tryTimes = 4, bool needLog = true)
+    public bool TrySwitch2(int tryTimes = 4, bool needLog = true, CancellationToken? actionToken = null)
     {
         var context = new AvatarActiveCheckContext();
         for (var i = 0; i < tryTimes; i++)
         {
+            actionToken?.ThrowIfCancellationRequested();
             if (Ct is { IsCancellationRequested: true })
             {
                 return false;
@@ -552,8 +553,10 @@ public class Avatar
             var resultRa = region.Find(AutoFightAssets.Get(region).ConfirmRa);
             if (resultRa.IsExist())
             {
+                actionToken?.ThrowIfCancellationRequested();
                 Logger.LogError("复活窗口出现，尝试点击确认");
                 resultRa.Click();
+                actionToken?.ThrowIfCancellationRequested();
                 resultRa.ClickTo(-100,0);
                 return false;
             }
@@ -569,13 +572,13 @@ public class Avatar
                 return true;
             }
 
-            SimulateSwitchAction(Index);
-            
-            Offset60Fix(i);
+            SimulateSwitchAction(Index, actionToken);
 
-            Sleep(240, Ct);
+            Offset60Fix(i, actionToken);
+
+            Sleep(240, actionToken ?? Ct);
         }
-        
+
         Logger.LogWarning("切换角色失败:{Name}", Name);
 
         return false;

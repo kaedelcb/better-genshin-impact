@@ -261,6 +261,7 @@ public partial class PathExecutor
             sprinting && observedSkill == null && !point.RelayStartupActionOwned); // 不把旧技能冲刺当作下一点的普通冲刺证据。
         point.KeepForwardOnDispose = true;
         point.KeepStartupOnDispose = transferStartup;
+        point.TravelDistance.Invalidate(); // 旧路点已到达，允许迁移的动作也必须等待新路点测距。
         if (!transferStartup && point.HurryInputBusy) point.RequestHurryStop();
         Logger.LogDebug("自动赶路：{Name} 连续途经点交接，保持 W，到达半径 {Radius:F1}", skill ?? "普通移动", arrivalRadius.Value);
         return true;

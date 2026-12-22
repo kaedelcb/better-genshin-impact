@@ -67,6 +67,7 @@ public partial class PathExecutor
         ReleaseContinuousForwardHandoff();
         if (_relayActionPoint is { MovementEnded: false } point)
         {
+            point.TravelDistance.Invalidate();
             if ((point.ContinuousGroundMovement || point.LegacyVaresaStartupOwned) && (point.HurryInputBusy || point.RelayStartupActionOwned))
             {
                 point.RequestHurryStop();
@@ -146,7 +147,7 @@ public partial class PathExecutor
 
     private async Task<(Point2f point, int additionalTimeInMs)> ReadTrustedMovementAsync(
         TrustedMiniMapPosition scope, ImageRegion frame, WaypointForTrack waypoint, bool isPoint,
-        Action<Point2f>? observePickupPosition, Point2f teleportOrigin = default)
+        Action<Point2f>? observePickupPosition, Point2f teleportOrigin = default, Action<bool>? observeMatch = null)
     {
         var elapsed = Stopwatch.StartNew();
         await CheckMovementInterruptionAsync(isPoint);
@@ -155,9 +156,11 @@ public partial class PathExecutor
         await CheckMovementInterruptionAsync(isPoint);
         if (position != default)
         {
+            observeMatch?.Invoke(true);
             Observe(position);
             return (position, 0);
         }
+        observeMatch?.Invoke(false);
 
         // 只给原地转向计算角度，不进入 Observe，也不把传送坐标当成小地图实测结果。
         if (TrustedMiniMapPosition.IsValid(teleportOrigin) && teleportOrigin == prePosition
@@ -173,7 +176,7 @@ public partial class PathExecutor
         ReleaseContinuousForwardHandoff();
         await DrainContinuousForwardCleanupAsync();
         // 接力角色可能正在异步长 E/右键，停步重定位前收回动作所有权。
-        if (_relayActionPoint is { } hurryPoint && (hurryPoint.RelayStartupActionOwned || hurryPoint.StallManaged))
+        if (_relayActionPoint is { } hurryPoint && hurryPoint.ControlsHurryInput)
             await hurryPoint.StopRelayActionAsync(ct);
         observePickupPosition?.Invoke(default);
         Logger.LogDebug("[联机][小地图] 定位不可用，停止移动，在参考点 ({X:F1},{Y:F1}) 附近恢复",

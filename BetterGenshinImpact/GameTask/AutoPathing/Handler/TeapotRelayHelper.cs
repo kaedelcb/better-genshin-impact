@@ -431,7 +431,7 @@ public partial class PathExecutor
         return false;
     }
 
-    private async Task StartAnastasyaSprintAsync(Avatar avatar, TravelRecord record, CancellationToken token)
+    private async Task StartAnastasyaSprintAsync(Avatar avatar, TravelRecord record, TeapotTravelDistance distance, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (record.SprintStarted) return;
@@ -439,12 +439,27 @@ public partial class PathExecutor
         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
         for (int i = 0; i < 3; i++)
         {
-            token.ThrowIfCancellationRequested();
-            using var frame = CaptureToRectArea();
-            if (!Bv.IsInMainUi(frame) || !avatar.IsActive(frame))
+            // 已激活技能的启动序列可跨兼容节点；等待新路点采样，不用旧距离补按，也不重启前面已完成的脉冲。
+            long deadline = Environment.TickCount64 + 500;
+            while (true)
             {
-                await Delay(100, token);
-                return;
+                token.ThrowIfCancellationRequested();
+                if (distance.TryRead(Environment.TickCount64, -1, out _, out var reason))
+                {
+                    using var frame = CaptureToRectArea();
+                    if (!Bv.IsInMainUi(frame) || !avatar.IsActive(frame))
+                    {
+                        await Delay(100, token);
+                        return;
+                    }
+                    if (distance.TryRead(Environment.TickCount64, -1, out _, out reason)) break;
+                }
+                if (Environment.TickCount64 >= deadline)
+                {
+                    Logger.LogDebug("[赶路距离] {Avatar} 启动冲刺第 {Press} 次等待新定位超时，{Reason}", avatar.Name, i + 1, reason);
+                    return;
+                }
+                await Task.Delay(50, token);
             }
             token.ThrowIfCancellationRequested();
             if (i < 2)
@@ -460,18 +475,20 @@ public partial class PathExecutor
         record.SprintStarted = true; // 三次实际发出后才记录；暂时遮挡则下帧可继续补发。
     }
 
-    private async Task RunAnastasyaStartupAsync(Avatar avatar, TravelRecord record, bool activateSkill, CancellationToken token)
+    private async Task RunAnastasyaStartupAsync(Avatar avatar, TravelRecord record, bool activateSkill,
+        TeapotTravelDistance distance, CancellationToken token)
     {
         if (!activateSkill || await StartRelaySkillAsync(avatar, record, token))
-            await StartAnastasyaSprintAsync(avatar, record, token);
+            await StartAnastasyaSprintAsync(avatar, record, distance, token);
     }
 
     // true：已切人/按技能，主循环下一帧重新定位；false：照常继续导航与移动。
     private async Task<bool> ExecuteTeapotRelayAsync(TeapotRelayState relay, TeapotHurryOnState point,
         WaypointForTrack waypoint, Waypoint? next, double? nextDistance, double distance, Point2f position,
-        int additionalTime, ImageRegion frame, int num, bool yellowBlood, string originalMove, bool freshPosition)
+        ImageRegion frame, int num, bool yellowBlood, string originalMove, bool freshPosition)
     {
         ct.ThrowIfCancellationRequested();
+        freshPosition &= point.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _);
         if (_combatScenes == null || yellowBlood || !Bv.IsInMainUi(frame) || position == default || distance > 500)
         {
             await point.StopRelayActionAsync(ct);
@@ -502,7 +519,7 @@ public partial class PathExecutor
             nextDistance, distance, PartyConfig.GetTeapotDistance(name), RelayTurnTooSharp(waypoint, next, name));
         // 当前角色距离不足不能拦住另一个仍符合启动距离的角色。全部进入接近区或实际技能
         // 已确认且需要制动时才锁存；未确认的启动动作可单独取消，其他候选仍可继续。
-        point.RelayApproaching |= candidates.Length > 0 && candidates.All(Approaches);
+        point.RelayApproaching |= freshPosition && candidates.Length > 0 && candidates.All(Approaches);
         if (relay.LastActive != current.Name)
         {
             bool pending = !point.SoloAction.IsCompleted;
@@ -560,7 +577,7 @@ public partial class PathExecutor
         {
             // 新技能本身可能改变运动图标（如希诺宁滑轮），不能把这种已确认的赶路态当成失常而中断确认。
             // 单次位置短暂回退也不抢松 E；实际失去定位/打开地图已有主流程提前收回动作的保护。
-            if (!point.RelayApproaching && (active == null || !Approaches(active.Name)) && eligible && (!point.RelayStartupActionOwned ||
+            if (!point.RelayApproaching && (!freshPosition || active == null || !Approaches(active.Name)) && eligible && (!point.RelayStartupActionOwned ||
                 groundRoute && (canSwitch || active != null && (active.Name == "瓦雷莎"
                     ? VaresaBarVisible(frame) // 只允许短暂确认过程继续；夜魂条本身仍不能晋升 Active。
                     : IsTeapotTravelActiveByFrame(active, frame))))) return false;
@@ -606,7 +623,7 @@ public partial class PathExecutor
         if (travelActive) relay.CdProbe.Invalidate(); // 特殊赶路态本身已有效，不再使用旧 CD 截图。
         bool incompatibleActive = travelActive && active != null && !TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly);
 
-        point.RelayApproaching |= travelActive && active != null && Approaches(active.Name);
+        point.RelayApproaching |= freshPosition && travelActive && active != null && Approaches(active.Name);
         if (point.RelayApproaching || incompatibleActive)
         {
             await point.StopRelayActionAsync(ct);
@@ -677,6 +694,8 @@ public partial class PathExecutor
             if (travelActive) point.OrdinarySprintAfterTravel = false;
         }
         if (!point.SprintMouseLogo) InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+        // 小道具到期时，已完成的动作让出一帧给正常道具入口，避免连续后台启动使其一直饥饿。
+        if (groundRoute && PathingGadgetDue) return false;
         if (travelActive && active != null && TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly))
         {
             if (active.Name == TeapotRelayDecisions.Anastasya)
@@ -685,14 +704,17 @@ public partial class PathExecutor
                 if (!r.SprintStarted)
                 {
                     if (groundTravel && freshPosition)
-                        point.TryStartRelayStartupAction(token => RunAnastasyaStartupAsync(active, r, false, token), ct);
+                        point.TryStartRelayStartupAction(token => RunAnastasyaStartupAsync(active, r, false, point.TravelDistance, token), ct);
                     return false; // 启动冲刺的 800ms 长按期间仍继续定位、转向。
                 }
                 // 仅在确认为冰神长 E 赶路状态、能正常前进时周期点按；靠近、切人及脱困分支均在前面让位。
                 var tick = Environment.TickCount64;
                 if (groundTravel && freshPosition && TeapotRelayDecisions.IsAnastasyaSprintDue(
                         r.LastAnastasyaSprintTick, tick, PartyConfig.AnastasyaSprintIntervalSeconds) &&
-                    ReadAnastasyaIcon(frame) == AnastasyaHurryIcon.State.TravelIcon)
+                    ReadAnastasyaIcon(frame) == AnastasyaHurryIcon.State.TravelIcon &&
+                    point.TravelDistance.TryRead(Environment.TickCount64,
+                        TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, next, nextDistance) && !turnTooSharp
+                            ? -1 : PartyConfig.GetTeapotDistance(active.Name), out _, out _))
                 {
                     InputHub.Foreground.SimulateAction(GIActions.SprintMouse);
                     r.LastAnastasyaSprintTick = Environment.TickCount64;
@@ -703,8 +725,8 @@ public partial class PathExecutor
             if (active.Name == "玛薇卡" && freshPosition && distance > PartyConfig.GetTeapotDistance(active.Name))
             {
                 point.HurryOnLogo = true;
-                await ExecuteTeapotHurryOnAsync(waypoint, next, nextDistance, distance, position, additionalTime, active, frame, num,
-                    true, false, false, true, "", point);
+                await ExecuteTeapotHurryOnAsync(waypoint, next, nextDistance, distance, active, frame, num,
+                    false, false, true, "", point);
             }
             else if (active.Name == "瓦雷莎") relay.Record(active.Name).SprintStarted = true;
             return false;
@@ -726,7 +748,8 @@ public partial class PathExecutor
         var chosen = TeapotRelayDecisions.Choose(current.Name, possible, name => statuses[name]);
         if (chosen == null) return false;
         var target = _combatScenes.SelectAvatar(chosen);
-        if (target == null) return false;
+        if (target == null || !TryTravelDistance(point, chosen, "接力启动/切人", distance,
+                PartyConfig.GetTeapotDistance(chosen), out _)) return false;
         if (target.Index != activeIndex)
         {
             if (now < relay.SwitchAfter) return false;
@@ -744,6 +767,8 @@ public partial class PathExecutor
             StartRelayCdProbe(relay, target, frame, now); // 同一出战位已有未完成的读屏时直接复用，不等待也不排队。
         else
             relay.CdProbe.Invalidate();
+        if (!point.TravelDistance.TryRead(Environment.TickCount64, PartyConfig.GetTeapotDistance(chosen), out _, out _))
+            return false;
         if (chosen == "玛薇卡")
         {
             targetRecord.TrialAttempted = true;
@@ -751,13 +776,13 @@ public partial class PathExecutor
             targetRecord.ProbeAfter = targetRecord.LastCast.AddSeconds(1);
             point.HurryOnLogo = true;
             var previousAction = point.SoloAction;
-            await ExecuteTeapotHurryOnAsync(waypoint, next, nextDistance, distance, position, additionalTime, target, frame, num,
-                true, false, false, true, "", point);
+            await ExecuteTeapotHurryOnAsync(waypoint, next, nextDistance, distance, target, frame, num,
+                false, false, true, "", point);
             if (ReferenceEquals(previousAction, point.SoloAction)) targetRecord.TrialAttempted = false;
             return false;
         }
         if (chosen == TeapotRelayDecisions.Anastasya)
-            point.TryStartRelayStartupAction(token => RunAnastasyaStartupAsync(target, targetRecord, true, token), ct);
+            point.TryStartRelayStartupAction(token => RunAnastasyaStartupAsync(target, targetRecord, true, point.TravelDistance, token), ct);
         else
             point.TryStartRelayStartupAction(token => StartRelaySkillAsync(target, targetRecord, token, varesaCharges), ct);
         return false; // 长 E、短 E、确认和启动冲刺期间均继续主寻路，不能 await 整段动作。

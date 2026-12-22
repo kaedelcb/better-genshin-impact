@@ -1,3 +1,6 @@
+using System;
+using System.Threading.Tasks;
+
 namespace BetterGenshinImpact.GameTask.AutoPathing;
 
 /// <summary>
@@ -22,5 +25,16 @@ public static class MwkFlyJumpDecisions
     {
         if (threshold <= 0) return false;
         return distance > threshold && !isFlying;
+    }
+
+    // 每次按键前由调用方重新检查最新距离和取消状态；保留原四次输入及等待间隔。
+    internal static async Task RunJumpSequenceAsync(Func<int, bool> tryJump, Func<int, Task> delay)
+    {
+        int[] intervals = [150, 100, 10, 150];
+        for (int i = 0; i < intervals.Length; i++)
+        {
+            if (!tryJump(i + 1)) return;
+            await delay(intervals[i]);
+        }
     }
 }
