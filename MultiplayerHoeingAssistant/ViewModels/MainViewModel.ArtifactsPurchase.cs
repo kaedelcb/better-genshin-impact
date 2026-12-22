@@ -426,7 +426,7 @@ public partial class MainViewModel
             if (tasks != null) UpdateActualPurchaseBinding(tasks);
             var state = GetPurchaseState(CurrentPurchaseGroup != null || _isArtifactsPurchaseRoom
                 || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Purchase);
-            if (state?.ResetRecovery is { ExecutionReady: false } && _localResetGate.CurrentCount == 0) return;
+            if (state?.ResetRecovery is { ExecutionReady: false, WorldCleanupBaseline: null } && _localResetGate.CurrentCount == 0) return;
             var ready = _intentLifecycle.ArmedOnlineGeneration;
             var pendingDirect = ready is { } pending && IsUnconfirmedPurchaseDirectOnlineGeneration(pending);
             if (pendingDirect) ready = null;
@@ -475,14 +475,26 @@ public partial class MainViewModel
             ApplyPurchaseStopInstructions(state, reply.Instructions, ref onlineIntentVersion);
             if (ObserveAuthorizedPurchaseReset(state, reply, onlineIntentVersion)) return;
             if (state.ResetRecovery is { ExecutionReady: false }) return;
-            if (state.RearmHolderAfterReset && state.HolderReleaseIntentId == null
-                && state.LastPurchaseResetId is { } resetId && state.LastPurchaseResetTimestamp is { } issuedAt
-                && _config?.PlayerUid is { } uid && EffectivePurchaseSettings(reply.Settings, reply.View)?.HolderUids.Contains(uid, StringComparer.Ordinal) == true)
+            if (state.RearmHolderAfterReset && state.LastPurchaseResetId is { } resetId
+                && state.LastPurchaseResetTimestamp is { } issuedAt && _config?.PlayerUid is { } uid
+                && EffectivePurchaseSettings(reply.Settings, reply.View) is { } resetSettings)
             {
-                // 复位命令可早于首份房间快照。角色和原占位到达后，继续同一请求的退队与重新登记。
+                // 复位命令可早于首份房间快照。角色到达后，主号保持撤回，小号按原请求恢复待命。
                 lock (_purchaseOnlineGate)
+                {
                     if (state.RearmHolderAfterReset && state.LastPurchaseResetId == resetId)
-                        ArmManualPurchaseHolderRelease(state, resetId, issuedAt);
+                    {
+                        if (!resetSettings.HolderUids.Contains(uid, StringComparer.Ordinal))
+                        {
+                            state.RearmHolderAfterReset = false;
+                            state.HolderReleaseIntentId = null;
+                            state.HolderReleaseIntentTimestamp = null;
+                            SavePurchaseState(state);
+                        }
+                        else if (state.HolderReleaseIntentId == null)
+                            ArmManualPurchaseHolderRelease(state, resetId, issuedAt);
+                    }
+                }
             }
             if (state.PendingActionStops() is { Length: > 0 } pendingStops)
                 ObserveOnlineTask(FinishStoppedPurchaseActionsAsync(state, pendingStops), "团购原等待和后继撤回");
@@ -786,6 +798,7 @@ public partial class MainViewModel
             var release = PendingHolderRelease(state, _purchaseView);
             var cleanup = !state.Revoked && intent == null ? state.ExitedHolderContext : null;
             bool Current() => ReferenceEquals(_purchaseState, state) && state.Round == null
+                && state.ResetRecovery is not { ExecutionReady: false } // 重置期间由统一退队入口处理，不重复发送小号退队。
                 && (cleanup == null ? state.Revoked && intent != null : !state.Revoked && !state.ManualWorkPending
                     && cleanup.RoundId == release?.RoundId && cleanup.LocalUid == _config?.PlayerUid
                     && _intentLifecycle.ArmedOnlineGeneration == state.OnlineGeneration && state.OnlineGeneration > 0

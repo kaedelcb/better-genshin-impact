@@ -12,7 +12,8 @@ internal enum PurchaseLaunchResult { Retry, Unconfirmed, Accepted, Failed, Revok
 
 internal sealed record PurchaseResetRecovery(string Id, string? BatchId, int Generation, long IntentTimestamp,
     bool NeedsServerReset, bool BgiRebuilt = false, bool ExecutionReady = false, BgiEpoch? OriginalEpoch = null,
-    string? ServerRetryId = null, bool ResetAll = false, string[]? RemainingTargets = null)
+    string? ServerRetryId = null, bool ResetAll = false, string[]? RemainingTargets = null,
+    int? WorldCleanupBaseline = null)
 {
     internal IReadOnlyList<string> Targets(string uid) => ResetAll ? RemainingTargets ?? ["*"] : [uid];
 }

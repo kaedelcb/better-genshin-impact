@@ -287,15 +287,20 @@ public sealed partial class FourMemberFinishEntryTests
 
     // 真实协调服务、生产登录与重置轮询。只有 BGI 进程重建和状态读取走隔离管道替身。
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public Task PurchaseResetRearmsAStoppedHolderThroughTheRealRoom(bool delayedReadiness, bool liveMonitor)
+    [InlineData(false, false, false, "solo")]
+    [InlineData(true, false, false, "solo")]
+    [InlineData(false, true, false, "multi")]
+    [InlineData(false, true, true, "multi")]
+    [InlineData(false, false, false, "retry")]
+    [InlineData(false, true, true, "unknown")]
+    [InlineData(false, false, false, "stop")]
+    [InlineData(false, false, false, "no-game")]
+    public Task PurchaseResetConfirmsSoloThroughTheRealRoom(bool delayedReadiness, bool liveMonitor, bool main, string world)
         => RunInIsolatedApplicationAsync(async () =>
         {
             await using var server = await IsolatedCoordinator.StartAsync("purchase-reset-" + delayedReadiness);
             List<string> roster = ["100000031", "100000032", "100000033", "100000034", "100000035", "100000036", "100000037"];
-            var uid = roster[4];
+            var uid = main ? roster[2] : roster[4];
             var room = new AssistantRoomProfile
             {
                 Id = Guid.NewGuid().ToString("N"), Name = "团购复位", ServerUrl = server.Url,
@@ -338,6 +343,30 @@ public sealed partial class FourMemberFinishEntryTests
                 var epoch = ext.ServerEpoch!;
                 var restarts = 0;
                 var ready = !delayedReadiness;
+                var solo = world == "solo";
+                // 无游戏分支仍采用真实进程探测；如实际有游戏，管道替身继续模拟退队，绝不操作真实游戏。
+                var absent = world == "no-game" && !StartupFlowRunner.IsGameRunning(strict: true, includeCloud: true);
+                var allowRelease = world is not ("retry" or "stop");
+                var stopped = false;
+                pipe.BodyForTest = (op, _) => op switch
+                {
+                    "ext.artifactsGroupPurchasing.solo" => (true, null, null, new
+                    {
+                        solo = (world is "unknown" or "no-game") && !Volatile.Read(ref solo) ? (bool?)null : Volatile.Read(ref solo),
+                        liveGameWindow = world != "no-game", verifiedRelease = true
+                    }),
+                    "ext.artifactsGroupPurchasing.releaseAfterManualAction" => Volatile.Read(ref allowRelease)
+                        ? (true, null, null, new { solo = Volatile.Read(ref solo) || SetSolo() })
+                        : world == "retry" ? (true, null, null, new { solo = false })
+                        : (false, "holder_release_pending", "隔离模拟尚未退队", null),
+                    "ext.execution.manualStopFence" when Volatile.Read(ref stopped) => (true, null, null, new
+                    {
+                        bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
+                        stopVersion = 1L, monotonicFrequency = Stopwatch.Frequency, lastManualStopTimestamp = Stopwatch.GetTimestamp()
+                    }),
+                    _ => null
+                };
+                bool SetSolo() { Volatile.Write(ref solo, true); return true; }
                 var executor = new CommandExecutor(null!, config.BgiPath, () => ext)
                 {
                     ResetProcessOverrideForTest = () => Task.FromResult(Interlocked.Increment(ref restarts) == 1),
@@ -406,16 +435,56 @@ public sealed partial class FourMemberFinishEntryTests
                     Assert.False(state.IsHandled(resetId));
                     Volatile.Write(ref ready, true);
                 }
-                await WaitAsync(() => state.IsHandled(resetId) && state.OnlineGeneration > 17, Diagnostics);
+                if (world is "retry" or "stop")
+                {
+                    await WaitAsync(() => state.ResetRecovery?.WorldCleanupBaseline != null
+                        && pipe.CountOf("ext.artifactsGroupPurchasing.releaseAfterManualAction") > 0, Diagnostics);
+                    Assert.False(state.IsHandled(resetId));
+                    Assert.False(state.RearmHolderAfterReset);
+                    Assert.Null(state.CompletedPurchaseResetId);
+                    Assert.NotNull(ArtifactsPurchaseLocalState.Load(state.Identity).ResetRecovery?.WorldCleanupBaseline);
+                    await WaitAsync(() => vm.CommandLogsText.Contains("游戏退队待确认"), Diagnostics);
+                    if (world == "stop")
+                    {
+                        Volatile.Write(ref stopped, true);
+                        await WaitAsync(() => state.IsHandled(resetId) && state.ResetRecovery == null, Diagnostics);
+                        Assert.Null(state.CompletedPurchaseResetId);
+                        Assert.False(state.RearmHolderAfterReset);
+                        Assert.True(state.Revoked);
+                        Assert.False(Volatile.Read(ref solo));
+                        Assert.Equal(1, restarts);
+                        return;
+                    }
+                    Volatile.Write(ref allowRelease, true);
+                }
+                await WaitAsync(() => state.IsHandled(resetId) && (main || state.OnlineGeneration > 17), Diagnostics);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                 while (true)
                 {
                     await Poll();
                     var snapshot = await owner.ReadRoomSnapshotAsync(deadline.Token);
                     var purchase = await owner.SyncArtifactsPurchaseAsync(new(room.RoomCode, true, false, 0), deadline.Token);
-                    if (snapshot?.Players?.SingleOrDefault(p => p.PlayerUid == uid)?.OnlineReady == true
-                        && purchase?.View?.Members.SingleOrDefault(m => m.Uid == uid)?.State == "waiting") break;
+                    var online = snapshot?.Players?.SingleOrDefault(p => p.PlayerUid == uid)?.OnlineReady;
+                    var member = purchase?.View?.Members.SingleOrDefault(m => m.Uid == uid);
+                    if (main ? online == false && member?.Registered == false : online == true && member?.State == "waiting") break;
                     await Task.Delay(100, deadline.Token);
+                }
+                Assert.Equal(!absent, Volatile.Read(ref solo));
+                Assert.Contains(absent ? "游戏未运行，无需退队" : "已确认回到单人世界", vm.CommandLogsText);
+                var releases = pipe.Received.Where(m => m.Operation == "ext.artifactsGroupPurchasing.releaseAfterManualAction").ToArray();
+                if (world == "solo" || absent) Assert.Empty(releases);
+                else
+                {
+                    Assert.NotEmpty(releases);
+                    if (world == "retry") Assert.True(releases.Length >= 2);
+                    foreach (var release in releases)
+                    {
+                        var payload = release.Data!.Value;
+                        Assert.Equal(uid, payload.GetProperty("uid").GetString());
+                        Assert.Equal(epoch.ProcessId, payload.GetProperty("bgiEpoch").GetProperty("processId").GetInt32());
+                        Assert.Equal(epoch.StartTicksUtc, payload.GetProperty("bgiEpoch").GetProperty("startTicksUtc").GetInt64());
+                        Assert.Equal(0L, payload.GetProperty("expectedStopVersion").GetInt64());
+                    }
                 }
                 var before = state.OnlineGeneration;
                 var duplicate = await (Task<CommandResult>)Call(vm, "ResetLocalExecutionStateAsync", resetId, "", 0)!;
@@ -423,8 +492,9 @@ public sealed partial class FourMemberFinishEntryTests
                 Assert.Equal(1, restarts);
                 Assert.Null(state.Ticket);
                 Assert.False(state.SendGateClosed);
-                Assert.False(state.Revoked);
+                Assert.Equal(main, state.Revoked);
                 Assert.Equal(before, state.OnlineGeneration);
+                if (main) Assert.False(state.RearmHolderAfterReset);
                 if (liveMonitor)
                 {
                     // 同一助手上补发三份旧请求，分别检查三类更新操作以及实际诊断日志。

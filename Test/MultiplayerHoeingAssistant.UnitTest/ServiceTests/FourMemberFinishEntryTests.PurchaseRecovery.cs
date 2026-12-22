@@ -580,6 +580,7 @@ public sealed partial class FourMemberFinishEntryTests
                     return (true, null, null, new { configGroups = new[] { PurchaseGroup, SideGroup },
                         configGroupTasksWithStatus = DirectoryFor(PurchaseGroup) });
                 case "ext.artifactsGroupPurchasing.bulkRoute": return (true, null, null, new { route = "A" });
+                case "ext.artifactsGroupPurchasing.solo": return (true, null, null, new { solo = true, liveGameWindow = true, verifiedRelease = true });
                 // 原锄地替身只允许带锄地标记的作业使用接管票据。团购保持自己的原始载荷，独立核对票据。
                 case "task.suspend" or "task.resume":
                     if (Jobs.ManualRunning) return (false, "task_busy", "执行槽仍占用", null);

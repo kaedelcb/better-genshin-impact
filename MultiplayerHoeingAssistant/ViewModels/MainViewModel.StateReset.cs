@@ -324,9 +324,9 @@ public partial class MainViewModel
             || holderUids.Any(u => !roster.Contains(u, StringComparer.Ordinal))) holderUids = null;
         var holders = holderUids == null ? [] : roster.Where(u => holderUids.Contains(u, StringComparer.Ordinal)).ToArray();
         var mains = holderUids == null ? [] : roster.Except(holders, StringComparer.Ordinal).ToArray();
-        const string mainTip = "清除主号旧报名，在线主号执行复位；离线主号仅在原任务未结清时补办清理。主号等待新的上线。";
-        const string holderTip = "占位小号复位后确认旧任务退出和退队，再自动上线待命；离线小号恢复连接后补办。";
-        const string allTip = "清除所选成员旧团购状态。主号等待重新上线，离线主号仅补办未结清任务；占位小号复位后恢复待命。";
+        const string mainTip = "清除主号旧报名，在线主号复位并确认回到单人世界后等待新的上线；离线主号仅在原任务未结清时补办清理。";
+        const string holderTip = "占位小号复位后确认旧任务退出并回到单人世界，再自动上线待命；离线小号恢复连接后补办。";
+        const string allTip = "清除所选成员旧团购状态，复位并确认回到单人世界。主号等待重新上线，离线主号仅补办未结清任务；占位小号恢复待命。";
         var memberName = Members.FirstOrDefault(m => m.PlayerUid == uid)?.PlayerName;
         return
         [
@@ -377,14 +377,14 @@ public partial class MainViewModel
         }
     }
 
-    private bool CompleteLocalPurchaseReset(ArtifactsPurchaseLocalState state, PurchaseResetRecovery recovery, int baseline)
+    // 旧执行环境已经清空；持久化这一边界，后续退队失败只补办游戏清理，不再停止或重建 BGI。
+    private bool RecordPurchaseExecutionIsolated(ArtifactsPurchaseLocalState state, PurchaseResetRecovery recovery, int baseline)
     {
         lock (_purchaseOnlineGate)
         {
             if (!IsCurrentPurchaseReset(state, recovery)) return false;
             if (state.Round is { } round)
             {
-                // 物理重建证明旧作业退出，游戏是否已经退队仍单独核对。
                 round.EverSubmitted |= round.Submitted || round.NeedsStopObservation;
                 round.Submitted = round.NeedsStopObservation = false;
                 round.StopRequested = true;
@@ -396,10 +396,22 @@ public partial class MainViewModel
             state.StopVersion = null;
             state.TakeoverReady = state.TakeoverPrepared = state.TakeoverReleased = false;
             state.SendGateClosed = state.GateAttached = state.ReleaseStoppedTakeover = false;
-            ArmManualPurchaseHolderRelease(state, recovery.Id, recovery.IntentTimestamp);
             state.ResetBgiGeneration = baseline;
             _intentLifecycle.SealBaselineAfterManualClear(baseline);
             _intentLifecycle.NotePurchaseMainReset(state.LastGeneration);
+            state.ResetRecovery = state.ResetRecovery! with { BgiRebuilt = true, WorldCleanupBaseline = baseline };
+            SavePurchaseState(state);
+            return true;
+        }
+    }
+
+    private bool CompleteLocalPurchaseReset(ArtifactsPurchaseLocalState state, PurchaseResetRecovery recovery, int baseline)
+    {
+        lock (_purchaseOnlineGate)
+        {
+            if (!IsCurrentPurchaseReset(state, recovery)) return false;
+            if (state.ResetRecovery!.WorldCleanupBaseline == null && !RecordPurchaseExecutionIsolated(state, recovery, baseline)) return false;
+            ArmManualPurchaseHolderRelease(state, recovery.Id, recovery.IntentTimestamp);
             QueuePurchaseHolderOnlineAfterReset((state, _purchaseOnlineCancellationVersion));
             var current = state.ResetRecovery!;
             state.ResetRecovery = current.NeedsServerReset || RoomSwitchBlocksRoomOperations
@@ -409,6 +421,82 @@ public partial class MainViewModel
             SavePurchaseState(state);
             return true;
         }
+    }
+
+    // 主号和小号走同一退队入口，不依赖原轮次或角色。仅对仍获授权的本机重置执行。
+    private async Task<CommandResult> CompletePurchaseResetWorldAsync(ArtifactsPurchaseLocalState state,
+        PurchaseResetRecovery recovery, int baseline)
+    {
+        bool Current() => !_disposing && IsCurrentPurchaseReset(state, recovery);
+        CommandResult Pending(string reason) => new()
+        {
+            ErrorCode = "purchase_world_reset_pending", ResponsibilityState = ResponsibilityState.Pending,
+            Message = "旧执行已清空，游戏退队待确认，将继续核对：" + reason
+        };
+        if (!Current()) return SupersededPurchaseReset();
+        if (GetBoundTaskCenterClient() is not { ServerEpoch: { } epoch } ext
+            || _config?.PlayerUid is not { Length: > 0 } uid) return Pending("BGI 执行通道尚未就绪");
+        bool SamePeer() => ReferenceEquals(ext, GetBoundTaskCenterClient()) && CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch);
+        try
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(36));
+            async Task<CommandResult?> CheckFenceAsync(long? expectedVersion = null)
+            {
+                var fence = await ext.ReadStateContinuationStopFenceAsync(epoch, budget.Token);
+                if (!Current()) return SupersededPurchaseReset();
+                if (fence == null || !SamePeer()) return Pending("停止状态或 BGI 进程身份尚未确认");
+                if (!PurchaseIntentSurvivesStop(recovery.IntentTimestamp, expectedVersion, fence))
+                {
+                    lock (_purchaseOnlineGate)
+                        if (Current()) CancelArtifactsPurchaseIntent();
+                    return SupersededPurchaseReset();
+                }
+                return null;
+            }
+            var initialFence = await ext.ReadStateContinuationStopFenceAsync(epoch, budget.Token);
+            if (!Current()) return SupersededPurchaseReset();
+            if (initialFence == null || !SamePeer()) return Pending("停止状态或 BGI 进程身份尚未确认");
+            if (!PurchaseIntentSurvivesStop(recovery.IntentTimestamp, null, initialFence))
+            {
+                lock (_purchaseOnlineGate)
+                    if (Current()) CancelArtifactsPurchaseIntent();
+                return SupersededPurchaseReset();
+            }
+            var probe = await ext.SendCommandAsync("ext.artifactsGroupPurchasing.solo", null, TimeSpan.FromSeconds(3), budget.Token);
+            if (!Current()) return SupersededPurchaseReset();
+            if (!SamePeer() || probe is not { Success: true, Data.Length: > 0 }) return Pending("游戏状态暂不可读");
+            using var evidence = System.Text.Json.JsonDocument.Parse(probe.Data);
+            var hud = evidence.RootElement;
+            if (!hud.TryGetProperty("solo", out var solo) || solo.ValueKind is not (System.Text.Json.JsonValueKind.True
+                    or System.Text.Json.JsonValueKind.False or System.Text.Json.JsonValueKind.Null)
+                || !hud.TryGetProperty("liveGameWindow", out var live)
+                || live.ValueKind is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False))
+                return Pending("游戏状态回执缺少有效证据");
+            var noGame = solo.ValueKind == System.Text.Json.JsonValueKind.Null && !live.GetBoolean()
+                && !StartupFlowRunner.IsGameRunning(strict: true, includeCloud: true);
+            if (solo.ValueKind != System.Text.Json.JsonValueKind.True && !noGame)
+            {
+                // 旧接口会建立独占执行根、复验 UID 和停止版本，并在实际退队后复验稳定单人 HUD。
+                // 不携带占位轮次上下文：人工重置明确要求当前账号退出多人，不限原主号世界。
+                if (await CheckFenceAsync(initialFence.Version) is { } rejected) return rejected;
+                var result = await ext.SendCommandAsync("ext.artifactsGroupPurchasing.releaseAfterManualAction", new
+                {
+                    uid, bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
+                    expectedStopVersion = initialFence.Version
+                }, TimeSpan.FromSeconds(28), budget.Token);
+                if (!Current()) return SupersededPurchaseReset();
+                if (!SamePeer() || result is not { Success: true, Data.Length: > 0 })
+                    return Pending(result.ErrorMessage ?? result.ErrorCode ?? "尚未确认已返回单人世界");
+                using var released = System.Text.Json.JsonDocument.Parse(result.Data);
+                if (!released.RootElement.TryGetProperty("solo", out var confirmed) || confirmed.ValueKind != System.Text.Json.JsonValueKind.True)
+                    return Pending("退队回执未确认单人世界");
+            }
+            if (await CheckFenceAsync(initialFence.Version) is { } stopped) return stopped;
+            if (!CompleteLocalPurchaseReset(state, recovery, baseline)) return SupersededPurchaseReset();
+            var message = noGame ? "本机旧任务已清空，游戏未运行，无需退队" : "本机旧任务已清空，已确认回到单人世界";
+            return new() { Status = "success", ErrorCode = "global_reset_complete", Message = message };
+        }
+        catch (Exception ex) { return Current() ? Pending(ex.Message) : SupersededPurchaseReset(); }
     }
 
     private void RecordPurchaseRoomResetConfirmed(string resetId)
@@ -433,6 +521,24 @@ public partial class MainViewModel
                 || !IsCurrentPurchaseReset(state, recovery)) return;
             if (!recovery.ExecutionReady)
             {
+                if (recovery.WorldCleanupBaseline is { } baseline)
+                {
+                    if (!await _localResetGate.WaitAsync(0)) return;
+                    Interlocked.Increment(ref _ordinaryStopInProgress);
+                    try
+                    {
+                        using var authority = TaskCenterDriveAuthority.EnterHostMaintenance();
+                        var worldResult = await CompletePurchaseResetWorldAsync(state, recovery, baseline);
+                        if (worldResult.Status == "success") AddLog("[状态重置] " + worldResult.Message);
+                        else if (worldResult.ErrorCode != "reset_superseded") ObservePurchaseError(worldResult.Message);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _ordinaryStopInProgress);
+                        _localResetGate.Release();
+                    }
+                    return;
+                }
                 if (_commandExecutor == null) return;
                 if (GetBoundTaskCenterClient() is { ServerEpoch: { } epoch } peer)
                 {

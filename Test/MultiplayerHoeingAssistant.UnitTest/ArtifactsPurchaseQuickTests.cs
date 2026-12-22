@@ -1816,11 +1816,28 @@ public sealed class ArtifactsPurchaseQuickTests
         var state = (ArtifactsPurchaseLocalState)type.GetMethod("GetPurchaseState", flags)!.Invoke(vm, [true])!;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var allow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var executor = new CommandExecutor(null!, "unused")
+        await using var pipe = new ServiceTests.TaskCenter.BgiInstancePipeDouble { StateContinuationForTest = true };
+        pipe.BodyForTest = (op, _) => op == "ext.artifactsGroupPurchasing.solo"
+            ? (true, null, null, new { solo = true, liveGameWindow = true, verifiedRelease = true }) : null;
+        pipe.Start();
+        var previous = BgiExternalClient.PipeNameOverrideForTest;
+        BgiExternalClient.PipeNameOverrideForTest = pipe.PipeName;
+        using var ext = new BgiExternalClient();
+        BgiExternalClient.PipeNameOverrideForTest = previous;
+        Assert.Equal(BgiExternalLinkState.Ready, await ext.StartAsync());
+        config.BgiPath = Environment.ProcessPath!;
+        type.GetField("_externalClient", flags)!.SetValue(vm, ext);
+        var epoch = ext.ServerEpoch!;
+        var previousIpc = IpcClient.PipeNameOverrideForTest;
+        IpcClient.PipeNameOverrideForTest = pipe.PipeName;
+        // 此夹具只替换物理重建，不把同一个管道纪元冒充被终止的旧 BGI；VM 仍走真实退队 IPC。
+        var executor = new CommandExecutor(null!, config.BgiPath)
         {
             ResetProcessOverrideForTest = async () => { entered.TrySetResult(); await allow.Task; return true; },
             ResetStatusQueryOverrideForTest = _ => Task.FromResult<IpcResponse?>(new() { Success = true,
-                Data = """{"executionIdle":true,"running":false,"slotOccupied":false,"takeoverActive":false,"hasSuspendedTaskContext":false,"queueDepth":0,"currentTaskHandle":null,"bgiEpoch":{"processId":11,"startTicksUtc":200}}""" }),
+                Data = JsonSerializer.Serialize(new { executionIdle = true, running = false, slotOccupied = false,
+                    takeoverActive = false, hasSuspendedTaskContext = false, queueDepth = 0, currentTaskHandle = (string?)null,
+                    bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc } }) }),
             ResetReadyTimeoutForTest = TimeSpan.FromSeconds(1)
         };
         type.GetField("_commandExecutor", flags)!.SetValue(vm, executor);
@@ -1846,7 +1863,8 @@ public sealed class ArtifactsPurchaseQuickTests
         {
             allow.TrySetResult();
             (type.GetField("_purchaseTimer", flags)!.GetValue(vm) as IDisposable)?.Dispose();
-            await vm.TaskCenterHost.ShutdownAsync();
+            try { await vm.TaskCenterHost.ShutdownAsync(); }
+            finally { IpcClient.PipeNameOverrideForTest = previousIpc; }
         }
     }
 

@@ -3716,11 +3716,15 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (result.Status == "success") batchToWait?.ConfirmManualResetExecutionReleased();
             if (result.Status == "success" && batchToWait?.RunTask is { IsCompleted: false } unfinished)
                 ObserveOnlineTask(unfinished, "状态重置已隔离的旧批次");
+            CommandResult? worldReset = null;
             if (result.Status == "success" && purchaseReset is { } rebooted)
             {
-                superseded |= !CompleteLocalPurchaseReset(rebooted.State, rebooted.Recovery, ReadPurchaseResetBaseline(result.RawData));
+                var baseline = ReadPurchaseResetBaseline(result.RawData);
+                superseded |= !RecordPurchaseExecutionIsolated(rebooted.State, rebooted.Recovery, baseline);
                 if (batchToWait is not null)
                     _intentLifecycle.FinishCoordinatedBatch(batchToWait.BatchId, "团购重置已确认本机执行退出");
+                if (!superseded)
+                    worldReset = await CompletePurchaseResetWorldAsync(rebooted.State, rebooted.Recovery, baseline);
             }
             if (result.Status == "success" && !string.IsNullOrWhiteSpace(resetId)
                 && !string.IsNullOrWhiteSpace(expectedBatchId) && !IsStandaloneMode)
@@ -3738,7 +3742,13 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
             if (result.Status == "success") CompleteLocalManualReset(batchToWait, expectedBatchId);
-            if (superseded) return SupersededPurchaseReset();
+            if (superseded || worldReset?.ErrorCode == "reset_superseded") return SupersededPurchaseReset();
+            if (worldReset != null && result.Status == "success")
+            {
+                worldReset.RawData = result.RawData;
+                result = worldReset;
+            }
+            else if (worldReset is { Status: not "success" }) result.Message += "；" + worldReset.Message;
             AddLog(result.Status == "success"
                 ? $"[状态重置] 本机执行状态已收口：{result.Message}"
                 : $"[状态重置] 本机执行状态未完全收口：{result.Message}");
