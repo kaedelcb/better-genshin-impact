@@ -1847,6 +1847,15 @@ public class Avatar
         LastSkillTime = default;
     }
 
+    /// <summary>接力赶路已确认当前角色和截图归属后写回读数，不重新截图/OCR；使用截图时间而非识别完成时间。</summary>
+    internal void RecordObservedRelayCooldown(double cd, DateTime observedAt)
+    {
+        if (!double.IsFinite(cd) || cd < 0 || cd > Math.Max(CombatAvatar.SkillCd, CombatAvatar.SkillHoldCd) + 0.5 ||
+            observedAt < LastSkillTime) return;
+        OcrSkillCd = observedAt.AddSeconds(cd);
+        ESkillCdTracker.RecordObservation(Name, cd, observedAt);
+    }
+
     /// <summary>重新 OCR 当前 E 技能冷却并更新记录（兼容旧调用方）。</summary>
     public double RefreshSkillCd()
     {

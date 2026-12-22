@@ -5,9 +5,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
+using BetterGenshinImpact.Core.Recognition.OCR;
+using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.Core.Simulator;
 using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.GameTask.AutoFight.Assets;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
+using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
@@ -23,7 +27,11 @@ public partial class PathExecutor
     private sealed class TravelRecord
     {
         public DateTime ReadyAt;
-        public DateTime ProbeAfter;
+        public DateTime ProbeAfter; // 切人/技能动作防抖，与 OCR 调度间隔独立。
+        public DateTime CdObservedAt;
+        public DateTime NextCdProbeAt;
+        public DateTime BackgroundProbeAfter; // 无法确认时限制切回后台探测，仍允许当前出战继续复核。
+        public bool LiveCdChecked;
         public bool ReadyObserved;
         public bool Active;
         public DateTime LastActiveSeen;
@@ -40,6 +48,7 @@ public partial class PathExecutor
         public readonly Dictionary<string, TravelRecord> Records = new();
         public readonly AvatarActiveCheckContext ActiveCheck = new();
         public readonly TeapotStallJump Stall = new();
+        public readonly TeapotCooldownProbe CdProbe = new();
         public string? LastActive;
         public bool ContinueAtNextPoint;
         public DateTime SwitchAfter;
@@ -56,6 +65,7 @@ public partial class PathExecutor
 
     private void InitializeTeapotRelay()
     {
+        _teapotRelay?.CdProbe.Invalidate();
         _teapotRelay = null;
         if (PartyConfig.UseNewHurrySystem || string.IsNullOrEmpty(PartyConfig.TeapotHurryOnAvatar)) return;
         var secondary = PartyConfig.TeapotRelayAvatar;
@@ -66,6 +76,19 @@ public partial class PathExecutor
         var candidates = ResolveRelayCandidates(_teapotRelay);
         _hurryOnAvatar = candidates.FirstOrDefault() ?? "";
         Logger.LogInformation("自动赶路：接力候选 {Names}", candidates.Length == 0 ? "无可用角色，普通移动" : string.Join(" / ", candidates));
+    }
+
+    private void InvalidateTeapotRelayAfterCombat()
+    {
+        if (_teapotRelay is not { } relay) return;
+        // 战斗/简易策略可能重新施放 E 或换人。不能让战前就绪缓存覆盖战后的 Avatar CD 记录。
+        relay.CdProbe.Invalidate();
+        relay.Records.Clear();
+        relay.LastActive = null;
+        relay.ContinueAtNextPoint = false;
+        relay.SwitchAfter = DateTime.MinValue;
+        relay.BlockSkillsAt = null;
+        relay.Stall.Observe(0, 0, TimeSpan.Zero, false);
     }
 
     private string[] ResolveRelayCandidates(TeapotRelayState relay) => TeapotRelayDecisions.Resolve(
@@ -113,6 +136,11 @@ public partial class PathExecutor
         };
         if (observed)
         {
+            if (!record.Active)
+            {
+                record.ReadyAt = DateTime.MinValue;
+                ResetLiveCd(record);
+            }
             record.MissingFrames = 0;
             record.LastActiveSeen = now;
             record.Active = true;
@@ -129,56 +157,135 @@ public partial class PathExecutor
             record.SprintStarted = false;
             record.LastAnastasyaSprintTick = null;
             record.ReadyObserved = false;
+            ResetLiveCd(record);
             record.ProbeAfter = DateTime.MinValue;
             Logger.LogInformation("自动赶路：{Name} 赶路状态结束", avatar.Name);
         }
         return false;
     }
 
-    private TravelAvailability ReadRelayAvailability(Avatar avatar, ImageRegion frame, TravelRecord record, DateTime now)
+    private static void ResetLiveCd(TravelRecord record)
     {
-        if (record.Active) return TravelAvailability.Active;
-        if (now < record.ProbeAfter) return record.ReadyAt > now ? TravelAvailability.Cooling : TravelAvailability.Unavailable;
-        if (avatar.Name == "玛薇卡" && GetMavikaESkillIconState(frame) is 1 or 2 ||
-            avatar.Name == "瓦雷莎" && CountVaresaECharges() > 0)
-        {
-            record.ReadyObserved = true;
-            record.ReadyAt = DateTime.MinValue;
-            return TravelAvailability.Ready;
-        }
-
-        // 只有场上确认身份的画面才允许写入这个角色的 CD。OCR 无数字不是就绪证据。
-        double cd = avatar.ReadSkillCdSecondsByOcr(frame);
-        double maxCd = Math.Max(avatar.CombatAvatar.SkillCd, avatar.CombatAvatar.SkillHoldCd);
-        if (cd > 0 && cd <= maxCd + 0.5)
-        {
-            record.ReadyAt = now.AddSeconds(cd);
-            record.ReadyObserved = false;
-            avatar.RefreshSkillCd();
-            record.ProbeAfter = now.AddMilliseconds(500);
-            return TravelAvailability.Cooling;
-        }
-        if (avatar.Name == TeapotRelayDecisions.Anastasya && ReadAnastasyaIcon(frame) == AnastasyaHurryIcon.State.ReadyIcon)
-        {
-            // CD 数字遮挡/低透明度时不使用普通态图标作为唯一依据。
-            if (record.ReadyAt > now) return TravelAvailability.Cooling;
-            record.ReadyObserved = true;
-            return TravelAvailability.Ready;
-        }
-        if (record.ReadyAt > now) return TravelAvailability.Cooling;
-        return TravelAvailability.Unknown;
+        record.LiveCdChecked = false;
+        record.NextCdProbeAt = DateTime.MinValue;
     }
 
-    private TravelAvailability BackgroundAvailability(Avatar avatar, TravelRecord record, DateTime now)
+    // 仅裁剪 41×18 (1080p) 的实际 CD 区域，并复制出独立 Mat，后台不访问主循环截图或角色对象。
+    private static Mat CopyRelayCdCrop(ImageRegion frame)
     {
-        if (now < record.ProbeAfter) return TravelAvailability.Unavailable;
-        if (record.ReadyAt > now) return TravelAvailability.Cooling;
-        if (record.ReadyObserved) return TravelAvailability.Ready;
-        // Avatar 的上次战斗/CD 记录只作为候选排序，实际施放前仍需确认场上状态。
-        if (avatar.Name != "瓦雷莎" && (avatar.GetSkillCdSecondsV2() is > 0 ||
-            record.LastCast == default && avatar.GetSkillCdSeconds() > 0))
-            return TravelAvailability.Cooling;
-        return record.ReadyAt != default ? TravelAvailability.Ready : TravelAvailability.Unknown;
+        using var crop = frame.DeriveCrop(AutoFightAssets.Get(frame).ECooldownRect);
+        return crop.SrcMat.Clone();
+    }
+
+    private static double? RecognizeRelayCd(Mat crop, double maximum)
+    {
+        using var white = OpenCvCommonHelper.InRangeHsv(crop, new Scalar(0, 0, 235), new Scalar(0, 25, 255));
+        return TeapotRelayDecisions.ParseCooldown(OcrFactory.Paddle.OcrWithoutDetector(white), maximum);
+    }
+
+    private TravelAvailability ReadRelayAvailability(TeapotRelayState relay, Avatar avatar, ImageRegion frame, TravelRecord record, DateTime now)
+    {
+        if (record.Active) return TravelAvailability.Active;
+        if (avatar.LastSkillTime > record.CdObservedAt && record.LiveCdChecked)
+        {
+            ResetLiveCd(record);
+            relay.CdProbe.Invalidate();
+        }
+        // 摩托上车/续技能图标、瓦雷莎余下的充能优先于 CD 数字。复用当前帧，不再截图。
+        if (avatar.Name == "玛薇卡" && GetMavikaESkillIconState(frame) is 1 or 2 ||
+            avatar.Name == "瓦雷莎" && CountVaresaECharges(frame) > 0)
+        {
+            relay.CdProbe.Invalidate();
+            record.ReadyObserved = true;
+            record.LiveCdChecked = true;
+            record.CdObservedAt = now;
+            record.ReadyAt = DateTime.MinValue;
+            record.BackgroundProbeAfter = DateTime.MinValue;
+            return now < record.ProbeAfter ? TravelAvailability.CheckingCooldown : TravelAvailability.Ready;
+        }
+
+        // 仅使用本次出战确认的实际 CD；历史推算仅用于后台角色排序。
+        if (record.LiveCdChecked && record.ReadyAt > now)
+            return TeapotRelayDecisions.ActiveCooldown(record.ReadyAt, now);
+
+        if (relay.CdProbe.TryTake(avatar, out var observation))
+        {
+            if (observation.Error != null)
+            {
+                Logger.LogDebug(observation.Error, "自动赶路：{Name} CD 识别失败，普通移动后复核", avatar.Name);
+                record.LiveCdChecked = false;
+                record.ReadyObserved = false;
+                record.NextCdProbeAt = now.AddMilliseconds(500);
+                record.BackgroundProbeAfter = now.AddSeconds(2);
+                return record.ReadyAt != default && now < record.ReadyAt.AddMilliseconds(500)
+                    ? TravelAvailability.CheckingCooldown : TravelAvailability.Unavailable;
+            }
+            if (observation.CapturedAt >= avatar.LastSkillTime)
+            {
+                record.LiveCdChecked = false;
+                record.ReadyObserved = false;
+                record.NextCdProbeAt = now.AddMilliseconds(500);
+                if (observation.Seconds is double cd && cd > 0)
+                {
+                    record.LiveCdChecked = true;
+                    record.CdObservedAt = observation.CapturedAt;
+                    record.ReadyAt = observation.CapturedAt.AddSeconds(cd);
+                    record.BackgroundProbeAfter = DateTime.MinValue;
+                    avatar.RecordObservedRelayCooldown(cd, observation.CapturedAt);
+                    // 只在预计到期时再次识别，避免 CD 只剩几百毫秒时被 OCR 节流窗口误切走。
+                    record.NextCdProbeAt = record.ReadyAt > now ? record.ReadyAt : now;
+                    return TeapotRelayDecisions.ActiveCooldown(record.ReadyAt, now);
+                }
+
+                // OCR 无数字不等于就绪。冰神还需实时普通态图标；瓦雷莎充能漏检时只允许原有的有限试放兜底。
+                if (avatar.Name == TeapotRelayDecisions.Anastasya && record.ReadyAt <= now &&
+                    ReadAnastasyaIcon(frame) == AnastasyaHurryIcon.State.ReadyIcon)
+                {
+                    record.ReadyObserved = true;
+                    record.LiveCdChecked = true;
+                    record.CdObservedAt = observation.CapturedAt;
+                    record.ReadyAt = DateTime.MinValue;
+                    record.BackgroundProbeAfter = DateTime.MinValue;
+                    avatar.RecordObservedRelayCooldown(0, observation.CapturedAt);
+                    return now < record.ProbeAfter ? TravelAvailability.CheckingCooldown : TravelAvailability.Ready;
+                }
+                if (record.ReadyAt != default && now < record.ReadyAt.AddMilliseconds(500))
+                {
+                    // 仅旧推算仍在 CD、或刚到期时暂未读到数字/图标，保留角色并稍后复核，不把旧值当新读数。
+                    record.LiveCdChecked = false;
+                    return TravelAvailability.CheckingCooldown;
+                }
+                record.BackgroundProbeAfter = now.AddSeconds(2);
+                return now < record.ProbeAfter ? TravelAvailability.Unavailable : TravelAvailability.Unknown;
+            }
+            // 采样后角色已施放过技能，旧帧不得覆盖新记录，直接重新探测。
+            ResetLiveCd(record);
+        }
+
+        if (now < record.NextCdProbeAt)
+        {
+            if (!record.LiveCdChecked) return TravelAvailability.CheckingCooldown;
+            if (record.ReadyObserved) return now < record.ProbeAfter ? TravelAvailability.CheckingCooldown : TravelAvailability.Ready;
+            return now < record.ProbeAfter ? TravelAvailability.Unavailable : TravelAvailability.Unknown;
+        }
+
+        var maxCd = Math.Max(avatar.CombatAvatar.SkillCd, avatar.CombatAvatar.SkillHoldCd);
+        relay.CdProbe.TryStart(avatar, now, () => CopyRelayCdCrop(frame), crop => RecognizeRelayCd(crop, maxCd));
+        // 未完成的结果不等待、不切走，主循环保持 W、定位与转向。
+        return TravelAvailability.CheckingCooldown;
+    }
+
+    private static TravelAvailability BackgroundAvailability(Avatar avatar, TravelRecord record, DateTime now)
+    {
+        if (now < record.ProbeAfter || now < record.BackgroundProbeAfter) return TravelAvailability.Unavailable;
+        // 战斗后最新角色记录的优先级高于旧赶路就绪缓存。瓦雷莎单次 CD 不代表两个充能都耗尽。
+        bool multiCharge = avatar.Name == "瓦雷莎";
+        bool useBattleCd = !multiCharge && (record.CdObservedAt == default || avatar.LastSkillTime > record.CdObservedAt);
+        var trusted = useBattleCd ? avatar.GetSkillCdSecondsV2() : null;
+        var fallback = useBattleCd && trusted == null ? avatar.GetSkillCdSeconds() : 0;
+        var tracked = multiCharge ? null : ESkillCdTracker.GetLatestObservation(avatar.Name);
+        return TeapotRelayDecisions.BackgroundCooldown(multiCharge, now, record.ReadyAt, record.ReadyObserved,
+            record.CdObservedAt, avatar.LastSkillTime, trusted, fallback, tracked?.ObservedAt ?? default, tracked?.ReadyAt ?? default);
     }
 
     private async Task<bool> SwitchRelayAvatarAsync(Avatar target, TeapotRelayState relay, TeapotHurryOnState point)
@@ -202,7 +309,9 @@ public partial class PathExecutor
             previousRecord.Active = false;
             previousRecord.SprintStarted = false;
             previousRecord.LastAnastasyaSprintTick = null;
+            ResetLiveCd(previousRecord);
         }
+        ResetLiveCd(relay.Record(target.Name));
         relay.LastActive = target.Name;
         point.ResetRelayMotion();
         relay.Stall.Observe(0, 0, TimeSpan.Zero, false);
@@ -214,6 +323,7 @@ public partial class PathExecutor
     {
         token.ThrowIfCancellationRequested();
         record.ReadyObserved = false;
+        ResetLiveCd(record);
         record.LastCast = DateTime.UtcNow;
         record.ProbeAfter = record.LastCast.AddSeconds(2);
         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
@@ -321,7 +431,9 @@ public partial class PathExecutor
                 var old = relay.Record(relay.LastActive);
                 old.Active = old.SprintStarted = old.ReadyObserved = false;
                 old.LastAnastasyaSprintTick = null;
+                ResetLiveCd(old);
             }
+            ResetLiveCd(relay.Record(current.Name));
             relay.LastActive = current.Name;
             if (pending) { await Delay(100, ct); return true; }
         }
@@ -351,6 +463,7 @@ public partial class PathExecutor
         }
 
         bool travelActive = active != null && IsRelayTravelActive(active, frame, relay.Record(active.Name));
+        if (travelActive) relay.CdProbe.Invalidate(); // 特殊赶路态本身已有效，不再使用旧 CD 截图。
         bool incompatibleActive = travelActive && active != null && !TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly);
         // 2 秒跳跃、4 秒退出也适用于仍在赶路状态的接近段；不使用历史回退坐标或飞行/攀爬帧。
         bool groundTravel = TeapotRelayDecisions.GroundTravel(originalMove) && canSwitch;
@@ -473,7 +586,7 @@ public partial class PathExecutor
             var avatar = _combatScenes.SelectAvatar(name);
             if (avatar == null) return TravelAvailability.Unavailable;
             var record = relay.Record(name);
-            return avatar.Index == activeIndex ? ReadRelayAvailability(avatar, frame, record, now) : BackgroundAvailability(avatar, record, now);
+            return avatar.Index == activeIndex ? ReadRelayAvailability(relay, avatar, frame, record, now) : BackgroundAvailability(avatar, record, now);
         }
         // 单帧只探测一次，避免 Choose 的多次筛选重复 OCR。
         var statuses = possible.ToDictionary(name => name, Availability);
@@ -490,10 +603,11 @@ public partial class PathExecutor
         var targetRecord = relay.Record(chosen);
         if (chosen == TeapotRelayDecisions.Anastasya && statuses[chosen] != TravelAvailability.Ready)
         {
-            // 新角色图标识别未知时先普通移动，避免在仍有效的长 E 状态误放技能。
-            targetRecord.ProbeAfter = now.AddSeconds(2);
+            // 冰神图标未确认时不盲按 E。其他角色保留无法确认时的有限试放和状态验证。
             return false;
         }
+        relay.CdProbe.Invalidate();
+        ResetLiveCd(targetRecord);
         if (chosen == "玛薇卡")
         {
             targetRecord.ProbeAfter = now.AddSeconds(2);

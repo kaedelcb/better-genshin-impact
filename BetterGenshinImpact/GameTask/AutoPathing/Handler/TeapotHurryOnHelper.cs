@@ -53,6 +53,7 @@ public partial class PathExecutor
         public bool RefreshFrame;
         // 接力时仍复用玛薇卡原有动作，但子任务必须在切人/路点退出前结束。
         public bool RelayManaged;
+        public TeapotCooldownProbe? RelayCdProbe;
         public bool RelayApproaching;
         public bool RelayApproachSwitchAttempted;
         public WaypointForTrack? RelayWaypoint;
@@ -72,7 +73,9 @@ public partial class PathExecutor
 
         public async Task StopRelayActionAsync(CancellationToken parent)
         {
-            if (!RelayManaged || _relayStop == null) return;
+            if (!RelayManaged) return;
+            RelayCdProbe?.Invalidate(); // 读屏没有输入权，不等待 OCR 完成，只废弃旧结果。
+            if (_relayStop == null) return;
             bool cancelling = !SoloAction.IsCompleted;
             if (cancelling) _relayStop.Cancel();
             try { await SoloAction; }

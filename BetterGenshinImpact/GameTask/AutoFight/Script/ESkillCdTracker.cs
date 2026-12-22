@@ -39,8 +39,9 @@ public static class ESkillCdTracker
         ["玛薇卡"] = FallbackType.MinRemaining,
     };
 
-    /// <summary>角色名 → E 技能就绪的时间戳（UTC）</summary>
-    private static readonly ConcurrentDictionary<string, DateTime> EReadyAt = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>角色名 → 本次 CD 观测时间和预计就绪时间（UTC），供接力比较战斗与赶路记录的新旧。</summary>
+    internal readonly record struct CdObservation(DateTime ObservedAt, DateTime ReadyAt);
+    private static readonly ConcurrentDictionary<string, CdObservation> EReadyAt = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>E 键检测防抖：短时间多次触发仅最后一次生效</summary>
     private static CancellationTokenSource? _debounceCts;
@@ -120,10 +121,21 @@ public static class ESkillCdTracker
     /// <returns>实际记录的值（<= 0 表示未记录）</returns>
     public static double Record(string characterName, double cdSeconds)
     {
-        if (string.IsNullOrEmpty(characterName) || cdSeconds <= 0) return 0;
-        EReadyAt[characterName] = DateTime.UtcNow.AddSeconds(cdSeconds);
+        if (string.IsNullOrEmpty(characterName) || !double.IsFinite(cdSeconds) || cdSeconds <= 0) return 0;
+        RecordObservation(characterName, cdSeconds, DateTime.UtcNow);
         return cdSeconds;
     }
+
+    // 接力读屏确认时传截图时间（包括已明确就绪的 0）；不允许较早的异步结果覆盖最新记录。
+    internal static void RecordObservation(string characterName, double cdSeconds, DateTime observedAt)
+    {
+        if (string.IsNullOrEmpty(characterName) || !double.IsFinite(cdSeconds) || cdSeconds < 0) return;
+        var observation = new CdObservation(observedAt, observedAt.AddSeconds(cdSeconds));
+        EReadyAt.AddOrUpdate(characterName, observation, (_, old) => old.ObservedAt > observedAt ? old : observation);
+    }
+
+    internal static CdObservation? GetLatestObservation(string characterName) =>
+        !string.IsNullOrEmpty(characterName) && EReadyAt.TryGetValue(characterName, out var observation) ? observation : null;
 
     /// <summary>
     /// 根据 <see cref="CdFallbackMap"/> 兜底设置 CD。
@@ -148,7 +160,7 @@ public static class ESkillCdTracker
         {
             var remaining = GetRemainingCd(characterName);
             var actual = remaining > 0 ? Math.Min(remaining, cfgCd) : cfgCd;
-            EReadyAt[characterName] = DateTime.UtcNow.AddSeconds(actual);
+            Record(characterName, actual);
             Logger.LogInformation("{Name} 点按元素战技，cd:{Cd}秒（兜底设置）", characterName, Math.Round(actual, 2));
             return actual;
         }
@@ -163,9 +175,9 @@ public static class ESkillCdTracker
     public static double GetRemainingCd(string characterName)
     {
         if (string.IsNullOrEmpty(characterName)) return 0;
-        if (EReadyAt.TryGetValue(characterName, out var readyAt))
+        if (EReadyAt.TryGetValue(characterName, out var observation))
         {
-            var remaining = (readyAt - DateTime.UtcNow).TotalSeconds;
+            var remaining = (observation.ReadyAt - DateTime.UtcNow).TotalSeconds;
             return remaining > 0 ? remaining : 0;
         }
 

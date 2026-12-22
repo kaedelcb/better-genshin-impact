@@ -1,12 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
 
-internal enum TravelAvailability { Unknown, Ready, Active, Cooling, Unavailable }
+internal enum TravelAvailability { Unknown, Ready, Active, Cooling, Unavailable, CheckingCooldown, ShortCooldown }
 
 internal static class TeapotRelayDecisions
 {
@@ -33,11 +34,53 @@ internal static class TeapotRelayDecisions
         return new[] { first, second }.OfType<string>().Distinct().ToArray();
     }
 
-    // 已在场且有技能时不切人。未知只允许在没有已知可用项时有限探测。
+    internal const double ShortCooldownSeconds = 2;
+
+    internal static TravelAvailability ActiveCooldown(DateTime readyAt, DateTime now)
+    {
+        var remaining = (readyAt - now).TotalSeconds;
+        return remaining <= 0 ? TravelAvailability.CheckingCooldown :
+            remaining <= ShortCooldownSeconds ? TravelAvailability.ShortCooldown : TravelAvailability.Cooling;
+    }
+
+    internal static double? ParseCooldown(string? text, double maximum)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        text = text.Trim().Replace(',', '.');
+        // CD 小数点漏识别："08" 对应 0.8，不应被当成 8 秒而误切人。
+        if (text.Length == 2 && text[0] == '0' && char.IsAsciiDigit(text[1])) text = $"0.{text[1]}";
+        return double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double cd) &&
+               double.IsFinite(cd) && cd > 0 && cd <= maximum + 0.5 ? cd : null;
+    }
+
+    internal static TravelAvailability BackgroundCooldown(bool multipleCharges, DateTime now, DateTime readyAt,
+        bool readyObserved, DateTime cdObservedAt, DateTime lastSkillTime, double? trustedCd, double fallbackCd,
+        DateTime trackerObservedAt, DateTime trackerReadyAt)
+    {
+        // 单次战技 CD 不能替代剩余充能数量；只有场上确认无充能后的实际倒计时才适用于瓦雷莎。
+        if (!multipleCharges && trackerObservedAt > cdObservedAt && trackerObservedAt >= lastSkillTime)
+            return trackerReadyAt > now ? TravelAvailability.Cooling : TravelAvailability.Ready;
+        if (!multipleCharges && (cdObservedAt == default || lastSkillTime > cdObservedAt))
+        {
+            if (trustedCd is > 0 || trustedCd == null && fallbackCd > 0)
+                return TravelAvailability.Cooling;
+            if (lastSkillTime > cdObservedAt)
+                return trustedCd == 0 ? TravelAvailability.Ready : TravelAvailability.Unknown;
+        }
+        if (readyAt > now) return TravelAvailability.Cooling;
+        return readyObserved || readyAt != default ? TravelAvailability.Ready : TravelAvailability.Unknown;
+    }
+
+    // 已在场且有技能时不切人；实际 CD 正在识别或剩余不超过 2 秒时，也保留当前角色边跑边等。
+    // 未知只允许在没有已知可用项时有限探测。
     internal static string? Choose(string? active, IReadOnlyList<string> candidates, Func<string, TravelAvailability> availability)
     {
-        if (active != null && candidates.Contains(active) && availability(active) is TravelAvailability.Active or TravelAvailability.Ready)
-            return active;
+        if (active != null && candidates.Contains(active))
+        {
+            var current = availability(active);
+            if (current is TravelAvailability.Active or TravelAvailability.Ready) return active;
+            if (current is TravelAvailability.CheckingCooldown or TravelAvailability.ShortCooldown) return null;
+        }
         return candidates.FirstOrDefault(name => availability(name) is TravelAvailability.Ready or TravelAvailability.Active)
             ?? (active != null && candidates.Contains(active) && availability(active) == TravelAvailability.Unknown ? active : null)
             ?? candidates.FirstOrDefault(name => availability(name) == TravelAvailability.Unknown);

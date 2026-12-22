@@ -1484,8 +1484,17 @@ public partial class PathExecutor
                                 : PickupWaypointSkipDecisions.GetDepartureResumeIndex(waypoints, waypointIndex, nodePlannedResume);
                             async Task RunAfterWaypointAction()
                             {
-                                pickupResumeIndex = await AfterMoveToTarget(waypoint, nextWaypoint,
-                                    nodePickup, nodePlannedResume, pickupPointLabel, nodeDepartureResume.HasValue, pickupStop);
+                                bool changesSkills = waypoint.Action == ActionEnum.Fight.Code || waypoint.Action == ActionEnum.CombatScript.Code;
+                                if (changesSkills) _teapotRelay?.CdProbe.Invalidate();
+                                try
+                                {
+                                    pickupResumeIndex = await AfterMoveToTarget(waypoint, nextWaypoint,
+                                        nodePickup, nodePlannedResume, pickupPointLabel, nodeDepartureResume.HasValue, pickupStop);
+                                }
+                                finally
+                                {
+                                    if (changesSkills) InvalidateTeapotRelayAfterCombat();
+                                }
                                 if (!pickupResumeIndex.HasValue && nodeDepartureResume is { } departure)
                                     pickupWindow.BeginDeparture(waypointIndex, departure);
                             }
@@ -3529,7 +3538,11 @@ public partial class PathExecutor
         }
         var travelAvatar = relay == null && isPoint && !PartyConfig.UseNewHurrySystem && _hurryOnAvatar == "玛薇卡"
             ? _combatScenes?.SelectAvatar(_hurryOnAvatar) : null;
-        await using var teapotState = new TeapotHurryOnState { SoloMavuika = IsSoloMavuikaHurry(travelAvatar), RelayManaged = relay != null, RelayWaypoint = relay != null ? waypoint : null, RelayOriginalMove = originalMove };
+        await using var teapotState = new TeapotHurryOnState
+        {
+            SoloMavuika = IsSoloMavuikaHurry(travelAvatar), RelayManaged = relay != null,
+            RelayCdProbe = relay?.CdProbe, RelayWaypoint = relay != null ? waypoint : null, RelayOriginalMove = originalMove
+        };
         _relayActionPoint = relay != null ? teapotState : null;
         bool soloMain = teapotState.SoloMavuika && int.TryParse(PartyConfig.MainAvatarIndex, out var mainSlot)
             && travelAvatar!.Index == mainSlot;

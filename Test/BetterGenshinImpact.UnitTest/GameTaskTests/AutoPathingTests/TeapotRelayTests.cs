@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
@@ -181,11 +182,169 @@ public class TeapotRelayTests
     [InlineData("玛薇卡", "Cooling", "Ready", "安娜丝塔夏")]
     [InlineData("安娜丝塔夏", "Ready", "Ready", "安娜丝塔夏")]
     [InlineData("玛薇卡", "Cooling", "Cooling", null)]
+    [InlineData("玛薇卡", "ShortCooldown", "Ready", null)]
+    [InlineData("安娜丝塔夏", "Ready", "ShortCooldown", null)]
+    [InlineData("安娜丝塔夏", "Ready", "CheckingCooldown", null)]
+    [InlineData("玛薇卡", "CheckingCooldown", "Unknown", null)]
     [InlineData("玛薇卡", "Unknown", "Ready", "安娜丝塔夏")]
     [InlineData("玛薇卡", "Cooling", "Unknown", "安娜丝塔夏")]
     [InlineData("玛薇卡", "Unavailable", "Unavailable", null)]
     public void SelectsReadyRoleWithoutInterruptingActiveRole(string current, string first, string second, string? expected) =>
         Assert.Equal(expected, TeapotRelayDecisions.Choose(current, ["玛薇卡", "安娜丝塔夏"], name => Enum.Parse<TravelAvailability>(name == "玛薇卡" ? first : second)));
+
+    [Fact]
+    public void ActualCdAtTwoSecondBoundaryKeepsCurrentUntilRechecked()
+    {
+        var now = new DateTime(2026, 12, 22, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(TravelAvailability.Cooling, TeapotRelayDecisions.ActiveCooldown(now.AddMilliseconds(2001), now));
+        Assert.Equal(TravelAvailability.ShortCooldown, TeapotRelayDecisions.ActiveCooldown(now.AddSeconds(2), now));
+        Assert.Equal(TravelAvailability.ShortCooldown, TeapotRelayDecisions.ActiveCooldown(now.AddMilliseconds(1), now));
+        Assert.Equal(TravelAvailability.CheckingCooldown, TeapotRelayDecisions.ActiveCooldown(now, now));
+        Assert.Equal(TravelAvailability.CheckingCooldown, TeapotRelayDecisions.ActiveCooldown(now.AddSeconds(-1), now));
+    }
+
+    [Theory]
+    [InlineData("1.8", 1.8)]
+    [InlineData("08", 0.8)]
+    [InlineData("1,5", 1.5)]
+    [InlineData("2.1", 2.1)]
+    [InlineData("18", null)]
+    [InlineData("0", null)]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    public void CooldownParserDistinguishesShortCdAndUnknown(string? text, double? expected) =>
+        Assert.Equal(expected, TeapotRelayDecisions.ParseCooldown(text, 15));
+
+    [Fact]
+    public void NewerBattleCooldownOverridesOldReadyAndSingleCdDoesNotProveNoVaresaCharges()
+    {
+        var now = new DateTime(2026, 12, 22, 0, 0, 0, DateTimeKind.Utc);
+        var previousObservation = now.AddSeconds(-10);
+        var latestCast = now.AddSeconds(-1);
+        Assert.Equal(TravelAvailability.Cooling, TeapotRelayDecisions.BackgroundCooldown(false, now, default, true,
+            previousObservation, latestCast, 5, 0, default, default));
+        Assert.Equal(TravelAvailability.Cooling, TeapotRelayDecisions.BackgroundCooldown(false, now, default, true,
+            previousObservation, latestCast, null, 12, default, default));
+        Assert.Equal(TravelAvailability.Ready, TeapotRelayDecisions.BackgroundCooldown(false, now, now.AddSeconds(5), false,
+            previousObservation, latestCast, 0, 0, default, default));
+        // JSON/其他茶包战斗入口可能使用不同 Avatar 对象；较新的共享跟踪记录也必须压过战前就绪缓存。
+        Assert.Equal(TravelAvailability.Cooling, TeapotRelayDecisions.BackgroundCooldown(false, now, default, true,
+            previousObservation, previousObservation, 0, 0, latestCast, now.AddSeconds(4)));
+        Assert.Equal(TravelAvailability.Ready, TeapotRelayDecisions.BackgroundCooldown(false, now, default, true,
+            latestCast, previousObservation, 0, 0, previousObservation, now.AddSeconds(4)));
+        Assert.Equal(TravelAvailability.Unknown, TeapotRelayDecisions.BackgroundCooldown(true, now, default, false,
+            default, latestCast, 5, 5, latestCast, now.AddSeconds(5)));
+        Assert.Equal(TravelAvailability.Cooling, TeapotRelayDecisions.BackgroundCooldown(true, now, now.AddSeconds(3), false,
+            previousObservation, latestCast, 5, 5, latestCast, now.AddSeconds(5)));
+    }
+
+    [Fact]
+    public void SharedCooldownTrackerRetainsLatestObservationAndAcceptsConfirmedReady()
+    {
+        var name = $"relay-cd-test-{Guid.NewGuid():N}";
+        var now = DateTime.UtcNow;
+        ESkillCdTracker.RecordObservation(name, 5, now);
+        ESkillCdTracker.RecordObservation(name, 15, now.AddSeconds(-1));
+        var observation = ESkillCdTracker.GetLatestObservation(name);
+        Assert.NotNull(observation);
+        Assert.Equal(now, observation.Value.ObservedAt);
+        Assert.Equal(now.AddSeconds(5), observation.Value.ReadyAt);
+        ESkillCdTracker.RecordObservation(name, 0, now.AddMilliseconds(10));
+        Assert.Equal(now.AddMilliseconds(10), ESkillCdTracker.GetLatestObservation(name)!.Value.ReadyAt);
+        ESkillCdTracker.RecordObservation(name, 10, now);
+        Assert.Equal(now.AddMilliseconds(10), ESkillCdTracker.GetLatestObservation(name)!.Value.ReadyAt);
+        Assert.Equal(0, ESkillCdTracker.Record(name, double.NaN));
+        Assert.Equal(0, ESkillCdTracker.Record(name, double.PositiveInfinity));
+        Assert.Equal(now.AddMilliseconds(10), ESkillCdTracker.GetLatestObservation(name)!.Value.ReadyAt);
+    }
+
+    [Fact]
+    public void UnknownVaresaChargeMayProbeOnlyIfThereIsNoReadyOrActualCoolingChoice()
+    {
+        string[] roles = ["瓦雷莎", "希诺宁"];
+        Assert.Equal("瓦雷莎", TeapotRelayDecisions.Choose("瓦雷莎", roles, name =>
+            name == "瓦雷莎" ? TravelAvailability.Unknown : TravelAvailability.Cooling));
+        Assert.Equal("希诺宁", TeapotRelayDecisions.Choose("瓦雷莎", roles, name =>
+            name == "瓦雷莎" ? TravelAvailability.Unknown : TravelAvailability.Ready));
+        Assert.Null(TeapotRelayDecisions.Choose("瓦雷莎", roles, _ => TravelAvailability.Cooling));
+        Assert.Equal("瓦雷莎", TeapotRelayDecisions.Choose("瓦雷莎", roles, _ => TravelAvailability.Ready));
+    }
+
+    private sealed class CdProbeImage : IDisposable
+    {
+        private int _disposed;
+        public bool Disposed => Volatile.Read(ref _disposed) != 0;
+        public void Dispose() => Volatile.Write(ref _disposed, 1);
+    }
+
+    [Fact]
+    public void CooldownProbeDoesNotWaitOrDuplicateOcrAndReleasesOwnedCrop()
+    {
+        var probe = new TeapotCooldownProbe();
+        var owner = new object();
+        var capturedAt = DateTime.UtcNow;
+        var image = new CdProbeImage();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            Assert.True(probe.TryStart(owner, capturedAt, () => image, copy =>
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+                return 1.5;
+            }));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            // 实际 OCR 被测试屏障阻塞时，主循环仍能查询状态（不等待），也不能再启动一个 OCR。
+            Assert.False(probe.TryTake(owner, out _));
+            Assert.False(probe.TryStart(owner, capturedAt, () => throw new InvalidOperationException("duplicate crop"), (CdProbeImage _) => 2d));
+            Assert.False(image.Disposed);
+        }
+        finally { release.Set(); }
+        TeapotCooldownProbe.Observation result = default;
+        Assert.True(SpinWait.SpinUntil(() => probe.TryTake(owner, out result), TimeSpan.FromSeconds(5)));
+        Assert.Equal(capturedAt, result.CapturedAt);
+        Assert.Equal(1.5, result.Seconds);
+        Assert.Null(result.Error);
+        Assert.True(image.Disposed);
+        Assert.False(probe.TryTake(owner, out _));
+    }
+
+    [Fact]
+    public async Task SwitchingRoleOrBattleDiscardsOldOcrAndDoesNotQueueAnotherWhileBusy()
+    {
+        var oldProbe = new TeapotCooldownProbe();
+        var newProbe = new TeapotCooldownProbe();
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true, RelayCdProbe = oldProbe };
+        var oldOwner = new object();
+        var newOwner = new object();
+        var oldImage = new CdProbeImage();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            Assert.True(oldProbe.TryStart(oldOwner, DateTime.UtcNow, () => oldImage, copy =>
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+                return 9d;
+            }));
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            // 实际路线交接入口必须立即结束，不等待仍被屏障阻塞的 OCR。
+            await point.StopRelayActionAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.False(oldImage.Disposed);
+            Assert.False(newProbe.TryStart(newOwner, DateTime.UtcNow, () => throw new InvalidOperationException("busy"), (CdProbeImage _) => 0.5));
+        }
+        finally { release.Set(); }
+        var newImage = new CdProbeImage();
+        Assert.True(SpinWait.SpinUntil(() => newProbe.TryStart(newOwner, DateTime.UtcNow, () => newImage, _ => 0.5), TimeSpan.FromSeconds(5)));
+        Assert.True(oldImage.Disposed);
+        Assert.False(oldProbe.TryTake(oldOwner, out _));
+        TeapotCooldownProbe.Observation result = default;
+        Assert.True(SpinWait.SpinUntil(() => newProbe.TryTake(newOwner, out result), TimeSpan.FromSeconds(5)));
+        Assert.Equal(0.5, result.Seconds);
+        Assert.True(newImage.Disposed);
+    }
 
     [Fact]
     public void OnlyPlainContinuousGroundNodesCarryTravelOver()

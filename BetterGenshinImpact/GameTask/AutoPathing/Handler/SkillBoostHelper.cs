@@ -1531,6 +1531,11 @@ public partial class PathExecutor
     private int CountVaresaECharges()
     {
         using var region = CaptureToRectArea();
+        return CountVaresaECharges(region);
+    }
+
+    private int CountVaresaECharges(ImageRegion region)
+    {
         var s = TaskContext.Instance().SystemInfo.AssetScale;
         // 两个充能点中心约 (1676,953)、(1691,953)，各约 10px 宽；
         // 取覆盖两者的横条 (1666,944) 40×18，右边缘距画面右边 214、下边缘距底边 118。
