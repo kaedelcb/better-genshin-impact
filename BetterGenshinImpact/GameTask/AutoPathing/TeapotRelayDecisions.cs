@@ -100,6 +100,18 @@ internal static class TeapotRelayDecisions
 
     internal static bool GroundTravel(string? move) => move == MoveModeEnum.Run.Code || move == MoveModeEnum.Dash.Code;
 
+    // 战斗和普通途经点可恢复路线的普通冲刺；精准靠近、采集/动作节点仍保留制动。
+    internal static bool CanRestoreApproachSprint(string mode, Waypoint point, string? originalMove, bool ground, bool travelActive) =>
+        mode == "连续赶路" && ground && !travelActive && ContinuousTravelDecisions.GroundMove(originalMove) &&
+        (point.Action == ActionEnum.Fight.Code && (point.Type == WaypointType.Path.Code || point.Type == WaypointType.Target.Code) ||
+         point.Type == WaypointType.Path.Code && string.IsNullOrEmpty(point.Action) && point.PickupTargetCount == null);
+
+    internal static bool ShouldOrdinarySprint(bool permitted, double distance, bool fight, bool slowApproach = false) =>
+        permitted && distance > (fight ? 5 : slowApproach ? 35 : 20);
+
+    internal static bool NeedsRunSprintUpdate(bool desired, bool recorded, bool keyDown) =>
+        desired != recorded || desired != keyDown;
+
     internal static bool CanTravel(string name, string? move, bool mavuikaFly) => GroundTravel(move) ||
         name == "玛薇卡" && (move == MoveModeEnum.Climb.Code || move == MoveModeEnum.Jump.Code || mavuikaFly && move == MoveModeEnum.Fly.Code);
 

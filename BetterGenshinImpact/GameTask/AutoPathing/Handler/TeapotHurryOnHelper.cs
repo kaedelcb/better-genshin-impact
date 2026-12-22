@@ -42,9 +42,9 @@ public partial class PathExecutor
         public bool TryStartRelayStartupAction(Func<CancellationToken, Task> action, CancellationToken parent)
         {
             parent.ThrowIfCancellationRequested();
-            if (!RelayManaged || RelayStartupActionOwned || !SoloAction.IsCompletedSuccessfully) return false;
+            if ((!RelayManaged && !StallManaged) || RelayStartupActionOwned || !SoloAction.IsCompletedSuccessfully) return false;
             RelayStartupActionOwned = true;
-            SprintMouseLogo = false;
+            SuppressOrdinarySprint();
             // 立即启动异步动作，到首次等待时将控制权还给当前寻路循环。
             SoloAction = action(RelayToken(parent));
             return true;
@@ -58,23 +58,26 @@ public partial class PathExecutor
         public bool StallManaged;
         public VaresaHurryState LegacyVaresa = new(); // 旧单角色的实际施放证据，可交给紧邻的持续疾冲路段。
         public int LegacyVaresaMissingFrames;
+        public DateTime LegacyVaresaSwitchAfter;
         public bool KeepForwardOnDispose;
         public bool KeepStartupOnDispose;
         public bool ContinuousGroundMovement;
         public bool MovementEnded { get; private set; }
         public CancellationToken MovementToken;
-        // 只有明确不捕获路点的接力长 E / 短 E / 冰神启动冲刺可跨点迁移；玛薇卡跳飞等旧动作不能迁移。
-        public bool CanTransferStartup => RelayManaged && RelayStartupActionOwned && MovementAction.IsCompletedSuccessfully &&
+        // 只有不捕获路点的接力或旧单角色瓦雷莎启动动作可跨点迁移；玛薇卡跳飞等旧动作不能迁移。
+        public bool LegacyVaresaStartupOwned => RelayStartupActionOwned && !RelayManaged && StallManaged;
+        public bool CanTransferStartup => (RelayManaged || LegacyVaresaStartupOwned) && RelayStartupActionOwned && MovementAction.IsCompletedSuccessfully &&
             !SoloAction.IsFaulted && !SoloAction.IsCanceled && !_stopRequested;
 
         public void TransferStartupTo(TeapotHurryOnState next)
         {
-            if (!RelayStartupActionOwned || !next.RelayManaged || next._relayStop != null)
+            bool sameOwnerKind = RelayManaged ? next.RelayManaged : LegacyVaresaStartupOwned && next.StallManaged && !next.RelayManaged;
+            if (!RelayStartupActionOwned || !sameOwnerKind || next._relayStop != null)
                 throw new InvalidOperationException("连续赶路启动动作所有权不匹配");
             next._relayStop = _relayStop;
             next.SoloAction = SoloAction;
             next.RelayStartupActionOwned = true;
-            next.SprintMouseLogo = false;
+            next.SuppressOrdinarySprint();
             _relayStop = null;
             SoloAction = Task.CompletedTask;
             RelayStartupActionOwned = KeepStartupOnDispose = KeepForwardOnDispose = false;
@@ -95,9 +98,25 @@ public partial class PathExecutor
         public bool RelayApproachSwitchAttempted;
         public WaypointForTrack? RelayWaypoint;
 
+        // 普通右键冲刺许可独立于 HurryOnLogo/RelayApproaching（后者只阻止再次启动特殊赶路）。
+        public bool OrdinarySprintAfterTravel;
+        public bool OrdinarySprintResumeLogged;
+        public void RestoreOrdinarySprint()
+        {
+            if (!SprintMouseLogo || !OrdinarySprintAfterTravel) OrdinarySprintResumeLogged = false;
+            SprintMouseLogo = true;
+            OrdinarySprintAfterTravel = true;
+        }
+        public void SuppressOrdinarySprint()
+        {
+            SprintMouseLogo = false;
+            OrdinarySprintAfterTravel = OrdinarySprintResumeLogged = false;
+        }
+
         public void ResetRelayMotion()
         {
             HurryOnLogo = SprintMouseLogo = TrackingLogo = Mwktiao = true;
+            OrdinarySprintAfterTravel = OrdinarySprintResumeLogged = false;
             HurryOnIn = IsFlyingMwk = IsFlyingIn = Aa = MwktiaoIn = false;
             MavikaFlyCount = RunCount = ContinueHurryOn = IsClimbLogo = NextistanceCount = 0;
             LastElementalSkillTime = DateTime.MinValue;
@@ -242,7 +261,7 @@ public partial class PathExecutor
         bool skipOldHurry,
         bool? hurryOnBool,
         string nextAvatarIndexStop,
-        TeapotHurryOnState st)
+        TeapotHurryOnState st, long? frameTick = null)
     {
                 var soloMavuika = st.SoloMavuika;
                 var ownedAction = soloMavuika || st.RelayManaged || st.StallManaged;
@@ -463,16 +482,33 @@ public partial class PathExecutor
                     }
                     else if (notflying)
                     {
-                        await SwitchAvatar(avatar.Index.ToString());
+                        if (avatar.Name == "瓦雷莎" && st.StallManaged)
+                        {
+                            if (!avatar.IsActive(screen2))
+                            {
+                                if (DateTime.UtcNow < st.LegacyVaresaSwitchAfter)
+                                {
+                                    st.RestoreOrdinarySprint();
+                                    return false;
+                                }
+                                var switched = await SwitchAvatar(avatar.Index.ToString());
+                                st.LegacyVaresaSwitchAfter = switched == null ? DateTime.UtcNow.AddSeconds(2) : DateTime.MinValue;
+                                if (switched == null) st.RestoreOrdinarySprint();
+                                st.RefreshFrame = true;
+                                return false; // 真实切换或失败后均换一帧；失败防抖期间继续普通寻路。
+                            }
+                        }
+                        else await SwitchAvatar(avatar.Index.ToString());
                     }
-                    
-                    if (avatar.Name == "瓦雷莎")
+
+                    if (avatar.Name == "瓦雷莎" && !st.StallManaged)
                     {
                         waypoint.MoveMode = MoveModeEnum.Run.Code;
                         st.SprintMouseLogo = false;
                     }
 
-                    if(_mwkFlyJumpDistance>0 && distance < _mwkFlyJumpDistance)st.HurryOnLogo = false; 
+                    if (_mwkFlyJumpDistance > 0 && distance < _mwkFlyJumpDistance && (avatar.Name != "瓦雷莎" || !st.StallManaged))
+                        st.HurryOnLogo = false;
               
                     if(num % 5 == 1)Logger.LogInformation("自动赶路：{t} 赶路...{t2}",avatar.Name,Math.Round(distance));
 
@@ -787,32 +823,60 @@ public partial class PathExecutor
                     }
                     else if (avatar.Name == "瓦雷莎") //长E类型
                     {
-                        await Delay(300, ct);
-                        bool shouldCast;
-                        VaresaCharges before = default;
                         if (st.StallManaged)
                         {
-                            // 旧单角色在切人后用一张实际出战图替代原先的多次技能色块读屏，不采用切人前旧图。
-                            using var beforeFrame = CaptureToRectArea();
-                            if (!Bv.IsInMainUi(beforeFrame) || !avatar.IsActive(beforeFrame)) return false;
-                            before = ReadTeapotVaresaCharges(beforeFrame);
-                            if (PartyConfig.TravelMode == "连续赶路" && st.LegacyVaresa.HasAttemptOrConfirmed)
+                            // 普通移动期间直接复用本帧已确认出战的充能；CD 中不先松右键或等待 300ms。
+                            if (!Bv.IsInMainUi(screen2) || !avatar.IsActive(screen2)) return false;
+                            long now = Environment.TickCount64;
+                            long observedAt = frameTick ?? now;
+                            if (st.RelayStartupActionOwned || st.LegacyVaresa.DashConfirmed || st.LegacyVaresa.AwaitingStart(now))
                             {
-                                // 300ms 内充能可能刚刷新：先复核上一发实际施放，不能覆盖其亮→灰证据再长 E。
-                                if (st.LegacyVaresa.Observe(before, VaresaBarVisible(beforeFrame), Environment.TickCount64))
+                                st.SuppressOrdinarySprint(); // 单帧夜魂条/运动图标漏检不能绕过疾冲结束确认。
+                                return false;
+                            }
+                            if (!ContinuousTravelDecisions.FreshArrivalFrame(observedAt, now)) return false;
+                            var before = ReadTeapotVaresaCharges(screen2);
+                            if (st.LegacyVaresa.HasAttemptOrConfirmed)
+                            {
+                                bool wasConfirmed = st.LegacyVaresa.DashConfirmed;
+                                if (st.LegacyVaresa.Observe(before, VaresaBarVisible(screen2), observedAt))
                                 {
-                                    st.HurryOnLogo = true;
-                                    st.SprintMouseLogo = false;
+                                    if (!wasConfirmed && st.LegacyVaresa.DashConfirmed) avatar.LastSkillTime = DateTime.UtcNow;
+                                    st.SuppressOrdinarySprint();
                                     return false;
                                 }
-                                if (!st.LegacyVaresa.CanRetry(before)) return false;
+                                if (!st.LegacyVaresa.CanRetry(before))
+                                {
+                                    // 过期试放且仍无法证实消耗，只有普通移动；等下次实际可用充能重新试放。
+                                    if (!st.LegacyVaresa.DashConfirmed) st.LegacyVaresa.Reset();
+                                    st.RestoreOrdinarySprint();
+                                    return false;
+                                }
                             }
-                            shouldCast = before.BothKnown && before.ReadyCount > 0;
+                            if (!before.BothKnown || before.ReadyCount == 0)
+                            {
+                                st.RestoreOrdinarySprint();
+                                return false;
+                            }
+                            // 先取得可取消动作所有权，再建立实际长 E 记录。后台只负责按键和动画间隔，
+                            // 充能确认交回主循环新鲜画面，避免后台截图恢复拖住取消或跨路点收尾。
+                            var varesaState = st.LegacyVaresa;
+                            st.TryStartRelayStartupAction(ActivateLegacyVaresaAsync, this.ct);
+                            return false;
+
+                            async Task ActivateLegacyVaresaAsync(CancellationToken token)
+                            {
+                                token.ThrowIfCancellationRequested();
+                                InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+                                varesaState.BeginAttempt(before, Environment.TickCount64);
+                                await SimulateHoldActionAsync(GIActions.ElementalSkill, 300, token);
+                                await Delay(300, token);
+                            }
                         }
-                        else shouldCast = !await AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, 2, ct);
+                        await Delay(300, ct);
+                        bool shouldCast = !await AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, 2, ct);
                         if (shouldCast)
                         {
-                            if (st.StallManaged) st.LegacyVaresa.BeginAttempt(before);
                             InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
                             await Delay(300, ct);
                             InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
@@ -842,8 +906,6 @@ public partial class PathExecutor
                             {
                                 var higher = new Scalar(0, 221, 250);
                                 using var region2 = CaptureToRectArea();
-                                if (st.StallManaged && Bv.IsInMainUi(region2) && avatar.IsActive(region2))
-                                    st.LegacyVaresa.Observe(ReadTeapotVaresaCharges(region2), VaresaBarVisible(region2), Environment.TickCount64);
                                 using var mask = OpenCvCommonHelper.Threshold(region2.DeriveCrop(1686, 949, 10, 10).SrcMat,higher);
                                 using var labels = new Mat();
                                 using var stats = new Mat();

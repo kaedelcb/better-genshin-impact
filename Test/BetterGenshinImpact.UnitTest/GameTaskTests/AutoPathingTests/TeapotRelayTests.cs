@@ -470,6 +470,58 @@ public class TeapotRelayTests
         Assert.False(TeapotRelayDecisions.CanTravel("玛薇卡", MoveModeEnum.Fly.Code, false));
     }
 
+    [Theory]
+    [InlineData("连续赶路", "fight", "dash", true, false, true)]
+    [InlineData("连续赶路", "fight", "run", true, false, true)]
+    [InlineData("连续赶路", "fight", "walk", true, false, true)]
+    [InlineData("连续赶路", "", "dash", true, false, true)]
+    [InlineData("连续赶路", "fight", "dash", true, true, false)] // 技能仍在持续，不抢普通右键。
+    [InlineData("连续赶路", "fight", "dash", false, false, false)]
+    [InlineData("连续赶路", "fight", "jump", true, false, false)]
+    [InlineData("连续赶路", "combat_script", "dash", true, false, false)]
+    [InlineData("精准靠近", "fight", "dash", true, false, false)]
+    public void OrdinarySprintResumesAfterTravelOnlyAtAllowedGroundApproach(string mode, string action,
+        string move, bool ground, bool activeSkill, bool expected)
+    {
+        var point = new Waypoint { Type = WaypointType.Path.Code, Action = action, MoveMode = move };
+        Assert.Equal(expected, TeapotRelayDecisions.CanRestoreApproachSprint(mode, point, move, ground, activeSkill));
+        point.Type = WaypointType.Target.Code;
+        if (action != ActionEnum.Fight.Code)
+            Assert.False(TeapotRelayDecisions.CanRestoreApproachSprint(mode, point, move, ground, activeSkill));
+    }
+
+    [Theory]
+    [InlineData(true, 5.1, true, false, true)]
+    [InlineData(true, 5, true, false, false)]
+    [InlineData(false, 35, true, false, false)]
+    [InlineData(true, 21, false, false, true)]
+    [InlineData(true, 21, false, true, false)]
+    [InlineData(true, 36, false, true, true)]
+    [InlineData(false, 60, false, false, false)]
+    public void OrdinarySprintRespectsFightThresholdAndRestoredNormalDistance(bool allowed, double distance, bool fight,
+        bool slowApproach, bool expected) =>
+        Assert.Equal(expected, TeapotRelayDecisions.ShouldOrdinarySprint(allowed, distance, fight, slowApproach));
+
+    [Fact]
+    public void OrdinarySprintPermissionDoesNotReopenSpecialTravelOrPretendKeyAlreadyPressed()
+    {
+        var point = new PathExecutor.TeapotHurryOnState { RelayApproaching = true, HurryOnLogo = false };
+        point.SuppressOrdinarySprint();
+        Assert.False(TeapotRelayDecisions.ShouldOrdinarySprint(point.SprintMouseLogo, 25, true));
+        point.RestoreOrdinarySprint();
+        Assert.True(point.RelayApproaching);
+        Assert.False(point.HurryOnLogo);
+        Assert.True(point.OrdinarySprintAfterTravel);
+        Assert.True(TeapotRelayDecisions.ShouldOrdinarySprint(point.SprintMouseLogo, 10, true));
+        Assert.True(TeapotRelayDecisions.NeedsRunSprintUpdate(true, true, false)); // 旧 fastMode=true，但此前从没按下右键。
+        Assert.False(TeapotRelayDecisions.NeedsRunSprintUpdate(true, true, true));
+        Assert.True(TeapotRelayDecisions.NeedsRunSprintUpdate(false, true, true));
+        Assert.True(TeapotRelayDecisions.NeedsRunSprintUpdate(false, false, true)); // 许可关闭、记录清零，但真实右键仍按住，必须松键。
+        Assert.False(TeapotRelayDecisions.NeedsRunSprintUpdate(false, false, false));
+        point.SuppressOrdinarySprint();
+        Assert.False(point.OrdinarySprintAfterTravel);
+    }
+
     [Fact]
     public void StraightRouteIsNotASharpTurn()
     {

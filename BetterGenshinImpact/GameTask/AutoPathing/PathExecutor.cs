@@ -3589,8 +3589,10 @@ public partial class PathExecutor
             && ResolveRelayCandidates(configuredRelay).Length > 0 ? configuredRelay : null;
         var originalMove = waypoint.MoveMode;
         bool keepForward = CanClaimContinuousForwardAtEntry(waypoint, isPoint, moveBeforeMainAvatarConfirmation);
-        if (keepForward && (_continuousForwardHandoff.StartupOwner != null &&
-                (relay == null || !TeapotRelayDecisions.GroundTravel(originalMove) || relay.LastActive != _continuousForwardHandoff.ActiveAvatar) ||
+        if (keepForward && (_continuousForwardHandoff.StartupOwner is { } owner &&
+                (!TeapotRelayDecisions.GroundTravel(originalMove) || (owner.RelayManaged
+                    ? relay == null || relay.LastActive != _continuousForwardHandoff.ActiveAvatar
+                    : relay != null || _hurryOnAvatar != "瓦雷莎" || _continuousForwardHandoff.LegacyVaresa == null)) ||
             _continuousForwardHandoff.LegacyVaresa != null && (relay != null || _hurryOnAvatar != "瓦雷莎")))
         {
             ReleaseContinuousForwardHandoff();
@@ -3731,6 +3733,8 @@ public partial class PathExecutor
             {
                 if (legacy != null) teapotState.LegacyVaresa = legacy;
                 startup?.TransferStartupTo(teapotState);
+                ObserveVaresaMovement(relay, teapotState, afterSwitch ?? screen, position, entryFrameTick, true,
+                    TeapotRelayDecisions.GroundTravel(originalMove));
                 if (TryPrepareContinuousForwardHandoff(relay, teapotState, waypoint, nextWaypoint, continuousMovementTarget,
                         position, priorSample, afterSwitch ?? screen, allowContinuousForwardHandoff, true, yellowBlood,
                         incomingSprint, priorSampleTick, entryFrameTick, out _))
@@ -3818,7 +3822,8 @@ public partial class PathExecutor
         var moveLoopDelayMs = PartyConfig.UseNewHurrySystem && _hurryOnAvatar == "瓦雷莎" && avatar != null ? 50 : 100;
 
         // 按下w，一直走；瓦雷莎正常交接保持已按下的 W，不重发导致疾冲退出的按键。
-        if (!flyDelay && (!keepForward || !ForwardKeyDown())) InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+        if (!flyDelay && !teapotState.StallMovementPaused && (!keepForward || !ForwardKeyDown()))
+            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
         
         while (!ct.IsCancellationRequested)
         {
@@ -3877,6 +3882,11 @@ public partial class PathExecutor
                 lastContinuousSample = null;
                 await Delay(moveLoopDelayMs, ct);
                 continue; // 真实截图恢复后的旧帧不用于重启刚取消的技能。
+            }
+            if (teapotState.LegacyVaresaStartupOwned && teapotState.SoloAction.IsCompleted)
+            {
+                await teapotState.StopRelayActionAsync(ct);
+                continue; // 启动已完成，使用下一张新图确认疾冲或恢复普通冲刺，不沿用长 E 前的帧。
             }
 
             if ((relay != null || soloStallManaged || teapotState.ContinuousGroundMovement) && !Bv.IsInMainUi(screen2))
@@ -4123,6 +4133,12 @@ public partial class PathExecutor
             // 普通连续路点先判断提前到达/越点，再启动本帧的新技能或切人。
             long sampleTick = Environment.TickCount64;
             bool freshForHandoff = additionalTimeInMs == 0 && (trustedPosition != null || positionMatched);
+            if (!yellowBlood && ObserveVaresaMovement(relay, teapotState, screen2, position, frameTick, freshForHandoff,
+                    TeapotRelayDecisions.GroundTravel(originalMove) && (relay != null || soloGroundTravel)))
+            {
+                fastMode = false;
+                fastModeColdTime = DateTime.MinValue;
+            }
             Point2f? priorSample = sampleTick - lastContinuousSampleTick <= 500 ? lastContinuousSample : null;
             double? continuousArrivalRadius = null;
             if (!skipSoloHurryForStall && TryPrepareContinuousForwardHandoff(relay, teapotState, waypoint, nextWaypoint,
@@ -4187,18 +4203,21 @@ public partial class PathExecutor
                     continue; // 切人、启停技能和脱困后重新取画面与位置。
                 }
                 if (teapotState.SprintMouseLogo != sprintBefore || teapotState.StallSuppressSprint != suppressedBefore) fastMode = false;
+                if (teapotState.SprintMouseLogo && !sprintBefore) fastModeColdTime = DateTime.MinValue;
             }
 
+            bool legacySprintBefore = teapotState.SprintMouseLogo;
             if ((avatar != null || relay != null) && isPoint && !yellowBlood)
             {
                 // 新赶路系统启用时跳过旧版赶路逻辑（公版赶路放在下方到达判断与视角旋转之后执行）
                 bool skipOldHurry = PartyConfig.UseNewHurrySystem;
                 if (relay == null && !skipSoloHurryForStall && !PartyConfig.UseNewHurrySystem && avatar != null &&
-                    !(soloGroundTravel && KeepLegacyGroundSkill(teapotState, avatar, screen2, waypoint, skillNext, skillNextDistance, distance)))
+                    !teapotState.StallMovementPaused &&
+                    !(soloGroundTravel && KeepLegacyGroundSkill(teapotState, avatar, screen2, waypoint, skillNext, skillNextDistance, distance, originalMove, frameTick)))
                 {
                     // 茶包版赶路逻辑已抽离到 TeapotHurryOnHelper.cs（选项1：position/additionalTimeInMs 按值传入）。
                     // 返回 true 表示原"赶路靠近超时-2"应 break 主循环。
-                    if (await ExecuteTeapotHurryOnAsync(waypoint, skillNext, skillNextDistance, distance, position, additionalTimeInMs, avatar, screen2, num, isPoint, yellowBlood, skipOldHurry, hurryOnBool, nextAvatarIndexStop, teapotState))
+                    if (await ExecuteTeapotHurryOnAsync(waypoint, skillNext, skillNextDistance, distance, position, additionalTimeInMs, avatar, screen2, num, isPoint, yellowBlood, skipOldHurry, hurryOnBool, nextAvatarIndexStop, teapotState, frameTick))
                     {
                         break;
                     }
@@ -4253,8 +4272,16 @@ public partial class PathExecutor
                 }
             }
             
+            if (relay == null && legacySprintBefore != teapotState.SprintMouseLogo)
+            {
+                if (!teapotState.SprintMouseLogo && !teapotState.RelayStartupActionOwned && teapotState.MovementAction.IsCompleted &&
+                    InputHub.Foreground.IsKeyDown(GIActions.SprintMouse.ToActionKey().ToVK()))
+                    InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+                fastMode = false;
+                if (teapotState.SprintMouseLogo) fastModeColdTime = DateTime.MinValue;
+            }
             var stopThresholdNonPoint = closeDistance.HasValue ? closeDistance.Value : (retryDis > 6 ? 15 : 4);
-            if (!(teapotState.ContinuousGroundMovement && teapotState.StallMovementPaused) &&
+            if (!(isPoint && !PartyConfig.UseNewHurrySystem && teapotState.StallMovementPaused) &&
                 distance < (!isPoint ? stopThresholdNonPoint : continuousArrivalRadius ?? (teapotState.HurryOnLogo ? 4 : 6)))
             {
                 if (relay != null)
@@ -4613,35 +4640,38 @@ public partial class PathExecutor
                 continue;
             }
 
-            // 只有设置为run才会一直疾跑
+            // 普通冲刺许可独立于技能启动/接近状态。fastMode 必须与真实已发出的冲刺键相符。
+            bool ordinarySprintAllowed = teapotState.SprintMouseLogo;
+            bool fightPoint = waypoint.Action == ActionEnum.Fight.Code;
+            void LogRestoredSprint()
+            {
+                if (PartyConfig.UseNewHurrySystem || !teapotState.OrdinarySprintAfterTravel || teapotState.OrdinarySprintResumeLogged) return;
+                teapotState.OrdinarySprintResumeLogged = true;
+                Logger.LogDebug("自动赶路：{Name} 恢复普通冲刺，移动 {Mode}，{PointType}，剩余距离 {Distance:F1}",
+                    relay?.LastActive ?? avatar?.Name ?? "普通移动", waypoint.MoveMode, fightPoint ? "战斗节点" : "普通节点", distance);
+            }
             if (waypoint.MoveMode == MoveModeEnum.Run.Code)
             {
-                if (distance > ((waypoint.Action == ActionEnum.Fight.Code ? 5 :20))!= fastMode) // 距离大于20时可以使用疾跑/自由泳
+                bool desiredSprint = TeapotRelayDecisions.ShouldOrdinarySprint(ordinarySprintAllowed, distance, fightPoint);
+                // 旧玛薇卡等受控冲刺脉冲有独立所有权，不在它未结束时抢松右键。
+                bool keyDown = PartyConfig.UseNewHurrySystem || !teapotState.MovementAction.IsCompleted
+                    ? fastMode : InputHub.Foreground.IsKeyDown(GIActions.SprintMouse.ToActionKey().ToVK());
+                if (teapotState.MovementAction.IsCompleted && TeapotRelayDecisions.NeedsRunSprintUpdate(desiredSprint, fastMode, keyDown))
                 {
-                    if (fastMode)
-                    {
-                        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-                    }
-                    else
-                    {
-                        if (teapotState.SprintMouseLogo)
-                        {
-                            // Logger.LogInformation("333");
-                            InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
-                        }
-                    }
-
-                    fastMode = !fastMode;
+                    InputHub.Foreground.SimulateAction(GIActions.SprintMouse, desiredSprint ? KeyType.KeyDown : KeyType.KeyUp);
+                    if (desiredSprint) LogRestoredSprint();
+                    fastMode = desiredSprint;
                 }
             }
             else if (waypoint.MoveMode == MoveModeEnum.Dash.Code)
             {
-                if ((relay == null || teapotState.SprintMouseLogo) && distance > (waypoint.Action == ActionEnum.Fight.Code ? 5 : (!teapotState.HurryOnLogo ? 35 : 20))) // 距离大于25时可以使用疾跑
+                if (TeapotRelayDecisions.ShouldOrdinarySprint(ordinarySprintAllowed, distance, fightPoint,
+                        !teapotState.HurryOnLogo && !teapotState.OrdinarySprintAfterTravel))
                 {
                     if (Math.Abs((fastModeColdTime - DateTime.UtcNow).TotalMilliseconds) > 1000) //冷却一会
                     {
                         fastModeColdTime = DateTime.UtcNow;
-                        if (relay == null && !teapotState.HurryOnLogo && dushed && teapotState.Mwktiao)
+                        if (relay == null && !teapotState.HurryOnLogo && !teapotState.OrdinarySprintAfterTravel && dushed && teapotState.Mwktiao)
                         {
                             dushed = false;
                             if (soloStallManaged)
@@ -4669,6 +4699,7 @@ public partial class PathExecutor
                         else
                         {
                             InputHub.Foreground.SimulateAction(GIActions.SprintMouse);
+                            LogRestoredSprint();
                         }
                     }
                 }
@@ -4701,13 +4732,14 @@ public partial class PathExecutor
                 }
 
                 // 自动疾跑
-                if (distance > 20 && PartyConfig.AutoRunEnabled)
+                if (ordinarySprintAllowed && distance > 20 && PartyConfig.AutoRunEnabled)
                 {
                     // var dashTime = nextDistance > 90 ? 3500 : 2500;
                     if (Math.Abs((fastModeColdTime - DateTime.UtcNow).TotalMilliseconds) > 2500) //冷却时间2.5s，回复体力用
                     {
                         fastModeColdTime = DateTime.UtcNow;
                         InputHub.Foreground.SimulateAction(GIActions.SprintMouse);
+                        LogRestoredSprint();
                     }
                 }
             }

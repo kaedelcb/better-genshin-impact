@@ -67,7 +67,7 @@ public partial class PathExecutor
         ReleaseContinuousForwardHandoff();
         if (_relayActionPoint is { MovementEnded: false } point)
         {
-            if (point.ContinuousGroundMovement && (point.HurryInputBusy || point.RelayStartupActionOwned))
+            if ((point.ContinuousGroundMovement || point.LegacyVaresaStartupOwned) && (point.HurryInputBusy || point.RelayStartupActionOwned))
             {
                 point.RequestHurryStop();
                 point.StallCancelling = point.StallSuppressSprint = true;

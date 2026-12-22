@@ -64,7 +64,8 @@ public partial class PathExecutor
 
     private async Task<bool> SettleStoppedContinuousInputAsync(TeapotHurryOnState point)
     {
-        if (!point.ContinuousGroundMovement || (!point.StallCancelling && !point.RelayStartupActionOwned && !point.HurryInputBusy) || ForwardKeyDown()) return false;
+        if ((!point.ContinuousGroundMovement && !point.LegacyVaresaStartupOwned) ||
+            (!point.StallCancelling && !point.RelayStartupActionOwned && !point.HurryInputBusy) || ForwardKeyDown()) return false;
         point.RequestHurryStop();
         await point.StopRelayActionAsync(ct);
         point.StallCancelling = false;
@@ -76,7 +77,7 @@ public partial class PathExecutor
     // W 已松开就不能继续继承瓦雷莎疾冲，即使夜魂条仍在；正在确认施放的后台任务仍由原所有权收尾。
     private static void ForgetVaresaDashAfterStop(TeapotHurryOnState point, TeapotRelayState? relay)
     {
-        if (point.LegacyVaresa.HasAttemptOrConfirmed)
+        if (point.LegacyVaresa.HasAttemptOrConfirmed && !point.LegacyVaresaStartupOwned)
         {
             point.LegacyVaresa.Reset();
             point.LegacyVaresaMissingFrames = 0;
@@ -151,6 +152,44 @@ public partial class PathExecutor
         return null;
     }
 
+    // 真实疾冲可能已结束但夜魂条仍在。只在已确认 E 消耗、实际拥有当前出战角色且 W 连续的地面路段，
+    // 复用主循环的新鲜坐标连续观察速度。后台启动所有者尚未收尾时不竞争修改其确认状态。
+    private bool ObserveVaresaMovement(TeapotRelayState? relay, TeapotHurryOnState point, ImageRegion frame,
+        Point2f position, long frameTick, bool fresh, bool groundTravel)
+    {
+        if ((!point.StallManaged && relay == null) || point.RelayStartupActionOwned || !point.SoloAction.IsCompletedSuccessfully) return false;
+        if ((relay?.LastActive ?? _hurryOnAvatar) != "瓦雷莎") return false;
+        var record = relay?.Record("瓦雷莎");
+        var state = record?.Varesa ?? point.LegacyVaresa;
+        if (!state.DashConfirmed) return false;
+        bool reliable = fresh && !point.StallSuppressSprint && !point.StallCancelling && !point.StallMovementPaused &&
+            ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64) && ForwardKeyDown() &&
+            _combatScenes?.SelectAvatar("瓦雷莎") is { } varesa && varesa.IsActive(frame) && groundTravel && ContinuousForwardFrameSafe(frame);
+        if (!state.ObserveMovement(position.X, position.Y, frameTick, reliable)) return false;
+        Logger.LogInformation("自动赶路：瓦雷莎 同向位移连续降速（{Speed:F1}/{Reference:F1}），短暂松 W 确认退出并恢复普通移动",
+            state.CurrentSpeed, state.ReferenceSpeed);
+        // 降速是证据而非绝对图标判定；先实际松 W 确保疾冲终止，300ms 后恢复正常路线冲刺。
+        // 不在寻路帧 await 刹车，主循环按现有时间边界继续定位/转向。
+        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        point.SuppressOrdinarySprint();
+        point.StallPauseUntil = Environment.TickCount64 + 300;
+        point.StallSuppressSprint = true;
+        if (record != null)
+        {
+            ResetVaresaTravel(record);
+            ResetLiveCd(record);
+            record.ProbeAfter = DateTime.MinValue;
+        }
+        else
+        {
+            state.Reset();
+            point.LegacyVaresaMissingFrames = 0;
+            // 接近时是否允许冲刺由下方旧单角色接近规则决定；不要绕过精确节点保护。
+            point.SprintMouseLogo = false;
+        }
+        return true;
+    }
+
     // 每次提前到达都复核本帧真实出战和赶路态，不使用接力 Active、冷却记录或启动宽限作为速度证据。
     private string? ReadContinuousActiveSkill(TeapotRelayState? relay, TeapotHurryOnState point, ImageRegion frame, long frameTick)
     {
@@ -159,12 +198,16 @@ public partial class PathExecutor
         if (name == "瓦雷莎")
         {
             // 背景动作仍在写确认状态时，不用它为旧画面增加提前到达距离。
-            if (relay != null && point.RelayStartupActionOwned && !point.SoloAction.IsCompletedSuccessfully) return null;
+            if (point.RelayStartupActionOwned && !point.SoloAction.IsCompletedSuccessfully) return null;
             bool bar = VaresaBarVisible(frame);
             var state = relay != null ? relay.Record(name).Varesa : point.LegacyVaresa;
             // 先复核旧单角色迟到的充能消耗，再判断半径；不以切人后的夜魂条直接推断疾冲。
             if (relay == null && state.HasAttemptOrConfirmed)
+            {
+                bool wasConfirmed = state.DashConfirmed;
                 state.Observe(state.DashConfirmed ? default : ReadTeapotVaresaCharges(frame), bar, frameTick);
+                if (!wasConfirmed && state.DashConfirmed) avatar.LastSkillTime = DateTime.UtcNow;
+            }
             return ContinuousTravelDecisions.ConfirmedTravelRole(name, true, bar, state.ConfirmedForFrame(bar, frameTick));
         }
         // 玛薇卡当前摩托/下车图标、希诺宁当前滑轮标志、安娜丝塔夏当前长 E 赶路图标。
@@ -194,11 +237,16 @@ public partial class PathExecutor
         sprinting |= InputHub.Foreground.IsKeyDown(GIActions.SprintMouse.ToActionKey().ToVK());
         bool compatibleSkill = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode) && TeapotRelayDecisions.GroundTravel(movementTarget.MoveMode);
         // walk 不主动放 E/冲刺，也不能强行把路线作者的慢行要求改成高速疾冲。
-        if (!compatibleSkill && (observedSkill != null || point.LegacyVaresa.HasAttemptOrConfirmed || point.RelayStartupActionOwned)) return false;
+        // 降速第一帧已经不享受10的半径，但疾冲尚未确认结束时仍不能直接跨入慢行路段。
+        bool varesaMayStillTravel = relay?.LastActive == "瓦雷莎" && relay.Record("瓦雷莎").Varesa.DashConfirmed ||
+            point.LegacyVaresa.DashConfirmed || point.LegacyVaresa.AwaitingStart(Environment.TickCount64);
+        if (!compatibleSkill && (observedSkill != null || varesaMayStillTravel || point.RelayStartupActionOwned)) return false;
         if (!ContinuousTravelDecisions.CanCarry(PartyConfig.TravelMode, waypoint, track, movementTarget, true, true,
                 ContinuousTravelDecisions.TurnTooSharp(angle, observedSkill))) return false;
-        bool transferStartup = point.CanTransferStartup && compatibleSkill && !point.RelayApproaching && relay?.LastActive is { } ownerName &&
+        string? ownerName = relay?.LastActive ?? (point.LegacyVaresaStartupOwned ? "瓦雷莎" : null);
+        bool transferStartup = point.CanTransferStartup && compatibleSkill && !point.RelayApproaching && ownerName != null &&
             _combatScenes?.SelectAvatar(ownerName) is { } ownerAvatar && ownerAvatar.IsActive(frame);
+        if (point.LegacyVaresaStartupOwned && !transferStartup) return false; // 无法继承本次长 E 证据，就真实松 W，不盲目保留疾冲。
         // 只允许可迁移启动动作跨点；旧玛薇卡跳飞/移动脉冲须收回，不把旧路点的决策带入新路点。
         if (point.HurryInputBusy && !transferStartup && (!point.RelayManaged && !point.StallManaged || !compatibleSkill)) return false;
         arrivalRadius = ContinuousTravelDecisions.ArrivalRadius(skill, sprinting, previous, waypoint, movementTarget, angle);
@@ -208,7 +256,7 @@ public partial class PathExecutor
         var legacy = relay == null && compatibleSkill && point.LegacyVaresa.HasAttemptOrConfirmed &&
             _combatScenes?.SelectAvatar("瓦雷莎") is { } varesa && varesa.IsActive(frame) ? point.LegacyVaresa : null;
         _continuousForwardHandoff.Arm(track, legacy, transferStartup ? point : null,
-            transferStartup ? relay!.LastActive : legacy != null ? "瓦雷莎" : null,
+            transferStartup ? ownerName : legacy != null ? "瓦雷莎" : null,
             lastFresh, position, lastFresh.HasValue ? priorSampleTick : frameTick,
             sprinting && observedSkill == null && !point.RelayStartupActionOwned); // 不把旧技能冲刺当作下一点的普通冲刺证据。
         point.KeepForwardOnDispose = true;
@@ -268,7 +316,7 @@ public partial class PathExecutor
     }
 
     private bool KeepLegacyGroundSkill(TeapotHurryOnState point, Avatar avatar, ImageRegion frame,
-        WaypointForTrack waypoint, Waypoint? next, double? nextDistance, double distance)
+        WaypointForTrack waypoint, Waypoint? next, double? nextDistance, double distance, string originalMove, long frameTick)
     {
         if (ContinuousTeapot && point.StallManaged && avatar.Name == "玛薇卡" && next?.MoveMode == MoveModeEnum.Walk.Code &&
             distance <= Math.Min(Math.Max(6, PartyConfig.Distance), 40) && avatar.IsActive(frame))
@@ -287,7 +335,8 @@ public partial class PathExecutor
                     InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                     point.LastElementalSkillTime = DateTime.UtcNow;
                 }
-                point.HurryOnLogo = point.TrackingLogo = point.SprintMouseLogo = false;
+                point.HurryOnLogo = point.TrackingLogo = false;
+                point.SuppressOrdinarySprint();
                 return true;
             }
         }
@@ -299,44 +348,92 @@ public partial class PathExecutor
             {
                 // 已确认滑轮态，真实精确靠近或步行需求优先退出，不重复 OCR/长等待。
                 if (point.TrackingLogo) InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                point.HurryOnLogo = point.TrackingLogo = point.SprintMouseLogo = false;
+                point.HurryOnLogo = point.TrackingLogo = false;
+                point.SuppressOrdinarySprint();
             }
             else point.HurryOnLogo = point.SprintMouseLogo = true;
             return true;
         }
-        return KeepLegacyVaresaDash(point, avatar, frame, waypoint, next, nextDistance, distance);
+        if (ContinuousTeapot && point.StallManaged && (avatar.Name is "玛薇卡" or "希诺宁") &&
+            (!point.SprintMouseLogo || !point.HurryOnLogo && !point.OrdinarySprintAfterTravel) && !point.HurryInputBusy &&
+            (!avatar.IsActive(frame) || !IsTeapotTravelActiveByFrame(avatar, frame)) &&
+            TeapotRelayDecisions.CanRestoreApproachSprint(PartyConfig.TravelMode, waypoint, originalMove, true, false))
+            point.RestoreOrdinarySprint();
+        return KeepLegacyVaresaDash(point, avatar, frame, waypoint, next, nextDistance, distance, originalMove, frameTick);
     }
 
     private bool KeepLegacyVaresaDash(TeapotHurryOnState point, Avatar avatar, ImageRegion frame,
-        WaypointForTrack waypoint, Waypoint? next, double? nextDistance, double distance)
+        WaypointForTrack waypoint, Waypoint? next, double? nextDistance, double distance, string originalMove, long frameTick)
     {
-        if (avatar.Name != "瓦雷莎" || !ContinuousTeapot || !point.StallManaged ||
-            !point.LegacyVaresa.HasAttemptOrConfirmed || !point.SoloAction.IsCompletedSuccessfully || !point.MovementAction.IsCompletedSuccessfully) return false;
+        if (avatar.Name != "瓦雷莎" || PartyConfig.UseNewHurrySystem || !point.StallManaged ||
+            !point.SoloAction.IsCompletedSuccessfully || !point.MovementAction.IsCompletedSuccessfully) return false;
+        bool approaching = TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
+            PartyConfig.Distance, RelayTurnTooSharp(waypoint, next, avatar.Name));
+        void RestoreNormalMovement()
+        {
+            waypoint.MoveMode = originalMove;
+            if (!approaching || TeapotRelayDecisions.CanRestoreApproachSprint(PartyConfig.TravelMode, waypoint, originalMove, true, false))
+            {
+                if (!point.SprintMouseLogo || approaching && !point.OrdinarySprintAfterTravel) point.RestoreOrdinarySprint();
+            }
+            else point.SuppressOrdinarySprint();
+            if (approaching) point.HurryOnLogo = point.TrackingLogo = false;
+        }
         if (!ForwardKeyDown() || !avatar.IsActive(frame))
         {
             point.LegacyVaresa.Reset();
             point.LegacyVaresaMissingFrames = 0;
-            return false;
+            RestoreNormalMovement();
+            return approaching;
+        }
+        if (!point.LegacyVaresa.HasAttemptOrConfirmed)
+        {
+            RestoreNormalMovement();
+            return approaching;
+        }
+        long now = Environment.TickCount64;
+        if (!ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now))
+        {
+            if (point.LegacyVaresa.DashConfirmed || point.LegacyVaresa.AwaitingStart(now))
+            {
+                point.SuppressOrdinarySprint();
+                return true;
+            }
+            RestoreNormalMovement();
+            return approaching;
         }
         var charges = point.LegacyVaresa.DashConfirmed ? default : ReadTeapotVaresaCharges(frame);
-        bool active = point.LegacyVaresa.Observe(charges, VaresaBarVisible(frame), Environment.TickCount64);
+        bool wasConfirmed = point.LegacyVaresa.DashConfirmed;
+        bool active = point.LegacyVaresa.Observe(charges, VaresaBarVisible(frame), frameTick);
+        if (!wasConfirmed && point.LegacyVaresa.DashConfirmed) avatar.LastSkillTime = DateTime.UtcNow;
         if (active) point.LegacyVaresaMissingFrames = 0;
         else if (point.LegacyVaresa.DashConfirmed && ++point.LegacyVaresaMissingFrames < 3) active = true;
         else if (point.LegacyVaresa.DashConfirmed) point.LegacyVaresa.Reset();
-        if (!active) return false;
-        if (TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
-                PartyConfig.Distance, RelayTurnTooSharp(waypoint, next, avatar.Name)))
+        if (!active)
+        {
+            if (point.LegacyVaresa.AwaitingStart(now))
+            {
+                point.SuppressOrdinarySprint();
+                return true; // 仅启动确认宽限不抢右键，不阻塞定位与旋转。
+            }
+            RestoreNormalMovement();
+            return approaching;
+        }
+        if (approaching)
         {
             // 实际需要减速才松 W；按时间恢复，不在寻路帧等待 300ms 或 OCR。
-            point.HurryOnLogo = point.TrackingLogo = point.SprintMouseLogo = false;
+            point.HurryOnLogo = point.TrackingLogo = false;
+            point.SuppressOrdinarySprint();
             point.LegacyVaresa.Reset();
+            waypoint.MoveMode = originalMove;
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-            point.StallPauseUntil = Environment.TickCount64 + 300;
+            point.StallPauseUntil = now + 300;
             return true;
         }
         point.HurryOnLogo = true;
-        point.SprintMouseLogo = false;
-        waypoint.MoveMode = MoveModeEnum.Run.Code;
+        point.SuppressOrdinarySprint();
+        // 不再把原 dash 改写为 run；通用右键许可已经能单独禁止疾冲中的冲刺。
+        waypoint.MoveMode = originalMove;
         return true;
     }
 }

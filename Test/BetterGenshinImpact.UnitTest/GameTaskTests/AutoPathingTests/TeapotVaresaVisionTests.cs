@@ -174,6 +174,99 @@ public class TeapotVaresaVisionTests
     }
 
     [Fact]
+    public void VaresaNaturalSlowdownCanEndDashEvenWithNightsoulBarStillVisible()
+    {
+        var state = new VaresaHurryState();
+        state.BeginAttempt(Full, 100);
+        Assert.True(state.Observe(One, true, 200));
+        Assert.False(state.ObserveMovement(100, 100, 200, true));
+        Assert.False(state.ObserveMovement(109, 100, 500, true));
+        Assert.False(state.ObserveMovement(118, 100, 800, true));
+        Assert.Equal(30, state.ReferenceSpeed, 3);
+        Assert.True(state.ConfirmedForFrame(true, 800));
+        Assert.False(state.ObserveMovement(121.6, 100, 1100, true)); // 首个低速窗口：先回退提前到达半径，仍不抢冲刺。
+        Assert.False(state.ConfirmedForFrame(true, 1100));
+        Assert.True(state.ObserveMovement(125.2, 100, 1400, true)); // 连续同向且速度稳定，触发受控退出。
+        Assert.True(state.DashConfirmed); // 降速仅是证据，主调度实际松 W 后才收回本次疾冲。
+        state.Reset();
+        Assert.False(state.Observe(One, true, 1500)); // 夜魂条残留不重新建立疾冲。
+        Assert.False(state.ConfirmedForFrame(true, 1500));
+    }
+
+    [Fact]
+    public void MissingFrameAfterSlowdownDoesNotRestoreTenUnitRadiusUntilObservedFastAgain()
+    {
+        var state = new VaresaHurryState();
+        state.BeginAttempt(Full, 100);
+        Assert.True(state.Observe(One, true, 200));
+        state.ObserveMovement(100, 100, 200, true);
+        state.ObserveMovement(109, 100, 500, true);
+        state.ObserveMovement(118, 100, 800, true);
+        Assert.False(state.ObserveMovement(121.6, 100, 1100, true));
+        Assert.False(state.ConfirmedForFrame(true, 1100));
+        Assert.False(state.ObserveMovement(121.6, 100, 1200, false));
+        Assert.False(state.ConfirmedForFrame(true, 1201)); // 失识不会把仍然存在的夜魂条重新当作高速。
+        state.ObserveMovement(123, 100, 1300, true);
+        state.ObserveMovement(132, 100, 1600, true);
+        Assert.False(state.ConfirmedForFrame(true, 1600));
+        state.ObserveMovement(141, 100, 1900, true);
+        Assert.True(state.ConfirmedForFrame(true, 1900));
+    }
+
+    [Theory]
+    [InlineData("stall")]
+    [InlineData("turn")]
+    [InlineData("lost")]
+    [InlineData("jump")]
+    [InlineData("duplicate")]
+    public void VaresaMotionDoesNotMistakeShortTerrainOrFrameAnomalyForExit(string anomaly)
+    {
+        var motion = new VaresaDashMotion();
+        Assert.False(motion.Observe(100, 100, 0, true));
+        Assert.False(motion.Observe(109, 100, 300, true));
+        Assert.False(motion.Observe(118, 100, 600, true));
+        Assert.True(motion.ReferenceSpeed > 0);
+        switch (anomaly)
+        {
+            case "stall":
+                Assert.False(motion.Observe(118.1, 100, 900, true));
+                Assert.False(motion.Observe(118.2, 100, 1200, true));
+                break;
+            case "turn":
+                Assert.False(motion.Observe(118, 103, 900, true));
+                Assert.False(motion.Observe(118, 106, 1200, true));
+                break;
+            case "lost":
+                Assert.False(motion.Observe(120, 100, 2000, false));
+                Assert.False(motion.Observe(123, 100, 2300, true));
+                break;
+            case "jump":
+                Assert.False(motion.Observe(250, 100, 900, true));
+                Assert.False(motion.Observe(253, 100, 1200, true));
+                break;
+            default:
+                Assert.False(motion.Observe(118, 100, 600, true));
+                Assert.False(motion.Observe(118, 100, 600, true));
+                break;
+        }
+        Assert.False(motion.HasSlowEvidence);
+    }
+
+    [Fact]
+    public void PendingVaresaAttemptHasBoundedConfirmationGraceAndRejectsOlderFrame()
+    {
+        var state = new VaresaHurryState();
+        state.BeginAttempt(Full, 1000);
+        Assert.False(state.Observe(One, true, 999));
+        Assert.True(state.AwaitingStart(1000));
+        Assert.True(state.AwaitingStart(1800));
+        Assert.False(state.AwaitingStart(1801));
+        Assert.True(state.CanRetry(Full));
+        state.Reset();
+        Assert.False(state.AwaitingStart(1802));
+    }
+
+    [Fact]
     public void ShortSegmentsAndCornersLimitRadiusRatherThanRequireTwentyFiveUnits()
     {
         var previous = new Waypoint { X = 100, Y = 100, MoveMode = "dash" };
@@ -271,12 +364,14 @@ public class TeapotVaresaVisionTests
         Assert.False(ContinuousTravelDecisions.OrientationCompatible(new Point2f(94, 100), shortDirection, following));
     }
 
-    [Fact]
-    public async Task RelayStartupTaskAndCancellationOwnerAreTransferredWithoutWaitingOrRestarting()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RelayOrLegacyVaresaStartupTaskAndCancellationOwnerAreTransferredWithoutWaitingOrRestarting(bool relay)
     {
         using var parent = new CancellationTokenSource();
-        var old = new PathExecutor.TeapotHurryOnState { RelayManaged = true, MovementToken = parent.Token };
-        var next = new PathExecutor.TeapotHurryOnState { RelayManaged = true, MovementToken = parent.Token };
+        var old = new PathExecutor.TeapotHurryOnState { RelayManaged = relay, StallManaged = !relay, MovementToken = parent.Token };
+        var next = new PathExecutor.TeapotHurryOnState { RelayManaged = relay, StallManaged = !relay, MovementToken = parent.Token };
         CancellationToken actionToken = default;
         Assert.True(old.TryStartRelayStartupAction(token => { actionToken = token; return Task.Delay(Timeout.Infinite, token); }, parent.Token));
         var action = old.SoloAction;
@@ -288,10 +383,15 @@ public class TeapotVaresaVisionTests
         var lease = new ContinuousTravelHandoff();
         var orientation = new Waypoint { Type = WaypointType.Orientation.Code };
         var destination = new Waypoint();
-        lease.Arm(orientation, startup: old, avatar: "安娜丝塔夏");
+        lease.Arm(orientation, legacy: relay ? null : old.LegacyVaresa, startup: old, avatar: relay ? "安娜丝塔夏" : "瓦雷莎");
         Assert.True(lease.Retarget(orientation, destination));
-        Assert.True(lease.TryClaim(destination, out _, out var owner));
+        Assert.True(lease.TryClaim(destination, out var legacy, out var owner));
         Assert.Same(old, owner);
+        if (!relay)
+        {
+            Assert.Same(old.LegacyVaresa, legacy);
+            next.LegacyVaresa = legacy!;
+        }
         owner!.TransferStartupTo(next);
         Assert.Same(action, next.SoloAction);
         Assert.True(next.RelayStartupActionOwned);

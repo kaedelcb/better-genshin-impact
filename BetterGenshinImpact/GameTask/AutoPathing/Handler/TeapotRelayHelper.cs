@@ -391,7 +391,7 @@ public partial class PathExecutor
         if (avatar.Name == "瓦雷莎")
         {
             var before = varesaBefore ?? default;
-            record.Varesa.BeginAttempt(before);
+            record.Varesa.BeginAttempt(before, Environment.TickCount64);
             Logger.LogInformation("自动赶路：瓦雷莎 启动长 E，当前可用充能 {Count}，两点均确认 {Known}", before.ReadyCount, before.BothKnown);
         }
         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
@@ -602,10 +602,13 @@ public partial class PathExecutor
         if (point.RelayApproaching || incompatibleActive)
         {
             await point.StopRelayActionAsync(ct);
-            point.HurryOnLogo = point.SprintMouseLogo = false;
-            InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+            point.HurryOnLogo = false; // 接近状态继续禁止再次开启特殊赶路技能。
             if (!travelActive || active == null)
             {
+                // 已退出技能，普通移动重新按路线模式冲刺；战斗点大于5的原规则不再被接近锁存覆盖。
+                if (TeapotRelayDecisions.CanRestoreApproachSprint(PartyConfig.TravelMode, waypoint, originalMove, canSwitch, travelActive))
+                    point.RestoreOrdinarySprint();
+                else point.SuppressOrdinarySprint();
                 // 回归行走位仅在确认无需技能且可切换时尝试一次，不抢接力和生存恢复。
                 bool ordinaryGroundContinuation = ContinuousTeapot && ContinuousTravelDecisions.PlainPath(waypoint) &&
                     ContinuousTravelDecisions.PlainPath(next) && !turnTooSharp;
@@ -616,11 +619,14 @@ public partial class PathExecutor
                     await SwitchRelayAvatarAsync(_combatScenes.SelectAvatar(walkIndex), relay, point);
                     return true;
                 }
+                if (!point.SprintMouseLogo) InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
                 return false;
             }
+            point.SuppressOrdinarySprint();
+            InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
             var activeRecord = relay.Record(active.Name);
             // 冰神不能爬墙：已知攀爬动作前退出；普通接近仅减速，不因距离强制在水面切人。
-            if (active.Name == "瓦雷莎" && activeRecord.SprintStarted)
+            if (active.Name == "瓦雷莎" && activeRecord.Varesa.DashConfirmed)
             {
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                 ResetVaresaTravel(activeRecord);
@@ -653,7 +659,15 @@ public partial class PathExecutor
         }
 
         point.HurryOnLogo = true;
-        point.SprintMouseLogo = !(travelActive && active?.Name is "瓦雷莎" or TeapotRelayDecisions.Anastasya);
+        if (travelActive && (active?.Name is "瓦雷莎" or TeapotRelayDecisions.Anastasya))
+            point.SuppressOrdinarySprint();
+        else if (!travelActive && !point.SprintMouseLogo)
+            point.RestoreOrdinarySprint();
+        else
+        {
+            point.SprintMouseLogo = true;
+            if (travelActive) point.OrdinarySprintAfterTravel = false;
+        }
         if (!point.SprintMouseLogo) InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
         if (distance <= PartyConfig.Distance && !travelActive) return false;
         if (travelActive && active != null && TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly))

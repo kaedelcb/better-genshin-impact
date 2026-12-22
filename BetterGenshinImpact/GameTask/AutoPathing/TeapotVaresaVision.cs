@@ -79,6 +79,99 @@ internal static class TeapotVaresaVision
 }
 
 /// <summary>
+/// 同一次已确认疾冲内的实际位移复核。夜魂条消失并不是自然退出的唯一情况；先建立连续高速参考，
+/// 再确认同向且仍有实际位移的持续降速。转弯、跳跃、失识和卡住不作为技能结束证据。
+/// </summary>
+internal sealed class VaresaDashMotion
+{
+    private bool _hasAnchor;
+    private double _x, _y;
+    private long _tick;
+    private double _previousSpeed, _previousDistance, _directionX, _directionY;
+    private int _slowWindows;
+    private double _slowReferenceSpeed;
+    internal double ReferenceSpeed { get; private set; }
+    internal double CurrentSpeed { get; private set; }
+    internal double ComparisonSpeed => Math.Max(ReferenceSpeed, _slowReferenceSpeed);
+    internal bool HasSlowEvidence => _slowReferenceSpeed > 0;
+
+    internal bool Observe(double x, double y, long tick, bool reliable)
+    {
+        if (!reliable || !double.IsFinite(x) || !double.IsFinite(y) || x <= 0 || y <= 0)
+        {
+            BreakWindow();
+            return false;
+        }
+        if (!_hasAnchor)
+        {
+            SetAnchor(x, y, tick);
+            return false;
+        }
+        long elapsed = tick - _tick;
+        if (elapsed < 300) return false; // 重复帧及正常 100ms 小地图间隔均不额外累计。
+        double dx = x - _x, dy = y - _y;
+        double distance = Math.Sqrt(dx * dx + dy * dy);
+        SetAnchor(x, y, tick);
+        if (elapsed > 800 || distance < 1 || distance > 32)
+        {
+            BreakWindow(); // 非连续定位、真实卡住或坐标跳变，交由原脱困流程。
+            return false;
+        }
+        double directionX = dx / distance, directionY = dy / distance;
+        double speed = distance * 1000 / elapsed;
+        bool straight = _previousSpeed > 0 && directionX * _directionX + directionY * _directionY >= 0.707;
+        double fastReference = Math.Max(ReferenceSpeed, _slowReferenceSpeed);
+        CurrentSpeed = speed;
+        if (!straight)
+        {
+            _slowWindows = 0;
+            if (_previousSpeed > 0) ReferenceSpeed = 0; // 大转向后重新建立同向高速参考。
+        }
+        else if (fastReference > 0 && speed <= fastReference * 0.60)
+        {
+            // 已落到相近的稳定普通速度才需要主动确认退出；持续急减速更可能是靠障碍物或地形变化。
+            _slowReferenceSpeed = fastReference;
+            _slowWindows = _slowWindows > 0 && speed >= _previousSpeed * 0.70 && speed <= _previousSpeed * 1.40
+                ? _slowWindows + 1 : 1;
+        }
+        else
+        {
+            _slowWindows = 0;
+            // 失识或转弯不恢复10单位半径；必须重新看到两个稳定高速窗口。
+            if (_slowReferenceSpeed > 0 && speed >= _slowReferenceSpeed * 0.80 && _previousSpeed >= _slowReferenceSpeed * 0.80)
+                _slowReferenceSpeed = 0;
+            if (_previousDistance >= 3 && distance >= 3)
+                ReferenceSpeed = Math.Max(ReferenceSpeed, Math.Min(_previousSpeed, speed));
+        }
+        _previousSpeed = speed;
+        _previousDistance = distance;
+        _directionX = directionX;
+        _directionY = directionY;
+        return _slowWindows >= 2;
+    }
+
+    private void SetAnchor(double x, double y, long tick)
+    {
+        _hasAnchor = true;
+        _x = x; _y = y; _tick = tick;
+    }
+
+    private void BreakWindow()
+    {
+        _hasAnchor = false;
+        _previousSpeed = _previousDistance = _directionX = _directionY = 0;
+        ReferenceSpeed = 0;
+        _slowWindows = 0;
+    }
+
+    internal void Reset()
+    {
+        BreakWindow();
+        _slowReferenceSpeed = CurrentSpeed = ReferenceSpeed = 0;
+    }
+}
+
+/// <summary>
 /// 夜魂条可能在切人/战斗后已出现；只有本次赶路长 E 的可确认消耗才能建立疾冲状态。
 /// 首帧漏检可延后复核，未知不等同于零充能。状态的写入由同一动作的所有权保护。
 /// </summary>
@@ -86,18 +179,28 @@ internal sealed class VaresaHurryState
 {
     private bool _attempted;
     private VaresaCharges _before;
+    private long _attemptedAt;
     private long _confirmedAt;
+    private readonly VaresaDashMotion _motion = new();
     internal bool DashConfirmed { get; private set; }
     internal bool HasAttemptOrConfirmed => _attempted || DashConfirmed;
-    // 提前到达不能享受启动/漏检宽限，也不能把后台的新确认套到施放前的旧截图。
-    internal bool ConfirmedForFrame(bool barVisible, long frameTick) => DashConfirmed && barVisible && frameTick >= _confirmedAt;
+    internal double ReferenceSpeed => _motion.ComparisonSpeed;
+    internal double CurrentSpeed => _motion.CurrentSpeed;
+    // 提前到达不借用启动宽限或已观察到的持续降速，避免夜魂条残留时仍使用10单位。
+    internal bool ConfirmedForFrame(bool barVisible, long frameTick) => DashConfirmed && barVisible && frameTick >= _confirmedAt && !_motion.HasSlowEvidence;
+    internal bool ObserveMovement(double x, double y, long tick, bool reliable) =>
+        DashConfirmed && _motion.Observe(x, y, tick, reliable && tick >= _confirmedAt);
 
-    internal void BeginAttempt(VaresaCharges before)
+    internal bool AwaitingStart(long tick) => _attempted && tick >= _attemptedAt && tick - _attemptedAt <= 800;
+
+    internal void BeginAttempt(VaresaCharges before, long tick = 0)
     {
         _before = before;
         _attempted = true;
+        _attemptedAt = tick;
         _confirmedAt = 0;
         DashConfirmed = false;
+        _motion.Reset();
     }
 
     internal bool CanRetry(VaresaCharges current) => _attempted && !DashConfirmed && _before.BothKnown &&
@@ -106,7 +209,7 @@ internal sealed class VaresaHurryState
     internal bool Observe(VaresaCharges current, bool barVisible, long tick)
     {
         // 只承认实际长 E 后明确的亮→灰，不从 Unknown 或条的出现推断成功。
-        if (_attempted && !DashConfirmed && current.ConsumedSince(_before))
+        if (_attempted && !DashConfirmed && tick >= _attemptedAt && current.ConsumedSince(_before))
         {
             _confirmedAt = tick;
             _attempted = false;
@@ -119,7 +222,8 @@ internal sealed class VaresaHurryState
     internal void Reset()
     {
         _attempted = DashConfirmed = false;
-        _confirmedAt = 0;
+        _attemptedAt = _confirmedAt = 0;
         _before = default;
+        _motion.Reset();
     }
 }
