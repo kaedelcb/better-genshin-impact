@@ -572,6 +572,51 @@ def pending(root, control, ledger):
                     break
 
 
+def missing_record(path):
+    import storage_limits as storage
+    try:
+        storage.regular_tree(path).lstat()
+        return False
+    except FileNotFoundError:
+        return True
+
+
+def prelaunch_cleanup_proven(entry, marker, request, failure, proof):
+    """A missing request is recoverable only before launch, with the same zeroed Job."""
+    import storage_limits as storage
+    prefix=request.name.removesuffix('-process-request.json')
+    job=failure['job']
+    suffix=job.removeprefix('Local\\Mistletoe-')
+    if (marker.name != 'recovery-required.json' or not job.startswith('Local\\Mistletoe-')
+            or len(suffix)!=32 or any(c not in '0123456789abcdef' for c in suffix)
+            or not missing_record(marker.with_name('inflight.json'))
+            or any(not missing_record(request.with_name(prefix+name)) for name in
+                   ('-process-identity.json','-process-result.json','-tree-terminal.json','-stdout.log','-stderr.log'))):
+        return False
+    if 'launch_attempted' in failure or 'launch_attempted' in proof:
+        return failure.get('launch_attempted') is False and proof.get('launch_attempted') is False
+
+    # Legacy validate_command wrote command.json and empty stdin before the
+    # request, and could only launch after publishing both request and inflight.
+    # Recover that exact prelaunch layout; missing arbitrary request records
+    # or any evidence of a launch remain unresolved. Never recreate a request.
+    if not entry.get('isolated') or failure.get('reason') != 'cancel/error/unknown terminal; original request remains counted':
+        return False
+    namespace=Path(entry['namespace'])
+    records=namespace/'records'
+    artifacts=namespace/'artifacts'
+    if (entry.get('temporary_outputs') != [str(artifacts)]
+            or request != records/'validation-process-request.json'
+            or marker != records/'recovery'/'recovery-required.json'):
+        return False
+    command=json.loads(storage.regular_tree(records/'command.json').read_text(encoding='utf-8'))
+    argv=command.get('argv')
+    stdin=storage.regular_tree(records/'validation-stdin.txt').stat()
+    return (command.get('cwd') == str(namespace.parents[2]) and isinstance(argv,list)
+            and all(isinstance(arg,str) for arg in argv) and any(str(artifacts) in arg for arg in argv)
+            and stat.S_ISREG(stdin.st_mode) and stdin.st_size==0)
+
+
 def unresolved_recovery(entry):
     """Keep uncertainty, but a job-bound zero-process cleanup proof permits disposal.
 
@@ -592,15 +637,19 @@ def unresolved_recovery(entry):
                         or not any(request.is_relative_to(p) for p in parents)
                         or not request.name.endswith('-process-request.json')):
                     return True
-                original=json.loads(storage.regular_tree(request).read_text(encoding='utf-8'))
                 proof_path=request.with_name(request.name.removesuffix('-process-request.json')+'-cleanup.json')
                 proof=json.loads(storage.regular_tree(proof_path).read_text(encoding='utf-8'))
-                if (not value.get('job') or original.get('job') != value['job']
-                        or proof.get('job') != value['job']
-                        or type(proof.get('active_processes')) is not int
-                        or proof['active_processes'] != 0):
+                if (not isinstance(value.get('job'),str) or not value['job'] or proof.get('job') != value['job']
+                        or type(proof.get('active_processes')) is not int or proof['active_processes'] != 0):
                     return True
-            except (OSError, ValueError, KeyError, TypeError, storage.Blocked):
+                if missing_record(request):
+                    if not prelaunch_cleanup_proven(entry, marker, request, value, proof):
+                        return True
+                else:
+                    original=json.loads(storage.regular_tree(request).read_text(encoding='utf-8'))
+                    if original.get('job') != value['job']:
+                        return True
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, storage.Blocked):
                 return True
     return False
 

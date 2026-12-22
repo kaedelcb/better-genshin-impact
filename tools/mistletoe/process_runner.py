@@ -85,6 +85,7 @@ def run(argv, *, cwd, env, directory, recovery_directory, phase, timeout, input_
     outcome = directory / (phase + '-process-result.json')
     inflight = recovery_directory / 'inflight.json'
     proc = None
+    launch_attempted = False
     try:
         guard=storage.ACTIVE.get()
         if isinstance(guard,storage.IsolatedSession):
@@ -101,6 +102,8 @@ def run(argv, *, cwd, env, directory, recovery_directory, phase, timeout, input_
         guard=storage.ACTIVE.get()
         if guard is not None:
             guard.track(directory); guard.check(measure=True); guard.process_unknown=True
+        # Popen may fail after creating a process, so mark the attempt before calling it.
+        launch_attempted = True
         proc = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '--child', str(request_file)],
                                 env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 creationflags=0x08000000)  # CREATE_NO_WINDOW, helper joins job before spawning.
@@ -126,7 +129,8 @@ def run(argv, *, cwd, env, directory, recovery_directory, phase, timeout, input_
         # Even if persisting recovery fails, inflight keeps lock() fail-closed.
         try:
             storage.failure_record(recovery_directory / 'recovery-required.json', {'request': str(request_file),
-                    'job': job.name, 'reason': 'cancel/error/unknown terminal; original request remains counted'})
+                    'job': job.name, 'launch_attempted': launch_attempted,
+                    'reason': 'cancel/error/unknown terminal; original request remains counted'})
         finally:
             try:
                 if proc is not None and proc.poll() is None:
@@ -136,7 +140,8 @@ def run(argv, *, cwd, env, directory, recovery_directory, phase, timeout, input_
                 if storage.ACTIVE.get() is not None: storage.ACTIVE.get().process_unknown=False
                 if proc is not None:
                     proc.wait(timeout=5)
-                storage.failure_record(directory / (phase + '-cleanup.json'), {'job': job.name, 'active_processes': 0})
+                storage.failure_record(directory / (phase + '-cleanup.json'), {'job': job.name,
+                    'active_processes': 0, 'launch_attempted': launch_attempted})
             except BaseException:
                 pass  # Never infer cleanup success; retained inflight/lock require inspection.
         raise

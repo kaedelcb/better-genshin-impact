@@ -79,6 +79,70 @@ class ReclamationTests(unittest.TestCase):
             self.assertEqual((out/'app.dll').exists(),proof_job != 'same-job')
             self.assertTrue((recovery/'recovery-required.json').exists())
 
+    def test_missing_request_only_recovers_proven_prelaunch_failure(self):
+        job='Local\\Mistletoe-'+'a'*32
+        cases={'legacy':False,'explicit':False,'mismatched_job':True,'active_job':True,
+               'inflight':True,'identity':True,'result':True,'stdout':True,'partial_request':True,
+               'missing_command':True,'wrong_artifacts':True,'nonempty_stdin':True,
+               'attempted':True,'conflicting_proof':True,'wrong_path':True}
+        for case,unresolved in cases.items():
+            with self.subTest(case=case):
+                namespace=self.root/'Build/validation-runs'/case
+                artifacts=namespace/'artifacts'; artifacts.mkdir(parents=True)
+                records=namespace/'records'; recovery=records/'recovery'; recovery.mkdir(parents=True)
+                request=records/'validation-process-request.json'
+                marker=recovery/'recovery-required.json'
+                failure={'job':job,'request':str(request),'reason':'cancel/error/unknown terminal; original request remains counted'}
+                proof={'job':job,'active_processes':0}
+                if case=='mismatched_job': proof['job']='Local\\Mistletoe-'+'b'*32
+                if case=='active_job': proof['active_processes']=1
+                if case in {'explicit','attempted','conflicting_proof'}:
+                    failure['launch_attempted']=case=='attempted'
+                    proof['launch_attempted']=case!='explicit'
+                if case=='wrong_path': failure['request']=str(self.root/'validation-process-request.json')
+                marker.write_bytes(encode(failure))
+                (records/'validation-cleanup.json').write_bytes(encode(proof))
+                if case not in {'explicit','missing_command'}:
+                    (records/'command.json').write_bytes(encode({'argv':['tool',str(artifacts) if case!='wrong_artifacts' else 'other'],
+                                                               'cwd':str(self.root)}))
+                (records/'validation-stdin.txt').write_bytes(b'input' if case=='nonempty_stdin' else b'')
+                if case=='inflight': (recovery/'inflight.json').write_bytes(encode(failure))
+                if case in {'identity','result','stdout'}:
+                    (records/('validation-'+{'identity':'process-identity.json','result':'process-result.json','stdout':'stdout.log'}[case])).write_bytes(b'launch evidence')
+                if case=='partial_request': request.write_bytes(b'{')
+                entry={'isolated':True,'namespace':str(namespace),'temporary_outputs':[str(artifacts)],
+                       'recovery_directories':[str(recovery)]}
+                self.assertEqual(reclaim.unresolved_recovery(entry),unresolved)
+                self.assertTrue(marker.exists())
+                self.assertEqual(request.exists(),case=='partial_request')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows prelaunch Job proof')
+    def test_request_publication_failure_does_not_block_next_validation(self):
+        import process_runner
+        import validate_command
+        (self.root/'_workflow/storage-policy.json').write_bytes(encode(
+            dict(operation_bytes=1024*1024,retained_bytes=4*1024*1024,min_free_bytes=1)))
+        original=process_runner.publish
+        def fail_request(path,value):
+            if path.name=='validation-process-request.json':
+                raise Blocked('injected lock contention before process launch')
+            return original(path,value)
+        argv=[sys.executable,'-c',"raise RuntimeError('must not be launched')",'{artifacts}']
+        with patch.object(process_runner,'publish',side_effect=fail_request), self.assertRaisesRegex(Blocked,'before process launch'):
+            validate_command.run(self.root,argv,5)
+        control=s.control_dir(self.root)
+        entry=load(control/'ledger.json')['entries'][-1]
+        self.assertEqual(entry['state'],'failed')
+        records=Path(entry['namespace'])/'records'
+        failure=load(records/'recovery/recovery-required.json'); proof=load(records/'validation-cleanup.json')
+        self.assertIs(failure['launch_attempted'],False)
+        self.assertEqual(proof,{'job':failure['job'],'active_processes':0,'launch_attempted':False})
+        self.assertFalse((records/'validation-process-request.json').exists())
+        self.assertFalse((records/'validation-stdout.log').exists())
+        with s.IsolatedSession(self.root,reserve_bytes=4096): pass
+        self.assertTrue((records/'recovery/recovery-required.json').exists())
+        self.assertEqual(load(control/'ledger.json')['entries'][-2]['state'],'failed')
+
     def test_changed_or_tracked_files_are_kept(self):
         out=self.root/'Build/old/artifacts'; out.mkdir(parents=True)
         (out/'a.dll').write_bytes(b'old'); (out/'b.dll').write_bytes(b'keep')

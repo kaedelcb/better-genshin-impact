@@ -23,6 +23,8 @@ python -B tools/mistletoe/validate_command.py --root . -- dotnet test Test/Multi
 
 新建 `IsolatedSession.temporary_output()` 时，账本用 `temporary_msbuild` 标记本轮独占的 `artifacts`。仅此范围额外回收 `obj/<项目>` 下标准命名的 NuGet 还原文件、WPF 编译中间件（含未写入完整生成清单的 `.g.resources` 等），以及 MSBuild 的 `*.FileListAbsolute.txt` 或 `obj` 下 `PublishOutputs.*.txt` 清单明确列出的 `bin`、`out` 内 `Assets` 和 `dicts` 中的表格、字典、图片和模型副本。发布清单不授权删除发布包、普通日志或配置。成功和已确认结束的失败都执行；账本按清理后剩余文件计量。文件被占用时按原清单重试，身份或内容变化则保留。旧任务不补标，用户数据、快照、日志和其他证据的保护不变。
 
+启动请求尚未写入便失败时，进程执行器在失败记录和同一 Job 的零活动进程清理记录中分别记录 `launch_attempted=false`。只有两份证据一致、且不存在启动中、进程身份、输出或运行终态记录，才允许结算缺失启动请求的预约。旧版 `validate_command.py` 的同类失败仅识别原有独占目录、命令记录、空 stdin、同一 Job 零进程清理及无启动证据的固定布局，不补造原请求、不改写失败记录；尝试过启动、证据不符或记录损坏仍阻断恢复。
+
 这不是任意 bin/obj 的通用清空器。普通 `track()`、产品运行目录、源码快照和收据绑定输出不自动降级为临时目录。已有脚本要使用 `temporary_output()` 或上述入口才有收尾回收；无法安全分类的旧资料不会仅因过期被删除。
 
 ## 历史产物一次性登记与清理
