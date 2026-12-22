@@ -36,13 +36,14 @@ public partial class PathExecutor
     {
         // 单机玛薇卡和受控接力保留异步转向，同一时间只允许一批动作；离开路点前收回输入所有权。
         public Task SoloAction = Task.CompletedTask;
-        public bool AnastasyaActionOwned { get; private set; }
+        public bool RelayStartupActionOwned { get; private set; }
+        public bool MavuikaActivationObserved; // 后台完成后交给主调度，实际确认上车，不把施放前读数当成新CD。
 
-        public bool TryStartAnastasyaAction(Func<CancellationToken, Task> action, CancellationToken parent)
+        public bool TryStartRelayStartupAction(Func<CancellationToken, Task> action, CancellationToken parent)
         {
             parent.ThrowIfCancellationRequested();
-            if (!RelayManaged || AnastasyaActionOwned || !SoloAction.IsCompletedSuccessfully) return false;
-            AnastasyaActionOwned = true;
+            if (!RelayManaged || RelayStartupActionOwned || !SoloAction.IsCompletedSuccessfully) return false;
+            RelayStartupActionOwned = true;
             SprintMouseLogo = false;
             // 立即启动异步动作，到首次等待时将控制权还给当前寻路循环。
             SoloAction = action(RelayToken(parent));
@@ -92,10 +93,11 @@ public partial class PathExecutor
             _relayStop.Cancel();
         }
 
-        public async Task StopRelayActionAsync(CancellationToken parent)
+        public async Task StopRelayActionAsync(CancellationToken parent, bool discardCooldownProbe = true)
         {
             if (!RelayManaged && !StallManaged) return;
-            RelayCdProbe?.Invalidate(); // 读屏没有输入权，不等待 OCR 完成，只废弃旧结果。
+            // 自然结束的失败试放可保留同一出战位的施放前读数；切人/退出/取消始终废弃。
+            if (discardCooldownProbe || !SoloAction.IsCompletedSuccessfully || HurryInputBusy) RelayCdProbe?.Invalidate();
             if (_relayStop == null) return;
             RequestHurryStop();
             var actions = Task.WhenAll(SoloAction, MovementAction);
@@ -109,7 +111,8 @@ public partial class PathExecutor
                 _relayStop = null;
                 SoloAction = MovementAction = Task.CompletedTask;
                 _stopRequested = false;
-                AnastasyaActionOwned = false;
+                RelayStartupActionOwned = false;
+                MavuikaActivationObserved = false;
                 if (RelayWaypoint != null && RelayOriginalMove != null) RelayWaypoint.MoveMode = RelayOriginalMove;
             }
         }
@@ -448,6 +451,7 @@ public partial class PathExecutor
                                 if (notflying)
                                 {
                                     var isOnMoto2 = await ReadMavuikaSkillAsync(2);
+                                    ct.ThrowIfCancellationRequested();
                                     if (isOnMoto2)
                                     {
                                         st.LastElementalSkillTime = DateTime.UtcNow;
@@ -462,6 +466,8 @@ public partial class PathExecutor
                                 
                                 using var region3 = CaptureToRectArea();
                                 if (ownedAction && (!Bv.IsInMainUi(region3) || !avatar.IsActive(region3))) return;
+                                bool motoAfterAction = IsMavuikaOnMotorcycleByTemplate(region3);
+                                if (st.RelayManaged && motoAfterAction) st.MavuikaActivationObserved = true;
                                 if (waypoint?.MoveMode == MoveModeEnum.Fly.Code && _MwkFly)
                                 {
                                     var pos33 = region3.SrcMat.At<Vec3b>(1028, 1584);
@@ -500,11 +506,12 @@ public partial class PathExecutor
                                     st.IsFlyingMwk = false;
                                 }
 
-                                if (!IsMavuikaOnMotorcycleByTemplate(region3) || st.IsFlyingMwk)
+                                if (!motoAfterAction || st.IsFlyingMwk)
                                 {
                                     st.ContinueHurryOn++;
-                                    
+
                                     var cd = !await ReadMavuikaSkillAsync(1);
+                                    ct.ThrowIfCancellationRequested();
                                      if (st.ContinueHurryOn > 0 && cd && (waypoint.MoveMode != MoveModeEnum.Fly.Code && !st.IsFlyingMwk))//?????
                                     {
                                         Logger.LogInformation("自动赶路：继续...");
@@ -659,10 +666,19 @@ public partial class PathExecutor
                                         st.Mwktiao = true;
                                         st.MavikaFlyCount = 0;
                                     
-                                    using var screen2334 = CaptureToRectArea();
-                                    (position, additionalTimeInMs) = await GetPositionAndTime(screen2334, waypoint,isPoint);
-
-                                        if (position is  { X: 0, Y: 0 })
+                                    if (st.RelayManaged || st.StallManaged)
+                                    {
+                                        // 受控后台动作不调用主路线的重定位/开地图入口（这些入口会等待本动作结束）。
+                                        // 使用主循环已经取得的同地图有效坐标；没有可靠位置时交还主循环处理。
+                                        position = (DateTime.UtcNow - _prePositionUpdateTime).TotalSeconds <= 5 &&
+                                            _prePositionMapKey == $"{waypoint.MapName}|{waypoint.MapMatchMethod}" ? prePosition : default;
+                                        if (position == default) return;
+                                    }
+                                    else
+                                    {
+                                        using var screen2334 = CaptureToRectArea();
+                                        (position, additionalTimeInMs) = await GetPositionAndTime(screen2334, waypoint,isPoint);
+                                        if (position is { X: 0, Y: 0 })
                                         {
                                             if ((DateTime.UtcNow - _prePositionUpdateTime).TotalSeconds <= 5)
                                             {
@@ -676,6 +692,7 @@ public partial class PathExecutor
                                                 _prePositionMapKey = string.Empty;
                                             }
                                         }
+                                    }
                                 
                                         distance = Navigation.GetDistance(waypoint, position);
                                         if (distance > _mwkFlyJumpDistance)

@@ -7,7 +7,7 @@ using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
 
-internal enum TravelAvailability { Unknown, Ready, Active, Cooling, Unavailable, CheckingCooldown, ShortCooldown }
+internal enum TravelAvailability { Unknown, Ready, Active, Cooling, Unavailable, CheckingCooldown, ShortCooldown, TrySkill }
 
 internal static class TeapotRelayDecisions
 {
@@ -42,6 +42,18 @@ internal static class TeapotRelayDecisions
         return remaining <= 0 ? TravelAvailability.CheckingCooldown :
             remaining <= ShortCooldownSeconds ? TravelAvailability.ShortCooldown : TravelAvailability.Cooling;
     }
+
+    // 后台推算（包含手动配置和兜底时间）仅用于选人；当前出战只等本次已确认的实际 CD。
+    internal static DateTime ForegroundCooldownUntil(bool liveChecked, DateTime readyAt, DateTime cdObservedAt, DateTime lastSkillTime) =>
+        liveChecked && cdObservedAt >= lastSkillTime ? readyAt : DateTime.MinValue;
+
+    // 失败后施放前的正 CD 仍在倒计时可以使用；已到期时必须补采松键后的新图。
+    internal static bool ShouldReprobeAfterTrial(bool beforeAttempt, double? seconds, DateTime capturedAt, DateTime now) =>
+        beforeAttempt && (seconds is not > 0 || capturedAt.AddSeconds(seconds.Value) <= now);
+
+    internal static bool CanTrialStartup(string name, bool anastasyaNormalIcon, bool attempted, DateTime cooldownUntil,
+        DateTime retryAfter, DateTime now) => !attempted && cooldownUntil <= now && retryAfter <= now &&
+            (name != Anastasya || anastasyaNormalIcon);
 
     internal static double? ParseCooldown(string? text, double maximum)
     {
@@ -78,7 +90,7 @@ internal static class TeapotRelayDecisions
         if (active != null && candidates.Contains(active))
         {
             var current = availability(active);
-            if (current is TravelAvailability.Active or TravelAvailability.Ready) return active;
+            if (current is TravelAvailability.Active or TravelAvailability.Ready or TravelAvailability.TrySkill) return active;
             if (current is TravelAvailability.CheckingCooldown or TravelAvailability.ShortCooldown) return null;
         }
         return candidates.FirstOrDefault(name => availability(name) is TravelAvailability.Ready or TravelAvailability.Active)

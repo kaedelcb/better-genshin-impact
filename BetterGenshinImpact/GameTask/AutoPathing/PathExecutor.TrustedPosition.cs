@@ -149,8 +149,8 @@ public partial class PathExecutor
         }
 
         // 保留可信锚点；不将旧坐标当作当前位置，不在循环内自动重新按 W。
-        // 冰神可能正在异步长 E/右键，停步重定位前收回动作所有权。
-        if (_relayActionPoint is { } hurryPoint && (hurryPoint.AnastasyaActionOwned || hurryPoint.StallManaged))
+        // 接力角色可能正在异步长 E/右键，停步重定位前收回动作所有权。
+        if (_relayActionPoint is { } hurryPoint && (hurryPoint.RelayStartupActionOwned || hurryPoint.StallManaged))
             await hurryPoint.StopRelayActionAsync(ct);
         observePickupPosition?.Invoke(default);
         Logger.LogDebug("[联机][小地图] 定位不可用，停止移动，在参考点 ({X:F1},{Y:F1}) 附近恢复",

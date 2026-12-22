@@ -105,18 +105,18 @@ public class TeapotRelayTests
         var releaseSprint = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int navigationFrames = 0;
 
-        Assert.True(point.TryStartAnastasyaAction(async token =>
+        Assert.True(point.TryStartRelayStartupAction(async token =>
         {
             await releaseE.Task.WaitAsync(token);
             enteredSprint.SetResult(true);
             await releaseSprint.Task.WaitAsync(token);
         }, CancellationToken.None));
-        Assert.True(point.AnastasyaActionOwned);
+        Assert.True(point.RelayStartupActionOwned);
         Assert.False(point.SoloAction.IsCompleted);
         Assert.False(point.SprintMouseLogo);
         // 实际调度入口返回而非等待长 E，主寻路可以继续一帧；此时不能再启动技能。
         navigationFrames++;
-        Assert.False(point.TryStartAnastasyaAction(_ => Task.CompletedTask, CancellationToken.None));
+        Assert.False(point.TryStartRelayStartupAction(_ => Task.CompletedTask, CancellationToken.None));
         releaseE.SetResult(true);
         await enteredSprint.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(point.SoloAction.IsCompleted);
@@ -125,10 +125,10 @@ public class TeapotRelayTests
         releaseSprint.SetResult(true);
         await point.SoloAction.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(2, navigationFrames);
-        Assert.True(point.AnastasyaActionOwned); // 主循环消费完成结果/换帧之前仍独占按键。
-        Assert.False(point.TryStartAnastasyaAction(_ => Task.CompletedTask, CancellationToken.None));
+        Assert.True(point.RelayStartupActionOwned); // 主循环消费完成结果/换帧之前仍独占按键。
+        Assert.False(point.TryStartRelayStartupAction(_ => Task.CompletedTask, CancellationToken.None));
         await point.StopRelayActionAsync(CancellationToken.None);
-        Assert.False(point.AnastasyaActionOwned);
+        Assert.False(point.RelayStartupActionOwned);
         Assert.True(point.SoloAction.IsCompletedSuccessfully);
     }
 
@@ -139,7 +139,7 @@ public class TeapotRelayTests
     {
         var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true };
         bool eHeld = false, sprintHeld = false, subsequentSprint = false;
-        Assert.True(point.TryStartAnastasyaAction(async token =>
+        Assert.True(point.TryStartRelayStartupAction(async token =>
         {
             eHeld = !sprintPhase;
             sprintHeld = sprintPhase;
@@ -153,8 +153,8 @@ public class TeapotRelayTests
         Assert.False(eHeld);
         Assert.False(sprintHeld);
         Assert.False(subsequentSprint);
-        Assert.False(point.AnastasyaActionOwned);
-        Assert.True(point.TryStartAnastasyaAction(_ => Task.CompletedTask, CancellationToken.None));
+        Assert.False(point.RelayStartupActionOwned);
+        Assert.True(point.TryStartRelayStartupAction(_ => Task.CompletedTask, CancellationToken.None));
         await point.StopRelayActionAsync(CancellationToken.None);
     }
 
@@ -162,9 +162,9 @@ public class TeapotRelayTests
     public async Task AnastasyaActionFailurePropagatesAndReturnsOwnership()
     {
         var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true };
-        Assert.True(point.TryStartAnastasyaAction(_ => Task.FromException(new InvalidOperationException("test")), CancellationToken.None));
+        Assert.True(point.TryStartRelayStartupAction(_ => Task.FromException(new InvalidOperationException("test")), CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(() => point.StopRelayActionAsync(CancellationToken.None));
-        Assert.False(point.AnastasyaActionOwned);
+        Assert.False(point.RelayStartupActionOwned);
         Assert.True(point.SoloAction.IsCompletedSuccessfully);
     }
 
@@ -186,11 +186,59 @@ public class TeapotRelayTests
     [InlineData("安娜丝塔夏", "Ready", "ShortCooldown", null)]
     [InlineData("安娜丝塔夏", "Ready", "CheckingCooldown", null)]
     [InlineData("玛薇卡", "CheckingCooldown", "Unknown", null)]
+    [InlineData("玛薇卡", "TrySkill", "Ready", "玛薇卡")]
+    [InlineData("安娜丝塔夏", "Ready", "TrySkill", "安娜丝塔夏")]
     [InlineData("玛薇卡", "Unknown", "Ready", "安娜丝塔夏")]
     [InlineData("玛薇卡", "Cooling", "Unknown", "安娜丝塔夏")]
     [InlineData("玛薇卡", "Unavailable", "Unavailable", null)]
     public void SelectsReadyRoleWithoutInterruptingActiveRole(string current, string first, string second, string? expected) =>
         Assert.Equal(expected, TeapotRelayDecisions.Choose(current, ["玛薇卡", "安娜丝塔夏"], name => Enum.Parse<TravelAvailability>(name == "玛薇卡" ? first : second)));
+
+    [Theory]
+    [InlineData("玛薇卡")]
+    [InlineData("瓦雷莎")]
+    [InlineData("希诺宁")]
+    [InlineData("安娜丝塔夏")]
+    public void StartupTrialDoesNotRequireAnOcrResultButRespectsKnownCdAndAttempt(string avatar)
+    {
+        var now = new DateTime(2026, 12, 22, 0, 0, 0, DateTimeKind.Utc);
+        // 无可信 CD，无论 OCR 是否尚未启动或正在工作都可以试一次。
+        Assert.True(TeapotRelayDecisions.CanTrialStartup(avatar, true, false, default, default, now));
+        Assert.False(TeapotRelayDecisions.CanTrialStartup(avatar, true, true, default, default, now));
+        Assert.False(TeapotRelayDecisions.CanTrialStartup(avatar, true, false, now.AddSeconds(1.5), default, now));
+        Assert.False(TeapotRelayDecisions.CanTrialStartup(avatar, true, false, now.AddSeconds(5), default, now));
+        Assert.True(TeapotRelayDecisions.CanTrialStartup(avatar, true, false, now, default, now));
+        Assert.False(TeapotRelayDecisions.CanTrialStartup(avatar, true, false, default, now.AddMilliseconds(500), now));
+        Assert.Equal(avatar != "安娜丝塔夏", TeapotRelayDecisions.CanTrialStartup(avatar, false, false, default, default, now));
+    }
+
+    [Fact]
+    public void ForegroundCdUsesOnlyCurrentObservationAndDoesNotRequireSecondReadAtExpiry()
+    {
+        var now = new DateTime(2026, 12, 22, 0, 0, 0, DateTimeKind.Utc);
+        var old = now.AddSeconds(-5);
+        var latest = now.AddSeconds(-1);
+        var shortCd = TeapotRelayDecisions.ForegroundCooldownUntil(true, now.AddSeconds(1.5), latest, old);
+        Assert.Equal(now.AddSeconds(1.5), shortCd);
+        Assert.Equal(TravelAvailability.ShortCooldown, TeapotRelayDecisions.ActiveCooldown(shortCd, now));
+        // 切到前台后旧推算不能挡住安全试放，即使旧就绪时间还未到。
+        Assert.Equal(default, TeapotRelayDecisions.ForegroundCooldownUntil(false, now.AddSeconds(10), old, latest));
+        Assert.Equal(default, TeapotRelayDecisions.ForegroundCooldownUntil(true, now.AddSeconds(10), old, latest));
+        var expired = TeapotRelayDecisions.ForegroundCooldownUntil(true, now, latest, old);
+        Assert.True(TeapotRelayDecisions.CanTrialStartup("安娜丝塔夏", true, false, expired, default, now));
+    }
+
+    [Fact]
+    public void FailedTrialRequiresPostCastProbeWhenParallelReadIsEmptyOrExpired()
+    {
+        var capturedAt = new DateTime(2026, 12, 22, 0, 0, 0, DateTimeKind.Utc);
+        var now = capturedAt.AddSeconds(1);
+        Assert.True(TeapotRelayDecisions.ShouldReprobeAfterTrial(true, null, capturedAt, now));
+        Assert.True(TeapotRelayDecisions.ShouldReprobeAfterTrial(true, 0.2, capturedAt, now));
+        Assert.True(TeapotRelayDecisions.ShouldReprobeAfterTrial(true, 1, capturedAt, now));
+        Assert.False(TeapotRelayDecisions.ShouldReprobeAfterTrial(true, 1.5, capturedAt, now));
+        Assert.False(TeapotRelayDecisions.ShouldReprobeAfterTrial(false, 0.2, capturedAt, now));
+    }
 
     [Fact]
     public void ActualCdAtTwoSecondBoundaryKeepsCurrentUntilRechecked()
@@ -344,6 +392,67 @@ public class TeapotRelayTests
         Assert.True(SpinWait.SpinUntil(() => newProbe.TryTake(newOwner, out result), TimeSpan.FromSeconds(5)));
         Assert.Equal(0.5, result.Seconds);
         Assert.True(newImage.Disposed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SkillStartsWhileOcrIsBlockedAndCompletionKeepsOnlyUsableResult(bool castSucceeded)
+    {
+        var probe = new TeapotCooldownProbe();
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true, RelayCdProbe = probe };
+        var owner = new object();
+        var image = new CdProbeImage();
+        var capturedAt = DateTime.UtcNow;
+        using var ocrEntered = new ManualResetEventSlim();
+        using var releaseOcr = new ManualResetEventSlim();
+        var releaseSkill = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool keyDown = false;
+        try
+        {
+            Assert.True(probe.TryStart(owner, capturedAt, () => image, _ =>
+            {
+                ocrEntered.Set();
+                if (!releaseOcr.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+                return 1.5;
+            }));
+            Assert.True(ocrEntered.Wait(TimeSpan.FromSeconds(5)));
+            // CD recognition is deliberately blocked. The actual controlled skill-start API still issues its input now.
+            Assert.True(point.TryStartRelayStartupAction(async token =>
+            {
+                keyDown = true;
+                try { await releaseSkill.Task.WaitAsync(token); }
+                finally { keyDown = false; }
+            }, CancellationToken.None));
+            Assert.True(keyDown);
+            Assert.False(probe.TryTake(owner, out _));
+            Assert.False(point.SoloAction.IsCompleted);
+            Assert.False(point.TryStartRelayStartupAction(_ => Task.CompletedTask, CancellationToken.None));
+            releaseSkill.SetResult(true);
+            await point.SoloAction.WaitAsync(TimeSpan.FromSeconds(5));
+            await point.StopRelayActionAsync(CancellationToken.None, discardCooldownProbe: castSucceeded).WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.False(keyDown);
+            Assert.False(point.RelayStartupActionOwned);
+            Assert.False(image.Disposed); // neither successful nor unsuccessful completion waits for OCR.
+        }
+        finally { releaseSkill.TrySetResult(true); releaseOcr.Set(); }
+        if (!castSucceeded)
+        {
+            TeapotCooldownProbe.Observation result = default;
+            Assert.True(SpinWait.SpinUntil(() => probe.TryTake(owner, out result), TimeSpan.FromSeconds(5)));
+            Assert.Equal(capturedAt, result.CapturedAt);
+            Assert.Equal(1.5, result.Seconds);
+        }
+        else
+        {
+            Assert.True(SpinWait.SpinUntil(() => image.Disposed, TimeSpan.FromSeconds(5)));
+            Assert.False(probe.TryTake(owner, out _));
+            // A later probe cannot be queued on top of old OCR; wait only in this test, never in navigation.
+            var nextProbe = new TeapotCooldownProbe();
+            var nextOwner = new object();
+            Assert.True(SpinWait.SpinUntil(() => nextProbe.TryStart(nextOwner, DateTime.UtcNow, () => new CdProbeImage(), _ => null), TimeSpan.FromSeconds(5)));
+            Assert.True(SpinWait.SpinUntil(() => nextProbe.TryTake(nextOwner, out _), TimeSpan.FromSeconds(5)));
+        }
     }
 
     [Fact]

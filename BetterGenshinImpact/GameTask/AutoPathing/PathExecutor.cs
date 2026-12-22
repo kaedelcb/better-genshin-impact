@@ -4036,7 +4036,7 @@ public partial class PathExecutor
                         }
 
                         Logger.LogInformation("当前行走角色血量仍过低，尝试切换人-2");
-                        if (teapotState.AnastasyaActionOwned || soloStallManaged) await teapotState.StopRelayActionAsync(ct);
+                        if (teapotState.RelayStartupActionOwned || soloStallManaged) await teapotState.StopRelayActionAsync(ct);
                         await SurvivalAvatarSwitchService.SwitchAwayFromLowHpAsync(_combatScenes, PartyConfig,
                             index => SwitchAvatar(index));
                     }
@@ -4370,7 +4370,7 @@ public partial class PathExecutor
                 if (consecutiveRotationCountBeyondAngle > 10)
                 {
                     // 必须站定重转时不让冰神的异步技能/冲刺继续争用输入。
-                    if (teapotState.AnastasyaActionOwned || soloStallManaged) await teapotState.StopRelayActionAsync(ct);
+                    if (teapotState.RelayStartupActionOwned || soloStallManaged) await teapotState.StopRelayActionAsync(ct);
                     // 松W键，站定好转向，转完重新按下W继续走
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                     await WaitUntilRotatedTo(targetOrientation, 2);
@@ -4390,9 +4390,9 @@ public partial class PathExecutor
                 }
             }
 
-            // 冰神启动动作独占 E/右键，主循环已经完成本轮定位、到达判断和转向，W 仍由主循环维持。
-            // 跳过普通冲刺/其他按键，尤其避免在最后一次 800ms 右键长按中途发 KeyUp。
-            if (teapotState.AnastasyaActionOwned || teapotState.StallSuppressSprint || teapotState.StallMovementPaused)
+            // 接力启动动作独占 E/右键，主循环已经完成本轮定位、到达判断和转向，W 仍由主循环维持。
+            // 跳过普通冲刺/其他按键，尤其避免在冰神最后一次 800ms 右键长按中途发 KeyUp。
+            if (teapotState.RelayStartupActionOwned || teapotState.StallSuppressSprint || teapotState.StallMovementPaused)
             {
                 // 脱困期间只保留 W（瓦雷莎短暂松 W）和视角更新，不抢发 E/冲刺或其它动作。
                 await Delay(moveLoopDelayMs, ct);
@@ -5229,7 +5229,7 @@ public partial class PathExecutor
                 }
             }else if (waypoint.Misidentification.HandlingMode == "mapRecognition"){
                 //大地图识别坐标：先结束冰神异步输入，避免 E/右键延续到地图界面。
-                if (_relayActionPoint is { } hurryPoint && (hurryPoint.AnastasyaActionOwned || hurryPoint.StallManaged)) await _relayActionPoint.StopRelayActionAsync(ct);
+                if (_relayActionPoint is { } hurryPoint && (hurryPoint.RelayStartupActionOwned || hurryPoint.StallManaged)) await _relayActionPoint.StopRelayActionAsync(ct);
                 DateTime start = DateTime.UtcNow;
                 TpTask tpTask = new TpTask(ct);
                 await tpTask.OpenBigMapUi(mapName: waypoint.MapName);
@@ -5310,7 +5310,7 @@ public partial class PathExecutor
      */
     public async Task ResolveAnomalies(ImageRegion? imageRegion = null)
     {
-        if (_relayActionPoint is { } hurryPoint && (hurryPoint.AnastasyaActionOwned || hurryPoint.StallManaged))
+        if (_relayActionPoint is { } hurryPoint && (hurryPoint.RelayStartupActionOwned || hurryPoint.StallManaged))
         {
             await _relayActionPoint.StopRelayActionAsync(ct);
             imageRegion = null; // 动作松开后重新截图，不能拿取消前的画面点击。
