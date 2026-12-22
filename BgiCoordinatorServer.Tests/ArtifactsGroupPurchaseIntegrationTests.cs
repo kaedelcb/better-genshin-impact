@@ -719,6 +719,63 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task FullPurchaseResetSkipsIdleOfflineMainsButPreservesRequiredCleanup(bool explicitTargets, bool legacyRecord)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "purchase-role-reset-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var auth = new ControlRoomAuth(root);
+            var (h, code, clients) = await Room(auth: auth, roomType: ControlRoomType.Purchase);
+            var owner = clients[Uids[4]];
+            var idle = Uids[0];
+            var waiting = Uids[1];
+            var holder = Uids[6];
+            await Sync(h, owner, new(code, true, false, 0, Settings: new(Uids.Skip(4).ToList())));
+            Assert.True((await Manual(h, owner, new(code, [waiting]))).Accepted);
+            var notice = Assert.Single((await Sync(h, clients[waiting], new(code, true, false, 0))).Instructions, i => i.Kind == "ManualOnline");
+            await Sync(h, clients[waiting], new(code, true, true, 8, "A", Acknowledged: [notice.Id]));
+            foreach (var uid in new[] { idle, waiting, Uids[2], holder }) await h.Ops.HandleDisconnectAsync(clients[uid], null);
+            var reset = await h.Ops.ResetCoordinatedBatchAsync(owner, "role-reset", explicitTargets ? Uids : ["*"]);
+            var saved = auth.ReadPurchaseState(code)!;
+            Assert.DoesNotContain(saved.Instructions[idle], i => i.Kind == "ResetLocal");
+            Assert.DoesNotContain(saved.Instructions[Uids[2]], i => i.Kind == "ResetLocal");
+            foreach (var uid in new[] { waiting, Uids[3], Uids[4], Uids[5], holder })
+                Assert.Contains(saved.Instructions[uid], i => i.Kind == "ResetLocal" && i.Id == reset.ResetId);
+            if (legacyRecord)
+            {
+                // 模拟旧版按完整名单无条件保存的指令。原候场及占位清理仍应保留。
+                saved.Instructions[idle].Add(new(reset.ResetId, "ResetLocal", "", ResetGeneration: reset.Generation));
+                foreach (var uid in new[] { idle, waiting, holder })
+                    saved.ResetOnline![uid] = saved.ResetOnline[uid] with { LocalResetRequired = null };
+                auth.SavePurchaseState(code, saved);
+            }
+            var restarted = new GatewayTestHarness(controlRoomAuth: new ControlRoomAuth(root));
+            foreach (var uid in new[] { Uids[4], waiting, idle, holder })
+            {
+                await restarted.Dispatcher.DispatchAsync(clients[uid], GatewayTestHarness.HelloEnvelope());
+                await JoinExecutor(restarted, code, clients[uid], uid);
+            }
+            foreach (var uid in new[] { waiting, holder })
+                Assert.Contains((await Sync(restarted, clients[uid], new(code, true, false, 0, RecoveryVersion: 1))).Instructions,
+                    i => i.Kind == "ResetLocal" && i.Id == reset.ResetId);
+            var returned = clients[idle];
+            Assert.DoesNotContain((await Sync(restarted, returned, new(code, true, false, 0, RecoveryVersion: 1))).Instructions, i => i.Kind == "ResetLocal");
+            Assert.True((await Command<ControlRoomResult>(restarted, returned, "control.reportOnlineEvent",
+                new { roomCode = code, generation = 1, isOnlineReady = true })).Success);
+            var ready = await Sync(restarted, returned, new(code, true, true, 1, "A", RecoveryVersion: 1));
+            Assert.True(ready.Registration?.Registered, ready.Registration?.BlockedReason);
+            await restarted.Ops.ResetCoordinatedBatchAsync(owner, reset.ResetId, Uids);
+            var replay = await Sync(restarted, returned, new(code, true, true, 1, "A", RecoveryVersion: 1));
+            Assert.True(replay.Registration?.Registered);
+            Assert.DoesNotContain(replay.Instructions, i => i.Kind == "ResetLocal");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
     [InlineData(true, "A")]
     [InlineData(false, "A")]
     [InlineData(true, "B")]

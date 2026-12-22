@@ -16,6 +16,107 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 public sealed partial class FourMemberFinishEntryTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task PurchaseResetDialogSelectsOnlyTheConfirmedRole(bool observer)
+        => RunInIsolatedApplicationAsync(async () =>
+        {
+            await using var server = await IsolatedCoordinator.StartAsync("purchase-reset-scope-" + observer);
+            var room = new RecoveryRoom(server.Url, "100000076", "100000077");
+            await using var owner = new SignalRClient();
+            var ownerUid = observer ? room.Holders[0] : room.Other;
+            await room.JoinAsync(owner, ownerUid);
+            await room.ConfigureAsync(owner);
+            var arranged = observer ? room.Other : room.Main;
+            await using (var prior = new SignalRClient())
+            {
+                await room.JoinAsync(prior, arranged);
+                var accepted = await owner.RequestManualArtifactsPurchaseAsync(new(room.Code, [arranged]));
+                Assert.True(accepted?.Accepted, accepted?.Reason + "\n" + server.Output);
+                Assert.Contains((await room.ReadAsync(prior)).Instructions, i => i.Kind == "ManualOnline");
+            }
+            await room.WaitForDisconnectAsync(owner, arranged);
+            await using var onlineTarget = new SignalRClient();
+            var onlineUid = observer ? room.Main : room.Holders[1];
+            await room.JoinAsync(onlineTarget, onlineUid);
+            var delivered = new TaskCompletionSource<RemoteCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
+            onlineTarget.OnRemoteCommand += command =>
+            {
+                if (command.Cmd == "reset_state") delivered.TrySetResult(command);
+            };
+            var vm = room.CreateAssistant(observer);
+            var app = Application.Current;
+            var previous = app.MainWindow;
+            var window = new Window { Width = 150, Height = 100, Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
+            app.MainWindow = window;
+            window.Show();
+            Window? dialog = null;
+            try
+            {
+                var client = await ConnectProductionClientAsync(vm);
+                if (observer) await (Task)Call(vm, "RefreshPurchaseMonitorRoomAsync", client, true)!;
+                else Call(vm, "PublishPurchaseRoom", await room.ReadAsync(client));
+                await (Task)Call(vm, "RefreshAssistantRoomSnapshotAsync", client)!;
+                var card = vm.Members.Single(m => m.PlayerUid == ownerUid);
+                var execution = app.Dispatcher.InvokeAsync<Task>(() => (Task)Call(vm, "ResetStateAsync", card)!).Task.Unwrap();
+                await WaitAsync(() => (dialog = app.Windows.Cast<Window>().FirstOrDefault(w => w.Title == "重置状态")) != null || execution.IsCompleted,
+                    () => vm.CommandLogsText + server.Output);
+                Assert.NotNull(dialog);
+                var group = ((Grid)dialog.Content).Children.OfType<StackPanel>().Single(p => p.Children.OfType<RadioButton>().Any());
+                var choices = group.Children.OfType<RadioButton>().ToArray();
+                Assert.Equal(4, choices.Length);
+                Assert.True(choices[0].IsChecked);
+                Assert.Contains("4 人", choices[1].Content.ToString());
+                Assert.Contains("3 人", choices[2].Content.ToString());
+                Assert.Contains("7 人", choices[3].Content.ToString());
+                choices[observer ? 1 : 2].IsChecked = true;
+                var buttons = ((Grid)dialog.Content).Children.OfType<StackPanel>().SelectMany(p => p.Children.OfType<Button>());
+                buttons.Single(b => Equals(b.Content, "确定")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var command = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.Equal(onlineUid, Assert.Single(command.Target));
+                Assert.Contains((await room.ReadAsync(onlineTarget)).Instructions, i => i.Kind == "ResetLocal" && i.Id == command.CommandId);
+                await room.SyncAsync(onlineTarget, new(room.Code, true, false, 0, Acknowledged: [command.CommandId], RecoveryVersion: 1));
+                await onlineTarget.SendRemoteCommandAsync(new RemoteCommand
+                {
+                    RoomCode = room.Code, Cmd = "ack", SenderUid = onlineUid, Target = [command.SenderUid], CommandId = command.CommandId,
+                    Params = new() { ["status"] = "success", ["message"] = "隔离模拟本机复位完成" }
+                });
+                await execution.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.Contains("在线远端已复位", vm.CommandLogsText);
+                Assert.DoesNotContain((await room.ReadAsync(owner)).Instructions, i => i.Kind == "ResetLocal");
+                await using var peer = new SignalRClient();
+                if (observer)
+                {
+                    await room.JoinAsync(peer, arranged);
+                    Assert.Contains((await room.ReadAsync(peer)).Instructions, i => i.Kind == "ResetLocal");
+                    Assert.Null(Call(vm, "GetPurchaseState", false));
+                    await (Task)Call(vm, "GoStandaloneAsync", "隔离测试断开监控连接")!;
+                    Assert.False(vm.IsConnected);
+                    await (Task)Call(vm, "ResetStateAsync", card)!;
+                    Assert.Contains("监控端未连接目标团购房", vm.CommandLogsText);
+                    Assert.Null(Call(vm, "GetPurchaseState", false));
+                }
+                else
+                {
+                    await room.JoinAsync(peer, room.Holders[0]);
+                    Assert.Contains((await room.ReadAsync(peer)).Instructions, i => i.Kind == "ResetLocal");
+                    var own = await room.ReadAsync(client);
+                    Assert.Contains(own.Instructions, i => i.Kind == "ManualOnline");
+                    Assert.DoesNotContain(own.Instructions, i => i.Kind == "ResetLocal");
+                    Assert.DoesNotContain("本机复位结果", vm.CommandLogsText);
+                    Assert.Null(((ArtifactsPurchaseLocalState?)Call(vm, "GetPurchaseState", false))?.ResetRecovery);
+                }
+            }
+            finally
+            {
+                if (dialog?.IsVisible == true) dialog.Close();
+                await DisposeRecoveryAssistantAsync(vm);
+                app.MainWindow = previous;
+                window.Close();
+            }
+        });
+
+    [Theory]
     [InlineData(4, 1, 1)]
     [InlineData(5, 2, 1)]
     [InlineData(6, 1, 2)]

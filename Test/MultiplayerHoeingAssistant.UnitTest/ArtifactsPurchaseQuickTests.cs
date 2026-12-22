@@ -1635,6 +1635,8 @@ public sealed class ArtifactsPurchaseQuickTests
         var identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!;
         var state = new ArtifactsPurchaseLocalState { Identity = identity, OnlineGeneration = 7, LastGeneration = 7 };
         type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        var selected = new[] { "holder-1", "holder-2", "holder-3" };
+        using var tracking = (IDisposable)type.GetMethod("TrackPurchaseReset", flags)!.Invoke(vm, ["reset-7", selected])!;
         type.GetMethod("BeginLocalPurchaseReset", flags)!.Invoke(vm, ["reset-7", null, 0, true, 200L, true]);
         var recovery = Assert.IsType<PurchaseResetRecovery>(state.ResetRecovery);
         Assert.True(state.Revoked);
@@ -1643,7 +1645,7 @@ public sealed class ArtifactsPurchaseQuickTests
         var durable = ArtifactsPurchaseLocalState.Load(identity);
         Assert.True(durable.ResetRecovery!.BgiRebuilt);
         Assert.False(durable.ResetRecovery.ExecutionReady);
-        Assert.Equal(config.TeamUids.Order(), durable.ResetRecovery.Targets(config.PlayerUid).Order());
+        Assert.Equal(selected.Order(), durable.ResetRecovery.Targets(config.PlayerUid).Order());
         type.GetMethod("SupersedeRemotePurchaseResets", flags)!.Invoke(vm, [new[] { "holder-2" }]);
         var remaining = ArtifactsPurchaseLocalState.Load(identity).ResetRecovery!.Targets(config.PlayerUid);
         Assert.DoesNotContain("holder-2", remaining);

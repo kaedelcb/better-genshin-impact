@@ -27,7 +27,8 @@ internal sealed record PurchaseSavedRoom(ArtifactsGroupPurchaseSnapshot State,
 
 // 上线序号只对产生它的执行端有意义。重置时的执行端可能已不同于原团购报名者。
 internal sealed record PurchaseResetOnline(string ResetId, string ConnectionId, string ClientInstanceId,
-    int PurchaseGeneration, int ControlGeneration, bool AwaitingOnline = true, string? PurchaseClientInstanceId = null);
+    int PurchaseGeneration, int ControlGeneration, bool AwaitingOnline = true, string? PurchaseClientInstanceId = null,
+    bool? LocalResetRequired = null);
 
 public sealed partial class RoomOperations
 {
@@ -107,6 +108,7 @@ public sealed partial class RoomOperations
             if (saved != null)
             {
                 runtime = PurchaseRoomRuntime.Restore(saved);
+                DiscardUnneededLegacyMainResets(runtime, saved.State);
                 if (!readOnly) _purchaseRooms[group] = runtime;
             }
             _purchaseReadErrors.Remove(group);
@@ -122,6 +124,25 @@ public sealed partial class RoomOperations
                 _logger.LogWarning(ex, "团购房间 {Room} {Reason}", group, reason);
             _purchaseReadErrors[group] = reason;
             return null;
+        }
+    }
+
+    // 旧台账没有“是否需要物理复位”字段。仅撤销有充分空闲证据的旧离线主号指令，
+    // 原连接、旧报名、派工或个人任务存在疑点时仍按原清理流程处理。
+    private static void DiscardUnneededLegacyMainResets(PurchaseRoomRuntime runtime, ArtifactsGroupPurchaseSnapshot state)
+    {
+        foreach (var main in state.Mains.Where(m => !m.Participating && m.Reason == "manual_reset"))
+        {
+            var uid = main.Uid;
+            if (runtime.ResetOnline.GetValueOrDefault(uid) is not { LocalResetRequired: null,
+                    ConnectionId: "", ControlGeneration: 0, PurchaseGeneration: 0 } reset
+                || HasPurchaseWork(state, uid) || runtime.Recovery.Owners.ContainsKey(uid)
+                || state.PreviousMains.Any(m => m == null || m.Uid == uid && (m.Registered || m.Manual || m.WaitingActionRequested
+                    || m.CompletionActionRequested || !string.IsNullOrEmpty(m.RoundId)))
+                || runtime.Instructions.GetValueOrDefault(uid) is not { } pending
+                || pending.Any(i => i.Kind is "StartRound" or "EndRound" or "CompletionAction" or "WaitingTask" or "ManualOnline")) continue;
+            if (pending.RemoveAll(i => i.Kind == "ResetLocal" && i.Id == reset.ResetId && string.IsNullOrEmpty(i.ResetBatchId)) > 0)
+                runtime.ResetOnline[uid] = reset with { LocalResetRequired = false };
         }
     }
 
@@ -410,6 +431,16 @@ public sealed partial class RoomOperations
             var candidates = players.Where(p => p.PlayerUid == uid).ToArray();
             var online = candidates.Where(p => p.Online).ToArray();
             var player = online.Length == 1 ? online[0] : candidates.Length == 1 ? candidates[0] : null;
+            // 占位小号恢复待命需要补办重置。离线主号只有原团购仍有执行责任时才需要本机复位。
+            // 普通快捷批次另有物理清理授权，也不得因团购角色而遗漏。
+            var localResetRequired = online.Length > 0 || state.Holders.Any(h => h.Uid == uid)
+                || HasPurchaseWork(state, uid)
+                || state.Mains.Any(m => m.Uid == uid && m.Phase == MainPhase.Waiting
+                    && (m.Registered || m.Manual || m.WaitingActionRequested))
+                || HasPurchaseInstruction(runtime, uid, "CompletionAction")
+                || HasPurchaseInstruction(runtime, uid, "ManualOnline")
+                || HasPurchaseInstruction(runtime, uid, "ResetLocal")
+                || !string.IsNullOrEmpty(reset.BatchId) && _controlBatches.GetValueOrDefault(group)?.HasUnsettledParticipant(uid) == true;
             runtime.Recovery.ManualReceipts.Remove(uid);
             runtime.Recovery.Completions.Remove(uid);
             runtime.Recovery.CompletionGenerations[uid] = 0;
@@ -417,12 +448,13 @@ public sealed partial class RoomOperations
             if (!HasPurchaseWork(state, uid)) runtime.Recovery.Owners.Remove(uid);
             runtime.ResetOnline[uid] = new(reset.ResetId, player?.ConnectionId ?? "", player?.ClientInstanceId ?? "",
                 runtime.Generations.GetValueOrDefault(uid), player?.OnlineEventGeneration ?? 0,
-                PurchaseClientInstanceId: runtime.GenerationClients.GetValueOrDefault(uid));
+                PurchaseClientInstanceId: runtime.GenerationClients.GetValueOrDefault(uid), LocalResetRequired: localResetRequired);
             if (!runtime.Instructions.TryGetValue(uid, out var pending)) runtime.Instructions[uid] = pending = [];
             pending.RemoveAll(i => i.Kind is "StopPurchase" or "CompletionAction" or "WaitingTask" or "ManualOnline"
                 or "PrioritizeRound" or "BatchCompleted" or "ResetLocal");
-            pending.Add(new(reset.ResetId, "ResetLocal", "", RequestedAtUtc: now,
-                ResetBatchId: reset.BatchId, ResetGeneration: reset.Generation));
+            if (localResetRequired)
+                pending.Add(new(reset.ResetId, "ResetLocal", "", RequestedAtUtc: now,
+                    ResetBatchId: reset.BatchId, ResetGeneration: reset.Generation));
         }
         _roomManager.DisarmOnlineEvents(group, resetUids);
         ApplyPurchaseActions(group, runtime, runtime.State.ResetMembers(resetUids, now), players);

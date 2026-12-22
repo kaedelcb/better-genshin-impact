@@ -310,6 +310,34 @@ public partial class MainViewModel
         || _config?.ActiveRoomProfile?.RoomType == Mistletoe.Shared.ControlRoomType.Purchase
         || _purchaseState is { IsPurchaseRoom: true } state && state.Identity == PurchaseIdentity());
 
+    internal sealed record PurchaseResetChoice(string Scope, string Label, string Tip, string[] Targets);
+
+    internal PurchaseResetChoice[] CapturePurchaseResetChoices(string uid)
+    {
+        var view = _purchaseView;
+        var roster = (view is { Members.Count: > 0 } ? view.Members.Select(m => m.Uid)
+            : _config?.TeamUids ?? []).Distinct(StringComparer.Ordinal).ToArray();
+        var settings = CurrentPurchaseSettings;
+        var holderUids = view is { Ended: false, BatchId.Length: > 0 }
+            ? view.Members.Where(m => m.Role == "holder").Select(m => m.Uid).ToArray() : settings?.HolderUids.ToArray();
+        if (holderUids is not { Length: >= 3 } || holderUids.Length >= roster.Length
+            || holderUids.Any(u => !roster.Contains(u, StringComparer.Ordinal))) holderUids = null;
+        var holders = holderUids == null ? [] : roster.Where(u => holderUids.Contains(u, StringComparer.Ordinal)).ToArray();
+        var mains = holderUids == null ? [] : roster.Except(holders, StringComparer.Ordinal).ToArray();
+        const string mainTip = "清除主号旧报名，在线主号执行复位；离线主号仅在原任务未结清时补办清理。主号等待新的上线。";
+        const string holderTip = "占位小号复位后确认旧任务退出和退队，再自动上线待命；离线小号恢复连接后补办。";
+        const string allTip = "清除所选成员旧团购状态。主号等待重新上线，离线主号仅补办未结清任务；占位小号复位后恢复待命。";
+        var memberName = Members.FirstOrDefault(m => m.PlayerUid == uid)?.PlayerName;
+        return
+        [
+            new("member", string.IsNullOrWhiteSpace(memberName) ? "仅重置当前成员" : $"仅重置当前成员（{memberName}）",
+                holderUids == null ? allTip : holders.Contains(uid) ? holderTip : mainTip, [uid]),
+            new("mains", $"重置全部主号（{mains.Length} 人）", mainTip, mains),
+            new("holders", $"重置全部占位小号（{holders.Length} 人）", holderTip, holders),
+            new("all", $"重置全房成员（{roster.Length} 人）", allTip, roster)
+        ];
+    }
+
     private (ArtifactsPurchaseLocalState State, PurchaseResetRecovery Recovery)? BeginLocalPurchaseReset(
         string? resetId, string? batchId, int generation, bool needsServerReset, long? requestedAt, bool resetAll)
     {
@@ -317,8 +345,7 @@ public partial class MainViewModel
         var recovery = new PurchaseResetRecovery(resetId ?? "reset_" + Guid.NewGuid().ToString("N"), batchId, generation,
             requestedAt ?? System.Diagnostics.Stopwatch.GetTimestamp(), needsServerReset,
             OriginalEpoch: GetBoundTaskCenterClient()?.ServerEpoch ?? state.Round?.Epoch ?? state.Epoch, ResetAll: resetAll,
-            RemainingTargets: resetAll ? CurrentPurchaseResetTargets(resetId ?? "") is { Length: > 0 } selected
-                ? selected : _config?.TeamUids.ToArray() : null);
+            RemainingTargets: resetAll ? CurrentPurchaseResetTargets(resetId ?? "") : null);
         lock (_purchaseOnlineGate)
         {
             _purchaseOnlineCancellationVersion++;

@@ -2792,7 +2792,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         if (parameter is MemberViewModel other && IsOtherRoomCard(other))
         {
             var roomLabel = ResolveOtherRoomLabel(other.SourceRoomProfileId, other.RoomLabel);
-            var (otherConfirmed, _) = ShowClearOnlineConfirmDialog(isSelf: false, resetState: true,
+            var (otherConfirmed, _, _) = ShowClearOnlineConfirmDialog(isSelf: false, resetState: true,
                 showAllCheckbox: false,
                 customTip: $"将向「{roomLabel}」中的 {other.PlayerName} 发送单人状态重置请求（仅重置该成员，不影响当前登录房间与本机）。确定继续吗？");
             if (!otherConfirmed) return;
@@ -2809,25 +2809,53 @@ public partial class MainViewModel : INotifyPropertyChanged
         var isSelf = targetMember == null || targetMember.PlayerUid == _config.PlayerUid;
         var originalRoom = GetConfiguredResetRoom();
         var originalProfile = _config.ActiveRoomProfileId;
-        var (confirmed, resetAll) = ShowClearOnlineConfirmDialog(isSelf, resetState: true,
-            customTip: HasPurchaseResetContext
-                ? "将停止目标成员当前任务并重置团购状态。主号可重新报名，占位小号会在确认退出旧任务和退队后自动上线待命。勾选下方选项可同时重置全房成员。确定继续吗？" : null);
-        if (originalRoom != GetConfiguredResetRoom() || originalProfile != _config.ActiveRoomProfileId) return;
-        if (!confirmed) return;
+        var originalContext = CurrentControlContext();
         var purchaseReset = HasPurchaseResetContext;
         var selfUid = _config.PlayerUid;
         var selectedUid = targetMember?.PlayerUid ?? selfUid;
         var observer = _config.ObserverMode == true;
+        if (purchaseReset && observer)
+        {
+            if (_signalRClient is not { IsControlRoomReady: true } monitor)
+            {
+                AddLog("[状态重置] 监控端未连接目标团购房，请连接后选择重置范围");
+                return;
+            }
+            await RefreshPurchaseMonitorRoomAsync(monitor, waitForCurrent: true);
+            if (originalContext != CurrentControlContext() || !HasPurchaseResetContext || IsPurchaseViewHistorical)
+            {
+                AddLog("[状态重置] 目标团购房间角色尚未确认，请等待同步后重试");
+                return;
+            }
+        }
+        var (confirmed, resetAll, purchaseChoice) = ShowClearOnlineConfirmDialog(isSelf, resetState: true,
+            purchaseChoices: purchaseReset ? CapturePurchaseResetChoices(selectedUid) : null);
+        if (!confirmed || originalRoom != GetConfiguredResetRoom() || originalProfile != _config.ActiveRoomProfileId
+            || selfUid != _config.PlayerUid || observer != (_config.ObserverMode == true)
+            || originalContext != CurrentControlContext() || purchaseReset != HasPurchaseResetContext) return;
+        if (purchaseReset && (purchaseChoice == null || purchaseChoice.Targets.Length == 0
+            || !CapturePurchaseResetChoices(selectedUid).Any(choice => choice.Scope == purchaseChoice.Scope
+                && choice.Targets.ToHashSet(StringComparer.Ordinal).SetEquals(purchaseChoice.Targets))))
+        {
+            AddLog("[状态重置] 团购房间成员或角色已变化，请重新确认重置范围");
+            return;
+        }
+        if (purchaseReset) resetAll = purchaseChoice!.Scope != "member";
+        var requestedTargets = purchaseChoice?.Targets ?? (resetAll ? ["*"] : [selectedUid]);
+        var resetLocal = IsExecutorMode && (purchaseReset ? requestedTargets.Contains(selfUid, StringComparer.Ordinal) : isSelf || resetAll);
         bool InOriginalRoom() => !_disposing && originalRoom == GetConfiguredResetRoom()
             && originalProfile == _config?.ActiveRoomProfileId && _config?.PlayerUid == selfUid
-            && (_config.ObserverMode == true) == observer;
+            && (_config.ObserverMode == true) == observer && (!purchaseReset || originalContext == CurrentControlContext());
         // 确认后立即撤回冲突的旧开锄，包括监控端仍在接续的请求。只串行刷新和授权。
         if (!purchaseReset) CancelBeginForReset(resetAll ? null : selectedUid);
         if (!purchaseReset) await _resetRequestGate.WaitAsync();
         using var admission = purchaseReset ? null : new ActionDisposable(() => _resetRequestGate.Release());
         if (!InOriginalRoom()) return;
-        using var cardReset = BeginCardReset(originalProfile, resetAll ? null : selectedUid);
-        if ((isSelf || resetAll) && IsExecutorMode)
+        var cardResets = purchaseReset
+            ? requestedTargets.Select(uid => BeginCardReset(originalProfile, uid)).ToArray()
+            : [BeginCardReset(originalProfile, resetAll ? null : selectedUid)];
+        using var cardReset = new ActionDisposable(() => { foreach (var card in cardResets) card.Dispose(); });
+        if (resetLocal)
         {
             CancelWaitingAssistantRoomSwitch();
             CancelRoomOrchestrationPending("本机用户重置状态", revokeOnline: true);
@@ -2837,23 +2865,21 @@ public partial class MainViewModel : INotifyPropertyChanged
         var resetId = "reset_" + Guid.NewGuid().ToString("N");
         var ordinaryAll = resetAll && !purchaseReset && !IsPotRoom;
         IReadOnlyList<string>? roomTargets = null;
+        IReadOnlyList<string>? confirmedPurchaseTargets = null;
         string? localBatchId = null;
-        var requestedTargets = resetAll
-            ? (IReadOnlyList<string>)["*"]
-            : [isSelf ? _config.PlayerUid : targetMember!.PlayerUid];
         using var currentReset = purchaseReset ? TrackPurchaseReset(resetId, requestedTargets) : null;
         var expectedGeneration = 0;
         lock (_batchGate) expectedGeneration = _activeBatch?.Generation ?? 0;
         expectedGeneration = Math.Max(expectedGeneration, _intentLifecycle.LastProcessedAllReadyGeneration);
         string expectedBatchId;
         lock (_batchGate) expectedBatchId = _activeBatch?.Start?.BatchId ?? targetMember?.HoeingBatchId ?? "";
-        if (!purchaseReset || (isSelf || resetAll) && IsExecutorMode)
+        if (!purchaseReset || resetLocal)
             AdvanceCoordinatedResetFence(expectedGeneration, resetContext);
         var serverResetGeneration = expectedGeneration;
         var serverResetConfirmed = false;
         bool waitingForMembers;
         lock (_resetAckGate) waitingForMembers = _pendingResetAcks.Count > 0;
-        var purchaseLocalReset = purchaseReset && (isSelf || resetAll) && IsExecutorMode
+        var purchaseLocalReset = purchaseReset && resetLocal
             ? RequestLocalExecutionResetAsync(resetId, expectedBatchId, expectedGeneration,
                 explicitPurchaseReset: true, needsPurchaseServerReset: true, requestedAt: resetRequestTime, resetAll: resetAll)
             : null;
@@ -2921,6 +2947,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 if (!InOriginalRoom() || !ReferenceEquals(resetClient, _signalRClient) || reset.ResetId != resetId)
                     throw new IOException("重置回执所属房间或请求已变化");
                 serverResetConfirmed = true;
+                if (purchaseReset) confirmedPurchaseTargets = reset.TargetUids;
                 localBatchId = ordinaryAll && current?.ParticipantUids.Contains(selfUid) != true ? "" : reset.BatchId;
                 if (purchaseLocalReset != null && InOriginalRoom())
                     RecordPurchaseRoomResetConfirmed(resetId);
@@ -2958,6 +2985,26 @@ public partial class MainViewModel : INotifyPropertyChanged
             await RetryRemotePurchaseResetAsync(resetId, expectedBatchId, expectedGeneration, InOriginalRoom);
             return;
         }
+        if (purchaseReset)
+        {
+            // 服务端已保存所选成员的授权；实时命令只发给本房当前在线的原目标，离线成员由服务端规则处理。
+            var remaining = CurrentPurchaseResetTargets(resetId);
+            var authorized = remaining.Intersect(confirmedPurchaseTargets ?? [], StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+            var onlineTargets = Members.Where(m => m.Online && authorized.Contains(m.PlayerUid)
+                    && (observer || m.PlayerUid != selfUid)).Select(m => m.PlayerUid).Distinct(StringComparer.Ordinal).ToArray();
+            var remoteReset = serverResetConfirmed
+                ? SendAndWaitResetAcksAsync(resetId, onlineTargets, serverResetGeneration, expectedBatchId)
+                : Task.FromResult<IReadOnlyList<string>>(onlineTargets);
+            var localResult = purchaseLocalReset == null ? null : await purchaseLocalReset;
+            var missing = await remoteReset;
+            if (serverResetConfirmed)
+                AddLog($"[状态重置] 已受理{purchaseChoice!.Label}，在线复位结果："
+                    + (localResult == null ? "" : localResult.Status == "success" ? "本机已复位；" : "本机未确认：" + localResult.Message + "；")
+                    + (onlineTargets.Length == 0 ? "无在线远端目标" : missing.Count == 0 ? "在线远端已复位" : "未确认成员=" + string.Join(",", missing))
+                    + "。离线成员按角色及原轮任务处理。");
+            else AddLog("[状态重置] 本机复位结果：" + (localResult?.Message ?? "尚未确认") + "；等待原房服务端授权");
+            return;
+        }
         var remoteTargets = resetAll
             ? (roomTargets ?? Members.Where(m => m.Online).Select(m => m.PlayerUid).ToArray())
                 .Where(uid => !string.IsNullOrWhiteSpace(uid) && (observer || uid != selfUid))
@@ -2965,7 +3012,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             : !isSelf || observer ? new[] { selectedUid } : Array.Empty<string>();
         // 这里只等待房间授权。各端的实际复位和回执独立进行，后续人工命令可以立即接管。
         admission?.Dispose();
-        if (!serverResetConfirmed && !purchaseReset && (observer || !isSelf && !resetAll))
+        if (!serverResetConfirmed && (observer || !isSelf && !resetAll))
         {
             AddLog("[状态重置] 未取得原房间授权，未向远端发送重置");
             return;
@@ -2981,17 +3028,16 @@ public partial class MainViewModel : INotifyPropertyChanged
                 if (observer) return new() { Status = "success", Message = "监控端无需本机复位" };
                 using var localCard = ordinaryAll ? BeginCardReset(originalProfile, selfUid) : null;
                 return await RequestLocalExecutionResetAsync(resetId, localBatchId ?? expectedBatchId, serverResetGeneration,
-                    purchaseReset, purchaseReset && !serverResetConfirmed, resetRequestTime);
+                    requestedAt: resetRequestTime);
             }
-            var localReset = purchaseLocalReset ?? ResetSelfAsync();
+            var localReset = ResetSelfAsync();
             var remoteReset = serverResetConfirmed && _signalRClient != null
                 ? SendAndWaitResetAcksAsync(resetId, remoteTargets, serverResetGeneration, expectedBatchId)
                 : Task.FromResult<IReadOnlyList<string>>(remoteTargets);
             var localResult = await localReset;
             var missing = await remoteReset;
             AddLog(serverResetConfirmed && localResult.Status == "success" && missing.Count == 0
-                ? purchaseReset ? "[状态重置] 在线执行端已复位，团购按原轮退队事实继续恢复待命"
-                    : "[状态重置] 所有在线执行端已恢复，可以重新发起联机锄地"
+                ? "[状态重置] 所有在线执行端已恢复，可以重新发起联机锄地"
                 : "[状态重置] 尚有恢复未完成：服务端="
                     + (serverResetConfirmed ? "已处理" : "未连接或未确认") + "；本机="
                     + (localResult.Status == "success" ? "已恢复" : localResult.Message)
@@ -3013,8 +3059,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             }
             else
             {
-                await (purchaseLocalReset ?? RequestLocalExecutionResetAsync(resetId, expectedBatchId, serverResetGeneration,
-                    purchaseReset, purchaseReset && !serverResetConfirmed, resetRequestTime));
+                await RequestLocalExecutionResetAsync(resetId, expectedBatchId, serverResetGeneration, requestedAt: resetRequestTime);
             }
         }
         else if (_signalRClient != null)
@@ -3171,7 +3216,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         if (parameter is MemberViewModel other && IsOtherRoomCard(other))
         {
             var roomLabel = ResolveOtherRoomLabel(other.SourceRoomProfileId, other.RoomLabel);
-            var (otherConfirmed, _) = ShowClearOnlineConfirmDialog(isSelf: false, resetState: false,
+            var (otherConfirmed, _, _) = ShowClearOnlineConfirmDialog(isSelf: false, resetState: false,
                 showAllCheckbox: false,
                 customTip: $"确定要清除「{roomLabel}」中 {other.PlayerName} 的已上线状态吗？");
             if (!otherConfirmed) return;
@@ -3184,7 +3229,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         var isSelf = targetMember == null || targetMember.PlayerUid == _config.PlayerUid;
 
         // 清除前弹窗确认，可选择是否同步清除所有成员已上线状态
-        var (confirmed, clearAll) = ShowClearOnlineConfirmDialog(isSelf);
+        var (confirmed, clearAll, _) = ShowClearOnlineConfirmDialog(isSelf);
         if (!confirmed) return; // 用户取消
         SupersedeRemotePurchaseResets(clearAll ? ["*"] : [targetMember?.PlayerUid ?? _config.PlayerUid]);
 
@@ -3275,10 +3320,11 @@ public partial class MainViewModel : INotifyPropertyChanged
 
     /// <summary>清除上线确认弹窗（深色鎏金主题）。
     /// 返回值：confirmed=是否确认，clearAll=是否同时清除所有成员已上线状态。</summary>
-    private (bool confirmed, bool clearAll) ShowClearOnlineConfirmDialog(bool isSelf, bool resetState = false,
-        bool showAllCheckbox = true, string? customTip = null)
+    private (bool confirmed, bool clearAll, PurchaseResetChoice? purchaseChoice) ShowClearOnlineConfirmDialog(bool isSelf, bool resetState = false,
+        bool showAllCheckbox = true, string? customTip = null, PurchaseResetChoice[]? purchaseChoices = null)
     {
         bool confirmed = false, clearAll = false;
+        var purchaseChoice = purchaseChoices?.FirstOrDefault();
         var window = new Window
         {
             Title = resetState ? "重置状态" : "清除上线",
@@ -3325,7 +3371,7 @@ public partial class MainViewModel : INotifyPropertyChanged
 
         var tip = new TextBlock
         {
-            Text = customTip ?? (resetState
+            Text = purchaseChoice?.Tip ?? customTip ?? (resetState
                 ? "将先刷新房间连接和成员状态（单机模式跳过），再停止本机正在运行的单机和联机任务，清空任务中心运行状态，并恢复到可以重新组织联机锄地的初始状态。勾选下方选项后，还会向当前房间成员发送同样的重置请求。确定继续吗？"
                 : "确定要清除已上线状态吗？"),
             FontSize = 12,
@@ -3343,12 +3389,36 @@ public partial class MainViewModel : INotifyPropertyChanged
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0)),
             HorizontalAlignment = HorizontalAlignment.Center,
             IsChecked = false,
-            Visibility = showAllCheckbox ? Visibility.Visible : Visibility.Collapsed
+            Visibility = showAllCheckbox && purchaseChoices == null ? Visibility.Visible : Visibility.Collapsed
         };
         syncCheckBox.Checked += (_, _) => clearAll = true;
         syncCheckBox.Unchecked += (_, _) => clearAll = false;
         Grid.SetRow(syncCheckBox, 4);
         panel.Children.Add(syncCheckBox);
+        if (purchaseChoices != null)
+        {
+            var choices = new StackPanel { Margin = new Thickness(4, 0, 4, 12) };
+            foreach (var choice in purchaseChoices)
+            {
+                var option = new RadioButton
+                {
+                    Content = choice.Label,
+                    GroupName = "PurchaseResetScope",
+                    FontSize = 13,
+                    Foreground = syncCheckBox.Foreground,
+                    Margin = new Thickness(0, 4, 0, 4),
+                    MinHeight = 26,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    IsChecked = choice == purchaseChoice,
+                    IsEnabled = choice.Targets.Length > 0
+                };
+                if (!option.IsEnabled) option.ToolTip = "尚无已确认的该类成员";
+                option.Checked += (_, _) => { purchaseChoice = choice; tip.Text = choice.Tip; };
+                choices.Children.Add(option);
+            }
+            Grid.SetRow(choices, 4);
+            panel.Children.Add(choices);
+        }
 
         var btnPanel = new StackPanel
         {
@@ -3399,7 +3469,7 @@ public partial class MainViewModel : INotifyPropertyChanged
 
         window.Content = panel;
         window.ShowDialog();
-        return (confirmed, clearAll);
+        return (confirmed, clearAll, purchaseChoice);
     }
 
     /// <summary>本地清除已上线状态：状态机复位为 Idle 并封口边沿基线，然后上报服务端。
@@ -3514,7 +3584,9 @@ public partial class MainViewModel : INotifyPropertyChanged
                     && cancelVersion == Volatile.Read(ref _purchaseWithdrawalVersion))
                 && (pendingPurchaseReset == null || _purchaseState is { } original
                     && IsCurrentPurchaseReset(original, pendingPurchaseReset)
-                    && original.ResetRecovery is { ExecutionReady: false });
+                    && original.ResetRecovery is { ExecutionReady: false })
+                && (!explicitPurchaseReset || !resetAll || pendingPurchaseReset != null
+                    || resetId != null && CurrentPurchaseResetTargets(resetId).Contains(_config?.PlayerUid ?? "", StringComparer.Ordinal));
             if (!StillCurrent()) return SupersededPurchaseReset();
             var resetContext = CurrentControlContext();
             OnlineHoeingBatch? batchToWait;

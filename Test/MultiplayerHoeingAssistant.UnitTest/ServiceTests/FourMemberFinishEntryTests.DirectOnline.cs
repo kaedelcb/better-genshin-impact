@@ -45,7 +45,16 @@ public sealed partial class FourMemberFinishEntryTests
     public Task NewPurchaseResetStillWinsAfterServerGenerationRollback()
         => RunPurchaseDirectResetAsync(resetFirst: false, manual: true, generationRollback: true);
 
-    private Task RunPurchaseDirectResetAsync(bool resetFirst, bool manual, string? lateScenario = null, bool generationRollback = false)
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(true, "normal")]
+    [InlineData(false, null)]
+    public Task QuickEliteDirectOnlineStartsAfterResetOfIdleOfflineMain(bool beforeFinish, string? lateScenario)
+        => RunPurchaseDirectResetAsync(resetFirst: false, manual: true, lateScenario,
+            quickCommandKey: "一键精英", resetDuringHoeing: beforeFinish);
+
+    private Task RunPurchaseDirectResetAsync(bool resetFirst, bool manual, string? lateScenario = null, bool generationRollback = false,
+        string quickCommandKey = "", bool resetDuringHoeing = false)
         => RunInIsolatedApplicationAsync(async () =>
         {
             const string leaderUid = "100000076", waitingUid = "100000077";
@@ -122,24 +131,49 @@ public sealed partial class FourMemberFinishEntryTests
                 });
                 await ConnectProductionClientAsync(vm);
                 var resetId = "reset_" + Guid.NewGuid().ToString("N");
+                var idleMain = quickCommandKey.Length > 0;
                 async Task<int> Reset()
                 {
-                    // 与现场一致，所有主号都在外房。只重置本人会排在另一名离线主号之后。
-                    var reset = await x.ResetCoordinatedBatchAsync(resetId, roster.ToArray());
+                    // 保留原旧指令时序用例：旧团购房有可接收的执行端时确实会登记物理复位。
+                    await using var prior = new SignalRClient();
+                    if (!idleMain) await room.JoinAsync(prior, room.Main);
+                    var reset = await x.ResetCoordinatedBatchAsync(resetId, idleMain ? ["*"] : roster.ToArray());
                     Assert.Equal(resetId, reset.ResetId);
                     Assert.False(reset.Found);
                     Assert.True(reset.Generation > 0);
+                    if (!idleMain)
+                    {
+                        Assert.Contains((await room.ReadAsync(prior)).Instructions, i => i.Kind == "ResetLocal" && i.Id == resetId);
+                        await prior.DisposeAsync();
+                        await room.WaitForDisconnectAsync(x, room.Main);
+                    }
+                    else
+                    {
+                        // 现场全房重置时只有占位小号在房；清理和新上线按原协议完成。
+                        foreach (var holder in holders)
+                        {
+                            Assert.Contains((await room.ReadAsync(holder)).Instructions, i => i.Kind == "ResetLocal" && i.Id == resetId);
+                            await room.SyncAsync(holder, new(room.Code, true, false, 0, Acknowledged: [resetId], RecoveryVersion: 1));
+                            Assert.True(await holder.ReportOnlineEventAsync(2, true));
+                            Assert.True((await room.SyncAsync(holder, new(room.Code, true, true, 2, RecoveryVersion: 1))).Registration?.Registered);
+                        }
+                    }
                     return reset.Generation;
                 }
                 var generation = resetFirst ? await Reset() + 1 : generationRollback ? int.MaxValue - 1 : 23;
-                var batch = CompletedRoomSwitchBatch(room.Main, policy, bgi.External.ServerEpoch!,
-                    (string)Call(vm, "CurrentControlContext")!, manual, generation);
+                var batch = CreateRoomSwitchBatch(room.Main, policy, bgi.External.ServerEpoch!,
+                    (string)Call(vm, "CurrentControlContext")!, manual, generation, quickCommandKey);
+                if (!resetDuringHoeing) FinishRoomSwitchBatch(batch);
                 if (!resetFirst)
                 {
-                    if (generationRollback) await Task.Delay(100);
+                    // 让重置与开锄、收尾落在可区分的时点，模拟主号不在团购房时留下的指令。
+                    await Task.Delay(100);
                     var resetGeneration = await Reset();
                     if (generationRollback) Assert.True(resetGeneration < generation);
+                    else Assert.True(resetGeneration > generation);
                 }
+                if (resetDuringHoeing) FinishRoomSwitchBatch(batch);
+                var expectOnline = idleMain || manual && resetFirst;
                 string? activeRound = null;
                 if (late)
                 {
@@ -185,7 +219,7 @@ public sealed partial class FourMemberFinishEntryTests
                 var state = (ArtifactsPurchaseLocalState)Call(vm, "GetPurchaseState", true)!;
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
                 while (!deadline.IsCancellationRequested && !(late ? restarts > 0 || room.Member((await room.ReadAsync(x)).View!).Registered == true
-                    : manual && resetFirst ? state.Round?.NativeStarted == true : state.IsHandled(resetId)))
+                    : expectOnline ? state.Round?.NativeStarted == true : state.IsHandled(resetId)))
                 {
                     if (state.ResetRecovery != null) await (Task)Call(vm, "ResumePendingPurchaseResetAsync", state)!;
                     await Poll();
@@ -201,7 +235,7 @@ public sealed partial class FourMemberFinishEntryTests
                     Assert.True(view.Members.Single(m => m.Uid == waitingUid).Registered);
                     if (third.IsControlRoomReady) Assert.True(view.Members.Single(m => m.Uid == room.Other).Registered);
                     Assert.Null(view.RoundFor(room.Main));
-                    Assert.True(state.IsHandled(resetId));
+                    Assert.Equal(!idleMain, state.IsHandled(resetId));
                     Assert.Null(state.Ticket);
                     Assert.False(state.SendGateClosed);
                     Assert.DoesNotContain((await room.ReadAsync(client)).Instructions, i => i.Id == resetId);
@@ -239,17 +273,26 @@ public sealed partial class FourMemberFinishEntryTests
                     }
                     return;
                 }
-                Assert.True(state.IsHandled(resetId), Diagnostics());
+                Assert.True(state.IsHandled(resetId) == !idleMain, Diagnostics());
                 await Poll();
                 Assert.DoesNotContain((await room.ReadAsync(client)).Instructions, i => i.Id == resetId);
-                if (manual && resetFirst)
+                if (expectOnline)
                 {
                     Assert.Equal(0, restarts);
                     Assert.True(state.Round is { NativeStarted: true, ManualTakeover: false }, Diagnostics());
                     bgi.AssertPurchaseStart(state.Round!, room);
                     Assert.Equal(state.Round!.Context.RoundId, (await room.ReadAsync(x)).View!.RoundFor(room.Main));
-                    var replay = await (Task<CommandResult>)Call(vm, "ResetLocalExecutionStateAsync", resetId, "", 0)!;
-                    Assert.Equal("reset_superseded", replay.ErrorCode);
+                    if (idleMain)
+                    {
+                        var replay = await (Task<CommandResult>)Call(vm, "ReceivePurchaseResetAsync", client,
+                            state, resetId, "", generation, DateTimeOffset.UtcNow)!;
+                        Assert.Equal("reset_unconfirmed", replay.ErrorCode);
+                    }
+                    else
+                    {
+                        var replay = await (Task<CommandResult>)Call(vm, "ResetLocalExecutionStateAsync", resetId, "", 0)!;
+                        Assert.Equal("reset_superseded", replay.ErrorCode);
+                    }
                     await Poll();
                     Assert.Equal(0, restarts);
                     Assert.Equal(1, bgi.Jobs.ManualStarts);
@@ -398,7 +441,8 @@ public sealed partial class FourMemberFinishEntryTests
                     return;
                 }
 
-                var batch = CompletedRoomSwitchBatch(self, policy, external.ServerEpoch!, (string)Call(vm, "CurrentControlContext")!);
+                var batch = CreateRoomSwitchBatch(self, policy, external.ServerEpoch!, (string)Call(vm, "CurrentControlContext")!);
+                FinishRoomSwitchBatch(batch);
                 Set(vm, "_activeBatch", batch);
                 Call(vm, "CompleteCoordinatedCleanup", batch, true);
                 string Diagnostics() => vm.RoomSwitchStatus + "\n" + store.GetTransition(sourceKey)?.Message + "\n" + server.Output;
@@ -493,27 +537,34 @@ public sealed partial class FourMemberFinishEntryTests
         return completion;
     }
 
-    private static OnlineHoeingBatch CompletedRoomSwitchBatch(string self, TaskConflictPolicySettings policy, BgiEpoch epoch, string context,
-        bool manual = false, int generation = 23)
+    private static OnlineHoeingBatch CreateRoomSwitchBatch(string self, TaskConflictPolicySettings policy, BgiEpoch epoch, string context,
+        bool manual = false, int generation = 23, string quickCommandKey = "")
     {
-        var finished = new CoordinatedBatchSnapshot(Guid.NewGuid().ToString("N"), generation, 1, 0, 1, "completed", "")
+        var start = new CoordinatedBatchSnapshot(Guid.NewGuid().ToString("N"), generation, 1, 0, 1, "running", "")
         {
             Protocol = "hoeing.start.v2", ParticipantUids = [self], Source = manual ? "manual" : "online", UseCompletionActions = manual,
+            QuickCommandKey = quickCommandKey,
             Bindings = new Dictionary<string, IReadOnlyList<CoordinatedHoeingBinding>> { [self] = [new("锄地", "group")] },
-            Members = [new(self, "cleaned", "") { Result = "succeeded" }],
         };
-        var batch = new OnlineHoeingBatch(finished, self, policy) { ExecutionEpoch = epoch, StateContinuationStopVersion = 0,
-            TakenOver = true, PolicyTicketReleased = true, LocalCleanupConfirmed = true };
+        var batch = new OnlineHoeingBatch(start, self, policy) { ExecutionEpoch = epoch, StateContinuationStopVersion = 0, TakenOver = true };
+        batch.FreezeControlContext(context);
+        return batch;
+    }
+
+    private static void FinishRoomSwitchBatch(OnlineHoeingBatch batch)
+    {
+        var epoch = batch.ExecutionEpoch!;
         var job = Guid.NewGuid().ToString("N");
-        var key = CoordinatedBatchLoop.RequestKey(batch.BatchId, self, 0, 0);
+        var key = CoordinatedBatchLoop.RequestKey(batch.BatchId, batch.SelfUid, 0, 0);
         batch.RecordRoomBindingSuccess(0, 0, job, key, epoch, new() { TaskHandle = job, IdempotencyKey = key,
             Epoch = epoch, Status = "completed", ExecutionExitConfirmed = true,
             HoeingEvidence = new() { Started = 1, Completed = 1, Sealed = true, JobResult = "Ran" } });
-        batch.FreezeControlContext(context);
         batch.MarkLocalSuccess(epoch);
         batch.RecordRoomReleaseBoundary();
+        batch.PolicyTicketReleased = true;
+        batch.LocalCleanupConfirmed = true;
         batch.MarkLocalExecutionReleased();
-        batch.ObserveRoomCompletionAuthority(finished);
-        return batch;
+        batch.ObserveRoomCompletionAuthority(batch.Start! with { Phase = "completed", Revision = 2,
+            Members = [new(batch.SelfUid, "cleaned", "") { Result = "succeeded" }] });
     }
 }
