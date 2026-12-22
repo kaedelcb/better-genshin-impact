@@ -286,14 +286,20 @@ public sealed partial class FourMemberFinishEntryTests
         });
 
     [Theory]
-    [InlineData(false, true, true)]
-    [InlineData(true, true, true)]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, false)]
-    public Task PotResetRegistersOnlyAfterSuccessfulReset(bool remote, bool onlineAfterReset, bool resetSucceeds)
+    [InlineData(true, false, true, true, false)]
+    [InlineData(true, true, true, true, false)]
+    [InlineData(true, true, false, true, false)]
+    [InlineData(true, true, true, false, false)]
+    [InlineData(false, false, true, true, false)]
+    [InlineData(false, true, true, true, false)]
+    [InlineData(false, true, true, true, true)]
+    [InlineData(false, true, false, true, false)]
+    [InlineData(false, true, true, false, false)]
+    public Task RoomResetRegistersOnlyAfterSuccessfulReset(bool potRoom, bool remote, bool onlineAfterReset, bool resetSucceeds, bool clearDuringReset)
         => RunInIsolatedApplicationAsync(async () =>
         {
-            await using var server = await IsolatedCoordinator.StartAsync("pot-reset-online");
+            await using var server = await IsolatedCoordinator.StartAsync(potRoom ? "pot-reset-online" : "hoeing-reset-online");
+            var roomType = potRoom ? ControlRoomType.Pot : ControlRoomType.Hoeing;
             const string uid = "100000031", holder = "100000032", password = "pot-reset-fixture";
             List<string> roster = [uid, holder];
             string code;
@@ -302,18 +308,19 @@ public sealed partial class FourMemberFinishEntryTests
                 await gateway.ConnectAsync(server.Url, true, useUnifiedRoomServer: false);
                 var created = await gateway.InvokeCommandAsync("control.createRoom", new
                 {
-                    password, playerUid = uid, allowedUids = roster, roomType = ControlRoomType.Pot,
+                    password, playerUid = uid, allowedUids = roster, roomType,
                     gameNicknames = new Dictionary<string, string> { [uid] = "主号", [holder] = "小号" }
                 });
                 Assert.True(created.Payload?["success"]?.GetValue<bool>() == true);
                 code = created.Payload!["roomCode"]!.GetValue<string>();
             }
-            await AssistantRoomOwnership.SavePotSettingsAsync(server.Url, uid, code, password, true,
-                new PotRoomSettings([holder], false, true), () => { });
+            if (potRoom)
+                await AssistantRoomOwnership.SavePotSettingsAsync(server.Url, uid, code, password, true,
+                    new PotRoomSettings([holder], false, true), () => { });
             var room = new AssistantRoomProfile
             {
-                Id = Guid.NewGuid().ToString("N"), Name = "罐子", ServerUrl = server.Url,
-                RoomCode = code, TeamUids = roster, Password = password, RoomType = ControlRoomType.Pot
+                Id = Guid.NewGuid().ToString("N"), Name = potRoom ? "罐子" : "锄地", ServerUrl = server.Url,
+                RoomCode = code, TeamUids = roster, Password = password, RoomType = roomType, ExpectedHoeingPlayers = 2
             };
             var config = new AssistConfig
             {
@@ -392,19 +399,22 @@ public sealed partial class FourMemberFinishEntryTests
                     resetId, "", grant.Generation, false, false, Stopwatch.GetTimestamp(), false, onlineAfterReset)!;
                 await resetEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                Task<PotSyncReply?> ReadRoom() => monitor.SyncPotAsync(new(code), deadline.Token);
-                Assert.False((await ReadRoom())!.View!.Active);
+                async Task<bool> IsRegistered() => potRoom
+                    ? (await monitor.SyncPotAsync(new(code), deadline.Token))!.View!.Active
+                    : (await monitor.ReadRoomSnapshotAsync(deadline.Token))!.Players!.Single(p => p.PlayerUid == uid).OnlineReady;
+                Assert.False(await IsRegistered());
+                if (clearDuringReset) await (Task)Call(vm, "ClearLocalOnline", false)!;
                 allowReset.TrySetResult();
                 var status = remote ? (await ack.Task.WaitAsync(deadline.Token)).Params!["status"].ToString()
                     : (await localResult!.WaitAsync(deadline.Token)).Status;
                 Assert.Equal(resetSucceeds, status == "success");
-                if (onlineAfterReset && resetSucceeds)
+                if (onlineAfterReset && resetSucceeds && !clearDuringReset)
                 {
-                    while (!(await ReadRoom())!.View!.Active) await Task.Delay(100, deadline.Token);
+                    while (!await IsRegistered()) await Task.Delay(100, deadline.Token);
                 }
                 else
                 {
-                    Assert.False((await ReadRoom())!.View!.Active);
+                    Assert.False(await IsRegistered());
                     Assert.False(vm.CommandLogsText.Contains("状态重置完成，正在重新上线"));
                 }
             }

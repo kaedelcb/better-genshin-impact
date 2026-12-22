@@ -148,18 +148,22 @@ public sealed class ResetStateAckRoutingTests
         Assert.True(h.Ops.CurrentCoordinatedBatch(Ctx("owner"))!.CleanupComplete);
     }
 
-    [Fact]
-    public async Task IssuedResetState_NormalizesServerIdentityAndLimitsWildcardToAuthorizedTargets()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IssuedResetState_NormalizesServerIdentityAndLimitsWildcardToAuthorizedTargets(bool onlineAfterReset)
     {
         var (h, room, batch) = await SetupBatch();
-        var reset = await h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"), "issued", ["u0"], expectedBatchId: batch.BatchId);
+        var reset = await h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"), "issued", ["u0"], expectedBatchId: batch.BatchId, onlineAfterReset: onlineAfterReset);
+        Assert.Equal(onlineAfterReset, reset.OnlineAfterReset);
         var command = NewCommand(room, "u0", "*", "reset_state");
-        command.Params = new() { ["resetId"] = reset.ResetId };
+        command.Params = new() { ["resetId"] = reset.ResetId, ["onlineAfterReset"] = !onlineAfterReset };
         await h.Ops.SendRemoteCommandAsync(Ctx("owner"), command);
         var sent = Assert.Single(Delivered(h));
         Assert.Equal("u0", Assert.Single(sent.Target));
         Assert.Equal(batch.BatchId, sent.Params!["batchId"]);
         Assert.Equal(batch.Generation, sent.Params["generation"]);
+        Assert.Equal(onlineAfterReset, sent.Params["onlineAfterReset"]);
         Assert.False(command.Params.ContainsKey("generation"));
         Assert.Equal("*", Assert.Single(command.Target));
     }
@@ -193,7 +197,8 @@ public sealed class ResetStateAckRoutingTests
         var old = await h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"), "old", ["u0"], expectedBatchId: batch.BatchId);
         var later = await h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"), "later", ["u0"], expectedBatchId: batch.BatchId);
         var stale = await h.Ops.ResetCoordinatedBatchAsync(Ctx("owner"), "stale", ["u0"],
-            expectedBatchId: batch.BatchId, expectedGeneration: batch.Generation + 1);
+            expectedBatchId: batch.BatchId, expectedGeneration: batch.Generation + 1, onlineAfterReset: true);
+        Assert.False(stale.OnlineAfterReset);
         foreach (var reset in new[] { old, stale })
         {
             var command = NewCommand(room, "u0", "u0", "reset_state");

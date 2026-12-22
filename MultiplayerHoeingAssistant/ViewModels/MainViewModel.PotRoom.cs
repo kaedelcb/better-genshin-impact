@@ -44,8 +44,8 @@ public partial class MainViewModel
         var selected = Members.Where(m => m.Online && m.IsSelected && !settings.HolderUids.Contains(m.PlayerUid)).ToArray();
         if (selected.Length == 0) { AddLog("[罐子] 请勾选要参与的在线主号，小号会自动安排"); return; }
         var source = settings.MainWorlds ? settings.HolderWorlds ? "主号和小号" : "主号" : "小号";
-        var names = string.Join("、", selected.Select(m => string.IsNullOrWhiteSpace(m.PlayerName) ? m.DisplayUid : m.PlayerName));
-        if (!ShowStopStartConfirmDialogCore("确认一键罐子", $"{names}\n采集{source}世界，每位主号最多 {settings.Limit} 个。小号只提供世界，不跟跑。",
+        var names = string.Join("\n", selected.Select(m => string.IsNullOrWhiteSpace(m.PlayerName) ? m.DisplayUid : m.PlayerName));
+        if (!ShowStopStartConfirmDialogCore("确认一键罐子", $"{names}\n\n采集{source}世界，每位主号最多 {settings.Limit} 个。小号只提供世界，不跟跑。",
                 showCloseBgi: false, showBroadcastAll: false, fitMessage: true).confirmed) return;
         if (!CanOperateDisplayedRoom || !IsPotRoom || context != CurrentControlContext() || identity != PotIdentity
             || client != _signalRClient || JsonSerializer.Serialize(settings) != JsonSerializer.Serialize(_potSettings))

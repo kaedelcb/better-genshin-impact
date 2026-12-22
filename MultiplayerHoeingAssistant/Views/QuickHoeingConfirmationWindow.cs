@@ -30,12 +30,7 @@ public sealed class QuickHoeingConfirmationWindow : Window
             .ToDictionary(g => g.Key, g => g.First().CompletionAction!, StringComparer.Ordinal);
         Title = isPurchase ? "确认下发狗粮团购" : "确认下发一键锄地";
         Width = 620;
-        // 团购的每名主号还有批发、等待任务等信息，按内容量测高度。
-        // 一键锄地继续按至少四名成员预留卡片和底部确认区。
-        Height = isPurchase ? double.NaN : Math.Min(260 + Math.Max(4, members.Count) * 84, 690);
-        SizeToContent = isPurchase ? SizeToContent.Height : SizeToContent.Manual;
-        MaxHeight = Math.Max(350, SystemParameters.WorkArea.Height - 48);
-        if (isPurchase) MaxHeight = Math.Min(760, MaxHeight);
+        ReserveFourMemberHeight(this, isPurchase);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.NoResize;
         FontFamily = new FontFamily("HarmonyOS Sans SC, Microsoft YaHei");
@@ -136,6 +131,15 @@ public sealed class QuickHoeingConfirmationWindow : Window
         row.Completion.Text = "完成后动作：" + (member.PurchaseCompletionDescription ?? ArtifactsPurchaseBinding.CompletionDescription(member.CompletionAction));
     }
 
+    // 所有按成员列出任务的快捷确认窗至少按四名成员预留高度，长内容仍可继续增长。
+    internal static void ReserveFourMemberHeight(Window window, bool isPurchase = false)
+    {
+        var preferredHeight = isPurchase ? 740d : 630d;
+        window.MaxHeight = Math.Min(isPurchase ? 760 : 690, Math.Max(240, SystemParameters.WorkArea.Height - 24));
+        window.MinHeight = Math.Min(preferredHeight, window.MaxHeight);
+        window.SizeToContent = SizeToContent.Height;
+    }
+
     // Both manual confirmation dialogs keep their content scrollable and buttons visible on the owner's screen.
     internal static void FitToOwnerWorkArea(Window window)
     {
@@ -150,6 +154,7 @@ public sealed class QuickHoeingConfirmationWindow : Window
             if (window.SizeToContent == SizeToContent.Height)
             {
                 window.MaxHeight = Math.Min(window.MaxHeight, availableHeight);
+                window.MinHeight = Math.Min(window.MinHeight, window.MaxHeight);
                 // 自适应窗口先由 WPF 按属主居中，最终内容渲染后再用实测高度定位。
                 // 使用 MaxHeight 提前定位会让很矮的确认框停在屏幕顶端。
                 window.ContentRendered += (_, _) =>

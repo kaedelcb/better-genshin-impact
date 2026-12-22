@@ -127,6 +127,8 @@ public sealed class QuickHoeingDialogWindowTests
                     }
                     if (count == 4)
                         Save(dialog, Path.Combine(AssistantDataDirectory.Root, "quick-hoeing-four-members.png"));
+                    Assert.InRange(dialog.ActualHeight, dialog.MinHeight, dialog.MaxHeight + 1);
+                    dialog.MinHeight = 0;
                     dialog.MaxHeight = 350;
                     dialog.UpdateLayout();
                     var limitedScroll = All<ScrollViewer>(dialog).Single();
@@ -193,6 +195,19 @@ public sealed class QuickHoeingDialogWindowTests
                 Click(dialog, "确定");
             })!;
             Assert.Equal((true, true, true), stop);
+            foreach (var count in new[] { 2, 4 })
+            {
+                var names = string.Join("\n", Enumerable.Range(1, count).Select(n => $"主号{n}"));
+                var result = ((bool, bool, bool))Modal(() => Call("ShowStopStartConfirmDialogCore", "确认一键罐子",
+                    names + "\n\n采集主号和小号世界，每位主号最多 6 个。小号只提供世界，不跟跑。", false, false, true),
+                    "确认一键罐子", $"pot-confirm-{count}", dialog =>
+                    {
+                        Assert.True(dialog.ActualHeight >= dialog.MinHeight);
+                        Assert.True(All<ScrollViewer>(dialog).Single().ScrollableHeight <= 0.5);
+                        Click(dialog, "确定");
+                    })!;
+                Assert.Equal((true, false, false), result);
+            }
             foreach (var reset in new[] { false, true })
             {
                 var title = reset ? "重置状态" : "清除上线";
@@ -217,6 +232,27 @@ public sealed class QuickHoeingDialogWindowTests
                 })!;
                 Assert.Equal(true, result[0]);
                 Assert.Equal(selected, result[3]);
+            }
+            foreach (var observer in new[] { false, true })
+            foreach (var roomType in new[] { Mistletoe.Shared.ControlRoomType.Hoeing, Mistletoe.Shared.ControlRoomType.Pot })
+            {
+                var profile = new AssistantRoomProfile { Id = "fixture", RoomCode = "ROOM-A", RoomType = roomType, ServerUrl = "http://127.0.0.1:1" };
+                var config = new AssistConfig { PlayerUid = "self", ObserverMode = observer,
+                    RoomProfiles = [profile], ActiveRoomProfileId = profile.Id };
+                profile.ApplyTo(config);
+                typeof(MainViewModel).GetField("_config", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, config);
+                Modal(() =>
+                {
+                    ((Task)Call("ResetStateAsync", new object?[] { null })!).GetAwaiter().GetResult();
+                    return null;
+                }, "重置状态", $"reset-{roomType}-{observer}", dialog =>
+                {
+                    var check = All<CheckBox>(dialog).Single(c => c.IsVisible && Equals(c.Content, "重置后上线"));
+                    Assert.False(check.IsChecked);
+                    check.IsChecked = true;
+                    Assert.Contains(All<TextBlock>(dialog), t => t.Text.Contains("所选在线执行端自动上线"));
+                    Click(dialog, "取消");
+                });
             }
             foreach (var action in new[] { "确定", "清除定时", "取消" })
             {
@@ -302,9 +338,10 @@ public sealed class QuickHoeingDialogWindowTests
         }
         foreach (var key in keys)
         {
+            foreach (var count in new[] { 2, 4 })
             foreach (var selected in new[] { false, true })
             {
-                var dialog = vm.CreateQuickCommandBindingWindow(key, vm.Members.ToArray());
+                var dialog = vm.CreateQuickCommandBindingWindow(key, vm.Members.Take(count).ToArray());
                 Prepare(dialog);
                 Assert.True(dialog.CompletionChoice.CompletionOption.IsEnabled);
                 Assert.False(dialog.UseCompletionActions);
@@ -316,18 +353,20 @@ public sealed class QuickHoeingDialogWindowTests
                         dialog.CompletionChoice.CompletionOption.IsChecked = selected;
                         dialog.UpdateLayout();
                         var text = All<TextBlock>(dialog).Select(t => t.Text).ToArray();
-                        foreach (var action in actions) Assert.Contains("锄地后动作：" + action.Description, text);
+                        foreach (var action in actions.Take(count)) Assert.Contains("锄地后动作：" + action.Description, text);
                         Assert.Contains("配置组 · 本机快捷任务", text);
                         Assert.Contains("配置组 · 成员快捷任务", text);
                         Assert.DoesNotContain(text, t => t.StartsWith("GROUP:") || t.StartsWith("ONEDRAGON:"));
                         var scroll = All<ScrollViewer>(dialog).Single();
                         var cards = All<Border>(scroll).Where(b => ReferenceEquals(b.Style, dialog.FindResource("MemberDialogCard"))).ToArray();
-                        Assert.Equal(4, cards.Length);
-                        Assert.Equal(4, All<Button>(scroll).Count(b => Equals(b.Content, "选择绑定")));
+                        Assert.Equal(count, cards.Length);
+                        Assert.Equal(count, All<Button>(scroll).Count(b => Equals(b.Content, "选择绑定")));
                         Assert.True(scroll.ScrollableHeight <= 0.5);
                         for (int i = 1; i < cards.Length; i++)
                             Assert.True(cards[i].TranslatePoint(new Point(), scroll).Y >= cards[i - 1].TranslatePoint(new Point(0, cards[i - 1].ActualHeight), scroll).Y);
-                        Assert.InRange(scroll.ViewportHeight - scroll.ExtentHeight, -0.5, 8);
+                        Assert.InRange(dialog.ActualHeight, dialog.MinHeight, dialog.MaxHeight + 1);
+                        // 即使只剩两名在线成员，也预留另外两张常规卡片的空间。
+                        if (count == 2) Assert.True(scroll.ViewportHeight - scroll.ExtentHeight >= 2 * cards[0].ActualHeight);
                         Assert.True(dialog.ConfirmButton.IsVisible);
                         Assert.True(dialog.ConfirmButton.ActualHeight > 0);
                         var confirm = dialog.ConfirmButton.TransformToAncestor(dialog).Transform(new Point());
@@ -335,7 +374,7 @@ public sealed class QuickHoeingDialogWindowTests
                         Assert.True(confirm.Y + dialog.ConfirmButton.ActualHeight <= dialog.ActualHeight);
                         Assert.True(option.Y + dialog.CompletionChoice.ActualHeight <= confirm.Y);
                         if (key == keys[0] && selected)
-                            Save(dialog, Path.Combine(AssistantDataDirectory.Root, "quick-command-completion-checked.png"));
+                            Save(dialog, Path.Combine(AssistantDataDirectory.Root, $"quick-command-{count}-members.png"));
                         dialog.ConfirmButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     }
                     catch (Exception error) { failure = error; dialog.Close(); }
@@ -479,10 +518,13 @@ public sealed class QuickHoeingDialogWindowTests
             try
             {
                 single.UpdateLayout();
-                Assert.True(single.ActualHeight < 416, $"单主号窗口高度 {single.ActualHeight}");
+                Assert.True(single.ActualHeight >= single.MinHeight, $"单主号窗口高度 {single.ActualHeight}");
                 var scroll = All<ScrollViewer>(single).Single();
                 Assert.True(scroll.ScrollableHeight <= 0.5);
+                var card = All<Border>(scroll).Single(b => ReferenceEquals(b.Style, single.FindResource("MemberDialogCard")));
+                Assert.True(scroll.ViewportHeight - scroll.ExtentHeight >= 3 * card.ActualHeight);
                 Save(single, Path.Combine(AssistantDataDirectory.Root, "quick-purchase-single-member.png"));
+                single.MinHeight = 0;
                 single.MaxHeight = 350;
                 single.UpdatePurchaseMember(members[0] with { PurchaseWaitingTask = string.Concat(Enumerable.Repeat("等待任务", 150)) });
                 single.UpdateLayout();

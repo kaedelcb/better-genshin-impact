@@ -2377,10 +2377,16 @@ public partial class MainViewModel : INotifyPropertyChanged
             }
         };
         MemberDialogTheme.Apply(window);
+        if (fitMessage)
+        {
+            window.MaxHeight = Math.Max(240, SystemParameters.WorkArea.Height - 24);
+            window.MinHeight = Math.Min(290, window.MaxHeight);
+            QuickHoeingConfirmationWindow.FitToOwnerWorkArea(window);
+        }
         var panel = new Grid { Margin = new Thickness(20) };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0 标题
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16) }); // 1 间距
-        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 2 提示文字
+        panel.RowDefinitions.Add(new RowDefinition { Height = fitMessage ? new GridLength(1, GridUnitType.Star) : GridLength.Auto }); // 2 提示文字
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(12) }); // 3 间距
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 4 同步勾选框
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16) }); // 5 按钮上方间距
@@ -2405,8 +2411,22 @@ public partial class MainViewModel : INotifyPropertyChanged
             HorizontalAlignment = HorizontalAlignment.Center,
             TextWrapping = TextWrapping.Wrap
         };
-        Grid.SetRow(tip, 2);
-        panel.Children.Add(tip);
+        if (fitMessage)
+        {
+            tip.LineHeight = 20;
+            var messageScroll = new ScrollViewer
+            {
+                Content = tip, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            Grid.SetRow(messageScroll, 2);
+            panel.Children.Add(messageScroll);
+        }
+        else
+        {
+            Grid.SetRow(tip, 2);
+            panel.Children.Add(tip);
+        }
 
         var syncCheckBox = new System.Windows.Controls.CheckBox
         {
@@ -2799,24 +2819,10 @@ public partial class MainViewModel : INotifyPropertyChanged
         if (parameter is MemberViewModel other && IsOtherRoomCard(other))
         {
             if (!TryGetOtherRoomSession(other, out var originalSession, out var roomLabel)) return;
-            var profile = _config?.RoomProfiles.FirstOrDefault(p => p.Id == other.SourceRoomProfileId);
-            var otherSupportsOnline = profile?.IsPurchaseRoom == true || profile?.RoomType == Mistletoe.Shared.ControlRoomType.Pot;
-            if (profile != null && profile.RoomType is null or Mistletoe.Shared.ControlRoomType.Auto)
-            {
-                try
-                {
-                    var room = await AssistantRoomOwnership.ReadMemberRoomAsync(originalSession.ServerUrl, other.PlayerUid,
-                        originalSession.RoomCode, profile.Password, originalSession.BypassSystemProxy, CancellationToken.None);
-                    otherSupportsOnline = room.RoomType is Mistletoe.Shared.ControlRoomType.Purchase or Mistletoe.Shared.ControlRoomType.Pot
-                        || room.RoomType == Mistletoe.Shared.ControlRoomType.Auto && room.PurchaseSettings != null;
-                }
-                catch (Exception ex) { AddLog($"[状态重置][{roomLabel}] 房间类型暂未确认：{ex.Message}"); }
-            }
-            if (!TryGetOtherRoomSession(other, out var currentSession, out _) || !ReferenceEquals(currentSession, originalSession)) return;
             var (otherConfirmed, _, _, afterResetOnline) = ShowClearOnlineConfirmDialog(isSelf: false, resetState: true,
-                showAllCheckbox: false, showOnlineAfterReset: otherSupportsOnline,
+                showAllCheckbox: false, showOnlineAfterReset: true,
                 customTip: $"将向「{roomLabel}」中的 {other.PlayerName} 发送单人状态重置请求（仅重置该成员，不影响当前登录房间与本机）。确定继续吗？");
-            if (!otherConfirmed || !TryGetOtherRoomSession(other, out currentSession, out _)
+            if (!otherConfirmed || !TryGetOtherRoomSession(other, out var currentSession, out _)
                 || !ReferenceEquals(currentSession, originalSession)) return;
             await ResetOtherRoomCardStateAsync(other, afterResetOnline);
             return;
@@ -2853,7 +2859,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         }
         var (confirmed, resetAll, purchaseChoice, onlineAfterReset) = ShowClearOnlineConfirmDialog(isSelf, resetState: true,
             purchaseChoices: purchaseReset ? CapturePurchaseResetChoices(selectedUid) : null,
-            showOnlineAfterReset: purchaseReset || potReset);
+            showOnlineAfterReset: !IsStandaloneMode);
         if (!confirmed || originalRoom != GetConfiguredResetRoom() || originalProfile != _config.ActiveRoomProfileId
             || selfUid != _config.PlayerUid || observer != (_config.ObserverMode == true)
             || originalContext != CurrentControlContext() || purchaseReset != HasPurchaseResetContext || potReset != IsPotRoom) return;
@@ -2973,7 +2979,10 @@ public partial class MainViewModel : INotifyPropertyChanged
                     throw new IOException("重置回执所属房间或请求已变化");
                 serverResetConfirmed = true;
                 if (onlineAfterReset && !reset.OnlineAfterReset)
+                {
                     AddLog("[状态重置] 服务端未确认重置后上线选项，请核对协调服务端版本");
+                    if (!purchaseReset) onlineAfterReset = false;
+                }
                 if (purchaseReset) confirmedPurchaseTargets = reset.TargetUids;
                 localBatchId = ordinaryAll && current?.ParticipantUids.Contains(selfUid) != true ? "" : reset.BatchId;
                 if (purchaseLocalReset != null && InOriginalRoom())
@@ -3012,8 +3021,8 @@ public partial class MainViewModel : INotifyPropertyChanged
             await RetryRemotePurchaseResetAsync(resetId, expectedBatchId, expectedGeneration, InOriginalRoom, onlineAfterReset);
             return;
         }
-        if (potReset && onlineAfterReset && !serverResetConfirmed)
-            AddLog("[状态重置] 服务端尚未确认原罐子批次撤回，本次本机清理后需重新上线");
+        if (!purchaseReset && onlineAfterReset && !serverResetConfirmed)
+            AddLog("[状态重置] 服务端尚未确认原房间重置授权，本次仅清理，未安排自动上线");
         if (purchaseReset)
         {
             // 服务端已保存所选成员的授权；实时命令只发给本房当前在线的原目标，离线成员由服务端规则处理。
@@ -3411,6 +3420,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         };
         Grid.SetRow(tip, 2);
         panel.Children.Add(tip);
+        var originalTip = tip.Text;
 
         var syncCheckBox = new System.Windows.Controls.CheckBox
         {
@@ -3431,6 +3441,10 @@ public partial class MainViewModel : INotifyPropertyChanged
                 tip.Text = onlineAfterReset
                     ? "清除所选成员的旧报名和任务，复位并确认回到单人世界后自动上线。离线成员恢复连接后补办。"
                     : purchaseChoice.Tip;
+            else
+                tip.Text = onlineAfterReset
+                    ? originalTip + "\n重置成功并确认原任务已结清后，所选在线执行端自动上线。"
+                    : originalTip;
         }
         if (purchaseChoices != null)
         {
@@ -3609,8 +3623,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         var entryContext = CurrentControlContext();
         var ordinary = purchaseIdentity == null && !explicitPurchaseReset && pendingPurchaseReset == null;
         long requestVersion = 0;
-        int potOnlineGeneration = 0;
-        Func<bool>? potResetStillCurrent = null;
+        int resetOnlineGeneration = 0;
+        Func<bool>? resetOnlineStillCurrent = null;
         if (ordinary)
         {
             lock (_batchGate)
@@ -3803,24 +3817,24 @@ public partial class MainViewModel : INotifyPropertyChanged
                 result = worldReset;
             }
             else if (worldReset is { Status: not "success" }) result.Message += "；" + worldReset.Message;
-            if (result.Status == "success" && onlineAfterReset && IsPotRoom && ordinary)
+            if (result.Status == "success" && onlineAfterReset && !IsStandaloneMode && ordinary)
             {
-                potResetStillCurrent = () => !_disposing && entryContext == CurrentControlContext() && !RoomSwitchHasPendingRequest
+                resetOnlineStillCurrent = () => !_disposing && !IsStandaloneMode && entryContext == CurrentControlContext() && !RoomSwitchHasPendingRequest
                     && requestVersion == Volatile.Read(ref _localResetVersion)
                     && potStopVersion == Volatile.Read(ref _potStopVersion)
                     && resetWithdrawalVersion == Volatile.Read(ref _purchaseWithdrawalVersion);
                 lock (_purchaseOnlineGate)
                 {
-                    if (potResetStillCurrent() && _ordinaryStopInProgress == 1)
+                    if (resetOnlineStillCurrent() && _ordinaryStopInProgress == 1)
                     {
-                        potOnlineGeneration = _intentLifecycle.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
-                        if (potOnlineGeneration > 0) _intentLifecycle.NoteReportPending(potOnlineGeneration);
+                        resetOnlineGeneration = _intentLifecycle.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
+                        if (resetOnlineGeneration > 0) _intentLifecycle.NoteReportPending(resetOnlineGeneration);
                     }
                 }
-                if (potOnlineGeneration > 0)
+                if (resetOnlineGeneration > 0)
                 {
-                    result.Message += "；已生成罐子上线请求，等待服务端登记";
-                    AddLog("[罐子] 状态重置完成，正在重新上线");
+                    result.Message += "；已生成上线请求，等待服务端登记";
+                    AddLog("[状态重置] 状态重置完成，正在重新上线");
                 }
             }
             AddLog(result.Status == "success"
@@ -3837,9 +3851,9 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             Interlocked.Decrement(ref _ordinaryStopInProgress);
             _localResetGate.Release();
-            if (potOnlineGeneration > 0 && _intentLifecycle.ArmedOnlineGeneration == potOnlineGeneration
+            if (resetOnlineGeneration > 0 && _intentLifecycle.ArmedOnlineGeneration == resetOnlineGeneration
                 && entryContext == CurrentControlContext())
-                ObserveOnlineTask(ReportOnlineEventTrackedAsync(potOnlineGeneration, resetStillCurrent: potResetStillCurrent), "罐子重置后上线");
+                ObserveOnlineTask(ReportOnlineEventTrackedAsync(resetOnlineGeneration, resetStillCurrent: resetOnlineStillCurrent), "重置后上线");
         }
     }
 
@@ -6098,7 +6112,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                     }
                     else result = await RequestLocalExecutionResetAsync(resetId, resetBatchId, resetGeneration,
                         requestedAt: PurchaseResetTimestamp(requestedAt),
-                        onlineAfterReset: IsPotRoom && bool.TryParse(cmd.Params?.GetValueOrDefault("onlineAfterReset")?.ToString(), out var rearm) && rearm);
+                        onlineAfterReset: resetGeneration > 0 && bool.TryParse(cmd.Params?.GetValueOrDefault("onlineAfterReset")?.ToString(), out var rearm) && rearm);
                     await SendAckAsync(cmd, result.Status, result.Message);
                 }
                 else
@@ -7754,8 +7768,6 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             Title = $"为成员配置「{key}」",
             Width = 620,
-            SizeToContent = SizeToContent.Height,
-            MaxHeight = Math.Min(690, Math.Max(350, SystemParameters.WorkArea.Height - 48)),
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Application.Current.MainWindow,
             WindowStyle = WindowStyle.SingleBorderWindow,
@@ -7774,6 +7786,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             }
         };
         MemberDialogTheme.Apply(dialog);
+        QuickHoeingConfirmationWindow.ReserveFourMemberHeight(dialog);
         QuickHoeingConfirmationWindow.FitToOwnerWorkArea(dialog);
         var panel = new Grid { Margin = new Thickness(20) };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0: 标题

@@ -541,7 +541,7 @@ public sealed partial class RoomOperations
             result = new CoordinatedBatchResetResult
             {
                 ResetId = resetId,
-                OnlineAfterReset = onlineAfterReset && (purchaseRoom || potRoom),
+                OnlineAfterReset = onlineAfterReset && !stale,
                 Found = snapshot != null,
                 BatchId = snapshot?.BatchId ?? "",
                 Generation = resetGeneration,
