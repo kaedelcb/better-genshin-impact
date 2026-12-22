@@ -466,7 +466,7 @@ public partial class PathExecutor
                 
                 //自动赶路
                 if (!skipOldHurry && st.HurryOnLogo&& !yellowBlood && !string.IsNullOrEmpty(_hurryOnAvatar) &&
-                    distance >  (PartyConfig.Distance) && (hurryOnBool ?? false))
+                    distance > PartyConfig.GetTeapotDistance(avatar.Name) && (hurryOnBool ?? false))
                 {
                     //判断是否在飞行状态
                     var notflying = Bv.GetMotionStatus(screen2) != MotionStatus.Fly;

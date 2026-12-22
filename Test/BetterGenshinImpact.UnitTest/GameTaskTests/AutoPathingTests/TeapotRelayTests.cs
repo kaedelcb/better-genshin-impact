@@ -63,7 +63,71 @@ public class TeapotRelayTests
         Assert.False(restored.TeapotAnastasyaSelected);
         restored.TeapotRelayAvatar = PathingPartyConfig.NoTeapotRelay;
         restored.TeapotHurryOnAvatar = "自动";
-        Assert.False(restored.TeapotAnastasyaSelected); // 未明确选择冰神。
+        Assert.True(restored.TeapotAnastasyaSelected); // 自动选择可能使用冰神。
+    }
+
+    [Fact]
+    public void OldDistanceMigratesOnceAndNewDistancesRemainIndependent()
+    {
+        var options = BetterGenshinImpact.Service.ConfigService.JsonOptions;
+        var config = JsonSerializer.Deserialize<PathingPartyConfig>("""{"distance": 62, "teapotVaresaDistance": 60, "teapotAnastasyaDistance": 30}""", options)!;
+        Assert.Equal(62, config.TeapotMavuikaDistance);
+        Assert.Equal(62, config.TeapotXilonenDistance);
+        Assert.Equal(60, config.TeapotVaresaDistance);
+        Assert.Equal(30, config.TeapotAnastasyaDistance);
+        config.Distance = 90;
+        config.TeapotHurryOnAvatar = "瓦雷莎";
+        config.TeapotRelayAvatar = "安娜丝塔夏";
+        Assert.Equal(60, config.TeapotPrimaryDistance);
+        Assert.Equal(30, config.TeapotSecondaryDistance);
+        Assert.False(config.TeapotOtherVaresa);
+        Assert.False(config.TeapotOtherAnastasya);
+        config.TeapotPrimaryDistance = 70;
+        config.TeapotSecondaryDistance = 25;
+        config.TeapotHurryOnAvatar = "希诺宁";
+        Assert.Equal(62, config.TeapotPrimaryDistance);
+        Assert.Equal(70, config.TeapotVaresaDistance);
+        Assert.True(config.TeapotOtherVaresa);
+        config.TeapotXilonenDistance = -3;
+        Assert.Equal(0, config.TeapotXilonenDistance);
+        var restored = JsonSerializer.Deserialize<PathingPartyConfig>(JsonSerializer.Serialize(config, options), options)!;
+        Assert.Equal(90, restored.Distance);
+        Assert.Equal(70, restored.TeapotVaresaDistance);
+        Assert.Equal(25, restored.TeapotAnastasyaDistance);
+        Assert.Equal(0, restored.TeapotXilonenDistance);
+        Assert.Equal(62, restored.TeapotMavuikaDistance);
+        Assert.Equal(70, restored.CloneForSoloTask().TeapotVaresaDistance);
+        Assert.Equal(45, new PathingPartyConfig().TeapotVaresaDistance);
+    }
+
+    [Theory]
+    [InlineData(61, "瓦雷莎")]
+    [InlineData(60, "安娜丝塔夏")]
+    [InlineData(40, "安娜丝塔夏")]
+    [InlineData(30, null)]
+    public void StartupDistanceFiltersRolesBeforeShortCooldownWaiting(double distance, string? expected)
+    {
+        var candidates = TeapotRelayDecisions.StartupCandidates("瓦雷莎", "安娜丝塔夏",
+            ["瓦雷莎", "安娜丝塔夏"], distance, name => name == "瓦雷莎" ? 60 : 30, _ => true);
+        var chosen = TeapotRelayDecisions.Choose("瓦雷莎", candidates, _ => TravelAvailability.Ready);
+        Assert.Equal(expected, chosen);
+        Assert.Equal(distance > 60 ? null : expected, TeapotRelayDecisions.Choose("瓦雷莎", candidates,
+            name => name == "瓦雷莎" ? TravelAvailability.ShortCooldown : TravelAvailability.Ready));
+    }
+
+    [Fact]
+    public void AutomaticPrimarySelectsOneEligibleRoleAndDistinctExplicitRelay()
+    {
+        string[] team = ["安娜丝塔夏", "瓦雷莎", "玛薇卡", "希诺宁", "班尼特"];
+        var pool = TeapotRelayDecisions.ResolvePool("自动", "希诺宁", team);
+        int Distance(string name) => name is "瓦雷莎" or "玛薇卡" ? 60 : 30;
+        Assert.Equal(new[] { "安娜丝塔夏", "希诺宁" }, TeapotRelayDecisions.StartupCandidates("自动", "希诺宁",
+            pool, 40, Distance, _ => true));
+        Assert.Equal(new[] { "希诺宁" }, TeapotRelayDecisions.StartupCandidates("自动", PathingPartyConfig.NoTeapotRelay,
+            pool, 40, Distance, _ => true));
+        Assert.Equal(new[] { "玛薇卡", "希诺宁" }, TeapotRelayDecisions.StartupCandidates("自动", "希诺宁",
+            pool, 80, Distance, _ => true));
+        Assert.Empty(TeapotRelayDecisions.StartupCandidates("自动", "希诺宁", pool, 80, Distance, _ => false));
     }
 
     [Theory]

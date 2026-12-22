@@ -34,6 +34,18 @@ internal static class TeapotRelayDecisions
         return new[] { first, second }.OfType<string>().Distinct().ToArray();
     }
 
+    // 自动模式先保留全部在队候选，实际启动时才按距离缩减为一个主角色及指定接力。
+    internal static string[] ResolvePool(string primary, string? secondary, IEnumerable<string> team) =>
+        primary == "自动" ? team.Where(Supported).Distinct().ToArray() : Resolve(primary, secondary, team);
+
+    internal static string[] StartupCandidates(string primary, string? secondary,
+        IEnumerable<string> candidates, double distance, Func<string, int> startupDistance, Func<string, bool> canStart)
+    {
+        var eligible = candidates.Where(name => distance > startupDistance(name) && canStart(name)).ToArray();
+        // 保持原自动角色顺序：从满足距离及路段条件的候选中选一个主角色，接力仍仅为指定角色。
+        return Resolve(primary, secondary, eligible);
+    }
+
     internal const double ShortCooldownSeconds = 2;
 
     internal static TravelAvailability ActiveCooldown(DateTime readyAt, DateTime now)

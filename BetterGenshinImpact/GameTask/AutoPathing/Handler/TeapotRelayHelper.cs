@@ -73,11 +73,14 @@ public partial class PathExecutor
         if (PartyConfig.UseNewHurrySystem || string.IsNullOrEmpty(PartyConfig.TeapotHurryOnAvatar)) return;
         var secondary = PartyConfig.TeapotRelayAvatar;
         var hasSecondary = TeapotRelayDecisions.Supported(secondary) && secondary != PartyConfig.TeapotHurryOnAvatar;
-        // 原三个角色的单角色入口保持不变；新角色单独使用同一受控调度。
-        if (!hasSecondary && _hurryOnAvatar != TeapotRelayDecisions.Anastasya) return;
+        // 自动选择需要保留全部在队候选，明确指定的旧单角色仍走原入口。
+        var pool = TeapotRelayDecisions.ResolvePool(PartyConfig.TeapotHurryOnAvatar, secondary,
+            _combatScenes?.GetAvatars().Select(a => a.Name) ?? Enumerable.Empty<string>());
+        if (!hasSecondary && _hurryOnAvatar != TeapotRelayDecisions.Anastasya &&
+            (PartyConfig.TeapotHurryOnAvatar != "自动" || pool.Length <= 1)) return;
         _teapotRelay = new(PartyConfig.TeapotHurryOnAvatar, hasSecondary ? secondary : PathingPartyConfig.NoTeapotRelay);
         var candidates = ResolveRelayCandidates(_teapotRelay);
-        _hurryOnAvatar = candidates.FirstOrDefault() ?? "";
+        _hurryOnAvatar = TeapotRelayDecisions.Resolve(_teapotRelay.Primary, _teapotRelay.Secondary, candidates).FirstOrDefault() ?? "";
         Logger.LogInformation("自动赶路：接力候选 {Names}", candidates.Length == 0 ? "无可用角色，普通移动" : string.Join(" / ", candidates));
     }
 
@@ -94,7 +97,7 @@ public partial class PathExecutor
         relay.Stall.Reset();
     }
 
-    private string[] ResolveRelayCandidates(TeapotRelayState relay) => TeapotRelayDecisions.Resolve(
+    private string[] ResolveRelayCandidates(TeapotRelayState relay) => TeapotRelayDecisions.ResolvePool(
         relay.Primary, relay.Secondary, _combatScenes?.GetAvatars().Select(a => a.Name) ?? Enumerable.Empty<string>());
 
     private bool RelayTurnTooSharp(Waypoint waypoint, Waypoint? next, string? avatar)
@@ -495,7 +498,11 @@ public partial class PathExecutor
         bool eligible = !CannotUseHurryConfirm(frame) && !SwimmingConfirm(frame);
         bool canSwitch = motion == MotionStatus.Normal && eligible;
         var turnTooSharp = RelayTurnTooSharp(waypoint, next, current.Name);
-        point.RelayApproaching |= TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance, PartyConfig.Distance, turnTooSharp);
+        bool Approaches(string name) => TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next,
+            nextDistance, distance, PartyConfig.GetTeapotDistance(name), RelayTurnTooSharp(waypoint, next, name));
+        // 当前角色距离不足不能拦住另一个仍符合启动距离的角色。全部进入接近区或实际技能
+        // 已确认且需要制动时才锁存；未确认的启动动作可单独取消，其他候选仍可继续。
+        point.RelayApproaching |= candidates.Length > 0 && candidates.All(Approaches);
         if (relay.LastActive != current.Name)
         {
             bool pending = !point.SoloAction.IsCompleted;
@@ -553,7 +560,7 @@ public partial class PathExecutor
         {
             // 新技能本身可能改变运动图标（如希诺宁滑轮），不能把这种已确认的赶路态当成失常而中断确认。
             // 单次位置短暂回退也不抢松 E；实际失去定位/打开地图已有主流程提前收回动作的保护。
-            if (!point.RelayApproaching && eligible && (!point.RelayStartupActionOwned ||
+            if (!point.RelayApproaching && (active == null || !Approaches(active.Name)) && eligible && (!point.RelayStartupActionOwned ||
                 groundRoute && (canSwitch || active != null && (active.Name == "瓦雷莎"
                     ? VaresaBarVisible(frame) // 只允许短暂确认过程继续；夜魂条本身仍不能晋升 Active。
                     : IsTeapotTravelActiveByFrame(active, frame))))) return false;
@@ -599,6 +606,7 @@ public partial class PathExecutor
         if (travelActive) relay.CdProbe.Invalidate(); // 特殊赶路态本身已有效，不再使用旧 CD 截图。
         bool incompatibleActive = travelActive && active != null && !TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly);
 
+        point.RelayApproaching |= travelActive && active != null && Approaches(active.Name);
         if (point.RelayApproaching || incompatibleActive)
         {
             await point.StopRelayActionAsync(ct);
@@ -669,7 +677,6 @@ public partial class PathExecutor
             if (travelActive) point.OrdinarySprintAfterTravel = false;
         }
         if (!point.SprintMouseLogo) InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-        if (distance <= PartyConfig.Distance && !travelActive) return false;
         if (travelActive && active != null && TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly))
         {
             if (active.Name == TeapotRelayDecisions.Anastasya)
@@ -693,7 +700,7 @@ public partial class PathExecutor
                     return true;
                 }
             }
-            if (active.Name == "玛薇卡" && freshPosition && distance > PartyConfig.Distance)
+            if (active.Name == "玛薇卡" && freshPosition && distance > PartyConfig.GetTeapotDistance(active.Name))
             {
                 point.HurryOnLogo = true;
                 await ExecuteTeapotHurryOnAsync(waypoint, next, nextDistance, distance, position, additionalTime, active, frame, num,
@@ -702,9 +709,11 @@ public partial class PathExecutor
             else if (active.Name == "瓦雷莎") relay.Record(active.Name).SprintStarted = true;
             return false;
         }
-        if (!canSwitch || !freshPosition || distance <= PartyConfig.Distance) return false;
+        if (!canSwitch || !freshPosition) return false;
         // 冷却候选只在需要时检查前台图标；切到后台角色前用各自记录跳过仍在冷却者。
-        var possible = candidates.Where(name => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly)).ToArray();
+        var possible = TeapotRelayDecisions.StartupCandidates(relay.Primary, relay.Secondary,
+            candidates, distance, PartyConfig.GetTeapotDistance,
+            name => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) && !Approaches(name));
         TravelAvailability Availability(string name)
         {
             var avatar = _combatScenes.SelectAvatar(name);
