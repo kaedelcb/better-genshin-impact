@@ -320,6 +320,11 @@ public static partial class Bv
 
     private static Region? FindReviveButton(ImageRegion region)
     {
+        if (!HasReviveButtonBackground(region.SrcMat))
+        {
+            return null;
+        }
+
         // 上游 #3960：死亡按钮位于底部中央，排除其上方的说明文字。
         var list = region.FindMulti(new RecognitionObject
         {
@@ -333,6 +338,73 @@ public static partial class Bv
 
         string revival = GameTextService.Instance.Get(GameTextKeys.Common.Revive);
         return list.FirstOrDefault(r => IsReviveButtonText(r.Text, revival));
+    }
+
+    /// <summary>在复苏文字所在区域稀疏采样浅色按钮的水平边缘，只有疑似按钮才进入 OCR。</summary>
+    internal static unsafe bool HasReviveButtonBackground(Mat image)
+    {
+        if (image.Empty()) return false;
+        var type = image.Type();
+        if (type != MatType.CV_8UC3 && type != MatType.CV_8UC4) return true;
+
+        int width = image.Width, height = image.Height;
+        int channels = image.Channels();
+        int xStep = Math.Max(1, height / 100);
+        int yStep = Math.Max(1, height / 250);
+        int edgeOffset = Math.Max(1, height / 85);
+        int minEdgeGap = Math.Max(1, height / 65);
+        int maxEdgeGap = height / 12;
+        long stride = image.Step();
+        var data = (byte*)image.Data;
+        int left = width / 4, right = width * 3 / 4;
+        int columnCount = (right - left + xStep - 1) / xStep;
+        Span<int> upperEdges = columnCount <= 256 ? stackalloc int[columnCount] : new int[columnCount];
+        upperEdges.Fill(-height);
+
+        // 单人、联机和秘境的复苏按钮位置有所不同，预判区域比 OCR 略高，
+        // 以覆盖按钮外缘。要求浅色条带的成对上下边缘，排除血条和单条地形边界。
+        for (int y = Math.Max(edgeOffset, (int)(height * 0.85));
+             y < Math.Min(height - edgeOffset, (int)(height * 0.99)); y += yStep)
+        {
+            var row = data + y * stride;
+            var above = row - edgeOffset * stride;
+            var below = row + edgeOffset * stride;
+            int matchedColumns = 0;
+            for (int x = left, column = 0; x < right; x += xStep, column++)
+            {
+                int offset = x * channels;
+                var pixel = row + offset;
+                if (!IsPaleButtonPixel(pixel))
+                {
+                    matchedColumns = 0;
+                    continue;
+                }
+
+                var top = above + offset;
+                var bottom = below + offset;
+                int gap = y - upperEdges[column];
+                if (gap >= minEdgeGap && gap <= maxEdgeGap && IsPaleButtonPixel(top) && pixel[1] - bottom[1] >= 25)
+                {
+                    if (++matchedColumns >= 8) return true;
+                }
+                else
+                {
+                    matchedColumns = 0;
+                }
+
+                if (IsPaleButtonPixel(bottom) && pixel[1] - top[1] >= 25)
+                    upperEdges[column] = y;
+            }
+        }
+
+        return false;
+
+        static bool IsPaleButtonPixel(byte* pixel)
+        {
+            int min = Math.Min(pixel[0], Math.Min(pixel[1], pixel[2]));
+            int max = Math.Max(pixel[0], Math.Max(pixel[1], pixel[2]));
+            return min >= 125 && max - min <= 70;
+        }
     }
 
     /// <summary>允许 OCR 回传空白或一个额外的手柄图标字符，但不匹配说明文字。</summary>
