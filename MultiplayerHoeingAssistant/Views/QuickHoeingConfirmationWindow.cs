@@ -30,25 +30,30 @@ public sealed class QuickHoeingConfirmationWindow : Window
             .ToDictionary(g => g.Key, g => g.First().CompletionAction!, StringComparer.Ordinal);
         Title = isPurchase ? "确认下发狗粮团购" : "确认下发一键锄地";
         Width = 620;
-        Height = Math.Min((isPurchase ? 330 : 300) + members.Count * (isPurchase ? 116 : 86), 690);
+        Height = Math.Clamp((isPurchase ? 300 : 195) + members.Count * (isPurchase ? 116 : 84), 310, 690);
         MaxHeight = Math.Max(350, SystemParameters.WorkArea.Height - 48);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.NoResize;
         FontFamily = new FontFamily("HarmonyOS Sans SC, Microsoft YaHei");
         Background = Brush(0x1B, 0x19, 0x43);
+        MemberDialogTheme.Apply(this);
         FitToOwnerWorkArea(this);
 
         var grid = new Grid { Margin = new Thickness(20) };
         foreach (var size in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto })
             grid.RowDefinitions.Add(new RowDefinition { Height = size });
-        grid.Children.Add(Text(isPurchase ? $"确认安排 {members.Count} 个主号执行狗粮团购？每组分配三个占位小号。"
-            : $"确认对 {members.Count} 个成员下发「一键锄地」？", 15, Brush(0xE8, 0xC9, 0x6D)));
+        var heading = Text(isPurchase ? $"确认安排 {members.Count} 个主号执行狗粮团购？每组分配三个占位小号。"
+            : $"确认对 {members.Count} 个成员下发「一键锄地」？", 15, Brush(0xE8, 0xC9, 0x6D));
+        heading.FontWeight = FontWeights.SemiBold;
+        grid.Children.Add(heading);
 
         var list = new StackPanel();
         foreach (var member in members)
         {
-            var row = new StackPanel { Margin = new Thickness(0, 0, 0, 14), Tag = member.Uid };
-            row.Children.Add(Text(member.Name, 13, Brush(0xF4, 0xF2, 0xFA)));
+            var row = new StackPanel { Tag = member.Uid };
+            var name = Text(member.Name, 13, Brush(0xF4, 0xF2, 0xFA));
+            name.FontWeight = FontWeights.SemiBold;
+            row.Children.Add(name);
             if (isPurchase)
             {
                 var binding = Text("", 12, Brush(0xB8, 0xB1, 0xD4));
@@ -65,9 +70,14 @@ public sealed class QuickHoeingConfirmationWindow : Window
                 row.Children.Add(Text("锄地后动作：" + (member.CompletionAction?.Description ?? "尚未上报（需更新该成员助手）"),
                     12, Brush(0xE8, 0xC9, 0x6D)));
             }
-            list.Children.Add(row);
+            list.Children.Add(new Border
+            {
+                Child = row, Padding = new Thickness(10, 6, 10, 8), Margin = new Thickness(0, 0, 4, 6),
+                CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
+                Background = Brush(0x26, 0x23, 0x4E), BorderBrush = Brush(0x42, 0x3C, 0x64)
+            });
         }
-        var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 16, 0, 8) };
+        var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 12, 0, 8) };
         Grid.SetRow(scroll, 1);
         grid.Children.Add(scroll);
 
@@ -101,7 +111,7 @@ public sealed class QuickHoeingConfirmationWindow : Window
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
         var cancel = new Button { Content = "取消", Width = 90, Height = 32, Margin = new Thickness(0, 0, 8, 0), IsCancel = true };
         ConfirmButton = new Button { Content = "确认下发", Width = 100, Height = 32, IsDefault = true,
-            Background = Brush(0xE8, 0xC9, 0x6D), Foreground = Brush(0x3A, 0x2F, 0x16) };
+            Style = (Style)FindResource("MemberDialogPrimaryButton") };
         ConfirmButton.Click += (_, _) =>
         {
             ConfirmedCompletionActions = !isPurchase && UseCompletionActions ? _displayedActions : null;

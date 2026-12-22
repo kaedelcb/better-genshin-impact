@@ -21,7 +21,7 @@ public sealed partial class FourMemberFinishEntryTests
         Assert.True(AssistantDataDirectory.IsExplicit);
         const string server = "http://127.0.0.1:1";
         var a = new AssistantRoomProfile { Id = "a", Name = "甲", RoomCode = "ROOM-A", ServerUrl = server,
-            OnlineHoeingGroupNames = ["联机锄地"], OnlineHoeingGroupTypes = ["group"] };
+            OnlineHoeingGroupNames = ["联机锄地", "联机传奇", "联机精英"], OnlineHoeingGroupTypes = ["group", "group", "group"] };
         var b = new AssistantRoomProfile { Id = "b", Name = "乙", RoomCode = "ROOM-B", ServerUrl = server };
         var config = new AssistConfig { PlayerUid = "100000031", ClientInstanceId = "local-instance", RoomProfiles = [a, b],
             ActiveRoomProfileId = a.Id, LocalRoomProfileId = a.Id };
@@ -64,6 +64,25 @@ public sealed partial class FourMemberFinishEntryTests
                     var after = combos.Single(c => AutomationProperties.GetName(c) == "切换成功后执行动作");
                     if (pass == 0)
                     {
+                        var arrows = Descendants(dialog).OfType<Button>().Where(b => Equals(b.Content, "↑") || Equals(b.Content, "↓")).ToArray();
+                        Assert.Equal(6, arrows.Length);
+                        Assert.Equal(new[] { false, true, true, true, true, false }, arrows.Select(b => b.IsEnabled));
+                        foreach (var arrow in arrows)
+                        {
+                            var chrome = Assert.IsType<Border>(arrow.Template.FindName("Chrome", arrow));
+                            Assert.Equal(arrow.IsEnabled ? 1 : 0.4, chrome.Opacity);
+                            Assert.Equal(Brushes.Transparent, chrome.Background);
+                        }
+                        var selected = Descendants(dialog).OfType<ListBox>().Single(list => list.Items.Count == 3);
+                        string[] RowNames() => selected.Items.Cast<ListBoxItem>()
+                            .Select(item => ((Grid)item.Content).Children.OfType<TextBlock>().Single().Text).ToArray();
+                        var original = RowNames();
+                        arrows[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Assert.Equal(new[] { original[1], original[0], original[2] }, RowNames());
+                        dialog.UpdateLayout();
+                        Descendants(dialog).OfType<Button>().First(b => Equals(b.Content, "↓"))
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Assert.Equal(original, RowNames());
                         policy.SelectedItem = "执行动作";
                         action.SelectedItem = "切换助手房间";
                         Assert.Single(room.Items.Cast<object>());

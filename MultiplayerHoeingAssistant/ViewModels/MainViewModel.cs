@@ -2351,8 +2351,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         var window = new Window
         {
             Title = title,
-            Width = fitMessage ? 420 : 330, Height = fitMessage ? double.NaN : showCloseBgi ? (showBroadcastAll ? 215 : 195) : (showBroadcastAll ? 190 : 170),
-            SizeToContent = fitMessage ? SizeToContent.Height : SizeToContent.Manual,
+            Width = fitMessage ? 420 : 330,
+            SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Application.Current.MainWindow,
             WindowStyle = WindowStyle.SingleBorderWindow,
@@ -2370,13 +2370,14 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
+        MemberDialogTheme.Apply(window);
         var panel = new Grid { Margin = new Thickness(20) };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0 标题
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16) }); // 1 间距
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 2 提示文字
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(12) }); // 3 间距
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 4 同步勾选框
-        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 5 弹性
+        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16) }); // 5 按钮上方间距
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 6 按钮
 
         var titleLabel = new TextBlock
@@ -2394,7 +2395,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             Text = message,
             FontSize = 12,
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0)),
+            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xB8, 0xB1, 0xD4)),
             HorizontalAlignment = HorizontalAlignment.Center,
             TextWrapping = TextWrapping.Wrap
         };
@@ -2405,8 +2406,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             Content = "发送给所有人执行",
             FontSize = 12,
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0)),
-            HorizontalAlignment = HorizontalAlignment.Center,
+            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xB8, 0xB1, 0xD4)),
+            HorizontalAlignment = HorizontalAlignment.Left,
             IsChecked = false
         };
         syncCheckBox.Checked += (_, _) => broadcastAll = true;
@@ -2424,7 +2425,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 ToolTip = "停止任务后结束对应执行端的 BGI 进程（默认不勾选）",
                 FontSize = 12,
                 Margin = new Thickness(0, showBroadcastAll ? 6 : 0, 0, 0),
-                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0)),
+                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xB8, 0xB1, 0xD4)),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 IsChecked = false
             };
@@ -2636,15 +2637,15 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (IsOtherRoomCard(member))
             {
                 var roomLabel = ResolveOtherRoomLabel(member.SourceRoomProfileId, member.RoomLabel);
-                var otherResult = MessageBox.Show($"确定要关闭「{roomLabel}」中 {member.PlayerName} 的游戏吗？",
-                    "关闭游戏", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                var otherResult = MemberDialogTheme.ShowYesNo(Application.Current.MainWindow,
+                    $"确定要关闭「{roomLabel}」中 {member.PlayerName} 的游戏吗？", "关闭游戏");
                 if (otherResult == MessageBoxResult.Yes)
                 {
                     _ = SendOtherRoomCardCommandAsync(member, "close_game");
                 }
                 return;
             }
-            var result = MessageBox.Show("确定要关闭该成员的游戏吗？", "关闭游戏", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            var result = MemberDialogTheme.ShowYesNo(Application.Current.MainWindow, "确定要关闭该成员的游戏吗？", "关闭游戏");
             if (result == MessageBoxResult.Yes)
             {
                 _ = ExecuteLocalCommandAsync("close_game", null, [member.PlayerUid]);
@@ -3349,13 +3350,14 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
+        MemberDialogTheme.Apply(window);
         var panel = new Grid { Margin = new Thickness(20) };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0 标题
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16) }); // 1 间距
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 2 提示文字
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(12) }); // 3 间距
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 4 同步勾选框
-        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 5 弹性
+        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16) }); // 5 按钮上方间距
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 6 按钮
 
         var titleLabel = new TextBlock
@@ -3375,7 +3377,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 ? "将先刷新房间连接和成员状态（单机模式跳过），再停止本机正在运行的单机和联机任务，清空任务中心运行状态，并恢复到可以重新组织联机锄地的初始状态。勾选下方选项后，还会向当前房间成员发送同样的重置请求。确定继续吗？"
                 : "确定要清除已上线状态吗？"),
             FontSize = 12,
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0)),
+            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xB8, 0xB1, 0xD4)),
             HorizontalAlignment = HorizontalAlignment.Center,
             TextWrapping = TextWrapping.Wrap
         };
@@ -3386,7 +3388,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             Content = resetState ? "同时重置所有成员（停止其任务并恢复初始状态）" : "同时清除所有成员已上线状态",
             FontSize = 12,
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0)),
+            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xB8, 0xB1, 0xD4)),
             HorizontalAlignment = HorizontalAlignment.Center,
             IsChecked = false,
             Visibility = showAllCheckbox && purchaseChoices == null ? Visibility.Visible : Visibility.Collapsed
@@ -3846,6 +3848,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
+        MemberDialogTheme.Apply(window);
         var panel = new Grid { Margin = new Thickness(20) };
         string? result = null; // 确定后回填选定的 "HH:mm"；取消保持 null
         bool syncToAll = false; // 勾选"同步给所有成员"
@@ -3869,7 +3872,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         panel.Children.Add(titleLabel);
 
         // 时/分选择器：用两个并排 ListBox（复用 §21 深色 ListBox 样式，白字深底可读；ComboBox 白底弹层看不清，禁用）
-        var darkItem = CreateDarkListBoxItemStyle();
+        var darkItem = (Style)window.FindResource("MemberDialogTimeItem");
         var hourBox = new System.Windows.Controls.ListBox
         {
             // 高度由外围 Grid 的 Star 行约束（§21.5），内部自动出现滚动条
@@ -3916,7 +3919,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             Text = "选择到点自动上线的时刻（时 : 分）",
             FontSize = 11,
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0)),
+            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xB8, 0xB1, 0xD4)),
             HorizontalAlignment = HorizontalAlignment.Center
         };
         Grid.SetRow(tip, 4);
@@ -3927,8 +3930,9 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             Content = "同步给所有成员",
             FontSize = 12,
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0)),
+            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xB8, 0xB1, 0xD4)),
             HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 6, 0, 0),
             IsChecked = false,
             Visibility = showSyncToAll ? Visibility.Visible : Visibility.Collapsed
         };
@@ -3964,9 +3968,9 @@ public partial class MainViewModel : INotifyPropertyChanged
             Width = 88, Height = 30,
             Margin = new Thickness(0, 0, 10, 0),
             Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x8E, 0x6E, 0x6E)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
+            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF0, 0xB0, 0x9A)),
             BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0xD4, 0x6E, 0x6E)),
+            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x66, 0xD4, 0x6E, 0x6E)),
             Cursor = System.Windows.Input.Cursors.Hand
         });
         ((Button)btnPanel.Children[^1]).Click += (_, _) => { result = ""; window.Close(); };
@@ -4072,6 +4076,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
+        MemberDialogTheme.Apply(window);
         var panel = new Grid { Margin = new Thickness(20) };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(12) });
@@ -4359,6 +4364,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
+        MemberDialogTheme.Apply(window);
 
         // 滚动条统一为整体鎏金细窄款：把 App.xaml 的 GoldScrollViewer 作为"隐式样式"放进弹窗资源，
         // 覆盖弹窗内所有未显式指定样式的 ScrollViewer —— 含中间区、两个 ListBox 模板内部的
@@ -4457,7 +4463,7 @@ public partial class MainViewModel : INotifyPropertyChanged
 
         var selectedHeader = new System.Windows.Controls.TextBlock
         {
-            Text = "已选配置组（拖动排序）",
+            Text = "已选配置组（上下箭头排序）",
             FontSize = 11,
             Foreground = new System.Windows.Media.SolidColorBrush(gold),
             Margin = new System.Windows.Thickness(4, 2, 0, 6)
@@ -4610,6 +4616,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                     Foreground = new System.Windows.Media.SolidColorBrush(white),
                     VerticalAlignment = System.Windows.VerticalAlignment.Center,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
+                    ToolTip = gName,
                     Margin = new System.Windows.Thickness(0, 0, 6, 0)
                 };
                 System.Windows.Controls.Grid.SetColumn(nameText, 1);
@@ -4620,11 +4627,13 @@ public partial class MainViewModel : INotifyPropertyChanged
                 {
                     Content = "↑",
                     Width = 24, Height = 24,
+                    Padding = new Thickness(0),
                     FontSize = 12,
                     FontWeight = System.Windows.FontWeights.Bold,
                     Foreground = new System.Windows.Media.SolidColorBrush(dim),
                     Background = System.Windows.Media.Brushes.Transparent,
-                    BorderThickness = new System.Windows.Thickness(0),
+                    BorderThickness = new System.Windows.Thickness(1),
+                    BorderBrush = System.Windows.Media.Brushes.Transparent,
                     Cursor = System.Windows.Input.Cursors.Hand,
                     ToolTip = "上移",
                     IsEnabled = idx > 0,
@@ -4651,11 +4660,13 @@ public partial class MainViewModel : INotifyPropertyChanged
                 {
                     Content = "↓",
                     Width = 24, Height = 24,
+                    Padding = new Thickness(0),
                     FontSize = 12,
                     FontWeight = System.Windows.FontWeights.Bold,
                     Foreground = new System.Windows.Media.SolidColorBrush(dim),
                     Background = System.Windows.Media.Brushes.Transparent,
-                    BorderThickness = new System.Windows.Thickness(0),
+                    BorderThickness = new System.Windows.Thickness(1),
+                    BorderBrush = System.Windows.Media.Brushes.Transparent,
                     Cursor = System.Windows.Input.Cursors.Hand,
                     ToolTip = "下移",
                     IsEnabled = idx < currentSelected.Count - 1,
@@ -4679,10 +4690,12 @@ public partial class MainViewModel : INotifyPropertyChanged
                 {
                     Content = "✕",
                     Width = 24, Height = 24,
+                    Padding = new Thickness(0),
                     FontSize = 12,
                     Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE8, 0x8A, 0x6F)),
                     Background = System.Windows.Media.Brushes.Transparent,
-                    BorderThickness = new System.Windows.Thickness(0),
+                    BorderThickness = new System.Windows.Thickness(1),
+                    BorderBrush = System.Windows.Media.Brushes.Transparent,
                     Cursor = System.Windows.Input.Cursors.Hand,
                     ToolTip = "移除"
                 };
@@ -6766,7 +6779,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         var window = new Window
         {
             Title = title,
-            Width = 380, Height = 200,
+            Width = 380, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Application.Current.MainWindow,
             WindowStyle = WindowStyle.SingleBorderWindow,
@@ -6784,11 +6797,12 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
+        MemberDialogTheme.Apply(window);
         var panel = new Grid { Margin = new Thickness(20) };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(12) });
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16) });
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var titleLabel = new TextBlock
@@ -7412,7 +7426,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         var dialog = new Window
         {
             Title = $"绑定 {key}",
-            Width = 460, Height = 420,
+            Width = 460, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Application.Current.MainWindow,
             WindowStyle = WindowStyle.SingleBorderWindow,
@@ -7430,6 +7444,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
+        MemberDialogTheme.Apply(dialog);
         var panel = new StackPanel { Margin = new Thickness(16) };
         panel.Children.Add(new TextBlock
         {
@@ -7448,8 +7463,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0xD4, 0xAF, 0x37)),
             BorderThickness = new Thickness(1),
             Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xCC, 0x26, 0x23, 0x4E)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA)),
-            ItemContainerStyle = CreateDarkListBoxItemStyle()
+            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA))
         };
         panel.Children.Add(list);
         var bindBtnBg = new System.Windows.Media.LinearGradientBrush
@@ -7683,6 +7697,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
+        MemberDialogTheme.Apply(dialog);
         QuickHoeingConfirmationWindow.FitToOwnerWorkArea(dialog);
         var panel = new Grid { Margin = new Thickness(16) };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0: 标题
@@ -7800,7 +7815,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         panel.Children.Add(completionChoice);
 
         // 按钮
-        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
         Grid.SetRow(btnRow, 3);
         var cancelBtn = new Button
         {
@@ -8142,7 +8157,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         var dialog = new Window
         {
             Title = "从此处开始执行",
-            Width = 460, Height = 520,
+            Width = 460, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Application.Current.MainWindow,
             WindowStyle = WindowStyle.SingleBorderWindow,
@@ -8160,6 +8175,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
+        MemberDialogTheme.Apply(dialog);
 
         var stack = new StackPanel { Margin = new Thickness(20) };
 
@@ -8200,8 +8216,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             BorderThickness = new Thickness(1),
             Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xCC, 0x26, 0x23, 0x4E)),
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA)),
-            FontSize = 13,
-            ItemContainerStyle = CreateDarkListBoxItemStyle()
+            FontSize = 13
         };
         for (var i = 0; i < options.Count; i++)
         {
@@ -8385,7 +8400,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         var dialog = new Window
         {
             Title = "从此处开始执行",
-            Width = 400, Height = fallbackReason == null ? 210 : 260,
+            Width = 400, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Application.Current.MainWindow,
             WindowStyle = WindowStyle.SingleBorderWindow,
@@ -8403,6 +8418,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
+        MemberDialogTheme.Apply(dialog);
         var stack = new StackPanel { Margin = new Thickness(16) };
         stack.Children.Add(new TextBlock
         {
@@ -8490,34 +8506,6 @@ public partial class MainViewModel : INotifyPropertyChanged
         var selTrigger = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
         selTrigger.Setters.Add(new Setter(Control.BackgroundProperty, new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xd6, 0xe8, 0xff))));
         selTrigger.Setters.Add(new Setter(Control.ForegroundProperty, new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1c, 0x1c, 0x1e))));
-        selTrigger.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
-        style.Triggers.Add(selTrigger);
-
-        return style;
-    }
-
-    /// <summary>
-    /// 创建深色 ListBox 行样式（深色主题弹窗用：浅色文字、半透明背景、悬浮亮紫、选中鎏金描边）。
-    /// </summary>
-    private static Style CreateDarkListBoxItemStyle()
-    {
-        var style = new Style(typeof(ListBoxItem));
-        style.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(0, 1, 0, 1)));
-        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(8, 6, 8, 6)));
-        style.Setters.Add(new Setter(FrameworkElement.CursorProperty, System.Windows.Input.Cursors.Hand));
-        style.Setters.Add(new Setter(Control.BorderBrushProperty, System.Windows.Media.Brushes.Transparent));
-        style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0)));
-        style.Setters.Add(new Setter(Control.BackgroundProperty, System.Windows.Media.Brushes.Transparent));
-        style.Setters.Add(new Setter(Control.ForegroundProperty, new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA))));
-        style.Setters.Add(new Setter(FrameworkElement.FocusVisualStyleProperty, null));
-
-        var hoverTrigger = new Trigger { Property = ListBoxItem.IsMouseOverProperty, Value = true };
-        hoverTrigger.Setters.Add(new Setter(Control.BackgroundProperty, new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x35, 0x31, 0x5E))));
-        style.Triggers.Add(hoverTrigger);
-
-        var selTrigger = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
-        selTrigger.Setters.Add(new Setter(Control.BackgroundProperty, new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x4A, 0x44, 0x7E))));
-        selTrigger.Setters.Add(new Setter(Control.ForegroundProperty, new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA))));
         selTrigger.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
         style.Triggers.Add(selTrigger);
 

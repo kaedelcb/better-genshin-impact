@@ -78,6 +78,7 @@ public sealed class QuickHoeingDialogWindowTests
                     var missing = Create([new("old", "旧助手", "锄地", null)], true);
                     Assert.False(missing.CompletionOption.IsEnabled);
                     missing.Close();
+                    AssertMemberDialogAppearanceAndResults(app);
                     AssertQuickCommandBindingDialogs(app);
                     AssertQuickPurchaseDialogChoices();
                     done.TrySetResult();
@@ -96,6 +97,103 @@ public sealed class QuickHoeingDialogWindowTests
     private static QuickHoeingConfirmationWindow Create(IReadOnlyList<QuickHoeingConfirmationMember> members, bool capable)
         => new(members, capable) { ShowActivated = false, ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+
+    private static void AssertMemberDialogAppearanceAndResults(Application app)
+    {
+        var owner = new Window { Width = 1, Height = 1, Opacity = 0 };
+        Prepare(owner);
+        app.MainWindow = owner;
+        owner.Show();
+        try
+        {
+            var vm = new MainViewModel();
+            object? Modal(Func<object?> show, string title, string file, Action<Window> interact)
+            {
+                Exception? failure = null;
+                app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    var dialog = app.Windows.OfType<Window>().Single(w => w.Title == title && w.IsVisible);
+                    try
+                    {
+                        dialog.UpdateLayout();
+                        foreach (var button in All<Button>(dialog))
+                        {
+                            Assert.NotNull(button.Style);
+                            Assert.NotNull(button.Template.FindName("Chrome", button));
+                            var point = button.TransformToAncestor(dialog).Transform(new Point());
+                            Assert.True(point.Y + button.ActualHeight <= dialog.ActualHeight + 1);
+                        }
+                        foreach (var check in All<CheckBox>(dialog).Where(c => c.IsVisible))
+                        {
+                            Assert.False(check.IsChecked);
+                            Assert.NotNull(check.Template.FindName("Box", check));
+                        }
+                        Save(dialog, Path.Combine(AssistantDataDirectory.Root, file + ".png"));
+                        interact(dialog);
+                    }
+                    catch (Exception error) { failure = error; dialog.Close(); }
+                }));
+                var result = show();
+                if (failure != null) throw failure;
+                return result;
+            }
+            object? Call(string method, params object?[] args) => typeof(MainViewModel)
+                .GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(vm, args);
+            static void Click(Window window, string content) => All<Button>(window).Single(b => Equals(b.Content, content))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+            var stop = ((bool, bool, bool))Modal(() => Call("ShowStopStartConfirmDialogCore", "确认全部停止",
+                "停止当前执行、待执行任务和自动续跑？", true, true, false), "确认全部停止", "stop-themed", dialog =>
+            {
+                foreach (var check in All<CheckBox>(dialog)) check.IsChecked = true;
+                Click(dialog, "确定");
+            })!;
+            Assert.Equal((true, true, true), stop);
+            foreach (var reset in new[] { false, true })
+            {
+                var title = reset ? "重置状态" : "清除上线";
+                var result = (System.Runtime.CompilerServices.ITuple)Modal(() => Call("ShowClearOnlineConfirmDialog", true,
+                    reset, true, null, null), title, reset ? "reset-themed" : "clear-themed", dialog =>
+                {
+                    All<CheckBox>(dialog).Single().IsChecked = true;
+                    Click(dialog, reset ? "取消" : "确定");
+                })!;
+                Assert.Equal(!reset, result[0]);
+                Assert.Equal(true, result[1]);
+            }
+            foreach (var action in new[] { "确定", "清除定时", "取消" })
+            {
+                var result = ((string?, bool))Modal(() => Call("ShowScheduledOnlineTimeDialog", "19:00", true),
+                    "定时上线", "scheduled-themed", dialog =>
+                {
+                    var lists = All<ListBox>(dialog).ToArray();
+                    Assert.Equal(new[] { 19, 0 }, lists.Select(l => l.SelectedIndex));
+                    foreach (var list in lists)
+                    {
+                        var bar = All<System.Windows.Controls.Primitives.ScrollBar>(list)
+                            .Single(b => b.Orientation == Orientation.Vertical);
+                        Assert.Equal(12, bar.Width);
+                        Assert.NotNull(bar.Template.FindName("PART_Track", bar));
+                    }
+                    lists[0].SelectedIndex = 7;
+                    lists[1].SelectedIndex = 42;
+                    All<CheckBox>(dialog).Single().IsChecked = true;
+                    Click(dialog, action);
+                })!;
+                Assert.Equal((action == "确定" ? "07:42" : action == "清除定时" ? "" : null, true), result);
+            }
+            foreach (var yes in new[] { false, true })
+            {
+                var result = Modal(() => MemberDialogTheme.ShowYesNo(owner, "确定要关闭该成员的游戏吗？", "关闭游戏"),
+                    "关闭游戏", "close-game-themed", dialog =>
+                    {
+                        All<Button>(dialog).Single(b => b.IsDefault == yes).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    });
+                Assert.Equal(yes ? MessageBoxResult.Yes : MessageBoxResult.No, result);
+            }
+        }
+        finally { owner.Close(); }
+    }
 
     private static void AssertQuickCommandBindingDialogs(Application app)
     {
