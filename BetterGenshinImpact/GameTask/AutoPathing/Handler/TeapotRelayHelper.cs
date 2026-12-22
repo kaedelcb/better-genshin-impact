@@ -99,10 +99,10 @@ public partial class PathExecutor
 
     private bool RelayTurnTooSharp(Waypoint waypoint, Waypoint? next, string? avatar)
     {
-        var index = CurWaypoint.Item1;
-        var points = CurWaypoints.Item2;
-        return points != null && index > 0 && index < points.Count &&
-               TeapotRelayDecisions.SharpTurn(points[index - 1], waypoint, next, avatar);
+        var previous = PreviousMovementWaypoint();
+        if (ContinuousTeapot && ContinuousTravelDecisions.PlainPath(waypoint) && ContinuousTravelDecisions.PlainPath(next))
+            return ContinuousTravelDecisions.TurnTooSharp(ContinuousTravelDecisions.TurnAngle(previous, waypoint, next!), avatar);
+        return TeapotRelayDecisions.SharpTurn(previous, waypoint, next, avatar);
     }
 
     private AnastasyaHurryIcon.State ReadAnastasyaIcon(ImageRegion frame)
@@ -607,7 +607,9 @@ public partial class PathExecutor
             if (!travelActive || active == null)
             {
                 // 回归行走位仅在确认无需技能且可切换时尝试一次，不抢接力和生存恢复。
-                if (point.RelayApproaching && canSwitch && !point.RelayApproachSwitchAttempted &&
+                bool ordinaryGroundContinuation = ContinuousTeapot && ContinuousTravelDecisions.PlainPath(waypoint) &&
+                    ContinuousTravelDecisions.PlainPath(next) && !turnTooSharp;
+                if (point.RelayApproaching && !ordinaryGroundContinuation && canSwitch && !point.RelayApproachSwitchAttempted &&
                     int.TryParse(PartyConfig.MainAvatarIndex, out int walkIndex) && walkIndex >= 1 && walkIndex <= _combatScenes.AvatarCount && walkIndex != activeIndex)
                 {
                     point.RelayApproachSwitchAttempted = true;
@@ -622,6 +624,12 @@ public partial class PathExecutor
             {
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                 ResetVaresaTravel(activeRecord);
+                if (ContinuousTeapot)
+                {
+                    point.StallPauseUntil = Environment.TickCount64 + 300;
+                    point.StallSuppressSprint = true;
+                    return false; // 必要刹车期间仍进行定位与旋转，不在寻路帧等待 300ms。
+                }
                 await Delay(300, ct);
                 return true;
             }

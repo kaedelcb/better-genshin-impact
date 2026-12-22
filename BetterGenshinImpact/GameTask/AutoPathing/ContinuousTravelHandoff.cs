@@ -1,0 +1,163 @@
+using System;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
+using OpenCvSharp;
+
+namespace BetterGenshinImpact.GameTask.AutoPathing;
+
+/// <summary>地面连续移动与技能资格分开。距离均为 Navigation 的地图图像坐标单位。</summary>
+internal static class ContinuousTravelDecisions
+{
+    internal static bool GroundMove(string? move) => move == MoveModeEnum.Walk.Code || TeapotRelayDecisions.GroundTravel(move);
+    internal static bool PlainPath(Waypoint? point) => point is not null && point.Type == WaypointType.Path.Code &&
+        string.IsNullOrEmpty(point.Action) && point.PickupTargetCount == null && GroundMove(point.MoveMode);
+    internal static bool PlainOrientation(Waypoint? point) => point is not null && point.Type == WaypointType.Orientation.Code &&
+        string.IsNullOrEmpty(point.Action) && point.PickupTargetCount == null && string.IsNullOrEmpty(point.SyncPointId);
+
+    internal static bool CanCarry(string mode, Waypoint current, Waypoint? next, Waypoint? movementTarget,
+        bool forwardDown, bool safeBoundary, bool turnTooSharp) =>
+        mode == "连续赶路" && PlainPath(current) && PlainPath(movementTarget) &&
+        (ReferenceEquals(next, movementTarget) || PlainOrientation(next)) && forwardDown && safeBoundary && !turnTooSharp;
+
+    internal static double RoleRadius(string? activeSkill, bool sprinting) => activeSkill switch
+    {
+        "瓦雷莎" or "玛薇卡" => 8,
+        "希诺宁" or TeapotRelayDecisions.Anastasya => 6,
+        _ => sprinting ? 6 : 4
+    };
+
+    internal static double TurnAngle(Waypoint? previous, Waypoint current, Waypoint next) => previous == null ? 0 :
+        Angle(current.X - previous.X, current.Y - previous.Y, next.X - current.X, next.Y - current.Y);
+
+    internal static bool TurnTooSharp(double angle, string? activeSkill) => angle >= (activeSkill == "玛薇卡" ? 60 : 90);
+
+    // 起点或重合节点没有可用的线路入射方向时，仍以连续真实位移补足转角判断。
+    internal static double ActualTurnAngle(Waypoint? previous, Waypoint current, Waypoint next, Point2f position, Point2f? lastFresh)
+    {
+        double planned = TurnAngle(previous, current, next);
+        double bx = next.X - current.X, by = next.Y - current.Y;
+        if (lastFresh is { } from && TrustedMiniMapPosition.IsValid(from))
+        {
+            double dx = position.X - from.X, dy = position.Y - from.Y;
+            double d2 = dx * dx + dy * dy;
+            if (d2 >= 4 && d2 <= 32 * 32) return Math.Max(planned, Angle(dx, dy, bx, by));
+        }
+        // 已有入射路段时，小地图不足两单位的抖动不应把普通直行误认成掉头。
+        if (previous != null && Distance(previous.X, previous.Y, current.X, current.Y) > 0.01) return planned;
+        return Math.Max(planned, Angle(current.X - position.X, current.Y - position.Y, bx, by));
+    }
+
+    internal static double ArrivalRadius(string? activeSkill, bool sprinting, Waypoint? previous, Waypoint current, Waypoint next,
+        double? actualAngle = null)
+    {
+        double radius = RoleRadius(activeSkill, sprinting);
+        double angle = actualAngle ?? TurnAngle(previous, current, next);
+        if (angle >= 60) radius = Math.Min(radius, 4);
+        else if (angle >= 45) radius = Math.Min(radius, 6);
+        // 到点半径不吞掉密集路段或切过拐角。同坐标的纯途经点可正常接续，不将零长度当成有效路段。
+        LimitSegment(Distance(current.X, current.Y, next.X, next.Y));
+        if (previous != null) LimitSegment(Distance(previous.X, previous.Y, current.X, current.Y));
+        return radius;
+
+        void LimitSegment(double length)
+        {
+            if (length > 0.01) radius = Math.Min(radius, Math.Max(0.5, length * 0.4));
+        }
+    }
+
+    internal static bool Reached(Waypoint current, Waypoint? previous, Point2f position, Point2f? lastFresh, double radius)
+    {
+        if (!TrustedMiniMapPosition.IsValid(position) || !double.IsFinite(radius) || radius <= 0) return false;
+        if (Distance(position.X, position.Y, current.X, current.Y) <= radius) return true;
+        if (lastFresh is not { } from || !TrustedMiniMapPosition.IsValid(from)) return false;
+        double dx = position.X - from.X, dy = position.Y - from.Y;
+        double length2 = dx * dx + dy * dy;
+        // 只使用相邻实际采样经过的线段，不把定位跳变或大范围远离路线当成通过。
+        if (length2 <= 0.001 || length2 > 32 * 32) return false;
+        double tx = current.X - from.X, ty = current.Y - from.Y;
+        double t = (tx * dx + ty * dy) / length2;
+        if (t <= 0 || t >= 1 || Distance(from.X + t * dx, from.Y + t * dy, current.X, current.Y) > radius) return false;
+        if (previous != null)
+        {
+            double ax = current.X - previous.X, ay = current.Y - previous.Y;
+            if (ax * ax + ay * ay > 0.001 && (dx * ax + dy * ay <= 0 || tx * ax + ty * ay < 0 ||
+                (position.X - current.X) * ax + (position.Y - current.Y) * ay < 0)) return false;
+        }
+        return true;
+    }
+
+    internal static bool OrientationCompatible(Point2f position, Waypoint orientation, Waypoint target)
+    {
+        double ax = orientation.X - position.X, ay = orientation.Y - position.Y;
+        double bx = target.X - position.X, by = target.Y - position.Y;
+        return ax * ax + ay * ay > 1 && bx * bx + by * by > 1 && Angle(ax, ay, bx, by) <= 15;
+    }
+
+    private static double Distance(double x, double y, double x2, double y2) => Math.Sqrt((x - x2) * (x - x2) + (y - y2) * (y - y2));
+    private static double Angle(double ax, double ay, double bx, double by)
+    {
+        double length = Math.Sqrt((ax * ax + ay * ay) * (bx * bx + by * by));
+        return length < 0.001 ? 0 : Math.Acos(Math.Clamp((ax * bx + ay * by) / length, -1, 1)) * 180 / Math.PI;
+    }
+}
+
+/// <summary>由寻路主循环独占；只允许紧邻普通路点或兼容的无动作方位点接手 W。</summary>
+internal sealed class ContinuousTravelHandoff
+{
+    private Waypoint? _next;
+    internal VaresaHurryState? LegacyVaresa { get; private set; }
+    internal PathExecutor.TeapotHurryOnState? StartupOwner { get; private set; }
+    internal string? ActiveAvatar { get; private set; }
+    internal Point2f? PreviousSample { get; private set; }
+    internal Point2f? LatestSample { get; private set; }
+    internal long SampleTick { get; private set; }
+    internal bool Sprinting { get; private set; }
+    internal bool Pending => _next != null;
+    internal bool Matches(Waypoint waypoint) => ReferenceEquals(_next, waypoint);
+
+    internal void Arm(Waypoint next, VaresaHurryState? legacy = null, PathExecutor.TeapotHurryOnState? startup = null, string? avatar = null,
+        Point2f? previousSample = null, Point2f? latestSample = null, long sampleTick = 0, bool sprinting = false)
+    {
+        _next = next;
+        LegacyVaresa = legacy;
+        StartupOwner = startup;
+        ActiveAvatar = avatar;
+        PreviousSample = previousSample;
+        LatestSample = latestSample;
+        SampleTick = sampleTick;
+        Sprinting = sprinting;
+    }
+
+    internal Point2f? PriorSample(long now) => now >= SampleTick && now - SampleTick <= 500 ? PreviousSample ?? LatestSample : null;
+
+    internal bool Retarget(Waypoint expected, Waypoint next)
+    {
+        if (!Matches(expected)) return false;
+        _next = next;
+        return true;
+    }
+
+    internal bool TryClaim(Waypoint waypoint, out VaresaHurryState? legacy, out PathExecutor.TeapotHurryOnState? startup)
+    {
+        legacy = null;
+        startup = null;
+        if (!Matches(waypoint)) return false;
+        legacy = LegacyVaresa;
+        startup = StartupOwner;
+        Clear();
+        return true;
+    }
+
+    internal bool Clear()
+    {
+        bool wasPending = Pending;
+        _next = null;
+        LegacyVaresa = null;
+        StartupOwner = null;
+        ActiveAvatar = null;
+        PreviousSample = LatestSample = null;
+        SampleTick = 0;
+        Sprinting = false;
+        return wasPending;
+    }
+}

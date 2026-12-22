@@ -19,21 +19,22 @@ public class TeapotVaresaVisionTests
     private static readonly VaresaCharges Empty = new(VaresaChargeDot.Depleted, VaresaChargeDot.Depleted);
 
     [Theory]
-    [InlineData("连续赶路", "瓦雷莎", true, true, true, false, 60, true)]
-    [InlineData("精准靠近", "瓦雷莎", true, true, true, false, 60, false)]
-    [InlineData("连续赶路", "玛薇卡", true, true, true, false, 60, false)]
-    [InlineData("连续赶路", "瓦雷莎", false, true, true, false, 60, false)]
-    [InlineData("连续赶路", "瓦雷莎", true, false, true, false, 60, false)]
-    [InlineData("连续赶路", "瓦雷莎", true, true, false, false, 60, false)]
-    [InlineData("连续赶路", "瓦雷莎", true, true, true, true, 60, false)]
-    [InlineData("连续赶路", "瓦雷莎", true, true, true, false, 24, false)]
-    public void ForwardHandoffOnlyCarriesConfirmedDashAcrossSafeContinuousNodes(string mode, string avatar,
-        bool confirmed, bool forwardDown, bool safeBoundary, bool sharpTurn, double nextDistance, bool expected)
+    [InlineData("连续赶路", "walk", "walk", true, true, false, true)]
+    [InlineData("连续赶路", "dash", "walk", true, true, false, true)]
+    [InlineData("连续赶路", "walk", "run", true, true, false, true)]
+    [InlineData("连续赶路", "run", "dash", true, true, false, true)]
+    [InlineData("精准靠近", "run", "dash", true, true, false, false)]
+    [InlineData("连续赶路", "run", "dash", false, true, false, false)]
+    [InlineData("连续赶路", "run", "dash", true, false, false, false)]
+    [InlineData("连续赶路", "run", "dash", true, true, true, false)]
+    [InlineData("连续赶路", "run", "jump", true, true, false, false)]
+    public void ForwardHandoffCarriesOrdinaryGroundMovementAcrossSafeContinuousNodes(string mode, string currentMove,
+        string nextMove, bool forwardDown, bool safeBoundary, bool sharpTurn, bool expected)
     {
-        var current = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Run.Code };
-        var next = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Dash.Code };
-        Assert.Equal(expected, VaresaForwardHandoff.CanCarry(mode, current, next, nextDistance,
-            avatar, confirmed, forwardDown, safeBoundary, sharpTurn));
+        var current = new Waypoint { Type = WaypointType.Path.Code, MoveMode = currentMove };
+        var next = new Waypoint { Type = WaypointType.Path.Code, MoveMode = nextMove };
+        Assert.Equal(expected, ContinuousTravelDecisions.CanCarry(mode, current, next, next,
+            forwardDown, safeBoundary, sharpTurn));
     }
 
     [Fact]
@@ -41,8 +42,8 @@ public class TeapotVaresaVisionTests
     {
         var current = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Run.Code };
         var next = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Run.Code };
-        bool CanCarry(Waypoint? following) => VaresaForwardHandoff.CanCarry("连续赶路", current, following, 60,
-            "瓦雷莎", true, true, true, false);
+        bool CanCarry(Waypoint? following) => ContinuousTravelDecisions.CanCarry("连续赶路", current, following, following,
+            true, true, false);
         Assert.True(CanCarry(next));
         Assert.False(CanCarry(null));
         next.Type = WaypointType.Target.Code;
@@ -61,33 +62,177 @@ public class TeapotVaresaVisionTests
     [Fact]
     public void ForwardHandoffClaimsOnlyExactNextNodeAndPreservesConfirmedLegacyDash()
     {
-        var handoff = new VaresaForwardHandoff();
+        var handoff = new ContinuousTravelHandoff();
         var legacy = new VaresaHurryState();
         legacy.BeginAttempt(Full);
         Assert.True(legacy.Observe(One, true, 100));
         var next = new Waypoint { X = 20, Y = 30 };
         handoff.Arm(next, legacy);
         Assert.True(handoff.Pending);
-        Assert.False(handoff.TryClaim(new Waypoint { X = 20, Y = 30 }, out _));
+        Assert.False(handoff.TryClaim(new Waypoint { X = 20, Y = 30 }, out _, out _));
         Assert.True(handoff.Pending);
-        Assert.True(handoff.TryClaim(next, out var carried));
+        Assert.True(handoff.TryClaim(next, out var carried, out var startup));
+        Assert.Null(startup);
         Assert.Same(legacy, carried);
         Assert.True(carried!.Observe(One, true, 2000));
         Assert.False(handoff.Pending);
         Assert.False(handoff.Clear()); // 已接手的 W 由下一路段拥有，旧交接不能再松键。
-        Assert.False(handoff.TryClaim(next, out _));
+        Assert.False(handoff.TryClaim(next, out _, out _));
     }
 
     [Fact]
     public void ForwardHandoffCanBeAbandonedBeforeClaimAndCannotBeReused()
     {
-        var handoff = new VaresaForwardHandoff();
+        var handoff = new ContinuousTravelHandoff();
         var next = new Waypoint();
         handoff.Arm(next, null);
         Assert.True(handoff.Clear()); // 等待、取消或定位失败时通知调用方松开 W。
         Assert.False(handoff.Pending);
         Assert.False(handoff.Clear());
-        Assert.False(handoff.TryClaim(next, out _));
+        Assert.False(handoff.TryClaim(next, out _, out _));
+    }
+
+    [Theory]
+    [InlineData(null, false, 4)]
+    [InlineData(null, true, 6)]
+    [InlineData("瓦雷莎", false, 8)]
+    [InlineData("玛薇卡", true, 8)]
+    [InlineData("希诺宁", true, 6)]
+    [InlineData("安娜丝塔夏", true, 6)]
+    public void ContinuousArrivalUsesActualTravelProfile(string? role, bool sprinting, double radius)
+    {
+        Assert.Equal(radius, ContinuousTravelDecisions.RoleRadius(role, sprinting));
+    }
+
+    [Fact]
+    public void ShortSegmentsAndCornersLimitRadiusRatherThanRequireTwentyFiveUnits()
+    {
+        var previous = new Waypoint { X = 100, Y = 100, MoveMode = "dash" };
+        var current = new Waypoint { X = 120, Y = 100, MoveMode = "dash" };
+        var next = new Waypoint { X = 130, Y = 100, MoveMode = "dash" };
+        Assert.True(TeapotRelayDecisions.CanContinue("连续赶路", current, next, 10));
+        Assert.Equal(4, ContinuousTravelDecisions.ArrivalRadius("瓦雷莎", true, previous, current, next));
+        next.X = 150;
+        Assert.Equal(8, ContinuousTravelDecisions.ArrivalRadius("瓦雷莎", true, previous, current, next));
+        next.X = 140; next.Y = 125;
+        Assert.Equal(6, ContinuousTravelDecisions.ArrivalRadius("瓦雷莎", true, previous, current, next));
+        next.X = 120; next.Y = 130;
+        Assert.True(ContinuousTravelDecisions.TurnTooSharp(ContinuousTravelDecisions.TurnAngle(previous, current, next), "瓦雷莎"));
+        next.MoveMode = "walk";
+        Assert.False(TeapotRelayDecisions.CanContinue("连续赶路", current, next, 30)); // W 可以连续，技能资格没有放宽到 walk。
+    }
+
+    [Fact]
+    public void SweptArrivalRecognizesPassingThroughButRejectsOffRouteReverseAndJump()
+    {
+        var prior = new Waypoint { X = 80, Y = 100 };
+        var point = new Waypoint { X = 100, Y = 100 };
+        Assert.True(ContinuousTravelDecisions.Reached(point, prior, new Point2f(108, 100), new Point2f(92, 100), 6));
+        Assert.False(ContinuousTravelDecisions.Reached(point, prior, new Point2f(108, 109), new Point2f(92, 109), 6));
+        Assert.False(ContinuousTravelDecisions.Reached(point, prior, new Point2f(92, 100), new Point2f(108, 100), 6));
+        Assert.False(ContinuousTravelDecisions.Reached(point, prior, new Point2f(150, 100), new Point2f(50, 100), 6));
+        Assert.False(ContinuousTravelDecisions.Reached(point, prior, new Point2f(108, 100), null, 6));
+        Assert.True(ContinuousTravelDecisions.Reached(point, prior, new Point2f(105, 100), null, 6));
+    }
+
+    [Fact]
+    public void SweptSampleCanCarryAcrossTwoDenseNodesWithoutTurningBack()
+    {
+        var from = new Point2f(101, 100);
+        var to = new Point2f(110, 100);
+        var previous = new Waypoint { X = 95, Y = 100 };
+        var first = new Waypoint { X = 104, Y = 100, MoveMode = "dash" };
+        var second = new Waypoint { X = 108, Y = 100, MoveMode = "dash" };
+        var third = new Waypoint { X = 120, Y = 100, MoveMode = "dash" };
+        Assert.True(ContinuousTravelDecisions.Reached(first, previous, to, from,
+            ContinuousTravelDecisions.ArrivalRadius("瓦雷莎", true, previous, first, second)));
+        var lease = new ContinuousTravelHandoff();
+        lease.Arm(second, previousSample: from, latestSample: to, sampleTick: 1000, sprinting: true);
+        Point2f? carriedSample = lease.PriorSample(1120);
+        Assert.Equal(from, carriedSample);
+        Assert.Null(lease.PriorSample(1501));
+        Assert.True(lease.TryClaim(second, out _, out _));
+        Assert.True(ContinuousTravelDecisions.Reached(second, first, to, carriedSample,
+            ContinuousTravelDecisions.ArrivalRadius("瓦雷莎", true, first, second, third)));
+        Assert.False(ContinuousTravelDecisions.TurnTooSharp(
+            ContinuousTravelDecisions.ActualTurnAngle(first, second, third, to, carriedSample), "瓦雷莎"));
+    }
+
+    [Fact]
+    public void ActualApproachDirectionRejectsSharpTurnEvenWithoutDistinctPreviousWaypoint()
+    {
+        var current = new Waypoint { X = 100, Y = 100 };
+        var next = new Waypoint { X = 100, Y = 120 };
+        var position = new Point2f(93, 100);
+        var before = new Point2f(85, 100);
+        Assert.Equal(0, ContinuousTravelDecisions.TurnAngle(null, current, next));
+        Assert.True(ContinuousTravelDecisions.TurnTooSharp(
+            ContinuousTravelDecisions.ActualTurnAngle(null, current, next, position, before), "玛薇卡"));
+        Assert.True(ContinuousTravelDecisions.TurnTooSharp(
+            ContinuousTravelDecisions.ActualTurnAngle(current, current, next, position, before), "安娜丝塔夏"));
+    }
+
+    [Fact]
+    public void PureOrientationCanRetargetSameLeaseOnlyWhenFollowingDirectionIsCompatible()
+    {
+        var current = new Waypoint { X = 100, Y = 100, MoveMode = "run" };
+        var direction = new Waypoint { Type = WaypointType.Orientation.Code, X = 150, Y = 100 };
+        var next = new Waypoint { X = 130, Y = 101, MoveMode = "dash" };
+        var position = new Point2f(100, 100);
+        Assert.True(ContinuousTravelDecisions.CanCarry("连续赶路", current, direction, next, true, true, false));
+        Assert.True(ContinuousTravelDecisions.OrientationCompatible(position, direction, next));
+        var lease = new ContinuousTravelHandoff();
+        lease.Arm(direction);
+        Assert.False(lease.Retarget(current, next));
+        Assert.True(lease.Retarget(direction, next));
+        Assert.True(lease.TryClaim(next, out _, out _));
+        Assert.False(lease.Pending);
+        direction.Action = ActionEnum.CombatScript.Code;
+        Assert.False(ContinuousTravelDecisions.CanCarry("连续赶路", current, direction, next, true, true, false));
+        direction.Action = null;
+        direction.SyncPointId = "wait";
+        Assert.False(ContinuousTravelDecisions.PlainOrientation(direction));
+        direction.SyncPointId = null;
+        next.Y = 160;
+        Assert.False(ContinuousTravelDecisions.OrientationCompatible(position, direction, next));
+        // 用预计到达位置做技能预判，最终仍按实际位置复核，不因途中短暂的 16° 差异过早刹车。
+        var shortDirection = new Waypoint { X = 103, Y = 102, Type = WaypointType.Orientation.Code };
+        var following = new Waypoint { X = 130, Y = 120 };
+        Assert.True(ContinuousTravelDecisions.OrientationCompatible(position, shortDirection, following));
+        Assert.False(ContinuousTravelDecisions.OrientationCompatible(new Point2f(94, 100), shortDirection, following));
+    }
+
+    [Fact]
+    public async Task RelayStartupTaskAndCancellationOwnerAreTransferredWithoutWaitingOrRestarting()
+    {
+        using var parent = new CancellationTokenSource();
+        var old = new PathExecutor.TeapotHurryOnState { RelayManaged = true, MovementToken = parent.Token };
+        var next = new PathExecutor.TeapotHurryOnState { RelayManaged = true, MovementToken = parent.Token };
+        CancellationToken actionToken = default;
+        Assert.True(old.TryStartRelayStartupAction(token => { actionToken = token; return Task.Delay(Timeout.Infinite, token); }, parent.Token));
+        var action = old.SoloAction;
+        Assert.True(old.CanTransferStartup);
+        old.KeepForwardOnDispose = old.KeepStartupOnDispose = true;
+        await old.DisposeAsync();
+        Assert.False(action.IsCompleted);
+        Assert.False(actionToken.IsCancellationRequested);
+        var lease = new ContinuousTravelHandoff();
+        var orientation = new Waypoint { Type = WaypointType.Orientation.Code };
+        var destination = new Waypoint();
+        lease.Arm(orientation, startup: old, avatar: "安娜丝塔夏");
+        Assert.True(lease.Retarget(orientation, destination));
+        Assert.True(lease.TryClaim(destination, out _, out var owner));
+        Assert.Same(old, owner);
+        owner!.TransferStartupTo(next);
+        Assert.Same(action, next.SoloAction);
+        Assert.True(next.RelayStartupActionOwned);
+        Assert.False(old.RelayStartupActionOwned);
+        Assert.False(next.TryStartRelayStartupAction(_ => Task.CompletedTask, parent.Token));
+        await old.StopRelayActionAsync(parent.Token);
+        Assert.False(actionToken.IsCancellationRequested);
+        await next.StopRelayActionAsync(parent.Token);
+        Assert.True(actionToken.IsCancellationRequested);
+        Assert.False(next.RelayStartupActionOwned);
     }
 
     [Fact]
@@ -108,13 +253,17 @@ public class TeapotVaresaVisionTests
     }
 
     [Theory]
-    [InlineData(true, true, false)]
-    [InlineData(false, true, false)]
-    [InlineData(true, false, false)]
-    [InlineData(false, false, false)]
-    [InlineData(true, true, true)]
-    [InlineData(false, true, true)]
-    public async Task PointDisposalKeepsOnlyForwardOnValidHandoff(bool relay, bool keep, bool cancelled)
+    [InlineData(true, false, true, false, false)]
+    [InlineData(false, true, true, false, false)]
+    [InlineData(false, false, true, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(false, true, false, false, false)]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, false, true, true, false)]
+    [InlineData(false, true, true, true, false)]
+    [InlineData(false, false, true, true, false)]
+    [InlineData(true, false, true, false, true)]
+    public async Task PointDisposalKeepsOnlyForwardOnValidHandoff(bool relay, bool stallManaged, bool keep, bool cancelled, bool transferStartup)
     {
         // 使用实际点状态 DisposeAsync 和可取消输入作用域，模拟记录按键，绝不触碰真实键盘。
         var property = typeof(ConfigService).GetProperty(nameof(ConfigService.Config))!;
@@ -145,11 +294,23 @@ public class TeapotVaresaVisionTests
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
                 var point = new PathExecutor.TeapotHurryOnState
                 {
-                    RelayManaged = relay, StallManaged = !relay, KeepForwardOnDispose = keep, MovementToken = stop.Token
+                    RelayManaged = relay, StallManaged = stallManaged, KeepForwardOnDispose = keep, MovementToken = stop.Token,
+                    ContinuousGroundMovement = true, KeepStartupOnDispose = transferStartup
                 };
+                if (transferStartup)
+                    Assert.True(point.TryStartRelayStartupAction(token => Task.Delay(Timeout.Infinite, token), stop.Token));
                 if (cancelled) stop.Cancel();
                 await point.DisposeAsync();
-                if (keep && !cancelled)
+                if (transferStartup)
+                {
+                    Assert.Equal(3, pressed.Count); // 长 E 或末次长按冲刺不被路点交接提前松开。
+                    Assert.Empty(ups);
+                    var next = new PathExecutor.TeapotHurryOnState { RelayManaged = true, ContinuousGroundMovement = true, MovementToken = stop.Token };
+                    point.TransferStartupTo(next);
+                    await next.DisposeAsync();
+                    Assert.Empty(pressed);
+                }
+                else if (keep && !cancelled)
                 {
                     Assert.Equal(new[] { forward }, pressed);
                     Assert.DoesNotContain(forward, ups);

@@ -59,7 +59,26 @@ public partial class PathExecutor
         public VaresaHurryState LegacyVaresa = new(); // 旧单角色的实际施放证据，可交给紧邻的持续疾冲路段。
         public int LegacyVaresaMissingFrames;
         public bool KeepForwardOnDispose;
+        public bool KeepStartupOnDispose;
+        public bool ContinuousGroundMovement;
+        public bool MovementEnded { get; private set; }
         public CancellationToken MovementToken;
+        // 只有明确不捕获路点的接力长 E / 短 E / 冰神启动冲刺可跨点迁移；玛薇卡跳飞等旧动作不能迁移。
+        public bool CanTransferStartup => RelayManaged && RelayStartupActionOwned && MovementAction.IsCompletedSuccessfully &&
+            !SoloAction.IsFaulted && !SoloAction.IsCanceled && !_stopRequested;
+
+        public void TransferStartupTo(TeapotHurryOnState next)
+        {
+            if (!RelayStartupActionOwned || !next.RelayManaged || next._relayStop != null)
+                throw new InvalidOperationException("连续赶路启动动作所有权不匹配");
+            next._relayStop = _relayStop;
+            next.SoloAction = SoloAction;
+            next.RelayStartupActionOwned = true;
+            next.SprintMouseLogo = false;
+            _relayStop = null;
+            SoloAction = Task.CompletedTask;
+            RelayStartupActionOwned = KeepStartupOnDispose = KeepForwardOnDispose = false;
+        }
         public Task MovementAction = Task.CompletedTask;
         public bool HurryInputBusy => !SoloAction.IsCompleted || !MovementAction.IsCompleted;
         public bool StallCancelling;
@@ -123,23 +142,37 @@ public partial class PathExecutor
 
         public async ValueTask DisposeAsync()
         {
-            if (RelayManaged || StallManaged)
+            MovementEnded = true;
+            bool keep = KeepForwardOnDispose && !MovementToken.IsCancellationRequested;
+            // 可迁移的启动动作独立于当前路点，下一点接手同一 Task/CTS，不取消长 E 或末次 800ms 冲刺。
+            if (keep && KeepStartupOnDispose && RelayStartupActionOwned)
             {
-                bool transfer = false;
-                try
-                {
-                    await StopRelayActionAsync(CancellationToken.None);
-                    // 正常疾冲交接时没有未结束的技能动作。只保留 W，E/右键仍完成抬键。
-                    if (KeepForwardOnDispose && !MovementToken.IsCancellationRequested)
-                    {
-                        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-                        InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
-                        transfer = true;
-                    }
-                }
-                finally { if (!transfer) InputHub.ReleaseAll(); }
+                if (RelayWaypoint != null && RelayOriginalMove != null) RelayWaypoint.MoveMode = RelayOriginalMove;
+                return;
             }
-            else await SoloAction;
+            bool transfer = false;
+            try
+            {
+                if (RelayManaged || StallManaged)
+                {
+                    var stop = StopRelayActionAsync(CancellationToken.None, discardCooldownProbe: !keep);
+                    // 旧玛薇卡跳飞/脱困等动作不能带到下一路点；若取消没有在一帧内完成，先松 W，避免盲走等待。
+                    if (keep && !stop.IsCompleted && await Task.WhenAny(stop, Task.Delay(100, MovementToken)) != stop)
+                    {
+                        keep = false;
+                        InputHub.ReleaseRouteInput(() => InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp));
+                    }
+                    await stop;
+                }
+                else await SoloAction;
+                if (keep && !MovementToken.IsCancellationRequested)
+                {
+                    InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+                    InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
+                    transfer = true;
+                }
+            }
+            finally { if (!transfer && (RelayManaged || StallManaged || ContinuousGroundMovement || KeepForwardOnDispose)) InputHub.ReleaseAll(); }
         }
         public bool HurryOnLogo = true;
         public bool HurryOnIn = false;
@@ -225,12 +258,16 @@ public partial class PathExecutor
                     : AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, probes, ct);
 
                 // 以下为旧赶路系统逻辑（仅在 UseNewHurrySystem=false 时执行）
-                // 自动赶路的靠近节点模式
+                // 普通地面路段与接力共用连续技能条件；其他飞行/攀爬等动作仍走原接近判断。
+                bool continuousGroundPair = ContinuousTeapot && TeapotRelayDecisions.GroundTravel(waypoint.MoveMode) &&
+                    nextWaypoint != null && ContinuousTravelDecisions.GroundMove(nextWaypoint.MoveMode);
+                bool continuousApproach = continuousGroundPair
+                    ? !TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, nextWaypoint, nextDistance) || RelayTurnTooSharp(waypoint, nextWaypoint, avatar.Name)
+                    : nextDistance < 25 || nextWaypoint?.Type == WaypointType.Target.Code || waypoint.Type == WaypointType.Target.Code ||
+                      nextWaypoint?.Action == MoveModeEnum.Fly.Code || waypoint?.Action == ActionEnum.CombatScript.Code;
                 if (!st.RelayManaged && !st.HurryOnLogo && st.TrackingLogo &&
-                    (PartyConfig.TravelMode == "精准靠近" && distance < (!string.IsNullOrEmpty(nextWaypoint?.Action) ? 30 : avatar.Name == "瓦雷莎" ? 30 : 25) //精准靠近
-                     || (PartyConfig.TravelMode == "连续赶路" && distance < 40 && (nextDistance < 25 || nextWaypoint?.Type == WaypointType.Target.Code || waypoint.Type == WaypointType.Target.Code 
-                                                                               || nextWaypoint?.Action == MoveModeEnum.Fly.Code || waypoint?.Action == ActionEnum.CombatScript.Code
-                                                                               ||(nextDistance < 25 && nextWaypoint?.Action == ActionEnum.CombatScript.Code))))) //连续赶路
+                    (PartyConfig.TravelMode == "精准靠近" && distance < (!string.IsNullOrEmpty(nextWaypoint?.Action) ? 30 : avatar.Name == "瓦雷莎" ? 30 : 25)
+                     || PartyConfig.TravelMode == "连续赶路" && distance < 40 && continuousApproach))
                 {
                     st.TrackingLogo = false;
                     if (avatar.IsActive(screen2))

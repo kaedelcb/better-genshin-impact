@@ -64,8 +64,16 @@ public partial class PathExecutor
 
     private void StopUntrustedMovement()
     {
-        ReleaseVaresaForwardHandoff();
-        if (_relayActionPoint != null) ForgetVaresaDashAfterStop(_relayActionPoint, _teapotRelay);
+        ReleaseContinuousForwardHandoff();
+        if (_relayActionPoint is { MovementEnded: false } point)
+        {
+            if (point.ContinuousGroundMovement && (point.HurryInputBusy || point.RelayStartupActionOwned))
+            {
+                point.RequestHurryStop();
+                point.StallCancelling = point.StallSuppressSprint = true;
+            }
+            ForgetVaresaDashAfterStop(point, _teapotRelay);
+        }
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
     }
@@ -73,18 +81,21 @@ public partial class PathExecutor
     // 路线恢复与正常走路在同一主线程消费复苏/跳段，后台回点不参与消费。
     private async Task CheckMovementInterruptionAsync(bool isPoint)
     {
+        await DrainContinuousForwardCleanupAsync();
         ct.ThrowIfCancellationRequested();
         if (!isPoint) return;
         if (_fightRevivalPoint != null && _multiplayerRevivalDetected != 0)
         {
-            ReleaseVaresaForwardHandoff();
+            ReleaseContinuousForwardHandoff();
+            await DrainContinuousForwardCleanupAsync();
             if (_relayActionPoint != null) await _relayActionPoint.StopRelayActionAsync(ct);
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
             await RecoverFightRevivalAsync();
         }
         if (_fightRevivalPoint == null && TryConsumeRevivalSignal())
         {
-            ReleaseVaresaForwardHandoff();
+            ReleaseContinuousForwardHandoff();
+            await DrainContinuousForwardCleanupAsync();
             if (_relayActionPoint != null) await _relayActionPoint.StopRelayActionAsync(ct);
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
             Logger.LogWarning("[联机] 走路中检测到复苏信号，跳过本段，前往七天神像回血");
@@ -94,7 +105,8 @@ public partial class PathExecutor
         var skip = HandleCollectiveSkipAsync(MultiplayerCoordinator, CooperativeContext?.IsReplay == true,
             ComputeProgress(CurWaypoints.Item1, CurWaypoint.Item1), async request =>
             {
-                ReleaseVaresaForwardHandoff();
+                ReleaseContinuousForwardHandoff();
+                await DrainContinuousForwardCleanupAsync();
                 if (_relayActionPoint != null) await _relayActionPoint.StopRelayActionAsync(ct);
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                 Logger.LogWarning("[联机] 走路中收到集体跳段请求，skipId={SkipId}, target={Target}，前往七天神像回血",
@@ -102,7 +114,8 @@ public partial class PathExecutor
                 await TpStatueOfTheSeven(requireLoadingScreen: true);
             }, ct);
         // 已到目标的跳段回执也可能真实等待服务端，不能带着跨点 W 等响应。
-        if (!skip.IsCompletedSuccessfully) ReleaseVaresaForwardHandoff();
+        if (!skip.IsCompletedSuccessfully) ReleaseContinuousForwardHandoff();
+        await DrainContinuousForwardCleanupAsync();
         await skip;
     }
 
@@ -157,7 +170,8 @@ public partial class PathExecutor
         }
 
         // 保留可信锚点；不将旧坐标当作当前位置，不在循环内自动重新按 W。
-        ReleaseVaresaForwardHandoff();
+        ReleaseContinuousForwardHandoff();
+        await DrainContinuousForwardCleanupAsync();
         // 接力角色可能正在异步长 E/右键，停步重定位前收回动作所有权。
         if (_relayActionPoint is { } hurryPoint && (hurryPoint.RelayStartupActionOwned || hurryPoint.StallManaged))
             await hurryPoint.StopRelayActionAsync(ct);
