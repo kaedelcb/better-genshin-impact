@@ -226,12 +226,19 @@ public sealed class QuickHoeingDialogWindowTests
                 })!;
                 Assert.Equal((action == "确定" ? "07:42" : action == "清除定时" ? "" : null, true), result);
             }
+            foreach (var defaultYes in new[] { true, false })
             foreach (var yes in new[] { false, true })
             {
-                var result = Modal(() => MemberDialogTheme.ShowYesNo(owner, "确定要关闭该成员的游戏吗？", "关闭游戏"),
-                    "关闭游戏", "close-game-themed", dialog =>
+                var title = defaultYes ? "关闭游戏" : "结束本批离线等待";
+                var message = defaultYes ? "确定要关闭该成员的游戏吗？"
+                    : "确定结束本批对以上离线主号的等待吗？这些主号将记为本批未执行，已完成的结果保留，小号按原设置收尾。";
+                var result = Modal(() => MemberDialogTheme.ShowYesNo(owner, message, title, defaultYes, width: defaultYes ? 360 : 460),
+                    title, defaultYes ? "close-game-themed" : "purchase-final-wait-themed", dialog =>
                     {
-                        All<Button>(dialog).Single(b => b.IsDefault == yes).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        var buttons = All<Button>(dialog).ToArray();
+                        Assert.Equal(defaultYes ? "是(_Y)" : "否(_N)", ((AccessText)buttons.Single(b => b.IsDefault).Content).Text);
+                        buttons.Single(b => ((AccessText)b.Content).Text == (yes ? "是(_Y)" : "否(_N)"))
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     });
                 Assert.Equal(yes ? MessageBoxResult.Yes : MessageBoxResult.No, result);
             }
@@ -294,6 +301,17 @@ public sealed class QuickHoeingDialogWindowTests
                         dialog.UpdateLayout();
                         var text = All<TextBlock>(dialog).Select(t => t.Text).ToArray();
                         foreach (var action in actions) Assert.Contains("锄地后动作：" + action.Description, text);
+                        Assert.Contains("配置组 · 本机快捷任务", text);
+                        Assert.Contains("配置组 · 成员快捷任务", text);
+                        Assert.DoesNotContain(text, t => t.StartsWith("GROUP:") || t.StartsWith("ONEDRAGON:"));
+                        var scroll = All<ScrollViewer>(dialog).Single();
+                        var cards = All<Border>(scroll).Where(b => ReferenceEquals(b.Style, dialog.FindResource("MemberDialogCard"))).ToArray();
+                        Assert.Equal(4, cards.Length);
+                        Assert.Equal(4, All<Button>(scroll).Count(b => Equals(b.Content, "选择绑定")));
+                        Assert.True(scroll.ScrollableHeight <= 0.5);
+                        for (int i = 1; i < cards.Length; i++)
+                            Assert.True(cards[i].TranslatePoint(new Point(), scroll).Y >= cards[i - 1].TranslatePoint(new Point(0, cards[i - 1].ActualHeight), scroll).Y);
+                        Assert.InRange(scroll.ViewportHeight - scroll.ExtentHeight, -0.5, 8);
                         Assert.True(dialog.ConfirmButton.IsVisible);
                         Assert.True(dialog.ConfirmButton.ActualHeight > 0);
                         var confirm = dialog.ConfirmButton.TransformToAncestor(dialog).Transform(new Point());
@@ -388,7 +406,8 @@ public sealed class QuickHoeingDialogWindowTests
         [
             new("a", "主号甲", "团购组A", new("resume", "group", "", 0), "读取中…", "等待任务甲"),
             new("b", "主号乙", "团购组B", new("stop", "group", "", 0), "读取中…", "无（待命）"),
-            new("c", "主号丙", "未绑定或尚未确认", null, "无法判定", "尚未上报")
+            new("c", "主号丙", "未绑定或尚未确认", null, "无法判定", "尚未上报"),
+            new("d", "主号丁", "团购组D", new("resume", "group", "", 0), "今日未完成", "等待任务丁")
         ];
         foreach (var (waiting, completion) in new[] { (false, false), (true, false), (false, true), (true, true) })
         {
@@ -416,6 +435,11 @@ public sealed class QuickHoeingDialogWindowTests
                     Assert.Contains("等待期间任务：等待任务甲", text);
                     Assert.Contains("完成后动作：恢复原任务", text);
                     Assert.Contains("完成后动作：团购后停止", text);
+                    var scroll = All<ScrollViewer>(dialog).Single();
+                    Assert.Equal(4, All<Border>(scroll).Count(b => ReferenceEquals(b.Style, dialog.FindResource("MemberDialogCard"))));
+                    Assert.True(scroll.ScrollableHeight <= 0.5, $"团购主号列表内容 {scroll.ExtentHeight}，可视高度 {scroll.ViewportHeight}");
+                    if (waiting && completion)
+                        Save(dialog, Path.Combine(AssistantDataDirectory.Root, "quick-purchase-four-members.png"));
                     Assert.True(dialog.ConfirmButton.IsVisible && dialog.ConfirmButton.ActualHeight > 0);
                     var confirm = dialog.ConfirmButton.TransformToAncestor(dialog).Transform(new Point());
                     Assert.True(confirm.Y + dialog.ConfirmButton.ActualHeight <= dialog.ActualHeight);
@@ -430,6 +454,32 @@ public sealed class QuickHoeingDialogWindowTests
             Assert.Equal(waiting, dialog.UseWaitingTasks);
             Assert.Equal(completion, dialog.UseCompletionActions);
         }
+
+        var single = new QuickHoeingConfirmationWindow([members[0]], supportsCompletionChoice: true, isPurchase: true);
+        Prepare(single);
+        Exception? singleFailure = null;
+        single.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            try
+            {
+                single.UpdateLayout();
+                Assert.True(single.ActualHeight < 416, $"单主号窗口高度 {single.ActualHeight}");
+                var scroll = All<ScrollViewer>(single).Single();
+                Assert.True(scroll.ScrollableHeight <= 0.5);
+                Save(single, Path.Combine(AssistantDataDirectory.Root, "quick-purchase-single-member.png"));
+                single.MaxHeight = 350;
+                single.UpdatePurchaseMember(members[0] with { PurchaseWaitingTask = string.Concat(Enumerable.Repeat("等待任务", 150)) });
+                single.UpdateLayout();
+                Assert.True(scroll.ScrollableHeight > 0);
+                var confirm = single.ConfirmButton.TransformToAncestor(single).Transform(new Point());
+                Assert.True(confirm.Y + single.ConfirmButton.ActualHeight <= single.ActualHeight);
+            }
+            catch (Exception error) { singleFailure = error; }
+            finally { single.Close(); }
+        }));
+        single.ShowDialog();
+        if (singleFailure != null) throw singleFailure;
+        Assert.False(single.Confirmed);
     }
 
     private static void Prepare(Window dialog)

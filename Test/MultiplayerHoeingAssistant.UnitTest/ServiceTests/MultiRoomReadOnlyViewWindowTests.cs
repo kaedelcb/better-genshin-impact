@@ -613,6 +613,26 @@ public sealed class MultiRoomReadOnlyViewWindowTests
                         Assert.False(returnedPreview.IsShowingRoomOrchestration);
                         Assert.Equal(secondRoom.Id, returnedPreview.ViewedRoomProfileId);
                         popup.IsOpen = false;
+
+                        // 团购快捷按钮沿用此前的入口与在线限制，并明确区分离线外观。
+                        vm.SelectViewedRoom(activeRoom.Id, persist: false);
+                        var purchaseConfig = vm.Config!;
+                        purchaseConfig.ActiveRoomProfile!.TeamUids = ["100000001", "100000002", "100000005", "100000006", "100000007"];
+                        purchaseConfig.TeamUids = [.. purchaseConfig.ActiveRoomProfile.TeamUids];
+                        var purchaseSettings = new Mistletoe.Shared.PurchaseRoomSettings(["100000005", "100000006", "100000007"]);
+                        typeof(MainViewModel).GetMethod("ApplyPurchaseRoom", roomFlags)!.Invoke(vm, [true, purchaseSettings, null]);
+                        (typeof(MainViewModel).GetField("_purchaseTimer", roomFlags)!.GetValue(vm) as Timer)?.Dispose();
+                        window.UpdateLayout();
+                        var purchaseShortcuts = (ItemsControl)window.FindName("PurchaseMainShortcutsControl");
+                        Assert.Equal(Visibility.Collapsed, quickCommands.Visibility);
+                        Assert.True(purchaseShortcuts.IsVisible);
+                        var purchaseButtons = FindVisualChildren<Button>(purchaseShortcuts).ToArray();
+                        Assert.Equal(2, purchaseButtons.Length);
+                        var onlineShortcut = purchaseButtons.Single(b => Equals(b.CommandParameter, "100000001"));
+                        var offlineShortcut = purchaseButtons.Single(b => Equals(b.CommandParameter, "100000002"));
+                        Assert.Equal(1, onlineShortcut.Opacity);
+                        Assert.Equal(0.45, offlineShortcut.Opacity);
+                        Assert.False(offlineShortcut.IsEnabled);
                         done.SetResult();
                     }
                     catch (Exception ex) { done.SetException(ex); }

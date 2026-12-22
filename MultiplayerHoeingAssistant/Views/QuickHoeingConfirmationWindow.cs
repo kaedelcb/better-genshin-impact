@@ -30,11 +30,12 @@ public sealed class QuickHoeingConfirmationWindow : Window
             .ToDictionary(g => g.Key, g => g.First().CompletionAction!, StringComparer.Ordinal);
         Title = isPurchase ? "确认下发狗粮团购" : "确认下发一键锄地";
         Width = 620;
-        // 一键锄地按至少四名成员预留卡片和底部确认区，工作区过小时仍由列表滚动。
-        Height = isPurchase
-            ? Math.Clamp(300 + members.Count * 116, 310, 690)
-            : Math.Min(260 + Math.Max(4, members.Count) * 84, 690);
+        // 团购的每名主号还有批发、等待任务等信息，按内容量测高度。
+        // 一键锄地继续按至少四名成员预留卡片和底部确认区。
+        Height = isPurchase ? double.NaN : Math.Min(260 + Math.Max(4, members.Count) * 84, 690);
+        SizeToContent = isPurchase ? SizeToContent.Height : SizeToContent.Manual;
         MaxHeight = Math.Max(350, SystemParameters.WorkArea.Height - 48);
+        if (isPurchase) MaxHeight = Math.Min(760, MaxHeight);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.NoResize;
         FontFamily = new FontFamily("HarmonyOS Sans SC, Microsoft YaHei");
@@ -75,9 +76,7 @@ public sealed class QuickHoeingConfirmationWindow : Window
             }
             list.Children.Add(new Border
             {
-                Child = row, Padding = new Thickness(10, 6, 10, 8), Margin = new Thickness(0, 0, 4, 6),
-                CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
-                Background = Brush(0x26, 0x23, 0x4E), BorderBrush = Brush(0x42, 0x3C, 0x64)
+                Child = row, Style = (Style)FindResource("MemberDialogCard")
             });
         }
         var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 12, 0, 8) };
@@ -146,10 +145,25 @@ public sealed class QuickHoeingConfirmationWindow : Window
                 || Helpers.DpiAwarenessController.GetLogicalWorkAreaRect(window, window.Owner) is not { } work) return;
             const double margin = 12;
             window.MaxWidth = Math.Min(window.MaxWidth, Math.Max(280, work.Width - margin * 2));
-            window.MaxHeight = Math.Max(240, work.Height - margin * 2);
             window.Width = Math.Min(window.Width, window.MaxWidth);
-            window.Height = Math.Min(window.Height, window.MaxHeight);
-            Helpers.DpiAwarenessController.PlaceWithinWorkArea(window, work, window.Height, margin);
+            var availableHeight = Math.Max(240, work.Height - margin * 2);
+            if (window.SizeToContent == SizeToContent.Height)
+            {
+                window.MaxHeight = Math.Min(window.MaxHeight, availableHeight);
+                window.Loaded += (_, _) => Helpers.DpiAwarenessController.PlaceWithinWorkArea(window, work, window.ActualHeight, margin);
+                window.SizeChanged += (_, e) =>
+                {
+                    if (window.IsLoaded && e.HeightChanged && window.Top + window.ActualHeight > work.Bottom - margin)
+                        Helpers.DpiAwarenessController.PlaceWithinWorkArea(window, work, window.ActualHeight, margin);
+                };
+                Helpers.DpiAwarenessController.PlaceWithinWorkArea(window, work, window.MaxHeight, margin);
+            }
+            else
+            {
+                window.MaxHeight = availableHeight;
+                window.Height = Math.Min(window.Height, window.MaxHeight);
+                Helpers.DpiAwarenessController.PlaceWithinWorkArea(window, work, window.Height, margin);
+            }
         };
     }
 

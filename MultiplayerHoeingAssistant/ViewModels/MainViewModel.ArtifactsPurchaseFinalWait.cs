@@ -1,5 +1,6 @@
 using System.Windows;
 using Mistletoe.Shared;
+using MultiplayerHoeingAssistant.Views;
 
 namespace MultiplayerHoeingAssistant.ViewModels;
 
@@ -55,9 +56,10 @@ public partial class MainViewModel
         _endingPurchaseFinalWait = true;
         try
         {
-            var answer = MessageBox.Show($"房间 {room}，{DescribePurchaseFinalWait(wait)}。\n\n"
+            var answer = MemberDialogTheme.ShowYesNo(Application.Current.MainWindow,
+                $"房间 {room}，{DescribePurchaseFinalWait(wait)}。\n\n"
                 + "确定结束本批对以上离线主号的等待吗？这些主号将记为本批未执行，已完成的结果保留，小号按原设置收尾。",
-                "结束本批离线等待", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                "结束本批离线等待", defaultYes: false, width: 460);
             if (answer != MessageBoxResult.Yes) return;
             if (!PurchaseScopeCurrent(client, scope) || !IsCurrentPurchaseFinalWait(wait))
             { AddLog(label + "房间或等待状态已变化，未发送原确认指令"); return; }

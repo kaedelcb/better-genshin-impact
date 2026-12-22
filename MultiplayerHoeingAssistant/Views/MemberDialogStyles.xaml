@@ -4,6 +4,15 @@
         <ResourceDictionary Source="BasicTaskCenterStyles.xaml"/>
     </ResourceDictionary.MergedDictionaries>
 
+    <Style x:Key="MemberDialogCard" TargetType="Border">
+        <Setter Property="Padding" Value="10,6,10,8"/>
+        <Setter Property="Margin" Value="0,0,4,6"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Background" Value="#26234E"/>
+        <Setter Property="BorderBrush" Value="#423C64"/>
+    </Style>
+
     <!-- 仅用于成员操作弹窗，沿用助手任务中心的圆角按钮及状态反馈。 -->
     <Style TargetType="Button" BasedOn="{StaticResource BasicButton}">
         <Setter Property="Height" Value="Auto"/>

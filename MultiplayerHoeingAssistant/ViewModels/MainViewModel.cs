@@ -7677,9 +7677,9 @@ public partial class MainViewModel : INotifyPropertyChanged
         var dialog = new QuickCommandBindingWindow(completionChoice)
         {
             Title = $"为成员配置「{key}」",
-            Width = 800,
-            Height = 510,
-            MaxHeight = Math.Max(350, SystemParameters.WorkArea.Height - 48),
+            Width = 620,
+            SizeToContent = SizeToContent.Height,
+            MaxHeight = Math.Min(690, Math.Max(350, SystemParameters.WorkArea.Height - 48)),
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Application.Current.MainWindow,
             WindowStyle = WindowStyle.SingleBorderWindow,
@@ -7699,55 +7699,57 @@ public partial class MainViewModel : INotifyPropertyChanged
         };
         MemberDialogTheme.Apply(dialog);
         QuickHoeingConfirmationWindow.FitToOwnerWorkArea(dialog);
-        var panel = new Grid { Margin = new Thickness(16) };
+        var panel = new Grid { Margin = new Thickness(20) };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 0: 标题
-        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 1: 成员列
+        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 1: 成员卡片
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 2: 完成动作
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 3: 按钮
 
         // 标题
         panel.Children.Add(new TextBlock
         {
-            Text = $"为每个在线成员配置「{key}」要执行的配置组或一条龙，点击成员名称旁的\"选择\"按钮进行绑定：",
-            FontSize = 13,
+            Text = $"为在线成员配置「{key}」",
+            FontSize = 15,
             FontWeight = FontWeights.SemiBold,
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE8, 0xC9, 0x6D)),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 8)
         });
 
-        // 成员列：用 Grid 动态分列
-        var memberGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
-        for (int i = 0; i < onlineMembers.Count; i++)
-        {
-            memberGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        }
+        // 纵向成员卡片与一键锄地确认弹窗保持一致，长动作说明使用整行宽度。
+        var memberList = new StackPanel { Margin = new Thickness(0, 0, 0, 4) };
         // A switch action can include a long target name and post-switch task summary.
         // Keep the full confirmation accessible without moving the fixed action buttons.
         var memberScroll = new ScrollViewer
         {
-            Content = memberGrid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = memberList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
-        if (Application.Current?.TryFindResource("GoldScrollViewer") is Style scrollStyle)
-            memberScroll.Style = scrollStyle;
         Grid.SetRow(memberScroll, 1);
         panel.Children.Add(memberScroll);
 
         var bindingLabels = new Dictionary<string, TextBlock>();
-        for (int i = 0; i < onlineMembers.Count; i++)
+        string DisplayBinding(string binding) => string.IsNullOrEmpty(binding) ? "未绑定"
+            : ParseQuickCommandBinding(binding) is { } parsed
+                ? $"{(parsed.Type == "onedragon" ? "一条龙" : "配置组")} · {parsed.Name}" : binding;
+        foreach (var member in onlineMembers)
         {
-            var member = onlineMembers[i];
-            var colPanel = new StackPanel { Margin = new Thickness(4) };
+            var cardPanel = new StackPanel();
+            var header = new Grid();
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+            header.Children.Add(info);
+            cardPanel.Children.Add(header);
 
             // 成员名
-            colPanel.Children.Add(new TextBlock
+            info.Children.Add(new TextBlock
             {
                 Text = $"{member.PlayerName}",
                 FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA)),
-                HorizontalAlignment = HorizontalAlignment.Center
+                TextWrapping = TextWrapping.Wrap
             });
 
             // 当前绑定显示：自己优先从持久化配置读（_config 不会因服务端广播覆盖而丢失），别人从 MemberViewModel 读
@@ -7757,17 +7759,16 @@ public partial class MainViewModel : INotifyPropertyChanged
                 : (member.QuickCommands?.GetValueOrDefault(key) ?? "");
             var bindingLabel = new TextBlock
             {
-                Text = string.IsNullOrEmpty(currentBinding) ? "未绑定" : currentBinding,
+                Text = DisplayBinding(currentBinding),
                 FontSize = 11,
                 Foreground = new System.Windows.Media.SolidColorBrush(string.IsNullOrEmpty(currentBinding)
                     ? System.Windows.Media.Color.FromRgb(0xD9, 0xA8, 0x4E)
                     : System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0)),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 4, 0, 8),
+                Margin = new Thickness(0, 3, 0, 0),
                 TextWrapping = TextWrapping.Wrap
             };
             bindingLabels[member.PlayerUid] = bindingLabel;
-            colPanel.Children.Add(bindingLabel);
+            info.Children.Add(bindingLabel);
 
             // 选择按钮
             var selectBtn = new Button
@@ -7775,7 +7776,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 Content = "选择绑定",
                 Width = 100,
                 Height = 28,
-                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
                 FontSize = 12,
                 Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
                 Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
@@ -7789,26 +7790,29 @@ public partial class MainViewModel : INotifyPropertyChanged
                 await BindQuickCommandAsync(key, capturedMember);
                 // 刷新绑定显示
                 var newBinding = capturedMember.QuickCommands?.GetValueOrDefault(key) ?? "";
-                bindingLabels[capturedMember.PlayerUid].Text = string.IsNullOrEmpty(newBinding) ? "未绑定" : newBinding;
+                bindingLabels[capturedMember.PlayerUid].Text = DisplayBinding(newBinding);
                 bindingLabels[capturedMember.PlayerUid].Foreground = new System.Windows.Media.SolidColorBrush(string.IsNullOrEmpty(newBinding)
                     ? System.Windows.Media.Color.FromRgb(0xD9, 0xA8, 0x4E)
                     : System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0));
                 completionChoice.UpdateAvailability(_signalRClient?.SupportsQuickCommandCompletion == true
                     && _signalRClient.SupportsCompletionChoice, Actions());
             };
-            colPanel.Children.Add(selectBtn);
+            Grid.SetColumn(selectBtn, 1);
+            header.Children.Add(selectBtn);
             var displayed = displayedActions[member];
             var actionText = "锄地后动作：" + (displayed?.Description ?? "尚未上报（需重新读取该成员）")
                 + (displayed?.Policy == "switchRoom" ? "（仅实际联机锄地正常完成后）" : "");
-            colPanel.Children.Add(new TextBlock
+            cardPanel.Children.Add(new TextBlock
             {
                 Text = actionText, ToolTip = actionText,
-                FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0),
+                FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0),
                 Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE8, 0xC9, 0x6D))
             });
 
-            Grid.SetColumn(colPanel, i);
-            memberGrid.Children.Add(colPanel);
+            memberList.Children.Add(new Border
+            {
+                Child = cardPanel, Style = (Style)dialog.FindResource("MemberDialogCard")
+            });
         }
 
         Grid.SetRow(completionChoice, 2);
@@ -7819,7 +7823,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         Grid.SetRow(btnRow, 3);
         var cancelBtn = new Button
         {
-            Content = "取消", Width = 90, Margin = new Thickness(0, 0, 8, 0),
+            Content = "取消", Width = 90, Height = 32, Margin = new Thickness(0, 0, 8, 0),
             Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
             BorderThickness = new Thickness(1),
@@ -7828,7 +7832,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         };
         var executeBtn = new Button
         {
-            Content = "确认执行", Width = 110, FontWeight = FontWeights.SemiBold,
+            Content = "确认执行", Width = 110, Height = 32, FontWeight = FontWeights.SemiBold,
             Cursor = System.Windows.Input.Cursors.Hand, BorderThickness = new Thickness(0)
         };
         executeBtn.Background = new System.Windows.Media.LinearGradientBrush

@@ -2075,15 +2075,25 @@
                                         <Button Content="一键团购" Style="{StaticResource BtnGhost}" Command="{Binding QuickPurchaseCommand}"
                                                 Padding="8,5" Margin="0,0,4,0" ToolTip="安排勾选且在线的主号"/>
                                         <ScrollViewer Grid.Column="1" MaxHeight="112" VerticalScrollBarVisibility="Auto" Style="{StaticResource GoldScrollViewer}">
-                                            <ItemsControl ItemsSource="{Binding PurchaseMainShortcuts}">
+                                            <ItemsControl x:Name="PurchaseMainShortcutsControl" ItemsSource="{Binding PurchaseMainShortcuts}">
                                                 <ItemsControl.ItemsPanel>
                                                     <ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate>
                                                 </ItemsControl.ItemsPanel>
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate>
-                                                        <Button Style="{StaticResource BtnGhost}" Command="{Binding DataContext.QuickPurchaseCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        <Button Command="{Binding DataContext.QuickPurchaseCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                 CommandParameter="{Binding Uid}" IsEnabled="{Binding Online}" Padding="8,5" Margin="4,1"
                                                                 ToolTip="{Binding Name}" ToolTipService.ShowOnDisabled="True" AutomationProperties.Name="{Binding Name}">
+                                                            <Button.Style>
+                                                                <Style TargetType="Button" BasedOn="{StaticResource BtnGhost}">
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding Online}" Value="False">
+                                                                            <Setter Property="Opacity" Value="0.45"/>
+                                                                            <Setter Property="Cursor" Value="Arrow"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Button.Style>
                                                             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
                                                         </Button>
                                                     </DataTemplate>
