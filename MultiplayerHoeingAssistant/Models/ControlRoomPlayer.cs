@@ -5,6 +5,7 @@ public class ControlRoomPlayer
     public string ConnectionId { get; set; } = string.Empty;
     public string PlayerUid { get; set; } = string.Empty;
     public string PlayerName { get; set; } = string.Empty;
+    public BgiCoordinatorServer.Models.MemberAvatar? Avatar { get; set; }
     public string ClientInstanceId { get; set; } = string.Empty;
     public string MachineId { get; set; } = string.Empty;
     public bool Online { get; set; }

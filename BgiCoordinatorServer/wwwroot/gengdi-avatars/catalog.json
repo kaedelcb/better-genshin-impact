@@ -1,0 +1,898 @@
+[
+  {
+    "id": "10000007",
+    "name": "荧",
+    "englishName": "PlayerGirl",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_PlayerGirl.png"
+  },
+  {
+    "id": "10000005",
+    "name": "空",
+    "englishName": "PlayerBoy",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_PlayerBoy.png"
+  },
+  {
+    "id": "10000117",
+    "name": "奇偶·男性",
+    "englishName": "MannequinBoy",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_MannequinBoy.png"
+  },
+  {
+    "id": "10000118",
+    "name": "奇偶·女性",
+    "englishName": "MannequinGirl",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_MannequinGirl.png"
+  },
+  {
+    "id": "10000002",
+    "name": "神里绫华",
+    "englishName": "Ayaka",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Ayaka.png"
+  },
+  {
+    "id": "10000003",
+    "name": "琴",
+    "englishName": "Qin",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Qin.png"
+  },
+  {
+    "id": "10000006",
+    "name": "丽莎",
+    "englishName": "Lisa",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Lisa.png"
+  },
+  {
+    "id": "10000014",
+    "name": "芭芭拉",
+    "englishName": "Barbara",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Barbara.png"
+  },
+  {
+    "id": "10000015",
+    "name": "凯亚",
+    "englishName": "Kaeya",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Kaeya.png"
+  },
+  {
+    "id": "10000016",
+    "name": "迪卢克",
+    "englishName": "Diluc",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Diluc.png"
+  },
+  {
+    "id": "10000020",
+    "name": "雷泽",
+    "englishName": "Razor",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Razor.png"
+  },
+  {
+    "id": "10000021",
+    "name": "安柏",
+    "englishName": "Ambor",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Ambor.png"
+  },
+  {
+    "id": "10000022",
+    "name": "温迪",
+    "englishName": "Venti",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Venti.png"
+  },
+  {
+    "id": "10000023",
+    "name": "香菱",
+    "englishName": "Xiangling",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Xiangling.png"
+  },
+  {
+    "id": "10000024",
+    "name": "北斗",
+    "englishName": "Beidou",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Beidou.png"
+  },
+  {
+    "id": "10000025",
+    "name": "行秋",
+    "englishName": "Xingqiu",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Xingqiu.png"
+  },
+  {
+    "id": "10000026",
+    "name": "魈",
+    "englishName": "Xiao",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Xiao.png"
+  },
+  {
+    "id": "10000027",
+    "name": "凝光",
+    "englishName": "Ningguang",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Ningguang.png"
+  },
+  {
+    "id": "10000029",
+    "name": "可莉",
+    "englishName": "Klee",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Klee.png"
+  },
+  {
+    "id": "10000030",
+    "name": "钟离",
+    "englishName": "Zhongli",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Zhongli.png"
+  },
+  {
+    "id": "10000031",
+    "name": "菲谢尔",
+    "englishName": "Fischl",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Fischl.png"
+  },
+  {
+    "id": "10000032",
+    "name": "班尼特",
+    "englishName": "Bennett",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Bennett.png"
+  },
+  {
+    "id": "10000033",
+    "name": "达达利亚",
+    "englishName": "Tartaglia",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Tartaglia.png"
+  },
+  {
+    "id": "10000034",
+    "name": "诺艾尔",
+    "englishName": "Noel",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Noel.png"
+  },
+  {
+    "id": "10000035",
+    "name": "七七",
+    "englishName": "Qiqi",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Qiqi.png"
+  },
+  {
+    "id": "10000036",
+    "name": "重云",
+    "englishName": "Chongyun",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Chongyun.png"
+  },
+  {
+    "id": "10000037",
+    "name": "甘雨",
+    "englishName": "Ganyu",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Ganyu.png"
+  },
+  {
+    "id": "10000038",
+    "name": "阿贝多",
+    "englishName": "Albedo",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Albedo.png"
+  },
+  {
+    "id": "10000039",
+    "name": "迪奥娜",
+    "englishName": "Diona",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Diona.png"
+  },
+  {
+    "id": "10000041",
+    "name": "莫娜",
+    "englishName": "Mona",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Mona.png"
+  },
+  {
+    "id": "10000042",
+    "name": "刻晴",
+    "englishName": "Keqing",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Keqing.png"
+  },
+  {
+    "id": "10000043",
+    "name": "砂糖",
+    "englishName": "Sucrose",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Sucrose.png"
+  },
+  {
+    "id": "10000044",
+    "name": "辛焱",
+    "englishName": "Xinyan",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Xinyan.png"
+  },
+  {
+    "id": "10000045",
+    "name": "罗莎莉亚",
+    "englishName": "Rosaria",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Rosaria.png"
+  },
+  {
+    "id": "10000046",
+    "name": "胡桃",
+    "englishName": "Hutao",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Hutao.png"
+  },
+  {
+    "id": "10000047",
+    "name": "枫原万叶",
+    "englishName": "Kazuha",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Kazuha.png"
+  },
+  {
+    "id": "10000048",
+    "name": "烟绯",
+    "englishName": "Feiyan",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Feiyan.png"
+  },
+  {
+    "id": "10000049",
+    "name": "宵宫",
+    "englishName": "Yoimiya",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Yoimiya.png"
+  },
+  {
+    "id": "10000050",
+    "name": "托马",
+    "englishName": "Tohma",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Tohma.png"
+  },
+  {
+    "id": "10000051",
+    "name": "优菈",
+    "englishName": "Eula",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Eula.png"
+  },
+  {
+    "id": "10000052",
+    "name": "雷电将军",
+    "englishName": "Shougun",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Shougun.png"
+  },
+  {
+    "id": "10000053",
+    "name": "早柚",
+    "englishName": "Sayu",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Sayu.png"
+  },
+  {
+    "id": "10000054",
+    "name": "珊瑚宫心海",
+    "englishName": "Kokomi",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Kokomi.png"
+  },
+  {
+    "id": "10000055",
+    "name": "五郎",
+    "englishName": "Gorou",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Gorou.png"
+  },
+  {
+    "id": "10000056",
+    "name": "九条裟罗",
+    "englishName": "Sara",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Sara.png"
+  },
+  {
+    "id": "10000057",
+    "name": "荒泷一斗",
+    "englishName": "Itto",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Itto.png"
+  },
+  {
+    "id": "10000058",
+    "name": "八重神子",
+    "englishName": "Yae",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Yae.png"
+  },
+  {
+    "id": "10000059",
+    "name": "鹿野院平藏",
+    "englishName": "Heizo",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Heizo.png"
+  },
+  {
+    "id": "10000060",
+    "name": "夜兰",
+    "englishName": "Yelan",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Yelan.png"
+  },
+  {
+    "id": "10000061",
+    "name": "绮良良",
+    "englishName": "Momoka",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Momoka.png"
+  },
+  {
+    "id": "10000062",
+    "name": "埃洛伊",
+    "englishName": "Aloy",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Aloy.png"
+  },
+  {
+    "id": "10000063",
+    "name": "申鹤",
+    "englishName": "Shenhe",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Shenhe.png"
+  },
+  {
+    "id": "10000064",
+    "name": "云堇",
+    "englishName": "Yunjin",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Yunjin.png"
+  },
+  {
+    "id": "10000065",
+    "name": "久岐忍",
+    "englishName": "Shinobu",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Shinobu.png"
+  },
+  {
+    "id": "10000066",
+    "name": "神里绫人",
+    "englishName": "Ayato",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Ayato.png"
+  },
+  {
+    "id": "10000067",
+    "name": "柯莱",
+    "englishName": "Collei",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Collei.png"
+  },
+  {
+    "id": "10000068",
+    "name": "多莉",
+    "englishName": "Dori",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Dori.png"
+  },
+  {
+    "id": "10000069",
+    "name": "提纳里",
+    "englishName": "Tighnari",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Tighnari.png"
+  },
+  {
+    "id": "10000070",
+    "name": "妮露",
+    "englishName": "Nilou",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Nilou.png"
+  },
+  {
+    "id": "10000071",
+    "name": "赛诺",
+    "englishName": "Cyno",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Cyno.png"
+  },
+  {
+    "id": "10000072",
+    "name": "坎蒂丝",
+    "englishName": "Candace",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Candace.png"
+  },
+  {
+    "id": "10000073",
+    "name": "纳西妲",
+    "englishName": "Nahida",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Nahida.png"
+  },
+  {
+    "id": "10000074",
+    "name": "莱依拉",
+    "englishName": "Layla",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Layla.png"
+  },
+  {
+    "id": "10000075",
+    "name": "流浪者",
+    "englishName": "Wanderer",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Wanderer.png"
+  },
+  {
+    "id": "10000076",
+    "name": "珐露珊",
+    "englishName": "Faruzan",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Faruzan.png"
+  },
+  {
+    "id": "10000077",
+    "name": "瑶瑶",
+    "englishName": "Yaoyao",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Yaoyao.png"
+  },
+  {
+    "id": "10000078",
+    "name": "艾尔海森",
+    "englishName": "Alhatham",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Alhatham.png"
+  },
+  {
+    "id": "10000079",
+    "name": "迪希雅",
+    "englishName": "Dehya",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Dehya.png"
+  },
+  {
+    "id": "10000080",
+    "name": "米卡",
+    "englishName": "Mika",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Mika.png"
+  },
+  {
+    "id": "10000081",
+    "name": "卡维",
+    "englishName": "Kaveh",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Kaveh.png"
+  },
+  {
+    "id": "10000082",
+    "name": "白术",
+    "englishName": "Baizhuer",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Baizhuer.png"
+  },
+  {
+    "id": "10000083",
+    "name": "琳妮特",
+    "englishName": "Linette",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Linette.png"
+  },
+  {
+    "id": "10000084",
+    "name": "林尼",
+    "englishName": "Liney",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Liney.png"
+  },
+  {
+    "id": "10000085",
+    "name": "菲米尼",
+    "englishName": "Freminet",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Freminet.png"
+  },
+  {
+    "id": "10000086",
+    "name": "莱欧斯利",
+    "englishName": "Wriothesley",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Wriothesley.png"
+  },
+  {
+    "id": "10000087",
+    "name": "那维莱特",
+    "englishName": "Neuvillette",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Neuvillette.png"
+  },
+  {
+    "id": "10000088",
+    "name": "夏洛蒂",
+    "englishName": "Charlotte",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Charlotte.png"
+  },
+  {
+    "id": "10000089",
+    "name": "芙宁娜",
+    "englishName": "Furina",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Furina.png"
+  },
+  {
+    "id": "10000090",
+    "name": "夏沃蕾",
+    "englishName": "Chevreuse",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Chevreuse.png"
+  },
+  {
+    "id": "10000091",
+    "name": "娜维娅",
+    "englishName": "Navia",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Navia.png"
+  },
+  {
+    "id": "10000092",
+    "name": "嘉明",
+    "englishName": "Gaming",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Gaming.png"
+  },
+  {
+    "id": "10000093",
+    "name": "闲云",
+    "englishName": "Liuyun",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Liuyun.png"
+  },
+  {
+    "id": "10000094",
+    "name": "千织",
+    "englishName": "Chiori",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Chiori.png"
+  },
+  {
+    "id": "10000095",
+    "name": "希格雯",
+    "englishName": "Sigewinne",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Sigewinne.png"
+  },
+  {
+    "id": "10000096",
+    "name": "阿蕾奇诺",
+    "englishName": "Arlecchino",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Arlecchino.png"
+  },
+  {
+    "id": "10000097",
+    "name": "赛索斯",
+    "englishName": "Sethos",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Sethos.png"
+  },
+  {
+    "id": "10000098",
+    "name": "克洛琳德",
+    "englishName": "Clorinde",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Clorinde.png"
+  },
+  {
+    "id": "10000099",
+    "name": "艾梅莉埃",
+    "englishName": "Emilie",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Emilie.png"
+  },
+  {
+    "id": "10000100",
+    "name": "卡齐娜",
+    "englishName": "Kachina",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Kachina.png"
+  },
+  {
+    "id": "10000101",
+    "name": "基尼奇",
+    "englishName": "Kinich",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Kinich.png"
+  },
+  {
+    "id": "10000102",
+    "name": "玛拉妮",
+    "englishName": "Mualani",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Mualani.png"
+  },
+  {
+    "id": "10000103",
+    "name": "希诺宁",
+    "englishName": "Xilonen",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Xilonen.png"
+  },
+  {
+    "id": "10000104",
+    "name": "恰斯卡",
+    "englishName": "Chasca",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Chasca.png"
+  },
+  {
+    "id": "10000105",
+    "name": "欧洛伦",
+    "englishName": "Olorun",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Olorun.png"
+  },
+  {
+    "id": "10000106",
+    "name": "玛薇卡",
+    "englishName": "Mavuika",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Mavuika.png"
+  },
+  {
+    "id": "10000107",
+    "name": "茜特菈莉",
+    "englishName": "Citlali",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Citlali.png"
+  },
+  {
+    "id": "10000108",
+    "name": "蓝砚",
+    "englishName": "Lanyan",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Lanyan.png"
+  },
+  {
+    "id": "10000109",
+    "name": "梦见月瑞希",
+    "englishName": "Mizuki",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Mizuki.png"
+  },
+  {
+    "id": "10000110",
+    "name": "伊安珊",
+    "englishName": "Iansan",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Iansan.png"
+  },
+  {
+    "id": "10000111",
+    "name": "瓦雷莎",
+    "englishName": "Varesa",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Varesa.png"
+  },
+  {
+    "id": "10000112",
+    "name": "爱可菲",
+    "englishName": "Escoffier",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Escoffier.png"
+  },
+  {
+    "id": "10000113",
+    "name": "伊法",
+    "englishName": "Ifa",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Ifa.png"
+  },
+  {
+    "id": "10000114",
+    "name": "丝柯克",
+    "englishName": "SkirkNew",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_SkirkNew.png"
+  },
+  {
+    "id": "10000115",
+    "name": "塔利雅",
+    "englishName": "Dahlia",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Dahlia.png"
+  },
+  {
+    "id": "10000116",
+    "name": "伊涅芙",
+    "englishName": "Ineffa",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Ineffa.png"
+  },
+  {
+    "id": "10000119",
+    "name": "菈乌玛",
+    "englishName": "Lauma",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Lauma.png"
+  },
+  {
+    "id": "10000120",
+    "name": "菲林斯",
+    "englishName": "Flins",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Flins.png"
+  },
+  {
+    "id": "10000121",
+    "name": "爱诺",
+    "englishName": "Aino",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Aino.png"
+  },
+  {
+    "id": "10000122",
+    "name": "奈芙尔",
+    "englishName": "Nefer",
+    "ring": "#A8D878",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Nefer.png"
+  },
+  {
+    "id": "10000123",
+    "name": "杜林",
+    "englishName": "Durin",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Durin.png"
+  },
+  {
+    "id": "10000124",
+    "name": "雅珂达",
+    "englishName": "Jahoda",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Jahoda.png"
+  },
+  {
+    "id": "10000125",
+    "name": "哥伦比娅",
+    "englishName": "Columbina",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Columbina.png"
+  },
+  {
+    "id": "10000126",
+    "name": "兹白",
+    "englishName": "Zibai",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Zibai.png"
+  },
+  {
+    "id": "10000127",
+    "name": "叶洛亚",
+    "englishName": "Illuga",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Illuga.png"
+  },
+  {
+    "id": "10000128",
+    "name": "法尔伽",
+    "englishName": "Varka",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Varka.png"
+  },
+  {
+    "id": "10000130",
+    "name": "莉奈娅",
+    "englishName": "Linnea",
+    "ring": "#D9A84E",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Linnea.png"
+  },
+  {
+    "id": "10000129",
+    "name": "洛恩",
+    "englishName": "Lohen",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Lohen.png"
+  },
+  {
+    "id": "10000131",
+    "name": "尼可",
+    "englishName": "Nicole",
+    "ring": "#E88A6F",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Nicole.png"
+  },
+  {
+    "id": "10000132",
+    "name": "布伦妮",
+    "englishName": "Prune",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Prune.png"
+  },
+  {
+    "id": "10000133",
+    "name": "桑多涅",
+    "englishName": "Marionette",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_MarionetteNew.png"
+  },
+  {
+    "id": "10000148",
+    "name": "阿罗夏",
+    "englishName": "Alyosha",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Alyosha.png"
+  },
+  {
+    "id": "10000150",
+    "name": "奥黛塔",
+    "englishName": "Odette",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Odette.png"
+  },
+  {
+    "id": "10000140",
+    "name": "沃雅妮莎",
+    "englishName": "Vodyanitsa",
+    "ring": "#8FC1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Vodyanitsa.png"
+  },
+  {
+    "id": "10000143",
+    "name": "薇斯纳",
+    "englishName": "Vesna",
+    "ring": "#6FD8CE",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Vesna.png"
+  },
+  {
+    "id": "10000137",
+    "name": "瓦列里",
+    "englishName": "Valeriy",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Valeriy.png"
+  },
+  {
+    "id": "10000136",
+    "name": "米提亚",
+    "englishName": "Mitya",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Mitya.png"
+  },
+  {
+    "id": "10000147",
+    "name": "达妮卡",
+    "englishName": "Danica",
+    "ring": "#C9A0E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Danica.png"
+  },
+  {
+    "id": "10000149",
+    "name": "安娜丝塔夏",
+    "englishName": "Anastasya",
+    "ring": "#9FD1E8",
+    "source": "https://gi.yatta.top/assets/UI/UI_AvatarIcon_Anastasya.png"
+  }
+]

@@ -172,6 +172,20 @@ public partial class SignalRClient : IAsyncDisposable
     public Action<string>? OnLog { get; set; }
 
     public bool IsConnected => _gateway?.IsConnected == true;
+    internal bool SupportsMemberAvatars => _gateway?.ServerCapabilities.Contains(BgiCoordinatorServer.Models.MemberAvatarCatalog.Capability, StringComparer.Ordinal) == true;
+
+    internal async Task SetMemberAvatarAsync(string roomCode, string uid, string id, byte[]? pixels, string? ring)
+    {
+        if (!IsControlRoomReady || _roomCode != roomCode || !SupportsMemberAvatars)
+            throw new InvalidOperationException("当前房间连接未就绪，或协调服务器尚不支持头像同步");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_connectionLifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var response = await _gateway!.InvokeCommandAsync(BgiCoordinatorServer.Models.MemberAvatarCatalog.SetOperation,
+            new { roomCode, targetUid = uid, id, pixels, ring }, ct: timeout.Token);
+        if (response.Payload?["success"]?.GetValue<bool>() != true)
+            throw new InvalidOperationException(response.Get<string>("reason") ?? "服务器未确认头像保存");
+    }
+
     public bool SupportsStateContinuation => _gateway?.ServerCapabilities.Contains("hoeing.stateContinuation.v1", StringComparer.Ordinal) == true;
     public bool SupportsCoordinatedStart => _gateway?.ServerCapabilities.Contains("hoeing.start.v2", StringComparer.Ordinal) == true;
     public bool SupportsLocalTaskFailure => _gateway?.ServerCapabilities.Contains(GatewayProtocol.LocalTaskFailureCapability, StringComparer.Ordinal) == true;

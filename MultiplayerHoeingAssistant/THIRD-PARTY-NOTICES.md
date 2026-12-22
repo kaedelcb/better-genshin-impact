@@ -53,7 +53,7 @@ Copyright 2021 Huawei Device Co., Ltd. 授权为 HarmonyOS Sans Fonts License Ag
 
 ## 图片、桌宠与音效
 
-- **游戏角色与派蒙图片**：助手的 `Assets/Images` 中相应角色图片，以及内嵌网页 `gengdi-avatars` 中的角色图片，涉及原神游戏素材。现有工程注释记录图片来源为 enka.network；来源可公开访问不等于获得开源或再分发授权。相关权利属于米哈游/HoYoverse 等原权利人，当前仓库未附足以确认这些图片再分发范围的授权文件，本声明不将其许可为 GPL。
+- **游戏角色与派蒙图片**：助手的 `Assets/Images` 中相应角色图片，以及内嵌网页 `gengdi-avatars` 中的角色图片，涉及原神游戏素材。原有图片来源记录为 enka.network；新增角色头像的原图来源逐条记录于 `BgiCoordinatorServer/wwwroot/gengdi-avatars/catalog.json`（gi.yatta.top 等公开素材来源）。来源可公开访问不等于获得开源或再分发授权。相关权利属于米哈游/HoYoverse 等原权利人，当前仓库未附足以确认这些图片再分发范围的授权文件，本声明不将其许可为 GPL。
 - **Logo、奥黛塔桌宠图像与动画**：涉及 `Assets/Images/logo.png`、`logo.ico`、`Assets/Pet/odette_base.png`、`Assets/Pet/Anims`。现有工具记录它们由本机提供的图像导入或加工；加工脚本不能证明原图的权利来源。当前仓库未附明确的原图来源、权利归属及再分发授权，待权利人确认；不据此宣称素材为原创或采用 GPL。
 - **桌宠提示音**：`Assets/Pet/Sounds` 中的五个 WAV 文件在 `Tools/Make-PetSounds.py` 中有对应的程序合成方法，不使用外部录音输入；保留该生成脚本作为来源说明。本次未重新生成或逐字验证现有 WAV 文件。
 

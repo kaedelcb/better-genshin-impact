@@ -435,6 +435,7 @@ public partial class MainViewModel
                 };
                 _spectatorMemberCache[key] = vm;
             }
+            vm.ApplyAvatar(np.Avatar, session.ServerUrl, session.BypassSystemProxy);
             ApplyControlRoomPlayerToMember(vm, np, isReadOnly: true, profile.Id, profile.Name, showRoomLabel);
             result.Add(vm);
         }

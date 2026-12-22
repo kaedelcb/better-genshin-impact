@@ -41,6 +41,8 @@ public sealed partial class RoomOperations
                 if (current is not null) ReleaseOfflineCompletionWaits(group, current);
                 players = _roomManager.RefreshCompletionWaitDisplay(group, current?.Snapshot());
             }
+            foreach (var player in players)
+                player.Avatar = _memberAvatars?.Get(player.PlayerUid);
             ObserveHolderLaunch(group);
             var revision = ++publication.AllocatedRevision;
             forceFull |= publication.NeedsFull || publication.Baseline.Revision == 0;

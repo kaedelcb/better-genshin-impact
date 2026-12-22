@@ -1459,11 +1459,14 @@
                                                                 </CheckBox.Style>
                                                             </CheckBox>
                                                             <!-- 角色头像（元素色描边，圆角） -->
-                                                            <Rectangle Width="38" Height="38" RadiusX="11" RadiusY="11" Margin="0,0,10,0">
-                                                                <Rectangle.Fill><ImageBrush ImageSource="{Binding AvatarPath}" Stretch="UniformToFill"/></Rectangle.Fill>
-                                                                <Rectangle.Stroke><SolidColorBrush Color="{Binding AvatarRing}"/></Rectangle.Stroke>
-                                                                <Rectangle.StrokeThickness>1.5</Rectangle.StrokeThickness>
-                                                            </Rectangle>
+                                                            <Button Style="{StaticResource TextAction}" Padding="0" Margin="0,0,10,0" ToolTip="更换成员头像"
+                                                                    AutomationProperties.Name="更换成员头像" Click="ChangeMemberAvatar_Click">
+                                                                <Rectangle Width="38" Height="38" RadiusX="11" RadiusY="11">
+                                                                    <Rectangle.Fill><ImageBrush ImageSource="{Binding AvatarImage}" Stretch="UniformToFill"/></Rectangle.Fill>
+                                                                    <Rectangle.Stroke><SolidColorBrush Color="{Binding AvatarRing}"/></Rectangle.Stroke>
+                                                                    <Rectangle.StrokeThickness>1.5</Rectangle.StrokeThickness>
+                                                                </Rectangle>
+                                                            </Button>
                                                             <StackPanel VerticalAlignment="Center">
                                                                 <StackPanel Orientation="Horizontal">
                                                                     <TextBlock Text="{Binding PlayerName}" FontSize="15" FontWeight="Medium" Foreground="{StaticResource White}" VerticalAlignment="Center"/>

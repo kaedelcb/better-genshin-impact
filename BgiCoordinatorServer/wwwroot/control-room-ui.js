@@ -52,10 +52,48 @@ function memberSourceDisplayed(uid, source) {
     return displayedMemberEntries().some(entry => entry.member.playerUid === uid
         && memberSourceKey(uid, entry.source) === memberSourceKey(uid, source));
 }
-function avatarFor(p) {
+const memberAvatarImages = new Map();
+function loadSyncedAvatar(img) {
+    const url = img.dataset.avatarUrl;
+    img.onload = null;
+    if (!url) return;
+    let entry = memberAvatarImages.get(url);
+    if (entry?.retryAfter && Date.now() < entry.retryAfter) return;
+    if (!entry || entry.retryAfter) {
+        entry = { src: '', retryAfter: 0 };
+        const current = entry;
+        current.pending = fetch(url, { credentials: 'omit', redirect: 'error' }).then(async response => {
+            if (!response.ok || response.headers.get('Content-Type') !== 'image/png') throw new Error('avatar unavailable');
+            const blob = await response.blob();
+            if (blob.size > 67000) throw new Error('avatar too large');
+            return current.src = URL.createObjectURL(blob);
+        });
+        memberAvatarImages.set(url, current);
+        current.pending.catch(() => { current.retryAfter = Date.now() + 30000; });
+        if (memberAvatarImages.size > 512) {
+            const [oldUrl, oldImage] = memberAvatarImages.entries().next().value;
+            memberAvatarImages.delete(oldUrl); oldImage.pending.then(src => URL.revokeObjectURL(src), () => {});
+        }
+    }
+    entry.pending.then(src => { if (img.isConnected && img.dataset.avatarUrl === url) img.src = src; }, () => {});
+}
+function avatarFor(p, context = null) {
     const names = ['Furina', 'Ayaka', 'Kazuha', 'Zhongli'];
     const hash = [...String(p.playerUid)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 0);
-    return `<img class="avatar" src="gengdi-avatars/${names[hash % names.length]}.png" alt="">`;
+    const fallback = `gengdi-avatars/${names[hash % names.length]}.png`;
+    const id = p.avatar?.id || '', ring = p.avatar?.ring || '';
+    let url = fallback;
+    if (/^[0-9]{8}$/.test(id)) url = `gengdi-avatars/${id}.png`;
+    else if (/^custom-[a-f0-9]{64}-[a-f0-9]{32}$/i.test(id)) {
+        try {
+            const server = new URL(context?.serverUrl || (typeof webMainServerUrl !== 'undefined' && webMainServerUrl) || location.origin);
+            if (['http:', 'https:'].includes(server.protocol) && !server.username && !server.password)
+                url = server.href.replace(/\/$/, '') + `/api/member-avatars/${id}.png`;
+        } catch { /* 保留默认头像 */ }
+    }
+    const custom = /^custom-[a-f0-9]{64}-[a-f0-9]{32}$/i.test(id) && url !== fallback;
+    const cached = custom && memberAvatarImages.get(url)?.src;
+    return `<img class="avatar" src="${webEscapeHtml(custom ? cached || fallback : url)}" alt="" ${/^#[0-9a-f]{6}$/i.test(ring) ? `style="border-color:${ring}"` : ''}${custom ? ` data-avatar-url="${webEscapeHtml(url)}"${cached ? '' : ' onload="loadSyncedAvatar(this)"'}` : url !== fallback ? ` onerror="this.onerror=null;this.src='${fallback}'"` : ''}>`;
 }
 function memberState(p, ready = roomReady) {
     if (!p.online) return { label: '助手离线', tone: 'muted' };
@@ -170,7 +208,7 @@ function renderControlRoom() {
         const task = p.taskRunning ? p.currentTaskName || '正在执行任务' : p.bgiStatus === 'stopped' ? '可远程启动 BGI' : '等待下一项任务';
         const version = context.isMain ? window.bgiWebUpdate?.renderVersion(p) ?? webEscapeHtml(p.bgiVersion || '版本未上报') : webEscapeHtml(p.bgiVersion || '版本未上报');
         return `<article class="member-card ${selected ? 'selected' : ''} ${taskAvailable ? 'assistant-online' : ''} ${p.online ? '' : 'offline'}" data-member-uid="${webEscapeHtml(p.playerUid)}" data-member-key="${webEscapeHtml(key)}">
-            <div class="member-head">${avatarFor(p)}<div class="member-identity"><button data-ui="detail" data-uid="${webEscapeHtml(p.playerUid)}">${webEscapeHtml(p.playerName || p.playerUid)}</button><small>${webEscapeHtml(p.playerUid)}</small>${allRooms ? `<span class="wr-member-source" title="${webEscapeHtml(context.serverUrl)}">房间：${webEscapeHtml(memberRoomLabel(context))}</span>` : ''}</div>${selectable ? `<button class="member-select" data-ui="select" data-uid="${webEscapeHtml(p.playerUid)}" aria-label="选择${webEscapeHtml(p.playerName || p.playerUid)}" aria-pressed="${selected}" ${!selected && (!p.online || source && !memberCanOperate(p.playerUid, source)) ? 'disabled' : ''}><span>${selected ? '✓' : ''}</span></button>` : ''}</div>
+            <div class="member-head">${avatarFor(p, context)}<div class="member-identity"><button data-ui="detail" data-uid="${webEscapeHtml(p.playerUid)}">${webEscapeHtml(p.playerName || p.playerUid)}</button><small>${webEscapeHtml(p.playerUid)}</small>${allRooms ? `<span class="wr-member-source" title="${webEscapeHtml(context.serverUrl)}">房间：${webEscapeHtml(memberRoomLabel(context))}</span>` : ''}</div>${selectable ? `<button class="member-select" data-ui="select" data-uid="${webEscapeHtml(p.playerUid)}" aria-label="选择${webEscapeHtml(p.playerName || p.playerUid)}" aria-pressed="${selected}" ${!selected && (!p.online || source && !memberCanOperate(p.playerUid, source)) ? 'disabled' : ''}><span>${selected ? '✓' : ''}</span></button>` : ''}</div>
             <div class="member-version-row"><span class="version-label">BGI</span><span class="member-version">${version}</span><span class="presence ${presenceClass}" title="${presence}" aria-label="${presence}"><span class="presence-dot" aria-hidden="true"></span><span class="presence-visible" aria-hidden="true">${presenceText}</span><span class="sr-only">${presence}</span></span></div>
             <div class="member-body"><div class="status-row"><span>当前任务</span><span class="${taskAvailable ? state.tone : 'muted'}">${webEscapeHtml(taskAvailable ? state.label : '状态待确认')}</span></div><div class="task-name${taskAvailable && p.taskRunning ? ' task-active' : ''}">${webEscapeHtml(taskAvailable ? task : '当前状态待确认')}</div><p class="task-route">${webEscapeHtml(taskAvailable ? p.currentTaskGroupName || '' : ready ? '助手离线后无法获取实时任务' : '网页连接中断，无法确认实时任务')}</p><p class="task-route">${webEscapeHtml(taskAvailable ? p.currentRouteDisplay || p.currentScriptRouteName || '' : p.bgiVersion ? '上次版本仅供参考' : '')}</p><p class="task-route">${webEscapeHtml(taskAvailable ? p.hoeingStartMessage || p.scriptTaskProgress || p.friendshipProgress || '' : '')}</p></div>
             <div class="member-foot"><span>${webEscapeHtml(hoeingCompletionDescription(p.hoeingCompletionAction))}</span><button data-ui="detail" data-uid="${webEscapeHtml(p.playerUid)}">管理 ›</button></div><div class="member-result" ${memberResultAttributes(p.playerUid, source)} hidden></div></article>`;
@@ -267,7 +305,7 @@ function renderDetailHeader() {
     const state = memberState(p, entry.context.ready);
     const room = source && (!entry.context.isMain || webMemberRooms()?.getView().mode === 'all')
         ? `<span class="wr-member-source" title="${webEscapeHtml(entry.context.serverUrl)}">房间：${webEscapeHtml(memberRoomLabel(entry.context))}</span>` : '';
-    host.innerHTML = `<button class="back-button" onclick="showHome()">‹ 返回房间</button><div class="detail-top">${avatarFor(p)}<div class="detail-identity"><h1>${webEscapeHtml(p.playerName || p.playerUid)}</h1><div class="muted detail-meta"><span class="detail-meta-text">${webEscapeHtml(p.playerUid)} · <span class="${state.tone}">${webEscapeHtml(state.label)}</span> · BGI ${webEscapeHtml(p.bgiVersion || '版本未上报')}</span>${room}</div>${!entry.context.isMain ? '<p class="note">此卡暂不支持更新 BGI，请切换到该控制房间或在执行端本机更新。</p>' : ''}</div></div>`;
+    host.innerHTML = `<button class="back-button" onclick="showHome()">‹ 返回房间</button><div class="detail-top">${avatarFor(p, entry.context)}<div class="detail-identity"><h1>${webEscapeHtml(p.playerName || p.playerUid)}</h1><div class="muted detail-meta"><span class="detail-meta-text">${webEscapeHtml(p.playerUid)} · <span class="${state.tone}">${webEscapeHtml(state.label)}</span> · BGI ${webEscapeHtml(p.bgiVersion || '版本未上报')}</span>${room}</div>${!entry.context.isMain ? '<p class="note">此卡暂不支持更新 BGI，请切换到该控制房间或在执行端本机更新。</p>' : ''}</div></div>`;
     if (entry.context.isMain && window.bgiWebUpdate?.targetFor(p)) {
         const update = document.createElement('button');
         update.className = 'text-button detail-bgi-update'; update.type = 'button'; update.textContent = '更新 BGI';

@@ -38,6 +38,9 @@ builder.Services.AddSingleton(sp => new HostLaunchBroker(Path.Combine(string.IsN
 var roomLogArchive = new RoomLogArchive(resolvedRoomLogRoot);
 builder.Services.AddSingleton(new RoomHoeingHistory(Path.Combine(resolvedRoomLogRoot, "hoeing-history")));
 builder.Services.AddSingleton(new AdminControlRoomNotes(resolvedRoomLogRoot));
+builder.Services.AddSingleton(sp => new MemberAvatarStore(Path.Combine(string.IsNullOrWhiteSpace(controlRoomRoot)
+    ? Path.Combine(resolvedRoomLogRoot, "control-rooms") : controlRoomRoot, "member-avatars"),
+    sp.GetRequiredService<ILogger<MemberAvatarStore>>()));
 builder.Services.AddSingleton(roomLogArchive);
 var roomLogStore = new RoomLogStore(roomLogArchive);
 builder.Services.AddSingleton(roomLogStore);
@@ -234,6 +237,13 @@ app.MapRoutePackages();
 
 // 健康检查移到 /health，避免与 UseDefaultFiles()（根路径服务 index.html）冲突
 app.MapGet("/health", () => Results.Ok(new { status = "BgiCoordinatorServer running", maxRooms, playerTimeoutSeconds }));
+// 自定义头像仅通过成员广播中的不可猜测版本标识获取，无 UID 查询或目录枚举。
+app.MapGet("/api/member-avatars/{id}.png", (string id, MemberAvatarStore avatars, HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "private, max-age=86400";
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    return avatars.GetImage(id) is { } png ? Results.File(png, "image/png") : Results.NotFound();
+});
 
 // 公开许可信息不依赖登录，不暴露配置、凭据、日志或房间数据。
 app.MapGet("/api/legal-info", () =>

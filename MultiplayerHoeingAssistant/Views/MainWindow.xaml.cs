@@ -20,6 +20,12 @@ public partial class MainWindow : Window
     public AssistantUiScale UiScale => (AssistantUiScale)GetValue(UiScaleProperty);
 
     public MainViewModel ViewModel { get; }
+
+    private void ChangeMemberAvatar_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: MemberViewModel member })
+            ViewModel.OpenMemberAvatarPicker(member, this);
+    }
     private LocalBrowserBridge? _localBrowserBridge;
     private string? _localBrowserServerUrl;
     private LocalBrowserHandoff? _localBrowserHandoff;

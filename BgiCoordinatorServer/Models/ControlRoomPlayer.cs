@@ -17,6 +17,7 @@ public class ControlRoomPlayer
     public string ConnectionId { get; set; } = string.Empty;
     public string PlayerUid { get; set; } = string.Empty;
     public string PlayerName { get; set; } = string.Empty;
+    public MemberAvatar? Avatar { get; set; }
     public bool Online { get; set; }
     public string BgiStatus { get; set; } = "unknown";  // running / stopped / crashed
     /// <summary>该成员本机 BGI 的完整版本号（由其 reportStatus 上报）。空串=旧客户端未上报，UI 显示"-"。</summary>

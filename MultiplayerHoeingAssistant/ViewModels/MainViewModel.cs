@@ -5505,6 +5505,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                     var existing = Members.FirstOrDefault(m => m.PlayerUid == np.PlayerUid);
                     if (existing != null)
                     {
+                        existing.ApplyAvatar(np.Avatar, client.CurrentServerUrl, _config?.BypassSystemProxy == true);
                         existing.PlayerName = np.PlayerName;
                         existing.ClientInstanceId = np.ClientInstanceId;
                         existing.MachineId = np.MachineId;
@@ -5586,6 +5587,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                         AvatarRing = ring,
                         IsSelected = true
                     };
+                    member.ApplyAvatar(np.Avatar, client.CurrentServerUrl, _config?.BypassSystemProxy == true);
                     member.ApplyHoeingStatus(np.HoeingBatchId, np.HoeingStartPhase,
                         np.HoeingStartMessage, np.HoeingCompletionWaitReleased);
                     Members.Add(member);
@@ -8762,10 +8764,48 @@ public class MemberViewModel : INotifyPropertyChanged
     /// <summary>版本徽章文本：未上报显示 "-"（空串会让徽章塌成一条缝）。</summary>
     public string BgiVersionDisplay => string.IsNullOrEmpty(BgiVersion) ? "-" : BgiVersion;
 
-    /// <summary>角色头像图片资源路径（按加入顺序从角色池分配，仅用于展示）。</summary>
+    /// <summary>未设置个性化头像时使用现有角色池。</summary>
     public string AvatarPath { get; set; } = "";
-    /// <summary>头像元素色描边（十六进制色值）。</summary>
-    public string AvatarRing { get; set; } = "#8FC1E8";
+    private string _avatarRing = "#8FC1E8";
+    public string AvatarRing { get => _avatarRing; set { if (_avatarRing != value) { _avatarRing = value; OnPropertyChanged(); } } }
+    private System.Windows.Media.ImageSource? _avatarImage;
+    public System.Windows.Media.ImageSource? AvatarImage => _avatarImage;
+    internal BgiCoordinatorServer.Models.MemberAvatar? SelectedAvatar { get; private set; }
+    private string? _defaultAvatarRing;
+    internal string DefaultAvatarRing => _defaultAvatarRing ?? AvatarRing;
+    private string? _avatarSourceKey;
+    private DateTime _avatarRetryAfter;
+
+    internal async void ApplyAvatar(BgiCoordinatorServer.Models.MemberAvatar? avatar, string server, bool bypassProxy)
+    {
+        _defaultAvatarRing ??= AvatarRing;
+        var key = $"{server}|{bypassProxy}|{avatar?.Id}|{avatar?.Ring}";
+        if (_avatarSourceKey == key && (_avatarRetryAfter == DateTime.MaxValue || DateTime.UtcNow < _avatarRetryAfter)) return;
+        _avatarSourceKey = key;
+        _avatarRetryAfter = DateTime.MaxValue;
+        SelectedAvatar = avatar;
+        try
+        {
+            // 先展示本地图，避免远程头像切换期间显示其他服务器的旧图。
+            _avatarImage = new System.Windows.Media.Imaging.BitmapImage(new Uri(AvatarPath));
+            AvatarRing = _defaultAvatarRing;
+            if (BgiCoordinatorServer.Models.MemberAvatarCatalog.ValidRing(avatar?.Ring)) AvatarRing = avatar!.Ring;
+            if (BgiCoordinatorServer.Models.MemberAvatarCatalog.Find(avatar?.Id) is { } choice)
+                _avatarImage = MemberAvatarPictures.Character(choice.Id);
+            OnPropertyChanged(nameof(AvatarImage));
+            if (BgiCoordinatorServer.Models.MemberAvatarCatalog.IsCustom(avatar?.Id))
+            {
+                var image = await MemberAvatarPictures.LoadCustomAsync(server, avatar!.Id, bypassProxy);
+                if (_avatarSourceKey != key) return;
+                _avatarImage = image;
+                OnPropertyChanged(nameof(AvatarImage));
+            }
+        }
+        catch
+        {
+            if (_avatarSourceKey == key) _avatarRetryAfter = DateTime.UtcNow.AddSeconds(30);
+        }
+    }
 
     private string _playerName = "";
     public string PlayerName { get => _playerName; set { if (_playerName != value) { _playerName = value; OnPropertyChanged(); } } }

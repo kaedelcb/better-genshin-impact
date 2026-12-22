@@ -63,6 +63,16 @@ public sealed partial class GatewayDispatcher
             = (env, _) => Task.FromResult<object?>(_ops.GetControlRoomAccess(GetString(env, "roomCode", env.RoomCode ?? ""),
                 GetString(env, "password"), GetString(env, "playerUid")));
 
+        _commands[Models.MemberAvatarCatalog.SetOperation] = async (env, ctx) =>
+        {
+            if (!_tracker.TryGet(ctx.ConnectionId, out var hello) || hello?.ClientKind != "assistant")
+                return new Models.ControlRoomResult(false, "请通过 PC 助手更换头像");
+            if (env.Payload?["id"] is not System.Text.Json.Nodes.JsonValue idNode || !idNode.TryGetValue<string>(out var id) || id is null)
+                return new Models.ControlRoomResult(false, "未指定头像，未执行修改");
+            return await _ops.SetMemberAvatarAsync(ctx, GetString(env, "roomCode", env.RoomCode ?? ""),
+                GetString(env, "targetUid"), id, Get<byte[]>(env, "pixels"), Get<string>(env, "ring"));
+        };
+
         _commands[GatewayProtocol.Names.ControlSendCommand] = async (env, ctx) =>
         {
             var command = Get<Models.RemoteCommand>(env, "command");

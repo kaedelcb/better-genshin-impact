@@ -44,8 +44,10 @@ public sealed partial class RoomOperations
         RoutePackagePolicy? routePackagePolicy = null,
         ControlRoomAuth? controlRoomAuth = null,
         HostLaunchBroker? hostLaunch = null,
-        Microsoft.AspNetCore.DataProtection.IDataProtectionProvider? dataProtection = null)
+        Microsoft.AspNetCore.DataProtection.IDataProtectionProvider? dataProtection = null,
+        MemberAvatarStore? memberAvatars = null)
     {
+        _memberAvatars = memberAvatars;
         _restartProtector = dataProtection?.CreateProtector("BgiCoordinatorServer.HoeingRestart.v1");
         _hostLaunch = hostLaunch;
         _controlRoomAuth = controlRoomAuth ?? new();
