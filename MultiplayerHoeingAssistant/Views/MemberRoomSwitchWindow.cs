@@ -9,7 +9,11 @@ namespace MultiplayerHoeingAssistant.Views;
 
 internal sealed class MemberRoomSwitchWindow : Window
 {
-    private sealed record Choice(RoomSwitchCompletion Room, string Label);
+    private sealed record Choice(RoomSwitchCompletion Room, string Label)
+    {
+        // GoldComboBox 的收起状态直接显示 SelectionBoxItem 的文本。
+        public override string ToString() => Label;
+    }
     private readonly CancellationTokenSource _loading = new();
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _submission;

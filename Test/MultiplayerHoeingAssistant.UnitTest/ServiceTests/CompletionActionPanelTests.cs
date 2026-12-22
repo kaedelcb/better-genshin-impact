@@ -22,6 +22,51 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 /// </summary>
 public sealed class CompletionActionPanelTests
 {
+    [Fact]
+    public Task MemberRoomSwitchGoldThemeShowsRoomLabelAndKeepsSelectedIdentity() => OnSta(async () =>
+    {
+        var resources = ProductionComboResources();
+        resources["Card"] = Brushes.MidnightBlue;
+        resources["White"] = Brushes.White;
+        resources["Dim"] = Brushes.LightGray;
+        resources["BtnGold"] = new Style(typeof(Button));
+        resources["BtnGhost"] = new Style(typeof(Button));
+        var owner = new Window { Width = 240, Height = 160, Left = -20000, Top = -20000,
+            ShowActivated = false, ShowInTaskbar = false, Resources = resources };
+        owner.Show();
+        var combo = ThemedCombo(resources);
+        var first = RoomChoice();
+        var second = first with { TargetProfileId = "room-c", TargetRoomCode = "CCCCCC", TargetName = "丙房" };
+        RoomSwitchCompletion? submitted = null;
+        var dialog = new MemberRoomSwitchWindow(owner, "成员", "甲房", combo,
+            _ => Task.FromResult(new MemberRoomSwitchReply("ok", "", [first, second])),
+            (choice, _, _, _) => { submitted = choice; return Task.FromResult(new[] { "已切房" }); });
+        dialog.Resources.MergedDictionaries.Add(resources);
+        var showing = dialog.ShowAsync();
+        try
+        {
+            await SettleLayout(dialog);
+            Assert.Equal(2, combo.Items.Count);
+            await AssertThemedPopup(dialog, combo, resources, "乙房（BBBBBB）", "丙房（CCCCCC）");
+            combo.SelectedIndex = 0;
+            await SettleLayout(dialog);
+            Assert.Equal(["乙房（BBBBBB）"], VisibleText(combo));
+            combo.SelectedIndex = 1;
+            await SettleLayout(dialog);
+            Assert.Equal(["丙房（CCCCCC）"], VisibleText(combo));
+            var confirm = Assert.Single(VisualDescendants<Button>(dialog).Where(button => Equals(button.Content, "确认")));
+            Assert.True(confirm.IsEnabled);
+            confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(second, submitted);
+        }
+        finally
+        {
+            dialog.Close();
+            await showing;
+            owner.Close();
+        }
+    });
+
     // 默认 ComboBox 不会重现生产主题遗漏 SelectionBoxItemTemplate 时的 record 显示问题。
     // 只有当前 App.xaml 的收起文字、弹出项和保存身份同时正确，才可接受本次显示修复。
     [Theory]
