@@ -30,7 +30,10 @@ public sealed class QuickHoeingConfirmationWindow : Window
             .ToDictionary(g => g.Key, g => g.First().CompletionAction!, StringComparer.Ordinal);
         Title = isPurchase ? "确认下发狗粮团购" : "确认下发一键锄地";
         Width = 620;
-        Height = Math.Clamp((isPurchase ? 300 : 195) + members.Count * (isPurchase ? 116 : 84), 310, 690);
+        // 一键锄地按至少四名成员预留卡片和底部确认区，工作区过小时仍由列表滚动。
+        Height = isPurchase
+            ? Math.Clamp(300 + members.Count * 116, 310, 690)
+            : Math.Min(260 + Math.Max(4, members.Count) * 84, 690);
         MaxHeight = Math.Max(350, SystemParameters.WorkArea.Height - 48);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.NoResize;

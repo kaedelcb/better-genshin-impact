@@ -71,6 +71,7 @@ public sealed class QuickHoeingDialogWindowTests
                             Assert.Equal(members[3].CompletionAction, dialog.ConfirmedCompletionActions!["d"]);
                         else Assert.Null(dialog.ConfirmedCompletionActions);
                     }
+                    AssertFourMemberConfirmationFits();
                     var unsupported = Create(members, false);
                     Assert.False(unsupported.CompletionOption.IsEnabled);
                     Assert.False(unsupported.UseCompletionActions);
@@ -97,6 +98,49 @@ public sealed class QuickHoeingDialogWindowTests
     private static QuickHoeingConfirmationWindow Create(IReadOnlyList<QuickHoeingConfirmationMember> members, bool capable)
         => new(members, capable) { ShowActivated = false, ShowInTaskbar = false,
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+
+    private static void AssertFourMemberConfirmationFits()
+    {
+        var members = Enumerable.Range(1, 4).Select(i => new QuickHoeingConfirmationMember(
+            i.ToString(), $"成员{i}（10****000）", "联机罐子 → 联机传奇 → 联机精英",
+            new CoordinatedCompletionAction("switchRoom", "group", "", 0,
+                TargetName: "团购房间", TargetRoomCode: "ROOM-B", DirectOnline: true,
+                ActionRevision: "v1:" + new string('A', 64)))).ToArray();
+        foreach (var count in new[] { 2, 4 })
+        {
+            var dialog = Create(members.Take(count).ToArray(), true);
+            Assert.True(dialog.CompletionOption.IsEnabled);
+            Exception? failure = null;
+            dialog.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                try
+                {
+                    foreach (var selected in new[] { false, true })
+                    {
+                        dialog.CompletionOption.IsChecked = selected;
+                        dialog.UpdateLayout();
+                        var scroll = All<ScrollViewer>(dialog).Single();
+                        Assert.True(scroll.ScrollableHeight <= 0.5,
+                            $"{count} 名成员、勾选={selected}，列表高度 {scroll.ExtentHeight}，可视高度 {scroll.ViewportHeight}");
+                        var confirm = dialog.ConfirmButton.TransformToAncestor(dialog).Transform(new Point());
+                        Assert.True(confirm.Y + dialog.ConfirmButton.ActualHeight <= dialog.ActualHeight);
+                    }
+                    if (count == 4)
+                        Save(dialog, Path.Combine(AssistantDataDirectory.Root, "quick-hoeing-four-members.png"));
+                    dialog.MaxHeight = 350;
+                    dialog.UpdateLayout();
+                    var limitedScroll = All<ScrollViewer>(dialog).Single();
+                    if (count == 4) Assert.True(limitedScroll.ScrollableHeight > 0);
+                    var limitedConfirm = dialog.ConfirmButton.TransformToAncestor(dialog).Transform(new Point());
+                    Assert.True(limitedConfirm.Y + dialog.ConfirmButton.ActualHeight <= dialog.ActualHeight);
+                }
+                catch (Exception error) { failure = error; }
+                finally { dialog.Close(); }
+            }));
+            dialog.ShowDialog();
+            if (failure != null) throw failure;
+        }
+    }
 
     private static void AssertMemberDialogAppearanceAndResults(Application app)
     {
