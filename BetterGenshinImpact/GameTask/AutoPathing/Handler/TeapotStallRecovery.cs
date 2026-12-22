@@ -17,11 +17,62 @@ public partial class PathExecutor
 {
     private readonly TeapotStallJump _teapotSoloStall = new();
 
+    private static VaresaCharges ReadTeapotVaresaCharges(ImageRegion frame)
+    {
+        double scale = TaskContext.Instance().SystemInfo.AssetScale;
+        return new VaresaCharges(ReadDot(TeapotVaresaVision.FirstRightMargin), ReadDot(TeapotVaresaVision.SecondRightMargin));
+
+        VaresaChargeDot ReadDot(int rightMargin)
+        {
+            int half = TeapotVaresaVision.DotSize / 2;
+            int cx = frame.Width - (int)Math.Round(rightMargin * scale);
+            int cy = frame.Height - (int)Math.Round(TeapotVaresaVision.BottomMargin * scale);
+            int radius = (int)Math.Ceiling(half * scale);
+            if (cx - radius < 0 || cy - radius < 0 || cx + radius >= frame.Width || cy + radius >= frame.Height)
+                return VaresaChargeDot.Unknown;
+            Span<byte> rgb = stackalloc byte[TeapotVaresaVision.DotSize * TeapotVaresaVision.DotSize * 3];
+            for (int dy = -half; dy <= half; dy++)
+            for (int dx = -half; dx <= half; dx++)
+            {
+                var pixel = frame.SrcMat.At<Vec3b>(cy + (int)Math.Round(dy * scale), cx + (int)Math.Round(dx * scale));
+                int i = ((dy + half) * TeapotVaresaVision.DotSize + dx + half) * 3;
+                rgb[i] = pixel.Item2;
+                rgb[i + 1] = pixel.Item1;
+                rgb[i + 2] = pixel.Item0;
+            }
+            return TeapotVaresaVision.ClassifyDot(rgb);
+        }
+    }
+
+    private static bool VaresaBarVisible(ImageRegion frame)
+    {
+        var scale = TaskContext.Instance().SystemInfo.AssetScale;
+        // 与原判据同一区域 (791..861, 420..660 @1080p)，茶包专用，不改变公版的计数方法。
+        int w = Math.Max(20, (int)Math.Round(70 * scale));
+        int h = Math.Max(45, (int)Math.Round(240 * scale));
+        int x = (int)Math.Round(frame.Width / 2d - 169 * scale);
+        int y = (int)Math.Round(frame.Height / 2d - 120 * scale);
+        if (x < 0 || y < 0 || x + w > frame.Width || y + h > frame.Height) return false;
+        Span<int> rows = stackalloc int[h];
+        for (int row = 0; row < h; row++)
+        {
+            int count = 0;
+            for (int col = 0; col < w; col++)
+            {
+                var c = frame.SrcMat.At<Vec3b>(y + row, x + col);
+                int b = c.Item0, g = c.Item1, r = c.Item2;
+                if (r >= 160 && g >= 80 && g <= 225 && b >= 95 && b <= 245 && r - g > 30 && b - g > -10) count++;
+            }
+            rows[row] = count;
+        }
+        return TeapotVaresaVision.HasNightsoulShape(rows, scale);
+    }
+
     // The same already captured frame is used by both single-character and relay travel. No OCR/capture here.
     private bool IsTeapotTravelActiveByFrame(Avatar avatar, ImageRegion frame) => avatar.Name switch
     {
         "玛薇卡" => IsMavuikaOnMotorcycleByTemplate(frame) || GetMavikaESkillIconState(frame) == 3,
-        "瓦雷莎" => CountVaresaNightsoulPixels(frame) >= VaresaNightsoulSeenPixels,
+        "瓦雷莎" => false, // 切人就能出现夜魂条；只有 VaresaHurryState 确认本次长 E 消耗才算疾冲。
         "希诺宁" => frame.Width > 1584 && frame.Height > 1028 &&
                     frame.SrcMat.At<Vec3b>(1028, 1584) is var pixel && pixel.Item0 >= 250 && pixel.Item1 >= 250 && pixel.Item2 >= 250,
         TeapotRelayDecisions.Anastasya => ReadAnastasyaIcon(frame) == AnastasyaHurryIcon.State.TravelIcon,
@@ -101,7 +152,10 @@ public partial class PathExecutor
         // 已到四秒但当前帧未确认特殊态：先禁止再次放技能/冲刺，保留退出请求等待可靠画面。
         // 例如跳跃时图标漏检不能重置成下一次两秒检查；若技能本来已结束，普通 W 即可脱困。
         // 单角色普通帧只做坐标计时，真正需要退出时才复用该帧识别技能状态。
-        if (!(skillActive ?? IsTeapotTravelActiveByFrame(active!, frame)))
+        bool confirmedState = skillActive ?? (active?.Name == "瓦雷莎" && point.StallManaged
+            ? point.LegacyVaresa.Observe(ReadTeapotVaresaCharges(frame), VaresaBarVisible(frame), Environment.TickCount64)
+            : IsTeapotTravelActiveByFrame(active!, frame));
+        if (!confirmedState)
         {
             if (!blocked)
             {
@@ -133,6 +187,7 @@ public partial class PathExecutor
             // not a 300ms await in the navigation loop. Do not start another skill at the obstacle.
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
             point.StallPauseUntil = tick + 300;
+            point.LegacyVaresa.Reset();
         }
         else
             InputHub.Foreground.SimulateAction(GIActions.ElementalSkill); // ground-only dismount/leave special state.

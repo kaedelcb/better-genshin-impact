@@ -56,6 +56,7 @@ public partial class PathExecutor
         public bool RelayManaged;
         // 旧单角色地面赶路仍走原动作分支，只纳入脱困时可收回的输入所有权。
         public bool StallManaged;
+        public readonly VaresaHurryState LegacyVaresa = new(); // 仅为旧单角色的四秒退出提供实际施放证据。
         public Task MovementAction = Task.CompletedTask;
         public bool HurryInputBusy => !SoloAction.IsCompleted || !MovementAction.IsCompleted;
         public bool StallCancelling;
@@ -736,8 +737,20 @@ public partial class PathExecutor
                     else if (avatar.Name == "瓦雷莎") //长E类型
                     {
                         await Delay(300, ct);
-                        if (!await AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, 2, ct))
+                        bool shouldCast;
+                        VaresaCharges before = default;
+                        if (st.StallManaged)
                         {
+                            // 旧单角色在切人后用一张实际出战图替代原先的多次技能色块读屏，不采用切人前旧图。
+                            using var beforeFrame = CaptureToRectArea();
+                            if (!Bv.IsInMainUi(beforeFrame) || !avatar.IsActive(beforeFrame)) return false;
+                            before = ReadTeapotVaresaCharges(beforeFrame);
+                            shouldCast = before.BothKnown && before.ReadyCount > 0;
+                        }
+                        else shouldCast = !await AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, 2, ct);
+                        if (shouldCast)
+                        {
+                            if (st.StallManaged) st.LegacyVaresa.BeginAttempt(before);
                             InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
                             await Delay(300, ct);
                             InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
@@ -767,6 +780,8 @@ public partial class PathExecutor
                             {
                                 var higher = new Scalar(0, 221, 250);
                                 using var region2 = CaptureToRectArea();
+                                if (st.StallManaged && Bv.IsInMainUi(region2) && avatar.IsActive(region2))
+                                    st.LegacyVaresa.Observe(ReadTeapotVaresaCharges(region2), VaresaBarVisible(region2), Environment.TickCount64);
                                 using var mask = OpenCvCommonHelper.Threshold(region2.DeriveCrop(1686, 949, 10, 10).SrcMat,higher);
                                 using var labels = new Mat();
                                 using var stats = new Mat();
