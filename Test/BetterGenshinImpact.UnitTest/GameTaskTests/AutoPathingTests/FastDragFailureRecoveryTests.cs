@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
 using OpenCvSharp;
@@ -10,6 +11,64 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 public class FastDragFailureRecoveryTests
 {
     private static readonly Rect RecognizedRect = new(4495, 3017, 989, 563);
+
+    [Theory]
+    [InlineData(0f, 0f, false)] // 调时间的虚拟原神坐标
+    [InlineData(4479f, -2916f, true)]
+    [InlineData(-758f, 2224f, true)]
+    [InlineData(0f, -120f, true)]
+    [InlineData(120f, 0f, true)]
+    [InlineData(float.NaN, 1f, false)]
+    [InlineData(1f, float.PositiveInfinity, false)]
+    public void VirtualOriginIsNotUsedAsFastDragPrior(float x, float y, bool usable)
+    {
+        Assert.Equal(usable, TpTaskFastDrag.IsUsableMiniMapPrior(new Point2f(x, y)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedAreaSwitchRetriesOnlyAfterConfirmedDetailDismissal(bool closed)
+    {
+        int closes = 0, retries = 0;
+        var recovered = await TpTaskFastDrag.RetryAreaSwitchAfterDetailAsync(
+            () => { closes++; return Task.FromResult(closed); },
+            () => { retries++; Assert.Equal(1, closes); return Task.CompletedTask; }, CancellationToken.None);
+        Assert.Equal(closed, recovered);
+        Assert.Equal(1, closes);
+        Assert.Equal(closed ? 1 : 0, retries);
+    }
+
+    [Fact]
+    public async Task CancelledAreaSwitchDoesNotCloseOrRetry()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            TpTaskFastDrag.RetryAreaSwitchAfterDetailAsync(
+                () => throw new InvalidOperationException("should not close"),
+                () => throw new InvalidOperationException("should not retry"), cancellation.Token));
+    }
+
+    [Fact]
+    public async Task CancellationDuringDetailDismissalPreventsRetry()
+    {
+        using var cancellation = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            TpTaskFastDrag.RetryAreaSwitchAfterDetailAsync(
+                () => { cancellation.Cancel(); return Task.FromResult(true); },
+                () => throw new InvalidOperationException("should not retry"), cancellation.Token));
+    }
+
+    [Fact]
+    public async Task FailedRecoveryRetryPropagatesOriginalError()
+    {
+        var original = new InvalidOperationException("area unavailable");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            TpTaskFastDrag.RetryAreaSwitchAfterDetailAsync(
+                () => Task.FromResult(true), () => Task.FromException(original), CancellationToken.None));
+        Assert.Same(original, error);
+    }
 
     [Theory]
     [InlineData(1, 1)]

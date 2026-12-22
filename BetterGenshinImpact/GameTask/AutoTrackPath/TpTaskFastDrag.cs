@@ -2467,38 +2467,60 @@ public class TpTaskFastDrag
     }
 
     /// <summary>
-    /// 打开大地图前采集第一层小地图先验（原神坐标）：主界面下截一帧小地图识别当前坐标；
-    /// 失败退回 NavigationInstance 缓存坐标；都无效返回 null。
-    /// 详见 .kiro/specs/teleport-bigmap-position-region-constrained-match/design.md §组件4。
+    /// 打开大地图前读取第一层小地图先验（原神坐标）。正常路径直接复用导航缓存；
+    /// 仅虚拟零坐标污染时尝试重新定位，失败交由原有第二层先验及全图搜索。
     /// </summary>
     private Point2f? TryGetMiniMapPriorGenshin(string mapName)
     {
-        // try
-        // {
-        //     // using var ra = CaptureToRectArea();
-        //     // var colorMat = new Mat(ra.SrcMat, MapAssets.Instance.MimiMapRect);
-        //     // var p = MapManager.GetMap(mapName, _mapMatchingMethod).GetMiniMapPosition(colorMat);
-        //     // if (!p.IsEmpty())
-        //     // {
-        //     //     var g = MapManager.GetMap(mapName, _mapMatchingMethod).ConvertImageCoordinatesToGenshinMapCoordinates(p);
-        //     //     if (g is Point2f gp) return gp;
-        //     // }
-        // }
-        // catch (Exception ex)
-        // {
-        //     // 小地图先验识别失败不影响传送主流程（可恢复）：记录后退回缓存兜底
-        //     Logger.LogDebug(ex, "[大地图定位] 小地图先验识别异常，退回缓存坐标");
-        // }
-        // 内联 TpMapPositionPrior（一函数一文件纯转发，见 refactor-feature-inventory §G4.2.1）：
-        // 直接读共享 Navigation 的传送先验专用缓存（不受 WarmUp 影响），茶包版行为逐字节不变。
         var (px, py) = Navigation.GetTpPriorPosition();
         if (px > 0 && py > 0)
         {
-            var g = MapManager.GetMap(mapName, _mapMatchingMethod).ConvertImageCoordinatesToGenshinMapCoordinates(new Point2f(px, py));
+            var map = MapManager.GetMap(mapName, _mapMatchingMethod);
+            var g = map.ConvertImageCoordinatesToGenshinMapCoordinates(new Point2f(px, py));
             if (g is Point2f gp)
             {
-                return gp;
+                if (IsUsableMiniMapPrior(gp)) return gp;
+                if (gp.X == 0 && gp.Y == 0)
+                {
+                    Logger.LogDebug("[大地图定位] 忽略虚拟零坐标先验，尝试在上次传送点附近重新定位");
+                    return TryRefreshMiniMapPrior(map, mapName);
+                }
             }
+        }
+        return null;
+    }
+
+    internal static bool IsUsableMiniMapPrior(Point2f point) =>
+        float.IsFinite(point.X) && float.IsFinite(point.Y) && (point.X != 0 || point.Y != 0);
+
+    private Point2f? TryRefreshMiniMapPrior(ISceneMap map, string mapName)
+    {
+        if (_lastSuccessfulTeleportMapName != mapName || _lastTpTargetGenshin is not Point2f previous)
+            return null;
+
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            using var frame = CaptureToRectArea();
+            if (!Bv.IsInMainUi(frame)) return null;
+            using var miniMap = new Mat(frame.SrcMat, MapAssets.Get(frame).MimiMapRect);
+            var anchor = map.ConvertGenshinMapCoordinatesToImageCoordinates(previous);
+            if (anchor.X <= 0 || anchor.Y <= 0) return null;
+            var position = map is SceneBaseMapByTemplateMatch templateMap
+                ? templateMap.ProbeMiniMapPosition(miniMap, anchor, out _)
+                : map.GetMiniMapPosition(miniMap, anchor.X, anchor.Y);
+            if (position.IsEmpty()) return null;
+            var candidate = map.ConvertImageCoordinatesToGenshinMapCoordinates(position);
+            if (candidate is Point2f actual && IsUsableMiniMapPrior(actual)
+                && BigMapPriorMatchDecisions.IsResultAcceptable(false, actual, previous, BigMapPriorMatchDecisions.Layer2RangeGenshin))
+            {
+                Logger.LogDebug("[大地图定位] 零坐标先验恢复成功：{Position}", actual);
+                return actual;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && ex is not NormalEndException && ex is not MapUiUnavailableException)
+        {
+            Logger.LogDebug(ex, "[大地图定位] 零坐标先验恢复失败，继续原有定位兜底");
         }
         return null;
     }
@@ -3024,7 +3046,9 @@ public class TpTaskFastDrag
             : areaName;
     }
 
-    internal async Task SwitchArea(string areaName)
+    internal Task SwitchArea(string areaName) => SwitchAreaCore(areaName, allowDetailRecovery: true);
+
+    private async Task SwitchAreaCore(string areaName, bool allowDetailRecovery)
     {
         GameCaptureRegion.GameRegionClick((rect, scale) => (rect.Width - 80 * scale, rect.Height - 62 * scale));
         
@@ -3120,6 +3144,19 @@ public class TpTaskFastDrag
         }
         if (matchRect == null)
         {
+            // 仅在原有模板与 OCR 均失败后检查详情页，正常切区不增加截图、识别或等待。
+            if (allowDetailRecovery && await RetryAreaSwitchAfterDetailAsync(
+                    TryCloseUnexpectedTeleportDetailAsync,
+                    () =>
+                    {
+                        // 已明确关闭错误详情页，不是地区项被滚动隐藏，无需旧的下拉补救。
+                        _lastSwitchAreaFailed = false;
+                        return SwitchAreaCore(areaName, allowDetailRecovery: false);
+                    }, ct))
+            {
+                return;
+            }
+
             _lastSwitchAreaFailed = true;
             Logger.LogWarning("切换区域失败：{Country}", areaName);
             if (areaName == MapTypes.TheChasm.GetDescription() || areaName == MapTypes.Enkanomiya.GetDescription() || areaName == MapTypes.SeaOfBygoneEras.GetDescription() || areaName == MapTypes.AncientSacredMountain.GetDescription() || areaName == MapTypes.TempleOfSpace.GetDescription())
@@ -3162,6 +3199,49 @@ public class TpTaskFastDrag
             await Delay(ApplyExtraDelay(500), ct);
         }
         await WaitMapStableOrTimeoutAsync(timeoutMs: ApplyExtraDelay(500));
+    }
+
+    internal static async Task<bool> RetryAreaSwitchAfterDetailAsync(
+        Func<Task<bool>> closeDetail, Func<Task> retry, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!await closeDetail()) return false;
+        token.ThrowIfCancellationRequested();
+        await retry();
+        return true;
+    }
+
+    private async Task<bool> TryCloseUnexpectedTeleportDetailAsync()
+    {
+        using (var frame = CaptureToRectArea())
+        {
+            // 白色 X 同样出现在普通弹层；必须同时确认大地图和详情传送按钮。
+            if (!IsInBigMapUiViaAssets(frame)) return false;
+            using var close = frame.Find(_assets.MapCloseButtonWhiteRo);
+            using var teleport = frame.Find(_assets.TeleportButtonRo);
+            if (!close.IsExist() || !teleport.IsExist()) return false;
+        }
+
+        ct.ThrowIfCancellationRequested();
+        Logger.LogWarning("[切区恢复] 地区识别失败，检测到传送详情页，先关闭再重新切区");
+        InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
+        await Delay(ApplyExtraDelay(300), ct);
+
+        using (var frame = CaptureToRectArea())
+        {
+            // Esc 若直接回到主界面，按原开图流程恢复；未知界面交给外层重试。
+            if (!IsInBigMapUiViaAssets(frame))
+            {
+                if (!Bv.IsInMainUi(frame)) return false;
+                await CheckInBigMapUi();
+            }
+        }
+
+        using var restored = CaptureToRectArea();
+        if (!IsInBigMapUiViaAssets(restored)) return false;
+        using var remainingTeleport = restored.Find(_assets.TeleportButtonRo);
+        using var mapClose = restored.Find(GetQuickTeleportRecognitionObject("MapCloseButton", restored));
+        return !remainingTeleport.IsExist() && mapClose.IsExist();
     }
 
     public async Task ClickTpPoint(ImageRegion imageRegion)
