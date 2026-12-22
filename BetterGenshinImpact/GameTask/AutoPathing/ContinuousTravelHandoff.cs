@@ -19,9 +19,21 @@ internal static class ContinuousTravelDecisions
         mode == "连续赶路" && PlainPath(current) && PlainPath(movementTarget) &&
         (ReferenceEquals(next, movementTarget) || PlainOrientation(next)) && forwardDown && safeBoundary && !turnTooSharp;
 
+    // 最大候选半径与瓦雷莎的实际疾冲半径共用，避免在进入角色判据之前被旧的 8 拦截。
+    internal const double MaxArrivalRadius = 10;
+
+    // 沿用交接采样的 500ms 新鲜范围，真实等待之后的旧截图不得继续享受技能半径。
+    internal static bool FreshArrivalFrame(long frameTick, long now) => now >= frameTick && now - frameTick <= 500;
+
+    // 提前到达不采用调度器的 Active 宽限/缓存：当前出战和本帧实际赶路图标都必须成立。
+    internal static string? ConfirmedTravelRole(string? avatar, bool activeAvatar, bool travelVisibleNow, bool varesaConsumed = false) =>
+        activeAvatar && travelVisibleNow && TeapotRelayDecisions.Supported(avatar) && (avatar != "瓦雷莎" || varesaConsumed)
+            ? avatar : null;
+
     internal static double RoleRadius(string? activeSkill, bool sprinting) => activeSkill switch
     {
-        "瓦雷莎" or "玛薇卡" => 8,
+        "瓦雷莎" => MaxArrivalRadius,
+        "玛薇卡" => 8,
         "希诺宁" or TeapotRelayDecisions.Anastasya => 6,
         _ => sprinting ? 6 : 4
     };
@@ -98,6 +110,20 @@ internal static class ContinuousTravelDecisions
     {
         double length = Math.Sqrt((ax * ax + ay * ay) * (bx * bx + by * by));
         return length < 0.001 ? 0 : Math.Acos(Math.Clamp((ax * bx + ay * by) / length, -1, 1)) * 180 / Math.PI;
+    }
+}
+
+// WGC 可重复返回同一原始帧。重复读取不刷新视觉状态的观察时间，无帧身份的后端仍用当前截图时间。
+internal sealed class ContinuousArrivalFrameClock
+{
+    private long? _identity;
+    private long _observedAt;
+
+    internal long Observe(long? identity, long tick)
+    {
+        if (identity.HasValue && identity == _identity) return _observedAt;
+        _identity = identity;
+        return _observedAt = tick;
     }
 }
 

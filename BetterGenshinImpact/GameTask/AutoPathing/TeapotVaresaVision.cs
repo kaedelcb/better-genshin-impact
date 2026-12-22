@@ -89,6 +89,8 @@ internal sealed class VaresaHurryState
     private long _confirmedAt;
     internal bool DashConfirmed { get; private set; }
     internal bool HasAttemptOrConfirmed => _attempted || DashConfirmed;
+    // 提前到达不能享受启动/漏检宽限，也不能把后台的新确认套到施放前的旧截图。
+    internal bool ConfirmedForFrame(bool barVisible, long frameTick) => DashConfirmed && barVisible && frameTick >= _confirmedAt;
 
     internal void BeginAttempt(VaresaCharges before)
     {
@@ -106,9 +108,9 @@ internal sealed class VaresaHurryState
         // 只承认实际长 E 后明确的亮→灰，不从 Unknown 或条的出现推断成功。
         if (_attempted && !DashConfirmed && current.ConsumedSince(_before))
         {
-            DashConfirmed = true;
-            _attempted = false;
             _confirmedAt = tick;
+            _attempted = false;
+            DashConfirmed = true;
         }
         // 消耗已经确认，允许启动动画/UI 短暂未刷新（不再重复放 E）；之后须确实有夜魂条形状才维持疾冲。
         return DashConfirmed && (barVisible || tick >= _confirmedAt && tick - _confirmedAt <= 800);

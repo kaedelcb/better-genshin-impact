@@ -19,7 +19,9 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 public partial class PathExecutor
 {
     private readonly ContinuousTravelHandoff _continuousForwardHandoff = new();
+    private readonly ContinuousArrivalFrameClock _continuousArrivalFrameClock = new();
     private Task _continuousForwardCleanup = Task.CompletedTask;
+    private long ArrivalFrameTick(ImageRegion frame) => _continuousArrivalFrameClock.Observe(frame.CaptureFrameIdentity, Environment.TickCount64);
 
     private bool ContinuousTeapot => !PartyConfig.UseNewHurrySystem && PartyConfig.TravelMode == "连续赶路";
     private static bool ForwardKeyDown() => InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK());
@@ -149,29 +151,30 @@ public partial class PathExecutor
         return null;
     }
 
-    // 使用实际出战与已确认技能态决定提前到达；普通冲刺不冒充特殊技能，冰神上限固定为 6。
-    private string? ReadContinuousActiveSkill(TeapotRelayState? relay, TeapotHurryOnState point, ImageRegion frame)
+    // 每次提前到达都复核本帧真实出战和赶路态，不使用接力 Active、冷却记录或启动宽限作为速度证据。
+    private string? ReadContinuousActiveSkill(TeapotRelayState? relay, TeapotHurryOnState point, ImageRegion frame, long frameTick)
     {
         string? name = relay?.LastActive ?? (point.StallManaged ? _hurryOnAvatar : null);
         if (!TeapotRelayDecisions.Supported(name) || _combatScenes?.SelectAvatar(name!) is not { } avatar || !avatar.IsActive(frame)) return null;
-        bool active;
         if (name == "瓦雷莎")
         {
+            // 背景动作仍在写确认状态时，不用它为旧画面增加提前到达距离。
+            if (relay != null && point.RelayStartupActionOwned && !point.SoloAction.IsCompletedSuccessfully) return null;
             bool bar = VaresaBarVisible(frame);
             var state = relay != null ? relay.Record(name).Varesa : point.LegacyVaresa;
             // 先复核旧单角色迟到的充能消耗，再判断半径；不以切人后的夜魂条直接推断疾冲。
             if (relay == null && state.HasAttemptOrConfirmed)
-                state.Observe(state.DashConfirmed ? default : ReadTeapotVaresaCharges(frame), bar, Environment.TickCount64);
-            active = state.DashConfirmed && bar;
+                state.Observe(state.DashConfirmed ? default : ReadTeapotVaresaCharges(frame), bar, frameTick);
+            return ContinuousTravelDecisions.ConfirmedTravelRole(name, true, bar, state.ConfirmedForFrame(bar, frameTick));
         }
-        else active = IsTeapotTravelActiveByFrame(avatar, frame);
-        return active ? name : null;
+        // 玛薇卡当前摩托/下车图标、希诺宁当前滑轮标志、安娜丝塔夏当前长 E 赶路图标。
+        return ContinuousTravelDecisions.ConfirmedTravelRole(name, true, IsTeapotTravelActiveByFrame(avatar, frame));
     }
 
     private bool TryPrepareContinuousForwardHandoff(TeapotRelayState? relay, TeapotHurryOnState point,
         WaypointForTrack waypoint, Waypoint? next, WaypointForTrack? movementTarget, Point2f position,
         Point2f? lastFresh, ImageRegion frame, bool allowBoundary, bool fresh, bool yellowBlood, bool sprinting, long priorSampleTick,
-        out double? arrivalRadius)
+        long frameTick, out double? arrivalRadius)
     {
         arrivalRadius = null;
         if (!allowBoundary || !fresh || yellowBlood || !ContinuousTeapot || movementTarget == null || next is not WaypointForTrack track ||
@@ -180,18 +183,20 @@ public partial class PathExecutor
             !ContinuousTravelDecisions.PlainPath(waypoint) || !SamePositionSpace(waypoint, track) || !SamePositionSpace(waypoint, movementTarget)) return false;
         var previous = PreviousMovementWaypoint();
         // 绝大多数帧离节点还远，无须额外检查角色图标、运动状态或按键。
-        if (!ContinuousTravelDecisions.Reached(waypoint, previous, position, lastFresh, 8) ||
+        if (!ContinuousTravelDecisions.Reached(waypoint, previous, position, lastFresh, ContinuousTravelDecisions.MaxArrivalRadius) ||
             !ForwardKeyDown() || !ContinuousForwardFrameSafe(frame)) return false;
         if (ContinuousTravelDecisions.PlainOrientation(track) &&
             !ContinuousTravelDecisions.OrientationCompatible(position, track, movementTarget)) return false;
-        var skill = ReadContinuousActiveSkill(relay, point, frame);
+        var observedSkill = ReadContinuousActiveSkill(relay, point, frame, frameTick);
+        // 定位/网络等真实等待耗时过长时，旧画面只供保守的移动安全判断，不授予技能加大的半径。
+        var skill = ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64) ? observedSkill : null;
         var angle = ContinuousTravelDecisions.ActualTurnAngle(previous, waypoint, movementTarget, position, lastFresh);
         sprinting |= InputHub.Foreground.IsKeyDown(GIActions.SprintMouse.ToActionKey().ToVK());
         bool compatibleSkill = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode) && TeapotRelayDecisions.GroundTravel(movementTarget.MoveMode);
         // walk 不主动放 E/冲刺，也不能强行把路线作者的慢行要求改成高速疾冲。
-        if (!compatibleSkill && (skill != null || point.LegacyVaresa.HasAttemptOrConfirmed || point.RelayStartupActionOwned)) return false;
+        if (!compatibleSkill && (observedSkill != null || point.LegacyVaresa.HasAttemptOrConfirmed || point.RelayStartupActionOwned)) return false;
         if (!ContinuousTravelDecisions.CanCarry(PartyConfig.TravelMode, waypoint, track, movementTarget, true, true,
-                ContinuousTravelDecisions.TurnTooSharp(angle, skill))) return false;
+                ContinuousTravelDecisions.TurnTooSharp(angle, observedSkill))) return false;
         bool transferStartup = point.CanTransferStartup && compatibleSkill && !point.RelayApproaching && relay?.LastActive is { } ownerName &&
             _combatScenes?.SelectAvatar(ownerName) is { } ownerAvatar && ownerAvatar.IsActive(frame);
         // 只允许可迁移启动动作跨点；旧玛薇卡跳飞/移动脉冲须收回，不把旧路点的决策带入新路点。
@@ -204,7 +209,8 @@ public partial class PathExecutor
             _combatScenes?.SelectAvatar("瓦雷莎") is { } varesa && varesa.IsActive(frame) ? point.LegacyVaresa : null;
         _continuousForwardHandoff.Arm(track, legacy, transferStartup ? point : null,
             transferStartup ? relay!.LastActive : legacy != null ? "瓦雷莎" : null,
-            lastFresh, position, lastFresh.HasValue ? priorSampleTick : Environment.TickCount64, sprinting);
+            lastFresh, position, lastFresh.HasValue ? priorSampleTick : frameTick,
+            sprinting && observedSkill == null && !point.RelayStartupActionOwned); // 不把旧技能冲刺当作下一点的普通冲刺证据。
         point.KeepForwardOnDispose = true;
         point.KeepStartupOnDispose = transferStartup;
         if (!transferStartup && point.HurryInputBusy) point.RequestHurryStop();
@@ -235,6 +241,7 @@ public partial class PathExecutor
         {
             var scope = GetRoutePositionScope(waypoint);
             using var frame = scope != null ? await CaptureContinuousForwardFrameAsync(scope, claimed: false) : CaptureToRectArea(ReleaseContinuousForwardHandoff);
+            long frameTick = ArrivalFrameTick(frame);
             if (_continuousForwardHandoff.Pending && ContinuousEntryFrameSafe(frame))
             {
                 bool matched = false;
@@ -245,7 +252,7 @@ public partial class PathExecutor
                     TrustedMiniMapPosition.IsValid(position) && ContinuousTravelDecisions.OrientationCompatible(position, waypoint, track))
                 {
                     ct.ThrowIfCancellationRequested();
-                    float limit = _relayActionPoint is { } prior && ReadContinuousActiveSkill(_teapotRelay, prior, frame) == "玛薇卡" ? 60 : 90;
+                    float limit = _relayActionPoint is { } prior && ReadContinuousActiveSkill(_teapotRelay, prior, frame, frameTick) == "玛薇卡" ? 60 : 90;
                     var diff = CameraRotateService.TryRotateToApproach(_rotateTask, Navigation.GetTargetOrientation(waypoint, position), frame, limit);
                     if (diff.HasValue && Math.Abs(diff.Value) < limit && _continuousForwardHandoff.Retarget(waypoint, track))
                     {

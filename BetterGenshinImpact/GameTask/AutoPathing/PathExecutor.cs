@@ -3669,6 +3669,7 @@ public partial class PathExecutor
         using var screen = keepForward && trustedPosition != null
             ? await CaptureContinuousForwardFrameAsync(trustedPosition, claimed: false)
             : keepForward ? CaptureToRectArea(ReleaseContinuousForwardHandoff) : CaptureToRectArea();
+        long entryFrameTick = ArrivalFrameTick(screen);
         var pixelYellowValue = screen.SrcMat.At<Vec3b>(1010, 814);
         var yellowBlood = (Math.Abs(pixelYellowValue[0] - 50) <= 10 &&
                             Math.Abs(pixelYellowValue[1] - 204) <= 10 &&
@@ -3700,6 +3701,7 @@ public partial class PathExecutor
             : default;
         // 正常交接已确认当前角色，不会切人；可信定位也复用这张实际出战图，无需再截一帧。
         using var afterSwitch = teapotState.RefreshFrame || (trustedPosition != null && !keepForward) ? CaptureToRectArea() : null;
+        if (afterSwitch != null) entryFrameTick = ArrivalFrameTick(afterSwitch);
         teapotState.RefreshFrame = false;
         bool positionMatched = false;
         Action<bool> observeMatch = matched => positionMatched = matched;
@@ -3731,14 +3733,14 @@ public partial class PathExecutor
                 startup?.TransferStartupTo(teapotState);
                 if (TryPrepareContinuousForwardHandoff(relay, teapotState, waypoint, nextWaypoint, continuousMovementTarget,
                         position, priorSample, afterSwitch ?? screen, allowContinuousForwardHandoff, true, yellowBlood,
-                        incomingSprint, priorSampleTick, out _))
+                        incomingSprint, priorSampleTick, entryFrameTick, out _))
                 {
                     if (relay != null) relay.ContinueAtNextPoint = TeapotRelayDecisions.GroundTravel(continuousMovementTarget!.MoveMode);
                     return;
                 }
                 // 大转角必须在发送鼠标旋转之前制动；小转角沿用主循环的增量转向。
                 float turnLimit = (relay?.LastActive == "玛薇卡" || relay == null && _hurryOnAvatar == "玛薇卡") &&
-                    ReadContinuousActiveSkill(relay, teapotState, afterSwitch ?? screen) == "玛薇卡" ? 60 : 90;
+                    ReadContinuousActiveSkill(relay, teapotState, afterSwitch ?? screen, entryFrameTick) == "玛薇卡" ? 60 : 90;
                 float? handoffDiff = CameraRotateService.TryRotateToApproach(_rotateTask, targetOrientation, afterSwitch ?? screen, turnLimit);
                 if (!handoffDiff.HasValue || Math.Abs(handoffDiff.Value) >= turnLimit)
                 {
@@ -3869,6 +3871,7 @@ public partial class PathExecutor
             using var screen2 = keepForward && num == 1 && trustedPosition != null
                 ? await CaptureContinuousForwardFrameAsync(trustedPosition, claimed: true)
                 : teapotState.ContinuousGroundMovement ? CaptureToRectArea(StopUntrustedMovement) : CaptureToRectArea();
+            long frameTick = ArrivalFrameTick(screen2);
             if (await SettleStoppedContinuousInputAsync(teapotState))
             {
                 lastContinuousSample = null;
@@ -4126,7 +4129,7 @@ public partial class PathExecutor
                     continuousMovementTarget, position, priorSample, screen2, allowContinuousForwardHandoff, freshForHandoff, yellowBlood,
                     fastMode && teapotState.SprintMouseLogo || incomingSprint && sampleTick - entrySampleTick <= 300 ||
                     (DateTime.UtcNow - fastModeColdTime).TotalMilliseconds is >= 0 and <= 1200,
-                    lastContinuousSampleTick, out continuousArrivalRadius))
+                    lastContinuousSampleTick, frameTick, out continuousArrivalRadius))
             {
                 if (relay != null) relay.ContinueAtNextPoint = TeapotRelayDecisions.GroundTravel(continuousMovementTarget!.MoveMode);
                 break;

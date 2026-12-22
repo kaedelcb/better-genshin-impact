@@ -95,13 +95,82 @@ public class TeapotVaresaVisionTests
     [Theory]
     [InlineData(null, false, 4)]
     [InlineData(null, true, 6)]
-    [InlineData("瓦雷莎", false, 8)]
+    [InlineData("瓦雷莎", false, 10)]
     [InlineData("玛薇卡", true, 8)]
     [InlineData("希诺宁", true, 6)]
     [InlineData("安娜丝塔夏", true, 6)]
     public void ContinuousArrivalUsesActualTravelProfile(string? role, bool sprinting, double radius)
     {
         Assert.Equal(radius, ContinuousTravelDecisions.RoleRadius(role, sprinting));
+    }
+
+    [Theory]
+    [InlineData("瓦雷莎", true, true, true, 10)]
+    [InlineData("瓦雷莎", true, false, true, 4)] // 已实际放过 E，但疾冲已结束。
+    [InlineData("瓦雷莎", true, true, false, 4)] // 切人后夜魂条可见，不代表已启动疾冲。
+    [InlineData("瓦雷莎", false, true, true, 4)]
+    [InlineData("玛薇卡", true, true, false, 8)]
+    [InlineData("玛薇卡", true, false, false, 4)]
+    [InlineData("玛薇卡", false, true, false, 4)]
+    [InlineData("希诺宁", true, true, false, 6)]
+    [InlineData("希诺宁", true, false, false, 4)]
+    [InlineData("安娜丝塔夏", true, true, false, 6)]
+    [InlineData("安娜丝塔夏", true, false, false, 4)]
+    [InlineData("安娜丝塔夏", false, true, false, 4)]
+    public void SkillArrivalRadiusRequiresCurrentActiveAvatarAndCurrentTravelEvidence(string avatar, bool active,
+        bool visible, bool varesaConsumed, double expected)
+    {
+        string? confirmed = ContinuousTravelDecisions.ConfirmedTravelRole(avatar, active, visible, varesaConsumed);
+        Assert.Equal(expected, ContinuousTravelDecisions.RoleRadius(confirmed, false));
+        if (confirmed == null) Assert.Equal(6, ContinuousTravelDecisions.RoleRadius(confirmed, true)); // 另有实际普通冲刺时仍用普通冲刺半径。
+    }
+
+    [Fact]
+    public void VaresaTenUnitArrivalIsNotClippedByOldEightUnitCandidateGate()
+    {
+        var previous = new Waypoint { X = 70, Y = 100, MoveMode = "dash" };
+        var current = new Waypoint { X = 100, Y = 100, MoveMode = "dash" };
+        var next = new Waypoint { X = 130, Y = 100, MoveMode = "dash" };
+        var position = new Point2f(90.5f, 100);
+        Assert.True(ContinuousTravelDecisions.Reached(current, previous, position, null, ContinuousTravelDecisions.MaxArrivalRadius));
+        Assert.False(ContinuousTravelDecisions.Reached(current, previous, position, null, 8));
+        var active = ContinuousTravelDecisions.ConfirmedTravelRole("瓦雷莎", true, true, true);
+        Assert.Equal(10, ContinuousTravelDecisions.ArrivalRadius(active, false, previous, current, next));
+        Assert.True(ContinuousTravelDecisions.Reached(current, previous, position, null,
+            ContinuousTravelDecisions.ArrivalRadius(active, false, previous, current, next)));
+        var expired = ContinuousTravelDecisions.ConfirmedTravelRole("瓦雷莎", true, false, true);
+        Assert.False(ContinuousTravelDecisions.Reached(current, previous, position, null,
+            ContinuousTravelDecisions.ArrivalRadius(expired, true, previous, current, next)));
+    }
+
+    [Fact]
+    public void RepeatedArrivalFrameDoesNotRefreshSkillEvidenceAge()
+    {
+        var clock = new ContinuousArrivalFrameClock();
+        Assert.Equal(1000, clock.Observe(10, 1000));
+        long repeated = clock.Observe(10, 1600);
+        Assert.Equal(1000, repeated);
+        Assert.False(ContinuousTravelDecisions.FreshArrivalFrame(repeated, 1600));
+        long fresh = clock.Observe(11, 1610);
+        Assert.True(ContinuousTravelDecisions.FreshArrivalFrame(fresh, 2110));
+        Assert.False(ContinuousTravelDecisions.FreshArrivalFrame(fresh, 2111));
+        Assert.Equal(2000, clock.Observe(null, 2000));
+        Assert.Equal(2100, clock.Observe(null, 2100));
+    }
+
+    [Fact]
+    public void VaresaArrivalDoesNotUseAnimationGraceOrLaterConfirmationForOldFrame()
+    {
+        var state = new VaresaHurryState();
+        state.BeginAttempt(Full);
+        Assert.False(state.ConfirmedForFrame(true, 100));
+        Assert.True(state.Observe(One, false, 200)); // 启动动画宽限只用于维持动作调度。
+        Assert.False(state.ConfirmedForFrame(false, 200));
+        Assert.False(state.ConfirmedForFrame(true, 199));
+        Assert.True(state.ConfirmedForFrame(true, 200));
+        Assert.False(state.ConfirmedForFrame(false, 300)); // 即使调度还处于宽限，半径已立即降回普通移动。
+        state.Reset();
+        Assert.False(state.ConfirmedForFrame(true, 1000));
     }
 
     [Fact]
