@@ -2687,6 +2687,7 @@ public partial class PathExecutor
         _MwkFly = PartyConfig.MwkFlyEnabled;
         // 一次赋值，供本次赶路执行中两处阈值判定共用，保证两处取值一致（R1.8）
         _mwkFlyJumpDistance = PartyConfig.MwkFlyJumpDistance;
+        InitializeTeapotRelay();
     }
 
     private void LogScreenResolution()
@@ -3517,14 +3518,24 @@ public partial class PathExecutor
         bool moveBeforeMainAvatarConfirmation = false, TrustedMiniMapPosition? trustedPosition = null)
     {
         trustedPosition ??= isPoint ? GetRoutePositionScope(waypoint) : ReturnPositionScope;
-        var travelAvatar = isPoint && !PartyConfig.UseNewHurrySystem && _hurryOnAvatar == "玛薇卡"
+        var relay = isPoint && !PartyConfig.UseNewHurrySystem && _teapotRelay is { } configuredRelay
+            && ResolveRelayCandidates(configuredRelay).Length > 0 ? configuredRelay : null;
+        var originalMove = waypoint.MoveMode;
+        var keepHurryAvatar = relay?.ContinueAtNextPoint == true && TeapotRelayDecisions.GroundTravel(originalMove);
+        if (relay != null)
+        {
+            relay.ContinueAtNextPoint = false;
+            if (!keepHurryAvatar) relay.Stall.Observe(0, 0, TimeSpan.Zero, false);
+        }
+        var travelAvatar = relay == null && isPoint && !PartyConfig.UseNewHurrySystem && _hurryOnAvatar == "玛薇卡"
             ? _combatScenes?.SelectAvatar(_hurryOnAvatar) : null;
-        await using var teapotState = new TeapotHurryOnState { SoloMavuika = IsSoloMavuikaHurry(travelAvatar) };
+        await using var teapotState = new TeapotHurryOnState { SoloMavuika = IsSoloMavuikaHurry(travelAvatar), RelayManaged = relay != null, RelayWaypoint = relay != null ? waypoint : null, RelayOriginalMove = originalMove };
+        _relayActionPoint = relay != null ? teapotState : null;
         bool soloMain = teapotState.SoloMavuika && int.TryParse(PartyConfig.MainAvatarIndex, out var mainSlot)
             && travelAvatar!.Index == mainSlot;
         bool fastReported = false;  // 抢报一次性短路 bool（fastsync-redesign-parameter-passing spec）
         // 单机玛薇卡兼任行走位时由下方统一确认，不另发后台数字键。
-        if (!soloMain || moveBeforeMainAvatarConfirmation) _ = Task.Run(() =>
+        if (relay == null && (!soloMain || moveBeforeMainAvatarConfirmation)) _ = Task.Run(() =>
         {
             // 替换位置：在 MoveTo 方法内的类似代码块
             if (!string.IsNullOrEmpty(PartyConfig.MainAvatarIndex) && isPoint)
@@ -3572,7 +3583,9 @@ public partial class PathExecutor
         var yellowBlood = (Math.Abs(pixelYellowValue[0] - 50) <= 10 &&
                             Math.Abs(pixelYellowValue[1] - 204) <= 10 &&
                             Math.Abs(pixelYellowValue[2] - 255) <= 10);
-        if (!yellowBlood && _combatScenes?.GetAvatars().Count > 1)
+        // 接力由实际出战及剩余距离决定，不在长路段入口先无条件切回行走位。
+        if (!keepHurryAvatar && !yellowBlood && _combatScenes?.GetAvatars().Count > 1
+            && (relay == null || !TeapotRelayDecisions.GroundTravel(originalMove)))
         {
             if (moveBeforeMainAvatarConfirmation && isPoint
                 && int.TryParse(PartyConfig.MainAvatarIndex, out var mainIndex) && mainIndex is >= 1 and <= 4)
@@ -3695,6 +3708,7 @@ public partial class PathExecutor
             if ((DateTime.UtcNow - moveToStartTime).TotalSeconds > 240)
             {
                 Logger.LogWarning("执行超时，放弃此次追踪");
+                if (relay != null) await teapotState.StopRelayActionAsync(ct);
                 if (isPoint && await TryRecoverPathEnvironmentAsync(ct))
                     throw new RetryNoCountException("环境恢复后重试当前路线段，不消耗重试次数");
                 throw new RetryException("路径点执行超时，放弃整条路径");
@@ -3702,6 +3716,7 @@ public partial class PathExecutor
 
             using var screen2 = CaptureToRectArea();
 
+            if (relay != null && !Bv.IsInMainUi(screen2)) await teapotState.StopRelayActionAsync(ct);
             EndJudgment(screen2);
 
             // hoeing-return-fightpoint-climb-detect-drop:
@@ -3730,6 +3745,7 @@ public partial class PathExecutor
                 }
             }
 
+             var priorRelayPositionTime = _prePositionUpdateTime;
              (position, additionalTimeInMs) = trustedPosition == null
                  ? await GetPositionAndTime(screen2, waypoint, isPoint, observePickupPosition,
                      recoveryAnchor: relocalizeNextFrame ? recoveryAnchor : default)
@@ -3898,7 +3914,7 @@ public partial class PathExecutor
                 }
             }
 
-            if(runToDash == false && distance > 40 && waypoint.MoveMode == MoveModeEnum.Run.Code && avatar?.Name == "玛薇卡")
+            if(relay == null && runToDash == false && distance > 40 && waypoint.MoveMode == MoveModeEnum.Run.Code && avatar?.Name == "玛薇卡")
             {
                 runToDash = true;
                 distanceHalf = distance*2/4;
@@ -3922,11 +3938,24 @@ public partial class PathExecutor
                                                                               || waypoint.MoveMode == MoveModeEnum.Jump.Code || (waypoint.MoveMode == MoveModeEnum.Climb.Code && distance < 20)) && avatar?.Name == "玛薇卡"));
             
 
-            if (avatar != null && isPoint && !yellowBlood)
+            if (relay != null)
+            {
+                var sprintBefore = teapotState.SprintMouseLogo;
+                if (await ExecuteTeapotRelayAsync(relay, teapotState, waypoint, nextWaypoint, nextDistance, distance, position,
+                    additionalTimeInMs, screen2, num, yellowBlood, originalMove,
+                    trustedPosition != null || _prePositionUpdateTime > priorRelayPositionTime))
+                {
+                    fastMode = false;
+                    continue; // 切人、启停技能和脱困后重新取画面与位置。
+                }
+                if (teapotState.SprintMouseLogo != sprintBefore) fastMode = false;
+            }
+
+            if ((avatar != null || relay != null) && isPoint && !yellowBlood)
             {
                 // 新赶路系统启用时跳过旧版赶路逻辑（公版赶路放在下方到达判断与视角旋转之后执行）
                 bool skipOldHurry = PartyConfig.UseNewHurrySystem;
-                if (!PartyConfig.UseNewHurrySystem)
+                if (relay == null && !PartyConfig.UseNewHurrySystem && avatar != null)
                 {
                     // 茶包版赶路逻辑已抽离到 TeapotHurryOnHelper.cs（选项1：position/additionalTimeInMs 按值传入）。
                     // 返回 true 表示原"赶路靠近超时-2"应 break 主循环。
@@ -3987,6 +4016,12 @@ public partial class PathExecutor
             var stopThresholdNonPoint = closeDistance.HasValue ? closeDistance.Value : (retryDis > 6 ? 15 : 4);
             if (distance < (!isPoint ? stopThresholdNonPoint : (teapotState.HurryOnLogo? 4 : 6)))
             {
+                if (relay != null)
+                {
+                    await teapotState.StopRelayActionAsync(ct);
+                    relay.ContinueAtNextPoint = TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, nextWaypoint, nextDistance)
+                        && !RelayTurnTooSharp(waypoint, nextWaypoint, relay.LastActive);
+                }
                 if (teapotState.HurryOnIn)
                 {
                     using (var bitmap2 = CaptureToRectArea())
@@ -4156,6 +4191,7 @@ public partial class PathExecutor
                         var delta = prevPositions[^1] - prevPositions[^8];
                         if (Math.Abs(delta.X) + Math.Abs(delta.Y) < 3)
                         {
+                            if (relay != null) await teapotState.StopRelayActionAsync(ct);
                             // === 联机模式：路上复苏后卡住的统一处理 ===
                             // 优先于原有随机脱困逻辑：复苏后残血玩家随机扭动 / 跳跃大概率走不动，
                             // 直接传送神像回血 + 抛 RetryException 跳到下一段汇合更可靠
@@ -4345,12 +4381,12 @@ public partial class PathExecutor
             }
             else if (waypoint.MoveMode == MoveModeEnum.Dash.Code)
             {
-                if (distance > (waypoint.Action == ActionEnum.Fight.Code ? 5 : (!teapotState.HurryOnLogo ? 35 : 20))) // 距离大于25时可以使用疾跑
+                if ((relay == null || teapotState.SprintMouseLogo) && distance > (waypoint.Action == ActionEnum.Fight.Code ? 5 : (!teapotState.HurryOnLogo ? 35 : 20))) // 距离大于25时可以使用疾跑
                 {
                     if (Math.Abs((fastModeColdTime - DateTime.UtcNow).TotalMilliseconds) > 1000) //冷却一会
                     {
                         fastModeColdTime = DateTime.UtcNow;
-                        if (!teapotState.HurryOnLogo && dushed && teapotState.Mwktiao)
+                        if (relay == null && !teapotState.HurryOnLogo && dushed && teapotState.Mwktiao)
                         {
                             dushed = false;
                             Task.Run(async () =>
@@ -4407,8 +4443,8 @@ public partial class PathExecutor
                 }
             }
 
-            // 使用小道具
-            if (PartyConfig.UseGadgetIntervalMs > 0)
+            // 使用小道具：接力时不与尚未结束的玛薇卡动作争用按键。
+            if ((relay == null || teapotState.SoloAction.IsCompleted) && PartyConfig.UseGadgetIntervalMs > 0)
             {
                 if ((DateTime.UtcNow - _useGadgetLastUseTime).TotalMilliseconds > PartyConfig.UseGadgetIntervalMs)
                 {

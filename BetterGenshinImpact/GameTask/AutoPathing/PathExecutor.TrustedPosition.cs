@@ -75,11 +75,13 @@ public partial class PathExecutor
         if (!isPoint) return;
         if (_fightRevivalPoint != null && _multiplayerRevivalDetected != 0)
         {
+            if (_relayActionPoint != null) await _relayActionPoint.StopRelayActionAsync(ct);
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
             await RecoverFightRevivalAsync();
         }
         if (_fightRevivalPoint == null && TryConsumeRevivalSignal())
         {
+            if (_relayActionPoint != null) await _relayActionPoint.StopRelayActionAsync(ct);
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
             Logger.LogWarning("[联机] 走路中检测到复苏信号，跳过本段，前往七天神像回血");
             await TpStatueOfTheSeven(requireLoadingScreen: true, forceStatue: true);
@@ -88,6 +90,7 @@ public partial class PathExecutor
         await HandleCollectiveSkipAsync(MultiplayerCoordinator, CooperativeContext?.IsReplay == true,
             ComputeProgress(CurWaypoints.Item1, CurWaypoint.Item1), async request =>
             {
+                if (_relayActionPoint != null) await _relayActionPoint.StopRelayActionAsync(ct);
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                 Logger.LogWarning("[联机] 走路中收到集体跳段请求，skipId={SkipId}, target={Target}，前往七天神像回血",
                     request.SkipId, request.TargetProgress);

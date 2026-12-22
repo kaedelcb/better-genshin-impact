@@ -6,6 +6,7 @@ using BetterGenshinImpact.GameTask.AutoFightOfficial;
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json.Serialization;
 using Serilog.Core;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -189,7 +190,22 @@ public partial class PathingPartyConfig : ObservableObject, IJsonOnDeserialized
 
     // 茶包版赶路角色列表（UseNewHurrySystem == false）
     [JsonIgnore]
-    public List<string> TeapotHurryOnAvatarList { get; } = ["","自动","玛薇卡","瓦雷莎","希诺宁"];
+    public List<string> TeapotHurryOnAvatarList { get; } = ["","自动","玛薇卡","瓦雷莎","希诺宁","安娜丝塔夏"];
+
+    public const string NoTeapotRelay = "不启用";
+
+    [JsonIgnore]
+    public List<string> TeapotRelayAvatarList => [NoTeapotRelay, .. TeapotHurryOnAvatarList.Where(name =>
+        !string.IsNullOrEmpty(name) && name != "自动" && name != TeapotHurryOnAvatar)];
+
+    [JsonIgnore]
+    public bool TeapotMavuikaSelected => TeapotHurryOnAvatar == "玛薇卡" ||
+        (!string.IsNullOrEmpty(TeapotHurryOnAvatar) && TeapotRelayAvatar == "玛薇卡") ||
+        (TeapotHurryOnAvatar == "自动" && TeapotRelayAvatar != NoTeapotRelay);
+
+    [JsonIgnore]
+    public bool TeapotAnastasyaSelected => !UseNewHurrySystem && !string.IsNullOrEmpty(TeapotHurryOnAvatar) &&
+        (TeapotHurryOnAvatar == TeapotRelayDecisions.Anastasya || TeapotRelayAvatar == TeapotRelayDecisions.Anastasya);
 
     // 当前生效版本对应的角色列表（业务逻辑与 InitializeTravelMode 使用）
     [JsonIgnore]
@@ -201,7 +217,37 @@ public partial class PathingPartyConfig : ObservableObject, IJsonOnDeserialized
     // 茶包版记忆的赶路角色（方案 A：两个版本各记各的，切换时互不影响）。
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HurryOnAvatar))]
+    [NotifyPropertyChangedFor(nameof(TeapotRelayAvatarList))]
+    [NotifyPropertyChangedFor(nameof(TeapotMavuikaSelected))]
+    [NotifyPropertyChangedFor(nameof(TeapotAnastasyaSelected))]
     private string _teapotHurryOnAvatar = "";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TeapotMavuikaSelected))]
+    [NotifyPropertyChangedFor(nameof(TeapotAnastasyaSelected))]
+    private string _teapotRelayAvatar = NoTeapotRelay;
+
+    // 安娜丝塔夏长 E 生效后的补充冲刺间隔（秒），0 表示仅在启动时冲刺。
+    [ObservableProperty]
+    private double _anastasyaSprintIntervalSeconds = TeapotRelayDecisions.DefaultAnastasyaSprintIntervalSeconds;
+
+    partial void OnAnastasyaSprintIntervalSecondsChanged(double value)
+    {
+        var normalized = TeapotRelayDecisions.NormalizeAnastasyaSprintInterval(value);
+        if (!value.Equals(normalized)) AnastasyaSprintIntervalSeconds = normalized;
+    }
+
+    partial void OnTeapotHurryOnAvatarChanged(string value)
+    {
+        if (value == TeapotRelayAvatar && value != NoTeapotRelay)
+            TeapotRelayAvatar = NoTeapotRelay;
+    }
+
+    partial void OnTeapotRelayAvatarChanged(string value)
+    {
+        if (!TeapotRelayAvatarList.Contains(value))
+            TeapotRelayAvatar = NoTeapotRelay;
+    }
 
     // 公版/新版记忆的赶路角色（方案 A：两个版本各记各的，切换时互不影响）。
     [ObservableProperty]
@@ -241,6 +287,7 @@ public partial class PathingPartyConfig : ObservableObject, IJsonOnDeserialized
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HurryOnAvatarList))]
     [NotifyPropertyChangedFor(nameof(HurryOnAvatar))]
+    [NotifyPropertyChangedFor(nameof(TeapotAnastasyaSelected))]
     private bool _useNewHurrySystem = false;
 
     // 旧配置迁移：历史版本只存单一 hurryOnAvatar 字段。反序列化完成后（此时 UseNewHurrySystem

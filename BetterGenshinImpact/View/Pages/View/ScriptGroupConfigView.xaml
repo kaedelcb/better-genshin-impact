@@ -462,7 +462,7 @@
                                                      <Setter Property="IsEnabled" Value="False"/>
                                                      <Style.Triggers>
                                                          <!-- 当 HurryOnAvatar 等于 '玛位卡' 时启用 -->
-                                                         <DataTrigger Binding="{Binding PathingConfig.TeapotHurryOnAvatar}" Value="玛薇卡">
+                                                         <DataTrigger Binding="{Binding PathingConfig.TeapotMavuikaSelected}" Value="True">
                                                              <Setter Property="IsEnabled" Value="True"/>
                                                          </DataTrigger>
                                                      </Style.Triggers>
@@ -495,7 +495,7 @@
                                     <Setter Property="IsEnabled" Value="False"/>
                                     <Style.Triggers>
                                         <!-- 当 HurryOnAvatar 等于 '玛薇卡' 时启用 -->
-                                        <DataTrigger Binding="{Binding PathingConfig.TeapotHurryOnAvatar}" Value="玛薇卡">
+                                        <DataTrigger Binding="{Binding PathingConfig.TeapotMavuikaSelected}" Value="True">
                                             <Setter Property="IsEnabled" Value="True"/>
                                         </DataTrigger>
                                     </Style.Triggers>
@@ -503,6 +503,45 @@
                             </ui:TextBox.Style>
                         </ui:TextBox>
                         
+                    </Grid>
+                    <Grid Margin="16,12,16,8" Visibility="{Binding PathingConfig.UseNewHurrySystem, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                            <ui:TextBlock Text="{i18n:T 接力赶路角色}" FontTypography="Body" />
+                            <ui:TextBlock Text="{i18n:T 当前角色赶路技能结束且冷却时，由另一角色接力；均未就绪则正常跑步}"
+                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ComboBox Grid.Column="1" MinWidth="128" VerticalAlignment="Center"
+                                  AutomationProperties.Name="{i18n:T 接力赶路角色}"
+                                  ItemsSource="{Binding PathingConfig.TeapotRelayAvatarList}"
+                                  SelectedItem="{Binding PathingConfig.TeapotRelayAvatar}">
+                            <ComboBox.Style>
+                                <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding PathingConfig.TeapotHurryOnAvatar}" Value="">
+                                            <Setter Property="IsEnabled" Value="False" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ComboBox.Style>
+                        </ComboBox>
+                    </Grid>
+                    <Grid Margin="16,8,16,8" Visibility="{Binding PathingConfig.TeapotAnastasyaSelected, Converter={StaticResource BooleanToVisibilityConverter}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                            <ui:TextBlock Text="{i18n:T 安娜丝塔夏冲刺间隔（秒）}" FontTypography="Body" />
+                            <ui:TextBlock Text="{i18n:T 赶路状态下每隔指定秒数点按一次冲刺；0 表示仅在启动时冲刺，最小间隔 0.2 秒}"
+                                          Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ui:TextBox Grid.Column="1" MinWidth="80" VerticalAlignment="Center" HorizontalContentAlignment="Center"
+                                    AutomationProperties.Name="{i18n:T 安娜丝塔夏冲刺间隔（秒）}"
+                                    Text="{Binding PathingConfig.AnastasyaSprintIntervalSeconds, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
                     </Grid>
                 <!-- 新版赶路系统（实验性） -->
                 <ui:CardExpander Margin="16,5,16,10" 

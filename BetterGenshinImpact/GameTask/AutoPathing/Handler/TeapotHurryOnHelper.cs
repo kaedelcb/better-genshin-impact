@@ -39,7 +39,50 @@ public partial class PathExecutor
         public bool SoloMavuika;
         public bool SkipSoloHurry;
         public bool RefreshFrame;
-        public ValueTask DisposeAsync() => new(SoloAction);
+        // 接力时仍复用玛薇卡原有动作，但子任务必须在切人/路点退出前结束。
+        public bool RelayManaged;
+        public bool RelayApproaching;
+        public bool RelayApproachSwitchAttempted;
+        public WaypointForTrack? RelayWaypoint;
+
+        public void ResetRelayMotion()
+        {
+            HurryOnLogo = SprintMouseLogo = TrackingLogo = Mwktiao = true;
+            HurryOnIn = IsFlyingMwk = IsFlyingIn = Aa = MwktiaoIn = false;
+            MavikaFlyCount = RunCount = ContinueHurryOn = IsClimbLogo = NextistanceCount = 0;
+            LastElementalSkillTime = DateTime.MinValue;
+        }
+
+        public string? RelayOriginalMove;
+        private CancellationTokenSource? _relayStop;
+        public CancellationToken RelayToken(CancellationToken parent) =>
+            (_relayStop ??= CancellationTokenSource.CreateLinkedTokenSource(parent)).Token;
+
+        public async Task StopRelayActionAsync(CancellationToken parent)
+        {
+            if (!RelayManaged || _relayStop == null) return;
+            bool cancelling = !SoloAction.IsCompleted;
+            if (cancelling) _relayStop.Cancel();
+            try { await SoloAction; }
+            catch (Exception ex) when (cancelling && !parent.IsCancellationRequested && ex is (OperationCanceledException or NormalEndException)) { }
+            finally
+            {
+                _relayStop.Dispose();
+                _relayStop = null;
+                SoloAction = Task.CompletedTask;
+                if (RelayWaypoint != null && RelayOriginalMove != null) RelayWaypoint.MoveMode = RelayOriginalMove;
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (RelayManaged)
+            {
+                try { await StopRelayActionAsync(CancellationToken.None); }
+                finally { InputHub.ReleaseAll(); }
+            }
+            else await SoloAction;
+        }
         public bool HurryOnLogo = true;
         public bool HurryOnIn = false;
         public bool SprintMouseLogo = true;
@@ -111,19 +154,21 @@ public partial class PathExecutor
         TeapotHurryOnState st)
     {
                 var soloMavuika = st.SoloMavuika;
-                if (soloMavuika)
+                var ownedAction = soloMavuika || st.RelayManaged;
+                var ct = st.RelayManaged ? st.RelayToken(this.ct) : this.ct;
+                if (ownedAction)
                 {
                     if (st.SkipSoloHurry || !st.SoloAction.IsCompleted) return false;
                     await st.SoloAction; // 传播本路点动作的取消/异常，不启动第二个输入者
                 }
 
-                Task<bool> ReadMavuikaSkillAsync(int probes) => soloMavuika
+                Task<bool> ReadMavuikaSkillAsync(int probes) => ownedAction
                     ? AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, probes, ct)
                     : AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, probes, ct);
 
                 // 以下为旧赶路系统逻辑（仅在 UseNewHurrySystem=false 时执行）
                 // 自动赶路的靠近节点模式
-                if (!st.HurryOnLogo && st.TrackingLogo && 
+                if (!st.RelayManaged && !st.HurryOnLogo && st.TrackingLogo &&
                     (PartyConfig.TravelMode == "精准靠近" && distance < (!string.IsNullOrEmpty(nextWaypoint?.Action) ? 30 : avatar.Name == "瓦雷莎" ? 30 : 25) //精准靠近
                      || (PartyConfig.TravelMode == "连续赶路" && distance < 40 && (nextDistance < 25 || nextWaypoint?.Type == WaypointType.Target.Code || waypoint.Type == WaypointType.Target.Code 
                                                                                || nextWaypoint?.Action == MoveModeEnum.Fly.Code || waypoint?.Action == ActionEnum.CombatScript.Code
@@ -308,7 +353,12 @@ public partial class PathExecutor
                 {
                     //判断是否在飞行状态
                     var notflying = Bv.GetMotionStatus(screen2) != MotionStatus.Fly;
-                    if (soloMavuika)
+                    if (st.RelayManaged)
+                    {
+                        // 调度器已确认出战；不得在技能动作中再次切角色。
+                        if (!Bv.IsInMainUi(screen2) || !avatar.IsActive(screen2)) return false;
+                    }
+                    else if (soloMavuika)
                     {
                         if (!await EnsureSoloHurryAvatarAsync(avatar, st, canSwitch: notflying) || st.RefreshFrame)
                             return false;
@@ -367,7 +417,7 @@ public partial class PathExecutor
                                 await Delay(480, ct);
                                 
                                 using var region3 = CaptureToRectArea();
-                                if (soloMavuika && (!Bv.IsInMainUi(region3) || !avatar.IsActive(region3))) return;
+                                if (ownedAction && (!Bv.IsInMainUi(region3) || !avatar.IsActive(region3))) return;
                                 if (waypoint?.MoveMode == MoveModeEnum.Fly.Code && _MwkFly)
                                 {
                                     var pos33 = region3.SrcMat.At<Vec3b>(1028, 1584);
@@ -537,11 +587,11 @@ public partial class PathExecutor
                                         }
                                     }
                                 }
-                                else
+                                else if (!st.RelayManaged)
                                 {
                                     avatar.LastSkillTime = DateTime.UtcNow;
                                 }
-                                
+
                                 if (!st.IsFlyingIn&&MwkFlyJumpDecisions.ShouldTriggerMwkFlyJump(_mwkFlyJumpDistance, distance, Bv.GetMotionStatus(region3) == MotionStatus.Fly))
                                 {
                                     // 检查距离上次执行的时间间隔，至少1.5秒
@@ -596,12 +646,12 @@ public partial class PathExecutor
                                     }
                                 }
                               }
-                              catch (Exception ex) when (!soloMavuika && TryStashBackgroundRetry(ex))
+                              catch (Exception ex) when (!ownedAction && TryStashBackgroundRetry(ex))
                               {
-                                  // 只有未被等待的旧任务需要暂存；单机任务由路点直接传播异常。
+                                  // 只有未被等待的旧任务需要暂存；受控任务由路点直接传播异常。
                               }
                             },ct);
-                            if (soloMavuika) st.SoloAction = action;
+                            if (ownedAction) st.SoloAction = action;
                         }
                         else
                         {
