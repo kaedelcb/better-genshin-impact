@@ -96,6 +96,78 @@ public class TeapotRelayTests
     }
 
     [Fact]
+    public async Task AnastasyaStartupReturnsControlDuringBothHoldsAndOwnsSprintUntilConsumed()
+    {
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true };
+        var releaseE = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredSprint = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSprint = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int navigationFrames = 0;
+
+        Assert.True(point.TryStartAnastasyaAction(async token =>
+        {
+            await releaseE.Task.WaitAsync(token);
+            enteredSprint.SetResult(true);
+            await releaseSprint.Task.WaitAsync(token);
+        }, CancellationToken.None));
+        Assert.True(point.AnastasyaActionOwned);
+        Assert.False(point.SoloAction.IsCompleted);
+        Assert.False(point.SprintMouseLogo);
+        // 实际调度入口返回而非等待长 E，主寻路可以继续一帧；此时不能再启动技能。
+        navigationFrames++;
+        Assert.False(point.TryStartAnastasyaAction(_ => Task.CompletedTask, CancellationToken.None));
+        releaseE.SetResult(true);
+        await enteredSprint.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(point.SoloAction.IsCompleted);
+        Assert.False(point.SprintMouseLogo);
+        navigationFrames++;
+        releaseSprint.SetResult(true);
+        await point.SoloAction.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, navigationFrames);
+        Assert.True(point.AnastasyaActionOwned); // 主循环消费完成结果/换帧之前仍独占按键。
+        Assert.False(point.TryStartAnastasyaAction(_ => Task.CompletedTask, CancellationToken.None));
+        await point.StopRelayActionAsync(CancellationToken.None);
+        Assert.False(point.AnastasyaActionOwned);
+        Assert.True(point.SoloAction.IsCompletedSuccessfully);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoppingAnastasyaActionReleasesCurrentHoldBeforeHandoff(bool sprintPhase)
+    {
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true };
+        bool eHeld = false, sprintHeld = false, subsequentSprint = false;
+        Assert.True(point.TryStartAnastasyaAction(async token =>
+        {
+            eHeld = !sprintPhase;
+            sprintHeld = sprintPhase;
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { eHeld = sprintHeld = false; }
+            subsequentSprint = true;
+        }, CancellationToken.None));
+        Assert.Equal(!sprintPhase, eHeld);
+        Assert.Equal(sprintPhase, sprintHeld);
+        await point.StopRelayActionAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(eHeld);
+        Assert.False(sprintHeld);
+        Assert.False(subsequentSprint);
+        Assert.False(point.AnastasyaActionOwned);
+        Assert.True(point.TryStartAnastasyaAction(_ => Task.CompletedTask, CancellationToken.None));
+        await point.StopRelayActionAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task AnastasyaActionFailurePropagatesAndReturnsOwnership()
+    {
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true };
+        Assert.True(point.TryStartAnastasyaAction(_ => Task.FromException(new InvalidOperationException("test")), CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => point.StopRelayActionAsync(CancellationToken.None));
+        Assert.False(point.AnastasyaActionOwned);
+        Assert.True(point.SoloAction.IsCompletedSuccessfully);
+    }
+
+    [Fact]
     public void AutomaticPrimaryExcludesSecondaryAndMissingRolesDegrade()
     {
         Assert.Equal(new[] { "玛薇卡", "安娜丝塔夏" }, TeapotRelayDecisions.Resolve("自动", "安娜丝塔夏", ["玛薇卡", "安娜丝塔夏", "班尼特"]));

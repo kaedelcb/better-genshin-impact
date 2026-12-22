@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
@@ -209,24 +210,26 @@ public partial class PathExecutor
         return true;
     }
 
-    private async Task<bool> StartRelaySkillAsync(Avatar avatar, TravelRecord record)
+    private async Task<bool> StartRelaySkillAsync(Avatar avatar, TravelRecord record, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         record.ReadyObserved = false;
         record.LastCast = DateTime.UtcNow;
         record.ProbeAfter = record.LastCast.AddSeconds(2);
         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
         if (avatar.Name is "瓦雷莎" or TeapotRelayDecisions.Anastasya)
-            await SimulateHoldActionAsync(GIActions.ElementalSkill, avatar.Name == "瓦雷莎" ? 300 : 600, ct);
+            await SimulateHoldActionAsync(GIActions.ElementalSkill, avatar.Name == "瓦雷莎" ? 300 : 600, token);
         else
             InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-        await Delay(400, ct);
+        await Delay(400, token);
         // 技能启动后观察新画面，允许动画/UI 延迟；失败不记满 CD。
         for (int attempt = 0; attempt < 3; attempt++)
         {
+            token.ThrowIfCancellationRequested();
             using var frame = CaptureToRectArea();
             if (!Bv.IsInMainUi(frame) || !avatar.IsActive(frame))
             {
-                await Delay(200, ct);
+                await Delay(200, token);
                 continue; // 动画遮挡时允许复核，但不重新按技能。
             }
             if (IsRelayTravelActive(avatar, frame, record))
@@ -236,38 +239,46 @@ public partial class PathExecutor
                 Logger.LogInformation("自动赶路：{Name} 技能赶路已确认", avatar.Name);
                 return true;
             }
-            await Delay(200, ct);
+            await Delay(200, token);
         }
         record.ProbeAfter = DateTime.UtcNow.AddSeconds(3);
         Logger.LogInformation("自动赶路：{Name} 技能状态未确认，稍后复核", avatar.Name);
         return false;
     }
 
-    private async Task StartAnastasyaSprintAsync(Avatar avatar, TravelRecord record)
+    private async Task StartAnastasyaSprintAsync(Avatar avatar, TravelRecord record, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (record.SprintStarted) return;
-        // 用户确认冰神长 E 后需要补点几次右键。每次确认当前出战，避免错误角色冲刺。
-        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+        // 主路线独占 W 和转向；此动作只操作冲刺，不在接近/恢复期间重新按 W。
         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
         for (int i = 0; i < 3; i++)
         {
+            token.ThrowIfCancellationRequested();
             using var frame = CaptureToRectArea();
             if (!Bv.IsInMainUi(frame) || !avatar.IsActive(frame))
             {
-                await Delay(100, ct);
+                await Delay(100, token);
                 return;
             }
+            token.ThrowIfCancellationRequested();
             if (i < 2)
                 InputHub.Foreground.SimulateAction(GIActions.SprintMouse);
             else
             {
                 // 最后一次需要持续冲刺约 0.8 秒；取消或异常时由长按助手保证松键。
-                await SimulateHoldActionAsync(GIActions.SprintMouse, TeapotRelayDecisions.AnastasyaStartupSprintHoldMs, ct);
+                await SimulateHoldActionAsync(GIActions.SprintMouse, TeapotRelayDecisions.AnastasyaStartupSprintHoldMs, token);
                 record.LastAnastasyaSprintTick = Environment.TickCount64;
             }
-            await Delay(150, ct);
+            await Delay(150, token);
         }
         record.SprintStarted = true; // 三次实际发出后才记录；暂时遮挡则下帧可继续补发。
+    }
+
+    private async Task RunAnastasyaStartupAsync(Avatar avatar, TravelRecord record, bool activateSkill, CancellationToken token)
+    {
+        if (!activateSkill || await StartRelaySkillAsync(avatar, record, token))
+            await StartAnastasyaSprintAsync(avatar, record, token);
     }
 
     // true：已切人/按技能，主循环下一帧重新定位；false：照常继续导航与移动。
@@ -316,12 +327,19 @@ public partial class PathExecutor
         }
         if (active == null && candidates.Length == 0) return false;
 
-        // 玛薇卡旧版动作在受控子任务内运行；未结束时继续导航，但不得切换或启动新动作。
+        // 玛薇卡和冰神的受控动作未结束时允许定位、视角调整，但禁止切换或启动第二个动作。
         if (!point.SoloAction.IsCompleted)
         {
-            if (!point.RelayApproaching && eligible) return false;
+            if (!point.RelayApproaching && eligible && (!point.AnastasyaActionOwned ||
+                canSwitch && freshPosition && TeapotRelayDecisions.GroundTravel(originalMove))) return false;
             await point.StopRelayActionAsync(ct);
             await Delay(100, ct);
+            return true;
+        }
+        if (point.AnastasyaActionOwned)
+        {
+            // 收回动作所有权后重新取帧：当前 frame 可能仍是 E/右键松开前的截图。
+            await point.StopRelayActionAsync(ct);
             return true;
         }
         await point.SoloAction; // 子任务异常必须由路线主流程处理。
@@ -420,7 +438,12 @@ public partial class PathExecutor
             if (active.Name == TeapotRelayDecisions.Anastasya)
             {
                 var r = relay.Record(active.Name);
-                if (!r.SprintStarted) { await StartAnastasyaSprintAsync(active, r); return true; }
+                if (!r.SprintStarted)
+                {
+                    if (groundTravel && freshPosition)
+                        point.TryStartAnastasyaAction(token => RunAnastasyaStartupAsync(active, r, false, token), ct);
+                    return false; // 启动冲刺的 800ms 长按期间仍继续定位、转向。
+                }
                 // 仅在确认为冰神长 E 赶路状态、能正常前进时周期点按；靠近、切人及脱困分支均在前面让位。
                 var tick = Environment.TickCount64;
                 if (groundTravel && freshPosition && TeapotRelayDecisions.IsAnastasyaSprintDue(
@@ -479,8 +502,12 @@ public partial class PathExecutor
                 true, false, false, true, "", point);
             return false;
         }
-        if (await StartRelaySkillAsync(target, targetRecord) && chosen == TeapotRelayDecisions.Anastasya)
-            await StartAnastasyaSprintAsync(target, targetRecord);
+        if (chosen == TeapotRelayDecisions.Anastasya)
+        {
+            point.TryStartAnastasyaAction(token => RunAnastasyaStartupAsync(target, targetRecord, true, token), ct);
+            return false; // 长 E 开始后直接进入本轮到达判断和转向，不 await 整段技能动作。
+        }
+        await StartRelaySkillAsync(target, targetRecord, ct);
         return true;
     }
 }

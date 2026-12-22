@@ -3986,6 +3986,7 @@ public partial class PathExecutor
                         }
 
                         Logger.LogInformation("当前行走角色血量仍过低，尝试切换人-2");
+                        if (teapotState.AnastasyaActionOwned) await teapotState.StopRelayActionAsync(ct);
                         await SurvivalAvatarSwitchService.SwitchAwayFromLowHpAsync(_combatScenes, PartyConfig,
                             index => SwitchAvatar(index));
                     }
@@ -4317,6 +4318,8 @@ public partial class PathExecutor
 
                 if (consecutiveRotationCountBeyondAngle > 10)
                 {
+                    // 必须站定重转时不让冰神的异步技能/冲刺继续争用输入。
+                    if (teapotState.AnastasyaActionOwned) await teapotState.StopRelayActionAsync(ct);
                     // 松W键，站定好转向，转完重新按下W继续走
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                     await WaitUntilRotatedTo(targetOrientation, 2);
@@ -4334,6 +4337,14 @@ public partial class PathExecutor
                     await Delay(moveLoopDelayMs, ct);
                     continue;
                 }
+            }
+
+            // 冰神启动动作独占 E/右键，主循环已经完成本轮定位、到达判断和转向，W 仍由主循环维持。
+            // 跳过普通冲刺/其他按键，尤其避免在最后一次 800ms 右键长按中途发 KeyUp。
+            if (teapotState.AnastasyaActionOwned)
+            {
+                await Delay(moveLoopDelayMs, ct);
+                continue;
             }
 
             // 根据指定方式进行移动
@@ -5151,7 +5162,8 @@ public partial class PathExecutor
                     _prePositionMapKey = string.Empty;
                 }
             }else if (waypoint.Misidentification.HandlingMode == "mapRecognition"){
-                //大地图识别坐标
+                //大地图识别坐标：先结束冰神异步输入，避免 E/右键延续到地图界面。
+                if (_relayActionPoint?.AnastasyaActionOwned == true) await _relayActionPoint.StopRelayActionAsync(ct);
                 DateTime start = DateTime.UtcNow;
                 TpTask tpTask = new TpTask(ct);
                 await tpTask.OpenBigMapUi(mapName: waypoint.MapName);
@@ -5232,6 +5244,11 @@ public partial class PathExecutor
      */
     public async Task ResolveAnomalies(ImageRegion? imageRegion = null)
     {
+        if (_relayActionPoint?.AnastasyaActionOwned == true)
+        {
+            await _relayActionPoint.StopRelayActionAsync(ct);
+            imageRegion = null; // 动作松开后重新截图，不能拿取消前的画面点击。
+        }
         using var ownedImageRegion = imageRegion == null ? CaptureToRectArea() : null;
         imageRegion ??= ownedImageRegion!;
 

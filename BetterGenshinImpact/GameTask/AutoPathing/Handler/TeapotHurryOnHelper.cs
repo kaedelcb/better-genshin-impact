@@ -32,10 +32,22 @@ public partial class PathExecutor
     /// 茶包版赶路跨帧状态。原为 MoveTo 的局部变量，抽离后需跨帧保持 + 供 fire-and-forget 后台任务回写，
     /// 故收进本对象（由 MoveTo 每次进入时 new 一个，与公版 HurryOnState 平行独立）。
     /// </summary>
-    private class TeapotHurryOnState : IAsyncDisposable
+    internal sealed class TeapotHurryOnState : IAsyncDisposable
     {
-        // 单机玛薇卡保留异步转向，但同一时间只允许一批动作；离开路点前收回输入所有权。
+        // 单机玛薇卡和受控接力保留异步转向，同一时间只允许一批动作；离开路点前收回输入所有权。
         public Task SoloAction = Task.CompletedTask;
+        public bool AnastasyaActionOwned { get; private set; }
+
+        public bool TryStartAnastasyaAction(Func<CancellationToken, Task> action, CancellationToken parent)
+        {
+            parent.ThrowIfCancellationRequested();
+            if (!RelayManaged || AnastasyaActionOwned || !SoloAction.IsCompletedSuccessfully) return false;
+            AnastasyaActionOwned = true;
+            SprintMouseLogo = false;
+            // 立即启动异步动作，到首次等待时将控制权还给当前寻路循环。
+            SoloAction = action(RelayToken(parent));
+            return true;
+        }
         public bool SoloMavuika;
         public bool SkipSoloHurry;
         public bool RefreshFrame;
@@ -70,6 +82,7 @@ public partial class PathExecutor
                 _relayStop.Dispose();
                 _relayStop = null;
                 SoloAction = Task.CompletedTask;
+                AnastasyaActionOwned = false;
                 if (RelayWaypoint != null && RelayOriginalMove != null) RelayWaypoint.MoveMode = RelayOriginalMove;
             }
         }
