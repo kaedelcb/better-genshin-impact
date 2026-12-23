@@ -21,15 +21,68 @@ public sealed class OnlineHoeingBatch
     internal Mistletoe.Shared.CoordinatedStopSignal? RecoveryStopSignal { get; private set; }
     private string? _savedStopSignalName;
     internal bool RecoveryStopSignalMissing => RecoveryStopSignal is null && _savedStopSignalName is not null;
-    internal void ConfirmOriginalProcessStopFence(BgiEpoch epoch, long stopVersion)
+    // The named stop event is a fast inter-process notification, not the durable
+    // authority. If both holders exited, use the *original* intent and the current
+    // BGI's persisted stop history, never the replacement's initial version alone.
+    internal long ConfirmRecoveryStopFence(BgiEpoch epoch, ManualStopFence fence,
+        Func<BgiEpoch, bool?> originalProcessAlive)
     {
         lock (_policyGate)
         {
-            if (!ViewModels.CoordinatedBatchLoop.SameEpoch(epoch, ExecutionEpoch)
-                || stopVersion != _stateContinuationStopVersion || ExplicitStopRequested)
-                throw new BgiStateContinuationStoppedException("原进程停止围栏不符，不能重建停止事实");
+            if (ExplicitStopRequested || IsCancellationRequested || !IsAlive || RecoveryStopSignal?.IsStopped == true)
+                throw new BgiStateContinuationStoppedException("原联机请求已经停止，不能重建停止事实");
+            if (fence.Epoch != WorkflowStopAuthority.Epoch(epoch) || fence.Version < 0)
+                throw new System.IO.IOException("当前进程与停止事实尚未对齐");
+            var sameEpoch = ViewModels.CoordinatedBatchLoop.SameEpoch(epoch, ExecutionEpoch);
+            if (sameEpoch && _stateContinuationStopVersion is { } original)
+            {
+                // This version is meaningful only within this exact BGI epoch.
+                if (original < fence.Version)
+                    throw new BgiStateContinuationStoppedException("原 BGI 停止版本已变化，不恢复原联机请求");
+                if (original > fence.Version)
+                    throw new System.IO.IOException("同一 BGI 的停止版本不应倒退，等待原停止事实");
+            }
+            else
+            {
+                if (ExecutionEpoch is { } previous && !sameEpoch && originalProcessAlive(previous) != false)
+                    throw new System.IO.IOException("原 BGI 尚未确认退出，不重建停止授权");
+                if (HasComparableCompletionIntent())
+                {
+                    if (fence.LastManualStopTimestamp >= CompletionIntentTimestamp
+                        || fence.PreviousPurchaseStopTimestamp >= CompletionIntentTimestamp)
+                        throw new BgiStateContinuationStoppedException("BGI 已收到本轮联机意图之后的停止操作");
+                    if (!fence.PreviousStopHistoryKnown)
+                        throw new System.IO.IOException("BGI 旧停止记录尚不可核对，保留原联机请求");
+                }
+                else if (!TakenOver || RecoveryStopSignal is null || !fence.PreviousStopHistoryKnown
+                    || fence.Version != 0 || fence.PreviousPurchaseStopTimestamp is not null)
+                {
+                    // Legacy snapshots without a comparable time can still recover from a
+                    // surviving signal and a clean replacement, but not from missing facts.
+                    throw new System.IO.IOException("原联机请求时间或停止事实不完整，保留原请求等待核对");
+                }
+            }
+            if (ExecutionEpoch is null || sameEpoch && _stateContinuationStopVersion is null)
+            {
+                ExecutionEpoch = epoch;
+                _stateContinuationStopVersion = fence.Version;
+            }
             _savedStopSignalName = null;
+            RecoveryStopSignal ??= Mistletoe.Shared.CoordinatedStopSignal.Create();
+            return fence.Version;
         }
+    }
+
+    private static long CurrentClockOriginUtc() => DateTime.UtcNow.Ticks - System.Diagnostics.Stopwatch.GetElapsedTime(0).Ticks;
+    private bool HasComparableCompletionIntent()
+    {
+        if (CompletionIntentTimestamp <= 0 || CompletionIntentTimestamp > System.Diagnostics.Stopwatch.GetTimestamp()) return false;
+        var nowOrigin = CurrentClockOriginUtc();
+        // Older checkpoints contain only the monotonic intent time. The original BGI's
+        // start time still establishes that it belonged to the current system boot.
+        return CompletionIntentClockOriginUtc is { } origin
+            ? Math.Abs((double)origin - nowOrigin) <= TimeSpan.FromSeconds(5).Ticks
+            : ExecutionEpoch is { } original && original.StartTicksUtc >= nowOrigin - TimeSpan.FromSeconds(5).Ticks;
     }
     internal void EnsureRecoveryStopSignal()
     {
@@ -47,31 +100,33 @@ public sealed class OnlineHoeingBatch
     }
     internal BgiEpoch? ProcessRecoveryPreviousEpoch { get; private set; }
     internal bool CompletionRecoveryReservationAcquired { get; set; }
-    internal void RebindExitedProcess(BgiEpoch previous, BgiEpoch replacement)
+    internal BgiEpoch? ManagedCompletionRecoveryEpoch { get; set; }
+    internal void RebindExitedProcess(BgiEpoch previous, BgiEpoch replacement, long replacementStopVersion)
     {
         lock (_policyGate)
         {
             if (!PriorityRecoveryEnabled || ExplicitStopRequested || IsCancellationRequested
-                || IncomingRoomOrchestrationIntentId is not null && !TakenOver
-                || RecoveryStopSignal is null || RecoveryStopSignal.IsStopped
-                || !ViewModels.CoordinatedBatchLoop.SameEpoch(ExecutionEpoch, previous))
+                || RecoveryStopSignal is null || RecoveryStopSignal.IsStopped || replacementStopVersion < 0
+                || !ViewModels.CoordinatedBatchLoop.SameEpoch(ExecutionEpoch, previous)
+                || ViewModels.CoordinatedBatchLoop.SameEpoch(previous, replacement))
                 throw new InvalidOperationException("原批次停止事实不明或已撤销，不能向新进程恢复");
             ProcessRecoveryPreviousEpoch = previous;
             CompletionRecoveryReservationAcquired = false;
             ExecutionEpoch = replacement;
-            _stateContinuationStopVersion = 0; // New process must still prove no manual stop before it binds this signal.
+            _stateContinuationStopVersion = replacementStopVersion;
             TakeoverTicket = null;
             Prepared = false;
             // TakenOver still describes the old exited owner until the current recovery completes.
         }
     }
     internal bool BeginCompletionProcessRecovery(BgiEpoch previous, BgiEpoch replacement,
-        string? previousRequestKey, bool nativeResume, Func<BgiEpoch, bool?> originalProcessAlive, bool managedResume = false)
+        string? previousRequestKey, bool nativeResume, Func<BgiEpoch, bool?> originalProcessAlive, bool managedResume = false,
+        long replacementStopVersion = 0)
     {
         lock (_policyGate)
         {
             if (!PriorityRecoveryEnabled || !LocalCompletionReady || ExplicitStopRequested || IsCancellationRequested
-                || RecoveryStopSignal is null || RecoveryStopSignal.IsStopped
+                || RecoveryStopSignal is null || RecoveryStopSignal.IsStopped || replacementStopVersion < 0
                 || !ViewModels.CoordinatedBatchLoop.SameEpoch(ExecutionEpoch, previous)
                 || ViewModels.CoordinatedBatchLoop.SameEpoch(previous, replacement)
                 || originalProcessAlive(previous) != false
@@ -99,7 +154,7 @@ public sealed class OnlineHoeingBatch
             PolicySendUnknown = false;
             PolicyTicketReleased = true; // The exited process cannot retain a live reservation.
             NativeResumeRetryPending = nativeResume;
-            RebindExitedProcess(previous, replacement);
+            RebindExitedProcess(previous, replacement, replacementStopVersion);
             return true;
         }
     }
@@ -277,16 +332,19 @@ public sealed class OnlineHoeingBatch
             Epoch = ExecutionEpoch, StopVersion = _stateContinuationStopVersion, Ticket = TakeoverTicket,
             IncomingRoomOrchestrationIntentId = IncomingRoomOrchestrationIntentId,
             RecoveryStopSignalName = RecoveryStopSignal?.Name ?? _savedStopSignalName, ProcessRecoveryPreviousEpoch = ProcessRecoveryPreviousEpoch,
-            SuspendReceipt = _suspendedRawData, ConfigRevisions = new(_configRevisions),
-            Prepared = Prepared, TakenOver = TakenOver, Stopped = ExplicitStopRequested || RejectedBeforeExecution,
+            SuspendReceipt = _suspendedRawData, SuspendReceiptEpoch = SuspendReceiptEpoch, ConfigRevisions = new(_configRevisions),
+            Prepared = Prepared, TakenOver = TakenOver, Stopped = ExplicitStopRequested || RejectedBeforeExecution || RecoveryStopSignal?.IsStopped == true,
             Settled = Volatile.Read(ref _settled) != 0, LocalSucceeded = LocalCompletionReady,
+            LocalSuccessEpoch = LocalSuccessEpoch,
             LocalTasksFailed = LocalTasksFailed, CoordinatedSucceeded = CoordinatedSucceeded,
             LocalReleased = LocalExecutionReleased, PolicyStartAttempted = _policyStartAttempted,
             PolicySendUnknown = _policySendUnknown,
             NativeResumeRetryPending = NativeResumeRetryPending, ManagedRunId = ManagedRunId,
             CompletionIntentTimestamp = CompletionIntentTimestamp,
+            CompletionIntentClockOriginUtc = CompletionIntentClockOriginUtc,
             ManagedPlanSnapshot = ManagedPlanSnapshot,
             CompletionRecoveryReservationAcquired = CompletionRecoveryReservationAcquired,
+            ManagedCompletionRecoveryEpoch = ManagedCompletionRecoveryEpoch,
             PolicyAttempt = _policyAttempt, FailedPolicyAttempts = _failedPolicyAttempts.ToArray(),
             PolicyRequestIdentity = _policyRequestIdentity,
             PolicyPayload = _policySubmitPayload is null ? null : new(_policySubmitPayload),
@@ -308,15 +366,19 @@ public sealed class OnlineHoeingBatch
             _recoveryRevision = saved.Revision, _policyAttempt = saved.PolicyAttempt,
             NativeResumeRetryPending = saved.NativeResumeRetryPending, ManagedRunId = saved.ManagedRunId,
             CompletionIntentTimestamp = saved.CompletionIntentTimestamp,
+            CompletionIntentClockOriginUtc = saved.CompletionIntentClockOriginUtc,
             ManagedPlanSnapshot = saved.ManagedPlanSnapshot,
             RecoveryOwnerPid = saved.OwnerPid, RecoveryOwnerStartTicks = saved.OwnerStartTicks,
             CompletionRecoveryReservationAcquired = saved.CompletionRecoveryReservationAcquired,
+            ManagedCompletionRecoveryEpoch = saved.ManagedCompletionRecoveryEpoch,
             Token = saved.Token, RestoredFromRecovery = true, RecoveryProgress = saved.Progress,
             ExecutionEpoch = saved.Epoch, ProcessRecoveryPreviousEpoch = saved.ProcessRecoveryPreviousEpoch,
             StateContinuationEnabled = true,
             StateContinuationStopVersion = saved.StopVersion, TakeoverTicket = saved.Ticket,
             IncomingRoomOrchestrationIntentId = saved.IncomingRoomOrchestrationIntentId,
-            SuspendedRawData = saved.SuspendReceipt, Prepared = saved.Prepared, TakenOver = saved.TakenOver,
+            SuspendedRawData = saved.SuspendReceipt, SuspendReceiptEpoch = saved.SuspendReceiptEpoch
+                ?? (saved.SuspendReceipt is null ? null : saved.ProcessRecoveryPreviousEpoch ?? saved.Epoch),
+            Prepared = saved.Prepared, TakenOver = saved.TakenOver,
             CoordinatedSucceeded = saved.CoordinatedSucceeded,
             PolicyStartAttempted = saved.PolicyStartAttempted, PolicyRequestIdentity = saved.PolicyRequestIdentity,
             PolicySendUnknown = saved.PolicySendUnknown ?? (saved.PolicyStartAttempted && saved.PolicyExecution is null
@@ -346,7 +408,7 @@ public sealed class OnlineHoeingBatch
         batch._failedPolicyAttempts.AddRange(saved.FailedPolicyAttempts);
         if (saved.LocalTasksFailed) Volatile.Write(ref batch._localTasksFailed, 1);
         foreach (var revision in saved.ConfigRevisions) batch._configRevisions.Add(revision.Key, revision.Value);
-        if (saved.LocalSucceeded && saved.Epoch is { } epoch)
+        if (saved.LocalSucceeded && (saved.LocalSuccessEpoch ?? saved.Progress?.ItemEpoch ?? saved.Epoch) is { } epoch)
         {
             if (saved.LocalTasksFailed) batch.MarkLocalFinishedWithTaskErrors(epoch);
             else batch.MarkLocalSuccess(epoch);
@@ -411,10 +473,33 @@ public sealed class OnlineHoeingBatch
         }
     }
     private string? _suspendedRawData;
+    internal BgiEpoch? SuspendReceiptEpoch { get; private set; }
     internal string? SuspendedRawData
     {
         get { lock (_policyGate) return _suspendedRawData; }
-        set { lock (_policyGate) _suspendedRawData = value; }
+        set
+        {
+            lock (_policyGate)
+            {
+                _suspendedRawData = value;
+                if (value is not null) SuspendReceiptEpoch ??= ExecutionEpoch;
+            }
+        }
+    }
+    internal bool OriginalResumeWasIdle
+    {
+        get
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(SuspendedRawData ?? "{}");
+                var root = doc.RootElement;
+                return root.TryGetProperty("liveTask", out var live) && live.ValueKind == System.Text.Json.JsonValueKind.False
+                    && root.TryGetProperty("quiesceConfirmed", out var exited) && exited.ValueKind == System.Text.Json.JsonValueKind.True
+                    && root.TryGetProperty("status", out var status) && status.GetString() == "no_task";
+            }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return false; }
+        }
     }
     private int _policyAttempt;
     private readonly List<BgiTaskQueueStatus> _failedPolicyAttempts = [];
@@ -441,7 +526,23 @@ public sealed class OnlineHoeingBatch
     internal bool NativeResumeRetryPending { get; set; }
     // Captured with the batch, never minted when its automatic successor starts.
     internal long CompletionIntentTimestamp { get; private set; } = System.Diagnostics.Stopwatch.GetTimestamp();
+    internal long? CompletionIntentClockOriginUtc { get; private set; } = CurrentClockOriginUtc();
+    internal void FreezeCompletionIntentTimestamp(long timestamp, long? clockOriginUtc = null)
+    {
+        if (timestamp < 0 || timestamp > System.Diagnostics.Stopwatch.GetTimestamp())
+            throw new InvalidOperationException("原联机请求时间不完整");
+        lock (_policyGate)
+        {
+            if (RestoredFromRecovery || Prepared || TakenOver || RecoveryStopSignal is not null)
+                throw new InvalidOperationException("原联机请求时间已冻结");
+            CompletionIntentTimestamp = timestamp;
+            CompletionIntentClockOriginUtc = clockOriginUtc ?? CurrentClockOriginUtc();
+        }
+    }
     internal string? ManagedRunId { get; set; }
+    internal static bool IsPermanentCompletionFailure(string? code) => code is "configuration_changed" or "configuration_not_found"
+        or "invalid_configuration_name" or "configuration_revision_mismatch" or "config_revision_mismatch" or "task_disabled" or "invalid_request";
+
     internal bool RetryFailedCompletion(bool allowNativeResume = false)
     {
         lock (_policyGate)
@@ -450,6 +551,7 @@ public sealed class OnlineHoeingBatch
                 || !(Policy?.Policy == TaskConflictPolicy.RunSpecified
                     || allowNativeResume && Policy?.Policy == TaskConflictPolicy.Resume)
                 || _policyTerminalResult is not { ExecutionExitConfirmed: true, Status: "failed", Cancelled: false } failed
+                || IsPermanentCompletionFailure(failed.ErrorCode)
                 || _policyExecution is not { } execution
                 || !Guid.TryParse(failed.TaskHandle, out var failedJob) || !Guid.TryParse(execution.JobId, out var runningJob)
                 || failedJob != runningJob || !ViewModels.CoordinatedBatchLoop.SameEpoch(failed.Epoch, execution.Epoch))
@@ -652,6 +754,18 @@ public sealed class OnlineHoeingBatch
         }
     }
     internal void MarkCurrentBindingSucceeded() => Volatile.Write(ref _currentBindingSucceeded, 1);
+    // The authenticated server may retain an already accepted member report after
+    // the helper's last disk write was lost. Preserve its error without inventing a job ID.
+    internal void RestoreReportedLocalTaskError(string reason)
+    {
+        lock (_policyGate)
+        {
+            Volatile.Write(ref _localTasksFailed, 1);
+            FailureReason ??= string.IsNullOrWhiteSpace(reason) ? "服务端已记录本机普通任务失败" : reason;
+            CompletionActionWarning ??= "锄地已完成，普通任务有错误，仍按设定执行后续：" + FailureReason;
+        }
+    }
+
     internal void RecordLocalTasksFailure(BgiEpoch epoch, string reason, int index, int attempt, string jobId, string requestKey)
     {
         lock (_policyGate)
@@ -964,10 +1078,16 @@ public sealed class OnlineHoeingBatch
     // cannot keep manual reset waiting while holding the batch's policy lock.
     internal Task CancelForManualResetAsync()
     {
-        Volatile.Write(ref _explicitStopRequested, 1);
-        RecoveryStopSignal?.Stop();
-        Outcome = "cancelled";
-        return Cts.CancelAsync();
+        lock (_policyGate)
+        {
+            if (Volatile.Read(ref _settled) != 0) return Task.CompletedTask;
+            Volatile.Write(ref _explicitStopRequested, 1);
+            RecoveryStopSignal?.Stop();
+            Outcome = "cancelled";
+        }
+        var cancellation = Cts.CancelAsync();
+        PersistRecovery?.Invoke(); // Do not wait for stop callbacks before saving the stop.
+        return cancellation;
     }
 
     /// <summary>请求取消批次（幂等；批次循环在下一次迭代检查点退出）。</summary>
@@ -983,13 +1103,19 @@ public sealed class OnlineHoeingBatch
                 Outcome = "cancelled";
             }
         }
-        // User callbacks may block. They must not retain the policy lock required
-        // to persist or retire this batch during a subsequent manual reset.
-        try { Cts.Cancel(); }
-        catch (ObjectDisposedException)
+        // Publish the durable stop before callbacks, which may block indefinitely.
+        // The stopped fast signal/ExplicitStopRequested already exclude a new send.
+        try { if (userInitiated && PriorityRecoveryEnabled) PersistRecovery?.Invoke(); }
+        finally
         {
-            // 防御：理论上不 Dispose 不会命中，保留兜底
+            // User callbacks may block. They must not retain the policy lock required
+            // to persist or retire this batch during a subsequent manual reset.
+            try { Cts.Cancel(); }
+            catch (ObjectDisposedException)
+            {
+                // 防御：理论上不 Dispose 不会命中，保留兜底
+            }
         }
-        if (userInitiated) PersistRecovery?.Invoke();
+        if (userInitiated && !PriorityRecoveryEnabled) PersistRecovery?.Invoke();
     }
 }

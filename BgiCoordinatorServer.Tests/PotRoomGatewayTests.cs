@@ -293,8 +293,21 @@ public sealed class PotRoomGatewayTests
         await s.Poll(code, "a", new(id, "released", "rejected"));
         Assert.True(s.H.Ops.PotRoomBusy("CTRL_" + code));
         var released = await s.Poll(code, "h", new(id, "released", "cancelled"));
-        Assert.False(released.View!.Active);
-        Assert.All(released.View.Members, m => Assert.Equal(0, m.UsedToday));
+        Assert.All(released.View!.Members, m => Assert.Equal(0, m.UsedToday));
+        if (action is "manifest" or "rejected")
+        {
+            // 暂时未取得许可的失败只结清该轮。退队确认后保留同一个批次，自动核实新的原生作业。
+            Assert.True(released.View.Active);
+            Assert.Null(released.Assignment);
+            clock.Now = clock.Now.AddSeconds(11);
+            var retry = await s.Poll(code, "a");
+            Assert.Equal(released.View.BatchId, retry.View!.BatchId);
+            Assert.NotEqual(id, retry.Assignment!.Round.RoundId);
+            await s.Poll(code, "h", new(id, "released", "cancelled"));
+            Assert.False((await s.Poll(code, "a")).Assignment!.Cancel);
+            return;
+        }
+        Assert.False(released.View.Active);
         if (action == "leave") Assert.True((await s.H.Ops.LeaveControlRoomAsync(a, code, withdrawOnlineIntent: true)).Success);
         else
         {
@@ -396,6 +409,173 @@ public sealed class PotRoomGatewayTests
         Assert.Equal(1, cancelled.UsedToday);
         Assert.Equal("已取消", cancelled.Status);
         Assert.Equal("今日已用", next.View.Members.Single(m => m.Uid == "h").WorldState);
+    }
+
+    [Fact]
+    public async Task GrantedButNeverStartedReturnsReservationAndAutomaticallyContinuesSameBatch()
+    {
+        var clock = new Clock();
+        var s = new Server(clock, new());
+        var code = await s.Room(["a"], ["h"], mainWorlds: false, limit: 1);
+        var first = await s.Start(code, ["a"]);
+        var round = first.Assignment!.Round;
+        await s.Poll(code, "h");
+        var prepared = new PotReport(round.RoundId, "prepared", Manifest: "routes", HarvestStarted: false, ManualStop: false);
+        Assert.False((await s.Poll(code, "a", prepared)).Assignment!.Permit);
+        Assert.True((await s.Poll(code, "h", prepared)).Assignment!.Permit);
+        Assert.Equal(0, (await s.Poll(code, "a")).View!.Members.Single(m => m.Uid == "a").UsedToday);
+        await s.Poll(code, "a", new(round.RoundId, "released", "failed", HarvestStarted: false, ManualStop: false));
+        var cancelling = (await s.Poll(code, "h")).Assignment!;
+        Assert.True(cancelling.Cancel);
+        Assert.True(cancelling.WasPermitted);
+        Assert.False(cancelling.StopRequested);
+        var released = await s.Poll(code, "h", new(round.RoundId, "released", "cancelled", HarvestStarted: false, ManualStop: false));
+        Assert.True(released.View!.Active);
+        Assert.All(released.View.Members, m => Assert.Equal(0, m.UsedToday));
+        Assert.Equal("今日可用", released.View.Members.Single(m => m.Uid == "h").WorldState);
+        clock.Now = clock.Now.AddSeconds(11);
+        var retry = await s.Poll(code, "a");
+        Assert.Equal(first.View!.BatchId, retry.View!.BatchId);
+        Assert.Equal(first.Assignment.RequestedAtUtc, retry.Assignment!.RequestedAtUtc);
+        Assert.NotEqual(round.RoundId, retry.Assignment.Round.RoundId);
+        Assert.Equal(round.HostUid, retry.Assignment.Round.HostUid);
+        await s.Permit(code, retry.Assignment.Round);
+        var done = await s.Release(code, retry.Assignment.Round);
+        Assert.False(done.Active);
+        Assert.Equal(1, done.Members.Single(m => m.Uid == "a").UsedToday);
+        Assert.Equal(1, done.Members.Single(m => m.Uid == "a").Completed);
+    }
+
+    [Fact]
+    public async Task AfterPermitUnknownNeverReusesThatWorldOrErasesAnotherMembersCompletion()
+    {
+        var s = new Server(new(), new());
+        var code = await s.Room(["a", "b"], ["h", "k"], mainWorlds: false, limit: 2);
+        var first = (await s.Start(code, ["a", "b"])).Assignment!.Round;
+        foreach (var uid in first.MemberNames.Keys)
+        {
+            await s.Poll(code, uid);
+            await s.Poll(code, uid, new(first.RoundId, "prepared", Manifest: "plan", HarvestStarted: false, ManualStop: false));
+        }
+        Assert.True((await s.Poll(code, "a")).Assignment!.Permit);
+        // 只有过去的 prepared 事实，无法证实进程退出前是否已按许可开始采集。
+        await s.Poll(code, "a", new(first.RoundId, "released", "unknown", ManualStop: false));
+        await s.Poll(code, "b", new(first.RoundId, "finished", "completed", HarvestStarted: true, ManualStop: false));
+        // 重启后的迟到退队记录不得撤销已确认完成或退还用过的额度。
+        await s.Poll(code, "b", new(first.RoundId, "released", "failed", HarvestStarted: false, ManualStop: false));
+        await s.Poll(code, first.HostUid, new(first.RoundId, "released", "cancelled", HarvestStarted: false, ManualStop: false));
+        var next = await s.Poll(code, "a");
+        Assert.NotEqual(first.HostUid, next.Assignment!.Round.HostUid);
+        Assert.Contains("a", next.Assignment.Round.MemberNames.Keys);
+        Assert.Contains("b", next.Assignment.Round.MemberNames.Keys);
+        Assert.Equal(0, next.View!.Members.Single(m => m.Uid == "a").Completed);
+        Assert.Equal(1, next.View.Members.Single(m => m.Uid == "a").UsedToday);
+        Assert.Equal(1, next.View.Members.Single(m => m.Uid == "b").Completed);
+        Assert.Equal("今日已用", next.View.Members.Single(m => m.Uid == first.HostUid).WorldState);
+        await s.Permit(code, next.Assignment.Round);
+        var final = await s.Release(code, next.Assignment.Round);
+        Assert.False(final.Active);
+        Assert.Equal(1, final.Members.Single(m => m.Uid == "a").Completed);
+        Assert.Equal(2, final.Members.Single(m => m.Uid == "a").UsedToday);
+        Assert.Equal(2, final.Members.Single(m => m.Uid == "b").Completed);
+        Assert.Contains("未完成", final.Summary);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedPotRegistrationRequiresDurableReceiptAndRespectsLaterStop(bool stop)
+    {
+        var directory = Directory.CreateTempSubdirectory("pot-register-");
+        try
+        {
+            var clock = new Clock();
+            var s = new Server(clock, new(directory.FullName));
+            var code = await s.Room(["a"], ["h"], mainWorlds: false);
+            var a = s.Client(code, "a");
+            var ledger = Path.Combine(directory.FullName, "pot", "ledger.json");
+            File.Move(ledger, ledger + ".saved");
+            Directory.CreateDirectory(ledger);
+            Assert.False((await s.H.Ops.ReportOnlineEventAsync(a, 7, true, code)).Success);
+            Assert.False(s.H.Ops.HasOnlineReceipt(a, code, 7));
+            Directory.Delete(ledger);
+            File.Move(ledger + ".saved", ledger);
+            if (stop) await s.H.Ops.SendRemoteCommandAsync(a, new() { Cmd = "stop", RoomCode = code,
+                CommandId = "after-failed-register", Target = ["a"], Params = new() { ["stopScope"] = "all" } });
+            var retried = await s.H.Ops.ReportOnlineEventAsync(a, 7, true, code);
+            Assert.Equal(!stop, retried.Success);
+            Assert.Equal(!stop, s.H.Ops.HasOnlineReceipt(a, code, 7));
+            clock.Now = clock.Now.AddSeconds(2);
+            Assert.Equal(!stop, (await s.Poll(code, "a")).View!.Active);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task OldExecutorReceiptSurvivesReplacementAndCannotCancelOrReopenNewerPotRequest()
+    {
+        var clock = new Clock();
+        var server = new Server(clock, new());
+        var code = await server.Room(["a"], ["h"], mainWorlds: false);
+        var first = server.Client(code, "a");
+        Assert.True((await server.H.Ops.ReportOnlineEventAsync(first, 7, true, code)).Success);
+        await server.H.Ops.HandleDisconnectAsync(first, null);
+        var replacement = await server.Connect(code, "a", instance: "other-device");
+        Assert.True((await server.H.Ops.ReportOnlineEventAsync(replacement, 8, true, code)).Success);
+        await server.H.Ops.HandleDisconnectAsync(replacement, null);
+        var original = await server.Connect(code, "a");
+        Assert.Equal("consumed", server.H.Ops.ReadRecoverableOnlineState(original, code, 7));
+        Assert.True((await server.H.Ops.ReportOnlineEventAsync(original, 7, true, code)).Success);
+        Assert.True((await server.H.Ops.ReportOnlineEventAsync(original, 7, false, code)).Success);
+        await server.H.Ops.HandleDisconnectAsync(original, null);
+        await server.Connect(code, "a", instance: "other-device");
+        var view = await server.Poll(code, "a");
+        Assert.Equal(8, view.ConsumedGeneration);
+        Assert.True(view.View!.Active);
+    }
+
+    [Fact]
+    public async Task LateOriginalOnlineEventDoesNotRefreshItsAuthorityAfterStop()
+    {
+        var clock = new Clock();
+        var s = new Server(clock, new());
+        var code = await s.Room(["a"], ["h"], mainWorlds: false);
+        var a = s.Client(code, "a");
+        await s.H.Ops.SendRemoteCommandAsync(a, new() { Cmd = "stop", RoomCode = code,
+            CommandId = "halt-original", Target = ["a"], Params = new() { ["stopScope"] = "all" } });
+        clock.Now = clock.Now.AddSeconds(2);
+        Assert.False((await s.H.Ops.ReportOnlineEventAsync(a, 9, true, code, intentAgeMilliseconds: 3000)).Success);
+        Assert.False((await s.Poll(code, "a")).View!.Active);
+        Assert.True((await s.H.Ops.ReportOnlineEventAsync(a, 10, true, code, intentAgeMilliseconds: 0)).Success);
+        clock.Now = clock.Now.AddSeconds(2);
+        var renewed = await s.Poll(code, "a");
+        Assert.Equal(10, renewed.ConsumedGeneration);
+        Assert.Equal(clock.Now.AddSeconds(-2), renewed.Assignment!.RequestedAtUtc);
+    }
+
+    [Fact]
+    public async Task DelayedOriginalManualRequestCannotStartAfterNewerStop()
+    {
+        var clock = new Clock();
+        var s = new Server(clock, new());
+        var code = await s.Room(["a"], ["h"], mainWorlds: false);
+        var a = s.Client(code, "a");
+        var view = (await s.Poll(code, "a")).View!;
+        var delayed = new PotSyncRequest(code, "manual", "delayed", ["a"],
+            ExpectedIntentVersion: view.IntentVersion, RequestedAtUtc: clock.Now);
+        clock.Now = clock.Now.AddSeconds(1);
+        await s.H.Ops.SendRemoteCommandAsync(a, new() { Cmd = "stop", RoomCode = code,
+            CommandId = "halt", Target = ["a"], Params = new() { ["stopScope"] = "all" } });
+        Assert.False((await s.Send<PotSyncReply>(a, "sync", delayed)).Accepted);
+        Assert.False((await s.Poll(code, "a")).View!.Active);
+        clock.Now = clock.Now.AddSeconds(1);
+        var latest = (await s.Poll(code, "a")).View!;
+        var request = delayed with { RequestId = "new", ExpectedIntentVersion = latest.IntentVersion, RequestedAtUtc = clock.Now };
+        var accepted = await s.Send<PotSyncReply>(a, "sync", request);
+        Assert.True(accepted.Accepted);
+        var replay = await s.Send<PotSyncReply>(a, "sync", request);
+        Assert.Equal(accepted.View!.BatchId, replay.View!.BatchId);
+        Assert.Equal(accepted.Assignment!.Round.RoundId, replay.Assignment!.Round.RoundId);
     }
 
     [Fact]

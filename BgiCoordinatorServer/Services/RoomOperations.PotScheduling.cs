@@ -21,10 +21,11 @@ public sealed partial class RoomOperations
     private static string PotResult(string? result) => result switch
     {
         "completed" => "已完成", "empty" => "空采提前结束", "partial" => "部分完成", "noRoutes" => "没有可用线路",
-        "failed" => "执行失败", "cancelled" => "已取消", "rejected" => "未能启动", _ => "结果待核对"
+        "failed" => "执行失败", "cancelled" => "已取消", "rejected" => "未能启动", "invalid" => "派工无效",
+        "unknown" => "采集结果待核对", _ => "结果待核对"
     };
 
-    private static string? ApplyPotReport(ref PotLedger ledger, ref PotRoomState room, string uid, string instance, PotReport report)
+    private string? ApplyPotReport(ref PotLedger ledger, ref PotRoomState room, string uid, string instance, PotReport report)
     {
         if (string.IsNullOrEmpty(report.RoundId)) return "缺少罐子轮次";
         if (room.Work is not { } work || work.Round.RoundId != report.RoundId)
@@ -33,36 +34,65 @@ public sealed partial class RoomOperations
             return "当前执行端未获本轮派工";
         if (report.Stage == "rejected" && !work.Permitted) report = report with { Stage = "released", Result = "rejected" };
         var stage = PotStage(report.Stage);
-        if (stage == 0 || report.Result is not (null or "" or "completed" or "empty" or "partial" or "noRoutes" or "failed" or "cancelled" or "rejected"))
+        if (stage == 0 || report.Result is not (null or "" or "completed" or "empty" or "partial" or "noRoutes" or "failed" or "cancelled" or "rejected" or "invalid" or "unknown"))
             return "未知的罐子执行阶段或结果";
         if (previous.Stage == "released" || stage < PotStage(previous.Stage)) return null;
-        if (report.Stage == "running" && !work.Permitted) return "本轮尚未获准开采";
+        if (!work.Permitted && (report.Stage == "running" || report.HarvestStarted == true)) return "本轮尚未获准开采";
         var invalidManifest = report.Stage == "prepared" && (string.IsNullOrWhiteSpace(report.Manifest) || report.Manifest.Length > 4096);
         if (invalidManifest) report = report with { Manifest = null };
-        var result = stage < 4 ? null : string.IsNullOrEmpty(report.Result) ? previous.Result : report.Result;
-        report = report with { Result = result, Manifest = report.Stage == "prepared" ? report.Manifest : previous.Manifest,
+        var result = stage < 4 ? null : previous.Stage == "finished" && previous.Result is "completed" or "empty"
+            ? previous.Result : string.IsNullOrEmpty(report.Result) ? previous.Result : report.Result;
+        var runner = !work.Round.HostStandby || uid != work.Round.HostUid;
+        // 已观察到任意执行事实，就不能再由迟到或重启后的未开采回执退还额度。
+        var started = runner && (previous.HarvestStarted == true || previous.Stage == "running"
+            || report.HarvestStarted == true || report.Stage == "running" || result is "completed" or "empty" or "partial")
+            ? true : report.HarvestStarted;
+        if (report.CompletedRoutes is < 0 || report.PlannedRoutes is < 0 || report.CompletedRoutes > report.PlannedRoutes)
+            return "罐子线路进度无效";
+        report = report with { Result = result, HarvestStarted = started, Manifest = report.Stage == "prepared" ? report.Manifest : previous.Manifest,
             Reason = report.Reason is { Length: > 256 } detail ? detail[..256] : report.Reason };
         if (previous == report) return null;
         var conflict = invalidManifest || report.Stage == "prepared" && work.Reports.Values.Any(r => r.Manifest != null && r.Manifest != report.Manifest);
-        // 本机 F11 可以早于控制端停止到达。只撤销最先明确取消者的后续意图，不将协同退出误作全员人工停止。
-        if (work.Cancel == null && (conflict || stage >= 4 && (!work.Permitted || result == "cancelled")))
+        // 旧执行端没有 ManualStop 字段：仅保留原有首个明确取消的兼容语义。新版必须区分环境失败、协同收尾与人工停止。
+        var manual = report.ManualStop == true || report.ManualStop == null && result == "cancelled" && work.Cancel == null;
+        var failed = stage >= 4 && (!work.Permitted || result is not ("completed" or "empty"));
+        var firstFault = work.Cancel == null && (conflict || failed || manual);
+        var reason = conflict ? "本轮线路清单缺失或不一致" : report.Reason ?? PotResult(result == "completed" ? null : result);
+        if (manual) work = work with { ManualStops = work.ManualStops.Add(uid) };
+        if (firstFault) work = work with { Cancel = reason + "，正在核对退队" };
+        if (room.Batch is { } batch && batch.Id == work.BatchId && !batch.Excluded.ContainsKey(uid)
+            && (!work.RequestedAt.TryGetValue(uid, out var original) || batch.RequestTime(uid) <= original))
         {
-            var reason = conflict ? "本轮线路清单缺失或不一致" : PotResult(result == "completed" ? null : result);
-            work = work with { Cancel = work.Cancel ?? reason + "，正在核对退队" };
-            if (room.Batch is { } batch && batch.Id == work.BatchId && !batch.Excluded.ContainsKey(uid))
-                room = room with { Batch = batch with { Excluded = batch.Excluded.Add(uid, reason) } };
+            // 旧轮的失败不取消本批，更不能撤回该成员后来明确发出的上线意图。
+            if (manual || result == "invalid")
+                room = room with { IntentVersion = room.IntentVersion + (manual ? 1 : 0),
+                    Batch = batch with { Excluded = batch.Excluded.SetItem(uid, manual ? "已取消" : reason) } };
+            else if (result == "noRoutes" && uid == work.Round.HostUid)
+                room = room with { Batch = batch with { UnavailableWorlds = batch.UnavailableWorlds.SetItem(uid, reason) } };
+            else if (firstFault && (!work.Permitted || started == false))
+                room = room with { Batch = batch with { Retry = batch.Retry.SetItem(uid,
+                    new PotRetry(_roomManager.ControlUtcNow.AddSeconds(10), reason)) } };
         }
-        if (report.Stage == "released")
+        if (report.Stage == "released") room = room with { Released = room.Released.SetItem(uid, report.RoundId) };
+        if (work.Permitted && runner)
         {
-            room = room with { Released = room.Released.SetItem(uid, report.RoundId) };
-            if (work.Permitted && (!work.Round.HostStandby || uid != work.Round.HostUid))
+            if (!ledger.Uses(work.Day).TryGetValue(work.Round.HostUid, out var use) || use.RoundId != work.Round.RoundId)
+                return "本轮原许可记录未能核对";
+            if (started is { } observed) use = use with { Starts = use.Starts.SetItem(uid, observed) };
+            else if (stage >= 4) use = use with { Starts = use.Starts.Remove(uid) };
+            if (report.Stage == "released")
             {
-                var use = ledger.Uses(work.Day)[work.Round.HostUid];
-                ledger = ledger.Record(work, use with { Results = use.Results.SetItem(uid, result ?? "unknown") });
+                // 明确未开采者不占主号成功/参与额度；已开始或未知都保留一天的占用，避免重复采同一世界。
+                use = use with { Results = started == false ? use.Results.Remove(uid) : use.Results.SetItem(uid, result ?? "unknown") };
             }
+            ledger = ledger.Record(work, use);
         }
         work = work with { Reports = work.Reports.SetItem(uid, report) };
-        room = room with { Work = work.Executors.Keys.Any(work.Holds) ? work : null };
+        var held = work.Executors.Keys.Any(work.Holds);
+        if (!held && work.Permitted && ledger.Uses(work.Day).TryGetValue(work.Round.HostUid, out var finishedUse)
+            && finishedUse.RoundId == work.Round.RoundId && finishedUse.Results.Count == 0)
+            ledger = ledger.ReturnUnusedWorld(work);
+        room = room with { Work = held ? work : null };
         return null;
     }
 
@@ -84,13 +114,14 @@ public sealed partial class RoomOperations
         }
         if (room.Work is { } work)
         {
-            // 已放行后即使过了刷新点也只核对同一轮；不产生第二份许可，不把新一天扣给旧指令。
-            if (work.Cancel != null || work.Permitted) return null;
+            // 刷新点后只结清原许可，不把它当作新一天的采集授权。
+            if (work.Cancel != null) return null;
             if (work.Day != day || work.BatchId != batch.Id || work.Executors.Keys.Any(_controlRoomAuth.IsBlocked))
             {
                 room = room with { Work = CancelPotWork(work, "原轮授权已失效，正在核对退队") };
                 return null;
             }
+            if (work.Permitted) return null;
             var prepared = true;
             foreach (var (uid, instance) in work.Executors)
             {
@@ -113,7 +144,10 @@ public sealed partial class RoomOperations
                 room = room with { Work = CancelPotWork(work, "世界、剩余额度或线路清单已变化，正在核对退队") };
                 return null;
             }
-            ledger = ledger.Record(work, new(batch.Id, work.Round.RoundId, runners.ToImmutableDictionary(uid => uid, _ => "")));
+            ledger = ledger.Record(work, new(batch.Id, work.Round.RoundId, runners.ToImmutableDictionary(uid => uid, _ => ""))
+            {
+                Starts = runners.Where(uid => work.Reports[uid].HarvestStarted == false).ToImmutableDictionary(uid => uid, _ => false)
+            });
             room = room with { Work = work with { Permitted = true } };
             return null;
         }
@@ -123,8 +157,9 @@ public sealed partial class RoomOperations
             .ToDictionary(uid => uid, uid => Remaining(batch, settings, uses, uid));
         var pending = roster.Uids.Where(uid => needed.GetValueOrDefault(uid) > 0)
             .OrderByDescending(uid => needed[uid]).ThenBy(uid => batch.LastSeat.GetValueOrDefault(uid)).ToArray();
-        var mains = pending.Where(uid => settings.MainWorlds && !uses.ContainsKey(uid)).ToArray();
-        var holders = settings.HolderUids.Where(uid => settings.HolderWorlds && !uses.ContainsKey(uid) && !batch.Excluded.ContainsKey(uid)).ToArray();
+        var mains = pending.Where(uid => settings.MainWorlds && !uses.ContainsKey(uid) && !batch.UnavailableWorlds.ContainsKey(uid)).ToArray();
+        var holders = settings.HolderUids.Where(uid => settings.HolderWorlds && !uses.ContainsKey(uid)
+            && !batch.Excluded.ContainsKey(uid) && !batch.UnavailableWorlds.ContainsKey(uid)).ToArray();
         if (pending.Length == 0 || mains.Length + holders.Length == 0)
         {
             var end = pending.Length > 0 ? "今日可选世界已用完或不可用" : "本次采集已结束";
@@ -145,7 +180,7 @@ public sealed partial class RoomOperations
         bool CanJoin(string host, string follower) => roster.GameName(host) is { } name && roster.GameName(follower) is { } other
             && name != other && PotInstance(roster.Live[host]) != PotInstance(roster.Live[follower]);
         // 真正的单主自采才不需要入队昵称。多人缺昵称、重名或在准备中不能退化为单人消耗世界。
-        var solo = batch.Mains.Count == 1 && ready.Length == 1 && mains.Contains(ready[0])
+        var solo = pending.Length == 1 && ready.Length == 1 && mains.Contains(ready[0])
             && (holders.Length == 0 || roster.GameName(ready[0]) != null);
         var firstMain = ready.FirstOrDefault(uid => mains.Contains(uid) && (solo || ready.Any(main => CanJoin(uid, main))));
         var firstHolder = holders.FirstOrDefault(uid => !roster.Issues.ContainsKey(uid) && ready.Any(main => CanJoin(uid, main)));
@@ -163,18 +198,23 @@ public sealed partial class RoomOperations
                     names.Add(uid, name);
                     instances.Add(uid, PotInstance(roster.Live[uid]));
                 }
-            var round = new PotRound(Guid.NewGuid().ToString("N"), host, settings.HolderUids.Contains(host), names);
+            var round = new PotRound(Guid.NewGuid().ToString("N"), host, settings.HolderUids.Contains(host), names, day);
             var seat = batch.LastSeat.Values.DefaultIfEmpty().Max() + 1;
-            room = room with { Work = new(batch.Id, day, round, instances.ToImmutableDictionary()),
+            room = room with { Work = new(batch.Id, day, round, instances.ToImmutableDictionary())
+                {
+                    RequestedAt = instances.Keys.ToImmutableDictionary(uid => uid, batch.RequestTime),
+                    Generations = instances.Keys.ToImmutableDictionary(uid => uid, uid => batch.Generations.GetValueOrDefault(uid))
+                },
                 Batch = batch with { Wake = null, LastSeat = batch.LastSeat.SetItems(names.Keys.Select(uid => KeyValuePair.Create(uid, seat))) } };
             return null;
         }
         string? wake = null;
         var failedStarts = batch.FailedStarts;
+        var retry = batch.Retry;
         if (ready.Length > 0 && holders.Length > 0)
-            wake = ChoosePotHolder(scope, group, holders, ready, roster, occupied, batch.Wake, ref failedStarts);
-        if (batch.Wake != wake || failedStarts != batch.FailedStarts)
-            room = room with { Batch = batch with { Wake = wake, FailedStarts = failedStarts } };
+            wake = ChoosePotHolder(scope, group, holders, ready, roster, occupied, batch.Wake, ref failedStarts, ref retry);
+        if (batch.Wake != wake || failedStarts != batch.FailedStarts || retry != batch.Retry)
+            room = room with { Batch = batch with { Wake = wake, FailedStarts = failedStarts, Retry = retry } };
         if (wake != null) return "正在启动小号：" + roster.Label(wake);
         if (ready.Length == 0) return "等待主号：" + roster.Label(pending[0]) + "，" + roster.Issues[pending[0]];
         if (ready.FirstOrDefault(uid => roster.GameName(uid) == null) is { } unnamed) return "请补全主号的游戏昵称：" + roster.Label(unnamed);
@@ -193,6 +233,8 @@ public sealed partial class RoomOperations
         if (!SupportsPot(player.ConnectionId)) return "需要更新助手";
         if (batch.Mains.TryGetValue(uid, out var expected) && expected != PotInstance(player)) return "等待原执行端连接";
         if (occupied.Contains("\0" + PotInstance(player))) return "当前任务尚未结束";
+        if (batch.Retry.GetValueOrDefault(uid) is { } retry && retry.AfterUtc > _roomManager.ControlUtcNow)
+            return "等待自动重试：" + retry.Reason;
         if (!PotTaskAvailable(player)) return player.TaskRunning || player.AutoHoeingRunning ? "当前任务尚未结束" : "等待核对任务状态";
         return null;
     }
@@ -256,25 +298,34 @@ public sealed partial class RoomOperations
         {
             var holder = settings.HolderUids.Contains(uid);
             var selected = batch?.Mains.ContainsKey(uid) == true;
-            var used = today.Values.Count(entry => entry.Results.ContainsKey(uid));
+            var used = today.Values.Count(entry => entry.Results.ContainsKey(uid) && entry.Starts.GetValueOrDefault(uid, true));
             var own = results.Where(entry => entry.Results.ContainsKey(uid)).Select(entry => entry.Results[uid]).ToArray();
             var completed = own.Count(result => result == "completed");
-            var world = today.ContainsKey(uid) ? "今日已用" : work?.Round.HostUid == uid || batch?.Wake == uid ? "已预留"
+            var world = today.TryGetValue(uid, out var harvest) ? harvest.Results.Any(result => harvest.Starts.GetValueOrDefault(result.Key, true))
+                ? "今日已用" : "已放行，等待开采确认" : work?.Round.HostUid == uid || batch?.Wake == uid ? "已预留"
                 : !(holder ? settings.HolderWorlds : settings.MainWorlds) ? "未选中"
+                : batch?.UnavailableWorlds.ContainsKey(uid) == true ? "今日无可用线路"
                 : PotMemberBusy(uid) || batch?.Excluded.ContainsKey(uid) == true ? "暂不可用" : "今日可用";
             string status;
             if (work?.Holds(uid) == true)
             {
                 var report = work.Reports.GetValueOrDefault(uid);
-                status = work.Cancel != null ? "正在撤销并核对退队" : !roster.Live.ContainsKey(uid) ? "等待原作业重连"
+                status = work.Cancel != null ? "正在结清本轮并核对退队" : !roster.Live.ContainsKey(uid) ? "等待原作业重连"
                     : report?.Stage == "finished" ? PotResult(report.Result) + "，等待退队"
-                    : work.Permitted ? holder ? "提供世界中，不跟跑" : "在" + roster.Label(work.Round.HostUid) + "的世界采集"
+                    : report?.Stage == "running" ? holder ? "提供世界中，不跟跑" : "在" + roster.Label(work.Round.HostUid) + "的世界采集"
+                    : report?.Stage == "starting" && report.Reason is { Length: > 0 } detail ? detail
+                    : work.Permitted ? "已放行，等待本机开采确认"
                     : report?.Stage == "prepared" ? "已准备，等待全员放行" : report == null ? "等待领取本轮任务" : "正在准备入场";
+                if (report?.CompletedRoutes is { } count && report.PlannedRoutes is { } planned && !holder)
+                    status += $"，线路 {count}/{planned}";
             }
             else if (batch?.Excluded.GetValueOrDefault(uid) is { } issue) status = issue;
             else if (batch?.Wake == uid) status = "正在请求启动";
             else if (roster.Issues.TryGetValue(uid, out var unavailable)) status = unavailable;
-            else if (holder) status = today.ContainsKey(uid) ? "已提供世界，不跟跑" : "仅提供世界，不跟跑";
+            else if (batch is { End: null } && batch.Retry.GetValueOrDefault(uid) is { } retry && retry.AfterUtc > _roomManager.ControlUtcNow)
+                status = "等待自动重试：" + retry.Reason;
+            else if (holder) status = today.ContainsKey(uid) ? "已提供世界，不跟跑"
+                : batch?.UnavailableWorlds.GetValueOrDefault(uid) ?? "仅提供世界，不跟跑";
             else if (!selected) status = "未报名";
             else if (own.FirstOrDefault(result => result != "completed") is { } abnormal) status = PotResult(abnormal);
             else if (completed == settings.Limit) status = "本次已完成";
@@ -289,7 +340,7 @@ public sealed partial class RoomOperations
             : batch?.End ?? (batch == null ? "等待主号上线或一键罐子" : "已报名，等待可用世界"));
         if (batch?.End != null && work == null)
             summary = missing.Count == 0 ? "本次采集全部完成" : summary + "，未完成：" + string.Join("、", missing);
-        return new(batch?.Id, room.Busy(), summary, members);
+        return new(batch?.Id, room.Busy(), summary, members, room.IntentVersion);
     }
 
     internal IReadOnlyDictionary<string, PotRoomView> GetPotRoomViews()
@@ -315,7 +366,8 @@ public sealed partial class RoomOperations
     }
 
     private string? ChoosePotHolder(string scope, string group, string[] holders, string[] ready, PotRoster roster,
-        HashSet<string> occupied, string? current, ref ImmutableHashSet<string> failedStarts)
+        HashSet<string> occupied, string? current, ref ImmutableHashSet<string> failedStarts,
+        ref ImmutableDictionary<string, PotRetry> retry)
     {
         var connected = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online).Select(p => p.PlayerUid).ToHashSet();
         var elsewhere = _roomManager.GetAllControlRoomGroups().Where(g => g != group).SelectMany(_roomManager.GetControlRoomPlayers)
@@ -327,8 +379,10 @@ public sealed partial class RoomOperations
             var row = view?.Rows?.FirstOrDefault(r => r.Uid == uid);
             var binding = view?.Settings?.Bindings.FirstOrDefault(b => b.Uid == uid);
             var device = view?.Devices?.FirstOrDefault(d => d.Id == binding?.DeviceId);
-            // 只记本批实际唤醒后的失败。旧批 cancelled/failed 不得否决新人工指令；结果未知不能重复唤起。
-            if (uid == current && row?.Status is "failed" or "stale" or "expired" or "missingAction" or "notOnline" or "cancelled")
+            // 确认启动失败可退避后按原批需求重试；未知派发不重复唤起，人工取消仍保持撤回。
+            if (uid == current && row?.Status is "failed" or "expired")
+                retry = retry.SetItem(uid, new PotRetry(_roomManager.ControlUtcNow.AddSeconds(30), "小号启动未成功"));
+            else if (uid == current && row?.Status is "stale" or "missingAction" or "notOnline" or "cancelled")
                 failedStarts = failedStarts.Add(uid);
             if (elsewhere.Contains(uid)) roster.Issues[uid] = "暂不可用";
             else if (roster.GameName(uid) is not { } name || !ready.Any(main => roster.GameName(main) is { } n && n != name))
@@ -336,7 +390,9 @@ public sealed partial class RoomOperations
             else if (binding == null) roster.Issues[uid] = "未绑定启动器，可自行连接";
             else if (view?.Settings?.Automatic != true) roster.Issues[uid] = "未授权自动启动，可自行连接";
             else if (device is not { Online: true, Paused: false }) roster.Issues[uid] = "启动器离线或已暂停";
-            else if (failedStarts.Contains(uid) || row?.Status == "unknown") roster.Issues[uid] = "启动未确认，可自行连接";
+            else if (failedStarts.Contains(uid) || row?.Status == "unknown") roster.Issues[uid] = "启动未确认，等待执行端连接";
+            else if (retry.TryGetValue(uid, out var delayed) && delayed.AfterUtc > _roomManager.ControlUtcNow)
+                roster.Issues[uid] = "小号暂未启动，等待自动重试";
             else return uid;
         }
         return null;

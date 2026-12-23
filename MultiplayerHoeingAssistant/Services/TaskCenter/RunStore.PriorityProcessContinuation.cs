@@ -27,9 +27,11 @@ public sealed partial class RunStore
                 latest = original;
                 return already.BatchId == batch.BatchId && already.Generation == batch.Generation;
             }
-            if (WorkflowStopAuthority.Current(original)?.Epoch != priorEpoch) return false;
+            if (WorkflowStopAuthority.Current(original)?.Epoch != priorEpoch
+                || !ViewModels.CoordinatedBatchLoop.SameEpoch(batch.ExecutionEpoch, replacement)
+                || batch.StateContinuationStopVersion is not { } stopVersion) return false;
             var continuation = new PriorityProcessContinuation(priorEpoch,
-                intent with { Epoch = nextEpoch, Version = 0 }, batch.BatchId, batch.Generation, signal.Name);
+                intent with { Epoch = nextEpoch, Version = stopVersion }, batch.BatchId, batch.Generation, signal.Name);
             return UpdateMergingCore(runId, run =>
             {
                 batch.ObserveRecoveryStopSignal();

@@ -163,6 +163,8 @@ public sealed partial class RoomOperations
             var candidatesForWork = candidates.Where(p => PurchaseOwnerMatches(room, state, p)).Take(2).ToArray();
             if (candidatesForWork.Length != 1 || candidates.Skip(1).Any() && !HasPurchaseWork(state, uid)) continue;
             var member = candidatesForWork[0];
+            if (state.Holders.FirstOrDefault(h => h.Uid == uid) is { Registered: false, PendingRegistrationGeneration: > 0 } pending
+                && pending.PendingRegistrationSource != PurchaseSource(member)) continue;
             if (state.OwnerOf(uid) == null && state.Holders.Any(h => h.Uid == uid && h.Registered)
                 && (room.Recovery.VersionedExecutors.Contains(PurchaseSource(member))
                     || SamePurchaseSource(room, member) && member.OnlineEventGeneration > 0

@@ -165,6 +165,7 @@ public sealed class CompletionWorkflowHostTests : IDisposable
     [Theory]
     [InlineData("ticket_suppressed", true)]
     [InlineData("pending_conflict", true)]
+    [InlineData("f11_active", true)]
     [InlineData("configuration_revision_mismatch", false)]
     [InlineData("manual_stop_fence", false)]
     public void PurchaseRegistrationRetriesOnlyConfirmedTransientRefusals(string reason, bool retry)
@@ -178,6 +179,15 @@ public sealed class CompletionWorkflowHostTests : IDisposable
         Assert.False(TaskCenterHost.CanRetryPurchaseRegistration(refusal));
         refusal.JobId = null;
         refusal.Kind = AdmissionResultKind.NeedReconcile;
+        Assert.False(TaskCenterHost.CanRetryPurchaseRegistration(refusal));
+    }
+
+    [Fact]
+    public void PurchaseWaitsForUnsentF11GateButNeverRetriesUnconfirmedRegistration()
+    {
+        var refusal = AdmissionResult.Of(AdmissionResultKind.F11Blocked, "f11_active", "未产生租约副作用");
+        Assert.True(TaskCenterHost.CanRetryPurchaseRegistration(refusal));
+        refusal.ResponsibilityState = ResponsibilityState.Pending;
         Assert.False(TaskCenterHost.CanRetryPurchaseRegistration(refusal));
     }
 

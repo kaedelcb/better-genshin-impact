@@ -638,7 +638,8 @@ public sealed partial class TaskCenterHost
         var explicitIntentId = purchaseIntentId ?? Guid.NewGuid().ToString("N");
         if (purchaseIntentId != null)
         {
-            if (CapabilityBlockReason() is { } blocked) return HostActionResult.Unavailable(blocked);
+            if (CapabilityBlockReason() is { } blocked) return HostActionResult.Unavailable(blocked)
+                with { PurchaseRetry = _configurationTransfer };
             var key = "purchase-action/" + purchaseIntentId;
             if (NeedsPriorPurchaseBindingCheck(key, workflowId))
                 return HostActionResult.Unavailable("本次团购请求已有其他绑定或已撤销，只核对原任务");
@@ -662,8 +663,9 @@ public sealed partial class TaskCenterHost
         // R4.9 I2：关闭/能力预检先于恢复屏障（恢复扫描会写运行文件，监控端不得先产生副作用）
         lock (_gate)
         {
-            if (_shutdown) return HostActionResult.Unavailable("任务中心宿主已关闭");
-            if (CapabilityBlockReason() is { } capPre) return HostActionResult.Unavailable(capPre);
+            if (_shutdown) return HostActionResult.Unavailable("任务中心宿主已关闭") with { PurchaseRetry = purchaseIntentId != null };
+            if (CapabilityBlockReason() is { } capPre) return HostActionResult.Unavailable(capPre)
+                with { PurchaseRetry = purchaseIntentId != null && _configurationTransfer };
         }
         if (!_admissionWired) await EnsureRecoveredAsync().ConfigureAwait(false);
         WorkflowSnapshot snapshot;
@@ -1719,19 +1721,22 @@ public sealed partial class TaskCenterHost
     }
 
     // BGI 的 workflowRunId 是线协议 GUID，不是本地 RunId。仅供已确认来自任务中心运行的房间动作调用。
-    internal bool VerifyFlowRoomDependency(string workflowRunId)
+    internal bool VerifyFlowRoomDependency(string workflowRunId) => ReadFlowRoomDependency(workflowRunId) == true;
+
+    // 未确认与明确失效分开，避免一次读盘或断线故障撤销仍有效的上线请求。
+    internal bool? ReadFlowRoomDependency(string workflowRunId)
     {
         if (!Guid.TryParse(workflowRunId, out var wireId)) return false;
         try
         {
             var matches = _runs.List().Where(r => Guid.TryParse(r.WireRunId, out var wire) && wire == wireId).Take(2).ToArray();
-            if (matches.Length != 1) return false;
+            if (matches.Length != 1) return null;
             var run = matches[0];
             if (!TaskFlowRuntime.RequiresRoomDependency(run)) return true; // 普通独立上线保持原入口的准入语义。
-            return !run.StopRequested && run.State is not (WorkflowRunState.Cancelled or WorkflowRunState.Failed or WorkflowRunState.Unknown)
-                && !IsExecutionUnavailable(run) && FlowRuntime.VerifyRoomDependency(run);
+            if (run.StopRequested || run.State is WorkflowRunState.Cancelled or WorkflowRunState.Failed || IsExecutionUnavailable(run)) return false;
+            return run.State != WorkflowRunState.Unknown && FlowRuntime.VerifyRoomDependency(run) ? true : null;
         }
-        catch { return false; }
+        catch { return null; }
     }
 
     private HandoffRegisterResult? VerifyHandoffRoom(StartupHandoffRequest request)

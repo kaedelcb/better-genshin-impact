@@ -89,6 +89,10 @@ public partial class MainViewModel
         }
         _config = config;
         RoomCode = config.EffectiveRoomCode;
+        // Settings may change UID/client/server even when the displayed room
+        // number is unchanged. The old durable request must not follow it.
+        if (_intentLifecycle.ReadOrdinaryPending() is { } oldOrdinary && !OrdinaryTargetMatches(oldOrdinary))
+            _intentLifecycle.WithdrawOrdinaryPending(oldOrdinary);
         if (changed)
         {
             IsConnected = false;
@@ -344,6 +348,7 @@ public partial class MainViewModel
             if (connected)
             {
                 StopSignalRRecovery();
+                ObserveOnlineTask(CacheOrdinaryRoomBindingAsync(client), "记录当前房间实例");
             }
             else
             {
@@ -431,6 +436,9 @@ public partial class MainViewModel
             AddLog(logMessage);
             if (fireRefreshCompleted) RefreshCompleted?.Invoke();
         });
+        // Cache the immutable room registration identity without delaying the
+        // established connection's normal authority replay.
+        ObserveOnlineTask(CacheOrdinaryRoomBindingAsync(client), "记录当前房间实例");
         await client.RestoreCoordinatedAuthorityAsync(ct);
         // 启动定时上报（每10秒）；通常已在 InitializeAsync 启动，此处幂等兜底
         EnsureStatusTimerStarted();
@@ -581,6 +589,7 @@ public partial class MainViewModel
     /// 注意刻意不停 _statusTimer：本地状态采集单机时也必须继续（LatestLocalStatus 是槲寄生条件/电子狗的数据源）。</summary>
     private async Task GoStandaloneAsync(string reason)
     {
+        _intentLifecycle.WithdrawOrdinaryPending();
         InvalidateCoordinatedControlContext();
         StopSignalRRecovery();
         StopAllRoomSpectators();

@@ -482,8 +482,69 @@ public sealed class CompletionStateContinuationTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HistoricalCooldownKeepsOriginalCompletionKey_AndNewStopPreventsItsRetry(bool stopAfterCooldown)
+    {
+        var batch = Create(priority: true);
+        batch.StateContinuationStopVersion = 4;
+        batch.MarkLocalSuccess(Epoch);
+        var key = batch.PolicyRequestKey;
+        var at = batch.CompletionIntentTimestamp;
+        var starts = 0;
+        var checkedOriginal = false;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(batch.Cts.Token, timeout.Token);
+        var ports = new MainViewModel.CompletionContinuationPorts
+        {
+            RequireAuthority = () => { }, RetainedResult = true,
+            Prepare = _ => Task.FromResult(true),
+            Start = _ =>
+            {
+                starts++;
+                Assert.Equal(key, batch.PolicyRequestKey);
+                Assert.Equal(at, batch.CompletionIntentTimestamp);
+                Assert.Equal(4, batch.StateContinuationStopVersion);
+                batch.MarkPolicyStartSending();
+                if (starts == 1) return Task.FromResult(new CommandResult { ErrorCode = "manual_stop_cooldown" });
+                Assert.True(checkedOriginal);
+                return Task.FromResult(Accepted());
+            },
+            Query = _ =>
+            {
+                checkedOriginal = true;
+                return Task.FromResult<BgiTaskQueueStatus?>(starts == 1
+                    ? new() { Status = "not_found", Epoch = Epoch, IdempotencyKey = key } : Terminal(batch));
+            },
+            Delay = ct =>
+            {
+                if (stopAfterCooldown && starts == 1) batch.Cancel();
+                return Task.Delay(1, ct);
+            },
+            Reconcile = _ => Task.FromResult(true), Acknowledge = (_, _) => Task.FromResult(true)
+        };
+        if (stopAfterCooldown)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MainViewModel.RunCompletionContinuationAsync(batch, ports, linked.Token));
+            Assert.True(batch.ExplicitStopRequested);
+            Assert.Equal(1, starts);
+            Assert.Null(batch.PolicyExecution);
+        }
+        else
+        {
+            await MainViewModel.RunCompletionContinuationAsync(batch, ports, linked.Token);
+            Assert.Equal(2, starts);
+            Assert.True(batch.PolicyResultAcknowledged);
+            Assert.Equal("completed", batch.PolicyTerminalResult!.Status);
+            Assert.False(batch.IsCancellationRequested);
+        }
+        Assert.Equal(key, batch.PolicyRequestKey);
+        Assert.Empty(batch.FailedPolicyAttempts);
+    }
+
+    [Theory]
     [InlineData("manual_stop_fence")]
-    [InlineData("manual_stop_cooldown")]
+    [InlineData("manual_stop_version_conflict")]
     public async Task BgiExplicitStopDuringResumeCancelsTheWorkerAndCompletesItsPhase(string code)
     {
         var batch = Create(TaskConflictPolicy.Resume); var cleanup = 0;

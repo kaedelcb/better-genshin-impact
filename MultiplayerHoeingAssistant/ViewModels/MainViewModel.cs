@@ -352,7 +352,6 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             if (!string.IsNullOrEmpty(_config.ScheduledOnlineTime))
                 _intentLifecycle.NoteScheduledOnlineConfigured();
-            StartOnlineScheduler();
         }
         else
         {
@@ -369,6 +368,10 @@ public partial class MainViewModel : INotifyPropertyChanged
         // 在 BGI 事件和首帧快照到达前恢复本房间的重置基线。
         if (_config.ActiveRoomProfile?.IsPurchaseRoom == true) GetPurchaseState(create: true);
         InitializeTaskCenterCompatibility();
+        // Ordinary online replay stores only the original edge until pot/batch admission.
+        // Restore its raw baseline before any status snapshot or online scheduler callback.
+        LoadOrdinaryOnlineRecord();
+        if (App.LaunchIntent.AllowsAutomaticStartup) StartOnlineScheduler();
 
         // 根据配置应用模式运行时（启动/跳过 BGI 进程监控）。与 SwitchModeAsync 共享同一逻辑。
         ApplyModeRuntime(_config.ObserverMode);
@@ -414,9 +417,11 @@ public partial class MainViewModel : INotifyPropertyChanged
             return;
         }
         var purchase = IsArtifactsPurchaseRoom || CurrentPurchaseGroup != null || _config?.ActiveRoomProfile?.RoomType == Mistletoe.Shared.ControlRoomType.Purchase;
+        var ordinary = purchase ? null : CaptureOrdinaryOnlineOrigin(local: false, triggeredAtUtc, monotonicTimestamp, epoch, stopVersion, workflowRunId);
+        if (ordinary != null && (Volatile.Read(ref _ordinaryStopInProgress) != 0 || _localResetGate.CurrentCount == 0)) return;
         var purchaseState = purchase ? GetPurchaseState(true) : null;
         var edgeResult = _intentLifecycle.ApplyEdge(gen, triggeredAtUtc, out var genToReport, null, null, monotonicTimestamp,
-            purchase: purchase);
+            purchase: purchase, ordinary: ordinary);
         if (purchaseState != null && gen is > 0 and < int.MaxValue && gen > purchaseState.LastRawGeneration)
         {
             purchaseState.LastRawGeneration = gen;
@@ -500,7 +505,9 @@ public partial class MainViewModel : INotifyPropertyChanged
         Func<bool>? resetStillCurrent = null)
     {
         using var roomEffect = TryEnterAssistantRoomEffect();
-        if (roomEffect is null || resetStillCurrent?.Invoke() == false) return false;
+        if (roomEffect is null || resetStillCurrent?.Invoke() == false || !_intentLifecycle.IsCurrentIntent(gen)) return false;
+        if (expectedOrchestrationIntentId is null && _intentLifecycle.ReadOrdinaryPending(gen) is { } pending)
+            return await ReportOrdinaryOnlineAsync(pending, resetStillCurrent);
         var orchestration = GetRoomOrchestrationOnlineOrigin(gen);
         if (orchestration?.IntentId != expectedOrchestrationIntentId) return false;
         var client = _signalRClient;
@@ -510,14 +517,24 @@ public partial class MainViewModel : INotifyPropertyChanged
             return false;
         }
         var roomIdentity = client.ControlContext;
+        var potStopVersion = Volatile.Read(ref _potStopVersion);
         if (orchestration is not null && !await VerifyRoomOrchestrationOnlineReportAsync(gen, orchestration.IntentId)) return false;
+        if (!ReferenceEquals(client, _signalRClient) || client.ControlContext != roomIdentity || RoomSwitchBlocksRoomOperations
+            || !_intentLifecycle.IsCurrentIntent(gen)) return false;
+        var ok = await client.ReportOnlineEventAsync(gen, true, () => _intentLifecycle.IsCurrentIntent(gen)
+            && ReferenceEquals(client, _signalRClient) && client.ControlContext == roomIdentity
+            && !RoomSwitchBlocksRoomOperations && resetStillCurrent?.Invoke() != false,
+            intentTimestamp: IsPotRoom ? _intentLifecycle.ReadArmedIntentTimestamp(gen) : null);
         if (!ReferenceEquals(client, _signalRClient) || client.ControlContext != roomIdentity || RoomSwitchBlocksRoomOperations) return false;
-        var ok = await client.ReportOnlineEventAsync(gen, true);
-        if (!ReferenceEquals(client, _signalRClient) || client.ControlContext != roomIdentity || RoomSwitchBlocksRoomOperations) return false;
-        if (resetStillCurrent?.Invoke() == false)
+        if (resetStillCurrent?.Invoke() == false || !_intentLifecycle.IsCurrentIntent(gen))
         {
-            if (ok) await client.ReportOnlineEventAsync(gen, false);
-            return false;
+            // 正常团购个人结清或罐子消费不是人工撤回，迟到回执不能取消已经受理的工作。
+            var completedPurchase = _purchaseState is { Revoked: false, OnlineGeneration: 0, CompletedBatchId: not null } finished
+                && finished.Identity == PurchaseIdentity() && finished.LastGeneration == gen;
+            var consumed = (completedPurchase || IsPotRoom && potStopVersion == Volatile.Read(ref _potStopVersion))
+                && resetStillCurrent?.Invoke() != false;
+            if (ok && !consumed) await client.ReportOnlineEventAsync(gen, false);
+            return ok && consumed;
         }
         if (orchestration is not null && !await VerifyRoomOrchestrationOnlineReportAsync(gen, orchestration.IntentId))
         {
@@ -545,29 +562,41 @@ public partial class MainViewModel : INotifyPropertyChanged
     {
         using var roomEffect = TryEnterAssistantRoomEffect();
         if (roomEffect is null || _signalRClient is not { IsConnected: true } client) return;
+        // Ordinary records reconcile against the current server and BGI fence
+        // after the status cycle; never fall through to the untracked legacy resend.
+        if (_intentLifecycle.ReadOrdinaryPending() is not null) return;
         if (!_intentLifecycle.TryGetReReportGen(out var gen)) return;
         var orchestration = GetRoomOrchestrationOnlineOrigin(gen);
         if (orchestration is not null && !await VerifyRoomOrchestrationOnlineReportAsync(gen, orchestration.IntentId)) return;
-        if (orchestration is null && _workflowOnlineOrigin is { } origin && origin.Generation == gen
-            && (origin.ControlContext != CurrentControlContext() || !TaskCenterHost.VerifyFlowRoomDependency(origin.RunId)))
+        if (orchestration is null && _workflowOnlineOrigin is { } origin && origin.Generation == gen)
         {
-            _intentLifecycle.OnResetCleared();
-            return;
+            if (origin.ControlContext != CurrentControlContext())
+            {
+                RevokeFlowOnline("原流程房间已变化");
+                return;
+            }
+            var dependency = TaskCenterHost.ReadFlowRoomDependency(origin.RunId);
+            if (dependency != true)
+            {
+                // 未确认可能只是原计划记录或连接暂不可读，保留同一上线请求，直到依赖恢复或明确撤销。
+                if (dependency == false) RevokeFlowOnline("原流程已停止或失效");
+                else _intentLifecycle.NoteReportPending(gen);
+                return;
+            }
         }
-        var context = client.ControlContext;
-        if (!ReferenceEquals(client, _signalRClient) || RoomSwitchBlocksRoomOperations) return;
-        var accepted = await client.ReportOnlineEventAsync(gen, true);
-        if (!ReferenceEquals(client, _signalRClient) || client.ControlContext != context || RoomSwitchBlocksRoomOperations) return;
-        if (orchestration is not null && !await VerifyRoomOrchestrationOnlineReportAsync(gen, orchestration.IntentId))
-        {
-            if (accepted) await RetractRoomOrchestrationOnlineReportAsync(gen, client, orchestration.IntentId);
-            return;
-        }
-        if (accepted)
-        {
-            _intentLifecycle.NoteReReportDelivered(gen);
-            if (orchestration is not null) NoteRoomOrchestrationOnlineReported(gen, orchestration.IntentId);
+        if (!ReferenceEquals(client, _signalRClient) || RoomSwitchBlocksRoomOperations || !_intentLifecycle.IsCurrentIntent(gen)) return;
+        if (await ReportOnlineEventTrackedAsync(gen, orchestration?.IntentId))
             AddLog($"已向服务端补报上线意图（generation={gen}）");
+
+        void RevokeFlowOnline(string reason)
+        {
+            lock (_purchaseOnlineGate)
+            {
+                if (!_intentLifecycle.RevokeArmedIntent(gen, reason)) return;
+                if (_purchaseState is { Revoked: false } state && state.Identity == PurchaseIdentity()
+                    && state.OnlineGeneration == gen && state.LastGeneration == gen)
+                    RevokePurchaseState(state);
+            }
         }
     }
 
@@ -907,6 +936,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         finally
         {
             _reportStatusRunning = 0;
+            ObserveOnlineTask(ResumeOrdinaryOnlineAsync(), "普通上线原请求核对");
         }
     }
 
@@ -1602,7 +1632,9 @@ public partial class MainViewModel : INotifyPropertyChanged
             return mode != "scheduled";
         }
         CancelRoomOrchestrationPending("本机产生新的上线意图", revokeOnline: false);
-        var gen = _intentLifecycle.RaiseLocalIntent(mode);
+        var ordinary = CaptureOrdinaryOnlineOrigin(local: true);
+        if (ordinary != null && (Volatile.Read(ref _ordinaryStopInProgress) != 0 || _localResetGate.CurrentCount == 0)) return false;
+        var gen = _intentLifecycle.RaiseLocalIntent(mode, null, null, ordinary: ordinary);
         AddLog($"[联机上线] 已生成{(mode == "scheduled" ? "定时" : "本机")}上线请求，等待服务端登记（登记号={gen}）");
         // 立即上报服务端，让卡片实时更新（不等下一次 10 秒轮询）
         try
@@ -3547,7 +3579,9 @@ public partial class MainViewModel : INotifyPropertyChanged
         // 重置在确认时已撤销旧开始。物理重建结束时不能再撤销期间新下达的开始。
         if (!preserveScheduledOnline) CancelPendingCoordinatedBegin();
         var roomClient = _signalRClient;
-        var onlineGeneration = _intentLifecycle.ArmedOnlineGeneration;
+        var pendingOrdinary = _intentLifecycle.ReadOrdinaryPending();
+        var onlineGeneration = _intentLifecycle.ArmedOnlineGeneration
+            ?? (pendingOrdinary != null && OrdinaryTargetMatches(pendingOrdinary) ? (int?)pendingOrdinary.Generation : null);
         CancelArtifactsPurchaseIntent(fromReset: preserveScheduledOnline);
         CancelWaitingAssistantRoomSwitch();
         CancelRoomOrchestrationPending("本机清除上线或重置", revokeOnline: true);
@@ -3831,7 +3865,8 @@ public partial class MainViewModel : INotifyPropertyChanged
                 {
                     if (resetOnlineStillCurrent() && _ordinaryStopInProgress == 1)
                     {
-                        resetOnlineGeneration = _intentLifecycle.RaiseLocalIntent("command", null, null, onlyIfIdle: true);
+                        resetOnlineGeneration = _intentLifecycle.RaiseLocalIntent("command", null, null, onlyIfIdle: true,
+                            ordinary: CaptureOrdinaryOnlineOrigin(local: true));
                         if (resetOnlineGeneration > 0) _intentLifecycle.NoteReportPending(resetOnlineGeneration);
                     }
                 }
@@ -5595,6 +5630,15 @@ public partial class MainViewModel : INotifyPropertyChanged
             ObserveOnlineTask(PollArtifactsPurchaseRoomAsync(client), "控制房上线过期后复核团购");
             return;
         }
+        // A recoverable ordinary lease is just a transport reservation; its stable
+        // generation may still be waiting. Ask the original server instead of
+        // treating lease expiry as an explicit stop.
+        if (_intentLifecycle.ReadOrdinaryPending(player.ExpiredOnlineEventGeneration) is { DispatchServerEpoch: not null, Origin.Pot: false } pending)
+        {
+            _intentLifecycle.NoteReportPending(pending.Generation);
+            ObserveOnlineTask(ResumeOrdinaryOnlineAsync(), "服务端租约过期后核对原上线");
+            return;
+        }
         _intentLifecycle.OnServerOnlineExpired(player.ExpiredOnlineEventGeneration);
     }
 
@@ -5796,6 +5840,10 @@ public partial class MainViewModel : INotifyPropertyChanged
                 && client.ControlContext == CurrentControlContext())
             {
                 using var notificationAuthority = TaskCenterDriveAuthority.EnterHostMaintenance();
+                if (state.Source == "online" && _config?.PlayerUid is { } uid
+                    && state.IntentGenerations.TryGetValue(uid, out var intentGeneration)
+                    && (state.CleanupComplete || state.Members.Any(m => m.Uid == uid && m.Stage == "cleaned")))
+                    _intentLifecycle.NoteOrdinaryBatchTerminal(state.BatchId, intentGeneration);
                 OnCoordinatedBatchState(state);
             }
         };
@@ -5827,6 +5875,14 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (!targetUids.Contains(_config?.PlayerUid)) return;
             if (generation <= ReadCoordinatedResetFence())
                 return;
+            if (_intentLifecycle.ReadOrdinaryPending() is { DispatchServerEpoch: not null, Origin.Pot: false })
+            {
+                // Abort contains the team's minimum generation, not this member's
+                // exact edge. Read the stable receipt before clearing a newer request.
+                AddLog($"[联机开始] 房间报告本轮未启动（{HoeingLogText.Reason(reason ?? "", diagnostic: true)}），核对本机原请求结果");
+                ObserveOnlineTask(ResumeOrdinaryOnlineAsync(), "核对服务端放弃的上线代次");
+                return;
+            }
             lock (_batchGate)
             {
                 // v2只接受携带BatchId的状态通知，旧上线generation不能取消当前批次。

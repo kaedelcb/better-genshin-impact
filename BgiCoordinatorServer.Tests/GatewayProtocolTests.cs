@@ -21,7 +21,7 @@ public class GatewayProtocolTests
         "CollectiveSkipDegraded", "CollectiveSkipAppliedAll", "ControlRoomPlayersUpdated", "RemoteCommand", "JoinRejected",
         "AllReady", "AllReadyConfirm", "AllReadyAbort", "MemberScreenshot", "MemberScreenshotRequested", "MemberLogBatch",
         "MemberLogSubscribersChanged", "MemberLogFilesRequested", "MemberLogFileList",
-        "MemberLogDownloadRequested", "MemberLogFileChunk", "RemoteCommandAck",
+        "MemberLogDownloadRequested", "MemberLogFileChunk", "MemberLogBackupRequested", "RemoteCommandAck",
         "AbnormalPlayerRecovered", "UnifiedWaitPoint", "AllPlayersArrived", "RouteEnforceSync",
     ];
 

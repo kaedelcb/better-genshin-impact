@@ -58,6 +58,266 @@ public sealed class OnlineIntentLifecycle
     }
     private readonly object _gate = new();
     private readonly Action<string> _log;
+    private OrdinaryPendingOnlineStore? _ordinaryStore;
+    private OrdinaryPendingOnlineIntent? _ordinaryPending;
+    private readonly HashSet<string> _withdrawnOrdinaryIds = new(StringComparer.Ordinal);
+    private bool _ordinarySaved;
+    private bool _ordinaryReadFailed;
+    private bool _ordinaryRestored;
+
+    internal bool IsOrdinaryRestored(OrdinaryPendingOnlineIntent expected)
+    {
+        lock (_gate) return _ordinaryRestored && _ordinaryPending?.Id == expected.Id;
+    }
+
+    internal void FlushOrdinaryRecord()
+    {
+        lock (_gate) PersistOrdinaryLocked();
+    }
+
+    // Initialize only after the current desktop execution directory, room, UID and
+    // client instance are known; merely reading a record never arms or reports it.
+    internal void LoadOrdinaryPending(OrdinaryPendingOnlineStore store, string? target, string bgiDirectory)
+    {
+        lock (_gate)
+        {
+            _ordinaryStore = store;
+            try
+            {
+                var saved = _ordinaryPending = store.Load();
+                _ordinaryReadFailed = false;
+                _ordinarySaved = true;
+                _ordinaryRestored = saved is { Closed: false };
+                if (saved == null) return;
+                _localOnlineGeneration = Math.Max(_localOnlineGeneration, saved.Generation);
+                if (string.Equals(saved.Origin.BgiDirectory, bgiDirectory, StringComparison.OrdinalIgnoreCase))
+                {
+                    _highestSeenOnlineGeneration = Math.Max(_highestSeenOnlineGeneration, saved.RawHighWater);
+                    if (saved.RawHighWater is > 0 and < int.MaxValue && _lastOnlineGeneration < saved.RawHighWater)
+                        _lastOnlineGeneration = saved.RawHighWater;
+                }
+                if (!saved.Closed && (target != saved.Origin.Target
+                    || !string.Equals(saved.Origin.BgiDirectory, bgiDirectory, StringComparison.OrdinalIgnoreCase)))
+                    CloseOrdinaryLocked(OrdinaryOnlinePhase.Withdrawn);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException)
+            {
+                _ordinaryReadFailed = true;
+                LogOrdinaryStorageError("原普通上线记录暂不可读，未恢复", ex);
+            }
+        }
+    }
+
+    internal OrdinaryPendingOnlineIntent? ReadOrdinaryPending(int? generation = null)
+    {
+        lock (_gate) return _ordinaryPending is { Closed: false } pending
+            && (generation is null || generation == pending.Generation) ? pending : null;
+    }
+
+    internal bool RestoreOrdinaryIntent(OrdinaryPendingOnlineIntent expected, string? acceptedBatchId = null)
+    {
+        string? transition = null;
+        lock (_gate)
+        {
+            if (_ordinaryPending != expected || expected.Closed || _activeCoordinatedBatchId is not null
+                || expected.BatchId != acceptedBatchId) return false;
+            if (_state == OnlineIntentState.Armed) return _armedIntentGeneration == expected.Generation;
+            if (_state != OnlineIntentState.Idle || !PersistOrdinaryLocked()) return false;
+            _armedIntentGeneration = expected.Generation;
+            _armedIntentTimestamp = expected.Origin.IntentTimestamp;
+            _roomChainOrigin = null;
+            _orchestrationOrigin = null;
+            _lastProcessedAllReadyGeneration = 0;
+            _pendingOnlineReportGen = acceptedBatchId is null ? expected.Generation : 0;
+            _onlineMode = expected.Mode;
+            transition = TransitionLocked(OnlineIntentState.Armed, $"接续原普通上线 generation={expected.Generation}");
+        }
+        if (transition != null) _log(transition);
+        return true;
+    }
+
+    internal bool TryMarkOrdinaryDispatch(OrdinaryPendingOnlineIntent expected, string connection,
+        string? roomInstanceId, string? serverEpoch, bool stableReceiptReplay, bool pot)
+    {
+        lock (_gate)
+        {
+            if (_state != OnlineIntentState.Armed || _armedIntentGeneration != expected.Generation
+                || _ordinaryPending is not { } pending || pending.Id != expected.Id
+                || !pending.CanSendOn(connection, stableReceiptReplay)
+                || pending.RoomInstanceId != null && pending.RoomInstanceId != roomInstanceId) return false;
+            if (pending.DispatchConnection != connection || pending.Phase == OrdinaryOnlinePhase.WaitingDispatch
+                || pending.DispatchServerEpoch == null && serverEpoch != null || pending.RoomInstanceId == null && roomInstanceId != null)
+            {
+                var wasSaved = _ordinarySaved;
+                SetOrdinaryLocked(pending with { Phase = OrdinaryOnlinePhase.DispatchPossible,
+                    DispatchConnection = connection, DispatchServerEpoch = serverEpoch,
+                    RoomInstanceId = roomInstanceId, Origin = pending.Origin with { Pot = pot } });
+                if (PersistOrdinaryLocked()) return true;
+                // The caller cannot send after this failure. Keep the prior known
+                // write boundary rather than fabricating a possibly-sent record.
+                _ordinaryPending = pending;
+                _ordinarySaved = wasSaved;
+                return false;
+            }
+            return PersistOrdinaryLocked();
+        }
+    }
+
+    internal OrdinaryPendingOnlineIntent? BindOrdinaryBatch(OrdinaryPendingOnlineIntent expected, string batchId)
+    {
+        lock (_gate)
+        {
+            if (_ordinaryPending is not { Closed: false } pending || pending.Id != expected.Id
+                || pending.Phase == OrdinaryOnlinePhase.WaitingDispatch
+                || pending.BatchId != null && pending.BatchId != batchId) return null;
+            if (pending.Phase != OrdinaryOnlinePhase.BatchAccepted)
+                SetOrdinaryLocked(pending with { Phase = OrdinaryOnlinePhase.BatchAccepted, BatchId = batchId });
+            return PersistOrdinaryLocked() ? _ordinaryPending : null;
+        }
+    }
+
+    internal bool IsOrdinaryPendingCurrent(OrdinaryPendingOnlineIntent expected)
+    {
+        lock (_gate) return _ordinaryPending is { Closed: false } pending && pending.Id == expected.Id;
+    }
+
+    internal OrdinaryPendingOnlineIntent? ReadOrdinaryWithdrawal()
+    {
+        lock (_gate) return _ordinaryPending is { Phase: OrdinaryOnlinePhase.Withdrawn, DispatchConnection: not null,
+            WithdrawalConfirmed: false } pending ? pending : null;
+    }
+
+    internal void NoteOrdinaryWithdrawalConfirmed(OrdinaryPendingOnlineIntent expected)
+    {
+        lock (_gate)
+        {
+            if (_ordinaryPending is not { Phase: OrdinaryOnlinePhase.Withdrawn } pending || pending.Id != expected.Id) return;
+            SetOrdinaryLocked(pending with { WithdrawalConfirmed = true });
+            PersistOrdinaryLocked();
+        }
+    }
+
+    internal bool OrdinaryDispatchWasWithdrawn(OrdinaryPendingOnlineIntent expected)
+    {
+        lock (_gate) return _withdrawnOrdinaryIds.Contains(expected.Id)
+            || _ordinaryPending is { Phase: OrdinaryOnlinePhase.Withdrawn } pending && pending.Id == expected.Id;
+    }
+
+    internal void WithdrawOrdinaryPending(OrdinaryPendingOnlineIntent? expected = null)
+    {
+        string? transition = null;
+        lock (_gate)
+        {
+            if (_ordinaryPending is not { Closed: false } pending || expected != null && pending.Id != expected.Id) return;
+            CloseOrdinaryLocked(OrdinaryOnlinePhase.Withdrawn);
+            if (_state == OnlineIntentState.Armed && _armedIntentGeneration == pending.Generation)
+            {
+                transition = TransitionLocked(OnlineIntentState.Idle, "原普通上线已撤回");
+                _pendingOnlineReportGen = 0;
+            }
+        }
+        if (transition != null) _log(transition);
+    }
+
+    // When the original ordinary/auto room is discovered to have purchase purpose,
+    // its existing durable registration must take over; never leave a second replay.
+    internal bool TransferOrdinaryToPurchase(OrdinaryPendingOnlineIntent expected)
+    {
+        lock (_gate)
+        {
+            if (_ordinaryPending is not { Closed: false } pending || pending.Id != expected.Id) return false;
+            CloseOrdinaryLocked(OrdinaryOnlinePhase.Consumed);
+            return PersistOrdinaryLocked();
+        }
+    }
+
+    internal bool NotePotRegistrationConsumed(int generation)
+    {
+        string? transition = null;
+        lock (_gate)
+        {
+            if (_ordinaryPending is { Closed: false } pending && pending.Generation == generation)
+            {
+                if (pending.Phase == OrdinaryOnlinePhase.WaitingDispatch) return false;
+                CloseOrdinaryLocked(OrdinaryOnlinePhase.Consumed);
+            }
+            if (generation <= 0 || _state != OnlineIntentState.Armed || _armedIntentGeneration != generation) return false;
+            transition = TransitionLocked(OnlineIntentState.Idle, "罐子报名已由服务器接收");
+            _pendingOnlineReportGen = 0;
+            _armedIntentGeneration = 0;
+        }
+        if (transition != null) _log(transition);
+        return true;
+    }
+
+    internal void NoteOrdinaryBatchTerminal(string? batchId, int generation, bool serverConfirmedConsumption = false)
+    {
+        string? transition = null;
+        lock (_gate)
+        {
+            if (_ordinaryPending is not { Closed: false } pending || pending.Generation != generation
+                || pending.Phase == OrdinaryOnlinePhase.WaitingDispatch
+                || pending.BatchId != null && pending.BatchId != batchId
+                || pending.BatchId == null && !serverConfirmedConsumption) return;
+            CloseOrdinaryLocked(OrdinaryOnlinePhase.Consumed);
+            if (_state == OnlineIntentState.Armed && _armedIntentGeneration == generation)
+            {
+                transition = TransitionLocked(OnlineIntentState.Idle, "服务器已消费原普通上线编号，不再登记");
+                _pendingOnlineReportGen = 0;
+            }
+        }
+        if (transition != null) _log(transition);
+    }
+
+    private void AcceptOrdinaryLocked(OrdinaryOnlineOrigin? origin, int generation, int rawGeneration, string mode)
+    {
+        if (origin == null || _ordinaryStore == null)
+        {
+            CloseOrdinaryLocked(OrdinaryOnlinePhase.Withdrawn);
+            return;
+        }
+        _ordinaryRestored = false;
+        if (_ordinaryPending is { Closed: false } previous) _withdrawnOrdinaryIds.Add(previous.Id);
+        SetOrdinaryLocked(new(Guid.NewGuid().ToString("N"), origin, generation, rawGeneration, _highestSeenOnlineGeneration, mode)
+        { RoomInstanceId = origin.RoomInstanceId });
+        _pendingOnlineReportGen = generation;
+        PersistOrdinaryLocked();
+    }
+
+    private void SetOrdinaryLocked(OrdinaryPendingOnlineIntent pending)
+    {
+        _ordinaryPending = pending;
+        _ordinarySaved = false;
+    }
+
+    private void CloseOrdinaryLocked(OrdinaryOnlinePhase phase)
+    {
+        if (_ordinaryPending is { Closed: false } pending)
+        {
+            if (phase == OrdinaryOnlinePhase.Withdrawn) _withdrawnOrdinaryIds.Add(pending.Id);
+            SetOrdinaryLocked(pending with { Phase = phase });
+        }
+        PersistOrdinaryLocked();
+    }
+
+    private bool PersistOrdinaryLocked()
+    {
+        if (_ordinarySaved || _ordinaryPending is null || _ordinaryStore is null) return !_ordinaryReadFailed;
+        if (_ordinaryReadFailed) return false; // Do not overwrite an unreadable previous execution record.
+        try
+        {
+            _ordinaryStore.Save(_ordinaryPending);
+            return _ordinarySaved = true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            LogOrdinaryStorageError("普通上线记录暂未保存，将保留原请求", ex);
+            return false;
+        }
+    }
+
+    private void LogOrdinaryStorageError(string message, Exception ex)
+        => System.Threading.ThreadPool.QueueUserWorkItem(_ => _log("[联机恢复] " + message + "：" + ex.Message));
 
     private OnlineIntentState _state = OnlineIntentState.Idle;
     private string _onlineMode = "none";
@@ -99,11 +359,15 @@ public sealed class OnlineIntentLifecycle
     /// <summary>本地 generation 持久化文件路径（与 assistant-config.json 同目录，%APPDATA%/NexusBGI）。</summary>
     private static string LocalGenerationFilePath => Path.Combine(
         AssistantDataDirectory.Root, "assistant-online-generation.txt");
+    private readonly string _localGenerationFilePath;
 
     /// <param name="log">日志回调（MainViewModel.AddLog）。构造时即恢复持久化的本地 generation。</param>
-    public OnlineIntentLifecycle(Action<string> log)
+    public OnlineIntentLifecycle(Action<string> log) : this(log, LocalGenerationFilePath) { }
+
+    internal OnlineIntentLifecycle(Action<string> log, string localGenerationFilePath)
     {
         _log = log;
+        _localGenerationFilePath = localGenerationFilePath;
         // S3：generation 持久化恢复——服务端按代序号边沿检测（丢弃 ≤ 历史值），重启归零会导致上线事件被永久丢弃。
         _localOnlineGeneration = LoadPersistedLocalGeneration();
     }
@@ -178,7 +442,7 @@ public sealed class OnlineIntentLifecycle
 
     internal OnlineEdgeResult ApplyEdge(int gen, DateTime? triggeredAtUtc, out int genToReport,
         string? orchestrationIntentId, string? orchestrationContext, long? monotonicTimestamp = null,
-        bool purchase = false)
+        bool purchase = false, OrdinaryOnlineOrigin? ordinary = null)
     {
         string? pendingLog = null;
         string? transitionLog = null;
@@ -197,7 +461,9 @@ public sealed class OnlineIntentLifecycle
             {
                 if (gen > 0 && gen == _highestSeenOnlineGeneration && _state == OnlineIntentState.Idle)
                 {
-                    pendingLog = $"忽略已完成的重复上线标记（generation={gen}），等待新的 generation";
+                    pendingLog = _ordinaryPending is { Closed: false } original && gen <= original.RawHighWater
+                        ? $"原普通上线标记已保存（raw={gen}），等待同一请求核对，不生成新编号"
+                        : $"忽略已完成的重复上线标记（generation={gen}），等待新的 generation";
                 }
                 result = OnlineEdgeResult.NoEdge;
             }
@@ -248,7 +514,8 @@ public sealed class OnlineIntentLifecycle
                     // 意图被接受：置 Armed（命令模式）并清零 AllReady 执行守卫的旧轮次残留，
                     // 避免历史高 gen 压住本轮（守卫只应防同一轮重复执行，不应跨轮压制新轮）
                     // 原始边沿只去重，不与助手快捷/切房登记共用序号。已结批或切过房也可能撞号。
-                    if ((gen <= _resetPurchaseGeneration || purchase && gen <= registrationHighWater)
+                    var raw = gen;
+                    if ((gen <= _resetPurchaseGeneration || (purchase || ordinary != null) && gen <= registrationHighWater)
                         && _localOnlineGeneration < int.MaxValue - 1)
                     {
                         gen = ++_localOnlineGeneration;
@@ -262,8 +529,15 @@ public sealed class OnlineIntentLifecycle
                         ? new(orchestrationIntentId, gen, orchestrationContext) : null;
                     _onlineMode = "command";
                     _lastProcessedAllReadyGeneration = 0;
+                    AcceptOrdinaryLocked(ordinary, gen, raw, "command");
                     genToReport = gen;
                     result = OnlineEdgeResult.Accepted;
+                }
+                if (result != OnlineEdgeResult.Accepted && ordinary != null && _ordinaryPending is { } previous
+                    && previous.Origin.Target == ordinary.Target && previous.RawHighWater < _highestSeenOnlineGeneration)
+                {
+                    SetOrdinaryLocked(previous with { RawHighWater = _highestSeenOnlineGeneration });
+                    PersistOrdinaryLocked();
                 }
             }
         }
@@ -280,7 +554,8 @@ public sealed class OnlineIntentLifecycle
     /// </summary>
     public int RaiseLocalIntent(string mode) => RaiseLocalIntent(mode, null, null);
 
-    internal int RaiseLocalIntent(string mode, string? orchestrationIntentId, string? orchestrationContext, bool onlyIfIdle = false, RoomChainOrigin? roomChain = null)
+    internal int RaiseLocalIntent(string mode, string? orchestrationIntentId, string? orchestrationContext, bool onlyIfIdle = false,
+        RoomChainOrigin? roomChain = null, OrdinaryOnlineOrigin? ordinary = null)
     {
         string? transitionLog;
         int gen;
@@ -291,7 +566,7 @@ public sealed class OnlineIntentLifecycle
             gen = ++_localOnlineGeneration;
             _roomChainOrigin = roomChain;
             _armedIntentGeneration = gen;
-            _armedIntentTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+            _armedIntentTimestamp = ordinary?.IntentTimestamp ?? System.Diagnostics.Stopwatch.GetTimestamp();
             _orchestrationOrigin = orchestrationIntentId is { Length: > 0 } && orchestrationContext is { Length: > 0 }
                 ? new(orchestrationIntentId, gen, orchestrationContext) : null;
             // S3：自增后立即写盘，保证重启后单调递增。写盘失败仅记日志，不影响本次上线事件。
@@ -301,6 +576,7 @@ public sealed class OnlineIntentLifecycle
             _lastProcessedAllReadyGeneration = 0;
             transitionLog = TransitionLocked(OnlineIntentState.Armed, $"本地上线意图（{mode}）generation={gen}");
             _onlineMode = mode;
+            AcceptOrdinaryLocked(ordinary, gen, 0, mode);
         }
         if (transitionLog != null) _log(transitionLog);
         return gen;
@@ -317,10 +593,25 @@ public sealed class OnlineIntentLifecycle
         lock (_gate)
         {
             if (_activeCoordinatedBatchId is not null) return _activeCoordinatedBatchId == batchId;
+            if (!manual && _ordinaryPending is { Phase: OrdinaryOnlinePhase.Withdrawn } withdrawn
+                && withdrawn.Generation == intentGeneration && (withdrawn.BatchId == null || withdrawn.BatchId == batchId)) return false;
             if (!manual && !resuming && (_state != OnlineIntentState.Armed || intentGeneration != _armedIntentGeneration
                 || !ReferenceEquals(roomChain, _roomChainOrigin) || _orchestrationOrigin?.IntentId != expectedOrchestrationIntentId
                 || _orchestrationOrigin?.ControlContext != expectedOrchestrationContext)) return false;
+            if (!manual && !resuming && _ordinaryPending is { Closed: false } ordinary && ordinary.Generation == intentGeneration
+                && (ordinary.Phase == OrdinaryOnlinePhase.WaitingDispatch
+                    || ordinary.BatchId != null && ordinary.BatchId != batchId)) return false;
             _activeCoordinatedBatchId = batchId;
+            if (_ordinaryPending is { Closed: false } pending)
+            {
+                if (!manual && intentGeneration == pending.Generation && pending.Phase != OrdinaryOnlinePhase.WaitingDispatch
+                    && (pending.BatchId == null || pending.BatchId == batchId))
+                {
+                    SetOrdinaryLocked(pending with { BatchId = batchId, Phase = OrdinaryOnlinePhase.BatchAccepted });
+                    PersistOrdinaryLocked();
+                }
+                else if (manual) CloseOrdinaryLocked(OrdinaryOnlinePhase.Withdrawn);
+            }
             if (manual || resuming) { _orchestrationOrigin = null; _roomChainOrigin = null; }
             _pendingOnlineReportGen = 0;
             log = TransitionLocked(OnlineIntentState.Executing, $"联机批次已受理 {batchId}（{(manual ? "一键" : "上线")}）");
@@ -336,6 +627,7 @@ public sealed class OnlineIntentLifecycle
         {
             if (_activeCoordinatedBatchId != batchId) return;
             _activeCoordinatedBatchId = null;
+            if (_ordinaryPending?.BatchId == batchId) CloseOrdinaryLocked(OrdinaryOnlinePhase.Consumed);
             log = TransitionLocked(OnlineIntentState.Idle, reason);
         }
         if (log != null) _log(log);
@@ -360,6 +652,7 @@ public sealed class OnlineIntentLifecycle
                 return false;
             }
             _lastProcessedAllReadyGeneration = generation;
+            if (_ordinaryPending?.Generation == _armedIntentGeneration) CloseOrdinaryLocked(OrdinaryOnlinePhase.Consumed);
             transitionLog = TransitionLocked(OnlineIntentState.Executing, $"AllReady 确认 generation={generation}");
         }
         if (transitionLog != null) _log(transitionLog);
@@ -396,6 +689,7 @@ public sealed class OnlineIntentLifecycle
         {
             if (_state != OnlineIntentState.Idle)
             {
+                if (_ordinaryPending?.Generation == _armedIntentGeneration) CloseOrdinaryLocked(OrdinaryOnlinePhase.Consumed);
                 transitionLog = TransitionLocked(OnlineIntentState.Idle, "服务端放弃本轮 AllReady");
                 _pendingOnlineReportGen = 0;
                 changed = true;
@@ -451,6 +745,7 @@ public sealed class OnlineIntentLifecycle
                 && (expectedRoomChain is null || ReferenceEquals(expectedRoomChain, _roomChainOrigin))
                 && (expectedOrchestrationId is null || _orchestrationOrigin?.IntentId == expectedOrchestrationId))
             {
+                if (_ordinaryPending?.Generation == generation) CloseOrdinaryLocked(OrdinaryOnlinePhase.Withdrawn);
                 transitionLog = TransitionLocked(OnlineIntentState.Idle, reason);
                 _pendingOnlineReportGen = 0;
                 _armedIntentGeneration = 0;
@@ -468,6 +763,7 @@ public sealed class OnlineIntentLifecycle
         lock (_gate)
         {
             if (generation <= 0 || _state != OnlineIntentState.Idle || _activeCoordinatedBatchId is not null) return;
+            CloseOrdinaryLocked(OrdinaryOnlinePhase.Withdrawn);
             _armedIntentGeneration = generation;
             _armedIntentTimestamp = monotonicTimestamp;
             _localOnlineGeneration = Math.Max(_localOnlineGeneration, generation);
@@ -535,6 +831,7 @@ public sealed class OnlineIntentLifecycle
         string? transitionLog;
         lock (_gate)
         {
+            CloseOrdinaryLocked(OrdinaryOnlinePhase.Withdrawn);
             transitionLog = TransitionLocked(OnlineIntentState.Idle, "切换控制房间");
             _pendingOnlineReportGen = 0;
             _lastReportedOnlineGen = 0;
@@ -551,6 +848,7 @@ public sealed class OnlineIntentLifecycle
         string? transitionLog;
         lock (_gate)
         {
+            CloseOrdinaryLocked(OrdinaryOnlinePhase.Withdrawn);
             transitionLog = TransitionLocked(OnlineIntentState.Idle, reason);
             _pendingOnlineReportGen = 0;
             if (suppressScheduledOnline)
@@ -570,6 +868,15 @@ public sealed class OnlineIntentLifecycle
         lock (_gate)
         {
             _lastOnlineGeneration = bgiOnlineGeneration;
+            if (bgiOnlineGeneration is > 0 and < int.MaxValue && _ordinaryPending is { } pending)
+            {
+                _highestSeenOnlineGeneration = Math.Max(_highestSeenOnlineGeneration, bgiOnlineGeneration);
+                if (pending.RawHighWater < _highestSeenOnlineGeneration)
+                {
+                    SetOrdinaryLocked(pending with { RawHighWater = _highestSeenOnlineGeneration });
+                    PersistOrdinaryLocked();
+                }
+            }
         }
     }
 
@@ -582,6 +889,7 @@ public sealed class OnlineIntentLifecycle
         string? transitionLog;
         lock (_gate)
         {
+            CloseOrdinaryLocked(OrdinaryOnlinePhase.Withdrawn);
             transitionLog = TransitionLocked(OnlineIntentState.Idle, "切换到遥控器模式");
             _pendingOnlineReportGen = 0;
             _lastOnlineGeneration = int.MaxValue;
@@ -614,9 +922,17 @@ public sealed class OnlineIntentLifecycle
     {
         lock (_gate)
         {
-            _lastReportedOnlineGen = Math.Max(_lastReportedOnlineGen, gen);
+            if (_state == OnlineIntentState.Idle || _armedIntentGeneration != gen || gen <= 0) return;
+            _lastReportedOnlineGen = gen;
             _lastOnlineEventReportedAtUtc = DateTime.UtcNow;
-            if (_pendingOnlineReportGen <= gen) _pendingOnlineReportGen = 0;
+            _pendingOnlineReportGen = 0;
+            if (_ordinaryPending is { Phase: OrdinaryOnlinePhase.DispatchPossible or OrdinaryOnlinePhase.Registered } pending && pending.Generation == gen)
+            {
+                _ordinaryRestored = false;
+                if (pending.Phase != OrdinaryOnlinePhase.Registered)
+                    SetOrdinaryLocked(pending with { Phase = OrdinaryOnlinePhase.Registered });
+                PersistOrdinaryLocked();
+            }
         }
     }
 
@@ -625,29 +941,28 @@ public sealed class OnlineIntentLifecycle
     {
         lock (_gate)
         {
-            _pendingOnlineReportGen = Math.Max(_pendingOnlineReportGen, gen);
+            // 旧请求的迟到失败不能在人工撤回或新登记后重新挂起旧上线。
+            if (_state == OnlineIntentState.Armed && _armedIntentGeneration == gen && gen > 0)
+                _pendingOnlineReportGen = gen;
         }
     }
 
-    /// <summary>[B157] 补报判定：取 max(挂起待补报, 已上线时最近送达 gen)，> 0 则需要补报。</summary>
+    /// <summary>重连只补报仍待执行且已明确进入上报流程的当前上线意图，不重放已消费或已撤回的旧编号。</summary>
     public bool TryGetReReportGen(out int gen)
     {
         lock (_gate)
         {
-            gen = Math.Max(_pendingOnlineReportGen, _state != OnlineIntentState.Idle ? _lastReportedOnlineGen : 0);
+            gen = _state == OnlineIntentState.Armed && _armedIntentGeneration > 0
+                && (_pendingOnlineReportGen == _armedIntentGeneration || _lastReportedOnlineGen == _armedIntentGeneration)
+                ? _armedIntentGeneration : 0;
             return gen > 0;
         }
     }
 
-    /// <summary>[B157] 补报送达：清挂起、更新送达 gen/时间。</summary>
+    /// <summary>补报送达只结清对应编号，迟到确认不能清除新请求的挂起状态。</summary>
     public void NoteReReportDelivered(int gen)
     {
-        lock (_gate)
-        {
-            _pendingOnlineReportGen = 0;
-            _lastReportedOnlineGen = Math.Max(_lastReportedOnlineGen, gen);
-            _lastOnlineEventReportedAtUtc = DateTime.UtcNow;
-        }
+        NoteReportDelivered(gen);
     }
 
     // ================= 内部 =================
@@ -672,7 +987,7 @@ public sealed class OnlineIntentLifecycle
     {
         try
         {
-            var path = LocalGenerationFilePath;
+            var path = _localGenerationFilePath;
             if (File.Exists(path) && int.TryParse(File.ReadAllText(path).Trim(), out var saved) && saved >= 0)
             {
                 return saved;
@@ -691,7 +1006,7 @@ public sealed class OnlineIntentLifecycle
         string? errorLog = null;
         try
         {
-            File.WriteAllText(LocalGenerationFilePath, generation.ToString());
+            File.WriteAllText(_localGenerationFilePath, generation.ToString());
         }
         catch (Exception ex)
         {

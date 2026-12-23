@@ -38,7 +38,7 @@ internal static class RunStoreEvidenceGuard
                 && authorizedProcess.Authority.IntentId == origin.IntentId
                 && authorizedProcess.Authority.IntentTimestamp == origin.IntentTimestamp
                 && authorizedProcess.Authority.MonotonicFrequency == origin.MonotonicFrequency
-                && authorizedProcess.Authority.Version == 0 && !current.StopRequested);
+                && authorizedProcess.Authority.Version >= 0 && !current.StopRequested);
         var oldPreparations = current.AccountPreparationProcessContinuations;
         var preparations = next.AccountPreparationProcessContinuations;
         Require(preparations is not null && oldPreparations is not null

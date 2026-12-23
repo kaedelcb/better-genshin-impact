@@ -503,6 +503,7 @@ public sealed partial class RoomOperations
             targetUids = requested.Contains("*", StringComparer.Ordinal)
                 ? (purchaseRoom || potRoom ? _controlRoomAuth.GetPurchaseRoom(group[5..]).Uids
                     : players.Where(p => p.Online).Select(p => p.PlayerUid).Concat(state?.ParticipantUids ?? [])
+                        .Concat(_roomManager.RecoverablePendingUids(group))
                         .Where(static uid => !string.IsNullOrWhiteSpace(uid)).Distinct(StringComparer.Ordinal).ToArray())
                 : requested;
             // Bind the physical barrier to executors that can actually receive this
@@ -571,6 +572,8 @@ public sealed partial class RoomOperations
             var disarmUids = wasActive && participants.Count > 0
                 ? purchaseRoom || potRoom ? participants : participants.Union(targetUids, StringComparer.Ordinal).ToArray()
                 : targetUids;
+            if (!purchaseRoom && !potRoom)
+                _roomManager.RecordRecoverableOnlineStop(group, disarmUids, _roomManager.ControlUtcNow);
             if (disarmUids.Count > 0 && (!purchaseRoom || wasActive))
                 _roomManager.DisarmOnlineEvents(group, disarmUids);
             if (wasActive) _roomManager.MarkExhausted(group);

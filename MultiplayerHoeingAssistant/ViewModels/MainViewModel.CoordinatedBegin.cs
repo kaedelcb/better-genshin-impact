@@ -9,6 +9,9 @@ public partial class MainViewModel
     private CancellationTokenSource? _pendingCoordinatedBegin;
     private string? _pendingCoordinatedBeginRequestId;
     private string[]? _pendingCoordinatedBeginTargets;
+    // The executor can receive its own accepted Begin event after the button's receipt.
+    // Preserve that same local user time; never use the time of a network retry.
+    private (string RequestId, long Timestamp)? _lastCoordinatedBeginIntent;
 
     private void CancelBeginForReset(string? uid)
     {
@@ -62,6 +65,7 @@ public partial class MainViewModel
             if (_pendingCoordinatedBegin is not null) CancelPendingCoordinatedBegin();
             pending = _pendingCoordinatedBegin = new();
             _pendingCoordinatedBeginRequestId = requestId;
+            _lastCoordinatedBeginIntent = (requestId, System.Diagnostics.Stopwatch.GetTimestamp());
             _pendingCoordinatedBeginTargets = targets.ToArray();
         }
         string? lastMessage = null;

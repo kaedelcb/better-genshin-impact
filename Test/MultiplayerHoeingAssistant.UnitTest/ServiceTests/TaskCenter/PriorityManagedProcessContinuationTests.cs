@@ -194,6 +194,9 @@ public sealed class PriorityManagedProcessContinuationTests : IDisposable
             StateContinuationStopVersion = 7, TakeoverTicket = "original-ticket",
         };
         batch.EnsureRecoveryStopSignal(); batch.MarkLocalSuccess(previous);
+        // 真实调用链先核实后继进程的停止围栏并替换当前接管纪元，再把原计划交给任务中心。
+        // 本夹具的独立端口已明确提供版本 0；保留原计划 handoff 的旧纪元。
+        batch.RebindExitedProcess(previous, replacement, 0);
         _batches.Add(batch);
         return (host, batch, run, port);
     }

@@ -7,11 +7,11 @@ namespace MultiplayerHoeingAssistant.Services;
 public sealed partial class RunStore
 {
     internal bool AppendCompletionWorkflowProcessContinuation(string runId, OnlineHoeingBatch batch,
-        BgiEpoch previous, BgiEpoch replacement, out WorkflowRunRecord? latest)
+        BgiEpoch previous, BgiEpoch replacement, long verifiedStopVersion, out WorkflowRunRecord? latest)
     {
         latest = null;
         batch.ObserveRecoveryStopSignal();
-        if (!batch.PriorityRecoveryEnabled || batch.IsCancellationRequested || batch.ExplicitStopRequested
+        if (!batch.PriorityRecoveryEnabled || batch.IsCancellationRequested || batch.ExplicitStopRequested || verifiedStopVersion < 0
             || batch.RecoveryStopSignal is not { IsStopped: false } signal
             || CommandExecutor.ProbeOriginalBgiProcess(previous) != false
             || ViewModels.CoordinatedBatchLoop.SameEpoch(previous, replacement)) return false;
@@ -27,7 +27,7 @@ public sealed partial class RunStore
             if (original.PriorityProcessContinuations.LastOrDefault() is { } bound && bound.Authority.Epoch == nextEpoch)
             { latest = original; return bound.BatchId == batch.BatchId && bound.Generation == batch.Generation; }
             if (WorkflowStopAuthority.Current(original)?.Epoch != priorEpoch) return false;
-            var continuation = new PriorityProcessContinuation(priorEpoch, intent with { Epoch = nextEpoch, Version = 0 },
+            var continuation = new PriorityProcessContinuation(priorEpoch, intent with { Epoch = nextEpoch, Version = verifiedStopVersion },
                 batch.BatchId, batch.Generation, signal.Name);
             return UpdateMergingCore(runId, run =>
             {

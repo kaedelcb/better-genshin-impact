@@ -113,6 +113,40 @@ public sealed class OnlineIntentLifecycleResetTests
     }
 
     [Fact]
+    public void LateOnlineReceiptCannotEraseNewerPendingRegistration()
+    {
+        var lifecycle = new OnlineIntentLifecycle(_ => { });
+        var old = lifecycle.RaiseLocalIntent("command");
+        lifecycle.NoteReportPending(old);
+        var current = lifecycle.RaiseLocalIntent("command");
+        lifecycle.NoteReportPending(current);
+        lifecycle.NoteReReportDelivered(old);
+        lifecycle.NoteReportPending(old);
+        Assert.Equal(current, lifecycle.PendingOnlineReportGen);
+        Assert.True(lifecycle.TryGetReReportGen(out var report));
+        Assert.Equal(current, report);
+        lifecycle.NoteReportDelivered(current);
+        Assert.True(lifecycle.IsReportConfirmed(current));
+    }
+
+    [Fact]
+    public void LateFailureAfterManualClearOrBatchConsumptionCannotRearmOnline()
+    {
+        var lifecycle = new OnlineIntentLifecycle(_ => { });
+        var first = lifecycle.RaiseLocalIntent("command");
+        lifecycle.NoteReportDelivered(first);
+        lifecycle.OnManualCleared();
+        lifecycle.NoteReportPending(first);
+        lifecycle.NoteReReportDelivered(first);
+        Assert.False(lifecycle.TryGetReReportGen(out _));
+        var second = lifecycle.RaiseLocalIntent("command");
+        lifecycle.NoteReportDelivered(second);
+        Assert.True(lifecycle.TryBeginCoordinatedBatch("current", 1, false, second));
+        lifecycle.NoteReportPending(second);
+        Assert.False(lifecycle.TryGetReReportGen(out _));
+    }
+
+    [Fact]
     public void ServerOnlineExpiryDoesNotInterruptExecutingBatch()
     {
         var lifecycle = new OnlineIntentLifecycle(_ => { });

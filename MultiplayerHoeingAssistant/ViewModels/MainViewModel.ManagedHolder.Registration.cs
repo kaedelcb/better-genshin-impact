@@ -209,6 +209,9 @@ public partial class MainViewModel
             || view?.Members.FirstOrDefault(m => m.Uid == uid) is not { Role: "holder" } member) return false;
         // 结批视图保留上批结果，重新待命看本次正式登记。旧端无登记字段时仅采信明确的待命状态。
         if (view.Ended) return !state.RegistrationPending;
+        // 尚无实际团购轮次时 Recovering 表示待恢复当前登记/回执，不能被小号启动器当成待命就绪。
+        if (string.Equals(member.State, "recovering", StringComparison.OrdinalIgnoreCase)
+            && string.IsNullOrEmpty(view.RoundFor(uid))) return false;
         return member.Registered is { } registered ? registered && !state.RegistrationPending : member.State == "waiting";
     }
 

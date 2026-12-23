@@ -17,7 +17,7 @@ internal static class HoeingCompatibilityRegression
     {
         foreach (var owned in new[] { false, true })
             await check(owned ? "T54 owned cancel bypasses global stop and confirms actual terminal"
-                             : "T53 ordinary cancel retains existing handler and response", async () =>
+                             : "T53 legacy handle cancel preserves response and cancels only its own work", async () =>
             {
                 var queue = BgiTaskCoordinator.Instance;
                 var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -37,14 +37,14 @@ internal static class HoeingCompatibilityRegression
                     var request = InstanceIpcEnvelope.Request("ext.task.cancel", new { taskHandle = item.TaskHandle.ToString("N") });
                     if (owned) request.Data!["ownedOnly"] = "v1";
                     var response = await ExternalInterfaceCommandPlane.DispatchAsync(new InstanceRequestHandler(), new InstanceConnection(), request, default);
-                    Must(response.Data?["status"]?.ToString() == (owned ? "stop_requested" : "inert_stop"), "cancel response or handler changed");
-                    Must(executionToken.IsCancellationRequested == owned, "ordinary cancellation silently entered owned-only path");
+                    Must(response.Data?["status"]?.ToString() == (owned ? "stop_requested" : "stopped"), "cancel response changed");
+                    Must(executionToken.IsCancellationRequested, "specified handle was not cancelled");
                     Must(queue.QueryItemStatus(item.TaskHandle).Status == "running", "acknowledgement became terminal before cleanup");
                 }
                 finally { release.TrySetResult(); }
                 await Until(() => queue.QueryItemStatus(item.TaskHandle).Status is "completed" or "failed");
                 var terminal = queue.QueryItemStatus(item.TaskHandle);
-                Must(owned ? terminal.ErrorCode == "task_cancelled" : terminal.Status == "completed", "wrong terminal contract");
+                Must(terminal.ErrorCode == "task_cancelled", "wrong terminal contract");
             });
 
         await check("T55 ordinary execution failures retain generic error code", async () =>

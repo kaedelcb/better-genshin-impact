@@ -144,6 +144,37 @@ public class CoordinatedBatchStateTests
         Assert.Null(s.TryReplayRegistration("b", "instance-b", _now.AddSeconds(21)));
     }
 
+    [Fact]
+    public void SameExecutorCanRefetchRegisteredPriorityBatch_WithoutNewTokenOrReplayingCleanedMember()
+    {
+        var s = new CoordinatedBatchState(7, ["a", "b"], _now,
+            executorInstances: new Dictionary<string, string> { ["a"] = "instance-a", ["b"] = "instance-b" },
+            priorityRecovery: true);
+        foreach (var stage in new[] { "registered", "prepared", "takeoverConfirmed" })
+            foreach (var uid in new[] { "a", "b" }) Send(s, uid, stage: stage);
+        var revision = s.Revision;
+        Assert.Null(s.TryReplayRegistration("a", "instance-a", _now.AddSeconds(9)));
+        Assert.Null(s.TryReplayRegistration("a", "different-instance", _now.AddSeconds(11)));
+        var replay = s.TryReplayRegistration("a", "instance-a", _now.AddSeconds(11));
+        Assert.NotNull(replay);
+        Assert.Equal(s.BatchId, replay.BatchId);
+        Assert.Equal(s.Generation, replay.Generation);
+        Assert.Equal(revision, replay.Revision);
+        Assert.Equal("running", replay.Phase);
+        Assert.Null(s.TryReplayRegistration("a", "instance-a", _now.AddSeconds(12)));
+        Assert.Throws<InvalidOperationException>(() => Send(s, "a", token: "different-token"));
+        // The original result and token still own progress, and a late replay cannot restart it.
+        foreach (var uid in new[] { "a", "b" }) Send(s, uid, "succeeded", seconds: 13);
+        foreach (var uid in new[] { "a", "b" }) Send(s, uid, "succeeded", index: 1, seconds: 14);
+        Assert.Equal("completed", s.Phase);
+        Assert.True(s.ReleaseOfflineCompletionWait("a"));
+        var completion = s.TryReplayRegistration("a", "instance-a", _now.AddSeconds(25));
+        Assert.NotNull(completion);
+        Assert.Equal("succeeded", completion.Members.Single(m => m.Uid == "a").Result);
+        Send(s, "a", stage: "cleaned", seconds: 26);
+        Assert.Null(s.TryReplayRegistration("a", "instance-a", _now.AddSeconds(40)));
+    }
+
     [Fact] public void ManualAbortDoesNotInventRegistrationDiagnostic()
     {
         var s = Create();

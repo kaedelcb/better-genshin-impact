@@ -14,6 +14,24 @@ public partial class MainViewModel
         var epoch = batch.ExecutionEpoch ?? throw new IOException("原完成动作进程身份缺失");
         var ticket = batch.TakeoverTicket;
         var policy = batch.Policy ?? throw new IOException("原完成策略缺失");
+        async Task<bool> ContinueOriginalManagedPlan(BgiEpoch retired, BgiEpoch successor)
+        {
+            if (managedRecovery is null || CommandExecutor.ProbeOriginalBgiProcess(retired) != false) return false;
+            if (!batch.PolicyTicketReleased)
+            {
+                if (batch.TakeoverTicket is not { } held || executor.TakeoverTicketSnapshot != held) return false;
+                var release = await executor.ExecuteResumeAsync(cancel: true, expectedTicket: held, cancellationToken: token)
+                    .ConfigureAwait(false);
+                if (release.Status != "success") return false;
+                batch.PolicyTicketReleased = true;
+                batch.PersistRecovery?.Invoke();
+            }
+            requireAuthority();
+            if (!await managedRecovery(retired, successor, token).ConfigureAwait(false)) return false;
+            batch.ManagedCompletionRecoveryEpoch = successor;
+            batch.PersistRecovery?.Invoke();
+            return true;
+        }
         BgiExternalClient External()
         {
             requireAuthority();
@@ -29,20 +47,44 @@ public partial class MainViewModel
             if (externalClient() is not { State: BgiExternalLinkState.Ready } live
                 || !CoordinatedBatchLoop.SameEpoch(live.ServerEpoch, previous)) return false;
             epoch = previous;
-            if (batch.ProcessRecoveryPreviousEpoch is null) return true;
+            if (batch.ProcessRecoveryPreviousEpoch is null)
+            {
+                // A restored assistant can also have lost the event before BGI received it.
+                // Recheck the original fence before letting a new completion send proceed.
+                if (batch.PolicyTerminalResult is null && !batch.LocalExecutionReleased)
+                    await live.EnsureCoordinatedRecoveryStopAsync(batch, token).ConfigureAwait(false);
+                // A BGI can have been replaced during the hoeing itself. Its present
+                // takeover receipt is not the interrupted task's original snapshot.
+                if (policy.Policy == TaskConflictPolicy.Resume && !batch.PolicyStartAttempted
+                    && batch.PolicyExecution is null && batch.SuspendReceiptEpoch is { } retired
+                    && !CoordinatedBatchLoop.SameEpoch(retired, previous))
+                {
+                    if (nativeResume)
+                    {
+                        batch.NativeResumeRetryPending = true;
+                        batch.PersistRecovery?.Invoke();
+                    }
+                    else if (managedRecovery is not null && !CoordinatedBatchLoop.SameEpoch(batch.ManagedCompletionRecoveryEpoch, previous))
+                        return await ContinueOriginalManagedPlan(batch.ManagedCompletionRecoveryEpoch ?? retired, previous).ConfigureAwait(false);
+                }
+                return true;
+            }
         }
         else
         {
             batch.ObserveRecoveryStopSignal();
             token.ThrowIfCancellationRequested();
-            if (batch.RecoveryStopSignal is null)
-                throw new IOException("原停止事实已丢失，未猜测原安排仍获授权");
             if (executor.TakeoverTicketSnapshot is { } held && held != batch.TakeoverTicket) return false;
             if (!await executor.AbandonExitedCoordinatedOwnershipAsync(batch.TakeoverTicket, previous, token).ConfigureAwait(false))
                 return false;
             batch.PolicyTicketReleased = true;
-            if (batch.PolicyTerminalResult is { Status: "completed", Cancelled: false, ExecutionExitConfirmed: true }
-                || policy.Policy == TaskConflictPolicy.Stop)
+            if (batch.PolicyTerminalResult is { Status: "completed" or "queueCancelled", ExecutionExitConfirmed: true }
+                || batch.PolicyTerminalResult is { Cancelled: true, ExecutionExitConfirmed: true }
+                || batch.PolicyTerminalResult is { Status: "failed", ExecutionExitConfirmed: true } failed
+                    && OnlineHoeingBatch.IsPermanentCompletionFailure(failed.ErrorCode)
+                || batch.PolicyRejectedBeforeStart && batch.PolicyExecution is null && !batch.PolicySendUnknown
+                || policy.Policy == TaskConflictPolicy.Stop
+                || policy.Policy == TaskConflictPolicy.Resume && batch.ManagedRunId is null && batch.OriginalResumeWasIdle)
             {
                 // Only the vanished process's retained-result obligation is discharged here.
                 // An already observed completion stays completed; no new BGI is required for it.
@@ -53,16 +95,17 @@ public partial class MainViewModel
                 throw new IOException("原计划恢复进程已退出，保留原Runner消费责任等待同计划接续");
             var ready = await ensureExecutionReady(token).ConfigureAwait(false);
             if (ready is not null) throw new IOException(ready);
-            var replacement = externalClient() is { State: BgiExternalLinkState.Ready } connected
-                ? connected.ServerEpoch : null;
+            var replacementClient = externalClient() is { State: BgiExternalLinkState.Ready } connected ? connected : null;
+            var replacement = replacementClient?.ServerEpoch;
             if (replacement is null || CoordinatedBatchLoop.SameEpoch(previous, replacement)) return false;
-            var stop = await externalClient()!.ReadStateContinuationStopVersionAsync(replacement, token).ConfigureAwait(false);
-            if (stop is null) return false;
-            if (stop != 0) throw new BgiStateContinuationStoppedException("后继BGI已被明确停止，不恢复原完成动作");
+            var stop = await replacementClient!.EnsureCoordinatedRecoveryStopAsync(batch, token).ConfigureAwait(false);
             requireAuthority();
             token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(externalClient(), replacementClient)
+                || !CoordinatedBatchLoop.SameEpoch(replacementClient.ServerEpoch, replacement)) return false;
             if (!batch.BeginCompletionProcessRecovery(previous, replacement, completionRequestKey(), nativeResume,
-                    CommandExecutor.ProbeOriginalBgiProcess, managedResume: managedRecovery is not null && !nativeResume)) return false;
+                    CommandExecutor.ProbeOriginalBgiProcess, managedResume: managedRecovery is not null && !nativeResume,
+                    replacementStopVersion: stop)) return false;
             epoch = replacement;
             ticket = null;
             batch.PersistRecovery?.Invoke();
@@ -81,8 +124,9 @@ public partial class MainViewModel
             ticket = batch.TakeoverTicket = executor.TakeoverTicketSnapshot;
             if (ticket is not null) batch.PolicyTicketReleased = false;
             batch.PersistRecovery?.Invoke();
-            if (acquired.ErrorCode is "manual_stop_fence" or "manual_stop_cooldown")
+            if (acquired.ErrorCode is "manual_stop_fence" or "manual_stop_version_conflict")
                 throw new BgiStateContinuationStoppedException("接续前已被明确停止");
+            // A cooldown is not a new stop. The next iteration rechecks the same fence.
             if (acquired.Status != "success") return false;
             batch.CompletionRecoveryReservationAcquired = true;
             batch.PersistRecovery?.Invoke();
@@ -107,7 +151,7 @@ public partial class MainViewModel
         if (policy.Policy == TaskConflictPolicy.Resume && !nativeResume)
         {
             if (managedRecovery is null || batch.ProcessRecoveryPreviousEpoch is not { } retired
-                || !await managedRecovery(retired, epoch, token).ConfigureAwait(false)) return false;
+                || !await ContinueOriginalManagedPlan(batch.ManagedCompletionRecoveryEpoch ?? batch.SuspendReceiptEpoch ?? retired, epoch).ConfigureAwait(false)) return false;
         }
         batch.CompleteProcessRecovery();
         batch.PersistRecovery?.Invoke();

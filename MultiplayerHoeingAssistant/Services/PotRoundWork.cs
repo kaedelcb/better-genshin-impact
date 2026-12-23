@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,8 +9,7 @@ using MultiplayerHoeingAssistant.ViewModels;
 
 namespace MultiplayerHoeingAssistant.Services;
 
-// 同一助手身份只保留最后一轮。首次写入 BGI 前先固定原进程及停止版本，
-// 断线后按同一键查询，绝不拿新进程的“查无任务”证明旧作业没有执行。
+// 同一助手身份只保留最后一轮。首次写入 BGI 前固定原进程和停止围栏；重启后只查原轮，不重复开采已放行的世界。
 internal sealed class PotRoundWork
 {
     public required string Identity { get; init; }
@@ -17,13 +17,135 @@ internal sealed class PotRoundWork
     public required string Uid { get; init; }
     public BgiEpoch? Epoch { get; set; }
     public long? StopVersion { get; set; }
+    public DateTimeOffset? RequestedAtUtc { get; set; }
+    public long? IntentTimestamp { get; set; }
+    public DateTimeOffset? IntentLocalUtc { get; set; }
     public string? Handle { get; set; }
     public PotReport? Report { get; set; }
-    public bool Cancel { get; set; }
+    public string? PermanentRejection { get; set; }
+    private volatile bool _cancel;
+    private volatile bool _manualCancel;
+    public bool Cancel { get => _cancel; set { if (value) _cancel = true; } }
+    public bool ManualCancel { get => _manualCancel; set { if (value) _manualCancel = true; } }
     public string Key => $"pot/{RoundId}/{Uid}";
+    private readonly object _saveGate = new();
     private string? _lastSaved;
-    private static string FileName(string identity) => Path.Combine(AssistantDataDirectory.ExecutionRoot,
-        "pot-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..32] + ".json");
+    private static string FileName(string identity, string prefix = "pot-") => Path.Combine(AssistantDataDirectory.ExecutionRoot,
+        prefix + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..32] + ".json");
+
+    private sealed record IntentHistory(string Identity, int Generation = 0, long? OnlineStamp = null,
+        DateTimeOffset? OnlineUtc = null, long? StopStamp = null, DateTimeOffset? StopUtc = null, bool RegistrationPending = false);
+    private static readonly object AuthorityGate = new();
+
+    private static IntentHistory ReadIntentHistory(string identity)
+    {
+        var path = FileName(identity, "pot-intent-");
+        if (!File.Exists(path)) return new(identity);
+        var history = JsonSerializer.Deserialize<IntentHistory>(File.ReadAllText(path));
+        return history?.Identity == identity ? history : throw new InvalidDataException("本机罐子原请求身份无法核对");
+    }
+
+    private static void SaveIntentHistory(IntentHistory history)
+    {
+        if (!LocalPeerSyncService.WriteFileAtomic(FileName(history.Identity, "pot-intent-"), JsonSerializer.Serialize(history)))
+            throw new IOException("罐子本机意图尚未保存");
+    }
+
+    internal static void RememberOnlineIntent(string identity, int generation, long timestamp, bool pending = true)
+    {
+        lock (AuthorityGate)
+        {
+            var history = ReadIntentHistory(identity);
+            if (history.Generation >= generation)
+            {
+                if (history.Generation == generation && !pending && history.RegistrationPending)
+                    SaveIntentHistory(history with { RegistrationPending = false });
+                return;
+            }
+            SaveIntentHistory(history with { Generation = generation, OnlineStamp = timestamp,
+                OnlineUtc = DateTimeOffset.UtcNow - Stopwatch.GetElapsedTime(timestamp), RegistrationPending = pending });
+        }
+    }
+
+    internal static void ConfirmOnlineIntent(string identity, int generation)
+    {
+        lock (AuthorityGate)
+        {
+            var history = ReadIntentHistory(identity);
+            if (history.Generation == generation && history.RegistrationPending)
+                SaveIntentHistory(history with { RegistrationPending = false });
+        }
+    }
+
+    internal static (int Generation, long Timestamp)? PendingOnlineIntent(string identity)
+    {
+        lock (AuthorityGate)
+        {
+            var history = ReadIntentHistory(identity);
+            if (!history.RegistrationPending || history.Generation <= 0 || history.OnlineUtc == null
+                || ComparableTimestamp(history.OnlineStamp, history.OnlineUtc) is not { } original
+                || ComparableTimestamp(history.StopStamp, history.StopUtc) is { } stopped && stopped >= original) return null;
+            // 不把昨日还未受理的报名换签为今日任务。
+            if (DateOnly.FromDateTime(history.OnlineUtc.Value.UtcDateTime.AddHours(4)) != DateOnly.FromDateTime(DateTime.UtcNow.AddHours(4)))
+                return null;
+            return (history.Generation, original);
+        }
+    }
+
+    internal static void RememberLocalStop(string identity)
+    {
+        lock (AuthorityGate)
+            SaveIntentHistory(ReadIntentHistory(identity) with { StopStamp = Stopwatch.GetTimestamp(), StopUtc = DateTimeOffset.UtcNow,
+                RegistrationPending = false });
+    }
+
+    // 单调时间适用于助手/BGI 的进程重启。机器重启后才用已保存的原 UTC 锚点换算，不把当前查询时间当作新授权。
+    internal static long? ComparableTimestamp(long? stamp, DateTimeOffset? utc)
+    {
+        if (utc == null) return stamp;
+        var now = Stopwatch.GetTimestamp();
+        var age = Math.Max(0, (DateTimeOffset.UtcNow - utc.Value).TotalSeconds);
+        if (stamp is > 0)
+        {
+            if (stamp <= now && Math.Abs(Stopwatch.GetElapsedTime(stamp.Value, now).TotalSeconds - age) < 5) return stamp;
+            // 墙钟调整不应把原请求推进到停止之后。保留原单调时点；若原时点明显属于上次系统启动，只使用旧请求的下界。
+            if (stamp > now || age > TimeSpan.FromMilliseconds(Environment.TickCount64).TotalSeconds + 5) return 1;
+            return stamp;
+        }
+        return (long)Math.Max(1, now - age * Stopwatch.Frequency);
+    }
+
+    private long? OriginalTimestamp => ComparableTimestamp(IntentTimestamp, IntentLocalUtc);
+
+    internal void BindRequest(PotAssignment assignment, DateTimeOffset? serverTime, DateTimeOffset sentAt)
+    {
+        if (assignment.Round.RoundId != RoundId || RequestedAtUtc != null && assignment.RequestedAtUtc != null
+            && RequestedAtUtc != assignment.RequestedAtUtc)
+            throw new InvalidDataException("原轮授权身份发生变化");
+        RequestedAtUtc ??= assignment.RequestedAtUtc;
+        IntentHistory history;
+        lock (AuthorityGate) history = ReadIntentHistory(Identity);
+        if (IntentTimestamp == null)
+        {
+            if (assignment.OnlineGeneration > 0 && history.Generation == assignment.OnlineGeneration && history.OnlineStamp is { } original)
+            {
+                IntentTimestamp = original;
+                IntentLocalUtc = history.OnlineUtc;
+            }
+            else if (RequestedAtUtc is { } requested && serverTime is { } server && server >= requested)
+            {
+                // 服务端与执行机时钟可有偏差；同步发包时刻减去服务端给出的原请求年龄。
+                IntentLocalUtc = sentAt - (server - requested);
+                IntentTimestamp = ComparableTimestamp(null, IntentLocalUtc);
+            }
+        }
+        if (assignment.StopRequested || OriginalTimestamp is { } intended
+            && ComparableTimestamp(history.StopStamp, history.StopUtc) is { } stopped
+            && (intended == 1 && stopped == 1 && IntentLocalUtc != null && history.StopUtc != null
+                ? history.StopUtc >= IntentLocalUtc : stopped >= intended))
+            MarkManualStop();
+        Save();
+    }
 
     internal static PotRoundWork Load(string identity, string uid, string roundId)
     {
@@ -40,21 +162,103 @@ internal sealed class PotRoundWork
 
     internal void Save()
     {
-        var json = JsonSerializer.Serialize(this);
-        if (_lastSaved == json) return;
-        if (!LocalPeerSyncService.WriteFileAtomic(FileName(Identity), json))
-            throw new IOException("本机罐子派工记录未保存，等待恢复");
-        _lastSaved = json;
+        lock (_saveGate)
+        {
+            var json = JsonSerializer.Serialize(this);
+            if (_lastSaved == json) return;
+            if (!LocalPeerSyncService.WriteFileAtomic(FileName(Identity), json))
+                throw new IOException("本机罐子派工记录未保存，等待恢复");
+            _lastSaved = json;
+        }
     }
 
-    internal void Reject(string reason)
+    internal void MarkManualStop()
     {
-        if (Epoch != null) throw new InvalidOperationException("已提交的罐子轮次须先核对原作业");
-        Report = new(RoundId, "released", "rejected", reason);
-        Save();
+        lock (_saveGate)
+        {
+            ManualCancel = true;
+            Cancel = true;
+            Report = (Report ?? new(RoundId, "starting")) with { ManualStop = true };
+            Save();
+        }
     }
 
-    private sealed record ExchangeResponse(PotReport? Report);
+    internal void WaitFor(string reason)
+    {
+        lock (_saveGate)
+        {
+            if (Report?.Stage is null or "starting") Report = new(RoundId, "starting", Reason: reason, ManualStop: ManualCancel);
+            Save();
+        }
+    }
+
+    internal void Reject(string reason, bool permanent = false)
+    {
+        lock (_saveGate)
+        {
+            if (Epoch != null) throw new InvalidOperationException("已提交的罐子轮次须先核对原作业");
+            Report = new(RoundId, "released", permanent ? "invalid" : Cancel ? "cancelled" : "rejected", reason,
+                HarvestStarted: false, ManualStop: ManualCancel);
+            Save();
+        }
+    }
+
+    internal static bool? IntentSurvives(long? originalTimestamp, long? recordedStop, bool sameEpoch, ManualStopFence fence)
+    {
+        if (sameEpoch && recordedStop.HasValue && recordedStop != fence.Version) return false;
+        if (!fence.PreviousStopHistoryKnown && fence.LastManualStopTimestamp == null && !(sameEpoch && recordedStop.HasValue)) return null;
+        if (fence.PurchaseStopTimestamp is not { } stopped) return true;
+        if (originalTimestamp is { } intended) return intended > stopped;
+        // 兼容旧记录：已有同进程原围栏仍是证据。换进程时不可推测历史停止前后关系。
+        return sameEpoch && recordedStop.HasValue ? true : null;
+    }
+
+    private sealed record ExchangeResponse(PotReport? Report, PotProcessEpoch? OriginalBgiEpoch = null);
+
+    private static int Stage(string? stage) => stage switch
+    { "starting" => 1, "prepared" => 2, "running" => 3, "finished" => 4, "released" => 5, _ => 0 };
+
+    private void Record(PotReport next)
+    {
+        if (next.RoundId != RoundId) return;
+        lock (_saveGate)
+        {
+            if (Report is { } previous)
+            {
+                if (previous.Stage == "released" || Stage(next.Stage) < Stage(previous.Stage)) return;
+                if (previous.HarvestStarted == true) next = next with { HarvestStarted = true };
+                if (previous.Stage == "finished" && previous.Result is "completed" or "empty")
+                    next = next with { Result = previous.Result, Reason = previous.Reason };
+                next = next with { CompletedRoutes = Math.Max(next.CompletedRoutes ?? 0, previous.CompletedRoutes ?? 0),
+                    PlannedRoutes = next.PlannedRoutes ?? previous.PlannedRoutes, GameEpoch = next.GameEpoch ?? previous.GameEpoch };
+            }
+            if (ManualCancel) next = next with { ManualStop = true };
+            if (PermanentRejection is { } invalid && next.Stage == "released" && next.HarvestStarted == false && next.Result is not ("completed" or "empty"))
+                next = next with { Result = "invalid", Reason = invalid };
+            Report = next;
+            Save();
+        }
+    }
+
+    private void SettleLostProcess(PotAssignment assignment)
+    {
+        // 旧版 BGI 无原生恢复记录，只能用已观察的完成事实或原许可核对。prepared 是过去的事实，不能证明后来未开采。
+        var known = Report?.Stage == "finished" ? Report.Result : null;
+        var started = Report?.HarvestStarted == true ? true : assignment.Permit || assignment.WasPermitted ? (bool?)null : false;
+        Record(new(RoundId, "released", known ?? (started == false ? "failed" : "unknown"),
+            known != null ? Report?.Reason : started == false ? "原 BGI 已退出，尚未开采，等待续办" : "原 BGI 已退出，采集结果待核对，保留世界使用额度",
+            Manifest: Report?.Manifest, HarvestStarted: started, ManualStop: ManualCancel));
+    }
+
+    internal bool SettleStoppedProcessWithoutPeer(PotAssignment assignment)
+    {
+        if (!ManualCancel || Epoch == null || CommandExecutor.ProbeOriginalBgiProcess(Epoch) != false
+            || Report?.GameEpoch is not { } game || CommandExecutor.ProbeOriginalBgiProcess(new BgiEpoch
+                { ProcessId = game.ProcessId, StartTicksUtc = game.StartTicksUtc }) != false) return false;
+        // 人工停止并关闭软件后只核实进程退出，不为结清旧轮重新拉起 BGI。
+        SettleLostProcess(assignment);
+        return true;
+    }
 
     internal async Task AdvanceAsync(BgiExternalClient client, PotAssignment assignment,
         Func<bool> current, CancellationToken ct)
@@ -62,40 +266,65 @@ internal sealed class PotRoundWork
         if (Report?.Stage == "released" || assignment.Round.RoundId != RoundId || !current()) return;
         if (client.ServerEpoch is not { } epoch) return;
         Cancel |= assignment.Cancel;
+        if (assignment.StopRequested) MarkManualStop();
+        var sameEpoch = CoordinatedBatchLoop.SameEpoch(Epoch, epoch);
         if (Epoch == null)
         {
             // 已放行必有本机 prepared 回执；丢失本地记录不能按全新轮次再跑一次。
-            if (assignment.Permit)
-                throw new InvalidDataException("已放行的罐子轮次缺少原作业记录，不重新开采");
+            if (assignment.Permit || assignment.WasPermitted)
+                throw new InvalidDataException("已放行的罐子轮次缺少原作业记录，等待核对，未重复开采");
             if (Cancel) { Reject("本轮启动已撤销"); return; }
-            if (!client.HasCapability("pot.v1") || !client.HasCapability(BgiExternalClient.StateContinuationCapability))
-            { Reject("请更新该成员的 BGI 后再运行罐子"); return; }
-            var stop = await client.ReadStateContinuationStopVersionAsync(epoch, ct);
-            if (stop == null || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch) || !current()) return;
-            StopVersion = stop;
+        }
+        if (!client.HasCapability("pot.v1") || !client.HasCapability(BgiExternalClient.StateContinuationCapability))
+        { WaitFor("BGI 暂不支持罐子恢复，等待版本更新"); return; }
+        var fence = await client.ReadStateContinuationStopFenceAsync(epoch, ct);
+        if (!current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch)) return;
+        var authority = fence == null ? null : IntentSurvives(OriginalTimestamp, StopVersion, sameEpoch, fence);
+        if (authority == false) MarkManualStop();
+        if (Epoch == null)
+        {
+            if (Cancel) { Reject("本轮已收到人工停止"); return; }
+            if (authority != true || fence == null) { WaitFor("等待核对原请求与 BGI 停止状态"); return; }
+            StopVersion = fence.Version;
             Epoch = epoch;
+            sameEpoch = true;
         }
         Save();
-        if (!CoordinatedBatchLoop.SameEpoch(Epoch, epoch))
+        var bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc };
+        if (!sameEpoch)
         {
             if (CommandExecutor.ProbeOriginalBgiProcess(Epoch) != false) return;
-            var solo = await client.SendCommandAsync("ext.pot.solo", null, TimeSpan.FromSeconds(4), ct);
-            if (!solo.Success || solo.Data == null || !current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch)) return;
-            using var body = JsonDocument.Parse(solo.Data);
-            var root = body.RootElement;
-            if (root.TryGetProperty("solo", out var single) && single.ValueKind == JsonValueKind.True)
+            var recoverParty = !ManualCancel && authority == true;
+            var recovery = await client.SendCommandAsync("ext.pot.exchange", new
             {
-                Report = new(RoundId, "released", Report?.Result ?? "failed", "原 BGI 已退出，已核实不在队伍中");
-                Save();
+                roundId = RoundId, idempotencyKey = Key, bgiEpoch, permit = false, cancel = false,
+                originalBgiEpoch = new { processId = Epoch.ProcessId, startTicksUtc = Epoch.StartTicksUtc },
+                recoverParty, expectedStopVersion = recoverParty ? fence?.Version : null
+            }, TimeSpan.FromSeconds(30), ct);
+            if (!current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch)) return;
+            if (recovery is { Success: true, Data: { } recovered })
+            {
+                var receipt = JsonSerializer.Deserialize<ExchangeResponse>(recovered, GatewayJson.Options);
+                // 旧版 ext.pot.exchange 可能忽略恢复字段。只采用明确对应原进程的恢复结果。
+                if (receipt?.OriginalBgiEpoch == new PotProcessEpoch(Epoch.ProcessId, Epoch.StartTicksUtc) && receipt.Report is { } report)
+                { Record(report); return; }
+                // 只有旧版没有恢复回执时才回退至独立退队/游戏退出证明，不掩盖新版存储或身份错误。
+                var solo = await client.SendCommandAsync("ext.pot.solo", null, TimeSpan.FromSeconds(4), ct);
+                if (!solo.Success || solo.Data == null || !current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch)) return;
+                using var body = JsonDocument.Parse(solo.Data);
+                var root = body.RootElement;
+                if (IsTrue(root, "solo") || IsTrue(root, "gameExited")) SettleLostProcess(assignment);
             }
+            else WaitFor(recovery.ErrorMessage ?? "等待原 BGI 作业及退队结果核对");
             return;
         }
+        if (authority == null && !Cancel) { WaitFor("等待核对 BGI 停止状态"); return; }
 
         var job = await client.QueryTaskQueueStatusByKeyAsync(Key, ct);
-        if (!current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch) || job == null) return;
-        var bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc };
+        if (!current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch) || job == null
+            || job.Epoch != null && !CoordinatedBatchLoop.SameEpoch(epoch, job.Epoch)) return;
         if (job.TaskHandle is { Length: > 0 } handle) Handle = handle;
-        if (job.Status == "not_found" && Handle == null && !Cancel && Report == null)
+        if (job.Status == "not_found" && Handle == null && !Cancel && Report?.Stage is null or "starting")
         {
             var result = await client.SendCommandAsync("ext.pot.start", new
             {
@@ -105,9 +334,14 @@ internal sealed class PotRoundWork
             if (!current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch)) return;
             if (!result.Success)
             {
-                // 先以同键撤销（含尚在管道里的请求），再根据撤销回执释放世界。
-                Cancel = true;
-                Report = new(RoundId, "starting", Reason: result.ErrorMessage ?? "启动未获确认，正在核对原请求");
+                // 队列忙、冷却、网络/管道故障均按原键查回重试，不因错误码撤回原请求。
+                WaitFor(result.ErrorMessage ?? "启动尚未确认，正在按原请求重试");
+                if (result.ErrorCode == "invalid_request")
+                {
+                    PermanentRejection = result.ErrorMessage ?? "本轮派工参数无效";
+                    Cancel = true; // 同键撤回先于释放，再确认没有原作业被接受。
+                }
+                else if (result.ErrorCode == "pot_withdrawn") Cancel = true;
             }
             else if (result.Data != null)
             {
@@ -117,19 +351,19 @@ internal sealed class PotRoundWork
             Save();
         }
         if (!current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch)) return;
+        var permit = assignment.Permit && !Cancel && authority == true;
+        var cleanup = !ManualCancel && authority == true;
         var exchange = await client.SendCommandAsync("ext.pot.exchange", new
         {
             roundId = RoundId, idempotencyKey = Key, bgiEpoch,
-            permit = assignment.Permit && !Cancel, cancel = Cancel
-        }, TimeSpan.FromSeconds(5), ct);
+            permit, cancel = Cancel, recoverParty = cleanup,
+            expectedStopVersion = permit || cleanup ? StopVersion : null
+        }, TimeSpan.FromSeconds(30), ct);
         if (!current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch)) return;
         if (exchange is not { Success: true, Data: { } data })
             throw new IOException(exchange.ErrorMessage ?? "等待原罐子作业回执");
-        var next = JsonSerializer.Deserialize<ExchangeResponse>(data, GatewayJson.Options)?.Report;
-        if (next?.RoundId == RoundId)
-        {
-            Report = next;
-            Save();
-        }
+        if (JsonSerializer.Deserialize<ExchangeResponse>(data, GatewayJson.Options)?.Report is { } next) Record(next);
     }
+
+    private static bool IsTrue(JsonElement root, string property) => root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.True;
 }

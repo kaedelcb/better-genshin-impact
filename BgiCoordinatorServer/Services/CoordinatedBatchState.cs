@@ -245,11 +245,14 @@ public sealed class CoordinatedBatchState
 
     internal CoordinatedBatchSnapshot? TryReplayRegistration(string uid, string instanceId, DateTime now)
     {
-        if (Phase != "registering" || !_members.TryGetValue(uid, out var member)
-            || member.Stage != "pending" || !MatchesExecutor(uid, instanceId)
-            || now - member.LastRegistrationReplay < TimeSpan.FromSeconds(10))
-            return null;
-
+        if (!_members.TryGetValue(uid, out var member) || !MatchesExecutor(uid, instanceId)
+            || now - member.LastRegistrationReplay < TimeSpan.FromSeconds(10)) return null;
+        var pendingRegistration = Phase == "registering" && member.Stage == "pending";
+        // A same-instance assistant may reconnect while its BGI or disk checkpoint is
+        // temporarily unavailable. Replay the existing batch to that member, including
+        // unacknowledged local completion. A live batch heartbeat needs no extra replay.
+        if (!pendingRegistration && !(PriorityRecovery && member.Stage != "cleaned"
+            && member.Token.Length > 0 && now - member.LastSeen >= TimeSpan.FromSeconds(10))) return null;
         member.LastRegistrationReplay = now;
         return Snapshot();
     }

@@ -260,8 +260,16 @@ internal sealed class ArtifactsPurchaseLocalState
         LastGeneration = generation;
         RegistrationPending = true;
         if (instruction.RequestedAtUtc is { } issued && ManualWorkUtc <= issued) ClearManualWork();
-        OnlineIntentTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
-        LastManualStartTimestamp = OnlineIntentTimestamp;
+        // 使用原指令被接受的时刻，而不是几小时后领取/补报的时刻。正在候场的更新人工确认
+        // 可以明确更新授权，但迟到的确认不覆盖已存在的较新本机上线。
+        var requested = instruction.RequestedAtUtc is { } requestedAt
+            ? (long)Math.Max(1, Stopwatch.GetTimestamp()
+                - Math.Max(0, (DateTimeOffset.UtcNow - requestedAt).TotalSeconds) * Stopwatch.Frequency)
+            : (long?)null;
+        OnlineIntentTimestamp = Math.Max(requested ?? intents.ReadArmedIntentTimestamp(generation) ?? 1,
+            OnlineGeneration == generation && !Revoked ? OnlineIntentTimestamp ?? 1 : 1);
+        LastManualStartTimestamp = Math.Max(LastManualStartTimestamp ?? 1, OnlineIntentTimestamp.Value);
+        NonMatchingBgiStopTimestamp = null;
         StopVersion = null;
         AutomaticHolderGeneration = null;
         HolderResetOnlineGeneration = null;
@@ -288,9 +296,9 @@ internal sealed class ArtifactsPurchaseLocalState
     // 仅用于已证实未受理的请求。再次申请前仍须校验原上线意图、停止版本、房间和占用。
     internal static PurchaseLaunchResult ClassifyRejection(string? code) => code switch
     {
-        "manual_stop_fence" or "f11_active" or "purchase_withdrawn" or "reset_superseded" or "reset_in_progress"
-            => PurchaseLaunchResult.Revoked,
+        "manual_stop_fence" or "purchase_withdrawn" or "reset_superseded" => PurchaseLaunchResult.Revoked,
         "execution_occupied" or "facade_init_failed" or "config_transfer_in_progress" or "bgi_epoch_unknown"
+            or "f11_active" or "reset_in_progress"
             or "task_queue_unavailable" or "state_unavailable" or "numbered_channel_required" or "task_busy"
             or "manual_stop_cooldown" or "stale_epoch" or "takeover_conflict" or "service_unavailable"
             or "submission_conflict" or "pending_conflict" or "ticket_suppressed" or "ticket_conflict"
@@ -386,7 +394,8 @@ internal sealed class ArtifactsPurchaseLocalRound
 
     internal bool CanRecoverEnvironment(BgiTaskQueueStatus? terminal) => !StopRequested && !EndRequested
         && !NeedsStopObservation && !ShouldReleaseBeforeStart && terminal is
-            { ErrorCode: "purchase_environment_lost", Status: "failed", ExecutionExitConfirmed: true }
+            { ErrorCode: "purchase_environment_lost" or "task_busy" or "takeover_conflict" or "preempt_timeout"
+                or "account_preparation_not_started" or "queue_unavailable", Status: "failed", ExecutionExitConfirmed: true }
         && (!IsHolder || !Snapshot.Members.Any(m => m.Uid == Context.LocalUid
             && (m.ReleaseRequested || m.Released || m.RegionInvalid)));
 

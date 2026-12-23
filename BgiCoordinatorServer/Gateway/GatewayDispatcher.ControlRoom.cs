@@ -205,7 +205,9 @@ public sealed partial class GatewayDispatcher
 
         _queries[GatewayProtocol.Names.ControlOnlineReceipt] = (env, ctx) => Task.FromResult<object?>(new
         {
-            accepted = _ops.HasOnlineReceipt(ctx, GetString(env, "roomCode"), GetInt(env, "generation"))
+            accepted = _ops.HasOnlineReceipt(ctx, GetString(env, "roomCode"), GetInt(env, "generation")),
+            recoverableState = _ops.ReadRecoverableOnlineState(ctx, GetString(env, "roomCode"), GetInt(env, "generation")),
+            recoveryEpoch = _ops.RecoverableOnlineEpoch
         });
 
         _commands[GatewayProtocol.Names.ControlReportOnlineEvent] = async (env, ctx) =>
@@ -213,7 +215,8 @@ public sealed partial class GatewayDispatcher
             if (env.Payload?.ContainsKey("expectedConnectionId") == true && GetString(env, "expectedConnectionId") != ctx.ConnectionId)
                 return new Models.ControlRoomResult(false, "原上线连接已变化");
             return await _ops.ReportOnlineEventAsync(ctx, GetInt(env, "generation"),
-                GetBool(env, "isOnlineReady"), GetString(env, "roomCode", env.RoomCode ?? ""));
+                GetBool(env, "isOnlineReady"), GetString(env, "roomCode", env.RoomCode ?? ""), GetBool(env, "recoverableIntent"),
+                GetLong(env, "intentAgeMilliseconds", -1));
         };
 
         _commands["control.holderLaunch"] = (env, ctx) => Task.FromResult<object?>(

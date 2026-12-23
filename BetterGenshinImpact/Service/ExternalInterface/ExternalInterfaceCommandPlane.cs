@@ -225,11 +225,14 @@ internal static class ExternalInterfaceCommandPlane
                 request, "queue_unavailable", "任务队列协调器不可用；未切换到 v2 task.start，请恢复连接后重新发起"),
             BgiTaskCoordinator.SubmitStatus.PurchaseStopped => InstanceIpcEnvelope.Failure(
                 request, "manual_stop_fence", "本次团购提交前已被停止，未入队"),
+            BgiTaskCoordinator.SubmitStatus.StopVersionChanged => InstanceIpcEnvelope.Failure(
+                request, "manual_stop_fence", "原请求停止版本已经变化，未入队"),
             BgiTaskCoordinator.SubmitStatus.PurchaseTicketLost => InstanceIpcEnvelope.Failure(
                 request, "takeover_conflict", "本轮接管票据已失效，未入队"),
             _ => InstanceIpcEnvelope.Failure(request, "service_unavailable", "任务队列返回了未知状态；未切换到 v2 task.start"),
         };
-        return IsPurchaseStart(request) && result.Status is BgiTaskCoordinator.SubmitStatus.QueueFull
+        return result.Status == BgiTaskCoordinator.SubmitStatus.StopVersionChanged
+            || IsPurchaseStart(request) && result.Status is BgiTaskCoordinator.SubmitStatus.QueueFull
                 or BgiTaskCoordinator.SubmitStatus.Unavailable or BgiTaskCoordinator.SubmitStatus.PurchaseStopped
                 or BgiTaskCoordinator.SubmitStatus.PurchaseTicketLost
             ? Execution.ExecutionRequestContract.RejectBeforeAcceptance(request, response) : response;
@@ -267,14 +270,16 @@ internal static class ExternalInterfaceCommandPlane
 
     /// <summary>
     /// [切片7] ext.task.cancel {taskHandle}：在队 → 移除+task.queueCancelled；
-    /// 在跑且句柄匹配 → 等价 task.stop（复用 HandleTaskStop 单一事实源）；否则 task_not_found。
+    /// 在跑且句柄匹配 → 撤销该作业；否则 task_not_found。精确句柄取消不写全局人工停止记录。
     /// [R5 A4] 该操作不接受定向停止身份字段：一旦携带就在**任何状态变更之前**拒绝，
     /// 避免"先按句柄取消、再因身份不匹配失败"的混合语义。
     /// </summary>
     private static InstanceIpcEnvelope DispatchTaskCancel(
         InstanceRequestHandler handler,
         InstanceConnection connection,
-        InstanceIpcEnvelope request)
+        InstanceIpcEnvelope request) => DispatchTaskCancel(request, () => BgiTaskCoordinator.Instance);
+
+    internal static InstanceIpcEnvelope DispatchTaskCancel(InstanceIpcEnvelope request, Func<BgiTaskCoordinator> coordinatorFactory)
     {
         if (InstanceRequestHandler.HasDirectionalStopIntent(request))
         {
@@ -292,7 +297,7 @@ internal static class ExternalInterfaceCommandPlane
                 || !roundKey && !BgiTaskCoordinator.IsPurchaseActionWithdrawalKey(key))
                 return InstanceIpcEnvelope.Failure(request, "invalid_request", "撤回未入队派工需要当前纪元和精确的原团购键");
             if (Execution.ExecutionRequestContract.Validate(request) is { } invalid) return invalid;
-            return BgiTaskCoordinator.Instance.WithdrawUnacceptedPurchase(key)
+            return coordinatorFactory().WithdrawUnacceptedPurchase(key)
                 ? InstanceIpcEnvelope.Response(request, new { status = "purchase_withdrawn", purchaseKey = key })
                 : InstanceIpcEnvelope.Failure(request, "purchase_acceptance_pending", "原任务可能已受理，继续核对原作业编号");
         }
@@ -309,7 +314,8 @@ internal static class ExternalInterfaceCommandPlane
 
         var ownedOnly = request.Data?["ownedOnly"]?.ToString() == "v1";
         var forTeamRetry = ownedOnly && request.Data?["forTeamRetry"] is JValue { Value: true };
-        return BgiTaskCoordinator.Instance.CancelByHandle(handle, ownedOnly, forTeamRetry) switch
+        // 即使旧调用方未携带 ownedOnly，该操作的目标仍是唯一 taskHandle，不得升级为全局停止。
+        return coordinatorFactory().CancelByHandle(handle, ownedOnly: true, forTeamRetry: forTeamRetry) switch
         {
             BgiTaskCoordinator.CancelOutcome.GameRecoveryPending => InstanceIpcEnvelope.Response(
                 request, new { status = "game_recovery_pending", taskHandle = handleRaw }),
@@ -317,10 +323,8 @@ internal static class ExternalInterfaceCommandPlane
                 request, new { status = "cancelled", taskHandle = handleRaw, wasQueued = true }),
             BgiTaskCoordinator.CancelOutcome.StopRequestedPurchase =>
                 InstanceIpcEnvelope.Response(request, new { status = "stop_requested", taskHandle = handleRaw }),
-            BgiTaskCoordinator.CancelOutcome.StopRequestedRunning when ownedOnly =>
-                InstanceIpcEnvelope.Response(request, new { status = "stop_requested", taskHandle = handleRaw }),
             BgiTaskCoordinator.CancelOutcome.StopRequestedRunning =>
-                handler.HandleTaskStop(connection, request),
+                InstanceIpcEnvelope.Response(request, new { status = ownedOnly ? "stop_requested" : "stopped", taskHandle = handleRaw, exitConfirmed = false }),
             _ => InstanceIpcEnvelope.Failure(
                 request, "task_not_found", $"任务句柄不存在或已结束: {handleRaw}"),
         };

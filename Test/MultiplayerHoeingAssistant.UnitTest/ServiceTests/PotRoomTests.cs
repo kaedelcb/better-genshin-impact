@@ -62,6 +62,61 @@ public sealed class PotRoomTests
         Assert.Throws<InvalidOperationException>(() => next.Reject("不能伪造释放"));
     }
 
+    [Fact]
+    public void SavedPotRegistrationKeepsOriginalGenerationUntilReceiptOrStop()
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var identity = Guid.NewGuid().ToString("N");
+        var stamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        PotRoundWork.RememberOnlineIntent(identity, 17, stamp);
+        Assert.Equal((17, stamp), PotRoundWork.PendingOnlineIntent(identity));
+        PotRoundWork.ConfirmOnlineIntent(identity, 16); // 旧轮回执不能撤回新报名。
+        Assert.Equal((17, stamp), PotRoundWork.PendingOnlineIntent(identity));
+        PotRoundWork.ConfirmOnlineIntent(identity, 17);
+        PotRoundWork.RememberOnlineIntent(identity, 17, System.Diagnostics.Stopwatch.GetTimestamp());
+        Assert.Null(PotRoundWork.PendingOnlineIntent(identity));
+        PotRoundWork.RememberOnlineIntent(identity, 18, System.Diagnostics.Stopwatch.GetTimestamp());
+        Assert.Equal(18, PotRoundWork.PendingOnlineIntent(identity)!.Value.Generation);
+        PotRoundWork.RememberLocalStop(identity);
+        Assert.Null(PotRoundWork.PendingOnlineIntent(identity));
+    }
+
+    [Fact]
+    public void UnknownCrossProcessStopHistoryIsNotARevocationOrANewAuthorization()
+    {
+        var fence = new ManualStopFence("1:1", 0, null, System.Diagnostics.Stopwatch.Frequency)
+        { PreviousStopHistoryKnown = false };
+        Assert.Null(PotRoundWork.IntentSurvives(20, 5, false, fence));
+        Assert.True(PotRoundWork.IntentSurvives(20, 0, true, fence));
+        Assert.False(PotRoundWork.IntentSurvives(20, 1, true, fence));
+        Assert.True(PotRoundWork.IntentSurvives(20, null, false, fence with
+            { PreviousStopHistoryKnown = true, PreviousPurchaseStopTimestamp = 10 }));
+        Assert.False(PotRoundWork.IntentSurvives(20, null, false, fence with
+            { PreviousStopHistoryKnown = true, PreviousPurchaseStopTimestamp = 30 }));
+    }
+
+    [Fact]
+    public async Task LocalStopBeforeFirstDispatchPersistsAndDoesNotCancelLaterExplicitRequest()
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var identity = Guid.NewGuid().ToString("N");
+        const string uid = "123";
+        var before = DateTimeOffset.UtcNow.AddSeconds(-5);
+        PotRoundWork.RememberLocalStop(identity);
+        var old = PotRoundWork.Load(identity, uid, "old");
+        var request = new PotAssignment(new("old", uid, false, new() { [uid] = "主号" }), RequestedAtUtc: before);
+        var now = DateTimeOffset.UtcNow;
+        old.BindRequest(request, now, now);
+        Assert.True(old.ManualCancel);
+        Assert.True(PotRoundWork.Load(identity, uid, "old").ManualCancel);
+        await Task.Delay(20);
+        now = DateTimeOffset.UtcNow;
+        var latest = PotRoundWork.Load(identity, uid, "new");
+        latest.BindRequest(request with { Round = request.Round with { RoundId = "new" }, RequestedAtUtc = now }, now, now);
+        Assert.False(latest.Cancel);
+        Assert.False(latest.ManualCancel);
+    }
+
     private static IEnumerable<TextBlock> VisualLabels(DependencyObject root)
     {
         if (root is TextBlock label) yield return label;

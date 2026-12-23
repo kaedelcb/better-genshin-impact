@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
@@ -11,6 +12,7 @@ using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.Service.OneDragon;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Mistletoe.Shared;
 
 namespace BetterGenshinImpact.GameTask.AutoHoeing;
 
@@ -20,6 +22,64 @@ internal sealed class PotWorldProbe(GameRuntime runtime)
     internal readonly record struct Hud(bool Multiplayer, bool Host, int Count, long? FrameId);
     private volatile bool _left;
     private bool _accountChanged;
+    internal PotProcessEpoch? ProcessEpoch { get; } = CaptureEpoch(runtime.Window);
+
+    private static PotProcessEpoch? CaptureEpoch(IGameWindow window)
+    {
+        if (window is not Win32GameWindow win32) return null;
+        try
+        {
+            using var process = Process.GetProcessById(win32.ProcessId);
+            return new(process.Id, process.StartTime.ToUniversalTime().Ticks);
+        }
+        catch { return null; }
+    }
+
+    internal static bool? ProcessExited(PotProcessEpoch epoch)
+    {
+        if (epoch is not { ProcessId: > 0, StartTicksUtc: > 0 }) return null;
+        try
+        {
+            using var process = Process.GetProcessById(epoch.ProcessId);
+            return process.HasExited || process.StartTime.ToUniversalTime().Ticks != epoch.StartTicksUtc;
+        }
+        catch (ArgumentException) { return true; }
+        catch { return null; }
+    }
+
+    // 没有绑定截图器、找不到游戏窗口并不表示退队。仅本机 Win32 游戏进程完整枚举成功时才可确认退出。
+    internal static bool? NoGameProcess(bool desktop, bool liveBoundWindow, Func<bool> anyGameProcess)
+    {
+        if (liveBoundWindow) return false;
+        if (!desktop) return null;
+        try { return !anyGameProcess(); }
+        catch { return null; }
+    }
+
+    internal static bool? ObserveGameExited()
+    {
+        try
+        {
+            var desktop = App.GetService<GameRuntimeService>()?.Kind == GameRuntimeKind.Win32Window;
+            return NoGameProcess(desktop, TaskContext.Instance().Runtime?.Window.IsAlive == true, () =>
+            {
+                using var self = Process.GetCurrentProcess();
+                var names = new[] { "YuanShen", "GenshinImpact", "Genshin Impact Cloud Game", "Genshin Impact Cloud" }
+                    .Concat(SystemControl.GetGenshinGameProcessNameList()).Distinct(StringComparer.OrdinalIgnoreCase);
+                foreach (var name in names)
+                {
+                    var processes = Process.GetProcessesByName(name);
+                    try
+                    {
+                        if (processes.Any(p => p.SessionId == self.SessionId && !p.HasExited)) return true;
+                    }
+                    finally { foreach (var process in processes) process.Dispose(); }
+                }
+                return false;
+            });
+        }
+        catch { return null; }
+    }
 
     internal async Task RequireUidAsync(string uid, CancellationToken ct)
     {
@@ -70,6 +130,14 @@ internal sealed class PotWorldProbe(GameRuntime runtime)
             && (a.FrameId == null || a.FrameId != b.FrameId) ? false : null;
     }
 
+    internal async Task<bool> ObserveHostAloneAsync(CancellationToken ct)
+    {
+        var (first, second) = await ReadPairAsync(ct).ConfigureAwait(false);
+        return first is { Multiplayer: true, Host: true, Count: 1 } a
+            && second is { Multiplayer: true, Host: true, Count: 1 } b
+            && (a.FrameId == null || a.FrameId != b.FrameId);
+    }
+
     private async Task<(Hud? First, Hud? Second)> ReadPairAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -91,19 +159,10 @@ internal sealed class PotWorldProbe(GameRuntime runtime)
     internal async Task<bool> ReleasedAsync(CancellationToken ct)
     {
         if (_left) return true;
-        if (runtime.Window is Win32GameWindow window && !window.IsAlive)
-        {
-            // 解绑截图器并不等于进程退出。只有原进程已消失才不再等待 HUD。
-            try
-            {
-                using var process = Process.GetProcessById(window.ProcessId);
-                if (process.HasExited) return true;
-            }
-            catch (ArgumentException) { return true; }
-            catch (Exception ex) { Common.TaskControl.Logger.LogDebug(ex, "[罐子] 尚无法确认原游戏进程退出"); }
-        }
-        if (!Current && runtime.Window is Win32GameWindow original && TaskContext.Instance().Runtime is { } rebound
-            && rebound.Window is Win32GameWindow current && original.ProcessId == current.ProcessId)
+        // 解绑截图器并不等于进程退出；已重用的 PID 也不能继续当作原游戏。
+        if (ProcessEpoch is { } epoch && ProcessExited(epoch) == true) return true;
+        if (!Current && TaskContext.Instance().Runtime is { } rebound
+            && ProcessEpoch is { } original && CaptureEpoch(rebound.Window) == original)
             return await new PotWorldProbe(rebound).ObserveSoloAsync(ct).ConfigureAwait(false) == true;
         return await ConfirmAsync(true, 1, ct).ConfigureAwait(false);
     }

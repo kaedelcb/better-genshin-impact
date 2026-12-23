@@ -10,6 +10,7 @@ using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.Service.ExternalInterface;
 using BetterGenshinImpact.Service.Instance;
 using Microsoft.Extensions.Logging.Abstractions;
+using Mistletoe.Shared;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoHoeingTests;
@@ -64,7 +65,7 @@ public sealed class PotRoomTests
     [Fact]
     public void ZeroAcceptanceRejectionsPreserveTheOriginalRequestAndNeverEnterTheQueue()
     {
-        using var queue = new BgiTaskCoordinator(() => false, (_, _) => { });
+        using var queue = new BgiTaskCoordinator(() => false, (_, _) => { }, NullLogger.Instance);
         var channel = new PotRoomIpc(queue);
         void Rejected(InstanceIpcEnvelope request, string code = "invalid_request")
         {
@@ -104,7 +105,7 @@ public sealed class PotRoomTests
     [Fact]
     public async Task WithdrawalCoversLateStartAndQueuedStartWithoutAffectingTheNextJob()
     {
-        using var queue = new BgiTaskCoordinator(() => false, (_, _) => { });
+        using var queue = new BgiTaskCoordinator(() => false, (_, _) => { }, NullLogger.Instance);
         var channel = new PotRoomIpc(queue);
         var late = Start();
         var withdrawn = await channel.ExchangeAsync(Exchange(late, cancel: true), default);
@@ -131,7 +132,7 @@ public sealed class PotRoomTests
     [Fact]
     public async Task CancelWaitingExecutorStopsOnlyThatJobAndRejectsLatePermit()
     {
-        using var queue = new BgiTaskCoordinator(() => true, (_, _) => { });
+        using var queue = new BgiTaskCoordinator(() => true, (_, _) => { }, NullLogger.Instance);
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var actions = 0;
         var channel = new PotRoomIpc(queue, async (run, job, ct) =>
@@ -161,9 +162,90 @@ public sealed class PotRoomTests
     }
 
     [Fact]
+    public async Task AdmissionAndQueuedWithdrawalPersistActualNoHarvestProof()
+    {
+        var dir = Directory.CreateTempSubdirectory("pot-native-queue-");
+        try
+        {
+            using var queue = new BgiTaskCoordinator(() => false, (_, _) => { }, NullLogger.Instance);
+            var store = new PotRoundReceiptStore(dir.FullName);
+            var channel = new PotRoomIpc(queue, receipts: store);
+            var start = Start(Guest);
+            var key = Run(start).Key;
+            Assert.True(channel.Start(start).Success);
+            var accepted = Assert.IsType<PotRoundReceipt>(store.Read(key));
+            Assert.Equal("starting", accepted.Report.Stage);
+            Assert.False(accepted.Report.HarvestStarted);
+            Assert.False(accepted.PartyTouched);
+            await channel.ExchangeAsync(Exchange(start, cancel: true), default);
+            var done = Assert.IsType<PotRoundReceipt>(store.Read(key));
+            Assert.Equal("released", done.Report.Stage);
+            Assert.Equal("cancelled", done.Report.Result);
+            Assert.False(done.Report.HarvestStarted);
+            Assert.False(done.Report.ManualStop); // 协同撤销不是本机 F11。
+            Assert.True(channel.Start(start).Success); // 同键仍返回原 handle。
+            Assert.Equal(0, queue.QueueDepth);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("prepared", false, 0, null, "failed")]
+    [InlineData("running", true, 1, null, "partial")]
+    [InlineData("finished", true, 2, "completed", "completed")]
+    public async Task ExitedBgiReturnsOriginalDurableResultOnlyAfterPhysicalRelease(string stage, bool started, int completed,
+        string? result, string expected)
+    {
+        var dir = Directory.CreateTempSubdirectory("pot-native-recover-");
+        try
+        {
+            using var queue = new BgiTaskCoordinator(() => false, (_, _) => { }, NullLogger.Instance);
+            var store = new PotRoundReceiptStore(dir.FullName);
+            var start = Start(Guest);
+            var run = Run(start);
+            var report = run.Report with { Stage = stage, Result = result, Manifest = "manifest", HarvestStarted = started,
+                ManualStop = false, CompletedRoutes = completed, PlannedRoutes = 2 };
+            var saved = new PotRoundReceipt(run.Key, "old-fingerprint", new(1234, 5678), 0, run.Round, run.Uid, report, PartyTouched: true);
+            var original = saved.Epoch;
+            store.Save(saved);
+            bool exited = false, solo = false;
+            var replacement = new PotRoomIpc(queue, receipts: store, processExited: _ => exited,
+                observeReleased: _ => Task.FromResult(solo));
+            var exchange = Exchange(start);
+            exchange.Data!["originalBgiEpoch"] = new JObject { ["processId"] = original.ProcessId, ["startTicksUtc"] = original.StartTicksUtc };
+            Assert.Equal("pot_recovery_required", replacement.Start(start).ErrorCode);
+            Assert.Equal("pot_original_process_pending", (await replacement.ExchangeAsync(exchange, default)).ErrorCode);
+            exited = true;
+            var unsettled = await replacement.ExchangeAsync(exchange, default);
+            Assert.Equal("finished", unsettled.Data!["report"]!["stage"]!.Value<string>());
+            Assert.Equal(expected, unsettled.Data["report"]!["result"]!.Value<string>());
+            solo = true;
+            var released = await replacement.ExchangeAsync(exchange, default);
+            Assert.Equal(original.ProcessId, released.Data!["originalBgiEpoch"]!["processId"]!.Value<int>());
+            Assert.Equal("released", released.Data["report"]!["stage"]!.Value<string>());
+            Assert.Equal(expected, released.Data["report"]!["result"]!.Value<string>());
+            Assert.Equal(started, released.Data["report"]!["harvestStarted"]!.Value<bool>());
+            Assert.Equal(completed, released.Data["report"]!["completedRoutes"]!.Value<int>());
+            Assert.Equal("released", store.Read(run.Key)!.Report.Stage);
+            Assert.Equal(0, queue.QueueDepth);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void GameExitProofDoesNotConfuseUnboundRuntimeWithExitedGame()
+    {
+        Assert.Null(PotWorldProbe.NoGameProcess(desktop: false, liveBoundWindow: false, () => false));
+        Assert.False(PotWorldProbe.NoGameProcess(desktop: true, liveBoundWindow: true, () => false));
+        Assert.False(PotWorldProbe.NoGameProcess(desktop: true, liveBoundWindow: false, () => true));
+        Assert.True(PotWorldProbe.NoGameProcess(desktop: true, liveBoundWindow: false, () => false));
+        Assert.Null(PotWorldProbe.NoGameProcess(desktop: true, liveBoundWindow: false, () => throw new InvalidOperationException()));
+    }
+
+    [Fact]
     public async Task PermitAndReleaseAreBoundToTheOriginalHandleAndActualExit()
     {
-        using var queue = new BgiTaskCoordinator(() => true, (_, _) => { });
+        using var queue = new BgiTaskCoordinator(() => true, (_, _) => { }, NullLogger.Instance);
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var leave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -304,6 +386,18 @@ public sealed class PotRoomTests
             Assert.Equal("noRoutes", run.Report.Result);
             Assert.Null(run.Report.Manifest);
         }
+    }
+
+    [Fact]
+    public async Task OldGameDayPermitNeverStartsHarvestInTheNewDay()
+    {
+        var original = Run(Start(Guest));
+        var run = new PotRoundRun(original.Round with { GameDay = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(4)).AddDays(-1) }, Guest);
+        var pending = run.WaitForPermitAsync("plan", 2, _ => Task.CompletedTask, default);
+        run.Signal(true, false);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pending);
+        Assert.False(run.Report.HarvestStarted);
+        Assert.Equal("prepared", run.Report.Stage);
     }
 
     [Fact]

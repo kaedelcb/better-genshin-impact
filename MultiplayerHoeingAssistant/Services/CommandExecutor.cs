@@ -2238,7 +2238,7 @@ public partial class CommandExecutor
                 return new CommandResult { Status = "success", Message = $"任务已中断", RawData = response.Data };
             }
             if (createdTicket && response.ErrorCode is "not_current" or "execution_identity_unavailable"
-                or "invalid_request" or "capability_required" or "manual_stop_cooldown" or "suspend_busy")
+                or "invalid_request" or "capability_required" or "manual_stop_cooldown" or "manual_stop_version_conflict" or "suspend_busy")
                 ClearTicket(ticket); // BGI在任何接管副作用之前明确拒绝了此新票据。
             if (response.ErrorCode is "stale_epoch" or "stale_ticket") ClearTicket(ticket);
             return new CommandResult { Status = "failed", ErrorCode = response.ErrorCode, Message = $"task.suspend 失败: {response.ErrorMessage}" };
@@ -2303,7 +2303,8 @@ public partial class CommandExecutor
             if (!response.Success)
             {
                 if (completionBatch is not null && !priorSendUnknown && response.ErrorCode is ("task_busy" or "stale_ticket" or "stale_context"
-                    or "manual_stop_fence" or "manual_stop_cooldown" or "plan_resume_identity_mismatch")) completionBatch.PolicySendUnknown = false;
+                    or "manual_stop_fence" or "manual_stop_cooldown" or "manual_stop_version_conflict" or "plan_resume_identity_mismatch"
+                    or "configuration_changed" or "invalid_recovery_snapshot")) completionBatch.PolicySendUnknown = false;
                 if (response.ErrorCode is "stale_ticket" or "stale_context")
                 {
                     var heldEpoch = _takeoverEpoch;

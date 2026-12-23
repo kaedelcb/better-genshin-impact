@@ -1203,8 +1203,12 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.Equal("groupCancelled", MainViewModel.VerifiedPurchaseGroupOutcome("groupCancelled", false, phase));
     }
 
-    [Fact]
-    public void PurchaseEnvironmentRecoveryUsesANewSubmissionOnlyForConfirmedEnvironmentLoss()
+    [Theory]
+    [InlineData("purchase_environment_lost")]
+    [InlineData("task_busy")]
+    [InlineData("takeover_conflict")]
+    [InlineData("preempt_timeout")]
+    public void PurchaseEnvironmentRecoveryUsesANewSubmissionOnlyForConfirmedRecoverableExit(string code)
     {
         var round = new ArtifactsPurchaseLocalRound
         {
@@ -1213,9 +1217,10 @@ public sealed class ArtifactsPurchaseQuickTests
             Submitted = true, EverSubmitted = true, JobId = "old", ConfigStarted = true, AcknowledgedSequence = 7
         };
         var original = round.Key;
-        Assert.False(round.CanRecoverEnvironment(new() { Status = "failed", ErrorCode = "purchase_environment_lost" }));
+        Assert.False(round.CanRecoverEnvironment(new() { Status = "failed", ErrorCode = code }));
         Assert.False(round.CanRecoverEnvironment(new() { Status = "completed", Cancelled = true, ExecutionExitConfirmed = true }));
-        var lost = new BgiTaskQueueStatus { Status = "failed", ErrorCode = "purchase_environment_lost", ExecutionExitConfirmed = true };
+        Assert.False(round.CanRecoverEnvironment(new() { Status = "failed", ErrorCode = "account_mismatch", ExecutionExitConfirmed = true }));
+        var lost = new BgiTaskQueueStatus { Status = "failed", ErrorCode = code, ExecutionExitConfirmed = true };
         Assert.True(round.CanRecoverEnvironment(lost));
         round.BeginEnvironmentRecovery();
         Assert.NotEqual(original, round.Key);
@@ -1605,10 +1610,10 @@ public sealed class ArtifactsPurchaseQuickTests
     [Theory]
     [InlineData("manual_stop_cooldown", false)]
     [InlineData("manual_stop_fence", true)]
-    [InlineData("reset_in_progress", true)]
+    [InlineData("reset_in_progress", false)]
     [InlineData("takeover_busy", false)]
-    public void PurchaseCooldownDoesNotRevokeTheOriginalIntent(string code, bool revoked)
-        => Assert.Equal(revoked, MainViewModel.PurchaseTakeoverRequiresRevocation(code));
+    public void PurchaseTakeoverOnlyRechecksStopForRelevantFailureCodes(string code, bool recheck)
+        => Assert.Equal(recheck, MainViewModel.PurchaseTakeoverNeedsStopRecheck(code));
 
     [Theory]
     [InlineData(99L, null, false)]

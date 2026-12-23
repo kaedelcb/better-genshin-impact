@@ -98,7 +98,8 @@ public sealed partial class FourMemberFinishEntryTests
                 Assert.False(string.IsNullOrEmpty(attempt));
                 Assert.Equal(first.BatchId, waiting.BatchId);
                 Assert.Null(waiting.CurrentRoundId);
-                Assert.NotNull(waiting.WaitUntilUtc);
+                Assert.Null(waiting.WaitUntilUtc); // 第三个小号已正式登记，仅断线，现代执行端接续不按缺员结束全部候场。
+                Assert.Contains("恢复", waiting.WaitReason);
                 var gateway = (MhaGatewayClient)typeof(SignalRClient).GetField("_gateway", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(local)!;
                 var receipt = await gateway.QueryAsync(GatewayProtocol.Names.ControlOnlineReceipt, new { roomCode = room.Code, generation = registration });
                 Assert.True(receipt.Payload?["accepted"]?.GetValue<bool>(), Diagnostics());

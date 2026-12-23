@@ -52,6 +52,19 @@ public partial class RoomManager
         public HashSet<int> AcceptedOnlineGenerations { get; } = [];
     }
     private readonly ConcurrentDictionary<(string Group, string ConnectionId), ControlRoomConnection> _controlRoomConnections = new();
+    // 新助手的普通上线意图与连接生命周期分离。每个执行端只保留最近一代，旧代次不会在重连后重新开批。
+    private sealed record RecoverableOnlineIntent(int Generation, string State, DateTime RequestedAtUtc);
+    private readonly ConcurrentDictionary<(string Group, string Uid, string Instance, string Machine), RecoverableOnlineIntent> _recoverableOnlineIntents = new();
+    internal string RecoverableOnlineEpoch { get; } = Guid.NewGuid().ToString("N");
+    private readonly ConcurrentDictionary<(string Group, string Uid), DateTime> _recoverableOnlineStops = new();
+
+    internal void RecordRecoverableOnlineStop(string group, IEnumerable<string> targets, DateTime now)
+    {
+        foreach (var uid in targets) _recoverableOnlineStops.AddOrUpdate((group, uid), now, (_, prior) => prior > now ? prior : now);
+    }
+
+    private static (string Group, string Uid, string Instance, string Machine) RecoverableOnlineKey(string group, ControlRoomPlayer player)
+        => (group, player.PlayerUid, player.ClientInstanceId, player.MachineId);
     // 控制房间广播快照（带宽优化）：group → (uid → 上次广播时该成员的规范化 JSON 串)。
     private readonly ConcurrentDictionary<string, Dictionary<string, string>> _controlRoomBroadcastSnapshots = new();
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, string>> _remoteControlConnections = new();
@@ -1971,9 +1984,57 @@ public partial class RoomManager
                 && players.Contains(identity.Player) && identity.AcceptedOnlineGenerations.Contains(generation);
     }
 
-    // 调用方持有批次准入锁；只有当前连接实际受理过的代序号能返回幂等成功。
+    internal string? ReadRecoverableOnlineState(string group, string connectionId, int generation)
+    {
+        if (generation <= 0 || !_controlRooms.TryGetValue(group, out var players)) return null;
+        lock (players)
+        {
+            if (!_controlRoomConnections.TryGetValue((group, connectionId), out var identity)
+                || !identity.Player.Online || identity.Player.ConnectionId != connectionId || !players.Contains(identity.Player)
+                || string.IsNullOrEmpty(identity.ClientInstanceId)) return null;
+            return _recoverableOnlineIntents.TryGetValue(RecoverableOnlineKey(group, identity.Player), out var record)
+                ? generation == record.Generation ? record.State : generation < record.Generation ? "superseded" : "not_seen" : "not_seen";
+        }
+    }
+
+    internal string[] RecoverablePendingUids(string group) => _recoverableOnlineIntents
+        .Where(e => e.Key.Group == group && e.Value.State == "pending")
+        .Select(e => e.Key.Uid).Distinct(StringComparer.Ordinal).ToArray();
+
+    internal void WithdrawRecoverableOnlineForConnection(string group, string connectionId)
+    {
+        if (!_controlRooms.TryGetValue(group, out var players)) return;
+        lock (players)
+        {
+            if (!_controlRoomConnections.TryGetValue((group, connectionId), out var identity)
+                || !players.Contains(identity.Player) || identity.Player.ConnectionId != connectionId) return;
+            var key = RecoverableOnlineKey(group, identity.Player);
+            if (_recoverableOnlineIntents.TryGetValue(key, out var record) && record.State == "pending")
+                _recoverableOnlineIntents[key] = record with { State = "withdrawn" };
+        }
+    }
+
+    internal bool HasRecoverableOnlineReady(string group, DateTime now, IReadOnlyCollection<string>? allOf = null)
+    {
+        if (!_controlRooms.TryGetValue(group, out var players)) return false;
+        lock (players)
+        {
+            bool Ready(ControlRoomPlayer player) => HasLiveOnlineIntent(player, now)
+                && _recoverableOnlineIntents.TryGetValue(RecoverableOnlineKey(group, player), out var original)
+                && original.Generation == player.OnlineEventGeneration && original.State == "pending";
+            return allOf == null ? players.Any(Ready) : allOf.All(uid => players.Any(p => p.PlayerUid == uid && Ready(p)));
+        }
+    }
+
+    internal void RetryRecoverableOnlineAdmission(string group)
+    {
+        if (_roomAllReadyStates.TryGetValue(group, out var state) && state.State is "ready" or "exhausted" or "consumed")
+            state.State = "waiting";
+    }
+
+    // 调用方持有批次准入锁。新普通上线请求可按同一执行端原代次恢复；旧协议始终保持连接内语义。
     internal (bool Accepted, bool Changed) AcceptOnlineEvent(string group, string connectionId, int generation,
-        bool isOnlineReady, DateTime now)
+        bool isOnlineReady, DateTime now, bool recoverableIntent = false, long intentAgeMilliseconds = -1)
     {
         if (generation <= 0 || !_controlRooms.TryGetValue(group, out var players)) return (false, false);
         lock (players)
@@ -1982,22 +2043,53 @@ public partial class RoomManager
             if (player is null || !_controlRoomConnections.TryGetValue((group, connectionId), out var identity)
                 || !ReferenceEquals(player, identity.Player)) return (false, false);
 
+            var stableKey = RecoverableOnlineKey(group, player);
+            var stable = !string.IsNullOrEmpty(identity.ClientInstanceId)
+                && _recoverableOnlineIntents.TryGetValue(stableKey, out var saved) ? saved : null;
             if (!isOnlineReady)
             {
+                // 撤回原请求不要求它仍有当前连接的临时上线标志；已经消费的轮次走原批次停止入口。
+                if (stable?.Generation == generation && stable.State == "pending")
+                {
+                    _recoverableOnlineIntents[stableKey] = stable with { State = "withdrawn" };
+                    if (generation == player.OnlineEventGeneration) DisarmOnlineIntent(player);
+                    return (true, true);
+                }
                 if (generation != player.OnlineEventGeneration || !identity.AcceptedOnlineGenerations.Contains(generation))
                     return (false, false);
                 if (player.OnlineEventConsumed) return (true, false);
                 DisarmOnlineIntent(player);
                 return (true, true);
             }
-            if (identity.AcceptedOnlineGenerations.Contains(generation)) return (true, false);
+            recoverableIntent &= !string.IsNullOrEmpty(identity.ClientInstanceId);
+            if (recoverableIntent && stable != null && generation <= stable.Generation)
+            {
+                if (generation != stable.Generation || stable.State == "withdrawn") return (false, false);
+                if (stable.State == "consumed") return (true, false);
+                if (generation == player.OnlineEventGeneration && HasLiveOnlineIntent(player, now)) return (true, false);
+                // 同代待执行请求经过断线、租约过期后重新布置同一份候场，不创建新授权。
+            }
+            else if (identity.AcceptedOnlineGenerations.Contains(generation)) return (true, false);
             if ((generation <= player.OnlineEventGeneration && HasLiveOnlineIntent(player, now))
                 || identity.AcceptedOnlineGenerations.Count >= 4096) return (false, false);
 
+            if (intentAgeMilliseconds < -1 || intentAgeMilliseconds > now.Ticks / TimeSpan.TicksPerMillisecond)
+                return (false, false);
+            var requestedAt = stable?.Generation == generation ? stable.RequestedAtUtc
+                : intentAgeMilliseconds < 0 ? now : now.AddTicks(-intentAgeMilliseconds * TimeSpan.TicksPerMillisecond);
+            if (recoverableIntent && _recoverableOnlineStops.TryGetValue((group, player.PlayerUid), out var stopped)
+                && requestedAt <= stopped)
+            {
+                _recoverableOnlineIntents[stableKey] = new(generation, "withdrawn", requestedAt);
+                return (false, false);
+            }
             identity.AcceptedOnlineGenerations.Add(generation);
+            if (recoverableIntent) _recoverableOnlineIntents[stableKey] = new(generation, "pending", requestedAt);
+            else if (stable is { State: "pending" } && stable.Generation != generation)
+                _recoverableOnlineIntents[stableKey] = stable with { State = "withdrawn" };
             player.OnlineEventGeneration = generation;
             player.OnlineEventConsumed = false;
-            player.OnlineEventTime = now;
+            player.OnlineEventTime = requestedAt;
             player.OnlineReady = true;
             player.OnlineReadyExpireTime = now + OnlineIntentLifetime;
             player.ExpiredOnlineEventGeneration = 0;
@@ -2224,7 +2316,11 @@ public partial class RoomManager
                         });
                         while (p.OnlineHistory.Count > 20)
                             p.OnlineHistory.RemoveAt(0);
-                        // 标记已消费（保留该连接的业务收据，不续期或重新布防）。
+                        // 标记已消费（保留连接业务收据和稳定执行端的原代次，不续期或重新布防）。
+                        var key = RecoverableOnlineKey(group, p);
+                        if (_recoverableOnlineIntents.TryGetValue(key, out var original)
+                            && original.Generation == p.OnlineEventGeneration)
+                            _recoverableOnlineIntents[key] = original with { State = "consumed" };
                         DisarmOnlineIntent(p);
                         consumed++;
                     }
@@ -2255,6 +2351,10 @@ public partial class RoomManager
             int disarmed = 0;
             lock (players)
             {
+                // 人工停止、重置或更新的明确任务也必须撤销已断线的稳定候场代次。
+                foreach (var entry in _recoverableOnlineIntents.Where(e => e.Key.Group == group && uids.Contains(e.Key.Uid)
+                    && e.Value.State == "pending").ToArray())
+                    _recoverableOnlineIntents[entry.Key] = entry.Value with { State = "withdrawn" };
                 foreach (var p in players)
                 {
                     if (!p.OnlineEventConsumed && p.OnlineEventGeneration > 0 && uids.Contains(p.PlayerUid))

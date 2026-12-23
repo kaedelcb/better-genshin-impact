@@ -205,6 +205,34 @@ public sealed class PurchaseGroupQueueTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NormalBgiShutdownIsRecoverableUnlessTheOriginalWorkWasStopped(bool stop)
+    {
+        var ticket = Takeover();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var queue = Coordinator();
+        try
+        {
+            var submission = Build(Start(ticket, "shutdown"), async (_, token) =>
+            {
+                entered.SetResult();
+                await Task.Delay(Timeout.Infinite, token);
+                return false;
+            });
+            var item = queue.Submit(submission);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            if (stop) queue.CancelByHandle(item.TaskHandle);
+            queue.Dispose();
+            var outcome = queue.QueryItemStatus(submission.IdempotencyKey!);
+            Assert.Equal(stop ? "completed" : "failed", outcome.Status);
+            Assert.Equal(stop ? null : "purchase_environment_lost", outcome.ErrorCode);
+            Assert.Equal(stop, outcome.Cancelled);
+        }
+        finally { PreemptionGate.Release(ticket); }
+    }
+
+    [Theory]
     [InlineData("QueueFull")]
     [InlineData("Unavailable")]
     public async Task RefusalBeforeAdmissionCarriesProofAndDoesNotCacheAFalseAcceptance(string refusal)

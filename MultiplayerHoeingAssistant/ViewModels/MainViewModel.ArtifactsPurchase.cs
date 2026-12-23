@@ -80,17 +80,39 @@ public partial class MainViewModel
     {
         var identity = PurchaseIdentity();
         if (identity is null) return null;
-        if (_purchaseState is { } previous && previous.Identity == identity && (!previous.ReadFailed
-            || previous.OnlineGeneration != null || previous.Round != null || previous.ResetRecovery != null)) return previous;
+        var previous = _purchaseState;
+        if (previous != null && previous.Identity == identity && (!previous.ReadFailed
+            || previous.OnlineGeneration > 0 || previous.Round != null || previous.ResetRecovery != null))
+        {
+            RestoreArmed(previous);
+            return previous;
+        }
         if (!create) return null;
         ArtifactsPurchaseLocalState state;
         try { state = ArtifactsPurchaseLocalState.Load(identity); }
         catch (Exception ex)
         {
             ObservePurchaseError("读取原轮次记录失败：" + ex.Message);
-            state = new() { Identity = identity, ReadFailed = true };
+            state = previous is { ReadFailed: true } && previous.Identity == identity
+                ? previous : new() { Identity = identity, ReadFailed = true };
         }
         _purchaseState = state;
+        if (!state.ReadFailed && previous is { ReadFailed: true } && previous.Identity == identity)
+        {
+            state.LastRawGeneration = Math.Max(state.LastRawGeneration, previous.LastRawGeneration);
+            if (previous is { Revoked: true, LastLocalStopUtc: { } stopped })
+            {
+                // 读取暂时失败期间的真实人工停止覆盖读回的旧请求，不能让恢复磁盘重新启动已撤回作业。
+                state.RememberLocalStop(stopped);
+                state.RearmHolderAfterReset = state.RearmMainAfterReset = false;
+                if (state.ResetRecovery is { } reset) state.MarkHandled(reset.Id);
+                state.ResetRecovery = null;
+                state.HolderReleaseIntentId = null;
+                state.HolderReleaseIntentTimestamp = null;
+                state.MarkActionStops(null);
+                RevokePurchaseState(state);
+            }
+        }
         _intentLifecycle.RestorePurchaseBaseline(state.LastRawGeneration, state.LastGeneration);
         if (state.ResetRecovery != null) EnsurePurchaseTimer();
         if (state.Revoked && state.ResetBgiGeneration is { } baseline && !_intentLifecycle.IsOnlineReady)
@@ -98,18 +120,23 @@ public partial class MainViewModel
             _intentLifecycle.SealBaselineAfterManualClear(baseline);
             _intentLifecycle.NotePurchaseMainReset(state.LastGeneration);
         }
-        if (state.OnlineGeneration is int restored && restored > 0 && !_intentLifecycle.IsOnlineReady)
+        RestoreArmed(state);
+        return state;
+
+        void RestoreArmed(ArtifactsPurchaseLocalState saved)
         {
-            // 切房直接上线的预登记不能在助手重启后变成一条普通上线指令。
+            if (saved is not { Revoked: false, ReadFailed: false, OnlineGeneration: > 0 }
+                || saved.ResetRecovery != null || _intentLifecycle.IsOnlineReady || saved.Identity != PurchaseIdentity()) return;
+            var restored = saved.OnlineGeneration.Value;
+            // 助手重启、监控模式返回执行端都沿原请求接回，不把未确认切房预登记变成普通上线。
             RoomOrchestrationExecutionRecord? direct;
             lock (_roomOrchestrationExecutionGate)
                 direct = _roomOrchestrationExecutions.Values.FirstOrDefault(r => r.Target.DirectOnline && r.OnlineGeneration == restored
                     && IsRoomOrchestrationTarget(r, _config, RoomCode));
-            if (direct?.OnlineRevoked == true) RevokePurchaseState(state);
-            else if (direct is { OnlineConfirmed: false }) state.PendingDirectIntent = direct.IntentId;
-            else _intentLifecycle.RestoreArtifactsPurchaseIntent(restored, monotonicTimestamp: state.OnlineIntentTimestamp);
+            if (direct?.OnlineRevoked == true) RevokePurchaseState(saved);
+            else if (direct is { OnlineConfirmed: false }) saved.PendingDirectIntent = direct.IntentId;
+            else _intentLifecycle.RestoreArtifactsPurchaseIntent(restored, monotonicTimestamp: saved.OnlineIntentTimestamp);
         }
-        return state;
     }
 
     private void UpdateActualPurchaseBinding(IReadOnlyDictionary<string, List<object>> tasks)
@@ -391,7 +418,7 @@ public partial class MainViewModel
             || client.DesktopControlUid != record.Source.PlayerUid || GetAssistantRoomIdentity() is not { } target) return false;
 
         // 代次 0 只取当前房间事实，不报名、不撤回。旧批的普通上线不能拿来创建新批。
-        var batch = _purchaseView?.BatchId;
+        var batch = _purchaseState?.RegisteredBatchId ?? _purchaseState?.Round?.Context.RoundId.Split(':')[0] ?? _purchaseView?.BatchId;
         var reply = await client.SyncArtifactsPurchaseAsync(new(RoomCode, false, false, 0, RecoveryVersion: 1, RegistrationProbe: true), ct);
         if (!PurchaseClientCurrent(client) || target != GetAssistantRoomIdentity() || !IsConfirmedPurchaseOnline(record)) return false;
         var matches = MatchPurchaseRegistration(batch, reply, _purchaseState?.Completion != null);
@@ -443,6 +470,15 @@ public partial class MainViewModel
             if (tasks != null) UpdateActualPurchaseBinding(tasks);
             var state = GetPurchaseState(CurrentPurchaseGroup != null || _isArtifactsPurchaseRoom
                 || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Purchase);
+            if (state?.ReadFailed == true)
+            {
+                // 旧本机台账暂不可读时只读取房间事实。不能把空临时对象登记成新请求，下一拍继续打开原台账。
+                using var probe = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var current = await client.SyncArtifactsPurchaseAsync(new(RoomCode, ActualPurchaseGroup != null,
+                    false, 0, RecoveryVersion: 1, RegistrationProbe: true), probe.Token);
+                if (current != null && PurchaseClientCurrent(client)) PublishPurchaseRoom(current);
+                return;
+            }
             if (state?.ResetRecovery is { ExecutionReady: false, WorldCleanupBaseline: null } && _localResetGate.CurrentCount == 0) return;
             var ready = _intentLifecycle.ArmedOnlineGeneration;
             var pendingDirect = ready is { } pending && IsUnconfirmedPurchaseDirectOnlineGeneration(pending);
@@ -524,17 +560,19 @@ public partial class MainViewModel
                 await RecoverPendingDirectPurchaseAsync(client, state, reply, budget.Token);
             foreach (var instruction in reply.Instructions)
             {
+                if (instruction.Kind == "ManualOnline" && state.IsObsoleteManual(instruction))
+                {
+                    // 即使本机曾领取指令，正式登记前发生的实际停止也撤销这份原安排，
+                    // 不能仅补一个已领取回执让服务端永远停在“等待登记”。
+                    state.DeclinedManualId = instruction.Id;
+                    if (!state.IsHandled(instruction.Id)) AddLog("[狗粮团购] 本机已停止，正在按原指令撤销停止前的安排");
+                    state.MarkHandled(instruction.Id);
+                    continue;
+                }
                 if (state.IsHandled(instruction.Id) || instruction.Kind == "BatchCompleted")
                     state.MarkHandled(instruction.Id);
                 else if (instruction.Kind == "ManualOnline")
                 {
-                    if (state.IsObsoleteManual(instruction))
-                    {
-                        state.DeclinedManualId = instruction.Id;
-                        state.MarkHandled(instruction.Id);
-                        AddLog("[狗粮团购] 本机已停止，正在按原指令撤销停止前尚未送达的安排");
-                        continue;
-                    }
                     // 已发送的原作业先对账；未发送的自动收尾让位给本次人工安排。
                     if (RoomSwitchHasPendingRequest || Volatile.Read(ref _ordinaryStopInProgress) != 0
                         || state.Round != null
@@ -588,7 +626,8 @@ public partial class MainViewModel
             }
             if (state.ReleaseStoppedTakeover)
             {
-                if (!await ReleasePurchaseTakeoverAsync(state, resume: false)) return;
+                if (!await ReleasePurchaseTakeoverAsync(state, resume: false,
+                    preserveStopVersion: !state.Revoked && state.Round is { RecoveryAttempt: > 0, TerminalKind: null })) return;
                 state.ReleaseStoppedTakeover = false;
                 SavePurchaseState(state);
             }
@@ -924,7 +963,7 @@ public partial class MainViewModel
         var round = state?.Round;
         var sequence = round?.AcknowledgedSequence ?? 0;
         var terminalSent = false;
-        var recoverEnvironment = false;
+        string? recoverEnvironment = null;
         var stillInParty = false;
         var ext = CurrentPurchaseGroup != null || round != null || state?.HolderReleaseRoundId != null
             ? GetBoundTaskCenterClient() : null;
@@ -1032,16 +1071,20 @@ public partial class MainViewModel
                             sequence = Math.Max(sequence, report.Sequence);
                         }
                     }
-                    if (reportsRead && online && !state.Revoked && round.CanRecoverEnvironment(terminal))
+                    if (!state.Revoked && round.CanRecoverEnvironment(terminal))
                     {
-                        // 只在原作业确定退出、原进度可交换时恢复。不能把窗口变化解释为用户停止。
-                        recoverEnvironment = true;
-                        events.RemoveAll(e => e.Report?.Phase is PurchasePhase.Cancelled or PurchasePhase.Failed);
-                        events.Add(new(round.Context.RoundId, "report", new(PurchasePhase.Recovering,
-                            Reason: "原游戏窗口失效，正在核实同轮未完成进度"), StartInstructionId: round.InstructionId));
+                        // 只在原作业确定退出、原进度可交换时恢复。报告未读到则保留原键等待，
+                        // 不把暂时的队列/执行环境异常直接结清为整轮失败。
+                        if (reportsRead)
+                        {
+                            recoverEnvironment = terminal!.ErrorCode;
+                            events.RemoveAll(e => e.Report?.Phase is PurchasePhase.Cancelled or PurchasePhase.Failed);
+                            events.Add(new(round.Context.RoundId, "report", new(PurchasePhase.Recovering,
+                                Reason: "原作业执行环境暂不可用，正在核实同轮未完成进度（" + recoverEnvironment + "）"),
+                                StartInstructionId: round.InstructionId));
+                        }
                     }
-                    else if ((reportsRead || terminal?.ErrorCode != "purchase_environment_lost")
-                        && ArtifactsPurchaseBinding.GroupTerminalKind(terminal) is { } kind)
+                    else if (ArtifactsPurchaseBinding.GroupTerminalKind(terminal) is { } kind)
                     {
                         // 取消替换进程的排队项不能证明上一进程没有进入房主世界。
                         knownNeverStarted |= round.QueueCancellationProvesNoExecution(terminal);
@@ -1169,22 +1212,33 @@ public partial class MainViewModel
                     round.Snapshot = snapshot;
                     round.SnapshotAtUtc = DateTime.UtcNow;
                 }
-                if (recoverEnvironment && reply.Persisted != false && state.Round == round && !state.Revoked
+                if (recoverEnvironment != null && reply.Persisted != false && state.Round == round && !state.Revoked
                     && !round.StopRequested && !round.EndRequested && round.Epoch is { } oldEpoch
                     && ext != null && snapshot != null && round.JobId is { } oldJob
                     && !reply.Instructions.Any(i => i.Kind is "StopPurchase" or "EndRound" or "ResetLocal" && !state.IsHandled(i.Id)))
                 {
                     var oldKey = round.Key;
                     round.BeginEnvironmentRecovery();
+                    if (recoverEnvironment is "task_busy" or "takeover_conflict" or "preempt_timeout")
+                        state.ReleaseStoppedTakeover = true; // 原票已不适用，按原轮重新核对执行位置。
                     if (SavePurchaseState(state))
                         ObserveOnlineTask(ext.AcknowledgeTaskResultAsync(oldKey, oldJob, oldEpoch), "团购环境恢复前原作业结清");
-                    AddLog($"[狗粮团购] 原游戏环境丢失，继续原轮 {round.Context.RoundId} 未完成步骤");
+                    AddLog($"[狗粮团购] 原作业暂不可继续（{recoverEnvironment}），接续原轮 {round.Context.RoundId} 未完成步骤");
                 }
                 if (terminalSent && reply.Persisted != false)
                 {
-                    if (ext != null && round.Epoch != null && round.JobId is { } job)
+                    if (round.TerminalKind == "groupFailed" && round.NativeTerminal == PurchasePhase.Partial)
                     {
-                        // 最后一批已确认报告也从原通道消费，避免同轮局部恢复时读到前一个作业的旧序号。
+                        var detail = ArtifactsPurchaseBinding.ReasonText("partial", round.TerminalReason);
+                        AddLog($"[狗粮团购] 本轮部分完成：{(detail.Length == 0 ? "未收到具体原因" : detail)}（轮次={round.Context.RoundId}，配置组「{round.Group}」）。此结果仅指本轮团购，不代表切房或后续任务失败。");
+                    }
+                    // 准备超时也会停止当前派工，但后继仍可能要求恢复被挂起的原计划。
+                    state.ReleaseStoppedTakeover |= round.StopRequested && (!round.EndRequested || state.Revoked);
+                    state.Round = null;
+                    // 先保存已结清原派工，再允许 BGI 回收唯一的终态及最后报告。助手若在两次写入之间退出，
+                    // 仍有原 BGI 结果可对账，不会回到一个永久查无结果的旧作业。
+                    if (SavePurchaseState(state) && ext != null && round.Epoch != null && round.JobId is { } job)
+                    {
                         try
                         {
                             await ext.SendCommandAsync("ext.artifactsGroupPurchasing.exchange", new
@@ -1194,14 +1248,6 @@ public partial class MainViewModel
                         catch (Exception ex) { ObservePurchaseError("原游戏报告确认待补：" + ex.Message); }
                         ObserveOnlineTask(ext.AcknowledgeTaskResultAsync(round.Key, job, round.Epoch), "团购作业终态已同步后的回收");
                     }
-                    if (round.TerminalKind == "groupFailed" && round.NativeTerminal == PurchasePhase.Partial)
-                    {
-                        var detail = ArtifactsPurchaseBinding.ReasonText("partial", round.TerminalReason);
-                        AddLog($"[狗粮团购] 本轮部分完成：{(detail.Length == 0 ? "未收到具体原因" : detail)}（轮次={round.Context.RoundId}，配置组「{round.Group}」）。此结果仅指本轮团购，不代表切房或后续任务失败。");
-                    }
-                    // 准备超时也会停止当前派工，但后继仍可能要求恢复被挂起的原计划。
-                    state.ReleaseStoppedTakeover |= round.StopRequested && (!round.EndRequested || state.Revoked);
-                    state.Round = null;
                 }
             }
             SavePurchaseState(state);
@@ -1581,12 +1627,7 @@ public partial class MainViewModel
             executor.RestoreCoordinatedTakeover(state.Ticket, epoch);
         else return;
         if (state.Revoked || state.Identity != PurchaseIdentity() || Volatile.Read(ref _ordinaryStopInProgress) != 0) return;
-        if (state.StopVersion is { } stop)
-        {
-            var observed = await ext.ReadStateContinuationStopVersionAsync(epoch, state.Lifetime.Token);
-            if (observed == null) return;
-            if (observed != stop) { RevokePurchaseState(state); return; }
-        }
+        if (state.StopVersion != null && !await ObservePurchaseTakeoverFenceAsync(state, ext, epoch)) return;
         round.Epoch ??= epoch;
         if (round.Submitted)
         {
@@ -1631,7 +1672,10 @@ public partial class MainViewModel
                     round.Submitted = previouslySubmitted;
                     round.EverSubmitted = previouslyEverSubmitted;
                 }
-                if (result.ErrorCode == "manual_stop_fence") RevokePurchaseState(state);
+                if (result.ErrorCode is "manual_stop_fence" or "reset_superseded")
+                    await ObservePurchaseTakeoverFenceAsync(state, ext, epoch);
+                else if (result.ErrorCode == "purchase_withdrawn" && result.ServerRejectedBeforeAcceptance)
+                    RevokePurchaseState(state);
                 else if (result.ErrorCode == "manual_stop_cooldown") ObservePurchaseError("BGI 手动停止冷却中，保留本轮派工继续核对");
                 else if (result.ServerRejectedBeforeAcceptance && !previouslySubmitted
                     && ArtifactsPurchaseLocalState.ClassifyRejection(result.ErrorCode) == PurchaseLaunchResult.Retry)
@@ -1644,7 +1688,7 @@ public partial class MainViewModel
                 else ObservePurchaseError("原作业请求等待受理核对：" + (result.ErrorMessage ?? result.ErrorCode));
             }
         }
-        catch (BgiStateContinuationStoppedException) { RevokePurchaseState(state); }
+        catch (BgiStateContinuationStoppedException) { await ObservePurchaseTakeoverFenceAsync(state, ext, epoch); }
         catch (BgiNotSentException ex)
         {
             round.Submitted = previouslySubmitted;
@@ -1720,8 +1764,11 @@ public partial class MainViewModel
         state.Ticket = executor.TakeoverTicketSnapshot;
         if (result.RawData != null) state.SuspendedRawData = result.RawData;
         SavePurchaseState(state);
-        if (PurchaseTakeoverRequiresRevocation(result.ErrorCode))
-        { RevokePurchaseState(state); return false; }
+        if (PurchaseTakeoverNeedsStopRecheck(result.ErrorCode))
+        {
+            await ObservePurchaseTakeoverFenceAsync(state, ext, epoch);
+            return false;
+        }
         if (result.ErrorCode == "manual_stop_cooldown")
         {
             // 冷却拒绝的新票据没有接管副作用，不持任务中心发送门等冷却；下次仍核对原停止版本。
@@ -1816,8 +1863,8 @@ public partial class MainViewModel
         return true;
     }
 
-    internal static bool PurchaseTakeoverRequiresRevocation(string? errorCode)
-        => errorCode is "manual_stop_fence" or "reset_superseded" or "reset_in_progress";
+    internal static bool PurchaseTakeoverNeedsStopRecheck(string? errorCode)
+        => errorCode is "manual_stop_fence" or "reset_superseded"; // 必须另行核对当前 epoch 的停止事实。
 
     private async Task StartPurchaseWaitingAsync(ArtifactsPurchaseLocalState state)
     {

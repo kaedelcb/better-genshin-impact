@@ -35,6 +35,7 @@ public partial class MainViewModel
     private string? _lastHoeingBatchId;
     private string? _lastHoeingStartPhase;
     private string? _lastHoeingStartMessage;
+    private readonly Dictionary<string, long> _receivedCoordinatedIntents = new(StringComparer.Ordinal);
 
     /// <summary>互斥锁：防止两轮 AllReady 并发执行 OnAllReadyConfirmedInternal（patterns §31）。</summary>
     private int _isAllReadyProcessing;
@@ -474,7 +475,41 @@ public partial class MainViewModel
         if (!IsExecutorMode || start.Protocol != "hoeing.start.v2") return;
         var controlContext = CurrentControlContext();
         OnlineHoeingBatch? previous;
-        lock (_batchGate) previous = _activeBatch;
+        long firstReceipt;
+        lock (_batchGate)
+        {
+            if (_activeBatch is { IsAlive: true } existing && existing.BatchId == start.BatchId
+                || _settledHoeingBatchIds.Contains(start.BatchId)) return;
+            previous = _activeBatch;
+            if (!_receivedCoordinatedIntents.TryGetValue(start.BatchId, out firstReceipt))
+            {
+                firstReceipt = System.Diagnostics.Stopwatch.GetTimestamp();
+                _receivedCoordinatedIntents[start.BatchId] = firstReceipt;
+                if (_receivedCoordinatedIntents.Count > 256)
+                    _receivedCoordinatedIntents.Remove(_receivedCoordinatedIntents.First().Key);
+            }
+        }
+        // A start notification can be delayed across a reconnect. Recover only the current
+        // server batch, not an old registration with freshly sampled stop authority.
+        if (start.PriorityRecovery)
+        {
+            if (_signalRClient is not { IsControlRoomReady: true } client) return;
+            try
+            {
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var current = await client.GetCurrentCoordinatedBatchAsync(budget.Token);
+                if (!ReferenceEquals(client, _signalRClient) || !client.IsControlRoomReady
+                    || current is null || current.BatchId != start.BatchId || current.Generation != start.Generation
+                    || current.Members.Any(m => m.Uid == uid && m.Stage == "cleaned")) return;
+                start = current;
+            }
+            catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException
+                or Services.Gateway.GatewayErrorException or InvalidOperationException or System.Text.Json.JsonException)
+            {
+                AddLog("[联机恢复] 原批次状态暂未取回，等待当前连接补查：" + ex.Message);
+                return;
+            }
+        }
         // A new server batch can arrive before the cleaned RPC from the old
         // one has returned locally. Finish that exact receipt first, not a new
         // preparation_failed report for an already admissible successor.
@@ -483,12 +518,17 @@ public partial class MainViewModel
             && (previous.LocalExecutionReleased || previous.LocalCleanupConfirmed))
             await RetryCoordinatedCleanupAsync(previous);
         if (controlContext != CurrentControlContext()) return;
+        // The room may release an offline member's *wait* so peers remain usable. That
+        // is not evidence the offline member finished its bound completion. It can still
+        // reconcile the original checkpoint if this exact batch remains the current one.
+        var releasedLocalWait = start.PriorityRecovery && start.Phase == "completed"
+            && start.Members.Any(m => m.Uid == uid && m.Stage != "cleaned" && m.Result is "succeeded" or "local_tasks_failed");
         bool newRoomAdmission;
         lock (_batchGate)
         {
             newRoomAdmission = start.Generation > ReadCoordinatedResetFence() && !_settledHoeingBatchIds.Contains(start.BatchId)
-                && !start.CleanupComplete && _activeBatch is not { IsAlive: true };
-            if (newRoomAdmission)
+                && (!start.CleanupComplete || releasedLocalWait) && _activeBatch is not { IsAlive: true };
+            if (newRoomAdmission && start.Phase == "registering" && start.Members.Any(m => m.Uid == uid && m.Stage == "pending"))
             {
                 // The online report can form its own target batch before the server sends its reply.
                 var origin = start.Source == "online" && start.IntentGenerations.TryGetValue(uid, out var generation)
@@ -504,7 +544,11 @@ public partial class MainViewModel
             if (!await _roomOrchestrationSubmitGate.WaitAsync(TimeSpan.FromSeconds(50)))
             {
                 if (controlContext == CurrentControlContext())
-                    await RejectCoordinatedStartAsync(start, uid, "原独立后继受理状态暂未确认，本次接管未执行");
+                {
+                    if (start.StateContinuation || start.PriorityRecovery)
+                        AddLog("[联机恢复] 原独立后继受理状态暂未确认，保留本批登记等待");
+                    else await RejectCoordinatedStartAsync(start, uid, "原独立后继受理状态暂未确认，本次接管未执行");
+                }
                 return;
             }
             _roomOrchestrationSubmitGate.Release();
@@ -520,7 +564,11 @@ public partial class MainViewModel
             if (!successorReady)
             {
                 if (controlContext == CurrentControlContext())
-                    await RejectCoordinatedStartAsync(start, uid, "旧编排后继仍在排队或身份待核对，未开始新的联机接管");
+                {
+                    if (start.StateContinuation || start.PriorityRecovery)
+                        AddLog("[联机恢复] 旧编排后继仍在排队或身份待核对，保留本批登记等待");
+                    else await RejectCoordinatedStartAsync(start, uid, "旧编排后继仍在排队或身份待核对，未开始新的联机接管");
+                }
                 return;
             }
         }
@@ -528,7 +576,9 @@ public partial class MainViewModel
         // Queue that start at the boundary instead of aborting the whole team as preparation_failed.
         if (!await _localResetGate.WaitAsync(TimeSpan.FromSeconds(90)))
         {
-            await RejectCoordinatedStartAsync(start, uid, "本机状态重置仍未完成，未开始另一批次");
+            if (start.StateContinuation || start.PriorityRecovery)
+                AddLog("[联机恢复] 本机状态重置仍未完成，保留本批登记等待核对新停止指令");
+            else await RejectCoordinatedStartAsync(start, uid, "本机状态重置仍未完成，未开始另一批次");
             return;
         }
         _localResetGate.Release();
@@ -556,6 +606,9 @@ public partial class MainViewModel
             }
             catch (Exception ex) { AddLog("[联机恢复] 原 BGI 快照暂不可读，保留原安排：" + ex.Message); }
         }
+        if (recovered is null && start.Source == "online" && start.Phase == "registering"
+            && start.Members.Any(m => m.Uid == uid && m.Stage == "pending")
+            && !await PrepareOrdinaryPendingForBatchAsync(start, uid)) return;
         OnlineHoeingBatch? batch = null;
         string? rejected = null;
         var recoveryPending = false;
@@ -617,7 +670,7 @@ public partial class MainViewModel
         lock (_batchGate)
         {
             if (controlContext != CurrentControlContext() || RoomSwitchBlocksRoomOperations || start.Generation <= ReadCoordinatedResetFence()
-                || _settledHoeingBatchIds.Contains(start.BatchId) || start.CleanupComplete) return;
+                || _settledHoeingBatchIds.Contains(start.BatchId) || start.CleanupComplete && !releasedLocalWait) return;
             if (_activeBatch is { IsAlive: true } active)
             {
                 if (active.BatchId == start.BatchId) return;
@@ -626,18 +679,21 @@ public partial class MainViewModel
                 if (start.Source == "manual" && start.QuickCommandKey.Length == 0
                     && active.Start?.Source == "online" && active.Generation < start.Generation
                     && active.ControlContext == controlContext && !active.Prepared && !active.TakenOver) return;
+                if (start.PriorityRecovery) return; // 当前成员仍有执行/清理责任，保留同一服务端请求等回执。
                 rejected = "本机已有联机批次正在准备、执行或清理，未中断现有任务";
             }
             else if (incomingRoomChain?.TailStopGeneration is { } tailStop && tailStop != Volatile.Read(ref _tailSwitchStopGeneration))
                 rejected = "用户已取消末步切房上线，未开始本批";
             else if (_bgiRoomSwitchPreempting && recovered is null)
                 rejected = "BGI 正在切换房间，未在旧房间开始新批次";
-            else if (_localResetGate.CurrentCount == 0)
-                rejected = "本机状态重置尚未完成，未开始另一批次";
-            else if (_ordinaryStopInProgress > 0)
-                rejected = "本机停止请求尚未完成，未开始另一批次";
+            else if (_localResetGate.CurrentCount == 0 || _ordinaryStopInProgress > 0)
+            {
+                if (start.StateContinuation || start.PriorityRecovery) return;
+                rejected = "本机停止或状态重置请求尚未完成，未开始另一批次";
+            }
             else if (recovered is null && (start.Phase != "registering"
-                || start.Members.Any(m => m.Uid == uid && m.Stage != "pending")))
+                || start.Members.Any(m => m.Uid == uid && m.Stage != "pending")
+                || start.PriorityRecovery && recoveryStore.HasCheckpoint(start.BatchId)))
             {
                 // 重启后没有原成员token，不能把旧作业冒认为新执行；显式重置按resetId结清。
                 recoveryPending = true;
@@ -657,6 +713,25 @@ public partial class MainViewModel
                     var candidate = recovered is null
                         ? new OnlineHoeingBatch(start, uid, frozen)
                         : OnlineHoeingBatch.Restore(recovered);
+                    if (recovered is null)
+                    {
+                        var ordinary = start.Source == "online" && start.IntentGenerations.TryGetValue(uid, out var online)
+                            ? _intentLifecycle.ReadOrdinaryPending(online)?.Origin : null;
+                        var originalIntent = incomingAuthority?.OnlineIntentTimestamp ?? incomingAuthority?.IntentTimestamp
+                            ?? ordinary?.IntentTimestamp
+                            ?? (start.Source == "manual"
+                                ? _lastCoordinatedBeginIntent is { } requested && requested.RequestId == start.RequestId
+                                    ? requested.Timestamp : (long?)null
+                                : start.IntentGenerations.TryGetValue(uid, out var armed)
+                                    ? _intentLifecycle.ReadArmedIntentTimestamp(armed) : null);
+                        candidate.FreezeCompletionIntentTimestamp(originalIntent ?? (ordinary is null ? firstReceipt : 0),
+                            incomingAuthority?.PurchaseClockOriginUtc ?? ordinary?.ClockOriginUtc);
+                        if (ordinary?.Epoch is { } originalEpoch && ordinary.StopVersion is { } originalStop)
+                        {
+                            candidate.ExecutionEpoch = originalEpoch;
+                            candidate.StateContinuationStopVersion = originalStop;
+                        }
+                    }
                     if (recovered is null && incomingAuthority is not null)
                         candidate.FreezeIncomingRoomOrchestrationAuthority(incomingAuthority.IntentId, incomingAuthority.Epoch, incomingAuthority.StopVersion);
                     // 原登记核对不上时不冻结旧进程身份/停止版本，准备阶段按当前 BGI 重新读取（同手动开锄）。
@@ -701,7 +776,8 @@ public partial class MainViewModel
         if (batch == null) return;
         try
         {
-            CancelRoomOrchestrationPending("新的联机批次已受理", revokeOnline: false, revokeBatch: false);
+            if (!batch.RestoredFromRecovery)
+                CancelRoomOrchestrationPending("新的联机批次已受理", revokeOnline: false, revokeBatch: false);
             RegisterRoomOrchestrationBatch(batch);
         }
         catch (Exception ex) when (!batch.RestoredFromRecovery)
@@ -712,15 +788,29 @@ public partial class MainViewModel
             return;
         }
         var expectedIntent = start.IntentGenerations.TryGetValue(uid, out var ownIntent) ? (int?)ownIntent : null;
+        // Handoff from the persistent armed intent to the accepted batch. Save this
+        // exact token/epoch/intent before the lifecycle consumes the former record.
+        if (!batch.RestoredFromRecovery) batch.PersistRecovery?.Invoke();
         if (!batch.RestoredFromRecovery && batch.IsCancellationRequested
             || !_intentLifecycle.TryBeginCoordinatedBatch(incomingRoomChain, start.BatchId,
                 start.Generation, start.Source == "manual", expectedIntent, resuming: batch.RestoredFromRecovery,
                 expectedOrchestrationIntentId: incomingOrigin?.IntentId, expectedOrchestrationContext: incomingOrigin?.ControlContext))
         {
-            await RejectCoordinatedStartAsync(start, uid, "本机上线意图已改变或已取消，本次开始未接受");
-            batch.MarkSettled();
-            RecordRoomOrchestrationPhase(batch, "cancelled", "本机上线意图已改变或已取消，本次开始未接受", settled: true);
-            lock (_batchGate) { if (ReferenceEquals(_activeBatch, batch)) _activeBatch = null; }
+            batch.Cancel(); // The saved handoff is not authorized after its original online intent is withdrawn.
+            if (batch.RestoredFromRecovery)
+            {
+                // Restored work may have an original accepted job/ticket; clean only
+                // that exact responsibility instead of using a never-started rejection.
+                batch.RunTask = RunAcceptedHoeingBatchAsync(batch);
+                ObserveOnlineTask(batch.RunTask, "原联机请求撤回后的清理");
+                return;
+            }
+            // 尚未进行任何业务发送。保留原 token 的失败/清理回执补报责任，
+            // 不能因为服务端拒绝回执丢失而把本地记录提前标成已结清。
+            RejectUnstartedCoordinatedBatch(batch, new InvalidOperationException("本机上线意图已改变或已取消，本次开始未接受"));
+            batch.Outcome = "cancelled";
+            batch.RunTask = Task.CompletedTask;
+            await RetryCoordinatedCleanupAsync(batch);
             return;
         }
         bool cancelRecoveredForSwitch;
@@ -834,8 +924,12 @@ public partial class MainViewModel
 
     internal bool HasRecoverableCoordinatedBatch
     {
-        get { lock (_batchGate) return _activeBatch is { IsAlive: true, PriorityRecoveryEnabled: true,
-            ExplicitStopRequested: false, RecoveryStopSignal: { IsStopped: false } }; }
+        get
+        {
+            lock (_batchGate) return _activeBatch is { IsAlive: true, PriorityRecoveryEnabled: true,
+                ExplicitStopRequested: false, IsCancellationRequested: false } current
+                && current.RecoveryStopSignal?.IsStopped != true;
+        }
     }
 
     internal void PreserveCoordinatedIntentOnAssistantExit()
@@ -927,6 +1021,14 @@ public partial class MainViewModel
             };
         try
         {
+            if (batch.RestoredFromRecovery && batch.LocalExecutionReleased)
+            {
+                // 已确认的本机完成动作不因重启再受理，服务端清理回执独立补报。
+                batch.CleanupConfirmed = true;
+                batch.LocalCleanupConfirmed = true;
+                batch.Message = "本端已结束，核对原批次的全队终态及清理回执";
+                return;
+            }
             if (batch.RestoredFromRecovery)
             {
                 preparation.Executor = _commandExecutor;
@@ -941,7 +1043,7 @@ public partial class MainViewModel
                     batch.ConfigurePolicyCancellation(execution => execution.WorkflowRunId is not null
                         ? preparation.Host?.CancelCompletionWorkflowAsync(execution) ?? Task.FromResult(false)
                         : restoredExecutor.CancelHoeingPolicyExecutionAsync(execution));
-                if (preparation.Host is not null && !(batch.Policy?.RoomSwitch is not null && batch.LocalExecutionReleased))
+                if (preparation.Host is not null && !batch.LocalExecutionReleased)
                 {
                     await preparation.Host.CloseOnlineHoeingSendAsync(priority: true);
                     preparation.SendGateClosed = true;
@@ -952,15 +1054,6 @@ public partial class MainViewModel
                     batch.Message = "原批次已停止，按原身份核对绑定后续退出";
                     return; // The finally block reconciles this stop before it can report cleaned.
                 }
-            }
-            if (batch.RestoredFromRecovery && batch.Policy?.RoomSwitch is not null && batch.LocalExecutionReleased)
-            {
-                // The old local Stop responsibility is already finished; only authority/cleaned
-                // reconciliation remains. Never re-enter the released execution or finalizer.
-                batch.CleanupConfirmed = true;
-                batch.LocalCleanupConfirmed = true;
-                batch.Message = "本端已结束，核对原批次的全队终态及清理回执";
-                return;
             }
             await RunCoordinatedBatchAsync(batch,
                 ct => PrepareCoordinatedStartAsync(batch, preparation, ct),
@@ -1396,6 +1489,9 @@ public partial class MainViewModel
 
     private async Task PrepareCoordinatedStartAsync(OnlineHoeingBatch batch, HoeingStartPreparation context, CancellationToken ct)
     {
+        batch.ObserveRecoveryStopSignal();
+        if (batch.ExplicitStopRequested) throw new BgiStateContinuationStoppedException("原联机请求已停止，未开始准备");
+        RequireCoordinatedControlContext(batch, ct);
         if (_signalRClient?.SupportsLocalFinish != true || !_signalRClient.SupportsLocalTaskFailure)
             throw new InvalidOperationException("服务端缺少本端独立收尾或普通任务失败隔离能力，未中断当前任务");
         var names = batch.Bindings.Select(i => i.Name).ToArray();
@@ -1404,16 +1500,16 @@ public partial class MainViewModel
         {
             var local = ParseQuickCommandBinding(_config?.QuickCommands?.GetValueOrDefault(quickKey));
             if (local == null || batch.Bindings.Count != 1 || batch.Bindings[0] != local)
-                throw new InvalidOperationException("快捷指令绑定已改变或不合法，请重新开始以使用最新绑定");
+                throw new CoordinatedPermanentFailureException("快捷指令绑定已改变或不合法，请重新开始以使用最新绑定");
         }
         else
         {
             var local = OnlineHoeingBindingValidator.Validate(_config?.OnlineHoeingGroupNames, _config?.OnlineHoeingGroupTypes);
             if (!local.IsValid || !local.Names.SequenceEqual(names) || !local.Types.SequenceEqual(types))
-                throw new InvalidOperationException("绑定已改变或不合法，请重新开始以使用最新绑定");
+                throw new CoordinatedPermanentFailureException("绑定已改变或不合法，请重新开始以使用最新绑定");
         }
         var inheritedRoomStart = batch.IncomingRoomOrchestrationIntentId is not null && !batch.TakenOver;
-        if (inheritedRoomStart)
+        if (inheritedRoomStart && !batch.PriorityRecoveryEnabled)
         {
             var inheritedPeer = GetBoundTaskCenterClient();
             var inheritedEpoch = inheritedPeer?.ServerEpoch;
@@ -1442,23 +1538,23 @@ public partial class MainViewModel
                 throw new BgiStateContinuationStoppedException("编排上线在登记期间的原停止授权已变化，未启动本批");
             }
         }
-        // A newly received orchestration batch must not auto-launch a replacement BGI to get a new stop fence.
-        var ready = inheritedRoomStart ? null : await EnsureTaskCenterExecutionReadyAsync(ct);
-        if (ready != null) throw new InvalidOperationException(ready);
+        // An admitted priority batch can recover the original room's pending work.
+        // On a replacement, the durable original timestamp must still precede no newer stop.
+        var ready = inheritedRoomStart && !batch.PriorityRecoveryEnabled ? null : await EnsureTaskCenterExecutionReadyAsync(ct);
+        if (ready != null) throw new IOException(ready);
         ct.ThrowIfCancellationRequested();
         var ext = GetBoundTaskCenterClient() ?? throw new InvalidOperationException("BGI 通道身份未确认");
         if (ext.HasCapability(BgiExternalClient.StateContinuationCapability) && _signalRClient?.SupportsStateContinuation == true)
         {
             batch.StateContinuationEnabled = true;
-            if (batch.StateContinuationStopVersion is null)
+            if (!batch.PriorityRecoveryEnabled && batch.StateContinuationStopVersion is null)
             {
                 var originalEpoch = ext.ServerEpoch ?? throw new IOException("原 BGI 身份暂不可读");
                 batch.StateContinuationStopVersion = await ext.ReadStateContinuationStopVersionAsync(originalEpoch, ct)
                     ?? throw new IOException("原 BGI 停止状态暂不可读，保留同一准备请求");
-                if (batch.PriorityRecoveryEnabled) batch.ExecutionEpoch ??= originalEpoch;
             }
         }
-        if ((batch.Policy is { Policy: TaskConflictPolicy.RunSpecified, SpecifiedTaskType: "workflow" }
+        if (!batch.PriorityRecoveryEnabled && (batch.Policy is { Policy: TaskConflictPolicy.RunSpecified, SpecifiedTaskType: "workflow" }
                 || batch.Policy?.RoomSwitch is not null)
             && batch.StateContinuationStopVersion is null)
         {
@@ -1468,14 +1564,36 @@ public partial class MainViewModel
             if (batch.Policy?.RoomSwitch is not null) batch.ExecutionEpoch ??= originalEpoch;
         }
         if (batch.PriorityRecoveryEnabled)
-            await ext.EnsureCoordinatedRecoveryStopAsync(batch, ct);
+        {
+            var currentEpoch = ext.ServerEpoch ?? throw new IOException("原 BGI 身份暂不可读");
+            var previous = batch.ExecutionEpoch;
+            var version = await ext.EnsureCoordinatedRecoveryStopAsync(batch, ct);
+            ct.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(ext, GetBoundTaskCenterClient()) || !CoordinatedBatchLoop.SameEpoch(currentEpoch, ext.ServerEpoch))
+                throw new IOException("准备期间执行通道已变化，保留原批次");
+            if (previous is { } retired && !CoordinatedBatchLoop.SameEpoch(retired, currentEpoch))
+            {
+                var executor = _commandExecutor ?? throw new IOException("恢复执行器暂不可用");
+                if (executor.TakeoverTicketSnapshot is { } held && held != batch.TakeoverTicket
+                    || !await executor.AbandonExitedCoordinatedOwnershipAsync(batch.TakeoverTicket, retired, ct))
+                    throw new IOException("原接管责任或当前执行器暂未确认");
+                batch.RebindExitedProcess(retired, currentEpoch, version);
+                batch.PersistRecovery?.Invoke();
+            }
+        }
         foreach (var capability in new[] { "task.queue", "hoeing.batchOutcome.v1", "hoeing.coordinatedStart.v1", "execution.targetedSuspend.v1", "config.applied", "hoeing.finishEvidence.v1" })
             if (!ext.HasCapability(capability)) throw new InvalidOperationException("BGI 缺少统一开锄能力 " + capability + "，未中断原任务");
         var cfg = await ext.SendCommandAsync("ext.config.list", null, TimeSpan.FromSeconds(10), ct);
         if (!cfg.Success || string.IsNullOrWhiteSpace(cfg.Data)) throw new InvalidOperationException("无法读取 BGI 任务资源");
-        var available = ParseConfigListData(System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(cfg.Data));
+        var catalog = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(cfg.Data);
+        if (names.Length == 0 || types.Contains("group") && (!catalog.TryGetProperty("configGroups", out var groups)
+                || groups.ValueKind != System.Text.Json.JsonValueKind.Array)
+            || types.Contains("onedragon") && (!catalog.TryGetProperty("oneClickConfigs", out var dragons)
+                || dragons.ValueKind != System.Text.Json.JsonValueKind.Array))
+            throw new IOException("BGI 任务目录暂未完整返回，保留本批准备");
+        var available = ParseConfigListData(catalog);
         var validation = OnlineHoeingBindingValidator.Validate(names, types, available.ConfigGroups, available.OneClickConfigs, true);
-        if (!validation.IsValid) throw new InvalidOperationException(string.Join("；", validation.Errors));
+        if (!validation.IsValid) throw new CoordinatedPermanentFailureException(string.Join("；", validation.Errors));
         foreach (var binding in batch.Bindings)
         {
             ct.ThrowIfCancellationRequested();
@@ -1491,11 +1609,16 @@ public partial class MainViewModel
                 || !document.TryGetProperty("configRevision", out var revision)
                 || revision.ValueKind != System.Text.Json.JsonValueKind.String)
                 throw new InvalidOperationException("配置与 BGI 身份未确认：" + binding.Name);
-            if (!document.TryGetProperty("tasks", out var tasks) || tasks.ValueKind != System.Text.Json.JsonValueKind.Array
-                || !tasks.EnumerateArray().Any(task => task.TryGetProperty("enabled", out var enabled)
+            if (!document.TryGetProperty("tasks", out var tasks) || tasks.ValueKind != System.Text.Json.JsonValueKind.Array)
+                throw new IOException("任务描述暂未完整返回：" + binding.Name);
+            if (!tasks.EnumerateArray().Any(task => task.TryGetProperty("enabled", out var enabled)
                     && enabled.ValueKind == System.Text.Json.JsonValueKind.True))
-                throw new InvalidOperationException("没有启用的任务：" + binding.Name);
-            batch.FreezeConfigurationRevision(binding.Name, dragon, revision.GetString()!);
+                throw new CoordinatedPermanentFailureException("没有启用的任务：" + binding.Name);
+            var currentRevision = revision.GetString()!;
+            if (batch.ConfigRevisions.TryGetValue(OnlineHoeingBatch.ConfigurationKey(binding.Name, dragon), out var originalRevision)
+                && originalRevision != currentRevision)
+                throw new CoordinatedPermanentFailureException("原任务配置已经改变：" + binding.Name);
+            batch.FreezeConfigurationRevision(binding.Name, dragon, currentRevision);
             if (!dragon && batch.PriorityRecoveryEnabled && batch.Start?.QuickCommandKey == "")
                 batch.Restart.CheckGroup(binding.Name, tasks);
         }
@@ -1527,13 +1650,20 @@ public partial class MainViewModel
         if (batch.PriorityRecoveryEnabled)
         {
             var recoveryPeer = GetBoundTaskCenterClient() ?? throw new IOException("等待原 BGI 接管通道恢复");
+            if (!CoordinatedBatchLoop.SameEpoch(recoveryPeer.ServerEpoch, batch.ExecutionEpoch))
+                throw new IOException("原接管进程正在恢复，等待同一批次的新进程准备");
             await recoveryPeer.EnsureCoordinatedRecoveryStopAsync(batch, ct);
         }
         void RequireOriginalContext()
         {
-            ct.ThrowIfCancellationRequested();
+            batch.ObserveRecoveryStopSignal();
+            if (batch.ExplicitStopRequested) throw new BgiStateContinuationStoppedException("原联机请求已停止，未继续接管");
+            RequireCoordinatedControlContext(batch, ct);
             if (!ReferenceEquals(executor, _commandExecutor) || batch.ControlContext != CurrentControlContext())
                 throw new ControlContextRevokedException("原接管上下文已撤销，未向新实例发送", ct);
+            if (batch.PriorityRecoveryEnabled && batch.ExecutionEpoch is { } epoch
+                && CommandExecutor.ProbeOriginalBgiProcess(epoch) == false)
+                throw new IOException("原接管进程已退出，保留本批等待新的执行进程");
         }
         while (!context.SendGateClosed && context.Host is not null)
         {
@@ -1558,7 +1688,23 @@ public partial class MainViewModel
                 if (current.Known)
                 {
                     if (batch.ExecutionEpoch is { } epoch && (current.ProcessId != epoch.ProcessId || current.StartTicksUtc != epoch.StartTicksUtc))
+                    {
+                        if (batch.PriorityRecoveryEnabled) throw new IOException("原 BGI 进程正在恢复，未向其他任务发送接管");
                         throw new ControlContextRevokedException("原 BGI 已变化，未向后继进程重放接管", ct);
+                    }
+                    if (batch.ProcessRecoveryPreviousEpoch is not null)
+                    {
+                        // The retired root has already exited. The replacement is allowed to
+                        // run the remaining batch, not to suspend a newer ordinary user task.
+                        if (!current.SlotOccupied && current.Active is null)
+                        {
+                            context.Plan = null;
+                            return current;
+                        }
+                        UpdateHoeingBatchStatus(batch, "takeover", "新 BGI 仍有任务执行，保留原联机批次等待空闲");
+                        await Task.Delay(1000, ct);
+                        continue;
+                    }
                     EnsureHoeingAllowsCoordinatedStart(current);
                     if (context.Host is null) return current;
                     try
@@ -1591,7 +1737,10 @@ public partial class MainViewModel
                 retainUntilAcknowledged: true, expectedStopVersion: batch.StateContinuationStopVersion,
                 recoveryStopSignal: batch.RecoveryStopSignal?.Name); }
             finally { batch.TakeoverTicket = executor.TakeoverTicketSnapshot; }
-            if (result.RawData is not null) batch.SuspendedRawData = result.RawData;
+            // The replacement's idle receipt owns only its reservation. Do not overwrite
+            // the original interrupted task's resume snapshot with that empty receipt.
+            if (result.RawData is not null && batch.ProcessRecoveryPreviousEpoch is null)
+                batch.SuspendedRawData = result.RawData;
             if (result.Status == "success") break;
             if ((result.ErrorCode is "not_current" or "execution_identity_unavailable")
                 && executor.TakeoverTicketSnapshot is null
@@ -1601,12 +1750,23 @@ public partial class MainViewModel
                 boundary = await CaptureAndPrepare();
                 continue;
             }
-            if (result.ErrorCode is "manual_stop_fence" or "manual_stop_cooldown" or "reset_superseded" or "reset_in_progress")
+            if (result.ErrorCode is "manual_stop_fence" or "manual_stop_version_conflict" or "reset_superseded")
             {
                 AddLog($"[联机接管] 接管被拒绝（{result.ErrorCode}）：{result.Message}");
                 batch.Cancel();
                 ct.ThrowIfCancellationRequested();
             }
+            // Cooling down from an *earlier* stop only delays this newer intent. Recheck
+            // the frozen fence after the wait; never capture a fresh stop version here.
+            if (result.ErrorCode == "manual_stop_cooldown" && batch.PriorityRecoveryEnabled
+                && GetBoundTaskCenterClient() is { } cooldownPeer)
+            {
+                if (!CoordinatedBatchLoop.SameEpoch(cooldownPeer.ServerEpoch, batch.ExecutionEpoch))
+                    throw new IOException("停止冷却期间 BGI 已变化，保留本批恢复");
+                await cooldownPeer.EnsureCoordinatedRecoveryStopAsync(batch, ct);
+            }
+            if (result.ErrorCode == "stale_epoch" && batch.PriorityRecoveryEnabled)
+                throw new IOException("接管期间 BGI 进程已改变，保留原任务等待核对");
             if (result.ErrorCode is "stale_epoch" or "cross_session")
                 throw new ControlContextRevokedException("原 BGI 身份已改变，未重放接管", ct);
             UpdateHoeingBatchStatus(batch, "takeover", "原 BGI 尚未确认让位，继续原票据接管：" + result.Message);

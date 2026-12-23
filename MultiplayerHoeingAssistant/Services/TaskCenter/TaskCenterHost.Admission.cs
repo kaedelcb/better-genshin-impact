@@ -806,7 +806,7 @@ public sealed partial class TaskCenterHost
     }
 
     internal static bool CanRetryPurchaseRegistration(AdmissionResult result) => result is
-        { Kind: AdmissionResultKind.RetryableRejected or AdmissionResultKind.TerminalRejected or AdmissionResultKind.NotSelected,
+        { Kind: AdmissionResultKind.RetryableRejected or AdmissionResultKind.TerminalRejected or AdmissionResultKind.NotSelected or AdmissionResultKind.F11Blocked,
           JobId: null or "", ResponsibilityState: not ResponsibilityState.Pending, ExecutionDisposition: ExecutionDisposition.None }
         && ArtifactsPurchaseLocalState.ClassifyRejection(result.ReasonCode) == PurchaseLaunchResult.Retry;
 
@@ -1341,17 +1341,18 @@ public sealed partial class TaskCenterHost
         bool hasUnknown;
         lock (_gate)
         {
-            if (_shutdown) return HostActionResult.Unavailable("任务中心宿主已关闭");
-            if (CapabilityBlockReason() is { } blocked) return HostActionResult.Unavailable(blocked);
+            if (_shutdown) return Unsent("任务中心宿主已关闭");
+            if (CapabilityBlockReason() is { } blocked) return HostActionResult.Unavailable(blocked)
+                with { PurchaseRetry = purchase && _configurationTransfer };
             if (ValidateManagedFlowSnapshot(workflowId, snapshot.Revision) is { } flowUnavailable)
                 return HostActionResult.Unavailable(flowUnavailable);
             hasUnknown = _runs.List().Any(r => r.WorkflowId == workflowId && r.State == WorkflowRunState.Unknown);
         }
         if (CurrentArbitrationFacts().F11Active)
         {
-            _runs.CreateNonExecutingDiagnostic(workflowId, snapshot.Revision,
+            if (!purchase) _runs.CreateNonExecutingDiagnostic(workflowId, snapshot.Revision,
                 "F11 独立停止闸门激活（租约零副作用；非执行终态诊断）");
-            return HostActionResult.Unavailable("F11 独立停止闸门激活（未发生租约副作用）");
+            return Unsent("F11 独立停止闸门激活（未发生租约副作用）");
         }
         try
         {
@@ -1416,8 +1417,9 @@ public sealed partial class TaskCenterHost
         WorkflowRunRecord run;
         lock (_gate)
         {
-            if (_shutdown) return HostActionResult.Unavailable("任务中心宿主已关闭");
-            if (CapabilityBlockReason() is { } blocked) return HostActionResult.Unavailable(blocked);
+            if (_shutdown) return Unsent("任务中心宿主已关闭");
+            if (CapabilityBlockReason() is { } blocked) return HostActionResult.Unavailable(blocked)
+                with { PurchaseRetry = purchase && _configurationTransfer };
             if (ValidateManagedFlowSnapshot(workflowId, snapshot.Revision) is { } flowUnavailable)
                 return HostActionResult.Unavailable(flowUnavailable);
             if (_reservedWorkflows.Contains(workflowId) || _drives.ContainsKey(workflowId) ||

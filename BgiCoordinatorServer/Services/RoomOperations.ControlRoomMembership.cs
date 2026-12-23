@@ -325,7 +325,8 @@ public sealed partial class RoomOperations
                         if (!settledMainIntent && (withdrawOnlineIntent || bgiPrioritySwitch) && IsPurchaseRoom(group))
                             WithdrawPurchaseMember(group, ctx.ConnectionId);
                     }
-                    // Removing this connection also disarms its waiting intent under the batch admission lock.
+                    // 成功的明确离房撤回原执行端的稳定候场；网络断开另走保留请求的断线入口。
+                    _roomManager.WithdrawRecoverableOnlineForConnection(group, ctx.ConnectionId);
                     DetachControlRoomMember(group, ctx.ConnectionId);
                 }
                 session.Stage = ControlRoomStage.Leaving;

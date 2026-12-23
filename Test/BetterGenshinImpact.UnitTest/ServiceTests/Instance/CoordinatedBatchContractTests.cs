@@ -10,8 +10,9 @@ public class CoordinatedBatchContractTests
     {
         var now = DateTime.UtcNow;
         var uids = new[] { "host", "a", "b", "c" };
-        var team = new CoordinatedBatchState(42, uids, now);
-        foreach (var uid in uids) team.Apply(uid, uid, "", "group,group", 0, 0, "", now);
+        var team = new CoordinatedBatchState(42, uids, now, priorityRecovery: true);
+        foreach (var stage in new[] { "registered", "prepared", "takeoverConfirmed" })
+            foreach (var uid in uids) team.Apply(uid, uid, team.BatchId, "group,group", 0, 0, "", now, stage);
         // First client completed, second encountered the world-3 failure, two are still running.
         string Outcome(string status, string? code = null) => CoordinatedBatchOutcome.Classify(
             new BgiTaskQueueStatus { Status = status, ErrorCode = code }, team.Phase == "stopping");
@@ -40,7 +41,8 @@ public class CoordinatedBatchContractTests
     {
         var now = DateTime.UtcNow;
         var team = new CoordinatedBatchState(1, new[] { "a" }, now);
-        team.Apply("a", "a", "", "group,group", 0, 0, "", now);
+        foreach (var stage in new[] { "registered", "prepared", "takeoverConfirmed" })
+            team.Apply("a", "a", team.BatchId, "group,group", 0, 0, "", now, stage);
         var outcome = CoordinatedBatchOutcome.Classify(new BgiTaskQueueStatus { Status = status, Cancelled = cancelled }, false);
         team.Apply("a", "a", team.BatchId, "group,group", 0, 0, outcome, now);
         Assert.Equal("aborted", team.Phase);

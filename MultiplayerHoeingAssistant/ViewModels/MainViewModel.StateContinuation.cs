@@ -56,7 +56,7 @@ public partial class MainViewModel
                 batch.ObserveRecoveryStopSignal();
                 ct.ThrowIfCancellationRequested();
                 var recordsReady = false;
-                if (batch.PolicyExecution is not null || batch.PolicyTicketReleased)
+                if (batch.PolicyExecution is not null || batch.PolicyTicketReleased || batch.PolicyRejectedBeforeStart)
                 {
                     try { recordsReady = await io.Reconcile(ct).ConfigureAwait(false); }
                     catch (Exception ex) when (ex is not ControlContextRevokedException
@@ -145,6 +145,9 @@ public partial class MainViewModel
                                 original.Epoch!, io.RegisteredJob, WorkflowRunId: io.WorkflowRun ? original.TaskHandle : null));
                             continue;
                         }
+                        // The same retained key is authoritatively absent; an older lost
+                        // send no longer prevents recovery from a new pre-acceptance rejection.
+                        batch.PolicySendUnknown = false;
                     }
                     if (!await io.Prepare(ct).ConfigureAwait(false))
                         io.Waiting?.Invoke("等待原 BGI 具备执行绑定完成动作的条件");
@@ -165,22 +168,25 @@ public partial class MainViewModel
                         }
                         ct.ThrowIfCancellationRequested();
                         io.RequireAuthority();
-                        if (result.ErrorCode is "manual_stop_cooldown" or "manual_stop_fence"
-                            or "reset_superseded" or "reset_in_progress" or "start_cancelled")
+                        if (result.ErrorCode is "manual_stop_fence" or "manual_stop_version_conflict"
+                            or "reset_superseded" or "start_cancelled")
                         {
                             batch.Cancel();
                             ct.ThrowIfCancellationRequested();
                         }
-                        if (result.ErrorCode is "manual_stop_cooldown" or "stale_epoch" or "stale_ticket"
-                            or "stale_context" or "already_revoked" or "reset_superseded" or "start_cancelled"
-                            or "manual_stop_fence" or "completion_not_authorized" or "takeover_conflict")
+                        if (result.ErrorCode is "stale_ticket" or "stale_context" or "already_revoked"
+                            or "reset_superseded" or "start_cancelled" or "manual_stop_fence"
+                            or "manual_stop_version_conflict" or "completion_not_authorized"
+                            || !batch.PriorityRecoveryEnabled && result.ErrorCode is "stale_epoch" or "takeover_conflict")
                             throw new ControlContextRevokedException("绑定完成动作的原执行权限已撤销：" + result.Message, ct);
                         if (batch.PolicyExecution is null)
                         {
                             if (!batch.PolicySendUnknown && result.Status == "success" && (ExpectedKey() is null || result.ErrorCode == "no_context"))
                                 noExecutionNeeded = true;
                             else if (!batch.PolicySendUnknown && result.ErrorCode is ("specified_task_missing" or "invalid_request"
-                                or "idempotency_conflict" or "configuration_revision_mismatch" or "config_revision_mismatch"))
+                                or "idempotency_conflict" or "configuration_revision_mismatch" or "config_revision_mismatch"
+                                or "configuration_changed" or "configuration_not_found" or "invalid_configuration_name"
+                                or "invalid_recovery_snapshot" or "task_disabled"))
                             {
                                 // BGI has rejected this action before execution. Keep the error, but
                                 // finish this worker so an unavailable configuration cannot lock the batch.
@@ -261,7 +267,8 @@ public partial class MainViewModel
             && CommandExecutor.TryReadNativeResumeSnapshot(batch.SuspendedRawData, out _);
         var epoch = batch.ExecutionEpoch ?? throw new IOException("原 BGI 进程尚未确认");
         var ct = batch.Cts.Token;
-        var gapResume = false;
+        var gapResume = policy.Policy == TaskConflictPolicy.Resume && runId is null
+            && batch.ManagedRunId is null && batch.OriginalResumeWasIdle;
         var stoppedPlan = runId is null;
         var associatedResume = runId is null;
 
@@ -301,6 +308,21 @@ public partial class MainViewModel
             RequireAuthority();
             if (batch.PriorityRecoveryEnabled)
                 await executor.ReconcileCompletionTicketAsync(batch, token).ConfigureAwait(false);
+            if (batch.PolicyRejectedBeforeStart && batch.PolicyExecution is null && !batch.PolicySendUnknown && !batch.PolicyTicketReleased)
+            {
+                // Native resume can definitively reject a changed configuration while
+                // still holding the original reservation. Release only that exact ticket.
+                if (batch.TakeoverTicket is not { } rejectedTicket) return false;
+                if (executor.TakeoverTicketSnapshot == rejectedTicket)
+                {
+                    if ((await executor.ExecuteResumeAsync(cancel: true, expectedTicket: rejectedTicket,
+                            cancellationToken: token).ConfigureAwait(false)).Status != "success") return false;
+                }
+                else if (executor.TakeoverTicketSnapshot is not null
+                    || !await executor.ConfirmTakeoverRevokedAsync(epoch, true, token).ConfigureAwait(false)) return false;
+                batch.PolicyTicketReleased = true;
+                batch.PersistRecovery?.Invoke();
+            }
             if (host is null) return true;
             if (batch.PriorityRecoveryEnabled && policy.Policy == TaskConflictPolicy.Resume
                 && runId is not null && batch.PolicyRejectedBeforeStart && batch.PolicyTicketReleased)
@@ -386,7 +408,7 @@ public partial class MainViewModel
             // its physical work is over, an unrelated old ledger cannot retain the send gate.
             if (batch.PriorityRecoveryEnabled && (policy.Policy != TaskConflictPolicy.Resume || nativeResume)
                 && (batch.PolicyTerminalResult is { ExecutionExitConfirmed: true, Status: "completed", Cancelled: false }
-                    || batch.PolicyRejectedBeforeStart
+                    || batch.PolicyRejectedBeforeStart && batch.PolicyTicketReleased
                     || policy.Policy == TaskConflictPolicy.Stop && batch.PolicyTicketReleased))
             {
                 RequireAuthority();
@@ -466,7 +488,7 @@ public partial class MainViewModel
             if (runId is not null && policy.Policy == TaskConflictPolicy.Resume
                 && host?.HasPriorityProcessContinuation(batch, runId) == true)
                 return false; // Only the original Runner may accept and publish the new attempt.
-            if (policy.Policy == TaskConflictPolicy.Stop && batch.PolicyTicketReleased
+            if ((policy.Policy == TaskConflictPolicy.Stop || gapResume && runId is null) && batch.PolicyTicketReleased
                 && CommandExecutor.ProbeOriginalBgiProcess(epoch) == false) return true;
             var current = External();
             if (batch.NativeResumeRetryPending && !batch.PolicyStartAttempted)
@@ -477,7 +499,10 @@ public partial class MainViewModel
                 var idle = await executor.CaptureExecutionBoundarySnapshotAsync().WaitAsync(token).ConfigureAwait(false);
                 if (!idle.Known || idle.SlotOccupied || idle.Active is not null) return false;
                 if (idle.ProcessId != epoch.ProcessId || idle.StartTicksUtc != epoch.StartTicksUtc)
+                {
+                    if (batch.PriorityRecoveryEnabled) throw new IOException("原生重跑的 BGI 身份已改变，等待恢复");
                     throw new ControlContextRevokedException("原生重跑的 BGI 身份已改变", token);
+                }
                 if (executor.TakeoverTicketSnapshot is { } held && held != batch.TakeoverTicket) return false;
                 var acquired = await executor.ExecuteSuspendAsync("原生恢复任务重试", idle,
                     retainUntilAcknowledged: true, expectedStopVersion: batch.StateContinuationStopVersion,
@@ -485,7 +510,7 @@ public partial class MainViewModel
                 ticket = batch.TakeoverTicket = executor.TakeoverTicketSnapshot;
                 if (ticket is not null) batch.PolicyTicketReleased = false;
                 batch.PersistRecovery?.Invoke();
-                if (acquired.ErrorCode is "manual_stop_fence" or "manual_stop_cooldown")
+                if (acquired.ErrorCode is "manual_stop_fence" or "manual_stop_version_conflict")
                     throw new BgiStateContinuationStoppedException("原生重跑前已被明确停止");
                 return acquired.Status == "success";
             }
@@ -496,7 +521,10 @@ public partial class MainViewModel
             var boundary = await executor.CaptureExecutionBoundarySnapshotAsync().WaitAsync(token).ConfigureAwait(false);
             if (!boundary.Known) return false;
             if (boundary.ProcessId != epoch.ProcessId || boundary.StartTicksUtc != epoch.StartTicksUtc)
+            {
+                if (batch.PriorityRecoveryEnabled) throw new IOException("完成动作的原 BGI 身份已变化，等待恢复");
                 throw new ControlContextRevokedException("完成动作的原 BGI 身份已变化", token);
+            }
             if (boundary.SlotOccupied) return false;
             RequireAuthority();
             if (!batch.PolicyTicketReleased && executor.TakeoverTicketSnapshot != ticket)

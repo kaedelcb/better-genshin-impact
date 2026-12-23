@@ -72,6 +72,7 @@ public sealed class HolderPurchaseTests
         Assert.True(Ready(holder));
         Assert.False(Ready(holder, generation: 7));
         Assert.False(Ready(holder with { Registered = false }));
+        Assert.False(Ready(holder with { State = "Recovering" })); // 原登记仍有效，但新连接的当前回执未恢复。
         Assert.False(Ready(holder with { Role = "main" }));
         Assert.False(Ready(holder with { Uid = "b" }));
         state.RegistrationPending = true;

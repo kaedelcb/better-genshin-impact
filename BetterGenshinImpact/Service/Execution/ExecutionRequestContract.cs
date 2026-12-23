@@ -50,14 +50,15 @@ internal static class ExecutionRequestContract
                 return InstanceIpcEnvelope.Failure(request, "invalid_request", "expectedStopVersion 必须是非负整数");
             if (data?["bgiEpoch"] is not JObject)
                 return InstanceIpcEnvelope.Failure(request, "invalid_request", "停止围栏要求原 bgiEpoch");
-            if (fence.Value<long>() != ExecutionScope.StopVersionNow)
-                return InstanceIpcEnvelope.Failure(request, "manual_stop_fence", "用户停止后旧运行不得再次执行");
         }
+        // 停止版本只在同一进程纪元内有意义，替代进程的版本差异不是人工停止证据。
         if (data?["bgiEpoch"] is { Type: not JTokenType.Null } epoch
             && (epoch.Type != JTokenType.Object
                 || epoch["processId"]?.Value<int?>() != JobRegistry.CurrentEpoch.ProcessId
                 || epoch["startTicksUtc"]?.Value<long?>() != JobRegistry.CurrentEpoch.StartTicksUtc))
             return InstanceIpcEnvelope.Failure(request, "stale_epoch", "请求目标不是当前 BGI 进程纪元");
+        if (fence is { Type: not JTokenType.Null } && fence.Value<long>() != ExecutionScope.StopVersionNow)
+            return InstanceIpcEnvelope.Failure(request, "manual_stop_fence", "用户停止后旧运行不得再次执行");
         if (data?["expiresAtUtc"] is { Type: not JTokenType.Null } expiry)
         {
             DateTimeOffset deadline;

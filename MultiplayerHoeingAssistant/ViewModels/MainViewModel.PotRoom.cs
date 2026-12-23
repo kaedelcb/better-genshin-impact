@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using Mistletoe.Shared;
@@ -17,6 +18,8 @@ public partial class MainViewModel
     private long _nextPotProbe;
     private PotRoundWork? _potWork;
     private int _potStopVersion;
+    private sealed record PotClock(string Identity, DateTimeOffset ServerUtc, long ReceivedAt);
+    private PotClock? _potClock;
 
     private string PotIdentity => JsonSerializer.Serialize(new { _config?.ServerUrl, RoomCode, _config?.PlayerUid,
         _config?.ActiveRoomProfileId, _config?.ClientInstanceId, IsObserverMode });
@@ -50,14 +53,32 @@ public partial class MainViewModel
         if (!CanOperateDisplayedRoom || !IsPotRoom || context != CurrentControlContext() || identity != PotIdentity
             || client != _signalRClient || JsonSerializer.Serialize(settings) != JsonSerializer.Serialize(_potSettings))
         { AddLog("[罐子] 房间或采集设置已变化，未发送，请重新确认"); return; }
-        var request = new PotSyncRequest(RoomCode, "manual", Guid.NewGuid().ToString("N"), selected.Select(m => m.PlayerUid).ToList());
-        try
+        var requestedAt = _potClock is { } clock && clock.Identity == identity
+            ? clock.ServerUtc + Stopwatch.GetElapsedTime(clock.ReceivedAt) : (DateTimeOffset?)null;
+        var request = new PotSyncRequest(RoomCode, "manual", Guid.NewGuid().ToString("N"), selected.Select(m => m.PlayerUid).ToList(),
+            ExpectedIntentVersion: _potView?.IntentVersion, RequestedAtUtc: requestedAt);
+        var stopVersion = Volatile.Read(ref _potStopVersion);
+        bool Current() => context == CurrentControlContext() && identity == PotIdentity && client == _signalRClient
+            && client.IsControlRoomReady && stopVersion == Volatile.Read(ref _potStopVersion)
+            && JsonSerializer.Serialize(settings) == JsonSerializer.Serialize(_potSettings);
+        // 同一人工请求的回执丢失时按原编号补投；不能创建一个新的批次覆盖已经结清/正在运行的原任务。
+        string? issue = null;
+        for (var attempt = 0; attempt < 2 && Current(); attempt++)
         {
-            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-            var reply = await client.SyncPotAsync(request, budget.Token);
-            AddLog(reply?.Accepted == true ? "[罐子] 请求已受理，等待实际组队" : "[罐子] " + (reply?.Reason ?? "受理结果待核对"));
+            try
+            {
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                var reply = await client.SyncPotAsync(request, budget.Token);
+                if (!Current()) return;
+                if (reply != null)
+                {
+                    AddLog(reply.Accepted ? "[罐子] 请求已受理，等待实际组队" : "[罐子] " + (reply.Reason ?? "原请求未获受理"));
+                    return;
+                }
+            }
+            catch (Exception ex) { issue = ex.Message; }
         }
-        catch (Exception ex) { AddLog("[罐子] 请求结果未确认，正在核对房间状态：" + ex.Message); }
+        AddLog("[罐子] 原请求结果未确认，正在核对房间状态" + (issue == null ? "" : "：" + issue));
     }
 
     private void StartPotRoomLoop()
@@ -75,6 +96,7 @@ public partial class MainViewModel
         if (identity != PotIdentity) return;
         var wasPot = _potSettings != null;
         _potViewIdentity = identity;
+        if (reply.ServerTimeUtc is { } server) _potClock = new(identity, server, Stopwatch.GetTimestamp());
         _potSettings = reply.Settings;
         _potView = reply.View;
         if (!wasPot && reply.Settings == null && !IsPotRoom) return;
@@ -100,7 +122,15 @@ public partial class MainViewModel
     private void CancelLocalPot()
     {
         Interlocked.Increment(ref _potStopVersion);
-        if (_potWork is { } work && work.Identity == PotIdentity) work.Cancel = true;
+        var identity = PotIdentity;
+        // 停止也可能在第一份派工到达前或助手与服务器断线时发生。先保存本机原时点而不是重连后再签取消。
+        try { PotRoundWork.RememberLocalStop(identity); }
+        catch (Exception ex) { AddLog("[罐子] 本机停止记录尚未保存：" + ex.Message); }
+        if (_potWork is { } work && work.Identity == identity)
+        {
+            try { work.MarkManualStop(); }
+            catch (Exception ex) { AddLog("[罐子] 原轮停止记录尚未保存：" + ex.Message); }
+        }
     }
 
     private async Task PollPotAsync(SignalRClient client)
@@ -119,6 +149,7 @@ public partial class MainViewModel
             var ct = timeout.Token;
             var old = _potWork?.Identity == identity ? _potWork : null;
             var report = old?.Report;
+            var sentAt = DateTimeOffset.UtcNow;
             var reply = await client.SyncPotAsync(new(code, Report: report), ct);
             if (!Current() || reply == null) return;
             if (!reply.Accepted && (reply.Settings != null || IsPotRoom))
@@ -126,7 +157,9 @@ public partial class MainViewModel
             _nextPotProbe = Environment.TickCount64 + 15_000;
             PublishPot(identity, reply);
             if (!IsExecutorMode || _config?.PlayerUid is not { Length: > 0 } uid || !Current()) return;
-            if (reply.ConsumedGeneration > 0) _intentLifecycle.RevokeArmedIntent(reply.ConsumedGeneration, "罐子报名已由服务器接收");
+            if (reply.ConsumedGeneration > 0) NoteOrdinaryPotConsumed(identity, reply.ConsumedGeneration);
+            // 控制同步仍使用短预算；冷启动与原游戏退队需要各自有界的本机恢复时间。
+            timeout.CancelAfter(TimeSpan.FromSeconds(55));
             if (report?.Stage == "released" && reply.Assignment?.Round.RoundId != report.RoundId && old != null)
             {
                 _potWork = null;
@@ -134,7 +167,7 @@ public partial class MainViewModel
                     && CoordinatedBatchLoop.SameEpoch(old.Epoch, peer.ServerEpoch))
                     await peer.AcknowledgeTaskResultAsync(old.Key, old.Handle, old.Epoch, ct);
             }
-            if (reply.Settings == null || reply.Assignment is not { } assignment || !Current()) return;
+            if (reply.Settings == null || !Current() || reply.Assignment is not { } assignment) return;
             var round = assignment.Round;
             if (!round.MemberNames.ContainsKey(uid) || !round.MemberNames.ContainsKey(round.HostUid)
                 || round.MemberNames.Count is < 1 or > 4 || !Guid.TryParseExact(round.RoundId, "N", out _)
@@ -142,24 +175,31 @@ public partial class MainViewModel
                 throw new InvalidDataException("本轮成员身份与房间设置不一致，未启动");
             if (old?.RoundId != round.RoundId) _potWork = PotRoundWork.Load(identity, uid, round.RoundId);
             var work = _potWork!;
+            work.BindRequest(assignment, reply.ServerTimeUtc, sentAt);
             if (work.Report?.Stage == "released") return;
             bool Stopped() => stop != Volatile.Read(ref _potStopVersion) || Volatile.Read(ref _ordinaryStopInProgress) != 0
                 || RoomSwitchHasPendingRequest || RoomSwitchBlocksRoomOperations;
-            work.Cancel |= assignment.Cancel || Stopped();
-            if (work.Epoch == null && work.Cancel) { work.Reject("本轮未启动，已撤回"); return; }
-            if (work.Epoch == null && HolderLocalBusy()) return;
+            work.Cancel |= assignment.Cancel;
+            if (work.Epoch == null && work.Cancel && !assignment.Permit && !assignment.WasPermitted)
+            { work.Reject("本轮未启动，已撤回"); return; }
+            if (Stopped() && !work.Cancel) return; // 先让人工操作结清，并按原请求时点复核，不将临时让位当作撤销。
+            if (work.Epoch == null && HolderLocalBusy()) { work.WaitFor("等待本机原任务释放"); return; }
             using var maintenance = TaskCenterDriveAuthority.EnterHostMaintenance();
-            if (GetBoundTaskCenterClient() == null && work.Epoch == null)
+            if (GetBoundTaskCenterClient() == null)
             {
+                if (work.SettleStoppedProcessWithoutPeer(assignment)) return;
+                // 真实停止并关闭软件后不可为了读旧作业再启动软件；等待原 BGI 连接或原游戏退出证明。
+                bool OriginalAvailable() => work.Epoch != null && CommandExecutor.ProbeOriginalBgiProcess(work.Epoch) == true;
+                if (work.ManualCancel && !OriginalAvailable()) return;
+                if (work.Epoch != null && CommandExecutor.ProbeOriginalBgiProcess(work.Epoch) == null) return;
                 var error = await EnsureTaskCenterExecutionReadyCoreAsync(ct, requireLaunchPermission: () =>
                 {
-                    if (!Current() || Stopped() || work.Cancel) throw new OperationCanceledException();
+                    if (!Current() || Stopped() && !work.Cancel || work.ManualCancel && !OriginalAvailable()) throw new OperationCanceledException();
                 });
                 if (error != null && Current())
                 {
-                    if (BgiUpdateCoordination.IsLaunchBlocked(ResolveConfiguredBgiDirectory())) throw new IOException(error);
-                    work.Reject(error);
-                    AddLog("[罐子] 本机未启动：" + error);
+                    work.WaitFor("等待 BGI 执行环境恢复：" + error);
+                    throw new IOException(error);
                 }
                 // 冷启动等待期间服务器可能已经撤销原派工，下一次同步再发。
                 return;

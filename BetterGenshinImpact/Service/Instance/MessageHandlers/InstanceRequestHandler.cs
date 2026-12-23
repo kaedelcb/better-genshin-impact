@@ -647,6 +647,9 @@ internal sealed class InstanceRequestHandler
                 BgiTaskCoordinator.Instance.StopAll();
             var cancellationContext = BetterGenshinImpact.Core.Script.CancellationContext.Instance;
             cancellationContext.ManualCancel();
+            var fence = ExecutionScope.GetManualStopFence();
+            _logger.LogInformation("[人工停止] IPC {Operation}，调用进程={ClientPid}，停止版本={Version}，停止时间={Timestamp}",
+                request.Operation, connection?.ClientProcessId, fence.StopVersion, fence.LastManualStopTimestamp);
             return InstanceIpcEnvelope.Response(request, new { status = "stopped" });
         }
         catch (Exception ex)
@@ -928,7 +931,7 @@ internal sealed class InstanceRequestHandler
         string? acceptedRequestFingerprint = null, string? acceptedRequestOperation = null)
     {
         if (executionRequest != null && ExecutionRequestContract.Validate(executionRequest, allowExpiredReplay: acceptedStateContinuation) is { } rejected)
-            throw new ExecutionNotStartedException(jobId, rejected.ErrorCode + ": " + rejected.ErrorMessage);
+            throw new ExecutionNotStartedException(jobId, rejected.ErrorCode + ": " + rejected.ErrorMessage, rejected.ErrorCode ?? "invalid_request");
         if (executionRequest != null && ValidateCoordinatedHoeingRequest(executionRequest) is { } invalidHoeing)
             throw new ExecutionNotStartedException(jobId, invalidHoeing.ErrorMessage!, invalidHoeing.ErrorCode!);
         var purchaseAssignment = PurchaseGroupExecution.Assignment(executionRequest?.Data);
@@ -940,9 +943,9 @@ internal sealed class InstanceRequestHandler
         var stopVersion = ExecutionRequestContract.ReadExpectedStopVersion(executionRequest?.Data)
             ?? ExecutionScope.StopVersionNow;
         if (!PreemptionGate.Authorize(takeoverTicket))
-            throw new ExecutionNotStartedException(jobId, "takeover_conflict: 批次票据无效或需升级助手");
+            throw new ExecutionNotStartedException(jobId, "takeover_conflict: 批次票据无效或需升级助手", "takeover_conflict");
         if (ExecutionScope.HasActive || BetterGenshinImpact.GameTask.Common.TaskControl.TaskSemaphore.CurrentCount == 0)
-            throw new ExecutionNotStartedException(jobId, "task_busy: 原流程尚未退出");
+            throw new ExecutionNotStartedException(jobId, "task_busy: 原流程尚未退出", JobErrorCodes.TaskBusy);
         var completion = new TaskCompletionSource<BetterGenshinImpact.GameTask.TaskRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var dispatch = Application.Current!.Dispatcher.InvokeAsync(async () =>
         {
@@ -984,9 +987,9 @@ internal sealed class InstanceRequestHandler
                 if (cancellationToken.IsCancellationRequested)
                     throw new ExecutionNotStartedException(jobId, "启动前已取消");
                 if (stopVersion != ExecutionScope.StopVersionNow) throw new ExecutionNotStartedException(jobId, "启动前已被用户停止");
-                if (ExecutionScope.HasActive) throw new ExecutionNotStartedException(jobId, "task_busy");
+                if (ExecutionScope.HasActive) throw new ExecutionNotStartedException(jobId, "task_busy", JobErrorCodes.TaskBusy);
                 if (executionRequest != null && ExecutionRequestContract.Validate(executionRequest, allowExpiredReplay: acceptedStateContinuation) is { } expired)
-                    throw new ExecutionNotStartedException(jobId, expired.ErrorCode + ": " + expired.ErrorMessage);
+                    throw new ExecutionNotStartedException(jobId, expired.ErrorCode + ": " + expired.ErrorMessage, expired.ErrorCode ?? "invalid_request");
                 var descriptor = new JobDescriptor(string.IsNullOrEmpty(groupName) ? JobKind.OneDragon : JobKind.Group,
                     groupName ?? configName ?? throw new ArgumentException("缺少任务名"),
                     jobId.HasValue && source != JobSource.Resume ? JobSource.Ext : source,
@@ -1019,7 +1022,7 @@ internal sealed class InstanceRequestHandler
                 var prepared = executionRequest == null ? (Snapshot: (TaskConfigurationContract.Snapshot?)null, SingleIndex: (int?)null)
                     : await PrepareExecutionBeforeRootAsync(executionRequest, jobId);
                 if (executionRequest != null && ExecutionRequestContract.Validate(executionRequest, allowExpiredReplay: acceptedStateContinuation) is { } staleBeforeExecution)
-                    throw new ExecutionNotStartedException(jobId, staleBeforeExecution.ErrorCode + ": " + staleBeforeExecution.ErrorMessage);
+                    throw new ExecutionNotStartedException(jobId, staleBeforeExecution.ErrorCode + ": " + staleBeforeExecution.ErrorMessage, staleBeforeExecution.ErrorCode ?? "invalid_request");
                 if (!string.IsNullOrEmpty(groupName))
                 {
                     var path = Path.Combine(BetterGenshinImpact.Core.Config.Global.UserRoot, "ScriptGroup", groupName + ".json");

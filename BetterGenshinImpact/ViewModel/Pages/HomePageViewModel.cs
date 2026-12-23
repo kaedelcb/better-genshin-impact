@@ -379,6 +379,9 @@ public partial class HomePageViewModel : ViewModel, IDisposable
     {
         // F11/手动停止先撤销执行与恢复意图，不能等截图器解绑后仅记一次普通取消。
         CancellationContext.Instance.ManualCancel();
+        var fence = BetterGenshinImpact.Service.Execution.ExecutionScope.GetManualStopFence();
+        _logger?.LogInformation("[人工停止] 首页停止或 F11，停止版本={Version}，停止时间={Timestamp}",
+            fence.StopVersion, fence.LastManualStopTimestamp);
         await _gameRuntimeService.StopAsync();
     }
 

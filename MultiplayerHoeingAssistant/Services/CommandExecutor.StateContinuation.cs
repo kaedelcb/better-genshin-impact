@@ -134,6 +134,22 @@ public partial class CommandExecutor
         var ext = OriginalCompletionClient(epoch);
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var receipt = await ext.QueryTaskQueueStatusByKeyAsync(requestKey, budget.Token).ConfigureAwait(false);
+        if (receipt is { Status: "not_found" } && receipt.IdempotencyKey == requestKey && batch.PolicyExecution is null
+            && batch.IsCancellationRequested && CoordinatedBatchLoop.SameEpoch(epoch, receipt.Epoch)
+            && CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch) && batch.StateContinuationStopVersion is { } frozen
+            && await ext.ReadStateContinuationStopVersionAsync(epoch, budget.Token).ConfigureAwait(false) is { } stopped
+            && stopped != frozen && CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch))
+        {
+            // 先确认停止版本封住原请求，再补查一次同键。第一份 not_found 与停止之间仍可能发生入队。
+            receipt = await ext.QueryTaskQueueStatusByKeyAsync(requestKey, budget.Token).ConfigureAwait(false);
+            if (receipt is { Status: "not_found" } && receipt.IdempotencyKey == requestKey
+                && CoordinatedBatchLoop.SameEpoch(epoch, receipt.Epoch) && CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch))
+            {
+                batch.PolicySendUnknown = false;
+                batch.PersistRecovery?.Invoke();
+                return;
+            }
+        }
         if (receipt is not { Status: not (null or "" or "not_found") } || receipt.IdempotencyKey != requestKey
             || !CoordinatedBatchLoop.SameEpoch(epoch, receipt.Epoch) || !CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch)
             || !Guid.TryParse(receipt.TaskHandle, out var job) || job == Guid.Empty)

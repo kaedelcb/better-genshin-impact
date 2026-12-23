@@ -30,13 +30,14 @@ public partial class MainViewModel
         };
         if (closeBgi) stop.Params["closeBgi"] = "true";
         // Start locally before the first network await. The broadcast echo shares this command ID.
+        var hadOrdinaryPending = _intentLifecycle.ReadOrdinaryPending() is { Closed: false };
         var local = IsExecutorMode && (broadcastAll || selected.Count == 0 || selected.Contains("*") || selected.Contains(self))
             ? StopLocalAsync() : Task.CompletedTask;
         try
         {
             var remote = IsObserverMode ? selected : selected.Where(t => t != self).ToList();
             // 本机先停；再以同一命令号撤销服务端尚未被本机轮询领取的指令。回声沿同一停止去重。
-            if ((IsPotRoom || IsArtifactsPurchaseRoom || CurrentPurchaseGroup != null) && IsExecutorMode
+            if ((IsPotRoom || IsArtifactsPurchaseRoom || CurrentPurchaseGroup != null || hadOrdinaryPending) && IsExecutorMode
                 && (selected.Count == 0 || selected.Contains(self)) && !remote.Contains(self))
                 remote.Add(self);
             if (broadcastAll) remote = ["*"];
@@ -106,6 +107,10 @@ public partial class MainViewModel
             return new() { ErrorCode = "observer_mode", Message = "遥控端不执行本机任务，停止需发送给对应执行端" };
         if (command.ExpiresAtUtc <= DateTimeOffset.UtcNow)
             return new() { ErrorCode = "request_expired", Message = "停止命令已过期，未执行" };
+        if (IsPotRoom && _potWork is { RequestedAtUtc: { } newPotRequest } work && work.Identity == PotIdentity
+            && DateTimeOffset.TryParse(command.Params?.GetValueOrDefault("potStopRequestedAtUtc")?.ToString(), out var potStop)
+            && newPotRequest > potStop)
+            return new() { ErrorCode = "pot_stop_target_changed", Message = "原罐子停止已被更新的任务请求取代" };
         var supersededResetId = command.Params?.GetValueOrDefault("supersededPurchaseResetId")?.ToString();
         var stoppedAt = DateTimeOffset.TryParse(command.Params?.GetValueOrDefault("purchaseStopRequestedAtUtc")?.ToString(),
             out var requestedStop) ? PurchaseResetTimestamp(requestedStop) : null;
@@ -300,8 +305,10 @@ public partial class MainViewModel
         }
         try
         {
+            if (IsPotRoom) CancelLocalPot();
             CancelRoomOrchestrationPending("本机停止", revokeOnline: true);
             CancelArtifactsPurchaseIntent();
+            _intentLifecycle.WithdrawOrdinaryPending();
             return _commandExecutor is not null
                 ? await _commandExecutor.ExecuteAsync(command)
                 : new CommandResult { Message = "本机执行器不可用" };

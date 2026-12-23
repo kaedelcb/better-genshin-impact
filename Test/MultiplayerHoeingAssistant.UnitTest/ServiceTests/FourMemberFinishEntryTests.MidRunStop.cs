@@ -20,7 +20,17 @@ public sealed partial class FourMemberFinishEntryTests
         await using var server = await IsolatedCoordinator.StartAsync("mid-stop");
         await using var pipe = new BgiInstancePipeDouble();
         using var bgi = new FinishBgiPeer(bound, "隔离未启动后续") { SimulateManualStopFence = true };
-        pipe.BodyForTest = bgi.Reply;
+        var previousStopCooling = false;
+        var cooledSuspends = 0;
+        var cooledStarts = 0;
+        pipe.BodyForTest = (operation, data) =>
+        {
+            if (previousStopCooling && operation == "task.suspend" && cooledSuspends++ == 0)
+                return (false, "manual_stop_cooldown", "上一次用户停止保护期尚未结束", null);
+            if (previousStopCooling && operation == "ext.task.start" && cooledStarts++ == 0)
+                return (false, "manual_stop_cooldown", "上一次用户停止保护期尚未结束", null);
+            return bgi.Reply(operation, data);
+        };
         pipe.Start();
         IpcClient.PipeNameOverrideForTest = pipe.PipeName;
         BgiExternalClient.PipeNameOverrideForTest = pipe.PipeName;
@@ -116,7 +126,9 @@ public sealed partial class FourMemberFinishEntryTests
                 && state.BatchId == started.BatchId), diagnostics);
             Assert.True((await local.GetCurrentCoordinatedBatchAsync())!.CleanupComplete);
 
-            // A fresh explicit request receives its own current fence and ticket; the old intent stays stopped.
+            // A fresh explicit request receives its own current fence and ticket. A
+            // previous-stop cooldown is merely a delay, even on both real start surfaces.
+            previousStopCooling = true;
             var next = await local.BeginCoordinatedBatchAsync(Guid.NewGuid().ToString("N"), uids,
                 DateTimeOffset.UtcNow.AddMinutes(1), useCompletionActions: false);
             Assert.NotEqual(started.BatchId, next.BatchId);
@@ -133,6 +145,13 @@ public sealed partial class FourMemberFinishEntryTests
             Assert.Equal(nextBatch.TakeoverTicket, nextSuspend.Data.Value.GetProperty("takeoverTicket").GetString());
             var nextSubmit = pipe.Received.Last(request => request.Operation == "ext.task.start");
             Assert.Equal(1L, nextSubmit.Data!.Value.GetProperty("expectedStopVersion").GetInt64());
+            Assert.True(cooledSuspends >= 2);
+            Assert.Equal(2, cooledStarts);
+            var retried = pipe.Received.Where(r => r.Operation == "ext.task.start" && r.Data is { } payload
+                && payload.TryGetProperty("expectedStopVersion", out var version) && version.GetInt64() == 1)
+                .Select(r => r.Data!.Value.GetProperty("idempotencyKey").GetString()).ToArray();
+            Assert.Equal(2, retried.Length);
+            Assert.Equal(retried[0], retried[1]); // Same original business request, no new shared attempt.
             Assert.True(stoppedSignal.IsStopped);
             Assert.False(nextBatch.RecoveryStopSignal!.IsStopped);
             Assert.NotEqual(stoppedSignal.Name, nextBatch.RecoveryStopSignal.Name);

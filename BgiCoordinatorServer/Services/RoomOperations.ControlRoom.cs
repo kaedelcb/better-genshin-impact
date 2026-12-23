@@ -162,6 +162,7 @@ public sealed partial class RoomOperations
             var isAllStop = command.Cmd == "stop" && command.Params?.GetValueOrDefault("stopScope")?.ToString() == "all";
             Dictionary<string, string>? pauseTargets = null;
             var allStopGeneration = 0;
+            DateTimeOffset? potStopRequestedAtUtc = null;
             Dictionary<string, (int Generation, DateTimeOffset RequestedAtUtc, string? SupersededResetId)>? purchaseStops = null;
             CoordinatedBatchState? stoppedBatch = null;
             CoordinatedBatchSnapshot? stoppedSnapshot = null;
@@ -189,6 +190,7 @@ public sealed partial class RoomOperations
                     targets.Clear(); // 旧停止的重发不能撤销后来的任务。
                 else if (isAllStop)
                 {
+                    if (IsPotRoom(group)) potStopRequestedAtUtc = _roomManager.ControlUtcNow;
                     // 全停止撤销本房目标的上线意图。中止共享批次时也撤销该批次的其他参与者，
                     // 但不影响别的房间、不把已中止当作已物理清理。
                     IEnumerable<string> disarm = command.Target.Contains("*")
@@ -208,6 +210,13 @@ public sealed partial class RoomOperations
                         }
                     }
                     var stoppedUids = disarm.Distinct(StringComparer.Ordinal).ToArray();
+                    if (!IsPurchaseRoom(group) && !IsPotRoom(group))
+                    {
+                        var withdrawn = command.Target.Contains("*")
+                            ? stoppedUids.Concat(_controlRoomAuth.GetPurchaseRoom(group[5..]).Uids).Distinct(StringComparer.Ordinal).ToArray()
+                            : stoppedUids;
+                        _roomManager.RecordRecoverableOnlineStop(group, withdrawn, _roomManager.ControlUtcNow);
+                    }
                     _roomManager.DisarmOnlineEvents(group, stoppedUids);
                     CancelHolderRequestsOnStop(group, command.Target.Contains("*") ? null : stoppedUids);
                     if (IsPurchaseRoom(group))
@@ -316,6 +325,8 @@ public sealed partial class RoomOperations
                     parameters.Remove("purchaseStopGeneration");
                     parameters.Remove("purchaseStopRequestedAtUtc");
                     parameters.Remove("supersededPurchaseResetId");
+                    parameters.Remove("potStopRequestedAtUtc");
+                    if (potStopRequestedAtUtc is { } potStop) parameters["potStopRequestedAtUtc"] = potStop;
                     if (purchaseStops?.TryGetValue(connectionId, out var purchaseStop) == true)
                     {
                         parameters["purchaseStopGeneration"] = purchaseStop.Generation;
@@ -677,9 +688,22 @@ public sealed partial class RoomOperations
                 && (!IsPotRoom($"CTRL_{roomCode}") || HasPotReceipt($"CTRL_{roomCode}", ctx.ConnectionId, generation));
     }
 
+    internal string RecoverableOnlineEpoch => _roomManager.RecoverableOnlineEpoch;
+
+    internal string? ReadRecoverableOnlineState(GatewayHandlerContext ctx, string roomCode, int generation)
+    {
+        lock (_batchGate)
+        {
+            var group = $"CTRL_{roomCode}";
+            if (_roomManager.GetControlRoomGroup(ctx.ConnectionId) != group || IsPurchaseRoom(group)) return null;
+            return IsPotRoom(group) ? ReadPotRecoverableOnlineState(group, ctx.ConnectionId, generation)
+                : _roomManager.ReadRecoverableOnlineState(group, ctx.ConnectionId, generation);
+        }
+    }
+
     /// <summary>只有当前就绪连接的成员可登记/撤回上线边沿；ack 不是受理凭据。</summary>
     public async Task<ControlRoomResult> ReportOnlineEventAsync(GatewayHandlerContext ctx, int generation,
-        bool isOnlineReady, string roomCode = "")
+        bool isOnlineReady, string roomCode = "", bool recoverableIntent = false, long intentAgeMilliseconds = -1)
     {
         string group;
         bool changed;
@@ -689,8 +713,9 @@ public sealed partial class RoomOperations
             if (joined is null || (roomCode.Length > 0 && joined != $"CTRL_{roomCode}" && joined != roomCode))
                 return new(false, "当前连接未在该房间就绪");
             group = joined;
-            if (isOnlineReady && IsPotRoom(group)) return RegisterPotIntent(group, ctx.ConnectionId, generation);
-            var result = _roomManager.AcceptOnlineEvent(group, ctx.ConnectionId, generation, isOnlineReady, _roomManager.ControlUtcNow);
+            if (isOnlineReady && IsPotRoom(group)) return RegisterPotIntent(group, ctx.ConnectionId, generation, intentAgeMilliseconds);
+            var result = _roomManager.AcceptOnlineEvent(group, ctx.ConnectionId, generation, isOnlineReady, _roomManager.ControlUtcNow,
+                recoverableIntent && !IsPurchaseRoom(group) && !IsPotRoom(group), intentAgeMilliseconds);
             // 撤回先消费已受理的边沿，再读登记用途；两步仍在同一批次锁内。
             if (!isOnlineReady && IsPotRoom(group)) return WithdrawPotIntent(group, ctx.ConnectionId, generation);
             if (!result.Accepted) return new(false, "上线代序号无效或不属于本连接的当前意图");
@@ -753,6 +778,16 @@ public sealed partial class RoomOperations
             }
             catch (InvalidOperationException ex)
             {
+                // 新端的已受理线上意图不因临时占用、断线或绑定目录未读到而结清；旧端保持原协议。
+                if (_roomManager.HasRecoverableOnlineReady(group, now, participants)
+                    && (ex.Message is "previous_batch_active" or "participant_pot_active" or "participant_batch_active_in_another_room"
+                        || ex.Message.StartsWith("batch_participant_unavailable_or_ambiguous:", StringComparison.Ordinal)
+                        || ex.Message.StartsWith("batch_binding_missing:", StringComparison.Ordinal)))
+                {
+                    _roomManager.RetryRecoverableOnlineAdmission(group);
+                    _logger.LogInformation("[联机锄地] 房间 {Group} 保留待执行请求，等待条件恢复：{Reason}", group, ex.Message);
+                    return;
+                }
                 rejection = ex.Message;
                 _roomManager.MarkExhausted(group);
                 _roomManager.DisarmOnlineEvents(group, participants);
@@ -775,14 +810,25 @@ public sealed partial class RoomOperations
     {
         foreach (var group in _roomManager.GetAllControlRoomGroups())
         {
-            bool expired;
+            bool expired, retry;
             lock (_batchGate)
             {
                 var now = _roomManager.ControlUtcNow;
                 expired = _roomManager.ExpireOnlineIntents(group, now);
                 _roomManager.ExpireControlRoomTaskStatus(group, now);
+                retry = false;
+                if (!IsPurchaseRoom(group) && !IsPotRoom(group)
+                    && (!_controlBatches.TryGetValue(group, out var current) || current.IsTerminal)
+                    && _roomManager.HasRecoverableOnlineReady(group, now))
+                {
+                    var connected = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online).ToArray();
+                    retry = connected.Length > 0 && connected.Count(p => RoomManager.HasLiveOnlineIntent(p, now))
+                        >= connected.Min(p => Math.Max(1, p.ExpectedHoeingPlayers));
+                    if (retry) _roomManager.RetryRecoverableOnlineAdmission(group);
+                }
             }
             if (expired) await BroadcastControlRoomPlayersAsync(group, forceFull: false);
+            if (retry) await TryStartRoundAsync(group);
         }
         ScanPurchaseWaits();
     }

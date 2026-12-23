@@ -262,12 +262,14 @@ public sealed partial class TaskCenterHost
                 || _reservedWorkflows.Contains(run.WorkflowId) || !HasOriginalAdmissionMapping(run)) return false;
         RequireCompletionWorkflowAuthority(batch, ct);
         await ext.EnsureCoordinatedRecoveryStopAsync(batch, ct).ConfigureAwait(false);
-        var stop = await ext.ReadStateContinuationStopVersionAsync(replacement, ct).ConfigureAwait(false);
-        if (stop is null) return false;
-        if (stop != 0) { batch.Cancel(); throw new BgiStateContinuationStoppedException("后继进程已有明确停止，原完成动作不续跑"); }
+        var fence = await ext.ReadStateContinuationStopFenceAsync(replacement, ct).ConfigureAwait(false);
+        if (fence is null || !ViewModels.CoordinatedBatchLoop.SameEpoch(replacement, ext.ServerEpoch)) return false;
+        var stop = batch.ConfirmRecoveryStopFence(replacement, fence, CommandExecutor.ProbeOriginalBgiProcess);
+        if (fence.LastManualStopTimestamp >= source.IntentTimestamp || fence.PreviousPurchaseStopTimestamp >= source.IntentTimestamp)
+        { batch.Cancel(); throw new BgiStateContinuationStoppedException("原完成动作已被更新的人工停止撤销"); }
         var snapshot = _workflows.LoadSnapshot(run.WorkflowId);
         if (snapshot.Revision != run.WorkflowRevision) return false;
-        if (!_runs.AppendCompletionWorkflowProcessContinuation(run.RunId, batch, previous, replacement, out var retained)
+        if (!_runs.AppendCompletionWorkflowProcessContinuation(run.RunId, batch, previous, replacement, stop, out var retained)
             || retained is null) return false;
         var handedToDriver = false;
         try

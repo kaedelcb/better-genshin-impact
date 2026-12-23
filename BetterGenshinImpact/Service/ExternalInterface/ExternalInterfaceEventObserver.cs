@@ -42,13 +42,16 @@ internal sealed class ExternalInterfaceEventObserver
     {
         try
         {
-            _logger = App.GetService<ILogger<ExternalInterfaceEventObserver>>() ?? (Microsoft.Extensions.Logging.ILogger)NullLogger.Instance;
+            _logger = System.Windows.Application.Current is App ? ReadDesktopLogger() : NullLogger.Instance;
         }
         catch
         {
             _logger = NullLogger.Instance;
         }
     }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static ILogger ReadDesktopLogger() => App.GetService<ILogger<ExternalInterfaceEventObserver>>() ?? (ILogger)NullLogger.Instance;
 
     public bool IsRunning
     {

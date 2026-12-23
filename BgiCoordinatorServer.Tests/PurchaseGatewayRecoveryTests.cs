@@ -31,9 +31,9 @@ public sealed class PurchaseGatewayRecoveryTests : IDisposable
             clientInstanceId: instance ?? "executor-" + uid)).Success);
     }
 
-    private async Task Connect(bool create = true, bool expanded = false)
+    private async Task Connect(bool create = true, bool expanded = false, TimeProvider? clock = null)
     {
-        _h = new(controlRoomAuth: new ControlRoomAuth(_root));
+        _h = new(controlRoomAuth: new ControlRoomAuth(_root), controlTimeProvider: clock);
         if (create)
         {
             var created = _h.Ops.CreateControlRoom(_monitor, Password, A, _uids, roomType: ControlRoomType.Purchase);
@@ -91,6 +91,97 @@ public sealed class PurchaseGatewayRecoveryTests : IDisposable
             var status = Sync(uid, 1);
             Assert.True(status.Registration!.Registered, $"{uid}：{status.Registration.BlockedReason}，下限={status.Registration.GenerationFloor}，指令={string.Join(',', status.Instructions.Select(i => i.Kind))}");
         }
+    }
+
+    private sealed class RecoveryClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 15, 9, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task ExpiredConfirmedHolderReceiptDoesNotLoseAcceptedMainRequestsAndSameRoundRecovers()
+    {
+        var clock = new RecoveryClock();
+        await Connect(clock: clock);
+        _h.Ops.SyncArtifactsPurchase(_monitor, new(_code, false, false, 0,
+            Settings: new([X, Y, Z], HolderPreparationWaitSeconds: 2, GatheringRecoveryWaitSeconds: 2)));
+        await PrepareHolders(X, Y, Z);
+        clock.Now = clock.Now.AddMinutes(31);
+        await _h.Ops.ScanControlRoomTimeoutsAsync();
+        var collision = Sync(X, 1);
+        Assert.False(collision.Registration!.Registered);
+        Assert.Equal(1, collision.Registration.GenerationFloor);
+        Assert.True(Member(collision, X).Registered);
+        await Online(Y, 2);
+        Assert.True(Sync(Y, 2).Registration!.Registered);
+        await Online(Z, 2);
+        Assert.True(Sync(Z, 2).Registration!.Registered);
+
+        await Join(A);
+        await Join(B);
+        Assert.True((await Manual(Select("both", A, B))).Accepted);
+        var a = Instruction(Sync(A), "ManualOnline");
+        var b = Instruction(Sync(B), "ManualOnline");
+        await Online(A);
+        await Online(B);
+        Sync(A, 1, [a.Id]);
+        var waiting = Sync(B, 1, [b.Id]);
+        var batch = waiting.View!.BatchId;
+        var attempt = Member(waiting, A).AttemptId;
+        clock.Now = clock.Now.AddSeconds(5);
+        await _h.Ops.ScanControlRoomTimeoutsAsync();
+        Assert.False(View().View!.Ended);
+        Assert.Equal("Waiting", Member(View(), A).State);
+        Assert.Equal("Waiting", Member(View(), B).State);
+        Assert.Equal("recovering", Member(View(), X).State);
+        Assert.Contains("报名回执", Member(View(), X).Reason);
+        Assert.Null(View().View!.WaitUntilUtc);
+
+        // 协调服重启，回执都要重新核实，但原批次、报名和候场顺序保留。
+        await Connect(create: false, clock: clock);
+        foreach (var uid in new[] { A, B, X, Y, Z }) await Join(uid);
+        var pending = Sync(X, 1);
+        Assert.False(pending.Registration!.Registered);
+        Assert.Equal(0, pending.Registration.GenerationFloor); // 当前新连接尚无回执，先补原号，而非不停换号。
+        foreach (var (uid, generation) in new[] { (A, 1), (B, 1), (Y, 2), (Z, 2), (X, 2) })
+        {
+            await Online(uid, generation);
+            Assert.True(Sync(uid, generation).Registration!.Registered);
+        }
+        var opened = Sync(A, 1);
+        var start = Instruction(opened, "StartRound");
+        var seat = Instruction(Sync(X, 2), "StartRound");
+        Assert.Equal(batch, opened.View!.BatchId);
+        Assert.Equal(attempt, Member(opened, A).AttemptId);
+        Assert.Equal(start.RoundId, seat.RoundId);
+        Assert.NotNull(seat.RequestedAtUtc);
+        Sync(A, 1, [start.Id], [new(start.RoundId, "report", new(PurchasePhase.HostReady), StartInstructionId: start.Id),
+            new(start.RoundId, "report", new(PurchasePhase.RouteCompleted, Route: "prior-route"), StartInstructionId: start.Id)]);
+        await _h.Ops.HandleDisconnectAsync(Client(X), null);
+        clock.Now = clock.Now.AddSeconds(10);
+        await _h.Ops.ScanControlRoomTimeoutsAsync();
+        Assert.Equal(start.RoundId, View().View!.RoundFor(A));
+        Assert.Equal("Gathering", Member(View(), A).State);
+        await Join(X);
+        await Online(X, 2);
+        var recovered = Sync(X, 2);
+        Assert.Equal(seat.Id, Instruction(recovered, "StartRound").Id);
+        var original = Sync(A, 1);
+        Assert.Contains("prior-route", original.Rounds.Single(r => r.RoundId == start.RoundId).Snapshot.CompletedRoutes!);
+        Assert.Equal(attempt, Member(original, A).AttemptId);
+        Assert.Equal("Waiting", Member(original, B).State);
+        await Stop("new-explicit-stop", X);
+        var withdrawn = Sync(X, 2);
+        var stop = Instruction(withdrawn, "StopPurchase");
+        Assert.Equal(seat.Id, stop.SupersededStartInstructionId);
+        Assert.False(withdrawn.Registration!.Registered);
+        var blocked = _h.Ops.SyncArtifactsPurchase(Client(X), new(_code, true, true, 3,
+            Acknowledged: [stop.Id], RecoveryVersion: 1, AutomaticHolderOnline: true));
+        Assert.False(blocked.Registration!.Registered);
+        Assert.Equal("已人工下线，等待新的明确上线", blocked.Registration.BlockedReason);
+        Assert.Equal(start.RoundId, View().View!.RoundFor(A));
+        Assert.Equal("Waiting", Member(View(), B).State);
     }
 
     [Fact]

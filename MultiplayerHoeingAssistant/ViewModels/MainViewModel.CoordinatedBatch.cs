@@ -23,11 +23,11 @@ public partial class MainViewModel
         {
             var ext = External();
             if (!CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch))
-                throw new InvalidOperationException("普通任务终态核对前 BGI 纪元已变化");
+                throw new IOException("普通任务终态核对前 BGI 纪元已变化");
             var (_, job) = await ext.QueryJobStatusAsync(jobId, ct);
             if (!ReferenceEquals(ext, _externalClient) || ext.State != BgiExternalLinkState.Ready
                 || !CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch))
-                throw new InvalidOperationException("普通任务终态核对期间 BGI 身份或通道已变化");
+                throw new IOException("普通任务终态核对期间 BGI 身份或通道已变化");
             return job is null ? null : CoordinatedBatchLoop.ConfirmsLocalTaskExit(job, jobId, epoch, requestKey, cancelled);
         }
         var io = new CoordinatedBatchRuntime
@@ -43,6 +43,20 @@ public partial class MainViewModel
                 batch, stage, result, reason, index, attempt, ct),
             ReadJobs = ct => External().QueryJobListAsync(ct),
             ReadBoundEpoch = () => _externalClient is { State: BgiExternalLinkState.Ready } bound ? bound.ServerEpoch : null,
+            VerifyStopFence = async (epoch, ct) =>
+            {
+                var ext = External();
+                if (!CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch))
+                    throw new IOException("等待原 BGI 停止事实");
+                if (batch.PriorityRecoveryEnabled)
+                    await ext.EnsureCoordinatedRecoveryStopAsync(batch, ct);
+                else if (batch.StateContinuationStopVersion is { } frozen)
+                {
+                    var current = await ext.ReadStateContinuationStopVersionAsync(epoch, ct)
+                        ?? throw new IOException("等待原 BGI 停止事实");
+                    if (current != frozen) throw new BgiStateContinuationStoppedException("BGI 已明确停止原联机请求");
+                }
+            },
             ReadTerminal = (jobId, ct) => External().QueryTaskQueueStatusAsync(jobId, ct),
             StateContinuationEnabled = batch.StateContinuationEnabled,
             StateContinuationAvailable = () => _externalClient?.HasCapability("task.stateContinuation.v1") == true
@@ -60,6 +74,10 @@ public partial class MainViewModel
                 if (!ext.HasCapability("hoeing.batchOutcome.v1") || !ext.HasCapability("hoeing.coordinatedStart.v1")
                     || !ext.HasCapability("hoeing.finishEvidence.v1"))
                     throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "BGI 缺少统一联机启动/结果能力，启动未发送");
+                if (!CoordinatedBatchLoop.SameEpoch(ext.ServerEpoch, epoch))
+                    throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "原 BGI 进程正在恢复，启动未发送");
+                if (batch.PriorityRecoveryEnabled)
+                    await ext.EnsureCoordinatedRecoveryStopAsync(batch, admittedToken);
                 if (owner == null || !ReferenceEquals(owner, _commandExecutor)
                     || !owner.EnsureCoordinatedStartTicket(batch, ext, epoch))
                     throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "本批接管票据已变化，启动未发送");
@@ -105,11 +123,10 @@ public partial class MainViewModel
                 if (CommandExecutor.ProbeOriginalBgiProcess(previous) != false)
                     throw new IOException("原 BGI 尚未确认退出，不启动替代执行");
                 batch.ObserveRecoveryStopSignal();
-                ct.ThrowIfCancellationRequested();
-                if (batch.RecoveryStopSignal is null)
-                    throw new IOException("原停止事实的两个持有者均已丢失，不能猜测恢复授权");
+                RequireCoordinatedControlContext(batch, ct);
                 var ready = await EnsureTaskCenterExecutionReadyAsync(ct);
                 if (ready is not null) throw new IOException(ready);
+                RequireCoordinatedControlContext(batch, ct);
                 var ext = External();
                 var current = ext.ServerEpoch ?? throw new IOException("新 BGI 身份暂不可读");
                 if (CoordinatedBatchLoop.SameEpoch(previous, current))
@@ -119,10 +136,16 @@ public partial class MainViewModel
                     var retired = batch.ExecutionEpoch ?? previous;
                     if (CommandExecutor.ProbeOriginalBgiProcess(retired) != false)
                         throw new IOException("恢复中的前一个进程尚未确认退出，保留同一准备");
-                    var stopVersion = await ext.ReadStateContinuationStopVersionAsync(current, ct);
-                    if (stopVersion is null) throw new IOException("新 BGI 停止状态暂不可读");
-                    if (stopVersion != 0) throw new BgiStateContinuationStoppedException("新 BGI 已被明确停止，不恢复原安排");
-                    batch.RebindExitedProcess(retired, current);
+                    var stopVersion = await ext.EnsureCoordinatedRecoveryStopAsync(batch, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (!ReferenceEquals(ext, _externalClient) || !CoordinatedBatchLoop.SameEpoch(ext.ServerEpoch, current))
+                        throw new IOException("恢复期间 BGI 通道又已变化");
+                    var retiredOwner = _commandExecutor ?? throw new IOException("恢复执行器暂不可用");
+                    if (retiredOwner.TakeoverTicketSnapshot is { } held && held != batch.TakeoverTicket)
+                        throw new IOException("本机存在新的接管责任，等待其结清");
+                    if (!await retiredOwner.AbandonExitedCoordinatedOwnershipAsync(batch.TakeoverTicket, retired, ct))
+                        throw new IOException("原进程退出后的接管责任仍待核对");
+                    batch.RebindExitedProcess(retired, current, stopVersion);
                     batch.PersistRecovery?.Invoke();
                 }
                 if (!CoordinatedBatchLoop.SameEpoch(batch.ExecutionEpoch, current))
@@ -157,6 +180,7 @@ internal sealed class CoordinatedBatchRuntime
     internal required Func<string, string, string, int, int, CancellationToken, Task<CoordinatedBatchSnapshot>> Exchange { get; init; }
     internal required Func<CancellationToken, Task<BgiJobListSnapshot?>> ReadJobs { get; init; }
     internal Func<BgiEpoch?>? ReadBoundEpoch { get; init; }
+    internal Func<BgiEpoch, CancellationToken, Task>? VerifyStopFence { get; init; }
     internal required Func<string, CancellationToken, Task<BgiTaskQueueStatus?>> ReadTerminal { get; init; }
     internal required Func<string, CancellationToken, Task> CancelOwned { get; init; }
     internal Func<string, CancellationToken, Task<bool>>? CancelOwnedForRetry { get; init; }
@@ -191,6 +215,8 @@ internal sealed class CoordinatedBatchRuntime
     internal Func<string, BgiEpoch, string, CancellationToken, Task<bool?>>? ConfirmLocalTasksCancellation { get; init; }
 }
 
+internal sealed class CoordinatedPermanentFailureException(string message) : InvalidOperationException(message);
+
 internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedBatchRuntime io)
 {
     private BatchExpectedItem? _item;
@@ -215,6 +241,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
     private DateTime? _observationUnavailableSince;
     private long? _observationUnavailableTimestamp;
     private CoordinatedBatchSnapshot? _lastObservedTeam;
+    private bool _restoredServerChecked;
     private readonly Dictionary<string, (string JobId, BgiEpoch Epoch)> _pendingAcknowledgements = new(StringComparer.Ordinal);
     private bool ContinueByState
     {
@@ -236,7 +263,10 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
 
     private void RestoreProgress()
     {
-        if (!batch.RestoredFromRecovery || batch.RecoveryProgress is not { } saved) return;
+        if (!batch.RestoredFromRecovery) return;
+        _epoch = batch.ProcessRecoveryPreviousEpoch ?? batch.ExecutionEpoch;
+        _stage = batch.TakenOver ? "takeoverConfirmed" : batch.Prepared ? "prepared" : "registered";
+        if (batch.RecoveryProgress is not { } saved) return;
         _index = saved.Index; _attempt = saved.Attempt; _stage = saved.Stage;
         _result = saved.Result; _reason = saved.Reason; _completedNative = saved.CompletedNative;
         _hoeingFinished = saved.HoeingFinished;
@@ -258,6 +288,79 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
         }
     }
 
+    /// <summary>After a restart, accepted room progress can be newer than the local
+    /// checkpoint (e.g. its last write failed). Exchange already used the original
+    /// member token. Do not re-submit a binding that the room has acknowledged.</summary>
+    private async Task ReconcileRestoredProgressAsync(CoordinatedBatchSnapshot team, CancellationToken ct)
+    {
+        if (_restoredServerChecked || !batch.RestoredFromRecovery || !batch.PriorityRecoveryEnabled
+            || team.Phase is not ("running" or "stopping" or "completed")) return;
+        var own = team.Members.SingleOrDefault(m => m.Uid == batch.SelfUid);
+        if (own is not { Stage: "takeoverConfirmed" } || _epoch is null || !batch.TakenOver) return;
+        var next = team.Phase == "completed" ? team.Index - 1 : team.Index;
+        if (next < _index || next >= batch.Bindings.Count) return;
+        // A completed room resets its final attempt counter when every local tail
+        // has ended. Keep a matching locally saved terminal and its exact job key.
+        var ended = own.Result is "succeeded" or "local_tasks_failed" or "failed" or "stopped";
+        var same = next == _index && (team.Attempt == _attempt || team.Phase == "completed" && ended);
+        if (ended && (own.Result != _result || _item?.State != BatchItemState.TerminalConfirmed) || !same)
+        {
+            if (!ended && team.Phase == "running" && OriginalProcessExited())
+            {
+                if (io.RecoverProcess is null) throw new IOException("原批次后继进程暂不可恢复");
+                var replacement = await io.RecoverProcess(_epoch, ct);
+                _epoch = replacement;
+                batch.ExecutionEpoch = replacement;
+            }
+            if (!same)
+            {
+                _item = null; _result = ""; _reason = ""; _completedNative = 0;
+                _hoeingFinished = false; _cancelSent = false;
+                _retryStopDeferredForGameRecovery = false;
+                if (batch.LocalCompletionReady && !batch.CoordinatedSucceeded) batch.RetryUnfinishedJointItem();
+                if (next == _index) batch.ResetRoomBindingEvidence(_index);
+                _index = next; _attempt = team.Attempt;
+                batch.MarkCurrentBindingStarted();
+            }
+            if (ended)
+            {
+                if (_result != own.Result) _item = null;
+                // This is a member's accepted terminal report, not a synthetic BGI job.
+                // No handle is manufactured and no result ACK is sent for an unknown handle.
+                var binding = batch.Bindings[_index];
+                _item ??= new(binding.Name, binding.Type == "onedragon") { RequestKey = RequestKey(batch.BatchId, batch.SelfUid, _index, _attempt) };
+                _item.State = BatchItemState.TerminalConfirmed;
+                _result = own.Result; _reason = own.Reason;
+                if (_result is "succeeded" or "local_tasks_failed")
+                {
+                    batch.MarkCurrentBindingSucceeded();
+                    if (_result == "local_tasks_failed" || team.Reason.StartsWith("completed_with_task_errors:", StringComparison.Ordinal)
+                        && team.Reason["completed_with_task_errors:".Length..].Split(',').Contains(batch.SelfUid, StringComparer.Ordinal))
+                        batch.RestoreReportedLocalTaskError(own.Reason);
+                    if (_index == batch.Bindings.Count - 1)
+                    {
+                        if (batch.LocalTasksFailed) batch.MarkLocalFinishedWithTaskErrors(_epoch!);
+                        else batch.MarkLocalSuccess(_epoch!);
+                    }
+                }
+                io.ItemStatus(_index, own.Result == "succeeded" ? "completed" : "failed", "已接回服务端原成员终态：" + own.Result);
+            }
+            else
+            {
+                // A later binding is still pending. Its exact retained request key is
+                // looked up before a send; earlier indices are not replayed.
+                _hoeingFinished = own.HoeingFinished;
+                var binding = batch.Bindings[_index];
+                _item ??= new(binding.Name, binding.Type == "onedragon")
+                { RequestKey = RequestKey(batch.BatchId, batch.SelfUid, _index, _attempt), GameBatchId = GameBatchIdentity(), State = BatchItemState.Submitted };
+            }
+            batch.SetControlItemSubmitted(_item?.State == BatchItemState.Submitted);
+            SaveProgress();
+        }
+        if (own.HoeingFinished) _hoeingFinished = true;
+        _restoredServerChecked = true;
+    }
+
     internal static bool SameEpoch(BgiEpoch? expected, BgiEpoch? actual) => expected != null && actual != null
         && expected.ProcessId == actual.ProcessId && expected.StartTicksUtc == actual.StartTicksUtc;
 
@@ -276,7 +379,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
 
     internal static bool KnownRejection(string? code) => code is "queue_full" or "queue_unavailable"
         or "capability_required" or "invalid_request" or "stale_epoch" or "request_expired"
-        or "unsupported_operation" or "task_busy" or "manual_stop_cooldown";
+        or "unsupported_operation" or "task_busy" or "manual_stop_cooldown" or "service_unavailable";
 
     private async Task<CoordinatedBatchSnapshot> ExchangeAsync(CancellationToken ct, TimeSpan? remaining = null)
     {
@@ -335,7 +438,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             throw;
         }
         catch (Exception ex) when (ContinueByState && !batch.IsCancellationRequested
-            && ex is not ControlContextRevokedException)
+            && ex is not (ControlContextRevokedException or CoordinatedPermanentFailureException))
         {
             // Retry only after the previous stage has ended; its ticket/frozen request stays on this batch.
             io.Status("reconciling", "本机准备尚未完成，按原批次继续：" + ex.Message);
@@ -410,6 +513,15 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 {
                     batch.Cancel();
                     ct.ThrowIfCancellationRequested();
+                }
+                try { await ReconcileRestoredProgressAsync(team, ct); }
+                catch (BgiStateContinuationStoppedException) { batch.Cancel(); throw; }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is not ControlContextRevokedException
+                    && ex is IOException or TimeoutException or OperationCanceledException)
+                {
+                    io.Status("reconciling", "原成员恢复进度暂未核对，等待恢复：" + ex.Message);
+                    await Task.Delay(io.PollInterval, ct);
+                    continue;
                 }
                 if (_result == "local_tasks_failed" && batch.ObserveLocalTasksFailureAccepted(team) && !ContinueByState)
                 {
@@ -507,10 +619,18 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                             await Task.Delay(io.PollInterval, ct);
                             continue;
                         }
-                        if (!batch.TakenOver && (batch.IncomingRoomOrchestrationIntentId is not null
-                            || batch.Start?.Source == "online" && batch.ExecutionEpoch is not null)
+                        if (!batch.TakenOver && batch.ExecutionEpoch is not null
+                            && (batch.PriorityRecoveryEnabled || batch.IncomingRoomOrchestrationIntentId is not null
+                                || batch.Start?.Source == "online")
                             && !SameEpoch(batch.ExecutionEpoch, preparedEpoch))
                         {
+                            if (batch.PriorityRecoveryEnabled)
+                            {
+                                _prepare = null; // Recheck the original intent against the replacement before rebinding.
+                                io.Status("reconciling", "准备完成后 BGI 进程变化，保留本批继续核对");
+                                await Task.Delay(io.PollInterval, ct);
+                                continue;
+                            }
                             batch.Cancel();
                             throw new BgiStateContinuationStoppedException("上线受理后 BGI 进程已变化，不能沿用原停止状态接管");
                         }
@@ -552,9 +672,20 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                             await Task.Delay(io.PollInterval, ct);
                             continue;
                         }
-                        if (!SameEpoch(_epoch, takeoverEpoch)) throw new InvalidOperationException("接管期间 BGI 纪元已改变");
+                        if (!SameEpoch(_epoch, takeoverEpoch))
+                        {
+                            if (batch.PriorityRecoveryEnabled)
+                            {
+                                _takeover = null;
+                                io.Status("reconciling", "接管后 BGI 身份变化，保留本批等待核对");
+                                await Task.Delay(io.PollInterval, ct);
+                                continue;
+                            }
+                            throw new InvalidOperationException("接管期间 BGI 纪元已改变");
+                        }
                         _observationUnavailableSince = null;
                         batch.TakenOver = true;
+                        if (batch.ProcessRecoveryPreviousEpoch is not null) batch.CompleteProcessRecovery();
                         _stage = "takeoverConfirmed";
                     }
                 }
@@ -670,11 +801,13 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 _item ??= new(lost.Name, lost.Type == "onedragon")
                     { RequestKey = RequestKey(batch.BatchId, batch.SelfUid, _index, _attempt) };
                 _item.State = BatchItemState.TerminalConfirmed;
-                if ((waitingForTail || team.Phase == "running" && _hoeingFinished) && _item.JobId is { } jobId)
+                if ((waitingForTail || team.Phase == "running" && _hoeingFinished))
                 {
                     _result = "local_tasks_failed";
                     _reason = "联机锄地已完成，原 BGI 在后续普通任务期间退出";
-                    batch.RecordLocalTasksFailure(_epoch!, _reason, _index, _attempt, jobId, _item.RequestKey);
+                    if (_item.JobId is { } jobId)
+                        batch.RecordLocalTasksFailure(_epoch!, _reason, _index, _attempt, jobId, _item.RequestKey);
+                    else batch.RestoreReportedLocalTaskError(_reason);
                     batch.MarkCurrentBindingSucceeded();
                     batch.MarkLocalFinishedWithTaskErrors(_epoch!);
                     io.ItemStatus(_index, "failed", _reason);
@@ -727,7 +860,10 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
         if (_index >= batch.Bindings.Count) throw new InvalidOperationException("运行项越过冻结绑定范围");
         var binding = batch.Bindings[_index];
         if (ContinueByState && io.ReadBoundEpoch?.Invoke() is { } boundEpoch && !SameEpoch(_epoch, boundEpoch))
+        {
+            if (batch.PriorityRecoveryEnabled) throw new IOException("原 BGI 进程或连接正在变化，等待旧进程退出和恢复授权");
             throw new ControlContextRevokedException("原 BGI 已明确变化，撤销旧批次的新启动权限", batch.Cts.Token);
+        }
         _item ??= new BatchExpectedItem(binding.Name, binding.Type == "onedragon")
             { RequestKey = RequestKey(batch.BatchId, batch.SelfUid, _index, _attempt), GameBatchId = GameBatchIdentity(),
                 State = batch.PriorityRecoveryEnabled ? BatchItemState.Submitted : BatchItemState.PendingSubmit };
@@ -741,7 +877,11 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
         if (jobs is null && !ContinueByState) return;
         if (jobs is not null)
         {
-            if (!SameEpoch(_epoch, jobs.Epoch)) throw new InvalidOperationException("BGI 纪元已变化，不向后继进程重放");
+            if (!SameEpoch(_epoch, jobs.Epoch))
+            {
+                if (batch.PriorityRecoveryEnabled) throw new IOException("BGI 纪元已变化，等待原进程核对及恢复");
+                throw new InvalidOperationException("BGI 纪元已变化，不向后继进程重放");
+            }
             AttachOriginalJob(jobs);
         }
         BgiTaskQueueStatus? original = null;
@@ -751,18 +891,24 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             if (original is not null)
             {
                 if (!SameEpoch(_epoch, original.Epoch))
+                {
+                    if (batch.PriorityRecoveryEnabled) throw new IOException("原请求查询期间 BGI 纪元已变化，等待核对");
                     throw new InvalidOperationException("原请求查询的 BGI 纪元已变化，不重放");
+                }
                 if (original.IdempotencyKey != _item.RequestKey)
                     throw new InvalidOperationException("原请求查询返回了不同请求编号，不重放");
+                var priorRejected = jobs?.Jobs.Any(j => j.JobId is { } observed && _item.JobId is { } prior
+                    && SameJob(observed, prior) && j.IdempotencyKey == _item.RequestKey && IsUnacceptedQueueDiagnostic(j)) == true;
                 if (!string.IsNullOrWhiteSpace(original.TaskHandle))
                 {
-                    if (_item.JobId is not null && !SameJob(_item.JobId, original.TaskHandle))
+                    if (_item.JobId is not null && !SameJob(_item.JobId, original.TaskHandle) && !priorRejected)
                         throw new InvalidOperationException("原请求对应的任务编号冲突，不重放");
                     _item.JobId = original.TaskHandle;
                 }
-                else if (original.Status == "not_found" && _item.JobId is null)
+                else if (original.Status == "not_found" && (_item.JobId is null || priorRejected))
                 {
                     // Only the retained-key authority can prove absence; an empty ordinary JobRegistry cannot.
+                    _item.JobId = null;
                     _item.State = BatchItemState.PendingSubmit;
                     batch.SetControlItemSubmitted(false);
                     io.ItemStatus(_index, "pending", "原键权威查询确认尚未提交");
@@ -874,7 +1020,23 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             }
             ct.ThrowIfCancellationRequested();
             _observationUnavailableSince = null;
-            _result = localTasksFailure ? "local_tasks_failed" : CoordinatedBatchOutcome.Classify(terminal, team.Phase == "stopping");
+            var retryableExit = false;
+            if (batch.PriorityRecoveryEnabled && exact && terminal!.ExecutionExitConfirmed
+                && terminal.ErrorCode is "manual_stop_version_conflict" or "manual_stop_cooldown" or "game_recovery_cancelled")
+            {
+                // A terminal reason alone does not prove F11. In particular older BGI
+                // startup paths also use manual_stop_version_conflict for non-stop errors.
+                // A fresh same-epoch fence distinguishes them without rebinding authority.
+                if (io.VerifyStopFence is null)
+                {
+                    ObservationUnavailable("原终态的停止原因仍待核对");
+                    return;
+                }
+                await io.VerifyStopFence(_epoch!, rpc.Token);
+                retryableExit = true;
+            }
+            _result = localTasksFailure ? "local_tasks_failed" : retryableExit ? "failed"
+                : CoordinatedBatchOutcome.Classify(terminal, team.Phase == "stopping");
             if (!localTasksFailure && _completedNative > 0 && (terminal?.Status == "failed" || _result == "stopped"))
                 _result = "local_failed"; // The group failed after real hoeing work; restarting it would repeat that work.
             if (!string.IsNullOrWhiteSpace(terminal?.ErrorCode))
@@ -962,7 +1124,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
             io.ItemStatus(_index, "unknown", "启动回执未确认");
             return;
         }
-        if (ContinueByState && !submitted.Success && submitted.ErrorCode == "manual_stop_fence")
+        if (ContinueByState && !submitted.Success && submitted.ErrorCode is "manual_stop_fence" or "manual_stop_version_conflict")
         {
             // The same key might have been accepted before its reply was lost: reconcile/cancel it, never create a new key.
             batch.Cancel();
@@ -970,11 +1132,18 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
         }
         if (!submitted.Success && KnownRejection(submitted.ErrorCode))
         {
-            if (ContinueByState && submitted.ErrorCode is ("queue_full" or "queue_unavailable" or "task_busy"))
+            if (ContinueByState && submitted.ErrorCode is ("queue_full" or "queue_unavailable" or "task_busy"
+                or "manual_stop_cooldown" or "service_unavailable" or "stale_epoch"))
             {
-                _item.State = BatchItemState.PendingSubmit;
-                batch.SetControlItemSubmitted(false);
-                ObservationUnavailable("BGI 尚未接收原请求，等待后继续：" + submitted.ErrorCode);
+                // The rejection only concerns this send. Retained-key lookup on the next
+                // iteration proves whether an earlier lost reply was accepted. Waiting on
+                // cooldown keeps the original stop fence; it cannot create a new intent.
+                if (io.ResolveOriginal is null)
+                {
+                    _item.State = BatchItemState.PendingSubmit;
+                    batch.SetControlItemSubmitted(false);
+                }
+                ObservationUnavailable("BGI 尚未接收本次发送，按原请求核对并继续：" + submitted.ErrorCode);
                 return;
             }
             _item.State = BatchItemState.TerminalConfirmed;
@@ -1036,12 +1205,25 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
         io.Status("reconciling", message + "，正在按原任务身份补查；未重发任务");
     }
 
+    private static bool IsUnacceptedQueueDiagnostic(BgiJobInfo job)
+        => job.State == "rejected" && job.ErrorCode == "queue_full";
+
     private void AttachOriginalJob(BgiJobListSnapshot jobs)
     {
         if (_item == null || _item.State != BatchItemState.Submitted) return;
-        var matches = jobs.Jobs.Where(j => j.IdempotencyKey == _item.RequestKey).ToList();
-        if (matches.Count > 1 || (matches.Count == 1 && _item.JobId != null && !SameJob(matches[0].JobId, _item.JobId)))
+        // BGI's queue-full branch writes a diagnostic Registry row but no retained
+        // queue item. The exact retained-key query, not that row, controls retry.
+        var matches = jobs.Jobs.Where(j => j.IdempotencyKey == _item.RequestKey
+            && !(ContinueByState && IsUnacceptedQueueDiagnostic(j))).ToList();
+        if (matches.Count > 1) throw new InvalidOperationException("原请求键对应的作业身份冲突");
+        if (matches.Count == 1 && _item.JobId != null && !SameJob(matches[0].JobId, _item.JobId))
+        {
+            // Older assistant versions could persist the rejected diagnostic's ID. Only
+            // the retained key may replace it with the actual accepted receipt.
+            if (ContinueByState && jobs.Jobs.Any(j => j.JobId is { } observed && SameJob(observed, _item.JobId)
+                && j.IdempotencyKey == _item.RequestKey && IsUnacceptedQueueDiagnostic(j))) return;
             throw new InvalidOperationException("原请求键对应的作业身份冲突");
+        }
         if (matches.Count == 1) _item.JobId ??= matches[0].JobId;
     }
 
@@ -1051,6 +1233,7 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
         while (!ct.IsCancellationRequested)
         {
             if (OriginalProcessExited()) return true;
+            var originalAbsent = false;
             if (ContinueByState && io.ResolveOriginal is not null)
             {
                 var retained = await ReadObservationAsync(token => io.ResolveOriginal(_item.RequestKey, token), ct);
@@ -1058,6 +1241,9 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 {
                     if (!SameEpoch(_epoch, retained.Epoch) || retained.IdempotencyKey != _item.RequestKey)
                         return OriginalProcessExited();
+                    originalAbsent = retained.Status == "not_found";
+                    if (originalAbsent && _item.JobId is null)
+                        return true; // The exact retained-key authority confirms no accepted job remains.
                     if (!string.IsNullOrWhiteSpace(retained.TaskHandle))
                     {
                         if (_item.JobId is not null && !SameJob(_item.JobId, retained.TaskHandle)) return false;
@@ -1082,6 +1268,9 @@ internal sealed class CoordinatedBatchLoop(OnlineHoeingBatch batch, CoordinatedB
                 continue;
             }
             if (!SameEpoch(_epoch, jobs.Epoch)) return OriginalProcessExited();
+            if (originalAbsent && _item.JobId is { } diagnostic
+                && jobs.Jobs.Any(j => j.JobId is { } observed && SameJob(observed, diagnostic)
+                    && j.IdempotencyKey == _item.RequestKey && IsUnacceptedQueueDiagnostic(j))) return true;
             AttachOriginalJob(jobs);
             if (_item.JobId == null) return false; // 查无作业不是未发送；不能释放本批责任。
             var terminal = await io.ReadTerminal(_item.JobId, ct);

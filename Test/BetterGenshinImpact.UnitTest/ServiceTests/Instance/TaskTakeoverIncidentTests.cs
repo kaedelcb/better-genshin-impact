@@ -1257,14 +1257,16 @@ public sealed class TaskTakeoverIncidentTests : IDisposable
     [Fact]
     public async Task ExtTaskCancel_WithDirectionalIdentity_LeavesRealQueuedItemUntouched()
     {
-        // 真实在队项 + 真实单例：若回归成"先按句柄取消、再校验身份"，在队项会被移除。
+        // 真实协调器、私有队列：若回归成"先按句柄取消、再校验身份"，在队项会被移除。
+        // 注入日志器避免读取产品 App/IPC 单例而触发正在运行的实际实例。
+        using var coordinator = new BgiTaskCoordinator(() => false, (_, _) => { }, NullLogger.Instance);
         Assert.True(await TaskControl.TaskSemaphore.WaitAsync(0));
         try
         {
-            var submitted = BgiTaskCoordinator.Instance.Submit(new BgiTaskCoordinator.TaskSubmission(
+            var submitted = coordinator.Submit(new BgiTaskCoordinator.TaskSubmission(
                 9, "真实在队组", null, 0, (_, __) => Task.FromResult(false)));
             Assert.Equal(BgiTaskCoordinator.SubmitStatus.Queued, submitted.Status);
-            Assert.Equal(1, BgiTaskCoordinator.Instance.QueueDepth);
+            Assert.Equal(1, coordinator.QueueDepth);
 
             var request = InstanceIpcEnvelope.Request("ext.task.cancel", new
             {
@@ -1274,17 +1276,81 @@ public sealed class TaskTakeoverIncidentTests : IDisposable
                 bgiEpoch = new { processId = JobRegistry.CurrentEpoch.ProcessId, startTicksUtc = JobRegistry.CurrentEpoch.StartTicksUtc }
             });
 
-            var response = await ExternalInterfaceCommandPlane.DispatchAsync(
-                handler, null!, request, CancellationToken.None);
+            var response = ExternalInterfaceCommandPlane.DispatchTaskCancel(request, () => coordinator);
 
             Assert.False(response.Success);
             Assert.Equal("invalid_request", response.ErrorCode);
-            Assert.Equal(1, BgiTaskCoordinator.Instance.QueueDepth); // 句柄匹配的在队项必须原样保留
+            Assert.Equal(1, coordinator.QueueDepth); // 句柄匹配的在队项必须原样保留
         }
         finally
         {
-            BgiTaskCoordinator.Instance.ClearQueue();
+            coordinator.ClearQueue();
             TaskControl.TaskSemaphore.Release();
+        }
+    }
+
+    [Fact]
+    public async Task OrdinaryStartAdmissionConflictsDoNotMasqueradeAsManualStop()
+    {
+        var job = Guid.NewGuid();
+        using (var active = ExecutionScope.Start(new(JobKind.Group, "仍在执行的任务", JobSource.Ui)))
+        {
+            var busy = await Assert.ThrowsAsync<ExecutionNotStartedException>(() =>
+                handler.ExecuteTaskStartCoreAsync(null!, "待续办任务", null, 0, jobId: job));
+            Assert.Equal(JobErrorCodes.TaskBusy, busy.ReasonCode);
+            Assert.Equal(job, busy.JobId);
+        }
+        PreemptionGate.Arm(Guid.NewGuid().ToString("N"));
+        var conflict = await Assert.ThrowsAsync<ExecutionNotStartedException>(() =>
+            handler.ExecuteTaskStartCoreAsync(null!, "待续办任务", null, 0, jobId: job));
+        Assert.Equal("takeover_conflict", conflict.ReasonCode);
+        Assert.Equal(job, conflict.JobId);
+    }
+
+    [Fact]
+    public void ManualStopHistoryIsAvailableBeforeCancellationCallbacksRun()
+    {
+        using var root = ExecutionScope.Start(new(JobKind.Group, "人工停止持久确认", JobSource.Ui));
+        long? observed = null;
+        using var callback = root.Token.Register(() => observed = PurchaseManualStopHistory.LastStop);
+        CancellationContext.Instance.ManualCancel();
+        var stopped = ExecutionScope.GetManualStopFence().LastManualStopTimestamp;
+        Assert.NotNull(stopped);
+        Assert.Equal(stopped, observed);
+    }
+
+    [Fact]
+    public async Task LegacyHandleCancelDoesNotWriteGlobalStopFence()
+    {
+        using var coordinator = new BgiTaskCoordinator(() => true, (_, _) => { }, NullLogger.Instance);
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var submission = coordinator.Submit(new BgiTaskCoordinator.TaskSubmission(
+            0, "旧接口指定作业取消", null, 0, async (_, ct) =>
+            {
+                started.TrySetResult(true);
+                try { await Task.Delay(Timeout.Infinite, ct); }
+                finally { exited.TrySetResult(true); }
+                return true;
+            }));
+        Assert.Equal(BgiTaskCoordinator.SubmitStatus.Queued, submission.Status);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var before = ExecutionScope.GetManualStopFence();
+            // 旧接口没有 ownedOnly，仍只能取消这个句柄，不得撤销房间的其他待办。
+            var response = ExternalInterfaceCommandPlane.DispatchTaskCancel(
+                InstanceIpcEnvelope.Request("ext.task.cancel", new { taskHandle = submission.TaskHandle.ToString("N") }),
+                () => coordinator);
+            Assert.True(response.Success);
+            Assert.Equal("stopped", response.Data!["status"]!.ToString()); // 保留旧调用方回执格式，不把它当作终态。
+            Assert.False((bool)response.Data["exitConfirmed"]!);
+            await exited.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(before, ExecutionScope.GetManualStopFence());
+        }
+        finally
+        {
+            coordinator.CancelByHandle(submission.TaskHandle, ownedOnly: true);
         }
     }
 

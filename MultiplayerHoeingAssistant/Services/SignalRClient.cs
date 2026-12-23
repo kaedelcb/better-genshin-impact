@@ -349,6 +349,16 @@ public partial class SignalRClient : IAsyncDisposable
             ? receipt.Payload?["accepted"]?.GetValue<bool>() : null;
     }
 
+    internal async Task<(string? State, string? ServerEpoch)> ReadRecoverableOnlineStateAsync(int generation, CancellationToken ct)
+    {
+        if (_gateway is not { } gateway || !IsControlRoomReady || _awaitingRoomSwitchCommit) return default;
+        var context = DesktopControlContext;
+        var receipt = await gateway.QueryAsync(GatewayProtocol.Names.ControlOnlineReceipt,
+            new { roomCode = _roomCode, generation }, ct: ct);
+        return ReferenceEquals(gateway, _gateway) && IsControlRoomReady && DesktopControlContext == context
+            ? (receipt.Payload?["recoverableState"]?.GetValue<string>(), receipt.Payload?["recoveryEpoch"]?.GetValue<string>()) : default;
+    }
+
     internal virtual async Task<ControlRoomPlayersUpdate> ConfirmRoomSwitchAsync(ControlStatus status, CancellationToken ct)
     {
         var gateway = _gateway ?? throw new ControlChannelUnavailableException("目标房间没有连接");
@@ -1178,20 +1188,33 @@ public partial class SignalRClient : IAsyncDisposable
     /// <summary>上报上线事件（带 generation 代序号，供服务端状态机边沿检测）。
     /// 返回 false = 事件未送达服务端（网关未就绪/未连接/调用失败），调用方据此挂起待补报——
     /// 此前静默丢弃是"命令上线偶发不上线"的根因之一（失败后客户端已自认已上线，不再重试）。</summary>
-    public async Task<bool> ReportOnlineEventAsync(int generation, bool isOnlineReady)
+    public async Task<bool> ReportOnlineEventAsync(int generation, bool isOnlineReady, Func<bool>? stillCurrent = null,
+        Func<bool>? beforeWriting = null, long? intentTimestamp = null, CancellationToken ct = default)
     {
-        if (_gateway == null) return false;
-        if (!_gateway.IsConnected)
+        var gateway = _gateway;
+        var room = _roomCode;
+        var connectionId = gateway?.ConnectionId;
+        if (gateway == null || connectionId == null || stillCurrent?.Invoke() == false) return false;
+        if (!gateway.IsConnected)
         {
             OnLog?.Invoke($"ReportOnlineEventAsync 跳过: 连接未就绪（State={_gateway.ConnectionState?.ToString() ?? "null"}）");
             return false;
         }
         try
         {
-            if (PrepareArtifactsPurchaseOnline is { } prepare && !await prepare(this, generation, isOnlineReady, CancellationToken.None))
+            if (PrepareArtifactsPurchaseOnline is { } prepare && !await prepare(this, generation, isOnlineReady, ct))
                 return false;
-            var reply = await _gateway.InvokeCommandAsync(GatewayProtocol.Names.ControlReportOnlineEvent,
-                new { roomCode = _roomCode, generation, isOnlineReady });
+            ct.ThrowIfCancellationRequested();
+            // 预登记期间可能收到人工停止或切房；只在原请求和连接仍有效时发送。
+            if (stillCurrent?.Invoke() == false || !ReferenceEquals(gateway, _gateway)
+                || connectionId != gateway.ConnectionId || room != _roomCode || beforeWriting?.Invoke() == false) return false;
+            if (stillCurrent?.Invoke() == false || !ReferenceEquals(gateway, _gateway)
+                || connectionId != gateway.ConnectionId || room != _roomCode) return false;
+            var age = intentTimestamp is > 0 && intentTimestamp <= System.Diagnostics.Stopwatch.GetTimestamp()
+                ? (long?)System.Diagnostics.Stopwatch.GetElapsedTime(intentTimestamp.Value).TotalMilliseconds : null;
+            var reply = await gateway.InvokeCommandAsync(GatewayProtocol.Names.ControlReportOnlineEvent,
+                new { roomCode = room, generation, isOnlineReady, expectedConnectionId = connectionId,
+                    recoverableIntent = beforeWriting != null, intentAgeMilliseconds = age }, ct: ct);
             return reply.Payload?["success"]?.GetValue<bool>() ?? reply.Payload?["ack"]?.GetValue<bool>() == true;
         }
         catch (Exception ex)

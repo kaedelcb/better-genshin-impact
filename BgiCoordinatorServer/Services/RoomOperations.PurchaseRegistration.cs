@@ -79,7 +79,11 @@ public sealed partial class RoomOperations
                 .Where(i => i.Kind is "StopPurchase" or "ResetLocal" or "EndRound").ToArray() : null;
             return new(true, settings, null, cleanup ?? [], [], true, roomType, new(false, BlockedReason: reason), false, 1);
         }
-        if (modern) room.Recovery.VersionedExecutors.Add(source);
+        if (modern)
+        {
+            room.Recovery.VersionedExecutors.Add(source);
+            if (!request.RegistrationProbe) room.State.EnableAcceptedWorkRecovery();
+        }
         var acknowledged = request.Acknowledged ?? [];
         var pending = room.Instructions.GetValueOrDefault(uid);
         var stop = pending?.Find(i => i.Kind == "StopPurchase");
@@ -194,9 +198,17 @@ public sealed partial class RoomOperations
             }
             if (!room.State.IsTerminal)
             {
+                if (modern && generation > 0 && !newerOnline)
+                    room.State.SetHolderRegistrationPending(uid, generation, source, request.OnlineReady && blocked is
+                        ("上线编号与本执行端的历史登记冲突，等待重新登记" or "等待当前执行端的控制房上线回执"
+                            or "等待罐子任务结束" or "等待确认上一轮收尾"));
                 if (recordedRegistration || registered || online || generation == 0 && request.DeferForManualWork)
                     room.State.SetManualDeferral(uid, request.DeferForManualWork);
-                if (!request.OnlineReady && (recordedRegistration || withdrawRenewingRegistration) && manual == null && !newerOnline
+                var withdrawPendingRegistration = !request.OnlineReady && generation > 0 && snapshot.Holders.Any(h => h.Uid == uid
+                    && (h.PendingRegistrationGeneration == generation || replacedGenerations?.Contains(h.PendingRegistrationGeneration) == true)
+                    && h.PendingRegistrationSource == source);
+                if (!request.OnlineReady && (recordedRegistration || withdrawRenewingRegistration || withdrawPendingRegistration)
+                    && manual == null && !newerOnline
                     && !snapshot.Mains.Any(m => m.Uid == uid && m.RetryAfterRelease != null))
                 {
                     if (unique) _roomManager.DisarmOnlineEvents(group, [uid]);

@@ -122,7 +122,8 @@ public sealed partial class RoomOperations
                 if (room.Settings is { } old && old.HolderUids.SequenceEqual(settings.HolderUids)
                     && old == (settings with { HolderUids = old.HolderUids })) return new(true, Settings: CopyPotSettings(old));
                 if (room.Busy()) return new(false, "罐子任务仍在等待、执行或收尾，请先停止再修改");
-                CommitPot(scope, room with { Settings = settings, Batch = null }, Pots);
+                CommitPot(scope, room with { Settings = settings, Batch = null, IntentVersion = room.IntentVersion + 1,
+                    SettingsChangedAtUtc = _roomManager.ControlUtcNow }, Pots);
                 return new(true, Settings: CopyPotSettings(settings));
             }
             catch (Exception e) when (IsPotStorageError(e))
@@ -133,11 +134,19 @@ public sealed partial class RoomOperations
         }
     }
 
-    private PotBatch NewPotBatch(ImmutableDictionary<string, string> mains, bool automatic) =>
-        new(Guid.NewGuid().ToString("N"), PotDay, _roomManager.ControlUtcNow.AddSeconds(automatic ? 1 : 0), mains);
+    private PotBatch NewPotBatch(ImmutableDictionary<string, string> mains, bool automatic, DateTimeOffset? requestedAt = null)
+    {
+        var now = _roomManager.ControlUtcNow;
+        var original = requestedAt ?? new DateTimeOffset(now);
+        return new(Guid.NewGuid().ToString("N"), PotDay, now.AddSeconds(automatic ? 1 : 0), mains)
+        {
+            CreatedAtUtc = original,
+            RequestedAt = mains.Keys.ToImmutableDictionary(uid => uid, _ => original)
+        };
+    }
 
     // 只在原上线入口确认了当前连接的真实回执后登记。轮询、阅读档案和成员连接本身都不会开批。
-    private ControlRoomResult RegisterPotIntent(string group, string connection, int generation)
+    private ControlRoomResult RegisterPotIntent(string group, string connection, int generation, long intentAgeMilliseconds = -1)
     {
         var code = group[5..];
         if (!SupportsPot(connection)) return new(false, "请更新助手后使用罐子房间");
@@ -151,23 +160,37 @@ public sealed partial class RoomOperations
         try
         {
             if (Pots.Rooms.GetValueOrDefault(scope) is not { Settings: { } settings } room) return new(false, PotNotConfigured);
-            var receipt = room.Receipts.GetValueOrDefault(uid);
-            var same = receipt?.Instance == instance && receipt.Generation == generation;
-            var accepted = _roomManager.AcceptOnlineEvent(group, connection, generation, true, _roomManager.ControlUtcNow);
+            var receipt = room.ReceiptFor(uid, instance);
+            var same = receipt?.Generation == generation;
+            if (receipt?.Generation > generation)
+                return new(false, "该上线意图已经被更新的请求取代");
+            var accepted = _roomManager.AcceptOnlineEvent(group, connection, generation, true, _roomManager.ControlUtcNow,
+                intentAgeMilliseconds: intentAgeMilliseconds);
             if (!accepted.Accepted) return new(false, "上线代序号无效或不属于本连接的当前意图");
             if (!_roomManager.HasOnlineReceipt(group, connection, generation)) return new(false, "未确认上线回执");
-            if (!same && player.OnlineEventGeneration == generation && RoomManager.HasLiveOnlineIntent(player, _roomManager.ControlUtcNow))
+            if (!same)
             {
+                // 原连接的回执可能已受理而罐子记录尚未落盘。必须等待原登记保存成功，不能把旧边沿当新任务。
+                if (player.OnlineEventGeneration != generation || player.OnlineEventTime == default
+                    || player.OnlineEventConsumed && player.ExpiredOnlineEventGeneration != generation
+                    || room.LastStopAt.GetValueOrDefault(uid) >= new DateTimeOffset(player.OnlineEventTime))
+                    return new(false, "原上线意图已撤回或变化");
+                var requestedAt = new DateTimeOffset(player.OnlineEventTime);
+                if (DateOnly.FromDateTime(requestedAt.UtcDateTime.AddHours(4)) != PotDay)
+                    return new(false, "原罐子请求所属游戏日已结束");
                 var batch = room.Batch;
                 if (batch?.Day != PotDay || batch.End != null) batch = null;
                 if (!settings.HolderUids.Contains(uid))
                 {
-                    batch ??= NewPotBatch(ImmutableDictionary<string, string>.Empty, automatic: true);
-                    batch = batch with { Mains = batch.Mains.SetItem(uid, instance), Excluded = batch.Excluded.Remove(uid) };
+                    batch ??= NewPotBatch(ImmutableDictionary<string, string>.Empty, automatic: true, requestedAt);
+                    batch = batch with { Mains = batch.Mains.SetItem(uid, instance), Excluded = batch.Excluded.Remove(uid),
+                        Retry = batch.Retry.Remove(uid), RequestedAt = batch.RequestedAt.SetItem(uid, requestedAt),
+                        Generations = batch.Generations.SetItem(uid, generation) };
                 }
-                else if (batch != null) batch = batch with { Excluded = batch.Excluded.Remove(uid) };
-                CommitPot(scope, room with { Batch = batch ?? room.Batch,
-                    Receipts = room.Receipts.SetItem(uid, new(instance, generation, batch?.Id)) }, Pots);
+                else if (batch != null) batch = batch with { Excluded = batch.Excluded.Remove(uid), Retry = batch.Retry.Remove(uid),
+                    RequestedAt = batch.RequestedAt.SetItem(uid, requestedAt), Generations = batch.Generations.SetItem(uid, generation) };
+                CommitPot(scope, room.RecordReceipt(uid, new(instance, generation, batch?.Id)) with
+                { Batch = batch ?? room.Batch, IntentVersion = room.IntentVersion + 1 }, Pots);
             }
             if (player.OnlineEventGeneration == generation) _roomManager.DisarmOnlineEvents(group, [uid]);
             return new(true);
@@ -182,17 +205,30 @@ public sealed partial class RoomOperations
     private ControlRoomResult WithdrawPotIntent(string group, string connection, int generation)
     {
         if (!HasPotReceipt(group, connection, generation)) return new(false, "该上线意图已经变化");
-        var uid = _roomManager.GetUidByConnectionId(group, connection)!;
+        var player = _roomManager.GetControlRoomPlayers(group).Single(p => p.Online && p.ConnectionId == connection);
+        var uid = player.PlayerUid;
         var room = CurrentPot(group[5..])!;
-        if (room.Batch is { } batch && room.Receipts[uid].BatchId == batch.Id) StopPotTargets(group, [uid]);
+        if (room.Batch is { } batch && room.Receipts.GetValueOrDefault(uid) is { } current
+            && current.Generation == generation && current.Instance == PotInstance(player) && current.BatchId == batch.Id)
+            StopPotTargets(group, [uid]);
         return new(true);
     }
 
     private bool HasPotReceipt(string group, string connection, int generation)
     {
         var player = _roomManager.GetControlRoomPlayers(group).SingleOrDefault(p => p.Online && p.ConnectionId == connection);
-        return player != null && CurrentPot(group[5..])?.Receipts.GetValueOrDefault(player.PlayerUid) is { } receipt
-            && receipt.Instance == PotInstance(player) && receipt.Generation == generation;
+        return player != null && CurrentPot(group[5..])?.ReceiptFor(player.PlayerUid, PotInstance(player)) is { } receipt
+            && receipt.Generation == generation;
+    }
+
+    private string? ReadPotRecoverableOnlineState(string group, string connection, int generation)
+    {
+        var player = _roomManager.GetControlRoomPlayers(group).SingleOrDefault(p => p.Online && p.ConnectionId == connection);
+        if (player == null || !SupportsPot(connection) || CurrentPot(group[5..]) is not { } room) return null;
+        var receipt = room.ReceiptFor(player.PlayerUid, PotInstance(player));
+        if (receipt?.Generation == generation) return "consumed";
+        if (receipt?.Generation > generation) return "superseded";
+        return "not_seen";
     }
 
     private bool StopPotExecutor(string group, string connection, string commandId)
@@ -221,6 +257,10 @@ public sealed partial class RoomOperations
             }
             var stopped = targets.ToHashSet(StringComparer.Ordinal);
             var all = stopped.Contains("*");
+            var stoppedUids = _controlRoomAuth.GetPurchaseRoom(group[5..]).Uids.Where(uid => all || stopped.Contains(uid)).ToArray();
+            room = room with { IntentVersion = room.IntentVersion + 1,
+                LastStopAt = room.LastStopAt.SetItems(stoppedUids.Select(uid =>
+                    KeyValuePair.Create(uid, new DateTimeOffset(_roomManager.ControlUtcNow)))) };
             // 更新的停止、清除或启动撤回尚未投递的旧复位资格，防止旧请求重新上线。
             var prefix = group + "\0";
             foreach (var (key, executors) in _resetCleanupExecutors)
@@ -239,7 +279,9 @@ public sealed partial class RoomOperations
                     Wake = end != null || batch.Wake != null && excluded.ContainsKey(batch.Wake) ? null : batch.Wake } };
             }
             if (room.Work is { } work && (all || stopped.Any(work.Holds)))
-                room = room with { Work = CancelPotWork(work, "已收到人工停止，正在核对退队") };
+                room = room with { Work = CancelPotWork(work with
+                    { ManualStops = work.ManualStops.Union(work.Executors.Keys.Where(uid => all || stopped.Contains(uid))) },
+                    "已收到人工停止，正在核对退队") };
             CommitPot(scope, room, Pots, stopping: true);
             return true;
         }
@@ -292,11 +334,20 @@ public sealed partial class RoomOperations
                     }
                     else
                     {
+                        var requestedAt = request.RequestedAtUtc ?? new DateTimeOffset(_roomManager.ControlUtcNow);
+                        if (request.ExpectedIntentVersion is { } expected && expected != room.IntentVersion
+                            && (request.RequestedAtUtc == null || room.SettingsChangedAtUtc >= requestedAt
+                                || selected.Any(uid => room.LastStopAt.GetValueOrDefault(uid) >= requestedAt)
+                                || room.Batch is { } newer && newer.Mains.Keys.Any(uid => newer.RequestTime(uid) >= requestedAt)))
+                            return new(false, "原罐子请求期间已有更新的启动、停止或设置，未覆盖当前任务");
+                        if (requestedAt > _roomManager.ControlUtcNow || DateOnly.FromDateTime(requestedAt.UtcDateTime.AddHours(4)) != PotDay
+                            || request.ExpectedIntentVersion != room.IntentVersion && selected.Any(uid => room.LastStopAt.GetValueOrDefault(uid) > requestedAt))
+                            return new(false, "原罐子请求早于本日或已有更新的停止操作");
                         if (selected.Any(uid => !live.ContainsKey(uid) || _controlRoomAuth.IsBlocked(uid)))
                             return new(false, "所选主号离线或连接不唯一，请重新确认");
                         if (selected.Any(uid => !SupportsPot(live[uid].ConnectionId))) return new(false, "请先更新所选主号的助手");
-                        var next = NewPotBatch(selected.ToImmutableDictionary(uid => uid, uid => PotInstance(live[uid])), automatic: false);
-                        room = room with { Batch = next, Requests = room.Requests.Add(key, selected),
+                        var next = NewPotBatch(selected.ToImmutableDictionary(uid => uid, uid => PotInstance(live[uid])), automatic: false, requestedAt: requestedAt);
+                        room = room with { Batch = next, IntentVersion = room.IntentVersion + 1, Requests = room.Requests.Add(key, selected),
                             Work = room.Work == null ? null : CancelPotWork(room.Work, "已收到新任务，正在结清上一轮") };
                     }
                 }
@@ -315,14 +366,18 @@ public sealed partial class RoomOperations
                         work = work with { Reports = work.Reports.Add(sender, new(work.Round.RoundId, "assigned")) };
                         room = room with { Work = work };
                     }
+                    var requestedAt = work.RequestedAt.TryGetValue(sender, out var requested) ? requested
+                        : room.Batch?.Id == work.BatchId ? room.Batch.RequestTime(sender) : (DateTimeOffset?)null;
                     assignment = new(work.Round with { MemberNames = new(work.Round.MemberNames) },
-                        work.Permitted && work.Cancel == null, work.Cancel != null);
+                        work.Permitted && work.Cancel == null, work.Cancel != null,
+                        RequestedAtUtc: requestedAt, OnlineGeneration: work.Generations.GetValueOrDefault(sender),
+                        WasPermitted: work.Permitted, StopRequested: work.ManualStops.Contains(sender));
                 }
                 CommitPot(scope, room, ledger);
-                var consumed = player != null && room.Receipts.GetValueOrDefault(sender) is { } receipt
-                    && receipt.Instance == PotInstance(player) ? receipt.Generation : 0;
+                var consumed = player != null ? room.ReceiptFor(sender, PotInstance(player))?.Generation ?? 0 : 0;
                 return new(true, Settings: CopyPotSettings(settings), View: PotView(room, roster, waiting),
-                    Assignment: assignment, ConsumedGeneration: consumed);
+                    Assignment: assignment, ConsumedGeneration: consumed, ServerTimeUtc: _roomManager.ControlUtcNow,
+                    LastStopAtUtc: player != null && room.LastStopAt.TryGetValue(sender, out var halted) ? halted : null);
             }
             catch (Exception e) when (IsPotStorageError(e))
             {

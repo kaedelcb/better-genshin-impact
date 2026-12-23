@@ -117,6 +117,9 @@ public sealed partial class TaskCenterHost
                 || h.Ticket is null && originalEpoch is not null && h.Epoch == originalEpoch
                 || batch.PlanResumeContinuation?.GetValueOrDefault("idempotencyKey") is string key && h.ResumeKey == key
                 || batch.ProcessRecoveryPreviousEpoch is { } previous && h.Epoch == WorkflowStopAuthority.Epoch(previous)
+                // 多次 BGI 恢复后当前票据已替换；原计划交接仍由保存原接管回执的纪元、批次代次和 RunId 核对。
+                || batch.SuspendReceiptEpoch is { } suspended && h.Epoch == WorkflowStopAuthority.Epoch(suspended)
+                    && batch.ManagedRunId == run.RunId
                 || run.PriorityProcessContinuations.Any(c => c.BatchId == batch.BatchId && c.Generation == batch.Generation
                     && c.PreviousEpoch == h.Epoch)));
     }

@@ -108,6 +108,7 @@ public sealed partial class RoomOperations
             if (saved != null)
             {
                 runtime = PurchaseRoomRuntime.Restore(saved);
+                if (runtime.Recovery.VersionedExecutors.Count > 0) runtime.State.EnableAcceptedWorkRecovery();
                 DiscardUnneededLegacyMainResets(runtime, saved.State);
                 if (!readOnly) _purchaseRooms[group] = runtime;
             }
@@ -195,6 +196,7 @@ public sealed partial class RoomOperations
     {
         var runtime = new PurchaseRoomRuntime(new ArtifactsGroupPurchaseState(uids, mains, holders, PurchaseWaits(settings)));
         if (previous != null) runtime.Recovery = previous.Recovery.ForNextBatch(purposeChanged);
+        if (runtime.Recovery.VersionedExecutors.Count > 0) runtime.State.EnableAcceptedWorkRecovery();
         if (previous != null && !purposeChanged)
         {
             runtime.State.CarryOverHolderResets(previous.State);
@@ -932,7 +934,12 @@ public sealed partial class RoomOperations
             {
                 var position = snapshot.OwnerOf(h.Uid)?.Holders.First(p => p.Uid == h.Uid)
                     ?? snapshot.ActiveRounds.SelectMany(r => r.Holders).FirstOrDefault(p => p.Uid == h.Uid);
-                return new PurchaseMemberView(h.Uid, "holder", position?.Phase.ToString() ?? (h.Registered ? "waiting" : "offline"),
+                var pending = !snapshot.Ended && snapshot.RetainAcceptedWork && h.PendingRegistrationGeneration > 0;
+                var recovering = !snapshot.Ended && snapshot.RetainAcceptedWork && h.Registered && !h.Available;
+                var status = position?.Phase.ToString() ?? (recovering || pending ? "recovering" : h.Registered ? "waiting" : "offline");
+                return new PurchaseMemberView(h.Uid, "holder", status,
+                    Reason: h.Withdrawn || runtime.Recovery.WithdrawnHolders.Contains(h.Uid) ? "manual_stop"
+                        : pending ? "正在核对本次团购报名回执" : recovering ? "原报名仍有效，等待执行端或上线回执恢复" : null,
                     CompletionActionRequested: h.CompletionActionRequested, CurrentTask: TaskOf(h.Uid),
                     ReleaseConfirmed: position?.PhysicallyReleased == true,
                     StartInstructionId: position == null ? null : runtime.HolderStartInstructions.GetValueOrDefault(h.Uid),
@@ -949,6 +956,13 @@ public sealed partial class RoomOperations
             { MainOnlineDeadline: { } waiting } => (waiting, "等待当前主号上线"),
             { FinalOnlineDeadline: { } waiting } => (waiting, "最终等待主号 " + string.Join("、", snapshot.PendingQueue)),
             _ when recoveryDeadline != null => (recoveryDeadline, "集合恢复"),
+            _ when snapshot.RetainAcceptedWork && !snapshot.Ended && snapshot.ActiveRounds.Any(r =>
+                snapshot.Mains.Any(m => m.Uid == r.MainUid && m.Phase == MainPhase.Preparing) && !r.HostStarted)
+                => ((DateTime?)null, "本轮已受理，等待执行环境就绪"),
+            _ when snapshot.RetainAcceptedWork && !snapshot.Ended && (snapshot.SelectedMainUid.Length > 0
+                || snapshot.ActiveRounds.Any(r => r.Holders.Any(h => h.Phase == HolderPhase.Recovering)))
+                && snapshot.Holders.Any(h => h.PendingRegistrationGeneration > 0 || h.Registered && !h.Available)
+                => ((DateTime?)null, "保留原团购请求，等待占位报名或执行端恢复"),
             _ => ((DateTime?)null, (string?)null)
         };
         var finalWait = snapshot is { Ended: false, CurrentRound: null, FinalOnlineDeadline: { } until, PendingQueue.Count: > 0 }

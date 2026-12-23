@@ -87,6 +87,67 @@ public class ControlRoomConnectionRecoveryTests
     }
 
     [Fact]
+    public void RecoverableOnlineRestoresPendingButNeverRearmsConsumedOrWithdrawnGeneration()
+    {
+        var manager = new RoomManager();
+        var group = "CTRL_" + Room();
+        var now = DateTime.UtcNow;
+        void Join(string connection) => manager.AddToControlRoom(group, connection, "u0", "执行端", "instance", "machine");
+        Join("first");
+        Assert.Equal((true, true), manager.AcceptOnlineEvent(group, "first", 10, true, now,
+            recoverableIntent: true, intentAgeMilliseconds: 5000));
+        Assert.Equal(now.AddSeconds(-5), Assert.Single(manager.GetControlRoomPlayers(group)).OnlineEventTime);
+        manager.RemoveFromControlRoom(group, "first");
+        Join("second");
+        Assert.Equal("pending", manager.ReadRecoverableOnlineState(group, "second", 10));
+        Assert.Equal((true, true), manager.AcceptOnlineEvent(group, "second", 10, true, now, recoverableIntent: true));
+        Assert.True(Assert.Single(manager.GetControlRoomPlayers(group)).OnlineReady);
+        Assert.Equal(now.AddSeconds(-5), Assert.Single(manager.GetControlRoomPlayers(group)).OnlineEventTime);
+        manager.UpdateControlStatus(group, "second", Status(group[5..]));
+        Assert.True(manager.CheckAndTransition(group, now, out var ready));
+        Assert.Equal(10, ready);
+        Assert.True(manager.HasRecoverableOnlineReady(group, now, ["u0"]));
+        manager.MarkExhausted(group); // 其他已结清批次的遗留状态不能挡住本次仍有效的待办。
+        manager.RetryRecoverableOnlineAdmission(group);
+        Assert.True(manager.CheckAndTransition(group, now, out ready));
+        Assert.Equal(10, ready);
+        manager.ConsumeOnlineReady(group, 10, ["u0"]);
+        manager.RemoveFromControlRoom(group, "second");
+        Join("third");
+        Assert.Equal("consumed", manager.ReadRecoverableOnlineState(group, "third", 10));
+        Assert.Equal((true, false), manager.AcceptOnlineEvent(group, "third", 10, true, now, recoverableIntent: true));
+        Assert.False(Assert.Single(manager.GetControlRoomPlayers(group)).OnlineReady);
+        Assert.Equal((true, true), manager.AcceptOnlineEvent(group, "third", 11, true, now, recoverableIntent: true));
+        manager.RemoveFromControlRoom(group, "third");
+        Assert.Equal("u0", Assert.Single(manager.RecoverablePendingUids(group)));
+        manager.DisarmOnlineEvents(group, ["u0"]);
+        Join("fourth");
+        Assert.Equal("withdrawn", manager.ReadRecoverableOnlineState(group, "fourth", 11));
+        Assert.Equal((false, false), manager.AcceptOnlineEvent(group, "fourth", 11, true, now, recoverableIntent: true));
+        Assert.Equal((false, false), manager.AcceptOnlineEvent(group, "fourth", 10, true, now, recoverableIntent: true));
+        Assert.Equal((true, true), manager.AcceptOnlineEvent(group, "fourth", 12, true, now, recoverableIntent: true));
+        manager.WithdrawRecoverableOnlineForConnection(group, "fourth");
+        manager.RemoveFromControlRoom(group, "fourth");
+        Join("fifth");
+        Assert.Equal("withdrawn", manager.ReadRecoverableOnlineState(group, "fifth", 12));
+        Assert.Equal((false, false), manager.AcceptOnlineEvent(group, "fifth", 12, true, now, recoverableIntent: true));
+    }
+
+    [Fact]
+    public void StopBeforeDelayedOriginalRegistrationPreventsTheOldRequestButNotNewOne()
+    {
+        var manager = new RoomManager(); var group = "CTRL_" + Room();
+        var now = DateTime.UtcNow;
+        manager.AddToControlRoom(group, "new", "u0", "执行端", "instance", "machine");
+        manager.RecordRecoverableOnlineStop(group, ["u0"], now);
+        Assert.Equal((false, false), manager.AcceptOnlineEvent(group, "new", 10, true, now.AddSeconds(10),
+            recoverableIntent: true, intentAgeMilliseconds: 15000));
+        Assert.Equal("withdrawn", manager.ReadRecoverableOnlineState(group, "new", 10));
+        Assert.Equal((true, true), manager.AcceptOnlineEvent(group, "new", 11, true, now.AddSeconds(10),
+            recoverableIntent: true, intentAgeMilliseconds: 5000));
+    }
+
+    [Fact]
     public void OriginalHeartbeatCannotStealAnOnlineDuplicate()
     {
         var manager = new RoomManager(); var group = "CTRL_" + Room();

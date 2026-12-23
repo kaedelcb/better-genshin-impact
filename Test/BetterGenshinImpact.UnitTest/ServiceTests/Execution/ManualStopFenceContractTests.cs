@@ -54,6 +54,17 @@ public class ManualStopFenceContractTests
     }
 
     [Fact]
+    public void OldProcessAndDifferentStopVersion_IsStaleEpochNotManualStop()
+    {
+        var request = Request("ext.task.start");
+        request.Data!["expectedStopVersion"] = ExecutionScope.StopVersionNow + 1;
+        request.Data["bgiEpoch"]!["startTicksUtc"] = JobRegistry.CurrentEpoch.StartTicksUtc - 1;
+        Assert.Equal("stale_epoch", ExecutionRequestContract.Validate(request)?.ErrorCode);
+        request.Data["bgiEpoch"]!["startTicksUtc"] = JobRegistry.CurrentEpoch.StartTicksUtc;
+        Assert.Equal("manual_stop_fence", ExecutionRequestContract.Validate(request)?.ErrorCode);
+    }
+
+    [Fact]
     public void LegacyRequest_WithoutFence_RetainsCompatibility()
     {
         var request = new InstanceIpcEnvelope { Operation = "task.start", Data = new JObject { ["groupName"] = "group" } };
@@ -77,6 +88,19 @@ public class ManualStopFenceContractTests
         Assert.Equal(stopped.LastManualStopTimestamp, response.Data["lastManualStopTimestamp"]!.Value<long?>());
         Assert.True(response.Data["previousStopHistoryKnown"]!.Value<bool>());
         Assert.Equal(JobRegistry.CurrentEpoch.ProcessId, response.Data["bgiEpoch"]!["processId"]!.Value<int>());
+    }
+
+    [Fact]
+    public void OrdinaryQueuedSubmissionCannotEnterAfterItsFrozenStopVersionChanged()
+    {
+        using var queue = new BgiTaskCoordinator(() => false, (_, _) => { }, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var frozen = ExecutionScope.StopVersionNow;
+        ExecutionScope.StopActive(true);
+        var result = queue.Submit(new BgiTaskCoordinator.TaskSubmission(0, "原接续任务", null, 0,
+            (_, _) => Task.FromResult(false)) { ExpectedStopVersion = frozen });
+        Assert.Equal(BgiTaskCoordinator.SubmitStatus.StopVersionChanged, result.Status);
+        Assert.Equal(Guid.Empty, result.TaskHandle);
+        Assert.Equal(0, queue.QueueDepth);
     }
 
     [Fact]
