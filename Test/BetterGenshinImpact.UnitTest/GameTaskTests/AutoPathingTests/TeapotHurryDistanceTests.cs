@@ -107,48 +107,146 @@ public class TeapotHurryDistanceTests
     [Theory]
     [InlineData(false, 3, 2)] // 下车图标命中时，即使旧摩托模板失识仍判在车上
     [InlineData(true, 1, 2)]
-    [InlineData(false, 1, 1)]
+    [InlineData(false, 1, 3)] // 战技开启图标与上车图标必须区分
     [InlineData(false, 2, 1)]
     [InlineData(false, 4, 0)]
     public void MavuikaBothRecognitionMethodsUseTheSameState(bool template, int icon, int expected) =>
         Assert.Equal((TeapotMavuikaIcon)expected, TeapotMavuikaRideState.Classify(template, icon));
 
-    [Theory]
-    [InlineData(2)] // 第一次 E 已经上车
-    [InlineData(0)] // 动画期间识别不明，也不能继续盲按
-    public async Task BoardSequenceStopsWhenRidingOrUnknown(int nextIcon)
+    [Fact]
+    public async Task BoardSequenceWaitsForCooldownBetweenSkillAndBoardAndNeverPressesAgainAfterBoard()
     {
+        long tick = 0;
+        var presses = new List<(TeapotMavuikaIcon Icon, long Tick)>();
+        var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(() => Task.FromResult(
+                presses.Count == 0 ? TeapotMavuikaIcon.SkillReady :
+                presses.Count == 1 ? tick < 800 ? TeapotMavuikaIcon.Cooldown : TeapotMavuikaIcon.Boardable :
+                tick < 1500 ? TeapotMavuikaIcon.Cooldown : tick < 1800 ? TeapotMavuikaIcon.Boardable : TeapotMavuikaIcon.Riding),
+            (_, icon) => { presses.Add((icon, tick)); return MavuikaBoardInput.Sent; },
+            ms => { tick += ms; return Task.CompletedTask; }, () => tick);
+        Assert.Equal(MavuikaBoardOutcome.Confirmed, result.Outcome);
+        Assert.True(result.BoardPressSent);
+        Assert.Equal(new[] { TeapotMavuikaIcon.SkillReady, TeapotMavuikaIcon.Boardable }, presses.Select(p => p.Icon));
+        Assert.True(presses[1].Tick >= 800);
+        Assert.Equal(2, result.Presses);
+    }
+
+    [Theory]
+    [InlineData(0)] // 失识
+    [InlineData(1)] // 动画期间仍显示上车图标
+    [InlineData(3)] // 错识成战技可用
+    [InlineData(4)] // CD 白色连通块
+    public async Task BoardSequenceDoesNotRepeatBoardingEUntilConfirmedOrTimeout(int afterBoard)
+    {
+        long tick = 0;
         int presses = 0;
-        var waits = new List<int>();
-        await TeapotMavuikaRideState.RunBoardSequenceAsync(
-            () => presses == 0 ? TeapotMavuikaIcon.Boardable : (TeapotMavuikaIcon)nextIcon,
-            _ => { presses++; return true; }, ms => { waits.Add(ms); return Task.CompletedTask; });
+        var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(
+            () => Task.FromResult(presses == 0 ? TeapotMavuikaIcon.Boardable : (TeapotMavuikaIcon)afterBoard),
+            (_, _) => { presses++; return MavuikaBoardInput.Sent; },
+            ms => { tick += ms; return Task.CompletedTask; }, () => tick);
         Assert.Equal(1, presses);
-        Assert.Equal(new[] { 200 }, waits);
+        Assert.Equal(MavuikaBoardOutcome.Unconfirmed, result.Outcome);
+        Assert.True(result.BoardPressSent);
     }
 
     [Fact]
-    public async Task BoardSequenceKeepsOriginalTimingButChecksLatestDistanceForEachPress()
+    public async Task BoardSequenceWaitsForFreshDistanceAndCompletesBoardingBelowOriginalStartupThreshold()
     {
         long tick = 1000;
         var distance = new TeapotTravelDistance();
         distance.Publish(52.3, tick, true);
         var presses = new List<int>();
-        var waits = new List<int>();
-        await TeapotMavuikaRideState.RunBoardSequenceAsync(() => TeapotMavuikaIcon.Boardable, press =>
+        int staleWaits = 0;
+        var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(() => Task.FromResult(presses.Count switch
         {
-            if (!distance.TryRead(tick, 45, out _, out _)) return false;
+            0 => TeapotMavuikaIcon.SkillReady,
+            1 => tick < 1300 ? TeapotMavuikaIcon.Cooldown : TeapotMavuikaIcon.Boardable,
+            _ => TeapotMavuikaIcon.Riding
+        }), (press, icon) =>
+        {
+            if (!distance.TryRead(tick, -1, out var sample, out _)) { staleWaits++; return MavuikaBoardInput.Wait; }
+            if (sample!.Distance <= (press == 1 ? 45 : 10)) return MavuikaBoardInput.Stop;
             presses.Add(press);
-            return true;
+            return MavuikaBoardInput.Sent;
         }, ms =>
         {
             tick += ms;
-            waits.Add(ms);
-            distance.Publish(presses.Count == 1 ? 48 : 43.2, tick, true);
+            if (tick >= 1550) distance.Publish(43.2, tick, true);
             return Task.CompletedTask;
-        });
+        }, () => tick);
+        Assert.True(staleWaits > 0);
         Assert.Equal(new[] { 1, 2 }, presses);
-        Assert.Equal(new[] { 200, 300 }, waits);
+        Assert.Equal(MavuikaBoardOutcome.Confirmed, result.Outcome);
+    }
+
+    [Fact]
+    public async Task BoardSequenceStopsAtRealApproachBoundaryAndNeverBlindlyPressesUnknownIcon()
+    {
+        long tick = 0;
+        int presses = 0;
+        var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(
+            () => Task.FromResult(presses == 0 ? TeapotMavuikaIcon.SkillReady : TeapotMavuikaIcon.Boardable),
+            (_, _) =>
+            {
+                if (presses > 0) return MavuikaBoardInput.Stop;
+                presses++;
+                return MavuikaBoardInput.Sent;
+            },
+            ms => { tick += ms; return Task.CompletedTask; }, () => tick);
+        Assert.Equal(1, presses);
+        Assert.Equal(MavuikaBoardOutcome.DistanceInsufficient, result.Outcome);
+        Assert.False(result.BoardPressSent);
+        var unknown = await TeapotMavuikaRideState.RunBoardSequenceAsync(() => Task.FromResult(TeapotMavuikaIcon.Unknown),
+            (_, _) => throw new InvalidOperationException("失识不得按E"), ms => { tick += ms; return Task.CompletedTask; }, () => tick);
+        Assert.Equal(0, unknown.Presses);
+        Assert.Equal(MavuikaBoardOutcome.Unconfirmed, unknown.Outcome);
+    }
+
+    [Fact]
+    public async Task AlreadyRidingStopsBoardSequenceBeforeAnyE()
+    {
+        var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(() => Task.FromResult(TeapotMavuikaIcon.Riding),
+            (_, _) => throw new InvalidOperationException("已经在车上"), _ => Task.CompletedTask, () => 0);
+        Assert.Equal(MavuikaBoardOutcome.Confirmed, result.Outcome);
+        Assert.Equal(0, result.Presses);
+    }
+
+    [Fact]
+    public async Task StopDuringTransitionPreventsBoardingE()
+    {
+        long tick = 0;
+        int presses = 0;
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await TeapotMavuikaRideState.RunBoardSequenceAsync(() => Task.FromResult(
+                presses == 0 ? TeapotMavuikaIcon.SkillReady : TeapotMavuikaIcon.Cooldown),
+                (_, _) => { presses++; return MavuikaBoardInput.Sent; }, ms =>
+                {
+                    tick += ms;
+                    if (presses > 0) stop.Cancel();
+                    stop.Token.ThrowIfCancellationRequested();
+                    return Task.CompletedTask;
+                }, () => tick));
+        Assert.Equal(1, presses);
+    }
+
+    [Fact]
+    public void BoardPressProtectionSurvivesCancelledPointActionUntilConfirmationWindowExpires()
+    {
+        var ride = new TeapotMavuikaRideState();
+        Assert.False(ride.AwaitingBoardConfirmation(1000));
+        ride.MarkBoardPressed(1000);
+        Assert.True(ride.AwaitingBoardConfirmation(1100));
+        ride.Observe(TeapotMavuikaIcon.Unknown, 1200);
+        Assert.True(ride.AwaitingBoardConfirmation(2999));
+        Assert.False(ride.AwaitingBoardConfirmation(3000));
+        ride.MarkBoardPressed(4000);
+        Assert.True(ride.AwaitingBoardConfirmation(4100));
+        Assert.True(ride.Observe(TeapotMavuikaIcon.Riding, 4200));
+        Assert.False(ride.AwaitingBoardConfirmation(4200)); // 已确认实际在车上，允许必要的路线退出
+        ride.MarkBoardPressed(5000);
+        ride.Reset(); // 实际角色/战斗变化，旧上车证据不得泄漏
+        Assert.False(ride.AwaitingBoardConfirmation(5100));
     }
 
     [Fact]
@@ -171,24 +269,30 @@ public class TeapotHurryDistanceTests
     }
 
     [Fact]
-    public void MavuikaRideRequiresTwoCompatibleCooldownObservationsAndDiscardsOnRecovery()
+    public void MavuikaRideRequiresSustainedCooldownWhiteBlocksAndDiscardsOnRecovery()
     {
         var ride = new TeapotMavuikaRideState();
-        var now = DateTime.UtcNow;
         ride.Observe(TeapotMavuikaIcon.Riding, 1000);
         ride.Observe(TeapotMavuikaIcon.Unknown, 1100);
-        ride.Observe(TeapotMavuikaIcon.Unknown, 1300);
-        ride.Observe(TeapotMavuikaIcon.Unknown, 1600);
+        ride.Observe(TeapotMavuikaIcon.Cooldown, 1300);
+        Assert.False(ride.ConfirmCooldown(true, 1300)); // 失识宽限未结束
+        ride.Observe(TeapotMavuikaIcon.Cooldown, 1600);
         Assert.True(ride.CanProbeCooldown);
-        Assert.False(ride.ConfirmCooldown(TeapotMavuikaIcon.Unknown, 9, now));
-        Assert.False(ride.ConfirmCooldown(TeapotMavuikaIcon.Unknown, 9, now));
+        Assert.False(ride.ConfirmCooldown(true, 1600));
+        Assert.False(ride.ConfirmCooldown(true, 1600)); // 同一原始帧只算一次
         Assert.True(ride.Observe(TeapotMavuikaIcon.Riding, 1700));
         ride.Observe(TeapotMavuikaIcon.Unknown, 1800);
-        ride.Observe(TeapotMavuikaIcon.Unknown, 2000);
-        ride.Observe(TeapotMavuikaIcon.Unknown, 2300);
-        Assert.False(ride.ConfirmCooldown(TeapotMavuikaIcon.Unknown, 8, now.AddSeconds(1)));
-        Assert.False(ride.ConfirmCooldown(TeapotMavuikaIcon.Unknown, 2, now.AddSeconds(1.2))); // 不相容的误读
-        Assert.True(ride.ConfirmCooldown(TeapotMavuikaIcon.Unknown, 1.5, now.AddSeconds(1.7)));
+        ride.Observe(TeapotMavuikaIcon.Cooldown, 2000);
+        ride.Observe(TeapotMavuikaIcon.Cooldown, 2300);
+        Assert.False(ride.ConfirmCooldown(true, 2300));
+        ride.Observe(TeapotMavuikaIcon.Unknown, 2400);
+        Assert.False(ride.ConfirmCooldown(false, 2400)); // 孤立白块不能确认退出
+        ride.Observe(TeapotMavuikaIcon.Cooldown, 2500);
+        Assert.False(ride.ConfirmCooldown(true, 2500));
+        ride.Observe(TeapotMavuikaIcon.Cooldown, 2800);
+        Assert.False(ride.ConfirmCooldown(true, 2800));
+        ride.Observe(TeapotMavuikaIcon.Cooldown, 3000);
+        Assert.True(ride.ConfirmCooldown(true, 3000));
         Assert.False(ride.Active);
     }
 

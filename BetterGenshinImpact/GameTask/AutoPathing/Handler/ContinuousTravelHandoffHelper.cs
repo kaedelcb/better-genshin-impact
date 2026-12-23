@@ -329,6 +329,11 @@ public partial class PathExecutor
                 return true;
             }
             if (!point.SoloAction.IsCompletedSuccessfully || !point.MovementAction.IsCompletedSuccessfully) return false;
+            if (_teapotSoloMavuikaRide.AwaitingBoardConfirmation(Environment.TickCount64))
+            {
+                point.SuppressOrdinarySprint();
+                return true; // 先等上车确认，不在过渡 CD 中按 E 退出。
+            }
             if (ReadTeapotMavuikaIcon(frame) == TeapotMavuikaIcon.Riding)
             {
                 if ((DateTime.UtcNow - point.LastElementalSkillTime).TotalMilliseconds >= 500)

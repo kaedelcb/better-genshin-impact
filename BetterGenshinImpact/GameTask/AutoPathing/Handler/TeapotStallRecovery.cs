@@ -162,6 +162,11 @@ public partial class PathExecutor
         bool confirmedState = skillActive ?? (active?.Name == "瓦雷莎" && point.StallManaged
             ? point.LegacyVaresa.Observe(ReadTeapotVaresaCharges(frame), VaresaBarVisible(frame), Environment.TickCount64)
             : IsTeapotTravelActiveByFrame(active!, frame));
+        if (active?.Name == "玛薇卡")
+        {
+            var ride = point.RelayManaged ? _teapotRelay?.Record(active.Name).Mavuika : _teapotSoloMavuikaRide;
+            if (ride?.AwaitingBoardConfirmation(Environment.TickCount64) == true) confirmedState = false;
+        }
         if (!confirmedState)
         {
             if (!blocked)
