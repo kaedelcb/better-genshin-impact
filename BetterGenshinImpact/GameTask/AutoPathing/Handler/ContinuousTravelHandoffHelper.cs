@@ -226,7 +226,7 @@ public partial class PathExecutor
             !ContinuousTravelDecisions.PlainPath(waypoint) || !SamePositionSpace(waypoint, track) || !SamePositionSpace(waypoint, movementTarget)) return false;
         var previous = PreviousMovementWaypoint();
         // 绝大多数帧离节点还远，无须额外检查角色图标、运动状态或按键。
-        if (!ContinuousTravelDecisions.Reached(waypoint, previous, position, lastFresh, ContinuousTravelDecisions.MaxArrivalRadius) ||
+        if (!ContinuousTravelDecisions.Reached(waypoint, previous, position, lastFresh, ContinuousTravelDecisions.MaxArrivalRadius(PartyConfig)) ||
             !ForwardKeyDown() || !ContinuousForwardFrameSafe(frame)) return false;
         if (ContinuousTravelDecisions.PlainOrientation(track) &&
             !ContinuousTravelDecisions.OrientationCompatible(position, track, movementTarget)) return false;
@@ -237,7 +237,7 @@ public partial class PathExecutor
         sprinting |= InputHub.Foreground.IsKeyDown(GIActions.SprintMouse.ToActionKey().ToVK());
         bool compatibleSkill = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode) && TeapotRelayDecisions.GroundTravel(movementTarget.MoveMode);
         // walk 不主动放 E/冲刺，也不能强行把路线作者的慢行要求改成高速疾冲。
-        // 降速第一帧已经不享受10的半径，但疾冲尚未确认结束时仍不能直接跨入慢行路段。
+        // 降速第一帧已经不使用瓦雷莎配置的技能半径，但疾冲尚未确认结束时仍不能直接跨入慢行路段。
         bool varesaMayStillTravel = relay?.LastActive == "瓦雷莎" && relay.Record("瓦雷莎").Varesa.DashConfirmed ||
             point.LegacyVaresa.DashConfirmed || point.LegacyVaresa.AwaitingStart(Environment.TickCount64);
         if (!compatibleSkill && (observedSkill != null || varesaMayStillTravel || point.RelayStartupActionOwned)) return false;
@@ -249,7 +249,7 @@ public partial class PathExecutor
         if (point.LegacyVaresaStartupOwned && !transferStartup) return false; // 无法继承本次长 E 证据，就真实松 W，不盲目保留疾冲。
         // 只允许可迁移启动动作跨点；旧玛薇卡跳飞/移动脉冲须收回，不把旧路点的决策带入新路点。
         if (point.HurryInputBusy && !transferStartup && (!point.RelayManaged && !point.StallManaged || !compatibleSkill)) return false;
-        arrivalRadius = ContinuousTravelDecisions.ArrivalRadius(skill, sprinting, previous, waypoint, movementTarget, angle);
+        arrivalRadius = ContinuousTravelDecisions.ArrivalRadius(PartyConfig, skill, sprinting, previous, waypoint, movementTarget, angle);
         if (!ContinuousTravelDecisions.Reached(waypoint, previous, position, lastFresh, arrivalRadius.Value)) return false;
 
         // 即使首次施放的充能消耗尚未刷新，只要身份、W 和技能路段仍连续，就保留这份待确认记录。

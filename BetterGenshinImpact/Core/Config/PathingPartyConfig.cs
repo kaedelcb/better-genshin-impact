@@ -238,6 +238,44 @@ public partial class PathingPartyConfig : ObservableObject, IJsonOnDeserialized
         _ => Distance
     };
 
+    // 连续赶路的普通途经点到达距离，与技能启动距离分别保存。
+    private int _teapotMavuikaArrivalDistance = 8;
+    public int TeapotMavuikaArrivalDistance
+    {
+        get => _teapotMavuikaArrivalDistance;
+        set => SetProperty(ref _teapotMavuikaArrivalDistance, Math.Max(1, value));
+    }
+
+    private int _teapotVaresaArrivalDistance = 10;
+    public int TeapotVaresaArrivalDistance
+    {
+        get => _teapotVaresaArrivalDistance;
+        set => SetProperty(ref _teapotVaresaArrivalDistance, Math.Max(1, value));
+    }
+
+    private int _teapotXilonenArrivalDistance = 6;
+    public int TeapotXilonenArrivalDistance
+    {
+        get => _teapotXilonenArrivalDistance;
+        set => SetProperty(ref _teapotXilonenArrivalDistance, Math.Max(1, value));
+    }
+
+    private int _teapotAnastasyaArrivalDistance = 6;
+    public int TeapotAnastasyaArrivalDistance
+    {
+        get => _teapotAnastasyaArrivalDistance;
+        set => SetProperty(ref _teapotAnastasyaArrivalDistance, Math.Max(1, value));
+    }
+
+    internal int? GetTeapotArrivalDistance(string? avatar) => avatar switch
+    {
+        "玛薇卡" => TeapotMavuikaArrivalDistance,
+        "瓦雷莎" => TeapotVaresaArrivalDistance,
+        "希诺宁" => TeapotXilonenArrivalDistance,
+        "安娜丝塔夏" => TeapotAnastasyaArrivalDistance,
+        _ => null
+    };
+
     private void SetTeapotDistance(string? avatar, int value)
     {
         switch (avatar)

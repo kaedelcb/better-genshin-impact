@@ -101,7 +101,7 @@ public class TeapotVaresaVisionTests
     [InlineData("安娜丝塔夏", true, 6)]
     public void ContinuousArrivalUsesActualTravelProfile(string? role, bool sprinting, double radius)
     {
-        Assert.Equal(radius, ContinuousTravelDecisions.RoleRadius(role, sprinting));
+        Assert.Equal(radius, ContinuousTravelDecisions.RoleRadius(new PathingPartyConfig(), role, sprinting));
     }
 
     [Theory]
@@ -121,8 +121,8 @@ public class TeapotVaresaVisionTests
         bool visible, bool varesaConsumed, double expected)
     {
         string? confirmed = ContinuousTravelDecisions.ConfirmedTravelRole(avatar, active, visible, varesaConsumed);
-        Assert.Equal(expected, ContinuousTravelDecisions.RoleRadius(confirmed, false));
-        if (confirmed == null) Assert.Equal(6, ContinuousTravelDecisions.RoleRadius(confirmed, true)); // 另有实际普通冲刺时仍用普通冲刺半径。
+        Assert.Equal(expected, ContinuousTravelDecisions.RoleRadius(new PathingPartyConfig(), confirmed, false));
+        if (confirmed == null) Assert.Equal(6, ContinuousTravelDecisions.RoleRadius(new PathingPartyConfig(), confirmed, true)); // 另有实际普通冲刺时仍用普通冲刺半径。
     }
 
     [Fact]
@@ -132,15 +132,55 @@ public class TeapotVaresaVisionTests
         var current = new Waypoint { X = 100, Y = 100, MoveMode = "dash" };
         var next = new Waypoint { X = 130, Y = 100, MoveMode = "dash" };
         var position = new Point2f(90.5f, 100);
-        Assert.True(ContinuousTravelDecisions.Reached(current, previous, position, null, ContinuousTravelDecisions.MaxArrivalRadius));
+        Assert.True(ContinuousTravelDecisions.Reached(current, previous, position, null, ContinuousTravelDecisions.MaxArrivalRadius(new PathingPartyConfig())));
         Assert.False(ContinuousTravelDecisions.Reached(current, previous, position, null, 8));
         var active = ContinuousTravelDecisions.ConfirmedTravelRole("瓦雷莎", true, true, true);
-        Assert.Equal(10, ContinuousTravelDecisions.ArrivalRadius(active, false, previous, current, next));
+        Assert.Equal(10, ContinuousTravelDecisions.ArrivalRadius(new PathingPartyConfig(), active, false, previous, current, next));
         Assert.True(ContinuousTravelDecisions.Reached(current, previous, position, null,
-            ContinuousTravelDecisions.ArrivalRadius(active, false, previous, current, next)));
+            ContinuousTravelDecisions.ArrivalRadius(new PathingPartyConfig(), active, false, previous, current, next)));
         var expired = ContinuousTravelDecisions.ConfirmedTravelRole("瓦雷莎", true, false, true);
         Assert.False(ContinuousTravelDecisions.Reached(current, previous, position, null,
-            ContinuousTravelDecisions.ArrivalRadius(expired, true, previous, current, next)));
+            ContinuousTravelDecisions.ArrivalRadius(new PathingPartyConfig(), expired, true, previous, current, next)));
+    }
+
+    [Theory]
+    [InlineData("玛薇卡", 18)]
+    [InlineData("瓦雷莎", 16)]
+    [InlineData("希诺宁", 14)]
+    [InlineData("安娜丝塔夏", 12)]
+    public void ConfiguredArrivalDistanceAppliesBeyondOriginalCandidateGate(string role, double radius)
+    {
+        var config = new PathingPartyConfig
+        {
+            TeapotMavuikaArrivalDistance = 18, TeapotVaresaArrivalDistance = 16,
+            TeapotXilonenArrivalDistance = 14, TeapotAnastasyaArrivalDistance = 12
+        };
+        var previous = new Waypoint { X = 40, Y = 100, MoveMode = "dash" };
+        var current = new Waypoint { X = 100, Y = 100, MoveMode = "dash" };
+        var next = new Waypoint { X = 160, Y = 100, MoveMode = "dash" };
+        var position = new Point2f((float)(100 - radius), 100);
+        var active = ContinuousTravelDecisions.ConfirmedTravelRole(role, true, true, true);
+        Assert.True(ContinuousTravelDecisions.Reached(current, previous, position, null, ContinuousTravelDecisions.MaxArrivalRadius(config)));
+        Assert.Equal(radius, ContinuousTravelDecisions.ArrivalRadius(config, active, false, previous, current, next));
+        Assert.True(ContinuousTravelDecisions.Reached(current, previous, position, null, radius));
+        Assert.False(ContinuousTravelDecisions.Reached(current, previous, position, null,
+            ContinuousTravelDecisions.ArrivalRadius(config, null, true, previous, current, next)));
+        Assert.Equal(4, ContinuousTravelDecisions.ArrivalRadius(config, active, false, previous, current, next, 70));
+        next.X = 105;
+        Assert.Equal(2, ContinuousTravelDecisions.ArrivalRadius(config, active, false, previous, current, next));
+    }
+
+    [Fact]
+    public void SmallerConfiguredDistancesKeepOrdinarySprintCandidateRadius()
+    {
+        var config = new PathingPartyConfig
+        {
+            TeapotMavuikaArrivalDistance = 1, TeapotVaresaArrivalDistance = 2,
+            TeapotXilonenArrivalDistance = 3, TeapotAnastasyaArrivalDistance = 4
+        };
+        Assert.Equal(6, ContinuousTravelDecisions.MaxArrivalRadius(config));
+        Assert.Equal(2, ContinuousTravelDecisions.RoleRadius(config, "瓦雷莎", true));
+        Assert.Equal(6, ContinuousTravelDecisions.RoleRadius(config, null, true));
     }
 
     [Fact]
@@ -273,11 +313,11 @@ public class TeapotVaresaVisionTests
         var current = new Waypoint { X = 120, Y = 100, MoveMode = "dash" };
         var next = new Waypoint { X = 130, Y = 100, MoveMode = "dash" };
         Assert.True(TeapotRelayDecisions.CanContinue("连续赶路", current, next, 10));
-        Assert.Equal(4, ContinuousTravelDecisions.ArrivalRadius("瓦雷莎", true, previous, current, next));
+        Assert.Equal(4, ContinuousTravelDecisions.ArrivalRadius(new PathingPartyConfig(), "瓦雷莎", true, previous, current, next));
         next.X = 150;
-        Assert.Equal(8, ContinuousTravelDecisions.ArrivalRadius("瓦雷莎", true, previous, current, next));
+        Assert.Equal(8, ContinuousTravelDecisions.ArrivalRadius(new PathingPartyConfig(), "瓦雷莎", true, previous, current, next));
         next.X = 140; next.Y = 125;
-        Assert.Equal(6, ContinuousTravelDecisions.ArrivalRadius("瓦雷莎", true, previous, current, next));
+        Assert.Equal(6, ContinuousTravelDecisions.ArrivalRadius(new PathingPartyConfig(), "瓦雷莎", true, previous, current, next));
         next.X = 120; next.Y = 130;
         Assert.True(ContinuousTravelDecisions.TurnTooSharp(ContinuousTravelDecisions.TurnAngle(previous, current, next), "瓦雷莎"));
         next.MoveMode = "walk";
@@ -307,7 +347,7 @@ public class TeapotVaresaVisionTests
         var second = new Waypoint { X = 108, Y = 100, MoveMode = "dash" };
         var third = new Waypoint { X = 120, Y = 100, MoveMode = "dash" };
         Assert.True(ContinuousTravelDecisions.Reached(first, previous, to, from,
-            ContinuousTravelDecisions.ArrivalRadius("瓦雷莎", true, previous, first, second)));
+            ContinuousTravelDecisions.ArrivalRadius(new PathingPartyConfig(), "瓦雷莎", true, previous, first, second)));
         var lease = new ContinuousTravelHandoff();
         lease.Arm(second, previousSample: from, latestSample: to, sampleTick: 1000, sprinting: true);
         Point2f? carriedSample = lease.PriorSample(1120);
@@ -315,7 +355,7 @@ public class TeapotVaresaVisionTests
         Assert.Null(lease.PriorSample(1501));
         Assert.True(lease.TryClaim(second, out _, out _));
         Assert.True(ContinuousTravelDecisions.Reached(second, first, to, carriedSample,
-            ContinuousTravelDecisions.ArrivalRadius("瓦雷莎", true, first, second, third)));
+            ContinuousTravelDecisions.ArrivalRadius(new PathingPartyConfig(), "瓦雷莎", true, first, second, third)));
         Assert.False(ContinuousTravelDecisions.TurnTooSharp(
             ContinuousTravelDecisions.ActualTurnAngle(first, second, third, to, carriedSample), "瓦雷莎"));
     }

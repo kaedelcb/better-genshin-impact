@@ -87,16 +87,42 @@ public sealed class TeapotTravelConfigViewTests(ITestOutputHelper output)
                         toggle.IsChecked = true;
                         Arrange(632);
                         Assert.True(advanced.IsVisible);
-                        Assert.False(Find<TextBox>("VaresaDistance").IsVisible);
-                        Assert.False(Find<TextBox>("AnastasyaDistance").IsVisible);
-                        Assert.True(Find<TextBox>("MavuikaDistance").IsVisible);
-                        Assert.True(Find<StackPanel>("AnastasyaOptions").IsVisible);
-                        Assert.InRange(view.ActualHeight, 120, 180);
+                        var distances = new[] { "Mavuika", "Varesa", "Xilonen", "Anastasya" }
+                            .Select(role => Find<TextBox>(role + "Distance")).ToArray();
+                        var arrivals = new[] { "Mavuika", "Varesa", "Xilonen", "Anastasya" }
+                            .Select(role => Find<TextBox>(role + "ArrivalDistance")).ToArray();
+                        double X(FrameworkElement element) => element.TranslatePoint(new Point(), view).X;
+                        Assert.All(distances.Concat(arrivals), field => Assert.True(field.IsVisible));
+                        Assert.Equal(new[] { "45", "60", "45", "30" }, distances.Select(field => field.Text));
+                        Assert.Equal(new[] { "8", "10", "6", "6" }, arrivals.Select(field => field.Text));
+                        for (int i = 0; i < distances.Length; i++)
+                        {
+                            Assert.Equal(X(distances[0]), X(distances[i]), 1);
+                            Assert.Equal(X(arrivals[0]), X(arrivals[i]), 1);
+                            Assert.Equal(Y(distances[i]), Y(arrivals[i]), 1);
+                            if (i > 0) Assert.True(Y(distances[i]) > Y(distances[i - 1]));
+                        }
+                        Assert.Equal(Y(distances[0]), Y(Find<WrapPanel>("MavuikaOptions")), 1);
+                        Assert.Equal(Y(distances[3]), Y(Find<StackPanel>("AnastasyaOptions")), 1);
+                        Assert.InRange(view.ActualHeight, 230, 320);
                         output.WriteLine($"632 DIP expanded: {view.ActualHeight:F1}");
                         Save(view, "teapot-travel-wpf-dark-expanded.png");
                         pd.Text = "65";
                         pd.GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
                         Assert.Equal(65, config.TeapotVaresaDistance);
+                        Assert.Equal("65", distances[1].Text);
+                        distances[3].Text = "25";
+                        distances[3].GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
+                        Assert.Equal("25", sd.Text);
+                        arrivals[1].Text = "15";
+                        arrivals[1].GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
+                        Assert.Equal(15, config.TeapotVaresaArrivalDistance);
+                        Assert.Equal(8, config.TeapotMavuikaArrivalDistance);
+                        arrivals[1].Text = "0";
+                        arrivals[1].GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
+                        Assert.True(Validation.GetHasError(arrivals[1]));
+                        Assert.Equal(15, config.TeapotVaresaArrivalDistance);
+                        arrivals[1].GetBindingExpression(TextBox.TextProperty)!.UpdateTarget();
                         pd.Text = "-1";
                         pd.GetBindingExpression(TextBox.TextProperty)!.UpdateSource();
                         Assert.True(Validation.GetHasError(pd));
@@ -106,7 +132,7 @@ public sealed class TeapotTravelConfigViewTests(ITestOutputHelper output)
                         Arrange(632);
                         Assert.Equal("45", pd.Text);
                         Assert.Equal("安娜丝塔夏", config.TeapotRelayAvatar);
-                        Assert.Equal("30", sd.Text);
+                        Assert.Equal("25", sd.Text);
                         Assert.DoesNotContain("玛薇卡", secondary.Items.Cast<string>());
                         Assert.True(Find<WrapPanel>("MavuikaOptions").IsVisible);
                         primary.SelectedItem = "自动";
@@ -117,12 +143,13 @@ public sealed class TeapotTravelConfigViewTests(ITestOutputHelper output)
                         primary.SelectedItem = "瓦雷莎";
                         Arrange(632);
                         Assert.Equal("65", pd.Text);
-                        Assert.Equal("30", sd.Text);
+                        Assert.Equal("25", sd.Text);
                         foreach (var width in new[] { 480d, 375d, 320d })
                         {
                             Arrange(width);
                             Assert.True(Y(secondGroup) > Y(firstGroup));
-                            foreach (var element in new FrameworkElement[] { toggle, Find<ComboBox>("TravelMode"), firstGroup, secondGroup, pd, sd, Find<StackPanel>("AnastasyaOptions") })
+                            foreach (var element in new FrameworkElement[] { toggle, Find<ComboBox>("TravelMode"), firstGroup, secondGroup, pd, sd,
+                                         Find<WrapPanel>("MavuikaOptions"), Find<StackPanel>("AnastasyaOptions") }.Concat(distances).Concat(arrivals))
                             {
                                 var left = element.TranslatePoint(new Point(), view).X;
                                 Assert.True(left + element.ActualWidth <= width + 0.5, $"{element.Name} overflows {width}: {left + element.ActualWidth}");
@@ -142,6 +169,7 @@ public sealed class TeapotTravelConfigViewTests(ITestOutputHelper output)
                         Assert.False(sd.IsEnabled);
                         Assert.False(secondary.IsEnabled);
                         Assert.Equal(PathingPartyConfig.NoTeapotRelay, config.TeapotRelayAvatar);
+                        Assert.All(distances.Concat(arrivals), field => Assert.True(field.IsVisible && field.IsEnabled));
                     }
                     finally { window.Close(); }
                 }

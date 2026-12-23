@@ -1524,5 +1524,14 @@
   "不指定（沿用游戏上次所在的显示器）": "Not specified (monitor the game last used)",
   "（主显示器）": " (primary)",
   "改用无边框窗口": "Switch to borderless window",
-  "改为 {0}": "Change to {0}"
+  "改为 {0}": "Change to {0}",
+  "角色": "Character",
+  "启动距离": "Start distance",
+  "提前到达距离": "Early arrival",
+  "连续赶路中角色技能已生效时的普通途经点到达距离，急转弯和密集路点会自动缩小": "Arrival distance for ordinary waypoints while the travel skill is active in continuous travel. Automatically reduced at sharp turns and closely spaced waypoints.",
+  "请输入正整数": "Enter a positive integer",
+  "玛薇卡提前到达距离": "Mavuika early arrival distance",
+  "瓦雷莎提前到达距离": "Varesa early arrival distance",
+  "希诺宁提前到达距离": "Xilonen early arrival distance",
+  "安娜丝塔夏提前到达距离": "Anastasya early arrival distance"
 }

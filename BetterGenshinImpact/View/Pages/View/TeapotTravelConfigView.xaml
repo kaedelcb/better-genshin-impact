@@ -33,6 +33,18 @@
                 </Trigger>
             </Style.Triggers>
         </Style>
+        <Style x:Key="TravelArrivalNumber" TargetType="ui:TextBox" BasedOn="{StaticResource TravelNumber}">
+            <Setter Property="ToolTip" Value="{i18n:T 连续赶路中角色技能已生效时的普通途经点到达距离，急转弯和密集路点会自动缩小}" />
+        </Style>
+        <Style x:Key="TravelColumnHeader" TargetType="TextBlock" BasedOn="{StaticResource TravelLabel}">
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{ui:ThemeResource TextFillColorSecondaryBrush}" />
+        </Style>
+        <Style x:Key="TravelRoleLabel" TargetType="TextBlock" BasedOn="{StaticResource TravelLabel}">
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
         <DataTemplate x:Key="PrimaryRoleTemplate">
             <TextBlock TextWrapping="NoWrap">
                 <TextBlock.Style>
@@ -115,81 +127,134 @@
 
         <StackPanel x:Name="AdvancedSettings" Visibility="{Binding IsChecked, ElementName=MoreSettings, Converter={StaticResource VisibleWhenTrue}}">
             <Border Margin="0,2,0,8" BorderThickness="0,1,0,0" BorderBrush="{ui:ThemeResource ControlStrokeColorDefaultBrush}" />
-            <WrapPanel x:Name="OtherRoles" Margin="0,0,0,6">
-                <TextBlock Text="{i18n:T 其他角色赶路启动距离}" Style="{StaticResource TravelLabel}" />
-                <StackPanel Orientation="Horizontal" Margin="0,0,12,0" Visibility="{Binding TeapotOtherMavuika, Converter={StaticResource VisibleWhenTrue}}">
-                    <TextBlock Text="{i18n:T 玛薇卡}" Style="{StaticResource TravelLabel}" />
-                    <ui:TextBox x:Name="MavuikaDistance" Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 玛薇卡启动距离}">
+            <Grid HorizontalAlignment="Left" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="88" />
+                    <ColumnDefinition Width="84" />
+                    <ColumnDefinition Width="112" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{i18n:T 角色}" Style="{StaticResource TravelColumnHeader}" HorizontalAlignment="Left" />
+                <TextBlock Grid.Column="1" Text="{i18n:T 启动距离}" Style="{StaticResource TravelColumnHeader}" />
+                <TextBlock Grid.Column="2" Text="{i18n:T 提前到达距离}" Style="{StaticResource TravelColumnHeader}" />
+            </Grid>
+            <WrapPanel Margin="0,0,0,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="88" />
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="112" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{i18n:T 玛薇卡}" Style="{StaticResource TravelRoleLabel}" />
+                    <ui:TextBox Grid.Column="1" x:Name="MavuikaDistance" Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 玛薇卡启动距离}">
                         <ui:TextBox.Text>
                             <Binding Path="TeapotMavuikaDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
                                 <Binding.ValidationRules><local:TravelDistanceValidationRule /></Binding.ValidationRules>
                             </Binding>
                         </ui:TextBox.Text>
                     </ui:TextBox>
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Margin="0,0,12,0" Visibility="{Binding TeapotOtherVaresa, Converter={StaticResource VisibleWhenTrue}}">
-                    <TextBlock Text="{i18n:T 瓦雷莎}" Style="{StaticResource TravelLabel}" />
-                    <ui:TextBox x:Name="VaresaDistance" Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 瓦雷莎启动距离}">
+                    <ui:TextBox Grid.Column="2" x:Name="MavuikaArrivalDistance" Style="{StaticResource TravelArrivalNumber}" AutomationProperties.Name="{i18n:T 玛薇卡提前到达距离}">
                         <ui:TextBox.Text>
-                            <Binding Path="TeapotVaresaDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
-                                <Binding.ValidationRules><local:TravelDistanceValidationRule /></Binding.ValidationRules>
+                            <Binding Path="TeapotMavuikaArrivalDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                <Binding.ValidationRules><local:TravelArrivalDistanceValidationRule /></Binding.ValidationRules>
                             </Binding>
                         </ui:TextBox.Text>
                     </ui:TextBox>
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Margin="0,0,12,0" Visibility="{Binding TeapotOtherXilonen, Converter={StaticResource VisibleWhenTrue}}">
-                    <TextBlock Text="{i18n:T 希诺宁}" Style="{StaticResource TravelLabel}" />
-                    <ui:TextBox x:Name="XilonenDistance" Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 希诺宁启动距离}">
-                        <ui:TextBox.Text>
-                            <Binding Path="TeapotXilonenDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
-                                <Binding.ValidationRules><local:TravelDistanceValidationRule /></Binding.ValidationRules>
-                            </Binding>
-                        </ui:TextBox.Text>
-                    </ui:TextBox>
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Visibility="{Binding TeapotOtherAnastasya, Converter={StaticResource VisibleWhenTrue}}">
-                    <TextBlock Text="{i18n:T 安娜丝塔夏}" Style="{StaticResource TravelLabel}" />
-                    <ui:TextBox x:Name="AnastasyaDistance" Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 安娜丝塔夏启动距离}">
+                </Grid>
+                <WrapPanel x:Name="MavuikaOptions">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                        <TextBlock Text="{i18n:T 跳飞距离}" Style="{StaticResource TravelRoleLabel}" Width="82" />
+                        <ui:TextBox Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 玛薇卡跳飞距离}"
+                                    ToolTip="{i18n:T 玛薇卡跳飞触发距离，推荐60左右，0表示不挑飞}">
+                            <ui:TextBox.Text>
+                                <Binding Path="MwkFlyJumpDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                    <Binding.ValidationRules><local:TravelDistanceValidationRule /></Binding.ValidationRules>
+                                </Binding>
+                            </ui:TextBox.Text>
+                        </ui:TextBox>
+                    </StackPanel>
+                    <CheckBox Content="{i18n:T 飞行赶路}" Height="32" VerticalAlignment="Center" IsChecked="{Binding MwkFlyEnabled}" />
+                </WrapPanel>
+            </WrapPanel>
+            <Grid HorizontalAlignment="Left" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="88" />
+                    <ColumnDefinition Width="84" />
+                    <ColumnDefinition Width="112" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{i18n:T 瓦雷莎}" Style="{StaticResource TravelRoleLabel}" />
+                <ui:TextBox Grid.Column="1" x:Name="VaresaDistance" Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 瓦雷莎启动距离}">
+                    <ui:TextBox.Text>
+                        <Binding Path="TeapotVaresaDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                            <Binding.ValidationRules><local:TravelDistanceValidationRule /></Binding.ValidationRules>
+                        </Binding>
+                    </ui:TextBox.Text>
+                </ui:TextBox>
+                <ui:TextBox Grid.Column="2" x:Name="VaresaArrivalDistance" Style="{StaticResource TravelArrivalNumber}" AutomationProperties.Name="{i18n:T 瓦雷莎提前到达距离}">
+                    <ui:TextBox.Text>
+                        <Binding Path="TeapotVaresaArrivalDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                            <Binding.ValidationRules><local:TravelArrivalDistanceValidationRule /></Binding.ValidationRules>
+                        </Binding>
+                    </ui:TextBox.Text>
+                </ui:TextBox>
+            </Grid>
+            <Grid HorizontalAlignment="Left" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="88" />
+                    <ColumnDefinition Width="84" />
+                    <ColumnDefinition Width="112" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{i18n:T 希诺宁}" Style="{StaticResource TravelRoleLabel}" />
+                <ui:TextBox Grid.Column="1" x:Name="XilonenDistance" Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 希诺宁启动距离}">
+                    <ui:TextBox.Text>
+                        <Binding Path="TeapotXilonenDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                            <Binding.ValidationRules><local:TravelDistanceValidationRule /></Binding.ValidationRules>
+                        </Binding>
+                    </ui:TextBox.Text>
+                </ui:TextBox>
+                <ui:TextBox Grid.Column="2" x:Name="XilonenArrivalDistance" Style="{StaticResource TravelArrivalNumber}" AutomationProperties.Name="{i18n:T 希诺宁提前到达距离}">
+                    <ui:TextBox.Text>
+                        <Binding Path="TeapotXilonenArrivalDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                            <Binding.ValidationRules><local:TravelArrivalDistanceValidationRule /></Binding.ValidationRules>
+                        </Binding>
+                    </ui:TextBox.Text>
+                </ui:TextBox>
+            </Grid>
+            <WrapPanel Margin="0,0,0,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="88" />
+                        <ColumnDefinition Width="84" />
+                        <ColumnDefinition Width="112" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{i18n:T 安娜丝塔夏}" Style="{StaticResource TravelRoleLabel}" />
+                    <ui:TextBox Grid.Column="1" x:Name="AnastasyaDistance" Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 安娜丝塔夏启动距离}">
                         <ui:TextBox.Text>
                             <Binding Path="TeapotAnastasyaDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
                                 <Binding.ValidationRules><local:TravelDistanceValidationRule /></Binding.ValidationRules>
                             </Binding>
                         </ui:TextBox.Text>
                     </ui:TextBox>
-                </StackPanel>
-            </WrapPanel>
-            <WrapPanel x:Name="MavuikaOptions" Margin="0,0,0,6" Visibility="{Binding TeapotMavuikaSelected, Converter={StaticResource VisibleWhenTrue}}">
-                <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
-                    <TextBlock Text="{i18n:T 玛薇卡}" Style="{StaticResource TravelLabel}" MinWidth="82" />
-                    <CheckBox Content="{i18n:T 飞行赶路}" Height="32" VerticalAlignment="Center" IsChecked="{Binding MwkFlyEnabled}" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal">
-                    <TextBlock Text="{i18n:T 跳飞距离}" Style="{StaticResource TravelLabel}" />
-                    <ui:TextBox Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 玛薇卡跳飞距离}"
-                                ToolTip="{i18n:T 玛薇卡跳飞触发距离，推荐60左右，0表示不挑飞}">
+                    <ui:TextBox Grid.Column="2" x:Name="AnastasyaArrivalDistance" Style="{StaticResource TravelArrivalNumber}" AutomationProperties.Name="{i18n:T 安娜丝塔夏提前到达距离}">
                         <ui:TextBox.Text>
-                            <Binding Path="MwkFlyJumpDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
-                                <Binding.ValidationRules><local:TravelDistanceValidationRule /></Binding.ValidationRules>
+                            <Binding Path="TeapotAnastasyaArrivalDistance" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                <Binding.ValidationRules><local:TravelArrivalDistanceValidationRule /></Binding.ValidationRules>
                             </Binding>
                         </ui:TextBox.Text>
                     </ui:TextBox>
+                </Grid>
+                <StackPanel x:Name="AnastasyaOptions" Orientation="Horizontal">
+                    <TextBlock Text="{i18n:T 冲刺间隔}" Style="{StaticResource TravelRoleLabel}" Width="82" />
+                    <ui:TextBox Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 安娜丝塔夏冲刺间隔（秒）}"
+                                ToolTip="{i18n:T 0表示仅在启动时冲刺，最小间隔0.2秒}">
+                        <ui:TextBox.Text>
+                            <Binding Path="AnastasyaSprintIntervalSeconds" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
+                                <Binding.ValidationRules><local:AnastasyaSprintIntervalValidationRule /></Binding.ValidationRules>
+                            </Binding>
+                        </ui:TextBox.Text>
+                    </ui:TextBox>
+                    <TextBlock Text="{i18n:T 秒}" Style="{StaticResource TravelLabel}" Margin="6,0,0,0" />
                 </StackPanel>
             </WrapPanel>
-            <StackPanel x:Name="AnastasyaOptions" Orientation="Horizontal" Margin="0,0,0,6"
-                        Visibility="{Binding TeapotAnastasyaSelected, Converter={StaticResource VisibleWhenTrue}}">
-                <TextBlock Text="{i18n:T 安娜丝塔夏}" Style="{StaticResource TravelLabel}" MinWidth="82" />
-                <TextBlock Text="{i18n:T 冲刺间隔}" Style="{StaticResource TravelLabel}" />
-                <ui:TextBox Style="{StaticResource TravelNumber}" AutomationProperties.Name="{i18n:T 安娜丝塔夏冲刺间隔（秒）}"
-                            ToolTip="{i18n:T 0表示仅在启动时冲刺，最小间隔0.2秒}"
-                            >
-                    <ui:TextBox.Text>
-                        <Binding Path="AnastasyaSprintIntervalSeconds" Mode="TwoWay" UpdateSourceTrigger="LostFocus">
-                            <Binding.ValidationRules><local:AnastasyaSprintIntervalValidationRule /></Binding.ValidationRules>
-                        </Binding>
-                    </ui:TextBox.Text>
-                </ui:TextBox>
-                <TextBlock Text="{i18n:T 秒}" Style="{StaticResource TravelLabel}" Margin="6,0,0,0" />
-            </StackPanel>
         </StackPanel>
     </StackPanel>
 </UserControl>

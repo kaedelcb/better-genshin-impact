@@ -100,6 +100,30 @@ public class TeapotRelayTests
         Assert.Equal(45, new PathingPartyConfig().TeapotVaresaDistance);
     }
 
+    [Fact]
+    public void ArrivalDistancesPreserveOldDefaultsAndSerializeIndependently()
+    {
+        var options = BetterGenshinImpact.Service.ConfigService.JsonOptions;
+        var config = JsonSerializer.Deserialize<PathingPartyConfig>("""{"distance": 62, "teapotVaresaDistance": 60}""", options)!;
+        Assert.Equal(8, config.TeapotMavuikaArrivalDistance);
+        Assert.Equal(10, config.TeapotVaresaArrivalDistance);
+        Assert.Equal(6, config.TeapotXilonenArrivalDistance);
+        Assert.Equal(6, config.TeapotAnastasyaArrivalDistance);
+        config.TeapotMavuikaArrivalDistance = 18;
+        config.TeapotVaresaArrivalDistance = 12;
+        config.TeapotXilonenArrivalDistance = 3;
+        config.TeapotAnastasyaArrivalDistance = 7;
+        var restored = JsonSerializer.Deserialize<PathingPartyConfig>(JsonSerializer.Serialize(config, options), options)!;
+        Assert.Equal(18, restored.TeapotMavuikaArrivalDistance);
+        Assert.Equal(12, restored.TeapotVaresaArrivalDistance);
+        Assert.Equal(3, restored.TeapotXilonenArrivalDistance);
+        Assert.Equal(7, restored.TeapotAnastasyaArrivalDistance);
+        Assert.Equal(60, restored.TeapotVaresaDistance);
+        Assert.Equal(12, restored.CloneForSoloTask().TeapotVaresaArrivalDistance);
+        restored.TeapotVaresaArrivalDistance = -1;
+        Assert.Equal(1, restored.TeapotVaresaArrivalDistance);
+    }
+
     [Theory]
     [InlineData(61, "瓦雷莎")]
     [InlineData(60, "安娜丝塔夏")]

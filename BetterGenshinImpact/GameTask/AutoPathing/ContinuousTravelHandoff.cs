@@ -1,4 +1,5 @@
 using System;
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using OpenCvSharp;
@@ -19,8 +20,10 @@ internal static class ContinuousTravelDecisions
         mode == "连续赶路" && PlainPath(current) && PlainPath(movementTarget) &&
         (ReferenceEquals(next, movementTarget) || PlainOrientation(next)) && forwardDown && safeBoundary && !turnTooSharp;
 
-    // 最大候选半径与瓦雷莎的实际疾冲半径共用，避免在进入角色判据之前被旧的 8 拦截。
-    internal const double MaxArrivalRadius = 10;
+    // 候选半径覆盖所有角色的配置以及普通冲刺半径，避免在识别实际赶路角色前漏判。
+    internal static double MaxArrivalRadius(PathingPartyConfig config) =>
+        Math.Max(6, Math.Max(Math.Max(config.TeapotMavuikaArrivalDistance, config.TeapotVaresaArrivalDistance),
+            Math.Max(config.TeapotXilonenArrivalDistance, config.TeapotAnastasyaArrivalDistance)));
 
     // 沿用交接采样的 500ms 新鲜范围，真实等待之后的旧截图不得继续享受技能半径。
     internal static bool FreshArrivalFrame(long frameTick, long now) => now >= frameTick && now - frameTick <= 500;
@@ -30,13 +33,8 @@ internal static class ContinuousTravelDecisions
         activeAvatar && travelVisibleNow && TeapotRelayDecisions.Supported(avatar) && (avatar != "瓦雷莎" || varesaConsumed)
             ? avatar : null;
 
-    internal static double RoleRadius(string? activeSkill, bool sprinting) => activeSkill switch
-    {
-        "瓦雷莎" => MaxArrivalRadius,
-        "玛薇卡" => 8,
-        "希诺宁" or TeapotRelayDecisions.Anastasya => 6,
-        _ => sprinting ? 6 : 4
-    };
+    internal static double RoleRadius(PathingPartyConfig config, string? activeSkill, bool sprinting) =>
+        config.GetTeapotArrivalDistance(activeSkill) ?? (sprinting ? 6 : 4);
 
     internal static double TurnAngle(Waypoint? previous, Waypoint current, Waypoint next) => previous == null ? 0 :
         Angle(current.X - previous.X, current.Y - previous.Y, next.X - current.X, next.Y - current.Y);
@@ -59,10 +57,10 @@ internal static class ContinuousTravelDecisions
         return Math.Max(planned, Angle(current.X - position.X, current.Y - position.Y, bx, by));
     }
 
-    internal static double ArrivalRadius(string? activeSkill, bool sprinting, Waypoint? previous, Waypoint current, Waypoint next,
+    internal static double ArrivalRadius(PathingPartyConfig config, string? activeSkill, bool sprinting, Waypoint? previous, Waypoint current, Waypoint next,
         double? actualAngle = null)
     {
-        double radius = RoleRadius(activeSkill, sprinting);
+        double radius = RoleRadius(config, activeSkill, sprinting);
         double angle = actualAngle ?? TurnAngle(previous, current, next);
         if (angle >= 60) radius = Math.Min(radius, 4);
         else if (angle >= 45) radius = Math.Min(radius, 6);

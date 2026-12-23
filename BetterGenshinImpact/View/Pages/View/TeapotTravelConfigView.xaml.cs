@@ -25,6 +25,14 @@ public sealed class TravelDistanceValidationRule : ValidationRule
             : new ValidationResult(false, I18nService.Instance.Translate("请输入非负整数"));
 }
 
+public sealed class TravelArrivalDistanceValidationRule : ValidationRule
+{
+    public override ValidationResult Validate(object value, CultureInfo cultureInfo) =>
+        int.TryParse(value as string, NumberStyles.Integer, cultureInfo, out var distance) && distance > 0
+            ? ValidationResult.ValidResult
+            : new ValidationResult(false, I18nService.Instance.Translate("请输入正整数"));
+}
+
 public sealed class AnastasyaSprintIntervalValidationRule : ValidationRule
 {
     public override ValidationResult Validate(object value, CultureInfo cultureInfo) =>

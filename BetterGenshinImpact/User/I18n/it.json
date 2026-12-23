@@ -1524,5 +1524,14 @@
   "不指定（沿用游戏上次所在的显示器）": "Non specificato (ultimo monitor usato dal gioco)",
   "（主显示器）": " (principale)",
   "改用无边框窗口": "Passa a finestra senza bordi",
-  "改为 {0}": "Cambia in {0}"
+  "改为 {0}": "Cambia in {0}",
+  "角色": "Personaggio",
+  "启动距离": "Distanza avvio",
+  "提前到达距离": "Arrivo anticipato",
+  "连续赶路中角色技能已生效时的普通途经点到达距离，急转弯和密集路点会自动缩小": "Distanza di arrivo ai punti di passaggio ordinari durante il movimento continuo con abilità attiva. Si riduce automaticamente nelle curve strette e con punti ravvicinati.",
+  "请输入正整数": "Inserisci un intero positivo",
+  "玛薇卡提前到达距离": "Distanza di arrivo anticipato di Mavuika",
+  "瓦雷莎提前到达距离": "Distanza di arrivo anticipato di Varesa",
+  "希诺宁提前到达距离": "Distanza di arrivo anticipato di Xilonen",
+  "安娜丝塔夏提前到达距离": "Distanza di arrivo anticipato di Anastasya"
 }
