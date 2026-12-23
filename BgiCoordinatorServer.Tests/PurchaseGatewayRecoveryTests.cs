@@ -94,6 +94,69 @@ public sealed class PurchaseGatewayRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task RenewedControlReceiptCanBeWithdrawnBeforeFormalRegistrationAndDoesNotReviveTheHolder()
+    {
+        await Connect();
+        await PrepareHolders(X);
+        await Online(X, 2);
+        // 控制通道已更新但正式团购仍是 1。撤回当前号也撤掉这份原待命。
+        var withdrawn = Sync(X, 2, ready: false);
+        Assert.False(Member(withdrawn, X).Registered);
+        await Online(X, 3);
+        var automatic = _h.Ops.SyncArtifactsPurchase(Client(X), new(_code, true, true, 3,
+            RecoveryVersion: 1, AutomaticHolderOnline: true));
+        Assert.False(automatic.Registration!.Registered);
+        Assert.Equal("已人工下线，等待新的明确上线", automatic.Registration.BlockedReason);
+    }
+
+    [Fact]
+    public async Task DelayedRenewalCannotUndoTheStopAgainstItsOriginalRegistration()
+    {
+        await Connect();
+        await PrepareHolders(X);
+        await Stop("stop-before-renewal-control-receipt", X);
+        await Online(X, 2);
+        var renewed = _h.Ops.SyncArtifactsPurchase(Client(X), new(_code, true, true, 2,
+            RecoveryVersion: 1, ReplacedRegistrationGenerations: [1]));
+        Assert.False(renewed.Registration!.Registered);
+        Assert.False(Member(renewed, X).Registered);
+        Assert.Contains(renewed.Instructions, i => i.Kind == "StopPurchase");
+        // 新的明确上线不携旧授权的别名，仍可重新参加。
+        await Online(X, 3);
+        Assert.True(Sync(X, 3).Registration!.Registered);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HistoricalFloorStopOnlyCancelsTheRenewalOfAnAlreadyConfirmedRegistration(bool confirmed)
+    {
+        await Connect();
+        await PrepareHolders(X);
+        await Online(X, 23);
+        Assert.True(Sync(X, 23).Registration!.Registered);
+        await Stop("historical-floor-stop", X);
+        await Online(X, 24);
+        var renewed = _h.Ops.SyncArtifactsPurchase(Client(X), new(_code, true, true, 24,
+            RecoveryVersion: 1, ReplacedRegistrationGenerations: [13], RenewedConfirmedRegistration: confirmed));
+        Assert.Equal(!confirmed, renewed.Registration!.Registered);
+        Assert.Equal(!confirmed, Member(renewed, X).Registered);
+    }
+
+    [Fact]
+    public async Task WithdrawalOfUnsentFinalRenewalWithdrawsTheIntermediateRegisteredGeneration()
+    {
+        await Connect();
+        await PrepareHolders(X);
+        await Online(X, 2);
+        Assert.True(Sync(X, 2).Registration!.Registered);
+        var withdrawn = _h.Ops.SyncArtifactsPurchase(Client(X), new(_code, true, false, 3,
+            RecoveryVersion: 1, ReplacedRegistrationGenerations: [1, 2]));
+        Assert.False(Member(withdrawn, X).Registered);
+        Assert.False(Member(View(), X).Registered);
+    }
+
+    [Fact]
     public async Task FirstDecisionIncludesOfflineMembersAcrossReconnectRestartAndChangedContent()
     {
         await Connect();

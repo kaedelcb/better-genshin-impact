@@ -40,6 +40,7 @@ internal sealed class ArtifactsPurchaseLocalState
     [JsonIgnore] internal int ManualWorkInFlight;
     [JsonIgnore] internal bool ReadFailed;
     [JsonIgnore] internal DateTime NextBulkCheckUtc;
+    [JsonIgnore] internal DateTime NextRegistrationReportUtc;
 
     internal bool ManualWorkPending => ManualWorkUtc != null;
 
@@ -61,7 +62,7 @@ internal sealed class ArtifactsPurchaseLocalState
     internal static PurchaseInstruction LocalManualTime(PurchaseInstruction instruction, DateTimeOffset? serverTime,
         DateTimeOffset sentAt)
     {
-        if (instruction.Kind is not ("ManualOnline" or "ResetLocal" or "StopPurchase")
+        if (instruction.Kind is not ("ManualOnline" or "ResetLocal" or "StopPurchase" or "StartRound")
             || instruction.RequestedAtUtc is not { } issued || serverTime is not { } now)
             return instruction;
         var age = now > issued ? now - issued : TimeSpan.Zero;
@@ -71,24 +72,73 @@ internal sealed class ArtifactsPurchaseLocalState
     internal bool IsObsoleteManual(PurchaseInstruction instruction) => LastLocalStopUtc is { } stopped
         && instruction.RequestedAtUtc is { } issued && issued <= stopped;
 
+    internal void RememberLocalStop(DateTimeOffset stopped)
+    {
+        if (LastLocalStopUtc == null || LastLocalStopUtc < stopped) LastLocalStopUtc = stopped;
+    }
+
+    // 换登记号不是新的上线授权。保留被替换的确切编号，以便迟到的本次撤回仍能撤回原请求。
+    public int RenewalGeneration { get; set; }
+    public bool RenewalOfConfirmedRegistration { get; set; }
+    public HashSet<int> ReplacedRegistrationGenerations { get; set; } = [];
+    public int? UnconfirmedRegistrationFallback { get; set; }
+    public string? RegisteredBatchId { get; set; }
+    internal bool MatchesReplacedRegistration(int generation) => RenewalGeneration == LastGeneration
+        && ReplacedRegistrationGenerations.Contains(generation);
+
+    internal void ResetRegistrationRecovery()
+    {
+        RenewalGeneration = 0;
+        RenewalOfConfirmedRegistration = false;
+        ReplacedRegistrationGenerations.Clear();
+        UnconfirmedRegistrationFallback = null;
+        RegisteredBatchId = null;
+        NextRegistrationReportUtc = default;
+        NonMatchingBgiStopTimestamp = null;
+        if (Round == null && Ticket == null && !SendGateClosed) StopVersion = null;
+    }
+
     internal int RenewRegistration(OnlineIntentLifecycle intents, int expected, PurchaseRegistration? registration)
     {
         lock (_ackGate)
         {
-            if (registration is not { Registered: false, GenerationFloor: > 0 } || !RegistrationPending
-                || Revoked || OnlineGeneration != expected || LastGeneration != expected || Round != null
-                || Ticket != null || Completion != null || ResetRecovery != null || Lifetime.IsCancellationRequested) return 0;
+            // RegistrationPending 只是回执状态，不是请求存活状态：已正式报名的占位小号
+            // 重连或控制房租约过期后也可能发生编号冲突。
+            if (registration is not { Registered: false, GenerationFloor: > 0 }
+                || registration.BlockedReason is { Length: > 0 } reason && reason != "上线编号与本执行端的历史登记冲突，等待重新登记"
+                || ReadFailed || Revoked || OnlineGeneration != expected || LastGeneration != expected || Round != null
+                || Ticket != null || SendGateClosed || Completion != null || ResetRecovery != null
+                || PendingDirectIntent != null || Lifetime.IsCancellationRequested) return 0;
             int next = intents.RenewPurchaseRegistration(expected, registration.GenerationFloor);
             if (next == 0) return 0;
+            if (RenewalGeneration != expected)
+            {
+                ReplacedRegistrationGenerations.Clear();
+                if (UnconfirmedRegistrationFallback != expected) UnconfirmedRegistrationFallback = null;
+            }
+            if (!RegistrationPending)
+            {
+                UnconfirmedRegistrationFallback = expected;
+                RenewalOfConfirmedRegistration = true;
+            }
+            else if (UnconfirmedRegistrationFallback == expected) RenewalOfConfirmedRegistration = true;
+            ReplacedRegistrationGenerations.Add(expected);
+            // 下限可能来自另一份已结束的历史授权，不得把它作为本次请求的精确停止别名。
+            RenewalGeneration = next;
             foreach (var id in _liveManualOnlineAcks.Keys.ToArray())
                 if (_liveManualOnlineAcks[id] == expected) _liveManualOnlineAcks[id] = next;
             if (AutomaticHolderGeneration == expected) AutomaticHolderGeneration = next;
             if (HolderResetOnlineGeneration == expected) HolderResetOnlineGeneration = next;
+            if (LastWaitingActionGeneration == expected) LastWaitingActionGeneration = next;
             OnlineGeneration = LastGeneration = next;
+            RegistrationPending = true;
             return next;
         }
     }
     public long? OnlineIntentTimestamp { get; set; }
+    // 确认不属于本次自动占位的那一条 BGI 停止；后续收尾/重启仍使用原上线时间，
+    // 只排除同一条已经核对过的历史记录，不排除更新停止。
+    public long? NonMatchingBgiStopTimestamp { get; set; }
     public PurchaseResetRecovery? ResetRecovery { get; set; }
     public int? ResetWithdrawnGeneration { get; set; }
     public string? LastPurchaseResetId { get; set; }
@@ -200,6 +250,7 @@ internal sealed class ArtifactsPurchaseLocalState
         if (generation <= 0) return 0;
         if (LastGeneration != generation || Revoked)
         {
+            ResetRegistrationRecovery();
             BulkRoute = null;
             BulkRouteChecked = false;
             Policy = null;
@@ -279,7 +330,8 @@ internal sealed class ArtifactsPurchaseLocalState
         catch (FileNotFoundException) { state = new(); }
         catch (DirectoryNotFoundException) { state = new(); }
         state.Identity = identity;
-        if (state.LastPurchaseResetTimestamp != null || state.LastManualStartTimestamp != null)
+        if (state.LastPurchaseResetTimestamp != null || state.LastManualStartTimestamp != null || state.OnlineIntentTimestamp != null
+            || state.Round?.DispatchTimestamp != null || state.NonMatchingBgiStopTimestamp != null)
         {
             var now = Stopwatch.GetTimestamp();
             var origin = DateTime.UtcNow.Ticks - Stopwatch.GetElapsedTime(0, now).Ticks;
@@ -290,6 +342,9 @@ internal sealed class ArtifactsPurchaseLocalState
                 : File.GetLastWriteTimeUtc(path).Ticks < origin - tolerance;
             if (differentClock || state.LastPurchaseResetTimestamp > now) state.LastPurchaseResetTimestamp = null;
             if (differentClock || state.LastManualStartTimestamp > now) state.LastManualStartTimestamp = null;
+            if (differentClock || state.OnlineIntentTimestamp > now) state.OnlineIntentTimestamp = null;
+            if (differentClock || state.NonMatchingBgiStopTimestamp > now) state.NonMatchingBgiStopTimestamp = null;
+            if (state.Round is { } round && (differentClock || round.DispatchTimestamp > now)) round.DispatchTimestamp = null;
             state.OperationClockOriginUtcTicks = origin;
         }
         state.Revoked = state.OnlineGeneration == 0 && state.CompletedBatchId == null;
@@ -304,7 +359,9 @@ internal sealed class ArtifactsPurchaseLocalState
         lock (_ackGate)
         {
             if (ReadFailed) return false; // 读取失败不能拿临时空对象覆盖原有未决作业。
-            if (LastPurchaseResetTimestamp == null && LastManualStartTimestamp == null) OperationClockOriginUtcTicks = null;
+            if (LastPurchaseResetTimestamp == null && LastManualStartTimestamp == null && OnlineIntentTimestamp == null
+                && Round?.DispatchTimestamp == null && NonMatchingBgiStopTimestamp == null)
+                OperationClockOriginUtcTicks = null;
             else OperationClockOriginUtcTicks ??= DateTime.UtcNow.Ticks - Stopwatch.GetElapsedTime(0).Ticks;
             var json = JsonSerializer.Serialize(this);
             if (json == _lastSaved) return true;
@@ -320,6 +377,9 @@ internal sealed class ArtifactsPurchaseLocalRound
     public required PurchaseContext Context { get; init; }
     public required string Group { get; init; }
     public string InstructionId { get; init; } = "";
+    // 原派工签发时刻，仅用于判断自动待命小号是否已进入被停止的本轮执行范围。
+    // 不替换原报名时间或生成新的人工授权。
+    public long? DispatchTimestamp { get; set; }
     public int RecoveryAttempt { get; set; }
     public string Key => "purchase/" + Context.RoundId + "/" + Context.LocalUid + "/" + InstructionId
         + (RecoveryAttempt == 0 ? "" : "/resume-" + RecoveryAttempt) + "/" + Epoch?.StartTicksUtc;

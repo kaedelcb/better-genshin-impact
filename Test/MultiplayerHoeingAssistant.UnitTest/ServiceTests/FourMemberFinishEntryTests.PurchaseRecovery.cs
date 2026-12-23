@@ -212,6 +212,104 @@ public sealed partial class FourMemberFinishEntryTests
             finally { await DisposeRecoveryAssistantAsync(vm, host); }
         });
 
+    [Fact]
+    public Task RestoredConfirmedHolderRenewsRegistrationThenOnlyStopsItsActualDispatchedRound()
+        => RunInIsolatedApplicationAsync(async () =>
+        {
+            await using var server = await IsolatedCoordinator.StartAsync("purchase-confirmed-holder-recovery");
+            var room = new RecoveryRoom(server.Url);
+            var uid = room.Holders[0];
+            await using var hostClient = new SignalRClient();
+            await room.JoinAsync(hostClient, room.Main);
+            await room.ConfigureAsync(hostClient);
+            await using (var previous = new SignalRClient())
+            {
+                await room.JoinAsync(previous, uid);
+                Assert.True(await previous.ReportOnlineEventAsync(23, true));
+                var registered = await room.SyncAsync(previous, new(room.Code, true, true, 23, RecoveryVersion: 1));
+                Assert.True(registered.Registration?.Registered);
+            }
+            await room.WaitForDisconnectAsync(hostClient, uid);
+            await using var bgi = new RecoveryBgi(executor: true);
+            var vm = room.CreateAssistant(observer: false, executorUid: uid);
+            var config = vm.Config!;
+            var root = Path.Combine(AssistantDataDirectory.Root, config.ClientInstanceId);
+            var taskCenter = new TaskCenterHost(Path.Combine(root, "flows"), Path.Combine(root, "runs"), Path.Combine(root, "catalog.json"),
+                () => bgi.External, null, null, () => (true, null), admissionWired: true, admissionSeams: new() { Occupied = false });
+            using var monitor = new BgiProcessMonitor(config.BgiPath, launchGuard: (_, _) => throw new InvalidOperationException("禁止启动实际进程"));
+            try
+            {
+                await bgi.StartAsync();
+                Set(vm, "_externalClient", bgi.External);
+                Set(vm, "_taskCenterHost", taskCenter);
+                Set(vm, "_commandExecutor", new CommandExecutor(monitor, config.BgiPath, () => bgi.External, logger: vm.AddLog)
+                {
+                    BgiRunningProbeOverride = () => true, TaskStartBgiPresenceProbeOverride = () => true,
+                    TaskStartBgiLaunchOverride = () => throw new InvalidOperationException("禁止启动实际进程"),
+                    StopProcessOverrideForTest = _ => throw new InvalidOperationException("禁止停止实际进程")
+                });
+                var originalIntent = Stopwatch.GetTimestamp() - 2 * Stopwatch.Frequency;
+                var restored = new ArtifactsPurchaseLocalState
+                {
+                    Identity = (string)Call(vm, "PurchaseIdentity")!, LastGeneration = 13, OnlineGeneration = 13,
+                    AutomaticHolderGeneration = 13, OnlineIntentTimestamp = originalIntent, RegistrationPending = false
+                };
+                Assert.True(restored.Save());
+                // 旧 BGI 停止记录晚于待命报名，但仍早于本轮实际派工。
+                bgi.PriorPurchaseStopTimestamp = Stopwatch.GetTimestamp();
+                var local = await ConnectProductionClientAsync(vm);
+                await local.ReportControlStatusAsync(room.Status(uid));
+                Task Poll() => (Task)Call(vm, "PollArtifactsPurchaseRoomAsync", local, null!)!;
+                string Diagnostics() => vm.CommandLogsText + "\n" + server.Output;
+                ArtifactsPurchaseLocalState? state = null;
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                while (true)
+                {
+                    await Poll();
+                    state = (ArtifactsPurchaseLocalState?)Call(vm, "GetPurchaseState", false);
+                    if (state is { OnlineGeneration: > 23, RegistrationPending: false } && !state.Revoked
+                        && (await room.ReadAsync(hostClient)).View!.Members.Single(m => m.Uid == uid).Registered == true) break;
+                    await Task.Delay(50, deadline.Token);
+                }
+                var generation = state.OnlineGeneration!.Value;
+                Assert.Equal(originalIntent, state.OnlineIntentTimestamp);
+                Assert.Equal(0, bgi.Pipe.CountOf("ext.task.start"));
+                await using var y = new SignalRClient();
+                await using var z = new SignalRClient();
+                var holders = new[] { y, z };
+                for (var i = 0; i < holders.Length; i++)
+                {
+                    await room.JoinAsync(holders[i], room.Holders[i + 1]);
+                    Assert.True(await holders[i].ReportOnlineEventAsync(1, true));
+                    await room.SyncAsync(holders[i], new(room.Code, true, true, 1, RecoveryVersion: 1));
+                }
+                Assert.True(await hostClient.ReportOnlineEventAsync(1, true));
+                var opened = await room.SyncAsync(hostClient, new(room.Code, true, true, 1, "A", RecoveryVersion: 1));
+                var round = Assert.Single(opened.View!.ActiveRounds!);
+                while (state.Round?.JobId == null)
+                {
+                    await Poll();
+                    await Task.Delay(50, deadline.Token);
+                }
+                Assert.False(state.Revoked, Diagnostics());
+                Assert.Equal(generation, state.OnlineGeneration);
+                Assert.Equal(originalIntent, state.OnlineIntentTimestamp);
+                Assert.Equal(bgi.PriorPurchaseStopTimestamp, state.NonMatchingBgiStopTimestamp);
+                Assert.Equal(round.RoundId, state.Round!.Context.RoundId);
+                bgi.AssertPurchaseStart(state.Round, room);
+                Assert.Equal(1, bgi.Pipe.CountOf("ext.task.start"));
+                // 实际派工之后、同一 BGI 进程的新人工停止必须胜过这次恢复，不能自动重新待命。
+                bgi.CurrentManualStopTimestamp = Stopwatch.GetTimestamp();
+                await Poll();
+                await Poll();
+                Assert.True(state.Revoked, Diagnostics());
+                Assert.Equal(0, state.OnlineGeneration);
+                Assert.Equal(1, bgi.Pipe.CountOf("ext.task.start"));
+                Assert.Equal(round.RoundId, (await room.ReadAsync(hostClient)).View!.RoundFor(room.Main));
+            }
+            finally { await DisposeRecoveryAssistantAsync(vm, taskCenter); }
+        });
+
     // A1：两人都还在线时打开确认。乙在服务端首次受理前断连，回执丢失后恢复，重投不能扩大目标。
     [Fact]
     public Task PurchaseRecoveryMonitorReplaysTheOriginalDecisionAndOnlyNewConfirmationAddsTheSecondMain()
@@ -322,7 +420,7 @@ public sealed partial class FourMemberFinishEntryTests
             }
             Assert.True(dialog != null, vm.CommandLogsText);
             var rows = (StackPanel)((Grid)dialog!.Content).Children.OfType<ScrollViewer>().Single().Content;
-            var row = Assert.Single(rows.Children.OfType<StackPanel>());
+            var row = Assert.Single(rows.Children.OfType<Border>().Select(card => card.Child).OfType<StackPanel>());
             Assert.Equal(uid, row.Tag);
             Assert.Contains(row.Children.OfType<TextBlock>(), t => t.Text.Contains(group));
             Assert.False(dialog.UseWaitingTasks);
@@ -361,9 +459,10 @@ public sealed partial class FourMemberFinishEntryTests
             ConfigGroupTasksWithStatus = DirectoryFor(Group(uid)), ExpectedHoeingPlayers = 4
         };
 
-        internal MainViewModel CreateAssistant(bool observer)
+        internal MainViewModel CreateAssistant(bool observer, string? executorUid = null)
         {
-            var group = observer ? "监控端本机不可使用" : PurchaseGroup;
+            var uid = executorUid ?? Main;
+            var group = observer ? "监控端本机不可使用" : Group(uid);
             var profile = new AssistantRoomProfile
             {
                 Id = Guid.NewGuid().ToString("N"), Name = "团购恢复", RoomCode = Code, Password = Password,
@@ -372,7 +471,7 @@ public sealed partial class FourMemberFinishEntryTests
             };
             var config = new AssistConfig
             {
-                PlayerUid = Main, PlayerName = Main, ClientInstanceId = observer ? Guid.NewGuid().ToString("N") : _instance,
+                PlayerUid = uid, PlayerName = uid, ClientInstanceId = observer ? Guid.NewGuid().ToString("N") : uid == Main ? _instance : uid,
                 ObserverMode = observer, BgiPath = Environment.ProcessPath!, ServerUrl = serverUrl, BypassSystemProxy = true,
                 DisclaimerAccepted = true, RoomProfiles = [profile], ActiveRoomProfileId = profile.Id, ViewedRoomProfileId = profile.Id
             };
@@ -549,6 +648,8 @@ public sealed partial class FourMemberFinishEntryTests
         internal readonly FinishBgiPeer Jobs = new(PurchaseGroup, SideGroup);
         internal readonly BgiInstancePipeDouble Pipe = new();
         internal BgiExternalClient External { get; }
+        internal long? PriorPurchaseStopTimestamp { get; set; }
+        internal long? CurrentManualStopTimestamp { get; set; }
 
         internal RecoveryBgi(bool executor = false)
         {
@@ -576,6 +677,15 @@ public sealed partial class FourMemberFinishEntryTests
         {
             switch (op)
             {
+                case "ext.execution.manualStopFence" when PriorPurchaseStopTimestamp != null || CurrentManualStopTimestamp != null:
+                    return (true, null, null, new
+                    {
+                        bgiEpoch = new { processId = External.ServerEpoch!.ProcessId, startTicksUtc = External.ServerEpoch.StartTicksUtc },
+                        stopVersion = CurrentManualStopTimestamp.HasValue ? 1L : 0L,
+                        lastManualStopTimestamp = CurrentManualStopTimestamp,
+                        previousPurchaseStopTimestamp = PriorPurchaseStopTimestamp,
+                        monotonicFrequency = Stopwatch.Frequency
+                    });
                 case "config.list" or "ext.config.list":
                     return (true, null, null, new { configGroups = new[] { PurchaseGroup, SideGroup },
                         configGroupTasksWithStatus = DirectoryFor(PurchaseGroup) });

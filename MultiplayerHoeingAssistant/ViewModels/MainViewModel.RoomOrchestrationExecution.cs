@@ -40,6 +40,7 @@ public partial class MainViewModel
         public string? SourceRoomInstanceId { get; init; }
         public string? TargetRoomInstanceId { get; init; }
         public long? PurchaseClockOriginUtc { get; init; }
+        public long? PurchaseExcludedStopTimestamp { get; init; }
         public int? OnlineRawGeneration { get; init; }
         public long? OnlineIntentTimestamp { get; init; }
         public bool PurchaseStopRequested { get; init; }
@@ -877,9 +878,14 @@ public partial class MainViewModel
                 if (!PurchaseClockComparable(record.PurchaseClockOriginUtc, PurchaseClockOrigin(), record.IntentTimestamp, Stopwatch.GetTimestamp())
                     || record.PurchaseClockOriginUtc == null && record.Epoch.StartTicksUtc < PurchaseClockOrigin())
                     throw new OperationCanceledException("无法在新进程核实原团购指令与停止的先后，未重发", ct);
-                if (fence.PurchaseStopTimestamp >= record.IntentTimestamp)
+                if (!fence.PreviousStopHistoryKnown && fence.LastManualStopTimestamp == null)
+                    throw new BgiNotSentException(BgiNotSentException.ChannelNotReady, "原停止历史尚未确认，保留团购收尾");
+                if (fence.PurchaseStopTimestamp is { } stopped && stopped >= record.IntentTimestamp
+                    && stopped != record.PurchaseExcludedStopTimestamp)
                     throw new OperationCanceledException("原团购收尾已被人工停止，未向新进程重发", ct);
-                var authority = WorkflowStopAuthority.FromExplicitIntent(fence, record.IntentId, record.IntentTimestamp);
+                // 仅排除原团购已核实为不匹配的一条历史停止；不生成新的原始意图时间。
+                var authority = new WorkflowStopAuthorityRecord(fence.Epoch, fence.Version, record.IntentId,
+                    record.IntentTimestamp, fence.Frequency);
                 RequireRoomOrchestrationIntent(intent, ct);
                 if (!UpdateRoomOrchestrationExecution(intent.Id, old => old.SubmitAttempted || old.OnlineRevoked
                     ? old : old with { Epoch = currentEpoch, StopVersion = authority.Version }))
@@ -1948,7 +1954,9 @@ public partial class MainViewModel
             && state.LastGeneration == record.OnlineGeneration && _intentLifecycle.ArmedOnlineGeneration == record.OnlineGeneration
             && GetRoomOrchestrationOnlineOrigin(record.OnlineGeneration)?.IntentId == record.IntentId
             && IsRoomOrchestrationTarget(record, _config, RoomCode)
-            && (!state.RegistrationPending || state.Round != null || state.Waiting != null || state.Completion != null);
+            && (!state.RegistrationPending || state.Round != null || state.Waiting != null || state.Completion != null
+                || state.UnconfirmedRegistrationFallback is { } prior
+                    && (prior == state.LastGeneration || state.MatchesReplacedRegistration(prior)));
 
     private async Task<BgiExternalClient?> VerifyRoomOrchestrationOnlineFenceAsync(RoomOrchestrationExecutionRecord record, CancellationToken ct)
     {
@@ -1965,7 +1973,9 @@ public partial class MainViewModel
                 var intended = record.OnlineIntentTimestamp ?? _purchaseState?.OnlineIntentTimestamp ?? record.IntentTimestamp;
                 if (!PurchaseClockComparable(record.PurchaseClockOriginUtc, PurchaseClockOrigin(), intended, Stopwatch.GetTimestamp())
                     || record.PurchaseClockOriginUtc == null && record.Epoch.StartTicksUtc < PurchaseClockOrigin()) return null;
-                if (!PurchaseIntentSurvivesStop(intended, null, fence))
+                if (!fence.PreviousStopHistoryKnown && fence.LastManualStopTimestamp == null) return null;
+                if (!PurchaseIntentSurvivesStop(intended, null, fence)
+                    && !(record.PurchaseExcludedStopTimestamp is { } excluded && fence.PurchaseStopTimestamp == excluded))
                 {
                     RevokeRoomOrchestrationOnline("换进程期间已人工停止，原团购上线已撤销", onlyId: record.IntentId);
                     return null;

@@ -494,8 +494,10 @@ public sealed class ExecutionScope : IDisposable
             if (manual)
             {
                 stoppedBefore = ++_stopVersion;
-                foreach (var signal in CoordinatedStops.Values) signal.Stop();
                 _lastManualStopTimestamp = manualTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                // 先持久化实际停止，再通知执行端。取消可能触发退出或重启，不能让新进程丢掉这次人工撤回。
+                PurchaseManualStopHistory.Record(manualTimestamp.Value);
+                foreach (var signal in CoordinatedStops.Values) signal.Stop();
             }
             active = _active;
             if (active != null)
@@ -510,7 +512,6 @@ public sealed class ExecutionScope : IDisposable
         {
             if (ExternalInterface.BgiTaskCoordinator.IsCreated)
                 ExternalInterface.BgiTaskCoordinator.Instance.CancelPurchasesBefore(stoppedBefore);
-            PurchaseManualStopHistory.Record(manualTimestamp.Value);
         }
     }
 

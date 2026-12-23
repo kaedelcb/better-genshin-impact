@@ -470,6 +470,7 @@ public sealed class PurchaseRoomSuccessorTests
 
     [Theory]
     [InlineData("registered", true)]
+    [InlineData("renewing", true)]
     [InlineData("preflight", false)]
     [InlineData("reset", false)]
     [InlineData("other-uid", false)]
@@ -490,7 +491,10 @@ public sealed class PurchaseRoomSuccessorTests
         var state = new ArtifactsPurchaseLocalState
         {
             Identity = (string)Call(vm, "PurchaseIdentity")!, OnlineGeneration = mode == "different-generation" ? 90 : 91,
-            LastGeneration = 91, IsPurchaseRoom = true, Revoked = mode == "reset", RegistrationPending = mode == "preflight"
+            LastGeneration = 91, IsPurchaseRoom = true, Revoked = mode == "reset", RegistrationPending = mode is "preflight" or "renewing",
+            UnconfirmedRegistrationFallback = mode == "renewing" ? 89 : null,
+            RenewalGeneration = mode == "renewing" ? 91 : 0,
+            ReplacedRegistrationGenerations = mode == "renewing" ? [89] : []
         };
         Vm.GetField("_purchaseState", Instance)!.SetValue(vm, state);
         if (mode == "other-uid") saved.Config.PlayerUid = "other";

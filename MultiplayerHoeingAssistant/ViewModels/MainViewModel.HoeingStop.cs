@@ -115,6 +115,8 @@ public partial class MainViewModel
         if (int.TryParse(command.Params?.GetValueOrDefault("purchaseStopGeneration")?.ToString(), out var purchaseGeneration)
             && _intentLifecycle.ArmedOnlineGeneration is { } latestPurchase && latestPurchase > purchaseGeneration
             && _purchaseState?.AutomaticHolderGeneration != latestPurchase
+            && !(_purchaseState is { } renewed && renewed.Identity == PurchaseIdentity()
+                && renewed.LastGeneration == latestPurchase && renewed.MatchesReplacedRegistration(purchaseGeneration))
             && (_purchaseState is not { } pendingReset || pendingReset.Identity != PurchaseIdentity()
                 || !StopsCurrentPurchaseReset(pendingReset, supersededResetId, latestPurchase)))
             return new() { ErrorCode = "purchase_stop_target_changed", Message = "原团购停止已被更新的上线指令替代" };

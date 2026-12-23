@@ -59,24 +59,59 @@ public partial class MainViewModel
         lock (_purchaseOnlineGate)
         {
             if (version != _purchaseOnlineCancellationVersion || state.Revoked || state.LastGeneration != generation
-                || state.Identity != PurchaseIdentity() || _intentLifecycle.ArmedOnlineGeneration != generation
+                || state.OnlineGeneration != generation || state.Identity != PurchaseIdentity()
+                || _intentLifecycle.ArmedOnlineGeneration != generation || state.ResetRecovery != null
                 || _disposing || RoomSwitchHasPendingRequest || Volatile.Read(ref _ordinaryStopInProgress) != 0) return 0;
             if (registration.Registered)
             {
-                // 正式报名和控制房上线回执是两个独立事实。重置后首次同步可能先收到
-                // 正式报名成功，ReportOnlineEventTrackedAsync 还在异步提交。此时保留
-                // RegistrationPending，避免下一次同步把同一代登记误判为历史冲突后闩死。
-                if (state.RegistrationPending && _intentLifecycle.IsReportConfirmed(generation))
+                // 正式报名和控制房上线回执是两个独立事实。看到这两个回执才能确认本次登记完成。
+                if (_intentLifecycle.IsReportConfirmed(generation) && (state.RegistrationPending
+                    || reply.View?.BatchId is { Length: > 0 } batch && batch != state.RegisteredBatchId))
                 {
+                    var pendingRegistration = state.RegistrationPending;
                     state.RegistrationPending = false;
+                    state.UnconfirmedRegistrationFallback = null;
+                    if (reply.View?.BatchId is { Length: > 0 } registeredBatch) state.RegisteredBatchId = registeredBatch;
                     SavePurchaseState(state);
-                    AddLog("[狗粮团购] 已确认本人正式登记，按当前轮候安排执行");
+                    if (pendingRegistration) AddLog("[狗粮团购] 已确认本人正式登记，按当前轮候安排执行");
                 }
                 return 0;
             }
             if (!string.IsNullOrWhiteSpace(registration.BlockedReason)) ObservePurchaseError(registration.BlockedReason);
+            if (registration.BlockedReason == "原上线续号已被人工停止，等待新的明确上线" && state.RenewalGeneration == generation)
+            {
+                // 服务端确认的是整个原续号授权，包含本机未曾收到的历史登记下限。
+                RevokePurchaseState(state);
+                return 0;
+            }
             if (reply.Instructions.Any(i => i.Kind is "StopPurchase" or "ResetLocal" or "StartRound" or "CompletionAction"
                 && !state.IsHandled(i.Id))) return 0;
+            var member = reply.View?.Members.FirstOrDefault(m => m.Uid == _config?.PlayerUid);
+            if (!state.RegistrationPending && (registration.BlockedReason == "已人工下线，等待新的明确上线"
+                    && state.AutomaticHolderGeneration == generation
+                || member is { Role: "holder", Reason: "manual_stop", Registered: false }))
+            {
+                // 这是服务器已确认撤回，不是需要修补的报名编号；不得用换号重新授权。
+                RevokePurchaseState(state);
+                return 0;
+            }
+            // 已确认并结清的主号或明确未选中的主号不是登记冲突。小号仍可保有跨轮次的待命。
+            if (member is { Role: "main" } && (member.Participating == false && member.State != "idle"
+                || !state.RegistrationPending && (reply.View!.Ended || member.Registered != true
+                    || member.State is not ("Waiting" or "Deferred")
+                    || state.RegisteredBatchId != null && state.RegisteredBatchId != reply.View.BatchId))) return 0;
+            if (!state.RegistrationPending && member == null) return 0; // 服务器原记录暂不可读，不猜测新的报名。
+            if (registration is { GenerationFloor: 0, BlockedReason: "等待当前执行端的控制房上线回执" })
+            {
+                // 短连接重建可能只丢了控制房回执。优先补报原编号，只有服务器明确撞号才换号。
+                if (state.NextRegistrationReportUtc > DateTime.UtcNow) return 0;
+                state.NextRegistrationReportUtc = DateTime.UtcNow.AddSeconds(10);
+                _intentLifecycle.NoteReportPending(generation);
+                if (!state.RegistrationPending) state.UnconfirmedRegistrationFallback = generation;
+                state.RegistrationPending = true;
+                SavePurchaseState(state);
+                return generation;
+            }
             orchestration = GetRoomOrchestrationOnlineOrigin(generation)?.IntentId;
             next = state.RenewRegistration(_intentLifecycle, generation, registration);
             if (next == 0) return 0;
@@ -89,6 +124,35 @@ public partial class MainViewModel
                 ? old with { OnlineGeneration = next } : old);
         AddLog($"[狗粮团购] 上线编号与原记录冲突，已沿用本次请求重新登记（{generation} → {next}）");
         return next;
+    }
+
+    // 在线候场不应在真正被停止之后继续换号。只有已读到本轮有效的停止才撤回；通道暂不可用仍继续同步。
+    private async Task ObservePurchaseRegistrationStopAsync(ArtifactsPurchaseLocalState state, int onlineIntentVersion, CancellationToken ct)
+    {
+        if (!state.IsPurchaseRoom && !_isArtifactsPurchaseRoom && _config?.ActiveRoomProfile?.RoomType != ControlRoomType.Purchase
+            || state.Revoked || state.OnlineGeneration is not > 0 || state.ManualWorkPending
+            || state.ResetRecovery != null || GetBoundTaskCenterClient() is not { ServerEpoch: { } epoch } peer) return;
+        var generation = state.OnlineGeneration;
+        var original = state.Epoch ?? state.Round?.Epoch;
+        if (original != null && !CoordinatedBatchLoop.SameEpoch(original, epoch)
+            && CommandExecutor.ProbeOriginalBgiProcess(original) != false) return;
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        probe.CancelAfter(TimeSpan.FromSeconds(1));
+        try
+        {
+            var fence = await peer.ReadStateContinuationStopFenceAsync(epoch, probe.Token);
+            if (fence == null || !CoordinatedBatchLoop.SameEpoch(epoch, peer.ServerEpoch)) return;
+            lock (_purchaseOnlineGate)
+            {
+                if (onlineIntentVersion != _purchaseOnlineCancellationVersion || state.Revoked
+                    || state.OnlineGeneration != generation || state.Identity != PurchaseIdentity()) return;
+                if (PurchaseStopHistoryPending(state, fence)) return;
+                if (!PurchaseRegistrationSurvivesStop(state, fence)) RevokeForPurchaseStop(state, fence);
+                // 未派工的自动待命暂不记为已核准执行，原派工到达时再核对实际签发时刻。
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        { ObservePurchaseError("当前 BGI 停止状态暂不可读，保留原团购请求：" + ex.Message); }
     }
 
     // 已经交给计划表的动作，重连时按原指令查到该次运行，不能根据当前绑定再次新建计划。

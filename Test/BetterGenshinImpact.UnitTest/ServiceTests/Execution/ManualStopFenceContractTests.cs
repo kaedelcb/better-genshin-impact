@@ -75,6 +75,7 @@ public class ManualStopFenceContractTests
         Assert.True(ExternalInterfaceQueryPlane.TryDispatch(null!, null!, request, out var response));
         Assert.Equal(stopped.StopVersion, response.Data!["stopVersion"]!.Value<long>());
         Assert.Equal(stopped.LastManualStopTimestamp, response.Data["lastManualStopTimestamp"]!.Value<long?>());
+        Assert.True(response.Data["previousStopHistoryKnown"]!.Value<bool>());
         Assert.Equal(JobRegistry.CurrentEpoch.ProcessId, response.Data["bgiEpoch"]!["processId"]!.Value<int>());
     }
 

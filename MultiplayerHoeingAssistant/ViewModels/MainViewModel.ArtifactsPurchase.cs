@@ -154,37 +154,54 @@ public partial class MainViewModel
             var binding = ActualPurchaseGroup != null;
             var state = GetPurchaseState(CurrentPurchaseGroup != null || _isArtifactsPurchaseRoom
                 || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Purchase);
-            if (state != null && online && (state.ResetRecovery != null || _intentLifecycle.ArmedOnlineGeneration != generation)) return false;
             if (state != null)
             {
-                if (online && _intentLifecycle.ArmedOnlineGeneration == generation)
+                lock (_purchaseOnlineGate)
                 {
-                    if (generation != state.LastGeneration)
+                    if (online && (onlineIntentVersion != _purchaseOnlineCancellationVersion || state.Identity != PurchaseIdentity()
+                        || state.ReadFailed || state.ResetRecovery != null || _intentLifecycle.ArmedOnlineGeneration != generation
+                        || Volatile.Read(ref _ordinaryStopInProgress) != 0)) return false;
+                    if (online)
                     {
-                        state.RegistrationPending = true;
-                        state.BulkRoute = null;
-                        state.BulkRouteChecked = false;
-                        state.Policy = null;
-                        state.OnlineIntentTimestamp = _intentLifecycle.ReadArmedIntentTimestamp(generation);
+                        if (generation != state.LastGeneration)
+                        {
+                            state.ResetRegistrationRecovery();
+                            state.RegistrationPending = true;
+                            state.BulkRoute = null;
+                            state.BulkRouteChecked = false;
+                            state.Policy = null;
+                            state.OnlineIntentTimestamp = _intentLifecycle.ReadArmedIntentTimestamp(generation);
+                        }
+                        state.LastGeneration = generation;
+                        state.ResetBgiGeneration = null;
+                        state.PendingDirectIntent = preregister ? null : GetRoomOrchestrationOnlineOrigin(generation)?.IntentId;
+                        state.OnlineGeneration = generation;
+                        if (state.Lifetime.IsCancellationRequested) state.Lifetime = new CancellationTokenSource();
+                        state.Revoked = false;
+                        state.CompletedBatchId = null;
                     }
-                    state.LastGeneration = generation;
-                    state.ResetBgiGeneration = null;
-                    state.PendingDirectIntent = preregister ? null : GetRoomOrchestrationOnlineOrigin(generation)?.IntentId;
-                    state.OnlineGeneration = generation;
-                    if (state.Lifetime.IsCancellationRequested) state.Lifetime = new CancellationTokenSource();
-                    state.Revoked = false;
-                    state.CompletedBatchId = null;
+                    else if ((state.OnlineGeneration == generation || state.LastGeneration == generation)
+                        && !(state is { OnlineGeneration: 0, CompletedBatchId: not null, Revoked: false }))
+                        RevokePurchaseState(state);
+                    SavePurchaseState(state);
                 }
-                else if (!online && (state.OnlineGeneration == generation || state.LastGeneration == generation))
-                    RevokePurchaseState(state);
-                SavePurchaseState(state);
+            }
+            if (online && state != null)
+            {
+                await ObservePurchaseRegistrationStopAsync(state, onlineIntentVersion, ct);
+                if (state.Revoked || _intentLifecycle.ArmedOnlineGeneration != generation) return false;
             }
             // 先识别房间用途再发原上线事件。团购 RPC 未确认时只保留原报名待补报；普通房不受新增通道影响。
             var reply = await ExchangePurchaseAsync(client, state, preregister && online && _intentLifecycle.ArmedOnlineGeneration == generation,
                 preregister ? generation : 0, settings: null, deliverRoundReports: false, ct);
             if (reply?.RoomType is ControlRoomType.Hoeing or ControlRoomType.Pot) return true;
-            if (online && reply is { IsPurchaseRoom: true } && (state ?? GetPurchaseState(create: true)) is { } current
-                && ObserveAuthorizedPurchaseReset(current, reply, onlineIntentVersion)) return false;
+            if (online && reply is { IsPurchaseRoom: true } && (state ?? GetPurchaseState(create: true)) is { } current)
+            {
+                if (onlineIntentVersion != Volatile.Read(ref _purchaseOnlineCancellationVersion)) return false;
+                ApplyPurchaseStopInstructions(current, reply.Instructions, ref onlineIntentVersion);
+                if (ObserveAuthorizedPurchaseReset(current, reply, onlineIntentVersion) || current.Revoked
+                    || _intentLifecycle.ArmedOnlineGeneration != generation) return false;
+            }
             return binding || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Purchase
                 ? reply?.IsPurchaseRoom == true : reply != null || state?.IsPurchaseRoom != true;
         }
@@ -433,6 +450,7 @@ public partial class MainViewModel
             if (state is { Revoked: false } && ready is { } armed && state.LastGeneration != armed)
             {
                 WithdrawPurchaseWaiting(state, "上线代次已更新");
+                state.ResetRegistrationRecovery();
                 state.OnlineGeneration = state.LastGeneration = armed;
                 state.RegistrationPending = true;
                 state.OnlineIntentTimestamp = _intentLifecycle.ReadArmedIntentTimestamp(armed);
@@ -464,9 +482,13 @@ public partial class MainViewModel
                 catch (Exception ex) when (!budget.IsCancellationRequested)
                 { ObservePurchaseError("正在核对人工任务，保留团购资格：" + ex.Message); }
             }
+            if (state != null) await ObservePurchaseRegistrationStopAsync(state, onlineIntentVersion, budget.Token);
             // 上线确认暂不可用时仍接收撤回和同步实际终态。代次 0 不改变服务端报名。
+            // 本机仍有原正代次但临时未获得当前 Armed 时，也不能发送 false+原代次撤销服务器的正式报名。
+            var syncingGeneration = !onlineConfirmed || ready == null && state is { OnlineGeneration: > 0, Revoked: false }
+                ? 0 : ready ?? state?.LastGeneration ?? 0;
             var reply = await ExchangePurchaseAsync(client, state, onlineConfirmed && ready.HasValue && state?.Revoked != true,
-                onlineConfirmed ? ready ?? state?.LastGeneration ?? 0 : 0, null, deliverRoundReports: true, budget.Token);
+                syncingGeneration, null, deliverRoundReports: true, budget.Token);
             if (reply == null || !PurchaseClientCurrent(client)) return;
             if (onlineIntentVersion != Volatile.Read(ref _purchaseOnlineCancellationVersion)) return;
             if (!reply.IsPurchaseRoom) return;
@@ -685,14 +707,15 @@ public partial class MainViewModel
             if (!state.RearmAfterReset || state.Identity != PurchaseIdentity()
                 || (state.RearmMainAfterReset ? state.LastPurchaseResetTimestamp : state.HolderReleaseIntentTimestamp) != requestedAt) return false;
             if (PurchaseIntentSurvivesStop(requestedAt, null, fence)) return true;
-            CancelArtifactsPurchaseIntent();
+            CancelArtifactsPurchaseIntentAt(PurchaseObservedStopUtc(fence));
             return false;
         }
     }
 
     private int TryAutoOnlinePurchaseHolder(ArtifactsPurchaseLocalState state, PurchaseSyncReply reply)
     {
-        if (EffectivePurchaseSettings(reply.Settings, reply.View) is not { } settings || state.ResetRecovery != null) return 0;
+        if (EffectivePurchaseSettings(reply.Settings, reply.View) is not { } settings || state.ResetRecovery != null
+            || state.ReadFailed || reply.Instructions.Any(i => i.Kind is "StopPurchase" or "ResetLocal" && !state.IsHandled(i.Id))) return 0;
         bool afterReset;
         bool holder;
         int version;
@@ -731,6 +754,7 @@ public partial class MainViewModel
                 state.ResetWithdrawnGeneration = null;
                 state.HolderReleaseRoundId = null;
                 state.HolderReleaseStartInstructionId = null;
+                state.ResetRegistrationRecovery();
                 state.OnlineGeneration = state.LastGeneration = generation;
                 state.RegistrationPending = true;
                 // 排队延迟不能把原重置补签成比途中 F11 更新的人工授权。
@@ -826,10 +850,11 @@ public partial class MainViewModel
             }
             var fence = await ext.ReadStateContinuationStopFenceAsync(epoch, budget.Token);
             if (fence == null || !Current() || !CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch)) return;
-            if (fence.PurchaseStopTimestamp is { } stopped && stopped >= requestedAt)
+            if (cleanup != null && PurchaseStopHistoryPending(state, fence)) return;
+            if (cleanup == null ? fence.PurchaseStopTimestamp >= requestedAt : !PurchaseRegistrationSurvivesStop(state, fence, standby: false))
             {
                 lock (_purchaseOnlineGate)
-                    if (Current()) CancelArtifactsPurchaseIntent();
+                    if (Current()) CancelArtifactsPurchaseIntentAt(PurchaseObservedStopUtc(fence));
                 return;
             }
             var result = await ext.SendCommandAsync("ext.artifactsGroupPurchasing.releaseAfterManualAction", new
@@ -1062,6 +1087,17 @@ public partial class MainViewModel
         if (state?.Revoked == true) online = false;
         if (state?.PendingDirectIntent != null && !online && !state.Revoked) generation = 0;
         if (!PurchaseClientCurrent(client)) return null;
+        var fallbackWithdrawalConfirmed = false;
+        if (state is { Revoked: true, UnconfirmedRegistrationFallback: > 0 } withdrawing
+            && withdrawing.UnconfirmedRegistrationFallback is { } replaced && replaced != generation
+            && withdrawing.MatchesReplacedRegistration(replaced) && withdrawing.ResetRecovery == null)
+        {
+            // 用户可能在控制房换号之前明确撤回。旧正式报名与尚未确认的新号均按原身份撤回，
+            // 服务端只处理本执行端当前登记，迟到旧号不会影响更新的报名。
+            var withdrawal = await client.SyncArtifactsPurchaseAsync(new(RoomCode, binding, false, replaced, RecoveryVersion: 1), ct);
+            if (!PurchaseClientCurrent(client) || !withdrawing.Revoked || state.LastGeneration != generation) return null;
+            fallbackWithdrawalConfirmed = withdrawal is { IsPurchaseRoom: true, Persisted: not false };
+        }
         var registrationProbe = online && !deliverRoundReports && settings == null;
         var declinedManual = registrationProbe ? null : state?.DeclinedManualId;
         if (declinedManual != null)
@@ -1081,9 +1117,13 @@ public partial class MainViewModel
             AutomaticHolderOnline: generation > 0 && state?.AutomaticHolderGeneration == generation,
             LiveManualOnlineAcknowledged: liveManualOnline, RecoveryVersion: 1,
             DeferForManualWork: state is { Revoked: false } && (state.ManualWorkPending || round?.YieldBeforeStart == true),
-            RegistrationProbe: registrationProbe), ct);
+            RegistrationProbe: registrationProbe,
+            ReplacedRegistrationGenerations: state?.RenewalGeneration == generation && generation > 0
+                ? state.ReplacedRegistrationGenerations.ToArray() : null,
+            RenewedConfirmedRegistration: state?.RenewalGeneration == generation && generation > 0
+                && state.RenewalOfConfirmedRegistration), ct);
         if (reply == null || !PurchaseClientCurrent(client)) return null;
-        if (reply.ServerTimeUtc is { } serverTime && reply.Instructions.Any(i => i.Kind is "ManualOnline" or "ResetLocal" or "StopPurchase"))
+        if (reply.ServerTimeUtc is { } serverTime && reply.Instructions.Any(i => i.Kind is "ManualOnline" or "ResetLocal" or "StopPurchase" or "StartRound"))
         {
             // 重置和它所取代的停止用同一时间基准。同步换算参考时刻，保持切房判断使用的指令年龄不变。
             reply = reply with { ServerTimeUtc = sentAt, Instructions = reply.Instructions.Select(i =>
@@ -1112,6 +1152,8 @@ public partial class MainViewModel
                 ObservePurchaseError("房间进度暂未落盘，保留原作业结果待补传");
             else
             {
+                if (fallbackWithdrawalConfirmed && state.Revoked && state.LastGeneration == generation)
+                    state.UnconfirmedRegistrationFallback = null;
                 if (declinedManual != null && state.DeclinedManualId == declinedManual
                     && reply.RecoveryVersion >= 1 && reply.Instructions.All(i => i.Id != declinedManual)) state.DeclinedManualId = null;
                 if (acknowledged is { Length: > 0 })
@@ -1228,19 +1270,27 @@ public partial class MainViewModel
                 }
             }
             // 旧版 EndRound 只能撤回它明确指向的作业。新版 StopPurchase 同时撤回当时的上线/等待/收尾。
-            if (stop.Kind == "StopPurchase" && (stop.OnlineGeneration != null || onlineIntentVersion == _purchaseOnlineCancellationVersion))
-                stoppedCompletion = state.MarkActionStops(stop.OnlineGeneration);
             var latestGeneration = Math.Max(state.LastGeneration, _intentLifecycle.ArmedOnlineGeneration ?? 0);
             var stopsExactReset = StopsCurrentPurchaseReset(state, stop.SupersededResetId, latestGeneration);
+            var automatic = state.AutomaticHolderGeneration == latestGeneration;
+            // 精确同代或同一续号的身份优先，不能因网络往返导致的时间估算偏差吞掉真实停止。
+            var sameRenewedIntent = state.LastGeneration == latestGeneration && stop.OnlineGeneration is { } oldGeneration
+                && state.MatchesReplacedRegistration(oldGeneration);
+            var exactIntent = stop.OnlineGeneration == latestGeneration || sameRenewedIntent;
+            var olderThanIntent = !exactIntent && !automatic && !stopsExactReset && stop.RequestedAtUtc is { } issued
+                && PurchaseResetTimestamp(issued) < state.OnlineIntentTimestamp;
+            if (stop.Kind == "StopPurchase" && (stop.OnlineGeneration != null || onlineIntentVersion == _purchaseOnlineCancellationVersion))
+                stoppedCompletion = state.MarkActionStops(sameRenewedIntent ? latestGeneration : stop.OnlineGeneration);
             var supersededByLegacyReset = stop.RequestedAtUtc == null && !stopsExactReset
                 && state.ResetWithdrawnGeneration is { } withdrawn
                 && stop.OnlineGeneration is { } stoppedGeneration && stoppedGeneration <= withdrawn
                 && (state.ResetRecovery != null || state.RearmAfterReset || state.ResetBgiGeneration.HasValue);
-            if (stop.Kind == "StopPurchase" && !supersededByLegacyReset
+            if (stop.Kind == "StopPurchase" && !supersededByLegacyReset && !olderThanIntent
                 && (stopsExactReset || onlineIntentVersion == _purchaseOnlineCancellationVersion)
                 && (stopsExactReset || stop.OnlineGeneration is not { } generation || latestGeneration <= generation
-                    || state.AutomaticHolderGeneration == latestGeneration))
+                    || automatic || sameRenewedIntent))
             {
+                state.RememberLocalStop(stop.RequestedAtUtc ?? DateTimeOffset.UtcNow);
                 onlineIntentVersion = ++_purchaseOnlineCancellationVersion;
                 _purchaseWithdrawalVersion++;
                 state.RearmHolderAfterReset = false;
@@ -1331,6 +1381,7 @@ public partial class MainViewModel
                     }
                     state.Policy ??= SnapshotOnlineHoeingPolicy();
                     state.Round ??= new() { Context = context, Group = group, InstructionId = instruction.Id,
+                        DispatchTimestamp = reply.ServerTimeUtc.HasValue ? PurchaseResetTimestamp(instruction.RequestedAtUtc) : null,
                         ManualTakeover = instruction.Manual,
                         Snapshot = reply.Rounds.FirstOrDefault(r => r.RoundId == context.RoundId)?.Snapshot ?? new(false, []),
                         SnapshotAtUtc = DateTime.UtcNow };
@@ -1705,16 +1756,62 @@ public partial class MainViewModel
             && (fence.PurchaseStopTimestamp is not { } stopped
                 || (intentTimestamp is { } intended ? intended > stopped : recordedStop.HasValue || fence.Version == 0));
 
+    internal static bool PurchaseStopHistoryPending(ArtifactsPurchaseLocalState state, ManualStopFence fence)
+        => (WorkflowStopAuthority.Epoch(state.Epoch ?? state.Round?.Epoch) != fence.Epoch || state.StopVersion == null)
+            && fence.LastManualStopTimestamp == null
+            && (!fence.PreviousStopHistoryKnown
+                || state.OnlineIntentTimestamp == null && state.Round?.DispatchTimestamp == null && fence.PreviousPurchaseStopTimestamp != null);
+
+    internal static bool PurchaseRegistrationSurvivesStop(ArtifactsPurchaseLocalState state, ManualStopFence fence, bool standby = true)
+    {
+        if (state.Revoked) return false;
+        // StopVersion 只属于取得它的 BGI 进程；其他进程的版本数字不是一次新的人工停止。
+        var recorded = WorkflowStopAuthority.Epoch(state.Epoch ?? state.Round?.Epoch) == fence.Epoch ? state.StopVersion : null;
+        if (recorded != null) return recorded == fence.Version;
+        if (fence.PurchaseStopTimestamp is { } prior && prior == state.NonMatchingBgiStopTimestamp) return true;
+        if (state.AutomaticHolderGeneration == state.LastGeneration && state.LastGeneration > 0
+            && state.Completion == null && state.Waiting == null)
+        {
+            // 固定小号自动待命并没有占用 BGI。它等待的是服务端以后实际分派的轮次，
+            // 停止此之前运行的其他脚本不是对尚不存在的占位派工的撤回。
+            // 助手/服务端明确撤回待命仍按 StopPurchase / Revoked 处理。
+            if (standby && state.Round == null && state.Ticket == null && !state.SendGateClosed) return true;
+            if (state.Round is { IsHolder: true } holder && holder.DispatchTimestamp is { } dispatched)
+                return PurchaseIntentSurvivesStop(dispatched, recorded, fence);
+            // 旧服务端未提供实际派工时刻时，不能证明历史停止发生在派工之前；保留原停止判定。
+        }
+        return PurchaseIntentSurvivesStop(state.OnlineIntentTimestamp, recorded, fence);
+    }
+
+    private static DateTimeOffset? PurchaseObservedStopUtc(ManualStopFence fence)
+        => fence.PurchaseStopTimestamp is { } stopped && stopped > 0 && stopped <= System.Diagnostics.Stopwatch.GetTimestamp()
+            ? DateTimeOffset.UtcNow - System.Diagnostics.Stopwatch.GetElapsedTime(stopped) : null;
+
+    private void RevokeForPurchaseStop(ArtifactsPurchaseLocalState state, ManualStopFence fence)
+    {
+        if (PurchaseObservedStopUtc(fence) is { } stopped) state.RememberLocalStop(stopped);
+        RevokePurchaseState(state);
+        ObservePurchaseError("BGI 已停止当前团购请求，等待新的明确上线");
+    }
+
     private async Task<bool> ObservePurchaseTakeoverFenceAsync(ArtifactsPurchaseLocalState state, BgiExternalClient ext, BgiEpoch epoch)
     {
         var fence = await ext.ReadStateContinuationStopFenceAsync(epoch, state.Lifetime.Token);
-        if (fence == null || state.Revoked || !PurchaseTakeoverEpochCurrent(state.Epoch, epoch, ext.ServerEpoch)) return false;
-        if (!PurchaseIntentSurvivesStop(state.OnlineIntentTimestamp, state.StopVersion, fence))
+        if (fence == null || state.Revoked || state.Identity != PurchaseIdentity()
+            || !PurchaseTakeoverEpochCurrent(state.Epoch, epoch, ext.ServerEpoch)) return false;
+        if (PurchaseStopHistoryPending(state, fence))
         {
-            RevokePurchaseState(state);
-            ObservePurchaseError("原团购派工早于 BGI 人工停止，等待新的上线请求");
+            ObservePurchaseError("原停止历史暂不可读，保留团购派工等待核对");
             return false;
         }
+        if (!PurchaseRegistrationSurvivesStop(state, fence))
+        {
+            RevokeForPurchaseStop(state, fence);
+            return false;
+        }
+        if (state.AutomaticHolderGeneration == state.LastGeneration && state.Round is { IsHolder: true }
+            && fence.PurchaseStopTimestamp is { } prior && !PurchaseIntentSurvivesStop(state.OnlineIntentTimestamp, null, fence))
+            state.NonMatchingBgiStopTimestamp = prior;
         state.StopVersion = fence.Version;
         return true;
     }
@@ -1803,10 +1900,12 @@ public partial class MainViewModel
         var fence = await peer.ReadStateContinuationStopFenceAsync(live, state.Lifetime.Token);
         if (fence == null || !Current() || !CoordinatedBatchLoop.SameEpoch(live, peer.ServerEpoch)) return null;
         var recorded = replaced ? null : state.StopVersion;
-        if (!PurchaseIntentSurvivesStop(intended, recorded, fence)
-            || intended == null && recorded == null && fence.PurchaseStopTimestamp != null)
+        if (PurchaseStopHistoryPending(state, fence)) return null;
+        if (!PurchaseRegistrationSurvivesStop(state, fence, standby: false)
+            || intended == null && recorded == null && fence.PurchaseStopTimestamp != null
+                && state.NonMatchingBgiStopTimestamp != fence.PurchaseStopTimestamp)
         {
-            RevokePurchaseState(state);
+            RevokeForPurchaseStop(state, fence);
             ObservePurchaseError("团购等待或收尾已被 BGI 人工停止撤回，等待新的上线请求");
             return null;
         }
@@ -2120,7 +2219,8 @@ public partial class MainViewModel
         var record = new RoomOrchestrationExecutionRecord(source, instruction.RoundId, generation,
             RoomOrchestrationIntentPrefix + "purchase-" + instruction.Id, policy, epoch, authority.Version,
             authority.IntentTimestamp, DateTime.UtcNow.Ticks, CurrentControlContext(), identity)
-            { IsArtifactsPurchase = true };
+            { IsArtifactsPurchase = true, PurchaseExcludedStopTimestamp = _purchaseState is { } current
+                && current.LastGeneration == generation && current.Identity == PurchaseIdentity() ? current.NonMatchingBgiStopTimestamp : null };
         return ReserveRoomOrchestrationCompletion(config, owner, record);
     }
 
@@ -2219,6 +2319,9 @@ public partial class MainViewModel
     }
 
     private (ArtifactsPurchaseLocalState? State, int Version) CancelArtifactsPurchaseIntent(bool fromReset = false)
+        => CancelArtifactsPurchaseIntentAt(DateTimeOffset.UtcNow, fromReset);
+
+    private (ArtifactsPurchaseLocalState? State, int Version) CancelArtifactsPurchaseIntentAt(DateTimeOffset? actualStopTime, bool fromReset = false)
     {
         var state = GetPurchaseState(CurrentPurchaseGroup != null || _isArtifactsPurchaseRoom);
         int version;
@@ -2228,6 +2331,7 @@ public partial class MainViewModel
             {
                 if (state != null)
                 {
+                    if (actualStopTime is { } stopped) state.RememberLocalStop(stopped);
                     state.RearmHolderAfterReset = false;
                     state.RearmMainAfterReset = false;
                     if (state.ResetRecovery is { } reset) state.MarkHandled(reset.Id);

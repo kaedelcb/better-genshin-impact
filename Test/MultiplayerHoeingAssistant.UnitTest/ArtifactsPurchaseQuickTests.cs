@@ -1088,6 +1088,63 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.Null(intent.ArmedOnlineGeneration);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConfirmedHolderRenewsOnlyItsRegistrationAndAnOriginalStopStillWins(bool newerIntent)
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = "holder-1";
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        config.ServerUrl = "https://purchase-registration-recovery.example.test";
+        vm.RoomCode = config.ActiveRoomProfile!.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!;
+        var intents = (OnlineIntentLifecycle)type.GetField("_intentLifecycle", flags)!.GetValue(vm)!;
+        var generation = intents.RaiseLocalIntent("command");
+        var stamp = intents.ReadArmedIntentTimestamp(generation);
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = identity, OnlineGeneration = generation, LastGeneration = generation,
+            AutomaticHolderGeneration = generation, OnlineIntentTimestamp = stamp,
+            LastWaitingActionId = "original-wait", LastWaitingActionGeneration = generation,
+            RegistrationPending = false, IsPurchaseRoom = true
+        };
+        intents.NoteReportDelivered(generation);
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        var member = new PurchaseMemberView(config.PlayerUid, "holder", "waiting", Registered: true);
+        var conflict = new PurchaseSyncReply(true, Settings, new("batch", null, false, [member]), [], [],
+            Registration: new(false, generation + 10, "上线编号与本执行端的历史登记冲突，等待重新登记"), RecoveryVersion: 1);
+        var reconcile = type.GetMethod("ReconcilePurchaseRegistration", flags)!;
+        int Poll(PurchaseSyncReply reply, int gen) => (int)reconcile.Invoke(vm, [state, reply, gen, 0])!;
+        Assert.Equal(0, Poll(conflict with { Registration = new(false, generation, "等待执行端确认重置") }, generation));
+        var next = Poll(conflict, generation);
+        Assert.True(next > generation);
+        Assert.True(state.RegistrationPending);
+        Assert.Equal(stamp, state.OnlineIntentTimestamp);
+        Assert.Equal(stamp, intents.ReadArmedIntentTimestamp(next));
+        Assert.Equal(next, state.AutomaticHolderGeneration);
+        Assert.Equal(next, state.LastWaitingActionGeneration);
+        Assert.Equal(generation, state.UnconfirmedRegistrationFallback);
+        Assert.False(state.MatchesReplacedRegistration(generation + 10)); // 历史编号下限不等于当前授权。
+        Assert.Equal(0, Poll(conflict, generation));
+        // 原换号期间的停止不因代次增加而失效，但不能撤销刚发起、尚未同步至本地记录的新上线。
+        var latest = newerIntent ? intents.RaiseLocalIntent("command") : next;
+        var version = 0;
+        vm.ApplyPurchaseStopInstructions(state, [new("stop-original", "StopPurchase", "", OnlineGeneration: generation)], ref version);
+        if (newerIntent)
+        {
+            Assert.False(state.Revoked);
+            Assert.Equal(latest, intents.ArmedOnlineGeneration);
+            return;
+        }
+        Assert.True(state.Revoked);
+        Assert.Equal(0, state.OnlineGeneration);
+        Assert.Contains("original-wait", state.PendingActionStops());
+        Assert.Equal(0, Poll(conflict, next));
+    }
+
     [Fact]
     public void PurchaseRegistrationWaitsForOnlineReceiptAfterReset()
     {
@@ -1562,6 +1619,71 @@ public sealed class ArtifactsPurchaseQuickTests
     public void PurchaseFirstTakeoverComparesTheOriginalIntentWithF11(long? intent, long? recordedStop, bool survives)
         => Assert.Equal(survives, MainViewModel.PurchaseIntentSurvivesStop(intent, recordedStop,
             new ManualStopFence("25:200", 3, 100, System.Diagnostics.Stopwatch.Frequency)));
+
+    [Theory]
+    [InlineData(true, 150L, 100L, true)] // 自动待命后的其他脚本停止，早于实际团购派工。
+    [InlineData(true, 150L, 160L, false)] // 已签发原轮后真实停止仍然撤回。
+    [InlineData(false, 150L, 100L, false)] // 人工明确上线不能采用排队后的派工时刻覆盖停止。
+    [InlineData(true, null, 100L, false)] // 旧端无派工时刻，不能据未启动猜测历史停止无效。
+    public void PurchaseAutomaticHolderChecksActualDispatchAgainstOldBgiHistory(bool automatic, long? dispatched, long stopped, bool survives)
+    {
+        var state = new ArtifactsPurchaseLocalState
+        {
+            OnlineGeneration = 13, LastGeneration = 13, AutomaticHolderGeneration = automatic ? 13 : null,
+            OnlineIntentTimestamp = 50,
+            Round = new() { Context = new("round:1", "holder-1", "main", new Dictionary<string, string>()),
+                Group = "purchase", InstructionId = "dispatch", DispatchTimestamp = dispatched }
+        };
+        var fence = new ManualStopFence("26:210", 0, null, System.Diagnostics.Stopwatch.Frequency)
+            { PreviousPurchaseStopTimestamp = stopped };
+        Assert.Equal(survives, MainViewModel.PurchaseRegistrationSurvivesStop(state, fence));
+        // 有实际签发时间时，停止需属于这一轮；旧端缺时间时，不能忽略当前进程的停止。
+        Assert.Equal(automatic && dispatched > stopped, MainViewModel.PurchaseRegistrationSurvivesStop(state,
+            new ManualStopFence("26:210", 1, stopped, System.Diagnostics.Stopwatch.Frequency)));
+        Assert.Equal(50L, state.OnlineIntentTimestamp);
+        state.Revoked = true;
+        Assert.False(MainViewModel.PurchaseRegistrationSurvivesStop(state, fence));
+    }
+
+    [Fact]
+    public void PurchaseRestoredRecordClearsTimestampsFromADifferentSystemClock()
+    {
+        var identity = "clock-fixture-" + Guid.NewGuid().ToString("N");
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = identity, LastGeneration = 13, OnlineGeneration = 13,
+            OnlineIntentTimestamp = 50, NonMatchingBgiStopTimestamp = 100, OperationClockOriginUtcTicks = 1,
+            Round = new() { Context = new("round:1", "holder-1", "main", new Dictionary<string, string>()),
+                Group = "purchase", InstructionId = "dispatch", DispatchTimestamp = 150 }
+        };
+        Assert.True(state.Save());
+        var restored = ArtifactsPurchaseLocalState.Load(identity);
+        Assert.Equal(13, restored.OnlineGeneration);
+        Assert.Null(restored.OnlineIntentTimestamp);
+        Assert.Null(restored.NonMatchingBgiStopTimestamp);
+        Assert.Null(restored.Round!.DispatchTimestamp);
+    }
+
+    [Fact]
+    public void PurchaseStopVersionOnlyBelongsToItsOriginalEpochAndDoesNotIgnoreANewerStop()
+    {
+        var state = new ArtifactsPurchaseLocalState
+        {
+            OnlineGeneration = 13, LastGeneration = 13, OnlineIntentTimestamp = 110,
+            StopVersion = 7, Epoch = new() { ProcessId = 25, StartTicksUtc = 200 }
+        };
+        var restarted = new ManualStopFence("26:210", 0, null, System.Diagnostics.Stopwatch.Frequency)
+            { PreviousPurchaseStopTimestamp = 102 };
+        Assert.True(MainViewModel.PurchaseRegistrationSurvivesStop(state, restarted));
+        Assert.True(MainViewModel.PurchaseStopHistoryPending(state,
+            restarted with { PreviousPurchaseStopTimestamp = null, PreviousStopHistoryKnown = false }));
+        Assert.False(MainViewModel.PurchaseStopHistoryPending(state, restarted));
+        Assert.False(state.Revoked);
+        Assert.False(MainViewModel.PurchaseRegistrationSurvivesStop(state,
+            restarted with { PreviousPurchaseStopTimestamp = 111 }));
+        var live = new ManualStopFence("25:200", 8, 111, System.Diagnostics.Stopwatch.Frequency);
+        Assert.False(MainViewModel.PurchaseRegistrationSurvivesStop(state, live));
+    }
 
     [Fact]
     public void PurchaseTakeoverDefersWhenTheExecutionBoundaryChangesProcess()

@@ -92,7 +92,8 @@ public sealed record PurchaseSyncRequest(string RoomCode, bool Binding, bool Onl
     int OnlineGeneration, string? BulkRoute = null, PurchaseRoomSettings? Settings = null,
     IReadOnlyList<PurchaseEvent>? Events = null, IReadOnlyList<string>? Acknowledged = null, bool BindingKnown = false,
     bool AutomaticHolderOnline = false, IReadOnlyList<string>? LiveManualOnlineAcknowledged = null,
-    int RecoveryVersion = 0, bool DeferForManualWork = false, bool RegistrationProbe = false);
+    int RecoveryVersion = 0, bool DeferForManualWork = false, bool RegistrationProbe = false,
+    IReadOnlyList<int>? ReplacedRegistrationGenerations = null, bool RenewedConfirmedRegistration = false);
 
 // 监控端 false 只有在 RoomPurposeConfirmed 为 true 时才表示已确认普通房间；旧回执缺省仍为未知。
 public sealed record PurchaseSyncReply(bool IsPurchaseRoom, PurchaseRoomSettings? Settings,

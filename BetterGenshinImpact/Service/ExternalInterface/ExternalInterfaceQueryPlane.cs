@@ -45,11 +45,13 @@ internal static class ExternalInterfaceQueryPlane
 
             case ExternalInterfaceOperations.ManualStopFence:
                 var fence = BetterGenshinImpact.Service.Execution.ExecutionScope.GetManualStopFence();
+                var history = Execution.PurchaseManualStopHistory.ReadHistory();
                 response = InstanceIpcEnvelope.Response(request, new
                 {
                     bgiEpoch = EpochPayload(), stopVersion = fence.StopVersion,
                     lastManualStopTimestamp = fence.LastManualStopTimestamp,
-                    previousPurchaseStopTimestamp = Execution.PurchaseManualStopHistory.LastStop,
+                    previousPurchaseStopTimestamp = history.Timestamp,
+                    previousStopHistoryKnown = history.Known,
                     monotonicFrequency = System.Diagnostics.Stopwatch.Frequency,
                 });
                 return true;
