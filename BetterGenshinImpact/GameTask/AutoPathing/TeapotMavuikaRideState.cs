@@ -5,9 +5,8 @@ using System.Threading.Tasks;
 namespace BetterGenshinImpact.GameTask.AutoPathing;
 
 internal enum TeapotMavuikaIcon { Unknown, Boardable, Riding, SkillReady, Cooldown }
-internal enum MavuikaBoardInput { Wait, Stop, Sent }
 internal enum MavuikaBoardOutcome { Confirmed, DistanceInsufficient, Unconfirmed }
-internal readonly record struct MavuikaBoardResult(int Presses, MavuikaBoardOutcome Outcome, bool BoardPressSent);
+internal readonly record struct MavuikaBoardResult(int Presses, MavuikaBoardOutcome Outcome, bool SkillPressSent);
 
 /// <summary>玛薇卡摩托证据：失识不等于下车，只有稳定的上车/续技能图标或实际 CD 才结束接力保护。</summary>
 internal sealed class TeapotMavuikaRideState
@@ -33,8 +32,8 @@ internal sealed class TeapotMavuikaRideState
     internal void MarkBoardPressed(long tick) => Volatile.Write(ref _boardProtectionUntil, tick + BoardConfirmationMs);
     internal void ConfirmBoarded() => Volatile.Write(ref _boardProtectionUntil, long.MinValue);
 
-    internal static TeapotMavuikaIcon Classify(bool motorcycleTemplate, int icon) =>
-        motorcycleTemplate || icon == 3 ? TeapotMavuikaIcon.Riding : icon switch
+    internal static TeapotMavuikaIcon Classify(bool dismountArrow, int icon, bool skillStar = false) =>
+        dismountArrow ? TeapotMavuikaIcon.Riding : skillStar ? TeapotMavuikaIcon.SkillReady : icon switch
         {
             1 => TeapotMavuikaIcon.SkillReady,
             2 => TeapotMavuikaIcon.Boardable,
@@ -43,48 +42,30 @@ internal sealed class TeapotMavuikaRideState
 
     internal static bool CanStart(TeapotMavuikaIcon icon) => icon is TeapotMavuikaIcon.SkillReady or TeapotMavuikaIcon.Boardable;
 
-    // 战技开启和上车分别最多发送一次 E。上车 E 发出后，只观察，不再补按。
-    // CD、短暂失识和旧测距等待新证据；到达真正的接近距离或取消则停止新输入。
-    internal static async Task<MavuikaBoardResult> RunBoardSequenceAsync(Func<Task<TeapotMavuikaIcon>> observe,
-        Func<int, TeapotMavuikaIcon, MavuikaBoardInput> tryBoard, Func<int, Task> delay, Func<long> clock)
+    // 恢复原来整组 E 的固定节奏。首次发键前确认可用，序列中不再根据瞬时图标/启动距离中断。
+    // 只有真实取消、路点失效等由调用方收回的动作取消可以截断；第3次E后等待实际下车箭头。
+    internal static async Task<MavuikaBoardResult> RunBoardSequenceAsync(TeapotMavuikaIcon initialIcon,
+        Func<int, bool> tryPress, Func<Task<TeapotMavuikaIcon>> observe, Func<int, Task> delay, Func<long> clock)
     {
-        long deadline = clock() + 3000;
-        long lastPress = 0;
-        int presses = 0, stableFrames = 0;
-        bool skillPressed = false, boardPressed = false;
-        TeapotMavuikaIcon previous = TeapotMavuikaIcon.Unknown;
+        if (initialIcon == TeapotMavuikaIcon.Riding) return new(0, MavuikaBoardOutcome.Confirmed, false);
+        if (!CanStart(initialIcon)) return new(0, MavuikaBoardOutcome.Unconfirmed, false);
+        int presses = 0;
+        int[] intervals = [200, 300, 100];
+        for (int press = 1; press <= intervals.Length; press++)
+        {
+            if (!tryPress(press)) return new(presses, MavuikaBoardOutcome.DistanceInsufficient, presses > 0 && initialIcon == TeapotMavuikaIcon.SkillReady);
+            presses++;
+            await delay(intervals[press - 1]);
+        }
+        long deadline = clock() + BoardConfirmationMs;
         while (clock() <= deadline)
         {
-            var icon = await observe();
-            long now = clock();
-            if (icon == TeapotMavuikaIcon.Riding) return new(presses, MavuikaBoardOutcome.Confirmed, boardPressed);
-            if (now >= deadline) break;
-            if (!CanStart(icon)) stableFrames = 0;
-            else stableFrames = icon == previous ? stableFrames + 1 : 1;
-            previous = icon;
-
-            bool canPress = !boardPressed && stableFrames >= 2 && CanStart(icon) &&
-                (presses == 0 || skillPressed && icon == TeapotMavuikaIcon.Boardable && now - lastPress >= 200);
-            if (canPress)
-            {
-                var result = tryBoard(presses + 1, icon);
-                if (result == MavuikaBoardInput.Stop) return new(presses, MavuikaBoardOutcome.DistanceInsufficient, boardPressed);
-                if (result == MavuikaBoardInput.Sent)
-                {
-                    presses++;
-                    skillPressed |= icon == TeapotMavuikaIcon.SkillReady;
-                    boardPressed = icon == TeapotMavuikaIcon.Boardable;
-                    lastPress = clock();
-                    // 上车动画/CD 不得被固定的第一阶段截止时间截断。
-                    if (boardPressed) deadline = lastPress + BoardConfirmationMs;
-                    stableFrames = 0;
-                    await delay(boardPressed ? 300 : 200);
-                    continue;
-                }
-            }
+            if (await observe() == TeapotMavuikaIcon.Riding)
+                return new(presses, MavuikaBoardOutcome.Confirmed, initialIcon == TeapotMavuikaIcon.SkillReady);
+            if (clock() >= deadline) break;
             await delay(50);
         }
-        return new(presses, MavuikaBoardOutcome.Unconfirmed, boardPressed);
+        return new(presses, MavuikaBoardOutcome.Unconfirmed, initialIcon == TeapotMavuikaIcon.SkillReady);
     }
 
     internal void Reset()

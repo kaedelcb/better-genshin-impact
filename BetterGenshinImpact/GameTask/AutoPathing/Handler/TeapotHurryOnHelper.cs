@@ -680,57 +680,48 @@ public partial class PathExecutor
                                 if (!mavuikaRideProtected && !isOnMoto && !plannedFlight && notflying &&
                                     (DateTime.UtcNow - st.LastElementalSkillTime).TotalMilliseconds > 600)
                                 {
-                                    long? lastBoardFrame = null;
                                     st.MavuikaStartupResult = null;
                                     st.MavuikaFirstPressAt = default;
-                                    bool loggedCooldown = false;
-                                    var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(async () =>
+                                    // 开始整组动作前，确认新画面中的出战身份、摩托和CD。序列中不插入耗时识别。
+                                    using var beginFrame = CaptureToRectArea();
+                                    if (!Bv.IsInMainUi(beginFrame) || !avatar.IsActive(beginFrame) ||
+                                        Bv.GetMotionStatus(beginFrame) == MotionStatus.Fly) return;
+                                    var beginIcon = ReadTeapotMavuikaIcon(beginFrame);
+                                    if (beginIcon != TeapotMavuikaIcon.Riding &&
+                                        await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, ct, beginFrame)) return;
+                                    var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(beginIcon, press =>
                                     {
                                         ct.ThrowIfCancellationRequested();
-                                        using var boardFrame = CaptureToRectArea();
-                                        if (!Bv.IsInMainUi(boardFrame) || !avatar.IsActive(boardFrame) ||
-                                            Bv.GetMotionStatus(boardFrame) == MotionStatus.Fly ||
-                                            (lastBoardFrame.HasValue && boardFrame.CaptureFrameIdentity == lastBoardFrame)) return TeapotMavuikaIcon.Unknown;
-                                        lastBoardFrame = boardFrame.CaptureFrameIdentity;
-                                        var icon = ReadTeapotMavuikaIcon(boardFrame);
-                                        // 同一帧使用既有E区白色连通块检测，过渡 CD 出现时等待，不走 OCR。
-                                        if (await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, ct, boardFrame))
-                                        {
-                                            if (!loggedCooldown) Logger.LogDebug("自动赶路：玛薇卡 E 图标存在 CD，等待动作过渡");
-                                            loggedCooldown = true;
-                                            return TeapotMavuikaIcon.Cooldown;
-                                        }
-                                        loggedCooldown = false;
-                                        if (icon == TeapotMavuikaIcon.Riding && ownedAction)
-                                        {
-                                            mavuikaRideState?.ConfirmBoarded();
-                                            st.MavuikaActivationObserved = true;
-                                            st.MavuikaActivationTick = Environment.TickCount64;
-                                        }
-                                        return icon;
-                                    }, (press, icon) =>
-                                    {
-                                        ct.ThrowIfCancellationRequested();
-                                        // 第二段上车完成已启动的战技，使用路线制动距离而非再次卡启动距离。
-                                        double minimum = press == 1 ? startupDistance : Math.Max(10, ridingApproachDistance);
-                                        string label = icon == TeapotMavuikaIcon.SkillReady ? "E 启动战技" : "E 上车";
-                                        if (!st.TravelDistance.TryRead(Environment.TickCount64, -1, out var sample, out _)) return MavuikaBoardInput.Wait;
-                                        if (sample!.Distance <= minimum)
-                                        {
-                                            CanAccelerate(label, minimum, out _);
-                                            return MavuikaBoardInput.Stop;
-                                        }
-                                        if (mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true) return MavuikaBoardInput.Wait;
-                                        if (!CanAccelerate(label, minimum, out _, true)) return MavuikaBoardInput.Wait;
-                                        if (icon == TeapotMavuikaIcon.Boardable) mavuikaRideState?.MarkBoardPressed(Environment.TickCount64);
+                                        if (press == 1 && (mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true ||
+                                            !CanAccelerate("E 固定上车序列启动", startupDistance, out _, true))) return false;
+                                        if (press > 1 && st.MovementEnded) return false;
+                                        mavuikaRideState?.MarkBoardPressed(Environment.TickCount64);
                                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                                         st.LastElementalSkillTime = DateTime.UtcNow;
                                         if (press == 1) st.MavuikaFirstPressAt = st.LastElementalSkillTime;
-                                        return MavuikaBoardInput.Sent;
+                                        Logger.LogDebug("自动赶路：玛薇卡 固定上车序列 E {Press}/3", press);
+                                        return true;
+                                    }, async () =>
+                                    {
+                                        ct.ThrowIfCancellationRequested();
+                                        using var boardFrame = CaptureToRectArea();
+                                        if (!Bv.IsInMainUi(boardFrame) || !avatar.IsActive(boardFrame)) return TeapotMavuikaIcon.Unknown;
+                                        var icon = ReadTeapotMavuikaIcon(boardFrame);
+                                        if (await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, ct, boardFrame))
+                                            return TeapotMavuikaIcon.Cooldown;
+                                        return icon;
                                     }, ms => Delay(ms, ct), () => Environment.TickCount64);
+                                    if (result.Outcome == MavuikaBoardOutcome.Confirmed && ownedAction)
+                                    {
+                                        mavuikaRideState?.ConfirmBoarded();
+                                        st.MavuikaActivationObserved = true;
+                                        st.MavuikaActivationTick = Environment.TickCount64;
+                                    }
                                     st.MavuikaStartupResult = result;
-                                    if (result.Outcome == MavuikaBoardOutcome.Confirmed)
+                                    if (result.Outcome == MavuikaBoardOutcome.Confirmed && result.Presses > 0)
                                         Logger.LogInformation("自动赶路：玛薇卡 上车已确认（本轮按 E {Count} 次）", result.Presses);
+                                    else if (result.Outcome == MavuikaBoardOutcome.Confirmed)
+                                        Logger.LogInformation("自动赶路：玛薇卡 已在摩托上，无需按 E");
                                     else Logger.LogInformation("自动赶路：玛薇卡 未确认上车（{Reason}，本轮按 E {Count} 次）",
                                         result.Outcome == MavuikaBoardOutcome.DistanceInsufficient ? "剩余距离不足" : "等待上车超时", result.Presses);
                                     return; // 主循环下一帧确认实际状态，未上车不执行/记录技能内疾跑。
@@ -957,16 +948,19 @@ public partial class PathExecutor
                                     {
                                         await MwkFlyJumpDecisions.RunJumpSequenceAsync(press =>
                                         {
-                                            if (!CanAccelerate($"跳飞按键{press}", jumpMinimum, out var liveDistance)) return false;
+                                            ct.ThrowIfCancellationRequested();
+                                            // 跳飞距离只授权整组动作的启动，后续按键不再以60等启动值判断。
+                                            // 路线取消/真实接近由主循环收回所有权；已到真实制动区则不再补跳。
+                                            if (!jumpStarted && !CanAccelerate("跳飞按键1", jumpMinimum, out jumpDistance)) return false;
+                                            if (jumpStarted && !st.TravelDistance.CanContinueStartedJump(Environment.TickCount64, ridingApproachDistance, st.MovementEnded)) return false;
                                             if (!jumpStarted)
                                             {
                                                 jumpStarted = true;
-                                                jumpDistance = liveDistance;
                                                 _lastMwkFlyJumpTime = DateTime.UtcNow;
                                                 st.HurryOnLogo = true;
                                                 st.Mwktiao = false;
                                                 st.MwktiaoIn = true;
-                                                Logger.LogInformation("自动赶路：玛薇卡跳飞，距离 {d}", Math.Round(liveDistance));
+                                                Logger.LogInformation("自动赶路：玛薇卡跳飞，距离 {d}", Math.Round(jumpDistance));
                                             }
                                             InputHub.Foreground.SimulateAction(GIActions.Jump);
                                             return true;

@@ -674,11 +674,11 @@ public partial class PathExecutor
         {
             var record = relay.Record(active.Name);
             record.TrialAttempted = result.Presses > 0;
-            record.MavuikaSkillPressed = result.Presses > 1 || result.Presses == 1 && !result.BoardPressSent;
+            record.MavuikaSkillPressed = result.SkillPressSent;
             if (record.TrialAttempted) record.LastCast = point.MavuikaFirstPressAt;
             if (result.Outcome != MavuikaBoardOutcome.Confirmed)
             {
-                record.ProbeAfter = now.AddMilliseconds(result.BoardPressSent ? 1000 : 500);
+                record.ProbeAfter = now.AddMilliseconds(result.Presses > 0 ? 1000 : 500);
                 record.BackgroundProbeAfter = now.AddSeconds(2);
                 record.CdWaitSince = now;
             }

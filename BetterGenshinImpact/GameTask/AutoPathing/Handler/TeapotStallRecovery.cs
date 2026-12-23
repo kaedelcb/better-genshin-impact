@@ -69,10 +69,36 @@ public partial class PathExecutor
         return TeapotVaresaVision.HasNightsoulShape(rows, scale);
     }
 
+    private static BetterGenshinImpact.Core.Recognition.RecognitionObject? _teapotMavuikaDismountArrow;
+    private static BetterGenshinImpact.Core.Recognition.RecognitionObject? _teapotMavuikaSkillStar;
     private TeapotMavuikaIcon ReadTeapotMavuikaIcon(ImageRegion frame)
     {
-        bool motorcycle = IsMavuikaOnMotorcycleByTemplate(frame);
-        return TeapotMavuikaRideState.Classify(motorcycle, motorcycle ? 4 : GetMavikaESkillIconState(frame));
+        // 茶包赶路实际下车图标为箭头。白/金星形技能图标不能证明在车上（真实RDP样本已复现）。
+        _teapotMavuikaDismountArrow ??= new BetterGenshinImpact.Core.Recognition.RecognitionObject
+        {
+            Name = "TeapotMavuikaDismountArrow",
+            RecognitionType = BetterGenshinImpact.Core.Recognition.RecognitionTypes.TemplateMatch,
+            TemplateImageMat = GameTaskManager.LoadAssetImage("AutoFight", "mwk.png"),
+            RegionOfInterest = new Rect(1682, 972, 35, 42),
+            TemplateMatchMode = TemplateMatchModes.SqDiffNormed,
+            UseMask = true,
+            Threshold = 0.975,
+        }.InitTemplate();
+        using var arrow = frame.Find(_teapotMavuikaDismountArrow);
+        if (arrow.IsExist()) return TeapotMavuikaIcon.Riding;
+        _teapotMavuikaSkillStar ??= new BetterGenshinImpact.Core.Recognition.RecognitionObject
+        {
+            Name = "TeapotMavuikaSkillStar",
+            RecognitionType = BetterGenshinImpact.Core.Recognition.RecognitionTypes.TemplateMatch,
+            TemplateImageMat = GameTaskManager.LoadAssetImage("AutoFight", "mwkbai.png"),
+            RegionOfInterest = new Rect(1662, 953, 76, 74),
+            TemplateMatchMode = TemplateMatchModes.SqDiffNormed,
+            UseMask = true,
+            Use3Channels = true,
+            Threshold = 0.98,
+        }.InitTemplate();
+        using var star = frame.Find(_teapotMavuikaSkillStar);
+        return TeapotMavuikaRideState.Classify(false, star.IsExist() ? 4 : GetMavikaESkillIconState(frame), star.IsExist());
     }
 
     // The same already captured frame is used by both single-character and relay travel. No OCR/capture here.

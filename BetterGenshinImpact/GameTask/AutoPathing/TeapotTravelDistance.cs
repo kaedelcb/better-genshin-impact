@@ -21,6 +21,10 @@ internal sealed class TeapotTravelDistance
         mode == "精准靠近" && distance < (nextHasAction || avatar == "瓦雷莎" ? 30 : 25) ||
         mode == "连续赶路" && distance < 40 && continuousApproach;
 
+    // 已经授权并发出第一跳，后续只检查真实停止/制动，不重新检查启动距离和临时旧帧。
+    internal bool CanContinueStartedJump(long now, double approachDistance, bool movementEnded) =>
+        !movementEnded && (!TryRead(now, -1, out var sample, out _) || sample!.Distance > Math.Max(6, approachDistance));
+
     internal bool TryRead(long now, double minimum, out Sample? sample, out string reason)
     {
         sample = Volatile.Read(ref _latest);
