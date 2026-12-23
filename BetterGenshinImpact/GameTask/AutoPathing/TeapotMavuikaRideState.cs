@@ -42,30 +42,51 @@ internal sealed class TeapotMavuikaRideState
 
     internal static bool CanStart(TeapotMavuikaIcon icon) => icon is TeapotMavuikaIcon.SkillReady or TeapotMavuikaIcon.Boardable;
 
-    // 恢复原来整组 E 的固定节奏。首次发键前确认可用，序列中不再根据瞬时图标/启动距离中断。
-    // 只有真实取消、路点失效等由调用方收回的动作取消可以截断；第3次E后等待实际下车箭头。
+    internal const int BoardBurstMs = 850;
+    internal const int BoardPressIntervalMs = 150;
+    internal const int BoardStartupMs = 3000;
+
+    // 固定时间按键组和观察阶段分离。组内不读图，不受瞬时图标变化影响；组后确认或补下一组。
+    // 850ms 短于实际观察到的约1秒上/下车过渡CD；整体3秒有界，首次E被吃仍有足够补按机会。
     internal static async Task<MavuikaBoardResult> RunBoardSequenceAsync(TeapotMavuikaIcon initialIcon,
         Func<int, bool> tryPress, Func<Task<TeapotMavuikaIcon>> observe, Func<int, Task> delay, Func<long> clock)
     {
         if (initialIcon == TeapotMavuikaIcon.Riding) return new(0, MavuikaBoardOutcome.Confirmed, false);
         if (!CanStart(initialIcon)) return new(0, MavuikaBoardOutcome.Unconfirmed, false);
         int presses = 0;
-        int[] intervals = [200, 300, 100];
-        for (int press = 1; press <= intervals.Length; press++)
+        bool skillPressed = false;
+        long deadline = clock() + BoardStartupMs;
+        var icon = initialIcon;
+        while (true)
         {
-            if (!tryPress(press)) return new(presses, MavuikaBoardOutcome.DistanceInsufficient, presses > 0 && initialIcon == TeapotMavuikaIcon.SkillReady);
-            presses++;
-            await delay(intervals[press - 1]);
+            // 只有完整的固定窗口以及组后确认时间均仍有余量时才开始新组。
+            if (CanStart(icon) && clock() + BoardBurstMs + 100 <= deadline)
+            {
+                long burstEnd = clock() + BoardBurstMs;
+                skillPressed |= icon == TeapotMavuikaIcon.SkillReady;
+                while (clock() < burstEnd)
+                {
+                    if (!tryPress(presses + 1)) return new(presses, MavuikaBoardOutcome.DistanceInsufficient, presses > 0 && skillPressed);
+                    presses++;
+                    await delay((int)Math.Max(1, Math.Min(BoardPressIntervalMs, burstEnd - clock())));
+                }
+                // 松键/游戏显示有延迟，固定窗口结束后先等新画面，不在边界立即重按。
+                await delay(100);
+            }
+            // CD或失识期间只复核；连续两个独立的可开启/上车画面才允许新一整组。
+            int readyFrames = 0;
+            TeapotMavuikaIcon prior = TeapotMavuikaIcon.Unknown;
+            do
+            {
+                icon = await observe();
+                if (icon == TeapotMavuikaIcon.Riding) return new(presses, MavuikaBoardOutcome.Confirmed, presses > 0 && skillPressed);
+                if (clock() >= deadline) return new(presses, MavuikaBoardOutcome.Unconfirmed, presses > 0 && skillPressed);
+                readyFrames = CanStart(icon) ? icon == prior ? readyFrames + 1 : 1 : 0;
+                prior = icon;
+                if (readyFrames >= 2 && clock() + BoardBurstMs + 100 <= deadline) break;
+                await delay(100);
+            } while (true);
         }
-        long deadline = clock() + BoardConfirmationMs;
-        while (clock() <= deadline)
-        {
-            if (await observe() == TeapotMavuikaIcon.Riding)
-                return new(presses, MavuikaBoardOutcome.Confirmed, initialIcon == TeapotMavuikaIcon.SkillReady);
-            if (clock() >= deadline) break;
-            await delay(50);
-        }
-        return new(presses, MavuikaBoardOutcome.Unconfirmed, initialIcon == TeapotMavuikaIcon.SkillReady);
     }
 
     internal void Reset()

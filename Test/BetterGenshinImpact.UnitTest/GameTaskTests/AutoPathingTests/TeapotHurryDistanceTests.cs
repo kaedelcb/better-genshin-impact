@@ -117,37 +117,53 @@ public class TeapotHurryDistanceTests
     [Theory]
     [InlineData(1)]
     [InlineData(3)]
-    public async Task BoardSequenceUsesOriginalThreePressesBeforeAnyObservation(int initial)
+    public async Task BoardSequenceUsesFixedTimeBurstBeforeAnyObservation(int initial)
     {
         long tick = 0;
         var presses = new List<long>();
         var result = await TeapotMavuikaRideState.RunBoardSequenceAsync((TeapotMavuikaIcon)initial,
             _ => { presses.Add(tick); return true; }, () =>
             {
-                Assert.Equal(3, presses.Count); // 动画期间不读取图标，不会截断后续E
+                Assert.Equal(6, presses.Count); // 整组按键不读取图标，不会被确认边界截断
+                Assert.True(tick >= 950);
                 return Task.FromResult(tick < 1100 ? TeapotMavuikaIcon.Cooldown : TeapotMavuikaIcon.Riding);
             }, ms => { tick += ms; return Task.CompletedTask; }, () => tick);
-        Assert.Equal(new long[] { 0, 200, 500 }, presses);
+        Assert.Equal(new long[] { 0, 150, 300, 450, 600, 750 }, presses);
         Assert.Equal(MavuikaBoardOutcome.Confirmed, result.Outcome);
-        Assert.Equal(3, result.Presses);
+        Assert.Equal(6, result.Presses);
         Assert.Equal(initial == 3, result.SkillPressSent);
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(3)]
-    [InlineData(4)]
-    public async Task BoardSequenceNeverSendsAdditionalPressesAfterFixedSequence(int after)
+    [InlineData(0, 6)] // 无可靠画面，不在组间盲按
+    [InlineData(1, 12)] // 确认未上车，补完整下一组
+    [InlineData(3, 12)]
+    [InlineData(4, 6)] // CD期间只观察，不发新组
+    public async Task BoardSequenceRetriesOnlyAfterGroupAndRespectsTotalDeadline(int after, int expected)
+    {
+        long tick = 0;
+        var presses = new List<long>();
+        var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(TeapotMavuikaIcon.SkillReady,
+            _ => { presses.Add(tick); return true; }, () => Task.FromResult((TeapotMavuikaIcon)after),
+            ms => { tick += ms; return Task.CompletedTask; }, () => tick);
+        Assert.Equal(expected, presses.Count);
+        Assert.Equal(MavuikaBoardOutcome.Unconfirmed, result.Outcome);
+        Assert.True(tick >= TeapotMavuikaRideState.BoardStartupMs);
+        Assert.True(tick <= TeapotMavuikaRideState.BoardStartupMs + 100);
+    }
+
+    [Fact]
+    public async Task LostFirstGroupContinuesSecondCompleteGroupWithoutRepeatingStartupDecision()
     {
         long tick = 0;
         int presses = 0;
         var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(TeapotMavuikaIcon.SkillReady,
-            _ => { presses++; return true; }, () => Task.FromResult((TeapotMavuikaIcon)after),
+            _ => { presses++; return true; }, () => Task.FromResult(presses < 12
+                ? TeapotMavuikaIcon.Boardable : TeapotMavuikaIcon.Riding),
             ms => { tick += ms; return Task.CompletedTask; }, () => tick);
-        Assert.Equal(3, presses);
-        Assert.Equal(MavuikaBoardOutcome.Unconfirmed, result.Outcome);
-        Assert.True(tick >= 2600);
+        Assert.Equal(12, presses);
+        Assert.Equal(MavuikaBoardOutcome.Confirmed, result.Outcome);
+        Assert.True(tick < TeapotMavuikaRideState.BoardStartupMs);
     }
 
     [Fact]
@@ -155,7 +171,8 @@ public class TeapotHurryDistanceTests
     {
         long tick = 1000;
         var distance = new TeapotTravelDistance();
-        distance.Publish(52.3, tick, true);
+        distance.Publish(65, tick, true);
+        bool jumpAuthorized = distance.TryRead(tick, 60, out _, out _);
         var presses = new List<int>();
         var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(TeapotMavuikaIcon.SkillReady, press =>
         {
@@ -168,8 +185,20 @@ public class TeapotHurryDistanceTests
             distance.Publish(43.2, 1000, true); // 已跌破45且帧过期，不能拆散已开始的序列
             return Task.CompletedTask;
         }, () => tick);
-        Assert.Equal(new[] { 1, 2, 3 }, presses);
+        Assert.Equal(Enumerable.Range(1, 6), presses);
         Assert.Equal(MavuikaBoardOutcome.Confirmed, result.Outcome);
+        // 第一次判断65已批准跳飞，等上车后43.2仍执行本次动作；真正制动区例外。
+        distance.Publish(43.2, tick, true);
+        Assert.True(jumpAuthorized);
+        Assert.False(distance.TryRead(tick, 60, out _, out _));
+        var jumps = new List<int>();
+        await MwkFlyJumpDecisions.RunJumpSequenceAsync(press =>
+        {
+            if (!jumpAuthorized || !distance.CanContinueStartedJump(tick, 40, false)) return false;
+            jumps.Add(press);
+            return true;
+        }, ms => { tick += ms; return Task.CompletedTask; });
+        Assert.Equal(new[] { 1, 2, 3, 4 }, jumps);
     }
 
     [Theory]
