@@ -214,6 +214,38 @@ public class TeapotHurryDistanceTests
         Assert.Equal(confirmed ? MavuikaBoardOutcome.Confirmed : MavuikaBoardOutcome.Unconfirmed, result.Outcome);
     }
 
+    [Theory]
+    [InlineData(true, 0, true)] // 飞行路点确认上车后直接接入计划飞行
+    [InlineData(true, 1, false)]
+    [InlineData(true, 2, false)]
+    [InlineData(false, 0, false)] // 地面上车不进入路线飞行
+    public void OnlyConfirmedBoardContinuesIntoRequestedRouteFlight(bool requested, int outcome, bool expected) =>
+        Assert.Equal(expected, new MavuikaBoardResult(6, (MavuikaBoardOutcome)outcome, true).ContinueIntoRouteFlight(requested));
+
+    [Fact]
+    public async Task RouteFlightOwnsOrdinarySpaceUntilTheCurrentActionEnds()
+    {
+        using var route = new CancellationTokenSource();
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true, MavuikaRouteFlightOwned = true };
+        point.SoloAction = Task.Delay(Timeout.Infinite, point.RelayToken(route.Token));
+        Assert.True(point.MavuikaRouteFlightBusy);
+        Assert.False(point.CanTransferStartup); // 计划飞行捕获当前路点，不可跨点迁移
+        await point.StopRelayActionAsync(route.Token);
+        Assert.False(point.MavuikaRouteFlightBusy);
+        Assert.False(point.MavuikaRouteFlightOwned);
+        Assert.True(point.SoloAction.IsCompletedSuccessfully);
+        Assert.False(route.IsCancellationRequested);
+    }
+
+    [Theory]
+    [InlineData(195, 4500)] // 狗粮首个飞行点旧日志
+    [InlineData(82, 900)]
+    [InlineData(60, 80)]
+    [InlineData(50, 0)]
+    [InlineData(221, 5900)]
+    public void RouteFlightPreservesOriginalDistanceTiming(double distance, int milliseconds) =>
+        Assert.Equal(milliseconds, MwkFlyJumpDecisions.RouteFlightTime(distance));
+
     [Fact]
     public async Task StopDuringFixedSequencePreventsFurtherE()
     {

@@ -6,7 +6,10 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 
 internal enum TeapotMavuikaIcon { Unknown, Boardable, Riding, SkillReady, Cooldown }
 internal enum MavuikaBoardOutcome { Confirmed, DistanceInsufficient, Unconfirmed }
-internal readonly record struct MavuikaBoardResult(int Presses, MavuikaBoardOutcome Outcome, bool SkillPressSent);
+internal readonly record struct MavuikaBoardResult(int Presses, MavuikaBoardOutcome Outcome, bool SkillPressSent)
+{
+    internal bool ContinueIntoRouteFlight(bool requested) => requested && Outcome == MavuikaBoardOutcome.Confirmed;
+}
 
 /// <summary>玛薇卡摩托证据：失识不等于下车，只有稳定的上车/续技能图标或实际 CD 才结束接力保护。</summary>
 internal sealed class TeapotMavuikaRideState

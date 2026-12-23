@@ -27,6 +27,24 @@ public static class MwkFlyJumpDecisions
         return distance > threshold && !isFlying;
     }
 
+    // 原茶包计划飞行距离-时间表。与普通跳飞启动距离独立，沿用原分档。
+    internal static int RouteFlightTime(double distance) => distance switch
+    {
+        > 220 => 5900,
+        > 200 => 5000,
+        > 180 => 4500,
+        > 160 => 4000,
+        > 140 => 3500,
+        > 115 => 2400,
+        > 100 => 2100,
+        > 80 => 900,
+        > 70 => 500,
+        > 60 => 270,
+        > 55 => 80,
+        > 50 => 10,
+        _ => 0
+    };
+
     // 每次按键前由调用方重新检查最新距离和取消状态；保留原四次输入及等待间隔。
     internal static async Task RunJumpSequenceAsync(Func<int, bool> tryJump, Func<int, Task> delay)
     {

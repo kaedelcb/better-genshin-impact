@@ -4735,6 +4735,12 @@ public partial class PathExecutor
             // 根据指定方式进行移动
             if (waypoint.MoveMode == MoveModeEnum.Fly.Code)
             {
+                if (teapotState.MavuikaRouteFlightBusy)
+                {
+                    // 玛薇卡上车/计划起飞未完成，不抢发普通滑翔空格；原飞行计时切为dash后仍保留冲刺逻辑。
+                    await Delay(moveLoopDelayMs, ct);
+                    continue;
+                }
                 var isFlying = Bv.GetMotionStatus(screen2) == MotionStatus.Fly;
                 if (!isFlying)
                 {
