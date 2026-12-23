@@ -16,6 +16,7 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 public partial class PathExecutor
 {
     private readonly TeapotStallJump _teapotSoloStall = new();
+    private readonly TeapotMavuikaRideState _teapotSoloMavuikaRide = new();
 
     private static VaresaCharges ReadTeapotVaresaCharges(ImageRegion frame)
     {
@@ -68,10 +69,16 @@ public partial class PathExecutor
         return TeapotVaresaVision.HasNightsoulShape(rows, scale);
     }
 
+    private TeapotMavuikaIcon ReadTeapotMavuikaIcon(ImageRegion frame)
+    {
+        bool motorcycle = IsMavuikaOnMotorcycleByTemplate(frame);
+        return TeapotMavuikaRideState.Classify(motorcycle, motorcycle ? 4 : GetMavikaESkillIconState(frame));
+    }
+
     // The same already captured frame is used by both single-character and relay travel. No OCR/capture here.
     private bool IsTeapotTravelActiveByFrame(Avatar avatar, ImageRegion frame) => avatar.Name switch
     {
-        "玛薇卡" => IsMavuikaOnMotorcycleByTemplate(frame) || GetMavikaESkillIconState(frame) == 3,
+        "玛薇卡" => ReadTeapotMavuikaIcon(frame) == TeapotMavuikaIcon.Riding,
         "瓦雷莎" => false, // 切人就能出现夜魂条；只有 VaresaHurryState 确认本次长 E 消耗才算疾冲。
         "希诺宁" => frame.Width > 1584 && frame.Height > 1028 &&
                     frame.SrcMat.At<Vec3b>(1028, 1584) is var pixel && pixel.Item0 >= 250 && pixel.Item1 >= 250 && pixel.Item2 >= 250,

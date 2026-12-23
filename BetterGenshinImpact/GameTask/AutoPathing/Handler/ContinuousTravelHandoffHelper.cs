@@ -320,7 +320,7 @@ public partial class PathExecutor
         WaypointForTrack waypoint, Waypoint? next, double? nextDistance, double distance, string originalMove, long frameTick)
     {
         if (ContinuousTeapot && point.StallManaged && avatar.Name == "玛薇卡" && next?.MoveMode == MoveModeEnum.Walk.Code &&
-            distance <= Math.Min(Math.Max(6, PartyConfig.GetTeapotDistance(avatar.Name)), 40) && avatar.IsActive(frame))
+            distance <= TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, avatar.Name) && avatar.IsActive(frame))
         {
             if (point.HurryInputBusy)
             {
@@ -329,10 +329,11 @@ public partial class PathExecutor
                 return true;
             }
             if (!point.SoloAction.IsCompletedSuccessfully || !point.MovementAction.IsCompletedSuccessfully) return false;
-            if (IsMavuikaOnMotorcycleByTemplate(frame))
+            if (ReadTeapotMavuikaIcon(frame) == TeapotMavuikaIcon.Riding)
             {
                 if ((DateTime.UtcNow - point.LastElementalSkillTime).TotalMilliseconds >= 500)
                 {
+                    Logger.LogInformation("自动赶路：玛薇卡 后续步行路段，剩余距离 {Distance:F1}，主动按 E 退出赶路", distance);
                     InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                     point.LastElementalSkillTime = DateTime.UtcNow;
                 }
@@ -345,7 +346,7 @@ public partial class PathExecutor
             point.MovementAction.IsCompletedSuccessfully && avatar.IsActive(frame) && IsTeapotTravelActiveByFrame(avatar, frame))
         {
             if (TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
-                    PartyConfig.GetTeapotDistance(avatar.Name), RelayTurnTooSharp(waypoint, next, avatar.Name)))
+                    avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name), RelayTurnTooSharp(waypoint, next, avatar.Name)))
             {
                 // 已确认滑轮态，真实精确靠近或步行需求优先退出，不重复 OCR/长等待。
                 if (point.TrackingLogo) InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
@@ -369,7 +370,7 @@ public partial class PathExecutor
         if (avatar.Name != "瓦雷莎" || PartyConfig.UseNewHurrySystem || !point.StallManaged ||
             !point.SoloAction.IsCompletedSuccessfully || !point.MovementAction.IsCompletedSuccessfully) return false;
         bool approaching = TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
-            PartyConfig.GetTeapotDistance(avatar.Name), RelayTurnTooSharp(waypoint, next, avatar.Name));
+            avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name), RelayTurnTooSharp(waypoint, next, avatar.Name));
         void RestoreNormalMovement()
         {
             waypoint.MoveMode = originalMove;

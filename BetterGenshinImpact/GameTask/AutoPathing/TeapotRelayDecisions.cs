@@ -48,6 +48,9 @@ internal static class TeapotRelayDecisions
 
     internal const double ShortCooldownSeconds = 2;
 
+    internal static bool AwaitingMavuikaStart(bool attempted, DateTime castAt, DateTime now) =>
+        attempted && now >= castAt && now - castAt < TimeSpan.FromSeconds(2);
+
     internal static TravelAvailability ActiveCooldown(DateTime readyAt, DateTime now)
     {
         var remaining = (readyAt - now).TotalSeconds;
@@ -63,9 +66,9 @@ internal static class TeapotRelayDecisions
     internal static bool ShouldReprobeAfterTrial(bool beforeAttempt, double? seconds, DateTime capturedAt, DateTime now) =>
         beforeAttempt && (seconds is not > 0 || capturedAt.AddSeconds(seconds.Value) <= now);
 
-    internal static bool CanTrialStartup(string name, bool anastasyaNormalIcon, bool attempted, DateTime cooldownUntil,
+    internal static bool CanTrialStartup(string name, bool startupIconConfirmed, bool attempted, DateTime cooldownUntil,
         DateTime retryAfter, DateTime now) => !attempted && cooldownUntil <= now && retryAfter <= now &&
-            (name != Anastasya || anastasyaNormalIcon);
+            (name is not (Anastasya or "玛薇卡") || startupIconConfirmed);
 
     internal static double? ParseCooldown(string? text, double maximum)
     {
@@ -134,9 +137,20 @@ internal static class TeapotRelayDecisions
         ContinuousTravelDecisions.PlainPath(next) && GroundTravel(next!.MoveMode) &&
         nextDistance is double length && double.IsFinite(length) && length >= 0;
 
-    internal static bool Approaching(string mode, Waypoint current, Waypoint? next, double? nextDistance, double distance, double minimum, bool turnTooSharp) =>
-        distance <= Math.Min(Math.Max(6, minimum), mode == "连续赶路" ? 40 : 30) &&
-        (!CanContinue(mode, current, next, nextDistance) || turnTooSharp);
+    internal static int ApproachDistance(string mode, string? avatar) =>
+        avatar == Anastasya ? 25 : mode == "连续赶路" ? 40 : 30;
+
+    // 玛薇卡/冰神的启动距离与制动独立；瓦雷莎和希诺宁仍使用原接近策略。
+    internal static bool Approaching(string mode, Waypoint current, Waypoint? next, double? nextDistance,
+        double distance, string? avatar, double startupDistance, bool turnTooSharp)
+    {
+        double approach = ApproachDistance(mode, avatar);
+        if (avatar is not ("玛薇卡" or Anastasya)) approach = Math.Min(Math.Max(6, startupDistance), approach);
+        return distance <= approach && (!CanContinue(mode, current, next, nextDistance) || turnTooSharp);
+    }
+
+    internal static double MavuikaMovementMinimum(bool riding, int startupDistance, double approachDistance) =>
+        riding ? Math.Max(10, approachDistance) : startupDistance;
 
     internal static bool SharpTurn(Waypoint? previous, Waypoint current, Waypoint? next, string? avatar)
     {

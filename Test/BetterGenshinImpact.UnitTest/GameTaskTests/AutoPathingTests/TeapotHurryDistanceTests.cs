@@ -105,7 +105,104 @@ public class TeapotHurryDistanceTests
         Assert.Equal(expected, TeapotTravelDistance.LegacyApproach(mode, distance, nextHasAction, "玛薇卡", continuousApproach));
 
     [Theory]
+    [InlineData(false, 3, 2)] // 下车图标命中时，即使旧摩托模板失识仍判在车上
+    [InlineData(true, 1, 2)]
+    [InlineData(false, 1, 1)]
+    [InlineData(false, 2, 1)]
+    [InlineData(false, 4, 0)]
+    public void MavuikaBothRecognitionMethodsUseTheSameState(bool template, int icon, int expected) =>
+        Assert.Equal((TeapotMavuikaIcon)expected, TeapotMavuikaRideState.Classify(template, icon));
+
+    [Theory]
+    [InlineData(2)] // 第一次 E 已经上车
+    [InlineData(0)] // 动画期间识别不明，也不能继续盲按
+    public async Task BoardSequenceStopsWhenRidingOrUnknown(int nextIcon)
+    {
+        int presses = 0;
+        var waits = new List<int>();
+        await TeapotMavuikaRideState.RunBoardSequenceAsync(
+            () => presses == 0 ? TeapotMavuikaIcon.Boardable : (TeapotMavuikaIcon)nextIcon,
+            _ => { presses++; return true; }, ms => { waits.Add(ms); return Task.CompletedTask; });
+        Assert.Equal(1, presses);
+        Assert.Equal(new[] { 200 }, waits);
+    }
+
+    [Fact]
+    public async Task BoardSequenceKeepsOriginalTimingButChecksLatestDistanceForEachPress()
+    {
+        long tick = 1000;
+        var distance = new TeapotTravelDistance();
+        distance.Publish(52.3, tick, true);
+        var presses = new List<int>();
+        var waits = new List<int>();
+        await TeapotMavuikaRideState.RunBoardSequenceAsync(() => TeapotMavuikaIcon.Boardable, press =>
+        {
+            if (!distance.TryRead(tick, 45, out _, out _)) return false;
+            presses.Add(press);
+            return true;
+        }, ms =>
+        {
+            tick += ms;
+            waits.Add(ms);
+            distance.Publish(presses.Count == 1 ? 48 : 43.2, tick, true);
+            return Task.CompletedTask;
+        });
+        Assert.Equal(new[] { 1, 2 }, presses);
+        Assert.Equal(new[] { 200, 300 }, waits);
+    }
+
+    [Fact]
+    public void MavuikaRideSurvivesBriefLossAndRepeatedFramesAndRequiresStableExit()
+    {
+        var ride = new TeapotMavuikaRideState();
+        Assert.True(ride.Observe(TeapotMavuikaIcon.Riding, 1000));
+        Assert.True(ride.Observe(TeapotMavuikaIcon.Unknown, 1100));
+        Assert.True(ride.Observe(TeapotMavuikaIcon.Unknown, 1200));
+        Assert.True(ride.Observe(TeapotMavuikaIcon.Unknown, 1300));
+        Assert.True(ride.Observe(TeapotMavuikaIcon.Unknown, 1300)); // 同一帧重复读取不计数
+        Assert.False(ride.CanProbeCooldown);
+        Assert.True(ride.Observe(TeapotMavuikaIcon.Riding, 1400)); // 复现日志中 0.3 秒恢复
+        Assert.False(ride.Missing);
+        Assert.True(ride.Observe(TeapotMavuikaIcon.Boardable, 1500));
+        Assert.True(ride.Observe(TeapotMavuikaIcon.Boardable, 1800));
+        Assert.False(ride.Observe(TeapotMavuikaIcon.Boardable, 2000));
+        ride.Reset();
+        Assert.False(ride.Active);
+    }
+
+    [Fact]
+    public void MavuikaRideRequiresTwoCompatibleCooldownObservationsAndDiscardsOnRecovery()
+    {
+        var ride = new TeapotMavuikaRideState();
+        var now = DateTime.UtcNow;
+        ride.Observe(TeapotMavuikaIcon.Riding, 1000);
+        ride.Observe(TeapotMavuikaIcon.Unknown, 1100);
+        ride.Observe(TeapotMavuikaIcon.Unknown, 1300);
+        ride.Observe(TeapotMavuikaIcon.Unknown, 1600);
+        Assert.True(ride.CanProbeCooldown);
+        Assert.False(ride.ConfirmCooldown(TeapotMavuikaIcon.Unknown, 9, now));
+        Assert.False(ride.ConfirmCooldown(TeapotMavuikaIcon.Unknown, 9, now));
+        Assert.True(ride.Observe(TeapotMavuikaIcon.Riding, 1700));
+        ride.Observe(TeapotMavuikaIcon.Unknown, 1800);
+        ride.Observe(TeapotMavuikaIcon.Unknown, 2000);
+        ride.Observe(TeapotMavuikaIcon.Unknown, 2300);
+        Assert.False(ride.ConfirmCooldown(TeapotMavuikaIcon.Unknown, 8, now.AddSeconds(1)));
+        Assert.False(ride.ConfirmCooldown(TeapotMavuikaIcon.Unknown, 2, now.AddSeconds(1.2))); // 不相容的误读
+        Assert.True(ride.ConfirmCooldown(TeapotMavuikaIcon.Unknown, 1.5, now.AddSeconds(1.7)));
+        Assert.False(ride.Active);
+    }
+
+    [Theory]
+    [InlineData(true, 45, 0, 10)]
+    [InlineData(true, 90, 40, 40)]
+    [InlineData(false, 45, 0, 45)]
+    [InlineData(false, 20, 40, 20)]
+    public void RidingAccelerationUsesRouteBrakingInsteadOfStartupDistance(bool riding, int startup, double approach, double expected) =>
+        Assert.Equal(expected, TeapotRelayDecisions.MavuikaMovementMinimum(riding, startup, approach));
+
+    [Theory]
     [InlineData(30, true)]
+    [InlineData(100, false)]
     [InlineData(100, false)] // 即使数值仍大于阈值，失识也不补按
     public async Task JumpSequenceStopsAfterLatestDistanceBecomesIneligible(double nextDistance, bool matched)
     {

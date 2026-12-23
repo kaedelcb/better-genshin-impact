@@ -38,6 +38,7 @@ public partial class PathExecutor
         public Task SoloAction = Task.CompletedTask;
         public bool RelayStartupActionOwned { get; private set; }
         public bool MavuikaActivationObserved; // 后台完成后交给主调度，实际确认上车，不把施放前读数当成新CD。
+        public long MavuikaActivationTick;
 
         public bool TryStartRelayStartupAction(Func<CancellationToken, Task> action, CancellationToken parent)
         {
@@ -280,7 +281,7 @@ public partial class PathExecutor
         bool skipOldHurry,
         bool? hurryOnBool,
         string nextAvatarIndexStop,
-        TeapotHurryOnState st, long? frameTick = null)
+        TeapotHurryOnState st, long? frameTick = null, bool mavuikaRideProtected = false, TeapotMavuikaIcon? observedMavuika = null)
     {
                 var soloMavuika = st.SoloMavuika;
                 var ownedAction = st.ControlsHurryInput || soloMavuika;
@@ -297,11 +298,40 @@ public partial class PathExecutor
                 bool approachNow = TeapotTravelDistance.LegacyApproach(PartyConfig.TravelMode, distance,
                     !string.IsNullOrEmpty(nextWaypoint?.Action), avatar.Name, continuousApproach);
                 bool fresh = st.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _);
+                bool mavuikaOnField = avatar.Name == "玛薇卡" && avatar.IsActive(screen2);
+                var mavuikaIcon = mavuikaOnField ? observedMavuika ?? ReadTeapotMavuikaIcon(screen2) : TeapotMavuikaIcon.Unknown;
+                bool mavuikaRiding = mavuikaIcon == TeapotMavuikaIcon.Riding;
+                if (!st.RelayManaged && avatar.Name == "玛薇卡")
+                {
+                    if (!mavuikaOnField) _teapotSoloMavuikaRide.Reset();
+                    else if (st.SoloAction.IsCompletedSuccessfully)
+                    {
+                        if (st.MavuikaActivationObserved)
+                        {
+                            _teapotSoloMavuikaRide.Observe(TeapotMavuikaIcon.Riding, st.MavuikaActivationTick);
+                            st.MavuikaActivationObserved = false;
+                        }
+                        if (frameTick is long tick && ContinuousTravelDecisions.FreshArrivalFrame(tick, Environment.TickCount64))
+                            _teapotSoloMavuikaRide.Observe(mavuikaIcon, tick);
+                    }
+                    mavuikaRideProtected |= _teapotSoloMavuikaRide.Active;
+                }
+                // 兼容连续路段内，维持已启动的摩托动作无需再满足启动距离。
+                bool ridingNeedsBrake = st.RelayManaged
+                    ? !TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, nextWaypoint, nextDistance) || RelayTurnTooSharp(waypoint, nextWaypoint, avatar.Name)
+                    : continuousApproach;
+                double ridingApproachDistance = st.RelayManaged
+                    ? ridingNeedsBrake ? TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, avatar.Name) : 0
+                    : PartyConfig.TravelMode == "连续赶路" ? continuousApproach ? 40 : 0
+                    : !string.IsNullOrEmpty(nextWaypoint?.Action) ? 30 : 25;
+                double movementMinimum = avatar.Name == "玛薇卡"
+                    ? TeapotRelayDecisions.MavuikaMovementMinimum(mavuikaRiding || mavuikaRideProtected, startupDistance, ridingApproachDistance)
+                    : startupDistance;
 
                 // 地面玛薇卡与希诺宁的接近/退出不再排在后台动作完成之后，兼容连续路段仍延续技能。
                 if (avatar.Name == "希诺宁" && ContinuousTeapot)
                     approachNow = TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, nextWaypoint, nextDistance, distance,
-                        startupDistance, RelayTurnTooSharp(waypoint, nextWaypoint, avatar.Name));
+                        avatar.Name, startupDistance, RelayTurnTooSharp(waypoint, nextWaypoint, avatar.Name));
                 if (!st.RelayManaged && st.StallManaged && (avatar.Name is "玛薇卡" or "希诺宁") && fresh && approachNow &&
                     !st.LegacyGroundApproaching && (!st.SoloAction.IsCompleted || !st.HurryOnLogo ||
                         avatar.IsActive(screen2) && IsTeapotTravelActiveByFrame(avatar, screen2)))
@@ -352,7 +382,7 @@ public partial class PathExecutor
                     {
                         if (avatar.Name == "玛薇卡")
                         {
-                            if (st.LegacyGroundApproaching ? IsTeapotTravelActiveByFrame(avatar, screen2) : IsMavuikaOnMotorcycleByTemplate(screen2))
+                            if (mavuikaRiding)
                             {
                                 st.HurryOnIn = true;
                                 if (Bv.GetMotionStatus(screen2) != MotionStatus.Fly || !(screen2.SrcMat.At<Vec3b>(1028, 1584).Item0 == 255 && screen2.SrcMat.At<Vec3b>(1028, 1584).Item1 == 255 && screen2.SrcMat.At<Vec3b>(1028, 1584).Item2 == 255)
@@ -472,7 +502,7 @@ public partial class PathExecutor
                     // if(mwktiaoIn) Logger.LogWarning("444444");
                     if (avatar.Name == "玛薇卡") //玛薇卡冲坡判断
                     {
-                        var isOnMoto = IsMavuikaOnMotorcycleByTemplate(screen2);
+                        var isOnMoto = mavuikaRiding;
                         
                         if ((isOnMoto && !st.IsFlyingMwk) || st.MwktiaoIn)
                         {
@@ -548,8 +578,8 @@ public partial class PathExecutor
                 
                 //自动赶路
                 if (!skipOldHurry && st.HurryOnLogo && !st.LegacyGroundApproaching && !yellowBlood && !string.IsNullOrEmpty(_hurryOnAvatar) &&
-                    distance > startupDistance && (hurryOnBool ?? false) && !(st.StallManaged && PathingGadgetDue) &&
-                    st.TravelDistance.TryRead(Environment.TickCount64, startupDistance, out _, out _))
+                    distance > movementMinimum && (hurryOnBool ?? false) && !(st.StallManaged && PathingGadgetDue) &&
+                    st.TravelDistance.TryRead(Environment.TickCount64, movementMinimum, out _, out _))
                 {
                     //判断是否在飞行状态
                     var notflying = Bv.GetMotionStatus(screen2) != MotionStatus.Fly;
@@ -606,7 +636,9 @@ public partial class PathExecutor
 
                     if (avatar.Name == "玛薇卡") //连续点按E类型
                     {
-                        var isOnMoto = IsMavuikaOnMotorcycleByTemplate(screen2);
+                        var isOnMoto = mavuikaRiding;
+                        if (mavuikaRideProtected && !isOnMoto && TeapotRelayDecisions.GroundTravel(waypoint.MoveMode))
+                            return false; // 失识时普通移动并逐帧复核，不启动新的后台 E/冲刺动作。
 
                         if (avatar.IsActive(screen2))
                         {
@@ -622,20 +654,32 @@ public partial class PathExecutor
                               try
                               {
                                 ct.ThrowIfCancellationRequested();
-                                if (!isOnMoto)
+                                if (!mavuikaRideProtected && !isOnMoto && notflying &&
+                                    (DateTime.UtcNow - st.LastElementalSkillTime).TotalMilliseconds > 600)
                                 {
-                                    if ((DateTime.UtcNow - st.LastElementalSkillTime).TotalMilliseconds > 600 && notflying)
+                                    long? lastBoardFrame = null;
+                                    await TeapotMavuikaRideState.RunBoardSequenceAsync(() =>
                                     {
-                                        if (!CanAccelerate("E 启动", startupDistance, out _, true)) return;
+                                        ct.ThrowIfCancellationRequested();
+                                        using var boardFrame = CaptureToRectArea();
+                                        if (!Bv.IsInMainUi(boardFrame) || !avatar.IsActive(boardFrame) ||
+                                            Bv.GetMotionStatus(boardFrame) == MotionStatus.Fly ||
+                                            (lastBoardFrame.HasValue && boardFrame.CaptureFrameIdentity == lastBoardFrame)) return TeapotMavuikaIcon.Unknown;
+                                        lastBoardFrame = boardFrame.CaptureFrameIdentity;
+                                        var icon = ReadTeapotMavuikaIcon(boardFrame);
+                                        if (icon == TeapotMavuikaIcon.Riding && ownedAction)
+                                        {
+                                            st.MavuikaActivationObserved = true;
+                                            st.MavuikaActivationTick = Environment.TickCount64;
+                                        }
+                                        return icon;
+                                    }, press =>
+                                    {
+                                        if (!CanAccelerate(press == 1 ? "E 启动" : $"E 补按 {press}", startupDistance, out _, true)) return false;
                                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                                        await Delay(200, ct);
-                                        if (!CanAccelerate("E 补按 2", startupDistance, out _)) return;
-                                        InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                                        await Delay(300, ct);
-                                        if (!CanAccelerate("E 补按 3", startupDistance, out _)) return;
-                                        InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                                        await Delay(100, ct);
-                                    }
+                                        st.LastElementalSkillTime = DateTime.UtcNow;
+                                        return true;
+                                    }, ms => Delay(ms, ct));
                                 }
 
                                 if (notflying)
@@ -656,8 +700,14 @@ public partial class PathExecutor
                                 
                                 using var region3 = CaptureToRectArea();
                                 if (ownedAction && (!Bv.IsInMainUi(region3) || !avatar.IsActive(region3))) return;
-                                bool motoAfterAction = IsMavuikaOnMotorcycleByTemplate(region3);
-                                if (st.RelayManaged && motoAfterAction) st.MavuikaActivationObserved = true;
+                                bool motoAfterAction = ReadTeapotMavuikaIcon(region3) == TeapotMavuikaIcon.Riding;
+                                if (ownedAction && motoAfterAction)
+                                {
+                                    st.MavuikaActivationObserved = true;
+                                    st.MavuikaActivationTick = Environment.TickCount64;
+                                }
+                                double accelerationMinimum = TeapotRelayDecisions.MavuikaMovementMinimum(
+                                    motoAfterAction || isOnMoto || mavuikaRideProtected, startupDistance, ridingApproachDistance);
                                 if (waypoint.MoveMode == MoveModeEnum.Fly.Code && _MwkFly)
                                 {
                                     var pos33 = region3.SrcMat.At<Vec3b>(1028, 1584);
@@ -727,13 +777,13 @@ public partial class PathExecutor
 
                                     if (waypoint.MoveMode == MoveModeEnum.Dash.Code)
                                     {
-                                        if (CanAccelerate("技能内疾跑", Math.Max(10, startupDistance), out _, true))
+                                        if (CanAccelerate("技能内疾跑", Math.Max(10, accelerationMinimum), out _, true))
                                             InputHub.Foreground.SimulateAction(GIActions.SprintMouse);
                                     }
                                     else if (waypoint.MoveMode == MoveModeEnum.Run.Code)
                                     {
                                         st.RunCount++;
-                                        if (st.RunCount < 5 && CanAccelerate("技能内跑步加速", Math.Max(10, startupDistance), out _, true))
+                                        if (st.RunCount < 5 && CanAccelerate("技能内跑步加速", Math.Max(10, accelerationMinimum), out _, true))
                                             InputHub.Foreground.SimulateAction(GIActions.SprintMouse);
                                     }
                                     else if (waypoint.MoveMode == MoveModeEnum.Fly.Code && st.IsFlyingMwk &&
@@ -839,9 +889,9 @@ public partial class PathExecutor
                                     avatar.LastSkillTime = DateTime.UtcNow;
                                 }
 
-                                // 跳飞是新的特殊加速，距离须同时满足角色启动距离与独立跳飞阈值。
-                                double jumpMinimum = Math.Max(startupDistance, _mwkFlyJumpDistance);
-                                if (!st.IsFlyingIn && _mwkFlyJumpDistance > 0 && waypoint.MoveMode != MoveModeEnum.Fly.Code &&
+                                // 已经上车后，跳飞只受跳飞距离及路线制动条件约束。
+                                double jumpMinimum = Math.Max(accelerationMinimum, _mwkFlyJumpDistance);
+                                if (motoAfterAction && !st.IsFlyingIn && _mwkFlyJumpDistance > 0 && waypoint.MoveMode != MoveModeEnum.Fly.Code &&
                                     (DateTime.UtcNow - _lastMwkFlyJumpTime).TotalSeconds > 1.5 &&
                                     Bv.GetMotionStatus(region3) != MotionStatus.Fly &&
                                     CanAccelerate("跳飞启动", jumpMinimum, out var jumpDistance, true) &&
@@ -876,8 +926,8 @@ public partial class PathExecutor
                                             st.MavikaFlyCount = 0;
                                             if (st.TravelDistance.TryRead(Environment.TickCount64, -1, out var latest, out _))
                                             {
-                                                st.HurryOnLogo = latest!.Distance > startupDistance;
-                                                Logger.LogDebug("[赶路距离] 玛薇卡跳飞收尾，启动 {Start:F1}，最新 {Current:F1}，仍可启动技能 {Continue}",
+                                                st.HurryOnLogo = latest!.Distance > accelerationMinimum;
+                                                Logger.LogDebug("[赶路距离] 玛薇卡跳飞收尾，启动 {Start:F1}，最新 {Current:F1}，可继续赶路 {Continue}",
                                                     jumpDistance, latest.Distance, st.HurryOnLogo);
                                             }
                                         }

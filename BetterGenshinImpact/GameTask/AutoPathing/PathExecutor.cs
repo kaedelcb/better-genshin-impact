@@ -4172,9 +4172,17 @@ public partial class PathExecutor
             var skillNext = blendOrientation ? continuousMovementTarget : nextWaypoint;
             var skillNextDistance = blendOrientation ? continuousNextDistance : nextDistance;
 
+            double mavuikaBoostMinimum = PartyConfig.GetTeapotDistance("玛薇卡");
+            if (relay == null && !PartyConfig.UseNewHurrySystem && avatar?.Name == "玛薇卡" && avatar.IsActive(screen2) && IsTeapotTravelActiveByFrame(avatar, screen2))
+            {
+                bool braking = !TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, skillNext, skillNextDistance) ||
+                    RelayTurnTooSharp(waypoint, skillNext, avatar.Name);
+                mavuikaBoostMinimum = TeapotRelayDecisions.MavuikaMovementMinimum(true, (int)mavuikaBoostMinimum,
+                    braking ? TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, avatar.Name) : 0);
+            }
             bool mavuikaExtraSprint = avatar?.Name == "玛薇卡" && (PartyConfig.UseNewHurrySystem ||
                 !teapotState.LegacyGroundApproaching && teapotState.TravelDistance.TryRead(Environment.TickCount64,
-                    PartyConfig.GetTeapotDistance("玛薇卡"), out _, out _));
+                    mavuikaBoostMinimum, out _, out _));
             if (relay == null && !skipSoloHurryForStall && runToDash == false && distance > 40 &&
                 waypoint.MoveMode == MoveModeEnum.Run.Code && mavuikaExtraSprint)
             {
@@ -4200,12 +4208,12 @@ public partial class PathExecutor
                                 long end = Environment.TickCount64 + 1000;
                                 token.ThrowIfCancellationRequested();
                                 if (!teapotState.TravelDistance.TryRead(Environment.TickCount64,
-                                        PartyConfig.GetTeapotDistance("玛薇卡"), out _, out _)) return;
+                                        mavuikaBoostMinimum, out _, out _)) return;
                                 InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
                                 try
                                 {
                                     while (Environment.TickCount64 < end && teapotState.TravelDistance.TryRead(Environment.TickCount64,
-                                               PartyConfig.GetTeapotDistance("玛薇卡"), out _, out _))
+                                               mavuikaBoostMinimum, out _, out _))
                                         await Task.Delay(50, token); // 只读测距，窗口/暂停管理仍由主寻路处理。
                                 }
                                 finally { InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp); }
@@ -4234,7 +4242,7 @@ public partial class PathExecutor
                 var suppressedBefore = teapotState.StallSuppressSprint;
                 if (await ExecuteTeapotRelayAsync(relay, teapotState, waypoint, skillNext, skillNextDistance, distance, position,
                     screen2, num, yellowBlood, originalMove,
-                    freshTravelDistance))
+                    freshTravelDistance, frameTick))
                 {
                     fastMode = false;
                     continue; // 切人、启停技能和脱困后重新取画面与位置。
@@ -4701,11 +4709,12 @@ public partial class PathExecutor
             // 普通冲刺许可独立于技能启动/接近状态。fastMode 必须与真实已发出的冲刺键相符。
             bool ordinarySprintAllowed = teapotState.SprintMouseLogo;
             // 摩托/滑轮尚未退出时，普通移动入口的右键也会成为特殊加速。失识禁止补发，
-            // 需停靠的路段在启动距离内降速；有效定位下兼容的连续赶路以及退出后的普通冲刺保持原规则。
+            // 需停靠的路段在接近距离内降速；有效定位下兼容的连续赶路以及退出后的普通冲刺保持原规则。
             var sprintRole = relay?.LastActive ?? avatar?.Name;
             if (ordinarySprintAllowed && teapotTravel && sprintRole is "玛薇卡" or "希诺宁" &&
                 (!teapotState.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _) ||
-                 (!teapotState.TravelDistance.TryRead(Environment.TickCount64, PartyConfig.GetTeapotDistance(sprintRole), out _, out _) &&
+                 (!teapotState.TravelDistance.TryRead(Environment.TickCount64, sprintRole == "玛薇卡"
+                        ? TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, sprintRole) : PartyConfig.GetTeapotDistance(sprintRole), out _, out _) &&
                   (!TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, skillNext, skillNextDistance) ||
                     RelayTurnTooSharp(waypoint, skillNext, sprintRole)))) &&
                 _combatScenes?.SelectAvatar(sprintRole) is { } sprintAvatar && sprintAvatar.IsActive(screen2) &&
