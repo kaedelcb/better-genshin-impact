@@ -4117,7 +4117,7 @@ public partial class AutoHoeingTask : ISoloTask
         int skippedCount = 0;   // 本轮被跳过的线路数（联机跳过/CD跳过，用于轮结束统计日志）
         var groupStartTime = DateTime.Now;
         double remainingEstimatedTime = totalEstimatedTime;
-        double skippedTime = 0;
+        double consumedEstimatedTime = 0;
 
         // 调试用：从指定索引开始（1-based，0表示从头）
         var startIndex = Math.Max(0, _config.StartRouteIndex - 1);
@@ -4372,7 +4372,6 @@ public partial class AutoHoeingTask : ISoloTask
             if (!_config.MultiplayerEnabled && _config.StartRouteIndex <= 0 && _cdManager.IsOnCooldown(route))
             {
                 _logger.LogInformation("路线 {Name} 未刷新，跳过", route.FileName);
-                skippedTime += route.AdjustedTime;
                 remainingEstimatedTime -= route.AdjustedTime;
                 skippedCount++;
                 continue;
@@ -4388,7 +4387,6 @@ public partial class AutoHoeingTask : ISoloTask
                 {
                     var hit = RouteKeywordFilterDecisions.MatchedKeyword(nameNoExt, keywords);
                     _logger.LogInformation("路线 {Name} 命中关键词「{Keyword}」，跳过", route.FileName, hit);
-                    skippedTime += route.AdjustedTime;
                     remainingEstimatedTime -= route.AdjustedTime;
                     skippedCount++;
                     continue;
@@ -4487,8 +4485,9 @@ public partial class AutoHoeingTask : ISoloTask
                     sw.Stop();
                     var duration = execResult.ActualDuration;
 
-                    // 更新剩余时间
+                    // 直接累计已执行线路的预计用时，避免从总量中扣除剩余和跳过用时产生消减误差。
                     remainingEstimatedTime -= route.AdjustedTime;
+                    consumedEstimatedTime += route.AdjustedTime;
 
                     // 联机模式：检测路线跳过（需求 1）
                     if (execResult.SkipRouteRequested && _multiplayerCoordinator != null && _coordinatorClientRef != null)
@@ -4719,11 +4718,7 @@ public partial class AutoHoeingTask : ISoloTask
 
                     // 计算预计剩余时间
                     var actualUsedTime = (DateTime.Now - groupStartTime).TotalSeconds;
-                    var consumedEstimated = totalEstimatedTime - remainingEstimatedTime - skippedTime;
-                    var predictRemaining = consumedEstimated > 0
-                        ? remainingEstimatedTime * actualUsedTime / consumedEstimated
-                        : remainingEstimatedTime;
-                    var tsRemain = TimeSpan.FromSeconds(Math.Max(0, predictRemaining));
+                    var tsRemain = EstimateRemainingTime(remainingEstimatedTime, consumedEstimatedTime, actualUsedTime);
 
                     _logger.LogInformation(
                         "{Prefix}第 {N}/{T} 条线路 {Name}：{Result}。该组预计剩余: {H}时{Min}分{S}秒",
@@ -4822,6 +4817,20 @@ public partial class AutoHoeingTask : ISoloTask
                 }
             }
         }
+    }
+
+    internal static TimeSpan EstimateRemainingTime(double remainingEstimatedTime, double consumedEstimatedTime, double actualUsedTime)
+    {
+        var remaining = Math.Max(0, remainingEstimatedTime);
+        var predicted = consumedEstimatedTime > 0
+            ? Math.Max(0, remaining * actualUsedTime / consumedEstimatedTime)
+            : remaining;
+
+        // 预测仅用于进度日志，无法转换为有效时长时沿用原始剩余用时。
+        if (!double.IsFinite(predicted) || predicted >= TimeSpan.MaxValue.TotalSeconds)
+            predicted = remaining;
+
+        return TimeSpan.FromSeconds(predicted);
     }
 
     /// <summary>
