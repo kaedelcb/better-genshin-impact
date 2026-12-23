@@ -411,11 +411,15 @@ public partial class PathExecutor
         await point.StopRelayActionAsync(ct);
         InputHub.ReleaseAll();
         var previous = relay.LastActive;
+        int previousEatCount = PathingConditionConfig.AutoEatCount;
         var switched = target.TrySwitch(3, needLog: false);
         await Delay(100, ct);
         relay.SwitchAfter = DateTime.UtcNow.AddSeconds(1);
         using var frame = CaptureToRectArea();
-        if (!switched || !Bv.IsInMainUi(frame) || target.CombatScenes.GetActiveAvatarIndex(frame, relay.ActiveCheck) != target.Index)
+        bool targetConfirmed = Bv.IsInMainUi(frame) && target.CombatScenes.GetActiveAvatarIndex(frame, relay.ActiveCheck) == target.Index;
+        if (!switched || !targetConfirmed)
+            targetConfirmed = await RecoverFailedTravelReviveAsync(target, previousEatCount, targetConfirmed, frame);
+        if (!targetConfirmed)
         {
             relay.Record(target.Name).ProbeAfter = DateTime.UtcNow.AddSeconds(3);
             Logger.LogInformation("自动赶路：接力切换 {Name} 未确认，普通移动后再试", target.Name);

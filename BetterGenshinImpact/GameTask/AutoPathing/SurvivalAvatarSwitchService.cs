@@ -1,5 +1,6 @@
 using BetterGenshinImpact.Core.Input;
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
@@ -8,6 +9,7 @@ using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight.Assets;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 
@@ -89,6 +91,32 @@ public static class SurvivalAvatarSwitchDecisions
 
         return 0;   // 唯一非万叶候选 == 自己 → 无路可切
     }
+
+    // 沿用原行走位优先与避万叶策略，其余候选每人只尝试一次，避免红血角色之间来回切换。
+    internal static IEnumerable<int> RecoveryCandidates(int current, int count, int kazuha, int walker)
+    {
+        int first = PlanSwitchTarget(current, count, kazuha, walker);
+        if (first == 0) yield break;
+        yield return first;
+        for (int offset = 1; offset < count; offset++)
+        {
+            int candidate = (current - 1 + offset) % count + 1;
+            if (candidate != first && candidate != kazuha) yield return candidate;
+        }
+    }
+
+    internal static async Task<int> FindHealthyRoleAsync(IEnumerable<int> candidates, Func<int, Task<bool>> switchAndConfirm,
+        CancellationToken ct)
+    {
+        foreach (int candidate in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            bool confirmed = await switchAndConfirm(candidate);
+            ct.ThrowIfCancellationRequested();
+            if (confirmed) return candidate;
+        }
+        return 0;
+    }
 }
 
 /// <summary>
@@ -120,6 +148,66 @@ public static class SurvivalAvatarSwitchService
         if (!await IsStillLowHpAsync(ct)) return false;
         await SwitchAwayFromLowHpAsync(combatScenes, partyConfig, switchAvatar);
         return true;
+    }
+
+    // 仅用于红血仅切角色的兜底：确认真实出战和健康血条，再决定是否继续路线。
+    internal static async Task<bool> TrySwitchToHealthyAvatarAsync(CombatScenes? combatScenes, PathingPartyConfig partyConfig,
+        CancellationToken ct, Func<string, Task<Avatar?>> switchAvatar)
+    {
+        var roster = combatScenes?.GetAvatars();
+        if (combatScenes == null || roster == null || roster.Count == 0) return false;
+        int count = roster.Count;
+        int current = 0, kazuha = 0;
+        using (var initialFrame = TaskControl.CaptureToRectArea())
+        {
+            if (!Bv.IsInMainUi(initialFrame) && !await Bv.WaitForMainUi(ct, retryTimes: 2)) return false;
+        }
+        using (var frame = TaskControl.CaptureToRectArea())
+        {
+            if (!Bv.IsInMainUi(frame)) return false;
+            for (int index = 1; index <= count; index++)
+            {
+                var avatar = combatScenes.SelectAvatar(index);
+                if (avatar == null) continue;
+                if (avatar.IsActive(frame)) current = index;
+                if (AvatarSwitchIndexDecisions.IsKazuha(avatar.Name)) kazuha = index;
+            }
+        }
+        if (current == 0) return false;
+        if (await ConfirmHealthyAvatarAsync(combatScenes.SelectAvatar(current), ct)) return true;
+        int.TryParse(partyConfig.MainAvatarIndex, out int walker);
+        var candidates = SurvivalAvatarSwitchDecisions.RecoveryCandidates(current, count, kazuha, walker);
+        int healthy = await SurvivalAvatarSwitchDecisions.FindHealthyRoleAsync(candidates, async index =>
+        {
+            Logger.LogInformation("[SurvivalSwitch] 红血仅切角色，尝试角色 {Index}", index);
+            var avatar = await switchAvatar(index.ToString());
+            return avatar != null && await ConfirmHealthyAvatarAsync(avatar, ct);
+        }, ct);
+        if (healthy == 0) return false;
+        partyConfig.MainAvatarIndex = healthy.ToString();
+        Logger.LogInformation("[SurvivalSwitch] 已确认角色 {Index} 血量正常，继续赶路", healthy);
+        return true;
+    }
+
+    private static async Task<bool> ConfirmHealthyAvatarAsync(Avatar? avatar, CancellationToken ct)
+    {
+        if (avatar == null) return false;
+        int healthy = 0;
+        for (int sample = 0; sample < 3; sample++)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var frame = TaskControl.CaptureToRectArea();
+            if (Bv.IsInMainUi(frame) && avatar.IsActive(frame))
+            {
+                var color = frame.SrcMat.At<Vec3b>(PixelX, PixelY);
+                bool normal = MatchColor(color, RecoveryHealthyColor) || MatchColor(color, NearFightExtraHealthyColor);
+                healthy = normal && !Bv.CurrentAvatarIsLowHp(frame) ? healthy + 1 : 0;
+                if (healthy >= 2) return true;
+            }
+            else healthy = 0;
+            if (sample < 2) await Task.Delay(100, ct);
+        }
+        return false;
     }
 
     /// <summary>

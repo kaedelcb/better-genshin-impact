@@ -3064,7 +3064,10 @@ public partial class PathExecutor
             isFallback ? "/Fallback" : "",
             markedSyncPoints, teleportSyncCount);
     }
-    public async Task<bool> TryPartyHealing(CombatScenes? combatScenes = null,PathingPartyConfig? partyConfig = null)
+    public Task<bool> TryPartyHealing(CombatScenes? combatScenes = null, PathingPartyConfig? partyConfig = null)
+        => TryPartyHealingCore(combatScenes, partyConfig, waitForCompletion: false);
+
+    private async Task<bool> TryPartyHealingCore(CombatScenes? combatScenes, PathingPartyConfig? partyConfig, bool waitForCompletion)
     {
         if (_combatScenes is null)
         {
@@ -3119,8 +3122,8 @@ public partial class PathExecutor
                     Logger.LogWarning(ex, "[联机] 直接放Q回血异步执行异常");
                 }
             }, ct);
-            // 采集段不可无条件回放；等本次治疗动作真正结束，再取新帧判断是否需要回神像。
-            if (Collection != null) await burst;
+            // 采集与仅切人恢复均需确认本次治疗结束，避免治疗动作与切人/神像操作争抢输入。
+            if (Collection != null || waitForCompletion) await burst;
             await Delay(500, ct);
             return true;
         }
@@ -3240,9 +3243,10 @@ public partial class PathExecutor
     internal static bool NeedsHealingFallback(bool collecting, bool attempted, bool stillLow)
         => !attempted || (collecting ? stillLow : !stillLow);
 
-    private async Task<bool> NeedsHealingFallbackAsync()
+    private async Task<bool> NeedsHealingFallbackAsync(bool switchOnly)
     {
-        var attempted = await TryPartyHealing();
+        var attempted = await TryPartyHealingCore(null, null, waitForCompletion: switchOnly);
+        if (switchOnly) return true; // 仅切人分支随后统一确认实际健康出战角色。
         using var regionAfterHeal = attempted ? CaptureToRectArea() : null;
         return NeedsHealingFallback(Collection != null, attempted, regionAfterHeal != null && Bv.CurrentAvatarIsLowHp(regionAfterHeal));
     }
@@ -3263,9 +3267,23 @@ public partial class PathExecutor
         bool lowHp = Bv.CurrentAvatarIsLowHp(region);
         if (_continuousForwardHandoff.Pending && (lowHp || !Bv.IsInMainUi(region))) ReleaseContinuousForwardHandoff();
         await DrainContinuousForwardCleanupAsync();
-        if (lowHp && await NeedsHealingFallbackAsync())
+        switchOnly &= PartyConfig.AutoEatEnabled;
+        if (lowHp && await NeedsHealingFallbackAsync(switchOnly))
         {
-            Logger.LogInformation("当前角色血量过低，去七天神像恢复-1 {t}", PathingConditionConfig.AutoEatCount);
+            if (switchOnly)
+            {
+                // 吃药开关下的仅切人策略：实际找到健康出战位才算完成，失败时不进入永远不累积的吃药阶段。
+                if (await SurvivalAvatarSwitchService.TrySwitchToHealthyAvatarAsync(_combatScenes, PartyConfig, ct,
+                        index => SwitchAvatar(index))) return;
+                ct.ThrowIfCancellationRequested();
+                Logger.LogWarning("地图追踪：红血仅切角色，未找到可确认健康的出战角色，前往七天神像");
+                InputHub.ReleaseAll();
+                PathingConditionConfig.RecoverSuppressed = true;
+                await TpStatueOfTheSeven(switchOnly: true, requireLoadingScreen: true);
+                throw new RetryException("红血切人恢复失败，神像回血后重试路线");
+            }
+
+            Logger.LogInformation("当前角色血量过低，开始分级恢复（已尝试 {Count} 次）", PathingConditionConfig.AutoEatCount);
 
             // 红血生存切人（低血量生存切人域 → SurvivalAvatarSwitchService）：
             // 仍低血 → 行走位优先 / 轮换避万叶切人；无路可切时交由下方神像兜底。
@@ -3278,7 +3296,7 @@ public partial class PathExecutor
             
             // 联机模式：低血量去七天神像，由后续 RetryException 处理 Reviving 上报（带 targetProgress）
             // 这里不上报，避免覆盖 targetProgress 为 -1
-            await TpStatueOfTheSeven(switchOnly, requireLoadingScreen: true);
+            await TpStatueOfTheSeven(requireLoadingScreen: true);
             if (!AutoEatRecoveryDecisions.ShouldRetryRoute(PathingConditionConfig.AutoEatCount)) return;
             throw new RetryException("回血完成后重试路线-1");
         }
@@ -3303,6 +3321,36 @@ public partial class PathExecutor
         }
     }
     
+    private async Task<bool> RecoverFailedTravelReviveAsync(Avatar target, int previousCount, bool targetConfirmed, ImageRegion frame)
+    {
+        int count = PathingConditionConfig.AutoEatCount;
+        if (AutoFightTask.FightStatusFlag || targetConfirmed || !AutoEatRecoveryDecisions.ShouldGoStatue(count)) return targetConfirmed;
+        if (!AutoEatRecoveryDecisions.ShouldRecoverFailedTravelRevive(false, previousCount, count, targetConfirmed,
+                count <= previousCount && Bv.IsInRevivePrompt(frame))) return false;
+
+        // 等最后一次用药/切换动画刷新，避免已恢复却仍用旧画面触发神像。
+        await Delay(400, ct);
+        ct.ThrowIfCancellationRequested();
+        if (AutoFightTask.FightStatusFlag || !AutoEatRecoveryDecisions.ShouldGoStatue(PathingConditionConfig.AutoEatCount)) return false;
+        using var recheck = CaptureToRectArea();
+        if (Bv.IsInMainUi(recheck))
+        {
+            if (target.IsActive(recheck)) return true;
+            // 复苏可能已成功但仍是原角色出战。只再发一次有界切换，不重新开启吃药预算。
+            target.TrySwitch(3, needLog: false);
+            await Delay(100, ct);
+            using var finalFrame = CaptureToRectArea();
+            if (Bv.IsInMainUi(finalFrame) && target.IsActive(finalFrame)) return true;
+        }
+        ct.ThrowIfCancellationRequested();
+        if (AutoFightTask.FightStatusFlag || !AutoEatRecoveryDecisions.ShouldGoStatue(PathingConditionConfig.AutoEatCount)) return false;
+        InputHub.ReleaseAll();
+        PathingConditionConfig.RecoverSuppressed = true;
+        Logger.LogWarning("地图追踪：复苏尝试达到上限（{Count} 次）且切换未确认，前往七天神像", count);
+        await TpStatueOfTheSeven(requireLoadingScreen: true, forceStatue: true);
+        throw new RetryException("赶路复苏失败，神像恢复后重试路线");
+    }
+
     private async Task TpStatueOfTheSeven(bool switchOnly = false, bool requireLoadingScreen = false,
         bool forceStatue = false, bool confirmArrival = false)
     {
@@ -3369,20 +3417,19 @@ public partial class PathExecutor
         }
 
         // Logger.LogInformation("AutoEatCount111 {text}",PathingConditionConfig.AutoEatCount);
-        if (!forceStatue && AutoEatRecoveryDecisions.ShouldEnterGadgetPhase(PartyConfig.AutoEatEnabled, PathingConditionConfig.AutoEatCount))
+        if (AutoEatRecoveryDecisions.ShouldEnterGadgetPhase(PartyConfig.AutoEatEnabled, PathingConditionConfig.AutoEatCount,
+                switchOnly, forceStatue, PathingConditionConfig.RecoverSuppressed))
         {
             if (DateTime.UtcNow > PathingConditionConfig.LastEatTime.AddSeconds(1.5))
             {
                 InputHub.ReleaseAll();
-                
-                if (!switchOnly)
+                PathingConditionConfig.LastEatTime = DateTime.UtcNow;
+                if (AutoEatRecoveryDecisions.ShouldFireGadgetThisTick(PathingConditionConfig.AutoEatCount))
                 {
-                    PathingConditionConfig.LastEatTime = DateTime.UtcNow;
                     Logger.LogWarning("自动吃药：尝试使用小道具恢复-2");
-                    if(AutoEatRecoveryDecisions.ShouldFireGadgetThisTick(PathingConditionConfig.AutoEatCount))InputHub.Foreground.SimulateAction(GIActions.QuickUseGadget);
-                    PathingConditionConfig.AutoEatCount++;
-                } 
-                
+                    InputHub.Foreground.SimulateAction(GIActions.QuickUseGadget);
+                }
+                PathingConditionConfig.AutoEatCount++;
                 Logger.LogInformation("自动吃药：检测到红血，尝试恢复-3 {t}", PathingConditionConfig.AutoEatCount);
                 
                 using (var bitmap = CaptureToRectArea())
@@ -3426,7 +3473,8 @@ public partial class PathExecutor
             }
         }
 
-        // tp 到七天神像回血
+        // 仅真正进入神像传送阶段后记录，避免把仅切人/吃药尝试写成已开始传送。
+        Logger.LogInformation("地图追踪：开始传送七天神像（恢复计数 {Count}）", PathingConditionConfig.AutoEatCount);
         WorldStateMonitor?.BeginTeleportSuppression();
         try
         {
@@ -5281,6 +5329,7 @@ public partial class PathExecutor
             return null;
         }
         
+        int previousEatCount = PathingConditionConfig.AutoEatCount;
         var success = avatar.TrySwitch(15);
         if (success)
         {
@@ -5293,9 +5342,16 @@ public partial class PathExecutor
             var confirmRectArea = bitmap.Find(AutoFightAssets.Get(bitmap).ConfirmRa);
             if (!confirmRectArea.IsEmpty())
             {
+                bool revive = Bv.IsInRevivePrompt(bitmap);
+                if (revive && !AutoFightTask.FightStatusFlag && AutoEatRecoveryDecisions.ShouldGoStatue(PathingConditionConfig.AutoEatCount))
+                {
+                    if (await RecoverFailedTravelReviveAsync(avatar, previousEatCount, false, bitmap)) return avatar;
+                    return null;
+                }
                 InputHub.ReleaseAll();
-                if(PathingConditionConfig.AutoEatCount <2)PathingConditionConfig.AutoEatCount ++;
-                Logger.LogInformation("死亡，点击确认-s1 {t}",PathingConditionConfig.AutoEatCount);
+                if (revive && PathingConditionConfig.AutoEatCount < AutoEatRecoveryDecisions.MaxRecoverAttempts)
+                    PathingConditionConfig.AutoEatCount++;
+                Logger.LogInformation("切人确认弹窗-s1，恢复计数 {Count}", PathingConditionConfig.AutoEatCount);
                 confirmRectArea.Click();
                 confirmRectArea.ClickTo(-100, 0);
                 InputHub.Foreground.SimulateAction(GIActions.QuickUseGadget);
@@ -5313,10 +5369,16 @@ public partial class PathExecutor
             }
         }
         
+        if (!AutoFightTask.FightStatusFlag && AutoEatRecoveryDecisions.ShouldGoStatue(PathingConditionConfig.AutoEatCount))
+        {
+            using var recoveredFrame = CaptureToRectArea();
+            bool targetConfirmed = Bv.IsInMainUi(recoveredFrame) && avatar.IsActive(recoveredFrame);
+            if (await RecoverFailedTravelReviveAsync(avatar, previousEatCount, targetConfirmed, recoveredFrame)) return avatar;
+        }
         Logger.LogInformation("尝试切换角色{Name}失败！ {t}", avatar.Name,forceRefresh);
         return null;
     }
-    
+
     private async Task<Avatar?> SwitchAvatar2(string index, CancellationToken actionToken, bool needSkill = false, PathingTask? pathingTask = null, bool? forceRefresh = false)
     {
         actionToken.ThrowIfCancellationRequested();

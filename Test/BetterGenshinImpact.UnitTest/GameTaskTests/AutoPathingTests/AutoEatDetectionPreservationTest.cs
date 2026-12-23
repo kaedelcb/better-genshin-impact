@@ -18,6 +18,29 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 /// </summary>
 public class AutoEatDetectionPreservationTest
 {
+    [Theory]
+    [InlineData(true, 0, false, false, false, true)]
+    [InlineData(true, 1, false, false, false, true)]
+    [InlineData(true, 2, false, false, false, false)]
+    [InlineData(true, 0, true, false, false, false)] // 仅切人找不到健康角色，直接进入神像阶段
+    [InlineData(true, 1, false, true, false, false)]
+    [InlineData(true, 1, false, false, true, false)]
+    [InlineData(false, 0, false, false, false, false)]
+    public void GadgetPhaseRequiresAnActualMedicineAttempt(bool enabled, int count, bool switchOnly, bool forceStatue, bool suppressed, bool expected) =>
+        Assert.Equal(expected, AutoEatRecoveryDecisions.ShouldEnterGadgetPhase(enabled, count, switchOnly, forceStatue, suppressed));
+
+    [Theory]
+    [InlineData(false, 0, 1, false, true, false)]
+    [InlineData(false, 1, 2, false, false, true)] // 日志中第二次确认后弹窗被关闭，但切人仍失败
+    [InlineData(false, 1, 2, true, false, false)]  // 已确认目标出战
+    [InlineData(false, 2, 2, false, false, false)] // 普通切人失败，不能用旧计数授权传送
+    [InlineData(false, 2, 2, false, true, true)]   // 上限后仍出现复苏弹窗
+    [InlineData(false, 3, 3, false, true, true)]   // 禁用吃药或无营养袋
+    [InlineData(true, 1, 2, false, true, false)]    // 战斗中的既有恢复逻辑
+    [InlineData(false, 2, 0, false, false, false)]  // 战后正常清零
+    public void FailedReviveEscalatesOnlyWithinCurrentTravelRecovery(bool fighting, int previous, int count,
+        bool targetConfirmed, bool reviveVisible, bool expected) =>
+        Assert.Equal(expected, AutoEatRecoveryDecisions.ShouldRecoverFailedTravelRevive(fighting, previous, count, targetConfirmed, reviveVisible));
     /// <summary>
     /// Property 4 (Design): Preservation - AutoEatEnabled = false 时行为不变
     /// 

@@ -120,6 +120,58 @@ public class SurvivalAvatarSwitchDecisionsPbtTest
                     }));
     }
 
+    [Theory]
+    [InlineData(2, 4, 3, 4, new[] { 4, 1 })]
+    [InlineData(2, 4, 0, 0, new[] { 3, 4, 1 })]
+    [InlineData(1, 2, 2, 0, new int[] { })]
+    [InlineData(1, 1, 0, 0, new int[] { })]
+    public void RecoveryCandidatesKeepWalkerPriorityAndTryEachOtherRoleAtMostOnce(int current, int count, int kazuha, int walker, int[] expected) =>
+        Assert.Equal(expected, SurvivalAvatarSwitchDecisions.RecoveryCandidates(current, count, kazuha, walker));
+
+    [Fact]
+    public async Task RecoveryContinuesAfterFailedOrLowHealthSwitchAndStopsAtConfirmedHealthyRole()
+    {
+        var attempted = new List<int>();
+        int healthy = await SurvivalAvatarSwitchDecisions.FindHealthyRoleAsync([2, 3, 4], index =>
+        {
+            attempted.Add(index);
+            return Task.FromResult(index == 3);
+        }, CancellationToken.None);
+        Assert.Equal(3, healthy);
+        Assert.Equal(new[] { 2, 3 }, attempted);
+    }
+
+    [Fact]
+    public async Task RecoveryRequiresStatueWhenAllCandidatesFail()
+    {
+        var attempted = new List<int>();
+        int healthy = await SurvivalAvatarSwitchDecisions.FindHealthyRoleAsync([2, 3, 4], index =>
+        {
+            attempted.Add(index);
+            return Task.FromResult(false);
+        }, CancellationToken.None);
+        Assert.Equal(0, healthy);
+        Assert.Equal(new[] { 2, 3, 4 }, attempted);
+        Assert.Equal(0, await SurvivalAvatarSwitchDecisions.FindHealthyRoleAsync([], _ => throw new InvalidOperationException(), CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(new[] { 2, 3 })]
+    [InlineData(new[] { 2 })]
+    public async Task StoppingRecoveryDoesNotTryAnotherRoleOrConvertStopIntoStatue(int[] candidates)
+    {
+        using var ct = new CancellationTokenSource();
+        var attempted = new List<int>();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await SurvivalAvatarSwitchDecisions.FindHealthyRoleAsync(candidates, index =>
+            {
+                attempted.Add(index);
+                ct.Cancel();
+                return Task.FromResult(false);
+            }, ct.Token));
+        Assert.Equal(new[] { 2 }, attempted);
+    }
+
     /// <summary>参考实现：用户规格的直译（行走位优先 → 轮换避万叶且避自己 → 无路可切 0）。</summary>
     private static int Oracle(int current, int n, int kazuha, int walker)
     {

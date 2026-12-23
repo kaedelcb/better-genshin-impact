@@ -20,6 +20,13 @@ public static class AutoEatRecoveryDecisions
     /// </summary>
     public static bool ShouldGoStatue(int count) => count >= MaxRecoverAttempts;
 
+    // 赶路切人已真实触发过复苏，并在本次达到上限后仍未确认目标出战时，立即结束本轮恢复。
+    // 旧计数、一般切人失败和战斗中的切人不能自行授权传送。
+    internal static bool ShouldRecoverFailedTravelRevive(bool fighting, int previousCount, int currentCount,
+        bool targetConfirmed, bool reviveStillVisible) =>
+        !fighting && !targetConfirmed && ShouldGoStatue(currentCount) &&
+        (currentCount > previousCount || reviveStillVisible);
+
     /// <summary>
     /// 是否应尝试嗑小道具（QuickUseGadget）。
     /// 输入域：suppressed ∈ {true,false}, count ∈ [0, +∞)。
@@ -40,7 +47,11 @@ public static class AutoEatRecoveryDecisions
     /// 输入域：autoEatEnabled ∈ {true,false}, count ∈ [0, +∞)。
     /// </summary>
     public static bool ShouldEnterGadgetPhase(bool autoEatEnabled, int count)
-        => autoEatEnabled && count < MaxRecoverAttempts;
+        => ShouldEnterGadgetPhase(autoEatEnabled, count, false, false, false);
+
+    internal static bool ShouldEnterGadgetPhase(bool autoEatEnabled, int count, bool switchOnly,
+        bool forceStatue, bool suppressed)
+        => autoEatEnabled && !switchOnly && !forceStatue && !suppressed && count < MaxRecoverAttempts;
 
     /// <summary>
     /// TpStatueOfTheSevenCore 分级恢复：是否在本次真正按 Z（对应原 count &lt; 1）。
