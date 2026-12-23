@@ -1,0 +1,143 @@
+using System;
+using System.Linq;
+using BetterGenshinImpact.GameTask.AutoFight.Script;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
+
+namespace BetterGenshinImpact.GameTask.AutoPathing;
+
+internal enum TeapotFooting { Unknown, OtherRole, Airborne, ActiveSkill, BrakeRequired, Ground, Transition, GroundUncertain }
+internal enum TeapotTravelStopStep { Wait, Land, Dismount, Brake, Switch, Ready, Failed }
+
+// 单一停止动作的有界确认，不以失识或已发送按键代替落地/下车结果。
+internal sealed class TeapotTravelStopState
+{
+    private const int TimeoutMs = 12000;
+    private long? _startedAt;
+    private long _lastFrame = long.MinValue;
+    private long? _lastLand, _lastDismount, _lastBrake;
+    private int _dismountAttempts, _groundFrames, _brakeAttempts;
+    private long _groundSince;
+    private long? _uncertainGroundSince, _groundAfterLandSince;
+    private bool _switchAttempted;
+    internal bool HasActed { get; private set; }
+    internal bool NeedsReposition { get; private set; }
+    internal string? Role { get; private set; }
+    internal bool BrakeConfirmed(string name, long now) => Role == name && _lastBrake is long start && now - start >= 300;
+
+    internal TeapotTravelStopStep Observe(TeapotFooting footing, long frameTick, long now, bool allowSwitch, string? role = null)
+    {
+        _startedAt ??= now;
+        if (frameTick <= _lastFrame)
+            return now - _startedAt.Value >= TimeoutMs ? TeapotTravelStopStep.Failed : TeapotTravelStopStep.Wait;
+        _lastFrame = frameTick;
+        if (role != null && role != Role)
+        {
+            Role = role;
+            _lastLand = _lastDismount = _lastBrake = _uncertainGroundSince = _groundAfterLandSince = null;
+            _dismountAttempts = _groundFrames = _brakeAttempts = 0;
+        }
+        if (footing == TeapotFooting.OtherRole) return TeapotTravelStopStep.Ready;
+        if (_lastLand is long landed)
+        {
+            // 下落攻击动画中空格提示可能先消失；没有稳定地面证据前绝不按退出E或切人。
+            if (footing is TeapotFooting.Airborne or TeapotFooting.Unknown) _groundAfterLandSince = null;
+            else
+            {
+                _groundAfterLandSince ??= frameTick;
+                if (now - _startedAt.Value >= TimeoutMs) return TeapotTravelStopStep.Failed;
+                if (now - landed < 500 || frameTick - _groundAfterLandSince.Value < 200) return TeapotTravelStopStep.Wait;
+            }
+        }
+        if (footing == TeapotFooting.Ground)
+        {
+            if (_groundFrames++ == 0) _groundSince = frameTick;
+            if (_groundFrames >= 2 && frameTick - _groundSince >= 200) return TeapotTravelStopStep.Ready;
+        }
+        else _groundFrames = 0;
+        if (now - _startedAt.Value >= TimeoutMs) return TeapotTravelStopStep.Failed;
+        if (footing == TeapotFooting.GroundUncertain || footing == TeapotFooting.Transition)
+            _uncertainGroundSince ??= now;
+        else _uncertainGroundSince = null;
+        // 确认地面身份但技能长期无法识别，不盲按E；允许换人时使用普通行走位补救。
+        if (_uncertainGroundSince is long uncertain && now - uncertain >= 3000 && allowSwitch && !_switchAttempted)
+        {
+            _switchAttempted = true;
+            HasActed = NeedsReposition = true;
+            return TeapotTravelStopStep.Switch;
+        }
+        switch (footing)
+        {
+            case TeapotFooting.Airborne when !_lastLand.HasValue || now - _lastLand.Value >= 800:
+                _lastLand = now;
+                HasActed = NeedsReposition = true;
+                return TeapotTravelStopStep.Land;
+            case TeapotFooting.ActiveSkill when !_lastDismount.HasValue || now - _lastDismount.Value >= 1200:
+                if (_dismountAttempts >= 2 && allowSwitch && !_switchAttempted)
+                {
+                    _switchAttempted = true;
+                    HasActed = NeedsReposition = true;
+                    return TeapotTravelStopStep.Switch;
+                }
+                _lastDismount = now;
+                _dismountAttempts++;
+                HasActed = NeedsReposition = true;
+                return TeapotTravelStopStep.Dismount;
+            case TeapotFooting.BrakeRequired when !_lastBrake.HasValue || now - _lastBrake.Value >= 300:
+                if (_brakeAttempts >= 2 && allowSwitch && !_switchAttempted)
+                {
+                    _switchAttempted = true;
+                    HasActed = NeedsReposition = true;
+                    return TeapotTravelStopStep.Switch;
+                }
+                _lastBrake = now;
+                _brakeAttempts++;
+                HasActed = true;
+                return TeapotTravelStopStep.Brake;
+            default:
+                return TeapotTravelStopStep.Wait;
+        }
+    }
+}
+
+internal static class TeapotTravelStopDecisions
+{
+    internal static bool IsExplicitAirAction(Waypoint waypoint) => waypoint.MoveMode == MoveModeEnum.Fly.Code ||
+        waypoint.MoveMode == MoveModeEnum.Jump.Code || waypoint.Action == ActionEnum.StopFlying.Code ||
+        waypoint.Action == ActionEnum.UpDownGrabLeaf.Code;
+
+    // 不改变脚本明确指定的玛薇卡技能、跳跃、下落攻击等移动动作。按已解析命令判断，而非猜测文案。
+    internal static bool IsSpecialScript(CombatScript? script)
+    {
+        if (script == null) return false;
+        return script.CombatCommands.Any(c => c.Method == Method.Jump || c.Method == Method.Dash ||
+            c.Method == Method.Attack || c.Method == Method.Charge ||
+            c.Method == Method.Skill || c.Method == Method.Burst ||
+            (c.Method == Method.KeyDown || c.Method == Method.KeyUp || c.Method == Method.KeyPress) &&
+            c.Args?.Any(a => a.Equals("E", StringComparison.OrdinalIgnoreCase) || a.Equals("Q", StringComparison.OrdinalIgnoreCase) ||
+                a.Equals("SPACE", StringComparison.OrdinalIgnoreCase) || a.Equals("VK_SPACE", StringComparison.OrdinalIgnoreCase) ||
+                a.Equals("VK_E", StringComparison.OrdinalIgnoreCase) || a.Equals("VK_Q", StringComparison.OrdinalIgnoreCase)) == true);
+    }
+
+    internal static bool RequiresFineFooting(Waypoint waypoint, CombatScript? script = null)
+    {
+        if (IsExplicitAirAction(waypoint)) return false;
+        if (waypoint.Action == ActionEnum.CombatScript.Code && IsSpecialScript(script)) return false;
+        if (waypoint.Type == WaypointType.Target.Code || waypoint.PickupTargetCount is { Count: > 0 }) return true;
+        string? action = waypoint.Action;
+        if (action == ActionEnum.CombatScript.Code)
+            return script?.CombatCommands.Any(c => c.Method == Method.Walk || c.Method == Method.W || c.Method == Method.A ||
+                c.Method == Method.S || c.Method == Method.D || c.Method == Method.KeyDown || c.Method == Method.KeyUp ||
+                c.Method == Method.KeyPress || c.Method == Method.Click || c.Method == Method.Scroll) == true;
+        return action == ActionEnum.PickAround.Code || action == ActionEnum.PickUpCollect.Code || action == ActionEnum.NahidaCollect.Code ||
+            action == ActionEnum.HydroCollect.Code || action == ActionEnum.ElectroCollect.Code || action == ActionEnum.AnemoCollect.Code ||
+            action == ActionEnum.PyroCollect.Code || action == ActionEnum.Mining.Code || action == ActionEnum.LinneaMining.Code ||
+            action == ActionEnum.Fishing.Code || action == ActionEnum.UseGadget.Code;
+    }
+
+    // 接近只有必须收回技能的路段才检查；保留各角色原接近策略和兼容连续点的W交接。
+    internal static bool NeedsStop(string mode, Waypoint current, Waypoint? next, double? nextDistance,
+        double distance, bool sharpTurn, bool fineFooting, string avatar = "玛薇卡", int startupDistance = 45) => !IsExplicitAirAction(current) &&
+        (current.MoveMode == MoveModeEnum.Walk.Code || fineFooting && distance <= TeapotRelayDecisions.ApproachDistance(mode, avatar) ||
+         TeapotRelayDecisions.Approaching(mode, current, next, nextDistance, distance, avatar, startupDistance, sharpTurn));
+}

@@ -44,6 +44,9 @@ public partial class PathExecutor
         // 原路线飞行的上车、起跳及飞行计时属于同一动作，不让普通滑翔抢占空格。
         public bool MavuikaRouteFlightOwned;
         public bool MavuikaRouteFlightBusy => MavuikaRouteFlightOwned && !SoloAction.IsCompleted;
+        public TeapotTravelStopState TravelStop { get; } = new();
+        public bool TravelStopRequested;
+        public bool TravelStopReady;
 
         public bool TryStartRelayStartupAction(Func<CancellationToken, Task> action, CancellationToken parent)
         {

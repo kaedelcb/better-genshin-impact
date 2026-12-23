@@ -1,0 +1,215 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Input;
+using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.GameTask.AutoFight;
+using BetterGenshinImpact.GameTask.AutoFight.Model;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Model.Area;
+using Microsoft.Extensions.Logging;
+using static BetterGenshinImpact.GameTask.Common.TaskControl;
+
+namespace BetterGenshinImpact.GameTask.AutoPathing;
+
+public partial class PathExecutor
+{
+    private bool ProtectTeapotFooting => !PartyConfig.UseNewHurrySystem && !string.IsNullOrEmpty(PartyConfig.TeapotHurryOnAvatar) && _combatScenes != null;
+
+    private static void BrakeTeapotTravel()
+    {
+        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+    }
+
+    private Avatar? ReadStopAvatar(ImageRegion frame)
+    {
+        if (_combatScenes == null || !Bv.IsInMainUi(frame)) return null;
+        int index = _combatScenes.GetActiveAvatarIndex(frame, new AvatarActiveCheckContext());
+        return index > 0 && index <= _combatScenes.AvatarCount ? _combatScenes.SelectAvatar(index) : null;
+    }
+
+    private async Task<TeapotFooting> ReadTeapotFootingAsync(Avatar? avatar, TeapotTravelStopState state, ImageRegion frame, CancellationToken token)
+    {
+        if (avatar == null) return TeapotFooting.Unknown;
+        var motion = Bv.GetMotionStatus(frame);
+        if (!TeapotRelayDecisions.Supported(avatar.Name))
+            return motion == MotionStatus.Normal && !SwimmingConfirm(frame) ? TeapotFooting.OtherRole : TeapotFooting.Unknown;
+        if (motion == MotionStatus.Fly) return TeapotFooting.Airborne; // 不依赖技能图标，实际空中必须先落地。
+        if (motion != MotionStatus.Normal || SwimmingConfirm(frame)) return TeapotFooting.Unknown;
+        switch (avatar.Name)
+        {
+            case "玛薇卡":
+                var icon = ReadTeapotMavuikaIcon(frame);
+                bool cd = await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, token, frame);
+                if (cd) return TeapotFooting.Transition;
+                return icon == TeapotMavuikaIcon.Riding ? TeapotFooting.ActiveSkill :
+                    TeapotMavuikaRideState.CanStart(icon) ? TeapotFooting.Ground : TeapotFooting.GroundUncertain;
+            case "瓦雷莎":
+                // 夜魂条残留不是疾冲证据。沿用原松W制动300ms后才恢复移动，绝不发E开启新的疾冲。
+                return state.BrakeConfirmed(avatar.Name, Environment.TickCount64) && !ForwardKeyDown() &&
+                       !InputHub.Foreground.IsKeyDown(GIActions.SprintMouse.ToActionKey().ToVK())
+                    ? TeapotFooting.Ground : TeapotFooting.BrakeRequired;
+            case "希诺宁":
+                return IsTeapotTravelActiveByFrame(avatar, frame) ? TeapotFooting.ActiveSkill : TeapotFooting.Ground;
+            case TeapotRelayDecisions.Anastasya:
+                var ice = ReadAnastasyaIcon(frame);
+                if (ice == AnastasyaHurryIcon.State.TravelIcon) return TeapotFooting.ActiveSkill;
+                if (ice == AnastasyaHurryIcon.State.ReadyIcon || await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, token, frame))
+                    return TeapotFooting.Ground;
+                return TeapotFooting.GroundUncertain;
+            default:
+                return TeapotFooting.Unknown;
+        }
+    }
+
+    private void ForgetStoppedTeapotTravel(string? name, TeapotHurryOnState? point)
+    {
+        if (name == "玛薇卡") _teapotSoloMavuikaRide.Reset();
+        if (name == "瓦雷莎" && (point ?? _relayActionPoint) is { } priorPoint)
+        {
+            priorPoint.LegacyVaresa.Reset();
+            priorPoint.LegacyVaresaMissingFrames = 0;
+        }
+        if (name == null || _teapotRelay is not { } relay) return;
+        var record = relay.Record(name);
+        if (name == "玛薇卡") record.Mavuika.Reset();
+        if (name == "瓦雷莎") record.Varesa.Reset();
+        record.Active = record.ReadyObserved = record.TrialAttempted = record.SprintStarted = false;
+        record.LastAnastasyaSprintTick = null;
+        ResetLiveCd(record);
+        relay.CdProbe.Invalidate();
+    }
+
+    // 一次检查只进行一个动作。接近时主循环逐帧调用，精细操作入口则等待相同状态机完成。
+    private async Task<bool> AdvanceTeapotStopAsync(TeapotTravelStopState state, Avatar? avatar, ImageRegion frame,
+        long frameTick, CancellationToken token, bool allowSwitch, TeapotHurryOnState? point = null)
+    {
+        token.ThrowIfCancellationRequested();
+        var footing = await ReadTeapotFootingAsync(avatar, state, frame, token);
+        long now = Environment.TickCount64;
+        if (!ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now))
+        {
+            footing = TeapotFooting.Unknown;
+            avatar = null;
+        }
+        token.ThrowIfCancellationRequested();
+        string? name = avatar is { } && TeapotRelayDecisions.Supported(avatar.Name) ? avatar.Name : null;
+        string? previous = state.Role;
+        if (name != null && previous != null && previous != name) ForgetStoppedTeapotTravel(previous, point);
+        switch (state.Observe(footing, frameTick, now, allowSwitch, name))
+        {
+            case TeapotTravelStopStep.Ready:
+                ForgetStoppedTeapotTravel(name ?? previous, point);
+                return true;
+            case TeapotTravelStopStep.Land:
+                BrakeTeapotTravel();
+                Logger.LogInformation("自动赶路：{Name} 残留空中状态，尝试下落攻击", name);
+                InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+                break;
+            case TeapotTravelStopStep.Dismount:
+                BrakeTeapotTravel();
+                Logger.LogInformation("自动赶路：{Name} 仍处于技能赶路，尝试按 E 退出并复核", name);
+                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+                break;
+            case TeapotTravelStopStep.Brake:
+                BrakeTeapotTravel();
+                Logger.LogDebug("自动赶路：瓦雷莎 松 W 制动，等待地面状态确认");
+                break;
+            case TeapotTravelStopStep.Switch:
+                BrakeTeapotTravel();
+                if (avatar == null) break;
+                // 仅普通行走/采集边界允许换人；优先非赶路角色与行走位，下一帧再确认新出战正常移动。
+                int.TryParse(PartyConfig.MainAvatarIndex, out var preferred);
+                var candidates = avatar.CombatScenes.GetAvatars().Where(a => a.Index != avatar.Index)
+                    .OrderBy(a => TeapotRelayDecisions.Supported(a.Name)).ThenByDescending(a => a.Index == preferred);
+                foreach (var candidate in candidates)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (candidate.TrySwitch(3, needLog: false))
+                    {
+                        await Delay(100, token);
+                        Logger.LogInformation("自动赶路：{Name} 退出未确认，尝试以 {Target} 徒步继续", name, candidate.Name);
+                        ForgetStoppedTeapotTravel(name, point);
+                        break;
+                    }
+                }
+                break;
+            case TeapotTravelStopStep.Failed:
+                BrakeTeapotTravel();
+                throw new RetryException("赶路角色落地/技能退出未确认，恢复后重试路线");
+        }
+        return false;
+    }
+
+    // 需停车的接近区提前收回赶路任务，后续帧仍可定位，但不再向前飞行或复发赶路。
+    private async Task<bool> HandleTeapotStoppingFrameAsync(TeapotHurryOnState point, WaypointForTrack waypoint,
+        Waypoint? next, double? nextDistance, string originalMove, double distance, bool fresh, ImageRegion frame, long frameTick)
+    {
+        if (!ProtectTeapotFooting || point.TravelStopReady) return false;
+        // 远处不增加每帧的角色/技能检测成本；walk为慢行要求，残留技能需立即退出。
+        if (!point.TravelStopRequested && (!fresh || distance > 40 && originalMove != MoveModeEnum.Walk.Code ||
+            TeapotTravelStopDecisions.IsExplicitAirAction(waypoint) || originalMove == MoveModeEnum.Fly.Code || originalMove == MoveModeEnum.Jump.Code)) return false;
+        var avatar = ReadStopAvatar(frame);
+        if (!point.TravelStopRequested)
+        {
+            if (avatar == null || !TeapotRelayDecisions.Supported(avatar.Name) ||
+                !TeapotTravelStopDecisions.NeedsStop(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
+                    RelayTurnTooSharp(waypoint, next, avatar.Name), TeapotTravelStopDecisions.RequiresFineFooting(waypoint, waypoint.CombatScript),
+                    avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name))) return false;
+            var footing = await ReadTeapotFootingAsync(avatar, point.TravelStop, frame, ct);
+            var record = _teapotRelay?.Record(avatar.Name);
+            bool hasTravel = record?.Active == true || point.HurryInputBusy ||
+                avatar.Name == "玛薇卡" && (_teapotSoloMavuikaRide.Active || point.MwktiaoIn) ||
+                avatar.Name == "瓦雷莎" && (record?.Varesa.HasAttemptOrConfirmed == true || point.LegacyVaresa.HasAttemptOrConfirmed);
+            if (footing is not (TeapotFooting.Airborne or TeapotFooting.ActiveSkill or TeapotFooting.BrakeRequired) && !hasTravel) return false;
+            point.TravelStopRequested = true;
+            point.HurryOnLogo = false;
+            point.SuppressOrdinarySprint();
+            Logger.LogDebug("自动赶路：{Name} 进入停车确认区，剩余距离 {Distance:F1}", avatar.Name, distance);
+        }
+        BrakeTeapotTravel();
+        point.RequestHurryStop();
+        if (point.HurryInputBusy) return true;
+        await point.StopRelayActionAsync(ct);
+        if (!await AdvanceTeapotStopAsync(point.TravelStop, avatar, frame, frameTick, ct,
+                allowSwitch: waypoint.Action != ActionEnum.CombatScript.Code, point: point)) return true;
+        point.TravelStopReady = true;
+        point.MwktiaoIn = point.MavuikaFlightNeedsFinish = false;
+        if (TeapotRelayDecisions.CanRestoreApproachSprint(PartyConfig.TravelMode, waypoint, originalMove, true, false))
+            point.RestoreOrdinarySprint();
+        Logger.LogInformation("自动赶路：{Name} 停车状态已确认，继续定位", point.TravelStop.Role ?? avatar?.Name ?? "普通行走");
+        return true;
+    }
+
+    // 精确接近和精细动作边界共用；即使上一点报告结束，也不直接信任旧缓存。
+    private async Task<bool> EnsureTeapotFootingAsync(CancellationToken token, bool allowSwitch)
+    {
+        if (!ProtectTeapotFooting) return false;
+        ReleaseContinuousForwardHandoff();
+        await DrainContinuousForwardCleanupAsync();
+        var state = new TeapotTravelStopState();
+        using var initial = CaptureToRectArea();
+        long initialTick = ArrivalFrameTick(initial);
+        var avatar = ReadStopAvatar(initial);
+        var initialState = await ReadTeapotFootingAsync(avatar, state, initial, token);
+        if (initialState == TeapotFooting.OtherRole) return false;
+        bool recoveryNeeded = initialState != TeapotFooting.Ground && initialState != TeapotFooting.BrakeRequired ||
+            initialState == TeapotFooting.BrakeRequired && (ForwardKeyDown() || _teapotRelay?.Record("瓦雷莎").Varesa.DashConfirmed == true ||
+                _relayActionPoint?.LegacyVaresa.DashConfirmed == true);
+        BrakeTeapotTravel();
+        if (await AdvanceTeapotStopAsync(state, avatar, initial, initialTick, token, allowSwitch)) return false;
+        while (true)
+        {
+            await Delay(100, token);
+            using var frame = CaptureToRectArea();
+            if (await AdvanceTeapotStopAsync(state, ReadStopAvatar(frame), frame, ArrivalFrameTick(frame), token, allowSwitch))
+                return recoveryNeeded || state.NeedsReposition;
+        }
+    }
+}
