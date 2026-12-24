@@ -116,7 +116,51 @@ public partial class PathExecutor
         public bool StallSuppressSprint;
         public bool StallBlockedLastFrame;
         public long StallPauseUntil;
-        public bool StallMovementPaused => Environment.TickCount64 < StallPauseUntil;
+        // 途中受阻只退出本次技能，不能占用到点停车状态，否则离开障碍后整段都无法再赶路。
+        public TeapotTravelStopState? StallExit { get; private set; }
+        public bool StallMovementPaused => StallExit != null || Environment.TickCount64 < StallPauseUntil;
+        public bool SkillTravelActive { get; private set; }
+        private long? _ordinarySince;
+
+        // 启动、实际赶路和退出确认独占卡死检测。原地禁用再次加速不妨碍徒步脱困。
+        private long _skillInputUntil;
+        public void MarkSkillInput() => Volatile.Write(ref _skillInputUntil, Environment.TickCount64 + 300);
+        public bool SkillStarting => RelayStartupActionOwned || Environment.TickCount64 < Volatile.Read(ref _skillInputUntil);
+        public bool OwnsStallDetection => SkillTravelActive || SkillStarting ||
+            StallCancelling || PendingStallAction != TeapotStallAction.None || StallMovementPaused;
+
+        public void ObserveSkillTravel(bool? active, long frameTick, bool canConfirmGround)
+        {
+            if (active != false || !canConfirmGround)
+            {
+                _ordinarySince = null;
+                if (active == true) SkillTravelActive = true;
+                return;
+            }
+            // 自然结束时同样不因一帧漏检就交回普通寻路。
+            _ordinarySince ??= frameTick;
+            if (frameTick - _ordinarySince.Value >= 200) SkillTravelActive = false;
+        }
+
+        public void BeginStallExit(Point2f position)
+        {
+            PendingStallPosition = position;
+            ResetRelayMotion();
+            SuppressOrdinarySprint();
+            StallSuppressSprint = true;
+            StallExit = new TeapotTravelStopState();
+        }
+
+        public void ConfirmTravelStopped()
+        {
+            PendingStallAction = TeapotStallAction.None;
+            StallCancelling = false;
+            SkillTravelActive = false;
+            _ordinarySince = null;
+            Volatile.Write(ref _skillInputUntil, 0);
+            StallExit = null;
+        }
+
         public TeapotStallAction PendingStallAction;
         public Point2f PendingStallPosition;
         public string? PendingStallAvatar;
@@ -768,6 +812,7 @@ public partial class PathExecutor
                                         if (press == 1 && mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true) return false;
                                         // 启动资格已由主循环当前路点/距离判定；组内及后续组不重复检查启动距离。
                                         mavuikaRideState?.MarkBoardPressed(Environment.TickCount64);
+                                        st.MarkSkillInput();
                                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                                         st.LastElementalSkillTime = DateTime.UtcNow;
                                         if (press == 1) st.MavuikaFirstPressAt = st.LastElementalSkillTime;
@@ -1167,6 +1212,7 @@ public partial class PathExecutor
                             {
                                 ct.ThrowIfCancellationRequested();
                                 if (!TryTravelDistance(st, avatar.Name, "短 E 启动", distance, startupDistance, out _, true)) return;
+                                st.MarkSkillInput();
                                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress);
                                 avatar.LastSkillTime = DateTime.UtcNow;
                                 await Delay(300, ct);

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
@@ -12,6 +13,41 @@ using OpenCvSharp;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
+
+// 每次 MoveTo 独立计时。沿用原规则：第九次采样起，比较当前点和倒数第八点。
+internal sealed class OrdinaryStuckWindow(DateTime started)
+{
+    private readonly List<Point2f> _positions = new();
+    private DateTime _lastSample = started;
+    private bool _suspended;
+
+    internal void Suspend()
+    {
+        _positions.Clear();
+        _suspended = true;
+    }
+
+    internal bool Observe(Point2f position, DateTime now, int additionalTimeInMs, bool suspended)
+    {
+        if (suspended)
+        {
+            Suspend();
+            return false;
+        }
+        if (_suspended)
+        {
+            _lastSample = now; // 从恢复移动的首帧重新计时，不计入制动、复核和重新转向的时间。
+            _suspended = false;
+            return false;
+        }
+        if ((now - _lastSample).TotalMilliseconds <= 1000 + additionalTimeInMs) return false;
+        _lastSample = now;
+        _positions.Add(position);
+        if (_positions.Count <= 8) return false;
+        var delta = _positions[^1] - _positions[^8];
+        return Math.Abs(delta.X) + Math.Abs(delta.Y) < 3;
+    }
+}
 
 public partial class PathExecutor
 {
@@ -116,7 +152,7 @@ public partial class PathExecutor
     // or unfinished tasks. If we need to relinquish a previous input owner, request cancellation and retry next frame.
     private async Task<bool> HandleTeapotStallAsync(TeapotStallJump stall, TeapotHurryOnState point,
         WaypointForTrack waypoint, string originalMove, Point2f position, double distance, bool freshPosition,
-        bool groundTravel, bool groundRoute, Avatar? active, ImageRegion frame, bool? skillActive = null, Action? onExit = null)
+        bool groundTravel, bool groundRoute, Avatar? active, ImageRegion frame, long frameTick, bool? skillActive = null)
     {
         long tick = Environment.TickCount64;
         var now = TimeSpan.FromMilliseconds(tick);
@@ -128,9 +164,31 @@ public partial class PathExecutor
         // 禁用加速技能不等于禁用路线指定的飞行/跳跃/攀爬动作。
         point.StallSuppressSprint = blocked && TeapotRelayDecisions.GroundTravel(originalMove) || point.StallMovementPaused;
 
+        // 停车已确认但尚未走出障碍时，只保留普通移动，不能重新启动 2/4 秒窗口。
+        if (blocked && !point.StallCancelling) return true;
+
+        bool? observed = null;
+        if (groundRoute && active != null && ContinuousTravelDecisions.FreshArrivalFrame(frameTick, tick))
+        {
+            var record = point.RelayManaged ? _teapotRelay?.Record(active.Name) : null;
+            var ride = record?.Mavuika ?? _teapotSoloMavuikaRide;
+            observed = active.Name switch
+            {
+                "玛薇卡" => ride.AwaitingBoardConfirmation(tick) || ride.Active ||
+                    (skillActive ?? IsTeapotTravelActiveByFrame(active, frame)),
+                "瓦雷莎" => point.RelayStartupActionOwned || (record?.Varesa ?? point.LegacyVaresa).DashConfirmed ||
+                    (record?.Varesa ?? point.LegacyVaresa).AwaitingStart(tick),
+                _ => record?.Active == true || (skillActive ?? IsTeapotTravelActiveByFrame(active, frame))
+            };
+        }
+        else if (groundTravel && active == null && point.SkillTravelActive &&
+                 ContinuousTravelDecisions.FreshArrivalFrame(frameTick, tick) && ReadStopAvatar(frame) != null)
+            observed = false; // 已核实是其他行走角色，出战位失识则保持未知。
+        // 跳跃时滑轮等图标可能连续消失；不能比坐标检测更早认定赶路已经结束。
+        point.ObserveSkillTravel(observed, frameTick, groundTravel && !stall.InJumpGrace(now));
         var sample = freshPosition ? position : default;
-        // 四秒窗口等待的是坐标恢复，不依赖特效/图标暂时是否命中。退出指令仍必须确认实际赶路状态。
-        var action = stall.Observe(sample.X, sample.Y, now, eligible, active != null, groundRoute && moving);
+        bool traveling = point.SkillTravelActive || point.SkillStarting;
+        var action = stall.Observe(sample.X, sample.Y, now, eligible && traveling, active != null, groundRoute && moving && traveling);
         if (point.StallCancelling)
         {
             // Keep processing coordinates and turning while the old action unwinds. Do not start another input owner.
@@ -155,7 +213,7 @@ public partial class PathExecutor
         }
 
         if (action == TeapotStallAction.None) return blocked || point.StallSuppressSprint;
-        if (action == TeapotStallAction.ExitHurry && active == null)
+        if (action == TeapotStallAction.ExitHurry && (active == null || TeapotStallJump.ExitForRole(active.Name) == TeapotStallExit.None))
         {
             point.PendingStallAction = TeapotStallAction.None;
             return point.StallSuppressSprint;
@@ -182,56 +240,28 @@ public partial class PathExecutor
             return true;
         }
 
-        // 已到四秒但当前帧未确认特殊态：先禁止再次放技能/冲刺，保留退出请求等待可靠画面。
-        // 例如跳跃时图标漏检不能重置成下一次两秒检查；若技能本来已结束，普通 W 即可脱困。
-        // 单角色普通帧只做坐标计时，真正需要退出时才复用该帧识别技能状态。
-        bool confirmedState = skillActive ?? (active?.Name == "瓦雷莎" && point.StallManaged
-            ? point.LegacyVaresa.Observe(ReadTeapotVaresaCharges(frame), VaresaBarVisible(frame), Environment.TickCount64)
-            : IsTeapotTravelActiveByFrame(active!, frame));
-        if (active?.Name == "玛薇卡")
-        {
-            var ride = point.RelayManaged ? _teapotRelay?.Record(active.Name).Mavuika : _teapotSoloMavuikaRide;
-            if (ride?.AwaitingBoardConfirmation(Environment.TickCount64) == true) confirmedState = false;
-        }
-        if (!confirmedState)
-        {
-            if (!blocked)
-            {
-                stall.BlockAt(position.X, position.Y);
-                InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-                Logger.LogInformation("自动赶路：{Name} 4 秒坐标变化不足 1，当前赶路状态未确认，暂停技能赶路并复核", active!.Name);
-            }
-            point.StallBlockedLastFrame = true;
-            point.StallSuppressSprint = true;
-            point.PendingStallAction = TeapotStallAction.ExitHurry;
-            point.PendingStallPosition = stall.BlockedAt is { } blockedAt ? new Point2f((float)blockedAt.X, (float)blockedAt.Y) : position;
-            point.PendingStallAvatar = active?.Name;
-            return true;
-        }
-
-        // Direct visual state, not a cached cooldown or skill flag, is required for every role's exit.
-        var exit = TeapotStallJump.ExitForRole(active?.Name);
-        if (exit == TeapotStallExit.None) return point.StallSuppressSprint;
-        stall.BlockAt(position.X, position.Y);
-        point.StallBlockedLastFrame = true;
-        point.ResetRelayMotion();
-        point.SprintMouseLogo = false;
-        point.StallSuppressSprint = true;
+        // 先收回输入，下一张新画面交给与到点停车相同的角色判据。不能以按过 E 代替退出确认。
+        point.BeginStallExit(position);
         waypoint.MoveMode = originalMove;
-        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
-        if (exit == TeapotStallExit.Brake)
-        {
-            // Varesa's existing approach behavior releases W briefly to stop the dash. Resume based on time,
-            // not a 300ms await in the navigation loop. Do not start another skill at the obstacle.
-            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-            point.StallPauseUntil = tick + 300;
-            point.LegacyVaresa.Reset();
-        }
-        else
-            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill); // ground-only dismount/leave special state.
-        onExit?.Invoke();
-        Logger.LogInformation("自动赶路：{Name} 4 秒坐标变化不足 1，{Action}，普通移动脱困", active!.Name,
-            exit == TeapotStallExit.Brake ? "停止疾冲" : exit == TeapotStallExit.Dismount ? "尝试下摩托" : "点按 E 退出赶路");
+        BrakeTeapotTravel();
+        Logger.LogInformation("自动赶路：{Name} 4 秒坐标变化不足 1，开始退出赶路并复核", active!.Name);
         return true;
+    }
+
+    private async Task ConfirmStallExitAsync(TeapotHurryOnState point, TeapotTravelStopState exit,
+        ImageRegion frame, long frameTick, Point2f position, bool freshPosition)
+    {
+        ct.ThrowIfCancellationRequested();
+        var avatar = ReadStopAvatar(frame);
+        var relay = point.RelayManaged ? _teapotRelay : null;
+        if (avatar?.Name == "玛薇卡" && (relay?.Record(avatar.Name).Mavuika ?? _teapotSoloMavuikaRide)
+            .AwaitingBoardConfirmation(Environment.TickCount64)) avatar = null;
+        // 途中不自动换人；只在新画面仍确认特殊态时重试退出。超时沿用停车失败处理。
+        if (!await AdvanceTeapotStopAsync(exit, avatar, frame, frameTick, ct, allowSwitch: false, point: point)) return;
+        var obstacle = freshPosition ? position : point.PendingStallPosition;
+        (relay?.Stall ?? _teapotSoloStall).BlockAt(obstacle.X, obstacle.Y);
+        point.StallBlockedLastFrame = true;
+        point.ConfirmTravelStopped();
+        Logger.LogInformation("自动赶路：已确认退出赶路，恢复普通寻路并重新开始卡死检测");
     }
 }

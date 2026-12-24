@@ -708,6 +708,107 @@ public class TeapotRelayTests
         Assert.False(stall.IsBlocked(100, 100, true));
     }
 
+    [Theory]
+    [InlineData(false, "玛薇卡")]
+    [InlineData(false, "瓦雷莎")]
+    [InlineData(false, "希诺宁")]
+    [InlineData(true, "安娜丝塔夏")]
+    [InlineData(true, "玛薇卡")]
+    [InlineData(true, "瓦雷莎")]
+    [InlineData(true, "希诺宁")]
+    public void OrdinaryEscapeRequiresAnEntireNewWindowAfterConfirmedExit(bool relay, string role)
+    {
+        var point = new PathExecutor.TeapotHurryOnState { StallManaged = !relay, RelayManaged = relay };
+        var stall = new TeapotStallJump();
+        var location = new OpenCvSharp.Point2f(100, 100);
+        var start = DateTime.UnixEpoch;
+        var window = new OrdinaryStuckWindow(start);
+        bool Stuck(int ms) => window.Observe(location, start.AddMilliseconds(ms), 0, point.OwnsStallDetection);
+
+        // 先积累到再来一个样本就会触发的程度。只配置角色、尚未启动技能时普通寻路照常采样。
+        for (int i = 1; i <= 8; i++) Assert.False(Stuck(i * 1001));
+        for (int i = 0; i <= 4; i++)
+        {
+            int tick = 9000 + i * 1000;
+            var now = TimeSpan.FromMilliseconds(tick);
+            // 跳跃后持续漏检至第 4 秒，不能清掉这轮计时，也不能把旧样本交回普通脱困。
+            point.ObserveSkillTravel(i <= 2, tick, !stall.InJumpGrace(now));
+            Assert.True(point.OwnsStallDetection);
+            Assert.False(Stuck(tick));
+            var action = stall.Observe(100, 100, now, point.SkillTravelActive, true, true);
+            if (action == TeapotStallAction.Jump) stall.MarkJumpIssued(now);
+            Assert.Equal(i == 2 ? TeapotStallAction.Jump : i == 4 ? TeapotStallAction.ExitHurry : TeapotStallAction.None, action);
+        }
+
+        point.BeginStallExit(location);
+        var exit = Assert.IsType<TeapotTravelStopState>(point.StallExit);
+        var brake = role == "瓦雷莎";
+        Assert.Equal(brake ? TeapotTravelStopStep.Brake : TeapotTravelStopStep.Dismount,
+            exit.Observe(brake ? TeapotFooting.BrakeRequired : TeapotFooting.ActiveSkill, 13100, 13100, false, role));
+        Assert.Equal(TeapotTravelStopStep.Wait, exit.Observe(TeapotFooting.Unknown, 13400, 13400, false, role));
+        Assert.True(point.StallMovementPaused);
+        Assert.False(Stuck(14134));
+        Assert.Equal(TeapotTravelStopStep.Wait, exit.Observe(TeapotFooting.Ground, 14300, 14300, false, role));
+        Assert.Equal(TeapotTravelStopStep.Ready, exit.Observe(TeapotFooting.Ground, 14500, 14500, false, role));
+        stall.BlockAt(100, 100);
+        point.StallBlockedLastFrame = true;
+        point.ConfirmTravelStopped();
+        Assert.False(point.TravelStopRequested);
+        Assert.False(point.StallMovementPaused);
+        Assert.True(point.StallSuppressSprint);
+        Assert.False(point.OwnsStallDetection);
+        Assert.False(Stuck(15000));
+        for (int i = 1; i <= 8; i++)
+        {
+            Assert.True(stall.IsBlocked(100, 100, true));
+            Assert.False(Stuck(15000 + i * 1034));
+        }
+        Assert.True(Stuck(15000 + 9 * 1034));
+        Assert.False(stall.IsBlocked(101, 100, true));
+    }
+
+    [Fact]
+    public void FreshWalkingAfterTravelPreservesOrdinarySamplingAndProgressThresholds()
+    {
+        var start = DateTime.UnixEpoch;
+        var window = new OrdinaryStuckWindow(start);
+        bool Stuck(int ms, float x, int compensation = 0) =>
+            window.Observe(new OpenCvSharp.Point2f(x, 100), start.AddMilliseconds(ms), compensation, false);
+        for (int i = 1; i <= 8; i++) Assert.False(Stuck(i * 1001, 100));
+        Assert.False(Stuck(9508, 100, 500)); // 严格大于 1000ms + 补偿时间
+        Assert.True(Stuck(9509, 100, 500));
+        window.Suspend();
+        Assert.False(Stuck(30000, 100));
+        for (int i = 1; i <= 8; i++) Assert.False(Stuck(30000 + i * 1001, 100));
+        Assert.False(Stuck(39009, 103)); // 位移等于 3 时不能脱困
+        for (int i = 10; i <= 20; i++) Assert.False(Stuck(30000 + i * 1001, 103 + i));
+    }
+
+    [Fact]
+    public void SkillStartupAndUnknownFramesDoNotHandControlToOrdinaryEscape()
+    {
+        var point = new PathExecutor.TeapotHurryOnState { StallManaged = true };
+        Assert.False(point.OwnsStallDetection);
+        point.MarkSkillInput();
+        Assert.True(point.OwnsStallDetection);
+        point.ConfirmTravelStopped();
+        point.ObserveSkillTravel(true, 1000, true);
+        point.ObserveSkillTravel(false, 1100, true);
+        point.ObserveSkillTravel(false, 1300, false);
+        point.ObserveSkillTravel(null, 1400, true);
+        point.ObserveSkillTravel(false, 1500, true);
+        point.ObserveSkillTravel(false, 1500, true);
+        Assert.True(point.OwnsStallDetection);
+        point.ObserveSkillTravel(false, 1700, true);
+        Assert.False(point.OwnsStallDetection);
+        point.BeginStallExit(new OpenCvSharp.Point2f(100, 100));
+        Assert.True(point.OwnsStallDetection);
+        var exit = point.StallExit!;
+        Assert.Equal(TeapotTravelStopStep.Wait, exit.Observe(TeapotFooting.Unknown, 2000, 2000, false));
+        Assert.Equal(TeapotTravelStopStep.Failed, exit.Observe(TeapotFooting.Unknown, 14000, 14000, false));
+        Assert.True(point.OwnsStallDetection);
+    }
+
     [Fact]
     public async Task StallCancellationRequestReturnsBeforeBothInputOwnersRelease()
     {

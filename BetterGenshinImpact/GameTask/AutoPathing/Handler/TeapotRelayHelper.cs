@@ -636,15 +636,12 @@ public partial class PathExecutor
             else confirmedTravel = active.Name == "玛薇卡" ? mavuikaIcon == TeapotMavuikaIcon.Riding : IsTeapotTravelActiveByFrame(active, frame);
         }
         if (await HandleTeapotStallAsync(relay.Stall, point, waypoint, originalMove, position, distance,
-                freshPosition, groundTravel, groundRoute, active, frame, confirmedTravel, () =>
-                {
-                    if (active == null) return;
-                    var record = relay.Record(active.Name);
-                    record.ProbeAfter = now.AddSeconds(2);
-                    record.SprintStarted = false;
-                    if (active.Name == "瓦雷莎") ResetVaresaTravel(record);
-                    ResetLiveCd(record);
-                })) return false; // 只跳过技能动作，仍执行当前帧的定位/到达/转向及下帧采样。
+                freshPosition, groundTravel, groundRoute, active, frame, frameTick, confirmedTravel))
+        {
+            // 保留原有的接力试放间隔，实际技能记录由停车确认成功后统一清理。
+            if (point.StallExit != null && active != null) relay.Record(active.Name).ProbeAfter = now.AddSeconds(2);
+            return false;
+        }
 
         // 四个接力角色的受控动作未结束时允许定位、视角调整，但禁止切换或启动第二个动作。
         if (!point.SoloAction.IsCompleted)

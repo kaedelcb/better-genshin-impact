@@ -3823,9 +3823,9 @@ public partial class PathExecutor
             incomingSprint = false;
         }
         moveToStartTime = DateTime.UtcNow;
-        var lastPositionRecord = DateTime.UtcNow;
+        var stuckWindow = new OrdinaryStuckWindow(DateTime.UtcNow);
+        bool groundHurry = soloStallManaged || relay != null && TeapotRelayDecisions.GroundTravel(originalMove);
         var fastMode = false;
-        var prevPositions = new List<Point2f>();
         var fastModeColdTime = DateTime.MinValue;
         var prevNotTooFarPosition = position;
         Point2f? lastContinuousSample = additionalTimeInMs == 0 && (trustedPosition != null || positionMatched) &&
@@ -4174,9 +4174,22 @@ public partial class PathExecutor
                 ContinuousTravelDecisions.OrientationCompatible(new Point2f((float)waypoint.X, (float)waypoint.Y), nextWaypoint, continuousMovementTarget);
             var skillNext = blendOrientation ? continuousMovementTarget : nextWaypoint;
             var skillNextDistance = blendOrientation ? continuousNextDistance : nextDistance;
+            if (teapotState.StallExit is { } exit)
+            {
+                await ConfirmStallExitAsync(teapotState, exit, screen2, frameTick, position, freshTravelDistance);
+                stuckWindow.Suspend();
+                fastMode = false;
+                await Delay(moveLoopDelayMs, ct);
+                continue; // 退出确认期间不重按 W、交接路点或启动其他赶路动作。
+            }
             if (isPoint && await HandleTeapotStoppingFrameAsync(teapotState, waypoint, skillNext, skillNextDistance,
                     originalMove, distance, freshTravelDistance, screen2, frameTick))
             {
+                if (groundHurry)
+                {
+                    stuckWindow.Suspend();
+                    if (teapotState.TravelStopReady) teapotState.ConfirmTravelStopped();
+                }
                 fastMode = false;
                 await Delay(moveLoopDelayMs, ct);
                 continue; // 停车收尾中仍逐帧定位，禁止其余赶路/脱困输入抢占。
@@ -4185,15 +4198,18 @@ public partial class PathExecutor
             // 原单角色入口仍用旧赶路动作，但每帧先复用已取得的小地图坐标判断脱困。
             bool skipSoloHurryForStall = false;
             bool soloGroundTravel = false;
+            bool? soloRiding = null;
             if (soloStallManaged && !teapotState.TravelStopRequested)
             {
                 bool groundRoute = !yellowBlood && Bv.IsInMainUi(screen2) && !CannotUseHurryConfirm(screen2) && !SwimmingConfirm(screen2);
                 soloGroundTravel = groundRoute && Bv.GetMotionStatus(screen2) == MotionStatus.Normal;
                 var actualTravelAvatar = groundRoute && avatar != null && avatar.IsActive(screen2) ? avatar : null;
+                if (actualTravelAvatar?.Name == "玛薇卡")
+                    soloRiding = IsTeapotTravelActiveByFrame(actualTravelAvatar, screen2);
                 var suppressedBefore = teapotState.StallSuppressSprint;
                 skipSoloHurryForStall = await HandleTeapotStallAsync(_teapotSoloStall, teapotState, waypoint, originalMove,
                     position, distance, freshTravelDistance,
-                    soloGroundTravel, groundRoute, actualTravelAvatar, screen2);
+                    soloGroundTravel, groundRoute, actualTravelAvatar, screen2, frameTick, soloRiding);
                 if (suppressedBefore != teapotState.StallSuppressSprint) fastMode = false;
             }
 
@@ -4228,7 +4244,8 @@ public partial class PathExecutor
             lastContinuousSample = freshForHandoff ? position : null;
             lastContinuousSampleTick = sampleTick;
             double mavuikaBoostMinimum = PartyConfig.GetTeapotDistance("玛薇卡");
-            if (relay == null && !PartyConfig.UseNewHurrySystem && avatar?.Name == "玛薇卡" && avatar.IsActive(screen2) && IsTeapotTravelActiveByFrame(avatar, screen2))
+            if (relay == null && !PartyConfig.UseNewHurrySystem && avatar?.Name == "玛薇卡" &&
+                (soloRiding ?? (avatar.IsActive(screen2) && IsTeapotTravelActiveByFrame(avatar, screen2))))
             {
                 bool braking = !TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, skillNext, skillNextDistance) ||
                     RelayTurnTooSharp(waypoint, skillNext, avatar.Name);
@@ -4304,6 +4321,14 @@ public partial class PathExecutor
                 }
                 if (teapotState.SprintMouseLogo != sprintBefore || teapotState.StallSuppressSprint != suppressedBefore) fastMode = false;
                 if (teapotState.SprintMouseLogo && !sprintBefore) fastModeColdTime = DateTime.MinValue;
+            }
+
+            if (teapotState.StallExit != null)
+            {
+                stuckWindow.Suspend();
+                fastMode = false;
+                await Delay(moveLoopDelayMs, ct);
+                continue; // 制动后等待新帧，不能用按键前的画面执行其他动作。
             }
 
             bool legacySprintBefore = teapotState.SprintMouseLogo;
@@ -4425,6 +4450,8 @@ public partial class PathExecutor
                     if (corrected)
                     {
                         teapotState.TravelStopRequested = true;
+                        teapotState.ConfirmTravelStopped();
+                        stuckWindow.Suspend();
                         teapotState.HurryOnLogo = false;
                         teapotState.SuppressOrdinarySprint();
                         continue; // 落地/下车可能改变位置，用新定位重新完成本点，而不是直接进入动作。
@@ -4587,125 +4614,114 @@ public partial class PathExecutor
                 }
             }
 
-            // 非攀爬状态下，检测是否卡死（脱困触发器）
-            if (waypoint?.MoveMode != MoveModeEnum.Climb.Code && isGetOut)
+            // 只隔离普通卡死采样。定位、到达、视角、复苏和人工中断继续由原主循环处理。
+            if (waypoint?.MoveMode != MoveModeEnum.Climb.Code && isGetOut &&
+                stuckWindow.Observe(position, DateTime.UtcNow, additionalTimeInMs, groundHurry && teapotState.OwnsStallDetection))
             {
-                if ((DateTime.UtcNow - lastPositionRecord).TotalMilliseconds > 1000 + additionalTimeInMs)
+                if (teapotState.ControlsHurryInput) await teapotState.StopRelayActionAsync(ct);
+                // === 联机模式：路上复苏后卡住的统一处理 ===
+                // 优先于原有随机脱困逻辑：复苏后残血玩家随机扭动 / 跳跃大概率走不动，
+                // 直接传送神像回血 + 抛 RetryException 跳到下一段汇合更可靠
+                // 设计参考 design.md §5 / bugfix.md 2.3
+                // 注意：此处不修改 _inTrap 计数（不增不减），保持隐含语义；段入口段循环重置即可
+                if (isPoint && _fightRevivalPoint != null) await RecoverFightRevivalAsync();
+                if (_fightRevivalPoint == null && TryConsumeRevivalSignal())
                 {
-                    lastPositionRecord = DateTime.UtcNow;
-                    prevPositions.Add(position);
-                    if (prevPositions.Count > 8)
+                    Logger.LogWarning("[联机] 路上检测到复苏 + 位置不变（疑似复苏后卡住），跳过随机脱困，前往七天神像回血");
+                    await TpStatueOfTheSeven(requireLoadingScreen: true, forceStatue: true);
+                    throw new RetryException("联机：路上复苏 + 卡住，神像回血后跳到下一段汇合");
+                }
+
+                //停止吃药
+                var autoEatCount = PathingConditionConfig.AutoEatCount;
+                var recoverCount =  AutoFightTask.RecoverCount;
+                PathingConditionConfig.AutoEatCount = 3;
+                AutoFightTask.RecoverCount = 3;
+
+                if (_inTrap > 0)
+                {
+                    if (isPoint && await TryRecoverPathEnvironmentAsync(ct))
+                        throw new RetryNoCountException("环境恢复后重试当前路线段，不消耗重试次数");
+                    throw new RetryException("此路线出现3次卡死，重试一次路线或放弃此路线！");
+                }
+
+                // === 传送后卡死保护（multiplayer-hoeing-post-teleport-stuck-protection）===
+                // 必须在 _faceToMark 向上节点试探之前短路。命中条件复用 _protection* 共享状态：
+                //   联机门控 + 首次卡死 + Active 保护窗口（段匹配）+ 共享机会未消费 + triggerType=stuck 20s 窗口内
+                // 命中后原子消费共享机会（TryConsume CAS），置 _skipSegmentStartSyncWaitOnStuckRetry=true
+                // （重跑跳过段起点同步等待），抛 PostTeleportStuckProtectionRetryException。
+                // 此分支不 _inTrap++、不置 _faceToMark、不进入随机脱困、不进入团队 tracker/广播/升级/跳段。
+                if (MultiplayerCoordinator != null
+                    && _lastWaypoint is not null
+                    && _inTrap == 0
+                    && !_faceToMark
+                    && _protectionSegmentId == CurWaypoints.Item1
+                    && _protectionConsumed == 0)
+                {
+                    var stuckNow = DateTime.UtcNow;
+                    bool hit = BetterGenshinImpact.GameTask.AutoHoeing.Services.PostTeleportRevivalProtectionDecisions.IsEligible(
+                        triggerType: "stuck",
+                        isMultiplayerHoeing: true,
+                        syncPointType: "teleport",
+                        strictWaitCompleted: true,
+                        completionTime: _protectionCompletedAtUtc,
+                        triggerTime: stuckNow,
+                        consumed: _protectionConsumed == 1);
+                    if (hit && BetterGenshinImpact.GameTask.AutoHoeing.Services.PostTeleportRevivalProtectionDecisions.TryConsume(ref _protectionConsumed))
                     {
-                        var delta = prevPositions[^1] - prevPositions[^8];
-                        if (Math.Abs(delta.X) + Math.Abs(delta.Y) < 3)
-                        {
-                            if (teapotState.ControlsHurryInput) await teapotState.StopRelayActionAsync(ct);
-                            // === 联机模式：路上复苏后卡住的统一处理 ===
-                            // 优先于原有随机脱困逻辑：复苏后残血玩家随机扭动 / 跳跃大概率走不动，
-                            // 直接传送神像回血 + 抛 RetryException 跳到下一段汇合更可靠
-                            // 设计参考 design.md §5 / bugfix.md 2.3
-                            // 注意：此处不修改 _inTrap 计数（不增不减），保持隐含语义；段入口段循环重置即可
-                            if (isPoint && _fightRevivalPoint != null) await RecoverFightRevivalAsync();
-                            if (_fightRevivalPoint == null && TryConsumeRevivalSignal())
-                            {
-                                Logger.LogWarning("[联机] 路上检测到复苏 + 位置不变（疑似复苏后卡住），跳过随机脱困，前往七天神像回血");
-                                await TpStatueOfTheSeven(requireLoadingScreen: true, forceStatue: true);
-                                throw new RetryException("联机：路上复苏 + 卡住，神像回血后跳到下一段汇合");
-                            }
-
-                            //停止吃药
-                            var autoEatCount = PathingConditionConfig.AutoEatCount;
-                            var recoverCount =  AutoFightTask.RecoverCount;
-                            PathingConditionConfig.AutoEatCount = 3;
-                            AutoFightTask.RecoverCount = 3;
-                            
-                            if (_inTrap > 0)
-                            {
-                                if (isPoint && await TryRecoverPathEnvironmentAsync(ct))
-                                    throw new RetryNoCountException("环境恢复后重试当前路线段，不消耗重试次数");
-                                throw new RetryException("此路线出现3次卡死，重试一次路线或放弃此路线！");
-                            }
-
-                            // === 传送后卡死保护（multiplayer-hoeing-post-teleport-stuck-protection）===
-                            // 必须在 _faceToMark 向上节点试探之前短路。命中条件复用 _protection* 共享状态：
-                            //   联机门控 + 首次卡死 + Active 保护窗口（段匹配）+ 共享机会未消费 + triggerType=stuck 20s 窗口内
-                            // 命中后原子消费共享机会（TryConsume CAS），置 _skipSegmentStartSyncWaitOnStuckRetry=true
-                            // （重跑跳过段起点同步等待），抛 PostTeleportStuckProtectionRetryException。
-                            // 此分支不 _inTrap++、不置 _faceToMark、不进入随机脱困、不进入团队 tracker/广播/升级/跳段。
-                            if (MultiplayerCoordinator != null
-                                && _lastWaypoint is not null
-                                && _inTrap == 0
-                                && !_faceToMark
-                                && _protectionSegmentId == CurWaypoints.Item1
-                                && _protectionConsumed == 0)
-                            {
-                                var stuckNow = DateTime.UtcNow;
-                                bool hit = BetterGenshinImpact.GameTask.AutoHoeing.Services.PostTeleportRevivalProtectionDecisions.IsEligible(
-                                    triggerType: "stuck",
-                                    isMultiplayerHoeing: true,
-                                    syncPointType: "teleport",
-                                    strictWaitCompleted: true,
-                                    completionTime: _protectionCompletedAtUtc,
-                                    triggerTime: stuckNow,
-                                    consumed: _protectionConsumed == 1);
-                                if (hit && BetterGenshinImpact.GameTask.AutoHoeing.Services.PostTeleportRevivalProtectionDecisions.TryConsume(ref _protectionConsumed))
-                                {
-                                    Logger.LogInformation("[联机] 传送后卡死保护命中，从当前段起点重跑，segmentId={Segment}, 原因: 传送后首次卡死",
-                                        CurWaypoints.Item1);
-                                    _skipSegmentStartSyncWaitOnStuckRetry = true;   // 重跑跳过段起点同步等待（Task 5 定义此字段）
-                                    throw new PostTeleportStuckProtectionRetryException(
-                                        "[联机] 传送后首次卡死，卡死保护命中，从当前段起点重跑");
-                                }
-                            }
-
-                            ForgetVaresaDashAfterStop(teapotState, relay);
-                            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                            InputHub.Foreground.SimulateAction(GIActions.Drop);
-                            await Delay(1000, ct);
-                            InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                            InputHub.Foreground.SimulateAction(GIActions.Jump);
-                            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                            
-                            if (_lastWaypoint is not null && _inTrap == 0 && !_faceToMark)
-                            {
-                                _faceToMark = true;
-                                Logger.LogWarning("尝试朝向上一个节点...");
-                                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                                InputHub.Foreground.SimulateAction(GIActions.Drop);
-                                await Delay(500, ct);
-                                InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                                InputHub.Foreground.SimulateAction(GIActions.Jump);
-                                
-                                await FaceTo(_lastWaypoint);
-                                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                                await Delay(1500, ct);
-                                await FaceTo(waypoint);
-                                await Delay(500, ct);
-                                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                                InputHub.Foreground.SimulateAction(GIActions.Drop);
-                                InputHub.Foreground.SimulateAction(GIActions.Jump);
-                                Logger.LogInformation("尝试继续行走...");
-                                
-                                PathingConditionConfig.AutoEatCount = autoEatCount;
-                                AutoFightTask.RecoverCount = recoverCount;
-                                continue;
-                            }
-                            
-                            _inTrap++;
-                            Logger.LogWarning("疑似卡死，尝试随机脱离...");
-                            //调用脱困代码，由TrapEscaper接管移动
-                            await _trapEscaper.RotateAndMove();
-                            await _trapEscaper.MoveTo(waypoint, trustedPosition);
-                            if (trustedPosition == null)
-                                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                            Logger.LogInformation("卡死脱离结束");
-
-                            PathingConditionConfig.AutoEatCount = autoEatCount;
-                            AutoFightTask.RecoverCount = recoverCount;
-                            continue;
-                        }
+                        Logger.LogInformation("[联机] 传送后卡死保护命中，从当前段起点重跑，segmentId={Segment}, 原因: 传送后首次卡死",
+                            CurWaypoints.Item1);
+                        _skipSegmentStartSyncWaitOnStuckRetry = true;   // 重跑跳过段起点同步等待（Task 5 定义此字段）
+                        throw new PostTeleportStuckProtectionRetryException(
+                            "[联机] 传送后首次卡死，卡死保护命中，从当前段起点重跑");
                     }
                 }
+
+                ForgetVaresaDashAfterStop(teapotState, relay);
+                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                InputHub.Foreground.SimulateAction(GIActions.Drop);
+                await Delay(1000, ct);
+                InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+                InputHub.Foreground.SimulateAction(GIActions.Jump);
+                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+
+                if (_lastWaypoint is not null && _inTrap == 0 && !_faceToMark)
+                {
+                    _faceToMark = true;
+                    Logger.LogWarning("尝试朝向上一个节点...");
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                    InputHub.Foreground.SimulateAction(GIActions.Drop);
+                    await Delay(500, ct);
+                    InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+                    InputHub.Foreground.SimulateAction(GIActions.Jump);
+
+                    await FaceTo(_lastWaypoint);
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                    await Delay(1500, ct);
+                    await FaceTo(waypoint);
+                    await Delay(500, ct);
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                    InputHub.Foreground.SimulateAction(GIActions.Drop);
+                    InputHub.Foreground.SimulateAction(GIActions.Jump);
+                    Logger.LogInformation("尝试继续行走...");
+
+                    PathingConditionConfig.AutoEatCount = autoEatCount;
+                    AutoFightTask.RecoverCount = recoverCount;
+                    continue;
+                }
+
+                _inTrap++;
+                Logger.LogWarning("疑似卡死，尝试随机脱离...");
+                //调用脱困代码，由TrapEscaper接管移动
+                await _trapEscaper.RotateAndMove();
+                await _trapEscaper.MoveTo(waypoint, trustedPosition);
+                if (trustedPosition == null)
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                Logger.LogInformation("卡死脱离结束");
+
+                PathingConditionConfig.AutoEatCount = autoEatCount;
+                AutoFightTask.RecoverCount = recoverCount;
+                continue;
             }
 
             // 旋转视角

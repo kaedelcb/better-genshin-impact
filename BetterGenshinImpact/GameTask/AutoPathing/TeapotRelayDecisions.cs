@@ -180,6 +180,7 @@ internal sealed class TeapotStallJump
     internal (double X, double Y)? Anchor => _anchor;
     internal (double X, double Y)? BlockedAt => _blockedAt;
     internal void MarkJumpIssued(TimeSpan now) => _jumpGraceUntil = now.Add(TimeSpan.FromSeconds(2.5));
+    internal bool InJumpGrace(TimeSpan now) => _anchor != null && now >= _since && now <= _jumpGraceUntil;
 
     internal static bool ValidPosition(double x, double y) => double.IsFinite(x) && double.IsFinite(y) && (x != 0 || y != 0);
     internal static bool Moved(double x, double y, double fromX, double fromY) => (x - fromX) * (x - fromX) + (y - fromY) * (y - fromY) >= 1;
@@ -216,7 +217,7 @@ internal sealed class TeapotStallJump
     internal TeapotStallAction Observe(double x, double y, TimeSpan now, bool eligible, bool skillActive = false, bool allowJumpGrace = false)
     {
         bool valid = ValidPosition(x, y);
-        bool preserve = allowJumpGrace && _anchor != null && now >= _since && now <= _jumpGraceUntil;
+        bool preserve = allowJumpGrace && InJumpGrace(now);
         if (!eligible || !valid)
         {
             // 自己触发的跳跃可能短暂出现飞行/攀爬图标或定位漏检。保留起点与 4 秒时钟，
