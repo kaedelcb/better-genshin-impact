@@ -38,6 +38,37 @@ public sealed class CoordinatedRecoveryStoreTests
         Assert.Equal(expectedUnknown, OnlineHoeingBatch.Restore(saved with { PolicySendUnknown = savedUnknown }).PolicySendUnknown);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoveryAcceptsResaveButRejectsDifferentEnabledTasksOrderOrStart(bool dragon)
+    {
+        var batch = Batch();
+        var key = OnlineHoeingBatch.ConfigurationKey("原配置", dragon);
+        var schema = dragon ? "native" : "group";
+        var first = new { taskId = "a", name = "换队", schema, enabled = true };
+        var last = new { taskId = "b", name = "锄地一条龙", schema, enabled = true };
+        var original = System.Text.Json.JsonSerializer.SerializeToElement(new { tasks = new[] { first, last } });
+        Assert.True(batch.TryBindConfiguration("原配置", dragon, "v1", original, out var refreshed));
+        Assert.False(refreshed);
+        var restored = OnlineHoeingBatch.Restore(batch.CaptureRecovery());
+        Assert.True(restored.TryBindConfiguration("原配置", dragon, "v2", original, out refreshed));
+        Assert.True(refreshed);
+        foreach (var changed in new object[]
+        {
+            new { tasks = new[] { last, first } }, new { tasks = new[] { first, last with { enabled = false } } },
+            new { tasks = new[] { first, last with { taskId = "other" } } },
+            new { tasks = new[] { first, last with { name = "其他" } } },
+            new { tasks = new[] { first, last }, startTaskId = "b" }, new { tasks = new[] { new { enabled = true } } }
+        })
+            Assert.False(restored.TryBindConfiguration("原配置", dragon, "v3",
+                System.Text.Json.JsonSerializer.SerializeToElement(changed), out _));
+        Assert.Equal("v2", restored.ConfigRevisions[key]);
+        var legacy = Batch();
+        legacy.FreezeConfigurationRevision("原配置", dragon, "v1");
+        Assert.False(legacy.TryBindConfiguration("原配置", dragon, "v2", original, out _));
+    }
+
     [Fact]
     public async Task RestartReconnectsOriginalJob_WithoutPrepareTakeoverOrSecondSubmit()
     {

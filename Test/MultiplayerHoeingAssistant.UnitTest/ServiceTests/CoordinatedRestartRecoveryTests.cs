@@ -34,6 +34,61 @@ public sealed class CoordinatedRestartRecoveryTests
     }
 
     [Theory]
+    [InlineData("resaved")]
+    [InlineData("different")]
+    [InlineData("stop")]
+    public async Task RevisionRaceAfterAcceptanceUsesOnlyTheNextServerAttempt(string scenario)
+    {
+        var (server, original, layout) = Enrolled();
+        var batch = OnlineHoeingBatch.Restore(original.CaptureRecovery());
+        var jobs = new Dictionary<string, string>();
+        var checks = 0;
+        var ok = await new CoordinatedBatchLoop(batch, new()
+        {
+            Exchange = (stage, result, reason, index, attempt, _) => Task.FromResult(Client(server.Apply("self", batch.Token,
+                server.BatchId, layout, index, attempt, result, DateTime.UtcNow, stage, reason))),
+            Prepare = _ => throw new InvalidOperationException(), Takeover = _ => throw new InvalidOperationException(),
+            ReadBoundEpoch = () => Original, OriginalProcessAlive = _ => true,
+            ReadJobs = _ => Task.FromResult<BgiJobListSnapshot?>(new() { Epoch = Original }),
+            ReadTerminal = (_, _) => throw new InvalidOperationException(),
+            ResolveOriginal = (key, _) =>
+            {
+                var exists = jobs.TryGetValue(key, out var job);
+                var rejected = exists && jobs.Count == 1;
+                return Task.FromResult<BgiTaskQueueStatus?>(new()
+                {
+                    Epoch = Original, IdempotencyKey = key, TaskHandle = job, ExecutionExitConfirmed = exists,
+                    Status = !exists ? "not_found" : rejected ? "failed" : "completed",
+                    ErrorCode = rejected ? "configuration_changed" : null,
+                    HoeingEvidence = !exists ? null : rejected ? new() { Sealed = true, JobResult = "Failed" }
+                        : new() { Sealed = true, JobResult = "Ran", Started = 1, Completed = 1 }
+                });
+            },
+            CheckConfiguration = (_, _, _) =>
+            {
+                if (++checks == 2 && scenario == "different") throw new CoordinatedPermanentFailureException("任务已变化");
+                return Task.CompletedTask;
+            },
+            VerifyStopFence = (_, _) => scenario == "stop" && jobs.Count > 0
+                ? throw new BgiStateContinuationStoppedException("F11") : Task.CompletedTask,
+            Submit = (item, _, _) =>
+            {
+                Assert.Equal(jobs.Count, server.Attempt);
+                var job = Guid.NewGuid().ToString("N");
+                jobs.Add(item.RequestKey, job);
+                return Task.FromResult(new BgiTaskSubmitResult { Success = true, Status = "queued", TaskHandle = job });
+            },
+            Acknowledge = (_, _, _, _) => Task.FromResult(true), ReleaseTicket = (_, _, _) => Task.FromResult(true),
+            CancelOwned = (_, _) => throw new InvalidOperationException(), RequireFinishEvidence = true,
+            StateContinuationEnabled = true, PollInterval = TimeSpan.FromMilliseconds(2)
+        }).RunAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(scenario == "resaved", ok);
+        Assert.Equal(scenario == "stop", batch.ExplicitStopRequested);
+        Assert.Equal(ok ? 2 : 1, jobs.Count);
+        Assert.Equal(ok ? "completed" : "aborted", server.Phase);
+    }
+
+    [Theory]
     [InlineData("manual_stop_cooldown", false)]
     [InlineData("manual_stop_cooldown", true)]
     [InlineData("queue_full", false)]

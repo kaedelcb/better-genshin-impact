@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MultiplayerHoeingAssistant.Models;
 
 namespace MultiplayerHoeingAssistant.Services;
@@ -333,6 +334,7 @@ public sealed class OnlineHoeingBatch
             IncomingRoomOrchestrationIntentId = IncomingRoomOrchestrationIntentId,
             RecoveryStopSignalName = RecoveryStopSignal?.Name ?? _savedStopSignalName, ProcessRecoveryPreviousEpoch = ProcessRecoveryPreviousEpoch,
             SuspendReceipt = _suspendedRawData, SuspendReceiptEpoch = SuspendReceiptEpoch, ConfigRevisions = new(_configRevisions),
+            ConfigTaskIdentities = new(_configTaskIdentities),
             Prepared = Prepared, TakenOver = TakenOver, Stopped = ExplicitStopRequested || RejectedBeforeExecution || RecoveryStopSignal?.IsStopped == true,
             Settled = Volatile.Read(ref _settled) != 0, LocalSucceeded = LocalCompletionReady,
             LocalSuccessEpoch = LocalSuccessEpoch,
@@ -408,6 +410,7 @@ public sealed class OnlineHoeingBatch
         batch._failedPolicyAttempts.AddRange(saved.FailedPolicyAttempts);
         if (saved.LocalTasksFailed) Volatile.Write(ref batch._localTasksFailed, 1);
         foreach (var revision in saved.ConfigRevisions) batch._configRevisions.Add(revision.Key, revision.Value);
+        foreach (var identity in saved.ConfigTaskIdentities) batch._configTaskIdentities.Add(identity.Key, identity.Value);
         if (saved.LocalSucceeded && (saved.LocalSuccessEpoch ?? saved.Progress?.ItemEpoch ?? saved.Epoch) is { } epoch)
         {
             if (saved.LocalTasksFailed) batch.MarkLocalFinishedWithTaskErrors(epoch);
@@ -1006,13 +1009,60 @@ public sealed class OnlineHoeingBatch
     public TaskConflictPolicySettings? Policy { get; }
     public IReadOnlyDictionary<string, string> ConfigRevisions => _configRevisions;
     public static string ConfigurationKey(string name, bool oneDragon) => (oneDragon ? "onedragon:" : "group:") + name;
+    private readonly Dictionary<string, string> _configTaskIdentities = new(StringComparer.Ordinal);
+
+    // 配置组和一条龙都按执行端描述的启用顺序核对。旧快照缺少身份时，只有原修订能补齐身份。
+    private static string? TaskIdentity(JsonElement description)
+    {
+        var enabled = new List<(string Id, string Name, string Schema)>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var task in description.GetProperty("tasks").EnumerateArray())
+        {
+            if (task.ValueKind != JsonValueKind.Object || !task.TryGetProperty("enabled", out var flag)
+                || !task.TryGetProperty("taskId", out var id) || id.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(id.GetString())) return null;
+            var taskId = id.GetString()!;
+            // 派生 ID 的末段只是同类任务的出现次序，不能证明重排后仍是同一个任务。
+            var end = taskId.StartsWith("project:", StringComparison.Ordinal) ? taskId.IndexOf(':', "project:".Length) : -1;
+            if (!ids.Add(end > 0 ? taskId[..end] : taskId)) return null;
+            if (flag.ValueKind == JsonValueKind.False) continue;
+            if (flag.ValueKind != JsonValueKind.True || !task.TryGetProperty("name", out var name)
+                || !task.TryGetProperty("schema", out var schema) || name.ValueKind != JsonValueKind.String
+                || schema.ValueKind != JsonValueKind.String) return null;
+            enabled.Add((taskId, name.GetString()!, schema.GetString()!));
+        }
+        if (enabled.Count == 0) return null;
+        description.TryGetProperty("startTaskId", out var start);
+        if (start.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String)) return null;
+        var startId = start.ValueKind == JsonValueKind.String ? start.GetString() : null;
+        return JsonSerializer.Serialize(new { startId, tasks = enabled.Select(t => new { t.Id, t.Name, t.Schema }) });
+    }
+
+    internal bool TryBindConfiguration(string name, bool oneDragon, string revision, JsonElement description, out bool refreshed)
+    {
+        var key = ConfigurationKey(name, oneDragon);
+        var identity = TaskIdentity(description);
+        lock (_policyGate)
+        {
+            refreshed = _configRevisions.TryGetValue(key, out var frozen) && frozen != revision;
+            if (string.IsNullOrWhiteSpace(revision) || refreshed && (identity == null
+                || !_configTaskIdentities.TryGetValue(key, out var original) || identity != original)) return false;
+            if (identity != null) _configTaskIdentities.TryAdd(key, identity);
+            _configRevisions[key] = revision;
+            return true;
+        }
+    }
+
     public void FreezeConfigurationRevision(string name, bool oneDragon, string revision)
     {
         if (string.IsNullOrWhiteSpace(revision)) throw new InvalidOperationException("配置修订缺失");
         var key = ConfigurationKey(name, oneDragon);
-        if (_configRevisions.TryGetValue(key, out var frozen) && frozen != revision)
-            throw new InvalidOperationException("本批配置修订已冻结，不能在执行中替换");
-        _configRevisions[key] = revision;
+        lock (_policyGate)
+        {
+            if (_configRevisions.TryGetValue(key, out var frozen) && frozen != revision)
+                throw new InvalidOperationException("本批配置修订已冻结，不能在执行中替换");
+            _configRevisions[key] = revision;
+        }
     }
     public string Phase { get; set; } = "preparing";
     public string Message { get; set; } = "正在准备联机锄地";

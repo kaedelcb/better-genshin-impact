@@ -239,9 +239,16 @@ public sealed class CoordinatedLocalTaskFailureTests
             IpcClient.PipeNameOverrideForTest = pipe.PipeName;
             pipe.Start();
             Assert.True(vm.HasLocalCoordinatedExecutionResponsibility);
-            var reconcile = (Task<bool>)typeof(MainViewModel)
+            Task<bool> Reconcile() => (Task<bool>)typeof(MainViewModel)
                 .GetMethod("ReconcileLocalCoordinatedCleanupAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(vm, [s.Batch, CancellationToken.None])!;
+            var current = Assert.IsType<CoordinatedRecoveryProgress>(s.Batch.RecoveryProgress);
+            s.Batch.RecoveryProgress = current with { Attempt = current.Attempt + 1 };
+            Assert.False(await Reconcile().WaitAsync(TimeSpan.FromSeconds(4)));
+            Assert.Equal(0, pipe.CountOf("task.resume"));
+            Assert.True(vm.HasLocalCoordinatedExecutionResponsibility);
+            s.Batch.RecoveryProgress = current;
+            var reconcile = Reconcile();
             Assert.True(await reconcile.WaitAsync(TimeSpan.FromSeconds(4)));
             Assert.True(s.Batch.LocalCleanupConfirmed);
             Assert.False(vm.HasLocalCoordinatedExecutionResponsibility);

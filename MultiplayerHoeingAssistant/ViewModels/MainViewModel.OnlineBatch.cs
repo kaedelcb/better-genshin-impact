@@ -1230,7 +1230,16 @@ public partial class MainViewModel
         if (batch.StateContinuationEnabled && batch.LocalCompletionReady && !batch.ExplicitStopRequested)
             return false;
         if (batch.RunTask?.IsCompleted != true || batch.LocalFinalizationTask?.IsCompleted == false) return false;
-        if (!batch.LocalCompletionReady && batch.PolicyExecution is null
+        // 旧模式下普通任务失败后本端独立退出。服务端已签收当前作业的失败，且原执行已结清时，
+        // 允许重连后的执行器按原票据补释放。不能让上一项的失败覆盖当前作业的未决状态。
+        var releaseAcceptedFailure = !batch.StateContinuationEnabled && batch.LocalTasksFailureAccepted
+            && batch.LocalTaskFailureReport is { } report
+            && batch.RecoveryProgress is { ItemState: BatchItemState.TerminalConfirmed, Result: "local_tasks_failed" } progress
+            && progress.Index == report.Index && progress.Attempt == report.Attempt && progress.JobId == report.JobId
+            && report.RequestKey == CoordinatedBatchLoop.RequestKey(batch.BatchId, batch.SelfUid, progress.Index, progress.Attempt)
+            && CoordinatedBatchLoop.SameEpoch(report.Epoch, progress.ItemEpoch)
+            && CoordinatedBatchLoop.SameEpoch(report.Epoch, batch.ExecutionEpoch);
+        if (!releaseAcceptedFailure && !batch.LocalCompletionReady && batch.PolicyExecution is null
             && batch.ReconcileControlCleanup is { } reconcile)
         {
             // The loop owns the original submission. Its negative observation
@@ -1594,34 +1603,9 @@ public partial class MainViewModel
         var available = ParseConfigListData(catalog);
         var validation = OnlineHoeingBindingValidator.Validate(names, types, available.ConfigGroups, available.OneClickConfigs, true);
         if (!validation.IsValid) throw new CoordinatedPermanentFailureException(string.Join("；", validation.Errors));
+        var configEpoch = ext.ServerEpoch ?? throw new IOException("配置读取前 BGI 身份未确认");
         foreach (var binding in batch.Bindings)
-        {
-            ct.ThrowIfCancellationRequested();
-            var dragon = binding.Type == "onedragon";
-            var described = await ext.SendCommandAsync("ext.config.describe",
-                new { groupName = dragon ? null : binding.Name, configName = dragon ? binding.Name : null },
-                TimeSpan.FromSeconds(10), ct);
-            if (!described.Success || string.IsNullOrWhiteSpace(described.Data))
-                throw new InvalidOperationException("无法冻结任务配置：" + binding.Name + "；" + described.ErrorMessage);
-            var document = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(described.Data);
-            if (!CommandExecutor.TryParseEpoch(described.Data, out var pid, out var ticks)
-                || pid != ext.ServerEpoch?.ProcessId || ticks != ext.ServerEpoch.StartTicksUtc
-                || !document.TryGetProperty("configRevision", out var revision)
-                || revision.ValueKind != System.Text.Json.JsonValueKind.String)
-                throw new InvalidOperationException("配置与 BGI 身份未确认：" + binding.Name);
-            if (!document.TryGetProperty("tasks", out var tasks) || tasks.ValueKind != System.Text.Json.JsonValueKind.Array)
-                throw new IOException("任务描述暂未完整返回：" + binding.Name);
-            if (!tasks.EnumerateArray().Any(task => task.TryGetProperty("enabled", out var enabled)
-                    && enabled.ValueKind == System.Text.Json.JsonValueKind.True))
-                throw new CoordinatedPermanentFailureException("没有启用的任务：" + binding.Name);
-            var currentRevision = revision.GetString()!;
-            if (batch.ConfigRevisions.TryGetValue(OnlineHoeingBatch.ConfigurationKey(binding.Name, dragon), out var originalRevision)
-                && originalRevision != currentRevision)
-                throw new CoordinatedPermanentFailureException("原任务配置已经改变：" + binding.Name);
-            batch.FreezeConfigurationRevision(binding.Name, dragon, currentRevision);
-            if (!dragon && batch.PriorityRecoveryEnabled && batch.Start?.QuickCommandKey == "")
-                batch.Restart.CheckGroup(binding.Name, tasks);
-        }
+            await CheckCoordinatedConfigurationAsync(batch, ext, configEpoch, binding.Name, binding.Type == "onedragon", ct);
         context.Executor = _commandExecutor ?? throw new InvalidOperationException("本机执行器未配置");
         context.Host = IsExecutorMode ? TaskCenterHost : null;
         if (context.Host != null)
@@ -1637,6 +1621,42 @@ public partial class MainViewModel
         EnsureHoeingAllowsCoordinatedStart(boundary);
         if (!batch.PriorityRecoveryEnabled && context.Executor.TakeoverTicketSnapshot != null)
             throw new InvalidOperationException("原接管尚未结清，保留当前执行");
+    }
+
+    private async Task CheckCoordinatedConfigurationAsync(OnlineHoeingBatch batch, BgiExternalClient ext,
+        BgiEpoch epoch, string name, bool dragon, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var described = await ext.SendCommandAsync("ext.config.describe",
+            new { groupName = dragon ? null : name, configName = dragon ? name : null }, TimeSpan.FromSeconds(10), ct);
+        ct.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(ext, GetBoundTaskCenterClient()) || !CoordinatedBatchLoop.SameEpoch(epoch, ext.ServerEpoch))
+            throw new IOException("读取配置时 BGI 通道已变化：" + name);
+        if (!described.Success || string.IsNullOrWhiteSpace(described.Data))
+        {
+            if (described.ErrorCode is "configuration_not_found" or "file_not_found"
+                || described is { ErrorCode: "configuration_failed", ErrorMessage: "configuration_not_found" })
+                throw new CoordinatedPermanentFailureException("原任务配置不存在：" + name);
+            throw new IOException("暂时无法核对任务配置：" + name + "；" + described.ErrorMessage);
+        }
+        using var json = System.Text.Json.JsonDocument.Parse(described.Data);
+        var document = json.RootElement;
+        if (!CommandExecutor.TryParseEpoch(described.Data, out var pid, out var ticks)
+            || pid != epoch.ProcessId || ticks != epoch.StartTicksUtc
+            || !document.TryGetProperty("configRevision", out var revision)
+            || revision.ValueKind != System.Text.Json.JsonValueKind.String || string.IsNullOrWhiteSpace(revision.GetString()))
+            throw new IOException("配置与 BGI 身份未确认：" + name);
+        if (!document.TryGetProperty("tasks", out var tasks) || tasks.ValueKind != System.Text.Json.JsonValueKind.Array
+            || tasks.EnumerateArray().Any(t => t.ValueKind != System.Text.Json.JsonValueKind.Object
+                || !t.TryGetProperty("enabled", out var flag) || flag.ValueKind is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)))
+            throw new IOException("任务描述暂未完整返回：" + name);
+        if (!tasks.EnumerateArray().Any(t => t.GetProperty("enabled").GetBoolean()))
+            throw new CoordinatedPermanentFailureException("没有启用的任务：" + name);
+        if (!batch.TryBindConfiguration(name, dragon, revision.GetString()!, document, out var refreshed))
+            throw new CoordinatedPermanentFailureException("配置已变化，无法确认启用任务、顺序和起点与原请求一致：" + name);
+        if (refreshed) AddLog($"[全队批次] 「{name}」配置版本已更新，已核对原启用任务、顺序和起点，继续本批任务");
+        if (!dragon && batch.PriorityRecoveryEnabled && batch.Start?.QuickCommandKey == "")
+            batch.Restart.CheckGroup(name, tasks);
     }
 
     private async Task TakeOverForCoordinatedStartAsync(OnlineHoeingBatch batch, HoeingStartPreparation context, CancellationToken ct)

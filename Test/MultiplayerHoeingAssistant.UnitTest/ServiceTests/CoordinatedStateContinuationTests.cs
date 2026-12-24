@@ -28,7 +28,8 @@ public sealed class CoordinatedStateContinuationTests
         internal Func<BgiEpoch, CancellationToken, Task>? FinalizeOverride;
         internal volatile bool HoldPrepare, LoseAuthority, LoseReads, AllowFinish, LoseAcknowledgements;
         internal bool OrdinaryRegistryEmpty, OrdinaryRegistryUnavailable, LoseFirstReply, DropFirstRequest;
-        internal bool ManualStopBeforeSend, ManualStopFenceReply;
+        internal bool ManualStopBeforeSend, ManualStopFenceReply, WaitingForParty;
+        internal bool LocalTail, MismatchedReceipt;
         internal volatile string? ServerAbortReason;
         internal volatile bool BoundEpochUnknown, CapabilitiesUnknown, HoldPeerPreparation;
         internal BgiEpoch? BoundEpochOverride;
@@ -53,12 +54,14 @@ public sealed class CoordinatedStateContinuationTests
 
         private BgiTaskQueueStatus Status(string key) => new()
         {
-            IdempotencyKey = key, Epoch = Epoch, TaskHandle = _job,
+            IdempotencyKey = MismatchedReceipt && _phase == "aborted" ? "another-key" : key, Epoch = Epoch, TaskHandle = _job,
             Status = _job is null ? "not_found" : _cancelled ? "queueCancelled" : AllowFinish ? "completed" : "running",
             Cancelled = _cancelled, ExecutionExitConfirmed = _job is not null && (AllowFinish || _cancelled),
             HoeingEvidence = _job is null ? null : new()
             {
-                Started = 1, Completed = AllowFinish ? 1 : 0, Active = AllowFinish || _cancelled ? 0 : 1,
+                PlannedNativeCount = WaitingForParty || LocalTail ? 1 : null,
+                Started = WaitingForParty ? 0 : 1, Completed = AllowFinish || LocalTail ? 1 : 0,
+                Active = AllowFinish || _cancelled || WaitingForParty || LocalTail ? 0 : 1,
                 Sealed = AllowFinish || _cancelled, JobResult = _cancelled ? "Cancelled" : AllowFinish ? "Ran" : null
             }
         };
@@ -179,6 +182,52 @@ public sealed class CoordinatedStateContinuationTests
         {
             if (!pending.IsCompleted) { r.Batch.Cancel(); await pending; }
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfirmedTeamAbortOnlyStopsTheUnfinishedJointJob(bool active)
+    {
+        var r = new Run(serverContinuation: true, priorityRecovery: true) { WaitingForParty = !active };
+        var pending = r.Start();
+        try
+        {
+            await Until(() => r.Executions == 1);
+            r.ServerAbortReason = "participant_preparation_failed:peer1:running:configuration_changed";
+            Assert.False(await pending);
+            Assert.False(r.Batch.ExplicitStopRequested);
+            Assert.True(r.Batch.CleanupConfirmed);
+            Assert.Equal(1, r.Cancels);
+            Assert.Equal(1, r.Submissions);
+            Assert.Equal(1, r.AckAttempts);
+            Assert.Equal(1, r.Releases);
+            Assert.Equal(0, r.Finalizations);
+            Assert.True(await r.Batch.ReconcileControlCleanup!(CancellationToken.None));
+            Assert.Equal(1, r.Cancels);
+        }
+        finally { if (!pending.IsCompleted) { r.Batch.Cancel(); await pending; } }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TeamAbortPreservesLocalTailAndCannotCancelAnotherRequest(bool localTail)
+    {
+        var r = new Run(serverContinuation: true, priorityRecovery: true)
+            { LocalTail = localTail, MismatchedReceipt = !localTail };
+        var pending = r.Start();
+        await Until(() => r.Executions == 1);
+        r.ServerAbortReason = "participant_preparation_failed:peer1:running:configuration_changed";
+        Assert.False(await pending);
+        Assert.False(r.Batch.CleanupConfirmed);
+        Assert.Equal(0, r.Cancels);
+        Assert.Equal(0, r.Releases);
+        r.MismatchedReceipt = false;
+        r.AllowFinish = true;
+        Assert.True(await r.Batch.ReconcileControlCleanup!(CancellationToken.None));
+        Assert.Equal(0, r.Cancels);
+        Assert.Equal(1, r.Releases);
     }
 
     [Fact]

@@ -39,6 +39,7 @@ internal sealed record CoordinatedRecoverySnapshot
     public string? SuspendReceipt { get; init; }
     public BgiEpoch? SuspendReceiptEpoch { get; init; }
     public Dictionary<string, string> ConfigRevisions { get; init; } = new();
+    public Dictionary<string, string> ConfigTaskIdentities { get; init; } = new();
     public bool Prepared { get; init; }
     public bool TakenOver { get; init; }
     public bool Stopped { get; init; }
@@ -122,7 +123,7 @@ internal sealed class CoordinatedRecoveryStore(string directory, string identity
         CoordinatedBatchSnapshot current, string uid, Func<int, long, bool?>? ownerAlive)
     {
         if (saved is null || saved.Start is null || saved.Policy is null || saved.ConfigRevisions is null
-            || saved.Start.Bindings is null || saved.Start.ParticipantUids is null
+            || saved.ConfigTaskIdentities is null || saved.Start.Bindings is null || saved.Start.ParticipantUids is null
             || saved.FailedPolicyAttempts is null || saved.Revision < 0 || saved.PolicyAttempt < 0
             || saved.OwnerPid <= 0 || saved.OwnerStartTicks <= 0
             || saved.Progress is { Index: < 0 } or { Attempt: < 0 }

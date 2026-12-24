@@ -735,6 +735,7 @@ public sealed partial class FourMemberFinishEntryTests(FourMemberFinishEntryTest
         private long? _lastManualStopTimestamp;
         private bool _revokedStatusBusyPending;
         public bool SimulateManualStopFence;
+        public volatile bool RewriteNextGroup;
         public int StaleResumeReplies, RevokedStatusBusyReads;
         public long ManualStopVersion { get { lock (_gate) return _manualStopVersion; } }
         public volatile bool CompletionSlotBusy, DropNextCompletionReply, CompletionConfigMissing, ManualTerminalUnavailable;
@@ -867,6 +868,9 @@ public sealed partial class FourMemberFinishEntryTests(FourMemberFinishEntryTest
                         // Mirror the production configuration plane's missing-file response exactly.
                         if (CompletionConfigMissing && (Value(data, "groupName") ?? Value(data, "configName")) == manualGroup)
                             return (false, "configuration_failed", "configuration_not_found", null);
+                        if (nextBoundGroup != null && Value(data, "groupName") == nextBoundGroup)
+                            return (true, null, null, new { bgiEpoch = Epoch, configRevision = RewriteNextGroup ? "finish-entry-r2" : "finish-entry-r1",
+                                tasks = new[] { new { taskId = "native", schema = "group", name = "锄地一条龙", enabled = true } } });
                         return (true, null, null, new { bgiEpoch = Epoch, configRevision = "finish-entry-r1",
                             tasks = nextBoundGroup != null && Value(data, "groupName") == boundGroup
                                 ? new[] { new { name = "联机native", enabled = true }, new { name = "回神像1", enabled = true }, new { name = "回神像2", enabled = true } }

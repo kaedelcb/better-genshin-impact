@@ -122,6 +122,7 @@ public sealed partial class FourMemberFinishEntryTests
                 bgi.CompleteCooperative();
                 await WaitAsync(() => bgi.CooperativeStarts == 2 && peers[2].Last?.Index == 1, diagnostics);
                 var beforeStop = batch.CaptureRecovery();
+                bgi.RewriteNextGroup = true; // 游戏恢复前配置重新保存，任务身份与顺序不变。
                 bgi.FailCooperativeNative();
                 if (stopDuringRecovery)
                 {
@@ -151,6 +152,8 @@ public sealed partial class FourMemberFinishEntryTests
                 Assert.Single(native.Where(d => d.GetProperty("groupName").GetString() == bound));
                 var retried = native.Where(d => d.GetProperty("groupName").GetString() == nextBound).ToArray();
                 Assert.Equal(2, retried.Length);
+                Assert.Equal("finish-entry-r1", retried[0].GetProperty("expectedConfigRevision").GetString());
+                Assert.Equal("finish-entry-r2", retried[1].GetProperty("expectedConfigRevision").GetString());
                 Assert.NotEqual(retried[0].GetProperty("idempotencyKey").GetString(), retried[1].GetProperty("idempotencyKey").GetString());
                 Assert.NotEqual(retried[0].GetProperty("hoeingBatchId").GetString(), retried[1].GetProperty("hoeingBatchId").GetString());
             }
