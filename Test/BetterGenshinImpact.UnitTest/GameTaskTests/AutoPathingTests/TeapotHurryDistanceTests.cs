@@ -246,6 +246,68 @@ public class TeapotHurryDistanceTests
     public void RouteFlightPreservesOriginalDistanceTiming(double distance, int milliseconds) =>
         Assert.Equal(milliseconds, MwkFlyJumpDecisions.RouteFlightTime(distance));
 
+    [Theory]
+    [InlineData(76.4, 65.1, 500)]
+    [InlineData(126.4, 96.5, 2400)]
+    [InlineData(92.9, 69.9, 900)]
+    [InlineData(87.8, 61.1, 900)]
+    [InlineData(81.2, 57.6, 900)]
+    [InlineData(67.6, 52.8, 270)]
+    [InlineData(136, 108.2, 2400)]
+    [InlineData(70.1, 56.9, 500)]
+    [InlineData(154.3, 130.1, 3500)]
+    [InlineData(81.7, 61.1, 900)]
+    [InlineData(87.2, 72.5, 900)]
+    public void SmallMonsterFlyPointKeepsStartupTimingAfterBoarding(double initial, double afterBoarding, int expected)
+    {
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true };
+        point.TravelDistance.Publish(initial, 1000, true);
+        int planned = point.PlanMavuikaRouteFlight(initial, requested: true, owned: true);
+        point.TravelDistance.Publish(afterBoarding, 2500, true);
+        Assert.True(point.TravelDistance.TryRead(2500, 10, out var latest, out _));
+        Assert.Equal(expected, planned);
+        Assert.True(planned > MwkFlyJumpDecisions.RouteFlightTime(latest!.Distance));
+        Assert.True(point.MavuikaRouteFlightOwned);
+    }
+
+    [Fact]
+    public void FlightPlanDoesNotAuthorizeUnsafeTakeoffOrClaimGroundJump()
+    {
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true };
+        Assert.Equal(0, point.PlanMavuikaRouteFlight(126.4, requested: false, owned: true));
+        Assert.False(point.MavuikaRouteFlightOwned);
+        Assert.Equal(2400, point.PlanMavuikaRouteFlight(126.4, requested: true, owned: true));
+        point.TravelDistance.Publish(6, 1000, true);
+        Assert.False(point.TravelDistance.TryRead(1000, 6, out _, out _));
+        point.TravelDistance.Publish(10, 1100, true);
+        Assert.False(point.TravelDistance.TryRead(1100, 10, out _, out _));
+        point.TravelDistance.Publish(90, 1200, true);
+        Assert.False(point.TravelDistance.TryRead(1501, 10, out _, out _));
+    }
+
+    [Theory]
+    [InlineData("提前到点")]
+    [InlineData("接近节点")]
+    public async Task FlightStopReasonIsVisibleDuringCancellationOnly(string reason)
+    {
+        using var route = new CancellationTokenSource();
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true };
+        int planned = point.PlanMavuikaRouteFlight(126.4, requested: true, owned: true);
+        var token = point.RelayToken(route.Token);
+        string? observed = null;
+        async Task WaitForFlightAsync()
+        {
+            try { await Task.Delay(planned, token); }
+            finally { observed = point.FlightStopReason; }
+        }
+        point.SoloAction = WaitForFlightAsync();
+        await point.StopRelayActionAsync(route.Token, flightStopReason: reason);
+        Assert.Equal(reason, observed);
+        Assert.Null(point.FlightStopReason);
+        Assert.False(point.MavuikaRouteFlightBusy);
+        Assert.False(route.IsCancellationRequested);
+    }
+
     [Fact]
     public async Task StopDuringFixedSequencePreventsFurtherE()
     {

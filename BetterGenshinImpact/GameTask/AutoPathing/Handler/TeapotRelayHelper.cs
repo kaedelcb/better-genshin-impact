@@ -651,11 +651,12 @@ public partial class PathExecutor
         {
             // 新技能本身可能改变运动图标（如希诺宁滑轮），不能把这种已确认的赶路态当成失常而中断确认。
             // 单次位置短暂回退也不抢松 E；实际失去定位/打开地图已有主流程提前收回动作的保护。
-            if (!point.RelayApproaching && (!freshPosition || active == null || !Approaches(active.Name)) && eligible && (!point.RelayStartupActionOwned ||
+            bool approaching = point.RelayApproaching || freshPosition && active != null && Approaches(active.Name);
+            if (!approaching && eligible && (!point.RelayStartupActionOwned ||
                 groundRoute && (canSwitch || active != null && (active.Name == "瓦雷莎"
                     ? VaresaBarVisible(frame) // 只允许短暂确认过程继续；夜魂条本身仍不能晋升 Active。
                     : IsTeapotTravelActiveByFrame(active, frame))))) return false;
-            await point.StopRelayActionAsync(ct);
+            await point.StopRelayActionAsync(ct, flightStopReason: approaching ? "接近节点" : null);
             await Delay(100, ct);
             return true;
         }

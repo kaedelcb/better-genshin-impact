@@ -4390,11 +4390,11 @@ public partial class PathExecutor
                 teapotState.TravelDistance.Invalidate();
                 if (relay != null)
                 {
-                    await teapotState.StopRelayActionAsync(ct);
+                    await teapotState.StopRelayActionAsync(ct, flightStopReason: "提前到点");
                     relay.ContinueAtNextPoint = TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, nextWaypoint, nextDistance)
                         && !RelayTurnTooSharp(waypoint, nextWaypoint, relay.LastActive);
                 }
-                else if (teapotState.ControlsHurryInput) await teapotState.StopRelayActionAsync(ct);
+                else if (teapotState.ControlsHurryInput) await teapotState.StopRelayActionAsync(ct, flightStopReason: "提前到点");
                 // 提前到达计划飞行的终点时，取消的是后台计时，不是已发生飞行的正常收尾。
                 if (teapotState.MavuikaFlightNeedsFinish)
                 {
