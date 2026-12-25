@@ -76,8 +76,12 @@ public static class InferenceRuntimeFingerprint
 
     public static string Compute(InferenceDeviceType engine, string deviceId, bool cpuOcr, int cpuThreads,
         bool enableModelCache, PaddleOcrCpuOptions paddleOcrCpu, bool cpuLowUsageOptimization = false)
-        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            $"{engine}|{deviceId}|{cpuOcr}|{cpuThreads}|{enableModelCache}|{OnnxRuntimeLoader.RequiredVersion}{paddleOcrCpu.SignatureSuffix}|lowcpu={cpuLowUsageOptimization}")));
+    {
+        // 默认关闭开关时保留旧签名，避免老用户升级后已有设备验证失效。
+        var lowCpuSuffix = cpuLowUsageOptimization ? "|lowcpu=1" : "";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"{engine}|{deviceId}|{cpuOcr}|{cpuThreads}|{enableModelCache}|{OnnxRuntimeLoader.RequiredVersion}{paddleOcrCpu.SignatureSuffix}{lowCpuSuffix}")));
+    }
 }
 
 public static class InferenceTestImages
