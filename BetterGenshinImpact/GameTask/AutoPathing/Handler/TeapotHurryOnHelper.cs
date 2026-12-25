@@ -57,6 +57,8 @@ public partial class PathExecutor
         public TeapotTravelStopState TravelStop { get; } = new();
         public bool TravelStopRequested;
         public bool TravelStopReady;
+        // 停车复核会逐帧松开 W，确认完成前不能由寻路循环补按。
+        public bool CanResumeForward => !StallMovementPaused && (!TravelStopRequested || TravelStopReady);
 
         public bool TryStartRelayStartupAction(Func<CancellationToken, Task> action, CancellationToken parent)
         {

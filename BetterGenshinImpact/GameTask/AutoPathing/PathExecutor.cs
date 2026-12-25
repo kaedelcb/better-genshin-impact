@@ -3881,7 +3881,7 @@ public partial class PathExecutor
         
         while (!ct.IsCancellationRequested)
         {
-            if (!teapotState.StallMovementPaused && trustedPosition == null && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+            if (teapotState.CanResumeForward && trustedPosition == null && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
             {
                 await SettleStoppedContinuousInputAsync(teapotState);
                 ForgetVaresaDashAfterStop(teapotState, relay);
@@ -3985,7 +3985,7 @@ public partial class PathExecutor
              if (trustedPosition != null)
              {
                  if (position == default) return; // 可选回点失败，不继续使用哨兵坐标。
-                 if (!teapotState.StallMovementPaused && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+                 if (teapotState.CanResumeForward && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
                  {
                      fastMode = false;
                      await SettleStoppedContinuousInputAsync(teapotState);
@@ -4023,7 +4023,7 @@ public partial class PathExecutor
              relocalizeNextFrame = false;
              if (trustedPosition == null && additionalTimeInMs>0)
              {
-                 if (!teapotState.StallMovementPaused && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+                 if (teapotState.CanResumeForward && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
                  {
                      await SettleStoppedContinuousInputAsync(teapotState);
                      ForgetVaresaDashAfterStop(teapotState, relay);

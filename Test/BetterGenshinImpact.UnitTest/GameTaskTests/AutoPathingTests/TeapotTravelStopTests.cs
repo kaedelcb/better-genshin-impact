@@ -8,6 +8,21 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 public class TeapotTravelStopTests
 {
     [Fact]
+    public async Task ForwardResumeWaitsForStopConfirmationAndRespectsStallPause()
+    {
+        await using var point = new PathExecutor.TeapotHurryOnState();
+        Assert.True(point.CanResumeForward);
+        point.TravelStopRequested = true;
+        Assert.False(point.CanResumeForward);
+        point.ConfirmTravelStopped(); // 后台赶路清理本身不能代替停车确认。
+        Assert.False(point.CanResumeForward);
+        point.TravelStopReady = true;
+        Assert.True(point.CanResumeForward);
+        point.StallPauseUntil = long.MaxValue;
+        Assert.False(point.CanResumeForward);
+    }
+
+    [Fact]
     public void AirborneAtArrivalLandsBeforeDismountAndRequiresTwoGroundFrames()
     {
         var state = new TeapotTravelStopState();
