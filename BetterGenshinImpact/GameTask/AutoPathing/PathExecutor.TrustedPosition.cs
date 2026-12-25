@@ -145,6 +145,113 @@ public partial class PathExecutor
         return orientation && point.Action == ActionEnum.CombatScript.Code ? current : default;
     }
 
+    // 只用于非万叶成员收到本轮聚物点广播后的第二段。战斗点仍是定位锚点，测距目标已换成聚物点。
+    private async Task<bool> MoveToCollectPointAsync(WaypointForTrack target, TrustedMiniMapPosition scope,
+        int maxFineSteps, Stopwatch returnClock, double? budgetSeconds)
+    {
+        double? firstDistance = null, lastDistance = null;
+        bool arrived = false;
+        try
+        {
+            arrived = await RunCollectApproachAsync(MeasureAsync,
+                down => InputHub.Foreground.SimulateAction(GIActions.MoveForward, down ? KeyType.KeyDown : KeyType.KeyUp),
+                Delay, () => returnClock.Elapsed.TotalSeconds, budgetSeconds is > 0 ? budgetSeconds.Value : 20, maxFineSteps, ct);
+            return arrived;
+        }
+        finally
+        {
+            Logger.LogInformation("[联机][聚物] 二段接近：起始距离 {Start:F2}，最后可信距离 {End:F2}，到达={Arrived}",
+                firstDistance, lastDistance, arrived);
+        }
+
+        async Task<(double Distance, float? Angle)> MeasureAsync()
+        {
+            using var screen = CaptureToRectArea();
+            EndJudgment(screen);
+            bool climbing = Bv.GetMotionStatus(screen) == MotionStatus.Climb;
+            if (climbing)
+            {
+                StopUntrustedMovement();
+                InputHub.Foreground.SimulateAction(GIActions.Drop);
+                await Delay(500, ct);
+            }
+
+            using var fresh = climbing ? CaptureToRectArea() : null;
+            var frame = fresh ?? screen;
+            var (position, recoveryMs) = await ReadTrustedMovementAsync(scope, frame, target, false, null);
+            if (position == default) return (double.NaN, null);
+            var distance = Navigation.GetDistance(target, position);
+            firstDistance ??= distance;
+            lastDistance = distance;
+            // 重定位已松键，且原帧不能再用于转向；下一轮取新帧重新决定是否前进。
+            if (climbing || recoveryMs > 0 || MoveCloseToDecisions.ShouldStop(distance, 0.5)) return (distance, null);
+            var angle = CameraRotateService.TryRotateToApproach(_rotateTask, Navigation.GetTargetOrientation(target, position), frame);
+            return (distance, angle);
+        }
+    }
+
+    internal static async Task<bool> RunCollectApproachAsync(Func<Task<(double Distance, float? Angle)>> measure,
+        Action<bool> forward, Func<int, System.Threading.CancellationToken, Task> delay, Func<double> elapsedSeconds,
+        double budgetSeconds, int maxFineSteps, System.Threading.CancellationToken token)
+    {
+        bool holding = false;
+        int fineSteps = 0, rotationRetries = 0;
+        try
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                var (distance, angle) = await measure();
+                token.ThrowIfCancellationRequested();
+                if (!double.IsFinite(distance) || distance < 0) return false;
+                if (MoveCloseToDecisions.ShouldStop(distance, 0.5)) return true;
+                if (PathExecutorReturnMoveDecisions.ShouldEndReturnMove(budgetSeconds, elapsedSeconds())) return false;
+
+                bool continuous = distance > 5;
+                bool fine = distance <= 2;
+                if (fine && fineSteps >= maxFineSteps) return false;
+                // 远处边走边修正。转向未确认、偏差过大或进入短步区时先松键，再用新帧判断。
+                bool aligned = CameraRotateDecisions.IsRotationArrived(angle, continuous ? 10 : fine ? 2 : 5,
+                    continuous ? 0 : Math.Min(rotationRetries, 6));
+                rotationRetries = aligned ? 0 : rotationRetries + 1;
+                if (holding && (!continuous || !aligned))
+                {
+                    forward(false);
+                    holding = false;
+                    await delay(80, token);
+                    continue;
+                }
+                if (!aligned)
+                {
+                    await delay(60, token);
+                    continue;
+                }
+
+                if (!holding)
+                {
+                    holding = true;
+                    forward(true);
+                }
+                if (continuous)
+                {
+                    await delay(80, token);
+                    continue;
+                }
+
+                // 2～5 之间随距离线性缩短按键时间；只扣最后 2 单位内的精接近次数。
+                if (fine) fineSteps++;
+                await delay(fine ? 60 : 60 + (int)Math.Round((distance - 2) * 80), token);
+                forward(false);
+                holding = false;
+                await delay(80, token);
+            }
+        }
+        finally
+        {
+            if (holding) forward(false);
+        }
+    }
+
     private async Task<(Point2f point, int additionalTimeInMs)> ReadTrustedMovementAsync(
         TrustedMiniMapPosition scope, ImageRegion frame, WaypointForTrack waypoint, bool isPoint,
         Action<Point2f>? observePickupPosition, Point2f teleportOrigin = default, Action<bool>? observeMatch = null)

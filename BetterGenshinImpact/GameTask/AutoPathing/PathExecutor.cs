@@ -1741,7 +1741,7 @@ public partial class PathExecutor
 
                                                 // 玛薇卡摩托下车（恒开，无需配置）：
                                                 // 战后回点全程持续检测摩托状态：第一次在 MoveTo 前检测（等派蒙稳定画面），
-                                                // 之后启动后台定时任务每 500ms 检测一次，覆盖 MoveTo、两段 MoveCloseTo、
+                                                // 之后启动后台定时任务每 500ms 检测一次，覆盖 MoveTo、两段接近、
                                                 // 等待广播的整个回点流程，直到 WaitAtFightPointAsync 完成后取消。
                                                 // 三层门控保证零误触（队里有玛薇卡 + 当前出战是玛薇卡 + 摩托模板命中），
                                                 // 三者缺一即跳过 → 非玛薇卡队伍 / 玛薇卡未出战 / 非摩托态一次都不按 E（不会误骑上车）。
@@ -1846,9 +1846,11 @@ public partial class PathExecutor
                                                 var __hoeingCfg = TaskContext.Instance().Config.AutoHoeingConfig;
                                                 var __returnPosition = TrustedMiniMapPosition.ForReturn(waypoint,
                                                     __hoeingCfg.KazuhaReturnAbnormalCoordThreshold, isPostFightReturn: true);
+                                                var returnBudgetSeconds = MultiplayerCoordinator.EffectiveConfig?.KazuhaSyncTimeoutSeconds;
                                                 var prepTask = MultiplayerCoordinator.KazuhaCollectSync.BeginPreparationAsync(ct);
                                                 var currentPos = await __returnPosition.ReadWithRetryAsync(() => CaptureToRectArea(),
                                                     int.MaxValue, __hoeingCfg.KazuhaReturnPreDistanceZeroRetryTimeoutMs, ct);
+                                                var returnClock = Stopwatch.StartNew();
                                                 bool __coordTrusted = currentPos != default;
                                                 if (__coordTrusted && PathExecutorDecisions.ShouldPreMoveTo(Navigation.GetDistance(waypoint, currentPos), 4.0))
                                                 {
@@ -1856,21 +1858,13 @@ public partial class PathExecutor
                                                     waypoint.MoveMode = MoveModeEnum.Walk.Code;
                                                     await MoveToCore(null, waypoint, isGetOut: false, task: null, nextWaypoint: null,
                                                         nextDistance: null, retryDis: 4, isPoint: false, escapeClimbOnReturn: true,
-                                                        returnMoveBudgetSeconds: MultiplayerCoordinator.EffectiveConfig?.KazuhaSyncTimeoutSeconds,
+                                                        returnMoveBudgetSeconds: returnBudgetSeconds,
                                                         trustedPosition: __returnPosition);
                                                 }
                                                 if (!__coordTrusted)
                                                     Logger.LogWarning("[联机] 战后聚物预定位未恢复，精接近阶段重新确认，失败则交聚物同步兜底");
 
-                                                // BC1+BC5: 第一段 MoveCloseTo 显式覆盖：
-                                                //   closeDistance: 2.0  — 粗略停下即可（精接近交给二段聚物点 MoveCloseTo）。
-                                                //   tailDelayMs: 0      — 去掉到点后硬编码 1s 停顿。
-                                                //   maxSteps: 5         — 上限约 0.4s（前面已用 MoveTo 粗接近，5 步内收敛到 2.0 单位足够）。
-                                                //   仅本调用点显式传新参数，其它所有 MoveCloseTo 调用保持默认参数 = 原行为，单机零回归。
-                                                // 配合下方"非万叶玩家二段 MoveCloseTo 到聚物点 closeDistance:0.5"使用：
-                                                //   收到聚物点广播 → 第一段粗停 + 二段精接近，总耗时 ≤ 0.9s
-                                                //   未收到广播（退化）→ 仅第一段，停在距战斗点 ≤ 2.0 单位（与原版 closeDistance:2.0 默认行为等价）
-
+                                                // 第一段只需回到战斗点 2.0 以内；收到广播后再按到聚物点的实时距离调整步长。
                                                 // multiplayer-kazuha-collect-point-broadcast: 非万叶玩家"等聚物点广播"与第一段并行。
                                                 // ...（守卫四重 + 5s 超时见原注释）
                                                 // 预定位为零仍保留原精接近兜底；每一步都须重新得到可信坐标才能移动。
@@ -1901,11 +1895,14 @@ public partial class PathExecutor
                                                         if (ks != null && !ks.IsCurrentPlayerKazuha && collectPointWaitTask != null && !__returnPosition.RecoveryExhausted)
                                                         {
                                                             __returnArrived = false; // 二段目标不同，必须重新确认到达。
+                                                            // 等待广播不消耗移动预算，收到新目标再继续计时。
+                                                            returnClock.Stop();
                                                             var got = await collectPointWaitTask;
-                                                            double tx, ty;
-                                                            if (got && ks.TryGetCollectPointForCurrent(collectPointSyncKey, out var cx, out var cy))
+                                                            returnClock.Start();
+                                                            double tx = 0, ty = 0;
+                                                            bool hasCollectPoint = got && ks.TryGetCollectPointForCurrent(collectPointSyncKey, out tx, out ty);
+                                                            if (hasCollectPoint)
                                                             {
-                                                                tx = cx; ty = cy;
                                                                 Logger.LogInformation("[联机] 非万叶玩家：收到聚物点广播 ({CX:F1},{CY:F1})，二段精接近", tx, ty);
                                                             }
                                                             else
@@ -1919,7 +1916,7 @@ public partial class PathExecutor
                                                             // 构造临时 WaypointForTrack：MapName / MapMatchMethod 沿用 fightWaypoint，
                                                             // 但 X/Y/MatX/MatY 直接覆盖为 (tx, ty)（已经是小地图坐标系，
                                                             // 与 Navigation.GetPosition 返回值同坐标系，绕过基类构造的坐标系转换）。
-                                                            // GameX/GameY 不参与 MoveCloseTo（其内部仅读 X/Y），写 0 即可。
+                                                            // 两种接近方式均使用小地图 X/Y，GameX/GameY 不参与测距。
                                                             // 不修改原 waypoint 实例任何字段。
                                                             var tmp = new WaypointForTrack(
                                                                 new Waypoint
@@ -1936,10 +1933,12 @@ public partial class PathExecutor
                                                                 MatX = tx, MatY = ty,
                                                                 GameX = 0, GameY = 0,
                                                             };
-                                                            // multiplayer-kazuha-collect-point-broadcast: 二段 maxSteps 改为可配置（KazuhaSecondApproachMaxSteps）。
+                                                            // 收到广播时只限制精细短步次数；回战斗点兜底仍按原总步数限制。
                                                             var cfgMaxSteps = TaskContext.Instance().Config.AutoHoeingConfig.KazuhaSecondApproachMaxSteps;
                                                             var maxSteps = cfgMaxSteps >= 1 && cfgMaxSteps <= 30 ? cfgMaxSteps : 6;
-                                                            __returnArrived = await MoveCloseToCore(null, tmp, closeDistance: 0.5, tailDelayMs: 0, maxSteps: maxSteps, escapeClimbOnReturn: true, trustedPosition: __returnPosition);
+                                                            __returnArrived = hasCollectPoint
+                                                                ? await MoveToCollectPointAsync(tmp, __returnPosition, maxSteps, returnClock, returnBudgetSeconds)
+                                                                : await MoveCloseToCore(null, tmp, closeDistance: 0.5, tailDelayMs: 0, maxSteps: maxSteps, escapeClimbOnReturn: true, trustedPosition: __returnPosition);
                                                         }
                                                     }
                                                     catch (OperationCanceledException) { throw; }
