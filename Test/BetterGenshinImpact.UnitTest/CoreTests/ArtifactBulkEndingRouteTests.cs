@@ -1,4 +1,5 @@
 using BetterGenshinImpact.Core.Script;
+using BetterGenshinImpact.Service.OneDragon;
 
 namespace BetterGenshinImpact.UnitTest.CoreTests;
 
@@ -39,6 +40,20 @@ public class ArtifactBulkEndingRouteTests
         Assert.Null(ArtifactBulkEndingRoute.Parse("日期:2026/12/11，运行收尾路线收尾额外B\n日期:2026/12/11，运行收尾路线收尾额外A", day));
         Assert.Null(ArtifactBulkEndingRoute.TrustedRoute(ArtifactBulkEndingRoute.Decide(day, "102", null, "B", false, earlier), "102", day));
         Assert.Equal("B", ArtifactBulkEndingRoute.TrustedRoute(ArtifactBulkEndingRoute.Decide(day, uid, null, "B", true, null), uid, day));
+    }
+
+    [Theory]
+    [InlineData(" 171234645 ", "171234645")]
+    [InlineData("UID:171234645", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void OnlyCopiedNumericUidCanOwnTheBulkResult(string? copied, string? uid)
+    {
+        var actual = OneDragonAccountCapability.CurrentUidResult(copied).ActualUid;
+        Assert.Equal(uid, actual);
+        var result = ArtifactBulkEndingRoute.Decide("2026/12/25", actual, "B", "B", true, null);
+        Assert.Equal(uid == null ? null : "B", ArtifactBulkEndingRoute.TrustedRoute(result, "171234645", "2026/12/25"));
+        Assert.Null(ArtifactBulkEndingRoute.TrustedRoute(result, "171234646", "2026/12/25"));
     }
 
     [Fact]

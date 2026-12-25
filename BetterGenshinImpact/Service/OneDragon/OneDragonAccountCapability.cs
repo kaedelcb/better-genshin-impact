@@ -507,7 +507,7 @@ public class OneDragonAccountCapability
     /// <summary>严格 UID 验证结果（受控词表）。</summary>
     public enum UidVerifyStatus { Matched, Mismatch, ReadFailed, InvalidExpected, PreparationNotStarted }
 
-    public sealed record UidVerifyResult(UidVerifyStatus Status, string? Reason)
+    public sealed record UidVerifyResult(UidVerifyStatus Status, string? Reason, string? ActualUid = null)
     {
         public bool Matched => Status == UidVerifyStatus.Matched;
     }
@@ -523,11 +523,14 @@ public class OneDragonAccountCapability
     internal Task<UidVerifyResult> VerifyAccountUidStrictAsync(string? expectedUid, CancellationToken ct, Action? ensureCurrent = null)
         => VerifyUidStrictCoreAsync(expectedUid, ct, prepareAccountFocus: true, ensureCurrent);
 
+    internal Task<UidVerifyResult> ReadCurrentUidAsync(CancellationToken ct)
+        => VerifyUidStrictCoreAsync(null, ct, prepareAccountFocus: false, readCurrentOnly: true);
+
     private async Task<UidVerifyResult> VerifyUidStrictCoreAsync(string? expectedUid, CancellationToken ct,
-        bool prepareAccountFocus, Action? ensureCurrent = null)
+        bool prepareAccountFocus, Action? ensureCurrent = null, bool readCurrentOnly = false)
     {
         var expected = NormalizeUid(expectedUid);
-        if (expected is null)
+        if (expected is null && !readCurrentOnly)
             return new UidVerifyResult(UidVerifyStatus.InvalidExpected, "期望 UID 为空或全空白，严格路径拒绝");
 
         // 旧连续一条龙在 ReturnMainUiTask 前先激活游戏；截图可在后台成功，不能据此认为键鼠已指向游戏。
@@ -638,7 +641,7 @@ public class OneDragonAccountCapability
                     return new UidVerifyResult(UidVerifyStatus.ReadFailed,
                         "UID 复制前游戏窗口失去焦点，未继续点击");
                 copiedText = copied.Text;
-                if (BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingScope.Current != null
+                if (!readCurrentOnly && BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingScope.Current != null
                     && NormalizeUid(copiedText) is { } observed && observed != expected)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -660,6 +663,13 @@ public class OneDragonAccountCapability
             _logger.LogWarning("UID 复制点击已发送两次，但剪贴板仍为空");
             return new UidVerifyResult(UidVerifyStatus.ReadFailed, "UID 复制点击未生效，剪贴板仍为空");
         }
+        if (readCurrentOnly)
+        {
+            var result = CurrentUidResult(actual);
+            if (result.ActualUid != null)
+                _logger.LogInformation("当前账号 UID 已读取：{Uid}", SensitiveTextMask.MaskUid(result.ActualUid));
+            return result;
+        }
         if (string.Equals(actual, expected, StringComparison.Ordinal))
         {
             _logger.LogInformation("UID 严格验证通过：{Uid}", SensitiveTextMask.MaskUid(expected));
@@ -668,6 +678,14 @@ public class OneDragonAccountCapability
         _logger.LogWarning("UID 严格验证不符：期望 {Expected}，实读 {Actual}",
             SensitiveTextMask.MaskUid(expected), SensitiveTextMask.MaskUid(actual));
         return new UidVerifyResult(UidVerifyStatus.Mismatch, "当前账号 UID 与期望不符");
+    }
+
+    internal static UidVerifyResult CurrentUidResult(string? text)
+    {
+        var uid = NormalizeUid(text);
+        return uid != null && uid.All(char.IsAsciiDigit)
+            ? new UidVerifyResult(UidVerifyStatus.Matched, null, uid)
+            : new UidVerifyResult(UidVerifyStatus.ReadFailed, "复制的 UID 格式无效");
     }
 
     private static string? NormalizeUid(string? uid)

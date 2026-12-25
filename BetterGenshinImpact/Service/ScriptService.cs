@@ -870,7 +870,24 @@ public partial class ScriptService : IScriptService
                 var hasSettingsBeforeRun = project.JsScriptSettingsObject != null;
                 try
                 {
-                    ArtifactBulkEndingRoute.Begin(project);
+                    string? bulkUid = null;
+                    if (ArtifactBulkEndingRoute.IsBulk(project))
+                    {
+                        var token = CancellationContext.Instance.Token;
+                        try
+                        {
+                            var read = await new OneDragon.OneDragonAccountCapability().ReadCurrentUidAsync(token);
+                            bulkUid = read.ActualUid;
+                            if (bulkUid == null) _logger.LogWarning("[狗粮团购] 批发账号 UID 无法读取：{Reason}；继续执行，今日批发标记无法判定", read.Reason);
+                        }
+                        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "[狗粮团购] 批发账号 UID 无法读取；继续执行，今日批发标记无法判定");
+                        }
+                        token.ThrowIfCancellationRequested();
+                    }
+                    ArtifactBulkEndingRoute.Begin(project, bulkUid);
                     await project.Run();
                     if (!CancellationContext.Instance.Cts.IsCancellationRequested)
                         ArtifactBulkEndingRoute.Complete(project);

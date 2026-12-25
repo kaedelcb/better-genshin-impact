@@ -24,6 +24,7 @@ internal static class ArtifactBulkEndingRoute
     private static ScriptGroupProject? _project;
     private static string? _observedRoute;
     private static string? _observedDate;
+    private static string? _observedUid;
     private static int? _initialCount;
     private static Result? _pending;
 
@@ -51,15 +52,16 @@ internal static class ArtifactBulkEndingRoute
     private static string? Merge(string? first, string? second)
         => first == null ? second : second == null || first == second ? first : Conflict;
 
-    private static bool IsBulk(ScriptGroupProject? project) => project?.Type == "Javascript"
+    internal static bool IsBulk(ScriptGroupProject? project) => project?.Type == "Javascript"
         && string.Equals(project.FolderName, BulkFolder, StringComparison.OrdinalIgnoreCase);
 
-    internal static void Begin(ScriptGroupProject project)
+    internal static void Begin(ScriptGroupProject project, string? uid)
     {
         if (!IsBulk(project)) return;
         lock (Sync)
         {
             _project = project;
+            _observedUid = !string.IsNullOrWhiteSpace(uid) && uid.All(char.IsAsciiDigit) ? uid : null;
             _observedRoute = null;
             _observedDate = GameDay(DateTimeOffset.UtcNow);
             _initialCount = null;
@@ -96,7 +98,8 @@ internal static class ArtifactBulkEndingRoute
             _project = null;
             // 脚本中止没有新的完成依据。已观察到冲突时也不能让旧 B 重新生效。
             if (_observedRoute != null)
-                _pending = new Result(GameDay(DateTimeOffset.UtcNow), null, ExecutionScope.Current?.ExpectedUid, BulkFolder);
+                _pending = new Result(GameDay(DateTimeOffset.UtcNow), null, _observedUid, BulkFolder);
+            _observedUid = null;
         }
     }
 
@@ -108,7 +111,8 @@ internal static class ArtifactBulkEndingRoute
             if (!ReferenceEquals(project, _project)) return;
             _project = null;
             var day = GameDay(DateTimeOffset.UtcNow);
-            var uid = ExecutionScope.Current?.ExpectedUid;
+            var uid = _observedUid;
+            _observedUid = null;
             var previous = _pending;
             // 即使读取或落盘中断，也不能在本进程继续采信旧 B。
             _pending = new Result(day, null, uid, BulkFolder);
