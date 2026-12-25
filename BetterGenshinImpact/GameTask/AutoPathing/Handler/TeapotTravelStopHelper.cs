@@ -181,7 +181,8 @@ public partial class PathExecutor
                 allowSwitch: waypoint.Action != ActionEnum.CombatScript.Code, point: point)) return true;
         point.TravelStopReady = true;
         point.MwktiaoIn = point.MavuikaFlightNeedsFinish = false;
-        if (TeapotRelayDecisions.CanRestoreApproachSprint(PartyConfig.TravelMode, waypoint, originalMove, true, false))
+        if (point.ApproachAction != TeapotApproachAction.None) point.SuppressOrdinarySprint();
+        else if (TeapotRelayDecisions.CanRestoreApproachSprint(PartyConfig.TravelMode, waypoint, originalMove, true, false))
             point.RestoreOrdinarySprint();
         Logger.LogInformation("自动赶路：{Name} 停车状态已确认，继续定位", point.TravelStop.Role ?? avatar?.Name ?? "普通行走");
         return true;

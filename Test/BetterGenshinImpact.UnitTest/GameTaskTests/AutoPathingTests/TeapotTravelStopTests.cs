@@ -2,11 +2,115 @@ using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
+using OpenCvSharp;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 
 public class TeapotTravelStopTests
 {
+    private readonly Waypoint _previous = new() { X = 50, Y = 100, MoveMode = "run" };
+    private readonly Waypoint _point = new() { X = 100, Y = 100, MoveMode = "dash" };
+    private readonly TeapotApproachGuard _guard = new();
+    private TeapotApproachAction Sample(float x, float y, long tick, bool eligible = true, bool allowPass = true, double radius = 4) =>
+        _guard.Observe(_point, _previous, new Point2f(x, y), tick, eligible, radius, allowPass);
+
+    [Fact]
+    public void CrossingAtSharpActualAngleFinishesOnlyThePlainPoint()
+    {
+        var next = new Waypoint { X = 150, Y = 100, MoveMode = "run" };
+        double turn = ContinuousTravelDecisions.ActualTurnAngle(_previous, _point, next, new(104, 108), new Point2f(96, 92));
+        Assert.True(ContinuousTravelDecisions.TurnTooSharp(turn, "玛薇卡"));
+        Assert.Equal(TeapotApproachAction.None, Sample(96, 92, 100));
+        Assert.Equal(TeapotApproachAction.Passed, Sample(104, 108, 200));
+    }
+
+    [Theory]
+    [InlineData("target", null, null, true)]
+    [InlineData("path", "fight", null, true)]
+    [InlineData("path", "combat_script", null, true)]
+    [InlineData("path", null, "sync", true)]
+    [InlineData("path", null, null, false)]
+    public void CrossingProtectedPointCanOnlyBrake(string type, string? action, string? sync, bool allowPass)
+    {
+        _point.Type = type;
+        _point.Action = action;
+        _point.SyncPointId = sync;
+        Sample(92, 100, 100);
+        Assert.Equal(TeapotApproachAction.Brake, Sample(108, 100, 200, allowPass: allowPass));
+    }
+
+    [Fact]
+    public void NearMissNeedsTwoOutwardSamplesAndDoesNotWidenDenseRadius()
+    {
+        Sample(94, 103, 100, radius: 2);
+        Assert.Equal(TeapotApproachAction.None, Sample(102, 103, 200, radius: 2));
+        Assert.Equal(TeapotApproachAction.None, Sample(105, 103, 300, radius: 2));
+        Assert.Equal(TeapotApproachAction.Brake, Sample(109, 103, 400, radius: 2));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void BothOrbitDirectionsBrakeWithoutWaitingForAFullLap(int direction)
+    {
+        for (int i = 0; i <= 6; i++)
+        {
+            double angle = i * direction * Math.PI / 10;
+            Assert.Equal(i == 6 ? TeapotApproachAction.Brake : TeapotApproachAction.None,
+                Sample(100 + (float)(10 * Math.Cos(angle)), 100 + (float)(10 * Math.Sin(angle)), i * 100));
+        }
+    }
+
+    [Fact]
+    public void BackAndForthChasingBrakesEvenWhenAnglesCancel()
+    {
+        for (int i = 0; i < 15; i++)
+            Assert.Equal(TeapotApproachAction.None, Sample(90, i % 2 == 0 ? 95 : 105, i * 100));
+        Assert.Equal(TeapotApproachAction.Brake, Sample(90, 105, 1500));
+    }
+
+    [Fact]
+    public void NormalApproachSmallWobbleAndStationaryWallDoNotBrake()
+    {
+        for (int i = 0; i < 15; i++) Assert.Equal(TeapotApproachAction.None, Sample(75 + i, 100, i * 100));
+        for (int i = 15; i < 35; i++) Assert.Equal(TeapotApproachAction.None, Sample(90, 99 + i % 2, i * 100));
+        for (int i = 35; i < 80; i++) Assert.Equal(TeapotApproachAction.None, Sample(90, 100, i * 100));
+        Assert.Equal(TeapotApproachAction.None, Sample(98, 100, 8000));
+    }
+
+    [Fact]
+    public void InvalidStaleRepeatedReversedAndJumpingSamplesNeverProvePassage()
+    {
+        Sample(92, 100, 100);
+        Assert.Equal(TeapotApproachAction.None, Sample(108, 100, 100));
+        Assert.Equal(TeapotApproachAction.None, Sample(108, 100, 700));
+        Assert.Equal(TeapotApproachAction.None, Sample(92, 100, 800));
+        Assert.Equal(TeapotApproachAction.None, Sample(100, 100, 900, eligible: false));
+        Assert.Equal(TeapotApproachAction.None, Sample(108, 100, 1000));
+        Assert.Equal(TeapotApproachAction.None, Sample(80, 100, 1100));
+        Assert.Equal(TeapotApproachAction.None, Sample(120, 100, 1200));
+    }
+
+    [Fact]
+    public async Task BrakeBlocksForwardUntilConfirmedAndTurnedAndResetsAtNextWaypoint()
+    {
+        await using var point = new PathExecutor.TeapotHurryOnState();
+        point.BeginApproachStop(TeapotApproachAction.Brake, 2);
+        Assert.False(point.CanResumeForward);
+        point.TravelStopReady = true;
+        point.ConfirmTravelStopped();
+        Assert.False(point.CanResumeForward);
+        point.FinishApproachTurn();
+        Assert.True(point.CanResumeForward);
+        Assert.True(point.TravelStopRequested);
+        Assert.False(point.SprintMouseLogo);
+        Assert.Equal(2, point.StopDistance);
+        await using var next = new PathExecutor.TeapotHurryOnState();
+        Assert.False(next.TravelStopRequested);
+        Assert.True(next.SprintMouseLogo);
+        Assert.Equal(4, next.StopDistance);
+    }
+
     [Fact]
     public async Task ForwardResumeWaitsForStopConfirmationAndRespectsStallPause()
     {

@@ -57,8 +57,26 @@ public partial class PathExecutor
         public TeapotTravelStopState TravelStop { get; } = new();
         public bool TravelStopRequested;
         public bool TravelStopReady;
-        // 停车复核会逐帧松开 W，确认完成前不能由寻路循环补按。
-        public bool CanResumeForward => !StallMovementPaused && (!TravelStopRequested || TravelStopReady);
+        public TeapotApproachAction ApproachAction { get; private set; }
+        public bool AwaitingApproachTurn { get; private set; }
+        // 异常停车后先用新定位原地转向，禁止单机循环提前补 W。
+        public bool CanResumeForward => !StallMovementPaused && !AwaitingApproachTurn && (!TravelStopRequested || TravelStopReady);
+
+        private double? _approachRadius;
+        public double StopDistance => _approachRadius ?? (HurryOnLogo ? 4 : 6);
+        public void BeginApproachStop(TeapotApproachAction action, double radius)
+        {
+            ApproachAction = action;
+            _approachRadius = radius;
+            AwaitingApproachTurn = true;
+            TravelStopRequested = true;
+            HurryOnLogo = false;
+            SuppressOrdinarySprint();
+            TravelDistance.Invalidate();
+            RequestHurryStop();
+        }
+
+        public void FinishApproachTurn() => AwaitingApproachTurn = false;
 
         public bool TryStartRelayStartupAction(Func<CancellationToken, Task> action, CancellationToken parent)
         {

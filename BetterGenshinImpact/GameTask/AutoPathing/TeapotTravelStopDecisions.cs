@@ -3,11 +3,82 @@ using System.Linq;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
+using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
 
 internal enum TeapotFooting { Unknown, OtherRole, Airborne, ActiveSkill, BrakeRequired, Ground, Transition, GroundUncertain }
 internal enum TeapotTravelStopStep { Wait, Land, Dismount, Brake, Switch, Ready, Failed }
+
+internal enum TeapotApproachAction { None, Passed, Brake }
+
+// 每个地面技能路点独立观察。只有真实穿过普通途经点可以结束本点，其余异常只要求制动。
+internal sealed class TeapotApproachGuard
+{
+    private long _since;
+    private double _best, _travelled, _angle, _maxAngle;
+    private int _awayFrames;
+    private Point2f? _last;
+    private long _lastTick;
+
+    internal void Reset() => _last = null;
+
+    internal TeapotApproachAction Observe(Waypoint target, Waypoint? previous, Point2f position, long tick,
+        bool eligible, double radius, bool allowPass)
+    {
+        double distance = Navigation.GetDistance(target, position);
+        if (!eligible || !TrustedMiniMapPosition.IsValid(position) || !double.IsFinite(distance) || distance > 40)
+        {
+            _last = null;
+            return TeapotApproachAction.None;
+        }
+        if (_last.HasValue && tick <= _lastTick) return TeapotApproachAction.None;
+        var prior = _last;
+        long gap = tick - _lastTick;
+        _last = position;
+        _lastTick = tick;
+        if (prior is not { } from || gap > 500 ||
+            (position.X - from.X) * (position.X - from.X) + (position.Y - from.Y) * (position.Y - from.Y) > 32 * 32)
+        {
+            Restart(distance, tick);
+            return TeapotApproachAction.None;
+        }
+
+        if (distance < radius) return TeapotApproachAction.None; // 留给正常到达流程。
+        if (distance > radius && ContinuousTravelDecisions.Reached(target, previous, position, from, radius))
+            return allowPass && ContinuousTravelDecisions.PlainPath(target) && string.IsNullOrEmpty(target.SyncPointId)
+                ? TeapotApproachAction.Passed : TeapotApproachAction.Brake;
+
+        double before = Navigation.GetDistance(target, from);
+        if (distance < _best - 1 || _best > 20)
+        {
+            Restart(distance, tick);
+            return TeapotApproachAction.None;
+        }
+        _awayFrames = distance > before + 0.5 ? _awayFrames + 1 : 0;
+        if (_awayFrames >= 2 && distance >= _best + 3) return TeapotApproachAction.Brake;
+
+        // 有位移却不靠近，且绕目标持续同向旋转。带符号角度避免左右抖动积成一圈。
+        double ax = from.X - target.X, ay = from.Y - target.Y;
+        double bx = position.X - target.X, by = position.Y - target.Y;
+        double step = Math.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+        if (step >= 2) _travelled += step;
+        _angle += Math.Atan2(ax * by - ay * bx, ax * bx + ay * by);
+        // 高速左右回追时转角可能相消。小幅定位抖动不累计为有效路程。
+        _maxAngle = Math.Max(_maxAngle, Math.Abs(_angle));
+        bool circling = tick - _since >= 600 && Math.Abs(_angle) >= Math.PI / 2;
+        bool oscillating = tick - _since >= 1500 && _travelled >= 24 && _maxAngle >= Math.PI / 4;
+        return circling || oscillating ? TeapotApproachAction.Brake : TeapotApproachAction.None;
+    }
+
+    private void Restart(double distance, long tick)
+    {
+        _since = tick;
+        _best = distance;
+        _awayFrames = 0;
+        _travelled = _angle = _maxAngle = 0;
+    }
+}
 
 // 单一停止动作的有界确认，不以失识或已发送按键代替落地/下车结果。
 internal sealed class TeapotTravelStopState
@@ -15,6 +86,7 @@ internal sealed class TeapotTravelStopState
     private const int TimeoutMs = 12000;
     private long? _startedAt;
     private long _lastFrame = long.MinValue;
+    internal long LastFrame => _lastFrame;
     private long? _lastLand, _lastDismount, _lastBrake;
     private int _dismountAttempts, _groundFrames, _brakeAttempts;
     private long _groundSince;

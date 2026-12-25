@@ -3755,11 +3755,18 @@ public partial class PathExecutor
         using var afterSwitch = teapotState.RefreshFrame || (trustedPosition != null && !keepForward) ? CaptureToRectArea() : null;
         if (afterSwitch != null) entryFrameTick = ArrivalFrameTick(afterSwitch);
         teapotState.RefreshFrame = false;
+        bool groundHurry = soloStallManaged || relay != null && TeapotRelayDecisions.GroundTravel(originalMove);
+        var approach = groundHurry && ProtectTeapotFooting && !TeapotTravelStopDecisions.IsExplicitAirAction(waypoint)
+            ? new TeapotApproachGuard() : null;
         bool positionMatched = false;
         Action<bool> observeMatch = matched =>
         {
             positionMatched = matched;
-            if (!matched) teapotState.TravelDistance.Invalidate();
+            if (!matched)
+            {
+                teapotState.TravelDistance.Invalidate();
+                approach?.Reset();
+            }
         };
         var (position, additionalTimeInMs) = trustedPosition == null
             ? await GetPositionAndTime(afterSwitch ?? screen, waypoint, isPoint, observePickupPosition,
@@ -3774,6 +3781,33 @@ public partial class PathExecutor
         Logger.LogDebug("粗略接近途经点，位置({x2},{y2})", $"{waypoint.GameX:F1}", $"{waypoint.GameY:F1}");
         long entrySampleTick = Environment.TickCount64;
         bool incomingSprint = false;
+        var previousMovement = approach != null ? PreviousMovementWaypoint() : null;
+        bool allowPass = allowContinuousForwardHandoff && previousMovement is WaypointForTrack priorTrack &&
+            nextWaypoint is WaypointForTrack nextTrack && SamePositionSpace(priorTrack, waypoint) && SamePositionSpace(waypoint, nextTrack);
+        // 即使大转角拒绝交接，也保留短路段的半径上限，不放宽越点条件。
+        double fallbackRadius = approach != null && continuousMovementTarget != null
+            ? ContinuousTravelDecisions.ArrivalRadius(PartyConfig, null, false, previousMovement, waypoint, continuousMovementTarget)
+            : 4;
+
+        // 正常交接优先。仅在轨迹异常时复核本帧真实赶路状态，不凭配置或旧图标认定高速移动。
+        bool TryBrakeApproach(ImageRegion frame, long tick, bool fresh, double? radius)
+        {
+            if (approach == null || teapotState.TravelStopRequested) return false;
+            bool eligible = fresh && !yellowBlood && !teapotState.StallMovementPaused && !teapotState.StallCancelling &&
+                !teapotState.StallSuppressSprint && !teapotState.IsFlyingIn && !teapotState.MwktiaoIn && ForwardKeyDown();
+            double limit = radius ?? fallbackRadius;
+            var action = approach.Observe(waypoint, previousMovement, position, tick, eligible, limit, allowPass);
+            if (action == TeapotApproachAction.None || !ContinuousForwardFrameSafe(frame) ||
+                ReadContinuousActiveSkill(relay, teapotState, frame, tick) is not { } role ||
+                !ContinuousTravelDecisions.FreshArrivalFrame(tick, Environment.TickCount64)) return false;
+            ct.ThrowIfCancellationRequested();
+            teapotState.BeginApproachStop(action, Math.Min(4, limit));
+            BrakeTeapotTravel();
+            Logger.LogInformation("自动赶路：{Role} {Reason}，停车复核，剩余距离 {Distance:F1}", role,
+                action == TeapotApproachAction.Passed ? "已穿过途经点" : "过冲或绕点，改为徒步靠近", Navigation.GetDistance(waypoint, position));
+            return true;
+        }
+
         // 已经越过多个密集路点时，先用上一路段携来的可信采样判断本点，再决定是否转向它。
         if (keepForward && _continuousForwardHandoff.Matches(waypoint) && ForwardKeyDown() && position != default &&
             additionalTimeInMs == 0 && (trustedPosition != null || positionMatched) &&
@@ -3791,20 +3825,25 @@ public partial class PathExecutor
                     TeapotRelayDecisions.GroundTravel(originalMove));
                 if (TryPrepareContinuousForwardHandoff(relay, teapotState, waypoint, nextWaypoint, continuousMovementTarget,
                         position, priorSample, afterSwitch ?? screen, allowContinuousForwardHandoff, true, yellowBlood,
-                        incomingSprint, priorSampleTick, entryFrameTick, out _))
+                        incomingSprint, priorSampleTick, entryFrameTick, out var entryRadius))
                 {
                     if (relay != null) relay.ContinueAtNextPoint = TeapotRelayDecisions.GroundTravel(continuousMovementTarget!.MoveMode);
                     return;
                 }
-                // 大转角必须在发送鼠标旋转之前制动；小转角沿用主循环的增量转向。
-                float turnLimit = (relay?.LastActive == "玛薇卡" || relay == null && _hurryOnAvatar == "玛薇卡") &&
-                    ReadContinuousActiveSkill(relay, teapotState, afterSwitch ?? screen, entryFrameTick) == "玛薇卡" ? 60 : 90;
-                float? handoffDiff = CameraRotateService.TryRotateToApproach(_rotateTask, targetOrientation, afterSwitch ?? screen, turnLimit);
-                if (!handoffDiff.HasValue || Math.Abs(handoffDiff.Value) >= turnLimit)
+                if (priorSample is { } from) approach?.Observe(waypoint, previousMovement, from, priorSampleTick, true, 4, false);
+                if (TryBrakeApproach(afterSwitch ?? screen, entryFrameTick, true, entryRadius)) keepForward = false;
+                else
                 {
-                    StopUntrustedMovement();
-                    await SettleStoppedContinuousInputAsync(teapotState);
-                    keepForward = false;
+                    // 大转角必须在发送鼠标旋转之前制动；小转角沿用主循环的增量转向。
+                    float turnLimit = (relay?.LastActive == "玛薇卡" || relay == null && _hurryOnAvatar == "玛薇卡") &&
+                        ReadContinuousActiveSkill(relay, teapotState, afterSwitch ?? screen, entryFrameTick) == "玛薇卡" ? 60 : 90;
+                    float? handoffDiff = CameraRotateService.TryRotateToApproach(_rotateTask, targetOrientation, afterSwitch ?? screen, turnLimit);
+                    if (!handoffDiff.HasValue || Math.Abs(handoffDiff.Value) >= turnLimit)
+                    {
+                        StopUntrustedMovement();
+                        await SettleStoppedContinuousInputAsync(teapotState);
+                        keepForward = false;
+                    }
                 }
             }
             else keepForward = false;
@@ -3815,7 +3854,7 @@ public partial class PathExecutor
             keepForward = false;
         }
         await DrainContinuousForwardCleanupAsync();
-        if (!keepForward)
+        if (!keepForward && !teapotState.TravelStopRequested)
         {
             if (soloStallManaged) _teapotSoloStall.Observe(0, 0, TimeSpan.Zero, false);
             await WaitUntilRotatedTo(targetOrientation, 5);
@@ -3823,7 +3862,6 @@ public partial class PathExecutor
         }
         moveToStartTime = DateTime.UtcNow;
         var stuckWindow = new OrdinaryStuckWindow(DateTime.UtcNow);
-        bool groundHurry = soloStallManaged || relay != null && TeapotRelayDecisions.GroundTravel(originalMove);
         var fastMode = false;
         var fastModeColdTime = DateTime.MinValue;
         var prevNotTooFarPosition = position;
@@ -3876,7 +3914,7 @@ public partial class PathExecutor
         var moveLoopDelayMs = PartyConfig.UseNewHurrySystem && _hurryOnAvatar == "瓦雷莎" && avatar != null ? 50 : 100;
 
         // 按下w，一直走；瓦雷莎正常交接保持已按下的 W，不重发导致疾冲退出的按键。
-        if (!flyDelay && !teapotState.StallMovementPaused && (!keepForward || !ForwardKeyDown()))
+        if (!flyDelay && teapotState.CanResumeForward && (!keepForward || !ForwardKeyDown()))
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
         
         while (!ct.IsCancellationRequested)
@@ -3990,7 +4028,7 @@ public partial class PathExecutor
                      fastMode = false;
                      await SettleStoppedContinuousInputAsync(teapotState);
                      ForgetVaresaDashAfterStop(teapotState, relay);
-                     double stopDistance = isPoint ? (teapotState.HurryOnLogo ? 4 : 6) : closeDistance ?? (retryDis > 6 ? 15 : 4);
+                     double stopDistance = isPoint ? teapotState.StopDistance : closeDistance ?? (retryDis > 6 ? 15 : 4);
                      if (!flyDelay && Navigation.GetDistance(waypoint, position) >= stopDistance)
                      {
                          if (teapotState.StallPauseUntil != 0 && additionalTimeInMs == 0)
@@ -4181,17 +4219,47 @@ public partial class PathExecutor
                 await Delay(moveLoopDelayMs, ct);
                 continue; // 退出确认期间不重按 W、交接路点或启动其他赶路动作。
             }
+            // 没有连续交接机会时也要记录停车前的最后一段位移，避免停车后回追已穿过的途经点。
+            if (continuousMovementTarget == null && TryBrakeApproach(screen2, frameTick, freshTravelDistance, null))
+            {
+                await Delay(moveLoopDelayMs, ct);
+                continue;
+            }
             if (isPoint && await HandleTeapotStoppingFrameAsync(teapotState, waypoint, skillNext, skillNextDistance,
                     originalMove, distance, freshTravelDistance, screen2, frameTick))
             {
                 if (groundHurry)
                 {
                     stuckWindow.Suspend();
-                    if (teapotState.TravelStopReady) teapotState.ConfirmTravelStopped();
+                    if (teapotState.TravelStopReady)
+                    {
+                        teapotState.ConfirmTravelStopped();
+                        if (teapotState.ApproachAction == TeapotApproachAction.Passed) break;
+                    }
                 }
                 fastMode = false;
                 await Delay(moveLoopDelayMs, ct);
                 continue; // 停车收尾中仍逐帧定位，禁止其余赶路/脱困输入抢占。
+            }
+
+            if (teapotState.AwaitingApproachTurn && teapotState.TravelStopReady)
+            {
+                if (!freshTravelDistance || frameTick <= teapotState.TravelStop.LastFrame)
+                {
+                    await Delay(moveLoopDelayMs, ct);
+                    continue;
+                }
+                if (distance >= teapotState.StopDistance)
+                {
+                    await WaitUntilRotatedTo(Navigation.GetTargetOrientation(waypoint, position), 5);
+                    await CheckMovementInterruptionAsync(isPoint);
+                    if (_consecutiveRotationTimeoutCount != 0) continue;
+                    teapotState.FinishApproachTurn();
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                    await Delay(moveLoopDelayMs, ct);
+                    continue;
+                }
+                // 已在普通接近范围内，保持停车，让下方按原节点规则判断到达。
             }
 
             // 原单角色入口仍用旧赶路动作，但每帧先复用已取得的小地图坐标判断脱困。
@@ -4239,6 +4307,14 @@ public partial class PathExecutor
             {
                 if (relay != null) relay.ContinueAtNextPoint = TeapotRelayDecisions.GroundTravel(continuousMovementTarget!.MoveMode);
                 break;
+            }
+            if (continuousMovementTarget != null && TryBrakeApproach(screen2, frameTick, freshTravelDistance && !skipSoloHurryForStall, continuousArrivalRadius))
+            {
+                lastContinuousSample = null;
+                stuckWindow.Suspend();
+                fastMode = false;
+                await Delay(moveLoopDelayMs, ct);
+                continue;
             }
             lastContinuousSample = freshForHandoff ? position : null;
             lastContinuousSampleTick = sampleTick;
@@ -4406,7 +4482,7 @@ public partial class PathExecutor
             }
             var stopThresholdNonPoint = closeDistance.HasValue ? closeDistance.Value : (retryDis > 6 ? 15 : 4);
             if (!(isPoint && !PartyConfig.UseNewHurrySystem && teapotState.StallMovementPaused) &&
-                distance < (!isPoint ? stopThresholdNonPoint : continuousArrivalRadius ?? (teapotState.HurryOnLogo ? 4 : 6)))
+                distance < (!isPoint ? stopThresholdNonPoint : continuousArrivalRadius ?? teapotState.StopDistance))
             {
                 // 连续交接已在前面处理。真正到点不应在等待取消后台输入时继续按 W 越过目标。
                 if (teapotState.ControlsHurryInput && teapotState.HurryInputBusy)
