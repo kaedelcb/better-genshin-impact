@@ -247,6 +247,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         if (!HasChanges) _undoing = false;
         if (HasChanges) PreviewChanges(closeAfter);
         else if (closeAfter) FinishClose();
+        else if (_refreshPending && _pending == null) RefreshAfterChange();
         else Render();
     }
 }

@@ -216,6 +216,7 @@ public sealed partial class RoomOperations
                 if (caller != null)
                 {
                     caller.CurrentProgress = syncProgress;
+                    caller.FightingAtSync = false;
                     // route-anchor 阶段 5：到达同步点属于"真实推进"，刷新锚点侧有效活动时间
                     // （不改变锚点成员状态：状态只由完成/就绪/战斗/复苏等语义事件决定）
                     ObserveRouteAnchorActivityLocked(room, caller.PlayerUid, null, DateTime.UtcNow);
@@ -518,17 +519,7 @@ public sealed partial class RoomOperations
         //   syncProgress<0       → 必须等（兼容旧客户端 / route_sync_done）
         //   CurrentProgress > SP → 已穿过此同步点，豁免不阻塞广播
         //   否则                 → 在此同步点或更早，必须等
-        var requiredPlayers = onlinePlayers.Where(p =>
-        {
-            if (p.IsAbnormal)
-            {
-                if (syncProgress < 0) return true;
-                return p.TargetProgress == syncProgress;
-            }
-            if (syncProgress < 0) return true;
-            if (p.CurrentProgress > syncProgress) return false;
-            return true;
-        }).ToList();
+        var requiredPlayers = onlinePlayers.Where(p => RequiredAtSync(p, syncProgress)).ToList();
 
         _logger.LogInformation("[ShouldBroadcast] 需要等待的玩家: {List}",
             string.Join(",", requiredPlayers.Select(p => $"{p.PlayerUid}(Abn={p.IsAbnormal},T={p.TargetProgress},C={p.CurrentProgress})")));
@@ -545,6 +536,26 @@ public sealed partial class RoomOperations
         return allArrived;
     }
 
+    private static bool RequiredAtSync(PlayerInfo player, long progress) => progress < 0
+        || (player.IsAbnormal ? player.TargetProgress == progress : player.CurrentProgress <= progress);
+
+    // 只查询当前集合点仍需等待的成员，不改到达集合，也不授予放行。
+    internal (bool Fighting, bool Recovering) ReadSyncBlockers(GatewayHandlerContext ctx, string syncId, long progress, string revision)
+    {
+        var (room, _) = _roomManager.GetRoomByConnectionId(ctx.ConnectionId);
+        if (room == null || string.IsNullOrEmpty(revision)) return default;
+        lock (room)
+        {
+            if (room.HostConfig?.RoomSettingsRevision != revision || !room.HasActiveRouteExecution || room.BlocksRecoverySensitiveAdvance
+                || !room.HasExecutorConnection(ctx.ConnectionId) || room.BroadcastedSyncIds.Contains(syncId)
+                || !room.ArrivalSets.TryGetValue(syncId, out var arrivals) || !arrivals.Contains(ctx.ConnectionId)
+                || room.ArrivalSetProgress.GetValueOrDefault(syncId, -1) != progress) return default;
+            var blocked = room.RouteExecutors.Where(p => !arrivals.Contains(p.ConnectionId) && RequiredAtSync(p, progress)
+                && (room.HostWorld != null || DateTime.UtcNow - p.LastHeartbeat < TimeSpan.FromMinutes(2))).ToArray();
+            return (blocked.Any(p => p.FightingAtSync && !p.IsAbnormal), blocked.Any(p => p.RecoveringAtSync && p.IsAbnormal));
+        }
+    }
+
     /// <summary>
     /// 静态版本（兼容旧调用），无日志
     /// </summary>
@@ -558,17 +569,7 @@ public sealed partial class RoomOperations
         if (onlinePlayers.Count == 0) return false;
 
         // 与实例 overload 对称（multiplayer-sync-skip-by-progress §2.1 / §2.2）
-        var requiredPlayers = onlinePlayers.Where(p =>
-        {
-            if (p.IsAbnormal)
-            {
-                if (syncProgress < 0) return true;
-                return p.TargetProgress == syncProgress;
-            }
-            if (syncProgress < 0) return true;
-            if (p.CurrentProgress > syncProgress) return false;
-            return true;
-        }).ToList();
+        var requiredPlayers = onlinePlayers.Where(p => RequiredAtSync(p, syncProgress)).ToList();
 
         if (requiredPlayers.Count == 0) return true;
 

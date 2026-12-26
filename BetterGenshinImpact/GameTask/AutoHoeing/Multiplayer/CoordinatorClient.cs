@@ -250,6 +250,7 @@ public partial class CoordinatorClient : IAsyncDisposable
     // 仅在测试中赋值；生产路径下保持 null → IsConnected fallback 到网关连接状态。
     internal bool? _testIsConnectedOverride;
     internal TimeSpan? _testStrictWaitBudget;
+    internal Mistletoe.Shared.RoomExecutionRules? SyncWaitRules { get; set; }
     internal TimeSpan? _testAuxiliaryBudget;
     internal TimeSpan? _testRoomRecoveryBudget;
     internal string? _testConnectionIdOverride;
@@ -2632,6 +2633,9 @@ public partial class CoordinatorClient : IAsyncDisposable
     {
         ct.ThrowIfCancellationRequested();
         var waitBudget = remainingBudget ?? _testStrictWaitBudget ?? StrictSyncBudget;
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var rules = remainingBudget == null ? SyncWaitRules : null;
+        var checkBlockers = rules != null && (rules.Values.ContainsKey("fightExtraWaitSeconds") || rules.Values.ContainsKey("rejoinMaxWaitSeconds"));
         using var linkedCts = CreateRpcBudget(ct, waitBudget);
         void CheckRendezvousRedirect()
         {
@@ -2720,7 +2724,31 @@ public partial class CoordinatorClient : IAsyncDisposable
                 // 每次循环迭代前检查超时/取消，确保 linkedCts 取消后立即退出而不是继续重试
                 linkedCts.Token.ThrowIfCancellationRequested();
 
-                var completed = await Task.WhenAny(tcs.Task, Task.Delay(retryIntervalMs, linkedCts.Token));
+                var remaining = waitBudget - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                if (checkBlockers && remaining <= TimeSpan.FromSeconds(2))
+                {
+                    checkBlockers = false;
+                    CheckRendezvousRedirect();
+                    using var query = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token);
+                    var blockers = ReadExtraSyncWaitAsync(rules!, syncId, syncProgress, query.Token);
+                    if (await Task.WhenAny(tcs.Task, blockers) == tcs.Task)
+                    {
+                        query.Cancel();
+                        break;
+                    }
+                    var extra = await blockers;
+                    linkedCts.Token.ThrowIfCancellationRequested();
+                    CheckRendezvousRedirect();
+                    if (extra > 0 && !tcs.Task.IsCompleted)
+                    {
+                        waitBudget += TimeSpan.FromSeconds(extra);
+                        var left = waitBudget - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                        if (left > TimeSpan.Zero) linkedCts.CancelAfter(left);
+                        _logger.LogInformation("[联机] 集合点 {SyncId} 仍有战斗或恢复中的成员，额外等待 {Seconds} 秒", syncId, extra);
+                    }
+                }
+                var delay = checkBlockers ? Math.Min(retryIntervalMs, Math.Max(1, (int)(remaining.TotalMilliseconds - 2000))) : retryIntervalMs;
+                var completed = await Task.WhenAny(tcs.Task, Task.Delay(delay, linkedCts.Token));
                 if (completed == tcs.Task)
                 {
                     // 收到 AllArrived（tcs.Task 完成）→ 退出循环
@@ -2751,7 +2779,7 @@ public partial class CoordinatorClient : IAsyncDisposable
                 _logger.LogWarning("[联机] 房间已关闭，集合点 {SyncId} 未取得全员到达确认", syncId);
             else
                 _logger.LogWarning("[联机] 集合点 {SyncId} 的等待已中断，未取得全员到达确认（含重连在内的等待上限 {Seconds} 秒）",
-                    syncId, (_testStrictWaitBudget ?? TimeSpan.FromSeconds(120)).TotalSeconds);
+                    syncId, waitBudget.TotalSeconds);
             throw;
         }
         catch (Exception ex)
@@ -2763,6 +2791,27 @@ public partial class CoordinatorClient : IAsyncDisposable
         {
             AllArrived -= OnArrived;
             RoomClosed -= OnRoomClosed;
+        }
+    }
+
+    private async Task<int> ReadExtraSyncWaitAsync(Mistletoe.Shared.RoomExecutionRules rules, string syncId, long syncProgress, CancellationToken ct)
+    {
+        if (_gateway == null || !IsConnected || !_gateway.SupportsCapability(Mistletoe.Shared.RoomExecutionRules.SyncWaitCapability)) return 0;
+        using var query = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        query.CancelAfter(TimeSpan.FromSeconds(1));
+        try
+        {
+            var reply = await _gateway.QueryAsync("sync.waitBlockers", new { syncId, syncProgress, revision = rules.Revision }, null, query.Token);
+            int Seconds(string key) => rules.Values.TryGetValue(key, out var text)
+                && double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var value)
+                && value is > 0 and <= 86400 ? (int)value : 0;
+            return Math.Max(reply.GetBool("fighting") ? Seconds("fightExtraWaitSeconds") : 0,
+                reply.GetBool("recovering") ? Seconds("rejoinMaxWaitSeconds") : 0);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "[联机] 未确认集合点阻塞状态，保留原等待预算");
+            return 0;
         }
     }
 

@@ -178,9 +178,13 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
     private TextBlock Text(string text, string style) => new() { Text = text, Style = StyleFor(style), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private Button Button(string text) => new() { Content = text, Style = StyleFor("RoomAction"), Margin = new Thickness(8, 0, 0, 0) };
 
+    private bool _refreshPending;
+
     internal void RefreshAfterChange()
     {
-        if (_closed || _saving || _pending != null || !_current()) return;
+        if (_closed || !_current()) return;
+        if (_saving || _pending != null) { _refreshPending = true; return; }
+        _refreshPending = false;
         if (HasChanges || _previewing)
         {
             _status.Text = "目标配置有变化，草稿已保留。请重新读取核对。";
@@ -200,7 +204,8 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         _status.Text = "正在读取目标执行端…";
         Render();
         if (_readRules != null) _ = RefreshRulesAsync();
-        if (_readShared != null && _type is ControlRoomType.Pot or ControlRoomType.Purchase && !SharedChanged) _ = RefreshSharedAsync(query.Token);
+        if (_readShared != null && _type is ControlRoomType.Pot or ControlRoomType.Purchase or ControlRoomType.ChuanSan && !SharedChanged)
+            _ = RefreshSharedAsync(query.Token);
         try
         {
             var result = await _read(new(_room.RoomCode, _type, member.Uid, group), query.Token);
@@ -225,7 +230,11 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         }
         catch (Exception) when (_closed || query.IsCancellationRequested || _pending != query) { }
         finally { if (_pending == query) _pending = null; }
-        if (!_closed && !query.IsCancellationRequested) Render();
+        if (!_closed && !query.IsCancellationRequested)
+        {
+            Render();
+            if (_refreshPending) RefreshAfterChange();
+        }
     }
 
     private void Render()
@@ -335,7 +344,11 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
                     Row("组队与轮换", title + " · 加入方式", task.Values.GetValueOrDefault("加入方式"));
                     Row("组队与轮换", title + " · 目标房主", task.Values.GetValueOrDefault("指定房主名称"));
                 }
-                foreach (var (key, value) in task.Values) Row("独立任务", title + "\n" + key, value, key, task.TaskId);
+                foreach (var (key, value) in task.Values)
+                {
+                    var waitOnly = key is "战斗额外等待（秒）" or "重新加入或复苏额外等待（秒）";
+                    Row("独立任务", title + "\n" + key + (waitOnly ? " · 仅房间统一设置启用额外计时" : ""), value, key, task.TaskId);
+                }
             }
             foreach (var (key, value) in values.GroupValues) Row("配置组", key, value, key);
             if (values.Personal is { } personal)

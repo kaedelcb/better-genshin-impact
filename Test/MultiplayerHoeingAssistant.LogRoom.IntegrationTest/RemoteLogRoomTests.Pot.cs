@@ -109,6 +109,18 @@ public sealed partial class RemoteLogRoomTests
             await client.ReportControlStatusAsync(new ControlStatus { PlayerUid = uid, PlayerName = uid, RoomCode = code,
                 TaskStatusAvailable = true, BgiStatus = "running" });
         }
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        holder.MemberSettingsReceived += message =>
+        {
+            if (message.Name == "execution.settings.changed" && message.RoomCode == code) changed.TrySetResult();
+        };
+        await AssistantRoomOwnership.SavePotSettingsAsync(url, a, code, pwd, true, new([b], false, true, 2), () => { }, read.PotSettings);
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        var refreshed = await AssistantRoomOwnership.ReadMemberRoomAsync(url, b, code, pwd, true, ct);
+        Assert.Equal(2, refreshed.PotSettings!.Limit);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => AssistantRoomOwnership.SavePotSettingsAsync(url, a, code, pwd, true,
+            new([b], false, true, 3), () => { }, read.PotSettings));
+        await AssistantRoomOwnership.SavePotSettingsAsync(url, a, code, pwd, true, read.PotSettings, () => { }, refreshed.PotSettings);
         var reply = await main.SyncPotAsync(new(code, "manual", "fixture", [a]), ct);
         Assert.True(reply?.Accepted, reply?.Reason);
         Assert.NotNull(reply!.Assignment);

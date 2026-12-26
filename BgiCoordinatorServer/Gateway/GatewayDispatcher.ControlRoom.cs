@@ -27,19 +27,29 @@ public sealed partial class GatewayDispatcher
 
         _queries[GatewayProtocol.Names.ControlRoomMemberGet] = (env, _) => Task.FromResult<object?>(
             _ops.GetMemberControlRoom(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password")));
-        _commands[GatewayProtocol.Names.ControlRoomMemberPurchase] = (env, _) => Task.FromResult<object?>(
-            _ops.SaveMemberPurchaseSettings(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password"),
-                Get<Mistletoe.Shared.PurchaseRoomSettings>(env, "settings"), Get<Mistletoe.Shared.PurchaseRoomSettings>(env, "expectedSettings")));
+        _commands[GatewayProtocol.Names.ControlRoomMemberPurchase] = async (env, _) =>
+        {
+            var code = GetString(env, "roomCode");
+            var result = _ops.SaveMemberPurchaseSettings(code, GetString(env, "playerUid"), GetString(env, "password"),
+                Get<Mistletoe.Shared.PurchaseRoomSettings>(env, "settings"), Get<Mistletoe.Shared.PurchaseRoomSettings>(env, "expectedSettings"));
+            if (result.Success) await _ops.NotifyExecutionChangedAsync(code, null);
+            return result;
+        };
         _commands[GatewayProtocol.Names.ControlRoomMemberHolderLaunch] = (env, _) => Task.FromResult<object?>(
             _ops.ManageMemberHolderLaunch(GetString(env, "playerUid"), GetString(env, "password"),
                 Get<Mistletoe.Shared.HolderLaunchRoomRequest>(env, "request")));
         _commands[GatewayProtocol.Names.ControlRoomMemberNicknames] = (env, _) => Task.FromResult<object?>(
             _ops.SaveMemberGameNicknames(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password"),
                 Get<Dictionary<string, string>>(env, "gameNicknames")));
-        _commands[GatewayProtocol.Names.ControlRoomMemberType] = (env, ctx) => Task.FromResult<object?>(
-            !CanWriteChuanSan(env, ctx) ? new Services.ControlRoomManagementResult(false, "当前助手不支持传三设置。") :
-            _ops.SaveMemberRoomType(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password"), GetString(env, "roomType"),
-                Get<Mistletoe.Shared.ChuanSanRoomSettings>(env, "chuanSanSettings"), Get<string>(env, "expectedChuanSanRevision")));
+        _commands[GatewayProtocol.Names.ControlRoomMemberType] = async (env, ctx) =>
+        {
+            if (!CanWriteChuanSan(env, ctx)) return new Services.ControlRoomManagementResult(false, "当前助手不支持传三设置。");
+            var code = GetString(env, "roomCode");
+            var result = _ops.SaveMemberRoomType(code, GetString(env, "playerUid"), GetString(env, "password"), GetString(env, "roomType"),
+                Get<Mistletoe.Shared.ChuanSanRoomSettings>(env, "chuanSanSettings"), Get<string>(env, "expectedChuanSanRevision"));
+            if (result.Success) await _ops.NotifyExecutionChangedAsync(code, null);
+            return result;
+        };
         _commands[GatewayProtocol.Names.ControlRoomMemberDelete] = (env, _) => Task.FromResult<object?>(
             _ops.DeleteMemberControlRoom(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password")));
 
@@ -242,8 +252,13 @@ public sealed partial class GatewayDispatcher
                 : new Mistletoe.Shared.ChuanSanPoolReply(false, "当前助手不支持传三账号池"));
         _commands["control.chuansan.sync"] = (env, ctx) => Task.FromResult<object?>(
             _ops.SyncChuanSan(ctx, Get<Mistletoe.Shared.ChuanSanRequest>(env, "request")));
-        _commands["control.pot.settings"] = (env, _) => Task.FromResult<object?>(
-            _ops.ManagePotSettings(Get<Mistletoe.Shared.PotSettingsRequest>(env, "request")));
+        _commands["control.pot.settings"] = async (env, _) =>
+        {
+            var request = Get<Mistletoe.Shared.PotSettingsRequest>(env, "request");
+            var result = _ops.ManagePotSettings(request);
+            if (result.Accepted && request?.Settings != null) await _ops.NotifyExecutionChangedAsync(request.RoomCode, null);
+            return result;
+        };
         _commands["control.pot.sync"] = (env, ctx) => Task.FromResult<object?>(
             _ops.SyncPot(ctx, Get<Mistletoe.Shared.PotSyncRequest>(env, "request")));
 

@@ -35,6 +35,72 @@ public sealed class HoeingConnectionRecoveryBoundaryTests
             Task.FromResult(Response(request, new { success = true }));
     }
 
+    [Theory]
+    [InlineData("fightExtraWaitSeconds", true, false, true, true)]
+    [InlineData("fightExtraWaitSeconds", false, true, true, false)]
+    [InlineData("rejoinMaxWaitSeconds", false, true, true, true)]
+    [InlineData("rejoinMaxWaitSeconds", true, false, true, false)]
+    [InlineData("rejoinMaxWaitSeconds", false, true, false, false)]
+    [InlineData("fightExtraWaitSeconds", false, false, true, false)]
+    [InlineData("fightExtraWaitSeconds", true, false, true, false, 0)]
+    public async Task ExplicitRoomWaitChangesDeadlineOnlyForReportedBlocker(string key, bool fighting, bool recovering,
+        bool supported, bool shouldWait, int seconds = 1)
+    {
+        await using var client = Client();
+        client.SyncWaitRules = new("ABC123", "hoeing", "reg", "rev", new() { [key] = seconds.ToString() });
+        client._testStrictWaitBudget = TimeSpan.FromMilliseconds(600);
+        client._testWaitRetryIntervalMs = 40;
+        var gateway = client.GetOrCreateGatewayForTest();
+        if (supported) gateway.GetType().GetProperty("ServerCapabilities")!.SetValue(gateway, new[] { "hoeing.syncWaitBlockers.v1" });
+        var queries = 0;
+        gateway._testInvokeOverride = (_, request, _) =>
+        {
+            Assert.Equal("sync.waitBlockers", request.Name);
+            Assert.Equal("strict_2", request.GetString("syncId"));
+            Assert.Equal("rev", request.GetString("revision"));
+            queries++;
+            return Task.FromResult(Response(request, new { fighting, recovering }));
+        };
+        gateway._testSendOverride = (_, _, _) => Task.CompletedTask;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var wait = client.WaitForAllPlayersAsync("strict_2", limit.Token, 101);
+        if (shouldWait)
+        {
+            await Task.Delay(850, limit.Token);
+            Assert.False(wait.IsCompleted);
+            Arrive(client, "other");
+            Assert.False(wait.IsCompleted);
+            Arrive(client, "strict_2");
+            Assert.True(await wait);
+        }
+        else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(TimeSpan.FromMilliseconds(1200)));
+        Assert.Equal(supported ? 1 : 0, queries);
+        Assert.False(limit.IsCancellationRequested);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExtraSyncWaitNeverRenewsOrOverridesManualStop(bool stop)
+    {
+        await using var client = Client();
+        client.SyncWaitRules = new("ABC123", "hoeing", "reg", "rev", new() { ["fightExtraWaitSeconds"] = "1", ["rejoinMaxWaitSeconds"] = "1" });
+        client._testStrictWaitBudget = TimeSpan.FromMilliseconds(600);
+        client._testWaitRetryIntervalMs = 30;
+        var gateway = client.GetOrCreateGatewayForTest();
+        gateway.GetType().GetProperty("ServerCapabilities")!.SetValue(gateway, new[] { "hoeing.syncWaitBlockers.v1" });
+        var queries = 0;
+        gateway._testInvokeOverride = (_, request, _) => { queries++; return Task.FromResult(Response(request, new { fighting = true, recovering = true })); };
+        gateway._testSendOverride = (_, _, _) => Task.CompletedTask;
+        using var cancel = new CancellationTokenSource();
+        var wait = client.WaitForAllPlayersAsync("strict_2", cancel.Token, 101);
+        await Task.Delay(800);
+        Assert.False(wait.IsCompleted);
+        if (stop) cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(TimeSpan.FromMilliseconds(stop ? 400 : 1500)));
+        Assert.Equal(1, queries);
+    }
+
     [Fact]
     public async Task Strict2CancellationCannotReachActionStrict3OrNextRoute()
     {

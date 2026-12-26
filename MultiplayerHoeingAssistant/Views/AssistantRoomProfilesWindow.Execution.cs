@@ -10,6 +10,7 @@ public partial class AssistantRoomProfilesWindow
     private RoomExecutionSettingsWindow? _executionWindow;
     internal Func<ChuanSanRoomSettings, string, Task<Services.OwnedAssistantRoom>>? SaveRemoteChuanSan { get; set; }
     internal Func<CancellationToken, Task<RoomExecutionRules?>>? ReadRemoteRules { get; set; }
+    internal Func<CancellationToken, Task<Services.OwnedAssistantRoom>>? ReadRemoteChuanSan { get; set; }
     internal Func<RoomExecutionRuleEdit, Task<RoomExecutionRuleReply>>? SaveRemoteRules { get; set; }
 
     private void OpenExecutionSettingsClick(object sender, RoutedEventArgs e)
@@ -52,7 +53,7 @@ public partial class AssistantRoomProfilesWindow
                 return AcceptShared(updated);
             }, async token =>
             {
-                var updated = await vm.ReadSharedRoomExecutionAsync(profile, token);
+                var updated = _remoteChuanSan ? await ReadRemoteChuanSan!(token) : await vm.ReadSharedRoomExecutionAsync(profile, token);
                 token.ThrowIfCancellationRequested();
                 return AcceptShared(updated);
             }, owner => vm.PrepareExecutionActionsAsync(profile.Id, owner));
@@ -75,11 +76,20 @@ public partial class AssistantRoomProfilesWindow
         }
         Services.OwnedAssistantRoom AcceptShared(Services.OwnedAssistantRoom updated)
         {
-            if (!ReferenceEquals(ProfilesList.SelectedItem, profile) || CurrentNicknameTarget() != context || !ReferenceEquals(room, _memberRoom)
-                || updated.RoomType != room.RoomType || updated.Members == null || !updated.Members.Select(m => m.Uid).SequenceEqual(room.Members!.Select(m => m.Uid)))
+            if (!ReferenceEquals(ProfilesList.SelectedItem, profile) || !_remoteChuanSan && CurrentNicknameTarget() != context || !ReferenceEquals(room, _memberRoom)
+                || updated.RoomCode != room.RoomCode || updated.RoomType != room.RoomType || updated.Members == null || !updated.Members.Select(m => m.Uid).SequenceEqual(room.Members!.Select(m => m.Uid)))
                 throw new InvalidOperationException("房间或成员已变化，请重新打开");
             if (_savedEditorFields is not { } baseline || baseline.Pot != ReadPotEditor() || baseline.Purchase != ReadPurchaseEditor())
                 throw new InvalidOperationException("原房间页面有未保存的共享设置，请先处理原草稿");
+            if (updated.ChuanSanSettings != null)
+            {
+                if (baseline.ChuanSan != ReadChuanSanEditor()) throw new InvalidOperationException("传三草稿已保留，请核对后再保存");
+                if (updated.ChuanSanRevision != room.ChuanSanRevision)
+                {
+                    LoadChuanSanMembers(updated.Members, updated.ChuanSanSettings);
+                    baseline = baseline with { ChuanSan = ReadChuanSanEditor() };
+                }
+            }
             _memberRoom = room = updated;
             if (updated.PotSettings != null) PotEditor.LoadMembers(updated.Members, updated.PotSettings);
             if (updated.PurchaseSettings != null) LoadPurchaseSettings(updated.PurchaseSettings, updated.Members.Select(m => m.Uid).ToArray());

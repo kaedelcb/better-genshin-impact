@@ -34,6 +34,37 @@ public sealed class WorldPlanSyncReplayTests
     }
 
     [Fact]
+    public async Task ExtraWaitUsesOnlyRequiredLiveExecutorsAtTheCurrentPointAndNeverReleasesIt()
+    {
+        var (h, code) = Room();
+        var host = GatewayHandlerContext.V3("host");
+        var guest = GatewayHandlerContext.V3("member");
+        var room = h.RoomManager.GetRoom(code)!;
+        room.HostConfig = new() { RoomSettingsRevision = "rev" };
+        await h.Ops.WaitForAllPlayersAsync(host, "strict_2", 101);
+        (bool, bool) Query() => h.Ops.ReadSyncBlockers(host, "strict_2", 101, "rev");
+        Assert.Equal((false, false), Query());
+        await h.Ops.FightingStatusChangedAsync(guest, "B", true);
+        Assert.Equal((true, false), Query());
+        Assert.Equal((false, false), h.Ops.ReadSyncBlockers(host, "strict_2", 101, "old"));
+        Assert.Equal((false, false), h.Ops.ReadSyncBlockers(host, "strict_2", 102, "rev"));
+        Assert.Equal((false, false), h.Ops.ReadSyncBlockers(guest, "strict_2", 101, "rev"));
+        await h.Ops.FightingStatusChangedAsync(guest, "B", false);
+        Assert.Equal((false, false), Query());
+        await h.Ops.MemberStatusChangedAsync(guest, "B", "Reviving", 101);
+        Assert.Equal((false, true), Query());
+        await h.Ops.MemberStatusChangedAsync(guest, "B", "Rejoining", 101);
+        Assert.Equal((false, true), Query());
+        Assert.DoesNotContain("strict_2", room.BroadcastedSyncIds);
+        Assert.Equal("host", Assert.Single(room.ArrivalSets["strict_2"]));
+        await h.Ops.MemberStatusChangedAsync(guest, "B", "Normal");
+        Assert.Equal((false, false), Query());
+        await h.Ops.WaitForAllPlayersAsync(guest, "strict_2", 101);
+        Assert.Contains("strict_2", room.BroadcastedSyncIds);
+        Assert.Equal((false, false), Query());
+    }
+
+    [Fact]
     public async Task AlreadyReleasedArrivalReplaysCurrentRoomIdentity()
     {
         var (h, code) = Room();

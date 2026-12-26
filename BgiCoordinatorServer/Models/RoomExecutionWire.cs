@@ -32,8 +32,8 @@ public sealed record RoomExecutionRules(string RoomCode, string RoomType, string
         new("debugMode", "调试模式（跳过线路一致性校验）", Toggle: true),
         new("routeFilterKeywords", "线路过滤关键词"), new("routeRetryModeKeywords", "线路重试关键词"), new("roomWhitelist", "白名单顺序"),
         new("syncPointMinDistance", "集合点距离", Decimal: true, Pot: true), new("fightTimeoutSeconds", "联机战斗超时（秒）", 1, 86400),
-        new("fightExtraWaitSeconds", "战斗额外等待（秒）· 执行效果待核实", 0, 86400),
-        new("rejoinMaxWaitSeconds", "重新加入等待（秒）· 执行效果待核实", 0, 86400),
+        new("fightExtraWaitSeconds", "战斗额外等待（秒）", 0, 86400),
+        new("rejoinMaxWaitSeconds", "重新加入或复苏额外等待（秒）", 0, 86400),
         new("enableKazuhaSync", "万叶聚物", Toggle: true), new("kazuhaSyncWaitSeconds", "聚物后停留（秒）", 0, 30),
         new("kazuhaSyncTimeoutSeconds", "聚物总超时（秒）", 5, 120), new("kazuhaWaitSkillCdSeconds", "技能等待（秒）", 3, 10),
         new("kazuhaSecondApproachMaxSteps", "万叶精接近步数", 1, 30), new("fastSyncPointEnabled", "快速抢报", Toggle: true, Pot: true),
@@ -51,6 +51,7 @@ public sealed record RoomExecutionRules(string RoomCode, string RoomType, string
     ];
 
     public const string ChuanSanCapability = "chuansan.execution.v1";
+    public const string SyncWaitCapability = "hoeing.syncWaitBlockers.v1";
     // 派工固定世界、成员、线路、组队动作及经验停止；只允许改跟跑参数。
     public static IEnumerable<Rule> For(string type) => Fields.Where(f => type == "hoeing" || type == "pot" && f.Pot
         || type == "chuansan" && (f.Pot || f.Key is "fightTimeoutSeconds" or "enableKazuhaSync" or "kazuhaSyncWaitSeconds"

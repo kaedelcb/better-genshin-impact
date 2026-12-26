@@ -1267,7 +1267,7 @@ public partial class MainViewModel
                     if (draft.ChuanSanSettings is { } settings)
                     {
                         var saved = await RequestRemoteCenterAsync(target, "room.chuansan.save", new ChuanSanEdit(profile.Id, settings),
-                            room.ChuanSanRevision, expectedMachineId: machine);
+                            draft.ChuanSanRevision, expectedMachineId: machine);
                         VerifyTarget();
                         if (saved.Status != "ok") throw new InvalidOperationException(saved.Message);
                     }
@@ -1284,12 +1284,17 @@ public partial class MainViewModel
             window.ReadRemoteRules = async ct => JsonSerializer.Deserialize<RoomExecutionRules>(await RequestSettings("room.chuansan.rules", null, null, ct));
             window.SaveRemoteRules = async edit => JsonSerializer.Deserialize<RoomExecutionRuleReply>(await RequestSettings("room.chuansan.rules.save", edit, edit.Revision, CancellationToken.None))
                 ?? throw new InvalidOperationException("未确认传三规则保存结果");
+            window.ReadRemoteChuanSan = async ct =>
+            {
+                var updated = JsonSerializer.Deserialize<ChuanSanView>(await RequestSettings("room.chuansan.get", null, null, ct));
+                if (updated?.ProfileId != profile.Id || updated.Room.RoomCode != room.RoomCode || updated.Room.ChuanSanSettings == null)
+                    throw new InvalidOperationException("目标房间已变化");
+                return updated.Room;
+            };
             window.SaveRemoteChuanSan = async (settings, revision) =>
             {
                 await RequestSettings("room.chuansan.save", new ChuanSanEdit(profile.Id, settings), revision, CancellationToken.None);
-                var updated = JsonSerializer.Deserialize<ChuanSanView>(await RequestSettings("room.chuansan.get", null, null, CancellationToken.None));
-                if (updated?.ProfileId != profile.Id || updated.Room.RoomCode != room.RoomCode) throw new InvalidOperationException("目标房间已变化");
-                return room = updated.Room;
+                return await window.ReadRemoteChuanSan(CancellationToken.None);
             };
             window.PoolExchange = async (request, ct) =>
             {

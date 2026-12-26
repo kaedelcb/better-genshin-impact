@@ -33,12 +33,13 @@ public sealed partial class RoomOperations
         return new(true);
     }
 
-    private async Task NotifyExecutionChangedAsync(string code, string? uid)
+    internal async Task NotifyExecutionChangedAsync(string code, string? uid)
     {
         try
         {
             var message = new { roomCode = code, uid };
-            await _broadcaster.BroadcastGroupAsync("CTRL_" + code, "execution.settings.changed", message, message);
+            // 新事件没有旧协议映射，不能走 BroadcastGroupAsync，否则 v3 订阅者收不到变更。
+            await _broadcaster.BroadcastGroupEventOnlyAsync("CTRL_" + code, "execution.settings.changed", message, code);
         }
         catch (Exception ex) { _logger.LogWarning(ex, "房间设置通知失败，保留已保存结果"); }
     }

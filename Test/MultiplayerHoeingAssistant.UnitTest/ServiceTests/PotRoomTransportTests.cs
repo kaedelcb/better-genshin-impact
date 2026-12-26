@@ -33,8 +33,10 @@ public sealed class PotRoomTransportTests
         var id = Guid.NewGuid().ToString("N");
         var now = DateTimeOffset.UtcNow;
         var historicalStop = Stopwatch.GetTimestamp() - Stopwatch.Frequency * 10;
-        var order = new PotAssignment(new(id, "100000001", false, new() { ["100000001"] = "主号" }),
-            RequestedAtUtc: now.AddSeconds(-2));
+        var order = new PotAssignment(new(id, "100000001", false, new() { ["100000001"] = "主号" })
+        {
+            ExecutionRulesJson = """{"RoomType":"pot","Values":{}}"""
+        }, RequestedAtUtc: now.AddSeconds(-2));
         var work = PotRoundWork.Load(id, "100000001", id);
         work.BindRequest(order, now, now);
         var handle = Guid.NewGuid().ToString("N");
@@ -81,8 +83,14 @@ public sealed class PotRoomTransportTests
             var starts = pipe.Received.Where(f => f.Operation == "ext.pot.start").Select(f => f.Data!.Value).ToArray();
             Assert.All(starts, data => Assert.Equal(work.Key, data.GetProperty("idempotencyKey").GetString()));
             Assert.All(starts, data => Assert.Equal(0, data.GetProperty("expectedStopVersion").GetInt64()));
+            Assert.All(starts, data => Assert.DoesNotContain(data.GetProperty("round").EnumerateObject(), property =>
+                property.Name.Equals("executionRulesJson", StringComparison.OrdinalIgnoreCase)));
             manual = true;
-            await resumed.AdvanceAsync(client, order with { Permit = true, WasPermitted = true }, () => true, deadline.Token);
+            var pendingStop = order with { Permit = true, WasPermitted = true, Round = order.Round with
+            {
+                ExecutionRulesJson = """{"RoomType":"pot","Values":{"partyTimeoutSeconds":"60"}}"""
+            } };
+            await resumed.AdvanceAsync(client, pendingStop, () => true, deadline.Token);
             Assert.True(resumed.ManualCancel);
             Assert.Equal("released", resumed.Report?.Stage);
             Assert.True(resumed.Report!.ManualStop);

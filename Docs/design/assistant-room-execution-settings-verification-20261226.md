@@ -2,7 +2,7 @@
 
 2026-12-26 ｜ 对应[技术与实施方案](assistant-room-execution-settings-20261226.md) ｜ 基线 `010815097` ｜ 以下为验收用例，不是已通过记录
 
-自动化入口：[BGI 任务、文件与管道](../../Test/BetterGenshinImpact.UnitTest/GameTaskTests/AutoHoeingTests/RoomExecutionSettingsTests.cs)、[助手窗口](../../Test/MultiplayerHoeingAssistant.UnitTest/ServiceTests/RoomExecutionWindowTests.cs)、[服务端规则及并发](../../BgiCoordinatorServer.Tests/RoomExecutionRulesTests.cs)、[网关定向回执](../../Test/MultiplayerHoeingAssistant.LogRoom.IntegrationTest/RemoteLogRoomTests.ExecutionSettings.cs)。管道用独占名称连接实际助手客户端和 BGI 会话；网关测试用实际网关与三条连接，目标业务回复为替身，不代表四人实机验收。旧 `MultiWorldConfigLockingBugTests` 的四个探索用例仍由旧行为模拟产生失败，保留原断言；新增实际轮换版本核对不替代旧失败。H16 当前仅确认读写、同步和日志，没有实际等待计时器消费证据。
+自动化入口：[BGI 任务、文件与管道](../../Test/BetterGenshinImpact.UnitTest/GameTaskTests/AutoHoeingTests/RoomExecutionSettingsTests.cs)、[助手窗口](../../Test/MultiplayerHoeingAssistant.UnitTest/ServiceTests/RoomExecutionWindowTests.cs)、[服务端规则及并发](../../BgiCoordinatorServer.Tests/RoomExecutionRulesTests.cs)、[网关定向回执](../../Test/MultiplayerHoeingAssistant.LogRoom.IntegrationTest/RemoteLogRoomTests.ExecutionSettings.cs)。管道用独占名称连接实际助手客户端和 BGI 会话；网关测试用实际网关与三条连接，目标业务回复为替身，不代表四人实机验收。旧 `MultiWorldConfigLockingBugTests` 的四个探索用例仍由旧行为模拟产生失败，保留原断言；新增实际轮换版本核对不替代旧失败。H16 原基线仅确认读写、同步和日志。现由[服务端阻塞者核对](../../BgiCoordinatorServer.Tests/WorldPlanSyncReplayTests.cs)与[客户端严格等待](../../Test/BetterGenshinImpact.UnitTest/GameTaskTests/AutoHoeingTests/HoeingConnectionRecoveryBoundaryTests.cs)分别验证。测试压缩基础预算为 600 毫秒：匹配时 850 毫秒后仍能收到放行，不匹配、旧服务端或 0 秒则按原预算超时。另验证单次加时不续期、停止优先及异常状态清除。
 
 ## 1. 完成条件
 
@@ -101,7 +101,11 @@
 | V23-a | 在自动未定、锄地、团购、罐子、传三（当前版本具备时）及未知类型间切换。让上一房的异步读取最后返回 | 只展示对应分类。未接入类型原有编辑和保存保持不变，不误绑锄地，不清空扩展字段，无跨房差异或写入 |
 | V24-a | 保持弹窗打开时，触发原有人工停止、切换目标、撤销授权或断线重连，再尝试保存旧草稿 | 人工停止仍可到达并优先执行。旧草稿不能直接写入新上下文，窗口不冻结。重连后有明确的重新读取及核对入口 |
 
-### 4.6 传三专项
+### 4.6 四端保存与刷新
+
+[四端验证](../../Test/MultiplayerHoeingAssistant.LogRoom.IntegrationTest/RemoteLogRoomTests.ExecutionEndpoints.cs)与[独占管道宿主](../../Test/BetterGenshinImpact.UnitTest/GameTaskTests/AutoHoeingTests/IsolatedSettingsPipeEndpoint.cs)使用同一次隔离构建。启用 `BGI_RUN_ISOLATED_SETTINGS=1` 后单独运行 `FourExecutorsPersistAndRefreshThroughGateway`。四个 BGI 测试进程各有独立用户根、管道和进程纪元；同一宿主中的四个助手视图模型经本机真实网关读写。用罐子房个人拾取延迟做正向和反向轮流写入，各 30 次。测量从发出保存开始到目标持久化、通知回传、窗口重新读取并显示新值为止。逐次核对版本、值与目标，最后核对其余成员未被覆盖。该结果不等同于四台物理设备、真实游戏或其他字段的性能结论。
+
+### 4.7 传三专项
 
 - 在原房间和监控端连接执行端后打开同一弹窗，切换主号和小号环境，核对共享设置预览、保存、回读及旧草稿保护。账号池导入、移除、指定环境沿用原入口，不随批量操作复制。
 - 用 1 主 1 小、1 主 3 小、3 主 1 小分别核对派工。切换小号跟跑和仅组队，校验主号绑定、环境与游戏 UID 分离、轮换不串号、房主快照和经验停止。禁止以统一参数改线路、采集许可、人数、白名单或派工角色。

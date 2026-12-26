@@ -28,6 +28,11 @@ public sealed partial class GatewayDispatcher
             return new { ack = true };
         };
 
+        _queries["sync.waitBlockers"] = (env, ctx) =>
+        {
+            var status = _ops.ReadSyncBlockers(ctx, GetString(env, "syncId"), GetLong(env, "syncProgress", -1), GetString(env, "revision"));
+            return Task.FromResult<object?>(new { fighting = status.Fighting, recovering = status.Recovering });
+        };
         _commands[GatewayProtocol.Names.SyncWaitForAllPlayers] = async (env, ctx) =>
         {
             await _ops.WaitForAllPlayersAsync(ctx,

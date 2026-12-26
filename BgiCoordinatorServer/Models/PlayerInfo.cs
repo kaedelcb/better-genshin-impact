@@ -13,6 +13,9 @@ public class PlayerInfo
     /// 空串=旧客户端未上报。仅用于 Check_Result 展示与房间整体判定。</summary>
     public string ReportedVersion { get; set; } = "";
     public PlayerStatus Status { get; set; } = PlayerStatus.Waiting;
+    // 仅用于有明确房间等待配置的同步点，不改变原成员状态或放行条件。
+    internal bool FightingAtSync { get; set; }
+    internal bool RecoveringAtSync { get; set; }
     public DateTime LastHeartbeat { get; set; }
 
     // === 路线进度信息（需求 6）===

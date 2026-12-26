@@ -1120,7 +1120,7 @@ public partial class AutoHoeingTask : ISoloTask
         _multiplayerPartyReady = false;
         try
         {
-            var client = new CoordinatorClient();
+            var client = new CoordinatorClient { SyncWaitRules = _roomRules };
             // 从创建起由 Start.finally 持有清理责任，查房/连接期间取消也必须释放心跳和连接。
             _coordinatorClientRef = client;
             // 隐藏服务器地址前半部分

@@ -20,7 +20,7 @@ internal static partial class RoomExecutionSettings
 {
     internal static void NotifyChanged()
     {
-        if (System.Windows.Application.Current is not App) return;
+        if (System.Windows.Application.Current is not App && !ExternalInterfaceEventHub.Instance.HasSubscribers) return;
         try { ExternalInterfaceEventHub.Instance.Publish(ExternalInterfaceEventNames.RoomSettingsChanged, new { }); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("执行设置更新通知未送达：" + ex.Message); }
     }

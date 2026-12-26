@@ -20,6 +20,8 @@ public sealed class RoomExecutionWindowTests
         Assert.True(client.CanUseRoomExecutionRules("""{"Values":{},"RoomType":"hoeing"}"""));
         Assert.False(client.CanUseRoomExecutionRules("""{"Values":{"fightTimeoutSeconds":"30"},"RoomType":"hoeing"}"""));
         Assert.False(client.CanUseRoomExecutionRules("broken"));
+        Assert.True(client.CanUseRoomExecutionRules("""{"Values":{},"RoomType":"chuansan"}"""));
+        Assert.False(client.CanUseRoomExecutionRules("""{"Values":{"fightTimeoutSeconds":"30"},"RoomType":"chuansan"}"""));
     }
 
     [Fact]

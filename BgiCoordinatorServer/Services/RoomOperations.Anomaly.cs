@@ -379,6 +379,11 @@ public sealed partial class RoomOperations
             if (!room.AllowsRouteReport(ctx.ConnectionId)) return;
             var player = room.RouteExecutors.FirstOrDefault(p => p.ConnectionId == ctx.ConnectionId);
             if (player == null) return;
+            if (player.PlayerUid == playerUid)
+            {
+                if (isAbnormalReport || isNormalReport || status == "Offline") player.RecoveringAtSync = isAbnormalReport;
+                if (isAbnormalReport || isNormalReport || status == "Offline") player.FightingAtSync = false;
+            }
 
             if (room.HostWorld is { } standby && status == "Offline") standby.Abort("executor_offline");
             if (Enum.TryParse<PlayerStatus>(status, out var parsedStatus))
@@ -574,9 +579,11 @@ public sealed partial class RoomOperations
         lock (room)
         {
             if (!room.AllowsRouteReport(ctx.ConnectionId, playerUid)) return Task.CompletedTask;
-            var uid = room.Players.FirstOrDefault(p => p.ConnectionId == ctx.ConnectionId)?.PlayerUid;
+            var player = room.Players.FirstOrDefault(p => p.ConnectionId == ctx.ConnectionId);
+            var uid = player?.PlayerUid;
             if (!string.IsNullOrEmpty(uid))
             {
+                if (uid == playerUid) player!.FightingAtSync = isFighting;
                 ObserveRouteAnchorActivityLocked(
                     room, uid,
                     isFighting ? RouteAnchorMemberState.Fighting : RouteAnchorMemberState.Pathing,

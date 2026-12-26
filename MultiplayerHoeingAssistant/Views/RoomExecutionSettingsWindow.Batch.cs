@@ -67,7 +67,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                 if (!options.ContainsKey(name) || value == "未单独设置" || name is "角色" or "仅组队" or "联机模式" or "白名单顺序"
                     or "联机队伍" or "单人队伍" or "联机起始角色" or "主号先跑路线" or "至冬罐罐路线" or "普通额外路线"
                     or "指定房主名称" or "加入方式" or "调试模式（跳过线路一致性校验）" or "固定线路模式" or "执行线路"
-                    or "战斗角色" or "主角色位置" or "盾辅位置" or "回血角色位置" || name.Contains("执行效果待核实")) continue;
+                    or "战斗角色" or "主角色位置" or "盾辅位置" or "回血角色位置" or "战斗额外等待（秒）" or "重新加入或复苏额外等待（秒）" || name.Contains("执行效果待核实")) continue;
                 fields[scope + name] = value;
             }
         }

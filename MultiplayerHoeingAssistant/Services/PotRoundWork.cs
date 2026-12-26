@@ -345,8 +345,7 @@ internal sealed class PotRoundWork
         }
         if (assignment.Round.ChuanSan != null && !client.HasCapability(ChuanSanPlan.Capability))
         { WaitFor("BGI 不支持传三独立任务，未启动"); return; }
-        if (!client.CanUseRoomExecutionRules(assignment.Round.ExecutionRulesJson))
-        { WaitFor("BGI 不支持本轮罐子设置，请先更新执行端"); return; }
+        // 设置能力只约束新启动。旧作业的终态核对、人工撤销和退队不能被新设置拦住。
         if (!client.HasCapability("pot.v1") || !client.HasCapability(BgiExternalClient.StateContinuationCapability))
         { WaitFor("BGI 暂不支持罐子恢复，等待版本更新"); return; }
         var fence = await client.ReadStateContinuationStopFenceAsync(epoch, ct);
@@ -398,9 +397,15 @@ internal sealed class PotRoundWork
         if (job.TaskHandle is { Length: > 0 } handle) Handle = handle;
         if (job.Status == "not_found" && Handle == null && !Cancel && Report?.Stage is null or "starting")
         {
+            var round = assignment.Round;
+            if (!client.CanUseRoomExecutionRules(round.ExecutionRulesJson))
+            { WaitFor("BGI 不支持本轮房间设置，请先更新执行端"); return; }
+            if (round.ExecutionRulesJson != null && !client.HasCapability(round.ChuanSan == null
+                    ? RoomExecutionRules.Capability : RoomExecutionRules.ChuanSanCapability))
+                round = round with { ExecutionRulesJson = null, ExecutionEnvironmentUid = null };
             var result = await client.SendCommandAsync("ext.pot.start", new
             {
-                round = assignment.Round, expectedUid = Uid, idempotencyKey = Key, mainBinding,
+                round, expectedUid = Uid, idempotencyKey = Key, mainBinding,
                 expectedStopVersion = StopVersion, bgiEpoch, takeoverTicket = (string?)null
             }, TimeSpan.FromSeconds(8), ct);
             if (!current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch)) return;

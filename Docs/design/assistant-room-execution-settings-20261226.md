@@ -76,7 +76,7 @@
 | H13 | 守护模式、未执行线路阈值 | `HoeingGuardMode` `GuardUnexecutedRouteThreshold` | 复用原阈值与适用条件，设置变更不触发重开 |
 | H14 | 战后光柱拾取、时长、游泳检测，组级或全局战斗 | `PickDropsAfterFightEnabled` `PickDropsAfterFightSeconds` `SwimmingEnabled` | 显示实际取值来源。校验组级战斗是否启用，检查战斗角色特例及拾取任务最终读值 |
 | H15 | 删除战后等待、简易等待、回血，组级地图追踪 | `QuicklySkip` `CombatScriptEndDelayMs` `OnlyInTeleportRecover` `RoomRecoverTiming` | 旧布尔字段保留兼容，新增完整三态按 5.1 处理。等待开关和时长一起预览 |
-| H16 | 战斗额外等待、重新加入等待 | `FightExtraWaitSeconds` `RejoinMaxWaitSeconds` | 已见上传、接收、重置及日志。高级区列出并接入读写，施工须定位真实计时器并用改变超时结果的用例证明。未证实前标“执行效果待核实”，不能宣称有效或擅改重连逻辑 |
+| H16 | 战斗额外等待、重新加入或复苏额外等待 | `FightExtraWaitSeconds` `RejoinMaxWaitSeconds` | 只在「房间统一」显式设置时启用。严格集合原预算到期前向当前游戏房核对仍需等待且未到达的成员，匹配战斗或恢复状态才加时一次，两者同时出现取较大值。0 秒、未配置、旧服务器、状态未知、定位恢复专用预算均不加时。原任务的存量数值不会自行开启加时。只认匹配的全员到达回执，不修改重连逻辑。 |
 | H17 | 本次批次、实际参与者、线路包、本地回退 | `HoeingBatchId` `ExpectedParticipantUids` `RoutePackageId` `UseLocalRouteFallback` `RoomSettingsRevision` | 系统生成，只读。实际参与者由本次派工确定，显示与预期人数的差异 |
 | H18 | 传送同步、追赶开关 | `SyncAtEveryTeleport` `EnableLaggingCatchUp` | 首次构造未显式赋值。前者不能从模型默认值推导实际等待行为，后者恒真。展示规则及可调阈值，不造无效开关 |
 

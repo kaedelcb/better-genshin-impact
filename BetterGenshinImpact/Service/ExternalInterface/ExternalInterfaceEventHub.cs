@@ -73,6 +73,7 @@ internal sealed class ExternalInterfaceEventHub
 
     /// <summary>当前状态版本号：每条事件 +1，ext.task.status 快照同源携带。</summary>
     public long CurrentRevision => Interlocked.Read(ref _stateRevision);
+    internal bool HasSubscribers => !_subscribers.IsEmpty;
 
     public void Subscribe(
         Guid sessionId,

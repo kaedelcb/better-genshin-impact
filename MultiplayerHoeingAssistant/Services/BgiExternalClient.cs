@@ -581,7 +581,7 @@ public sealed partial class BgiExternalClient : IDisposable
         {
             var rules = JsonSerializer.Deserialize<Mistletoe.Shared.RoomExecutionRules>(json);
             if (rules == null || rules.Values == null) return false;
-            if (rules.RoomType == "chuansan") return HasCapability(Mistletoe.Shared.RoomExecutionRules.ChuanSanCapability);
+            if (rules.RoomType == "chuansan") return HasCapability(Mistletoe.Shared.RoomExecutionRules.ChuanSanCapability) || rules.Values.Count == 0;
             return HasCapability(Mistletoe.Shared.RoomExecutionRules.Capability) || rules.Values.Count == 0;
         }
         catch (JsonException) { return false; }
