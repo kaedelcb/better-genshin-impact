@@ -99,6 +99,63 @@ public sealed class PurchaseGatewayRecoveryTests : IDisposable
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResetHoldersKeepLiveRegistrationAcrossEndedHistoryUntilMainArrives(bool withdraw)
+    {
+        var clock = new RecoveryClock();
+        await Connect(clock: clock);
+        await PrepareHolders(X, Y, Z);
+        await Join(A);
+        await Stop("end-old-batch", "*");
+        var history = View().View!;
+        Assert.True(history.Ended);
+        Assert.Equal("manual_stop", Member(View(), X).Reason);
+        var reset = await _h.Ops.ResetCoordinatedBatchAsync(Client(A), "reset-holders", [X, Y, Z]);
+        foreach (var uid in new[] { X, Y, Z })
+        {
+            Assert.Equal(reset.ResetId, Instruction(Sync(uid), "ResetLocal").Id);
+            Sync(uid, ack: [reset.ResetId]);
+            await Online(uid, 2);
+            Assert.True(Sync(uid, 2).Registration!.Registered);
+            var next = Sync(uid, 2);
+            Assert.True(next.Registration!.Registered, next.Registration.BlockedReason);
+            Assert.Equal(0, next.Registration.GenerationFloor);
+            Assert.False(Member(next, uid).Registered);
+            Assert.Equal("manual_stop", Member(next, uid).Reason);
+        }
+        for (var i = 0; i < 6; i++)
+        {
+            clock.Now = clock.Now.AddMinutes(20);
+            foreach (var uid in new[] { X, Y, Z })
+            {
+                await _h.Ops.ReportControlStatusAsync(Client(uid), new ControlStatus
+                    { RoomCode = _code, PlayerUid = uid, OnlineReady = true });
+                Assert.True(Sync(uid, 2).Registration!.Registered);
+            }
+        }
+        Assert.Equal(history.BatchId, View().View!.BatchId);
+        if (withdraw)
+        {
+            Assert.False(Sync(X, 2, ready: false).Registration!.Registered);
+            Assert.False(Sync(X, 2).Registration!.Registered);
+        }
+        await Online(A, 2);
+        var main = Sync(A, 2);
+        if (withdraw)
+        {
+            Assert.Null(main.View!.CurrentRoundId);
+            Assert.False(Member(main, X).Registered);
+            Assert.DoesNotContain(Sync(X, 2).Instructions, i => i.Kind == "StartRound");
+            return;
+        }
+        var start = Instruction(main, "StartRound");
+        Assert.Equal(start.Id, Instruction(Sync(A, 2), "StartRound").Id);
+        foreach (var uid in new[] { X, Y, Z })
+            Assert.Equal(start.RoundId, Instruction(Sync(uid, 2), "StartRound").RoundId);
+    }
+
     [Fact]
     public async Task ExpiredConfirmedHolderReceiptDoesNotLoseAcceptedMainRequestsAndSameRoundRecovers()
     {

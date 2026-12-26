@@ -1088,6 +1088,61 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.Null(intent.ArmedOnlineGeneration);
     }
 
+    [Fact]
+    public async Task MissingHolderUsesOriginalIntentAndIgnoresOnlyHistoricalWithdrawal()
+    {
+        var (vm, config) = Fixture();
+        config.PlayerUid = "holder-1";
+        config.ClientInstanceId = Guid.NewGuid().ToString("N");
+        config.ServerUrl = "https://purchase-standby.example.test";
+        config.ActiveRoomProfile!.ArtifactsPurchaseGroup = "团购配置组";
+        config.OnlineHoeingGroupNames = ["团购配置组"];
+        vm.RoomCode = config.ActiveRoomProfile.RoomCode;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainViewModel);
+        var intents = (OnlineIntentLifecycle)type.GetField("_intentLifecycle", flags)!.GetValue(vm)!;
+        var generation = intents.RaiseLocalIntent("command");
+        intents.NoteReportDelivered(generation);
+        var state = new ArtifactsPurchaseLocalState
+        {
+            Identity = (string)type.GetMethod("PurchaseIdentity", flags)!.Invoke(vm, [])!,
+            OnlineGeneration = generation, LastGeneration = generation, HolderResetOnlineGeneration = generation,
+            OnlineIntentTimestamp = intents.ReadArmedIntentTimestamp(generation), IsPurchaseRoom = true
+        };
+        type.GetField("_purchaseState", flags)!.SetValue(vm, state);
+        var reconcile = type.GetMethod("ReconcilePurchaseStandbyAsync", flags)!;
+        Task<int> Poll(PurchaseSyncReply reply) => (Task<int>)reconcile.Invoke(vm, [state, reply, generation, 0])!;
+        var holder = new PurchaseMemberView(config.PlayerUid, "holder", "offline", Registered: false);
+        var old = new PurchaseSyncReply(true, Settings, new("old", null, true, [holder with { Reason = "manual_stop" }]), [], [],
+            Registration: new(true), RecoveryVersion: 1);
+        Assert.Equal(0, await Poll(old));
+        Assert.False(state.Revoked);
+        var missing = old with { View = new("new", null, false, [holder, new("main-a", "main", "Waiting", Registered: true)]),
+            Registration = new(false) };
+        Assert.Equal(0, await Poll(missing with { View = missing.View! with { CurrentRoundId = "old:1" } }));
+        Assert.Equal(0, await Poll(missing with { Instructions = [new("reset", "ResetLocal", "")] }));
+        Assert.Equal(0, await Poll(missing with { View = missing.View! with { Members = [holder] } }));
+        state.Ticket = "old-ticket";
+        Assert.Equal(0, await Poll(missing));
+        Assert.Null(state.HolderRecoveryBatchId); // 原进程未知不能清理。
+        type.GetField("_commandExecutor", flags)!.SetValue(vm, new CommandExecutor(null!, "unused"));
+        state.Epoch = new() { ProcessId = int.MaxValue, StartTicksUtc = 1 };
+        Assert.Equal(generation, await Poll(missing));
+        Assert.Null(state.Ticket);
+        Assert.Equal("new", ArtifactsPurchaseLocalState.Load(state.Identity).HolderRecoveryBatchId);
+        state.Ticket = "second-ticket";
+        Assert.Equal(0, await Poll(missing));
+        Assert.Equal("second-ticket", state.Ticket); // 同一批没有第二次复位授权。
+        state.Ticket = null;
+        Assert.Equal(0, await Poll(missing));
+        Assert.True(state.RegistrationPending);
+        Assert.Equal(generation, intents.ArmedOnlineGeneration);
+        Assert.Equal(0, await Poll(old with { Registration = new(false, BlockedReason: "已人工下线，等待新的明确上线") }));
+        Assert.True(state.Revoked);
+        Assert.Equal(0, await Poll(missing));
+        Assert.Null(intents.ArmedOnlineGeneration);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

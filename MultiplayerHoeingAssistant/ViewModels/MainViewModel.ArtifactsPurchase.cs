@@ -633,7 +633,7 @@ public partial class MainViewModel
             }
             if (onlineConfirmed && ready is { } currentGeneration && reportOnline == 0)
             {
-                reportOnline = ReconcilePurchaseRegistration(state, reply, currentGeneration, onlineIntentVersion);
+                reportOnline = await ReconcilePurchaseStandbyAsync(state, reply, currentGeneration, onlineIntentVersion);
                 if (reportOnline > 0) return;
             }
             var holderGeneration = await CanRearmHolderAfterPurchaseResetAsync(state, budget.Token)

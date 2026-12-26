@@ -40,7 +40,7 @@ public sealed partial class RoomOperations
         // 同一份仍有效的正式报名在新连接上先补原回执。原小号待命可以跨批沿用。
         // 已消费/过期的当前连接回执已在上面判为冲突，才需要更换登记号。
         var state = room.State.Snapshot();
-        if (generation == previous && (IsPurchaseRegistered(state, uid) || state.Holders.Any(h => h.Uid == uid && !h.Withdrawn))
+        if (generation == previous && (IsPurchaseRegistered(state, uid) || state.Holders.Any(h => h.Uid == uid && (!h.Withdrawn || state.Ended)))
             && !room.Recovery.WithdrawnHolders.Contains(uid) && !HasCurrentPurchaseStop(room, uid)) return 0;
         return generation <= used ? floor : 0;
     }
@@ -103,8 +103,10 @@ public sealed partial class RoomOperations
         var reset = room.ResetOnline.GetValueOrDefault(uid);
         var awaitingReset = reset is { AwaitingOnline: true };
         var hasReceipt = HasPurchaseReceipt(group, player, generation, now);
+        // 结批后新待命只写当前登记和撤回记录。历史成员的 Withdrawn 属于旧批，不能否决新回执。
+        var endedHolder = snapshot.Ended && snapshot.Holders.Any(h => h.Uid == uid);
         var canContinueRegistration = !awaitingReset && !HasCurrentPurchaseStop(room, uid)
-            && !room.Recovery.WithdrawnHolders.Contains(uid) && IsPurchaseRegistered(snapshot, uid)
+            && !room.Recovery.WithdrawnHolders.Contains(uid) && (endedHolder || IsPurchaseRegistered(snapshot, uid))
             && !room.State.IsEndingCancelledRound(uid);
         var recordedRegistration = previousGeneration == generation && generation > 0 && canContinueRegistration;
         // 换号后控制房回执可能先于正式团购登记。用户明确撤回当前控制房号，应撤销
@@ -120,7 +122,7 @@ public sealed partial class RoomOperations
                 || request.RenewedConfirmedRegistration && replacedGenerations.Any(n => n <= stop.OnlineGeneration.Value));
         // 原正式报名保持有效；尚无当前控制房回执时，不把可恢复的待命解释为撤回。
         // 活动作业仍按原派工核对，避免因回执丢失重新登记一份作业。
-        var registered = recordedRegistration && (!modern || hasReceipt || HasPurchaseWork(snapshot, uid));
+        var registered = recordedRegistration && (hasReceipt || !endedHolder && (!modern || HasPurchaseWork(snapshot, uid)));
         // 人工批没有选择这个人不是编号冲突。旧信号即使跨批重传也不能成为一次新开团。
         var excluded = manual == null && !registered && generation > 0 && !room.State.AwaitingRegistrationAfterReset(uid)
             && (room.Recovery.ExcludedGeneration.GetValueOrDefault(source) == generation
@@ -149,9 +151,9 @@ public sealed partial class RoomOperations
             else if (room.State.IsEndingCancelledRound(uid) || awaitingReset && room.State.ResetReleasePending(uid))
                 blocked = "等待原轮作业退出或占位释放";
             else if (renewalStopped) blocked = "原上线续号已被人工停止，等待新的明确上线";
-            else if (awaitingReset && request.AutomaticHolderOnline || request.AutomaticHolderOnline
-                && (stop != null || room.Recovery.WithdrawnHolders.Contains(uid)
-                    || snapshot.Holders.Any(h => h.Uid == uid && h.Withdrawn))) blocked = "已人工下线，等待新的明确上线";
+            else if (endedHolder && room.Recovery.WithdrawnHolders.Contains(uid) && generation <= previousGeneration
+                || request.AutomaticHolderOnline && (awaitingReset || stop != null || room.Recovery.WithdrawnHolders.Contains(uid)
+                    || !endedHolder && snapshot.Holders.Any(h => h.Uid == uid && h.Withdrawn))) blocked = "已人工下线，等待新的明确上线";
             else if (conflict > 0) blocked = "上线编号与本执行端的历史登记冲突，等待重新登记";
             else if (manual != null && !durableAck && !liveAck) blocked = "等待执行端确认本次人工安排";
             else if (request.RegistrationProbe) blocked = "等待正式报名";
@@ -178,9 +180,15 @@ public sealed partial class RoomOperations
             if (stop != null && online && hasReceipt) pending!.Remove(stop);
             // 结批后主号的 registered 已经变为 false，但同一代次的上线意图仍可能保留在房间服务端。
             // 只清除当前连接确实持有的同代次意图，避免旧的迟到同步撤销新的上线。
-            if (room.State.IsTerminal && !request.OnlineReady && unique && manual == null && hasReceipt
-                && !newerOnline && generation == player.OnlineEventGeneration)
-                _roomManager.DisarmOnlineEvents(group, [uid]);
+            if (room.State.IsTerminal && !request.OnlineReady && unique && manual == null && !newerOnline)
+            {
+                if (hasReceipt) _roomManager.DisarmOnlineEvents(group, [uid]);
+                if (endedHolder && (recordedRegistration || withdrawRenewingRegistration))
+                {
+                    room.Recovery.WithdrawnHolders.Add(uid);
+                    registered = false;
+                }
+            }
             if (room.State.IsTerminal && online && !registered && TryPurchaseRoles(uids, settings, out var mains, out var holders)
                 && mains.Contains(uid, StringComparer.Ordinal))
             {

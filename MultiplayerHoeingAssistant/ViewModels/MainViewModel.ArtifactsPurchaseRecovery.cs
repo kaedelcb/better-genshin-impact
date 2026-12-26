@@ -49,6 +49,48 @@ public partial class MainViewModel
         finally { _purchaseGate.Release(); }
     }
 
+    private static bool MissingPurchaseHolder(PurchaseRoomView? view, string uid) =>
+        view is { Ended: false, BatchId.Length: > 0 } && view.RoundFor(uid) == null
+        && view.Members.Any(m => m is { Role: "main", Registered: true, State: "Waiting" })
+        && view.Members.Any(m => m.Uid == uid && m is { Role: "holder", Registered: false, State: "offline" or "recovering" }
+            && m.Reason != "manual_stop");
+
+    // 主号候场时由缺席小号的现有同步接手。只有原进程已退出、旧轮已释放，才清理本机残留的接管。
+    private async Task<int> ReconcilePurchaseStandbyAsync(ArtifactsPurchaseLocalState state, PurchaseSyncReply reply,
+        int generation, int version)
+    {
+        if (reply.Registration is not { Registered: false } registration
+            || registration.BlockedReason is not (null or "等待当前执行端的控制房上线回执" or "上线编号与本执行端的历史登记冲突，等待重新登记")
+            || _config?.PlayerUid is not { } uid || !MissingPurchaseHolder(reply.View, uid))
+            return ReconcilePurchaseRegistration(state, reply, generation, version);
+        var batch = reply.View!.BatchId!;
+        if (CurrentPurchaseGroup == null || HasPendingPurchaseRoomSuccessor()
+            || reply.Instructions.Any(i => !state.IsHandled(i.Id) && i.Kind is "StopPurchase" or "ResetLocal" or "StartRound" or "EndRound" or "CompletionAction")
+            || state.Round != null || state.ManualWorkPending || state.Completion != null || state.Waiting != null
+            || state.ResetRecovery != null || state.PendingDirectIntent != null || state.ReadFailed || state.Revoked
+            || state.Identity != PurchaseIdentity() || state.OnlineGeneration != generation || state.LastGeneration != generation
+            || _intentLifecycle.ArmedOnlineGeneration != generation || version != Volatile.Read(ref _purchaseOnlineCancellationVersion)
+            || RoomSwitchHasPendingRequest || Volatile.Read(ref _ordinaryStopInProgress) != 0 || _disposing) return 0;
+
+        if (state.Ticket != null || state.SendGateClosed)
+        {
+            if (state.HolderRecoveryBatchId == batch || state.Epoch is not { } old || CommandExecutor.ProbeOriginalBgiProcess(old) != false)
+            {
+                ObservePurchaseError($"占位小号 {uid} 尚有旧接管，等待确认原执行环境已释放");
+                return 0;
+            }
+            // 仅复位已退出的旧进程所持票据和发送门，不重启新进程或撤销其他任务。
+            state.HolderRecoveryBatchId = batch;
+            if (!SavePurchaseState(state) || !await ReleasePurchaseTakeoverAsync(state, resume: false))
+            {
+                ObservePurchaseError($"占位小号 {uid} 旧执行状态复位未确认，等待核对原接管");
+                return 0;
+            }
+            AddLog($"[狗粮团购] 占位小号 {uid} 已清理退出进程的旧接管，继续核对本批登记");
+        }
+        return ReconcilePurchaseRegistration(state, reply, generation, version);
+    }
+
     // 正式报名与控制房上线是两个事实。服务端返回同源冲突下限后，在原请求内只换登记号。
     private int ReconcilePurchaseRegistration(ArtifactsPurchaseLocalState state, PurchaseSyncReply reply,
         int generation, int version)
@@ -87,9 +129,11 @@ public partial class MainViewModel
             if (reply.Instructions.Any(i => i.Kind is "StopPurchase" or "ResetLocal" or "StartRound" or "CompletionAction"
                 && !state.IsHandled(i.Id))) return 0;
             var member = reply.View?.Members.FirstOrDefault(m => m.Uid == _config?.PlayerUid);
-            if (!state.RegistrationPending && (registration.BlockedReason == "已人工下线，等待新的明确上线"
-                    && state.AutomaticHolderGeneration == generation
-                || member is { Role: "holder", Reason: "manual_stop", Registered: false }))
+            // 结批视图保留历史撤回。当前停止以指令和本次登记的明确拒绝为准，不能让旧批否决补报。
+            var endedHolder = reply.View is { Ended: true } && member?.Role == "holder";
+            if (registration.BlockedReason == "已人工下线，等待新的明确上线"
+                    && (endedHolder || state.AutomaticHolderGeneration == generation)
+                || !state.RegistrationPending && !endedHolder && member is { Role: "holder", Reason: "manual_stop", Registered: false })
             {
                 // 这是服务器已确认撤回，不是需要修补的报名编号；不得用换号重新授权。
                 RevokePurchaseState(state);
@@ -101,9 +145,10 @@ public partial class MainViewModel
                     || member.State is not ("Waiting" or "Deferred")
                     || state.RegisteredBatchId != null && state.RegisteredBatchId != reply.View.BatchId))) return 0;
             if (!state.RegistrationPending && member == null) return 0; // 服务器原记录暂不可读，不猜测新的报名。
-            if (registration is { GenerationFloor: 0, BlockedReason: "等待当前执行端的控制房上线回执" })
+            if (registration.GenerationFloor == 0 && (registration.BlockedReason == "等待当前执行端的控制房上线回执"
+                || registration.BlockedReason == null && !state.RegistrationPending && member != null && MissingPurchaseHolder(reply.View, member.Uid)))
             {
-                // 短连接重建可能只丢了控制房回执。优先补报原编号，只有服务器明确撞号才换号。
+                // 短连接重建或新批缺员时优先补报原编号，只有服务器明确撞号才换号。
                 if (state.NextRegistrationReportUtc > DateTime.UtcNow) return 0;
                 state.NextRegistrationReportUtc = DateTime.UtcNow.AddSeconds(10);
                 _intentLifecycle.NoteReportPending(generation);

@@ -150,6 +150,8 @@ internal sealed class ArtifactsPurchaseLocalState
     [JsonIgnore] internal CancellationToken? HolderReleaseSwitchToken { get; set; }
     public int? AutomaticHolderGeneration { get; set; }
     public int? HolderResetOnlineGeneration { get; set; }
+    // 每批只清理一次已确认退出的旧占位执行现场。断线重试继续沿用原登记号。
+    public string? HolderRecoveryBatchId { get; set; }
     // 只在主号重置成功后到下一次报名之间保留 BGI 原始基线。LastGeneration 是助手登记号。
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? ResetBgiGeneration { get; set; }
