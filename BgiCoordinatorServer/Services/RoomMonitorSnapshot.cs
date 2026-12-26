@@ -50,6 +50,8 @@ public sealed record RoomMonitorSnapshot(
             {
                 var pot = potRooms?.GetValueOrDefault(room.Code);
                 var registrationType = auth?.GetPurchaseRoom(room.Code);
+                if (registrationType?.RoomType == ControlRoomType.ChuanSan)
+                    return room with { Purpose = ControlRoomType.ChuanSan };
                 if (pot != null || registrationType?.RoomType == ControlRoomType.Pot)
                     return room with { Purpose = ControlRoomType.Pot, Pot = pot };
                 var purchase = purchaseRooms?.GetValueOrDefault(room.Code);

@@ -71,7 +71,16 @@ internal sealed class PotRoomIpc(BgiTaskCoordinator coordinator,
                 System.Globalization.DateTimeStyles.None, out var parsedDay)) return null;
             day = parsedDay;
         }
-        var run = new PotRoundRun(new PotRound(id, host, standby, names.ToObject<Dictionary<string, string>>()!, day), uid);
+        var planNode = round.GetValue("chuanSan", StringComparison.OrdinalIgnoreCase);
+        var plan = planNode is null or { Type: JTokenType.Null } ? null : planNode.ToObject<ChuanSanPlan>();
+        if (planNode is { Type: not JTokenType.Null } && plan == null) return null;
+        var run = new PotRoundRun(new PotRound(id, host, standby, names.ToObject<Dictionary<string, string>>()!, day, plan), uid);
+        if (plan != null)
+        {
+            run.Binding = InstanceIpcProtocol.GetStringOrNull(data, "mainBinding");
+            if (run.IsMain != !string.IsNullOrWhiteSpace(run.Binding)) return null;
+        }
+        else if (data["mainBinding"] is { Type: not JTokenType.Null }) return null;
         return key == run.Key && run.ValidRoster() ? run : null;
     }
 
@@ -338,7 +347,7 @@ internal sealed class PotRoomIpc(BgiTaskCoordinator coordinator,
                 run.Fail(manual ? "本轮已收到人工停止" : "本轮执行暂时中断，等待原轮退出", manualStop: manual);
                 return true;
             }
-            if (result != TaskRunResult.Ran || run.Report.Result is not ("completed" or "empty"))
+            if (result != TaskRunResult.Ran || !run.Successful)
             {
                 result = TaskRunResult.Failed;
                 run.Fail("游戏启动、账号校验或原生锄地任务未完成");
@@ -352,6 +361,21 @@ internal sealed class PotRoomIpc(BgiTaskCoordinator coordinator,
             root.Observe(result);
             coordinated.Seal(result);
         }
+    }
+
+    private static async Task<AutoHoeingTask> CreateNativeTaskAsync(PotRoundRun run, CancellationToken ct)
+    {
+        var settings = run.Settings();
+        if (!run.IsMain) return (AutoHoeingTask)SoloTaskRegistry.CreateTask(PotRoundRun.TaskName, null, settings)!;
+        // 从实际绑定读取独立任务副本，不执行配置组的其它项目，也不写回原始设置。
+        var snapshot = await TaskConfigurationContract.Default.ReadAsync(run.Binding!, false, ct);
+        var group = Core.Script.Group.ScriptGroup.FromJson(snapshot.Document.ToString(Newtonsoft.Json.Formatting.None));
+        var tasks = group.Projects.Where(p => p.Type == "SoloTask" && p.Status == "Enabled" && p.RunNum > 0
+            && p.Name is "锄地一条龙（联机）" or "锄地一条龙").ToArray();
+        if (tasks.Length != 1) throw new InvalidOperationException("请在主号绑定的配置组中启用唯一的锄地一条龙任务");
+        var personal = new Dictionary<string, object?>(tasks[0].SoloTaskSettingsObject ?? []);
+        foreach (var (key, value) in settings) personal[key] = value;
+        return (AutoHoeingTask)SoloTaskRegistry.CreateTask(PotRoundRun.TaskName, group.Config.PathingConfig, personal, run.Binding)!;
     }
 
     private static async Task RunNativeAsync(PotRoundRun run, ExecutionScope root, CancellationToken token)
@@ -370,9 +394,9 @@ internal sealed class PotRoomIpc(BgiTaskCoordinator coordinator,
             run.AttachRecoveryWorld(window); // 原生入队与退队证据跨进程保存，必须先于任何可能改变队伍的操作。
             logger.LogInformation("[罐子] 轮次 {Round} 已核对本机账号，身份：{Role}", run.Round.RoundId,
                 run.IsStandby ? "房主待机" : run.IsHost ? "房主采集" : "跟跑采集");
-            var task = (AutoHoeingTask)SoloTaskRegistry.CreateTask(PotRoundRun.TaskName, null, run.Settings())!;
+            var task = await CreateNativeTaskAsync(run, ct);
             await task.StartPotAsync(run, window, ct);
-            if (run.Report.Result is not ("completed" or "empty"))
+            if (!run.Successful)
                 throw new InvalidOperationException(run.Report.Reason ?? "未取得完整的采集结果");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

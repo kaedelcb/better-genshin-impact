@@ -9,6 +9,8 @@ internal sealed record RegisteredControlRoom(string RoomCode, string? CreatorUid
 {
     internal string? RegistrationSalt { get; init; }
     internal Mistletoe.Shared.PurchaseRoomSettings? MemberPurchaseSettings { get; init; }
+    internal Mistletoe.Shared.ChuanSanRoomSettings? ChuanSanSettings { get; init; }
+    internal string? ChuanSanRevision { get; init; }
 }
 internal sealed record ControlRoomManagementResult(bool Success, string Reason = "");
 
@@ -84,7 +86,8 @@ public sealed partial class ControlRoomAuth
         lock (_gate)
         {
             if (!Load().TryGetValue(code, out var current) || current.Salt != room.Salt || !IsRegisteredMember(current, uid)) return null;
-            return DescribeRegistration(code, current) with { RegistrationSalt = current.Salt, MemberPurchaseSettings = GetPurchaseRoom(code).Settings };
+            return DescribeRegistration(code, current) with { RegistrationSalt = current.Salt, MemberPurchaseSettings = GetPurchaseRoom(code).Settings,
+                ChuanSanSettings = current.ChuanSanSettings, ChuanSanRevision = current.ChuanSanRevision };
         }
     }
 
@@ -189,7 +192,7 @@ public sealed partial class ControlRoomAuth
             if (isBusy()) return new(false, "房间仍有连接、入房请求或未结束的任务，请稍后重试");
             // Only explicit creation may reuse this code. Keep a roster digest to distinguish a short-code collision.
             SaveRegistration(rooms, code, room with { AllowedUids = [], PasswordHash = "", MemberNames = null, GameNicknames = null,
-                Deleted = true, DeletedRosterHash = room.AllowedUids.Length == 0 ? null : RosterHash(room.AllowedUids) });
+                Deleted = true, ChuanSanSettings = null, ChuanSanRevision = null, DeletedRosterHash = room.AllowedUids.Length == 0 ? null : RosterHash(room.AllowedUids) });
             return new(true);
         }
     }

@@ -18,7 +18,13 @@ internal sealed class PotRoundRun(PotRound round, string uid)
     internal PotRound Round { get; } = round;
     internal string Uid { get; } = uid;
     internal bool IsHost => Uid == Round.HostUid;
-    internal bool IsStandby => IsHost && Round.HostStandby;
+    internal ChuanSanPlan? Plan => Round.ChuanSan;
+    internal bool IsStandby => Plan?.Standby(Uid) ?? (IsHost && Round.HostStandby);
+    internal bool IsMain => Plan?.MainUids?.Contains(Uid) == true;
+    internal string? Binding { get; set; }
+    internal bool IsExecutor(string uid) => Plan == null ? !Round.HostStandby || uid != Round.HostUid : !Plan.Standby(uid);
+    internal string Route => Plan == null ? RouteDirectory : ChuanSanPlan.RouteDirectory;
+    internal bool Successful => Report.Result is "completed" or "empty" || Plan != null && Report.Result == "expCap";
     internal bool IsSolo => Round.MemberNames.Count == 1;
     internal string Key => $"pot/{Round.RoundId}/{Uid}";
     private PotWorldProbe? _party;
@@ -108,6 +114,7 @@ internal sealed class PotRoundRun(PotRound round, string uid)
         if (!ValidRoundId(Round.RoundId) || !ValidUid(Round.HostUid) || !ValidUid(Uid)
             || names is not { Count: >= 1 and <= 4 } || !names.ContainsKey(Uid) || !names.ContainsKey(Round.HostUid)
             || names.Keys.Any(id => !ValidUid(id)) || IsSolo && Round.HostStandby) return false;
+        if (Plan != null && !Plan.Valid(Round)) return false;
         if (IsSolo) return true;
         var candidates = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (id, name) in names)
@@ -136,6 +143,17 @@ internal sealed class PotRoundRun(PotRound round, string uid)
             ["roomWhitelist"] = string.Join(',', Round.MemberNames.Where(p => p.Key != Round.HostUid).Select(p => p.Value)),
             ["partyTimeoutAction"] = 0
         };
+        if (Plan is { } plan)
+        {
+            settings["selectedBuiltinRoute"] = Route;
+            settings["multiWorldEnabled"] = true;
+            settings["multiWorldCount"] = plan.Worlds.Length;
+            settings["roomWhitelist"] = string.Join(',', plan.Worlds.Select(id => Round.MemberNames[id])
+                .Concat(Round.MemberNames.Where(p => !plan.Worlds.Contains(p.Key)).Select(p => p.Value)));
+            if (!IsMain) settings["accountName"] = "chuansan-" + Uid;
+            settings["enableExpCapStop"] = settings["expCapDetectAllExp"] = plan.StopOnAllExp;
+            settings["enablePickupStop"] = false;
+        }
         if (IsStandby)
         {
             settings["multiplayerPartyName"] = "";
@@ -149,6 +167,14 @@ internal sealed class PotRoundRun(PotRound round, string uid)
 
     internal void RequireRoles(HostWorldState state)
     {
+        if (Plan is { } plan)
+        {
+            var standby = Round.MemberNames.Keys.Where(plan.Standby).ToHashSet(StringComparer.Ordinal);
+            if (!plan.Worlds.Contains(state.HostUid) || (standby.Count == 0 ? state.Phase != "regular"
+                : !standby.SetEquals(state.StandbyUids ?? []) || !state.ExecutorUids.ToHashSet().SetEquals(Round.MemberNames.Keys.Except(standby))))
+                throw new HoeingStartupException("传三组队", "实际房主或跟跑名单与派工不符");
+            return;
+        }
         if (state.HostUid != Round.HostUid || (Round.HostStandby
             ? state.StandbyUids is not [var holder] || holder != Round.HostUid
               || !state.ExecutorUids.ToHashSet(StringComparer.Ordinal).SetEquals(Round.MemberNames.Keys.Where(id => id != holder))
@@ -158,10 +184,11 @@ internal sealed class PotRoundRun(PotRound round, string uid)
 
     internal void RequireHostSettings(RoomConfig config)
     {
-        if (config.MultiWorldEnabled || config.DebugMode || config.HoeingGuardMode || !config.UseFixedDebugRoutes
-            || !string.IsNullOrEmpty(config.FixedDebugRoutePath) || config.SelectedBuiltinRoute != RouteDirectory
+        if (config.MultiWorldEnabled != (Plan != null) || Plan != null && config.MultiWorldCount != Plan.Worlds.Length || config.DebugMode || config.HoeingGuardMode || !config.UseFixedDebugRoutes
+            || !string.IsNullOrEmpty(config.FixedDebugRoutePath) || config.SelectedBuiltinRoute != Route
             || config.StartRouteIndex != 0 || !string.IsNullOrEmpty(config.RouteFilterKeywords)
-            || config.EnableExpCapStop || !config.EnablePickupStop
+            || config.EnableExpCapStop != (Plan?.StopOnAllExp == true) || config.EnablePickupStop != (Plan == null)
+            || Plan != null && config.ExpCapDetectAllExp != Plan.StopOnAllExp
             || !NexusBGI.RoutePackages.RoutePackageArchive.IsValidId(config.RoutePackageId))
             throw new HoeingStartupException("罐子组队", "房主未锁定本轮官方罐子线路及运行设置");
     }
@@ -202,6 +229,27 @@ internal sealed class PotRoundRun(PotRound round, string uid)
                 throw new InvalidOperationException("原游戏日已刷新，本轮尚未开始采集，不使用旧许可");
             // 收到服务端许可不等于采集开始。实际进入原生线路之前必须保存这次副作用边界。
             Publish(_report with { Stage = "running", HarvestStarted = !IsStandby }, beforeEffect: true);
+        }
+    }
+
+    internal void RecordWorld(string uid)
+    {
+        lock (_gate)
+        {
+            if (Plan == null || _report.Stage != "running" || !Plan.Worlds.Contains(uid))
+                throw new InvalidOperationException("本组尚未放行或世界不在计划内");
+            var done = _report.CompletedWorlds ?? [];
+            if (!done.Contains(uid)) Publish(_report with { CompletedWorlds = [.. done, uid] });
+        }
+    }
+
+    internal void CompleteChuanSan(bool expCap)
+    {
+        lock (_gate)
+        {
+            if (Plan == null || _report.Stage != "running" || expCap && !Plan.StopOnAllExp)
+                throw new InvalidOperationException("未确认传三执行或停止条件");
+            Finish(expCap ? "expCap" : "completed", expCap ? "所有经验停止条件已满足" : "已完成本组可执行世界");
         }
     }
 

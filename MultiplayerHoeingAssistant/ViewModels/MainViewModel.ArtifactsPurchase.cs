@@ -50,7 +50,7 @@ public partial class MainViewModel
 
     private string? ActualPurchaseGroup => _config?.ActiveRoomProfile?.ArtifactsPurchaseGroup is { } group
         && _config.OnlineHoeingGroupNames?.Contains(group, StringComparer.Ordinal) == true ? group : null;
-    private string? CurrentPurchaseGroup => IsPotRoom || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Hoeing ? null : ActualPurchaseGroup;
+    private string? CurrentPurchaseGroup => IsChuanSanRoom || IsPotRoom || _config?.ActiveRoomProfile?.RoomType == ControlRoomType.Hoeing ? null : ActualPurchaseGroup;
 
     private bool PurchaseRoomConnectionCurrent(SignalRClient client) => !_disposing && !IsStandaloneMode
         && !RoomSwitchBlocksRoomOperations && ReferenceEquals(client, _signalRClient) && client.IsControlRoomReady
@@ -141,7 +141,7 @@ public partial class MainViewModel
 
     private void UpdateActualPurchaseBinding(IReadOnlyDictionary<string, List<object>> tasks)
     {
-        if (IsPotRoom || _config?.ActiveRoomProfile is not { } profile) return;
+        if (IsChuanSanRoom || IsPotRoom || _config?.ActiveRoomProfile is not { } profile) return;
         var names = _config.OnlineHoeingGroupNames ?? [];
         var types = _config.OnlineHoeingGroupTypes ?? [];
         var (found, known) = ArtifactsPurchaseBinding.ResolveGroup(names, types, tasks);
@@ -221,6 +221,7 @@ public partial class MainViewModel
             // 先识别房间用途再发原上线事件。团购 RPC 未确认时只保留原报名待补报；普通房不受新增通道影响。
             var reply = await ExchangePurchaseAsync(client, state, preregister && online && _intentLifecycle.ArmedOnlineGeneration == generation,
                 preregister ? generation : 0, settings: null, deliverRoundReports: false, ct);
+            if (reply?.RoomType == ControlRoomType.ChuanSan) return !online;
             if (reply?.RoomType is ControlRoomType.Hoeing or ControlRoomType.Pot) return true;
             if (online && reply is { IsPurchaseRoom: true } && (state ?? GetPurchaseState(create: true)) is { } current)
             {
@@ -263,7 +264,7 @@ public partial class MainViewModel
 
     private void RestorePurchaseMonitorMemory()
     {
-        if (!IsObserverMode)
+        if (!IsObserverMode || IsChuanSanRoom)
         {
             if (_purchaseMonitorRestored) ApplyPurchaseRoom(false, null, null);
             ClearPurchaseMonitorMemory();
@@ -305,15 +306,30 @@ public partial class MainViewModel
 
     private void PublishPurchaseRoom(PurchaseSyncReply reply)
     {
+        if (reply.RoomType == ControlRoomType.ChuanSan)
+        {
+            if (_config?.ActiveRoomProfile is { } room && room.RoomType != reply.RoomType)
+            {
+                room.RoomType = reply.RoomType;
+                InvokeOnUiThread(() => OnPropertyChanged(nameof(IsChuanSanRoom)));
+            }
+            if (_isArtifactsPurchaseRoom) ApplyPurchaseRoom(false, null, null);
+            return;
+        }
         if (reply.RoomType == ControlRoomType.Pot)
         {
+            var wasChuanSan = IsChuanSanRoom;
             if (_config?.ActiveRoomProfile is { } pot) pot.RoomType = ControlRoomType.Pot;
+            if (wasChuanSan) InvokeOnUiThread(() => OnPropertyChanged(nameof(IsChuanSanRoom)));
             if (_isArtifactsPurchaseRoom) ApplyPurchaseRoom(false, null, null);
             return;
         }
         var previousType = _config?.ActiveRoomProfile?.RoomType;
         if (_config?.ActiveRoomProfile is { } active && ControlRoomType.IsValid(reply.RoomType))
+        {
             active.RoomType = reply.RoomType;
+            if (previousType == ControlRoomType.ChuanSan) InvokeOnUiThread(() => OnPropertyChanged(nameof(IsChuanSanRoom)));
+        }
         if (IsObserverMode)
         {
             RestorePurchaseMonitorMemory();

@@ -79,6 +79,10 @@ internal sealed class ExternalInterfaceSession
                     if (!_helloCompleted || !RoomActionMailbox.IsPeerCurrent(SessionId))
                         return InstanceIpcEnvelope.Failure(request, "holder_action_peer_required", "仅当前本机助手连接可接收小号管理请求");
                     return HolderActionMailbox.Exchange(request, SessionId, cancellationToken);
+                case ChuanSanAccountIpc.Operation:
+                    if (!_helloCompleted || !RoomActionMailbox.IsPeerCurrent(SessionId))
+                        return InstanceIpcEnvelope.Failure(request, "handshake_required", "请先连接当前执行端的 BGI");
+                    return ChuanSanAccountIpc.Exchange(request);
                 case PotRoomIpc.StartOperation:
                 case PotRoomIpc.ExchangeOperation:
                 case PotRoomIpc.SoloOperation:

@@ -252,6 +252,8 @@ public partial class MainViewModel : INotifyPropertyChanged
     public RelayCommand QuickMultiCommand => new(_ => _ = ExecuteQuickCommandAsync("一键小怪"));
     public RelayCommand QuickCustomCommand => new(_ => _ = ExecuteQuickCommandAsync("一键自定义"));
     /// <summary>一键锄地：向所有选中成员下发执行绑定的联机锄地配置组（按顺序执行）。</summary>
+    public bool IsChuanSanRoom => !IsStandaloneMode && _config?.ActiveRoomProfile?.RoomType == Mistletoe.Shared.ControlRoomType.ChuanSan;
+    private const string ChuanSanNotReady = "传三请使用一键传三，不使用普通锄地上线和快捷配置组。";
     public RelayCommand QuickHoeingCommand => new(_ => _ = ExecuteQuickHoeingAsync());
 
     /// <summary>打开设置页面（切换右侧内容区为设置页）。</summary>
@@ -407,6 +409,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     {
         using var roomEffect = TryEnterAssistantRoomEffect();
         if (roomEffect is null) return;
+        if (IsChuanSanRoom) return;
         var committed = Volatile.Read(ref _roomSwitchCommittedAtUtc);
         if (committed != 0 && (!triggeredAtUtc.HasValue || triggeredAtUtc.Value.ToUniversalTime().Ticks <= committed)) return;
         if (SuppressPersistedRoomOrchestrationSignal(gen, triggeredAtUtc, epoch)) return;
@@ -1588,6 +1591,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// [P1] 连接就绪判定留在本方法（依赖 SignalRClient）；gen 自增+写盘+清零守卫+置 Armed 收口进状态机。</summary>
     private async Task<bool> MarkOnlineAsync(string mode)
     {
+        if (IsChuanSanRoom) { AddLog(ChuanSanNotReady); return false; }
         using var roomEffect = TryEnterAssistantRoomEffect();
         if (roomEffect is null) return false;
         if (!TryEnterConfigTransferOperation("online", out var transferOperation))
@@ -3682,6 +3686,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (ordinary && (_disposing || entryContext != CurrentControlContext()
                 || requestVersion != Volatile.Read(ref _localResetVersion)))
                 return new() { Status = "cancelled", ErrorCode = "reset_superseded", Message = "原房间已切换或已有更新的重置请求" };
+            if (IsChuanSanRoom) CancelLocalChuanSan();
             if (IsPotRoom) CancelLocalPot();
             var potStopVersion = Volatile.Read(ref _potStopVersion);
             // 同一请求的补办若在排队时已经结清或让位，不得再影响新房或当前驱动。
@@ -7709,6 +7714,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// <summary>执行一键命令：始终弹分成员列弹窗，可配置各成员绑定并执行。</summary>
     private async Task ExecuteQuickCommandAsync(string key)
     {
+        if (IsChuanSanRoom) { AddLog(ChuanSanNotReady); return; }
         if (!CanOperateDisplayedRoom) return;
         if (_config == null || _configManager == null || _signalRClient == null)
         {
@@ -8174,6 +8180,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     private async Task ExecuteQuickHoeingAsync()
     {
         if (!CanOperateDisplayedRoom) return;
+        if (IsChuanSanRoom) { await StartChuanSanAsync(); return; }
         if (IsPotRoom) { await StartPotManualAsync(); return; }
         if (IsArtifactsPurchaseRoom || CurrentPurchaseGroup != null)
         { AddLog("狗粮团购按主号上线和房间轮值开始，不使用一键锄地。"); return; }

@@ -29,7 +29,7 @@ public static class GatewayProtocol
 
     /// <summary>服务端能力清单（§4.4：能力缺省即不支持）。只列本切片真实实现的。</summary>
     public static readonly string[] ServerCapabilities =
-        ["gateway.envelope.v3", RerunProtocol.Capability, BetterGenshinImpact.Shared.RouteAnchor.RouteAnchorProtocol.Capability, HoeingStartCapability, CompletionChoiceCapability, QuickCommandCompletionCapability, LocalFinishCapability, LocalTaskFailureCapability, PriorityRoomSwitchCapability, HoeingStateContinuationCapability, HoeingPriorityRecoveryCapability, EarlyHoeingCompletionCapability, WorldPlanCapability, HostProvidesWorldCapability, CoordinatedStandbyCapability, PotCapability, Models.MemberAvatarCatalog.Capability];
+        ["gateway.envelope.v3", RerunProtocol.Capability, BetterGenshinImpact.Shared.RouteAnchor.RouteAnchorProtocol.Capability, HoeingStartCapability, CompletionChoiceCapability, QuickCommandCompletionCapability, LocalFinishCapability, LocalTaskFailureCapability, PriorityRoomSwitchCapability, HoeingStateContinuationCapability, HoeingPriorityRecoveryCapability, EarlyHoeingCompletionCapability, WorldPlanCapability, HostProvidesWorldCapability, CoordinatedStandbyCapability, PotCapability, Mistletoe.Shared.ChuanSanRoomSettings.Capability, Mistletoe.Shared.ChuanSanPlan.Capability, Models.MemberAvatarCatalog.Capability];
 
     public static class MessageTypes
     {

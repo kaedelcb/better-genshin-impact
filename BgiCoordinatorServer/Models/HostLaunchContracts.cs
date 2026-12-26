@@ -61,4 +61,4 @@ public sealed record HolderTaskEvent(string Type, string Name, string RunId, str
 public sealed record HolderLaunchRoomReply(HolderLaunchSettings? Settings = null, IReadOnlyList<HolderLaunchDevice>? Devices = null,
     IReadOnlyList<HolderLaunchRow>? Rows = null, string? PairCode = null, string? Message = null, bool Accepted = true,
     bool IsHoeing = false, HolderInstruction? Instruction = null, bool SupportsManagement = false,
-    IReadOnlyList<HolderRule>? TaskRules = null, bool IsPot = false);
+    IReadOnlyList<HolderRule>? TaskRules = null, bool IsPot = false, bool IsChuanSan = false);

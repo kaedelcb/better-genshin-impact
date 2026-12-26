@@ -40,7 +40,11 @@ public sealed partial class ControlRoomAuth
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         bool LogBackupEnabled = false,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        PendingPurchaseStop[]? PendingPurchaseStops = null);
+        PendingPurchaseStop[]? PendingPurchaseStops = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        ChuanSanRoomSettings? ChuanSanSettings = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? ChuanSanRevision = null);
 
     private static string RosterHash(IEnumerable<string> roster)
     {
@@ -51,11 +55,13 @@ public sealed partial class ControlRoomAuth
     }
 
     internal ControlRoomCreateResult Create(string password, string playerUid, IReadOnlyList<string> allowedUids,
-        string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null, string? roomType = null)
+        string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null, string? roomType = null,
+        ChuanSanRoomSettings? chuanSanSettings = null)
     {
         if (!IsMemberUid(playerUid) || !IsPassword(password) || !IsRoster(allowedUids, playerUid) || allowedUids.Count == 0)
             return new(false, Reason: "房间密码或成员 UID 无效");
         if (roomType != null && !ControlRoomType.IsValid(roomType)) return new(false, Reason: "房间类型无效");
+        if (ChuanSanSettingsError(roomType, chuanSanSettings, allowedUids) is { } error) return new(false, Reason: error);
         if (gameNicknames != null && !ValidNicknameEdits(allowedUids, gameNicknames))
             return new(false, Reason: "游戏昵称或对应成员 UID 无效");
         var ownerKey = ownerPublicKey.Length == 0 ? null : NormalizePublicKey(ownerPublicKey);
@@ -92,6 +98,8 @@ public sealed partial class ControlRoomAuth
             {
                 OwnerPublicKey = ownerKey,
                 RoomType = roomType,
+                ChuanSanSettings = chuanSanSettings,
+                ChuanSanRevision = chuanSanSettings == null ? null : Guid.NewGuid().ToString("N"),
                 GameNicknames = gameNicknames?.Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
                     .ToDictionary(pair => pair.Key, pair => pair.Value.Trim(), StringComparer.Ordinal),
                 Rebuilt = prior is not null
@@ -216,6 +224,11 @@ public sealed partial class ControlRoomAuth
     private static bool IsPassword(string value) => value.Length is > 0 and <= 128;
     private static bool IsRoster(IReadOnlyList<string> roster, string playerUid) => roster.Count <= 64 &&
         roster.All(IsUid) && (roster.Count == 0 || roster.Contains(playerUid, StringComparer.Ordinal));
+    private static string? ChuanSanSettingsError(string? type, ChuanSanRoomSettings? settings, IReadOnlyCollection<string> members)
+        => type == ControlRoomType.ChuanSan
+            ? settings == null ? "请一并提交传三设置。" : settings.Validate(members)
+            : settings == null ? null : "传三设置只能用于传三房间。";
+
     private static bool IsValidRegistration(Registration? room) => room is not null
         && (room.CreatorUid is null || IsMemberUid(room.CreatorUid))
         && (room.OwnerPublicKey is null || room.CreatorUid is not null && room.OwnerPublicKey.Length == PublicKeyLength)
@@ -223,6 +236,7 @@ public sealed partial class ControlRoomAuth
         && (room.MemberNames is null || room.MemberNames.Count <= room.AllowedUids.Length
             && room.MemberNames.All(pair => room.AllowedUids.Contains(pair.Key, StringComparer.Ordinal) && IsRecordedMemberName(pair.Value)))
         && (room.RoomType == null || Mistletoe.Shared.ControlRoomType.IsValid(room.RoomType))
+        && (room.Deleted || ChuanSanSettingsError(room.RoomType, room.ChuanSanSettings, room.AllowedUids) == null)
         && (room.GameNicknames is null || room.GameNicknames.Count <= room.AllowedUids.Length
             && room.GameNicknames.All(pair => room.AllowedUids.Contains(pair.Key, StringComparer.Ordinal) && IsRecordedMemberName(pair.Value)))
         && (room.DeletedRosterHash is null || room.Deleted && room.DeletedRosterHash.Length == 64 && room.DeletedRosterHash.All(char.IsAsciiHexDigit))

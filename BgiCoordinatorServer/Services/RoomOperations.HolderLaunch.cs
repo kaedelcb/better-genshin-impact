@@ -21,6 +21,8 @@ public sealed partial class RoomOperations
     private HolderRoom? ReadHolderRoom(string code, string scope, ArtifactsGroupPurchaseSnapshot? eventBatch = null)
     {
         var reg = _controlRoomAuth.GetPurchaseRoom(code);
+        // 传三不继承普通锄地或团购的自动唤醒规则。
+        if (reg.RoomType == ControlRoomType.ChuanSan) return null;
         var settings = _hostLaunch!.ReadSettings(scope);
         var group = "CTRL_" + code;
         var members = reg.Uids;
@@ -126,6 +128,7 @@ public sealed partial class RoomOperations
         {
             if (_controlRoomAuth.GetHostLaunchScope(code) != scope) return false;
             if (!_hostLaunch.IsConfigured(scope)) return true;
+            if (IsChuanSanRoom("CTRL_" + code)) return true;
             if (ReadHolderRoom(code, scope) is { } room) ObserveHolders(room);
             // 无法确认在途名单时保留原请求，阻止本次设备轮询继续派发，下次读取时再核对。
             else if (_purchaseReadErrors.TryGetValue("CTRL_" + code, out var reason)) throw new IOException(reason);
@@ -298,6 +301,22 @@ public sealed partial class RoomOperations
             }
             if (request.Operation is "sync" or "peek" or "task" && !_hostLaunch.IsConfigured(scope))
                 return new(SupportsManagement: true);
+            if (_controlRoomAuth.ReadChuanSanRegistration(code) is { } reg)
+            {
+                var environments = reg.Members.Except(reg.Settings.MainUids).ToArray();
+                var online = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online).Select(p => p.PlayerUid).ToHashSet();
+                var view = broker.View(scope, environments, online) with { IsChuanSan = true };
+                if (request.Operation == "read") return view with { SupportsManagement = true };
+                if (request.Operation == "pair" && ctx != null) return view with { PairCode = broker.MakePairCode(scope), SupportsManagement = true };
+                if (request.Operation == "save" && request.Settings is { } changed && sender == reg.Owner && !ChuanSanBusy(group))
+                {
+                    var bindings = new HolderLaunchSettings(false, changed.Bindings, environments, false, changed.IntervalSeconds);
+                    if (!broker.SetSettings(scope, bindings, environments)) return Reject("请核对小号环境与启动器动作");
+                    return broker.View(scope, environments, online) with { IsChuanSan = true, SupportsManagement = true, Message = "已保存传三环境绑定" };
+                }
+                if (request.Operation is "sync" or "peek" or "task") return new(SupportsManagement: true);
+                return Reject("传三只按本批需求启动小号，请在空闲时由创建者配置运行环境");
+            }
             if (ReadHolderRoom(code, scope) is not { } room)
                 return Reject(_purchaseReadErrors.GetValueOrDefault(group) ?? "请先设置团购房间的至少一个主号和至少三个占位小号");
             if (!request.Managed && room.Pot) return Reject("请更新助手后管理罐子房小号");

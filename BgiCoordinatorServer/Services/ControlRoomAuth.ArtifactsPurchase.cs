@@ -16,11 +16,12 @@ public sealed partial class ControlRoomAuth
             var type = registration.RoomType ?? ControlRoomType.Auto;
             var enabled = type == ControlRoomType.Purchase || type == ControlRoomType.Auto && AutoPurchaseEnabled(registration);
             return (registration.AllowedUids.ToArray(), enabled ? registration.PurchaseSettings ?? new PurchaseRoomSettings([]) : null,
-                type is ControlRoomType.Hoeing or ControlRoomType.Pot || type == ControlRoomType.Auto && registration.PurchaseEnabled == false, type);
+                type is ControlRoomType.Hoeing or ControlRoomType.Pot or ControlRoomType.ChuanSan || type == ControlRoomType.Auto && registration.PurchaseEnabled == false, type);
         }
     }
 
-    internal ControlRoomManagementResult SetRoomType(string code, string? roomType, Func<bool> isRunning, string? memberUid = null)
+    internal ControlRoomManagementResult SetRoomType(string code, string? roomType, Func<bool> isRunning, string? memberUid = null,
+        ChuanSanRoomSettings? chuanSanSettings = null, string? expectedChuanSanRevision = null)
     {
         if (!ControlRoomType.IsValid(roomType)) return new(false, "房间类型无效");
         lock (_gate)
@@ -29,10 +30,17 @@ public sealed partial class ControlRoomAuth
             if (!rooms.TryGetValue(code, out var room) || room.Deleted
                 || memberUid != null && !IsRegisteredMember(room, memberUid))
                 return new(false, "未确认房间登记或成员身份");
-            if ((room.RoomType ?? ControlRoomType.Auto) == roomType) return new(true);
+            if (ChuanSanSettingsError(roomType, chuanSanSettings, room.AllowedUids) is { } error) return new(false, error);
+            if (expectedChuanSanRevision != room.ChuanSanRevision)
+                return new(false, "传三设置已变化，请重新读取房间后再保存。");
+            if ((room.RoomType ?? ControlRoomType.Auto) == roomType && chuanSanSettings == null) return new(true);
             if (isRunning()) return new(false, "房间仍有上线意图或未结束的任务，请先结束本轮再修改类型");
             // 改回自动时重新识别，不将手动选择或上次识别当作新的证据；保留角色及等待时间。
-            SaveRegistration(rooms, code, room with { RoomType = roomType, PurchaseEnabled = null });
+            SaveRegistration(rooms, code, room with
+            {
+                RoomType = roomType, PurchaseEnabled = null, ChuanSanSettings = chuanSanSettings,
+                ChuanSanRevision = chuanSanSettings == null ? null : Guid.NewGuid().ToString("N")
+            });
             return new(true);
         }
     }
@@ -159,7 +167,7 @@ public sealed partial class ControlRoomAuth
         {
             var rooms = Load();
             if (!rooms.TryGetValue(code, out var registration) || registration.Deleted) return null;
-            if (registration.RoomType is ControlRoomType.Hoeing or ControlRoomType.Pot) return null;
+            if (registration.RoomType is ControlRoomType.Hoeing or ControlRoomType.Pot or ControlRoomType.ChuanSan) return null;
             // 旧助手没有此字段，编辑等待时间时不应清掉房间已保存的调试模式。
             if (settings is { ShortRouteMode: null } && registration.PurchaseSettings?.ShortRouteMode is bool mode)
                 settings = settings with { ShortRouteMode = mode };

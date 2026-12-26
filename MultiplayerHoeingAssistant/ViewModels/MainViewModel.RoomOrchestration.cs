@@ -373,7 +373,7 @@ public partial class MainViewModel
                 var currentFields = CaptureRoomFields(current, profileId, IsScheduleSuppressed(current, profileId));
                 var diskFields = CaptureRoomFields(disk, profileId, currentFields.ScheduleSuppressed);
                 if (changes.PurchaseWaitingTask is not null && (!opened.CanEditPurchaseWaitingTask
-                    || !currentFields.CanEditPurchaseWaitingTask || OrchestrationProfile(disk, profileId).RoomType is ControlRoomType.Hoeing or ControlRoomType.Pot))
+                    || !currentFields.CanEditPurchaseWaitingTask || OrchestrationProfile(disk, profileId).RoomType is ControlRoomType.Hoeing or ControlRoomType.Pot or ControlRoomType.ChuanSan))
                     throw new InvalidOperationException("只有团购主号可以设置等待期间任务，请重新核对房间和成员角色。");
                 ValidateChangedFields(opened, currentFields, changes);
                 ValidateChangedFields(opened, diskFields, changes);

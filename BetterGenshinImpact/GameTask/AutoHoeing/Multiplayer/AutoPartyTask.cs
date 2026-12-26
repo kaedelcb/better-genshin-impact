@@ -1029,16 +1029,40 @@ public class AutoPartyTask
             await Delay(300, ct);
             using var frame = CaptureToRectArea();
             if (!IsCoOpScreen(frame)) return null;
-            var scale = TaskContext.Instance().SystemInfo.AssetScale;
-            var firstRowY = PlayerNameY1080P[0] - (PlayerNameY1080P[1] - PlayerNameY1080P[0]);
-            using var row = frame.DeriveCrop((int)(PlayerNameX * scale), (int)(firstRowY * scale),
-                (int)(PlayerNameW * scale), (int)(PlayerNameH * scale));
-            var name = OcrFactory.Paddle.Ocr(row.SrcMat)?.Trim();
+            var name = ReadFirstPlayerName(frame);
             var names = memberNames.Values.Where(value => !string.IsNullOrWhiteSpace(value)).ToArray();
             var roster = memberNames.Select(pair => (PlayerUid: pair.Key, PlayerName: pair.Value)).ToArray();
             if (WhitelistMatchDecisions.ConfirmBatchApplicant(name, names, [hostUid], roster)) return true;
             var otherUids = memberNames.Keys.Where(uid => uid != hostUid).ToArray();
             return WhitelistMatchDecisions.ConfirmBatchApplicant(name, names, otherUids, roster) ? false : null;
+        }
+        finally
+        {
+            ct.ThrowIfCancellationRequested();
+            await returnMain.Start(ct, token => WaitForResourceUpdateAsync(token));
+        }
+    }
+
+    private static string? ReadFirstPlayerName(ImageRegion frame)
+    {
+        var scale = TaskContext.Instance().SystemInfo.AssetScale;
+        var firstRowY = PlayerNameY1080P[0] - (PlayerNameY1080P[1] - PlayerNameY1080P[0]);
+        using var row = frame.DeriveCrop((int)(PlayerNameX * scale), (int)(firstRowY * scale),
+            (int)(PlayerNameW * scale), (int)(PlayerNameH * scale));
+        return OcrFactory.Paddle.Ocr(row.SrcMat)?.Trim();
+    }
+
+    // 仅在已确认单人世界时取 F2 首行昵称供放人使用，UID 始终由游戏内复制读取。
+    internal async Task<string?> ReadSoloNicknameAsync(CancellationToken ct)
+    {
+        var returnMain = new BetterGenshinImpact.GameTask.Common.Job.ReturnMainUiTask();
+        if (!await WaitForMainUi(ct, 10)) return null;
+        try
+        {
+            if (!await OpenCoOpScreen(ct, canAccept: (_, _) => false, purchasePurpose: "读取游戏昵称")) return null;
+            await Delay(300, ct);
+            using var frame = CaptureToRectArea();
+            return IsCoOpScreen(frame) ? ReadFirstPlayerName(frame) : null;
         }
         finally
         {

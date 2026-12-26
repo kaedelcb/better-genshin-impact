@@ -23,7 +23,7 @@ public partial class MainViewModel
 
     private string PotIdentity => JsonSerializer.Serialize(new { _config?.ServerUrl, RoomCode, _config?.PlayerUid,
         _config?.ActiveRoomProfileId, _config?.ClientInstanceId, IsObserverMode });
-    public bool IsPotRoom => !IsStandaloneMode && (_config?.ActiveRoomProfile?.RoomType == ControlRoomType.Pot
+    public bool IsPotRoom => !IsChuanSanRoom && !IsStandaloneMode && (_config?.ActiveRoomProfile?.RoomType == ControlRoomType.Pot
         || _potSettings != null && _potViewIdentity == PotIdentity);
     public string PotSummary => _potViewIdentity == PotIdentity ? _potView?.Summary ?? "请在管理房间中设置罐子成员和世界来源"
         : "等待服务器确认罐子房间";
@@ -85,7 +85,9 @@ public partial class MainViewModel
     {
         _potTimer ??= new Timer(_ =>
         {
-            if (!_disposing && _signalRClient is { IsControlRoomReady: true, SupportsPot: true } client && !IsStandaloneMode
+            if (!_disposing && IsChuanSanRoom && _signalRClient is { IsControlRoomReady: true, SupportsChuanSan: true } chuanSan)
+                ObserveOnlineTask(PollChuanSanAsync(chuanSan), "传三房间同步");
+            else if (!_disposing && _signalRClient is { IsControlRoomReady: true, SupportsPot: true } client && !IsStandaloneMode
                 && (IsPotRoom || _potViewIdentity != PotIdentity || Environment.TickCount64 >= _nextPotProbe))
                 ObserveOnlineTask(PollPotAsync(client), "罐子房间同步");
         }, null, TimeSpan.Zero, TimeSpan.FromSeconds(1));

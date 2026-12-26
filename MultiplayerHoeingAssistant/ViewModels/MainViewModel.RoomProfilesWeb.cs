@@ -251,7 +251,7 @@ public partial class MainViewModel
                     var settings = edit.PurchaseSettings;
                     if (settings != null || edit.PurchaseWaitingTask != null)
                     {
-                        if (create || selected?.IsPurchaseRoom != true || edit.RoomType is Mistletoe.Shared.ControlRoomType.Hoeing or Mistletoe.Shared.ControlRoomType.Pot
+                        if (create || selected?.IsPurchaseRoom != true || edit.RoomType is Mistletoe.Shared.ControlRoomType.Hoeing or Mistletoe.Shared.ControlRoomType.Pot or Mistletoe.Shared.ControlRoomType.ChuanSan
                             || selected.RoomCode != edit.RoomCode || !RoomServerAddress.Same(config.GetRoomServerUrl(selected), edit.ServerUrl))
                             return RemoteCenterReply.Rejected("原团购房间已变化，请重新读取后设置。");
                         if (settings is { ShortRouteMode: null })

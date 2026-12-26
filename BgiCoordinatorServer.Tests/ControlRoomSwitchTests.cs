@@ -6,6 +6,7 @@ using BgiCoordinatorServer.Models;
 using BgiCoordinatorServer.Services;
 using Microsoft.AspNetCore.SignalR;
 using Moq;
+using Mistletoe.Shared;
 using Xunit;
 
 namespace BgiCoordinatorServer.Tests;
@@ -77,6 +78,254 @@ public sealed class ControlRoomSwitchTests
     private static async Task<ControlRoomResult> Online(GatewayTestHarness h, GatewayHandlerContext ctx,
         string roomCode, int generation, bool isOnlineReady = true)
         => Payload<ControlRoomResult>(await Command(h, ctx, "control.reportOnlineEvent", new { roomCode, generation, isOnlineReady }));
+
+    [Theory]
+    [InlineData(2, 30, 30, false, false, false)]
+    [InlineData(3, 30, 30, true, false, false)]
+    [InlineData(4, 30, 30, true, true, false)]
+    [InlineData(4, 5, 4, false, false, false)]
+    [InlineData(4, 30, 2, true, false, true)]
+    public async Task ChuanSanRotatesOnePartyUntilTargetOrStop(int environments, int target, int expected,
+        bool mainWorlds, bool follow, bool stop)
+    {
+        var auth = new ControlRoomAuth();
+        var h = new GatewayTestHarness(controlRoomAuth: auth);
+        string[] mains = ["10001", "10002"];
+        var roster = mains.Concat(Enumerable.Range(1, environments).Select(i => (20000 + i).ToString())).ToArray();
+        var settings = new ChuanSanRoomSettings(mains, 2, target, mainWorlds, follow, true, true);
+        var room = auth.Create(Password, mains[0], roster, roomType: ControlRoomType.ChuanSan,
+            chuanSanSettings: settings, gameNicknames: roster.ToDictionary(x => x, x => "玩家" + x)).RoomCode;
+        var clients = new Dictionary<string, GatewayHandlerContext>();
+        foreach (var id in roster)
+        {
+            var client = clients[id] = await Connect(h);
+            Assert.True((await Join(h, client, room, id)).Success);
+            var status = Status(room, id);
+            status.TaskStatusAvailable = true;
+            status.ConfigGroupTasks = new() { ["该房间的绑定"] = ["锄地一条龙（联机）"] };
+            Assert.True((await Ready(h, client, status)).Success);
+        }
+        var pool = h.Ops.ManageChuanSanPool(new(room, mains[0], Password));
+        var accounts = Enumerable.Range(1, target + 3).Select(i => new ChuanSanAccount("账号" + i, "fixture-" + i, Nickname: "小号" + i)).ToArray();
+        Assert.False(h.Ops.ManageChuanSanPool(new(room, mains[1], Password, accounts, Revision: pool.Revision)).Accepted);
+        var imported = h.Ops.ManageChuanSanPool(new(room, mains[0], Password, accounts, Revision: pool.Revision));
+        Assert.True(imported.Accepted, imported.Reason);
+        Assert.DoesNotContain("fixture-", JsonSerializer.Serialize(imported));
+        ChuanSanReply Poll(string id, ChuanSanLoginReport? login = null, PotReport? report = null) =>
+            h.Ops.SyncChuanSan(clients[id], new(room, Login: login, Report: report));
+        var start = new ChuanSanRequest(room, "start", "start-one", Revision: auth.ReadChuanSanRegistration(room)!.Value.Revision);
+        var batch = h.Ops.SyncChuanSan(clients[mains[0]], start);
+        Assert.True(batch.Accepted, batch.Reason);
+        Assert.Equal(batch.BatchId, h.Ops.SyncChuanSan(clients[mains[0]], start).BatchId);
+        var completed = new HashSet<string>();
+        var used = new HashSet<string>();
+        var groups = 0;
+        var failures = 0;
+        var maxPrepared = 0;
+        for (var step = 0; step < 250; step++)
+        {
+            foreach (var id in roster)
+            {
+                var reply = Poll(id);
+                Assert.True(reply.Accepted, reply.Reason);
+                if (reply.Prepare is not { } prep) continue;
+                if (prep.Cancel) { Poll(id, new(prep.Id, null)); continue; }
+                if (!prep.Switch)
+                {
+                    Assert.Null(prep.Password);
+                    Poll(id, new(prep.Id, id));
+                    continue;
+                }
+                Assert.DoesNotContain(id, mains);
+                var index = int.Parse(prep.Login![2..]);
+                Assert.Equal("fixture-" + index, prep.Password);
+                if (index <= 3) { failures++; Poll(id, new(prep.Id, null, "测试登录失败")); }
+                else { used.Add(prep.Login); Poll(id, new(prep.Id, (30000 + index).ToString())); }
+            }
+            var view = Poll(mains[0]);
+            if (!view.Active) break;
+            if (view.Assignment is not { } first) continue;
+            var round = first.Round;
+            var party = roster.Where(id => Poll(id).Assignment?.Round.RoundId == round.RoundId).ToArray();
+            Assert.Equal(4, party.Length);
+            Assert.Equal(4, round.MemberNames.Count);
+            Assert.Equal(2, round.ChuanSan!.Worlds.Count(uid => !mains.Contains(uid)));
+            Assert.Equal(mainWorlds && groups == 0 ? mains : [], round.ChuanSan.Worlds.Where(mains.Contains));
+            Assert.Equal(follow, round.ChuanSan.HoldersFollow);
+            Assert.Equal(2, round.ChuanSan.Worlds.Count(uid => !mains.Contains(uid)));
+            Assert.All(party, id => Assert.False(Poll(id).Assignment!.Permit));
+            foreach (var id in party) Poll(id, report: new(round.RoundId, "prepared", Manifest: "same", PlannedRoutes: 6));
+            Assert.All(party, id => Assert.True(Poll(id).Assignment!.Permit));
+            maxPrepared = Math.Max(maxPrepared, roster.Count(id => Poll(id).Prepare != null));
+            foreach (var id in party)
+                Poll(id, report: new(round.RoundId, "released", "completed", CompletedWorlds: round.ChuanSan.Worlds));
+            foreach (var uid in round.ChuanSan.Worlds) Assert.True(completed.Add(uid));
+            groups++;
+            if (stop) h.Ops.SyncChuanSan(clients[mains[0]], new(room, "stop", ExpectedBatch: batch.BatchId));
+        }
+        var final = Poll(mains[0]);
+        Assert.False(final.Active, final.Summary);
+        Assert.Equal(expected, completed.Count(id => !mains.Contains(id)));
+        Assert.Equal(expected / 2, groups);
+        Assert.Equal(3, failures);
+        Assert.Equal(environments - 2, maxPrepared);
+        Assert.Contains($"{expected}/{target}", final.Summary);
+        Assert.False(h.Ops.SyncChuanSan(clients[mains[0]], start).Active);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChuanSanRecoversOnlyUnfinishedWorldAfterRestartOrStopsOnExp(bool exp)
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var auth = new ControlRoomAuth(root);
+        string[] ids = ["10001", "20001", "20002", "20003"];
+        var settings = new ChuanSanRoomSettings([ids[0]], 2, 2, false, false, false, true);
+        var code = auth.Create(Password, ids[0], ids, roomType: ControlRoomType.ChuanSan,
+            chuanSanSettings: settings, gameNicknames: ids.ToDictionary(x => x, x => "玩家" + x)).RoomCode;
+        var h = new GatewayTestHarness(controlRoomAuth: auth);
+        var clients = new Dictionary<string, GatewayHandlerContext>();
+        async Task ConnectRoster()
+        {
+            foreach (var id in ids)
+            {
+                var client = clients[id] = await Connect(h);
+                Assert.True(Payload<ControlRoomPlayersResult>(await Command(h, client, "control.joinRoom", new
+                {
+                    roomCode = code, playerUid = id, playerName = id, password = Password, requireReady = true,
+                    clientInstanceId = "stable-" + id
+                })).Success);
+                var status = Status(code, id);
+                status.TaskStatusAvailable = true;
+                status.ConfigGroupTasks = new() { ["该房间的绑定"] = ["锄地一条龙（联机）"] };
+                Assert.True((await Ready(h, client, status)).Success);
+            }
+        }
+        await ConnectRoster();
+        var pool = h.Ops.ManageChuanSanPool(new(code, ids[0], Password));
+        var accounts = new[] { new ChuanSanAccount("A", "test-a", ids[1]), new ChuanSanAccount("B", "test-b", ids[2]) };
+        Assert.False(h.Ops.ManageChuanSanPool(new(code, ids[0], Password, [accounts[0], accounts[0]], Revision: pool.Revision)).Accepted);
+        Assert.True(h.Ops.ManageChuanSanPool(new(code, ids[0], Password, accounts, Revision: pool.Revision)).Accepted);
+        var start = new ChuanSanRequest(code, "start", "recovery", Revision: auth.ReadChuanSanRegistration(code)!.Value.Revision);
+        ChuanSanReply Poll(string id, ChuanSanLoginReport? login = null, PotReport? report = null) =>
+            h.Ops.SyncChuanSan(clients[id], new(code, Login: login, Report: report));
+        var batch = h.Ops.SyncChuanSan(clients[ids[0]], start);
+        Assert.True(batch.Accepted, batch.Reason);
+        foreach (var id in ids[..3])
+        {
+            var prep = Poll(id).Prepare!;
+            var verified = Poll(id, new(prep.Id, id));
+            if (id == ids[0]) continue;
+            Assert.True(verified.Prepare!.Switch);
+            Assert.Equal(id == ids[1] ? "A" : "B", verified.Prepare.Login);
+            Assert.Equal(verified.Prepare.Id, Poll(id, new(prep.Id, id)).Prepare!.Id);
+            Poll(id, new(verified.Prepare.Id, id == ids[1] ? "30001" : "30002", Nickname: "实际" + id));
+        }
+        var round = Poll(ids[0]).Assignment!.Round;
+        Assert.Null(Poll(ids[3]).Prepare);
+        Assert.Equal("实际20001", round.MemberNames["30001"]);
+        foreach (var id in ids[..3]) Poll(id, report: new(round.RoundId, "prepared", Manifest: "same", PlannedRoutes: 6));
+        Assert.True(Poll(ids[0]).Assignment!.Permit);
+        var released = new PotReport(round.RoundId, "released", "failed", CompletedWorlds: ["30001"]);
+        Poll(ids[0], report: exp ? released with { Result = "expCap" } : released);
+        Poll(ids[1], report: released);
+        auth = new ControlRoomAuth(root);
+        h = new GatewayTestHarness(controlRoomAuth: auth);
+        await ConnectRoster();
+        Assert.Equal(batch.BatchId, h.Ops.SyncChuanSan(clients[ids[0]], start).BatchId);
+        Assert.Equal(round.RoundId, Poll(ids[2]).Assignment!.Round.RoundId);
+        Assert.True(Poll(ids[2]).Assignment!.Cancel);
+        var after = Poll(ids[2], report: released);
+        Assert.Contains("1/2", after.Summary);
+        if (exp)
+        {
+            Assert.False(after.Active);
+            Assert.Contains("所有经验", after.Summary);
+            return;
+        }
+        var resumed = after.Assignment!.Round;
+        Assert.NotEqual(round.RoundId, resumed.RoundId);
+        Assert.Equal(round.MemberNames.Keys, resumed.MemberNames.Keys);
+        Assert.Equal("30002", Assert.Single(resumed.ChuanSan!.Worlds));
+        Assert.False(Poll(ids[0], report: released with { Result = "expCap" }).Assignment!.Permit);
+        foreach (var id in ids[..3]) Poll(id, report: new(resumed.RoundId, "prepared", Manifest: "same", PlannedRoutes: 6));
+        foreach (var id in ids[..3]) Poll(id, report: new(resumed.RoundId, "released", "completed", CompletedWorlds: ["30002"]));
+        Assert.False(Poll(ids[0]).Active);
+        Assert.Contains("2/2", Poll(ids[0]).Summary);
+    }
+
+    [Fact]
+    public async Task ChuanSanSettingsAreAtomicVersionedAndNeverStartOrdinaryHoeing()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "chuansan-" + Guid.NewGuid().ToString("N"));
+        string[] roster = ["10001", "10002", "10003"];
+        var settings = new ChuanSanRoomSettings(["10001", "10002"], 2, 5, true, false, true, false);
+        var server = new GatewayTestHarness(controlRoomAuth: new ControlRoomAuth(root));
+        var client = await Connect(server);
+        var payload = new { playerUid = roster[0], password = Password, allowedUids = roster,
+            roomType = ControlRoomType.ChuanSan, chuanSanSettings = settings };
+        Assert.False(Payload<ControlRoomCreateResult>(await Command(server, client, "control.createRoom", payload)).Success);
+        var hello = await Command(server, client, "session.hello", new { clientKind = "assistant", clientVersion = "test",
+            protocolVersion = 3, capabilities = new[] { ChuanSanRoomSettings.Capability } });
+        Assert.Contains(ChuanSanRoomSettings.Capability, hello.Payload!["capabilities"]!.Deserialize<string[]>()!);
+        var created = Payload<ControlRoomCreateResult>(await Command(server, client, "control.createRoom", payload));
+        Assert.True(created.Created, created.Reason);
+        var roomCode = created.RoomCode;
+        var member = new { roomCode, playerUid = roster[1], password = Password };
+        var read = await Query(server, client, "control.roomMemberGet", member);
+        var revision = read.Payload!["room"]!["chuanSanRevision"]!.GetValue<string>();
+        Assert.Equal(5, read.Payload["room"]!["chuanSanSettings"]!["holderWorlds"]!.GetValue<int>());
+        Assert.False((await Query(server, client, "control.roomMemberGet", member with { password = "wrong" })).Payload!["success"]!.GetValue<bool>());
+        var update = new { roomCode, member.playerUid, password = Password, roomType = ControlRoomType.ChuanSan,
+            chuanSanSettings = settings with { HolderWorlds = 30, HoldersFollow = true }, expectedChuanSanRevision = revision };
+        Assert.False((await Command(server, client, "control.roomMemberType", update with { chuanSanSettings = settings with { HoldersPerGroup = 3 } })).Payload!["success"]!.GetValue<bool>());
+        Assert.True((await Command(server, client, "control.roomMemberType", update)).Payload!["success"]!.GetValue<bool>());
+        Assert.False((await Command(server, client, "control.roomMemberType", update with { chuanSanSettings = settings })).Payload!["success"]!.GetValue<bool>());
+        Assert.False(Payload<ControlRoomCreateResult>(await Command(server, client, "control.createRoom", payload)).Created);
+        var auth = new ControlRoomAuth(root);
+        var restored = auth.ReadMemberRegistration(roomCode, roster[0], Password)!;
+        Assert.Equal(30, restored.ChuanSanSettings!.HolderWorlds);
+        Assert.True(restored.ChuanSanSettings.HoldersFollow);
+        Assert.Null(restored.MemberPurchaseSettings);
+        Assert.True((await Join(server, client, roomCode, roster[0])).Success);
+        Assert.True((await Ready(server, client, Status(roomCode, roster[0]))).Success);
+        Assert.False((await Online(server, client, roomCode, 1)).Success);
+        foreach (var key in new[] { "", "一键传奇" })
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => server.Ops.BeginManualCoordinatedBatchAsync(
+                client, Guid.NewGuid().ToString("N"), [roster[0]], null, quickCommandKey: key));
+            Assert.Equal("hoeing_room_type_chuansan", error.Message);
+        }
+        Assert.False(server.Ops.ManagePotSettings(new(roomCode, roster[0], Password, new([roster[2]]))).Accepted);
+        Assert.False(server.Ops.SaveMemberPurchaseSettings(roomCode, roster[0], Password, new([.. roster])).Success);
+        Assert.False(server.Ops.SaveMemberRoomType(roomCode, roster[0], Password, ControlRoomType.Hoeing, expectedChuanSanRevision: revision).Success);
+        Assert.True(server.Ops.SaveMemberRoomType(roomCode, roster[0], Password, ControlRoomType.Hoeing,
+            expectedChuanSanRevision: restored.ChuanSanRevision).Success);
+        Assert.Null(new ControlRoomAuth(root).ReadMemberRegistration(roomCode, roster[0], Password)!.ChuanSanSettings);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(1, 2)]
+    [InlineData(1, 3)]
+    [InlineData(2, 1)]
+    [InlineData(2, 2)]
+    [InlineData(3, 1)]
+    public void ChuanSanValidatesFixedPartyAndMainRoster(int mains, int holders)
+    {
+        string[] roster = ["1", "2", "3", "4"];
+        var settings = new ChuanSanRoomSettings(roster[..mains], holders, 30, false, false, false, false);
+        Assert.Null(settings.Validate(roster));
+        Assert.Equal(mains + holders, settings.PartySize);
+        Assert.NotNull((settings with { MainUids = [] }).Validate(roster));
+        Assert.NotNull((settings with { MainUids = ["1", "1"] }).Validate(roster));
+        Assert.NotNull((settings with { MainUids = ["5"] }).Validate(roster));
+        Assert.NotNull((settings with { MainUids = roster }).Validate(roster));
+        Assert.NotNull((settings with { HoldersPerGroup = 0 }).Validate(roster));
+        Assert.NotNull((settings with { HoldersPerGroup = 5 - mains }).Validate(roster));
+        Assert.NotNull((settings with { HolderWorlds = 0 }).Validate(roster));
+    }
 
     [Fact]
     public async Task RegistrationsKeepIdsCredentialsAndQuotaAcrossServiceRestart()

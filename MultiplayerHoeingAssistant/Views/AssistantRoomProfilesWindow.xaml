@@ -574,6 +574,7 @@
                                             <Setter TargetName="CurrentRoomMarker" Property="ToolTip" Value="已连接房间 · 不可删除"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding RoomType}" Value="hoeing"><Setter TargetName="RoomKind" Property="Text" Value="锄地"/></DataTrigger>
+                                        <DataTrigger Binding="{Binding RoomType}" Value="chuansan"><Setter TargetName="RoomKind" Property="Text" Value="传三"/></DataTrigger>
                                         <DataTrigger Binding="{Binding IsPurchaseRoom}" Value="True"><Setter TargetName="RoomKind" Property="Text" Value="团购"/></DataTrigger>
                                         <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True">
                                             <Setter TargetName="RoomRowCode" Property="MaxWidth" Value="140"/>
@@ -626,6 +627,7 @@
                                                             <ComboBoxItem Content="锄地" Tag="hoeing"/>
                                                             <ComboBoxItem Content="团购" Tag="purchase"/>
                                                             <ComboBoxItem Content="罐子" Tag="pot"/>
+                                                            <ComboBoxItem Content="传三" Tag="chuansan"/>
                                                         </ComboBox>
                                                     </StackPanel>
                                                 </Grid>
@@ -729,6 +731,61 @@
                                                 </ItemsControl.ItemTemplate>
                                             </ItemsControl>
                                             <TextBlock x:Name="NicknameStatus" Style="{StaticResource RoomHelperText}" Margin="0,8,0,0"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                            <TabItem x:Name="ChuanSanTab" Header="传三设置" Style="{StaticResource RoomSectionTab}" Visibility="Collapsed">
+                                <ScrollViewer Style="{StaticResource RoomEditorSectionScroll}">
+                                    <StackPanel Margin="0,0,8,4">
+                                        <TextBlock x:Name="ChuanSanHint" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                        <StackPanel x:Name="ChuanSanEditor">
+                                            <Border Style="{StaticResource RoomCard}">
+                                                <StackPanel>
+                                                    <TextBlock Text="选择主号（1～3 人）" Style="{StaticResource RoomSectionHeading}"/>
+                                                    <TextBlock Text="所有主号一起执行锄地一条龙 · 传奇（4人）。" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap" Margin="0,4,0,6"/>
+                                                    <WrapPanel x:Name="ChuanSanMains"/>
+                                                    <WrapPanel Margin="0,10,0,6">
+                                                        <Label Content="每组小号" Target="{Binding ElementName=ChuanSanSize}" Style="{StaticResource RoomFormLabel}" VerticalAlignment="Center"/>
+                                                        <ComboBox x:Name="ChuanSanSize" Width="68" Height="33" Margin="8,0,16,0" Style="{StaticResource GoldComboBox}"/>
+                                                        <Label Content="本次小号世界数" Target="{Binding ElementName=ChuanSanWorlds}" Style="{StaticResource RoomFormLabel}" VerticalAlignment="Center"/>
+                                                        <TextBox x:Name="ChuanSanWorlds" Width="80" Height="33" Margin="8,0,0,0" MaxLength="10"/>
+                                                    </WrapPanel>
+                                                    <TextBlock x:Name="ChuanSanSummary" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Style="{StaticResource RoomCard}" Margin="0,12,0,0">
+                                                <StackPanel>
+                                                    <CheckBox x:Name="ChuanSanMainWorlds" Content="优先打主号世界" Style="{StaticResource RoomLaunchCheck}" Margin="0,4"/>
+                                                    <CheckBox x:Name="ChuanSanFollow" Content="小号参与跟跑" Style="{StaticResource RoomLaunchCheck}" Margin="0,4"/>
+                                                    <TextBlock Text="关闭时所有小号只组队，原地待机。" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap"/>
+                                                    <CheckBox x:Name="ChuanSanPrepare" Content="提前准备下一组小号" Style="{StaticResource RoomLaunchCheck}" Margin="0,8,0,4"/>
+                                                    <CheckBox x:Name="ChuanSanStop" Content="基于所有经验判断停止锄地" Style="{StaticResource RoomLaunchCheck}" Margin="0,4"/>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border x:Name="ChuanSanPoolPanel" Style="{StaticResource RoomCard}" Margin="0,12,0,0">
+                                                <StackPanel>
+                                                    <TextBlock Text="小号账号池" Style="{StaticResource RoomSectionHeading}"/>
+                                                    <TextBlock Text="先保存传三房间。创建者可批量导入，每行 账号----密码。未指定环境时自动分配。" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap" Margin="0,5,0,8"/>
+                                                    <TextBox x:Name="ChuanSanImport" AcceptsReturn="True" Height="72" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="小号账号和密码"/>
+                                                    <WrapPanel Margin="0,8,0,6">
+                                                        <Button Content="批量导入" Click="ImportChuanSanClick" Style="{StaticResource RoomAction}" Margin="0,0,8,4"/>
+                                                        <Button Content="刷新账号" Click="RefreshChuanSanClick" Style="{StaticResource RoomAction}" Margin="0,0,8,4"/>
+                                                        <Button Content="移除选中" Click="RemoveChuanSanClick" Style="{StaticResource RoomAction}" Margin="0,0,0,4"/>
+                                                    </WrapPanel>
+                                                    <TextBlock x:Name="ChuanSanPoolStatus" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap"/>
+                                                    <ListBox x:Name="ChuanSanAccounts" SelectionMode="Extended" MaxHeight="180" Margin="0,6" Background="{StaticResource RoomInputSurface}" Foreground="{StaticResource RoomInk}">
+                                                        <ListBox.ItemTemplate><DataTemplate>
+                                                            <TextBlock TextWrapping="Wrap"><Run Text="{Binding Login, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Uid, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Environment, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Status, Mode=OneWay}"/></TextBlock>
+                                                        </DataTemplate></ListBox.ItemTemplate>
+                                                    </ListBox>
+                                                    <WrapPanel>
+                                                        <ComboBox x:Name="ChuanSanEnvironment" Width="185" Height="33" Style="{StaticResource GoldComboBox}" DisplayMemberPath="Name" SelectedValuePath="Uid" AutomationProperties.Name="分配小号运行环境"/>
+                                                        <Button Content="批量绑定所选账号" Click="BindChuanSanClick" Style="{StaticResource RoomAction}" Margin="8,0,0,0"/>
+                                                    </WrapPanel>
+                                                    <TextBlock Text="小号运行环境是房内非主号的助手。请在「小号管理」配对启动器并绑定动作。" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                                                </StackPanel>
+                                            </Border>
                                         </StackPanel>
                                     </StackPanel>
                                 </ScrollViewer>

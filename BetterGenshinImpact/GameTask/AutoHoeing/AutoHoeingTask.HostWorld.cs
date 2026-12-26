@@ -218,6 +218,13 @@ public partial class AutoHoeingTask
         if (published.Phase == "running" && _worldStateMonitor != null) _worldStateMonitor.IsPartyPhase = false;
         if (_standbyOnly)
         {
+            if (_pot?.Plan != null && !amIHost && published.Phase == "running")
+            {
+                var local = LoadRoutesBasedOnConfig().ToDictionary(r => r.FileName, StringComparer.Ordinal);
+                var selected = published.RouteNames!.Select(name => local[name]).ToList();
+                await SealRoutePackageForExecutionAsync(_ct, routeHashesVerified: true);
+                await WaitForPotPermitAsync(CheckPotPackage(selected), selected.Count);
+            }
             ApplyVerifiedOwnerCd(published);
             if (!published.IsTerminal)
                 _logger.LogInformation("[借世界] 本机选择待机，原地等待 {Count} 名执行成员收尾", published.ExecutorUids.Length);

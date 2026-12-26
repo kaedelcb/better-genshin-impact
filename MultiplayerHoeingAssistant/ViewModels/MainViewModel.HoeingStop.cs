@@ -141,6 +141,7 @@ public partial class MainViewModel
         }
         try
         {
+            if (IsChuanSanRoom) CancelLocalChuanSan();
             if (IsPotRoom) CancelLocalPot();
             CancelRoomOrchestrationPending("本机全停止", revokeOnline: true);
             CancelArtifactsPurchaseIntent();
@@ -239,6 +240,7 @@ public partial class MainViewModel
             if (executor is null) return new CommandResult { Message = "本机执行器不可用" };
             var stopVersion = executor.CaptureStopVersion();
             var startVersion = executor.BeginManualStart();
+            if (IsChuanSanRoom && command.Cmd is "start_group" or "start_oneclick" or "hotkey_execute") CancelLocalChuanSan();
             NoteRoomOrchestrationNewIntent("有更新的本机任务指令");
             var workAt = DateTimeOffset.UtcNow;
             ArtifactsPurchaseLocalState? sideWork = null;
@@ -305,6 +307,7 @@ public partial class MainViewModel
         }
         try
         {
+            if (IsChuanSanRoom) CancelLocalChuanSan();
             if (IsPotRoom) CancelLocalPot();
             CancelRoomOrchestrationPending("本机停止", revokeOnline: true);
             CancelArtifactsPurchaseIntent();

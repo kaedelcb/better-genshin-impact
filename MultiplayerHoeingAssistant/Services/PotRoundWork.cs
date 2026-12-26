@@ -119,15 +119,20 @@ internal sealed class PotRoundWork
 
     internal void BindRequest(PotAssignment assignment, DateTimeOffset? serverTime, DateTimeOffset sentAt)
     {
-        if (assignment.Round.RoundId != RoundId || RequestedAtUtc != null && assignment.RequestedAtUtc != null
-            && RequestedAtUtc != assignment.RequestedAtUtc)
+        BindRequest(assignment.Round.RoundId, assignment.RequestedAtUtc, assignment.OnlineGeneration, assignment.StopRequested, serverTime, sentAt);
+    }
+
+    private void BindRequest(string round, DateTimeOffset? requestedAt, int generation, bool stoppedByUser, DateTimeOffset? serverTime, DateTimeOffset sentAt)
+    {
+        if (round != RoundId || RequestedAtUtc != null && requestedAt != null
+            && RequestedAtUtc != requestedAt)
             throw new InvalidDataException("原轮授权身份发生变化");
-        RequestedAtUtc ??= assignment.RequestedAtUtc;
+        RequestedAtUtc ??= requestedAt;
         IntentHistory history;
         lock (AuthorityGate) history = ReadIntentHistory(Identity);
         if (IntentTimestamp == null)
         {
-            if (assignment.OnlineGeneration > 0 && history.Generation == assignment.OnlineGeneration && history.OnlineStamp is { } original)
+            if (generation > 0 && history.Generation == generation && history.OnlineStamp is { } original)
             {
                 IntentTimestamp = original;
                 IntentLocalUtc = history.OnlineUtc;
@@ -139,12 +144,61 @@ internal sealed class PotRoundWork
                 IntentTimestamp = ComparableTimestamp(null, IntentLocalUtc);
             }
         }
-        if (assignment.StopRequested || OriginalTimestamp is { } intended
+        if (stoppedByUser || OriginalTimestamp is { } intended
             && ComparableTimestamp(history.StopStamp, history.StopUtc) is { } stopped
             && (intended == 1 && stopped == 1 && IntentLocalUtc != null && history.StopUtc != null
                 ? history.StopUtc >= IntentLocalUtc : stopped >= intended))
             MarkManualStop();
         Save();
+    }
+
+    internal async Task<ChuanSanLoginReport?> PrepareAccountAsync(BgiExternalClient client, ChuanSanPreparation preparation,
+        DateTimeOffset? serverTime, DateTimeOffset sentAt, Func<bool> current, CancellationToken ct)
+    {
+        BindRequest(preparation.Id, preparation.RequestedAt, 0, false, serverTime, sentAt);
+        if (client.ServerEpoch is not { } epoch || !client.HasCapability(ChuanSanPlan.Capability) || !current()) return null;
+        var fence = await client.ReadStateContinuationStopFenceAsync(epoch, ct);
+        if (!current() || fence == null || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch)) return null;
+        var same = CoordinatedBatchLoop.SameEpoch(Epoch, epoch);
+        var authority = IntentSurvives(OriginalTimestamp, StopVersion, same, fence);
+        if (authority == false) MarkManualStop();
+        if (Epoch != null && !same)
+        {
+            if (CommandExecutor.ProbeOriginalBgiProcess(Epoch) != false) return null;
+            return new(preparation.Id, null, "原换号进程已退出，需重新核对账号", ManualCancel);
+        }
+        if (authority == null && !preparation.Cancel && !Cancel) return null;
+        Epoch = epoch;
+        StopVersion ??= fence.Version;
+        Save();
+        var bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc };
+        var cancel = preparation.Cancel || Cancel;
+        var response = await client.SendCommandAsync("ext.chuansan.account", new
+        {
+            assignment = preparation.Id, action = cancel ? "cancel" : "read", bgiEpoch
+        }, TimeSpan.FromSeconds(8), ct);
+        if (!current()) return null;
+        if (!response.Success || response.Data == null) throw new IOException(response.ErrorMessage ?? "等待 BGI 确认账号准备状态");
+        using var body = JsonDocument.Parse(response.Data);
+        var result = body.RootElement;
+        var status = result.GetProperty("status").GetString();
+        if (status == "not_found" && !cancel && current())
+        {
+            var start = await client.SendCommandAsync("ext.chuansan.account", new
+            {
+                assignment = preparation.Id, action = "start", bgiEpoch, expectedStopVersion = StopVersion,
+                switchAccount = preparation.Switch, account = preparation.Login, password = preparation.Password
+            }, TimeSpan.FromSeconds(8), ct);
+            if (!start.Success && start.ErrorCode == "invalid_request") return new(preparation.Id, null, "账号准备参数无效");
+        }
+        if (status != "released") return null;
+        var uid = result.TryGetProperty("uid", out var value) ? value.GetString() : null;
+        var error = result.TryGetProperty("error", out var msg) ? msg.GetString() : null;
+        var key = "chuansan/account/" + preparation.Id;
+        var job = await client.QueryTaskQueueStatusByKeyAsync(key, ct);
+        if (job?.TaskHandle is { Length: > 0 } handle && current()) await client.AcknowledgeTaskResultAsync(key, handle, epoch, ct);
+        var nickname = result.TryGetProperty("nickname", out var name) ? name.GetString() : null;
+        return new(preparation.Id, uid, error, ManualCancel, nickname);
     }
 
     internal static PotRoundWork Load(string identity, string uid, string roundId)
@@ -227,10 +281,11 @@ internal sealed class PotRoundWork
             {
                 if (previous.Stage == "released" || Stage(next.Stage) < Stage(previous.Stage)) return;
                 if (previous.HarvestStarted == true) next = next with { HarvestStarted = true };
-                if (previous.Stage == "finished" && previous.Result is "completed" or "empty")
+                if (previous.Stage == "finished" && previous.Result is "completed" or "empty" or "expCap")
                     next = next with { Result = previous.Result, Reason = previous.Reason };
                 next = next with { CompletedRoutes = Math.Max(next.CompletedRoutes ?? 0, previous.CompletedRoutes ?? 0),
-                    PlannedRoutes = next.PlannedRoutes ?? previous.PlannedRoutes, GameEpoch = next.GameEpoch ?? previous.GameEpoch };
+                    PlannedRoutes = next.PlannedRoutes ?? previous.PlannedRoutes, GameEpoch = next.GameEpoch ?? previous.GameEpoch,
+                    CompletedWorlds = next.CompletedWorlds ?? previous.CompletedWorlds };
             }
             if (ManualCancel) next = next with { ManualStop = true };
             if (PermanentRejection is { } invalid && next.Stage == "released" && next.HarvestStarted == false && next.Result is not ("completed" or "empty"))
@@ -247,7 +302,7 @@ internal sealed class PotRoundWork
         var started = Report?.HarvestStarted == true ? true : assignment.Permit || assignment.WasPermitted ? (bool?)null : false;
         Record(new(RoundId, "released", known ?? (started == false ? "failed" : "unknown"),
             known != null ? Report?.Reason : started == false ? "原 BGI 已退出，尚未开采，等待续办" : "原 BGI 已退出，采集结果待核对，保留世界使用额度",
-            Manifest: Report?.Manifest, HarvestStarted: started, ManualStop: ManualCancel));
+            Manifest: Report?.Manifest, HarvestStarted: started, ManualStop: ManualCancel, CompletedWorlds: Report?.CompletedWorlds));
     }
 
     internal bool SettleStoppedProcessWithoutPeer(PotAssignment assignment)
@@ -261,7 +316,7 @@ internal sealed class PotRoundWork
     }
 
     internal async Task AdvanceAsync(BgiExternalClient client, PotAssignment assignment,
-        Func<bool> current, CancellationToken ct)
+        Func<bool> current, CancellationToken ct, string? mainBinding = null)
     {
         if (Report?.Stage == "released" || assignment.Round.RoundId != RoundId || !current()) return;
         if (client.ServerEpoch is not { } epoch) return;
@@ -275,6 +330,8 @@ internal sealed class PotRoundWork
                 throw new InvalidDataException("已放行的罐子轮次缺少原作业记录，等待核对，未重复开采");
             if (Cancel) { Reject("本轮启动已撤销"); return; }
         }
+        if (assignment.Round.ChuanSan != null && !client.HasCapability(ChuanSanPlan.Capability))
+        { WaitFor("BGI 不支持传三独立任务，未启动"); return; }
         if (!client.HasCapability("pot.v1") || !client.HasCapability(BgiExternalClient.StateContinuationCapability))
         { WaitFor("BGI 暂不支持罐子恢复，等待版本更新"); return; }
         var fence = await client.ReadStateContinuationStopFenceAsync(epoch, ct);
@@ -328,7 +385,7 @@ internal sealed class PotRoundWork
         {
             var result = await client.SendCommandAsync("ext.pot.start", new
             {
-                round = assignment.Round, expectedUid = Uid, idempotencyKey = Key,
+                round = assignment.Round, expectedUid = Uid, idempotencyKey = Key, mainBinding,
                 expectedStopVersion = StopVersion, bgiEpoch, takeoverTicket = (string?)null
             }, TimeSpan.FromSeconds(8), ct);
             if (!current() || !CoordinatedBatchLoop.SameEpoch(epoch, client.ServerEpoch)) return;

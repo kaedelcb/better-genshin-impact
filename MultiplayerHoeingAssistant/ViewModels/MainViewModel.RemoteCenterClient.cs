@@ -28,7 +28,7 @@ public partial class MainViewModel
     internal static bool CanFallbackRemoteCenterRead(string operation) => operation is
         "task.list" or "task.flow.get" or "task.resource.layout.get" or "task.resource.revision.get"
         or "task.bgiPath.get" or "operation.get" or "startup.get" or "startup.status"
-        or "registers.get" or "room.orchestration.get";
+        or "registers.get" or "room.orchestration.get" or "room.chuansan.get";
 
     private bool TryGetCachedCenterEndpoint(RemoteCenterTarget target, string key, string server,
         [NotNullWhen(true)] out LocalConfigEditChannel.Endpoint? endpoint)

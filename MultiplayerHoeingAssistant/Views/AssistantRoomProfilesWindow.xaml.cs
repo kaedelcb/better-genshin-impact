@@ -1,4 +1,5 @@
 using System.Windows;
+using Mistletoe.Shared;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
@@ -12,7 +13,8 @@ namespace MultiplayerHoeingAssistant.Views;
 internal sealed record AssistantRoomDraft(string Name, string Note, string ServerUrl, string RoomCode, string Password,
     List<string> MemberUids, int ExpectedPlayers, Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null,
     TaskConflictPolicySettings? PurchaseWaitingTask = null, IReadOnlyDictionary<string, string>? GameNicknames = null,
-    string? RoomType = null, string? MemberPurchaseServer = null, Mistletoe.Shared.PotRoomSettings? PotSettings = null)
+    string? RoomType = null, string? MemberPurchaseServer = null, Mistletoe.Shared.PotRoomSettings? PotSettings = null,
+    ChuanSanRoomSettings? ChuanSanSettings = null, string? ChuanSanRevision = null)
 {
     internal static List<string> ParseMemberUids(string text) => text
         .Split([',', '，', ' ', '\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
@@ -58,9 +60,27 @@ public partial class AssistantRoomProfilesWindow : Window
         public string ReportedName { get; set; } = "";
     }
     private List<NicknameRow> _nicknameRows = [];
-    private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected, string Purchase, string Nicknames, string RoomType, string Pot);
+    private sealed record EditorFields(string Name, string Note, string Server, string Code, string Password, string Members, object Expected, string Purchase, string Nicknames, string RoomType, string Pot, string ChuanSan);
     private string SelectedRoomType => RoomTypeBox.SelectedValue as string ?? Mistletoe.Shared.ControlRoomType.Auto;
     private bool _roomTypeTouched;
+    private bool _remoteChuanSan;
+    private readonly bool _monitorOnly;
+
+    // 监控端只编辑目标执行端已确认的传三共享设置，不加载或保存监控端的房间凭据。
+    internal void ShowRemoteChuanSan(OwnedAssistantRoom info, string target, HolderLaunchCard? launcher = null)
+    {
+        _remoteChuanSan = true;
+        HolderLaunchHost.Content = launcher;
+        _memberRoom = info;
+        NewProfileButton.Visibility = ConnectionTab.Visibility = MembersTab.Visibility = OnlineTab.Visibility = Visibility.Collapsed;
+        LoadChuanSanMembers(info.Members ?? [], info.ChuanSanSettings);
+        UpdateRoomTypePanels(ProfilesList.SelectedItem as AssistantRoomProfile);
+        EditorTabs.SelectedItem = ChuanSanTab;
+        SaveProfileButton.Content = "保存传三设置";
+        ChuanSanHint.Text = $"执行端：{target} · 房间 {info.RoomCode}。只保存设置，不启动游戏。";
+        LoadChuanSanPool(info);
+        _savedEditorFields = ReadEditorFields();
+    }
     private bool _canEditPurchaseSettings;
     private bool _roomSidebarExpanded;
     public static readonly DependencyProperty IsCompactProperty = DependencyProperty.Register(
@@ -86,8 +106,9 @@ public partial class AssistantRoomProfilesWindow : Window
         Func<IReadOnlyCollection<string>?, string>? exportRoomBook, Func<string, RoomBookMergeResult>? mergeRoomBook,
         Func<string, CancellationToken, Task<ManagedAssistantRoomList>>? listManagedRooms = null, Func<string, string, bool, Task>? deleteManagedRoom = null,
         Func<string, string, string, CancellationToken, Task<OwnedAssistantRoom>>? readNicknames = null,
-        Func<AssistantRoomProfile, string, OwnedAssistantRoom?, HolderLaunchCard?>? createLaunchCard = null)
+        Func<AssistantRoomProfile, string, OwnedAssistantRoom?, HolderLaunchCard?>? createLaunchCard = null, bool monitorOnly = false)
     {
+        _monitorOnly = monitorOnly;
         _activeId = activeId;
         _localId = localId;
         _defaultServer = server;
@@ -129,12 +150,16 @@ public partial class AssistantRoomProfilesWindow : Window
         ManageRoomsButton.Visibility = _listManagedRooms is null || _deleteManagedRoom is null ? Visibility.Collapsed : Visibility.Visible;
         ManagedUidText.Text = "本机 UID " + _selfUid;
         ExpectedCountBox.ItemsSource = new[] { 1, 2, 3, 4 };
+        ChuanSanSize.ItemsSource = new[] { 1, 2, 3 };
+        ChuanSanSize.SelectionChanged += (_, _) => RefreshChuanSanCount();
+        ChuanSanWorlds.TextChanged += (_, _) => RefreshChuanSanCount();
         RoomTypeBox.IsEnabled = _readNicknames != null;
         RoomTypeBox.SelectionChanged += (_, _) =>
         {
             if (_filling) return;
             _roomTypeTouched = true;
             UpdateRoomTypePanels(ProfilesList.SelectedItem as AssistantRoomProfile);
+            if (SelectedRoomType == ControlRoomType.ChuanSan) EditorTabs.SelectedItem = ChuanSanTab;
         };
         GameNicknamesPanel.Visibility = Visibility.Collapsed;
         MemberUidsBox.TextChanged += (_, _) =>
@@ -329,10 +354,12 @@ public partial class AssistantRoomProfilesWindow : Window
         _loadedNicknameTarget = null;
         _savedTarget = room is null ? null : CurrentNicknameTarget();
         _memberRoom = null;
+        ClearChuanSanPool();
         _purchaseReadError = null;
         HolderLaunchHost.Content = null;
         _nicknameRows = [];
         PotEditor.LoadMembers([], new([]));
+        LoadChuanSanMembers([], null);
         UpdateNicknameRows(uids);
         ReadNicknamesButton.IsEnabled = RetryPurchaseButton.IsEnabled = true;
         NicknameStatus.Text = "";
@@ -376,6 +403,8 @@ public partial class AssistantRoomProfilesWindow : Window
         _nicknameQuery = null;
         ReadNicknamesButton.IsEnabled = RetryPurchaseButton.IsEnabled = true;
         _memberRoom = null;
+        ClearChuanSanPool();
+        LoadChuanSanMembers([], null);
         if (HolderLaunchHost.Content is not HolderLaunchCard { HasPendingChanges: true }) HolderLaunchHost.Content = null;
         LoadPurchaseSettings(null, null);
         _purchaseReadError = "连接信息已更改，请先保存档案或恢复原信息后重新读取。";
@@ -389,35 +418,45 @@ public partial class AssistantRoomProfilesWindow : Window
             || SelectedRoomType == Mistletoe.Shared.ControlRoomType.Auto
                 && (confirmed ? _memberRoom!.PurchaseSettings != null : room?.IsPurchaseRoom == true);
         var pot = SelectedRoomType == Mistletoe.Shared.ControlRoomType.Pot;
+        var chuanSan = SelectedRoomType == ControlRoomType.ChuanSan;
+        SetEditorTabVisibility(ChuanSanTab, chuanSan ? Visibility.Visible : Visibility.Collapsed);
+        ChuanSanPoolPanel.Visibility = _memberRoom?.ChuanSanSettings != null && (!_monitorOnly || _remoteChuanSan)
+            ? Visibility.Visible : Visibility.Collapsed;
+        ChuanSanEditor.IsEnabled = _remoteChuanSan || !_monitorOnly && (room == null || _memberRoom != null && CurrentNicknameTarget() == _savedTarget);
+        ChuanSanHint.Text = ChuanSanEditor.IsEnabled ? "保存设置不会启动游戏。请在主界面使用一键传三。"
+            : _monitorOnly ? "请先在启动中心连接执行端，再打开目标房间的传三设置。"
+            : _purchaseReadError ?? "正在读取该房间的成员和传三设置…";
         SetEditorTabVisibility(PotTab, pot ? Visibility.Visible : Visibility.Collapsed);
         PotEditor.IsEnabled = room == null || _memberRoom != null && CurrentNicknameTarget() == _savedTarget;
-        NicknameHelp.Text = pot ? "自动组队使用游戏昵称。可一键读取并预填，重名或不符时在这里修正。"
+        NicknameHelp.Text = pot || chuanSan ? "自动组队使用游戏昵称。可一键读取并预填，重名或不符时在这里修正。"
             : "房间成员共享，供团购放人使用。留空沿用上报名称。";
-        var kind = pot ? "罐子" : purchase ? "团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "锄地" : "自动";
+        var kind = chuanSan ? "传三" : pot ? "罐子" : purchase ? "团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "锄地" : "自动";
         var role = room is null ? "新档案" : room.IsActiveRoom ? "当前房间" : room.IsLocalRoom ? "本机房间" : "正在编辑";
         EditorTitle.Text = $"{role} · {kind}";
-        RoomPurpose.Text = pot ? "罐子 · 至冬-盗罐者" : purchase ? "狗粮团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "联机锄地" : "自动识别";
+        RoomPurpose.Text = chuanSan ? "传三 · 传奇（4人）" : pot ? "罐子 · 至冬-盗罐者" : purchase ? "狗粮团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "联机锄地" : "自动识别";
         WaitingTaskRow.Visibility = Visibility.Collapsed;
         if (purchase && room?.ArtifactsPurchaseWaitingTask is { Policy: TaskConflictPolicy.RunSpecified } waiting)
         {
             WaitingTask.Text = waiting.SpecifiedTaskName;
             WaitingTaskRow.Visibility = Visibility.Visible;
         }
-        if (!purchase && !pot) MemberUidsExpander.IsExpanded = true;
-        ExpectedHoeingCountPanel.Visibility = purchase || pot ? Visibility.Collapsed : Visibility.Visible;
-        GameNicknamesPanel.Visibility = (purchase || pot) && _readNicknames != null ? Visibility.Visible : Visibility.Collapsed;
+        if (!purchase && !pot && !chuanSan) MemberUidsExpander.IsExpanded = true;
+        ExpectedHoeingCountPanel.Visibility = purchase || pot || chuanSan ? Visibility.Collapsed : Visibility.Visible;
+        GameNicknamesPanel.Visibility = (purchase || pot || chuanSan) && _readNicknames != null ? Visibility.Visible : Visibility.Collapsed;
         SetEditorTabVisibility(PurchaseTab, purchase ? Visibility.Visible : Visibility.Collapsed);
         var legacy = _memberRoom is { SupportsPurchaseSettings: false } && room?.IsActiveRoom == true && room.IsPurchaseRoom && HolderLaunchHost.Content != null;
         _canEditPurchaseSettings = purchase && (legacy || _memberRoom?.PurchaseSettings is not null);
         PurchaseMainWait.IsReadOnly = PurchaseFinalWait.IsReadOnly =
             PurchaseHolderWait.IsReadOnly = PurchaseGatheringWait.IsReadOnly = !_canEditPurchaseSettings;
-        SetEditorTabVisibility(HolderLaunchTab, room != null && _createLaunchCard != null ? Visibility.Visible : Visibility.Collapsed);
-        var targetCurrent = _savedTarget != null && CurrentNicknameTarget() == _savedTarget;
+        SetEditorTabVisibility(HolderLaunchTab, room != null && (_createLaunchCard != null || _remoteChuanSan && HolderLaunchHost.Content != null)
+            ? Visibility.Visible : Visibility.Collapsed);
+        var targetCurrent = _remoteChuanSan || _savedTarget != null && CurrentNicknameTarget() == _savedTarget;
         PurchasePool.IsEnabled = _canEditPurchaseSettings;
         SharedShortRoutes.IsEnabled = _canEditPurchaseSettings && _memberRoom?.PurchaseSettings?.ShortRouteMode != null;
         ShortRoutesUnsupported.Visibility = _canEditPurchaseSettings && !SharedShortRoutes.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         var typeChanged = _roomTypeTouched && _memberRoom != null && (purchase != (legacy || _memberRoom.PurchaseSettings != null)
-            || pot != (_memberRoom.RoomType == Mistletoe.Shared.ControlRoomType.Pot));
+            || pot != (_memberRoom.RoomType == Mistletoe.Shared.ControlRoomType.Pot)
+            || chuanSan != (_memberRoom.RoomType == ControlRoomType.ChuanSan));
         var canManage = targetCurrent && _memberRoom != null && !typeChanged && HolderLaunchHost.Content != null;
         HolderLaunchHost.Visibility = canManage ? Visibility.Visible : Visibility.Collapsed;
         LaunchUnavailable.Visibility = canManage ? Visibility.Collapsed : Visibility.Visible;
@@ -508,7 +547,10 @@ public partial class AssistantRoomProfilesWindow : Window
         MemberCount.Text = $"{uids.Count} 人 · " + (MemberUidsBox.IsReadOnly ? "只读" : "逗号分隔");
         var previous = _nicknameRows.ToDictionary(row => row.Uid, StringComparer.Ordinal);
         _nicknameRows = uids.Select(uid => previous.GetValueOrDefault(uid) ?? new NicknameRow(uid)).ToList();
-        PotEditor.LoadMembers(_nicknameRows.Select(row => new OwnedAssistantRoomMember(row.Uid, row.Nickname)), null);
+        var members = _nicknameRows.Select(row => new OwnedAssistantRoomMember(row.Uid, row.Nickname)).ToArray();
+        PotEditor.LoadMembers(members, null);
+        if (_memberRoom == null && !_monitorOnly)
+            LoadChuanSanMembers(members, ChuanSanMains.Children.Count == 0 ? null : ReadChuanSanSettings());
         NicknameRows.ItemsSource = _nicknameRows;
     }
 
@@ -534,7 +576,11 @@ public partial class AssistantRoomProfilesWindow : Window
         {
             PotEditor.LoadMembers(registered.Select(m => m with { Name = info.GameNicknames?.GetValueOrDefault(m.Uid) ?? m.Name }),
                 info.PotSettings ?? new([]));
-            if (_savedEditorFields is { } original) _savedEditorFields = original with { Pot = ReadPotEditor() };
+            if (!_monitorOnly && info.ChuanSanSettings != null) LoadChuanSanPool(info);
+            if (!_monitorOnly)
+                LoadChuanSanMembers(registered.Select(m => m with { Name = info.GameNicknames?.GetValueOrDefault(m.Uid) ?? m.Name }),
+                    info.ChuanSanSettings);
+            if (_savedEditorFields is { } original) _savedEditorFields = original with { Pot = ReadPotEditor(), ChuanSan = ReadChuanSanEditor() };
         }
         var settings = info?.PurchaseSettings;
         if (info != null)
@@ -624,7 +670,61 @@ public partial class AssistantRoomProfilesWindow : Window
         ? System.Text.Json.JsonSerializer.Serialize(PotEditor.Settings) : "";
 
     private EditorFields ReadEditorFields() => new(RoomNameBox.Text, RoomNoteBox.Text, ServerBox.Text, RoomCodeBox.Text,
-        RoomPasswordBox.Password, MemberUidsBox.Text, ExpectedCountBox.SelectedItem ?? 4, ReadPurchaseEditor(), ReadNicknameEditor(), SelectedRoomType, ReadPotEditor());
+        RoomPasswordBox.Password, MemberUidsBox.Text, ExpectedCountBox.SelectedItem ?? 4, ReadPurchaseEditor(), ReadNicknameEditor(), SelectedRoomType, ReadPotEditor(), ReadChuanSanEditor());
+
+    private ChuanSanRoomSettings ReadChuanSanSettings() => new(
+        ChuanSanMains.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToArray(),
+        ChuanSanSize.SelectedItem is int count ? count : 0, int.TryParse(ChuanSanWorlds.Text, out var worlds) ? worlds : 0,
+        ChuanSanMainWorlds.IsChecked == true, ChuanSanFollow.IsChecked == true,
+        ChuanSanPrepare.IsChecked == true, ChuanSanStop.IsChecked == true);
+
+    private string ReadChuanSanEditor() => SelectedRoomType == ControlRoomType.ChuanSan
+        ? System.Text.Json.JsonSerializer.Serialize(ReadChuanSanSettings()) + ":" + ChuanSanWorlds.Text : "";
+
+    private void LoadChuanSanMembers(IEnumerable<OwnedAssistantRoomMember> members, ChuanSanRoomSettings? saved)
+    {
+        ChuanSanMains.Children.Clear();
+        foreach (var member in members)
+        {
+            var row = new CheckBox
+            {
+                Tag = member.Uid, Margin = new Thickness(0, 5, 16, 5),
+                Content = string.IsNullOrWhiteSpace(member.Name) ? member.Uid : $"{member.Name} · {member.Uid}",
+                IsChecked = saved?.MainUids.Contains(member.Uid) ?? member.Uid == _selfUid
+            };
+            row.SetResourceReference(StyleProperty, "RoomLaunchCheck");
+            row.Checked += (_, _) => RefreshChuanSanCount();
+            row.Unchecked += (_, _) => RefreshChuanSanCount();
+            ChuanSanMains.Children.Add(row);
+        }
+        ChuanSanSize.ItemsSource = Enumerable.Range(1, Math.Clamp(4 - ChuanSanMains.Children.OfType<CheckBox>().Count(c => c.IsChecked == true), 1, 3));
+        ChuanSanSize.SelectedItem = saved?.HoldersPerGroup ?? 1;
+        ChuanSanWorlds.Text = (saved?.HolderWorlds ?? 30).ToString();
+        ChuanSanMainWorlds.IsChecked = saved?.MainWorlds == true;
+        ChuanSanFollow.IsChecked = saved?.HoldersFollow == true;
+        ChuanSanPrepare.IsChecked = saved?.PrepareNext == true;
+        ChuanSanStop.IsChecked = saved?.StopOnAllExp == true;
+        RefreshChuanSanCount();
+    }
+
+    private void RefreshChuanSanCount()
+    {
+        var settings = ReadChuanSanSettings();
+        var mains = settings.MainUids.Length;
+        var allowed = Math.Clamp(4 - mains, 1, 3);
+        if (ChuanSanSize.Items.Count != allowed)
+        {
+            ChuanSanSize.ItemsSource = Enumerable.Range(1, allowed);
+            ChuanSanSize.SelectedItem = Math.Clamp(settings.HoldersPerGroup, 1, allowed);
+            return;
+        }
+        var error = settings.Validate(ChuanSanMains.Children.OfType<CheckBox>().Select(c => (string)c.Tag).ToArray());
+        if (error != null) { ChuanSanSummary.Text = error; return; }
+        var groups = settings.HolderWorlds / settings.HoldersPerGroup;
+        var remainder = settings.HolderWorlds % settings.HoldersPerGroup;
+        ChuanSanSummary.Text = $"{mains} 主 + {settings.HoldersPerGroup} 小 · 固定 {settings.PartySize} 人 · 计划 {groups} 整组"
+            + (remainder == 0 ? "" : $"。剩余 {remainder} 个不足一组，不开锄。");
+    }
 
     private bool HasUnsavedEditorChanges => _savedEditorFields != ReadEditorFields() || HolderLaunchHost.Content is HolderLaunchCard { HasPendingChanges: true };
 
@@ -942,7 +1042,13 @@ public partial class AssistantRoomProfilesWindow : Window
 
     private async Task SaveAsync(bool create)
     {
-        if (_saving) return;
+        if (_saving || _poolBusy) return;
+        if (_monitorOnly && !_remoteChuanSan && (SelectedRoomType == ControlRoomType.ChuanSan || _memberRoom?.RoomType == ControlRoomType.ChuanSan))
+        {
+            EditorTabs.SelectedItem = ChuanSanTab;
+            ShowResult("请先连接执行端，再打开目标房间的传三设置。");
+            return;
+        }
         if (HolderLaunchHost is { Visibility: Visibility.Visible, Content: HolderLaunchCard { HasPendingChanges: true } card })
         {
             EditorTabs.SelectedItem = HolderLaunchTab;
@@ -967,6 +1073,22 @@ public partial class AssistantRoomProfilesWindow : Window
             return;
         }
         var selected = ProfilesList.SelectedItem as AssistantRoomProfile;
+        ChuanSanRoomSettings? chuanSanSettings = null;
+        if (SelectedRoomType == ControlRoomType.ChuanSan && (create || _roomTypeTouched || ReadChuanSanEditor() != _savedEditorFields?.ChuanSan))
+        {
+            if (!create && (selected == null || !ChuanSanEditor.IsEnabled || _memberRoom?.Members == null))
+            {
+                ShowResult("请先读取已保存房间的成员和传三设置。");
+                return;
+            }
+            chuanSanSettings = ReadChuanSanSettings();
+            if (chuanSanSettings.Validate(_memberRoom?.Members?.Select(m => m.Uid).ToArray() ?? memberUids.ToArray()) is { } issue)
+            {
+                EditorTabs.SelectedItem = ChuanSanTab;
+                ShowResult(issue);
+                return;
+            }
+        }
         Mistletoe.Shared.PotRoomSettings? potSettings = null;
         if (SelectedRoomType == Mistletoe.Shared.ControlRoomType.Pot && (create || _roomTypeTouched
             || ReadPotEditor() != _savedEditorFields?.Pot || _memberRoom?.PotSettings != null))
@@ -1037,7 +1159,8 @@ public partial class AssistantRoomProfilesWindow : Window
         var draft = new AssistantRoomDraft(RoomNameBox.Text, RoomNoteBox.Text, ServerBox.Text, create ? "" : RoomCodeBox.Text, RoomPasswordBox.Password,
             memberUids, ExpectedCountBox.SelectedItem is int players ? players : 4, purchaseSettings,
             GameNicknames: nicknames.Count > 0 ? nicknames : null,
-            RoomType: create || _roomTypeTouched ? SelectedRoomType : null,
+            RoomType: create || _roomTypeTouched || chuanSanSettings != null ? SelectedRoomType : null,
+            ChuanSanSettings: chuanSanSettings, ChuanSanRevision: _memberRoom?.ChuanSanRevision,
             PotSettings: potSettings, MemberPurchaseServer: purchaseSettings != null && _memberRoom?.SupportsPurchaseSettings == true ? _savedTarget?.Server : null);
         _saving = true;
         try
@@ -1046,11 +1169,12 @@ public partial class AssistantRoomProfilesWindow : Window
             UpdateTransferButtons();
             ShowResult(create ? "正在向目标服务器建房…" : "正在保存档案…", "RoomMuted");
             var (saved, notice) = await _save(selected, draft, create);
+            if (_remoteChuanSan) { _saving = false; Close(); return; }
             var index = _profiles.FindIndex(profile => profile.Id == saved.Id);
             if (index < 0) _profiles.Add(saved);
             else _profiles[index] = saved;
             RefreshProfiles(saved);
-            ShowResult((potSettings != null ? $"房间 {saved.RoomCode} 已保存。" : purchaseSettings == null ? $"房间 {saved.RoomCode} 的本机档案已保存。" : $"房间 {saved.RoomCode} 的档案和团购设置已保存。") + notice, string.IsNullOrEmpty(notice) ? "RoomSuccess" : "RoomWarning");
+            ShowResult((potSettings != null || chuanSanSettings != null ? $"房间 {saved.RoomCode} 已保存。" : purchaseSettings == null ? $"房间 {saved.RoomCode} 的本机档案已保存。" : $"房间 {saved.RoomCode} 的档案和团购设置已保存。") + notice, string.IsNullOrEmpty(notice) ? "RoomSuccess" : "RoomWarning");
         }
         catch (Exception ex)
         {

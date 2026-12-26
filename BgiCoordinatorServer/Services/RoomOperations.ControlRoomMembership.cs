@@ -24,7 +24,8 @@ public sealed partial class RoomOperations
         _controlConnectionGates[StringComparer.Ordinal.GetHashCode(connectionId) & 63];
 
     public ControlRoomCreateResult CreateControlRoom(GatewayHandlerContext ctx, string password, string playerUid,
-        IReadOnlyList<string> allowedUids, string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null, string? roomType = null)
+        IReadOnlyList<string> allowedUids, string ownerPublicKey = "", Dictionary<string, string>? gameNicknames = null, string? roomType = null,
+        Mistletoe.Shared.ChuanSanRoomSettings? chuanSanSettings = null)
     {
         try
         {
@@ -34,7 +35,7 @@ public sealed partial class RoomOperations
                     && (session.Stage != ControlRoomStage.Ready || session.PlayerUid != playerUid
                         || !IsInControlRoomOrRemote(ctx, session.Group)))
                     return new(false, Reason: "当前连接身份不能登记房间");
-                var result = _controlRoomAuth.Create(password, playerUid, allowedUids, ownerPublicKey, gameNicknames, roomType);
+                var result = _controlRoomAuth.Create(password, playerUid, allowedUids, ownerPublicKey, gameNicknames, roomType, chuanSanSettings);
                 if (result.Rebuilt) RetirePurchaseRoom("CTRL_" + result.RoomCode);
                 return result;
             }
@@ -290,6 +291,12 @@ public sealed partial class RoomOperations
                                 settledMainIntent = online is [var main] && main.ConnectionId == ctx.ConnectionId
                                     && SamePurchaseSource(purchase, main) && HasPurchaseReceipt(group, main, purchaseCompletionGeneration, _roomManager.ControlUtcNow);
                             }
+                        }
+                        if (ChuanSanBusy(group))
+                        {
+                            if (withdrawOnlineIntent || bgiPrioritySwitch) StopChuanSan(group, [session.PlayerUid]);
+                            if (GetChuanSan(roomCode).Seats.ContainsKey(session.PlayerUid))
+                                return new(false, true, "正在核对传三原作业退出和退队");
                         }
                         if (IsPotRoom(group))
                         {

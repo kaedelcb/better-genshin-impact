@@ -3,12 +3,18 @@ namespace BgiCoordinatorServer.Gateway;
 /// <summary>控制房间命令与业务回执；未 opt-in 的旧入房继续使用 JoinRejected/成员列表事件。</summary>
 public sealed partial class GatewayDispatcher
 {
+    private bool CanWriteChuanSan(GatewayEnvelope env, GatewayHandlerContext ctx) =>
+        GetString(env, "roomType") != Mistletoe.Shared.ControlRoomType.ChuanSan
+        || _tracker.TryGet(ctx.ConnectionId, out var hello) && hello?.ClientKind == "assistant"
+            && hello.Capabilities?.Contains(Mistletoe.Shared.ChuanSanRoomSettings.Capability) == true;
+
     partial void RegisterControlRoom()
     {
         _commands[GatewayProtocol.Names.ControlCreateRoom] = (env, ctx) => Task.FromResult<object?>(
+            !CanWriteChuanSan(env, ctx) ? new Models.ControlRoomCreateResult(false, Reason: "当前助手不支持传三设置。") :
             _ops.CreateControlRoom(ctx, GetString(env, "password"), GetString(env, "playerUid"),
                 GetStringList(env, "allowedUids") ?? [], GetString(env, "ownerPublicKey"), Get<Dictionary<string, string>>(env, "gameNicknames"),
-                Get<string>(env, "roomType")));
+                Get<string>(env, "roomType"), Get<Mistletoe.Shared.ChuanSanRoomSettings>(env, "chuanSanSettings")));
 
         _queries[GatewayProtocol.Names.ControlRoomOwnerChallenge] = (env, ctx) => Task.FromResult<object?>(
             _ops.GetRoomOwnerChallenge(ctx, GetString(env, "action"), GetString(env, "playerUid"), GetString(env, "roomCode")));
@@ -30,8 +36,10 @@ public sealed partial class GatewayDispatcher
         _commands[GatewayProtocol.Names.ControlRoomMemberNicknames] = (env, _) => Task.FromResult<object?>(
             _ops.SaveMemberGameNicknames(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password"),
                 Get<Dictionary<string, string>>(env, "gameNicknames")));
-        _commands[GatewayProtocol.Names.ControlRoomMemberType] = (env, _) => Task.FromResult<object?>(
-            _ops.SaveMemberRoomType(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password"), GetString(env, "roomType")));
+        _commands[GatewayProtocol.Names.ControlRoomMemberType] = (env, ctx) => Task.FromResult<object?>(
+            !CanWriteChuanSan(env, ctx) ? new Services.ControlRoomManagementResult(false, "当前助手不支持传三设置。") :
+            _ops.SaveMemberRoomType(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password"), GetString(env, "roomType"),
+                Get<Mistletoe.Shared.ChuanSanRoomSettings>(env, "chuanSanSettings"), Get<string>(env, "expectedChuanSanRevision")));
         _commands[GatewayProtocol.Names.ControlRoomMemberDelete] = (env, _) => Task.FromResult<object?>(
             _ops.DeleteMemberControlRoom(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password")));
 
@@ -123,6 +131,10 @@ public sealed partial class GatewayDispatcher
             {
                 return new { error = new { code = GatewayProtocol.ErrorCodes.BadRequest, message = ex.Message == "hoeing_room_type_pot"
                     ? "当前为罐子房间，请使用上线罐子或一键罐子。" : "所选成员仍有罐子任务正在执行或收尾。" } };
+            }
+            catch (InvalidOperationException ex) when (ex.Message == "hoeing_room_type_chuansan")
+            {
+                return new { error = new { code = GatewayProtocol.ErrorCodes.BadRequest, message = "传三房间不能启动普通锄地。" } };
             }
             catch (InvalidOperationException ex) when (ex.Message == "hoeing_room_type_purchase")
             {
@@ -223,6 +235,13 @@ public sealed partial class GatewayDispatcher
             Get<Mistletoe.Shared.HolderLaunchRoomRequest>(env, "request") is { } launch
                 ? _ops.ManageHolderLaunch(ctx, launch) : new Mistletoe.Shared.HolderLaunchRoomReply(Accepted: false));
 
+        _commands["control.chuansan.pool"] = (env, ctx) => Task.FromResult<object?>(
+            _tracker.TryGet(ctx.ConnectionId, out var hello) && hello?.ClientKind == "assistant"
+                && hello.Capabilities?.Contains(Mistletoe.Shared.ChuanSanPlan.Capability) == true
+                ? _ops.ManageChuanSanPool(Get<Mistletoe.Shared.ChuanSanPoolRequest>(env, "request"))
+                : new Mistletoe.Shared.ChuanSanPoolReply(false, "当前助手不支持传三账号池"));
+        _commands["control.chuansan.sync"] = (env, ctx) => Task.FromResult<object?>(
+            _ops.SyncChuanSan(ctx, Get<Mistletoe.Shared.ChuanSanRequest>(env, "request")));
         _commands["control.pot.settings"] = (env, _) => Task.FromResult<object?>(
             _ops.ManagePotSettings(Get<Mistletoe.Shared.PotSettingsRequest>(env, "request")));
         _commands["control.pot.sync"] = (env, ctx) => Task.FromResult<object?>(

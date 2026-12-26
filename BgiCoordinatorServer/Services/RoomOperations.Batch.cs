@@ -64,6 +64,7 @@ public sealed partial class RoomOperations
             var senderUid = _roomManager.GetUidByConnectionId(group, ctx.ConnectionId)
                 ?? _roomManager.GetRemoteUidByConnectionId(group, ctx.ConnectionId)
                 ?? throw new InvalidOperationException("batch_identity_required");
+            if (IsChuanSanRoom(group)) throw new InvalidOperationException("hoeing_room_type_chuansan");
             if (quickCommandKey.Length == 0 && IsPotRoom(group))
                 throw new InvalidOperationException("hoeing_room_type_pot");
             if (quickCommandKey.Length == 0 && group.StartsWith("CTRL_", StringComparison.Ordinal))
@@ -496,6 +497,7 @@ public sealed partial class RoomOperations
             _controlBatches.TryGetValue(group, out var state);
             var purchaseRoom = IsPurchaseRoom(group);
             var potRoom = IsPotRoom(group);
+            if (ChuanSanBusy(group)) StopChuanSan(group, requested);
             if (potRoom && CurrentPot(group[5..])?.Stops.Contains("reset:" + resetId) == true)
                 return new() { ResetId = resetId, Reason = "stale_reset" };
             // 全房复位按当前执行端授权。旧批次名单只决定哪些人还要确认该批次的清理。

@@ -35,6 +35,65 @@ public sealed class PotRoomTests
         });
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ChuanSanKeepsRosterAndSeparatesWorldOrderAndStandby(bool follow, bool mainWorlds)
+    {
+        var start = Start(Guest, standby: !follow && !mainWorlds, more: true);
+        var round = (JObject)start.Data!["round"]!;
+        var mains = new[] { Guest };
+        var worlds = mainWorlds ? new[] { Guest, Host, Other } : new[] { Host, Other };
+        round["hostUid"] = worlds[0];
+        round["chuanSan"] = JObject.FromObject(new { MainUids = mains, Worlds = worlds, HoldersFollow = follow, StopOnAllExp = true });
+        Assert.Null(PotRoomIpc.ReadRun(start.Data));
+        start.Data["mainBinding"] = "本机锄地组";
+        var run = Run(start);
+        Assert.Equal("传奇（4人）", run.Settings()["selectedBuiltinRoute"]);
+        Assert.Equal(worlds.Length, run.Settings()["multiWorldCount"]);
+        Assert.Equal(3, run.Settings()["expectedPlayerCount"]);
+        Assert.Equal(true, run.Settings()["enableExpCapStop"]);
+        Assert.Equal(true, run.Settings()["expCapDetectAllExp"]);
+        Assert.Equal(false, run.Settings()["enablePickupStop"]);
+        Assert.DoesNotContain("accountName", run.Settings().Keys);
+        Assert.Equal(!follow, new PotRoundRun(run.Round, Other).IsStandby);
+        Assert.Equal("chuansan-" + Other, new PotRoundRun(run.Round, Other).Settings()["accountName"]);
+        var permit = run.WaitForPermitAsync("manifest", 6, _ => Task.CompletedTask, CancellationToken.None);
+        Assert.False(permit.IsCompleted);
+        run.Signal(true, false);
+        await permit;
+        run.RecordWorld(worlds[0]);
+        run.CompleteChuanSan(expCap: true);
+        Assert.Equal("expCap", run.Report.Result);
+        Assert.Equal(worlds[0], Assert.Single(run.Report.CompletedWorlds!));
+        run.ConfirmRelease(true, false);
+        Assert.Equal("finished", run.Report.Stage);
+        run.ConfirmRelease(true, true);
+        Assert.Equal("released", run.Report.Stage);
+        round["chuanSan"]!["Worlds"] = new JArray(Host, Host);
+        Assert.Null(PotRoomIpc.ReadRun(start.Data));
+    }
+
+    [Fact]
+    public void ChuanSanLoginStateDoesNotGuessUidOrClickUnknownDialogs()
+    {
+        static BetterGenshinImpact.Service.OneDragon.ChuanSanAccountSwitch.Screen State(params string[] names)
+            => BetterGenshinImpact.Service.OneDragon.ChuanSanAccountSwitch.Detect(names.Contains);
+        Assert.Equal("Main", State("Paimon").ToString());
+        Assert.Equal("Menu", State("Menu").ToString());
+        Assert.Equal("Logout", State("Menu", "PrepareToLogOut").ToString());
+        Assert.Equal("Login", State("SwitchAccount").ToString());
+        Assert.Equal("Exit", State("Exit", "SwitchAccount").ToString());
+        Assert.Equal("Enter", State("EnterGame", "LoginOther").ToString());
+        Assert.Equal("Select", State("SelectAccount").ToString());
+        Assert.Equal("Credentials", State("ForgotPassword", "LoginByPhone").ToString());
+        Assert.Equal("Confirm", State("Confirm", "EnterGame", "LoginOther").ToString());
+        Assert.Equal("NoAccount", State("Login").ToString());
+        Assert.Equal("Unknown", State("EnterGame").ToString());
+    }
+
     private static PotRoundRun Run(InstanceIpcEnvelope start) => Assert.IsType<PotRoundRun>(PotRoomIpc.ReadRun(start.Data));
     private static InstanceIpcEnvelope Exchange(InstanceIpcEnvelope start, bool permit = false, bool cancel = false)
         => InstanceIpcEnvelope.Request("ext.pot.exchange", new

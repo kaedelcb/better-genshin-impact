@@ -195,6 +195,7 @@ public sealed class PotRoomTests
                     Assert.Equal(Visibility.Visible, ((FrameworkElement)dialog.FindName("ExpectedHoeingCountPanel")).Visibility);
                 }
                 finally { dialog.Close(); }
+                VerifyChuanSanEditor(uids);
                 done.SetResult();
             }
             catch (Exception e) { done.TrySetException(e); }
@@ -202,5 +203,95 @@ public sealed class PotRoomTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    private static void VerifyChuanSanEditor(List<string> uids)
+    {
+        var first = new AssistantRoomProfile { Id = "first", Name = "传三甲", RoomCode = "AAA001", Password = "fixture",
+            ServerUrl = "https://example.test", TeamUids = uids, RoomType = ControlRoomType.ChuanSan, ArtifactsPurchaseGroup = "旧绑定" };
+        Assert.False(first.IsPurchaseRoom);
+        var second = new AssistantRoomProfile { Id = "second", Name = "传三乙", RoomCode = "BBB001", Password = "fixture",
+            ServerUrl = first.ServerUrl, TeamUids = uids, RoomType = ControlRoomType.ChuanSan };
+        var a = new ChuanSanRoomSettings([uids[0], uids[1]], 2, 5, true, false, true, false);
+        var other = new ChuanSanRoomSettings([uids[2]], 3, 30, false, true, false, true);
+        OwnedAssistantRoom Info(string code) => new(code, false, uids.Select(uid => new OwnedAssistantRoomMember(uid, "成员" + uid[^1])).ToArray(),
+            RoomType: ControlRoomType.ChuanSan, ChuanSanSettings: code == first.RoomCode ? a : other, ChuanSanRevision: code);
+        AssistantRoomDraft? saved = null;
+        var delay = new TaskCompletionSource<OwnedAssistantRoom>(TaskCreationOptions.RunContinuationsAsynchronously);
+        AssistantRoomProfilesWindow Open(bool monitor = false) => new([first, second], first.Id, () => first.Id, first.ServerUrl, uids[0],
+            (profile, draft, _) => { saved = draft; return Task.FromResult<(AssistantRoomProfile, string?)>((profile!, null)); },
+            _ => throw new InvalidOperationException(), null, null,
+            readNicknames: (_, code, _, _) => code == first.RoomCode ? delay.Task : Task.FromResult(Info(code)), monitorOnly: monitor)
+        { ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        void Check(AssistantRoomProfilesWindow dialog, int size, string worlds)
+        {
+            var tab = (TabItem)dialog.FindName("ChuanSanTab");
+            Assert.Equal(Visibility.Visible, tab.Visibility);
+            tab.IsSelected = true;
+            dialog.UpdateLayout();
+            Assert.Equal(size, ((ComboBox)dialog.FindName("ChuanSanSize")).SelectedItem);
+            Assert.Equal(worlds, ((TextBox)dialog.FindName("ChuanSanWorlds")).Text);
+            Assert.Equal(Visibility.Collapsed, ((FrameworkElement)dialog.FindName("ExpectedHoeingCountPanel")).Visibility);
+            Assert.Equal(Visibility.Collapsed, ((TabItem)dialog.FindName("PotTab")).Visibility);
+            Assert.Equal(Visibility.Collapsed, ((TabItem)dialog.FindName("PurchaseTab")).Visibility);
+        }
+        var local = Open();
+        try
+        {
+            local.Show();
+            var list = (ListBox)local.FindName("ProfilesList");
+            list.SelectedItem = second;
+            delay.SetResult(Info(first.RoomCode));
+            local.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Check(local, 3, "30");
+            Assert.True(((CheckBox)local.FindName("ChuanSanFollow")).IsChecked);
+            list.SelectedItem = first;
+            local.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Check(local, 2, "5");
+            Assert.Contains("不足一组", ((TextBlock)local.FindName("ChuanSanSummary")).Text);
+            ((CheckBox)local.FindName("ChuanSanFollow")).IsChecked = true;
+            ((Button)local.FindName("SaveProfileButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(saved?.ChuanSanSettings?.HoldersFollow);
+            Assert.Equal(first.RoomCode, saved!.ChuanSanRevision);
+            Assert.Equal(a.MainUids, saved.ChuanSanSettings!.MainUids);
+            Assert.Null(saved.PotSettings);
+            Assert.Null(saved.PurchaseSettings);
+        }
+        finally { local.Close(); }
+        var monitor = Open(monitor: true);
+        try
+        {
+            monitor.Show();
+            Assert.False(((FrameworkElement)monitor.FindName("ChuanSanEditor")).IsEnabled);
+            Assert.Contains("连接执行端", ((TextBlock)monitor.FindName("ChuanSanHint")).Text);
+        }
+        finally { monitor.Close(); }
+        var remote = new AssistantRoomProfilesWindow([second], second.Id, () => second.Id, second.ServerUrl, uids[0],
+            (_, draft, _) => { saved = draft; return Task.FromResult<(AssistantRoomProfile, string?)>((second, null)); }, _ => { })
+            { ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        try
+        {
+            var launcher = new HolderLaunchCard(second.RoomCode, second.ServerUrl,
+                (_, _) => Task.FromResult(new HolderLaunchRoomReply(IsChuanSan: true)), uid => uid);
+            remote.PoolExchange = (request, _) =>
+            {
+                Assert.Equal(second.RoomCode, request.RoomCode);
+                Assert.Empty(request.Password);
+                return Task.FromResult(new ChuanSanPoolReply(true, Revision: "pool", Accounts: []));
+            };
+            remote.ShowRemoteChuanSan(Info(second.RoomCode), "执行端乙", launcher);
+            remote.Show();
+            Check(remote, 3, "30");
+            Assert.Equal(Visibility.Visible, ((TabItem)remote.FindName("HolderLaunchTab")).Visibility);
+            Assert.True(launcher.IsEnabled);
+            Assert.Equal(Visibility.Visible, launcher.Visibility);
+            Assert.Equal("pool", Assert.Single(AssistantRoomProfilesWindow.ParseChuanSanImport("A----test\tpool", null)).Nickname);
+            Assert.Throws<InvalidOperationException>(() => AssistantRoomProfilesWindow.ParseChuanSanImport("A----test\nA----other", null));
+            ((TextBox)remote.FindName("ChuanSanWorlds")).Text = "31";
+            ((Button)remote.FindName("SaveProfileButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal(31, saved!.ChuanSanSettings!.HolderWorlds);
+            Assert.Equal(second.RoomCode, saved.ChuanSanRevision);
+        }
+        finally { if (remote.IsVisible) remote.Close(); }
     }
 }

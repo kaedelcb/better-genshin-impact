@@ -11,7 +11,8 @@ namespace MultiplayerHoeingAssistant.Services;
 internal sealed record OwnedAssistantRoomMember(string Uid, string Name);
 internal sealed record OwnedAssistantRoom(string RoomCode, bool Busy, IReadOnlyList<OwnedAssistantRoomMember>? Members = null,
     bool ViaMembership = false, IReadOnlyDictionary<string, string>? GameNicknames = null, string? RoomType = null,
-    bool SupportsPurchaseSettings = false, PurchaseRoomSettings? PurchaseSettings = null, PotRoomSettings? PotSettings = null);
+    bool SupportsPurchaseSettings = false, PurchaseRoomSettings? PurchaseSettings = null, PotRoomSettings? PotSettings = null,
+    ChuanSanRoomSettings? ChuanSanSettings = null, string? ChuanSanRevision = null);
 internal sealed record ManagedAssistantRoomList(IReadOnlyList<OwnedAssistantRoom> Rooms, string Notice = "");
 internal sealed record AssistantRoomCredential(string RoomCode, string Password);
 
@@ -95,7 +96,17 @@ internal static class AssistantRoomOwnership
         var settings = supported ? reply.Payload?["room"]?["purchaseSettings"]?.Deserialize<PurchaseRoomSettings>(GatewayJson.Options) : null;
         var pot = room.RoomType == ControlRoomType.Pot
             ? await ExchangePotSettingsAsync(gateway, new(code, uid, password), timeout.Token) : null;
-        return room with { SupportsPurchaseSettings = supported, PurchaseSettings = settings, PotSettings = pot };
+        ChuanSanRoomSettings? chuanSan = null;
+        string? revision = null;
+        if (room.RoomType == ControlRoomType.ChuanSan)
+        {
+            RequireChuanSanCapability(gateway);
+            chuanSan = reply.Payload?["room"]?["chuanSanSettings"]?.Deserialize<ChuanSanRoomSettings>(GatewayJson.Options);
+            revision = reply.Payload?["room"]?["chuanSanRevision"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(revision) || chuanSan == null || chuanSan.Validate(room.Members?.Select(m => m.Uid).ToArray() ?? []) != null)
+                throw new IOException("服务器未返回完整的传三设置，请重新读取。");
+        }
+        return room with { SupportsPurchaseSettings = supported, PurchaseSettings = settings, PotSettings = pot, ChuanSanSettings = chuanSan, ChuanSanRevision = revision };
     }
 
     private static async Task<PotRoomSettings> ExchangePotSettingsAsync(MhaGatewayClient gateway,
@@ -170,15 +181,39 @@ internal static class AssistantRoomOwnership
         { throw new InvalidOperationException("此服务器尚未支持房间游戏昵称设置。", ex); }
     }
 
-    internal static async Task SaveRoomTypeAsync(string server, string uid, string code, string password, bool bypassProxy, string roomType)
+    internal static async Task<ChuanSanPoolReply> ManageChuanSanPoolAsync(string server, bool bypassProxy,
+        ChuanSanPoolRequest request, Action verifyTarget, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        await using var gateway = new MhaGatewayClient();
+        await gateway.ConnectAsync(server, bypassProxy, timeout.Token, useUnifiedRoomServer: false);
+        if (!gateway.ServerCapabilities.Contains(ChuanSanPlan.Capability, StringComparer.Ordinal))
+            throw new InvalidOperationException("当前服务器不支持传三账号池");
+        verifyTarget();
+        var reply = await gateway.InvokeCommandAsync("control.chuansan.pool", new { request }, ct: timeout.Token);
+        verifyTarget();
+        return reply.DeserializePayload<ChuanSanPoolReply>() ?? throw new IOException("账号池结果未确认，请重新读取");
+    }
+
+    internal static void RequireChuanSanCapability(MhaGatewayClient gateway)
+    {
+        if (!gateway.ServerCapabilities.Contains(ChuanSanRoomSettings.Capability, StringComparer.Ordinal))
+            throw new InvalidOperationException("此服务器不支持传三房间设置，未提交修改。");
+    }
+
+    internal static async Task SaveRoomTypeAsync(string server, string uid, string code, string password, bool bypassProxy, string roomType,
+        ChuanSanRoomSettings? chuanSanSettings = null, Action? verifyTarget = null, string? expectedChuanSanRevision = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         await using var gateway = new MhaGatewayClient();
         await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
         try
         {
+            if (roomType == ControlRoomType.ChuanSan) RequireChuanSanCapability(gateway);
+            verifyTarget?.Invoke();
             var reply = await gateway.InvokeCommandAsync("control.roomMemberType",
-                new { playerUid = uid, roomCode = code, password, roomType }, ct: timeout.Token);
+                new { playerUid = uid, roomCode = code, password, roomType, chuanSanSettings, expectedChuanSanRevision }, ct: timeout.Token);
             RequireSuccess(reply);
         }
         catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")

@@ -31,7 +31,7 @@ public partial class HolderLaunchCard : UserControl
     private long _pollAfter;
     private TextBlock? _pendingFeedback;
     private bool _hasCurrentView;
-    private bool _isHoeing, _isPot, _supportsManagement, _applying, _editingRules;
+    private bool _isHoeing, _isPot, _isChuanSan, _supportsManagement, _applying, _editingRules;
     private HolderLaunchSettings? _savedSettings;
     private IReadOnlyList<HolderRule>? _rules;
     private IReadOnlyList<int> _disabledRules = [];
@@ -246,6 +246,7 @@ public partial class HolderLaunchCard : UserControl
         var previous = confirmedSave ? null : _savedSettings;
         _isHoeing = reply.IsHoeing;
         _isPot = reply.IsPot;
+        _isChuanSan = reply.IsChuanSan;
         _supportsManagement = reply.SupportsManagement;
         _applying = true;
         try
@@ -279,7 +280,7 @@ public partial class HolderLaunchCard : UserControl
         }
         summary += boundIds.Count == 0 ? "  ·  尚未绑定启动器" : $"  ·  {ready}/{boundIds.Count} 台可接令";
         if (paused > 0) summary += $"  ·  {paused} 台已暂停";
-        SetMessage(SummaryText, summary);
+        SetMessage(SummaryText, _isChuanSan ? $"{holderIds.Count} 个运行环境 · {ready}/{boundIds.Count} 台启动器可接令" : summary);
 
         var nextRows = new List<HolderEditor>(rows.Count);
         var now = DateTimeOffset.UtcNow;
@@ -392,6 +393,15 @@ public partial class HolderLaunchCard : UserControl
             RuleHint.Text = "开启自动启动并绑定设备动作后，按罐子调度需要启动，不使用锄地或团购规则。";
             AutomaticStop.Visibility = RulesButton.Visibility = Visibility.Collapsed;
         }
+        if (_isChuanSan)
+        {
+            RosterHint.Text = "非主号成员是可轮用的运行环境。每个环境绑定一个启动动作。";
+            RuleHint.Text = "传三按当前组和预备组的需求自动启动，不使用其他房间的启动或下线规则。";
+            LaunchHint.Text = "已运行的环境直接换号；配对需要先连接本房间。";
+            StartAllButton.Visibility = StopAllButton.Visibility = CancelStartAllButton.Visibility = CancelStopAllButton.Visibility = Visibility.Collapsed;
+            AutomaticLaunch.Visibility = AutomaticStop.Visibility = RulesButton.Visibility = ManagementPanel.Visibility = Visibility.Collapsed;
+        }
+        else AutomaticLaunch.Visibility = Visibility.Visible;
         var requestInProgress = _pendingFeedback is not null;
         var editable = _hasCurrentView && !requestInProgress;
         var dirtyBindings = _rows.Any(row => row.IsDirty);
@@ -668,12 +678,12 @@ public partial class HolderLaunchCard : UserControl
             || _saved is not null && !IsOnline && !CanReceive;
         public string HostLabel => _saved is null ? "未绑定" : BoundDevice is { } d ? DeviceLabel(d) : "启动器离线";
         private bool BoundHolder => _savedHolder && _saved != null;
-        public bool CanStart => BoundHolder && !IsDirty && _reported is { Status: not ("online" or "unbound" or "dispatching" or "closing") };
+        public bool CanStart => !owner._isChuanSan && BoundHolder && !IsDirty && _reported is { Status: not ("online" or "unbound" or "dispatching" or "closing") };
         public bool CanStartInBulk => CanStart && _reported?.Status is not ("started" or "unknown" or "waitingIdle" or "stopping" or "closeQueued");
-        public bool CanStop => SupportsManagement && BoundHolder && !IsDirty && !owner.StopModeChanged && _reported?.Status is
+        public bool CanStop => !owner._isChuanSan && SupportsManagement && BoundHolder && !IsDirty && !owner.StopModeChanged && _reported?.Status is
             "online" or "queued" or "dispatching" or "started" or "notOnline" or "unknown" or "failed" or "closeSent";
-        public bool CanCancelStart => SupportsManagement && BoundHolder && _reported?.Status is "queued" or "dispatching" or "started";
-        public bool CanCancelStop => SupportsManagement && BoundHolder && _reported?.Status is "waitingIdle" or "stopping" or "closeQueued" or "closing";
+        public bool CanCancelStart => !owner._isChuanSan && SupportsManagement && BoundHolder && _reported?.Status is "queued" or "dispatching" or "started";
+        public bool CanCancelStop => !owner._isChuanSan && SupportsManagement && BoundHolder && _reported?.Status is "waitingIdle" or "stopping" or "closeQueued" or "closing";
         public bool CanManage(string operation) => operation switch
         {
             "start" => CanStartInBulk,

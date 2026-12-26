@@ -218,6 +218,7 @@ public sealed partial class RoomOperations
                         _roomManager.RecordRecoverableOnlineStop(group, withdrawn, _roomManager.ControlUtcNow);
                     }
                     _roomManager.DisarmOnlineEvents(group, stoppedUids);
+                    StopChuanSan(group, command.Target);
                     CancelHolderRequestsOnStop(group, command.Target.Contains("*") ? null : stoppedUids);
                     if (IsPurchaseRoom(group))
                     {
@@ -237,7 +238,10 @@ public sealed partial class RoomOperations
                 }
 
                 if (!requiresInstanceTarget && command.Cmd is "start_group" or "start_oneclick" or "clear_online")
+                {
+                    StopChuanSan(group, command.Target);
                     StopPotTargets(group, command.Target, command.CommandId);
+                }
 
                 // 其他房间的卡片与旧控制端没有派工号。按当前成员分别固定，暂停开关不得缓存给重连后的新作业。
                 if (command.Cmd == "hotkey_execute" && command.Params?.GetValueOrDefault("hotkeyConfigName")?.ToString() == "SuspendHotkey"
@@ -701,6 +705,9 @@ public sealed partial class RoomOperations
         }
     }
 
+    private bool IsChuanSanRoom(string group) => group.StartsWith("CTRL_", StringComparison.Ordinal)
+        && _controlRoomAuth.GetPurchaseRoom(group[5..]).RoomType == Mistletoe.Shared.ControlRoomType.ChuanSan;
+
     /// <summary>只有当前就绪连接的成员可登记/撤回上线边沿；ack 不是受理凭据。</summary>
     public async Task<ControlRoomResult> ReportOnlineEventAsync(GatewayHandlerContext ctx, int generation,
         bool isOnlineReady, string roomCode = "", bool recoverableIntent = false, long intentAgeMilliseconds = -1)
@@ -713,6 +720,7 @@ public sealed partial class RoomOperations
             if (joined is null || (roomCode.Length > 0 && joined != $"CTRL_{roomCode}" && joined != roomCode))
                 return new(false, "当前连接未在该房间就绪");
             group = joined;
+            if (isOnlineReady && IsChuanSanRoom(group)) return new(false, "传三房间不能登记普通锄地上线。");
             if (isOnlineReady && IsPotRoom(group)) return RegisterPotIntent(group, ctx.ConnectionId, generation, intentAgeMilliseconds);
             var result = _roomManager.AcceptOnlineEvent(group, ctx.ConnectionId, generation, isOnlineReady, _roomManager.ControlUtcNow,
                 recoverableIntent && !IsPurchaseRoom(group) && !IsPotRoom(group), intentAgeMilliseconds);
@@ -755,7 +763,7 @@ public sealed partial class RoomOperations
         lock (_batchGate)
         {
             var now = _roomManager.ControlUtcNow;
-            if (IsPurchaseRoom(group) || IsPotRoom(group)) return;
+            if (IsPurchaseRoom(group) || IsPotRoom(group) || IsChuanSanRoom(group)) return;
             _roomManager.ExpireOnlineIntents(group, now);
             if (!_roomManager.CheckAndTransition(group, now, out intentGeneration)) return;
             var players = _roomManager.GetCoordinatedStartPlayers(group)
@@ -817,7 +825,7 @@ public sealed partial class RoomOperations
                 expired = _roomManager.ExpireOnlineIntents(group, now);
                 _roomManager.ExpireControlRoomTaskStatus(group, now);
                 retry = false;
-                if (!IsPurchaseRoom(group) && !IsPotRoom(group)
+                if (!IsPurchaseRoom(group) && !IsPotRoom(group) && !IsChuanSanRoom(group)
                     && (!_controlBatches.TryGetValue(group, out var current) || current.IsTerminal)
                     && _roomManager.HasRecoverableOnlineReady(group, now))
                 {

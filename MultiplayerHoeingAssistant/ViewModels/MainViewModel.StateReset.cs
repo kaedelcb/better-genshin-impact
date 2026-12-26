@@ -306,7 +306,7 @@ public partial class MainViewModel
         finally { _localResetGate.Release(); }
     }
 
-    private bool HasPurchaseResetContext => !IsPotRoom && (_isArtifactsPurchaseRoom || CurrentPurchaseGroup != null
+    private bool HasPurchaseResetContext => !IsChuanSanRoom && !IsPotRoom && (_isArtifactsPurchaseRoom || CurrentPurchaseGroup != null
         || _config?.ActiveRoomProfile?.RoomType == Mistletoe.Shared.ControlRoomType.Purchase
         || _purchaseState is { IsPurchaseRoom: true } state && state.Identity == PurchaseIdentity());
 

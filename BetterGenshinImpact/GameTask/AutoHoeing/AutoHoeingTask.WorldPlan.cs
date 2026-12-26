@@ -381,6 +381,9 @@ public partial class AutoHoeingTask
             }
             if (admission == null) throw new InvalidOperationException("开队预判未获得服务端身份");
             if (admission.Snapshot.Stage == "Legacy") { AdoptManualParty(admission.Snapshot); return false; }
+            if (_pot?.Plan is { } expected && (!admission.Snapshot.CandidateHostUids.SequenceEqual(expected.Worlds)
+                || !admission.Snapshot.ParticipantUids.ToHashSet().SetEquals(_pot.Round.MemberNames.Keys)))
+                throw new HoeingStartupException("传三世界", "服务端计划与本组指定世界或成员不一致");
             _worldPlanAdmission = admission;
             _isInitialHost = isHost;
             _firstHostConfig = admission.Snapshot.HostConfig;
@@ -389,6 +392,7 @@ public partial class AutoHoeingTask
             var preview = _config.SoloDebugMode ? (Known: false, Count: 0)
                 : admission.Snapshot.CandidateHostUids.Contains(_config.PlayerUid)
                     ? PreviewOwnWorld() : (Known: true, Count: 0);
+            if (_pot?.Plan != null && !preview.Known) throw new HoeingStartupException("传三世界", "未能读取指定世界线路包或冷却记录");
             var plan = await client.ReportWorldPlanAsync(admission, preview.Known, preview.Count, ct);
             while (plan.Stage == "Planning")
             {
@@ -405,6 +409,8 @@ public partial class AutoHoeingTask
             if (plan.Stage == "Legacy") { _worldPlanAdmission = null; return false; }
             if (plan.Stage is not ("Committed" or "NoWork"))
                 throw new InvalidOperationException("开队预判未共同确认: " + plan.Stage);
+            if (_pot?.Plan is { } order && !plan.RemainingHostUids.SequenceEqual(order.Worlds.Where(plan.RemainingHostUids.Contains)))
+                throw new HoeingStartupException("传三世界", "剩余世界顺序与派工不一致");
             _worldStartPlan = plan;
             budget.CancelAfter(TimeSpan.FromSeconds(Math.Max(30, _config.PartyTimeoutSeconds) * 3.0));
             _logger.LogInformation("[续开重跑] 原计划 {Original}；剩余世界 {Remaining}",

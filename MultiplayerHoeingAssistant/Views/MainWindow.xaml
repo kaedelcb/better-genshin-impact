@@ -2025,10 +2025,18 @@
                                                     ToolTip="勾选在线主号，自动安排提供世界的小号"/>
                                         </WrapPanel>
                                     </StackPanel>
+                                    <StackPanel Visibility="{Binding IsChuanSanRoom, Converter={StaticResource BoolToVis}}" IsEnabled="{Binding CanOperateDisplayedRoom}">
+                                        <TextBlock Text="{Binding ChuanSanSummary}" Foreground="{StaticResource GoldText}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                        <Button Content="一键传三" Style="{StaticResource BtnGhost}" Command="{Binding QuickChuanSanCommand}"
+                                                HorizontalAlignment="Left" Padding="12,5" ToolTip="按房间设置召集所有主号，自动轮换小号世界"/>
+                                    </StackPanel>
                                     <Grid x:Name="QuickCommandsGrid" IsEnabled="{Binding CanOperateDisplayedRoom}">
                                         <Grid.Style>
                                             <Style TargetType="Grid">
                                                 <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsChuanSanRoom}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
                                                     <DataTrigger Binding="{Binding IsPotRoom}" Value="True">
                                                         <Setter Property="Visibility" Value="Collapsed"/>
                                                     </DataTrigger>

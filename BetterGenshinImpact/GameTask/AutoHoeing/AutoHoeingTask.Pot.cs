@@ -38,9 +38,11 @@ public partial class AutoHoeingTask
         var run = _pot!;
         if (_config.PlayerUid != run.Uid || _config.MultiplayerEnabled == run.IsSolo
             || _config.MultiplayerRole != (run.IsHost ? "host" : "member") || _standbyOnly != run.IsStandby
-            || _config.MultiWorldEnabled || _config.DebugMode || _config.SoloDebugMode || !_config.UseFixedDebugRoutes
-            || _config.EnablePickupStop == run.IsSolo || _config.EnableExpCapStop || (!run.IsSolo && _config.HoeingGuardMode)
-            || _config.SelectedBuiltinRoute != PotRoundRun.RouteDirectory || !string.IsNullOrEmpty(_config.FixedDebugRoutePath)
+            || _config.MultiWorldEnabled != (run.Plan != null) || run.Plan != null && _config.MultiWorldCount != run.Plan.Worlds.Length
+            || _config.DebugMode || _config.SoloDebugMode || !_config.UseFixedDebugRoutes
+            || _config.EnablePickupStop != (run.Plan == null && !run.IsSolo) || _config.EnableExpCapStop != (run.Plan?.StopOnAllExp == true)
+            || run.Plan != null && _config.ExpCapDetectAllExp != run.Plan.StopOnAllExp || (!run.IsSolo && _config.HoeingGuardMode)
+            || _config.SelectedBuiltinRoute != run.Route || !string.IsNullOrEmpty(_config.FixedDebugRoutePath)
             || _config.StartRouteIndex != 0 || !string.IsNullOrEmpty(_config.RouteFilterKeywords)
             || _config.OperationMode != "运行锄地路线" || _config.ExpectedPlayerCount != run.Round.MemberNames.Count)
             throw new HoeingStartupException("罐子派工", "本轮实际组队或选线设置与派工不一致");
@@ -76,7 +78,7 @@ public partial class AutoHoeingTask
             var (actual, _) = ResolveAndLoadActualVariant(route.FileName, route.FullPath, Path.GetDirectoryName(route.FullPath)!);
             if (actual?.Positions is not { Count: > 0 } || !Path.GetFullPath(actual.FullPath).StartsWith(directory, StringComparison.OrdinalIgnoreCase))
                 throw new HoeingStartupException("罐子线路", "本轮官方目录中无法核实线路：" + route.FileName);
-            return actual.Positions.Any(PickupStopWindow.IsCollection);
+            return _pot!.Plan != null || actual.Positions.Any(PickupStopWindow.IsCollection);
         }
         return PotManifest(_routePackageId, _confirmedRoutePackageId, routes, HasCollection, _ct) ?? throw NoPotRoutes();
     }
@@ -97,7 +99,8 @@ public partial class AutoHoeingTask
             ct.ThrowIfCancellationRequested();
             ExecutionScope.Current!.ThrowIfStopped();
             if (!_potWindow!.Current) throw new HoeingStartupException("罐子组队", "原游戏窗口已经失效");
-            if (await _potWindow.ConfirmAsync(run.IsHost, expected, ct)) return;
+            var host = run.Plan != null && !solo ? _coordinatorClientRef!.IsHost : run.IsHost;
+            if (await _potWindow.ConfirmAsync(host, expected, ct)) return;
             if (attempt < 2) await Task.Delay(500, ct);
         }
         throw new HoeingStartupException("罐子组队", solo ? "未确认已在自己单人世界" : "游戏内人数或房主身份与本轮不符");
@@ -111,9 +114,12 @@ public partial class AutoHoeingTask
         await RequirePotWorldAsync(run.IsSolo, ct);
         if (run.IsSolo) return;
         var client = _coordinatorClientRef!;
-        if (!client.NegotiatesPlayerStandby || client.MyPlayerUid != run.Uid || client.HostPlayerUid != run.Round.HostUid
-            || client.IsHost != run.IsHost || client.IsHostWorldOnlyRoom != run.Round.HostStandby
-            || run.Round.MemberNames.Keys.Any(id => client.IsRouteExecutor(id) != (!run.Round.HostStandby || id != run.Round.HostUid)))
+        if (run.Plan != null && !client.CurrentPlayerList.Select(p => p.PlayerUid).ToHashSet().SetEquals(run.Round.MemberNames.Keys))
+            throw new HoeingStartupException("传三组队", "本组实际成员与派工不一致");
+        if (!client.NegotiatesPlayerStandby || client.MyPlayerUid != run.Uid
+            || !(run.Plan?.Worlds ?? [run.Round.HostUid]).Contains(client.HostPlayerUid)
+            || client.IsHostWorldOnlyRoom != run.Round.MemberNames.Keys.Any(id => !run.IsExecutor(id))
+            || run.Round.MemberNames.Keys.Any(id => client.IsRouteExecutor(id) != run.IsExecutor(id)))
             throw new HoeingStartupException("罐子组队", "实际房主、执行者或待机身份不匹配");
         await RequireStartupAdmissionAsync(client, ct);
     }
@@ -122,6 +128,13 @@ public partial class AutoHoeingTask
     {
         var run = _pot!;
         await VerifyPotAdmissionAsync(_ct);
+        if (run.Plan != null && run.Report.Stage == "running")
+        {
+            // 同一组换世界沿用本组许可，不重新申请开工；重新核对当前房主和实际队伍。
+            await _potWindow!.RequireUidAsync(run.Uid, _ct);
+            await VerifyPotAdmissionAsync(_ct);
+            return;
+        }
         _logger.LogInformation("[罐子] 轮次 {Round} 已确认 {Count} 条线路，等待控制房放行", run.Round.RoundId, count);
         await run.WaitForPermitAsync(manifest, count, async token =>
         {
@@ -138,7 +151,7 @@ public partial class AutoHoeingTask
         var run = _pot!;
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            var verified = await autoParty.VerifyGroupPurchasingHostAsync(run.Round.HostUid, run.Round.MemberNames, _ct);
+            var verified = await autoParty.VerifyGroupPurchasingHostAsync(_coordinatorClientRef!.HostPlayerUid, run.Round.MemberNames, _ct);
             if (verified == true) return;
             if (verified == false) break;
             await Task.Delay(500, _ct);

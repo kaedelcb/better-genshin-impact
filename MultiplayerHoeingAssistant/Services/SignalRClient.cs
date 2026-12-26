@@ -1121,6 +1121,18 @@ public partial class SignalRClient : IAsyncDisposable
         }
     }
 
+    internal bool SupportsChuanSan => _gateway?.ServerCapabilities.Contains(Mistletoe.Shared.ChuanSanPlan.Capability, StringComparer.Ordinal) == true;
+
+    internal async Task<Mistletoe.Shared.ChuanSanReply?> SyncChuanSanAsync(Mistletoe.Shared.ChuanSanRequest request, CancellationToken ct)
+    {
+        if (!SupportsChuanSan || _gateway is not { IsConnected: true } gateway || !IsControlRoomReady || request.RoomCode != _roomCode)
+            return null;
+        var context = DesktopControlContext;
+        var reply = await gateway.InvokeCommandAsync("control.chuansan.sync", new { request }, ct: ct);
+        return ReferenceEquals(gateway, _gateway) && context == DesktopControlContext && IsControlRoomReady
+            ? reply.DeserializePayload<Mistletoe.Shared.ChuanSanReply>() : null;
+    }
+
     internal bool SupportsPot => _gateway?.ServerCapabilities.Contains("pot.v1", StringComparer.Ordinal) == true;
 
     internal async Task<Mistletoe.Shared.PotSyncReply?> SyncPotAsync(Mistletoe.Shared.PotSyncRequest request,

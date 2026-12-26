@@ -244,6 +244,17 @@ public sealed partial class RoomOperations
     private HashSet<string> OtherPotOccupants(string scope, string group, PotLedger ledger)
     {
         var busy = new HashSet<string>(StringComparer.Ordinal);
+        // 传三预启动和核号期间也占用环境，重启后不能仅凭在线状态判断空闲。
+        foreach (var registration in _controlRoomAuth.ReadRegistrations())
+        {
+            if (registration.RoomType != ControlRoomType.ChuanSan || "CTRL_" + registration.RoomCode == group) continue;
+            foreach (var seat in GetChuanSan(registration.RoomCode).Seats.Values)
+            {
+                busy.Add(seat.Environment);
+                busy.Add("\0" + seat.Instance);
+                if (seat.Uid != null) busy.Add(seat.Uid);
+            }
+        }
         foreach (var (key, room) in ledger.Rooms)
         {
             if (key == scope) continue;

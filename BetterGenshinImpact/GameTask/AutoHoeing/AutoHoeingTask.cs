@@ -911,7 +911,9 @@ public partial class AutoHoeingTask : ISoloTask
         if (_pot != null)
         {
             ct.ThrowIfCancellationRequested();
-            if (executionFailure != null || _pot.Report.Result is not ("completed" or "empty"))
+            if (_pot.Plan is { StopOnAllExp: true } && _expCapStopTriggered && _pot.Report.Stage == "running")
+                _pot.CompleteChuanSan(expCap: true);
+            if (executionFailure != null || !_pot.Successful)
             {
                 _pot.Fail(executionFailure?.Message ?? _stopReason ?? "未确认本轮全部线路完成");
                 throw new HoeingStartupException("罐子收尾", _pot.Report.Reason!, executionFailure);
@@ -1581,8 +1583,15 @@ public partial class AutoHoeingTask : ISoloTask
 
             // 自动组队：游戏内加入/等待
             _worldStateMonitor.IsPartyPhase = true;
-            if (_pot == null && (!client.NegotiatesPlayerStandby || !isHost || _config.MultiWorldEnabled)
+            if (_pot?.Plan != null)
+            {
+                if (!client.SupportsWorldPlan) throw new HoeingStartupException("传三组队", "协调服务器不支持多世界计划");
+                _pot.Party = _potWindow;
+            }
+            if ((_pot == null || _pot.Plan != null) && (!client.NegotiatesPlayerStandby || !isHost || _config.MultiWorldEnabled)
                 && await TryPrepareWorldStartAsync(client, isHost)) return;
+            if (_pot?.Plan != null && _worldStartPlan == null)
+                throw new HoeingStartupException("传三组队", "未确认本组世界计划，不能按普通锄地启动");
             await RequireWorldPlanTargetAsync(client, _ct);
             var autoParty = new AutoPartyTask { RequireVerifiedApplicant = _pot != null };
             if (isHost)
@@ -2221,7 +2230,7 @@ public partial class AutoHoeingTask : ISoloTask
         // 无论单机/联机、房主/成员，新账户名一经运行即在 records 目录生成 {账户名}.json，
         // 不再依赖"某条路线成功跑完才写盘"（联机被踢/中断时那条路径不会触发）。
         _cdManager.Load(_dataDir, accountName);
-        if (_pot?.IsHost == true)
+        if (_pot?.IsHost == true && _pot.Plan == null)
         {
             if (!_cdManager.LoadSucceeded) throw new HoeingStartupException("罐子线路", "本机房主 CD 无法读取");
             var preview = LoadRoutesBasedOnConfig();
@@ -2289,6 +2298,7 @@ public partial class AutoHoeingTask : ISoloTask
 
             if (_worldPlanNoWorkConfirmed)
             {
+                if (_pot?.Plan != null) _pot.Finish("noRoutes", "本组所有指定世界都没有可执行的传奇线路");
                 _mainExecutionReturned = true;
                 return;
             }
@@ -2324,6 +2334,7 @@ public partial class AutoHoeingTask : ISoloTask
                 // 在进入多世界循环前先加载 CD 记录（单世界路径在下面加载，多世界需要在这里加载）
                 _cdManager.Load(_dataDir, accountName);
                 await RunMultiWorldAsync(accountName);
+                if (_pot?.Plan != null && _completedNormally && !_expCapStopTriggered) _pot.CompleteChuanSan(expCap: false);
                 // 主执行已返回：此后进入收尾期，被动中止信号（Offline/RoomClosed/协同中止广播）不再强制重开
                 // （hoeing-multiplayer-coordinated-abort-restart，见 MarkCoordinatedRestartRequired 门控）。
                 _mainExecutionReturned = true;
@@ -2546,6 +2557,7 @@ public partial class AutoHoeingTask : ISoloTask
 
             if (round > 0 || switchBeforeFirstRound)
             {
+                if (_pot?.Plan != null) await RequirePotWorldAsync(solo: true, _ct);
                 // 注意：第 1 轮结束后房主和成员都已通过 LeaveCurrentWorldAsync 主动回到自己世界，
                 // 因此本轮开始时 IsInMultiGame 必然为 false，不能在此处用"是否在联机世界"做兜底检测。
                 // 成员被踢/掉线的异常场景由 WorldStateMonitor.OnDroppedFromRoom 和 RoomClosed 事件兜底。
@@ -2617,15 +2629,22 @@ public partial class AutoHoeingTask : ISoloTask
                 _multiplayerCoordinator.PositionRendezvousRound = round > 0 || switchBeforeFirstRound ? round + 1 : 0;
             if (_hostWorldRoom) await RunHostWorldAsync(accountName, groupTags, amIHost, roundContext);
             else await RunSingleWorldCoreAsync(accountName, groupTags, roundContext);
-            if (_expCapStopTriggered && _hostWorldRoom)
+            if (_expCapStopTriggered && (_hostWorldRoom || _pot?.Plan != null))
             {
                 allRoundsCompleted = false;
                 break; // 经验上限是有依据的停止，不把未完成的轮次写作完工。
             }
 
+            if (_pot?.Plan != null)
+            {
+                EnsureCooperativeExecutionAllowed();
+                if (!_standbyOnly && !_hostWorldExecutorReachedEnd)
+                    throw new HoeingStartupException("传三", "本轮未确认全部线路完成");
+                _pot.RecordWorld(roundHostPlayer.PlayerUid);
+            }
             // 重开续跑：本轮锄地核心已完成，发起房主记录该轮房主 UID 并落盘（绝不预写）。
             // 放在 if (round < totalRounds-1) 之前，确保最后一轮也被标记。
-            if (_isInitialHost && roundHostPlayer.PlayerUid is { Length: > 0 } completedHostUid)
+            if (_pot?.Plan == null && _isInitialHost && roundHostPlayer.PlayerUid is { Length: > 0 } completedHostUid)
                 _multiWorldProgressStore.MarkHostCompleted(completedHostUid, resumeOrderSignature);
 
             // 本轮结束：全员同步后离开世界（最后一轮不需要离开）
@@ -2660,7 +2679,7 @@ public partial class AutoHoeingTask : ISoloTask
             _completedNormally = true;
 
             // 重开续跑：整场全部完成，清空本地进度，避免下一整场首启被旧进度污染误跳。
-            if (_isInitialHost) _multiWorldProgressStore.Clear();
+            if (_pot?.Plan == null && _isInitialHost) _multiWorldProgressStore.Clear();
         }
         else
         {
@@ -2732,7 +2751,8 @@ public partial class AutoHoeingTask : ISoloTask
     {
         try
         {
-            var autoParty = new AutoPartyTask(waiting => _worldStateMonitor?.SetLocalResourceUpdateWaiting(waiting));
+            var autoParty = new AutoPartyTask(waiting => _worldStateMonitor?.SetLocalResourceUpdateWaiting(waiting))
+                { RequireVerifiedApplicant = _pot?.Plan != null };
             var roundRoster = RequiredWorldParticipants ?? _rotationStandbyRoles?.ExecutorUids
                 .Concat(_rotationStandbyRoles.StandbyUids ?? []).ToArray();
             var whitelist = string.IsNullOrEmpty(_config.RoomWhitelist)
@@ -2963,6 +2983,11 @@ public partial class AutoHoeingTask : ISoloTask
                         using var readyCts = new CancellationTokenSource(TimeSpan.FromSeconds(_config.PartyTimeoutSeconds));
                         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_ct, readyCts.Token);
                         using var reg = linked.Token.Register(() => hostReadyTcs.TrySetResult(false));
+                        while (_pot?.Plan != null && !hostReadyTcs.Task.IsCompleted)
+                        {
+                            if (await Task.WhenAny(hostReadyTcs.Task, Task.Delay(3000, linked.Token)) == hostReadyTcs.Task) break;
+                            if (!linked.IsCancellationRequested && await client.IsHostReadyAsync(linked.Token)) hostReadyTcs.TrySetResult(true);
+                        }
                         if (!await hostReadyTcs.Task)
                         {
                             if (_ct.IsCancellationRequested)
@@ -2997,6 +3022,7 @@ public partial class AutoHoeingTask : ISoloTask
                 if (hostConfig != null)
                 {
                     RequireMatchingRoomBatch(hostConfig);
+                    if (_pot?.Plan != null) _pot.RequireHostSettings(hostConfig);
                     _config.SyncPointMinDistance = hostConfig.SyncPointMinDistance;
                     _config.StartRouteIndex = hostConfig.StartRouteIndex;
                     _config.RouteFilterKeywords = hostConfig.RouteFilterKeywords;
@@ -3039,7 +3065,7 @@ public partial class AutoHoeingTask : ISoloTask
                     _config.RoomWhitelist = hostConfig.RoomWhitelist ?? "";
 
                     // === 执行期参数房主同步（hoeing-multiplayer-sync-execution-params §C2，多世界轮换块，R6）===
-                    ApplyHostExecParams(hostConfig);
+                    if (_pot?.Plan == null) ApplyHostExecParams(hostConfig);
 
                     // 联机模式：设置战斗超时覆盖值（不修改原始配置）
                     PathingConditionConfig.MultiplayerFightTimeoutOverride = hostConfig.FightTimeoutSeconds;
@@ -3073,6 +3099,7 @@ public partial class AutoHoeingTask : ISoloTask
                     return RoundSetupOutcome.Abort;
                 }
 
+                if (_pot?.Plan != null) await VerifyPotHostAsync(autoParty);
                 if (client.NegotiatesPlayerStandby) await ReportHostWorldMemberJoinedAsync(client);
                 else
                 {
@@ -4803,7 +4830,7 @@ public partial class AutoHoeingTask : ISoloTask
             // In rotating worlds an ordinary per-route skip does not stop the whole round.
             // Individual CD evidence is separate; only a genuinely completed route earns it.
             _hostWorldExecutorReachedEnd = startIndex < groupRoutes.Count
-                && (_multiWorldRoundLoopEngaged || groupRoutes.Skip(startIndex).All(hostWorldCompletedRoutes.Contains));
+                && (_multiWorldRoundLoopEngaged && _pot?.Plan == null || groupRoutes.Skip(startIndex).All(hostWorldCompletedRoutes.Contains));
             if (_pot != null)
             {
                 _pot.RecordCompletedRoutes(hostWorldCompletedRoutes.Count);
@@ -4811,9 +4838,9 @@ public partial class AutoHoeingTask : ISoloTask
                 {
                     // 普通单世界没有借世界的 finish 回执。末线全部执行者到齐再允许房主关房。
                     if (!_pot.IsSolo && !await new SyncBarrier(_coordinatorClientRef!).WaitAsync(
-                            "pot_end_1", _pot.Round.MemberNames.Count, 120, _ct))
+                            _pot.Plan == null ? "pot_end_1" : "chuansan_end_" + roundContext?.Round1Based, _pot.Round.MemberNames.Count, 120, _ct))
                         throw new MultiplayerSessionFailedException("本轮未确认所有罐子执行者收尾");
-                    _completedNormally = _hostWorldExecutorReachedEnd;
+                    if (_pot.Plan == null) _completedNormally = _hostWorldExecutorReachedEnd;
                 }
             }
         }
