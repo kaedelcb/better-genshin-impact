@@ -27,14 +27,14 @@ internal static partial class RoomExecutionSettings
             or "travelMode" or "approachStopDistance" or "mwkJumpFlyEnabled" or "mwkFlyJumpDistance")];
     private static Field[] PersonalFields(string type) => type switch
     {
-        "hoeing" => PersonalHoeing, "pot" => PersonalPot, "purchase" => PurchaseFields, _ => throw new InvalidDataException("房型无效")
+        "hoeing" => PersonalHoeing, "chuansan" => PersonalPot.Where(f => f.Key != "partyName").ToArray(), "pot" => PersonalPot, "purchase" => PurchaseFields, _ => throw new InvalidDataException("房型无效")
     };
 
     private static string PersonalPath(string root, Personal target)
     {
         if (target.Registration is not { Length: 64 } || !target.Registration.All(char.IsAsciiHexDigit)
             || target.Uid is not { Length: > 0 and <= 20 } || !target.Uid.All(char.IsAsciiDigit)
-            || (target.Type == "pot" ? target.Group != null : !Execution.GroupConfigWriteContract.IsValidGroupName(target.Group)))
+            || (target.Type == "pot" ? target.Group != null : target.Type == "chuansan" && target.Group == null ? target.TaskIdentity != null : !Execution.GroupConfigWriteContract.IsValidGroupName(target.Group)))
             throw new InvalidDataException("个人配置身份无效");
         var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new[] { target.Registration, target.Type, target.Uid, target.Group, target.TaskIdentity }))));
         return Path.Combine(root, "RoomExecution", id + ".json");
@@ -80,7 +80,7 @@ internal static partial class RoomExecutionSettings
                 ParseValue(field, text, root);
                 values[field.Key] = text;
             }
-            if (target.Type == "pot")
+            if (target.Type is "pot" or "chuansan")
             {
                 var party = new PathingPartyConfig { TeapotHurryOnAvatar = values.GetValueOrDefault("teapotHurryOnAvatar") ?? "" };
                 if (!party.TeapotHurryOnAvatarList.Contains(party.TeapotHurryOnAvatar)
@@ -132,15 +132,15 @@ internal static partial class RoomExecutionSettings
     {
         var registration = InstanceIpcProtocol.GetStringOrNull(request.Data, "registration");
         var uid = InstanceIpcProtocol.GetStringOrNull(request.Data, "uid");
-        if (registration == null || uid == null || group == null && type != "pot") return null;
+        if (registration == null || uid == null || group == null && type is not ("pot" or "chuansan")) return null;
         var identity = snapshot == null ? null : TaskIdentity(type, snapshot);
-        if (type != "pot" && identity == null) return null;
+        if (group != null && identity == null) return null;
         var profile = ReadPersonal(root, registration, uid, type, group, identity);
         var fields = PersonalFields(type);
         var values = new JObject();
         foreach (var field in fields) values[field.Label] = profile.Values.TryGetValue(field.Key, out var value) ? new JValue(value) : JValue.CreateNull();
         var options = Options(fields, []);
-        if (type == "pot")
+        if (type is "pot" or "chuansan")
         {
             var party = new PathingPartyConfig { TeapotHurryOnAvatar = profile.Values.GetValueOrDefault("teapotHurryOnAvatar") ?? "" };
             options["茶包赶路角色"] = party.TeapotHurryOnAvatarList.ToArray();

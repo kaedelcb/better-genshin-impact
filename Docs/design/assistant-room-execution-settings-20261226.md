@@ -125,6 +125,12 @@ P01～P04 可按成员分别设置或批量应用。只在实际消费的角色�
 
 [罐子启动入口](../../BetterGenshinImpact/Service/ExternalInterface/PotRoomIpc.cs)当前以空组参数创建任务，[派工约束](../../BetterGenshinImpact/GameTask/AutoHoeing/PotRoundRun.cs)生成本轮设置，[房主配置应用](../../BetterGenshinImpact/GameTask/AutoHoeing/AutoHoeingTask.WorldPlan.cs)对罐子跳过普通锄地的 `ApplyHostExecParams`。实施时保持无组可跑，在 BGI 内部按有效派工取 T02、T03 并构造本轮私有参数。不得放开现有罐子请求对任意组名或任意设置的拒绝。不得将仅提供世界的账号配置写入跟跑者。
 
+### 2.5 传三
+
+传三复用同一弹窗，保留[原传三房间设置](../../BgiCoordinatorServer/Models/ArtifactsGroupPurchaseWire.cs)及账号池。固定「传奇（4人）」线路，每组按登记固定 2～4 人。主号名单、每组小号数、目标世界数、主号优先、小号跟跑、提前准备和经验停止由原房间 revision 控制。账号池仍按原操作单独保存，不进入执行设置、推荐、批量复制或预览。
+
+[传三派工](../../BgiCoordinatorServer/Services/RoomOperations.ChuanSan.cs)按组冻结统一参数，派发给各执行端时带上对应环境 UID。只允许调整组队时长、集合、战斗、赶路、回血等适用参数，不允许覆盖派工决定的世界顺序、角色、人数、线路、经验停止、拾取停止和采集许可。主号使用实际绑定的唯一启用任务；跟跑小号按环境保存，不要求绑定组，也不把临时登录的游戏 UID 当成执行环境。只提供世界的小号无需跟跑配置。没有统一规则且有旧助手时不强制升级；统一规则已设置时缺能力须等待，不能悄悄降级。
+
 ## 三、谁保存数据，谁决定执行值
 
 ### 3.1 数据归属

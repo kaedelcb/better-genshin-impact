@@ -37,7 +37,8 @@ internal sealed partial class RoomExecutionSettingsWindow
             if (_saving || HasChanges || !_current() || _snapshot != source) return;
             var changes = new Dictionary<string, string>();
             if (role.SelectedItem is string selected) changes["角色"] = selected;
-            var task = _type == "purchase" ? "狗粮团购" : "锄地一条龙（联机） · " + role.SelectedItem;
+            if (_type == "chuansan") changes["角色"] = "成员";
+            var task = _type == "chuansan" ? "锄地一条龙（联机） · 按传三派工轮换房主" : _type == "purchase" ? "狗粮团购" : "锄地一条龙（联机） · " + role.SelectedItem;
             _content.Children.Clear();
             _content.Children.Add(Text($"{source.Uid} · {name}", "RoomSectionHeading"));
             _content.Children.Add(Text((group == null ? "新建配置组" : "在现有组末尾添加") + " · " + task + " · 启用", "RoomHelperText"));

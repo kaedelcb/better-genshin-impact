@@ -226,7 +226,8 @@ public sealed partial class RoomOperations
                         own.Switch, own.Cancel, own.RequestedAt ?? state.RequestedAt);
                 }
                 else if (own.Uid != null && !own.Next && state.Round != null && state.Round.MemberNames.ContainsKey(own.Uid))
-                    assignment = new(state.Round, state.Permit && !state.CancelRound, state.CancelRound, own.RequestedAt ?? state.RequestedAt,
+                    assignment = new(state.Round.ExecutionRulesJson == null ? state.Round : state.Round with { ExecutionEnvironmentUid = sender },
+                        state.Permit && !state.CancelRound, state.CancelRound, own.RequestedAt ?? state.RequestedAt,
                         WasPermitted: state.Permit, StopRequested: state.Withdrawn.Contains(sender));
             }
             return new(true, BatchId: state.Batch, Active: state.Active, Summary: summary, Prepare: prep, Assignment: assignment,
@@ -507,7 +508,13 @@ public sealed partial class RoomOperations
             .Where(uid => !state.Done.Contains(uid)).ToArray();
         if (worlds.Length == 0) { state.End = "本组无剩余世界"; AdvanceChuanSan(code, state, settings, members, live); return; }
         var plan = new ChuanSanPlan(mains, worlds, settings.HoldersFollow, settings.StopOnAllExp);
-        state.Round = new(Guid.NewGuid().ToString("N"), worlds[0], plan.Standby(worlds[0]), names, state.Day, plan);
+        var supported = current.All(s => _capabilityLookup?.Supports(live[s.Environment].ConnectionId, RoomExecutionRules.ChuanSanCapability) == true);
+        var rules = _controlRoomAuth.FreezeExecutionRules(code, "chuansan", supported);
+        if (!supported && rules != null) { state.Waiting = "传三已设置统一参数，请更新本组成员助手"; return; }
+        state.Round = new(Guid.NewGuid().ToString("N"), worlds[0], plan.Standby(worlds[0]), names, state.Day, plan)
+        {
+            ExecutionRulesJson = rules == null ? null : JsonSerializer.Serialize(rules)
+        };
     }
 
     private static void ApplyChuanSanReport(ChuanSanState state, ChuanSanState.Seat seat, PotReport report)

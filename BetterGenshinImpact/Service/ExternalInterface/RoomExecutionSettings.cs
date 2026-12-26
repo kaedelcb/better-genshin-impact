@@ -29,7 +29,7 @@ internal static partial class RoomExecutionSettings
     {
         var type = InstanceIpcProtocol.GetStringOrNull(request.Data, "roomType");
         var group = InstanceIpcProtocol.GetStringOrNull(request.Data, "groupName");
-        if (type is not ("hoeing" or "purchase" or "pot") || type == "pot" && group != null)
+        if (type is not ("hoeing" or "purchase" or "pot" or "chuansan") || type == "pot" && group != null)
             return InstanceIpcEnvelope.Failure(request, "invalid_room_settings", "房间类型或配置组不适用");
         try
         {
@@ -91,6 +91,7 @@ internal static partial class RoomExecutionSettings
                 var project = config.Projects[entry.LegacyIndex!.Value - 1];
                 if (project.Type != "SoloTask" || !Relevant(type, project.Name)) continue;
                 var values = type == "purchase" ? PurchaseValues(project.SoloTaskSettingsObject) : HoeingValues(project.SoloTaskSettingsObject);
+                if (type == "chuansan") values = ChuanSanTaskFields.ToDictionary(f => f.Label, f => values[f.Label]);
                 taskRows.Add(new { entry.TaskId, entry.Name, Index = entry.LegacyIndex, Enabled = entry.Enabled && project.RunNum > 0, Values = values });
             }
         }
@@ -125,7 +126,7 @@ internal static partial class RoomExecutionSettings
             groupOptions["新版赶路角色"] = partyConfig.NewHurryOnAvatarList.ToArray();
             groupOptions["接力角色"] = partyConfig.TeapotRelayAvatarList.ToArray();
         }
-        var taskOptions = Options(type == "purchase" ? PurchaseFields : HoeingFields, files);
+        var taskOptions = Options(type == "purchase" ? PurchaseFields : type == "chuansan" ? ChuanSanTaskFields : HoeingFields, files);
         if (type == "hoeing") taskOptions["执行线路"] = RouteChoices(userRoot);
         return new { RoomType = type, Group = group, Revision = snapshot?.Revision, Tasks = taskRows, GroupValues = groupValues,
             Defaults = defaults, Strategies = files, FixedStrategyAvailable = File.Exists(Path.Combine(strategies, "联机战斗策略.txt")),

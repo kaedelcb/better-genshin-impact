@@ -30,8 +30,8 @@ internal sealed partial class RoomExecutionSettingsWindow
             _batchResults.Clear();
             _batchSource = id;
         }
-        var available = _room.Members!.Where(m => m.Uid != source.Uid).ToArray();
-        var holders = _room.PurchaseSettings?.HolderUids ?? _room.PotSettings?.HolderUids ?? [];
+        var available = _room.Members!.Where(m => m.Uid != source.Uid && (!IsChuanHolder(m.Uid) || !IsHolder(m.Uid))).ToArray();
+        var holders = _room.PurchaseSettings?.HolderUids ?? _room.PotSettings?.HolderUids ?? _room.Members!.Where(m => IsChuanHolder(m.Uid)).Select(m => m.Uid).ToList();
         var actions = new WrapPanel();
         _content.Children.Add(Text($"来源：{source.Uid} · {group}。只复制勾选的设置，按目标的实际绑定匹配。", "RoomHelperText"));
         _content.Children.Add(actions);

@@ -330,6 +330,29 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void ChuanSanPersonalValuesAreScopedToTheEnvironmentNotTheRotatingGameAccount()
+    {
+        var root = Directory.CreateTempSubdirectory("chuansan-settings-");
+        try
+        {
+            var registration = new string('C', 64);
+            var initial = RoomExecutionSettings.ReadPersonal(root.FullName, registration, "200", "chuansan", null);
+            var saved = RoomExecutionSettings.SavePersonal(root.FullName, initial, new() { ["联机队伍"] = "环境队伍", ["回血时机"] = "不回复" }, "op", () => true);
+            Assert.Empty(RoomExecutionSettings.ReadPersonal(root.FullName, registration, "300", "chuansan", null).Values);
+            Assert.Empty(RoomExecutionSettings.ReadPersonal(root.FullName, registration, "200", "pot", null).Values);
+            Assert.Throws<InvalidDataException>(() => RoomExecutionSettings.SavePersonal(root.FullName, saved, new() { ["拾取停止"] = "开启" }, "other", () => true));
+            var config = new AutoHoeingConfig { PlayerUid = "300", SelectedBuiltinRoute = "传奇（4人）" };
+            var party = new PathingPartyConfig();
+            RoomExecutionSettings.ApplyPersonal(saved, config, party);
+            Assert.Equal("300", config.PlayerUid);
+            Assert.Equal("传奇（4人）", config.SelectedBuiltinRoute);
+            Assert.Equal("环境队伍", config.MultiplayerPartyName);
+            Assert.Equal(RecoverTiming.Never, party.RecoverTiming);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void PersonalSettingsAreBoundToRoomMemberAndGroupAndNeverReplaceTheOriginal()
     {
         var root = Directory.CreateTempSubdirectory("room-personal-");

@@ -156,7 +156,8 @@ public partial class MainViewModel
             else if (reply.Assignment is { } assignment && reply.GameUid is { } uid && assignment.Round.ChuanSan is { } plan)
             {
                 if (!plan.Valid(assignment.Round) || !assignment.Round.MemberNames.ContainsKey(uid)
-                    || plan.MainUids.Contains(uid) != reply.Main || reply.Main && uid != config.PlayerUid)
+                    || plan.MainUids.Contains(uid) != reply.Main || reply.Main && uid != config.PlayerUid
+                    || assignment.Round.ExecutionRulesJson != null && assignment.Round.ExecutionEnvironmentUid != config.PlayerUid)
                     throw new InvalidDataException("传三成员与本组派工不一致");
                 var work = _chuanSanWork!;
                 work.BindRequest(assignment, reply.ServerTime, sentAt);

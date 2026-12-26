@@ -59,12 +59,15 @@ public partial class MainViewModel
         var password = profile.Password;
         var room = profile.RoomCode;
         var instance = config.ClientInstanceId;
-        var active = profile.Id == config.ActiveRoomProfileId;
-        if (query.RoomCode != room || query.RoomType is not (ControlRoomType.Hoeing or ControlRoomType.Purchase or ControlRoomType.Pot))
+        var remoteChuanSan = IsObserverMode && query.RoomType == ControlRoomType.ChuanSan && profile.RoomCode == RoomCode;
+        var active = profile.Id == config.ActiveRoomProfileId || remoteChuanSan;
+        if (query.RoomCode != room || query.RoomType is not (ControlRoomType.Hoeing or ControlRoomType.Purchase or ControlRoomType.Pot or ControlRoomType.ChuanSan))
             throw new InvalidOperationException("请选择当前执行端对应的房间和成员");
         if (query.Uid != config.PlayerUid)
         {
             if (authorized != null) throw new InvalidOperationException("成员设置不得转发到其他执行端");
+            if (remoteChuanSan && config.ActiveRoomProfile is { } activeProfile && activeProfile.RoomCode == room)
+                return await TransferMemberSettingsAsync(activeProfile, query, change, ct);
             return await TransferMemberSettingsAsync(profile, query, change, ct);
         }
         if (IsObserverMode)
@@ -79,7 +82,8 @@ public partial class MainViewModel
                 if (!IsObserverMode || CurrentControlContext() != context || owner.ActiveMistletoe.RemoteTarget != target
                     || target.PlayerUid != query.Uid || target.ClientInstanceId != targetInstance || !target.Online
                     || !target.ForceLocal && (target.MachineId != machine || !RemoteCenterTargets.Contains(target))
-                    || !MatchesSavedPurchaseRoom(config, profile, server, room, password))
+                    || !remoteChuanSan && !MatchesSavedPurchaseRoom(config, profile, server, room, password)
+                    || remoteChuanSan && (RoomCode != room || !RoomServerAddress.Same(config.ServerUrl, profile.ServerUrl)))
                     throw new InvalidOperationException("目标执行端或房间已变化，请重新读取");
             }
             VerifyTarget();
@@ -118,11 +122,16 @@ public partial class MainViewModel
         if (info.RoomCode != room || info.Members?.Any(m => m.Uid == query.Uid) != true || info.RoomType != query.RoomType
             && !(info.RoomType == ControlRoomType.Auto && info.PurchaseSettings != null && query.RoomType == ControlRoomType.Purchase))
             throw new InvalidOperationException("房间类型或成员身份尚未确认，请刷新房间档案");
-        var bindings = RoomOrchestrationBinding.From(binding.Names, binding.Types).Where(b => b.Type == "group").Select(b => b.Name).ToArray();
+        var rotating = info.ChuanSanSettings is { } plan && !plan.MainUids.Contains(query.Uid);
+        if (query.RoomType == ControlRoomType.ChuanSan && (!client.HasCapability(RoomExecutionRules.ChuanSanCapability) || info.ChuanSanSettings == null))
+            throw new InvalidOperationException("此执行端暂不支持传三执行设置");
+        if (rotating && (info.ChuanSanSettings!.HoldersFollow == false || query.GroupName != null))
+            throw new InvalidOperationException("传三小号仅在跟跑时使用环境设置，不绑定主号配置组");
+        string[] bindings = rotating ? [] : RoomOrchestrationBinding.From(binding.Names, binding.Types).Where(b => b.Type == "group").Select(b => b.Name).ToArray();
         string[] groups = [];
         string[] availableGroups = [];
         string? group = null;
-        if (query.RoomType != ControlRoomType.Pot)
+        if (query.RoomType != ControlRoomType.Pot && !rotating)
         {
             var list = await client.SendCommandAsync("ext.config.list", null, TimeSpan.FromSeconds(8), ct);
             VerifyLocal();
@@ -133,6 +142,7 @@ public partial class MainViewModel
             availableGroups = groups.Where(name => catalog.ConfigGroupTasks.TryGetValue(name, out var tasks)
                 && tasks.Any(taskNames.Contains)).ToArray();
             var candidates = bindings.Where(groups.Contains).Distinct().ToArray();
+            if (query.RoomType == ControlRoomType.ChuanSan) candidates = candidates.Where(availableGroups.Contains).ToArray();
             group = query.GroupName ?? (candidates.Length == 1 ? candidates[0] : null);
             if (group != null && !groups.Contains(group)) throw new InvalidOperationException("配置组已变化，请重新选择");
         }
@@ -141,7 +151,7 @@ public partial class MainViewModel
         var rules = await ReadRoomRulesAsync(profile, ct);
         VerifyLocal();
         var registration = rules?.RoomType == query.RoomType ? rules.Registration : null;
-        var writable = (query.RoomType == ControlRoomType.Pot ? registration != null : group != null && bindings.Contains(group))
+        var writable = (query.RoomType == ControlRoomType.Pot || rotating ? registration != null : group != null && bindings.Contains(group))
             && client.HasCapability("roomSettings.write.v1");
         var jsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
         RoomExecutionSnapshot Wrap(RoomExecutionValues values)
@@ -165,7 +175,7 @@ public partial class MainViewModel
         {
             var create = change.CreateGroup != null;
             var selectedGroup = change.CreateGroup ?? group;
-            if (query.RoomType == ControlRoomType.Pot || selectedGroup == null || change.Instance != instance || change.Session != session
+            if (query.RoomType == ControlRoomType.Pot || rotating || selectedGroup == null || change.Instance != instance || change.Session != session
                 || change.Global || change.Registration != null || change.TaskId != null || change.BindGroup != null
                 || !client.HasCapability("roomSettings.write.v1") || client.ServerEpoch is not { } setupEpoch
                 || !Guid.TryParseExact(change.OperationId, "N", out _) || !related.SequenceEqual(change.RelatedRooms)
@@ -173,11 +183,11 @@ public partial class MainViewModel
                     || change.Revision != RoomOrchestrationEditRevision(binding) || selectedGroup != "联机-" + room)
                 || !create && (availableGroups.Contains(selectedGroup) || binding.Names.Length != 0 && !bindings.Contains(selectedGroup)))
                 return new("rejected", "目标组或绑定已变化，请重新读取");
-            if (query.RoomType == ControlRoomType.Hoeing && (change.Changes.Count != 1 || change.Changes.GetValueOrDefault("角色") is not ("房主" or "成员"))
+            if (query.RoomType is ControlRoomType.Hoeing or ControlRoomType.ChuanSan && (change.Changes.Count != 1 || change.Changes.GetValueOrDefault("角色") is not ("房主" or "成员"))
                 || query.RoomType == ControlRoomType.Purchase && change.Changes.Count != 0)
                 return new("rejected", "请确认本房角色");
             var nickname = info.GameNicknames?.GetValueOrDefault(query.Uid) ?? info.Members!.Single(m => m.Uid == query.Uid).Name;
-            if (query.RoomType == ControlRoomType.Hoeing && string.IsNullOrWhiteSpace(nickname)) return new("rejected", "请先设置本房游戏昵称");
+            if (query.RoomType is ControlRoomType.Hoeing or ControlRoomType.ChuanSan && string.IsNullOrWhiteSpace(nickname)) return new("rejected", "请先设置本房游戏昵称");
             var reply = await client.SendCommandAsync("ext.roomSettings.write", new
             {
                 roomType = query.RoomType, groupName = selectedGroup, scope = "addNative", uid = query.Uid, nickname,
@@ -200,7 +210,7 @@ public partial class MainViewModel
         }
         if (change.BindGroup is { } selected)
         {
-            if (query.RoomType == ControlRoomType.Pot || change.Instance != instance || change.Session != session
+            if (query.RoomType == ControlRoomType.Pot || rotating || change.Instance != instance || change.Session != session
                 || change.Revision != RoomOrchestrationEditRevision(binding) || binding.Names.Length != 0 || !availableGroups.Contains(selected)
                 || !Guid.TryParseExact(change.OperationId, "N", out _) || change.Global || change.Registration != null || change.TaskId != null
                 || change.Changes.Count != 0 || !client.HasCapability("roomSettings.write.v1"))
@@ -223,7 +233,7 @@ public partial class MainViewModel
         }
         if ((!writable && !change.Global) || change.Instance != instance || change.Session != session || change.Target.GroupName != group
             || change.Global && (change.Registration != null || change.TaskId != null || !client.HasCapability("roomSettings.write.v1"))
-            || change.Registration != null && registration != change.Registration || query.RoomType == ControlRoomType.Pot && change.Registration == null && !change.Global
+            || change.Registration != null && registration != change.Registration || (query.RoomType == ControlRoomType.Pot || rotating) && change.Registration == null && !change.Global
             || !related.SequenceEqual(change.RelatedRooms) || client.ServerEpoch is not { } epoch || GetBoundTaskCenterClient() != client
             || string.IsNullOrWhiteSpace(change.Revision) || !Guid.TryParseExact(change.OperationId, "N", out _))
             return new("rejected", "原执行端、配置组或关联房间已改变，请重新读取");

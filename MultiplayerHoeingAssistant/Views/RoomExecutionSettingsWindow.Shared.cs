@@ -39,13 +39,15 @@ internal sealed partial class RoomExecutionSettingsWindow
     private string[]? _waitDraft;
     private string? _sharedError;
     private bool _sharedUnconfirmed;
-    private bool SharedChanged => _potDraft != null || _purchaseDraft != null;
+    private bool SharedChanged => _potDraft != null || _purchaseDraft != null || _chuanDraft != null;
     private static readonly string[] WaitLabels = ["主号未上线顺延", "主号最终上线", "小号准备上线", "集合阶段小号恢复"];
     private static string[] Waits(PurchaseRoomSettings value) => [value.MainOnlineWaitSeconds.ToString(),
         value.FinalOnlineWaitSeconds.ToString(), value.HolderPreparationWaitSeconds.ToString(), value.GatheringRecoveryWaitSeconds.ToString()];
 
     private void ClearSharedChanges()
     {
+        if (_chuanDraft != null) _resetChuan?.Invoke();
+        _chuanDraft = null;
         _potDraft = null;
         _purchaseDraft = null;
         _waitDraft = null;
@@ -121,6 +123,7 @@ internal sealed partial class RoomExecutionSettingsWindow
     private string? SharedIssue()
     {
         if (_sharedUnconfirmed) return _sharedError;
+        if (_chuanDraft != null) return _chuanDraft.Validate(_room.Members!.Select(m => m.Uid).ToArray());
         if (_potDraft != null) return PotRoomEditor.Validate(_potDraft, _room.Members!.Select(m => m.Uid).ToArray());
         if (_purchaseDraft is not { } purchase) return null;
         if (purchase.HolderUids.Count < 3 || purchase.HolderUids.Count >= _room.Members!.Count) return "至少选择三个占位小号并保留一位主号。";
@@ -129,6 +132,7 @@ internal sealed partial class RoomExecutionSettingsWindow
 
     private void PreviewShared()
     {
+        if (_chuanDraft != null) PreviewChuanSan();
         _content.Children.Add(Text($"全房共享 · {_room.RoomCode}", "RoomSectionHeading"));
         void Diff(string name, object before, object after)
         {
@@ -158,7 +162,14 @@ internal sealed partial class RoomExecutionSettingsWindow
         if (SharedIssue() != null) return false;
         try
         {
-            _room = await _saveShared!(_potDraft, _purchaseDraft);
+            if (_chuanDraft != null)
+            {
+                var current = _readChuan!();
+                if (!current.MainUids.SequenceEqual(_chuanDraft.MainUids) || current != (_chuanDraft with { MainUids = current.MainUids }))
+                    throw new InvalidOperationException("传三草稿已变化，请重新预览");
+                _room = await _saveChuan!(_chuanDraft);
+            }
+            else _room = await _saveShared!(_potDraft, _purchaseDraft);
             ClearSharedChanges();
             return true;
         }

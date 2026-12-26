@@ -433,9 +433,8 @@ public partial class AssistantRoomProfilesWindow : Window
         var kind = chuanSan ? "传三" : pot ? "罐子" : purchase ? "团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "锄地" : "自动";
         var role = room is null ? "新档案" : room.IsActiveRoom ? "当前房间" : room.IsLocalRoom ? "本机房间" : "正在编辑";
         EditorTitle.Text = $"{role} · {kind}";
-        ExecutionSettingsButton.Visibility = room != null && !chuanSan && !_remoteChuanSan
-            && room.RoomType is null or ControlRoomType.Auto or ControlRoomType.Purchase or ControlRoomType.Hoeing or ControlRoomType.Pot
-            && _memberRoom?.RoomType is null or ControlRoomType.Auto or ControlRoomType.Purchase or ControlRoomType.Hoeing or ControlRoomType.Pot
+        ExecutionSettingsButton.Visibility = room != null && (room.RoomType == null || ControlRoomType.IsValid(room.RoomType))
+            && (_memberRoom?.RoomType == null || ControlRoomType.IsValid(_memberRoom.RoomType))
             ? Visibility.Visible : Visibility.Collapsed;
         RoomPurpose.Text = chuanSan ? "传三 · 传奇（4人）" : pot ? "罐子 · 至冬-盗罐者" : purchase ? "狗粮团购" : SelectedRoomType == Mistletoe.Shared.ControlRoomType.Hoeing ? "联机锄地" : "自动识别";
         WaitingTaskRow.Visibility = Visibility.Collapsed;

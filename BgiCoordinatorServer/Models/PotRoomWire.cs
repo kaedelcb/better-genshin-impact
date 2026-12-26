@@ -23,6 +23,9 @@ public sealed record PotRound(string RoundId, string HostUid, bool HostStandby,
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ExecutionRulesJson { get; init; }
+    // 传三的轮换账号与助手环境不同，个人设置以派工的环境 UID 定位。
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExecutionEnvironmentUid { get; init; }
 }
 
 // 一组只派一次原生作业。世界顺序不等于入队名单；关闭主号世界时主号仍必须在队内。

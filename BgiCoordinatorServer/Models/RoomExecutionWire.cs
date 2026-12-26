@@ -50,11 +50,17 @@ public sealed record RoomExecutionRules(string RoomCode, string RoomType, string
         new("recoverTiming", "回血时机", Choices: ["任何路径点", "仅传送点", "不回复"])
     ];
 
-    public static IEnumerable<Rule> For(string type) => Fields.Where(f => type == "hoeing" || type == "pot" && f.Pot);
+    public const string ChuanSanCapability = "chuansan.execution.v1";
+    // 派工固定世界、成员、线路、组队动作及经验停止；只允许改跟跑参数。
+    public static IEnumerable<Rule> For(string type) => Fields.Where(f => type == "hoeing" || type == "pot" && f.Pot
+        || type == "chuansan" && (f.Pot || f.Key is "fightTimeoutSeconds" or "enableKazuhaSync" or "kazuhaSyncWaitSeconds"
+            or "kazuhaSyncTimeoutSeconds" or "kazuhaWaitSkillCdSeconds" or "kazuhaSecondApproachMaxSteps" or "sharedFightEndQuorumEnabled"
+            or "sharedFightEndQuorumRatio" or "enableRouteAnchor" or "pickDropsAfterFightEnabled" or "pickDropsAfterFightSeconds"
+            or "swimmingEnabled" or "quicklySkip" or "combatScriptEndDelayMs" or "recoverTiming"));
 
     public string? Validate()
     {
-        if (RoomType is not ("hoeing" or "pot" or "purchase") || Values == null || Values.Count > Fields.Count) return "房间类型或规则无效";
+        if (RoomType is not ("hoeing" or "pot" or "purchase" or "chuansan") || Values == null || Values.Count > Fields.Count) return "房间类型或规则无效";
         if (Templates != null)
         {
             foreach (var (role, template) in Templates)

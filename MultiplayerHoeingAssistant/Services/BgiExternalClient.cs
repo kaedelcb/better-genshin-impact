@@ -576,8 +576,14 @@ public sealed partial class BgiExternalClient : IDisposable
     /// <summary>能力查询（DAP 规则：缺省即不支持；I1：仅 Ready 态采信快照，断线/协商中一律不支持）。</summary>
     internal bool CanUseRoomExecutionRules(string? json)
     {
-        if (json == null || HasCapability(Mistletoe.Shared.RoomExecutionRules.Capability)) return true;
-        try { return JsonSerializer.Deserialize<Mistletoe.Shared.RoomExecutionRules>(json) is { Values.Count: 0 }; }
+        if (json == null) return true;
+        try
+        {
+            var rules = JsonSerializer.Deserialize<Mistletoe.Shared.RoomExecutionRules>(json);
+            if (rules == null || rules.Values == null) return false;
+            if (rules.RoomType == "chuansan") return HasCapability(Mistletoe.Shared.RoomExecutionRules.ChuanSanCapability);
+            return HasCapability(Mistletoe.Shared.RoomExecutionRules.Capability) || rules.Values.Count == 0;
+        }
         catch (JsonException) { return false; }
     }
 

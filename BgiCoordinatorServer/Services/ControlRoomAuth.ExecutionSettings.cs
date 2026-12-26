@@ -14,7 +14,7 @@ public sealed partial class ControlRoomAuth
     {
         var type = room.RoomType ?? ControlRoomType.Auto;
         if (type == ControlRoomType.Auto && AutoPurchaseEnabled(room)) type = ControlRoomType.Purchase;
-        if (type is not (ControlRoomType.Hoeing or ControlRoomType.Pot or ControlRoomType.Purchase)) return null;
+        if (type is not (ControlRoomType.Hoeing or ControlRoomType.Pot or ControlRoomType.Purchase or ControlRoomType.ChuanSan)) return null;
         var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{code}\n{room.Salt}\n{type}")));
         if (_executionRules.TryGetValue(id, out var rules)) return rules;
         var file = RuleFile(id);

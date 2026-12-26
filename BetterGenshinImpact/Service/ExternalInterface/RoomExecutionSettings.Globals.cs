@@ -108,7 +108,7 @@ internal static partial class RoomExecutionSettings
     {
         var config = ConfigService.Config!;
         var service = App.GetService<IConfigService>() as ConfigService;
-        if (service == null || changes.Count is < 1 or > 64 || type is not ("hoeing" or "pot" or "purchase"))
+        if (service == null || changes.Count is < 1 or > 64 || type is not ("hoeing" or "pot" or "purchase" or "chuansan"))
             return InstanceIpcEnvelope.Failure(request, "room_settings_rejected", "全局设置暂不可用");
         var changed = false;
         try

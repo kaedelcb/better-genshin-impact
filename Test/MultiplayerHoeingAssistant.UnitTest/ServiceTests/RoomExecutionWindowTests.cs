@@ -165,7 +165,28 @@ public sealed class RoomExecutionWindowTests
                     finally { potWindow.Close(); }
                     Assert.Equal(Visibility.Visible, ((Button)host.FindName("ExecutionSettingsButton")).Visibility);
                     ((ComboBox)host.FindName("RoomTypeBox")).SelectedValue = "chuansan";
-                    Assert.Equal(Visibility.Collapsed, ((Button)host.FindName("ExecutionSettingsButton")).Visibility);
+                    Assert.Equal(Visibility.Visible, ((Button)host.FindName("ExecutionSettingsButton")).Visibility);
+                    var plan = room with { RoomType = "chuansan", ChuanSanSettings = new(["1"], 1, 2, false, false, false, true) };
+                    var chuan = new RoomExecutionSettingsWindow(host, profile, plan, "chuansan", "1",
+                        (_, _) => Task.FromResult(current with { Values = current.Values with { RoomType = "chuansan" } }), () => true);
+                    var original = (StackPanel)host.FindName("ChuanSanEditor");
+                    var parent = original.Parent;
+                    try
+                    {
+                        chuan.AttachChuanSan(original, () => plan.ChuanSanSettings! with { HolderWorlds = 5 },
+                            settings => Task.FromResult(plan = plan with { ChuanSanSettings = settings }), () => { });
+                        var layout = (DockPanel)chuan.Content;
+                        var categories = layout.Children.OfType<DockPanel>().SelectMany(x => x.Children.OfType<ListBox>()).Single();
+                        var page = (StackPanel)layout.Children.OfType<ScrollViewer>().Single().Content;
+                        categories.SelectedItem = "传三设置";
+                        Assert.Contains(original, page.Children.OfType<StackPanel>());
+                        page.Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Assert.Contains(page.Children.OfType<TextBlock>(), t => t.Text.Contains("2 → 5"));
+                        page.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().First().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Assert.Equal(5, plan.ChuanSanSettings!.HolderWorlds);
+                    }
+                    finally { chuan.Close(); }
+                    Assert.Same(parent, original.Parent);
                 }
                 finally { window.Close(); host.Close(); }
                 done.SetResult();

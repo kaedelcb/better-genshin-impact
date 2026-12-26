@@ -103,7 +103,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         var header = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
-        var kind = type == ControlRoomType.Pot ? "罐子" : type == ControlRoomType.Purchase ? "狗粮团购" : "联机锄地";
+        var kind = type == ControlRoomType.ChuanSan ? "传三" : type == ControlRoomType.Pot ? "罐子" : type == ControlRoomType.Purchase ? "狗粮团购" : "联机锄地";
         header.Children.Add(Text($"{kind} · {room.RoomCode}", "RoomSectionHeading"));
         _members.Style = owner.TryFindResource("GoldComboBox") as Style;
         _groups.Style = _members.Style;
@@ -142,6 +142,8 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         _categories.Margin = new Thickness(0, 10, 0, 0);
         _categories.ItemsSource = type == ControlRoomType.Pot ? new[] { "成员检查", "世界与上限", "BGI 设置", "策略资源" }
             : new[] { "成员检查", type == ControlRoomType.Purchase ? "团购共享" : "组队与轮换", "任务绑定", "独立任务", "配置组", "BGI 设置", "策略资源" };
+        if (_type == ControlRoomType.ChuanSan)
+            _categories.ItemsSource = _categories.ItemsSource.Cast<string>().Select(c => c == "组队与轮换" ? "传三设置" : c).ToArray();
         if (_type != ControlRoomType.Purchase)
         {
             _categories.ItemsSource = _categories.ItemsSource.Cast<string>().Append("本轮执行").ToArray();
@@ -198,7 +200,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         _status.Text = "正在读取目标执行端…";
         Render();
         if (_readRules != null) _ = RefreshRulesAsync();
-        if (_readShared != null && _type != ControlRoomType.Hoeing && !SharedChanged) _ = RefreshSharedAsync(query.Token);
+        if (_readShared != null && _type is ControlRoomType.Pot or ControlRoomType.Purchase && !SharedChanged) _ = RefreshSharedAsync(query.Token);
         try
         {
             var result = await _read(new(_room.RoomCode, _type, member.Uid, group), query.Token);
@@ -259,6 +261,18 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             _content.Children.Add(new Border { Style = StyleFor("RoomCard"), Child = row, Margin = new Thickness(0, 0, 0, 6) });
         }
         if (category == "批量配置") { RenderBatch(); return; }
+        if (category == "传三设置" && filter.Length == 0) { RenderChuanSan(); return; }
+        if (_room.ChuanSanSettings is { } plan)
+        {
+            Row("传三设置", "固定路线", "传奇（4人）");
+            Row("传三设置", "固定人数", plan.PartySize + " 人");
+            Row("传三设置", "每组小号", plan.HoldersPerGroup.ToString());
+            Row("传三设置", "小号世界数", plan.HolderWorlds.ToString());
+            Row("传三设置", "小号跟跑", plan.HoldersFollow ? "开启" : "仅组队");
+            Row("传三设置", "优先打主号世界", plan.MainWorlds ? "开启" : "关闭");
+            Row("传三设置", "提前准备下一组小号", plan.PrepareNext ? "开启" : "关闭");
+            Row("传三设置", "全部经验停止", plan.StopOnAllExp ? "开启" : "关闭");
+        }
         if (_saveShared != null && filter.Length == 0 && category is "团购共享" or "世界与上限")
         {
             RenderShared();
@@ -270,7 +284,8 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         foreach (var m in _room.Members!)
         {
             var role = _room.PotSettings?.HolderUids.Contains(m.Uid) == true ? "仅提供世界" : _room.PurchaseSettings?.HolderUids.Contains(m.Uid) == true ? "占位小号" : _type == ControlRoomType.Hoeing ? "成员" : "主号";
-            var result = snapshot?.Uid == m.Uid ? CheckMember(snapshot) : _checks.GetValueOrDefault(m.Uid) ?? "未核对";
+            if (IsChuanHolder(m.Uid)) role = _room.ChuanSanSettings!.HoldersFollow ? "跟跑环境" : "仅提供世界";
+            var result = IsHolder(m.Uid) ? "无需跟跑配置" : snapshot?.Uid == m.Uid ? CheckMember(snapshot) : _checks.GetValueOrDefault(m.Uid) ?? "未核对";
             Row("成员检查", m.Name + " · " + m.Uid, role + " · " + result);
         }
         if (_room.PotSettings is { } pot)
@@ -305,7 +320,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         {
             Row("任务绑定", "已绑定配置组", snapshot.Bindings.Length == 0 ? "未绑定配置组" : string.Join("、", snapshot.Bindings));
             Row("任务绑定", "当前查看", values.Group ?? "请选择顶部配置组");
-            if (category == "任务绑定" && filter.Length == 0 && _type != ControlRoomType.Pot)
+            if (category == "任务绑定" && filter.Length == 0 && _type != ControlRoomType.Pot && !IsChuanHolder(snapshot.Uid))
             {
                 if (snapshot.Bindings.Length == 0) RenderBinding(snapshot);
                 RenderSetup(snapshot);

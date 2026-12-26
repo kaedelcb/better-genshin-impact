@@ -1180,6 +1180,22 @@ public partial class MainViewModel
                 throw new InvalidOperationException("执行端房间已变化，请重新读取。");
         }
         VerifyTarget();
+        if (request.Operation is "room.chuansan.rules" or "room.chuansan.rules.save")
+        {
+            if (!IsChuanSanRoom) return RemoteCenterReply.Rejected("房型已变化");
+            if (request.Operation == "room.chuansan.rules.save")
+            {
+                var edit = JsonSerializer.Deserialize<RoomExecutionRuleEdit>(request.PayloadJson ?? "null");
+                if (edit?.RoomType != ControlRoomType.ChuanSan || edit.Revision != request.ExpectedRevision)
+                    return RemoteCenterReply.Rejected("传三设置版本不匹配");
+                var result = await SaveRoomRulesAsync(profile, edit);
+                VerifyTarget();
+                return RemoteCenterReply.Ok(result);
+            }
+            var rules = await ReadRoomRulesAsync(profile, CancellationToken.None);
+            VerifyTarget();
+            return RemoteCenterReply.Ok(rules);
+        }
         if (request.Operation == "room.chuansan.launch")
         {
             var edit = JsonSerializer.Deserialize<ChuanSanLaunchEdit>(request.PayloadJson ?? "null");
@@ -1257,6 +1273,24 @@ public partial class MainViewModel
                     }
                     return (profile, null);
                 }, _ => { }) { Owner = owner, DataContext = this };
+            async Task<string> RequestSettings(string operation, object? data, string? version, CancellationToken ct)
+            {
+                VerifyTarget();
+                var result = await RequestRemoteCenterAsync(target, operation, data, version, cancellationToken: ct, expectedMachineId: machine);
+                VerifyTarget();
+                if (result.Status != "ok") throw new InvalidOperationException(result.Message);
+                return result.PayloadJson ?? "null";
+            }
+            window.ReadRemoteRules = async ct => JsonSerializer.Deserialize<RoomExecutionRules>(await RequestSettings("room.chuansan.rules", null, null, ct));
+            window.SaveRemoteRules = async edit => JsonSerializer.Deserialize<RoomExecutionRuleReply>(await RequestSettings("room.chuansan.rules.save", edit, edit.Revision, CancellationToken.None))
+                ?? throw new InvalidOperationException("未确认传三规则保存结果");
+            window.SaveRemoteChuanSan = async (settings, revision) =>
+            {
+                await RequestSettings("room.chuansan.save", new ChuanSanEdit(profile.Id, settings), revision, CancellationToken.None);
+                var updated = JsonSerializer.Deserialize<ChuanSanView>(await RequestSettings("room.chuansan.get", null, null, CancellationToken.None));
+                if (updated?.ProfileId != profile.Id || updated.Room.RoomCode != room.RoomCode) throw new InvalidOperationException("目标房间已变化");
+                return room = updated.Room;
+            };
             window.PoolExchange = async (request, ct) =>
             {
                 VerifyTarget();

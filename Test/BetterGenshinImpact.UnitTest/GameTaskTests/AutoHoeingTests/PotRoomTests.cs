@@ -77,6 +77,31 @@ public sealed class PotRoomTests
     }
 
     [Fact]
+    public void ChuanSanExecutionSettingsRequireTheOriginalEnvironmentAndKeepDispatchFieldsLocked()
+    {
+        var start = Start(Guest, standby: false, more: true);
+        var round = (JObject)start.Data!["round"]!;
+        round["chuanSan"] = JObject.FromObject(new { MainUids = new[] { Guest }, Worlds = new[] { Host }, HoldersFollow = true, StopOnAllExp = true });
+        start.Data["mainBinding"] = "本机锄地组";
+        var json = System.Text.Json.JsonSerializer.Serialize(new { RoomCode = "ABC123", RoomType = "chuansan", Registration = new string('A', 64),
+            Revision = "v1", Values = new Dictionary<string, string> { ["fightTimeoutSeconds"] = "55" } });
+        round["executionRulesJson"] = json;
+        Assert.Null(PotRoomIpc.ReadRun(start.Data));
+        round["executionEnvironmentUid"] = Host;
+        Assert.Null(PotRoomIpc.ReadRun(start.Data));
+        round["executionEnvironmentUid"] = Guest;
+        var run = Run(start);
+        Assert.Equal(Guest, run.Round.ExecutionEnvironmentUid);
+        Assert.Equal("传奇（4人）", run.Settings()["selectedBuiltinRoute"]);
+        Assert.Equal(true, run.Settings()["enableExpCapStop"]);
+        Assert.Equal(false, run.Settings()["enablePickupStop"]);
+        round["executionRulesJson"] = json.Replace("fightTimeoutSeconds", "selectedBuiltinRoute");
+        Assert.Null(PotRoomIpc.ReadRun(start.Data));
+        round["executionRulesJson"] = json.Replace("chuansan", "pot");
+        Assert.Null(PotRoomIpc.ReadRun(start.Data));
+    }
+
+    [Fact]
     public void ChuanSanLoginStateDoesNotGuessUidOrClickUnknownDialogs()
     {
         static BetterGenshinImpact.Service.OneDragon.ChuanSanAccountSwitch.Screen State(params string[] names)

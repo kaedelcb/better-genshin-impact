@@ -187,6 +187,7 @@ internal static class ExternalInterfaceProtocol
                 ["hoeing.coordinatedStart.v1"] = true,
                 ["pot.v1"] = true,
                 [Mistletoe.Shared.ChuanSanPlan.Capability] = true,
+                [Mistletoe.Shared.RoomExecutionRules.ChuanSanCapability] = true,
                 ["hoeing.finishEvidence.v1"] = true,
                 ["execution.contract.v1"] = true,
                 ["execution.exit.confirmed.v1"] = true,

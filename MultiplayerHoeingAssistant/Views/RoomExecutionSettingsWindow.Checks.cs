@@ -8,13 +8,14 @@ namespace MultiplayerHoeingAssistant.Views;
 internal sealed partial class RoomExecutionSettingsWindow
 {
     private readonly Dictionary<string, string> _checks = [];
-    private bool IsHolder(string uid) => _room.PotSettings?.HolderUids.Contains(uid) == true || _room.PurchaseSettings?.HolderUids.Contains(uid) == true;
+    private bool IsHolder(string uid) => _room.PotSettings?.HolderUids.Contains(uid) == true || _room.PurchaseSettings?.HolderUids.Contains(uid) == true
+        || IsChuanHolder(uid) && !_room.ChuanSanSettings!.HoldersFollow;
 
     private string CheckMember(RoomExecutionSnapshot source)
     {
         var values = source.Values;
         if (IsHolder(source.Uid)) return "无需跟跑配置";
-        if (_type != ControlRoomType.Pot)
+        if (_type != ControlRoomType.Pot && !IsChuanHolder(source.Uid))
         {
             if (source.Bindings.Length == 0) return "未绑定 · 在任务绑定中选择配置组或一键完善";
             if (values.Group == null || !source.Bindings.Contains(values.Group)) return "请选择实际绑定的组";
@@ -32,7 +33,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         if (fixedStrategy != "开启" && strategy is not (null or "" or "根据队伍自动选择") && !values.Strategies.Contains(strategy))
             return "策略未匹配 · " + strategy;
         var revision = _rules?.Revision ?? values.Personal?.Registration;
-        return $"已读取 · {values.Group ?? "罐子"} · {strategy} · 个人覆盖 {values.Personal?.Values.Count(v => v.Value != null) ?? 0} 项"
+        return $"已读取 · {values.Group ?? (_type == ControlRoomType.ChuanSan ? "跟跑环境" : "罐子")} · {strategy} · 个人覆盖 {values.Personal?.Values.Count(v => v.Value != null) ?? 0} 项"
             + (revision == null ? "" : " · 房间版本 " + revision[..Math.Min(8, revision.Length)]);
     }
 
@@ -44,7 +45,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         check.Click += async (_, _) => await CheckAllAsync();
         actions.Children.Add(check);
         if (_snapshot is not { } source || IsHolder(source.Uid) || _save == null) return;
-        if (_type != ControlRoomType.Pot && (source.Bindings.Length == 0 || source.Values.Tasks.Length == 0))
+        if (_type != ControlRoomType.Pot && !IsChuanHolder(source.Uid) && (source.Bindings.Length == 0 || source.Values.Tasks.Length == 0))
         {
             var setup = Button("一键完善");
             setup.Click += (_, _) => _categories.SelectedItem = "任务绑定";
@@ -52,11 +53,11 @@ internal sealed partial class RoomExecutionSettingsWindow
         }
         if (!source.CanWrite || source.Session == null || source.Values.Personal is not { } personal) return;
         var enabled = source.Values.Tasks.Where(t => t.Enabled).ToArray();
-        if (_type != ControlRoomType.Pot && (enabled.Length != 1 || enabled[0].Values.GetValueOrDefault("仅组队") == "开启")) return;
+        if (_type != ControlRoomType.Pot && !IsChuanHolder(source.Uid) && (enabled.Length != 1 || enabled[0].Values.GetValueOrDefault("仅组队") == "开启")) return;
         var role = _type == ControlRoomType.Hoeing ? enabled[0].Values.GetValueOrDefault("角色") : "主号";
         var fields = RoomExecutionRules.RecommendedFields(_type);
         var template = role == null ? null : _rules?.Templates?.GetValueOrDefault(role);
-        if (_rules != null && _saveRules != null && role is "房主" or "成员" or "主号")
+        if (!IsChuanHolder(source.Uid) && _rules != null && _saveRules != null && role is "房主" or "成员" or "主号")
         {
             var saveTemplate = Button("保存为" + role + "推荐");
             saveTemplate.Click += (_, _) => PreviewTemplate(source, role);

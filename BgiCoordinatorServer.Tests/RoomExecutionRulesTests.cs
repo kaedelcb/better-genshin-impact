@@ -109,6 +109,12 @@ public sealed class RoomExecutionRulesTests
     }
 
     [Theory]
+    [InlineData("chuansan", "multiWorldEnabled", "关闭")]
+    [InlineData("chuansan", "enablePickupStop", "开启")]
+    [InlineData("chuansan", "selectedBuiltinRoute", "其他")]
+    [InlineData("chuansan", "roomWhitelist", "其他")]
+    [InlineData("chuansan", "expCapDetectAllExp", "关闭")]
+    [InlineData("chuansan", "partyTimeoutAction", "现有人数开始")]
     [InlineData("pot", "multiWorldEnabled", "开启")]
     [InlineData("pot", "enablePickupStop", "关闭")]
     [InlineData("pot", "startRouteIndex", "1")]

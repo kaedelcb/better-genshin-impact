@@ -21,7 +21,7 @@ internal static partial class RoomExecutionSettings
         var root = Environment.GetEnvironmentVariable("NEXUSBGI_DATA_ROOT");
         if (string.IsNullOrEmpty(root)) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NexusBGI");
         var reply = await AssistantRoomPickerPipe.ReadAsync(AssistantRoomPickerPipe.PipeName(root), AssistantRoomPickerPipe.PathScope(Global.UserRoot));
-        if (reply.Error != null || reply.ActiveExecution is not { } room || room.Type != type || project.GroupInfo is not { } group
+        if (reply.Error != null || reply.ActiveExecution is not { } room || room.Type != type && !(type == "hoeing" && room.Type == "chuansan") || project.GroupInfo is not { } group
             || !room.Groups.Contains(group.Name) || room.Rules == null || string.IsNullOrEmpty(room.Code) || string.IsNullOrEmpty(room.Revision)
             || project.Status != "Enabled" || project.RunNum <= 0 || group.Projects.Count(p => p.Type == "SoloTask" && Relevant(type, p.Name)
                 && p.Status == "Enabled" && p.RunNum > 0) != 1) return null;
@@ -47,15 +47,15 @@ internal static partial class RoomExecutionSettings
                 if (id != generation || room == null || TaskIdentity(project) is not { } identity) return;
                 var group = project.GroupInfo!.Name;
                 var user = Global.UserRoot;
-                var profile = ReadPersonal(user, room.Registration, room.Uid, type, group, identity);
+                var profile = ReadPersonal(user, room.Registration, room.Uid, room.Type, group, identity);
                 var baseValues = type == "purchase" ? PurchaseValues(project.SoloTaskSettingsObject) : HoeingValues(project.SoloTaskSettingsObject);
                 var changes = new JObject();
                 panel.Visibility = Visibility.Visible;
                 status.Text = $"{room.Name} · {room.Code} · {room.Uid} · 下一次任务使用";
                 entries.Children.Clear();
-                foreach (var rule in RoomExecutionRules.For(type).Where(f => room.Rules.ContainsKey(f.Key)))
+                foreach (var rule in RoomExecutionRules.For(room.Type).Where(f => room.Rules.ContainsKey(f.Key)))
                     entries.Children.Add(new TextBlock { Text = $"房间统一 · {rule.Label}：{room.Rules[rule.Key]}", TextWrapping = TextWrapping.Wrap });
-                foreach (var field in PersonalFields(type))
+                foreach (var field in PersonalFields(room.Type))
                 {
                     var inherited = baseValues.GetValueOrDefault(field.Label) ?? "未单独设置";
                     var saved = profile.Values.GetValueOrDefault(field.Key);

@@ -135,6 +135,58 @@ public sealed class ControlRoomSwitchTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task ChuanSanFreezesRulesPerGroupAndBindsOnlyTheAssignedEnvironment()
+    {
+        var auth = new ControlRoomAuth();
+        var h = new GatewayTestHarness(controlRoomAuth: auth);
+        const string main = "10001", holder = "20001", game = "30001";
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var ownerKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        var code = auth.Create(Password, main, [main, holder], ownerKey, roomType: ControlRoomType.ChuanSan,
+            chuanSanSettings: new([main], 1, 1, false, true, false, true), gameNicknames: new() { [main] = "主号", [holder] = "环境" }).RoomCode!;
+        var initial = auth.ReadExecutionSettings(code, main, Password).Rules!;
+        var edit = new RoomExecutionRuleEdit(initial.Registration, initial.Revision, "chuansan", new() { ["fightTimeoutSeconds"] = "55" }, Guid.NewGuid().ToString("N"));
+        var saved = auth.SaveExecutionSettings(code, main, ownerKey, edit).Rules!;
+        async Task<GatewayHandlerContext> Enter(string uid)
+        {
+            var client = await Connect(h);
+            Assert.True((await Join(h, client, code, uid)).Success);
+            var status = Status(code, uid);
+            status.TaskStatusAvailable = true;
+            status.ConfigGroupTasks = new() { ["该房间的绑定"] = ["锄地一条龙（联机）"] };
+            Assert.True((await Ready(h, client, status)).Success);
+            return client;
+        }
+        var owner = await Enter(main);
+        var executor = await Enter(holder);
+        var pool = h.Ops.ManageChuanSanPool(new(code, main, Password));
+        Assert.True(h.Ops.ManageChuanSanPool(new(code, main, Password, [new("账号", "fixture", holder, "小号")], Revision: pool.Revision)).Accepted);
+        var start = new ChuanSanRequest(code, "start", "start", Revision: auth.ReadChuanSanRegistration(code)!.Value.Revision);
+        var started = h.Ops.SyncChuanSan(owner, start);
+        Assert.True(started.Active);
+        Assert.NotNull(started.Prepare);
+        Assert.True(h.Ops.SyncChuanSan(owner, new(code, Login: new(started.Prepare!.Id, main))).Accepted);
+        ChuanSanReply Poll(ChuanSanLoginReport? login = null) => h.Ops.SyncChuanSan(executor, new(code, Login: login));
+        var first = Poll().Prepare!;
+        var change = Poll(new(first.Id, holder)).Prepare!;
+        h.Capabilities.UnsupportedCapabilities.Add((executor.ConnectionId, RoomExecutionRules.ChuanSanCapability));
+        var waiting = Poll(new(change.Id, game));
+        Assert.Null(waiting.Assignment);
+        Assert.Contains("统一参数", waiting.Summary);
+        h.Capabilities.UnsupportedCapabilities.Clear();
+        var round = Poll().Assignment!.Round;
+        Assert.Equal(holder, round.ExecutionEnvironmentUid);
+        Assert.Equal(game, round.HostUid);
+        Assert.Equal(saved.Revision, JsonSerializer.Deserialize<RoomExecutionRules>(round.ExecutionRulesJson!)!.Revision);
+        Assert.True(auth.SaveExecutionSettings(code, main, ownerKey, edit with { Revision = saved.Revision,
+            OperationId = Guid.NewGuid().ToString("N"), Changes = new() { ["fightTimeoutSeconds"] = "80" } }).Success);
+        var mainRound = h.Ops.SyncChuanSan(owner, new(code)).Assignment!.Round;
+        Assert.Equal(main, mainRound.ExecutionEnvironmentUid);
+        Assert.Equal(round.ExecutionRulesJson, mainRound.ExecutionRulesJson);
+        Assert.Equal(round.RoundId, mainRound.RoundId);
+    }
+
     [Theory]
     [InlineData("preparing")]
     [InlineData("verified")]

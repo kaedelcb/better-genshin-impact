@@ -60,6 +60,9 @@ internal static partial class RoomExecutionSettings
         .. Enumerable.Range(1, 4).SelectMany(i => new Field[] { new($"medicineFoodSlot{i}", $"食物{i}槽位", Min: 1, Max: 4),
             new($"medicineFoodPeriod{i}", $"食物{i}周期", Min: 0), new($"medicineFoodRouteKeywords{i}", $"食物{i}线路关键词") })
     ];
+    private static Field[] ChuanSanTaskFields => HoeingFields.Where(f => PersonalHoeing.Contains(f)
+        || Mistletoe.Shared.RoomExecutionRules.For("chuansan").Any(r => r.Key == f.Key)
+        || f.Key.StartsWith("medicineFood", StringComparison.Ordinal) || f.Key.StartsWith("kazuhaReturn", StringComparison.Ordinal)).ToArray();
     private static readonly Field[] PurchaseFields =
     [
         new("partyName", "联机队伍"), new("startAvatarName", "联机起始角色"), new("p1EndingRoute", "主号先跑路线", ArtifactsGroupPurchasingSettings.P1Routes),
@@ -139,7 +142,7 @@ internal static partial class RoomExecutionSettings
         project.Index = group.Projects.Count + 1;
         project.TaskCenterTaskId = Guid.NewGuid().ToString("N");
         project.SoloTaskSettingsObject = new();
-        if (type == "hoeing")
+        if (type is "hoeing" or "chuansan")
         {
             if (uid is not { Length: > 0 and <= 20 } || !uid.All(char.IsAsciiDigit) || string.IsNullOrWhiteSpace(nickname)
                 || nickname.Length > 64 || nickname.Any(char.IsControl) || changes.Count != 1 || changes["角色"]?.ToString() is not ("房主" or "成员"))
@@ -160,8 +163,8 @@ internal static partial class RoomExecutionSettings
 
     internal static bool Patch(TaskConfigurationContract.Snapshot snapshot, string type, string? taskId, JObject changes, string userRoot)
     {
-        if (type is not ("hoeing" or "purchase") || changes.Count is < 1 or > 64) throw new InvalidDataException("设置范围无效");
-        var fields = taskId == null ? GroupFields : type == "purchase" ? PurchaseFields : HoeingFields;
+        if (type is not ("hoeing" or "purchase" or "chuansan") || changes.Count is < 1 or > 64) throw new InvalidDataException("设置范围无效");
+        var fields = taskId == null ? GroupFields : type == "purchase" ? PurchaseFields : type == "chuansan" ? ChuanSanTaskFields : HoeingFields;
         var root = snapshot.Document;
         var target = taskId == null ? Child(Child(root, "config"), "pathingConfig") : TaskSettings(snapshot, type, taskId);
         var changed = false;
@@ -231,14 +234,14 @@ internal static partial class RoomExecutionSettings
             var registration = InstanceIpcProtocol.GetStringOrNull(data, "registration");
             var uid = InstanceIpcProtocol.GetStringOrNull(data, "uid");
             var operation = InstanceIpcProtocol.GetStringOrNull(data, "idempotencyKey");
-            if (type is not ("hoeing" or "pot" or "purchase") || registration == null || uid == null || revision == null
+            if (type is not ("hoeing" or "pot" or "purchase" or "chuansan") || registration == null || uid == null || revision == null
                 || !Guid.TryParseExact(operation, "N", out _) || data["changes"] is not JObject personalChanges || personalChanges.Count is < 1 or > 64
                 || data["bgiEpoch"] is not JObject || data["expiresAtUtc"] == null || taskId != null)
                 return InstanceIpcEnvelope.Failure(request, "invalid_room_settings", "个人设置身份不完整");
             try
             {
                 string? identity = null;
-                if (type != "pot")
+                if (type != "pot" && (type != "chuansan" || group != null))
                 {
                     if (group == null) throw new InvalidDataException("未选择配置组");
                     var snapshot = await TaskConfigurationContract.Default.ReadAsync(group, false).ConfigureAwait(false);
@@ -260,7 +263,7 @@ internal static partial class RoomExecutionSettings
             }
         }
         var add = data?["scope"]?.ToString() == "addNative";
-        if (!GroupConfigWriteContract.IsValidGroupName(group) || type is not ("hoeing" or "purchase") || revision == null
+        if (!GroupConfigWriteContract.IsValidGroupName(group) || type is not ("hoeing" or "purchase" or "chuansan") || revision == null
             || add && taskId != null || !add && revision == "new"
             || data?["changes"] is not JObject changes || !add && data["scope"]?.ToString() != "group" || data["idempotencyKey"]?.Type != JTokenType.String
             || data["expiresAtUtc"] == null || data["bgiEpoch"] is not JObject || data["taskId"] is { Type: not (JTokenType.Null or JTokenType.String) }

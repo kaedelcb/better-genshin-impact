@@ -75,11 +75,15 @@ internal sealed class PotRoomIpc(BgiTaskCoordinator coordinator,
         var plan = planNode is null or { Type: JTokenType.Null } ? null : planNode.ToObject<ChuanSanPlan>();
         if (planNode is { Type: not JTokenType.Null } && plan == null) return null;
         var rules = round.GetValue("executionRulesJson", StringComparison.OrdinalIgnoreCase);
-        if (rules is { Type: not JTokenType.Null } && (plan != null || rules.Type != JTokenType.String
-            || !RoomExecutionSettings.TryReadRules(rules.ToString(), "pot", out _))) return null;
+        var environment = round.GetValue("executionEnvironmentUid", StringComparison.OrdinalIgnoreCase)?.ToString();
+        if (rules is { Type: not JTokenType.Null } && (rules.Type != JTokenType.String
+            || !RoomExecutionSettings.TryReadRules(rules.ToString(), plan == null ? "pot" : "chuansan", out _)
+            || plan != null && (!PotRoundRun.ValidUid(environment) || plan.MainUids == null || plan.MainUids.Contains(uid) != (environment == uid)
+                || !plan.MainUids.Contains(uid) && plan.MainUids.Contains(environment)))) return null;
+        if (environment != null && (plan == null || rules is null or { Type: JTokenType.Null })) return null;
         var run = new PotRoundRun(new PotRound(id, host, standby, names.ToObject<Dictionary<string, string>>()!, day, plan)
         {
-            ExecutionRulesJson = rules?.Value<string>()
+            ExecutionRulesJson = rules?.Value<string>(), ExecutionEnvironmentUid = environment
         }, uid);
         if (plan != null)
         {
@@ -381,7 +385,9 @@ internal sealed class PotRoomIpc(BgiTaskCoordinator coordinator,
         if (tasks.Length != 1) throw new InvalidOperationException("请在主号绑定的配置组中启用唯一的锄地一条龙任务");
         var personal = new Dictionary<string, object?>(tasks[0].SoloTaskSettingsObject ?? []);
         foreach (var (key, value) in settings) personal[key] = value;
-        return (AutoHoeingTask)SoloTaskRegistry.CreateTask(PotRoundRun.TaskName, group.Config.PathingConfig, personal, run.Binding)!;
+        var task = (AutoHoeingTask)SoloTaskRegistry.CreateTask(PotRoundRun.TaskName, group.Config.PathingConfig, personal, run.Binding)!;
+        if (run.Round.ExecutionRulesJson != null) task.RoomTaskIdentity = RoomExecutionSettings.TaskIdentity(tasks[0]);
+        return task;
     }
 
     private static async Task RunNativeAsync(PotRoundRun run, ExecutionScope root, CancellationToken token)

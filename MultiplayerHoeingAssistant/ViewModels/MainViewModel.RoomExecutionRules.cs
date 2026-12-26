@@ -6,6 +6,26 @@ namespace MultiplayerHoeingAssistant.ViewModels;
 
 public partial class MainViewModel
 {
+    internal async Task<OwnedAssistantRoom> SaveChuanSanExecutionAsync(AssistantRoomProfile profile, ChuanSanRoomSettings settings, string revision)
+    {
+        using var effect = TryEnterAssistantRoomEffect();
+        if (effect == null || _config is not { } config || !IsExecutorMode || !CanEditConfiguration) throw new InvalidOperationException("传三设置暂不可保存");
+        var code = profile.RoomCode;
+        var password = profile.Password;
+        var server = UnifiedRoomServer.Apply(config.GetRoomServerUrl(profile));
+        var context = CurrentControlContext();
+        void Verify()
+        {
+            if (!ReferenceEquals(config, _config) || context != CurrentControlContext() || !CanEditConfiguration
+                || !MatchesSavedPurchaseRoom(config, profile, server, code, password)) throw new InvalidOperationException("传三房间已变化");
+        }
+        Verify();
+        await AssistantRoomOwnership.SaveRoomTypeAsync(server, config.PlayerUid, code, password, config.BypassSystemProxy,
+            ControlRoomType.ChuanSan, settings, Verify, revision);
+        Verify();
+        return await ReadSharedRoomExecutionAsync(profile, CancellationToken.None);
+    }
+
     internal async Task<OwnedAssistantRoom> SaveSharedRoomExecutionAsync(AssistantRoomProfile profile, OwnedAssistantRoom original,
         PotRoomSettings? pot, PurchaseRoomSettings? purchase)
     {

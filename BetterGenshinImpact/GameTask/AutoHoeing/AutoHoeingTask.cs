@@ -657,17 +657,19 @@ public partial class AutoHoeingTask : ISoloTask
         }
 
         var rules = _pot == null ? CoordinatedHoeingScope.Current?.RoomRules
-            : _pot.Plan == null ? Service.ExternalInterface.RoomExecutionSettings.ReadRules(_pot.Round.ExecutionRulesJson, "pot") : null;
+            : Service.ExternalInterface.RoomExecutionSettings.ReadRules(_pot.Round.ExecutionRulesJson, _pot.Plan == null ? "pot" : "chuansan");
         _roomRules = rules is { Values.Count: > 0 } && _config.MultiplayerEnabled ? rules : null;
         if (rules != null && (_config.MultiplayerEnabled || _pot?.IsSolo == true))
         {
             if (ReferenceEquals(_config, TaskContext.Instance().Config.AutoHoeingConfig))
                 _config = JsonSerializer.Deserialize<AutoHoeingConfig>(JsonSerializer.Serialize(_config))!;
-            if (_pot?.IsStandby != true && (_pot != null || !string.IsNullOrEmpty(_groupName) && RoomTaskIdentity != null) && !string.IsNullOrWhiteSpace(_config.PlayerUid))
+            if (_pot?.Plan != null && _partyConfig == null) _partyConfig = PathingPartyConfig.BuildDefault().CloneForSoloTask();
+            var member = _pot?.Round.ExecutionEnvironmentUid ?? _config.PlayerUid;
+            if (_pot?.IsStandby != true && (_pot != null && !_pot.IsMain || !string.IsNullOrEmpty(_groupName) && RoomTaskIdentity != null) && !string.IsNullOrWhiteSpace(member))
             {
                 var personal = Service.ExternalInterface.RoomExecutionSettings.ReadPersonal(Global.UserRoot, rules.Registration,
-                    _config.PlayerUid, rules.RoomType, _groupName, RoomTaskIdentity);
-                if (_pot != null && personal.Values.Count > 0)
+                    member, rules.RoomType, _groupName, RoomTaskIdentity);
+                if (_pot != null && _partyConfig == null && personal.Values.Count > 0)
                     _partyConfig = PathingPartyConfig.BuildDefault().CloneForSoloTask();
                 Service.ExternalInterface.RoomExecutionSettings.ApplyPersonal(personal, _config, _partyConfig);
             }
@@ -721,7 +723,7 @@ public partial class AutoHoeingTask : ISoloTask
             var participants = CoordinatedHoeingScope.Current?.ExpectedParticipantUids?.ToArray() ?? _pot?.Round.MemberNames.Keys.ToArray() ?? [];
             ExecutionScope.Current?.SetRoomSettingsView(() => new Dictionary<string, string>
             {
-                ["registration"] = rules.Registration, ["uid"] = _config.PlayerUid, ["group"] = _groupName ?? "",
+                ["registration"] = rules.Registration, ["uid"] = _pot?.Round.ExecutionEnvironmentUid ?? _config.PlayerUid, ["group"] = _groupName ?? "",
                 ["本轮版本"] = rules.Revision, ["批次"] = batch ?? "待确认", ["实际参与者"] = string.Join("、", participants),
                 ["预期人数"] = _config.ExpectedPlayerCount.ToString(), ["线路包"] = _routePackageId, ["本地线路回退"] = _roomUsesLocalRoutes ? "是" : "否",
                 ["当前线路"] = _config.SelectedBuiltinRoute, ["集合点距离"] = _config.SyncPointMinDistance.ToString(),
