@@ -762,9 +762,9 @@ public partial class PathExecutor
                             }
 
                             // 在本次赶路动作入口决定是否跳飞；上车消耗的移动距离不重新否决这一决定。
-                            bool jumpAuthorized = !st.IsFlyingIn && _mwkFlyJumpDistance > 0 && waypoint.MoveMode != MoveModeEnum.Fly.Code &&
-                                notflying && (DateTime.UtcNow - _lastMwkFlyJumpTime).TotalSeconds > 1.5 &&
-                                MwkFlyJumpDecisions.ShouldTriggerMwkFlyJump(_mwkFlyJumpDistance, distance, false) &&
+                            bool jumpAuthorized = !st.IsFlyingIn && waypoint.MoveMode != MoveModeEnum.Fly.Code &&
+                                MwkFlyJumpDecisions.ShouldTriggerMwkFlyJump(_MwkFly, _mwkFlyJumpDistance, distance, isFlying: !notflying) &&
+                                (DateTime.UtcNow - _lastMwkFlyJumpTime).TotalSeconds > 1.5 &&
                                 st.TravelDistance.TryRead(Environment.TickCount64,
                                     Math.Max(groundMove ? plan.JumpDistance : ridingApproachDistance, _mwkFlyJumpDistance), out _, out _);
                             // 地面已确认骑行且本轮不跳飞，主寻路正常推进；无需再启动一个700ms等待任务。

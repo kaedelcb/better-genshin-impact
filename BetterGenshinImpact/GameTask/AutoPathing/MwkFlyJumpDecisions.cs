@@ -14,18 +14,10 @@ public static class MwkFlyJumpDecisions
     public static int Clamp(int distance) => distance < 0 ? 0 : distance;
 
     /// <summary>
-    /// 判定是否应触发玛薇卡挑飞动作。
-    /// threshold==0 时恒不触发（等效关闭挑飞，R1.4）；
-    /// threshold>0 时需同时满足 distance>threshold 且当前非飞行状态（R1.5/R1.9）。
+    /// 地面跳飞也受“飞行赶路”开关控制。距离设为 0 时单独关闭跳飞。
     /// </summary>
-    /// <param name="threshold">挑飞触发距离阈值（已钳制的 >=0 值）</param>
-    /// <param name="distance">当前与目标点的距离</param>
-    /// <param name="isFlying">当前是否处于飞行状态（Bv.GetMotionStatus == MotionStatus.Fly）</param>
-    public static bool ShouldTriggerMwkFlyJump(int threshold, double distance, bool isFlying)
-    {
-        if (threshold <= 0) return false;
-        return distance > threshold && !isFlying;
-    }
+    public static bool ShouldTriggerMwkFlyJump(bool flyEnabled, int threshold, double distance, bool isFlying) =>
+        flyEnabled && threshold > 0 && distance > threshold && !isFlying;
 
     // 原茶包计划飞行距离-时间表。与普通跳飞启动距离独立，沿用原分档。
     internal static int RouteFlightTime(double distance) => distance switch

@@ -221,6 +221,16 @@ public class TeapotHurryDistanceTests
         Assert.True(tick < TeapotMavuikaRideState.BoardStartupMs);
     }
 
+    [Theory]
+    [InlineData(false, 75, 100, false, false)]
+    [InlineData(true, 75, 100, false, true)]
+    [InlineData(true, 75, 75, false, false)]
+    [InlineData(true, 0, 100, false, false)]
+    [InlineData(true, 75, 100, true, false)]
+    public void MavuikaGroundJumpRespectsFlightSwitchAndDistance(bool flyEnabled, int threshold,
+        double distance, bool isFlying, bool expected) =>
+        Assert.Equal(expected, MwkFlyJumpDecisions.ShouldTriggerMwkFlyJump(flyEnabled, threshold, distance, isFlying));
+
     [Fact]
     public async Task BoardSequenceUsesStartupDistanceOnlyForFirstPress()
     {
