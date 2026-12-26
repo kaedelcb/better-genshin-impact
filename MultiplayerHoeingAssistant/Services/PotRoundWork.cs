@@ -201,6 +201,19 @@ internal sealed class PotRoundWork
         return new(preparation.Id, uid, error, ManualCancel, nickname);
     }
 
+    // 重置成功的回执按房间和执行实例保存。只在服务端仍要求这个编号时补交，重启不重复复位。
+    internal static void SaveChuanSanReset(string identity, string resetId)
+    {
+        if (!LocalPeerSyncService.WriteFileAtomic(FileName(identity, "chuansan-reset-"), resetId))
+            throw new IOException("传三复位回执未保存，等待重新核对");
+    }
+
+    internal static bool HasChuanSanReset(string identity, string resetId)
+    {
+        var path = FileName(identity, "chuansan-reset-");
+        return File.Exists(path) && File.ReadAllText(path) == resetId;
+    }
+
     internal static PotRoundWork Load(string identity, string uid, string roundId)
     {
         var path = FileName(identity);

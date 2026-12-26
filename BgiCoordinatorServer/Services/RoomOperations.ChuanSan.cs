@@ -10,7 +10,8 @@ internal sealed class ChuanSanState
 {
     public sealed record Account(string Id, ChuanSanAccount Login, string? Uid = null);
     public sealed record Seat(string Environment, string Instance, string Id, string? AccountId, bool Next,
-        string? Uid = null, bool Switch = false, bool Cancel = false, string? Binding = null);
+        string? Uid = null, bool Switch = false, bool Cancel = false, string? Binding = null, DateTimeOffset? RequestedAt = null);
+    public sealed record Resume(string Id, string Instance, DateTimeOffset? ConfirmedAt = null);
     public string Revision { get; set; } = Guid.NewGuid().ToString("N");
     public List<Account> Accounts { get; set; } = [];
     public string? Batch { get; set; }
@@ -29,6 +30,8 @@ internal sealed class ChuanSanState
     public bool ContinuingGroup { get; set; }
     public Dictionary<string, int> Usage { get; set; } = [];
     public HashSet<string> Woken { get; set; } = [];
+    public HashSet<string> WakeRetried { get; set; } = [];
+    public Dictionary<string, Resume> Resets { get; set; } = [];
     public bool Permit { get; set; }
     public bool CancelRound { get; set; }
     internal byte[]? LastSaved { get; set; }
@@ -187,26 +190,28 @@ public sealed partial class RoomOperations
                 }
             }
             else if (request.Operation == "stop" && state.Batch == request.ExpectedBatch) StopChuanSan(group, null);
-            if (request.Login != null || request.Report != null)
+            if (request.Login != null || request.Report != null || request.CompletedResetId != null)
             {
                 if (player == null) return new(false, "仅执行端可上报");
-                if (!state.Seats.TryGetValue(sender, out var seat))
+                var instance = PotInstance(player);
+                if (state.Resets.GetValueOrDefault(sender) is { ConfirmedAt: null } reset
+                    && reset.Id == request.CompletedResetId && reset.Instance == instance)
+                    state.Resets[sender] = reset with { ConfirmedAt = now };
+                // 旧回执只按原席位核对。即使席位已释放，也要返回当前状态，让助手结清本机旧记录。
+                if (state.Seats.GetValueOrDefault(sender) is { } seat && seat.Instance == instance)
                 {
-                    // 原轮已经释放，迟到的回执只读，不重新派工。
-                    return new(true, BatchId: state.Batch, Active: state.Active, Summary: state.End ?? "等待本组成员");
+                    if (request.Login is { } login && seat.Id == login.Id && seat.Uid == null
+                        && (seat.Cancel || !state.Resets.ContainsKey(sender))) ApplyChuanSanLogin(state, seat, login, settings);
+                    if (request.Report is { } report && state.Round?.RoundId == report.RoundId && seat.Uid != null && !seat.Next)
+                        ApplyChuanSanReport(state, seat, report);
                 }
-                if (seat.Instance != PotInstance(player))
-                    return new(false, "原账号分配或执行实例已变化");
-                if (request.Login is { } login && seat.Id == login.Id && seat.Uid == null) ApplyChuanSanLogin(state, seat, login, settings);
-                if (request.Report is { } report && state.Round?.RoundId == report.RoundId && seat.Uid != null && !seat.Next)
-                    ApplyChuanSanReport(state, seat, report);
             }
             var advancing = state.Active;
             if (advancing) AdvanceChuanSan(code, state, settings, reg.Members, live);
             var done = state.Done.Count(uid => !settings.MainUids.Contains(uid));
             var summary = state.Batch == null ? "等待一键传三" : $"小号世界 {done}/{settings.HolderWorlds} · "
                 + (state.End ?? state.Waiting ?? (state.Round == null ? "正在准备账号" : state.Permit ? "锄地中" : "等待全员入队"));
-            if (advancing || request.Operation != "sync" || request.Login != null || request.Report != null)
+            if (advancing || request.Operation != "sync" || request.Login != null || request.Report != null || request.CompletedResetId != null)
                 SaveChuanSan(code, state);
             ChuanSanPreparation? prep = null;
             PotAssignment? assignment = null;
@@ -214,19 +219,21 @@ public sealed partial class RoomOperations
             if (player != null && state.Seats.GetValueOrDefault(sender) is { } own && own.Instance == PotInstance(player))
             {
                 actual = own.Uid;
-                if (own.Uid == null)
+                if (own.Uid == null && (own.Cancel || !state.Resets.ContainsKey(sender)))
                 {
                     var account = state.Accounts.FirstOrDefault(a => a.Id == own.AccountId)?.Login;
                     prep = new(own.Id, own.Switch && !own.Cancel ? account?.Login : null, own.Switch && !own.Cancel ? account?.Password : null,
-                        own.Switch, own.Cancel, state.RequestedAt);
+                        own.Switch, own.Cancel, own.RequestedAt ?? state.RequestedAt);
                 }
-                else if (!own.Next && state.Round != null && state.Round.MemberNames.ContainsKey(own.Uid))
-                    assignment = new(state.Round, state.Permit && !state.CancelRound, state.CancelRound, state.RequestedAt,
+                else if (own.Uid != null && !own.Next && state.Round != null && state.Round.MemberNames.ContainsKey(own.Uid))
+                    assignment = new(state.Round, state.Permit && !state.CancelRound, state.CancelRound, own.RequestedAt ?? state.RequestedAt,
                         WasPermitted: state.Permit, StopRequested: state.Withdrawn.Contains(sender));
             }
             return new(true, BatchId: state.Batch, Active: state.Active, Summary: summary, Prepare: prep, Assignment: assignment,
                 GameUid: actual, ServerTime: now, Revision: reg.Revision, Main: settings.MainUids.Contains(sender),
-                MainBinding: player == null ? null : state.Seats.GetValueOrDefault(sender)?.Binding);
+                MainBinding: player == null ? null : state.Seats.GetValueOrDefault(sender)?.Binding,
+                ResumeResetId: player != null && state.Resets.GetValueOrDefault(sender) is { ConfirmedAt: null } pending
+                    && pending.Instance == PotInstance(player) ? pending.Id : null);
         }
     }
 
@@ -236,7 +243,14 @@ public sealed partial class RoomOperations
         var entry = state.Accounts.FirstOrDefault(a => a.Id == seat.AccountId);
         if (seat.Cancel || login.ManualStop || state.End != null)
         {
+            if (seat.Cancel && !login.ManualStop && state.End == null && state.Resets.ContainsKey(seat.Environment))
+            {
+                // 已确认旧准备退出，暂留账号，等本机复位确认后再发新编号。
+                state.Seats[seat.Environment] = seat with { Id = Guid.NewGuid().ToString("N"), Cancel = false, Switch = false };
+                return;
+            }
             state.Seats.Remove(seat.Environment);
+            state.Resets.Remove(seat.Environment);
             if (login.ManualStop) state.Withdrawn.Add(seat.Environment);
             if (entry == null && login.ManualStop) state.End = "主号人工停止";
             return;
@@ -267,6 +281,30 @@ public sealed partial class RoomOperations
         state.Seats[seat.Environment] = seat with { Uid = uid };
     }
 
+    private void ResetChuanSan(string group, CoordinatedBatchResetResult reset, Dictionary<string, string> executors)
+    {
+        var code = group[5..];
+        var state = GetChuanSan(code);
+        if (!reset.OnlineAfterReset || state.End != null)
+        {
+            StopChuanSan(group, reset.TargetUids);
+            return;
+        }
+        // 复位授权只用于当前批次和指定实例。旧账号准备或整组退队未结清前，不交付新的换号动作。
+        foreach (var uid in reset.TargetUids)
+        {
+            if (!executors.TryGetValue(uid, out var instance) || string.IsNullOrEmpty(instance)) continue;
+            if (state.Seats.GetValueOrDefault(uid) is { } seat)
+            {
+                if (state.Round != null && !seat.Next) state.CancelRound = true;
+                else if (seat.Uid == null) state.Seats[uid] = seat with { Cancel = true };
+            }
+            state.Resets[uid] = new(reset.ResetId, "instance:" + instance);
+            state.Withdrawn.Remove(uid);
+        }
+        SaveChuanSan(code, state);
+    }
+
     private void StopChuanSan(string group, IReadOnlyCollection<string>? targets)
     {
         if (!ChuanSanBusy(group)) return;
@@ -274,6 +312,12 @@ public sealed partial class RoomOperations
         var state = GetChuanSan(code);
         if (targets == null || targets.Contains("*") || targets.Any(id => state.Seats.GetValueOrDefault(id) is { AccountId: null }))
             state.End = "人工停止";
+        if (state.End != null) state.Resets.Clear();
+        else foreach (var target in targets!)
+        {
+            state.Resets.Remove(target);
+            state.Withdrawn.Add(target);
+        }
         foreach (var seat in state.Seats.Values.ToArray())
         {
             if (state.End == null && targets?.Contains(seat.Environment) != true) continue;
@@ -301,6 +345,15 @@ public sealed partial class RoomOperations
         if (state.Round is { } round)
         {
             var party = round.MemberNames.Keys;
+            foreach (var seat in state.Seats.Values.Where(s => !s.Next && s.Uid != null))
+            {
+                if (state.Reports.GetValueOrDefault(seat.Uid!)?.Stage == "released") continue;
+                if (!live.TryGetValue(seat.Environment, out var currentPlayer) || PotInstance(currentPlayer) != seat.Instance)
+                    state.Waiting ??= seat.Environment + " 等待原执行端连接并核对本轮结果";
+                else if (state.CancelRound) state.Waiting ??= seat.Environment + " 等待原轮作业退出和退队";
+                else if (!state.Permit && state.Reports.GetValueOrDefault(seat.Uid!)?.Stage != "prepared")
+                    state.Waiting ??= seat.Environment + " 等待本轮准备完成";
+            }
             if (!state.Permit && party.All(id => state.Reports.GetValueOrDefault(id)?.Stage == "prepared"))
             {
                 var manifests = state.Reports.Values.Select(r => r.Manifest).Distinct().ToArray();
@@ -338,6 +391,7 @@ public sealed partial class RoomOperations
         }
         if (state.End != null)
         {
+            state.Resets.Clear();
             foreach (var seat in state.Seats.Values.Where(s => state.Round == null || s.Next).ToArray())
                 if (seat.Uid == null) state.Seats[seat.Environment] = seat with { Cancel = true };
                 else state.Seats.Remove(seat.Environment);
@@ -345,6 +399,19 @@ public sealed partial class RoomOperations
             return;
         }
         var next = state.Round != null;
+        // 仅在已核号且没有原轮占用，或原准备已明确退出后，允许新实例重新核号。
+        foreach (var seat in state.Seats.Values.Where(s => !next || s.Next).ToArray())
+        {
+            var uid = seat.Environment;
+            var reset = state.Resets.GetValueOrDefault(uid);
+            if (seat.Cancel || !live.TryGetValue(uid, out var player) || !SupportsChuanSan(player) || !PotTaskAvailable(player)) continue;
+            var instance = PotInstance(player);
+            if (reset != null ? reset.ConfirmedAt == null || reset.Instance != instance : seat.Uid == null || seat.Instance == instance) continue;
+            if (state.Seats.Values.Any(s => s.Environment != uid && s.Instance == instance)) continue;
+            state.Seats[uid] = seat with { Id = Guid.NewGuid().ToString("N"), Instance = instance, Uid = null,
+                Switch = false, RequestedAt = reset?.ConfirmedAt ?? seat.RequestedAt };
+            state.Resets.Remove(uid);
+        }
         if (!next && mains.Any(uid => !state.Seats.ContainsKey(uid)))
         { state.End = "主号未完成账号核对"; AdvanceChuanSan(code, state, settings, members, live); return; }
         if (next && (!settings.PrepareNext || Remaining() < 2 * size)) return;
@@ -363,7 +430,7 @@ public sealed partial class RoomOperations
         var used = state.Seats.Values.Select(s => s.AccountId).ToHashSet();
         var pool = state.Accounts.Where(a => !used.Contains(a.Id) && !state.Failed.ContainsKey(a.Id)
             && (a.Uid == null || !state.Done.Contains(a.Uid))).ToList();
-        var count = state.Seats.Values.Count(s => s.AccountId != null && s.Next == next && !s.Cancel);
+        var count = state.Seats.Values.Count(s => s.AccountId != null && s.Next == next && (!s.Cancel || state.Resets.ContainsKey(s.Environment)));
         if (pool.Count + count < size)
         {
             if (!next)
@@ -376,32 +443,61 @@ public sealed partial class RoomOperations
         var environments = members.Except(mains).Where(uid => !state.Seats.ContainsKey(uid) && !state.Withdrawn.Contains(uid)
             && !_controlRoomAuth.IsBlocked(uid)).ToArray();
         var occupied = OtherPotOccupants(scope, group, Pots);
-        var online = live.Keys.ToHashSet();
+        var online = _roomManager.GetControlRoomPlayers(group).Where(p => p.Online).Select(p => p.PlayerUid).ToHashSet();
         var devices = _hostLaunch?.ReadSettings(scope).Bindings ?? [];
+        var missing = new List<string>();
         foreach (var env in environments.OrderByDescending(id => pool.Any(a => a.Login.Environment == id))
                      .ThenBy(id => state.Usage.GetValueOrDefault(id)))
         {
             if (count == size) break;
             var account = pool.FirstOrDefault(a => a.Login.Environment == env) ?? pool.FirstOrDefault(a => a.Login.Environment == null);
-            if (account == null || occupied.Contains(env)) continue;
+            if (account == null) continue;
+            if (state.Resets.GetValueOrDefault(env) is { ConfirmedAt: null }) { missing.Add(env + " 等待本机复位确认"); continue; }
+            if (occupied.Contains(env)) { missing.Add(env + " 被其他房间占用"); continue; }
             if (!live.TryGetValue(env, out var player))
             {
-                if (devices.Any(b => b.Uid == env) && state.Woken.Add(env))
+                if (online.Contains(env)) { missing.Add(env + " 存在重复连接"); continue; }
+                if (devices.Any(b => b.Uid == env) && (state.Woken.Add(env)
+                    || _hostLaunch!.CanRetryChuanSanWake(scope, env) && state.WakeRetried.Add(env)))
                     _hostLaunch!.Request(scope, [env], online, "start", automatic: true, single: false, newCycle: true);
+                var status = _hostLaunch?.View(scope, [env], online).Rows?.FirstOrDefault()?.Status;
+                missing.Add(env + (status switch
+                {
+                    "failed" or "expired" => " 启动未成功，等待连接",
+                    "unknown" => " 启动回执未知，等待连接",
+                    "missingAction" => " 启动动作缺失",
+                    "deviceOffline" => " 启动器离线",
+                    _ => " 等待助手连接"
+                }));
                 continue;
             }
-            if (!SupportsChuanSan(player) || !PotTaskAvailable(player) || occupied.Contains("\0" + PotInstance(player))
-                || state.Seats.Values.Any(s => s.Instance == PotInstance(player))) continue;
-            state.Seats[env] = new(env, PotInstance(player), Guid.NewGuid().ToString("N"), account.Id, next);
+            var instance = PotInstance(player);
+            if (!SupportsChuanSan(player)) { missing.Add(env + " 助手不支持传三"); continue; }
+            if (!PotTaskAvailable(player) || occupied.Contains("\0" + instance) || state.Seats.Values.Any(s => s.Instance == instance))
+            { missing.Add(env + " 等待执行环境空闲"); continue; }
+            if (state.Resets.GetValueOrDefault(env) is { } reset && reset.Instance != instance)
+            { missing.Add(env + " 等待原复位实例连接"); continue; }
+            state.Resets.Remove(env, out var resumed);
+            state.Seats[env] = new(env, instance, Guid.NewGuid().ToString("N"), account.Id, next, RequestedAt: resumed?.ConfirmedAt);
             state.Usage[env] = state.Usage.GetValueOrDefault(env) + 1;
             pool.Remove(account);
             count++;
         }
         if (next) return;
-        var current = state.Seats.Values.Where(s => !s.Next && !s.Cancel).ToArray();
-        if (current.Length != settings.PartySize || current.Any(s => s.Uid == null || !live.TryGetValue(s.Environment, out var p)
-            || PotInstance(p) != s.Instance || !PotTaskAvailable(p)))
-        { state.Waiting = "等待固定人数、账号核对或环境释放"; return; }
+        var current = state.Seats.Values.Where(s => !s.Next).ToArray();
+        if (current.Length == settings.PartySize) missing.Clear();
+        else if (missing.Count == 0) missing.Add("可用小号环境不足，等待未撤回的环境");
+        foreach (var seat in current)
+        {
+            var uid = seat.Environment;
+            if (!live.TryGetValue(uid, out var player)) missing.Add(uid + " 等待原助手连接或确认唯一实例");
+            else if (PotInstance(player) != seat.Instance) missing.Add(uid + " 执行实例已变化，等待原账号准备退出");
+            else if (seat.Cancel) missing.Add(uid + " 等待原账号准备退出");
+            else if (state.Resets.ContainsKey(uid)) missing.Add(uid + " 等待本机复位确认或环境释放");
+            else if (seat.Uid == null) missing.Add(uid + " 正在核对账号");
+            else if (!PotTaskAvailable(player)) missing.Add(uid + " 等待执行环境空闲");
+        }
+        if (missing.Count > 0) { state.Waiting = string.Join("、", missing); return; }
         var registered = _controlRoomAuth.ReadGameNicknames(code);
         var names = current.ToDictionary(s => s.Uid!, s => state.Accounts.FirstOrDefault(a => a.Id == s.AccountId)?.Login.Nickname
             ?? registered.GetValueOrDefault(s.Environment) ?? live[s.Environment].PlayerName);
@@ -425,6 +521,7 @@ public sealed partial class RoomOperations
         state.Reports[uid] = report;
         if (report.ManualStop == true)
         {
+            state.Resets.Remove(seat.Environment);
             state.Withdrawn.Add(seat.Environment);
             if (seat.AccountId != null) state.Failed[seat.AccountId] = "已人工撤回";
             if (seat.AccountId == null) state.End = "主号人工停止";

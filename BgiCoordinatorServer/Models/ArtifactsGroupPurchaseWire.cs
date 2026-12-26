@@ -51,10 +51,12 @@ public sealed record ChuanSanPoolReply(bool Accepted, string? Reason = null, str
 public sealed record ChuanSanPreparation(string Id, string? Login, string? Password, bool Switch, bool Cancel, DateTimeOffset RequestedAt);
 public sealed record ChuanSanLoginReport(string Id, string? Uid, string? Reason = null, bool ManualStop = false, string? Nickname = null);
 public sealed record ChuanSanRequest(string RoomCode, string Operation = "sync", string? RequestId = null,
-    ChuanSanLoginReport? Login = null, PotReport? Report = null, string? ExpectedBatch = null, string? Revision = null);
+    ChuanSanLoginReport? Login = null, PotReport? Report = null, string? ExpectedBatch = null, string? Revision = null,
+    string? CompletedResetId = null);
 public sealed record ChuanSanReply(bool Accepted, string? Reason = null, string? BatchId = null, bool Active = false,
     string? Summary = null, ChuanSanPreparation? Prepare = null, PotAssignment? Assignment = null,
-    string? GameUid = null, DateTimeOffset? ServerTime = null, string? Revision = null, bool Main = false, string? MainBinding = null);
+    string? GameUid = null, DateTimeOffset? ServerTime = null, string? Revision = null, bool Main = false, string? MainBinding = null,
+    string? ResumeResetId = null);
 
 public sealed record PurchaseRoomSettings(List<string> HolderUids, int MainOnlineWaitSeconds = 180,
     int FinalOnlineWaitSeconds = 3600, int HolderPreparationWaitSeconds = 3600,

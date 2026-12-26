@@ -64,6 +64,18 @@ public sealed partial class HostLaunchBroker
         run.Changed = _clock.GetUtcNow();
     }
 
+    // 传三仅在启动器明确失败或队列过期时再试。设备已经自行重试过、回执未知或人工撤回均不重发。
+    internal bool CanRetryChuanSanWake(string scope, string uid)
+    {
+        lock (_gate)
+        {
+            if (!_work.TryGetValue((scope, PurchaseCaller, uid), out var work)) return false;
+            Refresh(work, _clock.GetUtcNow());
+            return work.Status is "failed" or "expired" && work.Attempts < 2 && work.RetryAllowed
+                && State(scope).Runs.GetValueOrDefault(uid) is { Suppressed: false, Instruction.Operation: "start" };
+        }
+    }
+
     internal HashSet<string> ManuallyStoppedPurchaseHolders(string scope)
     {
         lock (_gate) return State(scope).Runs.Values

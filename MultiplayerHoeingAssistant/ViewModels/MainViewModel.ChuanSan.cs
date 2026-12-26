@@ -43,10 +43,19 @@ public partial class MainViewModel
         await PollChuanSanAsync(client);
     }
 
-    private void CancelLocalChuanSan()
+    private void RememberChuanSanReset(string resetId) => PotRoundWork.SaveChuanSanReset(ChuanSanIdentity, resetId);
+
+    private void CancelLocalChuanSan(bool resumeAfterReset = false)
     {
         _chuanSanStart = null;
         Interlocked.Increment(ref _potStopVersion);
+        if (resumeAfterReset)
+        {
+            // 复位只撤销旧执行。保留原轮身份和退队证据，不给后续核号写入人工停止标记。
+            if (_chuanSanWork?.Identity.StartsWith(ChuanSanIdentity + ":", StringComparison.Ordinal) == true)
+                _chuanSanWork.Cancel = true;
+            return;
+        }
         PotRoundWork.RememberLocalStop(ChuanSanIdentity);
         if (_chuanSanWork?.Identity.StartsWith(ChuanSanIdentity + ":", StringComparison.Ordinal) == true) _chuanSanWork.MarkManualStop();
         PotRoundWork.RememberLocalStop(ChuanSanIdentity + ":login");
@@ -76,7 +85,11 @@ public partial class MainViewModel
             var sentAt = DateTimeOffset.UtcNow;
             var start = _chuanSanStart;
             if (start != null && start.RoomCode != RoomCode) { _chuanSanStart = null; return; }
-            var request = start ?? new ChuanSanRequest(RoomCode, Login: _chuanSanLogin, Report: _chuanSanWork?.Report);
+            var completedReset = IsExecutorMode && _chuanSanState?.ResumeResetId is { } resetId
+                && !RoomSwitchHasPendingRequest && !RoomSwitchBlocksRoomOperations && Volatile.Read(ref _ordinaryStopInProgress) == 0
+                && PotRoundWork.HasChuanSanReset(identity, resetId) ? resetId : null;
+            var request = start ?? new ChuanSanRequest(RoomCode, Login: _chuanSanLogin, Report: _chuanSanWork?.Report,
+                CompletedResetId: completedReset);
             var reply = await client.SyncChuanSanAsync(request, ct);
             if (!Current() || reply == null) return;
             if (start != null && _chuanSanStart == start) _chuanSanStart = null;

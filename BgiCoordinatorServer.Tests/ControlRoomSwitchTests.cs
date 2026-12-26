@@ -80,6 +80,171 @@ public sealed class ControlRoomSwitchTests
         => Payload<ControlRoomResult>(await Command(h, ctx, "control.reportOnlineEvent", new { roomCode, generation, isOnlineReady }));
 
     [Theory]
+    [InlineData("failed")]
+    [InlineData("retryable")]
+    [InlineData("unknown")]
+    [InlineData("stopped")]
+    public async Task ChuanSanWakesOnlyOnceMoreAfterConfirmedFailure(string outcome)
+    {
+        var directory = Directory.CreateTempSubdirectory("chuansan-launch-");
+        try
+        {
+            var clock = new Clock();
+            var auth = new ControlRoomAuth();
+            var broker = new HostLaunchBroker(Path.Combine(directory.FullName, "launch.json"), clock);
+            var h = new GatewayTestHarness(controlRoomAuth: auth, hostLaunch: broker, controlTimeProvider: clock);
+            const string main = "10001", holder = "20001";
+            var code = auth.Create(Password, main, [main, holder], roomType: ControlRoomType.ChuanSan,
+                chuanSanSettings: new([main], 1, 1, false, false, false, true)).RoomCode;
+            var client = await Connect(h);
+            Assert.True((await Join(h, client, code, main)).Success);
+            var status = Status(code, main);
+            status.TaskStatusAvailable = true;
+            status.ConfigGroupTasks = new() { ["该房间的绑定"] = ["锄地一条龙（联机）"] };
+            Assert.True((await Ready(h, client, status)).Success);
+            var pool = h.Ops.ManageChuanSanPool(new(code, main, Password));
+            Assert.True(h.Ops.ManageChuanSanPool(new(code, main, Password,
+                [new("账号", "fixture", holder, "小号")], Revision: pool.Revision)).Accepted);
+            var scope = auth.GetHostLaunchScope(code)!;
+            var device = broker.Pair(new(broker.MakePairCode(scope), "测试宿主"))!;
+            var action = new HostLaunchActionInfo(Guid.NewGuid().ToString("N"), "小号");
+            Assert.True(broker.SetSettings(scope, new(false, [new(holder, device.DeviceId, action.Id)]), [holder]));
+            HostLaunchJob? Device(HostLaunchReceipt? receipt = null) => broker.Poll(device.DeviceId, device.Token, new([action], receipt, true))!.Job;
+            ChuanSanReply Poll() => h.Ops.SyncChuanSan(client, new(code));
+            var batch = h.Ops.SyncChuanSan(client, new(code, "start", "start", Revision: auth.ReadChuanSanRegistration(code)!.Value.Revision));
+            var first = Assert.IsType<HostLaunchJob>(Device());
+            if (outcome == "unknown") clock.Now = clock.Now.AddMinutes(1);
+            else
+            {
+                var retry = Device(new(first.RequestId, false, Retryable: outcome == "retryable"));
+                if (outcome == "retryable")
+                    Assert.Null(Device(new(Assert.IsType<HostLaunchJob>(retry).RequestId, false)));
+            }
+            if (outcome == "stopped") h.Ops.SyncChuanSan(client, new(code, "stop", ExpectedBatch: batch.BatchId));
+            var waiting = Poll();
+            if (outcome != "stopped") Assert.Contains(holder, waiting.Summary);
+            if (outcome == "failed")
+            {
+                var second = Assert.IsType<HostLaunchJob>(Device());
+                Assert.NotEqual(first.RequestId, second.RequestId);
+                Assert.Null(Device(new(second.RequestId, false)));
+            }
+            Poll();
+            Assert.Null(Device());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("preparing")]
+    [InlineData("verified")]
+    [InlineData("round")]
+    [InlineData("stopped")]
+    [InlineData("replaced")]
+    [InlineData("unknown")]
+    public async Task ChuanSanResetAndReconnectionRespectOriginalSeatAndRelease(string scenario)
+    {
+        var auth = new ControlRoomAuth();
+        var h = new GatewayTestHarness(controlRoomAuth: auth);
+        const string main = "10001", holder = "20001", game = "30001";
+        var settings = new ChuanSanRoomSettings([main], 1, 1, false, false, false, true);
+        var code = auth.Create(Password, main, [main, holder], roomType: ControlRoomType.ChuanSan,
+            chuanSanSettings: settings, gameNicknames: new() { [main] = "主号", [holder] = "环境" }).RoomCode;
+        async Task<GatewayHandlerContext> Enter(string uid)
+        {
+            var client = await Connect(h);
+            Assert.True((await Join(h, client, code, uid)).Success);
+            var status = Status(code, uid);
+            status.TaskStatusAvailable = true;
+            status.ConfigGroupTasks = new() { ["该房间的绑定"] = ["锄地一条龙（联机）"] };
+            Assert.True((await Ready(h, client, status)).Success);
+            return client;
+        }
+        var owner = await Enter(main);
+        var executor = await Enter(holder);
+        var pool = h.Ops.ManageChuanSanPool(new(code, main, Password));
+        Assert.True(h.Ops.ManageChuanSanPool(new(code, main, Password,
+            [new("账号", "fixture", holder, "小号")], Revision: pool.Revision)).Accepted);
+        var start = new ChuanSanRequest(code, "start", "start", Revision: auth.ReadChuanSanRegistration(code)!.Value.Revision);
+        var batch = h.Ops.SyncChuanSan(owner, start);
+        Assert.True(batch.Active);
+        ChuanSanReply Poll(ChuanSanLoginReport? login = null, PotReport? report = null, string? reset = null) =>
+            h.Ops.SyncChuanSan(executor, new(code, Login: login, Report: report, CompletedResetId: reset));
+        var first = Poll().Prepare!;
+        var change = Poll(new(first.Id, holder)).Prepare!;
+        if (scenario is not ("preparing" or "unknown")) Poll(new(change.Id, game));
+        if (scenario is "replaced" or "unknown")
+        {
+            await h.Ops.HandleDisconnectAsync(executor, null);
+            executor = await Enter(holder);
+            var recovered = Poll(new(change.Id, game));
+            Assert.Equal(batch.BatchId, recovered.BatchId);
+            if (scenario == "unknown")
+            {
+                Assert.Null(recovered.Prepare);
+                Assert.Contains(holder, recovered.Summary);
+                Assert.Contains("原账号准备", recovered.Summary);
+                return;
+            }
+            Assert.NotNull(recovered.Prepare);
+            Assert.False(recovered.Prepare!.Switch);
+            Assert.NotEqual(change.Id, recovered.Prepare.Id);
+            Assert.Null(recovered.Prepare.Password);
+            return;
+        }
+        PotRound? round = null;
+        if (scenario == "round")
+        {
+            var prepare = batch.Prepare!;
+            round = h.Ops.SyncChuanSan(owner, new(code, Login: new(prepare.Id, main))).Assignment!.Round;
+        }
+        var grant = await h.Ops.ResetCoordinatedBatchAsync(owner, "resume", [holder], onlineAfterReset: true);
+        Assert.True(grant.OnlineAfterReset);
+        Assert.Equal(grant.ResetId, Poll().ResumeResetId);
+        Assert.Null(Poll(reset: "stale").Prepare?.Login);
+        if (scenario == "stopped")
+        {
+            h.Ops.SyncChuanSan(owner, new(code, "stop", ExpectedBatch: batch.BatchId));
+            var stopped = Poll(reset: grant.ResetId);
+            Assert.Null(stopped.Prepare);
+            Assert.Null(stopped.ResumeResetId);
+            var cancelled = h.Ops.SyncChuanSan(owner, new(code)).Prepare!;
+            Assert.True(cancelled.Cancel);
+            Assert.False(h.Ops.SyncChuanSan(owner, new(code, Login: new(cancelled.Id, null))).Active);
+            return;
+        }
+        if (scenario == "preparing")
+        {
+            var cancel = Poll(reset: grant.ResetId).Prepare!;
+            Assert.True(cancel.Cancel);
+            Assert.Null(cancel.Password);
+            Assert.Equal(change.Id, cancel.Id);
+            Poll(new(cancel.Id, null));
+        }
+        if (round != null)
+        {
+            Assert.True(Poll(reset: grant.ResetId).Assignment!.Cancel);
+            var release = new PotReport(round.RoundId, "released", "cancelled", HarvestStarted: false);
+            Assert.Null(Poll(report: release).Prepare);
+            Assert.Null(Poll(report: release).Prepare);
+            h.Ops.SyncChuanSan(owner, new(code, Report: release));
+        }
+        var resumed = Poll(reset: grant.ResetId);
+        Assert.Equal(batch.BatchId, resumed.BatchId);
+        Assert.Null(resumed.ResumeResetId);
+        Assert.NotNull(resumed.Prepare);
+        Assert.NotEqual(change.Id, resumed.Prepare!.Id);
+        Assert.False(resumed.Prepare.Switch);
+        Assert.Equal(resumed.Prepare.Id, Poll(new(change.Id, game), reset: grant.ResetId).Prepare!.Id);
+        var next = Poll(new(resumed.Prepare.Id, game));
+        if (round != null)
+        {
+            Assert.NotEqual(round.RoundId, next.Assignment!.Round.RoundId);
+            Assert.Equal(next.Assignment.Round.RoundId, Poll(report: new(round.RoundId, "released", "cancelled")).Assignment!.Round.RoundId);
+        }
+    }
+
+    [Theory]
     [InlineData(2, 30, 30, false, false, false)]
     [InlineData(3, 30, 30, true, false, false)]
     [InlineData(4, 30, 30, true, true, false)]

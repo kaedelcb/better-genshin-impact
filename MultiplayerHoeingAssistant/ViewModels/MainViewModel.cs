@@ -3686,7 +3686,8 @@ public partial class MainViewModel : INotifyPropertyChanged
             if (ordinary && (_disposing || entryContext != CurrentControlContext()
                 || requestVersion != Volatile.Read(ref _localResetVersion)))
                 return new() { Status = "cancelled", ErrorCode = "reset_superseded", Message = "原房间已切换或已有更新的重置请求" };
-            if (IsChuanSanRoom) CancelLocalChuanSan();
+            var chuanSanReset = IsChuanSanRoom;
+            if (chuanSanReset) CancelLocalChuanSan(onlineAfterReset);
             if (IsPotRoom) CancelLocalPot();
             var potStopVersion = Volatile.Read(ref _potStopVersion);
             // 同一请求的补办若在排队时已经结清或让位，不得再影响新房或当前驱动。
@@ -3860,7 +3861,14 @@ public partial class MainViewModel : INotifyPropertyChanged
                 result = worldReset;
             }
             else if (worldReset is { Status: not "success" }) result.Message += "；" + worldReset.Message;
-            if (result.Status == "success" && onlineAfterReset && !IsStandaloneMode && ordinary)
+            if (result.Status == "success" && chuanSanReset && onlineAfterReset && resetId != null
+                && IsChuanSanRoom && entryContext == CurrentControlContext() && !RoomSwitchHasPendingRequest
+                && requestVersion == Volatile.Read(ref _localResetVersion) && potStopVersion == Volatile.Read(ref _potStopVersion))
+            {
+                RememberChuanSanReset(resetId);
+                result.Message += "；等待传三房间核对原批次并重新核号";
+            }
+            if (result.Status == "success" && onlineAfterReset && !IsStandaloneMode && ordinary && !chuanSanReset)
             {
                 resetOnlineStillCurrent = () => !_disposing && !IsStandaloneMode && entryContext == CurrentControlContext() && !RoomSwitchHasPendingRequest
                     && requestVersion == Volatile.Read(ref _localResetVersion)

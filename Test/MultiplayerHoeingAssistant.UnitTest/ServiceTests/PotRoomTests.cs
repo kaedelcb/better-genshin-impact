@@ -48,6 +48,21 @@ public sealed class PotRoomTests
     }
 
     [Fact]
+    public void ChuanSanResetReceiptIsScopedToOriginalInstanceAndLatestSuccessfulReset()
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var identity = "chuansan:" + Guid.NewGuid().ToString("N");
+        Assert.False(PotRoundWork.HasChuanSanReset(identity, "first"));
+        PotRoundWork.SaveChuanSanReset(identity, "first");
+        Assert.True(PotRoundWork.HasChuanSanReset(identity, "first"));
+        Assert.False(PotRoundWork.HasChuanSanReset(identity + ":other", "first"));
+        Assert.False(PotRoundWork.HasChuanSanReset(identity, "second"));
+        PotRoundWork.SaveChuanSanReset(identity, "second");
+        Assert.False(PotRoundWork.HasChuanSanReset(identity, "first"));
+        Assert.True(PotRoundWork.HasChuanSanReset(identity, "second"));
+    }
+
+    [Fact]
     public void ReleaseRecordSurvivesReloadAndCannotBeAdoptedByNextRound()
     {
         Assert.True(AssistantDataDirectory.IsExplicit);
