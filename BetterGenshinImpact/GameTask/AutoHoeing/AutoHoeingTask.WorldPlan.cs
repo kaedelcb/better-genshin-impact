@@ -34,6 +34,22 @@ public partial class AutoHoeingTask
         throw new HoeingStartupException("世界轮换", "缺少首轮房主设置，不能使用本机默认值");
     }
 
+    internal static void FillHostExecutionValues(RoomConfig room, PathingPartyConfig? party, AllConfig global)
+    {
+        var fight = party is { Enabled: true, AutoFightEnabled: true } ? party.AutoFightConfig : global.AutoFightConfig;
+        var timing = party is { Enabled: true } || party?.RoomPartyValues?.ContainsKey("recoverTiming") == true
+            ? party!.RecoverTiming : global.PathingConditionConfig.RecoverTiming;
+        var values = party?.RoomPartyValues;
+        room.PickDropsAfterFightEnabled = (values?.ContainsKey("pickDropsAfterFightEnabled") == true ? party!.AutoFightConfig : fight).PickDropsAfterFightEnabled;
+        room.PickDropsAfterFightSeconds = SyncExecParamsDecisions.ClampSeconds(
+            (values?.ContainsKey("pickDropsAfterFightSeconds") == true ? party!.AutoFightConfig : fight).PickDropsAfterFightSeconds);
+        room.SwimmingEnabled = (values?.ContainsKey("swimmingEnabled") == true ? party!.AutoFightConfig : fight).SwimmingEnabled;
+        room.QuicklySkip = party?.QuicklySkip ?? false;
+        room.CombatScriptEndDelayMs = SyncExecParamsDecisions.ClampDelayMs(party?.CombatScriptEndDelayMs ?? 900);
+        room.OnlyInTeleportRecover = timing == RecoverTiming.OnlyTeleport;
+        room.RoomRecoverTiming = (int)timing;
+    }
+
     private void ApplyWorldHostConfig(RoomConfig hostConfig)
     {
         AdoptRoomRoutePackage(hostConfig);

@@ -31,7 +31,9 @@ namespace BetterGenshinImpact.GameTask.Common;
 
 public partial class TaskControl
 {
-    public static ILogger Logger { get; } = App.GetLogger<TaskControl>();
+    // 读取任务占用状态不需要初始化完整应用；首次实际记录日志时再获取服务。
+    private static readonly Lazy<ILogger> TaskLogger = new(() => App.GetLogger<TaskControl>());
+    public static ILogger Logger => TaskLogger.Value;
 
     public static readonly SemaphoreSlim TaskSemaphore = new(1, 1);
     

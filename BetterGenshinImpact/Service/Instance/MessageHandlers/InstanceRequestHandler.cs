@@ -1624,7 +1624,8 @@ internal sealed class InstanceRequestHandler
             var hotkeys = new List<object>();
             try
             {
-                var hotkeyVm = App.ServiceProvider.GetService<BetterGenshinImpact.ViewModel.Pages.HotKeyPageViewModel>();
+                var hotkeyVm = System.Windows.Application.Current is App
+                    ? App.ServiceProvider.GetService<BetterGenshinImpact.ViewModel.Pages.HotKeyPageViewModel>() : null;
                 if (hotkeyVm != null)
                 {
                     var stack = new Stack<BetterGenshinImpact.Model.HotKeySettingModel>();

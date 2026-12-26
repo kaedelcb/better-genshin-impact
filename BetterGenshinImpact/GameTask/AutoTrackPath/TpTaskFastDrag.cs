@@ -852,6 +852,17 @@ public class TpTaskFastDrag
         }
     }
 
+    internal static async Task<bool> ReportAfterLoadingAsync(int delayMs, Func<bool> canReport,
+        Func<int, CancellationToken, Task> delay, Func<CancellationToken, Task> report, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (delayMs > 0) await delay(delayMs, token);
+        token.ThrowIfCancellationRequested();
+        if (!canReport()) return false;
+        await report(token);
+        return true;
+    }
+
     /// <summary>
     /// 阶段 1：在 timeoutMs 内每 intervalMs 截图判断一次过渡页是否出现。
     /// 命中 → 返回 true；超时 → 返回 false。
@@ -909,8 +920,12 @@ public class TpTaskFastDrag
                         fastReported = true;
                         try
                         {
-                            // fire-and-forget：抢报后立即继续传送主流程，不等 AllArrived
-                            await __coordinator.FastReportAsync(fastSyncId, syncProgress: -1);
+                            // 只延迟首次抢报，不等 AllArrived。期间换房、掉线或停止时不发旧到达。
+                            if (!await ReportAfterLoadingAsync(__coordinator.EffectiveConfig.FastSyncTeleportLoadingDelayMs,
+                                () => ReferenceEquals(PathExecutor.CurrentMultiplayerCoordinator, __coordinator)
+                                    && __coordinator.OwnsCurrentRoom && __coordinator.IsConnected && !__coordinator.IsAbortRequested && !__coordinator.IsExitTriggered
+                                    && !__coordinator.IsFastReported(fastSyncId),
+                                (ms, token) => Delay(ms, token), token => __coordinator.FastReportAsync(fastSyncId, -1, token), ct)) return true;
                             TaskControl.Logger.LogInformation("[联机][FastSync] TpTask 抢报命中 syncId={SyncId}", fastSyncId);
                         }
                         catch (OperationCanceledException) { throw; }

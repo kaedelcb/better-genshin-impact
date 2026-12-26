@@ -1843,7 +1843,7 @@ public partial class PathExecutor
                                                 }
 
                                                 // 战后聚物：战斗点仅作搜索种子，测距、粗接近、两段精接近共享已验证锚点。
-                                                var __hoeingCfg = TaskContext.Instance().Config.AutoHoeingConfig;
+                                                var __hoeingCfg = EffectiveHoeingConfig;
                                                 var __returnPosition = TrustedMiniMapPosition.ForReturn(waypoint,
                                                     __hoeingCfg.KazuhaReturnAbnormalCoordThreshold, isPostFightReturn: true);
                                                 var returnBudgetSeconds = MultiplayerCoordinator.EffectiveConfig?.KazuhaSyncTimeoutSeconds;
@@ -5192,7 +5192,7 @@ public partial class PathExecutor
             // 默认 guardJumpOnReturn=false 时整段短路，单机/通用/聚物路径逐字节不变。
             if (guardJumpOnReturn)
             {
-                var __cfg = TaskContext.Instance().Config.AutoHoeingConfig;
+                var __cfg = EffectiveHoeingConfig;
                 var __jumpThreshold = __cfg.KazuhaReturnAbnormalCoordThreshold;
                 // 复用起动层已 PBT 覆盖的纯函数：数值合法且距战斗点 ≤ 阈值 才算可信。
                 if (!KazuhaCollectPositionGuardDecisions.IsRecognizedPositionTrustworthy(

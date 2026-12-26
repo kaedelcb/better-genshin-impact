@@ -166,6 +166,23 @@ public class CollectiveSkipAppliedAckTests
     // 1) 创建 + 幂等：同一房间至多一个活动跳段
     // =========================================================================
 
+    [Theory]
+    [InlineData(false, 0.5, 5, false)]
+    [InlineData(true, 0.75, 5, false)]
+    [InlineData(true, 0.5, 30, false)]
+    [InlineData(true, 0.5, 5, true)]
+    public async Task HostWaitRulesChangeTheActualSkipDecision(bool enabled, double ratio, int seconds, bool skip)
+    {
+        var (h, code, room) = StuckRoom();
+        room.HostConfig!.EnableMutualWaitCollectiveSkip = enabled;
+        room.HostConfig.MutualWaitMinWaitersRatio = ratio;
+        room.HostConfig.MutualWaitStableSeconds = seconds;
+        await h.Ops.EvaluateCollectiveStuckTimerCallbackAsync(room, code);
+        Assert.Equal(skip, room.ActiveCollectiveSkip != null);
+        Assert.Equal(skip ? 1 : 0, GroupEvents(h, "sync.requestSkipToProgress").Count);
+        Assert.Equal(skip, room.Players.Single(p => p.ConnectionId == "conn-3").IsAbnormal);
+    }
+
     [Fact]
     public async Task StuckDetection_CreatesSingleActiveSkip_AndBroadcastsSkipId()
     {

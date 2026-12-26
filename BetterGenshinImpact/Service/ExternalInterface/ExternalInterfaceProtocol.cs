@@ -206,6 +206,7 @@ internal static class ExternalInterfaceProtocol
                 ["task.status"] = true,
                 ["config.list"] = true,
                 ["roomSettings.read.v1"] = RoomExecutionSettings.OverridesEnabled,
+                ["roomSettings.receipt.v1"] = RoomExecutionSettings.OverridesEnabled,
                 ["roomSettings.write.v1"] = RoomExecutionSettings.WritesEnabled,
                 [Mistletoe.Shared.RoomExecutionRules.Capability] = RoomExecutionSettings.OverridesEnabled,
                 ["config.setTaskEnabled"] = true,

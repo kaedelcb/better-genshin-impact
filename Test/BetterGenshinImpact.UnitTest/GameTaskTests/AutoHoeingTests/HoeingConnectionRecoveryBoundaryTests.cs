@@ -101,6 +101,41 @@ public sealed class HoeingConnectionRecoveryBoundaryTests
         Assert.Equal(1, queries);
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    public async Task OnlyExplicitRoomWaitCanExtendTheOrdinaryBudget(bool configured, bool recoveryBudget, bool failedQuery)
+    {
+        await using var client = Client();
+        if (configured) client.SyncWaitRules = new("ABC123", "hoeing", "reg", "rev", new() { ["fightExtraWaitSeconds"] = "1", ["rejoinMaxWaitSeconds"] = "3" });
+        client._testStrictWaitBudget = TimeSpan.FromMilliseconds(600);
+        client._testWaitRetryIntervalMs = 40;
+        var gateway = client.GetOrCreateGatewayForTest();
+        gateway.GetType().GetProperty("ServerCapabilities")!.SetValue(gateway, new[] { "hoeing.syncWaitBlockers.v1" });
+        int queries = 0;
+        gateway._testInvokeOverride = (_, request, _) =>
+        {
+            queries++;
+            if (failedQuery) throw new InvalidOperationException("查询未确认");
+            return Task.FromResult(Response(request, new { fighting = true, recovering = true }));
+        };
+        gateway._testSendOverride = (_, _, _) => Task.CompletedTask;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var wait = client.WaitForAllPlayersAsync("strict_2", limit.Token, 101, false, null,
+            recoveryBudget ? TimeSpan.FromMilliseconds(600) : null);
+        if (configured && !recoveryBudget && !failedQuery)
+        {
+            await Task.Delay(1900, limit.Token);
+            Assert.False(wait.IsCompleted);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(TimeSpan.FromMilliseconds(2350)));
+        }
+        else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(TimeSpan.FromMilliseconds(1300)));
+        Assert.Equal(configured && !recoveryBudget ? 1 : 0, queries);
+        Assert.False(limit.IsCancellationRequested);
+    }
+
     [Fact]
     public async Task Strict2CancellationCannotReachActionStrict3OrNextRoute()
     {

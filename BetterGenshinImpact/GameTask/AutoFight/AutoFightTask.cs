@@ -3661,7 +3661,7 @@ public class AutoFightTask : ISoloTask
                 var elapsedSinceLastReturn = (DateTime.UtcNow - lastReturnAt).TotalMilliseconds;
                 if (elapsedSinceLastReturn < returnIntervalMs) continue;
 
-                var __hoeingCfg = TaskContext.Instance().Config.AutoHoeingConfig;
+                var __hoeingCfg = PathExecutor.CurrentMultiplayerCoordinator?.EffectiveConfig ?? TaskContext.Instance().Config.AutoHoeingConfig;
                 if (returnPosition == null || !ReferenceEquals(returnWaypoint, fightWaypoint))
                 {
                     returnWaypoint = fightWaypoint;

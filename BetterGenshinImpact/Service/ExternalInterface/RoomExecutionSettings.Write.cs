@@ -238,7 +238,8 @@ internal static partial class RoomExecutionSettings
         return true;
     }
 
-    internal static async Task<InstanceIpcEnvelope> WriteAsync(InstanceIpcEnvelope request, Func<bool> current)
+    internal static async Task<InstanceIpcEnvelope> WriteAsync(InstanceIpcEnvelope request, Func<bool> current,
+        IReadOnlyList<ScriptGroup>? isolatedGroups = null)
     {
         var data = request.Data;
         var group = InstanceIpcProtocol.GetStringOrNull(data, "groupName");
@@ -308,16 +309,20 @@ internal static partial class RoomExecutionSettings
                         throw new InvalidOperationException("执行端或接管状态已变化");
                     if (RemoteEditSession.State != "idle" || Application.Current.Windows.OfType<Window>().Any(w => w.IsVisible && w != Application.Current.MainWindow))
                         throw new InvalidOperationException("BGI 正在编辑，请先完成本机操作");
-                    if (GameTask.Common.TaskControl.TaskSemaphore.CurrentCount == 0 && GameTask.RunnerContext.Instance.taskProgress?.CurrentScriptGroupName == group)
+                    if (isolatedGroups != null && Application.Current is App)
+                        throw new InvalidOperationException("正式应用必须使用原配置组服务");
+                    if (GameTask.Common.TaskControl.TaskSemaphore.CurrentCount == 0
+                        && GameTask.RunnerContext.Instance.taskProgress?.CurrentScriptGroupName == group)
                         throw new InvalidOperationException("此组正在运行，请在本轮结束后保存");
                     var original = ScriptGroup.FromJson(before.Document.ToString());
                     var edited = ScriptGroup.FromJson(after.Document.ToString());
-                    var loaded = App.GetService<ScriptControlViewModel>()?.ScriptGroups.Where(g => g.Name == group).ToArray() ?? [];
+                    var view = isolatedGroups == null ? App.GetService<ScriptControlViewModel>() : null;
+                    var loaded = (isolatedGroups ?? view?.ScriptGroups)?.Where(g => g.Name == group).ToArray() ?? [];
                     if (original.Name != group || revision == "new" && loaded.Length != 0 || loaded.Length > 1 || loaded.Any(g => !JToken.DeepEquals(JObject.Parse(g.ToJson()), JObject.Parse(original.ToJson()))))
                         throw new InvalidOperationException("BGI 组内有未保存修改或组名不一致，请重新读取");
                     publish();
                     written = true;
-                    if (add) App.GetService<ScriptControlViewModel>()?.RefreshAddedRoomTask(edited);
+                    if (add) view?.RefreshAddedRoomTask(edited);
                     else if (loaded.SingleOrDefault() is { } live)
                     {
                         if (taskId == null) live.Config.PathingConfig = edited.Config.PathingConfig;
@@ -327,7 +332,7 @@ internal static partial class RoomExecutionSettings
                             live.Projects[index].SoloTaskSettingsObject = edited.Projects[index].SoloTaskSettingsObject;
                         }
                     }
-                    App.GetService<OneDragonFlowViewModel>()?.ReadScriptGroup();
+                    if (isolatedGroups == null) App.GetService<OneDragonFlowViewModel>()?.ReadScriptGroup();
                 }).ConfigureAwait(false);
             if (written) NotifyChanged();
             var result = Project(type, group, next, ConfigService.Config!, Global.UserRoot);

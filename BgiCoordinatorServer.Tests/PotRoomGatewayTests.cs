@@ -109,6 +109,26 @@ public sealed class PotRoomGatewayTests
     }
 
     [Fact]
+    public async Task OlderMemberWithoutExecutionSettingsStillReceivesOriginalPotAssignment()
+    {
+        var server = new Server(new Clock(), new ControlRoomAuth());
+        var room = await server.Room(["a"], ["h"], mainWorlds: false, holderWorlds: true, limit: 1);
+        server.H.Capabilities.UnsupportedCapabilities.Add((server.Client(room, "h").ConnectionId, RoomExecutionRules.Capability));
+        await server.Start(room, ["a"]);
+        var main = (await server.Poll(room, "a")).Assignment!.Round;
+        var holder = (await server.Poll(room, "h")).Assignment!.Round;
+        Assert.Equal(main.RoundId, holder.RoundId);
+        Assert.Equal("h", main.HostUid);
+        Assert.Null(main.ExecutionRulesJson);
+        Assert.Null(holder.ExecutionRulesJson);
+        Assert.Null(main.ExecutionEnvironmentUid);
+        Assert.Null(holder.ExecutionEnvironmentUid);
+        await server.Permit(room, main);
+        var released = await server.Release(room, main);
+        Assert.False(released.Active);
+    }
+
+    [Fact]
     public async Task AuthenticatedSettingsAndMonitoringNeverRegisterOrDispatchOrdinaryTasks()
     {
         var auth = new ControlRoomAuth();

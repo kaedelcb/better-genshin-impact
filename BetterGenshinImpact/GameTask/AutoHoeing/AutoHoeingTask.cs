@@ -161,11 +161,6 @@ public partial class AutoHoeingTask : ISoloTask
     // 语义等同单世界（无防线 B 完工单置位点），守护块据此保留防线 A（hoeing-multiplayer-coordinated-abort-restart）。
     private volatile bool _multiWorldRoundLoopEngaged;
 
-    // hoeing-multiplayer-sync-execution-params §C2 通道 C：成员回填时暂存被覆盖的全局
-    // PickDropsAfterFightSeconds 原值，finally（§C4）恢复，保证单机 ScanPickTask 零感知。
-    // 用 ??= 只在首次回填记录，多世界多次回填不覆盖真正原值。
-    private int? _savedGlobalPickDropsAfterFightSeconds;
-    
     private bool _teamAlreadySwitched = false;
     private bool _worldPermissionSet = false;
     // 开锄前换武器仅首轮执行一次的标志（hoeing-multiplayer-preswitch-weapon）。
@@ -665,12 +660,13 @@ public partial class AutoHoeingTask : ISoloTask
         var rules = _pot == null ? CoordinatedHoeingScope.Current?.RoomRules
             : Service.ExternalInterface.RoomExecutionSettings.ReadRules(_pot.Round.ExecutionRulesJson, _pot.Plan == null ? "pot" : "chuansan");
         _roomRules = rules is { Values.Count: > 0 } && _config.MultiplayerEnabled ? rules : null;
+        // 成员接收房主参数时也会写入嵌套战斗对象，不能共用原配置组的引用。
+        if (_config.MultiplayerEnabled && _partyConfig != null) _partyConfig = CloneRoomParty(_partyConfig);
         if (rules != null && (_config.MultiplayerEnabled || _pot?.IsSolo == true))
         {
             if (ReferenceEquals(_config, TaskContext.Instance().Config.AutoHoeingConfig))
                 _config = JsonSerializer.Deserialize<AutoHoeingConfig>(JsonSerializer.Serialize(_config))!;
             if (_pot?.Plan != null && _partyConfig == null) _partyConfig = PathingPartyConfig.BuildDefault().CloneForSoloTask();
-            if (_roomRules != null && _partyConfig != null) _partyConfig = CloneRoomParty(_partyConfig);
             var member = _pot?.Round.ExecutionEnvironmentUid ?? _config.PlayerUid;
             if (_pot?.IsStandby != true && (_pot != null && !_pot.IsMain || !string.IsNullOrEmpty(_groupName) && RoomTaskIdentity != null) && !string.IsNullOrWhiteSpace(member))
             {
@@ -679,7 +675,7 @@ public partial class AutoHoeingTask : ISoloTask
                 if (personal.Values.Count > 0)
                 {
                     _partyConfig ??= PathingPartyConfig.BuildDefault().CloneForSoloTask();
-                    if (_roomRules == null) _partyConfig = CloneRoomParty(_partyConfig);
+                    if (!_config.MultiplayerEnabled) _partyConfig = CloneRoomParty(_partyConfig);
                     Service.ExternalInterface.RoomExecutionSettings.ApplyPersonal(personal, _config, _partyConfig);
                 }
             }
@@ -788,13 +784,6 @@ public partial class AutoHoeingTask : ISoloTask
             // 清除全局联机锄地进度信号
             AutoHoeingProgress.Clear();
 
-            // 通道 C 恢复（hoeing-multiplayer-sync-execution-params §C4）：还原成员回填时覆盖的
-            // 全局 PickDropsAfterFightSeconds，保证单机 ScanPickTask 后续读到原值。无条件恢复（HasValue 守护）。
-            if (_savedGlobalPickDropsAfterFightSeconds.HasValue)
-            {
-                TaskContext.Instance().Config.AutoFightConfig.PickDropsAfterFightSeconds = _savedGlobalPickDropsAfterFightSeconds.Value;
-                _savedGlobalPickDropsAfterFightSeconds = null;
-            }
             // 清除联机战斗超时覆盖值
             PathingConditionConfig.MultiplayerFightTimeoutOverride = null;
             // multiplayer-hoeing-selectable-fight-strategy §C5: 复位战斗策略开关静态信号为默认 true（保持现有固定行为）
@@ -1373,27 +1362,13 @@ public partial class AutoHoeingTask : ISoloTask
                     AutoUpdateRoutes = CanAutoUpdateRoutes,
                     RoutePackageId = _routePackageId,
                     UseLocalRouteFallback = _roomUsesLocalRoutes,
-                    // === 执行期参数房主同步（hoeing-multiplayer-sync-execution-params spec §C1）===
-                    // 上传源统一取房主当前配置组 _partyConfig（房主锄地实际生效实例，OQ-1）；
-                    // _partyConfig 为 null 时退回全局 AutoFightConfig（AutoFight 类）或字段默认。
                     PartyTimeoutAction = _config.PartyTimeoutAction,
-                    PickDropsAfterFightEnabled = _partyConfig?.AutoFightConfig?.PickDropsAfterFightEnabled
-                        ?? TaskContext.Instance().Config.AutoFightConfig.PickDropsAfterFightEnabled,
-                    PickDropsAfterFightSeconds = SyncExecParamsDecisions.ClampSeconds(
-                        _partyConfig?.AutoFightConfig?.PickDropsAfterFightSeconds
-                        ?? TaskContext.Instance().Config.AutoFightConfig.PickDropsAfterFightSeconds),
-                    QuicklySkip = _partyConfig?.QuicklySkip ?? false,
-                    CombatScriptEndDelayMs = SyncExecParamsDecisions.ClampDelayMs(
-                        _partyConfig?.CombatScriptEndDelayMs ?? 900),
-                    OnlyInTeleportRecover = _partyConfig?.OnlyInTeleportRecover ?? false,
                     RoomSettingsRevision = _roomRules?.Revision,
-                    RoomRecoverTiming = _roomRules?.Values.ContainsKey("recoverTiming") == true ? (int?)_partyConfig?.RecoverTiming : null,
-                    SwimmingEnabled = _partyConfig?.AutoFightConfig?.SwimmingEnabled
-                        ?? TaskContext.Instance().Config.AutoFightConfig.SwimmingEnabled,
                     // === 房间白名单上传（spec: sync-roomwhitelist-to-roomconfig）===
                     RoomWhitelist = _config.RoomWhitelist ?? "",
                 };
                 
+                FillHostExecutionValues(roomConfig, _partyConfig, TaskContext.Instance().Config);
                 // 房主上传配置，带重试机制（最多3次）
                 bool uploadSuccess = false;
                 for (int retry = 1; retry <= 3; retry++)
@@ -5639,43 +5614,12 @@ public partial class AutoHoeingTask : ISoloTask
             .ToList();
     }
 
-    /// <summary>
-    /// hoeing-multiplayer-sync-execution-params §C2：成员回填房主同步的 6 类执行期参数。
-    /// 单世界（~1140-1192）与多世界轮换（~2080-2115）两处回填共用，避免遗漏（DRY）。
-    /// 通道 D：PartyTimeoutAction 回填 _config（仅回填，成员超时行为不变，见 §C3）。
-    /// 通道 B：QuicklySkip/OnlyInTeleportRecover/CombatScriptEndDelayMs 写成员 _partyConfig（PathExecutor 读 PartyConfig.*）。
-    /// 通道 B'：PickDropsAfterFightEnabled/SwimmingEnabled/PickDropsAfterFightSeconds 写 _partyConfig.AutoFightConfig。
-    /// 通道 C：全局 PickDropsAfterFightSeconds（ScanPickTask 绕过 taskParams 读全局），存原值→覆盖，finally 恢复。
-    /// </summary>
-    private void ApplyHostExecParams(Multiplayer.Models.RoomConfig hostConfig)
+    // 首轮和轮换都只写本次任务副本。战后拾取时长由战斗参数传给 ScanPickTask，不改全局。
+    private void ApplyHostExecParams(RoomConfig hostConfig)
     {
-        // 通道 D：仅回填 _config，不改变成员超时行为
         _config.PartyTimeoutAction = hostConfig.PartyTimeoutAction;
-
-        // 通道 B / B'：写成员本机 _partyConfig（及其下挂 AutoFightConfig）
-        if (_partyConfig != null)
-        {
-            _partyConfig.QuicklySkip = hostConfig.QuicklySkip;
-            _partyConfig.CombatScriptEndDelayMs = SyncExecParamsDecisions.ClampDelayMs(hostConfig.CombatScriptEndDelayMs);
-            _partyConfig.OnlyInTeleportRecover = hostConfig.OnlyInTeleportRecover;
-            if (hostConfig.RoomRecoverTiming is >= 0 and <= 2)
-                _partyConfig.RecoverTiming = (RecoverTiming)hostConfig.RoomRecoverTiming.Value;
-            if (_partyConfig.AutoFightConfig != null)
-            {
-                _partyConfig.AutoFightConfig.PickDropsAfterFightEnabled = hostConfig.PickDropsAfterFightEnabled;
-                _partyConfig.AutoFightConfig.PickDropsAfterFightSeconds = SyncExecParamsDecisions.ClampSeconds(hostConfig.PickDropsAfterFightSeconds);
-                _partyConfig.AutoFightConfig.SwimmingEnabled = hostConfig.SwimmingEnabled;
-            }
-        }
-
-        // 新房间设置只作用在本次任务。战斗入口向 ScanPickTask 显式传递秒数。
-        if (_roomRules != null) return;
-        // 通道 C：ScanPickTask 读全局 AutoFightConfig.PickDropsAfterFightSeconds，绕过 taskParams。
-        // 存原值（仅首次）→ 覆盖，finally（§C4）恢复。
-        _savedGlobalPickDropsAfterFightSeconds ??=
-            TaskContext.Instance().Config.AutoFightConfig.PickDropsAfterFightSeconds;
-        TaskContext.Instance().Config.AutoFightConfig.PickDropsAfterFightSeconds =
-            SyncExecParamsDecisions.ClampSeconds(hostConfig.PickDropsAfterFightSeconds);
+        _partyConfig ??= PathingPartyConfig.BuildDefault().CloneForSoloTask();
+        Service.ExternalInterface.RoomExecutionSettings.ApplyHostPartyValues(_partyConfig, hostConfig);
     }
 
     /// <summary>

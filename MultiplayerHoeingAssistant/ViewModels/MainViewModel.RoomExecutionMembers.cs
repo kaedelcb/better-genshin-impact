@@ -46,7 +46,8 @@ public partial class MainViewModel
             if (!ReferenceEquals(config, _config) || CurrentControlContext() != context || !ReferenceEquals(client, _signalRClient)
                 || !client.IsControlRoomReady || connection != client.DesktopControlContext || !Members.Contains(member)
                 || !member.IsActiveRoomMember || !member.Online || member.ClientInstanceId != instance || member.MachineId != machine
-                || query.RoomCode != RoomCode || change != null && change.Instance != instance)
+                || query.RoomCode != RoomCode || change != null && change.Instance != instance
+                || query.Receipt != null && query.Receipt.Instance != instance)
                 throw new InvalidOperationException("成员或房间已变化，请重新读取");
         }
         Verify();

@@ -180,6 +180,50 @@ public sealed class RoomExecutionWindowTests
                         Assert.Equal("50", applied.Changes["拾取延迟（毫秒）"]);
                     }
                     finally { direct.Close(); }
+                    var initial = current with { RoomRegistration = "reg", Epoch = new BgiEpoch { ProcessId = 1, StartTicksUtc = 2 } };
+                    var status = "unknown";
+                    int writes = 0;
+                    var verify = new RoomExecutionSettingsWindow(host, profile, room, "hoeing", "1", (query, _) =>
+                    {
+                        if (query.Receipt == null) return Task.FromResult(initial);
+                        Assert.Equal(applied!.OperationId, query.Receipt.OperationId);
+                        Assert.Equal("group", query.Receipt.Scope);
+                        Assert.Equal("rev", query.Receipt.ExpectedConfigRevision);
+                        return Task.FromResult(initial with { Session = "new-session", Values = initial.Values with
+                        {
+                            GroupValues = new() { ["战斗策略"] = "策略乙" }, Revision = "next",
+                            Receipt = status == "unsupported" ? null : new(query.Receipt.OperationId, status, status == "saved" ? "next" : null)
+                        } });
+                    }, () => true, change =>
+                    {
+                        applied = change;
+                        writes++;
+                        return Task.FromResult(new RoomExecutionResult("unknown", "回执丢失"));
+                    });
+                    try
+                    {
+                        var layout = (DockPanel)verify.Content;
+                        layout.Children.OfType<DockPanel>().SelectMany(p => p.Children.OfType<ListBox>()).Single().SelectedItem = "配置组";
+                        var page = (StackPanel)layout.Children.OfType<ScrollViewer>().Single().Content;
+                        ((Grid)page.Children.OfType<Border>().Single().Child).Children.OfType<ComboBox>().Single().SelectedItem = "策略乙";
+                        void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Click(layout.Children.OfType<DockPanel>().SelectMany(p => p.Children.OfType<Button>()).Single(b => b.Content.ToString()!.StartsWith("预览修改")));
+                        Click(page.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().First());
+                        void Check() => Click(page.Children.OfType<Border>().Select(b => b.Child).OfType<StackPanel>().SelectMany(p => p.Children.OfType<Button>()).Single());
+                        Check();
+                        Assert.False(page.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().First().IsEnabled);
+                        foreach (var state in new[] { "unsupported", "pending" })
+                        {
+                            status = state;
+                            Check();
+                            Assert.False(page.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().First().IsEnabled);
+                        }
+                        status = "saved";
+                        Check();
+                        Assert.Equal(1, writes);
+                        Assert.Equal("策略乙", ((Grid)page.Children.OfType<Border>().Single().Child).Children.OfType<ComboBox>().Single().SelectedItem);
+                    }
+                    finally { verify.Close(); }
                     var potRoom = room with { RoomType = "pot", PotSettings = new(["2"], Limit: 3) };
                     var potWindow = new RoomExecutionSettingsWindow(host, profile, potRoom, "pot", "1",
                         (_, _) => Task.FromResult(Result("1", "") with { Values = current.Values with { RoomType = "pot" } }),

@@ -385,7 +385,8 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                             {
                                 var fightWaypoint = AutoFightTask.FightWaypoint;
                                 if (fightWaypoint == null) continue;
-                                var radius = TaskContext.Instance().Config.AutoHoeingConfig.KazuhaReturnAbnormalCoordThreshold;
+                                var radius = (PathExecutor.CurrentMultiplayerCoordinator?.EffectiveConfig
+                                    ?? TaskContext.Instance().Config.AutoHoeingConfig).KazuhaReturnAbnormalCoordThreshold;
                                 var scope = pathExecutor.ReturnPositionScope;
                                 if (scope?.MatchesReturnPoint(fightWaypoint) != true)
                                     pathExecutor.ReturnPositionScope = scope = TrustedMiniMapPosition.ForReturn(fightWaypoint, radius);

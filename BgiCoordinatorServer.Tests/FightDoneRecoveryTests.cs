@@ -29,6 +29,25 @@ public sealed class FightDoneRecoveryTests
         Assert.False(second.ShouldBroadcast);
     }
 
+    [Theory]
+    [InlineData(true, 0.75, 3)]
+    [InlineData(false, 0.5, 4)]
+    public void HostQuotaDeterminesWhichVoteReleasesTheFight(bool enabled, double ratio, int required)
+    {
+        var manager = CreateRoom(out var code, out var room);
+        room.HostConfig!.SharedFightEndQuorumEnabled = enabled;
+        room.HostConfig.SharedFightEndQuorumRatio = ratio;
+        var players = new[] { "conn-1", "conn-2", "conn-3", "conn-4" };
+        foreach (var player in players) manager.RecordFightParticipant(code, SyncKey, player);
+        for (int i = 0; i < required; i++)
+        {
+            Assert.Equal(i + 1 == required, manager.RecordFightDone(code, SyncKey, players[i]));
+            var result = manager.GetFightDoneStatus(code, SyncKey);
+            Assert.Equal(required, result.RequiredDoneCount);
+            Assert.Equal(i + 1 == required, result.Terminal);
+        }
+    }
+
     [Fact]
     public void Query_ReplaysPreviouslyBroadcastTerminal()
     {

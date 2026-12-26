@@ -88,6 +88,8 @@
 | V25 | 四成员正常局域网，两个方向各连续完成至少 30 次不同值单项保存，另做批量与断线补读。用同一观测时钟记录持有方确认、对端刷新、请求数及持续时间 | 分方向报告样本数、失败、未知、95 分位和最大值。正常成功链路目标 95 分位不超过 2 秒。失败不从总数抹去，不能用平均值代替。空闲无持续整组写回，界面仍可操作 |
 | V26 | 在有新记录、有旧记录、保存中断和手工修改后分别演练关闭新增写入、切回原读取、按版本撤回原配置字段、重新开启。跑相邻旧路径 | 原任务可继续，已确认执行事实、其他房间、其他用户修改和未知扩展均保留。回退不触发运行。重新开启只读取仍有效的记录，无旧命令重放 |
 
+回执核对使用 `ext.roomSettings.read` 携带原操作号和目标信息，能力为 `roomSettings.receipt.v1`。只读取当前 BGI 进程保留的原任务、组、个人或全局写入结果，核对进程纪元、房间登记、成员、实例、任务、范围及写前版本。转发查询使用新请求号，不重发保存。测试分别覆盖管道换会话、四端网关查询、窗口丢回执及旧端未返回回执。查询不支持、旧进程、记录不存在或过期时保留待核对，不从当前值推断本次写入。房间共享规则、绑定和新建任务不使用这条查询。
+
 ### 4.5 单一弹窗专项验收
 
 以下子项纳入 V22、V23 和 V24，第一次在 S1 验入口与切换，S2 验保存与回显，S3～S5 每接入一类设置均经过同一入口复测。使用真实桌面窗口记录打开的窗口数量、宿主关系、当前目标、可达操作及实际写入目标。
@@ -103,7 +105,7 @@
 
 ### 4.6 四端保存与刷新
 
-[四端验证](../../Test/MultiplayerHoeingAssistant.LogRoom.IntegrationTest/RemoteLogRoomTests.ExecutionEndpoints.cs)与[独占管道宿主](../../Test/BetterGenshinImpact.UnitTest/GameTaskTests/AutoHoeingTests/IsolatedSettingsPipeEndpoint.cs)使用同一次隔离构建。启用 `BGI_RUN_ISOLATED_SETTINGS=1` 后单独运行 `FourExecutorsPersistAndRefreshThroughGateway`。四个 BGI 测试进程各有独立用户根、管道和进程纪元；同一宿主中的四个助手视图模型经本机真实网关读写。用罐子房个人拾取延迟做正向和反向轮流写入，各 30 次。测量从发出保存开始到目标持久化、通知回传、窗口重新读取并显示新值为止。逐次核对版本、值与目标，最后核对其余成员未被覆盖。该结果不等同于四台物理设备、真实游戏或其他字段的性能结论。
+[四端验证](../../Test/MultiplayerHoeingAssistant.LogRoom.IntegrationTest/RemoteLogRoomTests.ExecutionEndpoints.cs)与[独占管道宿主](../../Test/BetterGenshinImpact.UnitTest/GameTaskTests/AutoHoeingTests/IsolatedSettingsPipeEndpoint.cs)使用同一次隔离构建。启用 `BGI_RUN_ISOLATED_SETTINGS=1` 后单独运行 `FourExecutorsPersistAndRefreshThroughGateway`。四个 BGI 测试进程各有独立用户根、管道和进程纪元；同一宿主中的四个助手视图模型经本机真实网关读写。分别以 `BGI_ISOLATED_SETTINGS_GROUP=1` 验证联机锄地原任务、`0` 验证无组罐子个人设置。两种房型均用拾取延迟做正向和反向轮流写入，各 30 次。锄地宿主加载原组对象而不启动完整 BGI 页面，核对原组文件、内存对象、未选任务和未知字段。先持有实际任务信号量并设置当前组，核对写入被拒且文件、内存和版本不变，再释放占用测试正常保存。不在该宿主启动游戏任务或验证一条龙页面刷新。测量从发出保存开始到目标持久化、通知回传、窗口重新读取并显示新值为止。逐次核对版本、值与目标，最后核对其余成员未被覆盖。该结果不等同于四台物理设备、真实游戏或其他字段的性能结论。
 
 ### 4.7 传三专项
 

@@ -11,6 +11,7 @@ internal sealed partial class RoomExecutionSettingsWindow
     {
         internal string? Error { get; set; }
         internal bool Unconfirmed { get; set; }
+        internal RoomExecutionReceiptQuery? Receipt { get; set; }
     }
     private readonly Dictionary<DraftKey, Draft> _drafts = [];
     private readonly Dictionary<DraftKey, Draft> _undo = [];
@@ -51,25 +52,35 @@ internal sealed partial class RoomExecutionSettingsWindow
         root.IsEnabled = false;
         try
         {
-            var current = await _read(new(_room.RoomCode, _type, key.Uid, key.Group), CancellationToken.None);
-            if (!_current() || current.Uid != key.Uid || current.InstanceId != key.Instance || current.Session != key.Session
-                || current.Values.Group != key.Group || key.Registration != null && current.Values.Personal?.Registration != key.Registration)
+            if (draft.Receipt is not { } query) throw new InvalidOperationException();
+            var current = await _read(new(_room.RoomCode, _type, key.Uid, key.Group, query), CancellationToken.None);
+            if (!_current() || current.Uid != key.Uid || current.InstanceId != key.Instance || current.RoomCode != _room.RoomCode
+                || current.RoomRegistration != query.Registration || !CoordinatedBatchLoop.SameEpoch(query.Epoch, current.Epoch)
+                || current.Values.Group != key.Group || key.Registration != null && current.Values.Personal?.Registration != key.Registration
+                || current.Values.Receipt is not { } receipt || receipt.OperationId != query.OperationId)
                 throw new InvalidOperationException();
-            if (draft.Changes.All(entry => (OriginalFor(key, current, entry.Key) ?? "继承") == entry.Value))
+            if (receipt.Status == "saved" && !string.IsNullOrEmpty(receipt.Revision))
             {
                 _drafts.Remove(key);
-                _status.Text = key.Uid + " · 当前值与提交一致";
+                if (_snapshot is { } shown && shown.Uid == key.Uid && shown.InstanceId == key.Instance && shown.Values.Group == key.Group)
+                    _snapshot = current;
+                _status.Text = key.Uid + (RevisionFor(key, current) == receipt.Revision ? " · 已核对原操作，保存成功" : " · 原操作已保存，之后有新修改");
             }
-            else if (RevisionFor(key, draft.Source) == RevisionFor(key, current) && draft.Source.Values.Revision == current.Values.Revision)
+            else if (receipt.Status == "rejected" && current.Session == key.Session && RevisionFor(key, current) == query.ExpectedConfigRevision)
             {
                 draft.Unconfirmed = false;
-                draft.Error = "已核对，目标仍为原版本。确认预览后可再次保存。";
+                draft.Error = "原操作未保存，可重新预览后提交。";
             }
-            else draft.Error = "目标已有其他修改，不能用旧草稿覆盖，请重新读取并预览";
+            else draft.Error = receipt.Status switch
+            {
+                "pending" => "原操作仍在处理，请稍后核对",
+                "rejected" => "原操作未保存，目标已变化，请重新读取",
+                _ => "未找到原操作回执，保留草稿，不重复提交"
+            };
         }
         catch (Exception) { draft.Error = "原目标暂不可核对，保留草稿"; }
         finally { _saving = false; root.IsEnabled = true; UpdatePreviewButton(); }
-        if (HasChanges) PreviewChanges(false); else Reload(_groups.SelectedItem as string);
+        if (HasChanges) PreviewChanges(false); else Render();
     }
     private readonly Func<RoomExecutionChange, Task<RoomExecutionResult>>? _save;
     private readonly Button _preview;
@@ -229,6 +240,9 @@ internal sealed partial class RoomExecutionSettingsWindow
                     key.TaskId, draft.Changes.ToDictionary(x => x.Key, x => key.Registration != null && x.Value == "继承" ? null! : x.Value),
                     Guid.NewGuid().ToString("N"), draft.Source.RelatedRooms ?? [], key.Registration, key.Global,
                     GroupRevision: key.Registration == null ? null : draft.Source.Values.Revision);
+                draft.Receipt = draft.Source is { RoomRegistration: { } registration, Epoch: { } epoch }
+                    ? new(change.OperationId, key.Instance, registration, key.Global ? "global" : key.Registration == null ? "group" : "personal",
+                        key.TaskId, rev, epoch) : null;
                 RoomExecutionResult result;
                 try { result = await _save!(change); }
                 catch (Exception) { result = new("unknown", "未确认保存结果，请重新读取原目标"); }

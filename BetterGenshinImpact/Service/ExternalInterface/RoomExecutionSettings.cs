@@ -38,6 +38,8 @@ internal static partial class RoomExecutionSettings
             ct.ThrowIfCancellationRequested();
             var response = InstanceIpcEnvelope.Response(request, Project(type, group, snapshot, global, Global.UserRoot));
             AppendGlobals(response.Data!, type, global);
+            if (request.Data?["receipt"] is JObject query)
+                response.Data!["receipt"] = JObject.FromObject(JobRegistry.Instance.ReadRoomWriteReceipt(request.Data, query), InstanceIpcProtocol.Serializer);
             if (PersonalView(request, type, group, Global.UserRoot, snapshot) is { } personal)
                 response.Data!["personal"] = JObject.FromObject(personal, InstanceIpcProtocol.Serializer);
             if (ExecutionScope.GetRoomSettingsView() is { } active && active["registration"] == InstanceIpcProtocol.GetStringOrNull(request.Data, "registration")

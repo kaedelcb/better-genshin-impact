@@ -43,12 +43,17 @@ internal sealed class ExternalInterfaceSession
     /// <summary>本会话所属的命名管道连接（事件推送写目标）。</summary>
     public InstanceConnection Connection => _connection;
 
-    private ExternalInterfaceSession(InstanceConnection connection)
+    private readonly IReadOnlyList<Core.Script.Group.ScriptGroup>? _isolatedGroups;
+
+    internal ExternalInterfaceSession(InstanceConnection connection, IReadOnlyList<Core.Script.Group.ScriptGroup>? isolatedGroups = null)
     {
         _connection = connection;
+        _isolatedGroups = isolatedGroups;
         try
         {
-            _logger = App.GetService<ILogger<ExternalInterfaceSession>>() ?? (Microsoft.Extensions.Logging.ILogger)NullLogger.Instance;
+            _logger = System.Windows.Application.Current is App
+                ? App.GetService<ILogger<ExternalInterfaceSession>>() ?? (Microsoft.Extensions.Logging.ILogger)NullLogger.Instance
+                : NullLogger.Instance;
         }
         catch
         {
@@ -228,7 +233,8 @@ internal sealed class ExternalInterfaceSession
         CancellationToken cancellationToken)
     {
         if (request.Operation == ExternalInterfaceOperations.RoomSettingsWrite)
-            return await RoomExecutionSettings.WriteAsync(request, () => RoomExecutionSettings.WritesEnabled && RoomActionMailbox.IsPeerCurrent(SessionId)).ConfigureAwait(false);
+            return await RoomExecutionSettings.WriteAsync(request, () => RoomExecutionSettings.WritesEnabled && RoomActionMailbox.IsPeerCurrent(SessionId),
+                _isolatedGroups).ConfigureAwait(false);
         if (ExternalInterfaceQueryPlane.TryDispatch(
                 handler,
                 _connection,

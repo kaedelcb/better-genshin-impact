@@ -47,6 +47,19 @@ internal static partial class RoomExecutionSettings
         if (field.Key == "recoverTiming") party.OnlyInTeleportRecover = party.RecoverTiming == RecoverTiming.OnlyTeleport;
     }
 
+    internal static void ApplyHostPartyValues(PathingPartyConfig party, GameTask.AutoHoeing.Multiplayer.Models.RoomConfig host)
+    {
+        var timing = host.RoomRecoverTiming is >= 0 and <= 2 ? (RecoverTiming)host.RoomRecoverTiming.Value
+            : RecoverTimingMigration.Migrate(host.OnlyInTeleportRecover);
+        void Set(string key, string value) => ApplyPartyValue(party, GroupFields.Single(field => field.Key == key), value);
+        Set("recoverTiming", Timing(timing));
+        Set("quicklySkip", On(host.QuicklySkip));
+        Set("combatScriptEndDelayMs", SyncExecParamsDecisions.ClampDelayMs(host.CombatScriptEndDelayMs).ToString());
+        Set("pickDropsAfterFightEnabled", On(host.PickDropsAfterFightEnabled));
+        Set("pickDropsAfterFightSeconds", SyncExecParamsDecisions.ClampSeconds(host.PickDropsAfterFightSeconds).ToString());
+        Set("swimmingEnabled", On(host.SwimmingEnabled));
+    }
+
     internal static void RestorePartyValues(PathingPartyConfig original, PathingPartyConfig resolved)
     {
         if (original.RoomPartyValues == null) return;

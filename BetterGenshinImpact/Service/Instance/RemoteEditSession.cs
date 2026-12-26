@@ -14,7 +14,7 @@ namespace BetterGenshinImpact.Service.Instance;
 internal static class RemoteEditSession
 {
     private static readonly object Sync = new();
-    private static readonly ILogger Logger = App.GetLogger<LogTag>();
+    private static ILogger Logger => App.GetLogger<LogTag>();
 
     /// <summary>会话超过 15 分钟未完结视为僵尸会话，强制回收。</summary>
     private static readonly TimeSpan SessionTimeout = TimeSpan.FromMinutes(15);

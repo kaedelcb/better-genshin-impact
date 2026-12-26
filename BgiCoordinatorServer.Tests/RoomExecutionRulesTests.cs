@@ -98,6 +98,10 @@ public sealed class RoomExecutionRulesTests
         Assert.True(h.Ops.SaveMemberPurchaseSettings(code, roster[1], password, updated, initial with { ShortRouteMode = false }).Success);
         Assert.False(h.Ops.SaveMemberPurchaseSettings(code, uid, password, initial, initial).Success);
         Assert.Equal(updated, auth.GetPurchaseRoom(code).Settings);
+        // 旧载荷缺少短线字段，改等待时间时不能清掉新版已保存的短线选择。
+        var legacy = initial with { MainOnlineWaitSeconds = 45, ShortRouteMode = null };
+        Assert.True(h.Ops.SaveMemberPurchaseSettings(code, roster[1], password, legacy).Success);
+        Assert.Equal(legacy with { ShortRouteMode = true }, auth.GetPurchaseRoom(code).Settings);
         var potCode = auth.Create(password, uid, roster[..3], roomType: ControlRoomType.Pot).RoomCode!;
         var pot = new PotRoomSettings([roster[1]], Limit: 3);
         var request = new PotSettingsRequest(potCode, uid, password, pot);

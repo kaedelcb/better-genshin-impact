@@ -10,6 +10,43 @@ namespace BetterGenshinImpact.UnitTest.ServiceTests.Execution;
 /// </summary>
 public class JobRegistryTests
 {
+    [Fact]
+    public async Task RoomReceiptOnlyObservesTheMatchingWriteAndNeverStartsOne()
+    {
+        var registry = new JobRegistry(startHeartbeatTimer: false);
+        var operation = Guid.NewGuid().ToString("N");
+        var request = InstanceIpcEnvelope.Request("ext.roomSettings.write", new
+        {
+            uid = "1", registration = "reg", roomType = "hoeing", groupName = "G", taskId = "T", instance = "target",
+            scope = "group", expectedConfigRevision = "before", idempotencyKey = operation
+        });
+        var epoch = JobRegistry.CurrentEpoch;
+        var query = new Newtonsoft.Json.Linq.JObject
+        {
+            ["operationId"] = operation, ["instance"] = "target", ["taskId"] = "T", ["scope"] = "group", ["expectedConfigRevision"] = "before",
+            ["epoch"] = new Newtonsoft.Json.Linq.JObject { ["processId"] = epoch.ProcessId, ["startTicksUtc"] = epoch.StartTicksUtc }
+        };
+        string Status() => Newtonsoft.Json.Linq.JObject.FromObject(registry.ReadRoomWriteReceipt(request.Data!, query))["status"]!.ToString();
+        Assert.Equal("unknown", Status());
+        var completion = new TaskCompletionSource<InstanceIpcEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var pending = registry.ExecuteRequestOnceAsync("key:" + operation, "fixture", request, () => { calls++; return completion.Task; }, CancellationToken.None);
+        Assert.Equal("pending", Status());
+        query["taskId"] = "other";
+        Assert.Equal("unknown", Status());
+        query["taskId"] = "T";
+        completion.SetResult(InstanceIpcEnvelope.Response(request, new { revision = "after" }));
+        Assert.True((await pending).Success);
+        Assert.Equal("saved", Status());
+        Assert.Equal(1, calls);
+        var next = Guid.NewGuid().ToString("N");
+        query["operationId"] = next;
+        request.Data!["idempotencyKey"] = next;
+        await registry.ExecuteRequestOnceAsync("key:" + next, "fixture", request,
+            () => Task.FromResult(InstanceIpcEnvelope.Failure(request, "room_settings_rejected", "未写入")), CancellationToken.None);
+        Assert.Equal("rejected", Status());
+    }
+
     [Theory]
     [InlineData(false, false, true, 0)]
     [InlineData(false, true, true, 0)]

@@ -18,9 +18,44 @@ public sealed partial class JobRegistry
     private sealed class RequestReceipt(string fingerprint, bool retainUntilAcknowledged = false)
     {
         public string Fingerprint { get; } = fingerprint;
+        public RoomWriteTarget? RoomTarget { get; init; }
         public bool RetainUntilAcknowledged { get; } = retainUntilAcknowledged;
         public DateTime? CompletedAtUtc { get; set; }
         public TaskCompletionSource<InstanceIpcEnvelope> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    // 只索引房间写入的目标身份，不另存参数、凭据或原始请求。查询不占用幂等窗口，也不调用写入委托。
+    private sealed record RoomWriteTarget(string? Uid, string? Registration, string? Type, string? Group, string? Scope,
+        string? Task, string? Revision, string? Instance)
+    {
+        public static RoomWriteTarget From(JObject data, JObject details)
+        {
+            string? Read(JObject node, string name) => InstanceIpcProtocol.GetStringOrNull(node, name);
+            return new(Read(data, "uid"), Read(data, "registration"), Read(data, "roomType"), Read(data, "groupName"),
+                Read(details, "scope"), Read(details, "taskId"), Read(details, "expectedConfigRevision"), Read(details, "instance"));
+        }
+    }
+
+    internal object ReadRoomWriteReceipt(JObject data, JObject query)
+    {
+        var operationId = InstanceIpcProtocol.GetStringOrNull(query, "operationId");
+        var target = RoomWriteTarget.From(data, query);
+        object Unknown() => new { operationId, status = "unknown" };
+        if (!Guid.TryParseExact(operationId, "N", out _) || string.IsNullOrEmpty(target.Uid) || string.IsNullOrEmpty(target.Registration)
+            || string.IsNullOrEmpty(target.Instance) || string.IsNullOrEmpty(target.Revision) || target.Scope is not ("group" or "global" or "personal")
+            || query["epoch"] is not JObject epoch || epoch["processId"]?.Value<int?>() != CurrentEpoch.ProcessId
+            || epoch["startTicksUtc"]?.Value<long?>() != CurrentEpoch.StartTicksUtc) return Unknown();
+        lock (_gate)
+        {
+            if (!_requestReceipts.TryGetValue("key:" + operationId, out var receipt) || receipt.RoomTarget != target
+                || receipt.CompletedAtUtc is { } at && DateTime.UtcNow - at >= IdempotencyWindowTtl) return Unknown();
+            if (!receipt.Completion.Task.IsCompletedSuccessfully) return new { operationId, status = "pending" };
+            var result = receipt.Completion.Task.Result;
+            var revision = result.Data?["revision"]?.ToString();
+            if (result.Success == true && !string.IsNullOrEmpty(revision)) return new { operationId, status = "saved", revision };
+            return result.ErrorCode is "room_settings_rejected" or "invalid_room_settings" or "request_expired"
+                ? new { operationId, status = "rejected" } : Unknown();
+        }
     }
 
     internal async Task<InstanceIpcEnvelope> ExecuteRequestOnceAsync(string key, string fingerprint,
@@ -59,7 +94,11 @@ public sealed partial class JobRegistry
             {
                 receipt = new RequestReceipt(fingerprint,
                     request.Operation == ExternalInterface.ExternalInterfaceOperations.TaskStart
-                    && request.Data?["retainUntilAcknowledged"]?.Value<bool>() == true);
+                    && request.Data?["retainUntilAcknowledged"]?.Value<bool>() == true)
+                {
+                    RoomTarget = request.Operation == ExternalInterface.ExternalInterfaceOperations.RoomSettingsWrite && request.Data is { } data
+                        ? RoomWriteTarget.From(data, data) : null
+                };
                 _requestReceipts.Add(key, receipt);
                 owner = true;
             }
