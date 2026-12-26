@@ -3773,6 +3773,7 @@ public partial class PathExecutor
             positionMatched = matched;
             if (!matched)
             {
+                if (teapotState.TravelStop.Walking) BrakeWalkingReview(teapotState.TravelStop);
                 teapotState.TravelDistance.Invalidate();
                 approach?.Reset();
             }
@@ -3978,6 +3979,9 @@ public partial class PathExecutor
                 ? await CaptureContinuousForwardFrameAsync(trustedPosition, claimed: true)
                 : teapotState.ContinuousGroundMovement ? CaptureToRectArea(StopUntrustedMovement) : CaptureToRectArea();
             long frameTick = ArrivalFrameTick(screen2);
+            if (teapotState.TravelStop.Walking && (!Bv.IsInMainUi(screen2) ||
+                !teapotState.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _)))
+                BrakeWalkingReview(teapotState.TravelStop);
             if (await SettleStoppedContinuousInputAsync(teapotState))
             {
                 lastContinuousSample = null;
@@ -4144,6 +4148,7 @@ public partial class PathExecutor
                     }
                     else
                     {
+                        if (teapotState.TravelStop.Walking) BrakeWalkingReview(teapotState.TravelStop);
                         positionMatched = false; // 后续恢复会更换截图，不能授权当前旧画面的新技能动作。
                         teapotState.TravelDistance.Invalidate();
                         Logger.LogWarning("检测到离开目标点异常，停止移动，距离1：{distance}- {x} - {y}", distance,position.X, position.Y);
@@ -4235,7 +4240,9 @@ public partial class PathExecutor
                 continue;
             }
             if (isPoint && await HandleTeapotStoppingFrameAsync(teapotState, waypoint, skillNext, skillNextDistance,
-                    originalMove, distance, freshTravelDistance, screen2, frameTick))
+                    originalMove, distance, freshTravelDistance, screen2, frameTick, position,
+                    frameTick - lastContinuousSampleTick is > 0 and <= TeapotTravelDistance.MaxAgeMs ? lastContinuousSample : null,
+                    groundHurry && !yellowBlood && teapotState.ApproachAction == TeapotApproachAction.None))
             {
                 if (groundHurry)
                 {

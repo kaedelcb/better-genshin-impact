@@ -1,11 +1,17 @@
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Input;
+using BetterGenshinImpact.Service;
+using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
+using Moq;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 
+[Collection("GlobalConfigService")]
 public class TeapotTravelStopTests
 {
     private readonly Waypoint _previous = new() { X = 50, Y = 100, MoveMode = "run" };
@@ -109,6 +115,64 @@ public class TeapotTravelStopTests
         Assert.False(next.TravelStopRequested);
         Assert.True(next.SprintMouseLogo);
         Assert.Equal(4, next.StopDistance);
+    }
+
+    [Theory]
+    [InlineData("玛薇卡", "dash", "fight")]
+    [InlineData("安娜丝塔夏", "run", null)]
+    public void WalkingReviewKeepsForwardThroughDismountAndBrakesBeforeSwitch(string role, string move, string? action)
+    {
+        var property = typeof(ConfigService).GetProperty(nameof(ConfigService.Config))!;
+        var previous = ConfigService.Config;
+        property.SetValue(null, new AllConfig());
+        try
+        {
+            var channel = new Mock<IInputChannel>();
+            using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+            var state = new TeapotTravelStopState();
+            _point.Action = action;
+            Assert.True(state.CanKeepWalking(true, role, _point, move, new(75, 100), 25, 1000, 0));
+            var step = state.Observe(TeapotFooting.ActiveSkill, 1000, 1000, true, role);
+            PathExecutor.ApplyStopInput(state, TeapotFooting.ActiveSkill, step);
+            Assert.True(state.CanKeepWalking(false, role, _point, move, new(79, 100), 21, 1100, 5));
+            PathExecutor.ApplyStopInput(state, TeapotFooting.Transition, TeapotTravelStopStep.Wait);
+            channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress), Times.Once);
+            channel.Verify(c => c.SimulateAction(GIActions.MoveForward, It.IsAny<KeyType>()), Times.Never);
+            PathExecutor.ApplyStopInput(state, TeapotFooting.ActiveSkill, TeapotTravelStopStep.Switch);
+            channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), Times.Once);
+            Assert.False(state.CanKeepWalking(false, role, _point, move, new(80, 100), 20, 1200, 0));
+        }
+        finally { property.SetValue(null, previous); }
+    }
+
+    [Theory]
+    [InlineData("瓦雷莎", "run", "path", null)]
+    [InlineData("希诺宁", "dash", "path", null)]
+    [InlineData("玛薇卡", "walk", "path", null)]
+    [InlineData("玛薇卡", "fly", "path", null)]
+    [InlineData("玛薇卡", "dash", "target", null)]
+    [InlineData("安娜丝塔夏", "dash", "path", "combat_script")]
+    public void WalkingReviewExcludesOtherMovementAndActionBoundaries(string role, string move, string type, string? action)
+    {
+        _point.Type = type;
+        _point.Action = action;
+        Assert.False(new TeapotTravelStopState().CanKeepWalking(true, role, _point, move, new(75, 100), 25, 1000, 0));
+    }
+
+    [Theory]
+    [InlineData(88f, 1100L, 0f)] // 已到制动距离
+    [InlineData(84f, 1100L, 0f)] // 步幅过大，下一帧可能越点
+    [InlineData(120f, 1100L, 0f)] // 经过节点
+    [InlineData(74f, 1100L, 0f)] // 远离节点
+    [InlineData(79f, 1000L, 0f)] // 重复帧
+    [InlineData(79f, 1301L, 0f)] // 采样中断
+    [InlineData(79f, 1100L, 15f)]
+    [InlineData(79f, 1100L, null)]
+    public void WalkingReviewRejectsUnsafeProgress(float x, long tick, float? angle)
+    {
+        var state = new TeapotTravelStopState();
+        Assert.True(state.CanKeepWalking(true, "玛薇卡", _point, "dash", new(75, 100), 25, 1000, 0));
+        Assert.False(state.CanKeepWalking(false, "玛薇卡", _point, "dash", new(x, 100), Math.Abs(100 - x), tick, angle));
     }
 
     [Fact]

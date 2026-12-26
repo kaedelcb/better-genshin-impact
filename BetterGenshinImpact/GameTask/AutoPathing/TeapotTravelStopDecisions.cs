@@ -97,6 +97,42 @@ internal sealed class TeapotTravelStopState
     internal string? Role { get; private set; }
     internal bool BrakeConfirmed(string name, long now) => Role == name && _lastBrake is long start && now - start >= 300;
 
+    // 仅继承进入复核时已按住的 W。制动后本轮不能再取得前进许可。
+    private string? _walkingRole;
+    private Point2f _walkingPosition;
+    private long _walkingTick;
+    internal bool Walking => _walkingRole != null;
+    internal void StopWalking() => _walkingRole = null;
+
+    internal bool CanKeepWalking(bool entering, string? role, Waypoint waypoint, string originalMove,
+        Point2f position, double distance, long frameTick, float? angle, Point2f? previousPosition = null)
+    {
+        if (entering)
+        {
+            if (role is not ("玛薇卡" or TeapotRelayDecisions.Anastasya) || !TeapotRelayDecisions.GroundTravel(originalMove) ||
+                waypoint.Type != WaypointType.Path.Code || !string.IsNullOrEmpty(waypoint.SyncPointId) ||
+                waypoint.PickupTargetCount != null ||
+                !string.IsNullOrEmpty(waypoint.Action) && waypoint.Action != ActionEnum.Fight.Code) return false;
+        }
+        else if (!Walking || role != _walkingRole || frameTick <= _walkingTick || frameTick - _walkingTick > TeapotTravelDistance.MaxAgeMs)
+            return false;
+
+        if (angle is not float diff || !float.IsFinite(diff) || Math.Abs(diff) >= 15 || !double.IsFinite(distance) || distance <= 12)
+            return false;
+        var prior = entering ? previousPosition : _walkingPosition;
+        if (prior is { } from)
+        {
+            // 留出一次采样和制动的距离，快速接近时提前松键。定位跳变、远离和越点都停止前进。
+            double step = position.DistanceTo(from);
+            if (step > 32 || distance > Navigation.GetDistance(waypoint, from) + 0.5 || distance <= 6 + 2 * step ||
+                ContinuousTravelDecisions.Reached(waypoint, null, position, from, 6)) return false;
+        }
+        _walkingRole = role;
+        _walkingPosition = position;
+        _walkingTick = frameTick;
+        return true;
+    }
+
     internal TeapotTravelStopStep Observe(TeapotFooting footing, long frameTick, long now, bool allowSwitch, string? role = null)
     {
         _startedAt ??= now;

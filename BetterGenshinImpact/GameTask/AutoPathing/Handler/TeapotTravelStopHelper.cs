@@ -13,6 +13,7 @@ using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Microsoft.Extensions.Logging;
+using OpenCvSharp;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
@@ -25,6 +26,24 @@ public partial class PathExecutor
     {
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+    }
+
+    private static void BrakeWalkingReview(TeapotTravelStopState state)
+    {
+        state.StopWalking();
+        BrakeTeapotTravel();
+    }
+
+    internal static void ApplyStopInput(TeapotTravelStopState state, TeapotFooting footing, TeapotTravelStopStep step)
+    {
+        bool canMove = footing is TeapotFooting.ActiveSkill or TeapotFooting.Transition or TeapotFooting.Ground &&
+            step is TeapotTravelStopStep.Wait or TeapotTravelStopStep.Dismount or TeapotTravelStopStep.Ready;
+        if (state.Walking && !canMove) BrakeWalkingReview(state);
+        if (step == TeapotTravelStopStep.Dismount)
+        {
+            if (!state.Walking) BrakeTeapotTravel();
+            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+        }
     }
 
     private Avatar? ReadStopAvatar(ImageRegion frame)
@@ -102,7 +121,11 @@ public partial class PathExecutor
         string? name = avatar is { } && TeapotRelayDecisions.Supported(avatar.Name) ? avatar.Name : null;
         string? previous = state.Role;
         if (name != null && previous != null && previous != name) ForgetStoppedTeapotTravel(previous, point);
-        switch (state.Observe(footing, frameTick, now, allowSwitch, name))
+        var step = state.Observe(footing, frameTick, now, allowSwitch, name);
+        if (step == TeapotTravelStopStep.Dismount)
+            Logger.LogInformation("自动赶路：{Name} 仍处于技能赶路，尝试按 E 退出并复核", name);
+        ApplyStopInput(state, footing, step);
+        switch (step)
         {
             case TeapotTravelStopStep.Ready:
                 ForgetStoppedTeapotTravel(name ?? previous, point);
@@ -111,11 +134,6 @@ public partial class PathExecutor
                 BrakeTeapotTravel();
                 Logger.LogInformation("自动赶路：{Name} 残留空中状态，尝试下落攻击", name);
                 InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                break;
-            case TeapotTravelStopStep.Dismount:
-                BrakeTeapotTravel();
-                Logger.LogInformation("自动赶路：{Name} 仍处于技能赶路，尝试按 E 退出并复核", name);
-                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                 break;
             case TeapotTravelStopStep.Brake:
                 BrakeTeapotTravel();
@@ -147,16 +165,18 @@ public partial class PathExecutor
         return false;
     }
 
-    // 需停车的接近区提前收回赶路任务，后续帧仍可定位，但不再向前飞行或复发赶路。
+    // 接近时收回技能任务。只允许已在前进的普通地面路段边走边复核。
     private async Task<bool> HandleTeapotStoppingFrameAsync(TeapotHurryOnState point, WaypointForTrack waypoint,
-        Waypoint? next, double? nextDistance, string originalMove, double distance, bool fresh, ImageRegion frame, long frameTick)
+        Waypoint? next, double? nextDistance, string originalMove, double distance, bool fresh, ImageRegion frame, long frameTick,
+        Point2f position, Point2f? previousPosition, bool allowWalking)
     {
         if (!ProtectTeapotFooting || point.TravelStopReady) return false;
         // 远处不增加每帧的角色/技能检测成本；walk为慢行要求，残留技能需立即退出。
         if (!point.TravelStopRequested && (!fresh || distance > 40 && originalMove != MoveModeEnum.Walk.Code ||
             TeapotTravelStopDecisions.IsExplicitAirAction(waypoint) || originalMove == MoveModeEnum.Fly.Code || originalMove == MoveModeEnum.Jump.Code)) return false;
         var avatar = ReadStopAvatar(frame);
-        if (!point.TravelStopRequested)
+        bool entering = !point.TravelStopRequested;
+        if (entering)
         {
             if (avatar == null || !TeapotRelayDecisions.Supported(avatar.Name) ||
                 !TeapotTravelStopDecisions.NeedsStop(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
@@ -173,12 +193,30 @@ public partial class PathExecutor
             point.SuppressOrdinarySprint();
             Logger.LogDebug("自动赶路：{Name} 进入停车确认区，剩余距离 {Distance:F1}", avatar.Name, distance);
         }
-        BrakeTeapotTravel();
+        var state = point.TravelStop;
         point.RequestHurryStop();
+        if (entering || state.Walking)
+        {
+            bool eligible = allowWalking && fresh && !point.StallMovementPaused && !point.StallCancelling &&
+                !point.IsFlyingIn && !point.MavuikaRouteFlightBusy && ForwardKeyDown() &&
+                avatar?.Name is "玛薇卡" or TeapotRelayDecisions.Anastasya && ContinuousForwardFrameSafe(frame);
+            float? angle = eligible ? CameraRotateService.TryRotateToApproach(_rotateTask,
+                Navigation.GetTargetOrientation(waypoint, position), frame, 15) : null;
+            if (!eligible || !point.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _) ||
+                !state.CanKeepWalking(entering, avatar?.Name, waypoint, originalMove, position, distance, frameTick, angle, previousPosition))
+                BrakeWalkingReview(state);
+            else if (entering)
+            {
+                InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+                Logger.LogDebug("自动赶路：{Name} 保持 W 边走边复核，剩余距离 {Distance:F1}", avatar!.Name, distance);
+            }
+        }
+        else BrakeTeapotTravel();
         if (point.HurryInputBusy) return true;
         await point.StopRelayActionAsync(ct);
         if (!await AdvanceTeapotStopAsync(point.TravelStop, avatar, frame, frameTick, ct,
                 allowSwitch: waypoint.Action != ActionEnum.CombatScript.Code, point: point)) return true;
+        state.StopWalking();
         point.TravelStopReady = true;
         point.MwktiaoIn = point.MavuikaFlightNeedsFinish = false;
         if (point.ApproachAction != TeapotApproachAction.None) point.SuppressOrdinarySprint();
