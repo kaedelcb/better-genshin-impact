@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
 
@@ -8,13 +9,68 @@ internal sealed class TeapotTravelDistance
 {
     // 茶包寻路正常每轮等待 100ms；超过三个等待周期的采样不再授权新的加速动作。
     internal const int MaxAgeMs = 300;
-    internal sealed record Sample(double Distance, long FrameTick, bool Matched);
+    private const double MaxClosingSpeed = 60;
+    private const double MavuikaExitSeconds = 2.1;
+    internal const double MaxExitDistance = 6 + MaxClosingSpeed * MavuikaExitSeconds;
+    internal sealed record Sample(double Distance, long FrameTick, bool Matched, double ClosingSpeed);
     private Sample? _latest;
 
-    internal void Publish(double distance, long frameTick, bool matched) =>
-        Volatile.Write(ref _latest, new Sample(distance, frameTick, matched));
+    internal void Publish(double distance, long frameTick, bool matched)
+    {
+        var prior = Volatile.Read(ref _latest);
+        double speed = 0;
+        if (matched && prior is { Matched: true } && double.IsFinite(distance) && double.IsFinite(prior.Distance))
+        {
+            long elapsed = frameTick - prior.FrameTick;
+            double progress = prior.Distance - distance;
+            if (elapsed == 0) return; // 同一帧不更新速度或距离。
+            if (elapsed is > 0 and <= MaxAgeMs && progress is >= 0 and <= 32)
+                speed = Math.Min(MaxClosingSpeed, progress * 1000 / elapsed);
+        }
+        Volatile.Write(ref _latest, new Sample(distance, frameTick, matched, speed));
+    }
 
     internal void Invalidate() => Volatile.Write(ref _latest, null);
+
+    // 每帧用同一份定位规划启停。兼容直线只看原启动门槛，必须退出的路段预留启动、移动和确认的行程。
+    internal readonly record struct GroundPlan(double ExitDistance, double StartDistance, double JumpDistance)
+    {
+        internal bool NeedsExit(double remaining) => ExitDistance > 0 && remaining <= ExitDistance;
+    }
+
+    internal GroundPlan PlanGround(string mode, string role, int startupDistance, bool mustExit)
+    {
+        if (!mustExit) return new(0, startupDistance, startupDistance);
+        double speed = Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;
+        double minimum = TeapotRelayDecisions.ApproachDistance(mode, role);
+        if (role is not ("玛薇卡" or TeapotRelayDecisions.Anastasya)) minimum = Math.Min(minimum, Math.Max(6, startupDistance));
+        // 玛薇卡的首次退出可能要重试一次，冰神/希诺宁需要技能切换，瓦雷莎只需松键制动。
+        double exitSeconds = role switch
+        {
+            "玛薇卡" => MavuikaExitSeconds,
+            "瓦雷莎" => 0.4,
+            _ => 0.7
+        };
+        double startSeconds = role switch
+        {
+            "玛薇卡" => 1.0,
+            TeapotRelayDecisions.Anastasya => 1.0,
+            "瓦雷莎" => 0.7,
+            _ => 0.4
+        };
+        // 新上车/疾冲的速度可能显著高于步行，按实际赶路速度的下限预留，而不是拿起步时的慢速外推。
+        speed = Math.Max(speed, role == "玛薇卡" ? 40 : 25);
+        double exit = Math.Max(minimum, 6 + speed * exitSeconds);
+        double start = Math.Max(startupDistance, exit + speed * startSeconds);
+        return new(exit, start, Math.Max(start, exit + speed * 0.5));
+    }
+
+    internal GroundPlan PlanGround(string mode, Waypoint current, Waypoint? next, double? nextDistance,
+        string role, int startupDistance, bool sharpTurn)
+    {
+        bool mustExit = !TeapotRelayDecisions.CanContinue(mode, current, next, nextDistance) || sharpTurn;
+        return PlanGround(mode, role, startupDistance, mustExit);
+    }
 
     // 退出与启动距离独立；连续兼容路点不因进入固定半径而强制下车。
     internal static bool LegacyApproach(string mode, double distance, bool nextHasAction, string avatar, bool continuousApproach) =>

@@ -105,29 +105,34 @@ internal sealed class TeapotTravelStopState
     private Point2f _walkingPosition;
     private long _walkingTick;
     internal bool Walking => _walkingRole != null;
+    internal static float SteeringLimit(double distance) => distance > 25 ? 30 : 15;
     internal void StopWalking() => _walkingRole = null;
 
     internal bool CanKeepWalking(bool entering, string? role, Waypoint waypoint, string originalMove,
-        Point2f position, double distance, long frameTick, float? angle, Point2f? previousPosition = null)
+        Point2f position, double distance, long frameTick, float? angle, Point2f? previousPosition = null, long previousTick = 0)
     {
         if (entering)
         {
             if (role is not ("玛薇卡" or "希诺宁" or TeapotRelayDecisions.Anastasya) || !TeapotRelayDecisions.GroundTravel(originalMove) ||
                 waypoint.Type != WaypointType.Path.Code || !string.IsNullOrEmpty(waypoint.SyncPointId) ||
                 waypoint.PickupTargetCount != null ||
-                !string.IsNullOrEmpty(waypoint.Action) && waypoint.Action != ActionEnum.Fight.Code) return false;
+                !string.IsNullOrEmpty(waypoint.Action) && waypoint.Action != ActionEnum.Fight.Code &&
+                !(waypoint is WaypointForTrack { CombatScript: { } script } && waypoint.Action == ActionEnum.CombatScript.Code &&
+                  !TeapotTravelStopDecisions.RequiresFineFooting(waypoint, script))) return false;
         }
         else if (!Walking || role != _walkingRole || frameTick <= _walkingTick || frameTick - _walkingTick > TeapotTravelDistance.MaxAgeMs)
             return false;
 
-        if (angle is not float diff || !float.IsFinite(diff) || Math.Abs(diff) >= 15 || !double.IsFinite(distance) || distance <= 12)
+        if (angle is not float diff || !float.IsFinite(diff) || Math.Abs(diff) >= SteeringLimit(distance) || !double.IsFinite(distance) || distance <= 12)
             return false;
         var prior = entering ? previousPosition : _walkingPosition;
         if (prior is { } from)
         {
-            // 留出一次采样和制动的距离，快速接近时提前松键。定位跳变、远离和越点都停止前进。
+            // 按真实采样间隔折算制动行程，不能把一帧耗时较长的位移当成两个完整步长。
             double step = position.DistanceTo(from);
-            if (step > 32 || distance > Navigation.GetDistance(waypoint, from) + 0.5 || distance <= 6 + 2 * step ||
+            long elapsed = frameTick - (entering ? previousTick : _walkingTick);
+            double brakeDistance = 6 + step * 250 / Math.Max(100, elapsed);
+            if (step > 32 || distance > Navigation.GetDistance(waypoint, from) + 0.5 || distance <= brakeDistance ||
                 ContinuousTravelDecisions.Reached(waypoint, null, position, from, 6)) return false;
         }
         _walkingRole = role;

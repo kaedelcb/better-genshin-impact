@@ -1,11 +1,66 @@
 using System.Runtime.CompilerServices;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 
 public class TeapotHurryDistanceTests
 {
+    [Theory]
+    [InlineData("fight", 80.0)]
+    [InlineData("combat_script", 112.8)]
+    public void F021ShortApproachDoesNotStartABoardAndImmediateExit(string action, double remaining)
+    {
+        var distance = new TeapotTravelDistance();
+        var target = new Waypoint { MoveMode = "dash", Action = action };
+        distance.Publish(remaining, 1000, true);
+        var plan = distance.PlanGround("连续赶路", target, null, null, "玛薇卡", 45, false);
+        Assert.False(distance.TryRead(1000, plan.StartDistance, out _, out _));
+        Assert.True(plan.StartDistance > plan.ExitDistance);
+        Assert.True(plan.NeedsExit(remaining - 25)); // 已在车上时提前退出，不再等到剩余 40 才开始。
+        distance.Publish(180, 1200, true);
+        Assert.True(distance.TryRead(1200, plan.StartDistance, out _, out _));
+    }
+
+    [Theory]
+    [InlineData("玛薇卡")]
+    [InlineData("安娜丝塔夏")]
+    [InlineData("瓦雷莎")]
+    [InlineData("希诺宁")]
+    public void GroundPlanReservesExitOnlyAtBoundariesAndRespectsConfiguredStart(string role)
+    {
+        var distance = new TeapotTravelDistance();
+        var point = new Waypoint { MoveMode = "dash" };
+        var next = new Waypoint { MoveMode = "run" };
+        var straight = distance.PlanGround("连续赶路", point, next, 60, role, 45, false);
+        Assert.Equal(45, straight.StartDistance);
+        Assert.False(straight.NeedsExit(0));
+        var turn = distance.PlanGround("连续赶路", point, next, 60, role, 45, true);
+        Assert.True(turn.NeedsExit(turn.ExitDistance));
+        Assert.False(turn.NeedsExit(turn.ExitDistance + 1));
+        Assert.True(turn.StartDistance > turn.ExitDistance);
+        Assert.True(turn.StartDistance >= 45);
+        Assert.Equal(300, distance.PlanGround("连续赶路", point, next, 60, role, 300, true).StartDistance);
+    }
+
+    [Fact]
+    public void ExitLeadTracksFreshClosingSpeedAndIgnoresDuplicateOrLostFrames()
+    {
+        var distance = new TeapotTravelDistance();
+        distance.Publish(120, 1000, true);
+        var slow = distance.PlanGround("连续赶路", "玛薇卡", 45, true);
+        distance.Publish(109, 1200, true);
+        var fast = distance.PlanGround("连续赶路", "玛薇卡", 45, true);
+        Assert.True(fast.ExitDistance > slow.ExitDistance);
+        distance.Publish(80, 1200, true);
+        Assert.Equal(fast, distance.PlanGround("连续赶路", "玛薇卡", 45, true));
+        distance.Publish(80, 1300, false);
+        Assert.False(distance.TryRead(1300, -1, out _, out _));
+        distance.Publish(77, 1400, true);
+        Assert.Equal(slow, distance.PlanGround("连续赶路", "玛薇卡", 45, true));
+    }
+
     [Fact]
     public void LatestDistanceOverridesActionStartupDistance()
     {

@@ -166,24 +166,32 @@ public partial class PathExecutor
         return false;
     }
 
+    private TeapotTravelDistance.GroundPlan GroundPlan(TeapotHurryOnState point, Waypoint waypoint,
+        Waypoint? next, double? nextDistance, string role) => point.TravelDistance.PlanGround(
+            PartyConfig.TravelMode, waypoint, next, nextDistance, role, PartyConfig.GetTeapotDistance(role),
+            RelayTurnTooSharp(waypoint, next, role));
+
     // 接近时收回技能任务。只允许已在前进的普通地面路段边走边复核。
     private async Task<bool> HandleTeapotStoppingFrameAsync(TeapotHurryOnState point, WaypointForTrack waypoint,
         Waypoint? next, double? nextDistance, string originalMove, double distance, bool fresh, ImageRegion frame, long frameTick,
-        Point2f position, Point2f? previousPosition, bool allowWalking)
+        Point2f position, Point2f? previousPosition, long previousTick, bool allowWalking)
     {
         if (!ProtectTeapotFooting || point.TravelStopReady) return false;
-        // 远处不增加每帧的角色/技能检测成本；walk为慢行要求，残留技能需立即退出。
-        if (!point.TravelStopRequested && (!fresh || distance > 40 && originalMove != MoveModeEnum.Walk.Code ||
+        // 先算退出行程，只有到达该范围才读取技能图标。慢行要求仍立即收回残留技能。
+        if (!point.TravelStopRequested && (!fresh || distance > TeapotTravelDistance.MaxExitDistance && originalMove != MoveModeEnum.Walk.Code ||
             TeapotTravelStopDecisions.IsExplicitAirAction(waypoint) || originalMove == MoveModeEnum.Fly.Code || originalMove == MoveModeEnum.Jump.Code)) return false;
         var avatar = ReadStopAvatar(frame);
         bool entering = !point.TravelStopRequested;
         TeapotFooting? observed = null;
         if (entering)
         {
-            if (avatar == null || !TeapotRelayDecisions.Supported(avatar.Name) ||
-                !TeapotTravelStopDecisions.NeedsStop(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
+            if (avatar == null || !TeapotRelayDecisions.Supported(avatar.Name)) return false;
+            bool needsExit = TeapotRelayDecisions.GroundTravel(originalMove)
+                ? GroundPlan(point, waypoint, next, nextDistance, avatar.Name).NeedsExit(distance)
+                : TeapotTravelStopDecisions.NeedsStop(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
                     RelayTurnTooSharp(waypoint, next, avatar.Name), TeapotTravelStopDecisions.RequiresFineFooting(waypoint, waypoint.CombatScript),
-                    avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name))) return false;
+                    avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name));
+            if (!needsExit) return false;
             observed = await ReadTeapotFootingAsync(avatar, point.TravelStop, frame, ct);
             var record = _teapotRelay?.Record(avatar.Name);
             bool hasTravel = record?.Active == true || point.HurryInputBusy ||
@@ -191,6 +199,7 @@ public partial class PathExecutor
                 avatar.Name == "瓦雷莎" && (record?.Varesa.HasAttemptOrConfirmed == true || point.LegacyVaresa.HasAttemptOrConfirmed);
             // 单纯出战的瓦雷莎没有疾冲记录时，不在每个路点重复松 W。
             if (observed is not (TeapotFooting.Airborne or TeapotFooting.ActiveSkill) && !hasTravel) return false;
+            point.PendingGroundSwitch = null;
             point.TravelStopRequested = true;
             point.HurryOnLogo = false;
             point.SuppressOrdinarySprint();
@@ -204,9 +213,9 @@ public partial class PathExecutor
                 !point.IsFlyingIn && !point.MavuikaRouteFlightBusy && ForwardKeyDown() &&
                 avatar?.Name is "玛薇卡" or "希诺宁" or TeapotRelayDecisions.Anastasya && ContinuousForwardFrameSafe(frame);
             float? angle = eligible ? CameraRotateService.TryRotateToApproach(_rotateTask,
-                Navigation.GetTargetOrientation(waypoint, position), frame, 15) : null;
+                Navigation.GetTargetOrientation(waypoint, position), frame, TeapotTravelStopState.SteeringLimit(distance)) : null;
             if (!eligible || !point.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _) ||
-                !state.CanKeepWalking(entering, avatar?.Name, waypoint, originalMove, position, distance, frameTick, angle, previousPosition))
+                !state.CanKeepWalking(entering, avatar?.Name, waypoint, originalMove, position, distance, frameTick, angle, previousPosition, previousTick))
             {
                 if (state.Walking)
                     Logger.LogDebug("自动赶路：{Name} 复核中松 W，剩余距离 {Distance:F1}，方向偏差 {Angle:F1}，定位有效 {Fresh}",
@@ -233,15 +242,23 @@ public partial class PathExecutor
         else if (TeapotRelayDecisions.CanRestoreApproachSprint(PartyConfig.TravelMode, waypoint, originalMove, true, false))
             point.RestoreOrdinarySprint();
         Logger.LogInformation("自动赶路：{Name} 停车状态已确认，继续定位", state.Role ?? avatar?.Name ?? "普通行走");
-        // 已持 W 的接近帧可直接进入正常到点判断。瓦雷莎在 300ms 制动内完成复核后，按本帧距离恢复前进。
+        // 复核完成的独立帧已包含当前位置，近点直接交给到点判断；仍需前进则先核对朝向。
         if (!allowWalking || !fresh || !point.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _)) return true;
-        return !ContinueAfterGroundReview(point, walking, distance, walking || ContinuousForwardFrameSafe(frame));
+        bool safe = walking || ContinuousForwardFrameSafe(frame) && avatar?.Name == state.Role;
+        if (safe && !walking && distance >= point.StopDistance)
+        {
+            // 这里只读朝向，实际转向仍由主循环负责，避免同一帧重复转动。
+            float? diff = CameraRotateService.TryRotateToApproach(_rotateTask, Navigation.GetTargetOrientation(waypoint, position), frame, 0);
+            safe = diff is float angle && Math.Abs(angle) < 15 && point.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _);
+        }
+        return !ContinueAfterGroundReview(point, walking, distance, safe);
     }
 
     internal static bool ContinueAfterGroundReview(TeapotHurryOnState point, bool walking, double distance, bool safeFrame)
     {
         if (!point.TravelStopReady || !point.CanResumeForward || !safeFrame) return false;
-        if (!walking && (point.TravelStop.Role != "瓦雷莎" || point.TravelStop.NeedsReposition)) return false;
+        if (!walking && (point.TravelStop.Role == null || point.ApproachAction != TeapotApproachAction.None ||
+            point.TravelStop.NeedsReposition && point.TravelStop.Role == "瓦雷莎")) return false;
         point.ConfirmTravelStopped();
         if (!walking && distance >= point.StopDistance && !ForwardKeyDown())
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);

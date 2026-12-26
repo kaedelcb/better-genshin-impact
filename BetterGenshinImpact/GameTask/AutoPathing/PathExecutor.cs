@@ -3975,6 +3975,14 @@ public partial class PathExecutor
                 ? await CaptureContinuousForwardFrameAsync(trustedPosition, claimed: true)
                 : teapotState.ContinuousGroundMovement ? CaptureToRectArea(StopUntrustedMovement) : CaptureToRectArea();
             long frameTick = ArrivalFrameTick(screen2);
+            if (teapotState.PendingGroundSwitch is { } switching && !Bv.IsInMainUi(screen2))
+            {
+                teapotState.PendingGroundSwitch = null;
+                StopUntrustedMovement();
+                if (Bv.IsInRevivePrompt(screen2)) await SwitchRelayAvatarAsync(switching, relay!, teapotState);
+                else relay!.Record(switching.Name).ProbeAfter = DateTime.UtcNow.AddSeconds(3);
+                continue;
+            }
             if (teapotState.TravelStop.Walking && (!Bv.IsInMainUi(screen2) ||
                 !teapotState.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _)))
                 BrakeWalkingReview(teapotState.TravelStop);
@@ -4238,7 +4246,7 @@ public partial class PathExecutor
             if (isPoint && await HandleTeapotStoppingFrameAsync(teapotState, waypoint, skillNext, skillNextDistance,
                     originalMove, distance, freshTravelDistance, screen2, frameTick, position,
                     frameTick - lastContinuousSampleTick is > 0 and <= TeapotTravelDistance.MaxAgeMs ? lastContinuousSample : null,
-                    groundHurry && !yellowBlood && teapotState.ApproachAction == TeapotApproachAction.None))
+                    lastContinuousSampleTick, groundHurry && !yellowBlood && teapotState.ApproachAction == TeapotApproachAction.None))
             {
                 if (groundHurry)
                 {
@@ -4311,7 +4319,10 @@ public partial class PathExecutor
             }
             Point2f? priorSample = sampleTick - lastContinuousSampleTick <= 500 ? lastContinuousSample : null;
             double? continuousArrivalRadius = null;
-            if (!teapotState.TravelStopRequested && !skipSoloHurryForStall && TryPrepareContinuousForwardHandoff(relay, teapotState, waypoint, nextWaypoint,
+            // 退出复核完成后仍可交接普通 W；异常停车和未完成的退出不能越过本点。
+            bool canHandoff = teapotState.PendingGroundSwitch == null && (!teapotState.TravelStopRequested ||
+                teapotState.TravelStopReady && teapotState.ApproachAction == TeapotApproachAction.None && teapotState.CanResumeForward);
+            if (canHandoff && !skipSoloHurryForStall && TryPrepareContinuousForwardHandoff(relay, teapotState, waypoint, nextWaypoint,
                     continuousMovementTarget, position, priorSample, screen2, allowContinuousForwardHandoff, freshForHandoff, yellowBlood,
                     fastMode && teapotState.SprintMouseLogo || incomingSprint && sampleTick - entrySampleTick <= 300 ||
                     (DateTime.UtcNow - fastModeColdTime).TotalMilliseconds is >= 0 and <= 1200,
@@ -4334,10 +4345,7 @@ public partial class PathExecutor
             if (relay == null && !PartyConfig.UseNewHurrySystem && avatar?.Name == "玛薇卡" &&
                 (soloRiding ?? (avatar.IsActive(screen2) && IsTeapotTravelActiveByFrame(avatar, screen2))))
             {
-                bool braking = !TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, skillNext, skillNextDistance) ||
-                    RelayTurnTooSharp(waypoint, skillNext, avatar.Name);
-                mavuikaBoostMinimum = TeapotRelayDecisions.MavuikaMovementMinimum(true, (int)mavuikaBoostMinimum,
-                    braking ? TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, avatar.Name) : 0);
+                mavuikaBoostMinimum = Math.Max(10, GroundPlan(teapotState, waypoint, skillNext, skillNextDistance, avatar.Name).ExitDistance);
             }
             bool mavuikaExtraSprint = avatar?.Name == "玛薇卡" && (PartyConfig.UseNewHurrySystem ||
                 !teapotState.TravelStopRequested && !teapotState.LegacyGroundApproaching && teapotState.TravelDistance.TryRead(Environment.TickCount64,
@@ -4895,10 +4903,8 @@ public partial class PathExecutor
             var sprintRole = relay?.LastActive ?? avatar?.Name;
             if (ordinarySprintAllowed && teapotTravel && sprintRole is "玛薇卡" or "希诺宁" &&
                 (!teapotState.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _) ||
-                 (!teapotState.TravelDistance.TryRead(Environment.TickCount64, sprintRole == "玛薇卡"
-                        ? TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, sprintRole) : PartyConfig.GetTeapotDistance(sprintRole), out _, out _) &&
-                  (!TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, skillNext, skillNextDistance) ||
-                    RelayTurnTooSharp(waypoint, skillNext, sprintRole)))) &&
+                 !teapotState.TravelDistance.TryRead(Environment.TickCount64,
+                    GroundPlan(teapotState, waypoint, skillNext, skillNextDistance, sprintRole).ExitDistance, out _, out _)) &&
                 _combatScenes?.SelectAvatar(sprintRole) is { } sprintAvatar && sprintAvatar.IsActive(screen2) &&
                 IsTeapotTravelActiveByFrame(sprintAvatar, screen2))
             {

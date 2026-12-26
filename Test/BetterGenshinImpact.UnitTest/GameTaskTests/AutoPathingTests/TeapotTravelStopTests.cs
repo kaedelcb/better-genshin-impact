@@ -160,6 +160,16 @@ public class TeapotTravelStopTests
         Assert.False(new TeapotTravelStopState().CanKeepWalking(true, role, _point, move, new(75, 100), 25, 1000, 0));
     }
 
+    [Fact]
+    public void F021SlowSamplingDoesNotBrakeAt23UnitsWithStableHeading()
+    {
+        var state = new TeapotTravelStopState();
+        _point.Action = "fight";
+        Assert.True(state.CanKeepWalking(true, "玛薇卡", _point, "dash", new(65.4f, 100), 34.6, 1000, 0));
+        Assert.True(state.CanKeepWalking(false, "玛薇卡", _point, "dash", new(76.5f, 100), 23.5, 1275, -3));
+        Assert.False(state.CanKeepWalking(false, "玛薇卡", _point, "dash", new(90, 100), 10, 1490, 0));
+    }
+
     [Theory]
     [InlineData(88f, 1100L, 0f)] // 已到制动距离
     [InlineData(84f, 1100L, 0f)] // 步幅过大，下一帧可能越点

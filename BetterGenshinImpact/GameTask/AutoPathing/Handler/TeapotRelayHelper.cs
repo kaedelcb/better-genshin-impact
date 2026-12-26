@@ -404,6 +404,25 @@ public partial class PathExecutor
             record.CdObservedAt, avatar.LastSkillTime, trusted, fallback, tracked?.ObservedAt ?? default, tracked?.ReadyAt ?? default);
     }
 
+    // 普通地面切换只发一次角色键。主循环继续定位和转向，下一张独立画面确认身份后才允许技能输入。
+    private void BeginGroundSwitch(Avatar target, TeapotRelayState relay, TeapotHurryOnState point, long frameTick)
+    {
+        ct.ThrowIfCancellationRequested();
+        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+        InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
+        target.CombatScenes.UpdateTrySwitchTarget(target.Index);
+        InputHub.Foreground.SimulateAction(target.Index switch
+        {
+            1 => GIActions.SwitchMember1, 2 => GIActions.SwitchMember2,
+            3 => GIActions.SwitchMember3, 4 => GIActions.SwitchMember4,
+            5 => GIActions.SwitchMember5, _ => throw new InvalidOperationException("无效的队伍角色索引")
+        });
+        point.PendingGroundSwitch = target;
+        point.SwitchFrameTick = frameTick;
+        point.SuppressOrdinarySprint();
+        relay.SwitchAfter = DateTime.UtcNow.AddSeconds(1);
+    }
+
     private async Task<bool> SwitchRelayAvatarAsync(Avatar target, TeapotRelayState relay, TeapotHurryOnState point)
     {
         await point.StopRelayActionAsync(ct);
@@ -563,6 +582,27 @@ public partial class PathExecutor
         }
         var candidates = ResolveRelayCandidates(relay);
         var activeIndex = _combatScenes.GetActiveAvatarIndex(frame, relay.ActiveCheck);
+        if (point.PendingGroundSwitch is { } pendingTarget)
+        {
+            if (!freshPosition || !ContinuousForwardFrameSafe(frame) || activeIndex < 1 || activeIndex > _combatScenes.AvatarCount)
+            {
+                point.PendingGroundSwitch = null;
+                relay.Record(pendingTarget.Name).ProbeAfter = DateTime.UtcNow.AddSeconds(3);
+                StopUntrustedMovement();
+                return true;
+            }
+            if (frameTick <= point.SwitchFrameTick || activeIndex != pendingTarget.Index && frameTick - point.SwitchFrameTick < 600)
+                return false;
+            point.PendingGroundSwitch = null;
+            if (activeIndex != pendingTarget.Index)
+            {
+                relay.Record(pendingTarget.Name).ProbeAfter = DateTime.UtcNow.AddSeconds(3);
+                point.RestoreOrdinarySprint();
+                Logger.LogInformation("自动赶路：接力切换 {Name} 未确认，普通移动后再试", pendingTarget.Name);
+                return false;
+            }
+            Logger.LogInformation("自动赶路：接力 {From} → {To}", relay.LastActive ?? "普通移动", pendingTarget.Name);
+        }
         if (activeIndex < 1 || activeIndex > _combatScenes.AvatarCount)
         {
             await point.StopRelayActionAsync(ct);
@@ -580,11 +620,15 @@ public partial class PathExecutor
         bool eligible = !CannotUseHurryConfirm(frame) && !SwimmingConfirm(frame);
         bool canSwitch = motion == MotionStatus.Normal && eligible;
         var turnTooSharp = RelayTurnTooSharp(waypoint, next, current.Name);
-        bool Approaches(string name) => TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next,
-            nextDistance, distance, name, PartyConfig.GetTeapotDistance(name), RelayTurnTooSharp(waypoint, next, name));
-        // 当前角色距离不足不能拦住另一个仍符合启动距离的角色。全部进入接近区或实际技能
-        // 已确认且需要制动时才锁存；未确认的启动动作可单独取消，其他候选仍可继续。
-        point.RelayApproaching |= freshPosition && candidates.Length > 0 && candidates.All(Approaches);
+        bool groundMove = TeapotRelayDecisions.GroundTravel(originalMove);
+        double StartupDistance(string name) => groundMove ? GroundPlan(point, waypoint, next, nextDistance, name).StartDistance
+            : PartyConfig.GetTeapotDistance(name);
+        bool Approaches(string name) => groundMove
+            ? GroundPlan(point, waypoint, next, nextDistance, name).NeedsExit(distance)
+            : TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
+                name, PartyConfig.GetTeapotDistance(name), RelayTurnTooSharp(waypoint, next, name));
+        // 普通移动可以直接到点。只有已启动的技能需要收尾，不能因为候选都太近而切回行走位。
+        point.RelayApproaching |= !groundMove && freshPosition && candidates.Length > 0 && candidates.All(Approaches);
         if (relay.LastActive != current.Name)
         {
             bool pending = !point.SoloAction.IsCompleted;
@@ -838,7 +882,7 @@ public partial class PathExecutor
         // 冷却候选只在需要时检查前台图标；切到后台角色前用各自记录跳过仍在冷却者。
         var possible = TeapotRelayDecisions.StartupCandidates(relay.Primary, relay.Secondary,
             candidates, distance, PartyConfig.GetTeapotDistance,
-            name => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) && !Approaches(name));
+            name => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) && distance > StartupDistance(name) && !Approaches(name));
         TravelAvailability Availability(string name)
         {
             var avatar = _combatScenes.SelectAvatar(name);
@@ -852,10 +896,18 @@ public partial class PathExecutor
         if (chosen == null) return false;
         var target = _combatScenes.SelectAvatar(chosen);
         if (target == null || !TryTravelDistance(point, chosen, "接力启动/切人", distance,
-                PartyConfig.GetTeapotDistance(chosen), out _)) return false;
+                StartupDistance(chosen), out _)) return false;
         if (target.Index != activeIndex)
         {
             if (now < relay.SwitchAfter) return false;
+            // 切人也要留出路程，避免刚切完就进入退出区。仅普通直行、已持 W 时沿用前进输入。
+            if (groundMove && !point.TravelDistance.TryRead(Environment.TickCount64, StartupDistance(chosen) + 25, out _, out _))
+                return false;
+            if (groundMove && !turnTooSharp && point.ContinuousGroundMovement && ForwardKeyDown() && ContinuousForwardFrameSafe(frame))
+            {
+                BeginGroundSwitch(target, relay, point, frameTick);
+                return false;
+            }
             await SwitchRelayAvatarAsync(target, relay, point);
             return true;
         }
@@ -870,7 +922,7 @@ public partial class PathExecutor
             StartRelayCdProbe(relay, target, frame, now); // 同一出战位已有未完成的读屏时直接复用，不等待也不排队。
         else
             relay.CdProbe.Invalidate();
-        if (!point.TravelDistance.TryRead(Environment.TickCount64, PartyConfig.GetTeapotDistance(chosen), out _, out _))
+        if (!point.TravelDistance.TryRead(Environment.TickCount64, StartupDistance(chosen), out _, out _))
             return false;
         if (chosen == "玛薇卡")
         {

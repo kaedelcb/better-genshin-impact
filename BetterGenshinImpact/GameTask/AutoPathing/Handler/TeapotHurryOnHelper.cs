@@ -105,6 +105,8 @@ public partial class PathExecutor
         public VaresaHurryState LegacyVaresa = new(); // 旧单角色的实际施放证据，可交给紧邻的持续疾冲路段。
         public int LegacyVaresaMissingFrames;
         public DateTime LegacyHurrySwitchAfter;
+        public Avatar? PendingGroundSwitch;
+        public long SwitchFrameTick;
         public bool KeepForwardOnDispose;
         public bool KeepStartupOnDispose;
         public bool ContinuousGroundMovement;
@@ -427,9 +429,12 @@ public partial class PathExecutor
                     ? ridingNeedsBrake ? TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, avatar.Name) : 0
                     : PartyConfig.TravelMode == "连续赶路" ? continuousApproach ? 40 : 0
                     : !string.IsNullOrEmpty(nextWaypoint?.Action) ? 30 : 25;
-                double movementMinimum = avatar.Name == "玛薇卡"
-                    ? TeapotRelayDecisions.MavuikaMovementMinimum(mavuikaRiding || mavuikaRideProtected, startupDistance, ridingApproachDistance)
-                    : startupDistance;
+                bool groundMove = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode);
+                var plan = GroundPlan(st, waypoint, nextWaypoint, nextDistance, avatar.Name);
+                if (groundMove) ridingApproachDistance = plan.ExitDistance;
+                double movementMinimum = groundMove ? plan.StartDistance : startupDistance;
+                if (avatar.Name == "玛薇卡" && (mavuikaRiding || mavuikaRideProtected))
+                    movementMinimum = Math.Max(10, ridingApproachDistance);
 
                 // 地面玛薇卡与希诺宁的接近/退出不再排在后台动作完成之后，兼容连续路段仍延续技能。
                 if (avatar.Name == "希诺宁" && ContinuousTeapot)
@@ -760,7 +765,8 @@ public partial class PathExecutor
                             bool jumpAuthorized = !st.IsFlyingIn && _mwkFlyJumpDistance > 0 && waypoint.MoveMode != MoveModeEnum.Fly.Code &&
                                 notflying && (DateTime.UtcNow - _lastMwkFlyJumpTime).TotalSeconds > 1.5 &&
                                 MwkFlyJumpDecisions.ShouldTriggerMwkFlyJump(_mwkFlyJumpDistance, distance, false) &&
-                                st.TravelDistance.TryRead(Environment.TickCount64, Math.Max(ridingApproachDistance, _mwkFlyJumpDistance), out _, out _);
+                                st.TravelDistance.TryRead(Environment.TickCount64,
+                                    Math.Max(groundMove ? plan.JumpDistance : ridingApproachDistance, _mwkFlyJumpDistance), out _, out _);
                             // 地面已确认骑行且本轮不跳飞，主寻路正常推进；无需再启动一个700ms等待任务。
                             if (isOnMoto && notflying && TeapotRelayDecisions.GroundTravel(waypoint.MoveMode) && !jumpAuthorized) return false;
 
@@ -829,8 +835,9 @@ public partial class PathExecutor
                                     {
                                         ct.ThrowIfCancellationRequested();
                                         if (st.MovementEnded) return false;
-                                        if (press == 1 && mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true) return false;
-                                        // 启动资格已由主循环当前路点/距离判定；组内及后续组不重复检查启动距离。
+                                        if (press == 1 && (mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true ||
+                                            groundMove && !st.TravelDistance.TryRead(Environment.TickCount64, movementMinimum, out _, out _))) return false;
+                                        // 首次输入前复核实际剩余距离，已开始的固定按键组仍按原时序执行。
                                         mavuikaRideState?.MarkBoardPressed(Environment.TickCount64);
                                         st.MarkSkillInput();
                                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
@@ -1143,7 +1150,7 @@ public partial class PathExecutor
                             async Task ActivateLegacyVaresaAsync(CancellationToken token)
                             {
                                 token.ThrowIfCancellationRequested();
-                                if (!TryTravelDistance(st, avatar.Name, "长 E 启动", distance, startupDistance, out _, true)) return;
+                                if (!TryTravelDistance(st, avatar.Name, "长 E 启动", distance, movementMinimum, out _, true)) return;
                                 InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
                                 varesaState.BeginAttempt(before, Environment.TickCount64);
                                 await SimulateHoldActionAsync(GIActions.ElementalSkill, 300, token);
@@ -1231,7 +1238,7 @@ public partial class PathExecutor
                             if (!await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 2, ct))
                             {
                                 ct.ThrowIfCancellationRequested();
-                                if (!TryTravelDistance(st, avatar.Name, "短 E 启动", distance, startupDistance, out _, true)) return;
+                                if (!TryTravelDistance(st, avatar.Name, "短 E 启动", distance, movementMinimum, out _, true)) return;
                                 st.MarkSkillInput();
                                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress);
                                 avatar.LastSkillTime = DateTime.UtcNow;
