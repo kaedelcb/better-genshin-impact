@@ -7,7 +7,7 @@ using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
 
-internal enum TeapotFooting { Unknown, OtherRole, Airborne, ActiveSkill, BrakeRequired, Ground, Transition, GroundUncertain, ExitCooldown, Braking }
+internal enum TeapotFooting { Unknown, OtherRole, Airborne, ActiveSkill, BrakeRequired, Ground, Transition, GroundUncertain, ExitCooldown, Braking, Boardable }
 internal enum TeapotTravelStopStep { Wait, Land, Dismount, Brake, Switch, Ready, Failed }
 
 internal enum TeapotApproachAction { None, Passed, Brake }
@@ -168,6 +168,8 @@ internal sealed class TeapotTravelStopState
         // 退出后的冷却必须连续出现且没有下车箭头。瓦雷莎在松键的 300ms 内同步采样地面状态。
         if (footing == TeapotFooting.ExitCooldown && !CanConfirmExitCooldown) footing = TeapotFooting.Transition;
         if (footing == TeapotFooting.Braking && !IsBraking("瓦雷莎")) footing = TeapotFooting.BrakeRequired;
+        // 可上车与战技就绪共用地面确认，但只有最后一帧明确可上车才保留接力线索。
+        if (footing == TeapotFooting.Boardable) footing = TeapotFooting.Ground;
         if (footing is TeapotFooting.Ground or TeapotFooting.ExitCooldown or TeapotFooting.Braking)
         {
             if (_groundEvidence != footing || _groundFrames == 0)

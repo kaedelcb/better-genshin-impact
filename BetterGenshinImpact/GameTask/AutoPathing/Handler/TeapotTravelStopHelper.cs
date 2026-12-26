@@ -36,7 +36,7 @@ public partial class PathExecutor
 
     internal static void ApplyStopInput(TeapotTravelStopState state, TeapotFooting footing, TeapotTravelStopStep step)
     {
-        bool canMove = footing is TeapotFooting.ActiveSkill or TeapotFooting.Transition or TeapotFooting.Ground or TeapotFooting.ExitCooldown &&
+        bool canMove = footing is TeapotFooting.ActiveSkill or TeapotFooting.Transition or TeapotFooting.Ground or TeapotFooting.Boardable or TeapotFooting.ExitCooldown &&
             step is TeapotTravelStopStep.Wait or TeapotTravelStopStep.Dismount or TeapotTravelStopStep.Ready;
         if (state.Walking && !canMove) BrakeWalkingReview(state);
         if (step == TeapotTravelStopStep.Dismount)
@@ -68,8 +68,13 @@ public partial class PathExecutor
                 bool cd = await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, token, frame);
                 if (cd) return icon != TeapotMavuikaIcon.Riding && state.CanConfirmExitCooldown
                     ? TeapotFooting.ExitCooldown : TeapotFooting.Transition;
-                return icon == TeapotMavuikaIcon.Riding ? TeapotFooting.ActiveSkill :
-                    TeapotMavuikaRideState.CanStart(icon) ? TeapotFooting.Ground : TeapotFooting.GroundUncertain;
+                return icon switch
+                {
+                    TeapotMavuikaIcon.Riding => TeapotFooting.ActiveSkill,
+                    TeapotMavuikaIcon.Boardable => TeapotFooting.Boardable,
+                    TeapotMavuikaIcon.SkillReady => TeapotFooting.Ground,
+                    _ => TeapotFooting.GroundUncertain
+                };
             case "瓦雷莎":
                 // 夜魂条残留不是疾冲证据。沿用原松W制动300ms后才恢复移动，绝不发E开启新的疾冲。
                 return state.IsBraking(avatar.Name) && !ForwardKeyDown() &&
@@ -98,7 +103,11 @@ public partial class PathExecutor
         }
         if (name == null || _teapotRelay is not { } relay) return;
         var record = relay.Record(name);
-        if (name == "玛薇卡") record.Mavuika.Reset();
+        if (name == "玛薇卡")
+        {
+            record.Mavuika.Reset();
+            relay.BoardAccess.Observe(TeapotMavuikaIcon.Unknown, DateTime.UtcNow);
+        }
         if (name == "瓦雷莎") record.Varesa.Reset();
         record.Active = record.ReadyObserved = record.TrialAttempted = record.SprintStarted = false;
         record.LastAnastasyaSprintTick = null;
@@ -130,6 +139,8 @@ public partial class PathExecutor
         {
             case TeapotTravelStopStep.Ready:
                 ForgetStoppedTeapotTravel(name ?? previous, point);
+                if (name == "玛薇卡" && footing == TeapotFooting.Boardable)
+                    _teapotRelay?.BoardAccess.Observe(TeapotMavuikaIcon.Boardable, DateTime.UtcNow);
                 return true;
             case TeapotTravelStopStep.Land:
                 BrakeTeapotTravel();
@@ -277,7 +288,7 @@ public partial class PathExecutor
         var avatar = ReadStopAvatar(initial);
         var initialState = await ReadTeapotFootingAsync(avatar, state, initial, token);
         if (initialState == TeapotFooting.OtherRole) return false;
-        bool recoveryNeeded = initialState != TeapotFooting.Ground && initialState != TeapotFooting.BrakeRequired ||
+        bool recoveryNeeded = initialState is not (TeapotFooting.Ground or TeapotFooting.Boardable or TeapotFooting.BrakeRequired) ||
             initialState == TeapotFooting.BrakeRequired && (ForwardKeyDown() || _teapotRelay?.Record("瓦雷莎").Varesa.DashConfirmed == true ||
                 _relayActionPoint?.LegacyVaresa.DashConfirmed == true);
         BrakeTeapotTravel();

@@ -7,7 +7,7 @@ using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
 
-internal enum TravelAvailability { Unknown, Ready, Active, Cooling, Unavailable, CheckingCooldown, ShortCooldown, TrySkill }
+internal enum TravelAvailability { Unknown, Ready, Active, Cooling, Unavailable, CheckingCooldown, ShortCooldown, TrySkill, Reboard, CheckBoard }
 
 internal static class TeapotRelayDecisions
 {
@@ -98,19 +98,21 @@ internal static class TeapotRelayDecisions
         return readyObserved || readyAt != default ? TravelAvailability.Ready : TravelAvailability.Unknown;
     }
 
-    // 已在场且有技能时不切人；实际 CD 正在识别或剩余不超过 2 秒时，也保留当前角色边跑边等。
-    // 未知只允许在没有已知可用项时有限探测。
+    // 已在场且有技能时不切人。明确的再次上车证据优先于冰神短 CD；仅待核实的机会不打断短等待。
     internal static string? Choose(string? active, IReadOnlyList<string> candidates, Func<string, TravelAvailability> availability)
     {
         if (active != null && candidates.Contains(active))
         {
             var current = availability(active);
             if (current is TravelAvailability.Active or TravelAvailability.Ready or TravelAvailability.TrySkill) return active;
-            if (current is TravelAvailability.CheckingCooldown or TravelAvailability.ShortCooldown) return null;
+            if (current is TravelAvailability.CheckingCooldown or TravelAvailability.ShortCooldown)
+                return active == Anastasya && candidates.Contains("玛薇卡") && availability("玛薇卡") == TravelAvailability.Reboard
+                    ? "玛薇卡" : null;
         }
-        return candidates.FirstOrDefault(name => availability(name) is TravelAvailability.Ready or TravelAvailability.Active)
+        return candidates.FirstOrDefault(name => availability(name) is TravelAvailability.Ready or TravelAvailability.Active or TravelAvailability.Reboard)
             ?? (active != null && candidates.Contains(active) && availability(active) == TravelAvailability.Unknown ? active : null)
-            ?? candidates.FirstOrDefault(name => availability(name) == TravelAvailability.Unknown);
+            ?? candidates.FirstOrDefault(name => availability(name) == TravelAvailability.Unknown)
+            ?? candidates.FirstOrDefault(name => availability(name) == TravelAvailability.CheckBoard);
     }
 
     internal static bool GroundTravel(string? move) => move == MoveModeEnum.Run.Code || move == MoveModeEnum.Dash.Code;

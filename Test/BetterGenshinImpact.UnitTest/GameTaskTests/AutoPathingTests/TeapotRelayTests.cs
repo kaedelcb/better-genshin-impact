@@ -273,6 +273,13 @@ public class TeapotRelayTests
     [InlineData("玛薇卡", "ShortCooldown", "Ready", null)]
     [InlineData("安娜丝塔夏", "Ready", "ShortCooldown", null)]
     [InlineData("安娜丝塔夏", "Ready", "CheckingCooldown", null)]
+    [InlineData("安娜丝塔夏", "Reboard", "ShortCooldown", "玛薇卡")]
+    [InlineData("安娜丝塔夏", "Reboard", "CheckingCooldown", "玛薇卡")]
+    [InlineData("安娜丝塔夏", "Reboard", "Active", "安娜丝塔夏")]
+    [InlineData("安娜丝塔夏", "Reboard", "Ready", "安娜丝塔夏")]
+    [InlineData("安娜丝塔夏", "CheckBoard", "Cooling", "玛薇卡")]
+    [InlineData("安娜丝塔夏", "CheckBoard", "ShortCooldown", null)]
+    [InlineData("安娜丝塔夏", "CheckBoard", "CheckingCooldown", null)]
     [InlineData("玛薇卡", "CheckingCooldown", "Unknown", null)]
     [InlineData("玛薇卡", "TrySkill", "Ready", "玛薇卡")]
     [InlineData("安娜丝塔夏", "Ready", "TrySkill", "安娜丝塔夏")]
@@ -350,6 +357,50 @@ public class TeapotRelayTests
     [InlineData("", null)]
     public void CooldownParserDistinguishesShortCdAndUnknown(string? text, double? expected) =>
         Assert.Equal(expected, TeapotRelayDecisions.ParseCooldown(text, 15));
+
+    [Fact]
+    public void MavuikaBoardableFrameCompletesGroundReviewWithoutBreakingForward()
+    {
+        var stop = new TeapotTravelStopState();
+        Assert.Equal(TeapotTravelStopStep.Dismount, stop.Observe(TeapotFooting.ActiveSkill, 1000, 1000, true, "玛薇卡"));
+        Assert.Equal(TeapotTravelStopStep.Wait, stop.Observe(TeapotFooting.Boardable, 1100, 1100, true, "玛薇卡"));
+        Assert.Equal(TeapotTravelStopStep.Wait, stop.Observe(TeapotFooting.Boardable, 1100, 1300, true, "玛薇卡"));
+        Assert.Equal(TeapotTravelStopStep.Ready, stop.Observe(TeapotFooting.Boardable, 1300, 1300, true, "玛薇卡"));
+    }
+
+    [Fact]
+    public void MavuikaCanBeSelectedForReboardingDuringBattleCooldownButCannotPressFromCache()
+    {
+        var now = new DateTime(2026, 12, 26, 16, 47, 2, DateTimeKind.Utc);
+        var cast = now.AddSeconds(-6);
+        var access = new TeapotMavuikaBoardAccess();
+        var skill = TeapotRelayDecisions.BackgroundCooldown(false, now, default, false, default, cast, 9, 0, default, default);
+        Assert.Equal(TravelAvailability.Cooling, skill);
+        access.Observe(TeapotMavuikaIcon.Boardable, now);
+        Assert.Equal(TravelAvailability.Reboard, access.Background(skill, now.AddMilliseconds(500), cast));
+        access.ConsumeForSwitch(cast);
+        Assert.Equal(TravelAvailability.Cooling, access.Background(skill, now.AddSeconds(1), cast));
+        Assert.False(TeapotMavuikaRideState.CanStart(TeapotMavuikaIcon.Cooldown));
+        Assert.False(TeapotMavuikaRideState.CanStart(TeapotMavuikaIcon.Unknown));
+        Assert.True(TeapotMavuikaRideState.CanStart(TeapotMavuikaIcon.Boardable));
+    }
+
+    [Fact]
+    public void MavuikaBackgroundProbeIsBoundedPerCastAndDoesNotRenewStaleEvidence()
+    {
+        var now = new DateTime(2026, 12, 26, 16, 47, 2, DateTimeKind.Utc);
+        var cast = now.AddSeconds(-6);
+        var access = new TeapotMavuikaBoardAccess();
+        Assert.Equal(TravelAvailability.CheckBoard, access.Background(TravelAvailability.Cooling, now, cast));
+        access.ConsumeForSwitch(cast);
+        Assert.Equal(TravelAvailability.Cooling, access.Background(TravelAvailability.Cooling, now, cast));
+        access.Observe(TeapotMavuikaIcon.Boardable, now);
+        Assert.Equal(TravelAvailability.Cooling, access.Background(TravelAvailability.Cooling, now.AddSeconds(3), cast));
+        Assert.Equal(TravelAvailability.CheckBoard, access.Background(TravelAvailability.Cooling, now.AddSeconds(1), now.AddMilliseconds(1)));
+        access.Observe(TeapotMavuikaIcon.Riding, now);
+        Assert.Equal(TravelAvailability.Cooling, access.Background(TravelAvailability.Cooling, now, cast));
+        Assert.Equal(TravelAvailability.Cooling, access.Background(TravelAvailability.Cooling, now, default));
+    }
 
     [Fact]
     public void NewerBattleCooldownOverridesOldReadyAndSingleCdDoesNotProveNoVaresaCharges()

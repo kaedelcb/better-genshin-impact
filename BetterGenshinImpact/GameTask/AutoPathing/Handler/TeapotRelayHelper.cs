@@ -55,6 +55,7 @@ public partial class PathExecutor
         public readonly AvatarActiveCheckContext ActiveCheck = new();
         public readonly TeapotStallJump Stall = new();
         public readonly TeapotCooldownProbe CdProbe = new();
+        public readonly TeapotMavuikaBoardAccess BoardAccess = new();
         public string? LastActive;
         public bool ContinueAtNextPoint;
         public DateTime SwitchAfter;
@@ -95,6 +96,7 @@ public partial class PathExecutor
         if (_teapotRelay is not { } relay) return;
         // 战斗/简易策略可能重新施放 E 或换人。不能让战前就绪缓存覆盖战后的 Avatar CD 记录。
         relay.CdProbe.Invalidate();
+        relay.BoardAccess.Observe(TeapotMavuikaIcon.Unknown, DateTime.UtcNow);
         relay.Records.Clear();
         relay.LastActive = null;
         relay.ContinueAtNextPoint = false;
@@ -138,7 +140,11 @@ public partial class PathExecutor
         bool wasActive = record.Mavuika.Active;
         bool wasMissing = record.Mavuika.Missing;
         var currentFrame = ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64);
-        if (currentFrame) record.Mavuika.Observe(icon, frameTick);
+        if (currentFrame)
+        {
+            record.Mavuika.Observe(icon, frameTick);
+            relay.BoardAccess.Observe(icon, DateTime.UtcNow);
+        }
         if (currentFrame && icon == TeapotMavuikaIcon.Riding)
         {
             if (wasMissing) Logger.LogInformation("自动赶路：玛薇卡 恢复摩托状态识别，剩余距离 {Distance:F1}", distance);
@@ -391,7 +397,7 @@ public partial class PathExecutor
         return TravelAvailability.CheckingCooldown;
     }
 
-    private static TravelAvailability BackgroundAvailability(Avatar avatar, TravelRecord record, DateTime now)
+    private static TravelAvailability BackgroundAvailability(TeapotRelayState relay, Avatar avatar, TravelRecord record, DateTime now)
     {
         if (now < record.ProbeAfter || now < record.BackgroundProbeAfter) return TravelAvailability.Unavailable;
         // 战斗后最新角色记录的优先级高于旧赶路就绪缓存。瓦雷莎单次 CD 不代表两个充能都耗尽。
@@ -400,8 +406,9 @@ public partial class PathExecutor
         var trusted = useBattleCd ? avatar.GetSkillCdSecondsV2() : null;
         var fallback = useBattleCd && trusted == null ? avatar.GetSkillCdSeconds() : 0;
         var tracked = multiCharge ? null : ESkillCdTracker.GetLatestObservation(avatar.Name);
-        return TeapotRelayDecisions.BackgroundCooldown(multiCharge, now, record.ReadyAt, record.ReadyObserved,
+        var skill = TeapotRelayDecisions.BackgroundCooldown(multiCharge, now, record.ReadyAt, record.ReadyObserved,
             record.CdObservedAt, avatar.LastSkillTime, trusted, fallback, tracked?.ObservedAt ?? default, tracked?.ReadyAt ?? default);
+        return avatar.Name == "玛薇卡" ? relay.BoardAccess.Background(skill, now, avatar.LastSkillTime) : skill;
     }
 
     // 普通地面切换只发一次角色键。主循环继续定位和转向，下一张独立画面确认身份后才允许技能输入。
@@ -888,7 +895,8 @@ public partial class PathExecutor
             var avatar = _combatScenes.SelectAvatar(name);
             if (avatar == null) return TravelAvailability.Unavailable;
             var record = relay.Record(name);
-            return avatar.Index == activeIndex ? ReadRelayAvailability(relay, avatar, frame, record, now, varesaCharges, mavuikaIcon) : BackgroundAvailability(avatar, record, now);
+            return avatar.Index == activeIndex ? ReadRelayAvailability(relay, avatar, frame, record, now, varesaCharges, mavuikaIcon)
+                : BackgroundAvailability(relay, avatar, record, now);
         }
         // 单帧只探测一次，避免 Choose 的多次筛选重复 OCR。
         var statuses = possible.ToDictionary(name => name, Availability);
@@ -903,6 +911,13 @@ public partial class PathExecutor
             // 切人也要留出路程，避免刚切完就进入退出区。仅普通直行、已持 W 时沿用前进输入。
             if (groundMove && !point.TravelDistance.TryRead(Environment.TickCount64, StartupDistance(chosen) + 25, out _, out _))
                 return false;
+            if (chosen == "玛薇卡")
+            {
+                relay.BoardAccess.ConsumeForSwitch(target.LastSkillTime);
+                if (statuses[chosen] is TravelAvailability.Reboard or TravelAvailability.CheckBoard)
+                    Logger.LogDebug("自动赶路：玛薇卡 {Reason}，切回后复核上车图标，剩余距离 {Distance:F1}",
+                        statuses[chosen] == TravelAvailability.Reboard ? "近期可上车" : "战技冷却中待核实", distance);
+            }
             if (groundMove && !turnTooSharp && point.ContinuousGroundMovement && ForwardKeyDown() && ContinuousForwardFrameSafe(frame))
             {
                 BeginGroundSwitch(target, relay, point, frameTick);
@@ -926,6 +941,7 @@ public partial class PathExecutor
             return false;
         if (chosen == "玛薇卡")
         {
+            relay.BoardAccess.Observe(TeapotMavuikaIcon.Unknown, now);
             targetRecord.TrialAttempted = true;
             targetRecord.MavuikaSkillPressed = false;
             targetRecord.LastCast = DateTime.UtcNow;

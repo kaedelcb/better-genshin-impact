@@ -11,6 +11,36 @@ internal readonly record struct MavuikaBoardResult(int Presses, MavuikaBoardOutc
     internal bool ContinueIntoRouteFlight(bool requested) => requested && Outcome == MavuikaBoardOutcome.Confirmed;
 }
 
+// 仅用于接力选人，不能授权按 E。切人会清理骑行状态，但不应抹掉刚看到的上车图标。
+internal sealed class TeapotMavuikaBoardAccess
+{
+    private DateTime _boardableAt;
+    private DateTime _checkedCast;
+
+    internal void Observe(TeapotMavuikaIcon icon, DateTime now)
+    {
+        _boardableAt = icon == TeapotMavuikaIcon.Boardable ? now : default;
+    }
+
+    internal void ConsumeForSwitch(DateTime lastSkillTime)
+    {
+        _boardableAt = default;
+        _checkedCast = lastSkillTime;
+    }
+
+    internal TravelAvailability Background(TravelAvailability skill, DateTime now, DateTime lastSkillTime)
+    {
+        // 只保留短时选人线索，不把战技持续时间当作必然可上车的窗口。
+        if (_boardableAt != default && _boardableAt >= lastSkillTime && now >= _boardableAt &&
+            now - _boardableAt <= TimeSpan.FromMilliseconds(TeapotMavuikaRideState.BoardConfirmationMs))
+            return TravelAvailability.Reboard;
+        // 没有图标时，一次施放最多允许一次切回核对；不能因为战技仍在 CD 就彻底排除。
+        if (skill == TravelAvailability.Cooling && lastSkillTime != default && lastSkillTime <= now && lastSkillTime > _checkedCast)
+            return TravelAvailability.CheckBoard;
+        return skill;
+    }
+}
+
 /// <summary>玛薇卡摩托证据：失识不等于下车，只有稳定的上车/续技能图标或实际 CD 才结束接力保护。</summary>
 internal sealed class TeapotMavuikaRideState
 {
