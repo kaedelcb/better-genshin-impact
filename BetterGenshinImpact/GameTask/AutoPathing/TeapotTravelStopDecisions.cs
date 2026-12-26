@@ -7,7 +7,7 @@ using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
 
-internal enum TeapotFooting { Unknown, OtherRole, Airborne, ActiveSkill, BrakeRequired, Ground, Transition, GroundUncertain }
+internal enum TeapotFooting { Unknown, OtherRole, Airborne, ActiveSkill, BrakeRequired, Ground, Transition, GroundUncertain, ExitCooldown, Braking }
 internal enum TeapotTravelStopStep { Wait, Land, Dismount, Brake, Switch, Ready, Failed }
 
 internal enum TeapotApproachAction { None, Passed, Brake }
@@ -96,6 +96,9 @@ internal sealed class TeapotTravelStopState
     internal bool NeedsReposition { get; private set; }
     internal string? Role { get; private set; }
     internal bool BrakeConfirmed(string name, long now) => Role == name && _lastBrake is long start && now - start >= 300;
+    internal bool IsBraking(string name) => Role == name && _lastBrake.HasValue;
+    internal bool CanConfirmExitCooldown => Role == "玛薇卡" && _lastDismount.HasValue;
+    private TeapotFooting _groundEvidence;
 
     // 仅继承进入复核时已按住的 W。制动后本轮不能再取得前进许可。
     private string? _walkingRole;
@@ -109,7 +112,7 @@ internal sealed class TeapotTravelStopState
     {
         if (entering)
         {
-            if (role is not ("玛薇卡" or TeapotRelayDecisions.Anastasya) || !TeapotRelayDecisions.GroundTravel(originalMove) ||
+            if (role is not ("玛薇卡" or "希诺宁" or TeapotRelayDecisions.Anastasya) || !TeapotRelayDecisions.GroundTravel(originalMove) ||
                 waypoint.Type != WaypointType.Path.Code || !string.IsNullOrEmpty(waypoint.SyncPointId) ||
                 waypoint.PickupTargetCount != null ||
                 !string.IsNullOrEmpty(waypoint.Action) && waypoint.Action != ActionEnum.Fight.Code) return false;
@@ -157,10 +160,24 @@ internal sealed class TeapotTravelStopState
                 if (now - landed < 500 || frameTick - _groundAfterLandSince.Value < 200) return TeapotTravelStopStep.Wait;
             }
         }
-        if (footing == TeapotFooting.Ground)
+        // 退出后的冷却必须连续出现且没有下车箭头。瓦雷莎在松键的 300ms 内同步采样地面状态。
+        if (footing == TeapotFooting.ExitCooldown && !CanConfirmExitCooldown) footing = TeapotFooting.Transition;
+        if (footing == TeapotFooting.Braking && !IsBraking("瓦雷莎")) footing = TeapotFooting.BrakeRequired;
+        if (footing is TeapotFooting.Ground or TeapotFooting.ExitCooldown or TeapotFooting.Braking)
         {
-            if (_groundFrames++ == 0) _groundSince = frameTick;
-            if (_groundFrames >= 2 && frameTick - _groundSince >= 200) return TeapotTravelStopStep.Ready;
+            if (_groundEvidence != footing || _groundFrames == 0)
+            {
+                _groundEvidence = footing;
+                _groundFrames = 0;
+                _groundSince = frameTick;
+            }
+            _groundFrames++;
+            long stableMs = frameTick - _groundSince;
+            if (footing == TeapotFooting.ExitCooldown && _groundFrames >= 3 && stableMs >= TeapotMavuikaRideState.ConfirmationMs)
+                return TeapotTravelStopStep.Ready;
+            if (footing == TeapotFooting.Braking && _groundFrames >= 2 && stableMs >= 100 && BrakeConfirmed("瓦雷莎", now))
+                return TeapotTravelStopStep.Ready;
+            if (footing == TeapotFooting.Ground && _groundFrames >= 2 && stableMs >= 200) return TeapotTravelStopStep.Ready;
         }
         else _groundFrames = 0;
         if (now - _startedAt.Value >= TimeoutMs) return TeapotTravelStopStep.Failed;

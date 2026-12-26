@@ -14,7 +14,7 @@ internal readonly record struct MavuikaBoardResult(int Presses, MavuikaBoardOutc
 /// <summary>玛薇卡摩托证据：失识不等于下车，只有稳定的上车/续技能图标或实际 CD 才结束接力保护。</summary>
 internal sealed class TeapotMavuikaRideState
 {
-    private const long ConfirmationMs = 500;
+    internal const long ConfirmationMs = 500;
     internal const int BoardConfirmationMs = 2000;
     private long _boardProtectionUntil = long.MinValue;
     private long _lastFrame = long.MinValue;
