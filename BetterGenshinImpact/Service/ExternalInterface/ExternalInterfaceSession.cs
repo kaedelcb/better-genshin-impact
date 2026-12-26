@@ -76,10 +76,14 @@ internal sealed class ExternalInterfaceSession
                         return InstanceIpcEnvelope.Failure(request, "room_action_handshake_required", "房间信号需要先在本连接完成 ext.hello");
                     return HandleRoomAction(request, SessionId, cancellationToken);
                 case ExternalInterfaceOperations.RoomSettingsWrite:
+                    if (!RoomExecutionSettings.WritesEnabled)
+                        return InstanceIpcEnvelope.Failure(request, "room_settings_rejected", "房间设置写入已停用");
                     if (!_helloCompleted || !RoomActionMailbox.IsPeerCurrent(SessionId))
                         return InstanceIpcEnvelope.Failure(request, "room_settings_peer_required", "请先连接当前执行端的 BGI");
                     break;
                 case ExternalInterfaceOperations.RoomSettingsRead:
+                    if (!RoomExecutionSettings.OverridesEnabled)
+                        return InstanceIpcEnvelope.Failure(request, "unsupported_operation", "已切回原配置入口");
                     if (!_helloCompleted || !RoomActionMailbox.IsPeerCurrent(SessionId))
                         return InstanceIpcEnvelope.Failure(request, "room_settings_peer_required", "请先连接当前执行端的 BGI");
                     var settings = await RoomExecutionSettings.ReadAsync(request, cancellationToken).ConfigureAwait(false);
@@ -224,7 +228,7 @@ internal sealed class ExternalInterfaceSession
         CancellationToken cancellationToken)
     {
         if (request.Operation == ExternalInterfaceOperations.RoomSettingsWrite)
-            return await RoomExecutionSettings.WriteAsync(request, () => RoomActionMailbox.IsPeerCurrent(SessionId)).ConfigureAwait(false);
+            return await RoomExecutionSettings.WriteAsync(request, () => RoomExecutionSettings.WritesEnabled && RoomActionMailbox.IsPeerCurrent(SessionId)).ConfigureAwait(false);
         if (ExternalInterfaceQueryPlane.TryDispatch(
                 handler,
                 _connection,

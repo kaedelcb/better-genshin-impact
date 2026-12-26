@@ -18,6 +18,7 @@ internal static partial class RoomExecutionSettings
     // 不从磁盘上的助手镜像推断本房身份。原任务编辑器仅在实时连接确认后显示个人覆盖。
     private static async Task<AssistantRoomPickerPipe.ExecutionRoom?> BoundRoomAsync(ScriptGroupProject project, string type)
     {
+        if (!OverridesEnabled) return null;
         var root = Environment.GetEnvironmentVariable("NEXUSBGI_DATA_ROOT");
         if (string.IsNullOrEmpty(root)) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NexusBGI");
         var reply = await AssistantRoomPickerPipe.ReadAsync(AssistantRoomPickerPipe.PipeName(root), AssistantRoomPickerPipe.PathScope(Global.UserRoot));
@@ -85,7 +86,7 @@ internal static partial class RoomExecutionSettings
                         entries.Children.Add(row);
                     }
                 }
-                var save = new Button { Content = "仅保存本房个人设置" };
+                var save = new Button { Content = "仅保存本房个人设置", IsEnabled = WritesEnabled };
                 entries.Children.Add(save);
                 save.Click += async (_, _) =>
                 {
@@ -100,7 +101,7 @@ internal static partial class RoomExecutionSettings
                         var snapshot = await TaskConfigurationContract.Default.ReadAsync(group, false);
                         if (TaskIdentity(type, snapshot) != identity || id != generation || !panel.IsLoaded || !PreemptionGate.Authorize(null))
                             throw new InvalidOperationException("配置组已变化，请重新打开");
-                        SavePersonal(user, profile, changes, Guid.NewGuid().ToString("N"), () => panel.IsLoaded && id == generation && PreemptionGate.Authorize(null));
+                        SavePersonal(user, profile, changes, Guid.NewGuid().ToString("N"), () => WritesEnabled && panel.IsLoaded && id == generation && PreemptionGate.Authorize(null));
                         NotifyChanged();
                         await LoadAsync();
                         status.Text = $"{room.Name} · 本房个人设置已保存，原任务仍需单独保存";

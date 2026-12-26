@@ -11,6 +11,10 @@ namespace BetterGenshinImpact.Service.ExternalInterface;
 
 internal static partial class RoomExecutionSettings
 {
+    // 仅停用新增设置，不触碰旧配置、已启动任务或现有任务控制命令。
+    internal static bool WritesEnabled => Environment.GetEnvironmentVariable("BGI_ROOM_SETTINGS_MODE") is not ("readonly" or "legacy");
+    internal static bool OverridesEnabled => Environment.GetEnvironmentVariable("BGI_ROOM_SETTINGS_MODE") != "legacy";
+
     internal static bool TryReadRules(string json, string type, out RoomExecutionRules? rules)
     {
         rules = null;
@@ -18,14 +22,18 @@ internal static partial class RoomExecutionSettings
         try
         {
             rules = JsonSerializer.Deserialize<RoomExecutionRules>(json);
-            return rules != null && rules.RoomType == type && !string.IsNullOrWhiteSpace(rules.RoomCode)
+            return rules != null && (OverridesEnabled || rules.Values is { Count: 0 }) && rules.RoomType == type && !string.IsNullOrWhiteSpace(rules.RoomCode)
                 && !string.IsNullOrWhiteSpace(rules.Registration) && !string.IsNullOrWhiteSpace(rules.Revision) && rules.Validate() == null;
         }
         catch (JsonException) { return false; }
     }
 
     internal static RoomExecutionRules? ReadRules(string? json, string type)
-        => json == null ? null : TryReadRules(json, type, out var rules) ? rules : throw new InvalidDataException("房间设置无效");
+    {
+        if (json == null) return null;
+        if (!TryReadRules(json, type, out var rules)) throw new InvalidDataException("房间设置无效");
+        return OverridesEnabled ? rules : null;
+    }
 
     internal static void ApplyFightRules(RoomExecutionRules rules, GameTask.AutoFight.AutoFightParam task)
     {

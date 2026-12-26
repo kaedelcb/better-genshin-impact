@@ -113,7 +113,7 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
                 await pipe.WaitForConnectionAsync(ct);
                 await using var connection = new InstanceConnection(pipe, null!, NullLogger.Instance);
                 var session = ExternalInterfaceSession.GetOrCreate(connection);
-                for (var i = 0; i < 5; i++)
+                for (var i = 0; i < 65; i++)
                 {
                     var frame = await InstanceIpcProtocol.ReadFrameAsync(pipe, ct);
                     var response = await session.RouteAsync(null!, InstanceIpcProtocol.ReadJson(frame!.Value), ct);
@@ -140,6 +140,40 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
             Assert.True(read.Success, read.ErrorMessage);
             var data = Newtonsoft.Json.Linq.JObject.Parse(read.Data!);
             Assert.Equal("90", data["personal"]!["values"]!["拾取延迟（毫秒）"]!.ToString());
+            var fromAssistant = new List<double>();
+            var fromBgi = new List<double>();
+            var profile = RoomExecutionSettings.ReadPersonal(Global.UserRoot, registration, uid, "pot", null);
+            for (var i = 0; i < 30; i++)
+            {
+                var expected = (100 + i).ToString();
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var result = await client.SendCommandAsync("ext.roomSettings.write", new
+                {
+                    scope = "personal", roomType = "pot", uid, registration, expectedConfigRevision = profile.Revision,
+                    changes = new Dictionary<string, string> { ["拾取延迟（毫秒）"] = expected },
+                    idempotencyKey = Guid.NewGuid().ToString("N"), expiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(1)
+                }, cancellationToken: ct);
+                Assert.True(result.Success, result.ErrorMessage);
+                profile = RoomExecutionSettings.ReadPersonal(Global.UserRoot, registration, uid, "pot", null);
+                Assert.Equal(expected, profile.Values["pickupDelay"]);
+                Assert.Equal(profile.Revision, Newtonsoft.Json.Linq.JObject.Parse(result.Data!)["revision"]!.ToString());
+                fromAssistant.Add(clock.Elapsed.TotalMilliseconds);
+                clock.Restart();
+                expected = (200 + i).ToString();
+                profile = RoomExecutionSettings.SavePersonal(Global.UserRoot, profile, new() { ["拾取延迟（毫秒）"] = expected }, Guid.NewGuid().ToString("N"), () => true);
+                var observed = await client.SendCommandAsync("ext.roomSettings.read", target, cancellationToken: ct);
+                Assert.True(observed.Success, observed.ErrorMessage);
+                var personal = Newtonsoft.Json.Linq.JObject.Parse(observed.Data!)["personal"]!;
+                Assert.Equal(expected, personal["values"]!["拾取延迟（毫秒）"]!.ToString());
+                Assert.Equal(profile.Revision, personal["revision"]!.ToString());
+                fromBgi.Add(clock.Elapsed.TotalMilliseconds);
+            }
+            foreach (var (direction, samples) in new[] { ("助手到BGI", fromAssistant), ("BGI到助手", fromBgi) })
+            {
+                samples.Sort();
+                output.WriteLine($"{direction} · 本机管道 · {samples.Count} 次 · 失败 0 · 未知 0 · P95 {samples[28]:F2} ms · 最大 {samples[^1]:F2} ms");
+                Assert.InRange(samples[28], 0, 2000);
+            }
             await server;
         }
         finally
@@ -149,6 +183,38 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
             Global.StartUpPath = path;
             root.Delete(true);
         }
+    }
+
+    [Fact]
+    public async Task ReadOnlyAndLegacyModesDoNotDeleteSavedValuesOrReplayOldWrites()
+    {
+        const string key = "BGI_ROOM_SETTINGS_MODE";
+        var old = Environment.GetEnvironmentVariable(key);
+        using var lifetime = new CancellationTokenSource();
+        try
+        {
+            await using var connection = new InstanceConnection(new NamedPipeClientStream("settings-rollback"), null!, NullLogger.Instance);
+            var session = ExternalInterfaceSession.GetOrCreate(connection);
+            Task<InstanceIpcEnvelope> Send(InstanceIpcEnvelope request) => session.RouteAsync(null!, request, lifetime.Token);
+            var enabled = InstanceIpcEnvelope.Request("ext.roomSettings.write", new { scope = "personal" });
+            var settings = InstanceIpcEnvelope.Request("ext.roomSettings.read", new { roomType = "pot" });
+            var raw = """{"RoomCode":"ABC123","Registration":"reg","Revision":"1","RoomType":"hoeing","Values":{"fightTimeoutSeconds":"30"}}""";
+            Environment.SetEnvironmentVariable(key, "readonly");
+            var hello = (await Send(InstanceIpcEnvelope.Request("ext.hello"))).Data!["capabilities"]!;
+            Assert.True(hello["roomSettings.read.v1"]!.ToObject<bool>());
+            Assert.False(hello["roomSettings.write.v1"]!.ToObject<bool>());
+            Assert.Equal("room_settings_rejected", (await Send(enabled)).ErrorCode);
+            Assert.NotNull(RoomExecutionSettings.ReadRules(raw, "hoeing"));
+            Environment.SetEnvironmentVariable(key, "legacy");
+            Assert.Equal("unsupported_operation", (await Send(settings)).ErrorCode);
+            Assert.Equal("room_settings_rejected", (await Send(enabled)).ErrorCode);
+            Assert.Throws<InvalidDataException>(() => RoomExecutionSettings.ReadRules(raw, "hoeing"));
+            Assert.Null(RoomExecutionSettings.ReadRules(raw.Replace("\"fightTimeoutSeconds\":\"30\"", ""), "hoeing"));
+            Environment.SetEnvironmentVariable(key, null);
+            Assert.NotNull(RoomExecutionSettings.ReadRules(raw, "hoeing"));
+            Assert.Equal("room_settings_peer_required", (await Send(enabled)).ErrorCode);
+        }
+        finally { Environment.SetEnvironmentVariable(key, old); lifetime.Cancel(); }
     }
 
     [Fact]
@@ -307,6 +373,38 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
             Assert.Contains("\r\n", await File.ReadAllTextAsync(path));
         }
         finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("hoeing")]
+    [InlineData("pot")]
+    [InlineData("chuansan")]
+    public void EveryPublicRuleCanBeParsedAndAppliedToTheRuntimeCopy(string type)
+    {
+        var prototype = RoomExecutionSettings.ReadRules(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            RoomCode = "ABC123", RoomType = type, Registration = "reg", Revision = "v1", Values = new Dictionary<string, string>()
+        }), type)!;
+        var fields = prototype.GetType().GetMethod("For")!.Invoke(null, [type]) as System.Collections.IEnumerable;
+        foreach (var field in fields!)
+        {
+            var metadata = Newtonsoft.Json.Linq.JObject.FromObject(field);
+            var key = metadata["Key"]!.ToString();
+            var value = metadata["Toggle"]!.ToObject<bool>() ? "开启" : metadata["Choices"] is Newtonsoft.Json.Linq.JArray choices ? choices[0]!.ToString()
+                : key is "selectedBuiltinRoute" or "roomWhitelist" or "routeFilterKeywords" or "routeRetryModeKeywords" ? "示例"
+                : metadata["Min"]!.ToObject<double>().ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var config = new AutoHoeingConfig { KazuhaSyncTimeoutSeconds = 20 };
+            var party = new PathingPartyConfig();
+            var rules = prototype with { Values = new() { [key] = value } };
+            Assert.Null(rules.Validate());
+            RoomExecutionSettings.ApplyRules(rules, config, party);
+            var name = char.ToUpperInvariant(key[0]) + key[1..];
+            var owner = new object[] { config, party, party.AutoFightConfig }.Single(x => x.GetType().GetProperty(name) != null);
+            var result = owner.GetType().GetProperty(name)!.GetValue(owner);
+            if (metadata["Toggle"]!.ToObject<bool>()) Assert.Equal(true, result);
+            else if (metadata["Choices"] is Newtonsoft.Json.Linq.JArray) Assert.Equal(0, Convert.ToInt32(result));
+            else Assert.Equal(value, Convert.ToString(result, System.Globalization.CultureInfo.InvariantCulture));
+        }
     }
 
     [Fact]

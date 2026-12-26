@@ -164,7 +164,7 @@ internal static partial class RoomExecutionSettings
 
     internal static Dictionary<string, object?>? PurchasePersonal(string? registration, string uid, string group, Dictionary<string, object?>? settings, string? identity)
     {
-        if (registration == null || identity == null) return settings;
+        if (registration == null || identity == null || !OverridesEnabled) return settings;
         var personal = ReadPersonal(Global.UserRoot, registration, uid, "purchase", group, identity);
         if (personal.Values.Count == 0) return settings;
         var result = new Dictionary<string, object?>(settings ?? []);
