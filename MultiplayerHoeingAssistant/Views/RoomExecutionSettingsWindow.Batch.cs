@@ -64,14 +64,16 @@ internal sealed partial class RoomExecutionSettingsWindow
             if (options == null) return;
             foreach (var (name, value) in values)
             {
-                if (!options.ContainsKey(name) || value == "未单独设置" || name is "角色" or "仅组队" or "联机模式" or "白名单顺序"
+                if (!options.ContainsKey(name) || value == "未单独设置" || name.StartsWith("开锄换武器", StringComparison.Ordinal)
+                    || name.StartsWith("线路角色", StringComparison.Ordinal) || name.StartsWith("线路变体", StringComparison.Ordinal)
+                    || name is "角色" or "仅组队" or "联机模式" or "白名单顺序"
                     or "联机队伍" or "单人队伍" or "联机起始角色" or "主号先跑路线" or "至冬罐罐路线" or "普通额外路线"
                     or "指定房主名称" or "加入方式" or "调试模式（跳过线路一致性校验）" or "固定线路模式" or "执行线路"
                     or "战斗角色" or "主角色位置" or "盾辅位置" or "回血角色位置" or "战斗额外等待（秒）" or "重新加入或复苏额外等待（秒）" || name.Contains("执行效果待核实")) continue;
                 fields[scope + name] = value;
             }
         }
-        if (source.Values.Personal is { } personal)
+        if (source.Values.Group == null && source.Values.Personal is { } personal)
             AddFields("本房 · ", personal.Values.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value!), personal.Options);
         AddFields("组 · ", source.Values.GroupValues, source.Values.GroupOptions);
         if (task.Length == 1) AddFields("任务 · ", task[0].Values, source.Values.TaskOptions);
@@ -115,7 +117,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                         var personal = selected.StartsWith("本房 · ", StringComparison.Ordinal);
                         var field = selected[(group ? 4 : 5)..];
                         if (!group && !personal && task.Length != 1) { _batchResults[uid] = "独立任务不唯一，已跳过该项"; continue; }
-                        if (personal && target.Values.Personal == null) { _batchResults[uid] = "无本房个人设置，已跳过该项"; continue; }
+                        if (personal && (target.Values.Personal == null || target.Values.Group != null)) { _batchResults[uid] = "请按目标实际绑定选择原任务，已跳过该项"; continue; }
                         var current = personal ? target.Values.Personal!.Values.ToDictionary(p => p.Key, p => p.Value ?? "继承")
                             : group ? target.Values.GroupValues : task[0].Values;
                         var options = personal ? target.Values.Personal!.Options : group ? target.Values.GroupOptions : target.Values.TaskOptions;

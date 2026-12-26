@@ -2,7 +2,7 @@
 
 2026-12-26 ｜ 对应[技术与实施方案](assistant-room-execution-settings-20261226.md) ｜ 基线 `010815097` ｜ 以下为验收用例，不是已通过记录
 
-自动化入口：[BGI 任务、文件与管道](../../Test/BetterGenshinImpact.UnitTest/GameTaskTests/AutoHoeingTests/RoomExecutionSettingsTests.cs)、[助手窗口](../../Test/MultiplayerHoeingAssistant.UnitTest/ServiceTests/RoomExecutionWindowTests.cs)、[服务端规则及并发](../../BgiCoordinatorServer.Tests/RoomExecutionRulesTests.cs)、[网关定向回执](../../Test/MultiplayerHoeingAssistant.LogRoom.IntegrationTest/RemoteLogRoomTests.ExecutionSettings.cs)。管道用独占名称连接实际助手客户端和 BGI 会话；网关测试用实际网关与三条连接，目标业务回复为替身，不代表四人实机验收。旧 `MultiWorldConfigLockingBugTests` 的四个探索用例仍由旧行为模拟产生失败，保留原断言；新增实际轮换版本核对不替代旧失败。H16 原基线仅确认读写、同步和日志。现由[服务端阻塞者核对](../../BgiCoordinatorServer.Tests/WorldPlanSyncReplayTests.cs)与[客户端严格等待](../../Test/BetterGenshinImpact.UnitTest/GameTaskTests/AutoHoeingTests/HoeingConnectionRecoveryBoundaryTests.cs)分别验证。测试压缩基础预算为 600 毫秒：匹配时 850 毫秒后仍能收到放行，不匹配、旧服务端或 0 秒则按原预算超时。另验证单次加时不续期、停止优先及异常状态清除。
+自动化入口：[BGI 任务、文件与管道](../../Test/BetterGenshinImpact.UnitTest/GameTaskTests/AutoHoeingTests/RoomExecutionSettingsTests.cs)、[助手窗口](../../Test/MultiplayerHoeingAssistant.UnitTest/ServiceTests/RoomExecutionWindowTests.cs)、[服务端规则及并发](../../BgiCoordinatorServer.Tests/RoomExecutionRulesTests.cs)、[网关定向回执](../../Test/MultiplayerHoeingAssistant.LogRoom.IntegrationTest/RemoteLogRoomTests.ExecutionSettings.cs)。管道用独占名称连接实际助手客户端和 BGI 会话；网关测试用实际网关与三条连接，目标业务回复为替身，不代表四人实机验收。旧 `MultiWorldConfigLockingBugTests` 的四个探索用例在基线按旧行为模拟失败。现保留原断言，将模拟输入交给[首轮快照和轮换校验](../../BetterGenshinImpact/GameTask/AutoHoeing/AutoHoeingTask.WorldPlan.cs)，直接核对返回值、拒绝和日志。真实多世界连接与游戏内换房仍以独立用例为准。H16 原基线仅确认读写、同步和日志。现由[服务端阻塞者核对](../../BgiCoordinatorServer.Tests/WorldPlanSyncReplayTests.cs)与[客户端严格等待](../../Test/BetterGenshinImpact.UnitTest/GameTaskTests/AutoHoeingTests/HoeingConnectionRecoveryBoundaryTests.cs)分别验证。测试压缩基础预算为 600 毫秒：匹配时 850 毫秒后仍能收到放行，不匹配、旧服务端或 0 秒则按原预算超时。另验证单次加时不续期、停止优先及异常状态清除。
 
 ## 1. 完成条件
 
@@ -57,8 +57,8 @@
 
 | 编号 | 操作及输入 | 验收断言 |
 |---|---|---|
-| V07 | 分别从 BGI 和房间编辑同一独立任务、组级策略、全局默认、房间个人值和公共超时。按“个人 50、本轮 40、统一 30、个人再改 45、解除统一”操作 | 每次原入口和房间均可读回。原值、当前值、下次值和来源正确，解除统一回到 45。空值、0、关闭、继承不混淆。每次保存仅一次有效写入 |
-| V08 | 同组两个同名任务只改第二项；再在预览后重排、删除、禁用或重绑。A、B 共用 G，先仅改 A，再明确修改原 G。编辑旧无 ID 组 | 只有被选任务变化。身份不明确或修订变化须重新预览。仅 A 不影响 B，改原 G 时明示影响，B 中继承者更新、已覆盖者不变。未知字段、未选任务、顺序、启动项和其他面板草稿保留 |
+| V07 | 分别从 BGI 和房间编辑同一独立任务、组级策略、全局默认，另测无组个人值和旧覆盖解除 | 两端读回同一原值。房主改为 45 秒后下次同步采用 45 秒。旧值仍有效时提示并可明确解除。空值、0、关闭、继承不混淆。每次保存仅一次有效写入 |
+| V08 | 同组两个同名任务只改第二项，再在预览后重排、删除、禁用或重绑。另测 A、B 共用 G 和旧无 ID 组 | 只有被选任务变化。身份不明确或修订变化须重新预览。共用 G 时明示影响，直接修改原 G，不另建覆盖。未知字段、未选任务、顺序、启动项和其他面板草稿保留 |
 | V09 | BGI 未保存草稿和远程写并发，模拟保存延迟、拒绝写入、文件占用、版本变化、原结果丢失、重复请求、重复通知和进程重启 | 无静默覆盖或半份文件。失败不显示成功；已保存未确认时按原号核对。重复消息不会再写、再加任务或引发回写循环。旧值恢复不覆盖较新的人工修改 |
 | V10 | 重放 V03。追加手工同步点、既有重跑清单、低血量任意点/仅传送/不回复、旧端布尔兼容、战后光柱 0 秒和非零、战后等待与游泳开关 | 自动点用 10，非万叶精接近上限为 2；手工点、重跑规则不变。三态分别验证传送与非传送实际判断。不能表达的三态明确告知。拾取和等待按实际执行来源读取，退出后全局与下一任务无残留 |
 | V11 | 甲帮乙切换固定联机策略、指定策略、自动策略。组战斗开启/关闭、目标缺文件、同名不同目标文件、万叶和非万叶分别测试。联机后再启动单机 | 观察执行器选定的策略及超时。固定策略与特例显示正确，原有回退保留。联机锄地走茶包战斗。单机两套战斗路由和两套传送分发均保持基线 |
@@ -110,6 +110,24 @@
 - 在原房间和监控端连接执行端后打开同一弹窗，切换主号和小号环境，核对共享设置预览、保存、回读及旧草稿保护。账号池导入、移除、指定环境沿用原入口，不随批量操作复制。
 - 用 1 主 1 小、1 主 3 小、3 主 1 小分别核对派工。切换小号跟跑和仅组队，校验主号绑定、环境与游戏 UID 分离、轮换不串号、房主快照和经验停止。禁止以统一参数改线路、采集许可、人数、白名单或派工角色。
 - 校验 `chuansan.execution.v1` 缺失、旧房无新规则、混合版本、重新连接、重置、停止、换组和重复回执。记录本轮版本与下一组版本，未确认的回执不算成功。
+
+### 4.8 逐项核对边界
+
+以下是核对入口及判定范围，不把字段存在、参数转换或版本回读视为实际游戏结果。
+
+| 编号 | 实际入口、决策或系统约束 | 验证边界 |
+|---|---|---|
+| H01～H05 | [首轮和轮换](../../BetterGenshinImpact/GameTask/AutoHoeing/AutoHoeingTask.cs)组队预算、动作、名单、轮数、过滤、重试及调试；[线路包校验](../../BetterGenshinImpact/GameTask/AutoHoeing/AutoHoeingTask.WorldPlan.cs)先固定包，再处理更新 | 原绝对目录不下发给助手编辑，使用目标端线路名。实际游戏进房和切世界需单列 |
+| H06～H08 | [寻路](../../BetterGenshinImpact/GameTask/AutoPathing/PathExecutor.cs)生成自动集合点，限制精接近步数；[聚物同步](../../BetterGenshinImpact/GameTask/AutoHoeing/Multiplayer/KazuhaCollectSyncCoordinator.cs)控制停留、总预算与技能等待 | 手工同步点、抢报和战斗超时按原分支判断，不能以自动点覆盖手工点 |
+| H09～H11 | [同步点决策](../../BgiCoordinatorServer/Services/RoomOperations.SyncPoint.cs)区分正常到达、互等和异常恢复；[路线锚点](../../BgiCoordinatorServer/Services/RoomOperations.RouteAnchor.cs)单独协商 | 需区分配额、跳过和严格放行；锚点不改变普通同步点规则 |
+| H12～H15 | [统一接收](../../BetterGenshinImpact/GameTask/AutoHoeing/AutoHoeingTask.WorldPlan.cs)对照经验停止、拾取停止、守护阈值、战后等待和回血；[战斗入口](../../BetterGenshinImpact/GameTask/AutoPathing/Handler/AutoFightHandler.cs)按实际任务设置和角色覆盖 | 原入口无三态时不推断旧布尔等价；普通锄地与罐子分别校验 |
+| H16～H18 | 严格等待测试、派工身份及包校验；传送同步与追赶开关只读 | 额外等待只改截止时间，不能制造放行；模型的两个未赋值开关不是新设置 |
+| M01、M06、M09 | [独立任务](../../BetterGenshinImpact/Service/ExternalInterface/RoomExecutionSettings.Write.cs)、[线路和换装](../../BetterGenshinImpact/Service/ExternalInterface/RoomExecutionSettings.Routes.cs)及原任务覆盖解析 | 不复制账号、食物冷却或其他人的换装；角色与武器按原生别名输入，线路变体按目标文件夹匹配 |
+| M02～M04 | [组级配置](../../BetterGenshinImpact/Core/Config/PathingPartyConfig.cs)和[个人覆盖](../../BetterGenshinImpact/Service/ExternalInterface/RoomExecutionSettings.Personal.cs) | 固定联机策略优先；个人策略不自动启用原组战斗。角色触发、到点距离、步行和跳飞受系统及当前角色约束 |
+| M05、M07、M08 | [全局字段](../../BetterGenshinImpact/Service/ExternalInterface/RoomExecutionSettings.Globals.cs)与[原生选项](../../BetterGenshinImpact/Service/ExternalInterface/RoomExecutionSettings.cs) | 本体拾取名单模式与实际名单文件不同；快捷键和昵称模板路径目前只读，不复制本机绝对路径；复苏保护与连续超时需按具体引擎核实 |
+| M10 | [房间编排](../../MultiplayerHoeingAssistant/Views/RoomOrchestrationEditorWindow.cs)复用定时、等待和完成动作 | 当前连接的执行端本人档案；不向其他成员转发编排操作 |
+| P01～P04 | [团购原生解析](../../BetterGenshinImpact/GameTask/AutoArtifactsGroupPurchasing/ArtifactsGroupPurchasingRoutes.cs)和[执行器](../../BetterGenshinImpact/GameTask/AutoArtifactsGroupPurchasing/ArtifactsGroupPurchasingRunner.cs) | 四种首跑路线和两类额外路线分别验证，短线保留交接。模板阈值与按键时长需区分原生解析和实际截图输入 |
+| T01～T04 | [罐子原生派工](../../BetterGenshinImpact/GameTask/AutoHoeing/PotRoundRun.cs)及[调度](../../BgiCoordinatorServer/Services/RoomOperations.PotScheduling.cs) | 世界来源、上限、待机、线路、许可和空采条件不由个人覆盖改变；个人队伍及赶路按跟跑环境使用。未确认退队不算释放 |
 
 ## 5. 阶段判定和收尾
 

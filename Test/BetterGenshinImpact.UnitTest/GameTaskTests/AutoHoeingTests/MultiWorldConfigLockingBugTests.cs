@@ -1,4 +1,6 @@
 using BetterGenshinImpact.GameTask.AutoHoeing.Multiplayer.Models;
+using BetterGenshinImpact.GameTask.AutoHoeing;
+using BetterGenshinImpact.GameTask.AutoHoeing.Services;
 using FsCheck;
 using FsCheck.Xunit;
 using Xunit;
@@ -336,104 +338,48 @@ public class MultiWorldConfigLockingBugTests
         public bool ConfigSyncSucceeded { get; set; }
     }
 
-    /// <summary>
-    /// 模拟配置同步过程
-    /// 
-    /// 此方法模拟AutoHoeingTask中的配置同步逻辑：
-    /// - InitializeMultiplayerAsync（第1轮）
-    /// - SetupNextRoundAsync（第2轮及后续）
-    /// 
-    /// 注意：这是一个简化的模拟，实际修复需要在AutoHoeingTask.cs中实现
-    /// </summary>
+    // 不再把修复前的行为写死在模拟器中。由实际首轮和轮换入口的决策产生测试结果。
+    private sealed class ErrorLog : Microsoft.Extensions.Logging.ILogger
+    {
+        public bool Logged { get; private set; }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId id,
+            TState state, Exception? ex, Func<TState, Exception?, string> formatter)
+        {
+            if (level == Microsoft.Extensions.Logging.LogLevel.Error) Logged = true;
+        }
+    }
+
     private ConfigSyncResult SimulateConfigSync(MultiWorldExecutionContext context)
     {
-        var result = new ConfigSyncResult
+        var log = new ErrorLog();
+        var result = new ConfigSyncResult();
+        var confirmed = context.ConfigSyncFailed ? null : context.ReceivedConfig;
+        if (!context.MultiWorldEnabled || context.Round == 1)
         {
-            MultiWorldTerminated = false,
-            ErrorLogged = false,
-            UsedFallbackConfig = false,
-            FirstHostConfigSaved = false,
-            FirstHostConfigUsed = false,
-            ConfigSyncSucceeded = false
-        };
-
-        // 单世界模式：不使用_firstHostConfig
-        if (!context.MultiWorldEnabled)
-        {
-            result.ConfigSyncSucceeded = true;
-            return result;
+            var first = AutoHoeingTask.FirstWorldSnapshot(context.MultiWorldEnabled, confirmed);
+            result.FirstHostConfigSaved = first != null;
+            result.MultiWorldTerminated = AutoHoeingTask.MissingRequiredHostConfig(context.MultiWorldEnabled, false, confirmed, log);
+            result.ErrorLogged = log.Logged;
+            result.ConfigSyncSucceeded = !result.MultiWorldTerminated && confirmed != null;
         }
-
-        // 第1轮配置同步
-        if (context.Round == 1)
+        else if (context.IsHost)
         {
-            if (context.IsHost)
+            try
             {
-                // 房主上传配置
-                if (context.ReceivedConfig != null)
-                {
-                    // 未修复代码：未保存到_firstHostConfig
-                    // 修复后代码：应保存到_firstHostConfig
-                    result.FirstHostConfigSaved = false; // 模拟未修复代码
-                    result.ConfigSyncSucceeded = true;
-                }
+                var locked = AutoHoeingTask.RequireRotationSnapshot(context.FirstHostConfig, log);
+                result.FirstHostConfigUsed = ReferenceEquals(locked, context.FirstHostConfig);
+                result.UsedFallbackConfig = !result.FirstHostConfigUsed;
+                result.ConfigSyncSucceeded = true;
             }
-            else
+            catch (HoeingStartupException ex) when (ex.Stage == "世界轮换")
             {
-                // 成员拉取配置
-                if (context.ConfigSyncFailed || context.ReceivedConfig == null)
-                {
-                    // 未修复代码：未检查null，继续执行
-                    // 修复后代码：应终止多世界模式
-                    result.MultiWorldTerminated = false; // 模拟未修复代码
-                    result.ErrorLogged = false;
-                }
-                else
-                {
-                    // 未修复代码：未保存到_firstHostConfig
-                    // 修复后代码：应保存到_firstHostConfig
-                    result.FirstHostConfigSaved = false; // 模拟未修复代码
-                    result.ConfigSyncSucceeded = true;
-                }
+                result.MultiWorldTerminated = true;
+                result.ErrorLogged = log.Logged;
             }
         }
-        // 第2轮及后续轮次
-        else
-        {
-            if (context.IsHost)
-            {
-                // 房主上传配置
-                if (context.FirstHostConfig == null)
-                {
-                    // 未修复代码：使用降级逻辑
-                    // 修复后代码：应终止多世界模式
-                    result.UsedFallbackConfig = true; // 模拟未修复代码
-                    result.MultiWorldTerminated = false;
-                    result.ErrorLogged = false;
-                }
-                else
-                {
-                    result.FirstHostConfigUsed = true;
-                    result.ConfigSyncSucceeded = true;
-                }
-            }
-            else
-            {
-                // 成员拉取配置
-                if (context.ConfigSyncFailed || context.ReceivedConfig == null)
-                {
-                    // 未修复代码：未检查null
-                    // 修复后代码：应终止多世界模式
-                    result.MultiWorldTerminated = false; // 模拟未修复代码
-                    result.ErrorLogged = false;
-                }
-                else
-                {
-                    result.ConfigSyncSucceeded = true;
-                }
-            }
-        }
-
+        else result.ConfigSyncSucceeded = confirmed != null;
         return result;
     }
 

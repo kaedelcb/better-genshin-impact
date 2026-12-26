@@ -37,7 +37,7 @@ internal sealed partial class RoomExecutionSettingsWindow
             }
             _undo[previous] = saved with { Source = result };
         }
-        if (key.Registration != null && result.Values.Personal?.Registration != key.Registration) return;
+        if (key.Registration != null && (key.Group != null || result.Values.Personal?.Registration != key.Registration)) return;
         var old = draft.Changes.Keys.ToDictionary(f => f, f => OriginalFor(key, draft.Source, f) ?? "继承");
         if (old.Values.Any(v => v == "未单独设置")) return;
         _undo[key] = new(result, old);
@@ -88,7 +88,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         => key.Global ? snapshot.Values.GlobalRevision : key.Registration != null ? snapshot.Values.Personal?.Revision : snapshot.Values.Revision;
 
     private static string? OriginalFor(DraftKey key, RoomExecutionSnapshot snapshot, string field)
-        => key.Global ? snapshot.Values.Defaults[field] : key.Registration != null ? snapshot.Values.Personal!.Values[field] : key.TaskId == null
+        => key.Global ? snapshot.Values.Defaults[field] : key.Registration != null ? snapshot.Values.Personal!.Values.GetValueOrDefault(field) : key.TaskId == null
             ? snapshot.Values.GroupValues[field] : snapshot.Values.Tasks.Single(t => t.TaskId == key.TaskId).Values[field];
 
     private FrameworkElement CreateEditor(RoomExecutionSnapshot snapshot, string? taskId, string field, string value, TextBlock fallback, bool personal, bool global)
@@ -113,6 +113,12 @@ internal sealed partial class RoomExecutionSettingsWindow
         {
             fallback.Text = $"{value} · 草稿：{text}（请核对）";
             return fallback;
+        }
+        if (personal && values.Group != null)
+        {
+            var restore = Button(text == "继承" ? "已选恢复原配置 · 撤销" : $"{text} · 恢复原配置");
+            restore.Click += (_, _) => { Track(text == "继承" ? value : "继承"); Render(); };
+            return restore;
         }
         if (personal && choices.Length > 0) choices = choices.Prepend("继承").ToArray();
         if (choices.Length > 0)

@@ -104,6 +104,9 @@ public class TemplatePickupService
         Logger.LogInformation("已加载 {Count} 个拾取模板", _targetItems.Count);
     }
 
+    internal static (int CheckDelay, int Up, int Down) PickupTiming(int findFInterval, int scrollCycle)
+        => (Math.Max(8, findFInterval / 2), (int)(scrollCycle * 0.45), (int)(scrollCycle * 0.55));
+
     /// <summary>
     /// 拾取主循环
     /// </summary>
@@ -126,9 +129,7 @@ public class TemplatePickupService
         int lastCenterYF = 0;
         string lastItemName = "";
         var lastRollTime = DateTime.Now;
-        var checkDelay = Math.Max(8, findFInterval / 2);
-        var timeMoveUp = (int)(scrollCycle * 0.45);
-        var timeMoveDown = (int)(scrollCycle * 0.55);
+        var (checkDelay, timeMoveUp, timeMoveDown) = PickupTiming(findFInterval, scrollCycle);
         int thisMoveUpTime = 0;
         int lastMoveDown = 0;
 

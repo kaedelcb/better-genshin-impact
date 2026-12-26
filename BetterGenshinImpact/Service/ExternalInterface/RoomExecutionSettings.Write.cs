@@ -82,17 +82,31 @@ internal static partial class RoomExecutionSettings
         new("redBloodSwitchOnly", "红血仅切角色", Flag: true), new("useNewHurrySystem", "新版赶路", Flag: true),
         new("teapotHurryOnAvatar", "茶包赶路角色"), new("newHurryOnAvatar", "新版赶路角色"), new("teapotRelayAvatar", "接力角色"),
         new("approachStopDistance", "停止赶路距离", Min: 0, Decimal: true), new("mwkFlyJumpDistance", "玛薇卡挑飞距离", Min: 0),
+        new("distance", "新版赶路触发距离（米）", Min: 0, Max: 10000), new("switchToWalkEnabled", "接近时切步行", Flag: true),
+        new("mwkFlyEnabled", "玛薇卡飞行", Flag: true), new("mwkJumpFlyDistance", "玛薇卡跳飞距离（米）", Min: 1),
+        new("mwkJumpFlyIntervalSeconds", "玛薇卡跳飞间隔（秒）", Min: 0, Decimal: true), new("mwkDisableSprintEnabled", "骑行禁用冲刺", Flag: true),
+        new("mwkJumpFlySprintCount", "跳飞前额外冲刺次数", Min: 0),
+        .. new[] { ("Mavuika", "玛薇卡"), ("Varesa", "瓦雷莎"), ("Xilonen", "希诺宁"), ("Anastasya", "安娜丝塔夏") }
+            .SelectMany(x => new Field[] { new($"teapot{x.Item1}Distance", $"{x.Item2}赶路触发距离（米）", Min: 0),
+                new($"teapot{x.Item1}ArrivalDistance", $"{x.Item2}到点距离（米）", Min: 1) }),
         new("mwkJumpFlyEnabled", "玛薇卡跳飞", Flag: true), new("autoPickEnabled", "自动拾取", Flag: true),
         new("fightFinishDetectEnabled", "检测战斗结束", Flag: true), new("actionSchedulerByCd", "技能 CD 调度"),
         new("autoCombatEq", "自动战斗技能", Flag: true), new("teamNames", "战斗角色"),
+        new("countryName", "策略国家", ["自动", "挪德卡莱", "纳塔", "枫丹", "须弥", "稻妻", "璃月", "蒙德", "精英", "小怪"]),
         new("onlyPickEliteDropsMode", "精英掉落规则", ["Closed", "AllowAutoPickupForNonElite", "DisableAutoPickupForNonElite"]),
         new("fastCheckEnabled", "快速检查战斗结束", Flag: true), new("fastCheckParams", "快速检查参数"),
-        new("rotateFindEnemyEnabled", "旋转寻敌", Flag: true), new("returnToFightPointEnabled", "战斗中回点", Flag: true)
+        new("rotateFindEnemyEnabled", "旋转寻敌", Flag: true), new("returnToFightPointEnabled", "战斗中回点", Flag: true),
+        new("fightWaitNotEndTime", "开战后暂不判定结束（毫秒）", Min: 0), new("fastCheckDelay", "快速检查延时（秒）", Min: 0, Decimal: true),
+        new("returnToFightPointIntervalMs", "回点间隔（毫秒）", Min: 0), new("returnToFightPointTriggerDistance", "回点触发距离（米）", Min: .01, Max: 150, Decimal: true),
+        new("returnToFightPointStopDistance", "回点停止距离（米）", Min: 0, Max: 150, Decimal: true),
+        new("returnToFightPointTimeTriggerEnabled", "定时回点", Flag: true), new("returnToFightPointTimeTriggerSeconds", "定时回点间隔（秒）", Min: 1),
+        new("rotaryFactor", "旋转寻敌系数", Min: 1), new("goDistance", "索敌距离", Min: 0)
     ];
 
     private static bool FightField(string key) => key is "strategyName" or "pickDropsAfterFightEnabled" or "pickDropsAfterFightSeconds"
-        or "swimmingEnabled" or "fightFinishDetectEnabled" or "actionSchedulerByCd" or "autoCombatEq" or "teamNames" or "onlyPickEliteDropsMode";
-    private static bool DetectionField(string key) => key is "fastCheckEnabled" or "fastCheckParams" or "rotateFindEnemyEnabled" or "returnToFightPointEnabled";
+        or "swimmingEnabled" or "fightFinishDetectEnabled" or "actionSchedulerByCd" or "autoCombatEq" or "teamNames" or "onlyPickEliteDropsMode" or "countryName";
+    private static bool DetectionField(string key) => key is "fastCheckEnabled" or "fastCheckParams" or "rotateFindEnemyEnabled"
+        or "fightWaitNotEndTime" or "fastCheckDelay" or "rotaryFactor" or "goDistance" || key.StartsWith("returnToFightPoint", StringComparison.Ordinal);
 
     private static Dictionary<string, string[]> Options(IEnumerable<Field> fields, string?[] strategies) => fields.ToDictionary(f => f.Label,
         f => f.Key == "strategyName" ? new[] { "根据队伍自动选择" }.Concat(strategies.OfType<string>()).Distinct().ToArray()
@@ -108,6 +122,8 @@ internal static partial class RoomExecutionSettings
             if (index < 0) throw new InvalidDataException("选项无效");
             if (field.Key == "multiplayerRole") return index == 0 ? "host" : "member";
             if (field.Key == "memberJoinMode") return index == 0 ? "random" : "byHostName";
+            if (field.Key == "countryName") return new JArray(text);
+            if (field.Key == "mode") return index;
             if (field.Key is "recoverTiming" or "partyTimeoutAction") return index;
         }
         if (field.Key == "selectedBuiltinRoute" && !RouteChoices(userRoot).Contains(text))
@@ -168,10 +184,17 @@ internal static partial class RoomExecutionSettings
         var root = snapshot.Document;
         var target = taskId == null ? Child(Child(root, "config"), "pathingConfig") : TaskSettings(snapshot, type, taskId);
         var changed = false;
+        Dictionary<string, string[]>? routeOptions = null;
         foreach (var property in changes.Properties())
         {
-            var field = fields.SingleOrDefault(f => f.Label == property.Name) ?? throw new InvalidDataException("不支持的设置项");
             if (property.Value.Type != JTokenType.String) throw new InvalidDataException("参数类型无效");
+            var field = fields.SingleOrDefault(f => f.Label == property.Name);
+            if (field == null && type == "hoeing" && taskId != null)
+            {
+                changed |= PatchRouteValue(target, property.Name, property.Value.ToString(), routeOptions ??= RouteOptions(userRoot));
+                continue;
+            }
+            if (field == null) throw new InvalidDataException("不支持的设置项");
             var value = ParseValue(field, property.Value.Value<string>()!, userRoot);
             var node = taskId == null && FightField(field.Key) ? Child(target, "autoFightConfig") : target;
             if (taskId == null && DetectionField(field.Key)) node = Child(Child(target, "autoFightConfig"), "finishDetectConfig");
@@ -244,6 +267,8 @@ internal static partial class RoomExecutionSettings
                 if (type != "pot" && (type != "chuansan" || group != null))
                 {
                     if (group == null) throw new InvalidDataException("未选择配置组");
+                    if (personalChanges.Properties().Any(p => p.Value.Type != JTokenType.Null))
+                        throw new InvalidDataException("已有绑定组，请直接修改原任务或配置组");
                     var snapshot = await TaskConfigurationContract.Default.ReadAsync(group, false).ConfigureAwait(false);
                     if (snapshot.Revision != InstanceIpcProtocol.GetStringOrNull(data, "groupRevision") || (identity = TaskIdentity(type, snapshot)) == null)
                         throw new InvalidOperationException("configuration_changed");
@@ -256,7 +281,7 @@ internal static partial class RoomExecutionSettings
                     return InstanceIpcEnvelope.Failure(request, "room_settings_unconfirmed", "未能核对个人设置保存结果");
                 return InstanceIpcEnvelope.Response(request, new { revision = saved.Revision, values = readback.Data });
             }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            catch (Exception ex) when (ex is InvalidDataException or IOException or InvalidOperationException or UnauthorizedAccessException or System.Text.Json.JsonException)
             {
                 return InstanceIpcEnvelope.Failure(request, ex.Message == "configuration_changed" ? "configuration_changed" : "room_settings_rejected",
                     ex is InvalidDataException ? ex.Message : "个人配置已改变或暂不可保存，请核对目标");

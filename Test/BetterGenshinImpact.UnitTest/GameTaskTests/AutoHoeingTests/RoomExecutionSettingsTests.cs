@@ -21,6 +21,61 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
 {
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    [Theory]
+    [InlineData("任何路径点", true, true)]
+    [InlineData("仅传送点", false, true)]
+    [InlineData("不回复", false, false)]
+    public void RoomRecoveryChangesTheActualWaypointGate(string value, bool path, bool teleport)
+    {
+        var rules = RoomExecutionSettings.ReadRules("""{"RoomCode":"ABC123","RoomType":"hoeing","Registration":"reg","Revision":"r","Values":{}}""", "hoeing")!;
+        var party = new PathingPartyConfig();
+        RoomExecutionSettings.ApplyRules(rules with { Values = new() { ["recoverTiming"] = value } }, new AutoHoeingConfig(), party);
+        Assert.Equal(path, PathExecutor.CanRecoverAtWaypoint(party.RecoverTiming, "path"));
+        Assert.Equal(teleport, PathExecutor.CanRecoverAtWaypoint(party.RecoverTiming, "teleport"));
+    }
+
+    [Fact]
+    public void PersonalStrategyAndPickupChooseRuntimeInputsWithoutChangingGlobalOrGroup()
+    {
+        var root = Directory.CreateTempSubdirectory("room-strategy-");
+        var startup = Global.StartUpPath;
+        try
+        {
+            Global.StartUpPath = root.FullName;
+            Assert.StartsWith(root.FullName, Global.UserRoot);
+            var dir = Directory.CreateDirectory(Path.Combine(Global.UserRoot, "AutoFight"));
+            var personalPath = Path.Combine(dir.FullName, "个人.json");
+            var fixedPath = Path.Combine(dir.FullName, "联机战斗策略.txt");
+            File.WriteAllText(personalPath, "fixture");
+            var original = RoomExecutionSettings.ReadPersonal(Global.UserRoot, new string('A', 64), "100", "hoeing", "G", "task");
+            var settings = RoomExecutionSettings.SavePersonal(Global.UserRoot, original, new() { ["战斗策略"] = "个人", ["固定联机策略"] = "关闭",
+                ["滚动周期（毫秒）"] = "1200", ["查找 F 间隔（毫秒）"] = "140", ["拾取延迟（毫秒）"] = "85", ["滚动延迟（毫秒）"] = "55" }, "op", () => true);
+            var party = new PathingPartyConfig { Enabled = false };
+            var config = new AutoHoeingConfig();
+            RoomExecutionSettings.ApplyPersonal(settings, config, party);
+            var fallback = Path.Combine(dir.FullName, "原组.txt");
+            string Resolve(bool enabled) => GameTask.AutoPathing.Handler.AutoFightHandler.ResolveRoomFightStrategy(party, "原组", fixedPath, enabled).Path;
+            Assert.Equal(personalPath, Resolve(true));
+            File.WriteAllText(fixedPath, "fixture");
+            Assert.Equal(personalPath, Resolve(config.MultiplayerUseFixedFightStrategy));
+            Assert.Equal(fixedPath, Resolve(true));
+            Assert.False(party.Enabled);
+            Assert.Equal((70, 540, 660), TemplatePickupService.PickupTiming(config.FindFInterval, config.ScrollCycle));
+            Assert.Equal(85, config.PickupDelay);
+            Assert.Equal(55, config.RollingDelay);
+            Assert.Equal((8, 450, 550), TemplatePickupService.PickupTiming(1, 1000));
+            var resolved = new PathingPartyConfig { Enabled = false, AutoFightEnabled = false, GuardianAvatarIndex = "2" };
+            RoomExecutionSettings.RestorePartyValues(party, resolved);
+            Assert.Equal("个人", resolved.RoomStrategyName);
+            Assert.Equal("2", resolved.GuardianAvatarIndex);
+            Assert.False(resolved.AutoFightEnabled);
+            Assert.Equal(fixedPath, GameTask.AutoPathing.Handler.AutoFightHandler.ResolveRoomFightStrategy(null, "原组", fixedPath, true).Path);
+            File.WriteAllText(fallback, "fixture");
+            Assert.Equal(fallback, GameTask.AutoPathing.Handler.AutoFightHandler.ResolveRoomFightStrategy(null, "原组", fixedPath, false).Path);
+        }
+        finally { Global.StartUpPath = startup; root.Delete(true); }
+    }
+
     [Fact]
     public async Task HostValuesReachTheTaskAndDetermineAutomaticSyncPoints()
     {
@@ -41,8 +96,40 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
             typeof(AutoHoeingTask).GetMethod("ApplyWorldHostConfig", PrivateInstance)!.Invoke(task, [new RoomConfig
             {
                 UseLocalRouteFallback = true, SyncPointMinDistance = 10, KazuhaSecondApproachMaxSteps = 2,
-                OnlyInTeleportRecover = true, PickDropsAfterFightSeconds = global.AutoFightConfig.PickDropsAfterFightSeconds
+                OnlyInTeleportRecover = true, PickDropsAfterFightSeconds = global.AutoFightConfig.PickDropsAfterFightSeconds,
+                FightTimeoutSeconds = 37, EnableExpCapStop = true, ExpCapDetectAllExp = true, EnablePickupStop = true,
+                AutoUpdateRoutes = false, PartyTimeoutAction = 1, PartyTimeoutSeconds = 45, RoomWhitelist = "甲，乙",
+                MultiWorldEnabled = true, MultiWorldCount = 2, FastSyncPointEnabled = true, FastSyncPathingDistance = 15,
+                FastSyncTeleportLoadingDelayMs = 100, EnableMutualWaitCollectiveSkip = true, MutualWaitMinWaitersRatio = .75,
+                MutualWaitStableSeconds = 10, MaxConsecutiveCollectiveSkips = 2, EnableRouteAnchor = true, LagSegmentThreshold = 1,
+                SharedFightEndQuorumEnabled = true, SharedFightEndQuorumRatio = .8, HoeingGuardMode = true, GuardUnexecutedRouteThreshold = 2,
+                QuicklySkip = true, CombatScriptEndDelayMs = 400, RoomRecoverTiming = (int)RecoverTiming.OnlyTeleport
             }]);
+            Assert.Equal(37, effective.FightTimeoutSeconds);
+            Assert.Equal(37, PathingConditionConfig.MultiplayerFightTimeoutOverride);
+            Assert.True(effective.EnableExpCapStop && effective.ExpCapDetectAllExp && effective.EnablePickupStop);
+            Assert.Equal(1, effective.PartyTimeoutAction);
+            Assert.Equal(45, effective.PartyTimeoutSeconds);
+            Assert.Equal("甲，乙", effective.RoomWhitelist);
+            Assert.True(effective.MultiWorldEnabled);
+            Assert.Equal(2, effective.MultiWorldCount);
+            Assert.True(effective.FastSyncPointEnabled);
+            Assert.Equal(15, effective.FastSyncPathingDistance);
+            Assert.Equal(100, effective.FastSyncTeleportLoadingDelayMs);
+            Assert.True(effective.EnableMutualWaitCollectiveSkip);
+            Assert.Equal(.75, effective.MutualWaitMinWaitersRatio);
+            Assert.Equal(10, effective.MutualWaitStableSeconds);
+            Assert.Equal(2, effective.MaxConsecutiveCollectiveSkips);
+            Assert.True(effective.EnableRouteAnchor);
+            Assert.Equal(1, effective.LagSegmentThreshold);
+            Assert.True(effective.SharedFightEndQuorumEnabled);
+            Assert.Equal(.8, effective.SharedFightEndQuorumRatio);
+            Assert.True(effective.HoeingGuardMode);
+            Assert.Equal(2, effective.GuardUnexecutedRouteThreshold);
+            Assert.True(party.QuicklySkip);
+            Assert.Equal(400, party.CombatScriptEndDelayMs);
+            Assert.Equal(RecoverTiming.OnlyTeleport, party.RecoverTiming);
+            Assert.False((bool)typeof(AutoHoeingTask).GetProperty("CanAutoUpdateRoutes", PrivateInstance)!.GetValue(task)!);
             Assert.Equal(10, effective.SyncPointMinDistance);
             Assert.Equal(2, effective.KazuhaSecondApproachMaxSteps);
             Assert.Equal(30, global.AutoHoeingConfig.SyncPointMinDistance);
@@ -250,6 +337,18 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
             var saved = await Send(write);
             Assert.True(saved.Success, saved.ErrorMessage);
             Assert.Equal(saved.Data!["revision"]!.ToString(), (await Send(write)).Data!["revision"]!.ToString());
+            foreach (var type in new[] { "hoeing", "purchase", "chuansan" })
+            {
+                var duplicate = InstanceIpcEnvelope.Request("ext.roomSettings.write", new
+                {
+                    scope = "personal", roomType = type, groupName = "G", uid, registration, expectedConfigRevision = "initial",
+                    changes = new Dictionary<string, string> { ["联机队伍"] = "乙队" },
+                    idempotencyKey = Guid.NewGuid().ToString("N"), bgiEpoch = hello.Data!["bgiEpoch"], expiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(1)
+                });
+                var denied = await Send(duplicate);
+                Assert.Equal("room_settings_rejected", denied.ErrorCode);
+                Assert.Contains("原任务或配置组", denied.ErrorMessage);
+            }
             var values = (await Send(read)).Data!["personal"]!["values"]!;
             Assert.Equal("甲队", values["单人队伍"]!.ToString());
             var config = new AutoHoeingConfig();
@@ -334,6 +433,86 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
         Assert.Equal("50", tasks[1]!["Values"]!["联机战斗超时（秒）"]!.ToString());
         Assert.DoesNotContain("private-", data.ToString());
         Assert.DoesNotContain("其他任务", data.ToString());
+    }
+
+    [Theory]
+    [InlineData("枫丹高塔", true, true, "枫原万叶", 0.5, 16, 60)]
+    [InlineData("茶叶", true, false, "", 1, 1000, 2000)]
+    [InlineData("清籁丸", false, true, "钟离", 0.9, 50, 100)]
+    [InlineData("风息花", false, false, "枫原万叶", 0.97, 80, 120)]
+    public void PurchaseEditsRoundTripThroughNativeSettings(string route, bool extra, bool snow, string avatar, double threshold, int scan, int interaction)
+    {
+        var snapshot = Service.Execution.TaskConfigurationContract.Parse(System.Text.Encoding.UTF8.GetBytes("""
+            {"name":"G","projects":[{"name":"狗粮团购","type":"SoloTask","status":"Enabled","soloTaskSettingsObject":{}}]}
+            """), false);
+        var changes = new Newtonsoft.Json.Linq.JObject { ["联机队伍"] = "测试队伍", ["联机起始角色"] = avatar, ["主号先跑路线"] = route,
+            ["普通额外路线"] = extra ? "开启" : "关闭", ["至冬罐罐路线"] = snow ? "开启" : "关闭",
+            ["拾取匹配阈值"] = threshold.ToString(System.Globalization.CultureInfo.InvariantCulture), ["空扫等待（毫秒）"] = scan.ToString(),
+            ["按 F 后等待（毫秒）"] = interaction.ToString() };
+        var id = snapshot.Tasks.Single().TaskId;
+        Assert.True(RoomExecutionSettings.Patch(snapshot, "purchase", id, changes, ""));
+        var group = BetterGenshinImpact.Core.Script.Group.ScriptGroup.FromJson(snapshot.Document.ToString());
+        var settings = GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingSettings.Read(group.Projects.Single().SoloTaskSettingsObject);
+        Assert.Equal("测试队伍", settings.PartyName);
+        Assert.Equal(avatar, settings.StartAvatarName);
+        Assert.Equal(route, settings.P1EndingRoute);
+        Assert.Equal(extra, settings.RunExtra);
+        Assert.Equal(snow, settings.RunExtraSnezhnaya);
+        Assert.Equal(threshold, settings.Pickup.MatchThreshold);
+        Assert.Equal(scan, settings.Pickup.ScanDelayMs);
+        Assert.Equal(interaction, settings.Pickup.InteractionDelayMs);
+        Assert.Throws<InvalidDataException>(() => RoomExecutionSettings.Patch(snapshot, "purchase", id, new() { ["空扫等待（毫秒）"] = "15" }, ""));
+        Assert.Throws<InvalidDataException>(() => RoomExecutionSettings.Patch(snapshot, "purchase", id, new() { ["按 F 后等待（毫秒）"] = "2001" }, ""));
+        Assert.Throws<InvalidDataException>(() => RoomExecutionSettings.Patch(snapshot, "purchase", id, new() { ["拾取匹配阈值"] = "0.49" }, ""));
+    }
+
+    [Fact]
+    public void RoomTaskEditsReachNativeWeaponRouteAndVariantParsersWithoutChangingOtherRows()
+    {
+        var root = Directory.CreateTempSubdirectory("route-settings-");
+        try
+        {
+            var route = root.CreateSubdirectory("AutoHoeingLocalRoutes/测试线路/甲/A变体");
+            File.WriteAllText(Path.Combine(route.FullName, "线路_a.json"), "{}");
+            var snapshot = Service.Execution.TaskConfigurationContract.Parse(System.Text.Encoding.UTF8.GetBytes("""
+                {"name":"G","projects":[{"name":"锄地一条龙（联机）","type":"SoloTask","status":"Enabled","soloTaskSettingsObject":{
+                "preSwitchWeaponRows":[{"Character":"甲","Weapon":"甲武器","enabled":true,"unknown":4}],
+                "perRouteSwitchRoles":[{"routeId":"其他/保留.json","position1":"原角色"}],"variantPreferences":{"其他":"B变体"}}}]}
+                """), false);
+            var changes = new Newtonsoft.Json.Linq.JObject { ["开锄换武器 2 · 启用"] = "开启", ["开锄换武器 2 · 角色"] = "乙",
+                ["开锄换武器 2 · 武器"] = "乙武器", ["线路角色 1 · local/测试线路/甲/A变体/线路_a.json"] = "丙", ["线路变体 · 甲"] = "A变体" };
+            var id = snapshot.Tasks.Single().TaskId;
+            Assert.True(RoomExecutionSettings.Patch(snapshot, "hoeing", id, changes, root.FullName));
+            var task = snapshot.Document["projects"]![0]!["soloTaskSettingsObject"]!;
+            Assert.Equal(4, task["preSwitchWeaponRows"]![0]!["unknown"]!.ToObject<int>());
+            var group = BetterGenshinImpact.Core.Script.Group.ScriptGroup.FromJson(snapshot.Document.ToString());
+            var settings = group.Projects.Single().SoloTaskSettingsObject!;
+            var rows = PreSwitchWeaponDecisions.ParseRows(settings["preSwitchWeaponRows"]);
+            Assert.True(PreSwitchWeaponDecisions.IsRowEnabled(rows[1]));
+            Assert.Equal("乙武器", rows[1].Weapon);
+            var roles = PerRouteSwitchRolesDecisions.ParseRoutes(settings["perRouteSwitchRoles"]);
+            Assert.Equal("丙", roles["local/测试线路/甲/A变体/线路_a.json"].Position1);
+            Assert.Equal("原角色", roles["其他/保留.json"].Position1);
+            Assert.Equal("B变体", task["variantPreferences"]!["其他"]!.ToString());
+            Assert.Equal("A变体", task["variantPreferences"]!["甲"]!.ToString());
+            Assert.Throws<InvalidDataException>(() => RoomExecutionSettings.Patch(snapshot, "hoeing", id,
+                new() { ["线路角色 1 · ../伪造.json"] = "丁" }, root.FullName));
+            var projected = Newtonsoft.Json.Linq.JObject.FromObject(RoomExecutionSettings.Project("hoeing", "G", snapshot, new AllConfig(), root.FullName));
+            Assert.Equal("丙", projected["Tasks"]![0]!["Values"]!["线路角色 1 · local/测试线路/甲/A变体/线路_a.json"]!.ToString());
+            Assert.DoesNotContain(root.FullName, projected.ToString());
+            var registration = new string('A', 64);
+            var original = RoomExecutionSettings.ReadPersonal(root.FullName, registration, "100", "pot", null);
+            Directory.CreateDirectory(Path.Combine(root.FullName, "AutoFight"));
+            File.WriteAllText(Path.Combine(root.FullName, "AutoFight", "甲策略.txt"), "fixture");
+            var personal = RoomExecutionSettings.SavePersonal(root.FullName, original, new() { ["战斗策略"] = "甲策略", ["玛薇卡到点距离（米）"] = "9" }, "op", () => true);
+            var party = new PathingPartyConfig { Enabled = false };
+            RoomExecutionSettings.ApplyPersonal(personal, new AutoHoeingConfig(), party);
+            Assert.Equal("甲策略", party.RoomStrategyName);
+            Assert.False(party.Enabled);
+            Assert.Equal(9, party.GetTeapotArrivalDistance("玛薇卡"));
+            Assert.DoesNotContain("甲策略", System.Text.Json.JsonSerializer.Serialize(party));
+        }
+        finally { root.Delete(true); }
     }
 
     [Fact]
@@ -422,6 +601,13 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
         Assert.Equal(RecoverTiming.Never, party.RecoverTiming);
         Assert.True(party.QuicklySkip);
         Assert.Equal(8, party.AutoFightConfig.PickDropsAfterFightSeconds);
+        var fallback = new PathingPartyConfig { Enabled = false, AutoFightEnabled = false, MainAvatarIndex = "3" };
+        RoomExecutionSettings.RestorePartyValues(party, fallback);
+        Assert.False(fallback.Enabled || fallback.AutoFightEnabled);
+        Assert.Equal("3", fallback.MainAvatarIndex);
+        Assert.True(fallback.QuicklySkip);
+        Assert.False(PathExecutor.CanRecoverAtWaypoint(fallback.RecoverTiming, "teleport"));
+        Assert.Equal(8, fallback.AutoFightConfig.PickDropsAfterFightSeconds);
         Assert.Throws<InvalidDataException>(() => Service.ExternalInterface.RoomExecutionSettings.ReadRules(json, "pot"));
         Assert.False(Service.ExternalInterface.RoomExecutionSettings.TryReadRules(json.Replace("fightTimeoutSeconds", "playerUid"), "hoeing", out _));
         Assert.Null(Service.ExternalInterface.RoomExecutionSettings.ReadRules(null, "hoeing"));

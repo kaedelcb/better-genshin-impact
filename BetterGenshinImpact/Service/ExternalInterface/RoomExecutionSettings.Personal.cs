@@ -20,11 +20,12 @@ internal static partial class RoomExecutionSettings
     private static readonly object PersonalGate = new();
     private static Field[] PersonalHoeing => HoeingFields.Where(f => f.Key is "multiplayerPartyName" or "multiplayerStartAvatarName"
         or "pickupMode" or "pickupDelay" or "findFInterval" or "rollingDelay" or "scrollCycle" or "useRouteRelatedMaterialsOnly"
-        or "multiplayerUseFixedFightStrategy").ToArray();
+        or "multiplayerUseFixedFightStrategy").Concat(GroupFields.Where(f => f.Key == "strategyName")).ToArray();
     private static Field[] PersonalPot => [.. PersonalHoeing, new("partyName", "单人队伍"),
         .. GroupFields.Where(f => f.Key is "autoEatEnabled" or "redBloodSwitchOnly" or "recoverTiming" or "recoverAvatarIndex"
             or "useGadgetIntervalMs" or "useNewHurrySystem" or "teapotHurryOnAvatar" or "newHurryOnAvatar" or "teapotRelayAvatar"
-            or "travelMode" or "approachStopDistance" or "mwkJumpFlyEnabled" or "mwkFlyJumpDistance")];
+            or "travelMode" or "approachStopDistance" or "distance" or "switchToWalkEnabled" || f.Key.StartsWith("mwk", StringComparison.Ordinal)
+            || f.Key.StartsWith("teapot", StringComparison.Ordinal) && f.Key.EndsWith("Distance", StringComparison.Ordinal))];
     private static Field[] PersonalFields(string type) => type switch
     {
         "hoeing" => PersonalHoeing, "chuansan" => PersonalPot.Where(f => f.Key != "partyName").ToArray(), "pot" => PersonalPot, "purchase" => PurchaseFields, _ => throw new InvalidDataException("房型无效")
@@ -136,10 +137,11 @@ internal static partial class RoomExecutionSettings
         var identity = snapshot == null ? null : TaskIdentity(type, snapshot);
         if (group != null && identity == null) return null;
         var profile = ReadPersonal(root, registration, uid, type, group, identity);
-        var fields = PersonalFields(type);
+        // 有绑定组时直接编辑原任务和组。仅保留已存在的旧值，供用户按项解除。
+        var fields = PersonalFields(type).Where(f => group == null || profile.Values.ContainsKey(f.Key)).ToArray();
         var values = new JObject();
         foreach (var field in fields) values[field.Label] = profile.Values.TryGetValue(field.Key, out var value) ? new JValue(value) : JValue.CreateNull();
-        var options = Options(fields, []);
+        var options = Options(fields, StrategyFiles(Path.Combine(root, "AutoFight")));
         if (type is "pot" or "chuansan")
         {
             var party = new PathingPartyConfig { TeapotHurryOnAvatar = profile.Values.GetValueOrDefault("teapotHurryOnAvatar") ?? "" };
@@ -155,10 +157,13 @@ internal static partial class RoomExecutionSettings
         foreach (var (key, value) in profile.Values)
         {
             var field = PersonalFields(profile.Type).Single(f => f.Key == key);
-            object target = GroupFields.Contains(field) ? party ?? throw new InvalidDataException("缺少本轮赶路设置") : config;
-            var prop = target.GetType().GetProperty(char.ToUpperInvariant(key[0]) + key[1..])!;
-            prop.SetValue(target, ParseValue(field, value, "").ToObject(prop.PropertyType));
-            if (key == "recoverTiming") party!.OnlyInTeleportRecover = party.RecoverTiming == RecoverTiming.OnlyTeleport;
+            if (GroupFields.Contains(field))
+            {
+                ApplyPartyValue(party, field, value);
+                continue;
+            }
+            var prop = config.GetType().GetProperty(char.ToUpperInvariant(key[0]) + key[1..])!;
+            prop.SetValue(config, ParseValue(field, value, "").ToObject(prop.PropertyType));
         }
     }
 

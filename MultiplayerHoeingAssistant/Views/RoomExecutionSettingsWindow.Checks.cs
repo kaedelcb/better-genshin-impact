@@ -29,12 +29,14 @@ internal sealed partial class RoomExecutionSettingsWindow
         var fixedStrategy = Effective("固定联机策略");
         if (fixedStrategy == "未单独设置") fixedStrategy = values.Defaults.GetValueOrDefault("固定联机策略");
         if (fixedStrategy == "开启" && !values.FixedStrategyAvailable) return "缺少联机战斗策略 · 查看策略资源";
-        var strategy = fixedStrategy == "开启" ? "固定联机策略" : values.GroupValues.GetValueOrDefault("战斗策略") ?? values.Defaults.GetValueOrDefault("战斗策略");
+        var strategy = fixedStrategy == "开启" ? "固定联机策略" : values.Personal?.Values.GetValueOrDefault("战斗策略")
+            ?? (values.GroupValues.GetValueOrDefault("组级战斗") == "开启" && values.GroupValues.GetValueOrDefault("地图追踪配置") == "开启"
+                ? values.GroupValues.GetValueOrDefault("战斗策略") : null) ?? values.Defaults.GetValueOrDefault("战斗策略");
         if (fixedStrategy != "开启" && strategy is not (null or "" or "根据队伍自动选择") && !values.Strategies.Contains(strategy))
             return "策略未匹配 · " + strategy;
-        var revision = _rules?.Revision ?? values.Personal?.Registration;
-        return $"已读取 · {values.Group ?? (_type == ControlRoomType.ChuanSan ? "跟跑环境" : "罐子")} · {strategy} · 个人覆盖 {values.Personal?.Values.Count(v => v.Value != null) ?? 0} 项"
-            + (revision == null ? "" : " · 房间版本 " + revision[..Math.Min(8, revision.Length)]);
+        var sourceName = values.Group ?? (_type == ControlRoomType.ChuanSan ? "跟跑环境" : "罐子");
+        var oldValues = values.Group != null && values.Personal?.Values.Count > 0 ? " · 有旧设置，优先于原配置" : "";
+        return $"已读取 · {sourceName} · {strategy}{oldValues}";
     }
 
     private void RenderChecks()
@@ -51,9 +53,17 @@ internal sealed partial class RoomExecutionSettingsWindow
             setup.Click += (_, _) => _categories.SelectedItem = "任务绑定";
             actions.Children.Add(setup);
         }
-        if (!source.CanWrite || source.Session == null || source.Values.Personal is not { } personal) return;
+        if (!source.CanWrite || source.Session == null) return;
         var enabled = source.Values.Tasks.Where(t => t.Enabled).ToArray();
-        if (_type != ControlRoomType.Pot && !IsChuanHolder(source.Uid) && (enabled.Length != 1 || enabled[0].Values.GetValueOrDefault("仅组队") == "开启")) return;
+        if (source.Values.Group != null && (enabled.Length != 1 || enabled[0].Values.GetValueOrDefault("仅组队") == "开启")) return;
+        var task = source.Values.Group == null ? null : enabled[0];
+        var personal = source.Values.Personal;
+        if (task == null && personal == null) return;
+        if (task != null && personal?.Values.Count > 0)
+        {
+            _content.Children.Add(Text("存在旧设置，请先到本房个人设置核对，再应用推荐。", "RoomHelperText"));
+            return;
+        }
         var role = _type == ControlRoomType.Hoeing ? enabled[0].Values.GetValueOrDefault("角色") : "主号";
         var fields = RoomExecutionRules.RecommendedFields(_type);
         var template = role == null ? null : _rules?.Templates?.GetValueOrDefault(role);
@@ -74,9 +84,14 @@ internal sealed partial class RoomExecutionSettingsWindow
                 : new Dictionary<string, string> { ["拾取延迟（毫秒）"] = "50", ["查找 F 间隔（毫秒）"] = "100", ["滚动延迟（毫秒）"] = "32", ["滚动周期（毫秒）"] = "1000" };
             if (template != null) recommendations = fields.Where(f => template.ContainsKey(f.Key)).ToDictionary(f => f.Label, f => template[f.Key]);
             foreach (var (field, value) in recommendations)
-                if (personal.Values.TryGetValue(field, out var old) && value != old) changes[field] = value;
-            if (changes.Count == 0) { _status.Text = "当前个人设置已符合推荐值"; return; }
-            _drafts.Add(new(source.Uid, source.InstanceId, source.Session, source.Values.Group, null, personal.Registration), new(source, changes));
+            {
+                if (task != null && !task.Values.ContainsKey(field) || task == null && !personal!.Values.ContainsKey(field)) continue;
+                var old = task == null ? personal!.Values[field] : task.Values[field];
+                if (old != value) changes[field] = value;
+            }
+            if (changes.Count == 0) { _status.Text = "当前设置已符合推荐值"; return; }
+            _drafts.Add(new(source.Uid, source.InstanceId, source.Session, source.Values.Group, task?.TaskId,
+                task == null ? personal!.Registration : null), new(source, changes));
             UpdatePreviewButton();
             PreviewChanges(false);
         };

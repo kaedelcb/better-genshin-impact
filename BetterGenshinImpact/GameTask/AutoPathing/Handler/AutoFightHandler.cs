@@ -73,6 +73,18 @@ internal class AutoFightHandler : IActionHandler
     
     private readonly PathingConditionConfig  _pathingConfig = TaskContext.Instance().Config.PathingConditionConfig;
 
+    internal static (string Path, bool ShouldLogOverride) ResolveRoomFightStrategy(PathingPartyConfig? party, string originalName,
+        string fixedPath, bool fixedEnabled)
+    {
+        var name = party?.RoomStrategyName ?? originalName;
+        var result = MultiplayerFightStrategyDecisions.ResolveCombatStrategyPath(
+            MultiplayerFightStrategyDecisions.ShouldApplyFixedStrategy(true, fixedEnabled), fixedPath,
+            AutoFightParam.ResolveStrategyPath(name), name, File.Exists);
+        if (result.Path != AutoFightParam.ComboStrategyName && !File.Exists(result.Path) && !Directory.Exists(result.Path))
+            throw new Exception("战斗策略文件不存在");
+        return result;
+    }
+
     private async Task StartFight(CancellationToken ct, object? config = null , WaypointForTrack? waypointForTrack = null)
     {
         TaskControl.Logger.LogInformation("执行 {Text}", "自动战斗");
@@ -94,12 +106,16 @@ internal class AutoFightHandler : IActionHandler
         }
 
         // 爷们要战斗
-        AutoFightParam taskParams = null;
-        if (config is PathingPartyConfig { Enabled: true, AutoFightEnabled: true } partyConfig)
+        var selectedParty = config as PathingPartyConfig;
+        var strategyName = selectedParty?.RoomStrategyName ?? scopeTeapotConfig.StrategyName;
+        var strategy = isMultiplayerHoeing
+            ? ResolveRoomFightStrategy(selectedParty, scopeTeapotConfig.StrategyName, Global.Absolute(@"User\AutoFight\联机战斗策略.txt"),
+                PathingConditionConfig.MultiplayerUseFixedFightStrategyOverride)
+            : (Path: GetFightStrategy(strategyName), ShouldLogOverride: false);
+        AutoFightParam taskParams = new(strategy.Path, scopeTeapotConfig);
+        if (config is PathingPartyConfig { Enabled: true, AutoFightEnabled: true })
         {
-            taskParams = GetFightAutoFightParam(partyConfig.AutoFightConfig);
-            
-            var isAutoFightStrategy = partyConfig.AutoFightConfig.StrategyName == "根据队伍自动选择";
+            var isAutoFightStrategy = strategyName == "根据队伍自动选择";
             
             taskParams.CountryName = isAutoFightStrategy && taskParams.CountryName.Contains("自动") 
                 ? _pathingConfig.CountryName : taskParams.CountryName;
@@ -126,7 +142,6 @@ internal class AutoFightHandler : IActionHandler
         }
         else
         {
-            taskParams = new AutoFightParam(GetFightStrategy(), TaskContext.Instance().Config.AutoFightConfig);
             ApplyWaypointRewardEndDetection(taskParams, waypointForTrack);
 
             // 联机模式：房主同步的战斗超时覆盖（不修改原始配置）
@@ -143,35 +158,12 @@ internal class AutoFightHandler : IActionHandler
         // （AutoHoeingTask 进入联机时设置、Start finally 块清空），单机路径不受影响。
         if (PathingConditionConfig.MultiplayerFightTimeoutOverride.HasValue)
         {
-            if (Service.Execution.CoordinatedHoeingScope.Current?.RoomRules is { } rules)
-                Service.ExternalInterface.RoomExecutionSettings.ApplyFightRules(rules, taskParams);
-            // multiplayer-hoeing-fixed-fight-strategy §2: 联机锄地战斗策略路径强制覆盖为固定文件。
-            // 决策函数为纯函数，依赖外部 File.Exists 通过 lambda 注入便于 PBT。
-            // 文件不存在时静默回退到 taskParams.CombatStrategyPath 原值（即原 StrategyName 解析结果），
-            // 不在运行时创建文件——UI"打开联机战斗策略文件"按钮才负责"不存在时创建空文件"。
-            var fixedFightStrategyPath = Global.Absolute(@"User\AutoFight\联机战斗策略.txt");
-            var originalStrategyName =
-                (config as PathingPartyConfig)?.AutoFightConfig?.StrategyName
-                ?? TaskContext.Instance().Config.AutoFightConfig.StrategyName;
-            // multiplayer-hoeing-selectable-fight-strategy §C4: 按本机开关决定是否覆盖。
-            // 开关关闭 → ShouldApplyFixedStrategy 返回 false → 决策函数等价"不覆盖"（返回 originalResolvedPath）。
-            // 开关读自纯本地静态信号 MultiplayerUseFixedFightStrategyOverride（镜像超时覆盖，AutoHoeingTask 设置/清空）。
-            var applyFixedStrategy = MultiplayerFightStrategyDecisions.ShouldApplyFixedStrategy(
-                isMultiplayerHoeing: true,
-                useFixedFightStrategy: PathingConditionConfig.MultiplayerUseFixedFightStrategyOverride);
-            var (resolvedPath, shouldLogOverride) =
-                MultiplayerFightStrategyDecisions.ResolveCombatStrategyPath(
-                    isMultiplayer: applyFixedStrategy,
-                    fixedFilePath: fixedFightStrategyPath,
-                    originalResolvedPath: taskParams.CombatStrategyPath,
-                    originalStrategyName: originalStrategyName,
-                    fileExists: File.Exists);
-            taskParams.CombatStrategyPath = resolvedPath;
-            if (shouldLogOverride)
+            Service.ExternalInterface.RoomExecutionSettings.ApplyFightRules(selectedParty, taskParams);
+            if (strategy.ShouldLogOverride)
             {
                 _logger.LogInformation(
                     "[联机][策略] 已使用联机战斗策略文件 {Path}，忽略 StrategyName={Name}",
-                    resolvedPath, originalStrategyName);
+                    strategy.Path, strategyName);
             }
 
             taskParams.KazuhaPickupEnabled = false;
@@ -242,12 +234,6 @@ internal class AutoFightHandler : IActionHandler
         }
     }
 
-    private AutoFightParam GetFightAutoFightParam(AutoFightConfig? config)
-    {
-        AutoFightParam autoFightParam = new AutoFightParam(GetFightStrategy(config), config);
-        return autoFightParam;
-    }
-
     /// <summary>
     /// official-autofight-parallel-engine spec §4.3(E1)：以公版引擎执行地图追踪战斗。
     /// 仅注入公版 param 认识的字段（策略路径 + waypoint 超时）；茶包专属注入（RewardEndDetection、
@@ -276,15 +262,15 @@ internal class AutoFightHandler : IActionHandler
         await fightSoloTask.Start(ct);
     }
 
-    private string GetFightStrategy(AutoFightConfig config)
+    private string GetFightStrategy(string strategyName)
     {
         // 按文件存在性解析 .txt / .json 路径（支持 JSON 战斗策略）
-        if (AutoFightParam.ComboStrategyName.Equals(config.StrategyName))
+        if (AutoFightParam.ComboStrategyName.Equals(strategyName))
         {
-            return config.StrategyName;
+            return strategyName;
         }
 
-        var path = AutoFightParam.ResolveStrategyPath(config.StrategyName);
+        var path = AutoFightParam.ResolveStrategyPath(strategyName);
 
         if (!File.Exists(path) && !Directory.Exists(path))
         {
@@ -292,11 +278,6 @@ internal class AutoFightHandler : IActionHandler
         }
 
         return path;
-    }
-
-    private string GetFightStrategy()
-    {
-        return GetFightStrategy(TaskContext.Instance().Config.AutoFightConfig);
     }
 
     /// <summary>

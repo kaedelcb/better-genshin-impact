@@ -49,6 +49,13 @@ public partial class PathingPartyConfig : ObservableObject, IJsonOnDeserialized
 
     [JsonIgnore]
     public bool SkipPartySwitch { get; set; }
+
+    // 只保留本轮明确覆盖的字段，按队伍重新生成追踪配置时仍需采用这些值。
+    [JsonIgnore]
+    internal Dictionary<string, string>? RoomPartyValues { get; set; }
+
+    [JsonIgnore]
+    internal string? RoomStrategyName => RoomPartyValues?.GetValueOrDefault("strategyName");
     
     // 切换队伍前是否前往须弥七天神像
     [ObservableProperty]

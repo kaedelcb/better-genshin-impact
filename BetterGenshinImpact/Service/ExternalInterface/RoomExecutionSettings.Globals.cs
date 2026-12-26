@@ -38,6 +38,16 @@ internal static partial class RoomExecutionSettings
     private static IEnumerable<(Field Field, object Owner)> GlobalFields(AllConfig config, string type)
     {
         foreach (var field in TeleportFields) yield return (field, config.TpConfig);
+        if (type != "purchase")
+        {
+            yield return (new("mode", "自动拾取名单模式", ["黑名单", "白名单"]), config.AutoPickConfig);
+            yield return (new("blacklistModePickEnabled", "黑名单模式启用拾取规则", Flag: true), config.AutoPickConfig);
+            yield return (new("whitelistModeDoNotPickEnabled", "白名单模式启用不拾取规则", Flag: true), config.AutoPickConfig);
+            yield return (new("interactionDelay", "本体交互后等待（毫秒）", Min: 0), config.AutoPickConfig);
+            yield return (new("repeatFInterval", "本体连点 F 间隔（毫秒）", Min: 0), config.AutoPickConfig);
+            yield return (new("confirmInterval", "本体二次识别间隔（毫秒）", Min: 0), config.AutoPickConfig);
+            yield return (new("mojangMatchThreshold", "本体模板匹配阈值", Min: 0, Max: 1, Decimal: true), config.AutoPickConfig);
+        }
         yield return (new("uidCoverEnabled", "遮盖游戏 UID", Flag: true), config.MaskWindowConfig);
         yield return (new("coopInputUidCoverEnabled", "遮盖联机输入 UID", Flag: true), config.MaskWindowConfig);
         yield return (new("paimonMenuUidCoverEnabled", "遮盖派蒙菜单 UID", Flag: true), config.MaskWindowConfig);
@@ -68,6 +78,8 @@ internal static partial class RoomExecutionSettings
         if (field.Key == "useOfficialTeleport") return (bool)value! ? "公版" : "快速拖动";
         if (value is bool enabled) return On(enabled);
         if (value is RecoverTiming timing) return Timing(timing);
+        if (value is GameTask.AutoPick.AutoPickMode mode) return mode == GameTask.AutoPick.AutoPickMode.Whitelist ? "白名单" : "黑名单";
+        if (value is string[] list) return string.Join("、", list);
         return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
     }
 

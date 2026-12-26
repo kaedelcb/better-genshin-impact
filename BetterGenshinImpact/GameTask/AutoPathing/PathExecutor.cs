@@ -2849,7 +2849,9 @@ public partial class PathExecutor
             // 组内节点行为独立于“强制行走配置”总开关。
             var enablePickupTargetCount = PartyConfig.EnablePickupTargetCount;
             var purchaseNoDispatch = PartyConfig.DisableAutoFetchDispatch && AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingScope.Current != null;
-            PartyConfig = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
+            var resolved = pathingConditionConfig.BuildPartyConfigByCondition(_combatScenes);
+            Service.ExternalInterface.RoomExecutionSettings.RestorePartyValues(PartyConfig, resolved);
+            PartyConfig = resolved;
             if (purchaseNoDispatch) PartyConfig.DisableAutoFetchDispatch = true;
             PartyConfig.SkipPartySwitch = skipPartySwitch;
             PartyConfig.EnablePickupTargetCount = enablePickupTargetCount;
@@ -3259,18 +3261,12 @@ public partial class PathExecutor
         return NeedsHealingFallback(Collection != null, attempted, regionAfterHeal != null && Bv.CurrentAvatarIsLowHp(regionAfterHeal));
     }
 
+    internal static bool CanRecoverAtWaypoint(RecoverTiming timing, string? waypointType)
+        => timing != RecoverTiming.Never && (timing != RecoverTiming.OnlyTeleport || waypointType == WaypointType.Teleport.Code);
+
     private async Task RecoverWhenLowHp(WaypointForTrack waypoint,bool switchOnly = false)
     {
-        var timing = PartyConfig.RecoverTiming;
-        if (timing == RecoverTiming.Never)
-        {
-            return;
-        }
-
-        if (timing == RecoverTiming.OnlyTeleport && waypoint.Type != WaypointType.Teleport.Code)
-        {
-            return;
-        }
+        if (!CanRecoverAtWaypoint(PartyConfig.RecoverTiming, waypoint.Type)) return;
         using var region = CaptureToRectArea(ReleaseContinuousForwardHandoff);
         bool lowHp = Bv.CurrentAvatarIsLowHp(region);
         if (_continuousForwardHandoff.Pending && (lowHp || !Bv.IsInMainUi(region))) ReleaseContinuousForwardHandoff();

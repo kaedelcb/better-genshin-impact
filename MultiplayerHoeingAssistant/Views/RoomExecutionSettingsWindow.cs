@@ -147,9 +147,15 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         if (_type != ControlRoomType.Purchase)
         {
             _categories.ItemsSource = _categories.ItemsSource.Cast<string>().Append("本轮执行").ToArray();
-            if (_readRules != null) _categories.ItemsSource = _categories.ItemsSource.Cast<string>().Prepend("房间统一").ToArray();
+            if (_readRules != null) _categories.ItemsSource = _categories.ItemsSource.Cast<string>()
+                .Prepend(_type == ControlRoomType.Hoeing ? "房主同步" : "房间统一").ToArray();
         }
-        if (_save != null) _categories.ItemsSource = _categories.ItemsSource.Cast<string>().Append("本房个人设置").Append("批量配置").ToArray();
+        if (_save != null)
+        {
+            var categories = _categories.ItemsSource.Cast<string>();
+            if (type == ControlRoomType.Pot) categories = categories.Append("本房个人设置");
+            _categories.ItemsSource = categories.Append("批量配置").ToArray();
+        }
         if (_openActions != null) _categories.ItemsSource = _categories.ItemsSource.Cast<string>().Append("执行端编排").ToArray();
         sidebar.Children.Add(_categories);
         _scroll = new ScrollViewer { Content = _content, Style = StyleFor("RoomEditorSectionScroll"), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -221,6 +227,19 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             }
             finally { _updating = false; }
             _snapshot = result;
+            if (_save != null && _type != ControlRoomType.Pot)
+            {
+                var categories = _categories.ItemsSource.Cast<string>().ToList();
+                var needsPersonal = result.Values.Personal is { } profile && (result.Values.Group == null || profile.Values.Count > 0);
+                if (categories.Contains("本房个人设置") != needsPersonal)
+                {
+                    var selected = _categories.SelectedItem;
+                    if (needsPersonal) categories.Insert(categories.IndexOf("批量配置"), "本房个人设置");
+                    else categories.Remove("本房个人设置");
+                    _categories.ItemsSource = categories;
+                    _categories.SelectedItem = categories.Contains(selected as string ?? "") ? selected : "独立任务";
+                }
+            }
             var access = result.CanWrite ? "可编辑" : result.Values.GlobalRevision != null ? "可编辑全局设置" : "只读";
             _status.Text = $"{DateTime.Now:HH:mm:ss} 读取 · {access} · {(result.Values.Running == null ? "未确认本轮" : "已读取本轮值")}";
         }
@@ -287,7 +306,24 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             RenderShared();
             return;
         }
-        if (_readRules != null && _type != ControlRoomType.Purchase && (category == "房间统一" || filter.Length > 0))
+        if (_type == ControlRoomType.Hoeing && category == "房主同步" && filter.Length == 0)
+        {
+            var tasks = values?.Tasks.Where(t => t.Enabled).ToArray();
+            if (tasks is [var host] && host.Values.GetValueOrDefault("角色") == "房主")
+            {
+                _content.Children.Add(Text("直接修改房主的 BGI 任务和配置组，开跑时按原流程同步。", "RoomHelperText"));
+                foreach (var field in RoomExecutionRules.For(_type))
+                {
+                    if (field.Key is "fightExtraWaitSeconds" or "rejoinMaxWaitSeconds" || _rules?.Values.ContainsKey(field.Key) == true) continue;
+                    if (host.Values.TryGetValue(field.Label, out var taskValue))
+                        Row("房主同步", field.Label, taskValue, field.Label, host.TaskId);
+                    else if (values!.GroupValues.TryGetValue(field.Label, out var groupValue))
+                        Row("房主同步", field.Label, groupValue, field.Label);
+                }
+            }
+            else _content.Children.Add(Text("请在顶部选择房主及其执行组。", "RoomHelperText"));
+        }
+        if (_readRules != null && _type != ControlRoomType.Purchase && (category is "房间统一" or "房主同步" || filter.Length > 0))
             RenderRules(filter);
         if (category == "成员检查" && filter.Length == 0) RenderChecks();
         foreach (var m in _room.Members!)
@@ -354,7 +390,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             if (values.Personal is { } personal)
             {
                 if (category == "本房个人设置" && filter.Length == 0)
-                    _content.Children.Add(Text("只影响当前房间及所选成员，留空和恢复继承不同。下一次任务使用。", "RoomHelperText"));
+                    _content.Children.Add(Text(values.Group == null ? "此成员没有绑定组，以下设置只用于本房。" : "以下旧设置优先于 BGI 原配置。解除后直接使用原配置。", "RoomHelperText"));
                 foreach (var (key, value) in personal.Values) Row("本房个人设置", key, value ?? "继承", key);
             }
             if (category == "BGI 设置" && filter.Length == 0 && values.GlobalOptions != null)

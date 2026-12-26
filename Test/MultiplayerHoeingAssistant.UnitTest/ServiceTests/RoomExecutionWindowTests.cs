@@ -140,6 +140,46 @@ public sealed class RoomExecutionWindowTests
                         Assert.Equal("策略甲", applied.Changes["战斗策略"]);
                     }
                     finally { batch.Close(); }
+                    var hostTask = new RoomExecutionTask("host-task", "锄地一条龙（联机）", 1, true,
+                        new() { ["角色"] = "房主", ["联机战斗超时（秒）"] = "50", ["拾取延迟（毫秒）"] = "80" });
+                    var bound = current with { Values = current.Values with
+                    {
+                        Tasks = [hostTask], TaskOptions = new() { ["联机战斗超时（秒）"] = [], ["拾取延迟（毫秒）"] = [] },
+                        Personal = new("initial", "reg", new(), new())
+                    } };
+                    var direct = new RoomExecutionSettingsWindow(host, profile, room, "hoeing", "1",
+                        (_, _) => Task.FromResult(bound), () => true, change =>
+                        {
+                            applied = change;
+                            return Task.FromResult(new RoomExecutionResult("ok", "已保存", bound with { Values = bound.Values with { Revision = "next" } }));
+                        }, readRules: _ => Task.FromResult<Mistletoe.Shared.RoomExecutionRules?>(new("ABC123", "hoeing", "reg", "r", new())));
+                    try
+                    {
+                        applied = null;
+                        var layout = (DockPanel)direct.Content;
+                        var categories = layout.Children.OfType<DockPanel>().SelectMany(x => x.Children.OfType<ListBox>()).Single();
+                        Assert.DoesNotContain("本房个人设置", categories.Items.Cast<string>());
+                        categories.SelectedItem = "房主同步";
+                        var page = (StackPanel)layout.Children.OfType<ScrollViewer>().Single().Content;
+                        var timeoutInput = page.Children.OfType<Border>().Select(b => b.Child).OfType<Grid>()
+                            .SelectMany(g => g.Children.OfType<TextBox>()).Single(t => t.Text == "50");
+                        timeoutInput.Text = "45";
+                        var preview = layout.Children.OfType<DockPanel>().SelectMany(x => x.Children.OfType<Button>()).Single(b => b.Content.ToString()!.StartsWith("预览修改"));
+                        preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        void Save() => page.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().First().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Save();
+                        Assert.Equal("host-task", applied!.TaskId);
+                        Assert.Null(applied.Registration);
+                        Assert.Equal("45", applied.Changes["联机战斗超时（秒）"]);
+                        categories.SelectedItem = "成员检查";
+                        page.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().Single(b => b.Content.ToString() == "预览默认推荐")
+                            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Save();
+                        Assert.Equal("host-task", applied.TaskId);
+                        Assert.Null(applied.Registration);
+                        Assert.Equal("50", applied.Changes["拾取延迟（毫秒）"]);
+                    }
+                    finally { direct.Close(); }
                     var potRoom = room with { RoomType = "pot", PotSettings = new(["2"], Limit: 3) };
                     var potWindow = new RoomExecutionSettingsWindow(host, profile, potRoom, "pot", "1",
                         (_, _) => Task.FromResult(Result("1", "") with { Values = current.Values with { RoomType = "pot" } }),

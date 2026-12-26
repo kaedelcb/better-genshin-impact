@@ -16,6 +16,24 @@ namespace BetterGenshinImpact.GameTask.AutoHoeing;
 public partial class AutoHoeingTask
 {
 
+    // 首轮只锁定已确认的房主快照；换房必须使用首轮快照，禁止回退到本机默认值。
+    internal static RoomConfig? FirstWorldSnapshot(bool multiWorld, RoomConfig? confirmed)
+        => multiWorld ? confirmed : null;
+
+    internal static bool MissingRequiredHostConfig(bool multiWorld, bool coordinated, RoomConfig? confirmed, ILogger logger)
+    {
+        if (confirmed != null || !multiWorld && !coordinated) return false;
+        logger.LogError("[联机] 成员连续 3 次未取得房主配置，无法确认本轮使用的设置，结束组队准备");
+        return true;
+    }
+
+    internal static RoomConfig RequireRotationSnapshot(RoomConfig? first, ILogger logger)
+    {
+        if (first != null) return first;
+        logger.LogError("[多世界] 房主缺少首轮保存的房间配置，无法让全队沿用同一份设置，停止轮换");
+        throw new HoeingStartupException("世界轮换", "缺少首轮房主设置，不能使用本机默认值");
+    }
+
     private void ApplyWorldHostConfig(RoomConfig hostConfig)
     {
         AdoptRoomRoutePackage(hostConfig);
@@ -66,7 +84,8 @@ public partial class AutoHoeingTask
         if (_pot == null) ApplyHostExecParams(hostConfig);
 
         // 联机模式：设置战斗超时覆盖值（不修改原始配置）
-        PathingConditionConfig.MultiplayerFightTimeoutOverride = hostConfig.FightTimeoutSeconds;
+        _config.FightTimeoutSeconds = hostConfig.FightTimeoutSeconds;
+        PathingConditionConfig.MultiplayerFightTimeoutOverride = _config.FightTimeoutSeconds;
         // multiplayer-hoeing-selectable-fight-strategy §C5: 战斗策略开关纯本地，读本机 _config（不读 hostConfig）
         PathingConditionConfig.MultiplayerUseFixedFightStrategyOverride = _config.MultiplayerUseFixedFightStrategy;
 

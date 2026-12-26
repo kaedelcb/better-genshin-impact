@@ -65,6 +65,7 @@ internal static partial class RoomExecutionSettings
         var taskRows = new List<object>();
         var groupValues = new Dictionary<string, string>();
         PathingPartyConfig? partyConfig = null;
+        var routeOptions = type == "hoeing" && snapshot != null ? RouteOptions(userRoot) : null;
         if (snapshot != null)
         {
             var raw = snapshot.Document.ToString(Newtonsoft.Json.Formatting.None);
@@ -92,6 +93,7 @@ internal static partial class RoomExecutionSettings
                 if (project.Type != "SoloTask" || !Relevant(type, project.Name)) continue;
                 var values = type == "purchase" ? PurchaseValues(project.SoloTaskSettingsObject) : HoeingValues(project.SoloTaskSettingsObject);
                 if (type == "chuansan") values = ChuanSanTaskFields.ToDictionary(f => f.Label, f => values[f.Label]);
+                if (routeOptions != null) AppendRouteValues(project.SoloTaskSettingsObject, values, routeOptions);
                 taskRows.Add(new { entry.TaskId, entry.Name, Index = entry.LegacyIndex, Enabled = entry.Enabled && project.RunNum > 0, Values = values });
             }
         }
@@ -128,6 +130,7 @@ internal static partial class RoomExecutionSettings
         }
         var taskOptions = Options(type == "purchase" ? PurchaseFields : type == "chuansan" ? ChuanSanTaskFields : HoeingFields, files);
         if (type == "hoeing") taskOptions["执行线路"] = RouteChoices(userRoot);
+        if (routeOptions != null) foreach (var (key, options) in routeOptions) taskOptions[key] = options;
         return new { RoomType = type, Group = group, Revision = snapshot?.Revision, Tasks = taskRows, GroupValues = groupValues,
             Defaults = defaults, Strategies = files, FixedStrategyAvailable = File.Exists(Path.Combine(strategies, "联机战斗策略.txt")),
             GroupOptions = groupOptions, TaskOptions = taskOptions };

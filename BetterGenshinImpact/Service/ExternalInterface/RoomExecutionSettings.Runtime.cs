@@ -35,12 +35,32 @@ internal static partial class RoomExecutionSettings
         return OverridesEnabled ? rules : null;
     }
 
-    internal static void ApplyFightRules(RoomExecutionRules rules, GameTask.AutoFight.AutoFightParam task)
+    private static void ApplyPartyValue(PathingPartyConfig? party, Field field, string text)
     {
-        if (rules.Values.TryGetValue("pickDropsAfterFightEnabled", out var enabled)) task.PickDropsAfterFightEnabled = enabled == "开启";
-        if (rules.Values.TryGetValue("pickDropsAfterFightSeconds", out var seconds))
-            task.PickDropsAfterFightSeconds = (int)double.Parse(seconds, System.Globalization.CultureInfo.InvariantCulture);
-        if (rules.Values.TryGetValue("swimmingEnabled", out var swimming)) GameTask.AutoFight.AutoFightParam.SwimmingEnabled = swimming == "开启";
+        if (party == null) throw new InvalidDataException("此任务没有可用的组级执行设置");
+        party.RoomPartyValues ??= new();
+        party.RoomPartyValues[field.Key] = text;
+        if (field.Key == "strategyName") return;
+        object target = FightField(field.Key) ? party.AutoFightConfig : party;
+        var property = target.GetType().GetProperty(char.ToUpperInvariant(field.Key[0]) + field.Key[1..])!;
+        property.SetValue(target, ParseValue(field, text, "").ToObject(property.PropertyType));
+        if (field.Key == "recoverTiming") party.OnlyInTeleportRecover = party.RecoverTiming == RecoverTiming.OnlyTeleport;
+    }
+
+    internal static void RestorePartyValues(PathingPartyConfig original, PathingPartyConfig resolved)
+    {
+        if (original.RoomPartyValues == null) return;
+        foreach (var (key, value) in original.RoomPartyValues)
+            ApplyPartyValue(resolved, GroupFields.Single(field => field.Key == key), value);
+    }
+
+    internal static void ApplyFightRules(PathingPartyConfig? party, GameTask.AutoFight.AutoFightParam task)
+    {
+        var values = party?.RoomPartyValues;
+        if (values == null) return;
+        if (values.ContainsKey("pickDropsAfterFightEnabled")) task.PickDropsAfterFightEnabled = party!.AutoFightConfig.PickDropsAfterFightEnabled;
+        if (values.ContainsKey("pickDropsAfterFightSeconds")) task.PickDropsAfterFightSeconds = party!.AutoFightConfig.PickDropsAfterFightSeconds;
+        if (values.ContainsKey("swimmingEnabled")) GameTask.AutoFight.AutoFightParam.SwimmingEnabled = party!.AutoFightConfig.SwimmingEnabled;
     }
 
     // 只在本轮已验证的任务副本上使用。不能从正在查看的房间或上次运行推断作用范围。
@@ -50,6 +70,11 @@ internal static partial class RoomExecutionSettings
         foreach (var (key, text) in rules.Values)
         {
             var field = HoeingFields.Concat(GroupFields).Single(f => f.Key == key);
+            if (GroupFields.Contains(field))
+            {
+                ApplyPartyValue(party, field, text);
+                continue;
+            }
             var value = key == "selectedBuiltinRoute" ? new Newtonsoft.Json.Linq.JValue(text) : ParseValue(field, text, "");
             if (key == "selectedBuiltinRoute")
             {
@@ -57,15 +82,8 @@ internal static partial class RoomExecutionSettings
                 config.UseFixedDebugRoutes = true;
             }
             var name = char.ToUpperInvariant(key[0]) + key[1..];
-            object target = config;
-            if (GroupFields.Contains(field))
-            {
-                if (party == null) throw new InvalidDataException("此任务没有可用的组级执行设置");
-                target = key is "pickDropsAfterFightEnabled" or "pickDropsAfterFightSeconds" or "swimmingEnabled" ? party.AutoFightConfig : party;
-            }
-            var property = target.GetType().GetProperty(name) ?? throw new InvalidDataException("当前版本缺少参数：" + field.Label);
-            property.SetValue(target, value.ToObject(property.PropertyType));
-            if (key == "recoverTiming") party!.OnlyInTeleportRecover = party.RecoverTiming == RecoverTiming.OnlyTeleport;
+            var property = config.GetType().GetProperty(name) ?? throw new InvalidDataException("当前版本缺少参数：" + field.Label);
+            property.SetValue(config, value.ToObject(property.PropertyType));
         }
         if (config.KazuhaWaitSkillCdSeconds >= config.KazuhaSyncTimeoutSeconds && config.EnableKazuhaSync)
             throw new InvalidDataException("万叶技能等待必须小于聚物总超时");
