@@ -4,6 +4,8 @@ namespace BgiCoordinatorServer.Models;
 public class RoomConfig
 {
     public string? HoeingBatchId { get; set; }
+    public string? RoomSettingsRevision { get; set; }
+    public int? RoomRecoverTiming { get; set; }
     /// <summary>本轮冻结的整包 ID。本地线路模式下可以为空。</summary>
     public string RoutePackageId { get; set; } = "";
     public bool UseLocalRouteFallback { get; set; }

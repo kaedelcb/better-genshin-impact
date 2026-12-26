@@ -48,6 +48,17 @@ public sealed class ExecutionScope : IDisposable
     private readonly System.Collections.Generic.Dictionary<string, string> _configurationRevisions = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
     private AutoHoeingConfig? _hoeingConfig; // 当前锄地任务实际使用的配置引用，不复制模式开关。
+    private Func<Dictionary<string, string>?>? _roomSettings;
+
+    internal void SetRoomSettingsView(Func<Dictionary<string, string>?> view)
+    {
+        lock (Sync) _roomSettings = view;
+    }
+
+    internal static Dictionary<string, string>? GetRoomSettingsView()
+    {
+        lock (Sync) return _active is { _disposed: false, _hoeingConfig: not null } current ? current._roomSettings?.Invoke() : null;
+    }
     private TargetedSuspendTarget? _suspendTarget;
     /// <summary>本次执行根已**被接纳并交给调用方**（Start 成功返回）。只有这类根的生命周期结束才产生退出凭证。</summary>
     private bool _admitted;
@@ -140,6 +151,7 @@ public sealed class ExecutionScope : IDisposable
                 _released = true;
                 if (!ReferenceEquals(owner._hoeingConfig, config)) return;
                 owner._hoeingConfig = previous;
+                owner._roomSettings = null;
                 if (!owner._disposed) owner.AdvanceStateRevisionLocked();
             }
         }

@@ -1934,8 +1934,7 @@ public partial class PathExecutor
                                                                 GameX = 0, GameY = 0,
                                                             };
                                                             // 收到广播时只限制精细短步次数；回战斗点兜底仍按原总步数限制。
-                                                            var cfgMaxSteps = TaskContext.Instance().Config.AutoHoeingConfig.KazuhaSecondApproachMaxSteps;
-                                                            var maxSteps = cfgMaxSteps >= 1 && cfgMaxSteps <= 30 ? cfgMaxSteps : 6;
+                                                            var maxSteps = GetKazuhaApproachSteps();
                                                             __returnArrived = hasCollectPoint
                                                                 ? await MoveToCollectPointAsync(tmp, __returnPosition, maxSteps, returnClock, returnBudgetSeconds)
                                                                 : await MoveCloseToCore(null, tmp, closeDistance: 0.5, tailDelayMs: 0, maxSteps: maxSteps, escapeClimbOnReturn: true, trustedPosition: __returnPosition);
@@ -2948,6 +2947,16 @@ public partial class PathExecutor
         return result;
     }
 
+    // 配置组和房主下发值保存在本轮副本中，不能从全局设置重新取值。
+    private AutoHoeing.AutoHoeingConfig EffectiveHoeingConfig => MultiplayerCoordinator?.EffectiveConfig
+        ?? TaskContext.Instance().Config.AutoHoeingConfig;
+
+    internal int GetKazuhaApproachSteps()
+    {
+        var steps = EffectiveHoeingConfig.KazuhaSecondApproachMaxSteps;
+        return steps is >= 1 and <= 30 ? steps : 6;
+    }
+
     /// <summary>
     /// 自动同步模式（route-variant-sync-by-logical-id spec / R4）：现有 SyncPointResolver + Old_Sync_Id_Format。
     /// 行为与改动前完全一致。
@@ -2955,7 +2964,7 @@ public partial class PathExecutor
     private void BuildSyncPointMapAuto(PathingTask task, List<List<WaypointForTrack>> waypointsList)
     {
         var resolver = new SyncPointResolver();
-        var minDist = TaskContext.Instance().Config.AutoHoeingConfig.SyncPointMinDistance;
+        var minDist = EffectiveHoeingConfig.SyncPointMinDistance;
         int totalFightPoints = 0;
         int mappedSyncPoints = 0;
         for (int listIdx = 0; listIdx < waypointsList.Count; listIdx++)

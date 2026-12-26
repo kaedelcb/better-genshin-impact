@@ -27,6 +27,8 @@ public sealed record CoordinatedBatchSnapshot(string BatchId, int Generation, in
     public bool UseCompletionActions { get; init; }
     public bool CleanupComplete { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExecutionRulesJson { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RestartProof { get; init; }
 
     /// <summary>执行端冻结完整本机策略后，与受理的动作核对；不得从 Start 摘要重建房间配置。</summary>

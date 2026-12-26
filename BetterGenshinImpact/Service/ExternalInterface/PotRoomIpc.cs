@@ -74,7 +74,13 @@ internal sealed class PotRoomIpc(BgiTaskCoordinator coordinator,
         var planNode = round.GetValue("chuanSan", StringComparison.OrdinalIgnoreCase);
         var plan = planNode is null or { Type: JTokenType.Null } ? null : planNode.ToObject<ChuanSanPlan>();
         if (planNode is { Type: not JTokenType.Null } && plan == null) return null;
-        var run = new PotRoundRun(new PotRound(id, host, standby, names.ToObject<Dictionary<string, string>>()!, day, plan), uid);
+        var rules = round.GetValue("executionRulesJson", StringComparison.OrdinalIgnoreCase);
+        if (rules is { Type: not JTokenType.Null } && (plan != null || rules.Type != JTokenType.String
+            || !RoomExecutionSettings.TryReadRules(rules.ToString(), "pot", out _))) return null;
+        var run = new PotRoundRun(new PotRound(id, host, standby, names.ToObject<Dictionary<string, string>>()!, day, plan)
+        {
+            ExecutionRulesJson = rules?.Value<string>()
+        }, uid);
         if (plan != null)
         {
             run.Binding = InstanceIpcProtocol.GetStringOrNull(data, "mainBinding");

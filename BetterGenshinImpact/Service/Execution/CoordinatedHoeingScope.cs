@@ -45,6 +45,7 @@ public sealed class CoordinatedHoeingScope : IDisposable
         Publish(snapshot);
     }
     public string? BatchId { get; }
+    internal Mistletoe.Shared.RoomExecutionRules? RoomRules { get; init; }
     public IReadOnlyList<string> ExpectedParticipantUids { get; }
     public static CoordinatedHoeingScope? Current => Ambient.Value;
     public static bool IsActive => Ambient.Value != null;

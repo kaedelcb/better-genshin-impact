@@ -10,6 +10,7 @@ public sealed record ArtifactsGroupPurchasingContext(string RoundId, string Loca
     IReadOnlyDictionary<string, string> MemberNames, bool ShortRouteMode = false)
 {
     public bool IsHost => string.Equals(LocalUid, HostUid, StringComparison.Ordinal);
+    public string? ExecutionRegistration { get; init; }
 }
 
 public enum ArtifactsGroupPurchasingPhase

@@ -143,6 +143,8 @@ internal class AutoFightHandler : IActionHandler
         // （AutoHoeingTask 进入联机时设置、Start finally 块清空），单机路径不受影响。
         if (PathingConditionConfig.MultiplayerFightTimeoutOverride.HasValue)
         {
+            if (Service.Execution.CoordinatedHoeingScope.Current?.RoomRules is { } rules)
+                Service.ExternalInterface.RoomExecutionSettings.ApplyFightRules(rules, taskParams);
             // multiplayer-hoeing-fixed-fight-strategy §2: 联机锄地战斗策略路径强制覆盖为固定文件。
             // 决策函数为纯函数，依赖外部 File.Exists 通过 lambda 注入便于 PBT。
             // 文件不存在时静默回退到 taskParams.CombatStrategyPath 原值（即原 StrategyName 解析结果），

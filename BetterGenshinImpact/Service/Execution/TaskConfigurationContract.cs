@@ -14,7 +14,7 @@ using Newtonsoft.Json.Linq;
 namespace BetterGenshinImpact.Service.Execution;
 
 /// <summary>Revision-bound configuration access. Never edits third-party script sources.</summary>
-internal sealed class TaskConfigurationContract(string userDirectory)
+internal sealed partial class TaskConfigurationContract(string userDirectory)
 {
     internal static TaskConfigurationContract Default { get; } = new(BetterGenshinImpact.Core.Config.Global.UserRoot);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Locks = new(StringComparer.OrdinalIgnoreCase);

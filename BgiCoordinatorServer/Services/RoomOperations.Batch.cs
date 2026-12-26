@@ -223,12 +223,20 @@ public sealed partial class RoomOperations
         var instances = selected.ToDictionary(p => p.PlayerUid, p => p.ClientInstanceId, StringComparer.Ordinal);
         var generation = Interlocked.Increment(ref _nextBatchGeneration);
         if (generation <= 0) throw new InvalidOperationException("batch_generation_exhausted");
+        var supportsRules = selected.All(p => _capabilityLookup?.Supports(p.ConnectionId, Mistletoe.Shared.RoomExecutionRules.Capability) == true);
+        var rules = _controlRoomAuth.FreezeExecutionRules(group[5..], "hoeing", supportsRules);
+        if (rules != null && !supportsRules)
+            throw new InvalidOperationException("本房已设置统一参数，请先更新不支持房间设置的成员助手");
         var batch = new CoordinatedBatchState(generation, uids, DateTime.UtcNow, source, requestId,
             bindings, intentGenerations, instances, useCompletionActions, quickCommandKey, stateContinuation: true,
             priorityRecovery: selected.All(p => _capabilityLookup?.Supports(p.ConnectionId,
                 GatewayProtocol.HoeingPriorityRecoveryCapability) == true), confirmedCompletionActions: actions,
             earlyHoeingCompletion: selected.All(p => _capabilityLookup?.Supports(p.ConnectionId,
-                GatewayProtocol.EarlyHoeingCompletionCapability) == true)) { RequestLookupKey = key };
+                GatewayProtocol.EarlyHoeingCompletionCapability) == true))
+        {
+            RequestLookupKey = key,
+            ExecutionRulesJson = rules == null ? null : System.Text.Json.JsonSerializer.Serialize(rules)
+        };
         // The same lock also guards registration. The old batch can only yield after
         // the new request is fully validated and before any old preparation is allowed.
         if (old is { IsTerminal: false })

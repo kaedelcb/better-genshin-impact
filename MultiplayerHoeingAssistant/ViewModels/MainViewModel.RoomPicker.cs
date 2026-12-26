@@ -48,8 +48,32 @@ public partial class MainViewModel
     private async Task<AssistantRoomPickerPipe.Reply> ReadExecutorRoomPickerAsync(string bgiUserScope, CancellationToken ct)
     {
         using var effect = TryEnterAssistantRoomEffect();
-        if (_disposing || effect is null || _config is not { ObserverMode: true, StandaloneMode: false } config)
+        if (_disposing || effect is null || _config is not { StandaloneMode: false } config)
             return new([], Error: AssistantRoomPickerPipe.Unavailable);
+        if (!config.ObserverMode)
+        {
+            var unavailable = new AssistantRoomPickerPipe.Reply([], Error: AssistantRoomPickerPipe.Unavailable);
+            var root = TryResolveBgiUserConfigRoot(config.BgiPath);
+            if (root == null || bgiUserScope != AssistantRoomPickerPipe.PathScope(root) || config.ActiveRoomProfile is not { } profile
+                || !IsExecutorMode || GetBoundTaskCenterClient() is not { State: BgiExternalLinkState.Ready } client
+                || !client.HasCapability("roomSettings.read.v1") || _signalRClient is not { IsControlRoomReady: true } gateway) return unavailable;
+            var context = CurrentControlContext();
+            var session = client.SessionId;
+            var connection = gateway.DesktopControlContext;
+            try
+            {
+                var rules = await ReadRoomRulesAsync(profile, ct);
+                if (rules == null || rules.RoomCode != RoomCode || CurrentControlContext() != context || !ReferenceEquals(config, _config)
+                    || !ReferenceEquals(config.ActiveRoomProfile, profile) || !ReferenceEquals(client, GetBoundTaskCenterClient())
+                    || session != client.SessionId || !ReferenceEquals(gateway, _signalRClient) || !gateway.IsControlRoomReady
+                    || connection != gateway.DesktopControlContext || ct.IsCancellationRequested) return unavailable;
+                var binding = ReadRoomOrchestrationEdit(profile.Id);
+                var groups = RoomOrchestrationBinding.From(binding.Names, binding.Types).Where(b => b.Type == "group").Select(b => b.Name).ToArray();
+                return new([], config.ClientInstanceId) { ActiveExecution = new(profile.Name, rules.RoomCode, config.PlayerUid,
+                    rules.RoomType, rules.Registration, rules.Revision, groups, rules.Values) };
+            }
+            catch (Exception) { return unavailable; }
+        }
 
         var room = RoomCode;
         var uid = config.PlayerUid;

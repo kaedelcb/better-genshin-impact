@@ -116,6 +116,7 @@
     <Compile Include="..\BgiCoordinatorServer\Models\DesktopControlContracts.cs" Link="Models\DesktopControlContracts.cs" />
     <Compile Include="..\BgiCoordinatorServer\Models\ArtifactsGroupPurchaseWire.cs" Link="Models\ArtifactsGroupPurchaseWire.cs" />
     <Compile Include="..\BgiCoordinatorServer\Models\PotRoomWire.cs" Link="Models\PotRoomWire.cs" />
+    <Compile Include="..\BgiCoordinatorServer\Models\RoomExecutionWire.cs" Link="Models\RoomExecutionWire.cs" />
     <Compile Include="..\BgiCoordinatorServer\Models\HostLaunchContracts.cs" Link="Models\HostLaunchContracts.cs" />
     <Compile Include="..\Mistletoe.Shared\ContinuousCliCommandRelay.cs" Link="Services\Shared\ContinuousCliCommandRelay.cs" />
     <Compile Include="..\Mistletoe.Shared\CoordinatedStopSignal.cs" Link="Services\Shared\CoordinatedStopSignal.cs" />

@@ -771,7 +771,10 @@ public sealed partial class RoomOperations
                     if (runtime.Instructions.TryGetValue(member, out var pending))
                         pending.RemoveAll(i => i.Kind is "WaitingTask" or "StartRound");
                     AddPurchaseInstruction(runtime, member, "StartRound", action.RoundId,
-                        new(action.RoundId, member, action.MainUid, names, shortRoutes && member == action.MainUid),
+                        new(action.RoundId, member, action.MainUid, names, shortRoutes && member == action.MainUid)
+                        {
+                            ExecutionRegistration = _controlRoomAuth.FreezeExecutionRules(group[5..], "purchase", true)?.Registration
+                        },
                         manual: manual && member == action.MainUid, requestedAtUtc: _roomManager.ControlUtcNow);
                 }
             }

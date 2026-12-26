@@ -353,7 +353,15 @@ public partial class ScriptGroupProject : ObservableObject
             // 独立任务（锄地/好感等）有自己的切队逻辑，豁免"配置组地图追踪切队"：
             // 拷贝后置 SkipPartySwitch=true，不原地 mutate 共享的 PathingConfig 实例。
             var soloTaskPartyConfig = GroupInfo?.Config.PathingConfig?.CloneForSoloTask();
-            var soloTask = SoloTaskRegistry.CreateTask(Name, soloTaskPartyConfig, SoloTaskSettingsObject, GroupInfo?.Name);
+            var settings = SoloTaskSettingsObject;
+            if (Name == GameTask.AutoArtifactsGroupPurchasing.AutoArtifactsGroupPurchasingTask.TaskName
+                && GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingScope.Current?.Context is { } purchase
+                && GroupInfo?.Name is { } groupName)
+                settings = Service.ExternalInterface.RoomExecutionSettings.PurchasePersonal(purchase.ExecutionRegistration, purchase.LocalUid, groupName, settings,
+                    Service.ExternalInterface.RoomExecutionSettings.TaskIdentity(this));
+            var soloTask = SoloTaskRegistry.CreateTask(Name, soloTaskPartyConfig, settings, GroupInfo?.Name);
+            if (soloTask is GameTask.AutoHoeing.AutoHoeingTask hoeing && Service.Execution.CoordinatedHoeingScope.Current?.RoomRules != null)
+                hoeing.RoomTaskIdentity = Service.ExternalInterface.RoomExecutionSettings.TaskIdentity(this);
             if (soloTask != null)
             {
                 await soloTask.Start(CancellationContext.Instance.Cts.Token);

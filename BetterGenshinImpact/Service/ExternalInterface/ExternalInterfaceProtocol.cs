@@ -44,6 +44,8 @@ internal static class ExternalInterfaceOperations
     // 查询面（只读，不参与幂等窗口）
     public const string TaskStatus = "ext.task.status";
     public const string ConfigList = "ext.config.list";
+    public const string RoomSettingsRead = "ext.roomSettings.read";
+    public const string RoomSettingsWrite = "ext.roomSettings.write";
 
     /// <summary>[终态可拉取 2026-09-09] 队列项生命周期查询：按 taskHandle 拉取
     /// pending/running/completed/failed/queueCancelled/not_found。
@@ -74,7 +76,7 @@ internal static class ExternalInterfaceOperations
     public static bool IsWriteOperation(string operation) => operation is
         TaskStart or TaskStop or TaskCancel or TaskSuspend or TaskResume or TaskAcknowledge
         or ConfigSetTaskEnabled or ConfigApplyTaskState or ConfigApplyTaskLayout or ConfigPullGroup or ConfigOpenRemoteEditor
-        or ConfigRemoteEditorResult or ConfigApplyGroup or ConfigOpenResourceEditor or ConfigMigrateStandard
+        or ConfigRemoteEditorResult or ConfigApplyGroup or ConfigOpenResourceEditor or ConfigMigrateStandard or RoomSettingsWrite
         or ActionExecuteHotkey or ActionCloseGame
         // R4.6 B1：三新操作纳入写操作集（会话层幂等/守卫同纪律）
         or PrerequisiteAccount or PrerequisiteRedeemCode or TerminalCompletionAction;
@@ -83,6 +85,7 @@ internal static class ExternalInterfaceOperations
 /// <summary>ext.event 事件名清单（订阅过滤与文档化的唯一权威）。</summary>
 internal static class ExternalInterfaceEventNames
 {
+    public const string RoomSettingsChanged = "roomSettings.changed";
     public const string TaskStarted = "task.started";
     public const string TaskProgress = "task.progress";
     public const string TaskPauseChanged = "task.pauseChanged";
@@ -115,6 +118,7 @@ internal static class ExternalInterfaceEventNames
 
     public static readonly string[] All =
     [
+        RoomSettingsChanged,
         TaskStarted,
         TaskProgress,
         TaskPauseChanged,
@@ -200,6 +204,9 @@ internal static class ExternalInterfaceProtocol
                 ["task.planContinuation.v1"] = true,
                 ["task.status"] = true,
                 ["config.list"] = true,
+                ["roomSettings.read.v1"] = true,
+                ["roomSettings.write.v1"] = true,
+                [Mistletoe.Shared.RoomExecutionRules.Capability] = true,
                 ["config.setTaskEnabled"] = true,
                 // v2.1 远程配置组编辑四操作（config.pull_group 等）的 ext 等价物
                 ["config.remoteEdit"] = true,

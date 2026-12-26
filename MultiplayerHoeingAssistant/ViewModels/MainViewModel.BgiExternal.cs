@@ -669,6 +669,16 @@ public partial class MainViewModel
         try
         {
             ObserveHolderBgiEvent(evt);
+            if (evt.Name == BgiExternalEventNames.RoomSettingsChanged)
+            {
+                System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
+                {
+                    RoomSettingsChanged?.Invoke();
+                    if (IsExecutorMode && _signalRClient is { IsControlRoomReady: true } client)
+                        ObserveOnlineTask(client.NotifyRoomSettingsChangedAsync(), "通知房间设置变化");
+                });
+                return;
+            }
             if (evt.Name == BgiExternalEventNames.OnlineTriggered)
             {
                 if (!evt.Payload.TryGetProperty("generation", out var genEl)

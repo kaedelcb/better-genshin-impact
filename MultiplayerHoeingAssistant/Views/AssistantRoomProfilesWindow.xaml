@@ -597,6 +597,8 @@
                     <Grid x:Name="Editor">
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                         <DockPanel Margin="0,0,6,5">
+                            <Button x:Name="ExecutionSettingsButton" DockPanel.Dock="Right" Content="房间执行设置" Click="OpenExecutionSettingsClick"
+                                    Style="{StaticResource RoomAction}" Margin="8,0,0,0" Padding="8,3" MinHeight="26" Visibility="Collapsed"/>
                             <TextBlock x:Name="EditorTitle" DockPanel.Dock="Right" Style="{StaticResource RoomHelperText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                             <TextBlock Text="{Binding SelectedItem.Name, ElementName=ProfilesList, TargetNullValue=添加房间, FallbackValue=添加房间}"
                                        Style="{StaticResource RoomPaneHeading}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"

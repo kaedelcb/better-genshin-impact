@@ -26,7 +26,7 @@ public sealed class MhaGatewayClient : IAsyncDisposable
     internal static string[] DefaultCapabilities => ["hoeing.start.v2", "pot.v1", Mistletoe.Shared.ChuanSanRoomSettings.Capability, Mistletoe.Shared.ChuanSanPlan.Capability, GatewayProtocol.CompletionChoiceCapability,
         GatewayProtocol.QuickCommandCompletionCapability, GatewayProtocol.LocalFinishCapability,
         GatewayProtocol.LocalTaskFailureCapability, GatewayProtocol.HoeingPriorityRecoveryCapability,
-        GatewayProtocol.EarlyHoeingCompletionCapability];
+        GatewayProtocol.EarlyHoeingCompletionCapability, Mistletoe.Shared.RoomExecutionRules.Capability];
 
     /// <summary>evt 信封到达（服务器 → 客户端广播/定向）。在 SignalR 回调线程触发，订阅方不得外抛异常。</summary>
     public event Action<GatewayEnvelope>? EnvelopeReceived;

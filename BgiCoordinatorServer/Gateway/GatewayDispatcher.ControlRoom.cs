@@ -29,7 +29,7 @@ public sealed partial class GatewayDispatcher
             _ops.GetMemberControlRoom(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password")));
         _commands[GatewayProtocol.Names.ControlRoomMemberPurchase] = (env, _) => Task.FromResult<object?>(
             _ops.SaveMemberPurchaseSettings(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password"),
-                Get<Mistletoe.Shared.PurchaseRoomSettings>(env, "settings")));
+                Get<Mistletoe.Shared.PurchaseRoomSettings>(env, "settings"), Get<Mistletoe.Shared.PurchaseRoomSettings>(env, "expectedSettings")));
         _commands[GatewayProtocol.Names.ControlRoomMemberHolderLaunch] = (env, _) => Task.FromResult<object?>(
             _ops.ManageMemberHolderLaunch(GetString(env, "playerUid"), GetString(env, "password"),
                 Get<Mistletoe.Shared.HolderLaunchRoomRequest>(env, "request")));

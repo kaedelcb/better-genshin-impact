@@ -14,7 +14,10 @@ public partial class PotRoomEditor : UserControl
         Limit.SelectedItem = 6;
         MainWorlds.Click += (_, _) => RefreshCount();
         HolderWorlds.Click += (_, _) => RefreshCount();
+        Limit.SelectionChanged += (_, _) => SettingsChanged?.Invoke();
     }
+
+    internal event Action? SettingsChanged;
 
     private IEnumerable<CheckBox> Rows => Pool.Children.OfType<CheckBox>();
     internal PotRoomSettings Settings => new(Rows.Where(row => row.IsChecked == true).Select(row => (string)row.Tag).ToList(),
@@ -68,5 +71,6 @@ public partial class PotRoomEditor : UserControl
         var settings = Settings;
         Count.Text = $"{Pool.Children.Count - settings.HolderUids.Count} 个主号 · {settings.HolderUids.Count} 个小号";
         Issue.Text = Validate(settings, Rows.Select(row => (string)row.Tag).ToList()) ?? "";
+        SettingsChanged?.Invoke();
     }
 }

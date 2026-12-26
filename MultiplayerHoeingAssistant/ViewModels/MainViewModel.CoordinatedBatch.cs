@@ -101,6 +101,7 @@ public partial class MainViewModel
                     bgiEpoch: new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc },
                     coordinatedHoeing: true, hoeingBatchId: item.GameBatchId ?? batch.BatchId,
                     hoeingParticipantUids: batch.Start!.ParticipantUids,
+                    executionRulesJson: batch.Start.ExecutionRulesJson,
                     retainUntilAcknowledged: batch.StateContinuationEnabled,
                     expectedStopVersion: batch.StateContinuationStopVersion);
             }, ct),

@@ -110,6 +110,13 @@ public sealed partial class RoomOperations
             {
                 var room = Pots.Rooms.GetValueOrDefault(scope) ?? new();
                 if (request.Settings is not { } settings) return new(true, Settings: CopyPotSettings(room.Settings));
+                if (request.ExpectedSettings is { } expected)
+                {
+                    var current = CopyPotSettings(room.Settings);
+                    if (expected.HolderUids == null || !current.HolderUids.SequenceEqual(expected.HolderUids)
+                        || current != (expected with { HolderUids = current.HolderUids }))
+                        return new(false, "罐子设置已变化，请重新读取");
+                }
                 if (!settings.MainWorlds && !settings.HolderWorlds) return new(false, "请至少选择一种世界");
                 if (settings.Limit is < 1 or > 6) return new(false, "每位主号本次最多采集 1 到 6 个世界");
                 if (settings.HolderUids is not { } holders || holders.Count > registration.Uids.Length

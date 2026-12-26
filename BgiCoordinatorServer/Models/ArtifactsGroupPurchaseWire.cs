@@ -72,7 +72,11 @@ public sealed record PurchaseSnapshot(bool HostReady, IReadOnlyList<PurchaseMemb
     IReadOnlyList<string>? UnconfirmedRoutes = null, DateTime? ServerTimeUtc = null);
 
 public sealed record PurchaseContext(string RoundId, string LocalUid, string HostUid,
-    IReadOnlyDictionary<string, string> MemberNames, bool ShortRouteMode = false);
+    IReadOnlyDictionary<string, string> MemberNames, bool ShortRouteMode = false)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExecutionRegistration { get; init; }
+}
 
 public sealed record PurchaseReport(PurchasePhase Phase, int Seat = 0, string? MemberUid = null,
     string? Route = null, string? Reason = null, long Visit = 0, long ObservationId = 0,

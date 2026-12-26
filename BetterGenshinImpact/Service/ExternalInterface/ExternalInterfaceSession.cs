@@ -75,6 +75,16 @@ internal sealed class ExternalInterfaceSession
                     if (!_helloCompleted)
                         return InstanceIpcEnvelope.Failure(request, "room_action_handshake_required", "房间信号需要先在本连接完成 ext.hello");
                     return HandleRoomAction(request, SessionId, cancellationToken);
+                case ExternalInterfaceOperations.RoomSettingsWrite:
+                    if (!_helloCompleted || !RoomActionMailbox.IsPeerCurrent(SessionId))
+                        return InstanceIpcEnvelope.Failure(request, "room_settings_peer_required", "请先连接当前执行端的 BGI");
+                    break;
+                case ExternalInterfaceOperations.RoomSettingsRead:
+                    if (!_helloCompleted || !RoomActionMailbox.IsPeerCurrent(SessionId))
+                        return InstanceIpcEnvelope.Failure(request, "room_settings_peer_required", "请先连接当前执行端的 BGI");
+                    var settings = await RoomExecutionSettings.ReadAsync(request, cancellationToken).ConfigureAwait(false);
+                    return RoomActionMailbox.IsPeerCurrent(SessionId) ? settings
+                        : InstanceIpcEnvelope.Failure(request, "room_settings_peer_changed", "执行端连接已变化，请重新读取");
                 case ExternalInterfaceOperations.HolderActionExchange:
                     if (!_helloCompleted || !RoomActionMailbox.IsPeerCurrent(SessionId))
                         return InstanceIpcEnvelope.Failure(request, "holder_action_peer_required", "仅当前本机助手连接可接收小号管理请求");
@@ -213,6 +223,8 @@ internal sealed class ExternalInterfaceSession
         InstanceIpcEnvelope request,
         CancellationToken cancellationToken)
     {
+        if (request.Operation == ExternalInterfaceOperations.RoomSettingsWrite)
+            return await RoomExecutionSettings.WriteAsync(request, () => RoomActionMailbox.IsPeerCurrent(SessionId)).ConfigureAwait(false);
         if (ExternalInterfaceQueryPlane.TryDispatch(
                 handler,
                 _connection,

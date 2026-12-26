@@ -5661,6 +5661,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         // 绑定日志回调（探针日志输出到助手界面）
         client.OnLog = msg => Application.Current.Dispatcher.Invoke(() => AddLog(msg));
         WireMistletoeWeb(client);
+        WireRoomExecutionSettings(client);
         client.CanReceiveUuLaunch = () => !_disposing && !RoomSwitchBlocksRoomOperations && ReferenceEquals(client, _signalRClient)
             && _config is { ObserverMode: false } config && config.PlayerUid == client.DesktopControlUid
             && RoomCode == client.CurrentRoomCode && RoomServerAddress.Same(config.ServerUrl, client.CurrentServerUrl);

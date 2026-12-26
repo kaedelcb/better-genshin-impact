@@ -8,14 +8,22 @@ public sealed record PotRoomSettings(List<string> HolderUids, bool MainWorlds = 
     bool HolderWorlds = true, int Limit = 6);
 
 public sealed record PotSettingsRequest(string RoomCode, string PlayerUid, string Password,
-    PotRoomSettings? Settings = null);
+    PotRoomSettings? Settings = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PotRoomSettings? ExpectedSettings { get; init; }
+}
 public sealed record PotSettingsReply(bool Accepted, string? Reason = null, PotRoomSettings? Settings = null);
 
 // RoundId 也是唯一的游戏协调批次号。名字只用于游戏内组队，不能替代 UID 授权。
 public sealed record PotRound(string RoundId, string HostUid, bool HostStandby,
     Dictionary<string, string> MemberNames, DateOnly? GameDay = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    ChuanSanPlan? ChuanSan = null);
+    ChuanSanPlan? ChuanSan = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExecutionRulesJson { get; init; }
+}
 
 // 一组只派一次原生作业。世界顺序不等于入队名单；关闭主号世界时主号仍必须在队内。
 public sealed record ChuanSanPlan(string[] MainUids, string[] Worlds, bool HoldersFollow, bool StopOnAllExp)

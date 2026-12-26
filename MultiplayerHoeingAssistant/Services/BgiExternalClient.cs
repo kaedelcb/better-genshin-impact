@@ -38,6 +38,7 @@ public static class BgiExternalEventNames
     public const string TaskPauseChanged = "task.pauseChanged";
     public const string TaskStopped = "task.stopped";
     public const string HoeingProgress = "hoeing.progress";
+    public const string RoomSettingsChanged = "roomSettings.changed";
     public const string OnlineTriggered = "online.triggered";
     public const string TaskSuspended = "task.suspended";
     public const string TaskResumed = "task.resumed";
@@ -66,6 +67,7 @@ public static class BgiExternalEventNames
         TaskPauseChanged,
         TaskStopped,
         HoeingProgress,
+        RoomSettingsChanged,
         OnlineTriggered,
         TaskSuspended,
         TaskResumed,
@@ -572,6 +574,13 @@ public sealed partial class BgiExternalClient : IDisposable
     }
 
     /// <summary>能力查询（DAP 规则：缺省即不支持；I1：仅 Ready 态采信快照，断线/协商中一律不支持）。</summary>
+    internal bool CanUseRoomExecutionRules(string? json)
+    {
+        if (json == null || HasCapability(Mistletoe.Shared.RoomExecutionRules.Capability)) return true;
+        try { return JsonSerializer.Deserialize<Mistletoe.Shared.RoomExecutionRules>(json) is { Values.Count: 0 }; }
+        catch (JsonException) { return false; }
+    }
+
     public bool HasCapability(string name)
         => State == BgiExternalLinkState.Ready
            && Capabilities is not null
@@ -638,7 +647,8 @@ public sealed partial class BgiExternalClient : IDisposable
         string? startFromTaskId = null, string? hoeingBatchId = null,
         IReadOnlyList<string>? hoeingParticipantUids = null, bool retainUntilAcknowledged = false,
         long? expectedStopVersion = null, Action? onWriting = null,
-        Mistletoe.Shared.PurchaseContext? artifactsGroupPurchasing = null, CancellationToken? beforeWriteToken = null)
+        Mistletoe.Shared.PurchaseContext? artifactsGroupPurchasing = null, CancellationToken? beforeWriteToken = null,
+        string? executionRulesJson = null)
     {
         var payload = new Dictionary<string, object?>
         {
@@ -648,6 +658,12 @@ public sealed partial class BgiExternalClient : IDisposable
             ["idempotencyKey"] = idempotencyKey, ["expectedConfigRevision"] = expectedConfigRevision,
             ["bgiEpoch"] = bgiEpoch, ["expiresAtUtc"] = expiresAtUtc,
         };
+        if (executionRulesJson != null)
+        {
+            if (!coordinatedHoeing || !CanUseRoomExecutionRules(executionRulesJson))
+                throw new BgiNotSentException(BgiNotSentException.LocalRequestRejected, "本轮已设置全房参数，目标 BGI 不支持，未发送启动");
+            if (HasCapability(Mistletoe.Shared.RoomExecutionRules.Capability)) payload["executionRulesJson"] = executionRulesJson;
+        }
         if (preempt) payload["preempt"] = true;
         if (artifactsGroupPurchasing != null) payload["artifactsGroupPurchasing"] = artifactsGroupPurchasing;
         // 协调身份按字段是否存在校验；普通启动必须省略这些字段，不能发送 null 占位。
@@ -1275,6 +1291,7 @@ public sealed partial class BgiExternalClient : IDisposable
             eventsToRestore = new List<string>(_subscribedEvents);
         }
 
+        if (!HasCapability("roomSettings.read.v1")) eventsToRestore.Remove(BgiExternalEventNames.RoomSettingsChanged);
         if (eventsToRestore.Count > 0)
         {
             try

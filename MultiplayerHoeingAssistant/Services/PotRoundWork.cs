@@ -345,6 +345,8 @@ internal sealed class PotRoundWork
         }
         if (assignment.Round.ChuanSan != null && !client.HasCapability(ChuanSanPlan.Capability))
         { WaitFor("BGI 不支持传三独立任务，未启动"); return; }
+        if (!client.CanUseRoomExecutionRules(assignment.Round.ExecutionRulesJson))
+        { WaitFor("BGI 不支持本轮罐子设置，请先更新执行端"); return; }
         if (!client.HasCapability("pot.v1") || !client.HasCapability(BgiExternalClient.StateContinuationCapability))
         { WaitFor("BGI 暂不支持罐子恢复，等待版本更新"); return; }
         var fence = await client.ReadStateContinuationStopFenceAsync(epoch, ct);

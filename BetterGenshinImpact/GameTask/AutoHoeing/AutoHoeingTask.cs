@@ -53,7 +53,9 @@ public partial class AutoHoeingTask : ISoloTask
     /// <summary>
     /// 配置组传入的地图追踪配置（含队伍、战斗策略等），为null时使用默认配置
     /// </summary>
-    private readonly PathingPartyConfig? _partyConfig;
+    private PathingPartyConfig? _partyConfig;
+    private Mistletoe.Shared.RoomExecutionRules? _roomRules;
+    internal string? RoomTaskIdentity { get; set; }
 
     /// <summary>
     /// 配置组传入的独立任务配置覆盖，为null时使用全局AutoHoeingConfig
@@ -654,6 +656,32 @@ public partial class AutoHoeingTask : ISoloTask
                 _config.ExpectedPlayerCount = participants.Count;
         }
 
+        var rules = _pot == null ? CoordinatedHoeingScope.Current?.RoomRules
+            : _pot.Plan == null ? Service.ExternalInterface.RoomExecutionSettings.ReadRules(_pot.Round.ExecutionRulesJson, "pot") : null;
+        _roomRules = rules is { Values.Count: > 0 } && _config.MultiplayerEnabled ? rules : null;
+        if (rules != null && (_config.MultiplayerEnabled || _pot?.IsSolo == true))
+        {
+            if (ReferenceEquals(_config, TaskContext.Instance().Config.AutoHoeingConfig))
+                _config = JsonSerializer.Deserialize<AutoHoeingConfig>(JsonSerializer.Serialize(_config))!;
+            if (_pot?.IsStandby != true && (_pot != null || !string.IsNullOrEmpty(_groupName) && RoomTaskIdentity != null) && !string.IsNullOrWhiteSpace(_config.PlayerUid))
+            {
+                var personal = Service.ExternalInterface.RoomExecutionSettings.ReadPersonal(Global.UserRoot, rules.Registration,
+                    _config.PlayerUid, rules.RoomType, _groupName, RoomTaskIdentity);
+                if (_pot != null && personal.Values.Count > 0)
+                    _partyConfig = PathingPartyConfig.BuildDefault().CloneForSoloTask();
+                Service.ExternalInterface.RoomExecutionSettings.ApplyPersonal(personal, _config, _partyConfig);
+            }
+        }
+        if (_roomRules != null)
+        {
+            if (_partyConfig != null)
+            {
+                var json = JsonSerializer.Serialize(_partyConfig, Service.ConfigService.JsonOptions);
+                _partyConfig = JsonSerializer.Deserialize<PathingPartyConfig>(json, Service.ConfigService.JsonOptions)!.CloneForSoloTask();
+            }
+            Service.ExternalInterface.RoomExecutionSettings.ApplyRules(_roomRules, _config, _partyConfig);
+            _logger.LogInformation("[联机] 已采用本轮房间设置版本 {Revision}", _roomRules.Revision);
+        }
         if (_pot != null)
         {
             _config.HoeingGuardMode = false;
@@ -687,6 +715,23 @@ public partial class AutoHoeingTask : ISoloTask
 
         // 查询当前任务直接读取这份实际配置；配置引用跟随本次执行，包含收尾阶段。
         using var currentHoeing = BetterGenshinImpact.Service.Execution.ExecutionScope.Current?.UseHoeingConfig(_config);
+        if (rules != null)
+        {
+            var batch = CoordinatedHoeingScope.Current?.BatchId ?? _pot?.Round.RoundId;
+            var participants = CoordinatedHoeingScope.Current?.ExpectedParticipantUids?.ToArray() ?? _pot?.Round.MemberNames.Keys.ToArray() ?? [];
+            ExecutionScope.Current?.SetRoomSettingsView(() => new Dictionary<string, string>
+            {
+                ["registration"] = rules.Registration, ["uid"] = _config.PlayerUid, ["group"] = _groupName ?? "",
+                ["本轮版本"] = rules.Revision, ["批次"] = batch ?? "待确认", ["实际参与者"] = string.Join("、", participants),
+                ["预期人数"] = _config.ExpectedPlayerCount.ToString(), ["线路包"] = _routePackageId, ["本地线路回退"] = _roomUsesLocalRoutes ? "是" : "否",
+                ["当前线路"] = _config.SelectedBuiltinRoute, ["集合点距离"] = _config.SyncPointMinDistance.ToString(),
+                ["联机战斗超时（秒）"] = _config.FightTimeoutSeconds.ToString(), ["万叶精接近步数"] = _config.KazuhaSecondApproachMaxSteps.ToString(),
+                ["回血时机"] = (_partyConfig?.RecoverTiming ?? TaskContext.Instance().Config.PathingConditionConfig.RecoverTiming) switch
+                {
+                    RecoverTiming.OnlyTeleport => "仅传送点", RecoverTiming.Never => "不回复", _ => "任何路径点"
+                }
+            });
+        }
         try
         {
             // 清空联机锄地队伍识别稳定性缓冲（每次任务启动重置一次）
@@ -1056,8 +1101,11 @@ public partial class AutoHoeingTask : ISoloTask
         await client.VerifyHoeingStartupAsync(scope.BatchId, scope.ExpectedParticipantUids, ct);
     }
 
-    private static void RequireMatchingRoomBatch(RoomConfig room)
+    internal void RequireMatchingRoomBatch(RoomConfig room)
     {
+        if (_roomRules?.Revision != room.RoomSettingsRevision || _roomRules?.Values.ContainsKey("recoverTiming") == true
+            && room.RoomRecoverTiming != (int?)_partyConfig?.RecoverTiming)
+            throw new HoeingStartupException("房间设置", "本轮房主设置版本或回血规则与派工不符");
         var scope = BetterGenshinImpact.Service.Execution.CoordinatedHoeingScope.Current;
         if (scope == null) return;
         HoeingStartupBoundary.RequireParticipants(scope.BatchId, scope.ExpectedParticipantUids,
@@ -1331,6 +1379,8 @@ public partial class AutoHoeingTask : ISoloTask
                     CombatScriptEndDelayMs = SyncExecParamsDecisions.ClampDelayMs(
                         _partyConfig?.CombatScriptEndDelayMs ?? 900),
                     OnlyInTeleportRecover = _partyConfig?.OnlyInTeleportRecover ?? false,
+                    RoomSettingsRevision = _roomRules?.Revision,
+                    RoomRecoverTiming = _roomRules?.Values.ContainsKey("recoverTiming") == true ? (int?)_partyConfig?.RecoverTiming : null,
                     SwimmingEnabled = _partyConfig?.AutoFightConfig?.SwimmingEnabled
                         ?? TaskContext.Instance().Config.AutoFightConfig.SwimmingEnabled,
                     // === 房间白名单上传（spec: sync-roomwhitelist-to-roomconfig）===
@@ -5658,6 +5708,8 @@ public partial class AutoHoeingTask : ISoloTask
             _partyConfig.QuicklySkip = hostConfig.QuicklySkip;
             _partyConfig.CombatScriptEndDelayMs = SyncExecParamsDecisions.ClampDelayMs(hostConfig.CombatScriptEndDelayMs);
             _partyConfig.OnlyInTeleportRecover = hostConfig.OnlyInTeleportRecover;
+            if (hostConfig.RoomRecoverTiming is >= 0 and <= 2)
+                _partyConfig.RecoverTiming = (RecoverTiming)hostConfig.RoomRecoverTiming.Value;
             if (_partyConfig.AutoFightConfig != null)
             {
                 _partyConfig.AutoFightConfig.PickDropsAfterFightEnabled = hostConfig.PickDropsAfterFightEnabled;
@@ -5666,6 +5718,8 @@ public partial class AutoHoeingTask : ISoloTask
             }
         }
 
+        // 新房间设置只作用在本次任务。战斗入口向 ScanPickTask 显式传递秒数。
+        if (_roomRules != null) return;
         // 通道 C：ScanPickTask 读全局 AutoFightConfig.PickDropsAfterFightSeconds，绕过 taskParams。
         // 存原值（仅首次）→ 覆盖，finally（§C4）恢复。
         _savedGlobalPickDropsAfterFightSeconds ??=
@@ -5817,6 +5871,9 @@ public partial class AutoHoeingTask : ISoloTask
             _config.AutoLaunchAssistant = Get("autoLaunchAssistant", _config.AutoLaunchAssistant);
             NormalizeKazuhaTimeoutOrder(_config);
             _config.FightTimeoutSeconds = Get("fightTimeoutSeconds", _config.FightTimeoutSeconds);
+            _config.FightExtraWaitSeconds = Get("fightExtraWaitSeconds", _config.FightExtraWaitSeconds);
+            _config.RejoinMaxWaitSeconds = Get("rejoinMaxWaitSeconds", _config.RejoinMaxWaitSeconds);
+            _config.KazuhaReturnZeroCoordStableRetryCount = Get("kazuhaReturnZeroCoordStableRetryCount", _config.KazuhaReturnZeroCoordStableRetryCount);
             // === 集体卡死监测（multiplayer-mutual-wait-collective-skip §8.8 / OQ-1~OQ-5 默认值）===
             _config.EnableMutualWaitCollectiveSkip = Get("enableMutualWaitCollectiveSkip", _config.EnableMutualWaitCollectiveSkip);
             // 路线边界锚点（默认 false；第一版不进设置界面，仅配置 JSON / 房主下发）

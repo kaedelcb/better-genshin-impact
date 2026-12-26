@@ -67,6 +67,7 @@ public partial class ScriptGroup : ObservableObject
         {
             File.WriteAllText(tempPath, json, Utf8WithoutBom);
             File.Move(tempPath, fullPath, overwrite: true);
+            Service.ExternalInterface.RoomExecutionSettings.NotifyChanged();
         }
         finally
         {

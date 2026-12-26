@@ -58,6 +58,26 @@ internal sealed class RoomOrchestrationEditorWindow : Window
     private bool _refreshing;
     private bool _saving;
     private bool _closed;
+    private Window? _embeddedOwner;
+    private Action<bool>? _finishEmbedded;
+    internal bool IsSubmitting => _saving;
+
+    internal FrameworkElement AttachToExecutionWindow(Window owner, Action<bool> finish)
+    {
+        _embeddedOwner = owner;
+        _finishEmbedded = finish;
+        var panel = (FrameworkElement)Content;
+        Content = null;
+        panel.Loaded += async (_, _) => { if (!_closed && !_refreshing && _catalogRequest == 0) await RefreshNamesAsync(false, updateCompletionPanel: true); };
+        return panel;
+    }
+
+    private void EndEdit(bool saved)
+    {
+        if (_finishEmbedded == null) { if (saved) DialogResult = true; else Close(); return; }
+        if (_saving && !saved) return;
+        _finishEmbedded(saved);
+    }
     private Rect _workArea = Rect.Empty;
     private bool _placing;
 
@@ -223,7 +243,7 @@ internal sealed class RoomOrchestrationEditorWindow : Window
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = _error, Visibility = Visibility.Collapsed };
         Grid.SetRow(_errorScroll, 2); root.Children.Add(_errorScroll);
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
-        var cancel = MakeButton("取消", () => Close()); cancel.IsCancel = true; cancel.MinWidth = 80;
+        var cancel = MakeButton("取消", () => EndEdit(false)); cancel.IsCancel = true; cancel.MinWidth = 80;
         _save = MakeButton("保存"); _save.MinWidth = 86; _save.IsDefault = true;
         if (owner.TryFindResource("BtnGold") is Style goldStyle) _save.Style = goldStyle;
         _save.Background = new LinearGradientBrush(Color.FromRgb(0xEF, 0xD6, 0x8A), Color.FromRgb(0xD4, 0xAF, 0x37), new Point(0, 0), new Point(1, 1));
@@ -441,13 +461,13 @@ internal sealed class RoomOrchestrationEditorWindow : Window
             UpdatePeerStatus();
             var conflict = _remote is null ? _vm.GetRoomOrchestrationLayoutConflict(_opened.Key.ProfileId, bindings)
                 : await _remote.Layout(bindings, _closedToken);
-            if (conflict is not null && MessageBox.Show(this, conflict + $"\n\n若正在逐个调整所有成员的绑定，可以确认继续保存{DirectoryOwner}配置。未统一前仍不能开始联机批次。\n是否继续保存？",
+            if (conflict is not null && MessageBox.Show(_embeddedOwner ?? this, conflict + $"\n\n若正在逐个调整所有成员的绑定，可以确认继续保存{DirectoryOwner}配置。未统一前仍不能开始联机批次。\n是否继续保存？",
                 "绑定结构不一致", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             _closedToken.ThrowIfCancellationRequested();
             var changes = new RoomOrchestrationEditChanges(bindings, players, schedule, completion, quick) { PurchaseWaitingTask = waiting };
             if (_remote is null) _vm.CommitRoomOrchestrationEdit(_opened, changes, _names, conflict);
             else await _remote.Save(changes, _names, conflict, _closedToken);
-            DialogResult = true;
+            EndEdit(true);
         }
         catch (OperationCanceledException) when (_closedToken.IsCancellationRequested) { }
         catch (RoomOrchestrationUnconfirmedException ex) { _saveUnconfirmed = true; if (!_closed) SetError(ex.Message); }

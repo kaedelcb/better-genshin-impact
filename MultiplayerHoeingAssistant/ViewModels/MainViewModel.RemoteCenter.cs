@@ -142,7 +142,7 @@ public partial class MainViewModel
         or "registers.configure" or "registers.reset" or "registers.set"
         or "task.resource.layout.save" or "task.resource.editor.open" or "task.bgiPath.save"
         or "task.flow.save" or "task.flow.delete" or "task.flow.restore" or "room.orchestration.save"
-        or "room.profiles.save" or "room.profiles.create" or "room.profiles.remove" or "room.chuansan.save";
+        or "room.profiles.save" or "room.profiles.create" or "room.profiles.remove" or "room.chuansan.save" or "room.execution.save";
 
     private static bool UsesDurableCenterReceipt(RemoteCenterRequest request)
         => UsesImmediateCenterReceipt(request.Operation) || request.Operation is
@@ -167,6 +167,20 @@ public partial class MainViewModel
         // 启动中心目录是只读计划和实时名称入口；不能为读取隐式创建任务中心宿主。
         if (IsStartupBgiCatalogOperation(request.Operation))
             return await ExecuteStartupBgiCatalogRemoteOperationAsync(requestId, fingerprint, request, ownerRoomContext);
+        if (request.Operation is "room.execution.get" or "room.execution.save")
+        {
+            if (request.ExpectedMachineId != HostMachineIdentity.Current || !IsExecutorMode || _config?.ActiveRoomProfile is not { } profile)
+                return RemoteCenterReply.Rejected("请重新连接目标执行端");
+            if (request.Operation == "room.execution.save")
+            {
+                var change = Decode<RoomExecutionChange>(request.PayloadJson);
+                if (change.OperationId != requestId) return RemoteCenterReply.Rejected("操作编号不匹配");
+                return RemoteCenterReply.Ok(await SaveRoomExecutionAsync(profile, change));
+            }
+            var query = Decode<RoomExecutionQuery>(request.PayloadJson);
+            var result = await ReadRoomExecutionAsync(profile, query, CancellationToken.None);
+            return RemoteCenterReply.Ok(result);
+        }
         if (request.Operation is "room.chuansan.get" or "room.chuansan.save" or "room.chuansan.pool" or "room.chuansan.launch")
             return await ExecuteChuanSanSettingsAsync(request);
         if (IsRoomProfilesOrSwitchOperation(request.Operation))

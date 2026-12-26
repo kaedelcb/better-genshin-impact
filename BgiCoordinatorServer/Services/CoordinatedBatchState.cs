@@ -77,6 +77,8 @@ public sealed record CoordinatedBatchSnapshot(string BatchId, int Generation, in
     public bool PriorityRecovery { get; init; }
     public bool EarlyHoeingCompletion { get; init; }
     public bool CleanupComplete { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExecutionRulesJson { get; init; }
     // 只在当前执行端的更新响应中返回，不放入房间广播或历史快照。
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? RestartProof { get; init; }
@@ -128,6 +130,7 @@ public sealed class CoordinatedBatchState
     private readonly IReadOnlyDictionary<string, CoordinatedCompletionAction> _confirmedCompletionActions;
     public string BatchId { get; private init; } = Guid.NewGuid().ToString("N");
     internal string RequestLookupKey { get; init; } = "";
+    internal string? ExecutionRulesJson { get; init; }
     private readonly Dictionary<string, int> _restartEligibleItems = new(StringComparer.Ordinal);
 
     internal bool CanIssueRestartProof(string uid, int index, int attempt)
@@ -152,7 +155,7 @@ public sealed class CoordinatedBatchState
             earlyHoeingCompletion: original.EarlyHoeingCompletion)
         {
             RequestLookupKey = requestKey, BatchId = original.BatchId, Index = original.Index,
-            Attempt = original.Attempt, Revision = original.Revision, Phase = "running"
+            Attempt = original.Attempt, Revision = original.Revision, Phase = "running", ExecutionRulesJson = original.ExecutionRulesJson
         };
         foreach (var (uid, member) in batch._members)
         {
@@ -275,6 +278,7 @@ public sealed class CoordinatedBatchState
         MissingRegistrationUids = Reason == "registration_timeout"
             ? _members.Where(p => p.Value.Token.Length == 0).Select(p => p.Key).ToArray() : [],
         CleanupComplete = IsTerminal,
+        ExecutionRulesJson = ExecutionRulesJson,
     };
 
     public void Abort(string reason)

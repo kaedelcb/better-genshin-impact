@@ -1979,6 +1979,7 @@ public partial class ScriptControlViewModel : ViewModel
             };
             hint.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
             stackPanel.Children.Add(CreatePurchaseCard(hint, new Thickness(0, 0, 0, 4)));
+            stackPanel.Children.Add(Service.ExternalInterface.RoomExecutionSettings.NativeRoomPanel(item, "purchase"));
 
             partyFields = new System.Windows.Controls.Grid();
             partyFields.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -2242,10 +2243,12 @@ public partial class ScriptControlViewModel : ViewModel
 
         var vm = new MultiplayerHoeingSettingsViewModel(settings, globalCfg, groupOptions, groupDefault);
         var view = new MultiplayerHoeingSettingsView(item, vm);
-
+        var panel = new StackPanel();
+        panel.Children.Add(Service.ExternalInterface.RoomExecutionSettings.NativeRoomPanel(item, "hoeing"));
+        panel.Children.Add(view);
         var scroll = new ScrollViewer
         {
-            Content = view,
+            Content = panel,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             MaxHeight = 600,
@@ -2546,6 +2549,31 @@ public partial class ScriptControlViewModel : ViewModel
     private static bool _suppressScriptGroupPersistence;
 
     public void ReloadScriptGroups() => ReadScriptGroup();
+
+    // 房间设置已经按版本落盘，仅更新对应组，保留其他组的编辑状态。
+    internal void RefreshAddedRoomTask(ScriptGroup edited)
+    {
+        var live = ScriptGroups.SingleOrDefault(g => g.Name == edited.Name);
+        if (live == null)
+        {
+            var suppress = _suppressScriptGroupPersistence;
+            try
+            {
+                _suppressScriptGroupPersistence = true;
+                ScriptGroups.Add(edited);
+            }
+            finally { _suppressScriptGroupPersistence = suppress; }
+            return;
+        }
+        var task = edited.Projects.Last();
+        live.Projects.CollectionChanged -= ScriptProjectsCollectionChanged;
+        try
+        {
+            live.AddProject(task);
+            task.PropertyChanged += ScriptProjectsPChanged;
+        }
+        finally { live.Projects.CollectionChanged += ScriptProjectsCollectionChanged; }
+    }
 
     private void ReadScriptGroup()
     {

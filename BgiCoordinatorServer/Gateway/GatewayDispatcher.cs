@@ -168,6 +168,7 @@ public sealed partial class GatewayDispatcher
         RegisterAnomaly();
         RegisterSession();
         RegisterControlRoom();
+        RegisterRoomExecutionSettings();
         RegisterMemberLog();
         RegisterDesktopControl();
         RegisterDodoco();

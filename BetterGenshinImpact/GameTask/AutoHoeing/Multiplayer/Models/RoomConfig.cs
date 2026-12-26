@@ -6,6 +6,8 @@ public class RoomConfig
 {
     /// <summary>协调启动的固定批次身份；普通房间保持空。</summary>
     public string? HoeingBatchId { get; set; }
+    public string? RoomSettingsRevision { get; set; }
+    public int? RoomRecoverTiming { get; set; }
     public System.Collections.Generic.List<string> ExpectedParticipantUids { get; set; } = new();
     public double SyncPointMinDistance { get; set; } = 30;
     public int StartRouteIndex { get; set; } = 0;

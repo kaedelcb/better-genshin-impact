@@ -28,7 +28,13 @@ internal static class AssistantRoomPickerPipe
     internal static string PathScope(string root) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)).ToUpperInvariant())));
 
-    internal sealed record Reply(string[] Names, string? SourceId = null, string? Error = null);
+    internal sealed record ExecutionRoom(string Name, string Code, string Uid, string Type, string Registration, string Revision,
+        string[] Groups, Dictionary<string, string> Rules);
+    internal sealed record Reply(string[] Names, string? SourceId = null, string? Error = null)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ExecutionRoom? ActiveExecution { get; init; }
+    }
     internal sealed record Room(string? Id, string? Name, string? RoomCode);
 
     internal static string[] SelectNames(IEnumerable<Room?> rooms) => rooms.OfType<Room>()

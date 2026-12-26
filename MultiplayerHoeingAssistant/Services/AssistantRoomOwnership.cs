@@ -16,7 +16,7 @@ internal sealed record OwnedAssistantRoom(string RoomCode, bool Busy, IReadOnlyL
 internal sealed record ManagedAssistantRoomList(IReadOnlyList<OwnedAssistantRoom> Rooms, string Notice = "");
 internal sealed record AssistantRoomCredential(string RoomCode, string Password);
 
-internal static class AssistantRoomOwnership
+internal static partial class AssistantRoomOwnership
 {
     internal static string GetManagementId()
     {
@@ -121,17 +121,19 @@ internal static class AssistantRoomOwnership
     }
 
     internal static async Task SavePotSettingsAsync(string server, string uid, string code, string password,
-        bool bypassProxy, PotRoomSettings settings, Action verifyTarget)
+        bool bypassProxy, PotRoomSettings settings, Action verifyTarget, PotRoomSettings? expectedSettings = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         await using var gateway = new MhaGatewayClient();
         await gateway.ConnectAsync(server, bypassProxy, timeout.Token, useUnifiedRoomServer: false);
         verifyTarget();
-        await ExchangePotSettingsAsync(gateway, new(code, uid, password, settings), timeout.Token);
+        if (expectedSettings != null && !gateway.ServerCapabilities.Contains(RoomExecutionRules.Capability))
+            throw new InvalidOperationException("此服务器不支持共享设置版本校验");
+        await ExchangePotSettingsAsync(gateway, new(code, uid, password, settings) { ExpectedSettings = expectedSettings }, timeout.Token);
     }
 
     internal static async Task SaveMemberPurchaseAsync(string server, string uid, string code, string password,
-        bool bypassProxy, PurchaseRoomSettings settings, Action verifyTarget)
+        bool bypassProxy, PurchaseRoomSettings settings, Action verifyTarget, PurchaseRoomSettings? expectedSettings = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         await using var gateway = new MhaGatewayClient();
@@ -139,8 +141,10 @@ internal static class AssistantRoomOwnership
         verifyTarget();
         try
         {
+            if (expectedSettings != null && !gateway.ServerCapabilities.Contains(RoomExecutionRules.Capability))
+                throw new InvalidOperationException("此服务器不支持共享设置版本校验");
             var reply = await gateway.InvokeCommandAsync("control.roomMemberPurchase",
-                new { playerUid = uid, roomCode = code, password, settings }, ct: timeout.Token);
+                new { playerUid = uid, roomCode = code, password, settings, expectedSettings }, ct: timeout.Token);
             RequireSuccess(reply);
         }
         catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")

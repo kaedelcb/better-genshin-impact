@@ -720,6 +720,13 @@ public partial class SignalRClient : IAsyncDisposable
                     if (!_isRemote && IsControlRoomReady && env.RoomCode == _roomCode)
                         ReceiveUuRequest(env);
                     break;
+                case "execution.settings.changed":
+                    if (IsControlRoomReady && env.GetString("roomCode") == _roomCode) MemberSettingsReceived?.Invoke(env);
+                    break;
+                case "execution.member.requested":
+                case "execution.member.result":
+                    if (IsControlRoomReady && env.RoomCode == _roomCode) MemberSettingsReceived?.Invoke(env);
+                    break;
                 case "bgi.update.requested":
                     if (!_isRemote && IsControlRoomReady && env.RoomCode == _roomCode)
                         OnRoomBgiUpdateRequested?.Invoke(env);

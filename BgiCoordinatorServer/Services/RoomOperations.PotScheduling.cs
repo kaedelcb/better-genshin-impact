@@ -198,7 +198,14 @@ public sealed partial class RoomOperations
                     names.Add(uid, name);
                     instances.Add(uid, PotInstance(roster.Live[uid]));
                 }
-            var round = new PotRound(Guid.NewGuid().ToString("N"), host, settings.HolderUids.Contains(host), names, day);
+            var supportsRules = names.Keys.All(uid => _capabilityLookup?.Supports(roster.Live[uid].ConnectionId, RoomExecutionRules.Capability) == true);
+            var rules = _controlRoomAuth.FreezeExecutionRules(scope.Split(':')[0], "pot", supportsRules);
+            if (rules != null && !supportsRules)
+                return "罐子房间已设置统一参数，请先更新不支持房间设置的成员助手";
+            var round = new PotRound(Guid.NewGuid().ToString("N"), host, settings.HolderUids.Contains(host), names, day)
+            {
+                ExecutionRulesJson = rules == null ? null : System.Text.Json.JsonSerializer.Serialize(rules)
+            };
             var seat = batch.LastSeat.Values.DefaultIfEmpty().Max() + 1;
             room = room with { Work = new(batch.Id, day, round, instances.ToImmutableDictionary())
                 {
