@@ -92,7 +92,9 @@ internal sealed class TeapotMavuikaRideState
         if (!CanStart(initialIcon)) return new(0, MavuikaBoardOutcome.Unconfirmed, false);
         int presses = 0;
         bool skillPressed = false;
-        long deadline = clock() + BoardStartupMs;
+        long start = clock();
+        long deadline = start + BoardStartupMs;
+        long retryAfter = start + 1600;
         var icon = initialIcon;
         while (true)
         {
@@ -120,7 +122,8 @@ internal sealed class TeapotMavuikaRideState
                 if (clock() >= deadline) return new(presses, MavuikaBoardOutcome.Unconfirmed, presses > 0 && skillPressed);
                 readyFrames = CanStart(icon) ? icon == prior ? readyFrames + 1 : 1 : 0;
                 prior = icon;
-                if (readyFrames >= 2 && clock() + BoardBurstMs + 100 <= deadline) break;
+                // 首组结束时上车动画可能仍显示旧图标。等过已观测到的约 1.5 秒过渡，再决定是否补一组。
+                if (readyFrames >= 2 && clock() >= retryAfter && clock() + BoardBurstMs + 100 <= deadline) break;
                 await delay(100);
             } while (true);
         }

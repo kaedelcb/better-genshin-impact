@@ -4440,11 +4440,10 @@ public partial class PathExecutor
                 {
                     teapotState.MavuikaFlightNeedsFinish = false;
                     ct.ThrowIfCancellationRequested();
+                    if (teapotState.MavuikaJumpSettling(Environment.TickCount64)) await Delay(150, ct);
                     using var finishFrame = CaptureToRectArea();
-                    if (!IsPossessed(finishFrame) && finishFrame.Width > 1584 && finishFrame.Height > 1028 && Bv.IsInMainUi(finishFrame) &&
-                        _combatScenes?.SelectAvatar("玛薇卡") is { } flyingAvatar && flyingAvatar.IsActive(finishFrame) &&
-                        finishFrame.SrcMat.At<Vec3b>(1028, 1584) is var flightPixel &&
-                        flightPixel.Item0 == 255 && flightPixel.Item1 == 255 && flightPixel.Item2 == 255)
+                    if (_combatScenes?.SelectAvatar("玛薇卡") is { } flyingAvatar &&
+                        ReadMavuikaFlightCue(finishFrame, flyingAvatar) == MwkFlyJumpDecisions.FlightCue.Motorcycle)
                     {
                         ct.ThrowIfCancellationRequested();
                         InputHub.Foreground.SimulateAction(GIActions.Jump);
@@ -4791,9 +4790,9 @@ public partial class PathExecutor
             // 根据指定方式进行移动
             if (waypoint.MoveMode == MoveModeEnum.Fly.Code)
             {
-                if (teapotState.MavuikaRouteFlightBusy)
+                if (teapotState.MavuikaRouteFlightBusy || !yellowBlood && teapotState.MavuikaJumpSettling(frameTick))
                 {
-                    // 玛薇卡上车/计划起飞未完成，不抢发普通滑翔空格；原飞行计时切为dash后仍保留冲刺逻辑。
+                    // 起飞动作和收尾跳跃的画面尚未刷新，不用旧截图抢发滑翔空格。
                     await Delay(moveLoopDelayMs, ct);
                     continue;
                 }
@@ -4811,6 +4810,12 @@ public partial class PathExecutor
 
             if (waypoint.MoveMode == MoveModeEnum.Jump.Code)
             {
+                // 上车按键组和随后的跳飞不能被普通跳跃打断。动作完成或失败后恢复路点原有跳跃。
+                if (teapotState.MavuikaJumpBusy)
+                {
+                    await Delay(moveLoopDelayMs, ct);
+                    continue;
+                }
                 InputHub.Foreground.SimulateAction(GIActions.Jump);
                 await Delay(200, ct);
                 continue;

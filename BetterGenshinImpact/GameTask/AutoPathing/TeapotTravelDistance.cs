@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
 
@@ -69,8 +70,25 @@ internal sealed class TeapotTravelDistance
         string role, int startupDistance, bool sharpTurn)
     {
         bool mustExit = !TeapotRelayDecisions.CanContinue(mode, current, next, nextDistance) || sharpTurn;
+        // 普通途经点和战斗点可以边走边确认下车。只为首次刹车留距离，重试由停车状态机原地处理。
+        // 精准靠近、脚本、采集和同步点仍需完整的退出余量，不能沿用普通路段的短制动。
+        if (mustExit && role == "玛薇卡" && mode == "连续赶路" && current.Type == WaypointType.Path.Code &&
+            string.IsNullOrEmpty(current.SyncPointId) && current.PickupTargetCount == null &&
+            TeapotRelayDecisions.GroundTravel(current.MoveMode) &&
+            (string.IsNullOrEmpty(current.Action) || current.Action == ActionEnum.Fight.Code))
+        {
+            bool fight = current.Action == ActionEnum.Fight.Code;
+            double speed = Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;
+            double exit = Math.Max(fight ? 55 : 40, 6 + speed); // 一秒实际接近速度，最高 66
+            double start = Math.Max(startupDistance, exit + (fight ? 25 : 20));
+            return new(exit, start, start);
+        }
         return PlanGround(mode, role, startupDistance, mustExit);
     }
+
+    // 在选人前预留切换行程，避免选中不能切出的角色后才返回，漏掉同帧可用的接力角色。
+    internal static double RelayStartMinimum(double start, bool ground, bool switching) =>
+        ground && switching ? start + 25 : start;
 
     // 退出与启动距离独立；连续兼容路点不因进入固定半径而强制下车。
     internal static bool LegacyApproach(string mode, double distance, bool nextHasAction, string avatar, bool continuousApproach) =>

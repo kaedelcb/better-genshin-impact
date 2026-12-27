@@ -38,6 +38,33 @@ public static class MwkFlyJumpDecisions
         _ => 0
     };
 
+    internal enum FlightCue { Unknown, Motorcycle, Gliding, Missing }
+
+    // 通用飞行模板也会搜索第二个空格键位。只有摩托箭头和该键位同时出现，才允许主动收尾。
+    internal static FlightCue ClassifyFlightCue(bool riding, bool spaceKey, byte blue, byte green, byte red)
+    {
+        if (riding && blue >= 250 && green >= 250 && red >= 250) return FlightCue.Motorcycle;
+        if (spaceKey) return riding ? FlightCue.Unknown : FlightCue.Gliding;
+        return FlightCue.Missing;
+    }
+
+    internal enum FlightAction { Continue, HandOff, FinishJump }
+
+    // 单帧漏识、重复截图和无效画面均不能证明已脱离。普通滑翔接管时不再按空格。
+    internal sealed class FlightMonitor(long? takeoffFrame)
+    {
+        private long? _lastFrame = takeoffFrame;
+        private int _missing;
+        internal FlightAction Observe(FlightCue cue, long? frame, bool expired)
+        {
+            if (frame.HasValue && frame == _lastFrame) return expired ? FlightAction.HandOff : FlightAction.Continue;
+            _lastFrame = frame;
+            if (expired) return cue == FlightCue.Motorcycle ? FlightAction.FinishJump : FlightAction.HandOff;
+            _missing = cue is FlightCue.Missing or FlightCue.Gliding ? _missing + 1 : 0;
+            return _missing >= 3 ? FlightAction.HandOff : FlightAction.Continue;
+        }
+    }
+
     // 路线起飞独占空格，两跳完成后才进入飞行计时。结束飞行的跳跃由调用方单独处理。
     internal static async Task RunRouteTakeoffAsync(Action jump, Func<int, CancellationToken, Task> delay, CancellationToken ct)
     {

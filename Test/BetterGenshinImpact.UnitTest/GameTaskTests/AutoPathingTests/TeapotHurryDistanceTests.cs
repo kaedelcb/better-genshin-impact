@@ -75,6 +75,47 @@ public class TeapotHurryDistanceTests
     }
 
     [Fact]
+    public void A001JumpBoundaryLetsReadyMavuikaStartAndAllowsRelayWhenSwitchWontFit()
+    {
+        var distance = new TeapotTravelDistance();
+        var path = new Waypoint { MoveMode = "dash" };
+        var next = new Waypoint { MoveMode = "jump" };
+        int Config(string name) => name == "玛薇卡" ? 45 : 25;
+        string? Choose(double remaining, string active)
+        {
+            var candidates = TeapotRelayDecisions.StartupCandidates("玛薇卡", "安娜丝塔夏",
+                ["玛薇卡", "安娜丝塔夏"], remaining, Config, name =>
+                {
+                    var plan = distance.PlanGround("连续赶路", path, next, 25.2, name, Config(name), false);
+                    return remaining > TeapotTravelDistance.RelayStartMinimum(plan.StartDistance, true, active != name);
+                });
+            return TeapotRelayDecisions.Choose(active, candidates, _ => TravelAvailability.Ready);
+        }
+        Assert.Equal("玛薇卡", Choose(97.9, "玛薇卡"));
+        Assert.Equal("玛薇卡", Choose(97.9, "奥黛塔"));
+        Assert.Equal("安娜丝塔夏", Choose(80, "奥黛塔"));
+        Assert.Null(Choose(45, "玛薇卡"));
+    }
+
+    [Fact]
+    public void A003AndA010DoNotBrakeImmediatelyAfterHandoffOrOneFastSample()
+    {
+        var distance = new TeapotTravelDistance();
+        var path = new Waypoint { MoveMode = "dash" };
+        var fight = new Waypoint { MoveMode = "walk", Action = "fight" };
+        TeapotTravelDistance.GroundPlan Plan() => distance.PlanGround("连续赶路", path, fight, 35, "玛薇卡", 45, true);
+        distance.Publish(88.8, 1000, true);
+        Assert.False(Plan().NeedsExit(88.8));
+        distance.Publish(128.3, 2000, true);
+        distance.Publish(119.8, 2100, true);
+        Assert.False(Plan().NeedsExit(119.8));
+        Assert.True(Plan().NeedsExit(55));
+        Assert.False(Plan().NeedsExit(70));
+        path.PickupTargetCount = new(1, 0);
+        Assert.True(Plan().NeedsExit(88.8));
+    }
+
+    [Fact]
     public void ExitLeadTracksFreshClosingSpeedAndIgnoresDuplicateOrLostFrames()
     {
         var distance = new TeapotTravelDistance();
@@ -264,6 +305,29 @@ public class TeapotHurryDistanceTests
     }
 
     [Fact]
+    public async Task LateDismountArrowDoesNotCauseAnotherBurstDuringBoardAnimation()
+    {
+        long tick = 0;
+        var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(TeapotMavuikaIcon.SkillReady,
+            _ => true, () => Task.FromResult(tick < 1500 ? TeapotMavuikaIcon.Boardable : TeapotMavuikaIcon.Riding),
+            ms => { tick += ms; return Task.CompletedTask; }, () => tick);
+        Assert.Equal(MavuikaBoardOutcome.Confirmed, result.Outcome);
+        Assert.Equal(6, result.Presses);
+    }
+
+    [Fact]
+    public async Task A009JumpWaypointReleasesOrdinaryJumpAfterBoardCancellation()
+    {
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true, MavuikaJumpOwned = true };
+        point.SoloAction = Task.Delay(Timeout.Infinite, point.RelayToken(CancellationToken.None));
+        Assert.True(point.MavuikaJumpBusy);
+        Assert.False(point.MavuikaRouteFlightBusy);
+        await point.StopRelayActionAsync(CancellationToken.None);
+        Assert.False(point.MavuikaJumpBusy);
+        Assert.False(point.MavuikaJumpOwned);
+    }
+
+    [Fact]
     public async Task LostFirstGroupContinuesSecondCompleteGroupWithoutRepeatingStartupDecision()
     {
         long tick = 0;
@@ -344,6 +408,37 @@ public class TeapotHurryDistanceTests
         Assert.Equal(expected, new MavuikaBoardResult(6, (MavuikaBoardOutcome)outcome, true).ContinueIntoRouteFlight(requested));
 
     [Fact]
+    public void ZC012AndA006FirstFlightSampleCannotEndFlightOrTriggerAnotherJump()
+    {
+        var monitor = new MwkFlyJumpDecisions.FlightMonitor(1);
+        var missing = MwkFlyJumpDecisions.FlightCue.Missing;
+        var riding = MwkFlyJumpDecisions.ClassifyFlightCue(true, true, 250, 252, 251);
+        Assert.Equal(MwkFlyJumpDecisions.FlightCue.Motorcycle, riding);
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, 2, false)); // 625ms
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, 2, false));
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, 3, false));
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(riding, 4, false));
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, 5, false));
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.FinishJump, monitor.Observe(riding, 6, true));
+    }
+
+    [Fact]
+    public void GlidingOrLostPromptHandsOffWithoutClosingTheWings()
+    {
+        var monitor = new MwkFlyJumpDecisions.FlightMonitor(10);
+        var glide = MwkFlyJumpDecisions.ClassifyFlightCue(false, true, 255, 255, 255);
+        Assert.Equal(MwkFlyJumpDecisions.FlightCue.Gliding, glide);
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(glide, 11, false));
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(glide, 12, false));
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff, monitor.Observe(glide, 13, false));
+        foreach (var cue in new[] { glide, MwkFlyJumpDecisions.FlightCue.Missing, MwkFlyJumpDecisions.FlightCue.Unknown })
+            Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff, monitor.Observe(cue, null, true));
+        var shortFlight = new MwkFlyJumpDecisions.FlightMonitor(1);
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff,
+            shortFlight.Observe(MwkFlyJumpDecisions.FlightCue.Motorcycle, 1, true));
+    }
+
+    [Fact]
     public async Task RouteTakeoffJumpsTwiceBeforeFlightTimingStarts()
     {
         int elapsed = 0;
@@ -372,6 +467,17 @@ public class TeapotHurryDistanceTests
                 return Task.CompletedTask;
             }, route.Token));
         Assert.Equal(1, jumps);
+    }
+
+    [Fact]
+    public void OrdinaryGlideWaitsForANewFrameAfterMotorcycleFinishJump()
+    {
+        var point = new PathExecutor.TeapotHurryOnState();
+        Assert.False(point.MavuikaJumpSettling(100));
+        point.MarkMavuikaJump(1000);
+        Assert.True(point.MavuikaJumpSettling(990));
+        Assert.True(point.MavuikaJumpSettling(1149));
+        Assert.False(point.MavuikaJumpSettling(1150));
     }
 
     [Fact]

@@ -44,6 +44,11 @@ public partial class PathExecutor
         // 原路线飞行的上车、起跳及飞行计时属于同一动作，不让普通滑翔抢占空格。
         public bool MavuikaRouteFlightOwned;
         public bool MavuikaRouteFlightBusy => MavuikaRouteFlightOwned && !SoloAction.IsCompleted;
+        public bool MavuikaJumpOwned;
+        public bool MavuikaJumpBusy => MavuikaJumpOwned && !SoloAction.IsCompleted;
+        private long _jumpSettlesAt;
+        public void MarkMavuikaJump(long tick) => Volatile.Write(ref _jumpSettlesAt, tick + 150);
+        public bool MavuikaJumpSettling(long frameTick) => frameTick < Volatile.Read(ref _jumpSettlesAt);
         private string? _flightStopReason;
 
         // 按本次动作入口的距离锁定原时间档；上车后的实时测距只负责安全检查。
@@ -233,7 +238,7 @@ public partial class PathExecutor
         {
             HurryOnLogo = SprintMouseLogo = TrackingLogo = Mwktiao = true;
             OrdinarySprintAfterTravel = OrdinarySprintResumeLogged = false;
-            HurryOnIn = IsFlyingMwk = IsFlyingIn = Aa = MwktiaoIn = MavuikaFlightNeedsFinish = false;
+            HurryOnIn = IsFlyingMwk = IsFlyingIn = MwktiaoIn = MavuikaFlightNeedsFinish = false;
             MavikaFlyCount = RunCount = ContinueHurryOn = IsClimbLogo = NextistanceCount = 0;
             LastElementalSkillTime = DateTime.MinValue;
         }
@@ -274,7 +279,7 @@ public partial class PathExecutor
                 MavuikaActivationObserved = false;
                 MavuikaStartupResult = null;
                 MavuikaFirstPressAt = default;
-                MavuikaRouteFlightOwned = false;
+                MavuikaRouteFlightOwned = MavuikaJumpOwned = false;
                 _flightStopReason = null;
                 Interlocked.Exchange(ref LegacyXilonenSprintRequest, 0);
                 if (RelayWaypoint != null && RelayOriginalMove != null) RelayWaypoint.MoveMode = RelayOriginalMove;
@@ -326,7 +331,7 @@ public partial class PathExecutor
         public int ContinueHurryOn = 0;
         public int IsClimbLogo = 0;
         public bool IsFlyingMwk = false;
-        public bool Aa = false;
+        public bool MavuikaRouteHandled; // 每个飞行路点只接管一次，避免普通滑翔后再次启动摩托。
         public bool Relifed = false;
         public bool Mwktiao = true;
         public bool MwktiaoIn = false;
@@ -387,6 +392,101 @@ public partial class PathExecutor
             await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, token, frame))
             return TeapotMavuikaIcon.Cooldown;
         return icon;
+    }
+
+    private static MwkFlyJumpDecisions.FlightCue ReadMavuikaFlightCue(ImageRegion frame, Avatar avatar)
+    {
+        if (frame.Width <= 1584 || frame.Height <= 1028 || !Bv.IsInMainUi(frame) || IsPossessed(frame) ||
+            !avatar.IsActive(frame) || SwimmingConfirm(frame)) return MwkFlyJumpDecisions.FlightCue.Unknown;
+        var motion = Bv.GetMotionStatus(frame);
+        if (motion == MotionStatus.Climb) return MwkFlyJumpDecisions.FlightCue.Unknown;
+        var pixel = frame.SrcMat.At<Vec3b>(1028, 1584);
+        return MwkFlyJumpDecisions.ClassifyFlightCue(ReadTeapotMavuikaIcon(frame) == TeapotMavuikaIcon.Riding,
+            motion == MotionStatus.Fly, pixel.Item0, pixel.Item1, pixel.Item2);
+    }
+
+    private async Task RunMavuikaRouteFlightAsync(TeapotHurryOnState point, Avatar avatar, WaypointForTrack waypoint,
+        int plannedMs, double initialDistance, CancellationToken token)
+    {
+        // 上车已确认后只等提示刷新，最迟 480ms；普通滑翔、提示一直未出现则交还原路线，不反复抢空格。
+        point.MavuikaRouteHandled = true;
+        var cue = MwkFlyJumpDecisions.FlightCue.Unknown;
+        long? takeoffFrame = null;
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            await Delay(80, token);
+            using var frame = CaptureToRectArea();
+            takeoffFrame = frame.CaptureFrameIdentity;
+            cue = ReadMavuikaFlightCue(frame, avatar);
+            if (cue == MwkFlyJumpDecisions.FlightCue.Motorcycle) break;
+        }
+        if (cue != MwkFlyJumpDecisions.FlightCue.Motorcycle ||
+            !TryTravelDistance(point, avatar.Name, "路线飞行起跳", initialDistance, 10, out var distance, true))
+        {
+            Logger.LogDebug("自动赶路：玛薇卡未启动路线双跳，提示 {Cue}，交回普通滑翔", cue);
+            return;
+        }
+
+        long firstJump = Environment.TickCount64;
+        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(() => InputHub.Foreground.SimulateAction(GIActions.Jump), Delay, token);
+        long started = Environment.TickCount64;
+        point.MarkMavuikaJump(started);
+        point.IsFlyingMwk = point.IsFlyingIn = point.MavuikaFlightNeedsFinish = true;
+        string reason = "异常中断";
+        try
+        {
+            // 保留原飞行期冲刺和距离分档；不改写 stop_flying 的自由落体时间，重试也使用路线原值。
+            waypoint.MoveMode = MoveModeEnum.Dash.Code;
+            Logger.LogInformation("自动赶路：玛薇卡路线双跳已发送，间隔 {Interval} ms，计划 {Planned} ms，初始距离 {Initial:F1}，起飞测距 {Current:F1}",
+                started - firstJump, plannedMs, initialDistance, distance);
+            var monitor = new MwkFlyJumpDecisions.FlightMonitor(takeoffFrame);
+            int nextCheck = TakeoffGracePeriod + DetectInterval;
+            while (true)
+            {
+                // 极短分档也须等第二跳后的画面刷新，不能依据起跳前的截图立即反向切换。
+                int due = Math.Max(150, Math.Min(nextCheck, plannedMs));
+                long remaining = due - (Environment.TickCount64 - started);
+                if (remaining > 0) await Delay((int)remaining, token);
+                token.ThrowIfCancellationRequested();
+                bool expired = Environment.TickCount64 - started >= plannedMs;
+                long? identity = null;
+                try
+                {
+                    using var frame = CaptureToRectArea();
+                    identity = frame.CaptureFrameIdentity;
+                    cue = ReadMavuikaFlightCue(frame, avatar);
+                }
+                catch (Exception ex) when (ex is not (OperationCanceledException or NormalEndException))
+                {
+                    cue = MwkFlyJumpDecisions.FlightCue.Unknown;
+                    Logger.LogWarning(ex, "自动赶路：玛薇卡飞行画面不可用，不据此发送收尾跳跃");
+                }
+                token.ThrowIfCancellationRequested();
+                var action = monitor.Observe(cue, identity, expired);
+                if (action == MwkFlyJumpDecisions.FlightAction.HandOff)
+                {
+                    reason = expired ? "计时结束，未确认摩托飞行，不补跳" : "连续三帧未见摩托飞行提示，交回普通滑翔";
+                    break;
+                }
+                if (action == MwkFlyJumpDecisions.FlightAction.FinishJump)
+                {
+                    InputHub.Foreground.SimulateAction(GIActions.Jump);
+                    point.MarkMavuikaJump(Environment.TickCount64);
+                    reason = "计时结束，已发送收尾跳跃";
+                    break;
+                }
+                nextCheck = (int)(Environment.TickCount64 - started) + DetectInterval;
+            }
+            point.MavuikaFlightNeedsFinish = false;
+        }
+        finally
+        {
+            waypoint.MoveMode = MoveModeEnum.Fly.Code;
+            point.IsFlyingIn = point.IsFlyingMwk = point.HurryOnLogo = false;
+            if (token.IsCancellationRequested) reason = ct.IsCancellationRequested ? "任务取消" : point.FlightStopReason ?? "动作取消";
+            Logger.LogInformation("自动赶路：玛薇卡 FLY 计时结束，原因 {Reason}，计划 {PlannedMs} ms，实际耗时 {ElapsedMs} ms，初始距离 {Initial:F1}，起飞测距 {Current:F1}，最后提示 {Cue}",
+                reason, plannedMs, Environment.TickCount64 - started, initialDistance, distance, cue);
+        }
     }
 
     /// <summary>执行茶包版赶路一帧逻辑。返回 true 表示 MoveTo 主循环应 break（赶路靠近超时）。</summary>
@@ -513,6 +613,7 @@ public partial class PathExecutor
                     await st.SoloAction; // 传播本路点动作的取消/异常，不启动第二个输入者
                     await st.MovementAction;
                 }
+                if (waypoint.MoveMode == MoveModeEnum.Fly.Code && st.MavuikaRouteHandled) return false;
                 var ct = st.ControlsHurryInput ? st.RelayToken(this.ct) : this.ct;
                 Task<bool> ReadMavuikaSkillAsync(int probes) => AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, probes, ct);
 
@@ -780,8 +881,7 @@ public partial class PathExecutor
                     {
                         var isOnMoto = mavuikaRiding;
                         bool routeFlightRequested = waypoint.MoveMode == MoveModeEnum.Fly.Code && _MwkFly;
-                        bool plannedFlight = routeFlightRequested &&
-                            screen2.SrcMat.At<Vec3b>(1028, 1584) is var flightPixel && flightPixel.Item0 == 255 && flightPixel.Item1 == 255 && flightPixel.Item2 == 255;
+                        if (routeFlightRequested && !isOnMoto && (!notflying || mavuikaRideProtected)) return false;
                         if (mavuikaRideProtected && !isOnMoto && TeapotRelayDecisions.GroundTravel(waypoint.MoveMode))
                             return false; // 失识时普通移动并逐帧复核，不启动新的后台 E/冲刺动作。
 
@@ -845,13 +945,15 @@ public partial class PathExecutor
                             }
 
                             int flyTime = st.PlanMavuikaRouteFlight(initialDistance, routeFlightRequested, ownedAction);
+                            st.MavuikaJumpOwned = ownedAction && waypoint.MoveMode == MoveModeEnum.Jump.Code &&
+                                (jumpAuthorized || !isOnMoto && !mavuikaRideProtected && notflying);
                             var action = Task.Run(async () =>
                             {
                               try
                               {
                                 ct.ThrowIfCancellationRequested();
                                 bool boardedForFlight = false;
-                                if (!mavuikaRideProtected && !isOnMoto && !plannedFlight && notflying &&
+                                if (!mavuikaRideProtected && !isOnMoto && notflying &&
                                     (DateTime.UtcNow - st.LastElementalSkillTime).TotalMilliseconds > 600)
                                 {
                                     st.MavuikaStartupResult = null;
@@ -864,6 +966,7 @@ public partial class PathExecutor
                                         mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true, ct);
                                     if (beginIcon == TeapotMavuikaIcon.Cooldown) return;
                                     long? lastBoardFrame = beginFrame.CaptureFrameIdentity;
+                                    var lastBoardIcon = beginIcon;
                                     var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(beginIcon, press =>
                                     {
                                         ct.ThrowIfCancellationRequested();
@@ -886,7 +989,8 @@ public partial class PathExecutor
                                             lastBoardFrame.HasValue && boardFrame.CaptureFrameIdentity == lastBoardFrame) return TeapotMavuikaIcon.Unknown;
                                         lastBoardFrame = boardFrame.CaptureFrameIdentity;
                                         // 组间由上车序列复核新画面，补按仍需连续两帧同一可启动图标。
-                                        return await ReadMavuikaTravelIconAsync(avatar, boardFrame, false, ct);
+                                        lastBoardIcon = await ReadMavuikaTravelIconAsync(avatar, boardFrame, false, ct);
+                                        return lastBoardIcon;
                                     }, ms => Delay(ms, ct), () => Environment.TickCount64);
                                     if (result.Outcome == MavuikaBoardOutcome.Confirmed && ownedAction)
                                     {
@@ -899,8 +1003,9 @@ public partial class PathExecutor
                                         Logger.LogInformation("自动赶路：玛薇卡 上车已确认（本轮按 E {Count} 次）", result.Presses);
                                     else if (result.Outcome == MavuikaBoardOutcome.Confirmed)
                                         Logger.LogInformation("自动赶路：玛薇卡 已在摩托上，无需按 E");
-                                    else Logger.LogInformation("自动赶路：玛薇卡 未确认上车（{Reason}，本轮按 E {Count} 次）",
-                                        result.Outcome == MavuikaBoardOutcome.DistanceInsufficient ? "剩余距离不足" : "等待上车超时", result.Presses);
+                                    else Logger.LogInformation("自动赶路：玛薇卡 未确认上车（{Reason}，本轮按 E {Count} 次，最后有效图标 {Icon}，路段 {Move}）",
+                                        result.Outcome == MavuikaBoardOutcome.DistanceInsufficient ? "剩余距离不足" : "等待上车超时",
+                                        result.Presses, lastBoardIcon, waypoint.MoveMode);
                                     if (result.Outcome == MavuikaBoardOutcome.Confirmed && jumpAuthorized)
                                         await CompleteAuthorizedJumpAsync();
                                     // 路线飞行必须在本次上车动作内接入原飞行分支；不能先返回给普通滑翔。
@@ -908,18 +1013,19 @@ public partial class PathExecutor
                                     if (!boardedForFlight) return;
                                 }
 
-                                if (!isOnMoto && !mavuikaRideProtected && !plannedFlight && !boardedForFlight) return;
+                                if (!isOnMoto && !mavuikaRideProtected && !boardedForFlight) return;
+                                if (routeFlightRequested)
+                                {
+                                    if (isOnMoto || boardedForFlight)
+                                        await RunMavuikaRouteFlightAsync(st, avatar, waypoint, flyTime, initialDistance, ct);
+                                    return;
+                                }
                                 if (isOnMoto && jumpAuthorized)
                                 {
                                     await CompleteAuthorizedJumpAsync();
                                     return;
                                 }
-                                if (boardedForFlight)
-                                {
-                                    // 已确认上车，仅保留原路线飞行的480ms提示刷新等待（地面跳飞不走此处）。
-                                    await Delay(480, ct);
-                                }
-                                else if (notflying)
+                                if (notflying)
                                 {
                                     var isOnMoto2 = await ReadMavuikaSkillAsync(2);
                                     ct.ThrowIfCancellationRequested();
@@ -933,7 +1039,7 @@ public partial class PathExecutor
                                     await Delay(20, ct);
                                 }
                                 
-                                if (!boardedForFlight) await Delay(480, ct);
+                                await Delay(480, ct);
 
                                 using var region3 = CaptureToRectArea();
                                 if (IsPossessed(region3) || ownedAction && (!Bv.IsInMainUi(region3) || !avatar.IsActive(region3))) return;
@@ -945,54 +1051,13 @@ public partial class PathExecutor
                                 }
                                 double accelerationMinimum = TeapotRelayDecisions.MavuikaMovementMinimum(
                                     motoAfterAction || isOnMoto || mavuikaRideProtected, startupDistance, ridingApproachDistance);
-                                long? takeoffTick = null;
-                                if (waypoint.MoveMode == MoveModeEnum.Fly.Code && _MwkFly)
-                                {
-                                    var pos33 = region3.SrcMat.At<Vec3b>(1028, 1584);
-                                    st.IsFlyingMwk = (pos33.Item0 == 255 && pos33.Item1 == 255 && pos33.Item2 == 255);
-                                    
-                                    if (!st.Aa && st.IsFlyingMwk && CanAccelerate("路线飞行起跳", 6, out _))
-                                    {
-                                        if (int.TryParse(waypoint.ActionParams, out int actionParams))//&& isFlyingMwk
-                                        {
-                                            var param = actionParams switch
-                                            {
-                                                > 10000 => 0.07,
-                                                > 8000 => 0.08,
-                                                > 7000 => 0.10,
-                                                > 6000 => 0.11,
-                                                > 5000 => 0.12,
-                                                > 4000 => 0.13,
-                                                > 3000 => 0.14,
-                                                > 2000 => 0.15,
-                                                > 1000 => 0.18,
-                                                > 500 => 0.2,
-                                                _ => 0.2,
-                                            };
-                                            waypoint.ActionParams = (actionParams + actionParams*param).ToString();
-                                        }
-                                        else
-                                        {
-                                            waypoint.ActionParams = "1000";
-                                        }
-                                        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(
-                                            () => InputHub.Foreground.SimulateAction(GIActions.Jump), Delay, ct);
-                                        takeoffTick = Environment.TickCount64;
-                                        st.Aa = true;
-                                    }
-                                }
-                                else
-                                {
-                                    st.IsFlyingMwk = false;
-                                }
-
-                                if (!motoAfterAction || st.IsFlyingMwk)
+                                if (!motoAfterAction)
                                 {
                                     st.ContinueHurryOn++;
 
                                     var cd = !await ReadMavuikaSkillAsync(1);
                                     ct.ThrowIfCancellationRequested();
-                                     if (st.ContinueHurryOn > 0 && cd && (waypoint.MoveMode != MoveModeEnum.Fly.Code && !st.IsFlyingMwk))//?????
+                                    if (st.ContinueHurryOn > 0 && cd && waypoint.MoveMode != MoveModeEnum.Fly.Code)
                                     {
                                         Logger.LogInformation("自动赶路：继续...");
                                         var isF = Bv.GetMotionStatus(region3) == MotionStatus.Fly;
@@ -1025,98 +1090,6 @@ public partial class PathExecutor
                                         st.RunCount++;
                                         if (st.RunCount < 5 && CanAccelerate("技能内跑步加速", Math.Max(10, accelerationMinimum), out _, true))
                                             InputHub.Foreground.SimulateAction(GIActions.SprintMouse);
-                                    }
-                                    else if (waypoint.MoveMode == MoveModeEnum.Fly.Code && st.IsFlyingMwk &&
-                                        CanAccelerate("路线飞行测距", 10, out var flyDistance, true))
-                                    {
-                                        long flightStartTick = takeoffTick ?? Environment.TickCount64;
-                                        Logger.LogInformation("自动赶路：{Avatar} 飞行 {PlannedMs} ms 距离 {Distance}，起飞测距 {Current:F1}",
-                                            "玛薇卡", flyTime, Math.Round(initialDistance), flyDistance);
-                                        string finishReason = "异常中断";
-                                        bool detached = false;
-                                        st.IsFlyingIn = true;
-                                        st.MavuikaFlightNeedsFinish = true;
-                                        try
-                                        {
-                                            if (flyTime > 0)
-                                            {
-                                                waypoint.MoveMode = MoveModeEnum.Dash.Code;
-                                                using var flyDetectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                                                var detectToken = flyDetectCts.Token;
-                                                // 后台检测循环：宽限期后每隔 DetectInterval 截图判定，若脱离飞行则取消主等待提前收尾
-                                                var detectTask = Task.Run(async () =>
-                                                {
-                                                    try
-                                                    {
-                                                        // 宽限期内不检测，避免刚起飞未进入稳定飞行就被误判打断
-                                                        await Task.Delay(TakeoffGracePeriod, detectToken);
-                                                        while (!detectToken.IsCancellationRequested)
-                                                        {
-                                                            try
-                                                            {
-                                                                await Task.Delay(DetectInterval, detectToken);
-                                                                using var ra = CaptureToRectArea();
-                                                                // 获取两个点的颜色值
-                                                                var pos33 = ra.SrcMat.At<Vec3b>(1028, 1584);
-                                                                var isMwk = (pos33.Item0 == 255 && pos33.Item1 == 255 && pos33.Item2 == 255);
-                                                                if (!isMwk)
-                                                                {
-                                                                    detached = !detectToken.IsCancellationRequested;
-                                                                    flyDetectCts.Cancel();
-                                                                    break;
-                                                                }
-                                                            }
-                                                            catch (OperationCanceledException)
-                                                            {
-                                                                // 主等待结束或外部取消触发的检测间隔等待被取消，正常退出检测循环
-                                                                break;
-                                                            }
-                                                            catch (Exception ex)
-                                                            {
-                                                                // 截图/识别异常：降级为不提前结束、走满 flyTime，不传播中断赶路
-                                                                Logger.LogWarning(ex, "自动赶路：玛薇卡飞行脱离检测截图/识别异常，降级为走满 flyTime");
-                                                            }
-                                                        }
-                                                    }
-                                                    catch (OperationCanceledException)
-                                                    {
-                                                        // 宽限期等待期间主等待已结束或外部取消，正常退出检测任务（此时不应打断，走满 flyTime 逻辑由主等待负责）
-                                                    }
-                                                }, detectToken);
-                                                try
-                                                {
-                                                    await Delay(flyTime, detectToken);
-                                                }
-                                                catch (Exception ex) when (ex is (OperationCanceledException or NormalEndException) && !ct.IsCancellationRequested)
-                                                {
-                                                    // 内部检测提前结束等待，非外部取消，正常继续收尾
-                                                    _ = ex;
-                                                }
-                                                finally
-                                                {
-                                                    flyDetectCts.Cancel();
-                                                    await detectTask;
-                                                }
-                                            }
-
-                                            ct.ThrowIfCancellationRequested();
-                                            InputHub.Foreground.SimulateAction(GIActions.Jump); // 已启动路线飞行的正常收尾，不是再次跳飞。
-                                            st.MavuikaFlightNeedsFinish = false;
-                                            st.HurryOnLogo = false;
-                                            finishReason = detached ? "检测到脱离飞行" : "计时结束";
-                                        }
-                                        finally
-                                        {
-                                            waypoint.MoveMode = MoveModeEnum.Fly.Code;
-                                            if (ct.IsCancellationRequested)
-                                            {
-                                                st.IsFlyingIn = false;
-                                                if (st.MavuikaFlightNeedsFinish)
-                                                    finishReason = this.ct.IsCancellationRequested ? "任务取消" : st.FlightStopReason ?? "动作取消";
-                                            }
-                                            Logger.LogInformation("自动赶路：玛薇卡 FLY 计时结束，原因 {Reason}，计划 {PlannedMs} ms，实际耗时 {ElapsedMs} ms，初始距离 {Initial:F1}，起飞测距 {Current:F1}",
-                                                finishReason, flyTime, Environment.TickCount64 - flightStartTick, initialDistance, flyDistance);
-                                        }
                                     }
                                 }
                                 else if (!st.RelayManaged)

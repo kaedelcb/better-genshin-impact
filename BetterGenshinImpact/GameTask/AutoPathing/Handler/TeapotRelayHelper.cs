@@ -699,7 +699,9 @@ public partial class PathExecutor
         {
             // 新技能本身可能改变运动图标（如希诺宁滑轮），不能把这种已确认的赶路态当成失常而中断确认。
             // 单次位置短暂回退也不抢松 E；实际失去定位/打开地图已有主流程提前收回动作的保护。
-            bool approaching = point.RelayApproaching || freshPosition && active != null && Approaches(active.Name);
+            // 路线飞行不是地面停车：余程不足 40 时也不能抢断计时并在空中按 E。真实到点由主循环收尾。
+            bool approaching = !point.MavuikaRouteFlightBusy &&
+                (point.RelayApproaching || freshPosition && active != null && Approaches(active.Name));
             if (!approaching && eligible && (!point.RelayStartupActionOwned ||
                 groundRoute && (canSwitch || active != null && (active.Name == "瓦雷莎"
                     ? VaresaBarVisible(frame) // 只允许短暂确认过程继续；夜魂条本身仍不能晋升 Active。
@@ -763,6 +765,8 @@ public partial class PathExecutor
             ? ObserveRelayMavuika(relay, active, frame, relay.Record(active.Name), mavuikaIcon, frameTick, distance)
             : IsRelayTravelActive(active, frame, relay.Record(active.Name), groundRoute ? confirmedTravel : null));
         if (travelActive && active?.Name != "玛薇卡") relay.CdProbe.Invalidate(); // 玛薇卡失识期间允许实际 CD 复核。
+        // 路线双跳交回滑翔后不再重启上车或按 E；到点仍执行原路线的落地动作。
+        if (originalMove == MoveModeEnum.Fly.Code && point.MavuikaRouteHandled) return false;
         // 慢走期间只观察自然结束和脱困，停车由主寻路按下一段的距离、转角和动作决定。
         if (point.CarryWalk) return false;
         bool incompatibleActive = travelActive && active != null && !TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly);
@@ -891,7 +895,8 @@ public partial class PathExecutor
         // 冷却候选只在需要时检查前台图标；切到后台角色前用各自记录跳过仍在冷却者。
         var possible = TeapotRelayDecisions.StartupCandidates(relay.Primary, relay.Secondary,
             candidates, distance, PartyConfig.GetTeapotDistance,
-            name => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) && distance > StartupDistance(name) && !Approaches(name));
+            name => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) && !Approaches(name) &&
+                distance > TeapotTravelDistance.RelayStartMinimum(StartupDistance(name), groundMove, name != current.Name));
         TravelAvailability Availability(string name)
         {
             var avatar = _combatScenes.SelectAvatar(name);
@@ -906,13 +911,16 @@ public partial class PathExecutor
         if (chosen == null) return false;
         var target = _combatScenes.SelectAvatar(chosen);
         if (target == null || !TryTravelDistance(point, chosen, "接力启动/切人", distance,
-                StartupDistance(chosen), out _)) return false;
+                TeapotTravelDistance.RelayStartMinimum(StartupDistance(chosen), groundMove, target.Index != activeIndex), out _)) return false;
         if (target.Index != activeIndex)
         {
             if (now < relay.SwitchAfter) return false;
-            // 切人也要留出路程，避免刚切完就进入退出区。仅普通直行、已持 W 时沿用前进输入。
-            if (groundMove && !point.TravelDistance.TryRead(Environment.TickCount64, StartupDistance(chosen) + 25, out _, out _))
-                return false;
+            if (relay.Primary == "玛薇卡" && chosen != relay.Primary && candidates.Contains(relay.Primary))
+            {
+                var minimum = TeapotTravelDistance.RelayStartMinimum(StartupDistance(relay.Primary), groundMove, current.Name != relay.Primary);
+                Logger.LogDebug("[赶路距离] 改选 {Role}，玛薇卡状态 {Status}，剩余 {Distance:F1}，含切人启动距离 {Minimum:F1}",
+                    chosen, statuses.TryGetValue(relay.Primary, out var status) ? status.ToString() : "距离或路段不符", distance, minimum);
+            }
             if (chosen == "玛薇卡")
             {
                 relay.BoardAccess.ConsumeForSwitch(target.LastSkillTime);
