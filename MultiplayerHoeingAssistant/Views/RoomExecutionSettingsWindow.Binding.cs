@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.ViewModels;
@@ -77,9 +78,15 @@ internal sealed partial class RoomExecutionSettingsWindow
 
     private void RenderEnvironment()
     {
-        if (_snapshot is not { Values: { Group: null, Personal: { } personal } } source || IsHolder(source.Uid)) return;
+        if (_snapshot is not { Values: { Group: null, Personal: { } personal } } source || IsHolder(source.Uid))
+        {
+            _content.Children.Add(Hint("当前成员无需跟跑配置。"));
+            return;
+        }
         _content.Children.Add(Hint("本房个人设置 · 不修改其他房间。下方可恢复继承，未设置时沿用 BGI 原配置。"));
         var current = personal.Values.ToDictionary(x => x.Key, x => x.Value ?? "继承");
+        foreach (var item in FieldsFor(source).Where(i => !i.Global))
+            current[item.Key] = _drafts.GetValueOrDefault(KeyFor(source, item))?.Changes.GetValueOrDefault(item.Key) ?? current[item.Key];
         foreach (var (name, value) in personal.Values)
         {
             var item = RoomExecutionFields.All.FirstOrDefault(i => i.Key == name)
@@ -87,12 +94,16 @@ internal sealed partial class RoomExecutionSettingsWindow
             var key = KeyFor(source, item);
             var text = _drafts.GetValueOrDefault(key)?.Changes.GetValueOrDefault(name) ?? value ?? "继承";
             current[name] = text;
-            var row = new DockPanel();
+            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
             var restore = ActionButton("恢复继承", () => { Track(source, item, "继承"); Render(true); });
+            restore.VerticalAlignment = VerticalAlignment.Top;
             restore.IsEnabled = text != "继承" && CanEdit(source, item);
             DockPanel.SetDock(restore, Dock.Right);
             row.Children.Add(restore);
-            row.Children.Add(MakeField(source, item, current, []));
+            var field = MakeField(source, item, current, []);
+            field.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) =>
+                restore.IsEnabled = CanEdit(source, item) && (_drafts.GetValueOrDefault(key)?.Changes.GetValueOrDefault(name) ?? value ?? "继承") != "继承"));
+            row.Children.Add(field);
             _content.Children.Add(Card(row));
         }
     }
@@ -102,9 +113,22 @@ internal sealed partial class RoomExecutionSettingsWindow
         var values = source.Values;
         var fields = FieldsFor(source);
         var current = fields.ToDictionary(i => i.Key, i => _drafts.GetValueOrDefault(KeyFor(source, i))?.Changes.GetValueOrDefault(i.Key) ?? SavedValue(source, i) ?? "继承");
+        if (_page == RoomExecutionFields.PurchaseTask)
+        {
+            var intro = Hint((values.Group == null ? "独立任务 · 请选择包含「狗粮团购」的绑定配置组。"
+                : "独立任务 · 保存到当前成员绑定的配置组，下次执行生效。") +
+                ((_purchaseDraft ?? _room.PurchaseSettings)?.ShortRouteMode == true ? " 短线调试已开启，额外路线将跳过。" : ""));
+            intro.Margin = new Thickness(0, 0, 0, 12);
+            _content.Children.Add(intro);
+            if (TaskOf(source) != null && fields.Length != RoomExecutionFields.Purchase.Length)
+            {
+                var missing = RoomExecutionFields.Purchase.Except(fields).Select(i => i.Label);
+                _content.Children.Add(Hint("执行端未返回以下参数，请核对 BGI 版本并重新读取。" + string.Join("、", missing)));
+            }
+        }
         foreach (var (message, page) in Issues(source, current))
         {
-            if (_page != "基础设置" && page != null && page != _page) continue;
+            if (_page is not ("基础设置" or RoomExecutionFields.PurchaseTask) && page != null && page != _page) continue;
             var note = new DockPanel();
             if (page == "传送与识别" && values.GlobalRevision != null && _save != null)
             {
@@ -123,6 +147,12 @@ internal sealed partial class RoomExecutionSettingsWindow
             note.Children.Add(label);
             _content.Children.Add(new Border { Style = StyleFor("RoomCard"), Background = new SolidColorBrush(Color.FromRgb(48, 43, 66)), Margin = new Thickness(0, 0, 0, 12), Child = note });
         }
+        if (IsEnvironment && values.Group == null && !IsHolder(source.Uid) && _page == "基础设置")
+        {
+            if (values.Personal?.Values.Count > 0)
+                _content.Children.Add(Hint("使用本房个人设置，未设置的参数沿用 BGI 原配置。可在「本房个人设置」逐项恢复继承。"));
+            else _content.Children.Add(Hint("未读取到本房个人设置，请核对房间登记和执行端版本。"));
+        }
         if (_page == "基础设置" && TaskOf(source)?.NewTask == true)
             _content.Children.Add(Hint("首次配置 · 已按房间登记和目标 BGI 默认值预填。确认后点击保存设置。"));
         if (_type == ControlRoomType.Pot && values.Group != null)
@@ -140,15 +170,35 @@ internal sealed partial class RoomExecutionSettingsWindow
         {
             var body = new StackPanel();
             var title = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
-            var scope = Hint(card.First().Global ? "此执行端全局" : card.Key == "任务服务器" ? "当前任务" : card.First().Host ? "房主设置 · 同步全队" : card.Key == "配置组开关" ? "当前绑定组" : "仅当前成员");
-            DockPanel.SetDock(scope, Dock.Right);
-            title.Children.Add(scope);
+            if (_type != ControlRoomType.Purchase)
+            {
+                var scope = Hint(card.First().Global ? "此执行端全局" : IsEnvironment && values.Group == null ? "本房个人设置"
+                    : card.Key == "任务服务器" ? "当前任务" : card.First().Host ? "房主设置 · 同步全队"
+                    : card.Key == "配置组开关" ? "当前绑定组" : "仅当前成员");
+                DockPanel.SetDock(scope, Dock.Right);
+                title.Children.Add(scope);
+            }
             title.Children.Add(CardTitle(card.Key));
             body.Children.Add(title);
-            AddRows(body, card.Where(i => i.Feature == null), shown, source, current);
+            if (_type == ControlRoomType.Purchase)
+            {
+                title.Margin = new Thickness(0, 0, 0, 9);
+                var grid = new UniformGrid { Columns = card.Count(), Margin = new Thickness(-10, 0, -10, 0) };
+                grid.SizeChanged += (_, args) => grid.Columns = args.NewSize.Width < 210 * grid.Children.Count ? 1 : grid.Children.Count;
+                foreach (var item in card)
+                {
+                    var field = MakeField(source, item, current, []);
+                    field.Margin = new Thickness(10, 0, 10, 10);
+                    grid.Children.Add(field);
+                }
+                body.Children.Add(grid);
+            }
+            else AddRows(body, card.Where(i => i.Feature == null), shown, source, current);
             if (card.Key == "角色专属设置") body.Children.Add(Hint("阿蕾奇诺契空放 Q 的技能冷却阈值取自 BGI 全局设置，当前组无法单独修改。"));
             if (card.Key == "战斗判断") body.Children.Add(Hint("担任聚物万叶时，原有专用回点和寻敌规则优先。"));
-            _content.Children.Add(Card(body));
+            var section = Card(body);
+            if (_type == ControlRoomType.Purchase) section.Padding = new Thickness(20, 12, 20, 2);
+            _content.Children.Add(section);
         }
         if (_content.Children.Count == 0) _content.Children.Add(Hint("当前成员没有此类设置。"));
     }
@@ -175,7 +225,7 @@ internal sealed partial class RoomExecutionSettingsWindow
 
     private void AddRows(StackPanel panel, IEnumerable<Item> items, Item[] all, RoomExecutionSnapshot source, Dictionary<string, string> current)
     {
-        Grid? pair = null;
+        UniformGrid? pair = null;
         foreach (var item in items)
         {
             var children = all.Where(i => i.Feature == item.Key).ToArray();
@@ -187,14 +237,18 @@ internal sealed partial class RoomExecutionSettingsWindow
             if (wide) { pair = null; panel.Children.Add(field); }
             else if (pair == null)
             {
-                pair = new Grid { Tag = toggle };
-                pair.ColumnDefinitions.Add(new());
-                pair.ColumnDefinitions.Add(new() { Width = new GridLength(22) });
-                pair.ColumnDefinitions.Add(new());
+                pair = new UniformGrid { Tag = toggle, Columns = 2, Margin = new Thickness(-10, 0, -10, 0) };
+                pair.SizeChanged += (sender, args) => ((UniformGrid)sender).Columns = args.NewSize.Width < 490 ? 1 : 2;
+                field.Margin = new Thickness(10, 0, 10, 14);
                 pair.Children.Add(field);
                 panel.Children.Add(pair);
             }
-            else { Grid.SetColumn(field, 2); pair.Children.Add(field); pair = null; }
+            else
+            {
+                field.Margin = new Thickness(10, 0, 10, 14);
+                pair.Children.Add(field);
+                pair = null;
+            }
         }
     }
 
@@ -211,7 +265,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         bool enabled = CanEdit(source, item) && reason == null;
         var panel = new StackPanel();
         var title = new TextBlock { Text = item.Label, TextWrapping = TextWrapping.Wrap, Foreground = ColorFor("RoomLabelInk") };
-        var hint = Hint(item.Hint + (value == "继承" ? " 当前继承原配置。" : ""));
+        var hint = Hint(item.Hint + (value is "继承" or "未单独设置" ? " 当前继承原配置。" : ""));
         if (reason != null) title.ToolTip = reason;
         var header = new DockPanel();
         var caption = new StackPanel();
@@ -229,11 +283,20 @@ internal sealed partial class RoomExecutionSettingsWindow
                 Track(source, RoomExecutionFields.All.Single(i => i.Key == "派蒙检查模式"), value);
             Render(true);
         }
-        if (toggle)
+        if (toggle && (children.Length != 0 || value is not ("继承" or "未单独设置")))
         {
             var box = Named(new CheckBox { IsChecked = value == "开启", IsEnabled = enabled, Style = (Style)Resources["RoomSwitch"], FocusVisualStyle = StyleFor("RoomFocusVisual") }, key);
             if (reason != null) { box.ToolTip = reason; ToolTipService.SetShowOnDisabled(box, true); }
             box.Click += (_, _) => Choose(box.IsChecked == true ? "开启" : "关闭");
+            if (_type == ControlRoomType.Purchase)
+            {
+                panel.Children.Add(title);
+                box.HorizontalAlignment = HorizontalAlignment.Left;
+                box.Margin = new Thickness(0, 12, 0, 12);
+                panel.Children.Add(box);
+                panel.Children.Add(hint);
+                return panel;
+            }
             DockPanel.SetDock(box, Dock.Right);
             header.Children.Add(box);
             bool inline = key is "快速抢报" or "共享战斗结束";
@@ -296,7 +359,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         }
         else
         {
-            var box = Named(new TextBox { Style = (Style)FindResource("BasicInput"), Text = value == "继承" ? "" : Display(key, value), Height = 36 }, key);
+            var box = Named(new TextBox { Text = value is "继承" or "未单独设置" ? "" : Display(key, value), Height = 36 }, key);
             box.TextChanged += (_, _) =>
             {
                 if (_snapshot != source) return;

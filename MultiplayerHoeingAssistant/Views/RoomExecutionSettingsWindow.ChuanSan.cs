@@ -25,6 +25,16 @@ internal sealed partial class RoomExecutionSettingsWindow
         _readChuan = read;
         _saveChuan = save;
         _resetChuan = reset;
+        void Edited(object sender, RoutedEventArgs args)
+        {
+            if (args.OriginalSource is not CheckBox and not TextBox { Name: "ChuanSanWorlds" } and not ComboBox { Name: "ChuanSanSize" }) return;
+            if (_page == "传三设置" && !_sharedReading && !_saving && !_sharedUnconfirmed && !_previewing) StageChuan();
+        }
+        var textChanged = new TextChangedEventHandler(Edited);
+        var selectionChanged = new SelectionChangedEventHandler(Edited);
+        editor.AddHandler(CheckBox.ClickEvent, new RoutedEventHandler(Edited));
+        editor.AddHandler(TextBox.TextChangedEvent, textChanged);
+        editor.AddHandler(ComboBox.SelectionChangedEvent, selectionChanged);
         var initial = read();
         Closing += (_, args) =>
         {
@@ -39,6 +49,9 @@ internal sealed partial class RoomExecutionSettingsWindow
         };
         Closed += (_, _) =>
         {
+            editor.RemoveHandler(CheckBox.ClickEvent, new RoutedEventHandler(Edited));
+            editor.RemoveHandler(TextBox.TextChangedEvent, textChanged);
+            editor.RemoveHandler(ComboBox.SelectionChangedEvent, selectionChanged);
             _content.Children.Remove(editor);
             parent.Children.Insert(position, editor);
         };
@@ -54,8 +67,12 @@ internal sealed partial class RoomExecutionSettingsWindow
 
     private void RenderChuanSan()
     {
-        if (_chuanEditor == null || _room.ChuanSanSettings == null) return;
-        _content.Children.Add(Text("传三 · 传奇（4人） · 每组人数固定 · 账号池操作单独生效", "RoomSectionHeading"));
+        if (_sharedReading || _sharedError != null || _chuanEditor == null || _room.ChuanSanSettings == null)
+        {
+            _content.Children.Add(Hint(_sharedError ?? (_sharedReading ? "正在读取传三设置…" : "尚未读取传三设置，请重新打开房间档案并核对成员。")));
+            return;
+        }
+        var heading = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
         var preview = Button("预览传三设置");
         preview.IsEnabled = !_sharedUnconfirmed && _chuanEditor.IsEnabled;
         preview.Click += (_, _) =>
@@ -69,7 +86,10 @@ internal sealed partial class RoomExecutionSettingsWindow
             UpdatePreviewButton();
             PreviewChanges(false);
         };
-        _content.Children.Add(preview);
+        DockPanel.SetDock(preview, Dock.Right);
+        heading.Children.Add(preview);
+        heading.Children.Add(Hint("全房共享 · 每组人数固定，账号池操作单独生效。"));
+        _content.Children.Add(heading);
         _content.Children.Add(_chuanEditor);
     }
 

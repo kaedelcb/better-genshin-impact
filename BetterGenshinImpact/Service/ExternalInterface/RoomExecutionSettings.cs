@@ -222,7 +222,7 @@ internal static partial class RoomExecutionSettings
         {
             ["联机队伍"] = ProjectText(task.PartyName), ["联机起始角色"] = ProjectText(task.StartAvatarName), ["主号先跑路线"] = ProjectText(task.P1EndingRoute),
             ["普通额外路线"] = On(task.RunExtra), ["至冬罐罐路线"] = On(task.RunExtraSnezhnaya),
-            ["拾取匹配阈值"] = task.Pickup.MatchThreshold.ToString("F2"), ["空扫等待（毫秒）"] = task.Pickup.ScanDelayMs.ToString(),
+            ["拾取匹配阈值"] = task.Pickup.MatchThreshold.ToString("F2", CultureInfo.InvariantCulture), ["空扫等待（毫秒）"] = task.Pickup.ScanDelayMs.ToString(),
             ["按 F 后等待（毫秒）"] = task.Pickup.InteractionDelayMs.ToString()
         };
     }

@@ -32,9 +32,15 @@ internal sealed partial class RoomExecutionSettingsWindow
         _copy.IsEnabled = !_saving && _save != null && _snapshot is { CanWrite: true, Session: not null } source && !IsHolder(source.Uid)
             && (TaskOf(source) != null || source.Values.Group == null && source.Values.Personal != null);
         if (_previewing) _saveButton.IsEnabled = _copy.IsEnabled = false;
-        if (HasChanges && !_saving) _status.Text = $"已修改 {_drafts.Values.Sum(d => d.Changes.Count) + _ruleChanges.Count + (SharedChanged ? 1 : 0)} 项";
+        if (HasChanges && !_saving)
+        {
+            var count = _drafts.Values.Sum(d => d.Changes.Count) + _ruleChanges.Count + (SharedChanged ? 1 : 0);
+            _status.Text = $"已修改 {count} 项" + (_snapshot == null ? " · 成员设置未读取" : "");
+        }
+        else if (!_saving && _status.Text.StartsWith("已修改 ", StringComparison.Ordinal)) _status.Text = _memberStatus;
         else if (NewTask && !_saving) _status.Text = "首次配置 · 待保存";
-        if (SharedChanged || _ruleChanges.Count > 0) _saveButton.IsEnabled = !_saving && !_previewing;
+        if (SharedChanged || _ruleChanges.Count > 0) _saveButton.IsEnabled = !_saving && !_previewing
+            && !_sharedUnconfirmed && !_ruleUnconfirmed && !_drafts.Values.Any(d => d.Unconfirmed);
     }
 
     private void Prompt(string title, FrameworkElement content, params Button[] actions)

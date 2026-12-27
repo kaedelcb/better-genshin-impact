@@ -19,6 +19,7 @@ internal sealed partial class RoomExecutionSettingsWindow
     private async Task RefreshRulesAsync()
     {
         var id = ++_ruleRead;
+        var hadOldRules = _rules?.Values.Count > 0;
         try
         {
             var rules = await _readRules!(CancellationToken.None);
@@ -39,7 +40,8 @@ internal sealed partial class RoomExecutionSettingsWindow
             _rules = null;
             _ruleNotice = ex is InvalidOperationException ? ex.Message : "房间规则读取失败，请重新读取";
         }
-        if (!_previewing && _page is "房间统一" or "旧设置") Render();
+        if (!_previewing && (_page is "房间统一" or "旧设置" || _type == ControlRoomType.Hoeing && hadOldRules != (_rules?.Values.Count > 0)))
+            Render(true);
     }
 
     private void ClearRuleChanges()
@@ -99,20 +101,22 @@ internal sealed partial class RoomExecutionSettingsWindow
                 _content.Children.Add(clearOld);
                 continue;
             }
-            var row = new DockPanel();
+            var row = new DockPanel { MaxWidth = 620, HorizontalAlignment = HorizontalAlignment.Left };
             var label = Text(field.Label, "RoomHelperText");
-            label.Width = 155;
+            label.Width = 168;
             row.Children.Add(label);
             var clear = Button("恢复继承");
+            clear.IsEnabled = value != null;
             DockPanel.SetDock(clear, Dock.Right);
             row.Children.Add(clear);
             void Track(string? next)
             {
+                clear.IsEnabled = next != null;
                 if (next == original) _ruleChanges.Remove(field.Key); else _ruleChanges[field.Key] = next;
                 _draftRules = _ruleChanges.Count == 0 ? null : _draftRules ?? _rules;
                 UpdatePreviewButton();
             }
-            clear.Click += (_, _) => { Track(null); Render(); };
+            clear.Click += (_, _) => { Track(null); Render(true); };
             var choices = field.Key == "selectedBuiltinRoute" ? _snapshot?.Values.TaskOptions?.GetValueOrDefault(field.Label) ?? []
                 : field.Toggle ? new[] { "开启", "关闭" } : field.Choices;
             if (field.Key == "roomWhitelist")
@@ -151,15 +155,24 @@ internal sealed partial class RoomExecutionSettingsWindow
             }
             else if (choices != null)
             {
-                var choice = new ComboBox { Style = _groups.Style, ItemsSource = choices.Prepend("继承房主配置"), SelectedItem = value ?? "继承房主配置" };
+                var choice = Named(new ComboBox { Style = _groups.Style, ItemContainerStyle = _groups.ItemContainerStyle, Width = 172, ItemsSource = choices.Prepend("继承房主配置"), SelectedItem = value ?? "继承房主配置" }, field.Label);
                 choice.SelectionChanged += (_, _) => { if (choice.SelectedItem is string selected) Track(selected == "继承房主配置" ? null : selected); };
                 row.Children.Add(choice);
             }
             else
             {
-                var input = new TextBox { Style = (Style)Owner.FindResource(typeof(TextBox)), Text = value ?? "", ToolTip = value ?? "继承房主配置" };
-                input.TextChanged += (_, _) => Track(input.Text);
-                row.Children.Add(input);
+                var input = Named(new TextBox { Width = 172, Text = value ?? "", ToolTip = "留空可恢复继承" }, field.Label);
+                input.TextChanged += (_, _) => Track(string.IsNullOrWhiteSpace(input.Text) ? null : input.Text);
+                var editor = new Grid();
+                editor.Children.Add(input);
+                var inherited = Hint("继承房主配置");
+                inherited.Margin = new Thickness(10, 0, 0, 0);
+                inherited.VerticalAlignment = VerticalAlignment.Center;
+                inherited.IsHitTestVisible = false;
+                inherited.Visibility = value == null ? Visibility.Visible : Visibility.Collapsed;
+                input.TextChanged += (_, _) => inherited.Visibility = string.IsNullOrWhiteSpace(input.Text) ? Visibility.Visible : Visibility.Collapsed;
+                editor.Children.Add(inherited);
+                row.Children.Add(editor);
             }
             row.IsEnabled = !_ruleUnconfirmed && _saveRules != null;
             _content.Children.Add(new Border { Style = StyleFor("RoomCard"), Child = row, Margin = new Thickness(0, 5, 0, 0) });

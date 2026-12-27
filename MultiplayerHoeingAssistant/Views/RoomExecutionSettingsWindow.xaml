@@ -36,6 +36,7 @@
                                 <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
                                 <Setter TargetName="Knob" Property="Fill" Value="#392F38" />
                             </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource Accent}" /></Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="White" /></Trigger>
                             <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Track" Property="Opacity" Value="0.48" /></Trigger>
                         </ControlTemplate.Triggers>
@@ -59,6 +60,7 @@
                                 <Setter Property="FontWeight" Value="SemiBold" />
                                 <Setter TargetName="Line" Property="BorderBrush" Value="{StaticResource Accent}" />
                             </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Line" Property="BorderBrush" Value="White" /></Trigger>
                             <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource Accent}" /></Trigger>
                             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5" /></Trigger>
                         </ControlTemplate.Triggers>
@@ -106,14 +108,25 @@
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <DockPanel x:Name="_identity" Margin="22,18,22,9">
                         <StackPanel x:Name="_binding" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" />
-                        <StackPanel><StackPanel Orientation="Horizontal"><TextBlock x:Name="_name" FontSize="22" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="340"/><TextBlock x:Name="_role" VerticalAlignment="Center" Margin="9,0" Foreground="{StaticResource Accent}" FontSize="13"/></StackPanel><TextBlock x:Name="_uid" FontFamily="Consolas" Foreground="{StaticResource Hint}" FontSize="13"/></StackPanel>
+                        <StackPanel VerticalAlignment="Center">
+                            <DockPanel HorizontalAlignment="Left">
+                                <TextBlock x:Name="_role" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,10,0" Foreground="{StaticResource Accent}" FontSize="13"/>
+                                <TextBlock x:Name="_name" FontSize="22" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            </DockPanel>
+                            <TextBlock x:Name="_uid" FontFamily="Consolas" Foreground="{StaticResource Hint}" FontSize="13"/>
+                        </StackPanel>
                     </DockPanel>
                     <Border Grid.Row="1" BorderBrush="{StaticResource Divider}" BorderThickness="0,0,0,1" Padding="22,0,12,0">
-                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"><StackPanel x:Name="_tabs" Orientation="Horizontal"/></ScrollViewer>
+                        <WrapPanel x:Name="_tabs" />
                     </Border>
                     <ScrollViewer Grid.Row="2" x:Name="_scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="22,18,22,10"><StackPanel x:Name="_content" /></ScrollViewer>
                     <Border x:Name="_footer" Grid.Row="3" Background="#1D1B34" BorderBrush="{StaticResource Divider}" BorderThickness="0,1,0,0" Padding="20,13">
-                        <DockPanel><StackPanel DockPanel.Dock="Right" x:Name="_actions" Orientation="Horizontal"/><TextBlock x:Name="_status" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource Hint}" FontSize="13" /></DockPanel>
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" x:Name="_actions" Orientation="Horizontal"/>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="62" VerticalAlignment="Center">
+                                <TextBlock x:Name="_status" TextWrapping="Wrap" Foreground="{StaticResource Hint}" FontSize="13" AutomationProperties.LiveSetting="Polite" />
+                            </ScrollViewer>
+                        </DockPanel>
                     </Border>
                 </Grid>
             </Grid>

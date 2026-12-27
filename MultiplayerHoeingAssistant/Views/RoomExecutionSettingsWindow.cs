@@ -28,6 +28,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
     private readonly Button _copy;
     private string _selected;
     private string _page = "基础设置";
+    private string _memberStatus = "";
     private bool _closed;
     private bool _closing;
     private bool _refreshPending;
@@ -36,7 +37,8 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
     private bool _previewing;
     private bool IsPrompt => _overlay.Visibility == Visibility.Visible;
     private bool IsEnvironment => _type == ControlRoomType.Pot || IsChuanHolder(_selected);
-    private bool IsHost => CurrentValue("角色") == "房主" && _type == ControlRoomType.Hoeing;
+    private bool IsHost => (_type == ControlRoomType.Hoeing || _type == ControlRoomType.Pot && _snapshot?.Values.Group != null)
+        && CurrentValue("角色") == "房主";
     private RoomExecutionTask? TaskOf(RoomExecutionSnapshot? source) => source?.Values.Tasks.Where(t => t.Enabled).Take(2).ToArray() is [var task] ? task : null;
     private string NameOf(string uid) => _room.GameNicknames?.GetValueOrDefault(uid) is { Length: > 0 } nick ? nick : _room.Members!.First(m => m.Uid == uid).Name;
     private Style StyleFor(string key) => (Style)Owner.FindResource(key);
@@ -67,6 +69,10 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         InitializeComponent();
         MemberDialogTheme.Apply(this);
         Owner = owner;
+        // 罐子与传三控件从档案窗口移入后，动态资源要在当前窗口也能解析。
+        foreach (var key in new object[] { "RoomCard", "RoomSectionHeading", "RoomFormLabel", "RoomHelperText",
+                     "RoomWarning", "RoomLaunchCheck", "GoldComboBox", typeof(TextBox) })
+            Resources[key] = owner.FindResource(key);
         FontFamily = owner.FontFamily;
         _room = room;
         _type = type;
@@ -82,6 +88,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         Title = "房间执行设置 · " + profile.Name;
         var kind = type switch { ControlRoomType.Pot => "罐子", ControlRoomType.Purchase => "狗粮团购", ControlRoomType.ChuanSan => "传三", _ => "联机锄地" };
         _heading.Text = $"{kind} · {profile.Name}  # {room.RoomCode}";
+        _heading.ToolTip = _heading.Text;
         _memberCount.Text = $"房间成员  {members.Count}";
         _groups.Style = StyleFor("GoldComboBox");
         _groups.ItemContainerStyle = (Style)FindResource("GoldComboItem");
@@ -95,6 +102,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             ChangeTarget(_selected, selected == "本房个人设置" ? null : selected);
         };
         _scroll.Style = _memberScroll.Style = StyleFor("RoomEditorSectionScroll");
+        _scroll.Margin = _memberScroll.Margin = new Thickness(0);
         _titleActions.Children.Add(ActionButton("重新读取", () => Guard(() => Reload(_snapshot?.Values.Group))));
         _titleActions.Children.Add(ActionButton("关闭", Close));
         var scan = ActionButton("全员检查", () => _ = CheckAllAsync());
@@ -149,6 +157,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
 
     private void ResizeLayout()
     {
+        if (ActualWidth <= 0) return;
         var narrow = ActualWidth < 840;
         _railWidth.Width = new GridLength(narrow ? 0 : Math.Clamp(ActualWidth * .22, 210, 276));
         Grid.SetColumn(_rail, 0);
@@ -160,19 +169,33 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         _memberScroll.HorizontalScrollBarVisibility = narrow ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
         _memberScroll.VerticalScrollBarVisibility = narrow ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
         DockPanel.SetDock(_railHeader, narrow ? Dock.Right : Dock.Top);
+        _railHeader.VerticalAlignment = VerticalAlignment.Center;
+        _railHeader.Margin = narrow ? new Thickness(4, 0, 4, 6) : new Thickness(4, 0, 4, 12);
         _memberCount.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-        _landscape.Visibility = narrow || ActualHeight < 665 ? Visibility.Collapsed : Visibility.Visible;
-        _name.MaxWidth = Math.Max(90, ActualWidth - (narrow ? 390 : 620));
+        var listHeight = ActualHeight - 130;
+        var compact = _people.Children.Count * 72 > listHeight;
+        _landscape.Visibility = narrow || listHeight - _people.Children.Count * (compact ? 60 : 72) < _railWidth.Width.Value * .8
+            ? Visibility.Collapsed : Visibility.Visible;
+        _binding.MaxWidth = Math.Min(360, (ActualWidth - _railWidth.Width.Value) * .54);
+        _groups.MaxWidth = Math.Max(150, _binding.MaxWidth - 90);
+        foreach (var tab in _tabs.Children.OfType<Button>())
+        {
+            tab.Margin = new Thickness(0, 0, narrow ? 14 : 20, 0);
+            tab.Padding = new Thickness(0, narrow || ActualHeight < 580 ? 5 : 9, 0, narrow || ActualHeight < 580 ? 6 : 10);
+        }
         _prompt.MaxWidth = Math.Max(250, ActualWidth - 60);
         _prompt.MaxHeight = Math.Max(280, ActualHeight - 48);
         _railPanel.Margin = narrow ? new Thickness(10, 6, 10, 0) : new Thickness(12, 14, 12, 0);
         _identity.Margin = narrow ? new Thickness(14, 8, 14, 4) : new Thickness(22, 18, 22, 9);
         _footer.Padding = narrow ? new Thickness(10, 7, 10, 7) : new Thickness(20, 13, 20, 13);
         _scroll.Padding = narrow ? new Thickness(14, 10, 14, 8) : new Thickness(22, 18, 22, 10);
+        // 为头像和一行检查状态留出空间，右侧固定全员检查入口。
+        var stripWidth = Math.Max(150, ActualWidth - 112);
+        var visibleMembers = Math.Clamp((int)(stripWidth / 150), 1, 5);
         foreach (var child in _people.Children.OfType<Button>())
         {
-            child.MinWidth = narrow ? 116 : 0;
-            child.Padding = narrow ? new Thickness(7, 4, 7, 4) : new Thickness(10, 12, 8, 12);
+            child.Width = narrow ? Math.Floor(stripWidth / visibleMembers) - 4 : double.NaN;
+            child.Padding = narrow ? new Thickness(7, 4, 7, 4) : compact ? new Thickness(10, 6, 8, 6) : new Thickness(10, 12, 8, 12);
         }
     }
 
@@ -183,13 +206,12 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         {
             var uid = member.Uid;
             bool selected = uid == _selected;
-            var text = _checks.GetValueOrDefault(uid) ?? "未检查";
-            var color = text == "已检查" ? "RoomSuccess" : text is "未检查" or "正在读取" ? "Hint" : "RoomWarning";
+            var text = IsHolder(uid) ? "无需跟跑配置" : _checks.GetValueOrDefault(uid) ?? "未检查";
+            var color = text == "已检查" ? "RoomSuccess" : text is "未检查" or "正在读取" or "无需跟跑配置" ? "Hint" : "RoomWarning";
             var item = Named(ActionButton(NameOf(uid), () => { if (uid != _selected) ChangeTarget(uid, _lastGroup.GetValueOrDefault(uid)); }), uid);
             item.Style = StyleFor("RoomSidebarAction");
             item.Margin = new Thickness(0, 0, 4, 7);
-            item.Padding = _people.Orientation == Orientation.Horizontal ? new Thickness(7, 4, 7, 4) : new Thickness(10, 12, 8, 12);
-            item.MinWidth = _people.Orientation == Orientation.Horizontal ? 116 : 0;
+            if (selected) item.Loaded += (_, _) => item.BringIntoView();
             item.ToolTip = $"{NameOf(uid)} · UID {uid} · {text}";
             var row = new DockPanel();
             var avatar = new Grid { Width = 39, Height = 39, Margin = new Thickness(0, 0, 10, 0) };
@@ -200,6 +222,8 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             var caption = new StackPanel();
             caption.Children.Add(new TextBlock { Text = NameOf(uid), FontSize = 15, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
             var state = Hint(text);
+            state.TextWrapping = TextWrapping.NoWrap;
+            state.TextTrimming = TextTrimming.CharacterEllipsis;
             state.Foreground = ColorFor(color);
             caption.Children.Add(state);
             row.Children.Add(caption);
@@ -212,6 +236,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             }
             _people.Children.Add(item);
         }
+        ResizeLayout();
     }
 
     private void ChangeTarget(string uid, string? group)
@@ -239,11 +264,11 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         _snapshot = null;
         var uid = _selected;
         _checks[uid] = "正在读取";
-        _status.Text = "正在读取目标执行端…";
+        _status.Text = _memberStatus = "正在读取目标执行端…";
         using var query = new CancellationTokenSource();
         _pending = query;
         Render();
-        if (_readRules != null) _ = RefreshRulesAsync();
+        if (_readRules != null && _type != ControlRoomType.Purchase) _ = RefreshRulesAsync();
         if (_readShared != null && _type != ControlRoomType.Hoeing && !SharedChanged) _ = RefreshSharedAsync(query.Token);
         try
         {
@@ -255,11 +280,12 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             _snapshot = result;
             _lastGroup[uid] = result.Values.Group;
             _checks[uid] = CheckMember(result);
-            _status.Text = result.CanWrite || result.Values.GlobalRevision != null ? "暂无修改" : "只读 · 请核对连接和版本";
+            _status.Text = _memberStatus = result.CanWrite || _type != ControlRoomType.Purchase && result.Values.GlobalRevision != null
+                ? "暂无修改" : "只读 · 请核对连接和版本";
         }
         catch (Exception ex) when (!_closed && _pending == query && !query.IsCancellationRequested)
         {
-            _status.Text = ex is InvalidOperationException ? ex.Message : "读取失败，请检查执行端连接和配置";
+            _status.Text = _memberStatus = ex is InvalidOperationException ? ex.Message : "读取失败，请检查执行端连接和配置";
             _checks[uid] = _status.Text.Contains("离线") ? "离线" : "未读取";
         }
         catch (Exception) when (_closed || query.IsCancellationRequested || _pending != query) { }
@@ -273,12 +299,21 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
 
     private IEnumerable<string> Pages()
     {
-        var pages = _type == ControlRoomType.Purchase ? new[] { "基础设置", "组队与线路", "拾取与吃药", "团购共享" }
-            : RoomExecutionFields.Pages.Where(p => p != "联机同步" || IsHost);
-        if (_type == ControlRoomType.Pot) pages = pages.Append("世界与上限");
-        if (IsEnvironment && _snapshot?.Values is { Group: null, Personal: not null }) pages = pages.Append("本房个人设置");
-        if (_type == ControlRoomType.ChuanSan) pages = pages.Append("传三设置");
-        if (_type != ControlRoomType.Hoeing && _readRules != null) pages = pages.Append("房间统一");
+        IEnumerable<string> pages;
+        if (_type == ControlRoomType.Purchase) pages = [RoomExecutionFields.PurchaseTask, "团购共享"];
+        else
+        {
+            var fields = _snapshot == null ? null : FieldsFor(_snapshot);
+            pages = RoomExecutionFields.Pages.Where(page => page == "基础设置" || (page != "联机同步" || IsHost)
+                && (fields == null || fields.Any(i => i.Page == page && (!i.Host || IsHost))
+                    || page == "组队与线路" && HasRouteSettings(_snapshot!)));
+            if (_type == ControlRoomType.Pot) pages = pages.Append("世界与上限");
+            if (IsEnvironment && !IsHolder(_selected) && _snapshot?.Values is { Group: null, Personal.Values.Count: > 0 })
+                pages = pages.Append("本房个人设置");
+            if (_type == ControlRoomType.ChuanSan) pages = pages.Append("传三设置");
+            if (_readRules != null && _type != ControlRoomType.Hoeing && RoomExecutionRules.For(_type).Any())
+                pages = pages.Append("房间统一");
+        }
         if ((_type == ControlRoomType.Hoeing && _rules?.Values.Count > 0) || _snapshot?.Values is { Group: not null, Personal.Values.Count: > 0 })
             pages = pages.Append("旧设置");
         return pages;
@@ -288,27 +323,34 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
     {
         if (_closed || _previewing) return;
         _content.Children.Clear();
-        RenderRoster();
-        _name.Text = NameOf(_selected);
+        _name.ToolTip = _name.Text = NameOf(_selected);
         _uid.Text = "UID " + _selected;
-        _role.Text = IsEnvironment ? (_type == ControlRoomType.Pot ? "罐子" : "跟跑环境") : CurrentValue("角色") ?? "";
+        _role.Text = _type == ControlRoomType.Purchase ? (IsHolder(_selected) ? "占位小号" : "主号")
+            : IsEnvironment && _snapshot?.Values.Group == null ? (_type == ControlRoomType.Pot ? "罐子" : "跟跑环境") : CurrentValue("角色") ?? "";
         _binding.Children.Clear();
         _updating = true;
         var groups = _snapshot?.Groups.Where(_snapshot.Bindings.Contains).Distinct().ToArray() ?? [];
         if (IsEnvironment && _type == ControlRoomType.Pot) groups = ["本房个人设置", .. groups];
         if (groups.Length > 1)
         {
-            _binding.Children.Add(Hint("绑定配置组  "));
+            _binding.Children.Add(GroupLabel());
             _groups.ItemsSource = groups;
+            _groups.ToolTip = _snapshot?.Values.Group ?? "请选择绑定配置组";
             _groups.SelectedItem = _snapshot?.Values.Group ?? (IsEnvironment ? "本房个人设置" : null);
             _binding.Children.Add(_groups);
         }
         else
         {
             var label = _snapshot == null ? "未读取" : IsEnvironment ? "本房个人设置" : _snapshot.Values.Group ?? "未绑定";
-            if (!IsEnvironment && ActualWidth >= 670) _binding.Children.Add(Hint("绑定配置组  "));
-            _binding.Children.Add(new Border { Style = StyleFor("RoomCard"), Padding = new Thickness(12, 7, 12, 7), MaxWidth = 240,
+            if (!IsEnvironment) _binding.Children.Add(GroupLabel());
+            _binding.Children.Add(new Border { Style = StyleFor("RoomCard"), Padding = new Thickness(12, 7, 12, 7), MaxWidth = 200,
                 Child = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = label } });
+        }
+        TextBlock GroupLabel()
+        {
+            var label = Hint("绑定配置组  ");
+            label.VerticalAlignment = VerticalAlignment.Center;
+            return label;
         }
         _updating = false;
         var pages = Pages().ToArray();
@@ -320,12 +362,11 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             var button = ActionButton(page, () => Go(page));
             button.Style = (Style)Resources["TabButton"];
             button.Tag = _page == page ? "Selected" : null;
-            button.ClearValue(PaddingProperty);
             button.ClearValue(MinHeightProperty);
             button.ClearValue(FontSizeProperty);
-            button.Margin = new Thickness(0, 0, ActualWidth < 840 ? 13 : 21, 0);
             _tabs.Children.Add(button);
         }
+        RenderRoster();
         if (!keepPosition) _scroll.ScrollToTop();
         if (_page is "团购共享" or "世界与上限") RenderShared();
         else if (_page == "传三设置") RenderChuanSan();
@@ -333,7 +374,18 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         else if (_page == "旧设置") RenderOldSettings();
         else if (_page == "本房个人设置") RenderEnvironment();
         else if (_snapshot is { } source) RenderSettings(source);
-        else _content.Children.Add(Hint(_status.Text));
+        else
+        {
+            var message = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+            message.Children.Add(CardTitle(_type == ControlRoomType.Purchase ? "狗粮团购 · 独立任务" : "成员执行设置"));
+            var notice = Hint(_memberStatus);
+            notice.Margin = new Thickness(0, 10, 0, 4);
+            if (_pending == null) notice.Foreground = ColorFor("RoomWarning");
+            message.Children.Add(notice);
+            if (_type == ControlRoomType.Purchase)
+                message.Children.Add(Hint("读取成员绑定的「狗粮团购」后，可设置队伍、起始角色、路线和拾取参数。全房名单和等待时间在「团购共享」中设置。"));
+            _content.Children.Add(Card(message));
+        }
         UpdatePreviewButton();
     }
 

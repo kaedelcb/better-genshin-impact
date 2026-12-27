@@ -17,7 +17,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         string? Value(string key) => current?.GetValueOrDefault(key) ?? values.Personal?.Values.GetValueOrDefault(key)
             ?? task?.Values.GetValueOrDefault(key) ?? values.GroupValues.GetValueOrDefault(key) ?? values.Defaults.GetValueOrDefault(key);
         if (IsHolder(source.Uid)) { yield return ("仅提供世界或占位，无需跟跑配置。", null); yield break; }
-        if (!environment || _type == ControlRoomType.Pot)
+        if (!environment || values.Group != null)
         {
             string name = _type == ControlRoomType.Purchase ? "狗粮团购" : "锄地一条龙";
             if (source.Bindings.Length == 0) yield return ($"未绑定配置组，请先在房间管理绑定含「{name}」的配置组。", null);
@@ -80,7 +80,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                 item.Children.Add(ActionButton(NameOf(uid) + " · " + uid, () => { Dismiss(); ChangeTarget(uid, _lastGroup.GetValueOrDefault(uid)); }));
                 try
                 {
-                    if (IsHolder(uid)) { item.Children.Add(Hint("无需跟跑配置")); continue; }
+                    if (IsHolder(uid)) { _checks[uid] = "无需跟跑配置"; item.Children.Add(Hint("无需跟跑配置")); continue; }
                     var result = await _read(new(_room.RoomCode, _type, uid, _lastGroup.GetValueOrDefault(uid)), CancellationToken.None);
                     if (!_current() || result.RoomCode != _room.RoomCode || result.Uid != uid || result.Values.RoomType != _type) return;
                     results.Add(result);

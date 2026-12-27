@@ -671,6 +671,23 @@ public sealed class RoomExecutionSettingsTests(ITestOutputHelper output)
         Assert.Equal(threshold, settings.Pickup.MatchThreshold);
         Assert.Equal(scan, settings.Pickup.ScanDelayMs);
         Assert.Equal(interaction, settings.Pickup.InteractionDelayMs);
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("fr-FR");
+            var data = Newtonsoft.Json.Linq.JObject.FromObject(RoomExecutionSettings.Project("purchase", "G", snapshot,
+                new AllConfig(), Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
+            var row = Assert.Single(data["Tasks"]!);
+            Assert.Equal(id, row["TaskId"]!.ToString());
+            var values = Assert.IsType<Newtonsoft.Json.Linq.JObject>(row["Values"]);
+            Assert.Equal(8, values.Count);
+            Assert.Equal(changes.Properties().Select(p => p.Name).Order(), values.Properties().Select(p => p.Name).Order());
+            Assert.Equal(threshold.ToString("F2", System.Globalization.CultureInfo.InvariantCulture), values["拾取匹配阈值"]!.ToString());
+            Assert.Equal(GameTask.AutoArtifactsGroupPurchasing.ArtifactsGroupPurchasingSettings.P1Routes,
+                data["TaskOptions"]!["主号先跑路线"]!.ToObject<string[]>());
+            Assert.Equal(new[] { "开启", "关闭" }, data["TaskOptions"]!["普通额外路线"]!.ToObject<string[]>());
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
         Assert.Throws<InvalidDataException>(() => RoomExecutionSettings.Patch(snapshot, "purchase", id, new() { ["空扫等待（毫秒）"] = "15" }, ""));
         Assert.Throws<InvalidDataException>(() => RoomExecutionSettings.Patch(snapshot, "purchase", id, new() { ["按 F 后等待（毫秒）"] = "2001" }, ""));
         Assert.Throws<InvalidDataException>(() => RoomExecutionSettings.Patch(snapshot, "purchase", id, new() { ["拾取匹配阈值"] = "0.49" }, ""));

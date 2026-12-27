@@ -13,6 +13,10 @@ internal sealed partial class RoomExecutionSettingsWindow
     private const string Variant = "线路变体 · ";
     private sealed record RouteRow(string Id, string Name, string First, string Second);
 
+    private bool HasRouteSettings(RoomExecutionSnapshot source) => TaskOf(source) is { } task &&
+        (source.Values.TaskOptions?.GetValueOrDefault("执行线路")?.Length > 0 || task.Values.Keys.Any(k =>
+            k.StartsWith(Position1, StringComparison.Ordinal) || k.StartsWith(Variant, StringComparison.Ordinal)));
+
     private void RenderRoutes(RoomExecutionSnapshot source, RoomExecutionTask task)
     {
         var folders = source.Values.TaskOptions?.GetValueOrDefault("执行线路") ?? [];
@@ -44,7 +48,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         var root = Named(new ComboBox { Style = _groups.Style, ItemContainerStyle = _groups.ItemContainerStyle,
             ItemsSource = rootNames, SelectedItem = rootNames.Contains(selectedFolder) ? selectedFolder : rootNames.FirstOrDefault(), Height = 36 }, "线路目录");
         var sub = Named(new ComboBox { Style = _groups.Style, ItemContainerStyle = _groups.ItemContainerStyle, Height = 36 }, "线路分组");
-        var query = Named(new TextBox { Style = (Style)FindResource("BasicInput"), Height = 36 }, "搜索线路");
+        var query = Named(new TextBox { Height = 36 }, "搜索线路");
         var list = Named(new ListBox { SelectionMode = SelectionMode.Multiple, Background = new SolidColorBrush(Color.FromRgb(27, 25, 48)),
             BorderBrush = ColorFor("Divider"), Foreground = Foreground, ItemTemplate = (DataTemplate)Resources["RouteRow"],
             Height = Math.Clamp(ActualHeight - 545, 80, 320) }, "线路列表");
@@ -55,7 +59,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         var count = Hint("");
         var apply = Button("应用到所选线路");
         apply.Style = (Style)FindResource("MemberDialogPrimaryButton");
-        var role = Named(new TextBox { Style = (Style)FindResource("BasicInput"), Height = 36, MaxLength = 128 }, "切换角色名称");
+        var role = Named(new TextBox { Height = 36, MaxLength = 128 }, "切换角色名称");
         var slot = Named(new ComboBox { Style = _groups.Style, ItemContainerStyle = _groups.ItemContainerStyle, Height = 36,
             ItemsSource = new[] { "1 号位", "2 号位" }, SelectedIndex = 0 }, "切换号位");
         var clear = Button("取消切换");

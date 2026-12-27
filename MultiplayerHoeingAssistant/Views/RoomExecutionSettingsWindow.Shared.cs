@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Services;
 
@@ -57,15 +58,17 @@ internal sealed partial class RoomExecutionSettingsWindow
 
     private void RenderShared()
     {
-        _content.Children.Add(Text("全房共享 · 修改影响所有成员，请核对小号名单和下一轮设置。", "RoomSectionHeading"));
+        var scope = Hint("全房共享 · 修改影响所有成员，保存前请核对名单和参数。");
+        scope.Margin = new Thickness(0, 0, 0, 12);
+        _content.Children.Add(scope);
         if (_sharedReading || _sharedError != null)
         {
             _content.Children.Add(Text(_sharedError ?? "正在读取共享设置…", "RoomHelperText"));
             return;
         }
-        if (_room.PotSettings is { } pot)
+        if (_type == ControlRoomType.Pot && _room.PotSettings is { } pot)
         {
-            var editor = new PotRoomEditor { IsEnabled = !_sharedUnconfirmed && !_room.Busy };
+            var editor = new PotRoomEditor { IsEnabled = _saveShared != null && !_sharedUnconfirmed && !_room.Busy };
             editor.LoadMembers(_room.Members!, _potDraft ?? pot);
             editor.SettingsChanged += () =>
             {
@@ -77,41 +80,89 @@ internal sealed partial class RoomExecutionSettingsWindow
             _content.Children.Add(editor);
             return;
         }
-        if (_room.PurchaseSettings is not { } purchase)
+        if (_type != ControlRoomType.Purchase || _room.PurchaseSettings is not { } purchase)
         {
             _content.Children.Add(Text("尚未读取共享设置，请重新读取。", "RoomHelperText"));
             return;
         }
         var current = _purchaseDraft ?? purchase;
-        var panel = new StackPanel { IsEnabled = !_sharedUnconfirmed };
+        var panel = new StackPanel { IsEnabled = _saveShared != null && !_sharedUnconfirmed };
         _content.Children.Add(panel);
-        panel.Children.Add(Text("占位小号 · 至少选三人，至少保留一位主号", "RoomHelperText"));
-        var pool = new WrapPanel();
-        panel.Children.Add(pool);
+        var roster = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+        panel.Children.Add(Card(roster));
+        var count = Hint("");
+        var heading = new DockPanel();
+        DockPanel.SetDock(count, Dock.Right);
+        heading.Children.Add(count);
+        heading.Children.Add(CardTitle("占位小号"));
+        roster.Children.Add(heading);
+        roster.Children.Add(Hint("每轮 1 主 3 小。至少勾选 3 个小号，未勾选的是主号，至少保留 1 个。"));
+        var pool = new UniformGrid { Columns = 3, Margin = new Thickness(0, 8, 0, 0) };
+        pool.SizeChanged += (_, _) => pool.Columns = Math.Clamp((int)(pool.ActualWidth / 176), 1, 4);
+        roster.Children.Add(pool);
         foreach (var member in _room.Members!)
-            pool.Children.Add(new CheckBox { Content = $"{member.Name} · {member.Uid}", Tag = member.Uid,
-                IsChecked = current.HolderUids.Contains(member.Uid), Style = StyleFor("RoomLaunchCheck"), Margin = new Thickness(0, 5, 16, 5) });
+        {
+            var name = NameOf(member.Uid);
+            var label = new StackPanel();
+            label.Children.Add(new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis });
+            label.Children.Add(Hint("UID " + member.Uid));
+            pool.Children.Add(Named(new CheckBox { Content = label, Tag = member.Uid, ToolTip = $"{name} · {member.Uid}",
+                IsChecked = current.HolderUids.Contains(member.Uid), Style = StyleFor("RoomLaunchCheck"),
+                Margin = new Thickness(0, 4, 10, 4) }, "占位小号 " + member.Uid));
+        }
+        var waitCard = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+        panel.Children.Add(Card(waitCard));
+        waitCard.Children.Add(CardTitle("等待时间"));
+        var times = new UniformGrid { Columns = 2, Margin = new Thickness(-8, 8, -8, 4) };
+        times.SizeChanged += (_, _) => times.Columns = times.ActualWidth >= 530 ? 2 : 1;
+        waitCard.Children.Add(times);
         var waits = _waitDraft ?? Waits(current);
         var inputs = new List<TextBox>();
         for (var i = 0; i < WaitLabels.Length; i++)
         {
-            var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-            var input = new TextBox { Style = (Style)Owner.FindResource(typeof(TextBox)), Text = waits[i], Width = 110 };
+            var row = new DockPanel { Margin = new Thickness(8, 4, 8, 4) };
+            var input = Named(new TextBox { Text = waits[i], Height = 36, Width = 100, Margin = new Thickness(0, 0, 6, 0) }, WaitLabels[i] + "（秒）");
             inputs.Add(input);
-            DockPanel.SetDock(input, Dock.Right);
-            row.Children.Add(input);
-            row.Children.Add(Text(WaitLabels[i] + "（秒）", "RoomHelperText"));
-            panel.Children.Add(row);
+            var label = new Label { Content = WaitLabels[i], Target = input, Width = 118, Style = StyleFor("RoomFormLabel"),
+                Margin = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(label);
+            var value = new StackPanel { Orientation = Orientation.Horizontal };
+            value.Children.Add(input);
+            value.Children.Add(Text("秒", "RoomHelperText"));
+            row.Children.Add(value);
+            times.Children.Add(row);
         }
-        var shortRoute = new CheckBox { Content = "短线调试", Style = StyleFor("RoomLaunchCheck"), IsChecked = current.ShortRouteMode == true, Margin = new Thickness(0, 10, 0, 0) };
-        panel.Children.Add(shortRoute);
+        var warning = Hint("");
+        warning.Foreground = ColorFor("RoomWarning");
+        waitCard.Children.Add(warning);
+        var debug = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var shortRoute = Named(new CheckBox { Style = (Style)Resources["RoomSwitch"], IsChecked = current.ShortRouteMode == true,
+            IsEnabled = purchase.ShortRouteMode != null, Margin = new Thickness(12, 0, 0, 0) }, "短线调试");
+        DockPanel.SetDock(shortRoute, Dock.Right);
+        debug.Children.Add(shortRoute);
+        var description = new StackPanel();
+        description.Children.Add(CardTitle("短线调试"));
+        description.Children.Add(Hint(purchase.ShortRouteMode == null ? "当前服务器不支持短线调试。" : "从各主号下一轮起只跑 1 条采集线，跳过额外路线，保留占位和交接。"));
+        debug.Children.Add(description);
+        panel.Children.Add(Card(debug));
+        void Feedback(int holders)
+        {
+            var mains = _room.Members.Count - holders;
+            count.Text = $"{mains} 个主号 · {holders} 个小号";
+            count.Foreground = ColorFor(holders < 3 || mains < 1 ? "RoomWarning" : "Accent");
+            var invalid = inputs.FindIndex(input => !int.TryParse(input.Text, out var n) || n < 0);
+            warning.Text = invalid < 0 ? "" : WaitLabels[invalid] + "须填写非负整数秒。";
+            warning.Visibility = invalid < 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        Feedback(pool.Children.OfType<CheckBox>().Count(c => c.IsChecked == true));
         void Track()
         {
             var holders = pool.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList();
             var raw = inputs.Select(input => input.Text).ToArray();
             var seconds = raw.Select(s => int.TryParse(s, out var n) ? n : -1).ToArray();
-            var value = new PurchaseRoomSettings(holders, seconds[0], seconds[1], seconds[2], seconds[3], shortRoute.IsChecked == true);
-            var unchanged = holders.ToHashSet().SetEquals(purchase.HolderUids) && value == (purchase with { HolderUids = holders, ShortRouteMode = purchase.ShortRouteMode ?? false });
+            var value = new PurchaseRoomSettings(holders, seconds[0], seconds[1], seconds[2], seconds[3], purchase.ShortRouteMode == null ? null : shortRoute.IsChecked == true);
+            Feedback(holders.Count);
+            var unchanged = holders.ToHashSet().SetEquals(purchase.HolderUids) && value == (purchase with { HolderUids = holders });
             _purchaseDraft = unchanged ? null : value;
             _waitDraft = unchanged ? null : raw;
             UpdatePreviewButton();
@@ -132,7 +183,12 @@ internal sealed partial class RoomExecutionSettingsWindow
 
     private void PreviewShared()
     {
-        if (_chuanDraft != null) PreviewChuanSan();
+        if (_chuanDraft != null)
+        {
+            PreviewChuanSan();
+            if ((SharedIssue() ?? _sharedError) is { } error) _content.Children.Add(Hint(error));
+            return;
+        }
         _content.Children.Add(Text($"全房共享 · {_room.RoomCode}", "RoomSectionHeading"));
         void Diff(string name, object before, object after)
         {
@@ -151,7 +207,7 @@ internal sealed partial class RoomExecutionSettingsWindow
             var old = _room.PurchaseSettings!;
             Diff("占位小号", string.Join("、", old.HolderUids), string.Join("、", purchase.HolderUids));
             var before = Waits(old);
-            for (var i = 0; i < before.Length; i++) Diff(WaitLabels[i], before[i], _waitDraft![i]);
+            for (var i = 0; i < before.Length; i++) Diff(WaitLabels[i] + "（秒）", before[i], _waitDraft![i]);
             Diff("短线调试", old.ShortRouteMode == true ? "开启" : "关闭", purchase.ShortRouteMode == true ? "开启" : "关闭");
         }
         if ((SharedIssue() ?? _sharedError) is { } issue) _content.Children.Add(Text(issue, "RoomHelperText"));

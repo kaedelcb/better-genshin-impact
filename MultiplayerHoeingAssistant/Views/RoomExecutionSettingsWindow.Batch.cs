@@ -46,8 +46,14 @@ internal sealed partial class RoomExecutionSettingsWindow
             var group = new StackPanel();
             var line = new DockPanel { Margin = new Thickness(0, 7, 0, 7) };
             var list = new WrapPanel { Visibility = Visibility.Collapsed };
-            var expand = ActionButton("展开细选", () => list.Visibility = list.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible);
-            Named(expand, category.Key + "展开细选");
+            var expand = Named(Button("展开细选"), category.Key + "展开细选");
+            expand.Click += (_, _) =>
+            {
+                var open = list.Visibility != Visibility.Visible;
+                list.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+                expand.Content = open ? "收起细选" : "展开细选";
+                Named(expand, category.Key + expand.Content);
+            };
             DockPanel.SetDock(expand, Dock.Right);
             line.Children.Add(expand);
             var family = Named(new CheckBox { Content = category.Key + " · " + category.Count() + " 项", Style = StyleFor("RoomLaunchCheck") }, category.Key);
@@ -58,6 +64,7 @@ internal sealed partial class RoomExecutionSettingsWindow
             {
                 int selected = category.Count(i => _batchFields.Contains(i.Key));
                 family.IsChecked = selected == 0 ? false : selected == category.Count() ? true : null;
+                family.Content = selected == 0 ? $"{category.Key} · {category.Count()} 项" : $"{category.Key} · 已选 {selected}/{category.Count()} 项";
             }
             foreach (var item in category)
             {
@@ -109,7 +116,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                     var matches = target.Groups.Where(target.Bindings.Contains).Distinct().ToArray();
                     if (matches.Length > 1 && source.Values.Group != null)
                     {
-                        var group = Named(new ComboBox { Style = _groups.Style, ItemsSource = matches, SelectedItem = target.Values.Group }, NameOf(uid) + "的目标配置组");
+                        var group = Named(new ComboBox { Style = _groups.Style, ItemContainerStyle = _groups.ItemContainerStyle, ItemsSource = matches, SelectedItem = target.Values.Group }, NameOf(uid) + "的目标配置组");
                         group.SelectionChanged += (_, _) =>
                         {
                             if (group.SelectedItem is not string selected) return;

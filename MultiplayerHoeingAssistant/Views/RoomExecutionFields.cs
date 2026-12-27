@@ -134,6 +134,7 @@ internal static class RoomExecutionFields
         new("战后光柱拾取", "战后扫描掉落物光柱", "无万叶时，战后旋转视角寻找光柱并靠近。", Battle, "战后等待与拾取", Host: true, Group: true),
         new("光柱拾取（秒）", "扫描光柱时长（秒）", "寻找掉落物光柱的最长时间，0 表示不扫描。", Battle, "战后等待与拾取", Host: true, Group: true),
 
+        new("仅线路相关材料", "仅识别线路相关材料", "模板匹配狗粮和怪物材料时，缩小识别范围。", Pickup, "锄地拾取"),
         new("拾取方式", "拾取模式", "控制该成员沿途拾取哪些物品。", Pickup, "锄地拾取", Copy: Pickup),
         new("查找 F 间隔（毫秒）", "识别间隔（毫秒）", "两次检测 F 图标的间隔，建议 10～200 毫秒。", Pickup, "锄地拾取", Copy: Pickup),
         new("拾取延迟（毫秒）", "拾取后延时（毫秒）", "连续拾取同类物品有问题时，可适当调大。", Pickup, "锄地拾取", Copy: Pickup),
@@ -161,16 +162,17 @@ internal static class RoomExecutionFields
         new("线路下载服务器", "线路下载统一地址", "覆盖本机所有配置组的线路下载地址。", Server, "统一服务器地址", Global: true)
     ];
 
+    internal const string PurchaseTask = "狗粮团购";
     internal static readonly Item[] Purchase =
     [
-        new("联机队伍", "联机队伍名称", "采集前切换队伍，留空沿用当前队伍。", Basic, "队伍与角色"),
-        new("联机起始角色", "联机起始角色", "切队后让该角色出场，留空不切换。", Basic, "队伍与角色"),
-        new("主号先跑路线", "主号先跑路线", "选择主号集合后先跑的路线。", Routes, "执行线路"),
-        new("普通额外路线", "普通额外路线", "回到单人世界后加跑普通额外路线。", Routes, "执行线路"),
-        new("至冬罐罐路线", "至冬罐罐路线", "回到单人世界后加跑至冬罐罐路线。", Routes, "执行线路"),
-        new("拾取匹配阈值", "拾取匹配阈值", "拾取目标的最低匹配分数，范围 0.50～1.00，最多两位小数。", Pickup, "团购拾取", Copy: Pickup),
-        new("空扫等待（毫秒）", "空扫等待（毫秒）", "未发现目标时，下一次扫描前等待 16～1000 毫秒。", Pickup, "团购拾取", Copy: Pickup),
-        new("按 F 后等待（毫秒）", "按 F 后等待（毫秒）", "按 F 拾取后等待 60～2000 毫秒。", Pickup, "团购拾取", Copy: Pickup)
+        new("联机队伍", "联机队伍名称", "采集前切换队伍，留空沿用当前队伍。", PurchaseTask, "队伍与角色"),
+        new("联机起始角色", "联机起始角色", "切队后让该角色出场，留空不切换。", PurchaseTask, "队伍与角色"),
+        new("主号先跑路线", "1P 主号先跑的路线", "选择主号集合后先跑的路线。", PurchaseTask, "执行线路"),
+        new("普通额外路线", "加跑普通额外路线", "回到单人世界后加跑普通额外路线。", PurchaseTask, "执行线路"),
+        new("至冬罐罐路线", "加跑至冬罐罐路线", "回到单人世界后加跑至冬罐罐路线。", PurchaseTask, "执行线路"),
+        new("拾取匹配阈值", "拾取匹配阈值", "范围 0.50～1.00，最多两位小数。", PurchaseTask, "团购拾取", Copy: "团购拾取"),
+        new("空扫等待（毫秒）", "空扫等待（毫秒）", "无目标时等待 16～1000 毫秒。", PurchaseTask, "团购拾取", Copy: "团购拾取"),
+        new("按 F 后等待（毫秒）", "按 F 后等待（毫秒）", "拾取后等待 60～2000 毫秒。", PurchaseTask, "团购拾取", Copy: "团购拾取")
     ];
 
     internal static string? DisabledReason(string key, IReadOnlyDictionary<string, string> values)
