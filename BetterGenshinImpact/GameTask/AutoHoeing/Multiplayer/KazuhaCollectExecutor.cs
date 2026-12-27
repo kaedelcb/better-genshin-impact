@@ -6,6 +6,7 @@ using BetterGenshinImpact.Core.Simulator;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using Microsoft.Extensions.Logging;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
@@ -70,30 +71,31 @@ public static class KazuhaCollectExecutor
 
         try
         {
-            Avatar? kazuha;
+            Avatar kazuha;
             if (assumeAlreadySwitched)
             {
                 // 快速路径：调用方（KazuhaCollectSyncCoordinator.BeginPreparationAsync）
                 // 已完成 SelectAvatar + Delay(200) + TrySwitch；此处直接复用 kazuha 引用，
                 // 跳过单机原开头切人序列（节省 ~200ms+ 切人 Delay）。
-                kazuha = preselectedKazuha;
+                kazuha = preselectedKazuha!;
                 onProgress?.Invoke(KazuhaCollectStage.Started);
                 onProgress?.Invoke(KazuhaCollectStage.Switched);
             }
             else
             {
                 // 原路径：单机 (AutoLeyLineOutcropTask) 调用方 / 联机兜底分支走这里
-                kazuha = combatScenes.SelectAvatar("枫原万叶");
-                if (kazuha == null)
+                var selected = combatScenes.SelectAvatar("枫原万叶");
+                if (selected == null)
                 {
                     return new Outcome(false, "team_no_kazuha");
                 }
 
+                kazuha = selected;
                 onProgress?.Invoke(KazuhaCollectStage.Started);
 
                 await Delay(200, ct);
 
-                if (!kazuha.TrySwitch(10))
+                if (!await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(kazuha, 10, ct))
                 {
                     return new Outcome(false, "switch_failed");
                 }
@@ -103,14 +105,16 @@ public static class KazuhaCollectExecutor
 
             // 判 CD 前临场稳定（对齐 AutoFightTask.cs L1820-1827）：
             // 切人 + 等画面稳，避免切人/落地动画期间截帧导致 E 图标连通块偏少被误判"就绪"。
-            kazuha!.TrySwitch(20);
+            if (!await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(kazuha, 20, ct))
+                return new Outcome(false, "switch_failed");
             await Delay(100, ct);
             using (var raActive = CaptureToRectArea())
             {
                 if (!kazuha.IsActive(raActive))
                 {
                     // TrySwitch 失败兜底：万叶未真正出战时再切一次，避免被误判为就绪
-                    kazuha.TrySwitch(20);
+                    if (!await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(kazuha, 20, ct))
+                        return new Outcome(false, "switch_failed");
                     await Delay(50, ct);
                 }
             }
@@ -125,11 +129,11 @@ public static class KazuhaCollectExecutor
             using (var raDiag = CaptureToRectArea())
             {
                 Logger.LogInformation("[聚物][诊断] 判CD前: 万叶出战 IsActive={IsActive}, Index={Index}",
-                    kazuha!.IsActive(raDiag), kazuha.Index);
+                    kazuha.IsActive(raDiag), kazuha.Index);
             }
 
             var cdJudgedInCd = await AutoFightSkill.AvatarSkillAsync(
-                Logger, kazuha!,
+                Logger, kazuha,
                 skills: false, retryCount: 1, ct: ct,
                 image: null, needLog: true, isResetCd: false);
             Logger.LogInformation("[聚物][诊断] 判CD结果: connectivityInCd={InCd} → 分支={Branch}",
@@ -142,7 +146,7 @@ public static class KazuhaCollectExecutor
                 // 改为 OCR 读屏残留秒数等待 + 100ms/1s 视觉就绪轮询，等待时长贴合屏幕真实 CD。
                 // 取消透传：WaitForSkillReadyAsync 内 Delay/AvatarSkillAsync 收 ct，
                 // 取消时抛 OperationCanceledException，由 finally 释放按键（bugfix 2.5）。
-                await WaitForSkillReadyAsync(kazuha!, waitSkillCdSeconds, ct);
+                await WaitForSkillReadyAsync(kazuha, waitSkillCdSeconds, ct);
                 onProgress?.Invoke(KazuhaCollectStage.SkillCdReady);
             }
             else
@@ -170,7 +174,7 @@ public static class KazuhaCollectExecutor
             // InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
             // 放长 E：对齐 AutoFightTask.cs L1819-1821 万叶拾取样板，用内建 UseSkill(true) +
             // NormalAttack 触发下落，复用 UseSkill 内建的"放完读 CD 确认 + 自动重试"闭环。
-            kazuha!.UseSkill(true);
+            kazuha.UseSkill(true);
             await Delay(50, ct);
             InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
 
@@ -179,7 +183,7 @@ public static class KazuhaCollectExecutor
             // 使用 ReleaseConfirmRetryCount 轮询检测：首帧即识别到冷却时立即返回，
             // 不增加正常机器耗时；仅对识别较慢的机器扩大约 400ms 检测窗口。
             var releasedInCd = await AutoFightSkill.AvatarSkillAsync(
-                Logger, kazuha!, skills: false, retryCount: ReleaseConfirmRetryCount, ct: ct,
+                Logger, kazuha, skills: false, retryCount: ReleaseConfirmRetryCount, ct: ct,
                 image: null, needLog: true, isResetCd: false);
             Logger.LogInformation("[聚物][诊断] 释放确认①: releasedInCd={InCd} → {Branch}",
                 releasedInCd, releasedInCd ? "已放出(E在CD)" : "未放出→重试三件套");
@@ -190,7 +194,8 @@ public static class KazuhaCollectExecutor
                 Logger.LogWarning("万叶长E技能未成功释放，尝试再次释放");
                 onProgress?.Invoke(KazuhaCollectStage.SkillReleaseRetried);
 
-                kazuha.TrySwitch(20);
+                if (!await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(kazuha, 20, ct))
+                    return new Outcome(false, "switch_failed");
                 await Delay(50, ct);
                 kazuha.UseSkill(true);
                 await Delay(50, ct);

@@ -107,7 +107,7 @@ public partial class PathExecutor
 
     private static BetterGenshinImpact.Core.Recognition.RecognitionObject? _teapotMavuikaDismountArrow;
     private static BetterGenshinImpact.Core.Recognition.RecognitionObject? _teapotMavuikaSkillStar;
-    private TeapotMavuikaIcon ReadTeapotMavuikaIcon(ImageRegion frame)
+    internal static TeapotMavuikaIcon ReadTeapotMavuikaIcon(ImageRegion frame)
     {
         // 茶包赶路实际下车图标为箭头。白/金星形技能图标不能证明在车上（真实RDP样本已复现）。
         _teapotMavuikaDismountArrow ??= new BetterGenshinImpact.Core.Recognition.RecognitionObject

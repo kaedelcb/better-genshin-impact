@@ -1739,107 +1739,13 @@ public partial class PathExecutor
                                                 // 覆盖 __coordTrusted==false 的路径（该路径跳过下方赋值但仍会进 WaitAtFightPointAsync）。
                                                 MultiplayerCoordinator.KazuhaCollectSync.RerunSyncIdSuffix = RerunSyncIdSuffix;
 
-                                                // 玛薇卡摩托下车（恒开，无需配置）：
-                                                // 战后回点全程持续检测摩托状态：第一次在 MoveTo 前检测（等派蒙稳定画面），
-                                                // 之后启动后台定时任务每 500ms 检测一次，覆盖 MoveTo、两段接近、
-                                                // 等待广播的整个回点流程，直到 WaitAtFightPointAsync 完成后取消。
-                                                // 三层门控保证零误触（队里有玛薇卡 + 当前出战是玛薇卡 + 摩托模板命中），
-                                                // 三者缺一即跳过 → 非玛薇卡队伍 / 玛薇卡未出战 / 非摩托态一次都不按 E（不会误骑上车）。
-                                                // 摩托判定用目标模板匹配（SqDiffNormed + 掩膜，见 IsMavuikaOnMotorcycleByTemplate）。
-                                                // 整块 try-catch 兜底：检测/按键任何异常都不影响后续回点主流程（取消透传）。
-                                                CancellationTokenSource? _mavuikaDismountCts = null;
-                                                try
+                                                // 万叶玩家在预切人前检查，其他成员在回点前检查。
+                                                if (!KazuhaCollectSyncDecisions.ShouldRunBackgroundPreparation(
+                                                        MultiplayerCoordinator.KazuhaCollectSync.IsEnabled,
+                                                        MultiplayerCoordinator.KazuhaCollectSync.IsCurrentPlayerKazuha,
+                                                        RunnerContext.Instance.HasCombatScenesCached))
                                                 {
-                                                    var __mavuika = _combatScenes?.SelectAvatar("玛薇卡");
-                                                    if (__mavuika != null)
-                                                    {
-                                                        // 画面稳定门控：战斗刚结束画面未稳定，摩托图标 / 队伍栏尚未渲染，
-                                                        // 直接截图会 MISS。识别前先等派蒙菜单图标出现（最多 2 秒：10×200ms），
-                                                        // 确认已回到主界面、画面稳定后再截取用于 IsActive + 摩托模板匹配。
-                                                        await Bv.WaitUntilFound(
-                                                            ElementAssets.Instance.PaimonMenuRo, ct, retryTimes: 10, delayMs: 200);
-
-                                                        await Delay(500, ct);
-
-                                                        using var __dismountRegion = CaptureToRectArea();
-                                                        var __mavuikaActive = _combatScenes!.AvatarCount <= 1 || __mavuika.IsActive(__dismountRegion);
-                                                        if (__mavuikaActive && IsMavuikaOnMotorcycleByTemplate(__dismountRegion))
-                                                        {
-                                                            Logger.LogInformation("[联机] 战后回点：检测到玛薇卡在摩托上，按 E 下车");
-                                                            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                                                            await Delay(500, ct);
-                                                        }
-
-                                                        // 启动后台定时检测任务：每 1000ms 检测一次摩托状态，覆盖整个回点流程
-                                                        _mavuikaDismountCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                                                        var __dismountCts = _mavuikaDismountCts; // 捕获局部变量供闭包使用
-                                                        var __mavuikaRef = __mavuika;
-                                                        _ = Task.Run(async () =>
-                                                        {
-                                                            var __lastDismountTime = DateTime.MinValue; // 上次按 E 下车的时间
-                                                            while (!__dismountCts.IsCancellationRequested)
-                                                            {
-                                                                try
-                                                                {
-                                                                    await Task.Delay(1000, __dismountCts.Token);
-                                                                    using var __loopRegion = CaptureToRectArea();
-                                                                    var __loopActive = _combatScenes!.AvatarCount <= 1 || __mavuikaRef.IsActive(__loopRegion);
-                                                                    if (__loopActive && IsMavuikaOnMotorcycleByTemplate(__loopRegion))
-                                                                    {
-                                                                        // 下车后 1.5 秒静默期：避免重复下车
-                                                                        if ((DateTime.UtcNow - __lastDismountTime).TotalMilliseconds < 1500)
-                                                                        {
-                                                                            continue;
-                                                                        }
-
-                                                                        Logger.LogInformation("[联机] 回点中：检测到玛薇卡在摩托上，按 E 下车");
-                                                                        InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                                                                        __lastDismountTime = DateTime.UtcNow;
-
-                                                                        // 启动异步任务在 1.1 秒后做一次确认：下车成功则结束循环，不再自动下车
-                                                                        var __confirmCts = __dismountCts;
-                                                                        var __confirmMavuika = __mavuikaRef;
-                                                                        _ = Task.Run(async () =>
-                                                                        {
-                                                                            try
-                                                                            {
-                                                                                await Task.Delay(1200, __confirmCts.Token);
-                                                                                using var __confirmRegion = CaptureToRectArea();
-                                                                                var __confirmActive = _combatScenes!.AvatarCount <= 1 || __confirmMavuika.IsActive(__confirmRegion);
-                                                                                if (!__confirmActive || !IsMavuikaOnMotorcycleByTemplate(__confirmRegion))
-                                                                                {
-                                                                                    // 下车成功，取消循环，后续不再自动下车
-                                                                                    Logger.LogInformation("[联机] 回点中：下车成功，结束摩托下车检测");
-                                                                                    __dismountCts.Cancel();
-                                                                                }
-                                                                                else
-                                                                                {
-                                                                                    Logger.LogInformation("[联机] 回点中：1.1秒后仍在摩托上，再按一次 E 下车");
-                                                                                    InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                                                                                    __lastDismountTime = DateTime.UtcNow;
-                                                                                }
-                                                                            }
-                                                                            catch (OperationCanceledException) { }
-                                                                            catch (Exception __confirmEx)
-                                                                            {
-                                                                                Logger.LogWarning(__confirmEx, "[联机] 回点中：摩托下车二次确认异常");
-                                                                            }
-                                                                        }, __confirmCts.Token);
-                                                                    }
-                                                                }
-                                                                catch (OperationCanceledException) { break; }
-                                                                catch (Exception __innerEx)
-                                                                {
-                                                                    Logger.LogWarning(__innerEx, "[联机] 回点中：摩托下车检测异常，跳过");
-                                                                }
-                                                            }
-                                                        }, __dismountCts.Token);
-                                                    }
-                                                }
-                                                catch (OperationCanceledException) { throw; }
-                                                catch (Exception __dismountEx)
-                                                {
-                                                    Logger.LogWarning(__dismountEx, "[联机] 战后回点：玛薇卡摩托下车检测异常，跳过下车继续回点");
+                                                    await PostFightMavuikaDismount.CheckAsync(_combatScenes, ct);
                                                 }
 
                                                 // 战后聚物：战斗点仅作搜索种子，测距、粗接近、两段精接近共享已验证锚点。
@@ -1881,8 +1787,6 @@ public partial class PathExecutor
                                                     {
                                                         collectPointWaitTask = ks.TryWaitForCollectPointAsync(collectPointSyncKey, timeoutMs: 5000, ct);
                                                     }
-
-                                                    // 后台定时任务每 500ms 检测一次，覆盖整个回点流程，此处无需额外调用
 
                                                     if (!__returnPosition.RecoveryExhausted)
                                                         __returnArrived = await MoveCloseToCore(null, waypoint, closeDistance: 2.0, tailDelayMs: 0, maxSteps: 5, escapeClimbOnReturn: true, trustedPosition: __returnPosition);
@@ -1955,14 +1859,6 @@ public partial class PathExecutor
                                                 else
                                                     Logger.LogInformation("[联机] 回点已确认到达，进入聚物同步流程");
                                                 await MultiplayerCoordinator.KazuhaCollectSync.WaitAtFightPointAsync(waypoint, prepTask, ct, __returnArrived);
-
-                                                // 回点流程结束，取消后台定时检测任务
-                                                if (_mavuikaDismountCts != null)
-                                                {
-                                                    _mavuikaDismountCts.Cancel();
-                                                    _mavuikaDismountCts.Dispose();
-                                                    _mavuikaDismountCts = null;
-                                                }
                                             }
                                         }
                                     }

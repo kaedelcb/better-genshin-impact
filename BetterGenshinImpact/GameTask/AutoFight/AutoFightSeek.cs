@@ -919,7 +919,6 @@ namespace BetterGenshinImpact.GameTask.AutoFight
         internal static async Task<bool> ReadActiveAvatarSkillAsync(ILogger logger, Avatar guardianAvatar, bool skills,
             int retryCount, CancellationToken ct, ImageRegion? image = null, bool needLog = false, bool isResetCd = false)
         {
-            Scalar bloodLower = new Scalar(255, 255, 255);
             int attempt = 0;
             var model = image is null;
         
@@ -932,25 +931,8 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                 {
                     image2 = model ? CaptureToRectArea() : image ?? CaptureToRectArea();
         
-                    var skillAra = !skills
-                        ? new Rect(image2.Width * 1688 / 1920, image2.Height * 988 / 1080,
-                            image2.Width * 22 / 1920, image2.Height * 12 / 1080) //E技能区域
-                        : new Rect(image2.Width * 1809 / 1920, image2.Height * 968 / 1080,
-                            image2.Width * 30 / 1920, image2.Height * 15 / 1080); //Q技能区域
-        
-                    using var mask2 = OpenCvCommonHelper.Threshold(
-                        image2.DeriveCrop(skillAra).SrcMat,
-                        bloodLower,
-                        bloodLower
-                    );
-        
-                    using var labels2 = new Mat();
-                    using var stats2 = new Mat();
-                    using var centroids2 = new Mat();
-        
-                    int numLabels2 = Cv2.ConnectedComponentsWithStats(mask2, labels2, stats2, centroids2,
-                        connectivity: PixelConnectivity.Connectivity4, ltype: MatType.CV_32S);
-        
+                    int numLabels2 = CountSkillWhiteBlocks(image2, skills);
+
                     if (needLog) logger.LogInformation("技能状态：{Name} - {Skill} 状态 {Text} (连通块numLabels2={NumLabels}, 决策阈值>2={InCd})",
                         guardianAvatar.Name, skills ? "Q技能" : "E技能", numLabels2 > 1 ? "冷却中" : "就绪",
                         numLabels2, numLabels2 > 2);
@@ -1001,6 +983,31 @@ namespace BetterGenshinImpact.GameTask.AutoFight
             return false;
         }
         
+        // 只读当前帧，供赶路和战后复核共用。检测失败交给调用方处理。
+        internal static int CountSkillWhiteBlocks(ImageRegion image, bool skills)
+        {
+            Scalar bloodLower = new Scalar(255, 255, 255);
+            var skillAra = !skills
+                ? new Rect(image.Width * 1688 / 1920, image.Height * 988 / 1080,
+                    image.Width * 22 / 1920, image.Height * 12 / 1080) //E技能区域
+                : new Rect(image.Width * 1809 / 1920, image.Height * 968 / 1080,
+                    image.Width * 30 / 1920, image.Height * 15 / 1080); //Q技能区域
+
+            using var crop = image.DeriveCrop(skillAra);
+            using var mask2 = OpenCvCommonHelper.Threshold(
+                crop.SrcMat,
+                bloodLower,
+                bloodLower
+            );
+
+            using var labels2 = new Mat();
+            using var stats2 = new Mat();
+            using var centroids2 = new Mat();
+
+            return Cv2.ConnectedComponentsWithStats(mask2, labels2, stats2, centroids2,
+                connectivity: PixelConnectivity.Connectivity4, ltype: MatType.CV_32S);
+        }
+
         public static Task<bool> MedicinalCdAsync(ILogger logger, bool skills, int retryCount,
             CancellationToken ct, ImageRegion? image = null)
         {

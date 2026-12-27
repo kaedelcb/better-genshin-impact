@@ -227,7 +227,7 @@ public sealed class KazuhaCollectSyncCoordinator : IDisposable
 
                 await Task.Delay(200, ct);
 
-                if (!kazuha.TrySwitch(10))
+                if (!await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(kazuha, 10, ct))
                 {
                     _logger.LogDebug("[联机][聚物] BeginPreparationAsync 预切人失败，主流程兜底");
                     return PreparationResult.Skipped;

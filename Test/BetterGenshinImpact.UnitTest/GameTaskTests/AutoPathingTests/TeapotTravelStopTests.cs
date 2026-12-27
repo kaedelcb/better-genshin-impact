@@ -262,6 +262,87 @@ public class TeapotTravelStopTests
     }
 
     [Fact]
+    public async Task PostFightDismountWaitsForIndependentGroundFramesBeforeSwitch()
+    {
+        long now = 0;
+        var actions = new List<string>();
+        var resume = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var check = PostFightMavuikaDismount.VerifyAsync(state =>
+        {
+            var icon = now switch
+            {
+                0 => TeapotMavuikaIcon.Riding,
+                100 => TeapotMavuikaIcon.Unknown,
+                _ => TeapotMavuikaIcon.Boardable
+            };
+            return (state.ClassifyMavuika(icon, false), now == 300 ? 200 : now);
+        }, () => now, async () => { await resume.Task; now += 100; },
+            () => actions.Add($"E:{now}"), CancellationToken.None);
+        var switching = PostFightMavuikaDismount.SwitchAfterCheckAsync(check, () =>
+        {
+            actions.Add($"Switch:{now}");
+            return true;
+        }, CancellationToken.None);
+        Assert.False(switching.IsCompleted);
+        Assert.Equal(new[] { "E:0" }, actions);
+        resume.SetResult(true);
+        Assert.True(await switching);
+        Assert.Equal(PostFightMavuikaDismount.Result.Dismounted, await check);
+        Assert.Equal(new[] { "E:0", "Switch:400" }, actions);
+    }
+
+    [Fact]
+    public async Task PostFightDismountDoesNotPressOnSkillStarOrCooldownTransition()
+    {
+        long now = 0;
+        var star = TeapotMavuikaRideState.Classify(false, 3, skillStar: true);
+        var result = await PostFightMavuikaDismount.VerifyAsync(state =>
+            (state.ClassifyMavuika(now < 200 ? TeapotMavuikaIcon.Riding : star, now < 200), now),
+            () => now, () => { now += 100; return Task.CompletedTask; },
+            () => Assert.Fail("冷却过渡和技能星形图标都不能触发 E"), CancellationToken.None);
+        Assert.Equal(PostFightMavuikaDismount.Result.Ground, result);
+        Assert.Equal(400, now);
+    }
+
+    [Fact]
+    public async Task PostFightDismountRequiresFreshRetryAndStopsAfterTwoPresses()
+    {
+        long now = 0;
+        var presses = new List<long>();
+        var result = await PostFightMavuikaDismount.VerifyAsync(state =>
+            (state.ClassifyMavuika(TeapotMavuikaIcon.Riding, false), now < 1400 ? 0 : now),
+            () => now, () => { now += 100; return Task.CompletedTask; },
+            () => presses.Add(now), CancellationToken.None);
+        Assert.Equal(PostFightMavuikaDismount.Result.Unconfirmed, result);
+        Assert.Equal(new long[] { 0, 1400 }, presses);
+        Assert.Equal(3000, now);
+    }
+
+    [Fact]
+    public async Task PostFightDismountSwitchAwayDoesNotConfirmExitOrPressAgain()
+    {
+        long now = 0;
+        int presses = 0;
+        var result = await PostFightMavuikaDismount.VerifyAsync(state =>
+            (now == 0 ? TeapotFooting.ActiveSkill : TeapotFooting.OtherRole, now),
+            () => now, () => { now += 100; return Task.CompletedTask; },
+            () => presses++, CancellationToken.None);
+        Assert.Equal(PostFightMavuikaDismount.Result.OtherRole, result);
+        Assert.Equal(1, presses);
+    }
+
+    [Fact]
+    public async Task PostFightDismountCancellationDuringRecognitionPreventsInput()
+    {
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => PostFightMavuikaDismount.VerifyAsync(state =>
+        {
+            stop.Cancel();
+            return (TeapotFooting.ActiveSkill, 0);
+        }, () => 0, () => Task.CompletedTask, () => Assert.Fail("取消后不能按 E"), stop.Token));
+    }
+
+    [Fact]
     public void MavuikaExitCooldownNeedsDismountAndStableIndependentFrames()
     {
         var state = new TeapotTravelStopState();

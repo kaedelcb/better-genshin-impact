@@ -2008,74 +2008,7 @@ public class AutoFightTask : ISoloTask
                 
                 if (picker.Name == "枫原万叶")
                 {
-                    var time = TimeSpan.FromSeconds(picker.GetSkillCdSeconds());
-                    // 如果配置了二次拾取，或者不满足跳过条件（上次是万叶且冷却时间>3秒），则执行拾取
-                    bool shouldSkip = lastFightName == picker.Name && time.TotalSeconds > 3;
-                    bool forcePickup = _taskParam.QinDoublePickUp;
-                    
-                    if (forcePickup || !shouldSkip)
-                    {
-                        TaskControl.Logger.LogInformation("使用 枫原万叶-长E 拾取掉落物");
-                        await Delay(50, ct);
-                        if (picker.TrySwitch(20))
-                        {
-                            await Delay(50, ct);
-                            if (await AutoFightSkill.AvatarSkillAsync(Logger, picker, false, 1, ct))
-                            {
-                                await picker.WaitSkillCd(ct);
-                            }
-                            //判断万叶是否出战，如果出战了才执行后续操作
-                            using var ra = CaptureToRectArea();
-                            if (!picker.IsActive(ra))
-                            {
-                                picker.TrySwitch(20);
-                            }
-                            picker.UseSkill(true);
-                            await Delay(50, ct);
-                            InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                            if (!await AutoFightSkill.AvatarSkillAsync(Logger, picker, false, 5, ct))
-                            {
-                                Logger.LogWarning("万叶长E技能未成功释放，尝试再次释放");
-                                picker.TrySwitch(20);
-                                await Delay(50, ct);
-                                picker.UseSkill(true);
-                                await Delay(50, ct);
-                                // 调用统一的辅助方法，模拟万叶长按 E 的输入序列：
-                                // 包含释放鼠标左键前摇防卡键 -> E 键 KeyDown -> 延时 800ms -> E 键 KeyUp -> 延时 50ms
-                                await SimulateHoldElementalSkillAsync(800, ct);    
-                            
-                                // 调用统一的辅助方法，模拟 6 次鼠标左键连续点击：
-                                // 配合万叶长 E 的滞空特性执行下落攻击，内部包含 try/finally 以保证取消任务时安全释放左键
-                                await SimulateMouseLeftClickLoopAsync(6, ct);      
-
-                            }
-                            await Delay(_taskParam.KazuhaTime, ct);
-                            picker.AfterUseSkill();
-                        }
-                    }
-                    else
-                    {
-                        InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                        picker.TrySwitch(20);
-                        TaskControl.Logger.LogInformation("距最近一次万叶出招，时间过短，跳过此次万叶拾取！");
-                        if (!await AutoFightSkill.AvatarSkillAsync(Logger, picker, false, 1, ct))
-                        {
-                            // Logger.LogWarning("11111111");
-                            picker.UseSkill(true);
-                        }
-                        else
-                        {
-                            using var ra = CaptureToRectArea();
-                            if (!picker.IsActive(ra))
-                            {
-                                picker.TrySwitch(20);
-                            }
-
-                            // Logger.LogWarning("222222");
-                            picker.UseSkill(true);
-                        }
-                        InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                    }
+                    await PickWithKazuhaAsync(picker, lastFightName, ct);
                 }
                 else if (picker.Name == "琴")
                 {
@@ -2189,102 +2122,8 @@ public class AutoFightTask : ISoloTask
             // 线路重试模式（hoeing-multiplayer-route-retry-mode spec）：复苏掐断战斗后，战斗未打完、人被传走，
             // 光柱拾取无意义 → 跳过。非 RetrySegment 场景恒 false，行为一字不变。
 
-            // 玛薇卡摩托下车检测（持续）：拾取全程启动后台定时任务每 1000ms 检测一次摩托状态，
-            // 检测到就按 E 下车。门控：队里有玛薇卡 + 当前出战是玛薇卡 + 摩托模板命中（SqDiffNormed+掩膜），
-            // 三者缺一即跳过。try-catch 兜底，异常不影响拾取主流程。
-            CancellationTokenSource? _pickDismountCts = null;
-            try
-            {
-                var __mavuika = combatScenes.SelectAvatar("玛薇卡");
-                if (__mavuika != null)
-                {
-                    // 第一次检测：拾取前先下车（等派蒙确认画面稳定）
-                    await Bv.WaitUntilFound(
-                        ElementAssets.Instance.PaimonMenuRo, ct, retryTimes: 10, delayMs: 200);
-                    
-                    await Delay(500, ct);
-
-                    // 启动后台定时检测任务：每 1000ms 检测一次摩托状态，覆盖整个拾取过程
-                    _pickDismountCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    var __pickCts = _pickDismountCts;
-                    var __mavuikaRef = __mavuika;
-                    _ = Task.Run(async () =>
-                    {
-                        var __lastDismountTime = DateTime.MinValue; // 上次按 E 下车的时间
-                        while (!__pickCts.IsCancellationRequested)
-                        {
-                            try
-                            {
-                                await Task.Delay(1000, __pickCts.Token);
-                                using var __loopRegion = CaptureToRectArea();
-                                var __loopActive = combatScenes.AvatarCount <= 1 || __mavuikaRef.IsActive(__loopRegion);
-                                if (__loopActive && BetterGenshinImpact.GameTask.AutoPathing.PathExecutor.IsMavuikaOnMotorcycleByTemplate(__loopRegion))
-                                {
-                                    // 下车后 1.5 秒静默期：避免重复下车
-                                    if ((DateTime.UtcNow - __lastDismountTime).TotalMilliseconds < 1500)
-                                    {
-                                        continue;
-                                    }
-
-                                    Logger.LogInformation("[联机] 拾取中：检测到玛薇卡在摩托上，按 E 下车");
-                                    InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                                    __lastDismountTime = DateTime.UtcNow;
-
-                                    // 启动异步任务在 1.1 秒后做一次确认：下车成功则结束循环，不再自动下车
-                                    var __confirmCts = __pickCts;
-                                    var __confirmMavuika = __mavuikaRef;
-                                    _ = Task.Run(async () =>
-                                    {
-                                        try
-                                        {
-                                            await Task.Delay(1200, __confirmCts.Token);
-                                            using var __confirmRegion = CaptureToRectArea();
-                                            var __confirmActive = combatScenes.AvatarCount <= 1 || __confirmMavuika.IsActive(__confirmRegion);
-                                            if (!__confirmActive || !BetterGenshinImpact.GameTask.AutoPathing.PathExecutor.IsMavuikaOnMotorcycleByTemplate(__confirmRegion))
-                                            {
-                                                // 下车成功，取消循环，后续不再自动下车
-                                                Logger.LogInformation("[联机] 拾取中：下车成功，结束摩托下车检测");
-                                                __pickCts.Cancel();
-                                            }
-                                            else
-                                            {
-                                                Logger.LogInformation("[联机] 拾取中：1.1秒后仍在摩托上，再按一次 E 下车");
-                                                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                                                __lastDismountTime = DateTime.UtcNow;
-                                            }
-                                        }
-                                        catch (OperationCanceledException) { }
-                                        catch (Exception innerEx)
-                                        {
-                                            Logger.LogWarning(innerEx, "[联机] 拾取中：摩托下车二次确认异常");
-                                        }
-                                    }, __confirmCts.Token);
-                                }
-                            }
-                            catch (OperationCanceledException) { break; }
-                            catch (Exception innerEx)
-                            {
-                                Logger.LogWarning(innerEx, "[联机] 拾取中：摩托下车检测异常，跳过");
-                            }
-                        }
-                    }, __pickCts.Token);
-                }
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex)
-            {
-                Logger.LogWarning(ex, "[联机] 战后拾取：玛薇卡摩托下车检测异常，跳过下车继续拾取");
-            }
-
+            await PostFightMavuikaDismount.CheckAsync(combatScenes, ct);
             await new ScanPickTask().Start(ct, _taskParam.PickDropsAfterFightSeconds);
-
-            // 拾取结束，取消后台定时检测任务
-            if (_pickDismountCts != null)
-            {
-                _pickDismountCts.Cancel();
-                _pickDismountCts.Dispose();
-                _pickDismountCts = null;
-            }
         }
 
         if (_taskParam.EndBloodCheackEnabled)
@@ -2305,6 +2144,59 @@ public class AutoFightTask : ISoloTask
             InputHub.ReleaseAll(); 
         }
         PathingConditionConfig.CombatScenesGoBackUp = combatScenes;
+    }
+
+    private async Task PickWithKazuhaAsync(Avatar picker, string lastFightName, CancellationToken ct)
+    {
+        var time = TimeSpan.FromSeconds(picker.GetSkillCdSeconds());
+        bool shouldSkip = lastFightName == picker.Name && time.TotalSeconds > 3;
+        bool forcePickup = _taskParam.QinDoublePickUp;
+
+        if (forcePickup || !shouldSkip)
+        {
+            TaskControl.Logger.LogInformation("使用 枫原万叶-长E 拾取掉落物");
+            await Delay(50, ct);
+            if (!await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(picker, 20, ct)) return;
+            await Delay(50, ct);
+            if (await AutoFightSkill.AvatarSkillAsync(Logger, picker, false, 1, ct))
+            {
+                await picker.WaitSkillCd(ct);
+            }
+            using var ra = CaptureToRectArea();
+            if (!picker.IsActive(ra) && !await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(picker, 20, ct))
+                return;
+            picker.UseSkill(true);
+            await Delay(50, ct);
+            InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+            if (!await AutoFightSkill.AvatarSkillAsync(Logger, picker, false, 5, ct))
+            {
+                Logger.LogWarning("万叶长E技能未成功释放，尝试再次释放");
+                if (!await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(picker, 20, ct))
+                    return;
+                await Delay(50, ct);
+                picker.UseSkill(true);
+                await Delay(50, ct);
+                await SimulateHoldElementalSkillAsync(800, ct);
+                await SimulateMouseLeftClickLoopAsync(6, ct);
+            }
+            await Delay(_taskParam.KazuhaTime, ct);
+            picker.AfterUseSkill();
+        }
+        else
+        {
+            InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+            if (!await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(picker, 20, ct))
+                return;
+            TaskControl.Logger.LogInformation("距最近一次万叶出招，时间过短，跳过此次万叶拾取！");
+            if (await AutoFightSkill.AvatarSkillAsync(Logger, picker, false, 1, ct))
+            {
+                using var ra = CaptureToRectArea();
+                if (!picker.IsActive(ra) && !await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(picker, 20, ct))
+                    return;
+            }
+            picker.UseSkill(true);
+            InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+        }
     }
 
     private void LogScreenResolution()

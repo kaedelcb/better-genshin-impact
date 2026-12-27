@@ -1274,7 +1274,7 @@ public partial class PathExecutor
     /// 1=续技能图标，2=上车图标，3=下车图标，4=其他/未知。
     /// 对三种图标特征模型分别评分，取最高分且严格超过阈值者作为当前状态。
     /// </summary>
-    private int GetMavikaESkillIconState(ImageRegion screen)
+    private static int GetMavikaESkillIconState(ImageRegion screen)
     {
         try
         {
@@ -1654,7 +1654,7 @@ public partial class PathExecutor
         }
     }
 
-    private static bool SwimmingConfirm(Region region)
+    internal static bool SwimmingConfirm(Region region)
     {
         var fullRegion = region.ToImageRegion();
         bool ownRegion = fullRegion != region;

@@ -66,15 +66,7 @@ public partial class PathExecutor
             case "玛薇卡":
                 var icon = ReadTeapotMavuikaIcon(frame);
                 bool cd = await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, token, frame);
-                if (cd) return icon != TeapotMavuikaIcon.Riding && state.CanConfirmExitCooldown
-                    ? TeapotFooting.ExitCooldown : TeapotFooting.Transition;
-                return icon switch
-                {
-                    TeapotMavuikaIcon.Riding => TeapotFooting.ActiveSkill,
-                    TeapotMavuikaIcon.Boardable => TeapotFooting.Boardable,
-                    TeapotMavuikaIcon.SkillReady => TeapotFooting.Ground,
-                    _ => TeapotFooting.GroundUncertain
-                };
+                return state.ClassifyMavuika(icon, cd);
             case "瓦雷莎":
                 // 夜魂条残留不是疾冲证据。沿用原松W制动300ms后才恢复移动，绝不发E开启新的疾冲。
                 return state.IsBraking(avatar.Name) && !ForwardKeyDown() &&

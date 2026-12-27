@@ -98,6 +98,19 @@ internal sealed class TeapotTravelStopState
     internal bool BrakeConfirmed(string name, long now) => Role == name && _lastBrake is long start && now - start >= 300;
     internal bool IsBraking(string name) => Role == name && _lastBrake.HasValue;
     internal bool CanConfirmExitCooldown => Role == "玛薇卡" && _lastDismount.HasValue;
+    internal TeapotFooting ClassifyMavuika(TeapotMavuikaIcon icon, bool cooldown)
+    {
+        if (cooldown) return icon != TeapotMavuikaIcon.Riding && CanConfirmExitCooldown
+            ? TeapotFooting.ExitCooldown : TeapotFooting.Transition;
+        return icon switch
+        {
+            TeapotMavuikaIcon.Riding => TeapotFooting.ActiveSkill,
+            TeapotMavuikaIcon.Boardable => TeapotFooting.Boardable,
+            TeapotMavuikaIcon.SkillReady => TeapotFooting.Ground,
+            _ => TeapotFooting.GroundUncertain
+        };
+    }
+
     private TeapotFooting _groundEvidence;
 
     // 仅继承进入复核时已按住的 W。制动后本轮不能再取得前进许可。

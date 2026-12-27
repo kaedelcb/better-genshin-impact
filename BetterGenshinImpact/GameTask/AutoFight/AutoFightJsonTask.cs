@@ -22,6 +22,7 @@ using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Handler;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 
@@ -803,7 +804,7 @@ public class AutoFightJsonTask : ISoloTask
                     if (forcePickup || !shouldSkip)
                     {
                         Logger.LogInformation("使用 枫原万叶-长E 拾取掉落物");
-                        if (picker.TrySwitch(10))
+                        if (await PostFightMavuikaDismount.TrySwitchToKazuhaAsync(picker, 10, _ct))
                         {
                             await Delay(100, _ct);
                             await picker.WaitSkillCd(_ct);
