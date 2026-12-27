@@ -88,6 +88,16 @@ internal sealed class TeapotTravelStopState
     private long _lastFrame = long.MinValue;
     internal long LastFrame => _lastFrame;
     private long? _lastLand, _lastDismount, _lastBrake;
+    private bool _routeLanding;
+    private long? _airborneSince;
+    private bool _routeLandingRetried;
+
+    // 路线已经发出下落攻击。沿用停车的落地证据和超时，不把动画第一帧当作已落地。
+    internal static TeapotTravelStopState AfterMavuikaPlunge(long sentAt) => new()
+    {
+        _routeLanding = true, Role = "玛薇卡", _startedAt = sentAt, _lastLand = sentAt, _lastFrame = sentAt,
+        HasActed = true, NeedsReposition = true
+    };
     private int _dismountAttempts, _groundFrames, _brakeAttempts;
     private long _groundSince;
     private long? _uncertainGroundSince, _groundAfterLandSince;
@@ -159,7 +169,37 @@ internal sealed class TeapotTravelStopState
         _startedAt ??= now;
         if (frameTick <= _lastFrame)
             return now - _startedAt.Value >= TimeoutMs ? TeapotTravelStopStep.Failed : TeapotTravelStopStep.Wait;
+        long gap = frameTick - _lastFrame;
         _lastFrame = frameTick;
+        if (_routeLanding)
+        {
+            if (now - _startedAt.Value >= TimeoutMs) return TeapotTravelStopStep.Failed;
+            if (gap > 500)
+            {
+                _airborneSince = _groundAfterLandSince = null;
+                _groundFrames = 0;
+            }
+            if (role != Role || !ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now) ||
+                footing is not (TeapotFooting.Airborne or TeapotFooting.Ground))
+            {
+                _airborneSince = _groundAfterLandSince = null;
+                _groundFrames = 0;
+                return TeapotTravelStopStep.Wait;
+            }
+            // 此阶段只看空地状态，技能退出仍由下一路点决定。一次漏识不能触发反复下落攻击。
+            if (footing == TeapotFooting.Airborne)
+            {
+                _airborneSince ??= frameTick;
+                if (_routeLandingRetried || frameTick - _airborneSince.Value < 500 || now - _startedAt.Value < 1200)
+                {
+                    _groundAfterLandSince = null;
+                    _groundFrames = 0;
+                    return TeapotTravelStopStep.Wait;
+                }
+                _routeLandingRetried = true;
+            }
+            else _airborneSince = null;
+        }
         if (role != null && role != Role)
         {
             Role = role;

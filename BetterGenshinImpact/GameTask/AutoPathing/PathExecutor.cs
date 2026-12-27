@@ -3772,6 +3772,9 @@ public partial class PathExecutor
         }
         moveToStartTime = DateTime.UtcNow;
         var stuckWindow = new OrdinaryStuckWindow(DateTime.UtcNow);
+        var jumpWindow = isPoint && isGetOut && ProtectTeapotFooting && originalMove == MoveModeEnum.Jump.Code &&
+            waypoint.Type == WaypointType.Path.Code && string.IsNullOrEmpty(waypoint.Action) &&
+            waypoint.PickupTargetCount == null && string.IsNullOrEmpty(waypoint.SyncPointId) ? new JumpApproachWindow() : null;
         var fastMode = false;
         var fastModeColdTime = DateTime.MinValue;
         var prevNotTooFarPosition = position;
@@ -4628,9 +4631,31 @@ public partial class PathExecutor
                 }
             }
 
+            // 只在新鲜、可行走的普通跳跃路点纠偏。技能启动、空中、攀爬和附身期间不接管按键。
+            var jumpStep = jumpWindow?.Observe(distance, frameTick, freshTravelDistance && !yellowBlood &&
+                !teapotState.HurryInputBusy && !teapotState.TravelStopRequested && !teapotState.OwnsStallDetection &&
+                teapotState.PendingGroundSwitch == null && ForwardKeyDown() &&
+                ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64),
+                safeToMove: ContinuousForwardFrameSafe(screen2));
+            if (jumpStep == JumpApproachWindow.Step.Sidestep)
+            {
+                ct.ThrowIfCancellationRequested();
+                stuckWindow.Suspend();
+                Logger.LogInformation("跳跃路点连续 3 秒未有效接近，短暂侧移后重新定位，剩余 {Distance:F1}", distance);
+                await SimulateHoldActionAsync(GIActions.MoveLeft, 250, ct);
+                await Delay(100, ct);
+                continue;
+            }
+
+            if (jumpStep == JumpApproachWindow.Step.Recover)
+            {
+                ct.ThrowIfCancellationRequested();
+                Logger.LogInformation("跳跃路点侧移后仍未有效接近，转入常规脱困，剩余 {Distance:F1}", distance);
+            }
             // 只隔离普通卡死采样。定位、到达、视角、复苏和人工中断继续由原主循环处理。
             if (waypoint?.MoveMode != MoveModeEnum.Climb.Code && isGetOut &&
-                stuckWindow.Observe(position, DateTime.UtcNow, additionalTimeInMs, groundHurry && teapotState.OwnsStallDetection))
+                (jumpStep == JumpApproachWindow.Step.Recover ||
+                 stuckWindow.Observe(position, DateTime.UtcNow, additionalTimeInMs, groundHurry && teapotState.OwnsStallDetection)))
             {
                 if (teapotState.ControlsHurryInput) await teapotState.StopRelayActionAsync(ct);
                 // === 联机模式：路上复苏后卡住的统一处理 ===
@@ -5198,6 +5223,7 @@ public partial class PathExecutor
     {
         if (waypoint.MoveMode == MoveModeEnum.Fly.Code && waypoint.Action == ActionEnum.StopFlying.Code)
         {
+            if (ProtectTeapotFooting && await TryLandMavuikaOnRouteAsync(waypoint, ct)) return;
             await ActionFactory.GetBeforeHandler(ActionEnum.StopFlying.Code).RunAsync(ct, waypoint);
         }
     }

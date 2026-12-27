@@ -257,12 +257,70 @@ public class TeapotRelayTests
     }
 
     [Fact]
+    public void A010ShortJumpJitterGetsOneSidestepThenOrdinaryRecoveryOnGround()
+    {
+        var window = new JumpApproachWindow();
+        for (int i = 0; i <= 6; i++)
+            Assert.Equal(JumpApproachWindow.Step.Continue, window.Observe(38.2 + i % 2, i * 500, true, i != 6));
+        Assert.Equal(JumpApproachWindow.Step.Continue, window.Observe(38, 3000, true, true)); // 重复帧
+        Assert.Equal(JumpApproachWindow.Step.Sidestep, window.Observe(38, 3200, true, true));
+        for (int i = 1; i <= 3; i++)
+            Assert.Equal(JumpApproachWindow.Step.Continue, window.Observe(37, 3200 + i * 1000, true, i != 3));
+        Assert.Equal(JumpApproachWindow.Step.Recover, window.Observe(37, 6400, true, true));
+    }
+
+    [Fact]
+    public void JumpProgressLostTrackingAndSkillOwnershipDoNotTriggerEscape()
+    {
+        var window = new JumpApproachWindow();
+        for (int i = 0; i < 15; i++)
+            Assert.Equal(JumpApproachWindow.Step.Continue, window.Observe(45 - i * 2, i * 500, true, true));
+        for (int i = 0; i < 10; i++)
+            Assert.Equal(JumpApproachWindow.Step.Continue, window.Observe(34, 8000 + i * 500, i % 5 != 4, true));
+        foreach (var distance in new[] { 0d, 9, 61, double.NaN, 35 })
+            Assert.Equal(JumpApproachWindow.Step.Continue, window.Observe(distance, 20000, true, true));
+        Assert.Equal(JumpApproachWindow.Step.Continue, window.Observe(35, 26000, true, true));
+    }
+
+    [Fact]
     public void AutomaticPrimaryExcludesSecondaryAndMissingRolesDegrade()
     {
         Assert.Equal(new[] { "玛薇卡", "安娜丝塔夏" }, TeapotRelayDecisions.Resolve("自动", "安娜丝塔夏", ["玛薇卡", "安娜丝塔夏", "班尼特"]));
         Assert.Equal(new[] { "安娜丝塔夏" }, TeapotRelayDecisions.Resolve("玛薇卡", "安娜丝塔夏", ["安娜丝塔夏"]));
         Assert.Equal(new[] { "玛薇卡" }, TeapotRelayDecisions.Resolve("玛薇卡", "玛薇卡", ["玛薇卡"]));
         Assert.Empty(TeapotRelayDecisions.Resolve("", "安娜丝塔夏", ["安娜丝塔夏"]));
+    }
+
+    [Theory]
+    [InlineData(104.4, "Ready")]
+    [InlineData(111.6, "Unknown")]
+    [InlineData(185.7, "Ready")]
+    public void PrimaryMavuikaGetsOneBoardCheckBeforeSwitchingToIce(double distance, string secondary)
+    {
+        var access = new TeapotMavuikaBoardAccess();
+        var now = DateTime.UnixEpoch.AddSeconds(30);
+        var cast = now.AddSeconds(-5);
+        var candidates = TeapotRelayDecisions.StartupCandidates("玛薇卡", "安娜丝塔夏", ["玛薇卡", "安娜丝塔夏"],
+            distance, role => role == "玛薇卡" ? 45 : 25, role => distance > (role == "玛薇卡" ? 85 : 75));
+        TravelAvailability Status(string role) => role == "玛薇卡"
+            ? access.Background(TravelAvailability.Cooling, now, cast) : Enum.Parse<TravelAvailability>(secondary);
+        Assert.Equal("安娜丝塔夏", TeapotRelayDecisions.Choose("奥黛塔", candidates, Status));
+        Assert.Equal("玛薇卡", TeapotRelayDecisions.Choose("奥黛塔", candidates, Status, true));
+        access.ConsumeForSwitch(cast);
+        Assert.Equal("安娜丝塔夏", TeapotRelayDecisions.Choose("奥黛塔", candidates, Status, true));
+        Assert.False(TeapotMavuikaRideState.CanStart(TeapotMavuikaIcon.Cooldown));
+    }
+
+    [Theory]
+    [InlineData("Active", "安娜丝塔夏")]
+    [InlineData("Ready", "安娜丝塔夏")]
+    [InlineData("CheckingCooldown", null)]
+    [InlineData("ShortCooldown", null)]
+    public void BoardCheckDoesNotPreemptActiveTravelOrShortWait(string status, string? expected)
+    {
+        TravelAvailability Status(string role) => role == "玛薇卡" ? TravelAvailability.CheckBoard : Enum.Parse<TravelAvailability>(status);
+        Assert.Equal(expected, TeapotRelayDecisions.Choose("安娜丝塔夏", ["玛薇卡", "安娜丝塔夏"], Status, true));
+        Assert.Null(TeapotRelayDecisions.Choose("奥黛塔", [], Status, true));
     }
 
     [Theory]

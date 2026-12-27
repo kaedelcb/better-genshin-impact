@@ -907,7 +907,8 @@ public partial class PathExecutor
         }
         // 单帧只探测一次，避免 Choose 的多次筛选重复 OCR。
         var statuses = possible.ToDictionary(name => name, Availability);
-        var chosen = TeapotRelayDecisions.Choose(current.Name, possible, name => statuses[name]);
+        var chosen = TeapotRelayDecisions.Choose(current.Name, possible, name => statuses[name],
+            preferMavuikaCheck: relay.Primary == "玛薇卡");
         if (chosen == null) return false;
         var target = _combatScenes.SelectAvatar(chosen);
         if (target == null || !TryTravelDistance(point, chosen, "接力启动/切人", distance,

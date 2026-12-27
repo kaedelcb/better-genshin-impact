@@ -12,19 +12,27 @@ namespace BetterGenshinImpact.GameTask.AutoPathing.Handler;
 
 public class StopFlyingHandler : IActionHandler
 {
-    public async Task RunAsync(CancellationToken ct, WaypointForTrack? waypointForTrack = null, object? config = null)
+    internal static async Task<bool> PrepareDescentAsync(CancellationToken ct, WaypointForTrack? waypointForTrack)
     {
         // 如果有参数，先自由落体，然后恢复飞行
         if (waypointForTrack != null
             && !string.IsNullOrEmpty(waypointForTrack.ActionParams)
             && int.TryParse(waypointForTrack.ActionParams, out var stopFlyingWaitTime))
         {
+            ct.ThrowIfCancellationRequested();
             InputHub.Foreground.SimulateAction(GIActions.Jump);
             await Delay(stopFlyingWaitTime, ct);
+            ct.ThrowIfCancellationRequested();
             InputHub.Foreground.SimulateAction(GIActions.Jump);
             await Delay(300, ct);
+            return true;
         }
+        return false;
+    }
 
+    public async Task RunAsync(CancellationToken ct, WaypointForTrack? waypointForTrack = null, object? config = null)
+    {
+        await PrepareDescentAsync(ct, waypointForTrack);
         // 下落攻击接近目的地
         Logger.LogInformation("动作：下落攻击");
         InputHub.Foreground.SimulateAction(GIActions.NormalAttack);

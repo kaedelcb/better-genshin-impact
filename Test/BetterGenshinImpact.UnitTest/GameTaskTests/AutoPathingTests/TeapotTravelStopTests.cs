@@ -258,6 +258,54 @@ public class TeapotTravelStopTests
     }
 
     [Fact]
+    public async Task RouteDescentDoesNotSendSpaceForEmptyParametersOrCancelledAction()
+    {
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var point = (WaypointForTrack)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(WaypointForTrack));
+        point.ActionParams = "";
+        Assert.False(await BetterGenshinImpact.GameTask.AutoPathing.Handler.StopFlyingHandler.PrepareDescentAsync(CancellationToken.None, point));
+        point.ActionParams = "1800";
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            BetterGenshinImpact.GameTask.AutoPathing.Handler.StopFlyingHandler.PrepareDescentAsync(new CancellationToken(true), point));
+        Assert.Equal("1800", point.ActionParams);
+        channel.Verify(c => c.SimulateAction(It.IsAny<GIActions>(), It.IsAny<KeyType>()), Times.Never);
+    }
+
+    [Fact]
+    public void A010PlungeIgnoresEarlyGroundAndLimitsRecoveryToOneAttack()
+    {
+        var state = TeapotTravelStopState.AfterMavuikaPlunge(1000);
+        TeapotTravelStopStep Frame(int elapsed, TeapotFooting footing) =>
+            state.Observe(footing, 1000 + elapsed, 1000 + elapsed, false, "玛薇卡");
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(14, TeapotFooting.Ground));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(514, TeapotFooting.Airborne));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(900, TeapotFooting.Airborne));
+        Assert.Equal(TeapotTravelStopStep.Land, Frame(1200, TeapotFooting.Airborne));
+        for (int ms = 1300; ms <= 3100; ms += 100)
+            Assert.Equal(TeapotTravelStopStep.Wait, Frame(ms, TeapotFooting.Airborne));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(3200, TeapotFooting.Ground));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(3400, TeapotFooting.Ground));
+        Assert.Equal(TeapotTravelStopStep.Ready, Frame(3600, TeapotFooting.Ground));
+    }
+
+    [Fact]
+    public void RoutePlungeNormalLandingDoesNotRepeatAttackOrSwitchOnUnknownFrames()
+    {
+        var state = TeapotTravelStopState.AfterMavuikaPlunge(0);
+        foreach (var tick in new[] { 100, 200, 300, 400, 500, 600 })
+            Assert.Equal(TeapotTravelStopStep.Wait, state.Observe(TeapotFooting.Ground, tick, tick, false, "玛薇卡"));
+        Assert.Equal(TeapotTravelStopStep.Ready, state.Observe(TeapotFooting.Ground, 700, 700, false, "玛薇卡"));
+        state = TeapotTravelStopState.AfterMavuikaPlunge(0);
+        Assert.Equal(TeapotTravelStopStep.Wait, state.Observe(TeapotFooting.Airborne, 600, 600, false, "玛薇卡"));
+        Assert.Equal(TeapotTravelStopStep.Wait, state.Observe(TeapotFooting.Airborne, 600, 1400, false, "玛薇卡"));
+        Assert.Equal(TeapotTravelStopStep.Wait, state.Observe(TeapotFooting.Airborne, 1600, 1600, false, "玛薇卡"));
+        Assert.Equal(TeapotTravelStopStep.Wait, state.Observe(TeapotFooting.Airborne, 2000, 2000, false, "安娜丝塔夏"));
+        Assert.Equal(TeapotTravelStopStep.Wait, state.Observe(TeapotFooting.Unknown, 2400, 2400, false, "玛薇卡"));
+        Assert.Equal(TeapotTravelStopStep.Failed, state.Observe(TeapotFooting.Unknown, 12000, 12000, false, "玛薇卡"));
+    }
+
+    [Fact]
     public void AirborneAtArrivalLandsBeforeDismountAndRequiresTwoGroundFrames()
     {
         var state = new TeapotTravelStopState();

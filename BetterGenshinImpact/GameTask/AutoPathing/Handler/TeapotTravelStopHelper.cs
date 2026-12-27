@@ -272,6 +272,62 @@ public partial class PathExecutor
         return true;
     }
 
+    private async Task<bool> TryLandMavuikaOnRouteAsync(WaypointForTrack waypoint, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using (var initial = CaptureToRectArea())
+        {
+            if (IsPossessed(initial)) return true;
+            if (ReadStopAvatar(initial)?.Name != "玛薇卡") return false;
+        }
+        // 原路线明确要求的收翼和开翼只执行一次，画面短暂失识时仅复核，不重放该动作。
+        if (await Handler.StopFlyingHandler.PrepareDescentAsync(token, waypoint))
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                token.ThrowIfCancellationRequested();
+                using var ready = CaptureToRectArea();
+                if (IsPossessed(ready)) return true;
+                if (ReadStopAvatar(ready)?.Name == "玛薇卡") break;
+                if (attempt >= 4) throw new RetryException("下落攻击前未确认玛薇卡出战，重新核对路线");
+                await Delay(100, token);
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+        var state = TeapotTravelStopState.AfterMavuikaPlunge(Environment.TickCount64);
+        Logger.LogInformation("动作：下落攻击，等待玛薇卡落地确认");
+        while (true)
+        {
+            await Delay(100, token);
+            using var frame = CaptureToRectArea();
+            if (IsPossessed(frame)) return true;
+            long tick = ArrivalFrameTick(frame);
+            var footing = TeapotFooting.Unknown;
+            var role = ReadStopAvatar(frame)?.Name;
+            if (role == "玛薇卡" && !SwimmingConfirm(frame))
+                footing = Bv.GetMotionStatus(frame) switch
+                {
+                    MotionStatus.Fly => TeapotFooting.Airborne,
+                    MotionStatus.Normal => TeapotFooting.Ground,
+                    _ => TeapotFooting.Unknown
+                };
+            token.ThrowIfCancellationRequested();
+            switch (state.Observe(footing, tick, Environment.TickCount64, false, role))
+            {
+                case TeapotTravelStopStep.Land:
+                    Logger.LogInformation("动作：玛薇卡持续在空中，补一次下落攻击");
+                    InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+                    break;
+                case TeapotTravelStopStep.Ready:
+                    Logger.LogInformation("动作：下落攻击 结束，玛薇卡落地已确认");
+                    return true;
+                case TeapotTravelStopStep.Failed:
+                    throw new RetryException("玛薇卡下落攻击后未确认落地，恢复后重试路线");
+            }
+        }
+    }
+
     // 精确接近和精细动作边界共用；即使上一点报告结束，也不直接信任旧缓存。
     private async Task<bool> EnsureTeapotFootingAsync(CancellationToken token, bool allowSwitch)
     {
