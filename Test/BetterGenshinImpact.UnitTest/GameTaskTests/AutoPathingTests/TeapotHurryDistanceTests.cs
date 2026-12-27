@@ -344,6 +344,37 @@ public class TeapotHurryDistanceTests
         Assert.Equal(expected, new MavuikaBoardResult(6, (MavuikaBoardOutcome)outcome, true).ContinueIntoRouteFlight(requested));
 
     [Fact]
+    public async Task RouteTakeoffJumpsTwiceBeforeFlightTimingStarts()
+    {
+        int elapsed = 0;
+        var jumps = new List<int>();
+        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(() => jumps.Add(elapsed), (ms, _) =>
+        {
+            elapsed += ms;
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+
+        Assert.Equal(new[] { 0, 150 }, jumps);
+        Assert.Equal(150, elapsed);
+    }
+
+    [Fact]
+    public async Task StoppingRouteDuringTakeoffSuppressesSecondJump()
+    {
+        using var route = new CancellationTokenSource();
+        int jumps = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            MwkFlyJumpDecisions.RunRouteTakeoffAsync(() => jumps++, (ms, token) =>
+            {
+                Assert.Equal(150, ms);
+                Assert.Equal(route.Token, token);
+                route.Cancel();
+                return Task.CompletedTask;
+            }, route.Token));
+        Assert.Equal(1, jumps);
+    }
+
+    [Fact]
     public async Task RouteFlightOwnsOrdinarySpaceUntilTheCurrentActionEnds()
     {
         using var route = new CancellationTokenSource();

@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
@@ -36,6 +37,16 @@ public static class MwkFlyJumpDecisions
         > 50 => 10,
         _ => 0
     };
+
+    // 路线起飞独占空格，两跳完成后才进入飞行计时。结束飞行的跳跃由调用方单独处理。
+    internal static async Task RunRouteTakeoffAsync(Action jump, Func<int, CancellationToken, Task> delay, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        jump();
+        await delay(150, ct);
+        ct.ThrowIfCancellationRequested();
+        jump();
+    }
 
     // 每次按键前由调用方重新检查最新距离和取消状态；保留原四次输入及等待间隔。
     internal static async Task RunJumpSequenceAsync(Func<int, bool> tryJump, Func<int, Task> delay)

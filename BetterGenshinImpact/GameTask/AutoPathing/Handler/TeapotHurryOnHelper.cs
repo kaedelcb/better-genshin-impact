@@ -975,8 +975,9 @@ public partial class PathExecutor
                                         {
                                             waypoint.ActionParams = "1000";
                                         }
+                                        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(
+                                            () => InputHub.Foreground.SimulateAction(GIActions.Jump), Delay, ct);
                                         takeoffTick = Environment.TickCount64;
-                                        InputHub.Foreground.SimulateAction(GIActions.Jump);
                                         st.Aa = true;
                                     }
                                 }
