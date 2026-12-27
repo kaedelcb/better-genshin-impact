@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Threading;
 using System.Windows.Controls;
 using MultiplayerHoeingAssistant.Views;
@@ -188,15 +189,20 @@ public sealed partial class RemoteLogRoomTests
                         { ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
                     window.Opacity = 0;
                     window.Show();
-                    var layout = (DockPanel)window.Content;
-                    layout.Children.OfType<DockPanel>().SelectMany(p => p.Children.OfType<ListBox>()).Single().SelectedItem = grouped ? "独立任务" : "本房个人设置";
-                    var panel = (StackPanel)layout.Children.OfType<ScrollViewer>().Single().Content;
+                    window.UpdateLayout();
+                    const string category = "拾取与吃药";
+                    var tab = Find<Button>(window, b => b.IsVisible && (AutomationProperties.GetName(b) == category || Equals(b.Content, category)));
+                    Assert.NotNull(tab);
+                    Assert.True(tab.IsEnabled);
+                    tab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     string Displayed()
                     {
-                        var row = panel.Children.OfType<Border>().Select(b => (Grid)b.Child)
-                            .Single(g => g.Children.OfType<TextBlock>().First().Text.EndsWith(label, StringComparison.Ordinal));
-                        return grouped ? row.Children.OfType<TextBox>().Single().Text
-                            : row.Children.OfType<DockPanel>().Single().Children.OfType<TextBox>().Single().Text;
+                        // 刷新会重建字段，必须从当前页面取值，而不是读取已脱离窗口的旧控件。
+                        window.UpdateLayout();
+                        var field = Find<TextBox>(window, t => t.IsVisible && AutomationProperties.GetName(t) == label);
+                        Assert.NotNull(field);
+                        Assert.True(field.IsEnabled);
+                        return field.Text;
                     }
                     Assert.Equal(last[target] ?? "", Displayed());
                     vm.RoomSettingsChanged += window.RefreshAfterChange;

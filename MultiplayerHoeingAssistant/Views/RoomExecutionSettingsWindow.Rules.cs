@@ -10,24 +10,6 @@ internal sealed partial class RoomExecutionSettingsWindow
     private readonly Func<RoomExecutionRuleEdit, Task<RoomExecutionRuleReply>>? _saveRules;
     private readonly Dictionary<string, string?> _ruleChanges = [];
     private bool HasChanges => _drafts.Count > 0 || _ruleChanges.Count > 0 || SharedChanged;
-    private string? _templateRole;
-    private bool _previewing;
-
-    private void PreviewTemplate(ViewModels.RoomExecutionSnapshot source, string role)
-    {
-        if (HasChanges || _rules == null || _saving || !_current() || _snapshot != source) { _status.Text = "请先处理当前草稿或重新读取"; return; }
-        var task = source.Values.Tasks.SingleOrDefault(t => t.Enabled);
-        foreach (var field in RoomExecutionRules.RecommendedFields(_type))
-        {
-            var value = task?.Values.GetValueOrDefault(field.Label) ?? source.Values.Personal?.Values.GetValueOrDefault(field.Label);
-            if (value is not (null or "未单独设置")) _ruleChanges[field.Key] = value;
-        }
-        if (_ruleChanges.Count == 0) { _status.Text = "请先保存拾取设置，再选作推荐"; return; }
-        _draftRules = _rules;
-        _templateRole = role;
-        UpdatePreviewButton();
-        PreviewChanges(false);
-    }
     private bool _ruleUnconfirmed;
     private string? _ruleNotice;
     private RoomExecutionRules? _rules;
@@ -57,31 +39,52 @@ internal sealed partial class RoomExecutionSettingsWindow
             _rules = null;
             _ruleNotice = ex is InvalidOperationException ? ex.Message : "房间规则读取失败，请重新读取";
         }
-        if (!_previewing && (_categories.SelectedItem as string is "房间统一" or "房主同步" || _search.Text.Length != 0)) Render();
+        if (!_previewing && _page is "房间统一" or "旧设置") Render();
     }
 
     private void ClearRuleChanges()
     {
         _ruleChanges.Clear();
-        _templateRole = null;
         _draftRules = null;
         _ruleUnconfirmed = false;
         _ruleNotice = null;
     }
 
+    private void RenderOldSettings()
+    {
+        if (_snapshot is { Values: { Group: not null, Personal: { } personal } } source)
+        {
+            _content.Children.Add(Hint("这些旧个人设置优先于原配置，解除后恢复原值。请先单独保存解除操作。"));
+            var key = new DraftKey(source.Uid, source.InstanceId, source.Session ?? "", source.Values.Group, null, personal.Registration);
+            foreach (var (field, value) in personal.Values)
+            {
+                var clearing = _drafts.GetValueOrDefault(key)?.Changes.ContainsKey(field) == true;
+                var button = ActionButton(field + " · " + value + (clearing ? " · 撤销解除" : " · 恢复原配置"), () =>
+                {
+                    if (!_drafts.TryGetValue(key, out var draft)) _drafts[key] = draft = new(source, []);
+                    if (clearing) draft.Changes.Remove(field); else draft.Changes[field] = "继承";
+                    if (draft.Changes.Count == 0) _drafts.Remove(key);
+                    Render();
+                });
+                button.IsEnabled = source.CanWrite && _save != null;
+                _content.Children.Add(button);
+            }
+        }
+        if (_type == ControlRoomType.Hoeing && _rules?.Values.Count > 0) RenderRules("");
+    }
+
     private void RenderRules(string filter)
     {
-        if (_templateRole != null) { _content.Children.Add(Text("有待确认的推荐配置，请先处理预览中的修改。", "RoomHelperText")); return; }
         if (_rules == null) { _content.Children.Add(Text(_ruleNotice ?? "正在读取房间规则…", "RoomHelperText")); return; }
         var hostSync = _type == ControlRoomType.Hoeing;
-        _content.Children.Add(Text(hostSync ? "集合额外等待 · 仅房管可设置 · 下一批生效" : "房间统一 · 仅房主管理者可保存 · 下一批生效", "RoomSectionHeading"));
+        _content.Children.Add(Text(hostSync ? "旧房间规则 · 仅房管可解除 · 下一批生效" : "房间统一 · 仅房主管理者可保存 · 下一批生效", "RoomSectionHeading"));
         if (_ruleNotice != null) _content.Children.Add(Text(_ruleNotice, "RoomHelperText"));
         foreach (var field in RoomExecutionRules.For(_type))
         {
             if (filter.Length != 0 && !field.Label.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
             var original = _rules.Values.GetValueOrDefault(field.Key);
             var value = _ruleChanges.GetValueOrDefault(field.Key, original);
-            if (hostSync && field.Key is not ("fightExtraWaitSeconds" or "rejoinMaxWaitSeconds"))
+            if (hostSync)
             {
                 if (original == null) continue;
                 var clearOld = Button(value == null ? $"{field.Label} · 已选恢复房主配置 · 撤销" : $"{field.Label} · 旧房间值 {original} · 恢复房主配置");
@@ -120,7 +123,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                     .Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToArray();
                 var selected = (value ?? "").Split([',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
                 list.Children.Add(Text(value == null ? "继承房主名单" : selected.Count == 0 ? "名单为空" : string.Join(" → ", selected), "RoomHelperText"));
-                var pick = new ComboBox { Style = _members.Style, ItemsSource = names.Except(selected).ToArray() };
+                var pick = new ComboBox { Style = _groups.Style, ItemsSource = names.Except(selected).ToArray() };
                 list.Children.Add(pick);
                 var add = Button("加入末尾");
                 add.Click += (_, _) =>
@@ -148,13 +151,13 @@ internal sealed partial class RoomExecutionSettingsWindow
             }
             else if (choices != null)
             {
-                var choice = new ComboBox { Style = _members.Style, ItemsSource = choices.Prepend("继承房主配置"), SelectedItem = value ?? "继承房主配置" };
+                var choice = new ComboBox { Style = _groups.Style, ItemsSource = choices.Prepend("继承房主配置"), SelectedItem = value ?? "继承房主配置" };
                 choice.SelectionChanged += (_, _) => { if (choice.SelectedItem is string selected) Track(selected == "继承房主配置" ? null : selected); };
                 row.Children.Add(choice);
             }
             else
             {
-                var input = new TextBox { Style = _search.Style, Text = value ?? "", ToolTip = value ?? "继承房主配置" };
+                var input = new TextBox { Style = (Style)Owner.FindResource(typeof(TextBox)), Text = value ?? "", ToolTip = value ?? "继承房主配置" };
                 input.TextChanged += (_, _) => Track(input.Text);
                 row.Children.Add(input);
             }
@@ -165,19 +168,6 @@ internal sealed partial class RoomExecutionSettingsWindow
 
     private void PreviewRules()
     {
-        if (_templateRole != null)
-        {
-            _content.Children.Add(Text($"{_templateRole}推荐 · {_room.RoomCode} · 仅保存推荐值，成员须另行确认应用", "RoomSectionHeading"));
-            var previous = _draftRules!.Templates?.GetValueOrDefault(_templateRole);
-            foreach (var field in RoomExecutionRules.RecommendedFields(_type))
-            {
-                var before = previous?.GetValueOrDefault(field.Key);
-                var after = _ruleChanges.GetValueOrDefault(field.Key);
-                if (before != after) _content.Children.Add(Text($"{field.Label}：{before ?? "未推荐"} → {after ?? "未推荐"}", "RoomHelperText"));
-            }
-            if (_ruleNotice != null) _content.Children.Add(Text(_ruleNotice, "RoomHelperText"));
-            return;
-        }
         _content.Children.Add(Text($"全房规则 · {_room.RoomCode} · {_room.Members!.Count} 人 · 下一批生效", "RoomSectionHeading"));
         foreach (var (key, value) in _ruleChanges)
         {
@@ -191,7 +181,7 @@ internal sealed partial class RoomExecutionSettingsWindow
     private async Task<bool> ApplyRulesAsync()
     {
         if (_draftRules == null || _saveRules == null || _ruleUnconfirmed) return false;
-        var edit = new RoomExecutionRuleEdit(_draftRules.Registration, _draftRules.Revision, _type, new(_ruleChanges), Guid.NewGuid().ToString("N"), _templateRole);
+        var edit = new RoomExecutionRuleEdit(_draftRules.Registration, _draftRules.Revision, _type, new(_ruleChanges), Guid.NewGuid().ToString("N"));
         try
         {
             var saved = await _saveRules(edit);

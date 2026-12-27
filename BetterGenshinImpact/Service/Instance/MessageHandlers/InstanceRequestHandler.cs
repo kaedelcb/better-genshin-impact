@@ -1512,6 +1512,31 @@ internal sealed class InstanceRequestHandler
             var scriptGroupPath = Path.Combine(BetterGenshinImpact.Core.Config.Global.UserRoot, "ScriptGroup");
             var oneDragonPath = Path.Combine(BetterGenshinImpact.Core.Config.Global.UserRoot, "OneDragon");
 
+            // 房间编辑器仅查询本房显式绑定的组。普通目录请求仍走原逻辑。
+            if (request.Data?["roomGroups"] is JArray bound)
+            {
+                var names = new List<string>();
+                var tasks = new Dictionary<string, List<string>>();
+                foreach (var value in bound)
+                {
+                    var name = value.Type == JTokenType.String ? value.Value<string>() : null;
+                    if (!GroupConfigWriteContract.IsValidGroupName(name))
+                        return InstanceIpcEnvelope.Failure(request, "invalid_group", "绑定组名称无效");
+                    if (tasks.ContainsKey(name!)) continue;
+                    var path = Path.Combine(scriptGroupPath, name + ".json");
+                    if (!File.Exists(path)) continue;
+                    if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                        return InstanceIpcEnvelope.Failure(request, "invalid_group", "绑定组文件不可用");
+                    var document = JObject.Parse(File.ReadAllText(path));
+                    names.Add(name!);
+                    tasks[name!] = (TaskConfigurationContract.Property(document, "projects") as JArray ?? [])
+                        .OfType<JObject>().Where(item => TaskConfigurationContract.Property(item, "type")?.ToString() == "SoloTask")
+                        .Select(item => TaskConfigurationContract.Property(item, "name")?.ToString() ?? "").ToList();
+                }
+                // 组名是数据而不是协议属性。避免 IPC 的 camelCase 将 G 或首字母大写的实际组名改掉。
+                return InstanceIpcEnvelope.Response(request, new { configGroups = names, configGroupTasks = JObject.FromObject(tasks) });
+            }
+
             // 读取配置组列表
             var configGroupNames = new List<string>();
             var configGroupTasks = new Dictionary<string, List<string>>();

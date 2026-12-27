@@ -1,0 +1,123 @@
+<Window x:Class="MultiplayerHoeingAssistant.Views.RoomExecutionSettingsWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="1060" Height="790" MinWidth="600" MinHeight="450" WindowStartupLocation="CenterOwner"
+        Background="#17162A" Foreground="#F6F4FF" FontSize="14" ShowInTaskbar="False"
+        WindowStyle="None" ResizeMode="CanResize" UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0" ResizeBorderThickness="5" GlassFrameThickness="0" />
+    </WindowChrome.WindowChrome>
+    <Window.Resources>
+        <SolidColorBrush x:Key="Accent" Color="#F4D38E" />
+        <SolidColorBrush x:Key="Panel" Color="#23213D" />
+        <SolidColorBrush x:Key="Divider" Color="#393751" />
+        <SolidColorBrush x:Key="Hint" Color="#B4AFCD" />
+        <Style x:Key="RoomSwitch" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Track" Background="#4B4869" BorderBrush="#746C9A" BorderThickness="1" Width="40" Height="23" CornerRadius="12">
+                            <Ellipse x:Name="Knob" Fill="#F4F4FC" Width="16" Height="16" Margin="2,0" HorizontalAlignment="Left" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{StaticResource Accent}" />
+                                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
+                                <Setter TargetName="Knob" Property="Fill" Value="#392F38" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="White" /></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Track" Property="Opacity" Value="0.48" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="TabButton" TargetType="Button">
+            <Setter Property="Foreground" Value="#C3BEDB" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="0,10,0,12" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Line" BorderThickness="0,0,0,3" Background="Transparent" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="Selected">
+                                <Setter Property="Foreground" Value="{StaticResource Accent}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                                <Setter TargetName="Line" Property="BorderBrush" Value="{StaticResource Accent}" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource Accent}" /></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <DockPanel>
+        <Grid>
+            <Grid x:Name="_body">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition x:Name="_railWidth" Width="218"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Border Grid.ColumnSpan="2" Background="#242141" BorderBrush="{StaticResource Divider}" BorderThickness="0,0,0,1" Padding="22,11" MouseLeftButtonDown="DragHeader">
+                    <DockPanel>
+                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" x:Name="_titleActions" />
+                        <Path Data="M20,2 L37,21 20,41 3,21Z M20,2 L23,17 37,21 23,24 20,41 17,24 3,21 17,17Z" Stroke="{StaticResource Accent}" StrokeThickness="1.5" Stretch="Uniform" Width="31" Height="35" Margin="0,0,14,0" />
+                        <TextBlock Text="房间执行设置" FontWeight="SemiBold" FontSize="19" VerticalAlignment="Center" />
+                        <TextBlock x:Name="_heading" Foreground="#D1CDE5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="18,0,6,0" />
+                    </DockPanel>
+                </Border>
+                <Border Grid.Row="1" Grid.RowSpan="2" x:Name="_rail" Background="#201E3B" BorderBrush="{StaticResource Divider}" BorderThickness="0,0,1,0">
+                    <DockPanel x:Name="_railPanel" Margin="12,14,12,0">
+                        <DockPanel x:Name="_railHeader" DockPanel.Dock="Top" Margin="4,0,4,12">
+                            <StackPanel DockPanel.Dock="Right" x:Name="_checkButtons" Orientation="Horizontal"/>
+                            <TextBlock x:Name="_memberCount" Text="房间成员" VerticalAlignment="Center" FontWeight="SemiBold" />
+                        </DockPanel>
+                        <Viewbox x:Name="_landscape" DockPanel.Dock="Bottom" Stretch="Uniform" Margin="-12,0,-12,0" MaxHeight="198">
+                            <Canvas Width="260" Height="205" ClipToBounds="True">
+                                <Canvas.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#201E3B"/><GradientStop Color="#51476E" Offset="0.6"/><GradientStop Color="#252642" Offset="1"/></LinearGradientBrush></Canvas.Background>
+                                <Ellipse Canvas.Left="117" Canvas.Top="32" Width="96" Height="96" Stroke="#66E7C185" />
+                                <Path Fill="#F3D493" Data="M180,54 A30,30 0 1 0 191,94 A26,26 0 0 1 180,54Z" />
+                                <Path Fill="#FFE5B0" Data="M174,66 L176,75 183,77 176,79 174,88 172,79 165,77 172,75Z M64,38 L65,44 70,45 65,46 64,52 63,46 58,45 63,44Z M101,60 L102,63 105,64 102,65 101,68 100,65 97,64 100,63Z" />
+                                <Path Fill="#645479" Data="M0,114 L56,86 89,110 130,88 158,113 201,93 224,109 260,78 V205 H0Z"/>
+                                <Path Fill="#433F65" Data="M0,81 L37,101 77,92 103,121 147,108 185,131 230,97 260,110 V205 H0Z"/>
+                                <Path Fill="#323355" Data="M0,84 L67,134 112,138 170,150 231,130 260,104 V205 H0Z"/>
+                                <Path Fill="#9083A8" Data="M76,149 H222 L171,159 122,157 154,167 131,184 99,182 128,170 89,156Z"/>
+                                <Path Fill="#1B1C36" Data="M0,147 L63,162 132,192 175,182 260,140 V205 H0Z M12,155 L25,95 38,155Z M39,167 L51,124 64,167Z M205,182 L219,124 233,182Z M224,166 L245,92 258,166Z"/>
+                            </Canvas>
+                        </Viewbox>
+                        <ScrollViewer x:Name="_memberScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="_people" /></ScrollViewer>
+                    </DockPanel>
+                </Border>
+                <Grid x:Name="_main" Grid.Row="2" Grid.Column="1">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <DockPanel x:Name="_identity" Margin="22,18,22,9">
+                        <StackPanel x:Name="_binding" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" />
+                        <StackPanel><StackPanel Orientation="Horizontal"><TextBlock x:Name="_name" FontSize="22" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="340"/><TextBlock x:Name="_role" VerticalAlignment="Center" Margin="9,0" Foreground="{StaticResource Accent}" FontSize="13"/></StackPanel><TextBlock x:Name="_uid" FontFamily="Consolas" Foreground="{StaticResource Hint}" FontSize="13"/></StackPanel>
+                    </DockPanel>
+                    <Border Grid.Row="1" BorderBrush="{StaticResource Divider}" BorderThickness="0,0,0,1" Padding="22,0,12,0">
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"><StackPanel x:Name="_tabs" Orientation="Horizontal"/></ScrollViewer>
+                    </Border>
+                    <ScrollViewer Grid.Row="2" x:Name="_scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="22,18,22,10"><StackPanel x:Name="_content" /></ScrollViewer>
+                    <Border x:Name="_footer" Grid.Row="3" Background="#1D1B34" BorderBrush="{StaticResource Divider}" BorderThickness="0,1,0,0" Padding="20,13">
+                        <DockPanel><StackPanel DockPanel.Dock="Right" x:Name="_actions" Orientation="Horizontal"/><TextBlock x:Name="_status" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource Hint}" FontSize="13" /></DockPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+            <Grid x:Name="_overlay" Background="#B809081A" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+                <Border VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24" Background="#222039" BorderBrush="#554F72" BorderThickness="1" CornerRadius="14" Width="540" x:Name="_prompt">
+                    <DockPanel Margin="20">
+                        <TextBlock x:Name="_promptTitle" DockPanel.Dock="Top" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,15" />
+                        <WrapPanel x:Name="_promptActions" DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,15,0,0" />
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="_promptContent" /></ScrollViewer>
+                    </DockPanel>
+                </Border>
+            </Grid>
+        </Grid>
+    </DockPanel>
+</Window>

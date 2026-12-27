@@ -44,6 +44,14 @@ internal sealed partial class RoomExecutionSettingsWindow
         };
     }
 
+    private void StageChuan()
+    {
+        if (_readChuan == null || _room.ChuanSanSettings is not { } old) return;
+        var value = _readChuan();
+        _chuanDraft = value.MainUids.SequenceEqual(old.MainUids) && value == (old with { MainUids = value.MainUids }) ? null : value;
+        UpdatePreviewButton();
+    }
+
     private void RenderChuanSan()
     {
         if (_chuanEditor == null || _room.ChuanSanSettings == null) return;

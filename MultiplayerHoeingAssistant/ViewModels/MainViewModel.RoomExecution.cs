@@ -12,7 +12,8 @@ internal sealed record RoomExecutionReceiptQuery(string OperationId, string Inst
 internal sealed record RoomExecutionReceipt(string OperationId, string Status, string? Revision = null);
 internal sealed record RoomExecutionQuery(string RoomCode, string RoomType, string Uid, string? GroupName = null,
     RoomExecutionReceiptQuery? Receipt = null);
-internal sealed record RoomExecutionTask(string TaskId, string Name, int Index, bool Enabled, Dictionary<string, string> Values);
+internal sealed record RoomExecutionTask(string TaskId, string Name, int Index, bool Enabled, Dictionary<string, string> Values,
+    bool NewTask = false, string[]? Missing = null, string? RouteNotice = null);
 internal sealed record RoomExecutionValues(string RoomType, string? Group, string? Revision, RoomExecutionTask[] Tasks,
     Dictionary<string, string> GroupValues, Dictionary<string, string> Defaults, string[] Strategies, bool FixedStrategyAvailable,
     Dictionary<string, string[]>? GroupOptions = null, Dictionary<string, string[]>? TaskOptions = null,
@@ -25,7 +26,7 @@ internal sealed record RoomExecutionSnapshot(string RoomCode, string Uid, string
     string? BindingRevision = null, string[]? AvailableGroups = null, string? RoomRegistration = null, BgiEpoch? Epoch = null);
 internal sealed record RoomExecutionChange(RoomExecutionQuery Target, string Instance, string Session, string Revision,
     string? TaskId, Dictionary<string, string> Changes, string OperationId, string[] RelatedRooms, string? Registration = null, bool Global = false,
-    string? BindGroup = null, bool AddNativeTask = false, string? CreateGroup = null, string? GroupRevision = null);
+    string? GroupRevision = null, Dictionary<string, string>? GroupChanges = null);
 internal sealed record RoomExecutionResult(string Status, string Message, RoomExecutionSnapshot? Snapshot = null);
 
 public partial class MainViewModel
@@ -68,6 +69,10 @@ public partial class MainViewModel
         if (query.Receipt != null && change != null) throw new InvalidOperationException("回执查询不能提交设置");
         if (query.RoomCode != room || query.RoomType is not (ControlRoomType.Hoeing or ControlRoomType.Purchase or ControlRoomType.Pot or ControlRoomType.ChuanSan))
             throw new InvalidOperationException("请选择当前执行端对应的房间和成员");
+        if (IsObserverMode && (!active || System.Windows.Application.Current?.MainWindow is not MainWindow monitor
+            || monitor.ActiveMistletoe.RemoteTarget is not { Online: true } connected || connected.PlayerUid != config.PlayerUid
+            || !connected.ForceLocal && !RemoteCenterTargets.Contains(connected)))
+            throw new InvalidOperationException("请先在启动中心连接此房间的执行端");
         if (query.Uid != config.PlayerUid)
         {
             if (authorized != null) throw new InvalidOperationException("成员设置不得转发到其他执行端");
@@ -100,6 +105,7 @@ public partial class MainViewModel
             if (reply.Status != "ok" || reply.PayloadJson == null) return new(reply.Status, reply.Message);
             var response = change == null ? new RoomExecutionResult("ok", "", JsonSerializer.Deserialize<RoomExecutionSnapshot>(reply.PayloadJson))
                 : JsonSerializer.Deserialize<RoomExecutionResult>(reply.PayloadJson);
+            if (response is { Status: not "ok", Snapshot: null }) return response;
             if (response?.Snapshot is not { } result || result.InstanceId != targetInstance || result.Uid != query.Uid || result.RoomCode != room
                 || result.Values.RoomType != query.RoomType || query.GroupName != null && result.Values.Group != query.GroupName)
                 throw new InvalidOperationException("执行端返回的设置与所选成员或房间不符");
@@ -137,34 +143,52 @@ public partial class MainViewModel
         string[] groups = [];
         string[] availableGroups = [];
         string? group = null;
-        if (query.RoomType != ControlRoomType.Pot && !rotating)
+        if (!rotating && bindings.Length > 0)
         {
-            var list = await client.SendCommandAsync("ext.config.list", null, TimeSpan.FromSeconds(8), ct);
+            if (!client.HasCapability("roomSettings.editor.v1"))
+                throw new InvalidOperationException("此版本 BGI 不支持按绑定组读取，请更新目标执行端");
+            var list = await client.SendCommandAsync("ext.config.list", new { roomGroups = bindings }, TimeSpan.FromSeconds(8), ct);
             VerifyLocal();
             if (!list.Success || list.Data == null) throw new InvalidOperationException("无法读取目标配置组列表");
             var catalog = ParseConfigListData(JsonSerializer.Deserialize<JsonElement>(list.Data));
-            groups = catalog.ConfigGroups.ToArray();
+            var existing = bindings.Where(catalog.ConfigGroups.Contains).Distinct().ToArray();
             var taskNames = query.RoomType == ControlRoomType.Purchase ? new[] { "狗粮团购" } : new[] { "锄地一条龙（联机）", "锄地一条龙" };
-            availableGroups = groups.Where(name => catalog.ConfigGroupTasks.TryGetValue(name, out var tasks)
+            groups = existing.Where(name => catalog.ConfigGroupTasks.TryGetValue(name, out var tasks)
                 && tasks.Any(taskNames.Contains)).ToArray();
-            var candidates = bindings.Where(groups.Contains).Distinct().ToArray();
-            if (query.RoomType == ControlRoomType.ChuanSan) candidates = candidates.Where(availableGroups.Contains).ToArray();
-            group = query.GroupName ?? (candidates.Length == 1 ? candidates[0] : null);
-            if (group != null && !groups.Contains(group)) throw new InvalidOperationException("配置组已变化，请重新选择");
+            availableGroups = groups;
+            if (query.GroupName != null && !groups.Contains(query.GroupName))
+                throw new InvalidOperationException("此配置组不再绑定本房或缺少对应任务，请重新读取");
+            group = query.GroupName ?? (groups.Length == 1 && query.RoomType != ControlRoomType.Pot ? groups[0] : null);
         }
+        if (query.GroupName != null && query.GroupName != group)
+            throw new InvalidOperationException("此组未绑定到当前房间，请重新读取");
+        // 罐子原派工仍是无组；仅当用户明确选择已绑定的锄地组时，使用原锄地配置编辑入口。
+        var nativeType = query.RoomType == ControlRoomType.Pot && group != null ? ControlRoomType.Hoeing : query.RoomType;
+        var editor = nativeType == ControlRoomType.Hoeing;
+        var supportsEditor = !editor || client.HasCapability("roomSettings.editor.v1");
         var related = config.RoomProfiles.Where(p => p.Id != profile.Id && group != null && p.OnlineHoeingGroupNames.Contains(group))
             .Select(p => p.Name + " · " + p.RoomCode).Order(StringComparer.Ordinal).ToArray();
         var rules = await ReadRoomRulesAsync(profile, ct);
         VerifyLocal();
         var registration = rules?.RoomType == query.RoomType ? rules.Registration : null;
-        var writable = (query.RoomType == ControlRoomType.Pot || rotating ? registration != null : group != null && bindings.Contains(group))
-            && client.HasCapability("roomSettings.write.v1");
+        var writable = (group == null ? (query.RoomType == ControlRoomType.Pot || rotating) && registration != null : groups.Contains(group))
+            && supportsEditor && client.HasCapability("roomSettings.write.v1");
         var jsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
         RoomExecutionSnapshot Wrap(RoomExecutionValues values)
         {
-            if (values.RoomType != query.RoomType || values.Group != group)
+            if (values.RoomType != nativeType || values.Group != group)
                 throw new InvalidOperationException("BGI 返回了不同的配置，请重新读取");
-            if (!client.HasCapability("roomSettings.write.v1")) values = values with { GlobalRevision = null, GlobalOptions = null };
+            if (!supportsEditor || !client.HasCapability("roomSettings.write.v1")) values = values with { GlobalRevision = null, GlobalOptions = null };
+            if (editor)
+            {
+                foreach (var task in values.Tasks)
+                {
+                    if (task.Missing?.Contains("玩家名称") == true)
+                        task.Values["玩家名称"] = info.GameNicknames?.GetValueOrDefault(query.Uid) ?? "";
+                    if (task.Missing?.Contains("玩家 UID") == true) task.Values["玩家 UID"] = query.Uid;
+                }
+            }
+            if (nativeType != query.RoomType) values = values with { RoomType = query.RoomType, Personal = null, Running = null };
             return new(room, config.PlayerUid, instance, groups, bindings, values, session, writable, related,
                 RoomOrchestrationEditRevision(binding), availableGroups, registration, client.ServerEpoch);
         }
@@ -177,7 +201,7 @@ public partial class MainViewModel
                 throw new InvalidOperationException("原目标已变化或版本不支持回执查询，保留待核对状态");
             var response = await client.SendCommandAsync("ext.roomSettings.read", new
             {
-                roomType = query.RoomType, groupName = group, registration, uid = query.Uid,
+                roomType = nativeType, editor, groupName = group, registration, uid = query.Uid,
                 receipt = receipt == null ? null : new { operationId = receipt.OperationId, instance, scope = receipt.Scope,
                     taskId = receipt.TaskId, expectedConfigRevision = receipt.ExpectedConfigRevision,
                     epoch = new { processId = receipt.Epoch.ProcessId, startTicksUtc = receipt.Epoch.StartTicksUtc } }
@@ -188,79 +212,29 @@ public partial class MainViewModel
                 ?? throw new InvalidOperationException("未读取到 BGI 设置");
             return new("ok", "", Wrap(values));
         }
-        if (change.AddNativeTask)
-        {
-            var create = change.CreateGroup != null;
-            var selectedGroup = change.CreateGroup ?? group;
-            if (query.RoomType == ControlRoomType.Pot || rotating || selectedGroup == null || change.Instance != instance || change.Session != session
-                || change.Global || change.Registration != null || change.TaskId != null || change.BindGroup != null
-                || !client.HasCapability("roomSettings.write.v1") || client.ServerEpoch is not { } setupEpoch
-                || !Guid.TryParseExact(change.OperationId, "N", out _) || !related.SequenceEqual(change.RelatedRooms)
-                || create && (binding.Names.Length != 0 || group != null || groups.Contains(selectedGroup, StringComparer.OrdinalIgnoreCase)
-                    || change.Revision != RoomOrchestrationEditRevision(binding) || selectedGroup != "联机-" + room)
-                || !create && (availableGroups.Contains(selectedGroup) || binding.Names.Length != 0 && !bindings.Contains(selectedGroup)))
-                return new("rejected", "目标组或绑定已变化，请重新读取");
-            if (query.RoomType is ControlRoomType.Hoeing or ControlRoomType.ChuanSan && (change.Changes.Count != 1 || change.Changes.GetValueOrDefault("角色") is not ("房主" or "成员"))
-                || query.RoomType == ControlRoomType.Purchase && change.Changes.Count != 0)
-                return new("rejected", "请确认本房角色");
-            var nickname = info.GameNicknames?.GetValueOrDefault(query.Uid) ?? info.Members!.Single(m => m.Uid == query.Uid).Name;
-            if (query.RoomType is ControlRoomType.Hoeing or ControlRoomType.ChuanSan && string.IsNullOrWhiteSpace(nickname)) return new("rejected", "请先设置本房游戏昵称");
-            var reply = await client.SendCommandAsync("ext.roomSettings.write", new
-            {
-                roomType = query.RoomType, groupName = selectedGroup, scope = "addNative", uid = query.Uid, nickname,
-                expectedConfigRevision = create ? "new" : change.Revision, changes = change.Changes, idempotencyKey = change.OperationId,
-                bgiEpoch = new { processId = setupEpoch.ProcessId, startTicksUtc = setupEpoch.StartTicksUtc }, expiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(20)
-            }, TimeSpan.FromSeconds(15), ct);
-            VerifyLocal();
-            if (!reply.Success) return new(reply.ErrorCode == "room_settings_unconfirmed" ? "unknown" : "rejected", reply.ErrorMessage ?? "未确认任务保存");
-            var checkedGroup = await TransferRoomExecutionAsync(profile, query with { GroupName = selectedGroup }, null, ct, authorized);
-            if (checkedGroup.Snapshot is not { } ready || ready.Values.Tasks is not [{ Enabled: true }])
-                return new("unknown", "任务已提交，尚未确认配置组，请重新读取");
-            if (binding.Names.Length == 0)
-            {
-                VerifyLocal();
-                CommitRoomOrchestrationEdit(binding, new(Bindings: [new(selectedGroup, "group")]), new(ready.Groups, []), remoteCenterOwnsRoomEffect: true);
-                checkedGroup = await TransferRoomExecutionAsync(profile, query with { GroupName = selectedGroup }, null, ct, authorized);
-            }
-            return checkedGroup.Snapshot?.Bindings.Contains(selectedGroup) == true ? new("ok", "已添加独立任务并绑定", checkedGroup.Snapshot)
-                : new("unknown", "任务已保存，绑定结果待核对");
-        }
-        if (change.BindGroup is { } selected)
-        {
-            if (query.RoomType == ControlRoomType.Pot || rotating || change.Instance != instance || change.Session != session
-                || change.Revision != RoomOrchestrationEditRevision(binding) || binding.Names.Length != 0 || !availableGroups.Contains(selected)
-                || !Guid.TryParseExact(change.OperationId, "N", out _) || change.Global || change.Registration != null || change.TaskId != null
-                || change.Changes.Count != 0 || !client.HasCapability("roomSettings.write.v1"))
-                return new("rejected", "绑定或目标组已变化，请重新读取");
-            VerifyLocal();
-            try
-            {
-                var existing = await client.SendCommandAsync("ext.roomSettings.read", new { roomType = query.RoomType, groupName = selected }, TimeSpan.FromSeconds(8), ct);
-                VerifyLocal();
-                var candidate = existing.Success && existing.Data != null ? JsonSerializer.Deserialize<RoomExecutionValues>(existing.Data, jsonOptions) : null;
-                if (candidate?.Group != selected || candidate.Tasks.Count(t => t.Enabled) != 1)
-                    return new("rejected", "配置组内需要唯一启用的对应独立任务");
-                CommitRoomOrchestrationEdit(binding, new(Bindings: [new(selected, "group")]), new(groups, []), remoteCenterOwnsRoomEffect: true);
-                var refreshed = await TransferRoomExecutionAsync(profile, query with { GroupName = selected }, null, ct, authorized);
-                return refreshed.Snapshot?.Bindings.Contains(selected) == true ? new("ok", "已绑定配置组", refreshed.Snapshot)
-                    : new("unknown", "绑定结果待核对");
-            }
-            catch (RoomOrchestrationSaveRejectedException ex) { return new("rejected", ex.Message); }
-            catch (Exception) { return new("unknown", "绑定结果待核对，请重新读取"); }
-        }
-        if ((!writable && !change.Global) || change.Instance != instance || change.Session != session || change.Target.GroupName != group
+        if (change.GroupChanges != null && (!editor || change.TaskId == null || change.Global || change.Registration != null)
+            || !supportsEditor || (!writable && !change.Global) || change.Instance != instance || change.Session != session || change.Target.GroupName != group
             || change.Global && (change.Registration != null || change.TaskId != null || !client.HasCapability("roomSettings.write.v1"))
-            || change.Registration != null && registration != change.Registration || (query.RoomType == ControlRoomType.Pot || rotating) && change.Registration == null && !change.Global
+            || change.Registration != null && registration != change.Registration || (group == null && (query.RoomType == ControlRoomType.Pot || rotating)) && change.Registration == null && !change.Global
+            || group != null && query.RoomType == ControlRoomType.Pot && change.Registration != null
             || !related.SequenceEqual(change.RelatedRooms) || client.ServerEpoch is not { } epoch || GetBoundTaskCenterClient() != client
             || string.IsNullOrWhiteSpace(change.Revision) || !Guid.TryParseExact(change.OperationId, "N", out _))
             return new("rejected", "原执行端、配置组或关联房间已改变，请重新读取");
+        VerifyLocal();
+        if (group != null && !change.Global)
+        {
+            var checkedGroup = await TransferRoomExecutionAsync(profile, query, null, ct, authorized);
+            var enabled = checkedGroup.Snapshot?.Values.Tasks.Where(t => t.Enabled).ToArray();
+            if (enabled is not [var task] || change.TaskId != null && change.TaskId != task.TaskId || checkedGroup.Snapshot?.Values.Revision != (change.Registration == null ? change.Revision : change.GroupRevision))
+                return new("rejected", "请核对本房绑定组和唯一启用的对应任务");
+        }
         VerifyLocal();
         try
         {
             var saved = await client.SendCommandAsync("ext.roomSettings.write", new
             {
-                roomType = query.RoomType, groupName = group, taskId = change.TaskId, scope = change.Global ? "global" : change.Registration == null ? "group" : "personal",
-                registration, uid = query.Uid, instance, groupRevision = change.GroupRevision,
+                roomType = nativeType, editor, groupName = group, taskId = change.TaskId, scope = change.Global ? "global" : change.Registration == null ? "group" : "personal",
+                registration, uid = query.Uid, instance, groupRevision = change.GroupRevision, groupChanges = change.GroupChanges,
                 expectedConfigRevision = change.Revision, changes = change.Changes, idempotencyKey = change.OperationId,
                 bgiEpoch = new { processId = epoch.ProcessId, startTicksUtc = epoch.StartTicksUtc }, expiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(20)
             }, TimeSpan.FromSeconds(15), ct);
@@ -270,7 +244,12 @@ public partial class MainViewModel
             var updated = doc.RootElement.GetProperty("values").Deserialize<RoomExecutionValues>(jsonOptions)!;
             if ((change.Global ? updated.GlobalRevision : change.Registration == null ? updated.Revision : updated.Personal?.Revision) != doc.RootElement.GetProperty("revision").GetString())
                 throw new InvalidOperationException();
-            if (change.Global) return new("ok", "BGI 全局设置已保存", Wrap(updated));
+            if (change.Global)
+            {
+                var refreshedGlobal = await TransferRoomExecutionAsync(profile, query, null, ct, authorized);
+                if (refreshedGlobal.Snapshot?.Values.GlobalRevision != updated.GlobalRevision) throw new InvalidOperationException();
+                return new("ok", "BGI 全局设置已保存", refreshedGlobal.Snapshot);
+            }
             if (change.Registration == null)
             {
                 var refreshed = await TransferRoomExecutionAsync(profile, query, null, ct, authorized);

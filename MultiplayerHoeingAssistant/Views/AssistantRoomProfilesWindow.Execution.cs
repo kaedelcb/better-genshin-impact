@@ -56,7 +56,7 @@ public partial class AssistantRoomProfilesWindow
                 var updated = _remoteChuanSan ? await ReadRemoteChuanSan!(token) : await vm.ReadSharedRoomExecutionAsync(profile, token);
                 token.ThrowIfCancellationRequested();
                 return AcceptShared(updated);
-            }, owner => vm.PrepareExecutionActionsAsync(profile.Id, owner));
+            });
         var window = _executionWindow;
         if (type == ControlRoomType.ChuanSan && room.ChuanSanSettings != null)
         {

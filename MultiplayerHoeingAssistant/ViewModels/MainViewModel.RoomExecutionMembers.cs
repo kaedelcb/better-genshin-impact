@@ -3,6 +3,7 @@ using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.Services.Gateway;
+using MultiplayerHoeingAssistant.Views;
 
 namespace MultiplayerHoeingAssistant.ViewModels;
 
@@ -39,11 +40,17 @@ public partial class MainViewModel
             throw new InvalidOperationException("成员离线或实例未确认，未读取个人设置");
         var context = CurrentControlContext();
         var connection = client.DesktopControlContext;
+        var monitor = IsObserverMode ? (System.Windows.Application.Current?.MainWindow as MainWindow)?.ActiveMistletoe.RemoteTarget : null;
+        var monitorInstance = monitor?.ClientInstanceId;
+        var monitorMachine = monitor?.MachineId;
         var instance = member.ClientInstanceId;
         var machine = member.MachineId;
         void Verify()
         {
             if (!ReferenceEquals(config, _config) || CurrentControlContext() != context || !ReferenceEquals(client, _signalRClient)
+                || IsObserverMode && (monitor is not { Online: true } || monitor.ClientInstanceId != monitorInstance || monitor.MachineId != monitorMachine
+                    || (System.Windows.Application.Current?.MainWindow as MainWindow)?.ActiveMistletoe.RemoteTarget != monitor
+                    || !monitor.ForceLocal && !RemoteCenterTargets.Contains(monitor))
                 || !client.IsControlRoomReady || connection != client.DesktopControlContext || !Members.Contains(member)
                 || !member.IsActiveRoomMember || !member.Online || member.ClientInstanceId != instance || member.MachineId != machine
                 || query.RoomCode != RoomCode || change != null && change.Instance != instance
@@ -61,6 +68,7 @@ public partial class MainViewModel
         Verify();
         if (result.Status != "ok" || result.Payload == null) return new(result.Status, result.Message ?? "执行端未确认");
         var response = JsonSerializer.Deserialize<RoomExecutionResult>(result.Payload);
+        if (response is { Status: not "ok", Snapshot: null }) return response;
         if (response?.Snapshot is not { } snapshot || snapshot.InstanceId != instance || snapshot.Uid != query.Uid
             || snapshot.RoomCode != query.RoomCode || snapshot.Values.RoomType != query.RoomType
             || query.GroupName != null && snapshot.Values.Group != query.GroupName)
@@ -100,7 +108,7 @@ public partial class MainViewModel
             if (!Current()) throw new InvalidOperationException("成员连接已变化");
             result = await TransferRoomExecutionAsync(profile, query, write, CancellationToken.None, Current);
             if (result.Snapshot is { } snapshot)
-                result = result with { Snapshot = snapshot with { Groups = snapshot.Bindings.Length == 0 ? snapshot.Groups : snapshot.Groups.Where(snapshot.Bindings.Contains).ToArray() } };
+                result = result with { Snapshot = snapshot with { Groups = snapshot.Groups.Where(snapshot.Bindings.Contains).ToArray() } };
         }
         catch (Exception ex)
         {

@@ -1,7 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
-using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.ViewModels;
+using Item = MultiplayerHoeingAssistant.Views.RoomExecutionFields.Item;
 
 namespace MultiplayerHoeingAssistant.Views;
 
@@ -10,136 +10,154 @@ internal sealed partial class RoomExecutionSettingsWindow
     private readonly Dictionary<string, string> _batchResults = [];
     private readonly HashSet<string> _batchTargets = [];
     private readonly HashSet<string> _batchFields = [];
-    private string? _batchSource;
+    private readonly Dictionary<string, string> _batchGroups = [];
 
-    private void RenderBatch()
+    private void StartCopy()
     {
-        var source = _snapshot;
-        _content.Children.Add(Text("按项复制 · 先预览，不直接写入", "RoomSectionHeading"));
-        if (source == null || !source.CanWrite || source.Session == null || source.Values.Group == null && source.Values.Personal == null)
+        if (_snapshot is not { } source || !_current() || _saving) return;
+        if (HasChanges || NewTask)
         {
-            _content.Children.Add(Text("请在顶部选择已连接的成员和已绑定的配置组。", "RoomHelperText"));
+            Prompt("先保存当前成员的设置", Hint("按项复制使用已保存的值。保存后再选择要复制的参数和成员。"),
+                ActionButton("返回编辑", Dismiss), ActionButton("保存后复制", () => { Dismiss(); Save(StartCopy); }, true));
             return;
         }
-        var group = source.Values.Group ?? "本房个人设置";
-        var id = source.InstanceId + "\n" + group + "\n" + source.Values.Revision + "\n" + source.Values.Personal?.Revision;
-        if (_batchSource != id)
-        {
-            _batchFields.Clear();
-            _batchTargets.Clear();
-            _batchResults.Clear();
-            _batchSource = id;
-        }
-        var available = _room.Members!.Where(m => m.Uid != source.Uid && (!IsChuanHolder(m.Uid) || !IsHolder(m.Uid))).ToArray();
-        var holders = _room.PurchaseSettings?.HolderUids ?? _room.PotSettings?.HolderUids ?? _room.Members!.Where(m => IsChuanHolder(m.Uid)).Select(m => m.Uid).ToList();
-        var actions = new WrapPanel();
-        _content.Children.Add(Text($"来源：{source.Uid} · {group}。只复制勾选的设置，按目标的实际绑定匹配。", "RoomHelperText"));
-        _content.Children.Add(actions);
-        void Select(string label, Func<string, bool> include)
-        {
-            var button = Button(label);
-            button.Click += (_, _) => { _batchTargets.Clear(); _batchTargets.UnionWith(available.Select(m => m.Uid).Where(include)); Render(); };
-            actions.Children.Add(button);
-        }
-        Select("全部其他成员", _ => true);
-        if (_type != ControlRoomType.Hoeing)
-        {
-            Select("主号", uid => !holders.Contains(uid));
-            Select("小号", holders.Contains);
-        }
-        Select("清空", _ => false);
-        var members = new WrapPanel { Margin = new Thickness(0, 8, 0, 10) };
-        _content.Children.Add(members);
-        foreach (var member in available)
-        {
-            var check = new CheckBox { Content = member.Name + " · " + member.Uid, Foreground = Foreground,
-                Margin = new Thickness(0, 4, 16, 4), IsChecked = _batchTargets.Contains(member.Uid) };
-            check.Click += (_, _) => { if (check.IsChecked == true) _batchTargets.Add(member.Uid); else _batchTargets.Remove(member.Uid); };
-            members.Children.Add(check);
-        }
-        var task = source.Values.Tasks.Where(t => t.Enabled).ToArray();
-        var fields = new Dictionary<string, string>();
-        void AddFields(string scope, Dictionary<string, string> values, Dictionary<string, string[]>? options)
-        {
-            if (options == null) return;
-            foreach (var (name, value) in values)
-            {
-                if (!options.ContainsKey(name) || value == "未单独设置" || name.StartsWith("开锄换武器", StringComparison.Ordinal)
-                    || name.StartsWith("线路角色", StringComparison.Ordinal) || name.StartsWith("线路变体", StringComparison.Ordinal)
-                    || name is "角色" or "仅组队" or "联机模式" or "白名单顺序"
-                    or "联机队伍" or "单人队伍" or "联机起始角色" or "主号先跑路线" or "至冬罐罐路线" or "普通额外路线"
-                    or "指定房主名称" or "加入方式" or "调试模式（跳过线路一致性校验）" or "固定线路模式" or "执行线路"
-                    or "战斗角色" or "主角色位置" or "盾辅位置" or "回血角色位置" or "战斗额外等待（秒）" or "重新加入或复苏额外等待（秒）" || name.Contains("执行效果待核实")) continue;
-                fields[scope + name] = value;
-            }
-        }
-        if (source.Values.Group == null && source.Values.Personal is { } personal)
-            AddFields("本房 · ", personal.Values.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value!), personal.Options);
-        AddFields("组 · ", source.Values.GroupValues, source.Values.GroupOptions);
-        if (task.Length == 1) AddFields("任务 · ", task[0].Values, source.Values.TaskOptions);
-        else if (_type != ControlRoomType.Pot) _content.Children.Add(Text("没有唯一启用的独立任务，不能复制任务设置。", "RoomHelperText"));
-        foreach (var (name, value) in fields)
-        {
-            if (_search.Text.Length > 0 && !name.Contains(_search.Text, StringComparison.OrdinalIgnoreCase)) continue;
-            var check = new CheckBox { Content = name + "：" + value, Foreground = Foreground, IsChecked = _batchFields.Contains(name), Margin = new Thickness(0, 4, 0, 4) };
-            check.Click += (_, _) => { if (check.IsChecked == true) _batchFields.Add(name); else _batchFields.Remove(name); };
-            _content.Children.Add(check);
-        }
-        var stage = Button("核对成员并预览");
-        stage.Click += async (_, _) => await PrepareBatchAsync(source, fields);
-        _content.Children.Add(stage);
-        foreach (var (member, reason) in _batchResults) _content.Children.Add(Text(member + " · " + reason, "RoomHelperText"));
+        _batchTargets.Clear(); _batchFields.Clear(); _batchGroups.Clear(); _batchResults.Clear();
+        CopySelection(source);
     }
 
-    private async Task PrepareBatchAsync(RoomExecutionSnapshot source, Dictionary<string, string> fields)
+    private void CopySelection(RoomExecutionSnapshot source)
     {
-        if (_saving || _batchTargets.Count == 0 || _batchFields.Count == 0) { _status.Text = "请选择成员和需要复制的项目"; return; }
+        var panel = new StackPanel();
+        panel.Children.Add(Hint($"来源　{NameOf(source.Uid)} · {source.Values.Group ?? "本房个人设置"}"));
+        panel.Children.Add(Text("选择目标成员", "RoomSectionHeading"));
+        var targets = new WrapPanel { Margin = new Thickness(0, 10, 0, 18) };
+        foreach (var member in _room.Members!.Where(m => m.Uid != source.Uid && !IsHolder(m.Uid)))
+        {
+            var target = Named(new CheckBox { Content = NameOf(member.Uid), Style = StyleFor("RoomLaunchCheck"), IsChecked = _batchTargets.Contains(member.Uid), Margin = new Thickness(0, 4, 16, 4) }, member.Uid);
+            target.Click += (_, _) => { if (target.IsChecked == true) _batchTargets.Add(member.Uid); else _batchTargets.Remove(member.Uid); };
+            targets.Children.Add(target);
+        }
+        panel.Children.Add(targets);
+        panel.Children.Add(Text("选择复制内容", "RoomSectionHeading"));
+        panel.Children.Add(Hint("只复制勾选的参数。身份、队伍、线路安排、房主同步项和全局值保持原样。"));
+        var fields = FieldsFor(source).Where(i => i.Copy != null && !i.Global && !i.Host && SavedValue(source, i) is not (null or "未单独设置")).ToArray();
+        foreach (var category in fields.GroupBy(i => i.Copy!))
+        {
+            var group = new StackPanel();
+            var line = new DockPanel { Margin = new Thickness(0, 7, 0, 7) };
+            var list = new WrapPanel { Visibility = Visibility.Collapsed };
+            var expand = ActionButton("展开细选", () => list.Visibility = list.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible);
+            Named(expand, category.Key + "展开细选");
+            DockPanel.SetDock(expand, Dock.Right);
+            line.Children.Add(expand);
+            var family = Named(new CheckBox { Content = category.Key + " · " + category.Count() + " 项", Style = StyleFor("RoomLaunchCheck") }, category.Key);
+            line.Children.Add(family);
+            group.Children.Add(line);
+            group.Children.Add(list);
+            void Sync()
+            {
+                int selected = category.Count(i => _batchFields.Contains(i.Key));
+                family.IsChecked = selected == 0 ? false : selected == category.Count() ? true : null;
+            }
+            foreach (var item in category)
+            {
+                var value = Display(item.Key, SavedValue(source, item));
+                var child = Named(new CheckBox { Style = StyleFor("RoomLaunchCheck"), Content = Hint(item.Label + " · " + value), Width = 300,
+                    Margin = new Thickness(10, 5, 0, 5), IsChecked = _batchFields.Contains(item.Key) }, item.Key);
+                child.Click += (_, _) => { if (child.IsChecked == true) _batchFields.Add(item.Key); else _batchFields.Remove(item.Key); Sync(); };
+                list.Children.Add(child);
+            }
+            family.Click += (_, _) =>
+            {
+                foreach (var child in list.Children.OfType<CheckBox>()) child.IsChecked = family.IsChecked == true;
+                foreach (var item in category) if (family.IsChecked == true) _batchFields.Add(item.Key); else _batchFields.Remove(item.Key);
+                Sync();
+            };
+            Sync();
+            panel.Children.Add(Card(group));
+        }
+        var notice = Hint("");
+        panel.Children.Add(notice);
+        Prompt("按项复制", panel, ActionButton("取消", Dismiss), ActionButton("预览修改", () =>
+        {
+            if (_batchFields.Count == 0 || _batchTargets.Count == 0) { notice.Text = "请先选择成员和需要复制的参数。"; return; }
+            _ = PrepareCopyAsync(source, fields);
+        }, true));
+    }
+
+    private async Task PrepareCopyAsync(RoomExecutionSnapshot source, Item[] fields)
+    {
+        if (_saving || _snapshot != source || !_current()) return;
         _saving = true;
-        var root = (DockPanel)Content;
-        root.IsEnabled = false;
+        _overlay.IsEnabled = false;
         _batchResults.Clear();
+        _drafts.Clear();
+        var list = new StackPanel();
         try
         {
-            foreach (var uid in _batchTargets.ToArray())
+            foreach (var uid in _batchTargets)
             {
-                if (!_current() || _closed) break;
-                _status.Text = "核对成员 " + uid;
+                if (_closed || !_current()) return;
+                var panel = new StackPanel();
+                panel.Children.Add(Text(NameOf(uid) + " · " + uid, "RoomSectionHeading"));
+                list.Children.Add(Card(panel));
                 try
                 {
-                    var target = await _read(new(_room.RoomCode, _type, uid), CancellationToken.None);
-                    if (!_current() || target.Uid != uid || target.RoomCode != _room.RoomCode || target.Values.RoomType != _type
-                        || !target.CanWrite || target.Session == null || (target.Values.Group == null || target.Values.Revision == null) && target.Values.Personal == null)
-                        throw new InvalidOperationException("未确认唯一绑定，请单独选择配置组");
-                    var task = target.Values.Tasks.Where(t => t.Enabled).ToArray();
-                    foreach (var selected in _batchFields)
+                    var target = await _read(new(_room.RoomCode, _type, uid, _batchGroups.GetValueOrDefault(uid)), CancellationToken.None);
+                    if (!_current() || target.Uid != uid || target.RoomCode != _room.RoomCode || target.Values.RoomType != _type)
+                        throw new InvalidOperationException("成员或房间已变化");
+                    var matches = target.Groups.Where(target.Bindings.Contains).Distinct().ToArray();
+                    if (matches.Length > 1 && source.Values.Group != null)
                     {
-                        var group = selected.StartsWith("组 · ", StringComparison.Ordinal);
-                        var personal = selected.StartsWith("本房 · ", StringComparison.Ordinal);
-                        var field = selected[(group ? 4 : 5)..];
-                        if (!group && !personal && task.Length != 1) { _batchResults[uid] = "独立任务不唯一，已跳过该项"; continue; }
-                        if (personal && (target.Values.Personal == null || target.Values.Group != null)) { _batchResults[uid] = "请按目标实际绑定选择原任务，已跳过该项"; continue; }
-                        var current = personal ? target.Values.Personal!.Values.ToDictionary(p => p.Key, p => p.Value ?? "继承")
-                            : group ? target.Values.GroupValues : task[0].Values;
-                        var options = personal ? target.Values.Personal!.Options : group ? target.Values.GroupOptions : target.Values.TaskOptions;
-                        var value = fields[selected];
-                        if (!current.ContainsKey(field) || options == null || !options.TryGetValue(field, out var choices)
-                            || choices.Length != 0 && !choices.Contains(value))
-                        { _batchResults[uid] = "未匹配 " + field + "，已跳过该项"; continue; }
-                        if (current[field] == value) continue;
-                        var key = new DraftKey(uid, target.InstanceId, target.Session, target.Values.Group, group || personal ? null : task[0].TaskId,
-                            personal ? target.Values.Personal!.Registration : null);
-                        if (!_drafts.TryGetValue(key, out var draft)) _drafts.Add(key, draft = new(target, []));
-                        if (RevisionFor(key, draft.Source) != RevisionFor(key, target) || draft.Unconfirmed || draft.Changes.ContainsKey(field))
-                        { _batchResults[uid] = "已有草稿或版本变化，保留原修改"; continue; }
-                        draft.Changes[field] = value;
+                        var group = Named(new ComboBox { Style = _groups.Style, ItemsSource = matches, SelectedItem = target.Values.Group }, NameOf(uid) + "的目标配置组");
+                        group.SelectionChanged += (_, _) =>
+                        {
+                            if (group.SelectedItem is not string selected) return;
+                            _batchGroups[uid] = selected;
+                            _ = PrepareCopyAsync(source, fields);
+                        };
+                        panel.Children.Add(group);
                     }
-                    _batchResults.TryAdd(uid, "已核对");
+                    if (target.Values.Group == null && source.Values.Group != null && target.Groups.Length > 1)
+                        throw new InvalidOperationException("请选择目标组，未选将跳过");
+                    if (!target.CanWrite || target.Session == null || (source.Values.Group == null) != (target.Values.Group == null)
+                        || target.Values.Group != null && (!target.Bindings.Contains(target.Values.Group) || TaskOf(target) == null))
+                        throw new InvalidOperationException("未确认可编辑的绑定组或对应任务");
+                    if (TaskOf(target)?.NewTask == true) throw new InvalidOperationException("请先单独完成首次配置");
+                    if (target.Values.Group != null && target.Values.Personal?.Values.Count > 0) throw new InvalidOperationException("请先核对旧个人设置");
+                    if (target.Values.Group != null) panel.Children.Add(Hint("目标组：" + target.Values.Group));
+                    if (target.RelatedRooms is { Length: > 0 }) panel.Children.Add(Hint("同时影响：" + string.Join("、", target.RelatedRooms)));
+                    var valid = FieldsFor(target).Select(i => i.Key).ToHashSet();
+                    var strategy = fields.FirstOrDefault(i => i.Key == "战斗策略");
+                    bool missingStrategy = strategy != null && _batchFields.Contains(strategy.Key) && !Options(target, strategy).Contains(SavedValue(source, strategy));
+                    var skipped = new List<string>();
+                    int changed = 0;
+                    foreach (var item in fields.Where(i => _batchFields.Contains(i.Key)))
+                    {
+                        var value = SavedValue(source, item)!;
+                        var choices = Options(target, item);
+                        if (!valid.Contains(item.Key) || choices.Length != 0 && !choices.Contains(value) || missingStrategy && item.Key is "战斗策略" or "固定联机策略"
+                            || target.Values.Group != null && target.Values.Personal?.Values.ContainsKey(item.Key) == true)
+                        { skipped.Add(item.Label); continue; }
+                        var original = SavedValue(target, item);
+                        if (value == original) continue;
+                        var key = KeyFor(target, item);
+                        if (!_drafts.TryGetValue(key, out var draft)) _drafts[key] = draft = new(target, []);
+                        draft.Changes[item.Key] = value;
+                        panel.Children.Add(Hint($"{item.Label}：{Display(item.Key, original)} → {Display(item.Key, value)}"));
+                        changed++;
+                    }
+                    if (skipped.Count > 0) _batchResults[uid] = NameOf(uid) + " · 未匹配或有旧设置，跳过：" + string.Join("、", skipped);
+                    if (changed == 0) panel.Children.Add(Hint("其余参数无变化"));
                 }
-                catch (Exception ex) { _batchResults[uid] = ex is InvalidOperationException ? ex.Message : "读取失败，未修改"; }
+                catch (Exception ex) { _batchResults[uid] = NameOf(uid) + " · " + (ex is InvalidOperationException ? ex.Message : "读取失败") + "，跳过"; }
+                if (_batchResults.TryGetValue(uid, out var reason)) panel.Children.Add(Hint(reason));
             }
+            var confirm = ActionButton("确认保存", () => { Dismiss(keepCopy: true); _ = ApplyChangesAsync(null); }, true);
+            confirm.IsEnabled = _drafts.Count > 0;
+            _copying = true;
+            Prompt("复制预览", list, ActionButton("上一步", () => { _drafts.Clear(); _copying = false; CopySelection(source); }), confirm);
         }
-        finally { _saving = false; root.IsEnabled = true; UpdatePreviewButton(); }
-        _status.Text = "已核对 " + _batchResults.Count + " 人";
-        if (HasChanges) PreviewChanges(false); else Render();
+        finally { _saving = false; _overlay.IsEnabled = true; }
     }
 }

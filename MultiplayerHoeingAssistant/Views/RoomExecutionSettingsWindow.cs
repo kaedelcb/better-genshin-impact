@@ -1,6 +1,8 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Helpers;
 using MultiplayerHoeingAssistant.Models;
@@ -11,52 +13,48 @@ namespace MultiplayerHoeingAssistant.Views;
 
 internal sealed partial class RoomExecutionSettingsWindow : Window
 {
-    private sealed record Member(string Uid, string Label);
-    private readonly ComboBox _members = new() { DisplayMemberPath = nameof(Member.Label), MinWidth = 160, MaxWidth = 340 };
-    private readonly ComboBox _groups = new() { MinWidth = 145, MaxWidth = 260 };
-    private readonly ListBox _categories = new();
-    private readonly StackPanel _content = new();
-    private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly TextBox _search = new();
-    private readonly ScrollViewer _scroll;
-    private OwnedAssistantRoom _room;
-    private readonly string _type;
     private readonly Func<RoomExecutionQuery, CancellationToken, Task<RoomExecutionSnapshot>> _read;
     private readonly Func<bool> _current;
-    private CancellationTokenSource? _pending;
+    private readonly string _type;
+    private OwnedAssistantRoom _room;
     private RoomExecutionSnapshot? _snapshot;
-    private bool _updating;
+    private CancellationTokenSource? _pending;
+    private readonly ComboBox _groups = new() { MinWidth = 150, MaxWidth = 245 };
+    private readonly Dictionary<string, string?> _lastGroup = [];
+    private readonly Dictionary<string, string> _checks = [];
+    private readonly HashSet<string> _details = [];
+    private readonly Button _saveButton;
+    private readonly Button _cancel;
+    private readonly Button _copy;
+    private string _selected;
+    private string _page = "基础设置";
     private bool _closed;
-    private readonly string _self;
-    private readonly Func<Window, Task<RoomOrchestrationEditorWindow>>? _openActions;
-    private RoomOrchestrationEditorWindow? _actionsEditor;
-    private FrameworkElement? _actionsPage;
-    private int _editorRequest;
-
-    private async Task RenderActionsAsync()
+    private bool _closing;
+    private bool _refreshPending;
+    private bool _updating;
+    private bool _saving;
+    private bool _previewing;
+    private bool IsPrompt => _overlay.Visibility == Visibility.Visible;
+    private bool IsEnvironment => _type == ControlRoomType.Pot || IsChuanHolder(_selected);
+    private bool IsHost => CurrentValue("角色") == "房主" && _type == ControlRoomType.Hoeing;
+    private RoomExecutionTask? TaskOf(RoomExecutionSnapshot? source) => source?.Values.Tasks.Where(t => t.Enabled).Take(2).ToArray() is [var task] ? task : null;
+    private string NameOf(string uid) => _room.GameNicknames?.GetValueOrDefault(uid) is { Length: > 0 } nick ? nick : _room.Members!.First(m => m.Uid == uid).Name;
+    private Style StyleFor(string key) => (Style)Owner.FindResource(key);
+    private Brush ColorFor(string key) => (Brush)(TryFindResource(key) ?? Owner.FindResource(key));
+    private TextBlock Text(string text, string style) => new() { Text = text, Style = StyleFor(style), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+    private TextBlock Hint(string message) => new() { Text = message, FontSize = 12, LineHeight = 19, TextWrapping = TextWrapping.Wrap, Foreground = ColorFor("Hint") };
+    private Button Button(string text) => new() { Content = text, Style = StyleFor("RoomAction"), Margin = new Thickness(8, 0, 0, 0) };
+    private Button ActionButton(string title, Action action, bool primary = false)
     {
-        if (_actionsPage != null) { _content.Children.Add(_actionsPage); return; }
-        if (_openActions == null || !_current()) return;
-        var id = ++_editorRequest;
-        _status.Text = "正在读取本房执行端任务编排…";
-        try
-        {
-            var editor = await _openActions(this);
-            if (_closed || id != _editorRequest || !_current() || _categories.SelectedItem as string != "执行端编排") { editor.Close(); return; }
-            _actionsEditor = editor;
-            _actionsPage = editor.AttachToExecutionWindow(this, saved =>
-            {
-                _actionsEditor = null;
-                _actionsPage = null;
-                editor.Close();
-                _categories.SelectedItem = "成员检查";
-                Reload(null);
-                _status.Text = saved ? "执行端编排已保存" : "未保存编排草稿";
-            });
-            _actionsPage.Height = Math.Max(400, ActualHeight - 175);
-            _content.Children.Add(_actionsPage);
-        }
-        catch (Exception ex) { if (!_closed && id == _editorRequest) _status.Text = ex.Message; }
+        var button = Button(title);
+        if (primary) button.Style = StyleFor("RoomMainAction");
+        button.Click += (_, _) => action();
+        return button;
+    }
+    private static T Named<T>(T control, string name) where T : FrameworkElement
+    {
+        AutomationProperties.SetName(control, name);
+        return control;
     }
 
     internal RoomExecutionSettingsWindow(Window owner, AssistantRoomProfile profile, OwnedAssistantRoom room, string type, string self,
@@ -64,188 +62,203 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         Func<RoomExecutionChange, Task<RoomExecutionResult>>? save = null,
         Func<CancellationToken, Task<RoomExecutionRules?>>? readRules = null, Func<RoomExecutionRuleEdit, Task<RoomExecutionRuleReply>>? saveRules = null,
         Func<PotRoomSettings?, PurchaseRoomSettings?, Task<OwnedAssistantRoom>>? saveShared = null,
-        Func<CancellationToken, Task<OwnedAssistantRoom>>? readShared = null,
-        Func<Window, Task<RoomOrchestrationEditorWindow>>? openActions = null)
+        Func<CancellationToken, Task<OwnedAssistantRoom>>? readShared = null)
     {
+        InitializeComponent();
         Owner = owner;
-        _openActions = openActions;
-        _self = self;
+        FontFamily = owner.FontFamily;
+        _room = room;
+        _type = type;
+        _read = read;
+        _current = current;
         _save = save;
         _readRules = readRules;
         _saveRules = saveRules;
         _saveShared = saveShared;
         _readShared = readShared;
-        _room = room;
-        _type = type;
-        _read = read;
-        _current = current;
+        var members = room.Members ?? throw new InvalidOperationException("尚未确认房间成员");
+        _selected = members.FirstOrDefault(m => m.Uid == self)?.Uid ?? members.First().Uid;
         Title = "房间执行设置 · " + profile.Name;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        ShowInTaskbar = false;
-        Background = owner.Background;
-        Foreground = owner.Foreground;
-        FontFamily = owner.FontFamily;
-        FontSize = owner.FontSize;
-        Width = 790;
-        Height = 620;
-        MinWidth = 480;
-        MinHeight = 350;
+        var kind = type switch { ControlRoomType.Pot => "罐子", ControlRoomType.Purchase => "狗粮团购", ControlRoomType.ChuanSan => "传三", _ => "联机锄地" };
+        _heading.Text = $"{kind} · {profile.Name}  # {room.RoomCode}";
+        _memberCount.Text = $"房间成员  {members.Count}";
+        _groups.Style = StyleFor("GoldComboBox");
+        Named(_groups, "绑定配置组");
+        _groups.SelectionChanged += (_, _) =>
+        {
+            if (_updating || _groups.SelectedItem is not string selected) return;
+            _updating = true;
+            _groups.SelectedItem = _snapshot?.Values.Group ?? (IsEnvironment ? "本房个人设置" : null);
+            _updating = false;
+            ChangeTarget(_selected, selected == "本房个人设置" ? null : selected);
+        };
+        _scroll.Style = _memberScroll.Style = StyleFor("RoomEditorSectionScroll");
+        _titleActions.Children.Add(ActionButton("重新读取", () => Guard(() => Reload(_snapshot?.Values.Group))));
+        _titleActions.Children.Add(ActionButton("关闭", Close));
+        var scan = ActionButton("全员检查", () => _ = CheckAllAsync());
+        scan.FontSize = 12;
+        scan.Padding = new Thickness(6, 2, 6, 2);
+        _checkButtons.Children.Add(scan);
+        _actions.Children.Add(_copy = ActionButton("按项复制", StartCopy));
+        _actions.Children.Add(_cancel = ActionButton("取消", Discard));
+        _actions.Children.Add(_saveButton = ActionButton("保存设置", () => Save(), true));
         DpiAwarenessController.Initialize(this);
         Loaded += (_, _) => Fit();
         DpiChanged += (_, _) => Dispatcher.InvokeAsync(Fit);
-        Closed += (_, _) => { _closed = true; _pending?.Cancel(); _actionsEditor?.Close(); };
-        Closing += (_, e) => { if (_actionsEditor?.IsSubmitting == true) { e.Cancel = true; _status.Text = "正在核对任务编排保存结果"; } };
-        Closing += (_, e) => { if (!_closing && (HasChanges || _saving)) { e.Cancel = true; PreviewChanges(true); } };
-        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; Close(); } };
-
-        var root = new DockPanel { Margin = new Thickness(16) };
-        Content = root;
-        var header = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
-        DockPanel.SetDock(header, Dock.Top);
-        root.Children.Add(header);
-        var kind = type == ControlRoomType.ChuanSan ? "传三" : type == ControlRoomType.Pot ? "罐子" : type == ControlRoomType.Purchase ? "狗粮团购" : "联机锄地";
-        header.Children.Add(Text($"{kind} · {room.RoomCode}", "RoomSectionHeading"));
-        _members.Style = owner.TryFindResource("GoldComboBox") as Style;
-        _groups.Style = _members.Style;
-        _members.Margin = _groups.Margin = new Thickness(10, 0, 0, 4);
-        header.Children.Add(_members);
-        header.Children.Add(_groups);
-        _groups.Visibility = Visibility.Collapsed;
-        var footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
-        DockPanel.SetDock(footer, Dock.Bottom);
-        root.Children.Add(footer);
-        var close = Button("关闭");
-        close.Click += (_, _) => Close();
-        var refresh = Button("重新读取");
-        refresh.Click += (_, _) => Reload(_groups.SelectedItem as string);
-        _preview = Button("预览修改");
-        _preview.Visibility = Visibility.Collapsed;
-        _preview.Click += (_, _) => PreviewChanges(false);
-        _undoButton = Button("预览撤回上次修改");
-        _undoButton.Visibility = Visibility.Collapsed;
-        _undoButton.Click += (_, _) => PreviewUndo();
-        foreach (var button in new[] { close, refresh, _preview, _undoButton }) { DockPanel.SetDock(button, Dock.Right); footer.Children.Add(button); }
-        _status.Style = StyleFor("RoomHelperText");
-        footer.Children.Add(_status);
-        var sidebar = new DockPanel { Width = 148, Margin = new Thickness(0, 0, 12, 0) };
-        DockPanel.SetDock(sidebar, Dock.Left);
-        root.Children.Add(sidebar);
-        var label = new Label { Content = "搜索设置", Target = _search, Style = StyleFor("RoomFormLabel") };
-        DockPanel.SetDock(label, Dock.Top);
-        sidebar.Children.Add(label);
-        _search.Style = owner.TryFindResource(typeof(TextBox)) as Style;
-        DockPanel.SetDock(_search, Dock.Top);
-        sidebar.Children.Add(_search);
-        _categories.Background = (System.Windows.Media.Brush)owner.FindResource("RoomRail");
-        _categories.Foreground = Foreground;
-        _categories.BorderThickness = new Thickness(0);
-        _categories.Margin = new Thickness(0, 10, 0, 0);
-        _categories.ItemsSource = type == ControlRoomType.Pot ? new[] { "成员检查", "世界与上限", "BGI 设置", "策略资源" }
-            : new[] { "成员检查", type == ControlRoomType.Purchase ? "团购共享" : "组队与轮换", "任务绑定", "独立任务", "配置组", "BGI 设置", "策略资源" };
-        if (_type == ControlRoomType.ChuanSan)
-            _categories.ItemsSource = _categories.ItemsSource.Cast<string>().Select(c => c == "组队与轮换" ? "传三设置" : c).ToArray();
-        if (_type != ControlRoomType.Purchase)
+        SizeChanged += (_, _) => ResizeLayout();
+        Closed += (_, _) => { _closed = true; _pending?.Cancel(); };
+        Closing += (_, e) =>
         {
-            _categories.ItemsSource = _categories.ItemsSource.Cast<string>().Append("本轮执行").ToArray();
-            if (_readRules != null) _categories.ItemsSource = _categories.ItemsSource.Cast<string>()
-                .Prepend(_type == ControlRoomType.Hoeing ? "房主同步" : "房间统一").ToArray();
-        }
-        if (_save != null)
+            if (_closing) return;
+            if (_saving) { e.Cancel = true; return; }
+            if (IsPrompt) { e.Cancel = true; Dismiss(); return; }
+            if (HasChanges)
+            {
+                e.Cancel = true;
+                if (_drafts.Values.Any(d => d.Unconfirmed) || _copying)
+                    Prompt("尚有待核对的操作", Hint("关闭会丢弃未处理的草稿，不会撤回已经发出的操作。"),
+                        ActionButton("继续核对", Dismiss), ActionButton("仍然关闭", FinishClose));
+                else Guard(FinishClose);
+            }
+        };
+        PreviewKeyDown += (_, e) =>
         {
-            var categories = _categories.ItemsSource.Cast<string>();
-            if (type == ControlRoomType.Pot) categories = categories.Append("本房个人设置");
-            _categories.ItemsSource = categories.Append("批量配置").ToArray();
-        }
-        if (_openActions != null) _categories.ItemsSource = _categories.ItemsSource.Cast<string>().Append("执行端编排").ToArray();
-        sidebar.Children.Add(_categories);
-        _scroll = new ScrollViewer { Content = _content, Style = StyleFor("RoomEditorSectionScroll"), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        root.Children.Add(_scroll);
-        _members.ItemsSource = room.Members!.Select(m => new Member(m.Uid, $"{room.GameNicknames?.GetValueOrDefault(m.Uid) ?? m.Name} · {m.Uid}")).ToArray();
-        _categories.SelectedItem = "成员检查";
-        _members.SelectedItem = _members.Items.Cast<Member>().FirstOrDefault(m => m.Uid == self);
-        _categories.SelectionChanged += (_, _) => Render();
-        _search.TextChanged += (_, _) => Render();
-        _members.SelectionChanged += (_, _) => Reload(null);
-        _groups.SelectionChanged += (_, _) => { if (!_updating && _groups.SelectedItem is string group) Reload(group); };
+            if (e.Key != Key.Escape || _groups.IsDropDownOpen || Keyboard.FocusedElement is ComboBox { IsDropDownOpen: true }) return;
+            e.Handled = true;
+            if (IsPrompt) Dismiss(); else Close();
+        };
         Reload(null);
+    }
+
+    private void DragHeader(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed && e.OriginalSource is not System.Windows.Controls.Button) DragMove();
     }
 
     private void Fit()
     {
         var work = DpiAwarenessController.GetLogicalWorkAreaRect(this, Owner) ?? SystemParameters.WorkArea;
-        MinWidth = Math.Min(480, work.Width - 24);
-        MinHeight = Math.Min(350, work.Height - 24);
+        MinWidth = Math.Min(600, work.Width - 24);
+        MinHeight = Math.Min(450, work.Height - 24);
         MaxWidth = work.Width - 24;
         MaxHeight = work.Height - 24;
         DpiAwarenessController.PlaceWithinWorkArea(this, work, Height);
     }
 
-    private Style StyleFor(string key) => (Style)Owner.FindResource(key);
-    private TextBlock Text(string text, string style) => new() { Text = text, Style = StyleFor(style), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
-    private Button Button(string text) => new() { Content = text, Style = StyleFor("RoomAction"), Margin = new Thickness(8, 0, 0, 0) };
+    private void ResizeLayout()
+    {
+        var narrow = ActualWidth < 840;
+        _railWidth.Width = new GridLength(narrow ? 0 : Math.Clamp(ActualWidth * .22, 210, 276));
+        Grid.SetColumn(_rail, 0);
+        Grid.SetColumnSpan(_rail, narrow ? 2 : 1);
+        Grid.SetRowSpan(_rail, narrow ? 1 : 2);
+        Grid.SetColumn(_main, narrow ? 0 : 1);
+        Grid.SetColumnSpan(_main, narrow ? 2 : 1);
+        _people.Orientation = narrow ? Orientation.Horizontal : Orientation.Vertical;
+        _memberScroll.HorizontalScrollBarVisibility = narrow ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        _memberScroll.VerticalScrollBarVisibility = narrow ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+        DockPanel.SetDock(_railHeader, narrow ? Dock.Right : Dock.Top);
+        _memberCount.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        _landscape.Visibility = narrow || ActualHeight < 665 ? Visibility.Collapsed : Visibility.Visible;
+        _name.MaxWidth = Math.Max(90, ActualWidth - (narrow ? 390 : 620));
+        _prompt.MaxWidth = Math.Max(250, ActualWidth - 60);
+        _prompt.MaxHeight = Math.Max(280, ActualHeight - 48);
+        _railPanel.Margin = narrow ? new Thickness(10, 6, 10, 0) : new Thickness(12, 14, 12, 0);
+        _identity.Margin = narrow ? new Thickness(14, 8, 14, 4) : new Thickness(22, 18, 22, 9);
+        _footer.Padding = narrow ? new Thickness(10, 7, 10, 7) : new Thickness(20, 13, 20, 13);
+        _scroll.Padding = narrow ? new Thickness(14, 10, 14, 8) : new Thickness(22, 18, 22, 10);
+        foreach (var child in _people.Children.OfType<Button>())
+        {
+            child.MinWidth = narrow ? 116 : 0;
+            child.Padding = narrow ? new Thickness(7, 4, 7, 4) : new Thickness(10, 12, 8, 12);
+        }
+    }
 
-    private bool _refreshPending;
+    private void RenderRoster()
+    {
+        _people.Children.Clear();
+        foreach (var member in _room.Members!)
+        {
+            var uid = member.Uid;
+            bool selected = uid == _selected;
+            var text = _checks.GetValueOrDefault(uid) ?? "未检查";
+            var color = text == "已检查" ? "RoomSuccess" : text is "未检查" or "正在读取" ? "Hint" : "RoomWarning";
+            var item = Named(ActionButton(NameOf(uid), () => { if (uid != _selected) ChangeTarget(uid, _lastGroup.GetValueOrDefault(uid)); }), uid);
+            item.Style = StyleFor("RoomSidebarAction");
+            item.Margin = new Thickness(0, 0, 4, 7);
+            item.Padding = _people.Orientation == Orientation.Horizontal ? new Thickness(7, 4, 7, 4) : new Thickness(10, 12, 8, 12);
+            item.MinWidth = _people.Orientation == Orientation.Horizontal ? 116 : 0;
+            item.ToolTip = $"{NameOf(uid)} · UID {uid} · {text}";
+            var row = new DockPanel();
+            var avatar = new Grid { Width = 39, Height = 39, Margin = new Thickness(0, 0, 10, 0) };
+            var tint = new[] { "#BC805F", "#508FAF", "#917ACA", "#4B9285" }[_room.Members.ToList().IndexOf(member) % 4];
+            avatar.Children.Add(new System.Windows.Shapes.Ellipse { Fill = (Brush)new BrushConverter().ConvertFromString(tint)! });
+            avatar.Children.Add(new TextBlock { Text = "✦", FontSize = 22, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center });
+            row.Children.Add(avatar);
+            var caption = new StackPanel();
+            caption.Children.Add(new TextBlock { Text = NameOf(uid), FontSize = 15, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            var state = Hint(text);
+            state.Foreground = ColorFor(color);
+            caption.Children.Add(state);
+            row.Children.Add(caption);
+            item.Content = row;
+            if (selected)
+            {
+                item.Background = new SolidColorBrush(Color.FromRgb(66, 56, 69));
+                item.BorderBrush = new SolidColorBrush(Color.FromRgb(149, 122, 86));
+                item.Foreground = ColorFor("Accent");
+            }
+            _people.Children.Add(item);
+        }
+    }
+
+    private void ChangeTarget(string uid, string? group)
+    {
+        Guard(() =>
+        {
+            _selected = uid;
+            _details.Clear();
+            _page = "基础设置";
+            Reload(group);
+        });
+    }
 
     internal void RefreshAfterChange()
     {
         if (_closed || !_current()) return;
-        if (_saving || _pending != null) { _refreshPending = true; return; }
+        if (_pending != null || _saving || IsPrompt || HasChanges || _previewing) { _refreshPending = true; return; }
         _refreshPending = false;
-        if (HasChanges || _previewing)
-        {
-            _status.Text = "目标配置有变化，草稿已保留。请重新读取核对。";
-            return;
-        }
-        Reload(_groups.SelectedItem as string);
+        Reload(_snapshot?.Values.Group);
     }
 
     private async void Reload(string? group)
     {
         _pending?.Cancel();
         _snapshot = null;
-        if (group == null) { _groups.ItemsSource = null; _groups.Visibility = Visibility.Collapsed; }
-        if (_members.SelectedItem is not Member member) { _status.Text = "请选择成员"; Render(); return; }
+        var uid = _selected;
+        _checks[uid] = "正在读取";
+        _status.Text = "正在读取目标执行端…";
         using var query = new CancellationTokenSource();
         _pending = query;
-        _status.Text = "正在读取目标执行端…";
         Render();
         if (_readRules != null) _ = RefreshRulesAsync();
-        if (_readShared != null && _type is ControlRoomType.Pot or ControlRoomType.Purchase or ControlRoomType.ChuanSan && !SharedChanged)
-            _ = RefreshSharedAsync(query.Token);
+        if (_readShared != null && _type != ControlRoomType.Hoeing && !SharedChanged) _ = RefreshSharedAsync(query.Token);
         try
         {
-            var result = await _read(new(_room.RoomCode, _type, member.Uid, group), query.Token);
+            var result = await _read(new(_room.RoomCode, _type, uid, group), query.Token);
             if (_closed || query.IsCancellationRequested || _pending != query) return;
-            if (!_current() || result.Uid != member.Uid || result.RoomCode != _room.RoomCode || result.Values.RoomType != _type)
+            if (!_current() || result.Uid != uid || result.RoomCode != _room.RoomCode || result.Values.RoomType != _type
+                || group != null && result.Values.Group != group || result.Values.Group is { } actual && !result.Bindings.Contains(actual))
                 throw new InvalidOperationException("房间或目标已变化，请重新打开");
-            _updating = true;
-            try
-            {
-                _groups.ItemsSource = result.Groups;
-                _groups.SelectedItem = result.Values.Group;
-                _groups.Visibility = result.Groups.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            }
-            finally { _updating = false; }
             _snapshot = result;
-            if (_save != null && _type != ControlRoomType.Pot)
-            {
-                var categories = _categories.ItemsSource.Cast<string>().ToList();
-                var needsPersonal = result.Values.Personal is { } profile && (result.Values.Group == null || profile.Values.Count > 0);
-                if (categories.Contains("本房个人设置") != needsPersonal)
-                {
-                    var selected = _categories.SelectedItem;
-                    if (needsPersonal) categories.Insert(categories.IndexOf("批量配置"), "本房个人设置");
-                    else categories.Remove("本房个人设置");
-                    _categories.ItemsSource = categories;
-                    _categories.SelectedItem = categories.Contains(selected as string ?? "") ? selected : "独立任务";
-                }
-            }
-            var access = result.CanWrite ? "可编辑" : result.Values.GlobalRevision != null ? "可编辑全局设置" : "只读";
-            _status.Text = $"{DateTime.Now:HH:mm:ss} 读取 · {access} · {(result.Values.Running == null ? "未确认本轮" : "已读取本轮值")}";
+            _lastGroup[uid] = result.Values.Group;
+            _checks[uid] = CheckMember(result);
+            _status.Text = result.CanWrite || result.Values.GlobalRevision != null ? "暂无修改" : "只读 · 请核对连接和版本";
         }
         catch (Exception ex) when (!_closed && _pending == query && !query.IsCancellationRequested)
         {
             _status.Text = ex is InvalidOperationException ? ex.Message : "读取失败，请检查执行端连接和配置";
+            _checks[uid] = _status.Text.Contains("离线") ? "离线" : "未读取";
         }
         catch (Exception) when (_closed || query.IsCancellationRequested || _pending != query) { }
         finally { if (_pending == query) _pending = null; }
@@ -256,150 +269,75 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         }
     }
 
-    private void Render()
+    private IEnumerable<string> Pages()
     {
-        _previewing = false;
-        _content.Children.Clear();
-        _scroll.ScrollToTop();
-        var category = _categories.SelectedItem as string;
-        _editorRequest++;
-        if (category == "执行端编排")
-        {
-            if (_members.SelectedItem is Member target && target.Uid == _self) _ = RenderActionsAsync();
-            else _content.Children.Add(Text("此页使用当前连接的执行端档案，请先在顶部选择该执行端本人。", "RoomHelperText"));
-            return;
-        }
-        var filter = _search.Text.Trim();
-        var snapshot = _snapshot;
-        var values = snapshot?.Values;
-        void Row(string section, string name, string? value, string? field = null, string? taskId = null)
-        {
-            if (filter.Length == 0 ? section != category : !(section + name + value).Contains(filter, StringComparison.OrdinalIgnoreCase)) return;
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
-            var title = Text(name, "RoomHelperText");
-            var data = Text(string.IsNullOrEmpty(value) ? "留空" : value, "RoomHelperText");
-            data.Foreground = Foreground;
-            FrameworkElement editor = field != null && snapshot != null && (snapshot.CanWrite || section == "BGI 设置" && values?.GlobalRevision != null) && _save != null
-                ? CreateEditor(snapshot, taskId, field, value ?? "", data, section == "本房个人设置", section == "BGI 设置") : data;
-            Grid.SetColumn(editor, 1);
-            row.Children.Add(title);
-            row.Children.Add(editor);
-            _content.Children.Add(new Border { Style = StyleFor("RoomCard"), Child = row, Margin = new Thickness(0, 0, 0, 6) });
-        }
-        if (category == "批量配置") { RenderBatch(); return; }
-        if (category == "传三设置" && filter.Length == 0) { RenderChuanSan(); return; }
-        if (_room.ChuanSanSettings is { } plan)
-        {
-            Row("传三设置", "固定路线", "传奇（4人）");
-            Row("传三设置", "固定人数", plan.PartySize + " 人");
-            Row("传三设置", "每组小号", plan.HoldersPerGroup.ToString());
-            Row("传三设置", "小号世界数", plan.HolderWorlds.ToString());
-            Row("传三设置", "小号跟跑", plan.HoldersFollow ? "开启" : "仅组队");
-            Row("传三设置", "优先打主号世界", plan.MainWorlds ? "开启" : "关闭");
-            Row("传三设置", "提前准备下一组小号", plan.PrepareNext ? "开启" : "关闭");
-            Row("传三设置", "全部经验停止", plan.StopOnAllExp ? "开启" : "关闭");
-        }
-        if (_saveShared != null && filter.Length == 0 && category is "团购共享" or "世界与上限")
-        {
-            RenderShared();
-            return;
-        }
-        if (_type == ControlRoomType.Hoeing && category == "房主同步" && filter.Length == 0)
-        {
-            var tasks = values?.Tasks.Where(t => t.Enabled).ToArray();
-            if (tasks is [var host] && host.Values.GetValueOrDefault("角色") == "房主")
-            {
-                _content.Children.Add(Text("直接修改房主的 BGI 任务和配置组，开跑时按原流程同步。", "RoomHelperText"));
-                foreach (var field in RoomExecutionRules.For(_type))
-                {
-                    if (field.Key is "fightExtraWaitSeconds" or "rejoinMaxWaitSeconds" || _rules?.Values.ContainsKey(field.Key) == true) continue;
-                    if (host.Values.TryGetValue(field.Label, out var taskValue))
-                        Row("房主同步", field.Label, taskValue, field.Label, host.TaskId);
-                    else if (values!.GroupValues.TryGetValue(field.Label, out var groupValue))
-                        Row("房主同步", field.Label, groupValue, field.Label);
-                }
-            }
-            else _content.Children.Add(Text("请在顶部选择房主及其执行组。", "RoomHelperText"));
-        }
-        if (_readRules != null && _type != ControlRoomType.Purchase && (category is "房间统一" or "房主同步" || filter.Length > 0))
-            RenderRules(filter);
-        if (category == "成员检查" && filter.Length == 0) RenderChecks();
-        foreach (var m in _room.Members!)
-        {
-            var role = _room.PotSettings?.HolderUids.Contains(m.Uid) == true ? "仅提供世界" : _room.PurchaseSettings?.HolderUids.Contains(m.Uid) == true ? "占位小号" : _type == ControlRoomType.Hoeing ? "成员" : "主号";
-            if (IsChuanHolder(m.Uid)) role = _room.ChuanSanSettings!.HoldersFollow ? "跟跑环境" : "仅提供世界";
-            var result = IsHolder(m.Uid) ? "无需跟跑配置" : snapshot?.Uid == m.Uid ? CheckMember(snapshot) : _checks.GetValueOrDefault(m.Uid) ?? "未核对";
-            Row("成员检查", m.Name + " · " + m.Uid, role + " · " + result);
-        }
-        if (_room.PotSettings is { } pot)
-        {
-            Row("世界与上限", "采集主号世界", pot.MainWorlds ? "是" : "否");
-            Row("世界与上限", "采集小号世界", pot.HolderWorlds ? "是" : "否");
-            Row("世界与上限", "每位主号上限", pot.Limit + " 个世界");
-            Row("世界与上限", "固定线路", "至冬-盗罐者");
-        }
-        if (_room.PurchaseSettings is { } purchase)
-        {
-            Row("团购共享", "主号未上线顺延", purchase.MainOnlineWaitSeconds + " 秒");
-            Row("团购共享", "主号最终上线", purchase.FinalOnlineWaitSeconds + " 秒");
-            Row("团购共享", "小号准备上线", purchase.HolderPreparationWaitSeconds + " 秒");
-            Row("团购共享", "集合阶段小号恢复", purchase.GatheringRecoveryWaitSeconds + " 秒");
-            Row("团购共享", "短线调试", purchase.ShortRouteMode is null ? "未确认" : purchase.ShortRouteMode == true ? "开启" : "关闭");
-        }
-        if (_type == ControlRoomType.Hoeing)
-        {
-            Row("组队与轮换", "登记成员", _room.Members!.Count + " 人");
-            Row("组队与轮换", "传送同步", "按实际同步点和服务端指令等待");
-            Row("组队与轮换", "落后追赶", "固定启用 · 在房间统一中设置追赶段数");
-        }
-        if (_type != ControlRoomType.Purchase)
-        {
-            if (values?.Running is { } running)
-                foreach (var (key, value) in running) Row("本轮执行", key, value);
-            else Row("本轮执行", "执行值", "尚未确认当前成员在此房间的运行设置");
-            if (_rules != null) Row("本轮执行", "已保存房间版本", _rules.Revision);
-        }
-        if (values != null && snapshot != null)
-        {
-            Row("任务绑定", "已绑定配置组", snapshot.Bindings.Length == 0 ? "未绑定配置组" : string.Join("、", snapshot.Bindings));
-            Row("任务绑定", "当前查看", values.Group ?? "请选择顶部配置组");
-            if (category == "任务绑定" && filter.Length == 0 && _type != ControlRoomType.Pot && !IsChuanHolder(snapshot.Uid))
-            {
-                if (snapshot.Bindings.Length == 0) RenderBinding(snapshot);
-                RenderSetup(snapshot);
-            }
-            foreach (var task in values.Tasks)
-            {
-                var title = $"第 {task.Index} 项 · {task.Name}";
-                Row("任务绑定", title, task.Enabled ? "已启用" : "未启用");
-                if (_type == ControlRoomType.Hoeing)
-                {
-                    Row("组队与轮换", title + " · 角色", task.Values.GetValueOrDefault("角色"));
-                    Row("组队与轮换", title + " · 加入方式", task.Values.GetValueOrDefault("加入方式"));
-                    Row("组队与轮换", title + " · 目标房主", task.Values.GetValueOrDefault("指定房主名称"));
-                }
-                foreach (var (key, value) in task.Values)
-                {
-                    var waitOnly = key is "战斗额外等待（秒）" or "重新加入或复苏额外等待（秒）";
-                    Row("独立任务", title + "\n" + key + (waitOnly ? " · 仅房间统一设置启用额外计时" : ""), value, key, task.TaskId);
-                }
-            }
-            foreach (var (key, value) in values.GroupValues) Row("配置组", key, value, key);
-            if (values.Personal is { } personal)
-            {
-                if (category == "本房个人设置" && filter.Length == 0)
-                    _content.Children.Add(Text(values.Group == null ? "此成员没有绑定组，以下设置只用于本房。" : "以下旧设置优先于 BGI 原配置。解除后直接使用原配置。", "RoomHelperText"));
-                foreach (var (key, value) in personal.Values) Row("本房个人设置", key, value ?? "继承", key);
-            }
-            if (category == "BGI 设置" && filter.Length == 0 && values.GlobalOptions != null)
-                _content.Children.Add(Text("BGI 全局默认 · 修改会影响该执行端其他房间及单机任务。", "RoomHelperText"));
-            foreach (var (key, value) in values.Defaults) Row("BGI 设置", key, value, key);
-            if (_type != ControlRoomType.Purchase) Row("策略资源", "固定联机策略", values.FixedStrategyAvailable ? "已找到" : "未找到");
-            foreach (var strategy in values.Strategies) Row("策略资源", "战斗策略", strategy);
-        }
-        if (_content.Children.Count == 0)
-            _content.Children.Add(Text(filter.Length > 0 ? "没有匹配的已读取设置" : values == null ? _status.Text : "暂无相关设置，请核对配置组和任务", "RoomHelperText"));
+        var pages = _type == ControlRoomType.Purchase ? new[] { "基础设置", "组队与线路", "拾取与吃药", "团购共享" }
+            : RoomExecutionFields.Pages.Where(p => p != "联机同步" || IsHost);
+        if (_type == ControlRoomType.Pot) pages = pages.Append("世界与上限");
+        if (IsEnvironment && _snapshot?.Values is { Group: null, Personal: not null }) pages = pages.Append("本房个人设置");
+        if (_type == ControlRoomType.ChuanSan) pages = pages.Append("传三设置");
+        if (_type != ControlRoomType.Hoeing && _readRules != null) pages = pages.Append("房间统一");
+        if ((_type == ControlRoomType.Hoeing && _rules?.Values.Count > 0) || _snapshot?.Values is { Group: not null, Personal.Values.Count: > 0 })
+            pages = pages.Append("旧设置");
+        return pages;
     }
+
+    private void Render(bool keepPosition = false)
+    {
+        if (_closed || _previewing) return;
+        _content.Children.Clear();
+        RenderRoster();
+        _name.Text = NameOf(_selected);
+        _uid.Text = "UID " + _selected;
+        _role.Text = IsEnvironment ? (_type == ControlRoomType.Pot ? "罐子" : "跟跑环境") : CurrentValue("角色") ?? "";
+        _binding.Children.Clear();
+        _updating = true;
+        var groups = _snapshot?.Groups.Where(_snapshot.Bindings.Contains).Distinct().ToArray() ?? [];
+        if (IsEnvironment && _type == ControlRoomType.Pot) groups = ["本房个人设置", .. groups];
+        if (groups.Length > 1)
+        {
+            _binding.Children.Add(Hint("绑定配置组  "));
+            _groups.ItemsSource = groups;
+            _groups.SelectedItem = _snapshot?.Values.Group ?? (IsEnvironment ? "本房个人设置" : null);
+            _binding.Children.Add(_groups);
+        }
+        else
+        {
+            var label = _snapshot == null ? "未读取" : IsEnvironment ? "本房个人设置" : _snapshot.Values.Group ?? "未绑定";
+            if (!IsEnvironment && ActualWidth >= 670) _binding.Children.Add(Hint("绑定配置组  "));
+            _binding.Children.Add(new Border { Style = StyleFor("RoomCard"), Padding = new Thickness(12, 7, 12, 7), MaxWidth = 240,
+                Child = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = label } });
+        }
+        _updating = false;
+        var pages = Pages().ToArray();
+        if (!pages.Contains(_page)) _page = pages[0];
+        _tabs.Children.Clear();
+        _tabs.IsEnabled = _people.IsEnabled = _groups.IsEnabled = !_previewing;
+        foreach (var page in pages)
+        {
+            var button = ActionButton(page, () => Go(page));
+            button.Style = (Style)Resources["TabButton"];
+            button.Tag = _page == page ? "Selected" : null;
+            button.Margin = new Thickness(0, 0, 21, 0);
+            _tabs.Children.Add(button);
+        }
+        if (!keepPosition) _scroll.ScrollToTop();
+        if (_page is "团购共享" or "世界与上限") RenderShared();
+        else if (_page == "传三设置") RenderChuanSan();
+        else if (_page == "房间统一") RenderRules("");
+        else if (_page == "旧设置") RenderOldSettings();
+        else if (_page == "本房个人设置") RenderEnvironment();
+        else if (_snapshot is { } source) RenderSettings(source);
+        else _content.Children.Add(Hint(_status.Text));
+        UpdatePreviewButton();
+    }
+
+    private void Go(string page)
+    {
+        if (_page == page || _previewing) return;
+        if (_page == "传三设置" && _readChuan != null) StageChuan();
+        _page = page;
+        Render();
+    }
+
 }

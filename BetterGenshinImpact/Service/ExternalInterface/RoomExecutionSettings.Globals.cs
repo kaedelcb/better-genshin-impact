@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Service.Execution;
@@ -35,8 +36,25 @@ internal static partial class RoomExecutionSettings
         new("rapidRevivalThreshold", "短时复苏次数", Min: 2, Max: 10), new("routeRevivalCap", "单线复苏上限", Min: 2, Max: 10)
     ];
 
-    private static IEnumerable<(Field Field, object Owner)> GlobalFields(AllConfig config, string type)
+    private static readonly Field[] ServerFields =
+    [
+        new("assistantRoomServerUrl", "助手房间服务器"), new("hoeingTaskServerUrl", "锄地任务服务器"),
+        new("routeDownloadServerUrl", "线路下载服务器")
+    ];
+
+    private static IEnumerable<(Field Field, object Owner)> GlobalFields(AllConfig config, string type, bool editor = false)
     {
+        if (editor)
+        {
+            yield return (new("useOfficialTeleport", "传送", ["快速拖动"]), config.TpConfig);
+            yield return (new("stepIntervalMilliseconds", "鼠标移动间隔（毫秒）", Min: 2, Max: 100), config.TpConfig);
+            yield return (new("mapZoomDistanceForce", "传送整体识别延时", Min: 0, Max: 5, Decimal: true), config.TpTaskFastDragConfig);
+            yield return (PathingFields.Single(f => f.Key == "mapMatchingMethod"), config.PathingConditionConfig);
+            yield return (new("useNewCameraOrientation", "新版物理边界算法", Flag: true), config.PathingConditionConfig);
+            yield return (new("enableCameraOrientationGrayFallback", "低置信度时灰度回退", Flag: true), config.PathingConditionConfig);
+            foreach (var field in ServerFields) yield return (field, config.OnlineServerConfig);
+            yield break;
+        }
         foreach (var field in TeleportFields) yield return (field, config.TpConfig);
         if (type != "purchase")
         {
@@ -58,9 +76,7 @@ internal static partial class RoomExecutionSettings
             yield return (new("restartGameWhenNotReadyInMultiplayer", "联机未就绪时重启", Flag: true), config.GenshinStartConfig);
             yield return (new("multiplayerRestartGameAfterSeconds", "未就绪重启等待（秒）", Min: 30, Max: 86400), config.GenshinStartConfig);
         }
-        yield return (new("assistantRoomServerUrl", "助手房间服务器"), config.OnlineServerConfig);
-        yield return (new("hoeingTaskServerUrl", "锄地任务服务器"), config.OnlineServerConfig);
-        yield return (new("routeDownloadServerUrl", "线路下载服务器"), config.OnlineServerConfig);
+        foreach (var field in ServerFields) yield return (field, config.OnlineServerConfig);
         foreach (var field in PathingFields) yield return (field, config.PathingConditionConfig);
         foreach (var field in FightFields) yield return (field, config.AutoFightConfig);
         if (type != "purchase")
@@ -83,36 +99,40 @@ internal static partial class RoomExecutionSettings
         return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
     }
 
-    private static bool SafeServer(string address) => GameTask.AutoHoeing.CoordinatorServerAddress.IsConfigured(address)
+    private static bool SafeServer(string address) => Regex.IsMatch(address, @"\Ahttps?://[^\s\\/?#@]+/?\z", RegexOptions.IgnoreCase)
+        && GameTask.AutoHoeing.CoordinatorServerAddress.IsConfigured(address)
         && Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
         && uri.AbsolutePath == "/" && !GameTask.AutoHoeing.CoordinatorServerAddress.IsRetiredOfficialAddress(address);
 
-    private static void AppendGlobals(JObject response, string type, AllConfig config)
+    private static string ProjectAddress(string? address) => string.IsNullOrEmpty(address) ? ""
+        : SafeServer(address) ? address : "自定义地址 · 请在本机核对";
+
+    private static void AppendGlobals(JObject response, string type, AllConfig config, bool editor)
     {
-        var fields = GlobalFields(config, type).ToArray();
-        var values = fields.ToDictionary(x => x.Field.Label, x => GlobalValue(x.Field, x.Owner));
-        foreach (var (field, owner) in fields.Where(x => x.Owner == config.OnlineServerConfig))
+        var fields = GlobalFields(config, type, editor).ToArray();
+        var values = editor ? (JObject)response["defaults"]! : new JObject();
+        foreach (var (field, owner) in fields)
         {
-            var address = GlobalValue(field, owner);
-            if (address.Length > 0 && !SafeServer(address)) values[field.Label] = "自定义地址 · 请在本机核对";
+            var text = GlobalValue(field, owner);
+            values[field.Label] = owner == config.OnlineServerConfig ? ProjectAddress(text) : ProjectText(text);
         }
         if (type != "purchase")
         {
-            values["跳过等待快捷键"] = config.HotKeyConfig.SkipPartyWaitHotkey;
-            values["昵称模板目录"] = string.IsNullOrWhiteSpace(config.AutoHoeingConfig.MemberNameTemplateMatchDir) ? "默认目录" : "已配置本机目录";
+            if (!editor) values["跳过等待快捷键"] = ProjectText(config.HotKeyConfig.SkipPartyWaitHotkey);
+            if (!editor) values["昵称模板目录"] = string.IsNullOrWhiteSpace(config.AutoHoeingConfig.MemberNameTemplateMatchDir) ? "默认目录" : "已配置本机目录";
             values["锄地地址来源"] = GameTask.AutoHoeing.OnlineServerConfig.IsSet(config.OnlineServerConfig.HoeingTaskServerUrl) ? "统一设置覆盖任务地址" : "使用任务配置或默认地址";
             values["线路下载地址来源"] = GameTask.AutoHoeing.OnlineServerConfig.IsSet(config.OnlineServerConfig.RouteDownloadServerUrl) ? "统一设置覆盖任务地址" : "使用任务配置或默认地址";
         }
         var options = Options(fields.Select(x => x.Field), StrategyFiles(Path.Combine(Global.UserRoot, "AutoFight")));
-        response["defaults"] = JObject.FromObject(values);
+        if (!editor) response["defaults"] = values;
         response["globalOptions"] = JObject.FromObject(options);
-        response["globalRevision"] = GlobalRevision(config, type);
+        response["globalRevision"] = GlobalRevision(config, type, editor);
     }
 
-    private static string GlobalRevision(AllConfig config, string type)
+    private static string GlobalRevision(AllConfig config, string type, bool editor = false)
     {
         var version = System.Windows.Application.Current is App ? App.GetService<IConfigService>() as ConfigService : null;
-        var values = GlobalFields(config, type).Select(x => GlobalValue(x.Field, x.Owner)).ToArray();
+        var values = GlobalFields(config, type, editor).Select(x => GlobalValue(x.Field, x.Owner)).ToArray();
         return TaskConfigurationContract.Revision(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { version = version?.RoomSettingsRevision, values }));
     }
 
@@ -122,25 +142,33 @@ internal static partial class RoomExecutionSettings
         var service = App.GetService<IConfigService>() as ConfigService;
         if (service == null || changes.Count is < 1 or > 64 || type is not ("hoeing" or "pot" or "purchase" or "chuansan"))
             return InstanceIpcEnvelope.Failure(request, "room_settings_rejected", "全局设置暂不可用");
+        var editor = IsEditor(request.Data, type);
         var changed = false;
         try
         {
             await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             {
                 if (!current() || ExecutionRequestContract.Validate(request) != null || !PreemptionGate.Authorize(null)
-                    || !service.RoomSettingsPersisted || GlobalRevision(config, type) != revision || !ReferenceEquals(config, ConfigService.Config))
+                    || !service.RoomSettingsPersisted || GlobalRevision(config, type, editor) != revision || !ReferenceEquals(config, ConfigService.Config))
                     throw new InvalidOperationException("全局设置已变化，请重新读取");
-                var fields = GlobalFields(config, type).ToArray();
+                if (editor && (ExecutionScope.HasActive || GameTask.Common.TaskControl.TaskSemaphore.CurrentCount == 0
+                    || RemoteEditSession.State != "idle" || System.Windows.Application.Current.Windows.OfType<System.Windows.Window>()
+                        .Any(w => w.IsVisible && w != System.Windows.Application.Current.MainWindow)))
+                    throw new InvalidOperationException("BGI 正在运行或编辑，请在本机操作完成后保存");
+                if (editor && config.TpConfig.UseOfficialTeleport && changes["传送"]?.ToString() != "快速拖动"
+                    && (changes["鼠标移动间隔（毫秒）"] != null || changes["传送整体识别延时"] != null))
+                    throw new InvalidDataException("请先切换为快速拖动");
+                var fields = GlobalFields(config, type, editor).ToArray();
                 var edits = new List<(object Owner, System.Reflection.PropertyInfo Property, object? Old, object? New)>();
                 foreach (var item in changes.Properties())
                 {
                     var (field, owner) = fields.SingleOrDefault(x => x.Field.Label == item.Name);
                     if (field == null || item.Value.Type != JTokenType.String) throw new InvalidDataException("不支持的全局设置");
                     var text = item.Value.ToString();
-                    if (owner == config.OnlineServerConfig && text.Length > 0 && !SafeServer(text))
+                    if (owner == config.OnlineServerConfig && (text.Length > 256 || text.Length > 0 && !SafeServer(text)))
                         throw new InvalidDataException("请填写不含凭据、参数或路径的服务器地址，或留空恢复默认");
                     var property = owner.GetType().GetProperty(char.ToUpperInvariant(field.Key[0]) + field.Key[1..])!;
-                    var value = field.Key == "useOfficialTeleport" ? text switch { "公版" => true, "快速拖动" => false, _ => throw new InvalidDataException("传送方式无效") }
+                    var value = field.Key == "useOfficialTeleport" ? text switch { "公版" when !editor => true, "快速拖动" => false, _ => throw new InvalidDataException("传送方式无效") }
                         : ParseValue(field, text, Global.UserRoot).ToObject(property.PropertyType);
                     var old = property.GetValue(owner);
                     if (!Equals(old, value)) edits.Add((owner, property, old, value));

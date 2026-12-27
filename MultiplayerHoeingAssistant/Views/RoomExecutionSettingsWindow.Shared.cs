@@ -33,7 +33,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         {
             if (id == _sharedRead) _sharedReading = false;
         }
-        if (!_previewing && !_closed) Render();
+        if (!_previewing && !_closed && _page is "团购共享" or "世界与上限" or "传三设置") Render();
     }
     private PurchaseRoomSettings? _purchaseDraft;
     private string[]? _waitDraft;
@@ -96,7 +96,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         for (var i = 0; i < WaitLabels.Length; i++)
         {
             var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-            var input = new TextBox { Style = _search.Style, Text = waits[i], Width = 110 };
+            var input = new TextBox { Style = (Style)Owner.FindResource(typeof(TextBox)), Text = waits[i], Width = 110 };
             inputs.Add(input);
             DockPanel.SetDock(input, Dock.Right);
             row.Children.Add(input);

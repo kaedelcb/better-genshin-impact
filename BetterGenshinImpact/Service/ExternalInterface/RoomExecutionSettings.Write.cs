@@ -3,14 +3,17 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.GameTask.AutoArtifactsGroupPurchasing;
+using BetterGenshinImpact.GameTask.AutoHoeing;
 using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.ViewModel.Pages;
+using BetterGenshinImpact.ViewModel.Pages.View;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.Service.ExternalInterface;
@@ -103,16 +106,84 @@ internal static partial class RoomExecutionSettings
         new("rotaryFactor", "旋转寻敌系数", Min: 1), new("goDistance", "索敌距离", Min: 0)
     ];
 
+    // 编辑器只编辑原任务和原组。旧字段表仍供旧版、个人覆盖、执行规则及全局投影使用。
+    private static readonly Field[] EditorTaskFields =
+    [
+        new("accountName", "账户名称"), new("playerName", "玩家名称"), new("playerUid", "玩家 UID"),
+        new("expectedPlayerCount", "期望人数", ["2", "3", "4"], Min: 2, Max: 4),
+        new("coordinatorServerUrl", "联机服务器地址"), new("routeDownloadUrl", "线路下载地址"),
+        .. HoeingFields.Where(f => f.Key is "multiplayerRole" or "standbyOnly" or "multiplayerPartyName" or "multiplayerStartAvatarName"
+            or "multiplayerUseFixedFightStrategy" or "partyTimeoutSeconds" or "partyTimeoutAction" or "multiWorldEnabled" or "multiWorldCount"
+            or "roomWhitelist" or "hoeingGuardMode" or "guardUnexecutedRouteThreshold" or "selectedBuiltinRoute" or "startRouteIndex"
+            or "routeFilterKeywords" or "routeRetryModeKeywords" or "autoUpdateRoutes" or "lagSegmentThreshold" or "debugMode"
+            or "syncPointMinDistance" or "fightTimeoutSeconds" or "fastSyncPointEnabled" or "fastSyncPathingDistance" or "fastSyncTeleportLoadingDelayMs"
+            or "sharedFightEndQuorumEnabled" or "sharedFightEndQuorumRatio" or "enableKazuhaSync" or "kazuhaSyncWaitSeconds"
+            or "kazuhaSyncTimeoutSeconds" or "kazuhaWaitSkillCdSeconds" or "kazuhaSecondApproachMaxSteps" or "enableExpCapStop"
+            or "expCapDetectAllExp" or "enablePickupStop" or "kazuhaReturnAbnormalCoordThreshold" or "kazuhaReturnReseedRetryCount"
+            or "kazuhaReturnPreDistanceZeroRetryTimeoutMs" or "pickupMode" or "findFInterval" or "pickupDelay" or "rollingDelay" or "scrollCycle"
+            || f.Key.StartsWith("medicineFood", StringComparison.Ordinal)).Select(f => f.Key switch
+        {
+            "findFInterval" => f with { Min = 10, Max = 200 }, "pickupDelay" => f with { Min = 16, Max = 500 },
+            "rollingDelay" => f with { Min = 16, Max = 200 }, "scrollCycle" => f with { Min = 500, Max = 3000 },
+            "guardUnexecutedRouteThreshold" => f with { Max = 1000 }, "lagSegmentThreshold" => f with { Choices = ["1", "2", "3"] },
+            "multiWorldCount" => f with { Choices = ["1", "2", "3", "4"] },
+            _ when f.Key.StartsWith("medicineFoodSlot", StringComparison.Ordinal) => f with { Choices = ["1", "2", "3", "4"] },
+            _ when f.Min != null && f.Max == null => f with { Max = 999999 },
+            _ => f
+        })
+    ];
+
+    private static readonly Field[] EditorFightFields =
+    [
+        new("guardianAvatar", "战斗盾奶位", ["", "1", "2", "3", "4"]), new("guardianAvatarHold", "长按 E 技能", Flag: true),
+        new("guardianCombatSkip", "禁用盾奶位战斗策略", Flag: true), new("burstEnabled", "自动释放 Q", Flag: true),
+        new("useEqList", "Q 释放的序号顺序"), new("useSkillList", "自动 Q 过程中的技能设置"),
+        new("takeMedicineEnabled", "战斗中自动吃药", Flag: true), new("checkInterval", "检测间隔（毫秒）", Min: 0, Max: 999999),
+        new("medicineInterval", "吃药间隔（毫秒）", Min: 0, Max: 999999), new("recoverMaxCount", "单次吃药上限", Min: 0, Max: 999999),
+        new("endBloodCheackEnabled", "战后检测吃药回血", Flag: true), new("qRecoverAvatar", "战后仅通过技能回血", Flag: true),
+        new("mavuikaMotorcycleCheckEnabled", "玛薇卡摩托状态检测", Flag: true), new("arlecchinoBurstLowHpGateEnabled", "阿蕾奇诺红血才放 Q", Flag: true),
+        new("arlecchinoAutoEnabled", "阿蕾奇诺普攻自动 EQ", Flag: true), new("qiKong", "生命之契判断阈值", Min: 0, Max: 220),
+        new("emilieTxtSkillOnceEnabled", "艾梅莉埃文本策略仅放一次 E", Flag: true),
+        new("chascaBulletThreshold", "恰斯卡弹槽识别阈值", Min: 0, Max: 1, Decimal: true), new("chascaSequenceSlotCount", "恰斯卡序列槽数量", Min: 1, Max: 5)
+    ];
+
+    private static readonly Field[] EditorDetectionFields =
+    [
+        new("checkBeforeBurst", "旋转寻敌的 Q 前检测", Flag: true), new("isFirstCheck", "尝试面敌", Flag: true),
+        new("rotationMode", "不等待旋转结束", Flag: true), new("endModel", "快速连续检查模式", Flag: true),
+        new("checkEndDelay", "检查战斗结束的延时（秒）"), new("beforeDetectDelay", "默认检查延时（秒）"),
+        new("paimonEndModel", "派蒙检查模式", Flag: true), new("doubleEndEnbled", "派蒙模式二次检查", Flag: true),
+        new("doubleEndDelay", "二次检查间隔（毫秒）", Min: 0, Max: 999999)
+    ];
+
+    private static readonly Field[] EditorGroupFields =
+    [
+        .. GroupFields.Where(f => f.Key is "enabled" or "autoFightEnabled" or "strategyName" or "autoEatEnabled" or "quicklySkip"
+            or "combatScriptEndDelayMs" or "pickDropsAfterFightEnabled" or "pickDropsAfterFightSeconds" or "swimmingEnabled"
+            or "fightFinishDetectEnabled" or "actionSchedulerByCd" or "autoCombatEq" || DetectionField(f.Key)).Select(f => f.Key switch
+        {
+            "rotaryFactor" => f with { Max = 13 }, "returnToFightPointIntervalMs" => f with { Min = 1, Max = 999999 },
+            "returnToFightPointTimeTriggerSeconds" => f with { Max = 600 },
+            _ when f.Min != null && f.Max == null => f with { Max = 999999 },
+            _ => f
+        }),
+        .. EditorFightFields, .. EditorDetectionFields
+    ];
+
     private static bool FightField(string key) => key is "strategyName" or "pickDropsAfterFightEnabled" or "pickDropsAfterFightSeconds"
         or "swimmingEnabled" or "fightFinishDetectEnabled" or "actionSchedulerByCd" or "autoCombatEq" or "teamNames" or "onlyPickEliteDropsMode" or "countryName";
     private static bool DetectionField(string key) => key is "fastCheckEnabled" or "fastCheckParams" or "rotateFindEnemyEnabled"
         or "fightWaitNotEndTime" or "fastCheckDelay" or "rotaryFactor" or "goDistance" || key.StartsWith("returnToFightPoint", StringComparison.Ordinal);
 
+    // 仅原组读写识别新增子项。旧全局枚举和执行期覆盖仍使用原有字段判断。
+    private static bool GroupFight(Field field) => FightField(field.Key) || EditorFightFields.Contains(field);
+    private static bool GroupDetection(Field field) => DetectionField(field.Key) || EditorDetectionFields.Contains(field);
+
     private static Dictionary<string, string[]> Options(IEnumerable<Field> fields, string?[] strategies) => fields.ToDictionary(f => f.Label,
         f => f.Key == "strategyName" ? new[] { "根据队伍自动选择" }.Concat(strategies.OfType<string>()).Distinct().ToArray()
             : f.Flag ? Switch : f.Choices ?? []);
 
-    private static JToken ParseValue(Field field, string text, string userRoot)
+    private static JToken ParseValue(Field field, string text, string userRoot, string[]? routes = null)
     {
         if (text.Length > 1024 || text.Any(char.IsControl)) throw new InvalidDataException("参数格式无效");
         if (field.Flag) return text switch { "开启" => true, "关闭" => false, _ => throw new InvalidDataException("开关值无效") };
@@ -126,7 +197,7 @@ internal static partial class RoomExecutionSettings
             if (field.Key == "mode") return index;
             if (field.Key is "recoverTiming" or "partyTimeoutAction") return index;
         }
-        if (field.Key == "selectedBuiltinRoute" && !RouteChoices(userRoot).Contains(text))
+        if (field.Key == "selectedBuiltinRoute" && !(routes ?? RouteChoices(userRoot)).Contains(text))
             throw new InvalidDataException("目标执行端没有此线路");
         if (field.Key == "guardianElementalSkillSecondInterval" && text.Length > 0 &&
             (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var interval) || !double.IsFinite(interval) || interval < 0))
@@ -147,6 +218,53 @@ internal static partial class RoomExecutionSettings
             return field.Decimal ? new JValue(value) : new JValue((int)value);
         }
         return text;
+    }
+
+    private static JToken ParseEditorValue(Field field, string text, string root, Dictionary<string, string[]>? routeOptions)
+    {
+        if (text.Length > 256 || LocalPath(text) || text == HiddenPath) throw new InvalidDataException(field.Label + "格式无效");
+        if (field.Key == "accountName" && text.Length > 0 && (!GroupConfigWriteContract.IsValidGroupName(text)
+            || text.Trim() != text || text.EndsWith('.') || text.Length > 250
+            || Regex.IsMatch(text, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", RegexOptions.IgnoreCase)))
+            throw new InvalidDataException("账户名称不能包含路径或非法文件名");
+        if (field.Key == "playerName" && (string.IsNullOrWhiteSpace(text) || text.Length > 64))
+            throw new InvalidDataException("请填写有效的玩家名称");
+        if (field.Key == "playerUid" && (text.Length is < 1 or > 20 || !text.All(char.IsAsciiDigit)))
+            throw new InvalidDataException("玩家 UID 应为 1～20 位数字");
+        if (field.Key is "coordinatorServerUrl" or "routeDownloadUrl" && text.Length > 0 && !SafeServer(text))
+            throw new InvalidDataException("请填写不含凭据、参数或路径的服务器地址，或留空恢复默认");
+        if (field.Key is "useEqList" or "useSkillList") ValidateSkillList(field, text);
+        if (field.Key is "beforeDetectDelay" or "checkEndDelay") ValidateDetectionDelay(field, text);
+        if (field.Key == "fastCheckParams" && text.Split(';').Any(part => double.TryParse(part, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
+            && (!double.IsFinite(seconds) || Math.Abs(seconds) > 999999)))
+            throw new InvalidDataException("快速检查参数中的秒数超出允许范围");
+        return ParseValue(field, text, root, routeOptions?.GetValueOrDefault("执行线路"));
+    }
+
+    private static void ValidateSkillList(Field field, string text)
+    {
+        // 与茶包战斗的队伍序号和 H/F/A/C 标记一致，拒绝会导致重复出招或重复填入普攻时长的配置。
+        var slots = new HashSet<char>();
+        foreach (var part in text.Split([',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var pattern = field.Key == "useEqList" ? @"^[1-4]C?$" : @"^[1-4](?:H|F|A(?:\([0-9]{1,6}\))?)*$";
+            if (!Regex.IsMatch(part, pattern) || !slots.Add(part[0]) || part.Count(c => c == 'H') > 1
+                || part.Count(c => c == 'F') > 1 || part.Count(c => c == 'A') > 1)
+                throw new InvalidDataException(field.Label + "请核对队伍序号和技能标记");
+        }
+    }
+
+    private static void ValidateDetectionDelay(Field field, string text)
+    {
+        // 两项都是字符串；结束延时允许“默认秒数;角色,秒数;”形式，不能把角色单独延时转成数值覆盖。
+        static bool Valid(string value) => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
+            && double.IsFinite(seconds) && seconds is >= 0 and <= 999999;
+        if (field.Key == "beforeDetectDelay" ? !Valid(text) : text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(part =>
+            {
+                var values = part.Split(',');
+                return values.Length > 2 || values.Length == 2 && string.IsNullOrWhiteSpace(values[0]) || !Valid(values[^1]);
+            })) throw new InvalidDataException(field.Label + "格式或范围无效");
     }
 
     internal static bool AddNativeTask(TaskConfigurationContract.Snapshot snapshot, string type, string? uid, string? nickname, JObject changes)
@@ -177,28 +295,52 @@ internal static partial class RoomExecutionSettings
         return true;
     }
 
-    internal static bool Patch(TaskConfigurationContract.Snapshot snapshot, string type, string? taskId, JObject changes, string userRoot)
+    internal static bool Patch(TaskConfigurationContract.Snapshot snapshot, string type, string? taskId, JObject changes, string userRoot, bool editor = false)
     {
         if (type is not ("hoeing" or "purchase" or "chuansan") || changes.Count is < 1 or > 64) throw new InvalidDataException("设置范围无效");
-        var fields = taskId == null ? GroupFields : type == "purchase" ? PurchaseFields : type == "chuansan" ? ChuanSanTaskFields : HoeingFields;
-        var root = snapshot.Document;
-        var target = taskId == null ? Child(Child(root, "config"), "pathingConfig") : TaskSettings(snapshot, type, taskId);
+        editor &= type == "hoeing";
+        var fields = taskId == null ? (editor ? EditorGroupFields : GroupFields)
+            : editor ? EditorTaskFields : type == "purchase" ? PurchaseFields : type == "chuansan" ? ChuanSanTaskFields : HoeingFields;
+        var parent = taskId == null ? snapshot.Document : TaskProject(snapshot, type, taskId);
+        var key = taskId == null ? "config" : "soloTaskSettingsObject";
+        // 先在目标副本校验全部修改；失败时不把前几项、空对象或新任务默认值留在原文档中。
+        var container = TaskConfigurationContract.Property(parent, key) switch
+        {
+            JObject obj => (JObject)obj.DeepClone(),
+            null or { Type: JTokenType.Null } => new JObject(),
+            _ => throw new InvalidDataException("配置结构无效")
+        };
+        var target = taskId == null ? Child(container, "pathingConfig") : container;
+        var newTask = taskId != null && target.Count == 0;
+        var defaults = editor ? ConfigService.Config?.AutoHoeingConfig ?? new AutoHoeingConfig() : null;
+        var current = editor ? ActiveEditor(snapshot, taskId, defaults!) : null;
         var changed = false;
         Dictionary<string, string[]>? routeOptions = null;
         foreach (var property in changes.Properties())
         {
             if (property.Value.Type != JTokenType.String) throw new InvalidDataException("参数类型无效");
+            var text = property.Value.ToString();
             var field = fields.SingleOrDefault(f => f.Label == property.Name);
-            if (field == null && type == "hoeing" && taskId != null)
+            if (field == null && type == "hoeing" && taskId != null && (property.Name.StartsWith("线路角色 ", StringComparison.Ordinal)
+                || property.Name.StartsWith("线路变体 · ", StringComparison.Ordinal) || !editor && property.Name.StartsWith("开锄换武器 ", StringComparison.Ordinal)))
             {
-                changed |= PatchRouteValue(target, property.Name, property.Value.ToString(), routeOptions ??= RouteOptions(userRoot));
+                changed |= PatchRouteValue(target, property.Name, text, routeOptions ??= RouteOptions(userRoot, editor));
                 continue;
             }
             if (field == null) throw new InvalidDataException("不支持的设置项");
-            var value = ParseValue(field, property.Value.Value<string>()!, userRoot);
-            var node = taskId == null && FightField(field.Key) ? Child(target, "autoFightConfig") : target;
-            if (taskId == null && DetectionField(field.Key)) node = Child(Child(target, "autoFightConfig"), "finishDetectConfig");
-            if (field.Key == "selectedBuiltinRoute") changed |= Put(target, "fixedDebugRoutePath", "");
+            if (editor && field.Key == "selectedBuiltinRoute")
+            {
+                if (RouteNotice(current!) is { } notice) throw new InvalidDataException(notice);
+                routeOptions ??= RouteOptions(userRoot, true);
+            }
+            var value = editor ? ParseEditorValue(field, text, userRoot, routeOptions) : ParseValue(field, text, userRoot);
+            if (current != null && TaskConfigurationContract.Property(target, field.Key) == null
+                && (field.Key == "coordinatorServerUrl" && text == current.CoordinatorServerUrl
+                    || field.Key == "routeDownloadUrl" && text.Length == 0)) continue;
+            var node = taskId == null && GroupFight(field) ? Child(target, "autoFightConfig") : target;
+            if (taskId == null && GroupDetection(field)) node = Child(Child(target, "autoFightConfig"), "finishDetectConfig");
+            if (editor && TaskConfigurationContract.Property(node, field.Key) is JObject or JArray)
+                throw new InvalidDataException(field.Label + "原有结构不受支持，请在 BGI 中核对");
             if (field.Key is "teapotHurryOnAvatar" or "newHurryOnAvatar" or "teapotRelayAvatar")
             {
                 var party = System.Text.Json.JsonSerializer.Deserialize<PathingPartyConfig>(target.ToString(), ConfigService.JsonOptions)!;
@@ -208,16 +350,58 @@ internal static partial class RoomExecutionSettings
             changed |= Put(node, field.Key, value);
             if (field.Key == "recoverTiming") changed |= Put(node, "onlyInTeleportRecover", value.Value<int>() == (int)RecoverTiming.OnlyTeleport);
         }
-        return changed;
+        if (editor && taskId != null && changed)
+        {
+            // 仅补缺失的联机开关。原任务的加入方式、指定房主和手工目录均不随其他编辑改写。
+            if (newTask && TaskConfigurationContract.Property(target, "multiplayerEnabled") == null) Put(target, "multiplayerEnabled", true);
+            if (newTask) Put(target, "memberJoinMode", "byHostName");
+            current = TaskEditor(target, defaults!);
+            ValidateTaskCombination(current, target, changes);
+        }
+        if (editor && !current!.IsHost && fields.Any(f => changes[f.Label] != null && HostOnly(f.Key, taskId == null)))
+            throw new InvalidDataException("仅房主可修改此设置，请核对当前角色");
+        return changed && Put(parent, key, container);
     }
 
-    private static JObject TaskSettings(TaskConfigurationContract.Snapshot snapshot, string type, string id)
+    private static JObject TaskProject(TaskConfigurationContract.Snapshot snapshot, string type, string id)
     {
         var entry = snapshot.Tasks.SingleOrDefault(t => t.TaskId == id) ?? throw new InvalidDataException("任务已改变");
         var project = (JObject)((JArray)TaskConfigurationContract.Property(snapshot.Document, "projects")!)[entry.LegacyIndex!.Value - 1];
         if (TaskConfigurationContract.Property(project, "type")?.ToString() != "SoloTask" || !Relevant(type, entry.Name))
             throw new InvalidDataException("任务与房间类型不符");
-        return Child(project, "soloTaskSettingsObject");
+        return project;
+    }
+
+    private static MultiplayerHoeingSettingsViewModel TaskEditor(JObject target, AutoHoeingConfig defaults)
+        => HoeingEditor(target.Properties().ToDictionary(p => p.Name, p => (p.Value as JValue)?.Value), defaults);
+
+    private static MultiplayerHoeingSettingsViewModel ActiveEditor(TaskConfigurationContract.Snapshot snapshot, string? taskId, AutoHoeingConfig defaults)
+    {
+        var group = ScriptGroup.FromJson(snapshot.Document.ToString(Newtonsoft.Json.Formatting.None));
+        var active = snapshot.Tasks.Where(t => t.Enabled && Relevant("hoeing", t.Name))
+            .Where(t => group.Projects[t.LegacyIndex!.Value - 1] is { Type: "SoloTask", RunNum: > 0 }).ToArray();
+        if (active.Length != 1 || taskId != null && taskId != active[0].TaskId)
+            throw new InvalidDataException("请核对配置组内唯一启用的锄地一条龙任务");
+        return HoeingEditor(group.Projects[active[0].LegacyIndex!.Value - 1].SoloTaskSettingsObject, defaults);
+    }
+
+    private static bool HostOnly(string key, bool group) => group
+        ? key is "quicklySkip" or "combatScriptEndDelayMs" or "pickDropsAfterFightEnabled" or "pickDropsAfterFightSeconds" or "swimmingEnabled"
+        : key is not ("accountName" or "playerName" or "playerUid" or "coordinatorServerUrl" or "multiplayerRole" or "standbyOnly"
+            or "multiplayerPartyName" or "multiplayerStartAvatarName" or "multiplayerUseFixedFightStrategy" or "kazuhaReturnAbnormalCoordThreshold"
+            or "kazuhaReturnReseedRetryCount" or "kazuhaReturnPreDistanceZeroRetryTimeoutMs" or "pickupMode" or "findFInterval"
+            or "pickupDelay" or "rollingDelay" or "scrollCycle") && !key.StartsWith("medicineFood", StringComparison.Ordinal);
+
+    private static void ValidateTaskCombination(MultiplayerHoeingSettingsViewModel vm, JObject target, JObject changes)
+    {
+        if (vm.IsHost && vm.EnableKazuhaSync && (changes["万叶聚物"] != null || changes["聚物总超时（秒）"] != null || changes["技能等待（秒）"] != null)
+            && (!int.TryParse(vm.KazuhaSyncTimeoutSeconds, out var timeout) || !int.TryParse(vm.KazuhaWaitSkillCdSeconds, out var wait) || timeout <= wait))
+            throw new InvalidDataException("聚物总超时应大于技能等待上限");
+        // 配置组执行时单人调试缺键即关闭，不以全局值阻断无关任务。
+        var soloDebug = TaskConfigurationContract.Property(target, "soloDebugMode") != null && vm.SoloDebugMode;
+        if (vm.StandbyOnly && (changes["仅组队"] != null || changes["角色"] != null || changes["调试模式（跳过线路一致性校验）"] != null)
+            && (!vm.MultiplayerEnabled || soloDebug || vm.IsHost && vm.DebugMode))
+            throw new InvalidDataException("仅组队需要联机模式，不能同时使用单人调试或房主跳过线路校验");
     }
 
     private static JObject Child(JObject node, string key)
@@ -246,6 +430,9 @@ internal static partial class RoomExecutionSettings
         var type = InstanceIpcProtocol.GetStringOrNull(data, "roomType");
         var revision = InstanceIpcProtocol.GetStringOrNull(data, "expectedConfigRevision");
         var taskId = InstanceIpcProtocol.GetStringOrNull(data, "taskId");
+        if (data?["editor"] is { Type: not (JTokenType.Boolean or JTokenType.Null) })
+            return InstanceIpcEnvelope.Failure(request, "invalid_room_settings", "设置入口标记无效");
+        var editor = IsEditor(data, type);
         if (data?["scope"]?.ToString() == "global")
         {
             if (type == null || revision == null || data["changes"] is not JObject globalChanges || taskId != null
@@ -289,8 +476,11 @@ internal static partial class RoomExecutionSettings
             }
         }
         var add = data?["scope"]?.ToString() == "addNative";
+        var groupChanges = data?["groupChanges"] as JObject;
+        if (data?["groupChanges"] is { Type: not JTokenType.Null } && (!editor || taskId == null || groupChanges == null))
+            return InstanceIpcEnvelope.Failure(request, "invalid_room_settings", "组合保存只适用于联机锄地任务和原配置组");
         if (!GroupConfigWriteContract.IsValidGroupName(group) || type is not ("hoeing" or "purchase" or "chuansan") || revision == null
-            || add && taskId != null || !add && revision == "new"
+            || add && (editor || taskId != null) || !add && revision == "new"
             || data?["changes"] is not JObject changes || !add && data["scope"]?.ToString() != "group" || data["idempotencyKey"]?.Type != JTokenType.String
             || data["expiresAtUtc"] == null || data["bgiEpoch"] is not JObject || data["taskId"] is { Type: not (JTokenType.Null or JTokenType.String) }
             || data["taskId"]?.Type == JTokenType.String && taskId == null)
@@ -302,7 +492,8 @@ internal static partial class RoomExecutionSettings
             var store = TaskConfigurationContract.Default;
             var next = await store.PatchRoomGroupAsync(group!, revision, snapshot => add
                 ? AddNativeTask(snapshot, type, InstanceIpcProtocol.GetStringOrNull(data, "uid"), InstanceIpcProtocol.GetStringOrNull(data, "nickname"), changes)
-                : Patch(snapshot, type, taskId, changes, Global.UserRoot),
+                : Patch(snapshot, type, taskId, changes, Global.UserRoot, editor)
+                    | (groupChanges != null && Patch(snapshot, type, null, groupChanges, Global.UserRoot, editor)),
                 action => dispatcher.InvokeAsync(action).Task, (before, after, publish) =>
                 {
                     if (!current() || ExecutionRequestContract.Validate(request) != null || !PreemptionGate.Authorize(null))
@@ -325,8 +516,8 @@ internal static partial class RoomExecutionSettings
                     if (add) view?.RefreshAddedRoomTask(edited);
                     else if (loaded.SingleOrDefault() is { } live)
                     {
-                        if (taskId == null) live.Config.PathingConfig = edited.Config.PathingConfig;
-                        else
+                        if (taskId == null || groupChanges != null) live.Config.PathingConfig = edited.Config.PathingConfig;
+                        if (taskId != null)
                         {
                             var index = before.Tasks.Single(t => t.TaskId == taskId).LegacyIndex!.Value - 1;
                             live.Projects[index].SoloTaskSettingsObject = edited.Projects[index].SoloTaskSettingsObject;
@@ -335,7 +526,7 @@ internal static partial class RoomExecutionSettings
                     if (isolatedGroups == null) App.GetService<OneDragonFlowViewModel>()?.ReadScriptGroup();
                 }).ConfigureAwait(false);
             if (written) NotifyChanged();
-            var result = Project(type, group, next, ConfigService.Config!, Global.UserRoot);
+            var result = Project(type, group, next, ConfigService.Config!, Global.UserRoot, editor);
             return InstanceIpcEnvelope.Response(request, new { revision = next.Revision, changed = next.Revision != revision, values = result });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
