@@ -3550,7 +3550,11 @@ public partial class PathExecutor
         }
         await DrainContinuousForwardCleanupAsync();
         if (!keepForward && relay?.LastActive == "瓦雷莎") ResetVaresaTravel(relay.Record("瓦雷莎"));
-        var keepHurryAvatar = relay?.ContinueAtNextPoint == true && TeapotRelayDecisions.GroundTravel(originalMove);
+        bool carryWalk = isPoint && ContinuousTeapot && originalMove == MoveModeEnum.Walk.Code &&
+            (keepForward || relay?.ContinueAtNextPoint == true) && PreviousMovementWaypoint() is WaypointForTrack prior &&
+            SamePositionSpace(prior, waypoint) && TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, prior, waypoint,
+                Navigation.GetDistance(prior, new Point2f((float)waypoint.X, (float)waypoint.Y)));
+        var keepHurryAvatar = relay?.ContinueAtNextPoint == true && (TeapotRelayDecisions.GroundTravel(originalMove) || carryWalk);
         if (relay != null)
         {
             relay.ContinueAtNextPoint = false;
@@ -3559,13 +3563,13 @@ public partial class PathExecutor
         var travelAvatar = relay == null && isPoint && !PartyConfig.UseNewHurrySystem && _hurryOnAvatar == "玛薇卡"
             ? _combatScenes?.SelectAvatar(_hurryOnAvatar) : null;
         bool soloStallManaged = relay == null && isPoint && !PartyConfig.UseNewHurrySystem &&
-            TeapotRelayDecisions.Supported(_hurryOnAvatar) && TeapotRelayDecisions.GroundTravel(originalMove) &&
+            TeapotRelayDecisions.Supported(_hurryOnAvatar) && (TeapotRelayDecisions.GroundTravel(originalMove) || carryWalk) &&
             _combatScenes?.SelectAvatar(_hurryOnAvatar) != null;
         if (soloStallManaged && !keepForward) _teapotSoloStall.Observe(0, 0, TimeSpan.Zero, false);
         await using var teapotState = new TeapotHurryOnState
         {
             SoloMavuika = IsSoloMavuikaHurry(travelAvatar), ManagedMavuika = travelAvatar != null,
-            RelayManaged = relay != null, StallManaged = soloStallManaged,
+            RelayManaged = relay != null, StallManaged = soloStallManaged, CarryWalk = carryWalk,
             RelayCdProbe = relay?.CdProbe, RelayWaypoint = relay != null ? waypoint : null, RelayOriginalMove = originalMove,
             MovementToken = ct, ContinuousGroundMovement = isPoint && ContinuousTeapot && ContinuousTravelDecisions.GroundMove(originalMove)
         };
@@ -3657,7 +3661,7 @@ public partial class PathExecutor
         using var afterSwitch = teapotState.RefreshFrame || (trustedPosition != null && !keepForward) ? CaptureToRectArea() : null;
         if (afterSwitch != null) entryFrameTick = ArrivalFrameTick(afterSwitch);
         teapotState.RefreshFrame = false;
-        bool groundHurry = soloStallManaged || relay != null && TeapotRelayDecisions.GroundTravel(originalMove);
+        bool groundHurry = soloStallManaged || relay != null && (TeapotRelayDecisions.GroundTravel(originalMove) || carryWalk);
         var approach = groundHurry && ProtectTeapotFooting && !TeapotTravelStopDecisions.IsExplicitAirAction(waypoint)
             ? new TeapotApproachGuard() : null;
         bool positionMatched = false;
@@ -3684,6 +3688,8 @@ public partial class PathExecutor
         Logger.LogDebug("粗略接近途经点，位置({x2},{y2})", $"{waypoint.GameX:F1}", $"{waypoint.GameY:F1}");
         long entrySampleTick = Environment.TickCount64;
         bool incomingSprint = false;
+        double? continuousNextDistance = continuousMovementTarget == null ? null :
+            Navigation.GetDistance(waypoint, new Point2f((float)continuousMovementTarget.X, (float)continuousMovementTarget.Y));
         var previousMovement = approach != null ? PreviousMovementWaypoint() : null;
         bool allowPass = allowContinuousForwardHandoff && previousMovement is WaypointForTrack priorTrack &&
             nextWaypoint is WaypointForTrack nextTrack && SamePositionSpace(priorTrack, waypoint) && SamePositionSpace(waypoint, nextTrack);
@@ -3725,12 +3731,13 @@ public partial class PathExecutor
                 if (legacy != null) teapotState.LegacyVaresa = legacy;
                 startup?.TransferStartupTo(teapotState);
                 ObserveVaresaMovement(relay, teapotState, afterSwitch ?? screen, position, entryFrameTick, true,
-                    TeapotRelayDecisions.GroundTravel(originalMove));
+                    TeapotRelayDecisions.GroundTravel(originalMove) || carryWalk);
                 if (TryPrepareContinuousForwardHandoff(relay, teapotState, waypoint, nextWaypoint, continuousMovementTarget,
                         position, priorSample, afterSwitch ?? screen, allowContinuousForwardHandoff, true, yellowBlood,
                         incomingSprint, priorSampleTick, entryFrameTick, out var entryRadius))
                 {
-                    if (relay != null) relay.ContinueAtNextPoint = TeapotRelayDecisions.GroundTravel(continuousMovementTarget!.MoveMode);
+                    if (relay != null) relay.ContinueAtNextPoint = TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint,
+                    continuousMovementTarget, continuousNextDistance);
                     return;
                 }
                 if (priorSample is { } from) approach?.Observe(waypoint, previousMovement, from, priorSampleTick, true, 4, false);
@@ -3771,8 +3778,6 @@ public partial class PathExecutor
         Point2f? lastContinuousSample = additionalTimeInMs == 0 && (trustedPosition != null || positionMatched) &&
             Environment.TickCount64 - entrySampleTick <= 500 ? position : null;
         long lastContinuousSampleTick = entrySampleTick;
-        double? continuousNextDistance = continuousMovementTarget == null ? null :
-            Navigation.GetDistance(waypoint, new Point2f((float)continuousMovementTarget.X, (float)continuousMovementTarget.Y));
         bool relocalizeNextFrame = false;
         int num = 0, distanceTooFarRetryCount = 0, consecutiveRotationCountBeyondAngle = 0;
         var distanceCount = 0;
@@ -4226,7 +4231,7 @@ public partial class PathExecutor
             bool freshForHandoff = additionalTimeInMs == 0 && positionMatched &&
                 ContinuousTravelDecisions.FreshArrivalFrame(frameTick, sampleTick);
             if (!yellowBlood && ObserveVaresaMovement(relay, teapotState, screen2, position, frameTick, freshForHandoff,
-                    TeapotRelayDecisions.GroundTravel(originalMove) && (relay != null || soloGroundTravel)))
+                    (TeapotRelayDecisions.GroundTravel(originalMove) || carryWalk) && (relay != null || soloGroundTravel)))
             {
                 fastMode = false;
                 fastModeColdTime = DateTime.MinValue;
@@ -4242,7 +4247,8 @@ public partial class PathExecutor
                     (DateTime.UtcNow - fastModeColdTime).TotalMilliseconds is >= 0 and <= 1200,
                     lastContinuousSampleTick, frameTick, out continuousArrivalRadius))
             {
-                if (relay != null) relay.ContinueAtNextPoint = TeapotRelayDecisions.GroundTravel(continuousMovementTarget!.MoveMode);
+                if (relay != null) relay.ContinueAtNextPoint = TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint,
+                        continuousMovementTarget, Navigation.GetDistance(waypoint, new Point2f((float)continuousMovementTarget!.X, (float)continuousMovementTarget.Y)));
                 break;
             }
             if (continuousMovementTarget != null && TryBrakeApproach(screen2, frameTick, freshTravelDistance && !skipSoloHurryForStall, continuousArrivalRadius))
@@ -4345,7 +4351,7 @@ public partial class PathExecutor
             {
                 // 新赶路系统启用时跳过旧版赶路逻辑（公版赶路放在下方到达判断与视角旋转之后执行）
                 bool skipOldHurry = PartyConfig.UseNewHurrySystem;
-                if (relay == null && !teapotState.TravelStopRequested && !skipSoloHurryForStall && !PartyConfig.UseNewHurrySystem && avatar != null &&
+                if (relay == null && !carryWalk && !teapotState.TravelStopRequested && !skipSoloHurryForStall && !PartyConfig.UseNewHurrySystem && avatar != null &&
                     !teapotState.StallMovementPaused &&
                     !(soloGroundTravel && !teapotState.LegacyApproachStopping && freshTravelDistance &&
                         KeepLegacyGroundSkill(teapotState, avatar, screen2, waypoint, skillNext, skillNextDistance, distance, originalMove, frameTick)))

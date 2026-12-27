@@ -73,6 +73,10 @@ internal sealed class TeapotMavuikaRideState
             _ => TeapotMavuikaIcon.Unknown
         };
 
+    // 战技倒计时只限制再次施放。刚按过 E 时仍须等待上下车过渡结束，不能凭残留图标补按。
+    internal static bool NeedsSkillCooldownCheck(TeapotMavuikaIcon icon, bool awaitingConfirmation) =>
+        awaitingConfirmation || icon is not (TeapotMavuikaIcon.Boardable or TeapotMavuikaIcon.Riding);
+
     internal static bool CanStart(TeapotMavuikaIcon icon) => icon is TeapotMavuikaIcon.SkillReady or TeapotMavuikaIcon.Boardable;
 
     internal const int BoardBurstMs = 850;

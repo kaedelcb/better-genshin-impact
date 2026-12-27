@@ -110,6 +110,7 @@ public partial class PathExecutor
         public bool KeepForwardOnDispose;
         public bool KeepStartupOnDispose;
         public bool ContinuousGroundMovement;
+        public bool CarryWalk; // 普通慢走只继承上一段的出战和技能状态，不发起新的赶路动作。
         public bool MovementEnded { get; private set; }
         public CancellationToken MovementToken;
         // 只有不捕获路点的接力或旧单角色瓦雷莎启动动作可跨点迁移；玛薇卡跳飞等旧动作不能迁移。
@@ -378,6 +379,16 @@ public partial class PathExecutor
         return allowed;
     }
 
+    private static async Task<TeapotMavuikaIcon> ReadMavuikaTravelIconAsync(Avatar avatar, ImageRegion frame,
+        bool awaitingConfirmation, CancellationToken token)
+    {
+        var icon = ReadTeapotMavuikaIcon(frame);
+        if (TeapotMavuikaRideState.NeedsSkillCooldownCheck(icon, awaitingConfirmation) &&
+            await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, token, frame))
+            return TeapotMavuikaIcon.Cooldown;
+        return icon;
+    }
+
     /// <summary>执行茶包版赶路一帧逻辑。返回 true 表示 MoveTo 主循环应 break（赶路靠近超时）。</summary>
     private async Task<bool> ExecuteTeapotHurryOnAsync(
         WaypointForTrack waypoint,
@@ -410,11 +421,12 @@ public partial class PathExecutor
                     !string.IsNullOrEmpty(nextWaypoint?.Action), avatar.Name, continuousApproach);
                 bool fresh = st.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _);
                 bool mavuikaOnField = avatar.Name == "玛薇卡" && avatar.IsActive(screen2);
-                var mavuikaIcon = mavuikaOnField ? observedMavuika ?? ReadTeapotMavuikaIcon(screen2) : TeapotMavuikaIcon.Unknown;
-                if (mavuikaOnField && !observedMavuika.HasValue && st.SoloAction.IsCompleted &&
-                    (mavuikaIcon != TeapotMavuikaIcon.Riding || _teapotSoloMavuikaRide.AwaitingBoardConfirmation(Environment.TickCount64)) &&
-                    await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, this.ct, screen2))
-                    mavuikaIcon = TeapotMavuikaIcon.Cooldown;
+                var mavuikaIcon = TeapotMavuikaIcon.Unknown;
+                if (mavuikaOnField)
+                    mavuikaIcon = observedMavuika ?? (st.SoloAction.IsCompleted
+                        ? await ReadMavuikaTravelIconAsync(avatar, screen2,
+                            _teapotSoloMavuikaRide.AwaitingBoardConfirmation(Environment.TickCount64), this.ct)
+                        : ReadTeapotMavuikaIcon(screen2));
                 bool mavuikaRiding = mavuikaIcon == TeapotMavuikaIcon.Riding;
                 if (!st.RelayManaged && avatar.Name == "玛薇卡")
                 {
@@ -848,9 +860,9 @@ public partial class PathExecutor
                                     using var beginFrame = CaptureToRectArea();
                                     if (IsPossessed(beginFrame) || !Bv.IsInMainUi(beginFrame) || !avatar.IsActive(beginFrame) ||
                                         Bv.GetMotionStatus(beginFrame) == MotionStatus.Fly) return;
-                                    var beginIcon = ReadTeapotMavuikaIcon(beginFrame);
-                                    if (beginIcon != TeapotMavuikaIcon.Riding &&
-                                        await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, ct, beginFrame)) return;
+                                    var beginIcon = await ReadMavuikaTravelIconAsync(avatar, beginFrame,
+                                        mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true, ct);
+                                    if (beginIcon == TeapotMavuikaIcon.Cooldown) return;
                                     long? lastBoardFrame = beginFrame.CaptureFrameIdentity;
                                     var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(beginIcon, press =>
                                     {
@@ -873,10 +885,8 @@ public partial class PathExecutor
                                         if (IsPossessed(boardFrame) || !Bv.IsInMainUi(boardFrame) || !avatar.IsActive(boardFrame) ||
                                             lastBoardFrame.HasValue && boardFrame.CaptureFrameIdentity == lastBoardFrame) return TeapotMavuikaIcon.Unknown;
                                         lastBoardFrame = boardFrame.CaptureFrameIdentity;
-                                        var icon = ReadTeapotMavuikaIcon(boardFrame);
-                                        if (await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, ct, boardFrame))
-                                            return TeapotMavuikaIcon.Cooldown;
-                                        return icon;
+                                        // 组间由上车序列复核新画面，补按仍需连续两帧同一可启动图标。
+                                        return await ReadMavuikaTravelIconAsync(avatar, boardFrame, false, ct);
                                     }, ms => Delay(ms, ct), () => Environment.TickCount64);
                                     if (result.Outcome == MavuikaBoardOutcome.Confirmed && ownedAction)
                                     {

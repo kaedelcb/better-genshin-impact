@@ -182,8 +182,10 @@ public partial class PathExecutor
         Point2f position, Point2f? previousPosition, long previousTick, bool allowWalking)
     {
         if (!ProtectTeapotFooting || point.TravelStopReady) return false;
-        // 先算退出行程，只有到达该范围才读取技能图标。慢行要求仍立即收回残留技能。
-        if (!point.TravelStopRequested && (!fresh || distance > TeapotTravelDistance.MaxExitDistance && originalMove != MoveModeEnum.Walk.Code ||
+        // 已交接的慢走按下一段规划退出距离，独立慢行仍立即收回残留技能。
+        bool groundTravel = TeapotRelayDecisions.GroundTravel(originalMove) || point.CarryWalk;
+        if (!point.TravelStopRequested && (!fresh || distance > TeapotTravelDistance.MaxExitDistance &&
+            (originalMove != MoveModeEnum.Walk.Code || point.CarryWalk) ||
             TeapotTravelStopDecisions.IsExplicitAirAction(waypoint) || originalMove == MoveModeEnum.Fly.Code || originalMove == MoveModeEnum.Jump.Code)) return false;
         var avatar = ReadStopAvatar(frame);
         bool entering = !point.TravelStopRequested;
@@ -191,7 +193,7 @@ public partial class PathExecutor
         if (entering)
         {
             if (avatar == null || !TeapotRelayDecisions.Supported(avatar.Name)) return false;
-            bool needsExit = TeapotRelayDecisions.GroundTravel(originalMove)
+            bool needsExit = groundTravel
                 ? GroundPlan(point, waypoint, next, nextDistance, avatar.Name).NeedsExit(distance)
                 : TeapotTravelStopDecisions.NeedsStop(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
                     RelayTurnTooSharp(waypoint, next, avatar.Name), TeapotTravelStopDecisions.RequiresFineFooting(waypoint, waypoint.CombatScript),

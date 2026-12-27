@@ -321,7 +321,8 @@ public class TeapotVaresaVisionTests
         next.X = 120; next.Y = 130;
         Assert.True(ContinuousTravelDecisions.TurnTooSharp(ContinuousTravelDecisions.TurnAngle(previous, current, next), "瓦雷莎"));
         next.MoveMode = "walk";
-        Assert.False(TeapotRelayDecisions.CanContinue("连续赶路", current, next, 30)); // W 可以连续，技能资格没有放宽到 walk。
+        Assert.True(TeapotRelayDecisions.CanContinue("连续赶路", current, next, 30));
+        Assert.False(TeapotRelayDecisions.CanTravel("瓦雷莎", next.MoveMode, false));
     }
 
     [Fact]

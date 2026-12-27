@@ -236,11 +236,13 @@ public partial class PathExecutor
         var angle = ContinuousTravelDecisions.ActualTurnAngle(previous, waypoint, movementTarget, position, lastFresh);
         sprinting |= InputHub.Foreground.IsKeyDown(GIActions.SprintMouse.ToActionKey().ToVK());
         bool compatibleSkill = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode) && TeapotRelayDecisions.GroundTravel(movementTarget.MoveMode);
-        // walk 不主动放 E/冲刺，也不能强行把路线作者的慢行要求改成高速疾冲。
-        // 降速第一帧已经不使用瓦雷莎配置的技能半径，但疾冲尚未确认结束时仍不能直接跨入慢行路段。
+        // 慢走可继承已确认的技能，不能跨点继续待执行的启动动作或未确认的疾冲。
+        bool carrySkill = compatibleSkill || TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, movementTarget,
+            Navigation.GetDistance(waypoint, new Point2f((float)movementTarget.X, (float)movementTarget.Y)));
         bool varesaMayStillTravel = relay?.LastActive == "瓦雷莎" && relay.Record("瓦雷莎").Varesa.DashConfirmed ||
             point.LegacyVaresa.DashConfirmed || point.LegacyVaresa.AwaitingStart(Environment.TickCount64);
-        if (!compatibleSkill && (observedSkill != null || varesaMayStillTravel || point.RelayStartupActionOwned)) return false;
+        if (!compatibleSkill && (point.RelayStartupActionOwned || varesaMayStillTravel && skill != "瓦雷莎" ||
+            observedSkill != null && (!carrySkill || skill == null))) return false;
         if (!ContinuousTravelDecisions.CanCarry(PartyConfig.TravelMode, waypoint, track, movementTarget, true, true,
                 ContinuousTravelDecisions.TurnTooSharp(angle, observedSkill))) return false;
         string? ownerName = relay?.LastActive ?? (point.LegacyVaresaStartupOwned ? "瓦雷莎" : null);
@@ -253,7 +255,7 @@ public partial class PathExecutor
         if (!ContinuousTravelDecisions.Reached(waypoint, previous, position, lastFresh, arrivalRadius.Value)) return false;
 
         // 即使首次施放的充能消耗尚未刷新，只要身份、W 和技能路段仍连续，就保留这份待确认记录。
-        var legacy = relay == null && compatibleSkill && point.LegacyVaresa.HasAttemptOrConfirmed &&
+        var legacy = relay == null && (compatibleSkill || carrySkill && skill == "瓦雷莎") && point.LegacyVaresa.HasAttemptOrConfirmed &&
             _combatScenes?.SelectAvatar("瓦雷莎") is { } varesa && varesa.IsActive(frame) ? point.LegacyVaresa : null;
         _continuousForwardHandoff.Arm(track, legacy, transferStartup ? point : null,
             transferStartup ? ownerName : legacy != null ? "瓦雷莎" : null,
@@ -320,6 +322,7 @@ public partial class PathExecutor
         WaypointForTrack waypoint, Waypoint? next, double? nextDistance, double distance, string originalMove, long frameTick)
     {
         if (ContinuousTeapot && point.StallManaged && avatar.Name == "玛薇卡" && next?.MoveMode == MoveModeEnum.Walk.Code &&
+            (!TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, next, nextDistance) || RelayTurnTooSharp(waypoint, next, avatar.Name)) &&
             distance <= TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, avatar.Name) && avatar.IsActive(frame))
         {
             if (point.HurryInputBusy)

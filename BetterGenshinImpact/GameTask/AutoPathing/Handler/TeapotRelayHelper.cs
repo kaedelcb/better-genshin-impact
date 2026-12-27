@@ -629,7 +629,7 @@ public partial class PathExecutor
         bool eligible = !CannotUseHurryConfirm(frame) && !SwimmingConfirm(frame);
         bool canSwitch = motion == MotionStatus.Normal && eligible;
         var turnTooSharp = RelayTurnTooSharp(waypoint, next, current.Name);
-        bool groundMove = TeapotRelayDecisions.GroundTravel(originalMove);
+        bool groundMove = TeapotRelayDecisions.GroundTravel(originalMove) || point.CarryWalk;
         double StartupDistance(string name) => groundMove ? GroundPlan(point, waypoint, next, nextDistance, name).StartDistance
             : PartyConfig.GetTeapotDistance(name);
         bool Approaches(string name) => groundMove
@@ -666,17 +666,15 @@ public partial class PathExecutor
         if (active == null && candidates.Length == 0) return false;
 
         // 在后台技能动作检查之前采样，避免玛薇卡/冰神连续异步动作使四秒窗口收不到坐标。
-        bool groundRoute = TeapotRelayDecisions.GroundTravel(originalMove) && eligible;
+        bool groundRoute = groundMove && eligible;
         bool groundTravel = groundRoute && canSwitch;
         VaresaCharges? varesaCharges = null;
         bool varesaBar = false;
         bool? confirmedTravel = null;
         var mavuikaIcon = active?.Name == "玛薇卡" && point.SoloAction.IsCompleted
-            ? ReadTeapotMavuikaIcon(frame) : TeapotMavuikaIcon.Unknown;
-        if (active?.Name == "玛薇卡" && point.SoloAction.IsCompleted && (mavuikaIcon != TeapotMavuikaIcon.Riding ||
-                relay.Record(active.Name).Mavuika.AwaitingBoardConfirmation(Environment.TickCount64)) &&
-            await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, active, false, 1, ct, frame))
-            mavuikaIcon = TeapotMavuikaIcon.Cooldown;
+            ? await ReadMavuikaTravelIconAsync(active, frame,
+                relay.Record(active.Name).Mavuika.AwaitingBoardConfirmation(Environment.TickCount64), ct)
+            : TeapotMavuikaIcon.Unknown;
         if (active != null && groundRoute && point.SoloAction.IsCompleted && !point.RelayStartupActionOwned)
         {
             if (active.Name == "瓦雷莎")
@@ -765,6 +763,8 @@ public partial class PathExecutor
             ? ObserveRelayMavuika(relay, active, frame, relay.Record(active.Name), mavuikaIcon, frameTick, distance)
             : IsRelayTravelActive(active, frame, relay.Record(active.Name), groundRoute ? confirmedTravel : null));
         if (travelActive && active?.Name != "玛薇卡") relay.CdProbe.Invalidate(); // 玛薇卡失识期间允许实际 CD 复核。
+        // 慢走期间只观察自然结束和脱困，停车由主寻路按下一段的距离、转角和动作决定。
+        if (point.CarryWalk) return false;
         bool incompatibleActive = travelActive && active != null && !TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly);
 
         point.RelayApproaching |= freshPosition && travelActive && active != null && Approaches(active.Name);

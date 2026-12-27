@@ -132,12 +132,12 @@ internal static class TeapotRelayDecisions
     internal static bool CanTravel(string name, string? move, bool mavuikaFly) => GroundTravel(move) ||
         name == "玛薇卡" && (move == MoveModeEnum.Climb.Code || move == MoveModeEnum.Jump.Code || mavuikaFly && move == MoveModeEnum.Fly.Code);
 
-    // 这里仅判技能是否可延续；普通 W 的 walk/run/dash 交接独立判断。
-    // 密集节点不因固定 25 距离退出技能，改由连续到达半径和实际转角控制。
+    // 慢走只延续已有状态，启动资格仍由 CanTravel 判断。涉及慢走时保留原来的短段限制。
     internal static bool CanContinue(string mode, Waypoint current, Waypoint? next, double? nextDistance) =>
-        mode == "连续赶路" && ContinuousTravelDecisions.PlainPath(current) && GroundTravel(current.MoveMode) &&
-        ContinuousTravelDecisions.PlainPath(next) && GroundTravel(next!.MoveMode) &&
-        nextDistance is double length && double.IsFinite(length) && length >= 0;
+        mode == "连续赶路" && ContinuousTravelDecisions.PlainPath(current) && ContinuousTravelDecisions.PlainPath(next) &&
+        nextDistance is double length && double.IsFinite(length) && length >= 0 &&
+        (GroundTravel(current.MoveMode) && GroundTravel(next!.MoveMode) ||
+         length >= 25 && string.IsNullOrEmpty(current.SyncPointId) && string.IsNullOrEmpty(next!.SyncPointId));
 
     internal static int ApproachDistance(string mode, string? avatar) =>
         avatar == Anastasya ? 25 : mode == "连续赶路" ? 40 : 30;
