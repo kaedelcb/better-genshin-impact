@@ -17,6 +17,8 @@ description: BetterGI 茶包版日常开发、跨端排障与接力。沿实际�
 
 - **修改前**，按[UI 与交互设计原则](../../../AGENTS.md#ui-与交互设计原则)确认用户实际操作路径，定向查找已有同类交互、控件和数据来源。用户指定参考功能时，核对其实际界面操作方式。
 - **实现时**，检查哪些信息可以由程序获取、匹配和校验，哪些目标可以自动带出或供用户直接选择。不得直接把底层参数逐项变成要求用户手填的表单。
+- **助手界面**，按实际入口选同类窗口，查其资源加载方式及控件模板。成员操作弹窗参考[切换房间](../../../MultiplayerHoeingAssistant/Views/MemberRoomSwitchWindow.cs)，在弹窗上调用 `MemberDialogTheme.Apply`，复用 `MemberDialogCard`、`MemberDialogPrimaryButton` 及默认次按钮、列表项和滚动条样式。输入框优先复用 `BasicInput`，需要统一焦点边框和窗口标题栏时参考[头像弹窗](../../../MultiplayerHoeingAssistant/Views/MemberAvatarPickerWindow.cs)的 `CompositionUiTheme.ApplyEditor` 和 `CompositionInput`。下拉框及选项用 `GoldComboBox`、`GoldComboItem`。检查局部属性、显式样式和弹出内容是否覆盖或漏用主题。
+- **视觉验证**，用实际窗口或隔离宿主渲染的真实控件和同类界面对照。按改动检查默认、悬停、焦点、选中、禁用和错误反馈，缩小窗口及展开附加内容时核对文字、滚动和操作区。只测逻辑或只看源码时，明确列出未验证的画面。
 - **完成前**，从普通用户视角走通本次修改的正常操作路径，检查有无多余的输入、记忆、查找、跳转和重复操作。按用户目标和参考交互设计测试，不得把实现中不合理的操作方式固化为验收标准。
 - **按需执行**，将上述检查融入现有定位、修改和验证过程，不新增独立计划、报告、设计审批或审查流程，不扩大本次任务范围。
 

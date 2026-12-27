@@ -80,6 +80,7 @@ public sealed class QuickHoeingDialogWindowTests
                     Assert.False(missing.CompletionOption.IsEnabled);
                     missing.Close();
                     AssertMemberDialogAppearanceAndResults(app);
+                    AssertAvatarPickerAppearanceAndActions(app);
                     AssertQuickCommandBindingDialogs(app);
                     AssertQuickPurchaseDialogChoices();
                     done.TrySetResult();
@@ -310,6 +311,79 @@ public sealed class QuickHoeingDialogWindowTests
             }
         }
         finally { owner.Close(); }
+    }
+
+    private static void AssertAvatarPickerAppearanceAndActions(Application app)
+    {
+        var owner = new Window { Width = 1, Height = 1, Opacity = 0 };
+        Prepare(owner);
+        TaskCenter.FormalWpfTheme.Apply(owner);
+        var resources = owner.Resources.MergedDictionaries[0];
+        app.Resources.MergedDictionaries.Add(resources);
+        owner.Show();
+        try
+        {
+            var choice = BgiCoordinatorServer.Models.MemberAvatarCatalog.Choices.First();
+            var member = new MemberViewModel { PlayerName = "小鲨鱼", AvatarPath = "pack://application:,,,/MultiplayerHoeingAssistant;component/Assets/Images/Kazuha.png" };
+            member.ApplyAvatar(null, "", false);
+            var path = Path.Combine(AssistantDataDirectory.Root, "avatar-picker.png");
+            byte[]? saved = null;
+            var picker = new MemberAvatarPickerWindow(owner, member, (id, pixels, ring) =>
+            {
+                Assert.Equal("custom", id);
+                Assert.Equal("#6FD8CE", ring);
+                saved = pixels;
+                return Task.CompletedTask;
+            }, _ => path);
+            Prepare(picker);
+            Exception? failure = null;
+            picker.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                try
+                {
+                    var search = All<TextBox>(picker).Single();
+                    var list = All<ListBox>(picker).Single();
+                    var save = All<Button>(picker).Single(b => b.IsDefault);
+                    Assert.False(save.IsEnabled);
+                    Assert.Same(picker.FindResource("CompositionInput"), search.Style);
+                    Assert.NotNull(search.Template.FindName("Input", search));
+                    Assert.Same(picker.FindResource("MemberDialogPrimaryButton"), save.Style);
+                    var bar = All<System.Windows.Controls.Primitives.ScrollBar>(list).Single(b => b.IsVisible);
+                    Assert.Same(picker.FindResource(typeof(System.Windows.Controls.Primitives.ScrollBar)), bar.Style);
+                    search.Text = choice.EnglishName;
+                    list.SelectedIndex = 0;
+                    picker.UpdateLayout();
+                    var item = Assert.IsType<ListBoxItem>(list.SelectedItem);
+                    Assert.NotNull(item.Template.FindName("Row", item));
+                    Assert.True(save.IsEnabled);
+                    search.Clear();
+                    picker.UpdateLayout();
+                    Save(picker, path);
+                    All<Button>(picker).Single(b => Equals(b.Content, "导入自定义图片")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    picker.Width = picker.MinWidth;
+                    picker.Height = picker.MinHeight;
+                    var rings = All<ComboBox>(picker).Single();
+                    rings.SelectedIndex = 2;
+                    picker.UpdateLayout();
+                    Assert.Same(picker.FindResource("GoldComboBox"), rings.Style);
+                    Assert.All(All<Slider>(picker), slider => Assert.True(slider.IsVisible));
+                    Assert.True(list.ActualHeight >= ((ListBoxItem)list.Items[0]).ActualHeight);
+                    Assert.True(save.TranslatePoint(new Point(0, save.ActualHeight), picker).Y <= picker.ActualHeight);
+                    Save(picker, Path.Combine(AssistantDataDirectory.Root, "avatar-crop.png"));
+                    save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                catch (Exception error) { failure = error; picker.Close(); }
+            }));
+            var result = picker.ShowDialog();
+            if (failure != null) throw failure;
+            Assert.True(result);
+            Assert.Equal(BgiCoordinatorServer.Models.MemberAvatarCatalog.PixelBytes, saved?.Length);
+        }
+        finally
+        {
+            owner.Close();
+            app.Resources.MergedDictionaries.Remove(resources);
+        }
     }
 
     private static void AssertQuickCommandBindingDialogs(Application app)

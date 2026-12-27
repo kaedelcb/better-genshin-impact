@@ -16,50 +16,91 @@ internal sealed class MemberAvatarPickerWindow : Window
         ("浅蓝", "#8FC1E8"), ("冰蓝", "#9FD1E8"), ("青绿", "#6FD8CE"), ("暖红", "#E88A6F"),
         ("紫色", "#C9A0E8"), ("金色", "#D9A84E"), ("草绿", "#A8D878")];
     private readonly ListBox _choices = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
-    private readonly Image _preview = new() { Stretch = Stretch.UniformToFill };
-    private readonly Border _previewBorder;
+    private readonly System.Windows.Shapes.Rectangle _preview = new()
+    {
+        Width = 82, Height = 82, RadiusX = 14, RadiusY = 14, StrokeThickness = 2,
+        VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 12, 0)
+    };
     private string? _id;
     private BitmapSource? _original, _cropped;
     private string? _ring;
     private bool _saving;
 
     public MemberAvatarPickerWindow(Window owner, MemberViewModel member, Func<string, byte[]?, string?, Task> save)
+        : this(owner, member, save, ChooseImage)
+    {
+    }
+
+    private static string? ChooseImage(Window owner)
+    {
+        var dialog = new OpenFileDialog { Title = "选择自定义头像", Filter = "图片|*.png;*.jpg;*.jpeg;*.bmp;*.gif", CheckFileExists = true };
+        return dialog.ShowDialog(owner) == true ? dialog.FileName : null;
+    }
+
+    internal MemberAvatarPickerWindow(Window owner, MemberViewModel member, Func<string, byte[]?, string?, Task> save,
+        Func<Window, string?> chooseImage)
     {
         Owner = owner; Title = "更换成员头像"; ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Width = 650; Height = 620; MinWidth = 430; MinHeight = 400;
-        Background = new SolidColorBrush(Color.FromRgb(38, 35, 78));
+        Width = 650; Height = 620; MinWidth = 430; MinHeight = 520;
+        FontFamily = new FontFamily("HarmonyOS Sans SC, Microsoft YaHei");
+        Background = new SolidColorBrush(Color.FromRgb(0x1B, 0x19, 0x43));
         Foreground = (Brush)owner.FindResource("White");
-        var dim = (Brush)owner.FindResource("Dim");
-        var panel = new DockPanel { Margin = new Thickness(18) };
+        var dim = new SolidColorBrush(Color.FromRgb(0xB8, 0xB1, 0xD4));
+        MemberDialogTheme.Apply(this);
+        CompositionUiTheme.ApplyEditor(this);
+        QuickHoeingConfirmationWindow.FitToOwnerWorkArea(this);
+        var panel = new DockPanel { Margin = new Thickness(20, 16, 20, 16) };
         Content = panel;
-        Button Button(string text, bool primary = false) => new() { Content = text, MinHeight = 32, MinWidth = 72,
-            Style = (Style)owner.FindResource(primary ? "BtnGold" : "BtnGhost"), Margin = new Thickness(0, 0, 8, 0) };
+        Button Button(string text) => new() { Content = text, Height = 30, MinWidth = 80 };
         TextBlock Label(string text) => new() { Text = text, Foreground = Foreground, TextWrapping = TextWrapping.Wrap, FontSize = 13 };
 
-        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
         DockPanel.SetDock(header, Dock.Top); panel.Children.Add(header);
-        header.Children.Add(new TextBlock { Text = member.PlayerName + " · 头像设置", Foreground = Foreground, FontSize = 19, FontWeight = FontWeights.SemiBold });
-        header.Children.Add(new TextBlock { Text = "头像将同步到同一协调服务器上的 PC 和网页端", Foreground = dim, Margin = new Thickness(0, 6, 0, 0) });
-        var search = new TextBox { MinHeight = 30, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(0, 8, 0, 0) };
-        AutomationProperties.SetName(search, "搜索角色名称");
-        header.Children.Add(Label("搜索角色名称（中文或英文）")); header.Children.Add(search);
+        header.Children.Add(new TextBlock
+        {
+            Text = member.PlayerName + " · 头像设置", Foreground = (Brush)FindResource("Gold"),
+            FontSize = 15, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = member.PlayerName
+        });
+        header.Children.Add(new TextBlock
+        {
+            Text = "头像将同步到同一协调服务器上的 PC 和网页端", Foreground = dim, FontSize = 12,
+            TextWrapping = TextWrapping.Wrap, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 10)
+        });
+        var search = new TextBox { Height = 32, FontSize = 13 };
+        AutomationProperties.SetName(search, "搜索角色名称（中文或英文）");
+        var searchRow = new DockPanel();
+        var searchLabel = Label("搜索角色名称（中文或英文）");
+        searchLabel.VerticalAlignment = VerticalAlignment.Center;
+        searchLabel.Margin = new Thickness(0, 0, 10, 0);
+        DockPanel.SetDock(searchLabel, Dock.Left);
+        searchRow.Children.Add(searchLabel);
+        searchRow.Children.Add(search);
+        header.Children.Add(searchRow);
 
-        var footer = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var footer = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
         DockPanel.SetDock(footer, Dock.Bottom); panel.Children.Add(footer);
-        var previewRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 10) };
-        _previewBorder = new Border { Width = 82, Height = 82, BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(14),
-            ClipToBounds = true, Child = _preview, Margin = new Thickness(0, 0, 12, 0) };
-        DockPanel.SetDock(_previewBorder, Dock.Left); previewRow.Children.Add(_previewBorder);
+        var previewRow = new DockPanel();
+        DockPanel.SetDock(_preview, Dock.Left); previewRow.Children.Add(_preview);
         var customPanel = new StackPanel(); previewRow.Children.Add(customPanel);
         var description = Label("当前头像"); customPanel.Children.Add(description);
         var actions = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
         var import = Button("导入自定义图片"); var reset = Button("恢复默认");
+        import.Margin = new Thickness(0, 0, 8, 0);
         actions.Children.Add(import); actions.Children.Add(reset); customPanel.Children.Add(actions);
-        footer.Children.Add(previewRow);
+        footer.Children.Add(new Border
+        {
+            Style = (Style)FindResource("MemberDialogCard"), Margin = new Thickness(0), Padding = new Thickness(10),
+            Child = previewRow
+        });
 
-        var crop = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 10) };
-        footer.Children.Add(crop);
+        var crop = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
+        customPanel.Children.Add(new ScrollViewer
+        {
+            Content = crop, MaxHeight = 120, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        });
         Slider Slider(string name, double max, double value) {
             var row = new DockPanel(); var label = Label(name); label.Width = 82; DockPanel.SetDock(label, Dock.Left); row.Children.Add(label);
             var slider = new Slider { Minimum = max == 1 ? 0 : 1, Maximum = max, Value = value, TickFrequency = .05, Margin = new Thickness(0, 3, 0, 3) };
@@ -68,24 +109,38 @@ internal sealed class MemberAvatarPickerWindow : Window
         var zoom = Slider("裁剪缩放", 4, 1); var horizontal = Slider("水平位置", 1, .5); var vertical = Slider("垂直位置", 1, .5);
         var ringRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) }; crop.Children.Add(ringRow);
         var ringLabel = Label("描边颜色"); ringLabel.Width = 82; DockPanel.SetDock(ringLabel, Dock.Left); ringRow.Children.Add(ringLabel);
-        var rings = new ComboBox { ItemsSource = Rings.Select(r => r.Label), SelectedIndex = 0, MinHeight = 28 };
+        var rings = new ComboBox
+        {
+            ItemsSource = Rings.Select(r => r.Label), SelectedIndex = 0,
+            Style = (Style)FindResource("GoldComboBox"), ItemContainerStyle = (Style)FindResource("GoldComboItem")
+        };
         AutomationProperties.SetName(rings, "头像描边颜色"); ringRow.Children.Add(rings);
-        var status = Label(""); status.Foreground = dim; footer.Children.Add(status);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
-        var confirm = Button("保存", true); confirm.IsEnabled = false; confirm.IsDefault = true;
-        var cancel = Button("取消"); cancel.IsCancel = true;
-        buttons.Children.Add(confirm); buttons.Children.Add(cancel); footer.Children.Add(buttons);
+        var status = Label(""); status.Foreground = dim;
+        footer.Children.Add(new ScrollViewer
+        {
+            Content = status, MaxHeight = 42, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        });
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+        var confirm = Button("保存"); confirm.IsEnabled = false; confirm.IsDefault = true;
+        confirm.Style = (Style)FindResource("MemberDialogPrimaryButton");
+        var cancel = Button("取消"); cancel.IsCancel = true; cancel.Margin = new Thickness(0, 0, 10, 0);
+        buttons.Children.Add(cancel); buttons.Children.Add(confirm); footer.Children.Add(buttons);
 
         ScrollViewer.SetHorizontalScrollBarVisibility(_choices, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(_choices, ScrollBarVisibility.Auto);
         _choices.ItemsPanel = new ItemsPanelTemplate(new FrameworkElementFactory(typeof(WrapPanel)));
         _choices.Foreground = Foreground;
         AutomationProperties.SetName(_choices, "角色头像列表");
-        panel.Children.Add(_choices);
+        panel.Children.Add(new Border
+        {
+            Style = (Style)FindResource("MemberDialogCard"), Margin = new Thickness(0), Padding = new Thickness(4),
+            Child = _choices
+        });
         var all = MemberAvatarCatalog.Choices;
         void SetPreview(ImageSource? image, string ring) {
-            _preview.Source = image;
-            _previewBorder.BorderBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(ring));
+            _preview.Fill = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+            _preview.Stroke = new SolidColorBrush((Color)ColorConverter.ConvertFromString(ring));
         }
         SetPreview(member.AvatarImage, member.AvatarRing);
         bool rebuilding = false;
@@ -97,10 +152,11 @@ internal sealed class MemberAvatarPickerWindow : Window
                                                 || c.EnglishName.Contains(query, StringComparison.OrdinalIgnoreCase)))
             {
                 var photo = new Image { Source = MemberAvatarPictures.Character(option.Id), Width = 53, Height = 53 };
-                var label = Label(option.Name); label.TextAlignment = TextAlignment.Center; label.MaxWidth = 86;
-                var tile = new StackPanel { Width = 88, Margin = new Thickness(2, 4, 2, 4) };
+                var label = Label(option.Name); label.TextAlignment = TextAlignment.Center;
+                label.FontSize = 12; label.Margin = new Thickness(0, 3, 0, 0);
+                var tile = new StackPanel { Width = 82 };
                 tile.Children.Add(photo); tile.Children.Add(label);
-                var item = new ListBoxItem { Content = tile, Tag = option, Foreground = Foreground, Padding = new Thickness(2) };
+                var item = new ListBoxItem { Content = tile, Tag = option, Padding = new Thickness(3, 5, 3, 5) };
                 AutomationProperties.SetName(item, option.Name);
                 _choices.Items.Add(item);
                 if (option.Id == (_id ?? member.SelectedAvatar?.Id)) _choices.SelectedItem = item;
@@ -124,10 +180,10 @@ internal sealed class MemberAvatarPickerWindow : Window
         zoom.ValueChanged += (_, _) => UpdateCrop(); horizontal.ValueChanged += (_, _) => UpdateCrop(); vertical.ValueChanged += (_, _) => UpdateCrop();
         rings.SelectionChanged += (_, _) => UpdateCrop();
         import.Click += (_, _) => {
-            var dialog = new OpenFileDialog { Title = "选择自定义头像", Filter = "图片|*.png;*.jpg;*.jpeg;*.bmp;*.gif", CheckFileExists = true };
-            if (dialog.ShowDialog(this) != true) return;
+            var path = chooseImage(this);
+            if (path is null) return;
             try {
-                var source = MemberAvatarPictures.ReadCustom(dialog.FileName);
+                var source = MemberAvatarPictures.ReadCustom(path);
                 _original = source; _id = "custom"; _choices.SelectedItem = null;
                 zoom.Value = 1; horizontal.Value = vertical.Value = .5;
                 crop.Visibility = Visibility.Visible; status.Text = "可调整裁剪位置和缩放"; UpdateCrop();
