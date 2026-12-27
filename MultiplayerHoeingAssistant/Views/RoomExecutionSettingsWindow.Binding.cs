@@ -129,6 +129,7 @@ internal sealed partial class RoomExecutionSettingsWindow
             _content.Children.Add(Hint("此处修改绑定的原锄地组。罐子派工沿用本房个人设置，不使用此组。"));
         if (_page is "服务器" or "传送与识别")
             _content.Children.Add(Hint("BGI 全局设置也会影响此执行端的其他房间和单机任务，保存前会单独确认。"));
+        if (_page == "组队与线路" && TaskOf(source) is { } routeTask) RenderRoutes(source, routeTask);
         if (_page == "战斗设置" && current.ContainsKey("组级战斗"))
         {
             fields = fields.Select(i => i.Key is "地图追踪配置" or "组级战斗" ? i with { Page = _page, Card = "战斗策略" } : i).ToArray();
@@ -139,17 +140,16 @@ internal sealed partial class RoomExecutionSettingsWindow
         {
             var body = new StackPanel();
             var title = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
-            var scope = Hint(card.First().Global ? "此执行端全局" : card.First().Host ? "房主设置 · 同步全队" : card.Key == "配置组开关" ? "当前绑定组" : "仅当前成员");
+            var scope = Hint(card.First().Global ? "此执行端全局" : card.Key == "任务服务器" ? "当前任务" : card.First().Host ? "房主设置 · 同步全队" : card.Key == "配置组开关" ? "当前绑定组" : "仅当前成员");
             DockPanel.SetDock(scope, Dock.Right);
             title.Children.Add(scope);
-            title.Children.Add(Text(card.Key, "RoomSectionHeading"));
+            title.Children.Add(CardTitle(card.Key));
             body.Children.Add(title);
             AddRows(body, card.Where(i => i.Feature == null), shown, source, current);
             if (card.Key == "角色专属设置") body.Children.Add(Hint("阿蕾奇诺契空放 Q 的技能冷却阈值取自 BGI 全局设置，当前组无法单独修改。"));
             if (card.Key == "战斗判断") body.Children.Add(Hint("担任聚物万叶时，原有专用回点和寻敌规则优先。"));
             _content.Children.Add(Card(body));
         }
-        if (_page == "组队与线路" && TaskOf(source) is { } task) RenderRoutes(source, task);
         if (_content.Children.Count == 0) _content.Children.Add(Hint("当前成员没有此类设置。"));
     }
 
@@ -157,12 +157,21 @@ internal sealed partial class RoomExecutionSettingsWindow
     {
         var reason = RoomExecutionFields.DisabledReason(key, values);
         return reason == null || key is not ("查找 F 间隔（毫秒）" or "拾取延迟（毫秒）" or "滚动延迟（毫秒）" or "滚动周期（毫秒）"
-            or "鼠标移动间隔（毫秒）" or "传送整体识别延时" or "聚物后停留（秒）" or "聚物总超时（秒）" or "技能等待（秒）" or "万叶精接近步数"
-            or "抢报距离（米）" or "传送抢报延迟（毫秒）");
+            or "鼠标移动间隔（毫秒）" or "传送整体识别延时" or "聚物后停留（秒）" or "聚物总超时（秒）" or "技能等待（秒）" or "万叶精接近步数");
     }
 
-    private Border Card(FrameworkElement body) => new() { Style = StyleFor("RoomCard"), Background = ColorFor("Panel"),
-        Padding = new Thickness(21, 18, 21, 18), CornerRadius = new CornerRadius(12), Margin = new Thickness(0, 0, 0, 16), Child = body };
+    private FrameworkElement CardTitle(string name)
+    {
+        var header = new DockPanel();
+        header.Children.Add(new Border { Width = 3, Height = 16, Background = ColorFor("Accent"), CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 10, 0) });
+        var label = Text(name, "RoomSectionHeading");
+        label.FontSize = 16;
+        header.Children.Add(label);
+        return header;
+    }
+
+    private Border Card(FrameworkElement body) => new() { Style = (Style)FindResource("MemberDialogCard"), Background = ColorFor("Panel"),
+        Padding = new Thickness(20, 16, 20, 4), CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 0, 14), Child = body };
 
     private void AddRows(StackPanel panel, IEnumerable<Item> items, Item[] all, RoomExecutionSnapshot source, Dictionary<string, string> current)
     {
@@ -170,13 +179,15 @@ internal sealed partial class RoomExecutionSettingsWindow
         foreach (var item in items)
         {
             var children = all.Where(i => i.Feature == item.Key).ToArray();
-            bool wide = children.Length != 0 || item.Key is "仅组队" or "白名单顺序" or "拾取方式" or "传送" or "固定联机策略" or "地图匹配" or "助手房间服务器" or "自动吃药" or "快速抢报" or "共享战斗结束" or "万叶聚物";
+            bool toggle = Options(source, item).Contains("开启");
+            bool wide = children.Length != 0 || item.Key is "仅组队" or "白名单顺序" or "拾取方式" or "传送" or "固定联机策略" or "地图匹配" or "助手房间服务器" or "自动吃药" or "快速抢报" or "共享战斗结束" or "万叶聚物" or "战斗策略" or "组队超时动作" or "调试模式（跳过线路一致性校验）" or "线路下载地址" or "联机服务器地址";
+            if (pair != null && toggle != (bool)pair.Tag) pair = null;
             var field = MakeField(source, item, current, children);
-            field.Margin = new Thickness(0, 0, 0, 15);
+            field.Margin = new Thickness(0, 0, 0, 14);
             if (wide) { pair = null; panel.Children.Add(field); }
             else if (pair == null)
             {
-                pair = new Grid();
+                pair = new Grid { Tag = toggle };
                 pair.ColumnDefinitions.Add(new());
                 pair.ColumnDefinitions.Add(new() { Width = new GridLength(22) });
                 pair.ColumnDefinitions.Add(new());
@@ -200,7 +211,8 @@ internal sealed partial class RoomExecutionSettingsWindow
         bool enabled = CanEdit(source, item) && reason == null;
         var panel = new StackPanel();
         var title = new TextBlock { Text = item.Label, TextWrapping = TextWrapping.Wrap, Foreground = ColorFor("RoomLabelInk") };
-        var hint = Hint(item.Hint + (reason == null ? "" : " " + reason) + (value == "继承" ? " 当前继承原配置。" : ""));
+        var hint = Hint(item.Hint + (value == "继承" ? " 当前继承原配置。" : ""));
+        if (reason != null) title.ToolTip = reason;
         var header = new DockPanel();
         var caption = new StackPanel();
         bool toggle = choices.Contains("开启") && choices.Contains("关闭");
@@ -220,10 +232,23 @@ internal sealed partial class RoomExecutionSettingsWindow
         if (toggle)
         {
             var box = Named(new CheckBox { IsChecked = value == "开启", IsEnabled = enabled, Style = (Style)Resources["RoomSwitch"], FocusVisualStyle = StyleFor("RoomFocusVisual") }, key);
+            if (reason != null) { box.ToolTip = reason; ToolTipService.SetShowOnDisabled(box, true); }
             box.Click += (_, _) => Choose(box.IsChecked == true ? "开启" : "关闭");
             DockPanel.SetDock(box, Dock.Right);
             header.Children.Add(box);
-            if (children.Length != 0)
+            bool inline = key is "快速抢报" or "共享战斗结束";
+            if (key == "共享战斗结束" && children.Length == 1)
+            {
+                var ratio = MakeField(source, children[0], current, []);
+                ratio.Width = 224;
+                ratio.Margin = new Thickness(16, 0, 20, 0);
+                DockPanel.SetDock(ratio, Dock.Right);
+                header.Children.Add(ratio);
+                box.VerticalAlignment = VerticalAlignment.Top;
+                box.Margin = new Thickness(0, 8, 0, 0);
+                children = [];
+            }
+            if (children.Length != 0 && !inline)
             {
                 var detail = ActionButton(_details.Contains(key) ? "收起" : "详情", () => { if (!_details.Add(key)) _details.Remove(key); Render(true); });
                 Named(detail, item.Label + "详情");
@@ -235,11 +260,11 @@ internal sealed partial class RoomExecutionSettingsWindow
             caption.Children.Add(hint);
             header.Children.Add(caption);
             panel.Children.Add(header);
-            if (_details.Contains(key) && children.Length > 0)
+            if ((inline || _details.Contains(key)) && children.Length > 0)
             {
                 var inner = new StackPanel();
                 AddRows(inner, children, [], source, current);
-                panel.Children.Add(new Border { Background = new SolidColorBrush(Color.FromRgb(29, 28, 52)), CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(14), Child = inner });
+                panel.Children.Add(new Border { Background = new SolidColorBrush(Color.FromRgb(29, 28, 52)), CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(14, 12, 14, 0), Child = inner });
             }
             return panel;
         }
@@ -265,13 +290,13 @@ internal sealed partial class RoomExecutionSettingsWindow
         else if (choices.Length > 0 || key == "执行线路")
         {
             var options = choices.Contains(value) ? choices : new[] { value }.Concat(choices).ToArray();
-            var combo = Named(new ComboBox { Style = StyleFor("GoldComboBox"), ItemsSource = options, SelectedItem = value, Height = 39, ToolTip = value }, key);
+            var combo = Named(new ComboBox { Style = _groups.Style, ItemContainerStyle = _groups.ItemContainerStyle, ItemsSource = options, SelectedItem = value, Height = 36, ToolTip = value }, key);
             combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is string v && choices.Contains(v)) Choose(v); };
             editor = combo;
         }
         else
         {
-            var box = Named(new TextBox { Style = (Style)Owner.FindResource(typeof(TextBox)), Text = value == "继承" ? "" : Display(key, value), MinHeight = 39 }, key);
+            var box = Named(new TextBox { Style = (Style)FindResource("BasicInput"), Text = value == "继承" ? "" : Display(key, value), Height = 36 }, key);
             box.TextChanged += (_, _) =>
             {
                 if (_snapshot != source) return;
@@ -283,6 +308,12 @@ internal sealed partial class RoomExecutionSettingsWindow
             editor = box;
         }
         editor.IsEnabled = enabled;
+        if (reason != null)
+        {
+            editor.ToolTip = reason;
+            ToolTipService.SetShowOnDisabled(editor, true);
+            if (key is not ("抢报距离（米）" or "传送抢报延迟（毫秒）" or "结束比例")) hint.Text += " " + reason;
+        }
         editor.Margin = new Thickness(0, 6, 0, 5);
         panel.Children.Add(editor);
         panel.Children.Add(hint);
@@ -312,7 +343,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                 DockPanel.SetDock(move, Dock.Right);
                 row.Children.Add(move);
             }
-            var check = new CheckBox { Style = StyleFor("RoomLaunchCheck"), Content = (pos < 0 ? "—" : $"第 {pos + 1} 位") + "    " + name + (names.Contains(name) ? "" : " · 原名单"), IsChecked = pos >= 0 };
+            var check = new CheckBox { Style = (Style)FindResource(typeof(CheckBox)), Content = (pos < 0 ? "—" : $"第 {pos + 1} 位") + "    " + name + (names.Contains(name) ? "" : " · 原名单"), IsChecked = pos >= 0 };
             check.Click += (_, _) => { if (check.IsChecked == true) selected.Add(name); else selected.Remove(name); SaveOrder(); };
             row.Children.Add(check);
             list.Children.Add(row);
@@ -320,46 +351,4 @@ internal sealed partial class RoomExecutionSettingsWindow
         return list;
     }
 
-    private void RenderRoutes(RoomExecutionSnapshot source, RoomExecutionTask task)
-    {
-        var routes = task.Values.Keys.Where(k => k.StartsWith("线路角色 1 · ", StringComparison.Ordinal) || k.StartsWith("线路变体 · ", StringComparison.Ordinal)).ToArray();
-        if (routes.Length == 0) return;
-        var panel = new StackPanel();
-        panel.Children.Add(Text("按线路切换角色与变体", "RoomSectionHeading"));
-        var filter = Named(new TextBox { Style = (Style)Owner.FindResource(typeof(TextBox)), Margin = new Thickness(0, 10, 0, 10) }, "搜索线路");
-        panel.Children.Add(Hint("按线路名称搜索，留空不切换角色。变体仅影响当前成员。"));
-        panel.Children.Add(filter);
-        var choices = new StackPanel();
-        panel.Children.Add(choices);
-        void Show()
-        {
-            choices.Children.Clear();
-            foreach (var key in routes.Where(k => k.Contains(filter.Text, StringComparison.OrdinalIgnoreCase)))
-            {
-                var name = key[(key.IndexOf('·') + 2)..];
-                var variant = key.StartsWith("线路变体", StringComparison.Ordinal);
-                var expander = new Expander { Header = (variant ? "变体 · " : "") + name, Foreground = ColorFor("RoomInk"), Margin = new Thickness(0, 4, 0, 4), IsExpanded = _details.Contains(key) };
-                void Expand()
-                {
-                    if (expander.Content != null) return;
-                    var inner = new StackPanel { Margin = new Thickness(12, 8, 0, 0) };
-                    foreach (var k in variant ? new[] { key } : new[] { key, "线路角色 2 · " + name })
-                    {
-                        if (!task.Values.TryGetValue(k, out var original)) continue;
-                        var field = new Item(k, variant ? "线路变体" : k[..6], variant ? "从目标端已有变体中选择。" : "填写切换的角色名，留空不切换。", _page, "线路偏好");
-                        var value = _drafts.GetValueOrDefault(KeyFor(source, field))?.Changes.GetValueOrDefault(k) ?? original;
-                        inner.Children.Add(MakeField(source, field, new() { [k] = value }, []));
-                    }
-                    expander.Content = inner;
-                }
-                expander.Expanded += (_, _) => { _details.Add(key); Expand(); };
-                expander.Collapsed += (_, _) => _details.Remove(key);
-                if (expander.IsExpanded) Expand();
-                choices.Children.Add(expander);
-            }
-        }
-        filter.TextChanged += (_, _) => Show();
-        Show();
-        _content.Children.Add(Card(panel));
-    }
 }

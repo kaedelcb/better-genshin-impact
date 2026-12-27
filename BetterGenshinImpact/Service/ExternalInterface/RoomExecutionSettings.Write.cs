@@ -297,8 +297,13 @@ internal static partial class RoomExecutionSettings
 
     internal static bool Patch(TaskConfigurationContract.Snapshot snapshot, string type, string? taskId, JObject changes, string userRoot, bool editor = false)
     {
-        if (type is not ("hoeing" or "purchase" or "chuansan") || changes.Count is < 1 or > 64) throw new InvalidDataException("设置范围无效");
+        if (type is not ("hoeing" or "purchase" or "chuansan") || changes.Count == 0) throw new InvalidDataException("设置范围无效");
         editor &= type == "hoeing";
+        // 同一任务的大批量线路改动仍一次校验、一次落盘。其他参数和旧接口保留 64 项限制。
+        if (changes.Count > 64 && (!editor || taskId == null || changes.Count > 2048 || changes.Properties().Count(p =>
+            !p.Name.StartsWith("线路角色 1 · ", StringComparison.Ordinal) && !p.Name.StartsWith("线路角色 2 · ", StringComparison.Ordinal)
+            && !p.Name.StartsWith("线路变体 · ", StringComparison.Ordinal)) > 64))
+            throw new InvalidDataException("设置范围无效，请减少本次选择的线路或参数");
         var fields = taskId == null ? (editor ? EditorGroupFields : GroupFields)
             : editor ? EditorTaskFields : type == "purchase" ? PurchaseFields : type == "chuansan" ? ChuanSanTaskFields : HoeingFields;
         var parent = taskId == null ? snapshot.Document : TaskProject(snapshot, type, taskId);

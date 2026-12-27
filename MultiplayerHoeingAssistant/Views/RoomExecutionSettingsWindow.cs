@@ -43,11 +43,11 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
     private Brush ColorFor(string key) => (Brush)(TryFindResource(key) ?? Owner.FindResource(key));
     private TextBlock Text(string text, string style) => new() { Text = text, Style = StyleFor(style), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private TextBlock Hint(string message) => new() { Text = message, FontSize = 12, LineHeight = 19, TextWrapping = TextWrapping.Wrap, Foreground = ColorFor("Hint") };
-    private Button Button(string text) => new() { Content = text, Style = StyleFor("RoomAction"), Margin = new Thickness(8, 0, 0, 0) };
+    private Button Button(string text) => new() { Content = text, Style = (Style)FindResource(typeof(Button)), MinHeight = 32, Padding = new Thickness(12, 5, 12, 5), FontSize = 13, Margin = new Thickness(8, 0, 0, 0) };
     private Button ActionButton(string title, Action action, bool primary = false)
     {
         var button = Button(title);
-        if (primary) button.Style = StyleFor("RoomMainAction");
+        if (primary) button.Style = (Style)FindResource("MemberDialogPrimaryButton");
         button.Click += (_, _) => action();
         return button;
     }
@@ -65,6 +65,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         Func<CancellationToken, Task<OwnedAssistantRoom>>? readShared = null)
     {
         InitializeComponent();
+        MemberDialogTheme.Apply(this);
         Owner = owner;
         FontFamily = owner.FontFamily;
         _room = room;
@@ -83,6 +84,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         _heading.Text = $"{kind} · {profile.Name}  # {room.RoomCode}";
         _memberCount.Text = $"房间成员  {members.Count}";
         _groups.Style = StyleFor("GoldComboBox");
+        _groups.ItemContainerStyle = (Style)FindResource("GoldComboItem");
         Named(_groups, "绑定配置组");
         _groups.SelectionChanged += (_, _) =>
         {
@@ -318,7 +320,10 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             var button = ActionButton(page, () => Go(page));
             button.Style = (Style)Resources["TabButton"];
             button.Tag = _page == page ? "Selected" : null;
-            button.Margin = new Thickness(0, 0, 21, 0);
+            button.ClearValue(PaddingProperty);
+            button.ClearValue(MinHeightProperty);
+            button.ClearValue(FontSizeProperty);
+            button.Margin = new Thickness(0, 0, ActualWidth < 840 ? 13 : 21, 0);
             _tabs.Children.Add(button);
         }
         if (!keepPosition) _scroll.ScrollToTop();

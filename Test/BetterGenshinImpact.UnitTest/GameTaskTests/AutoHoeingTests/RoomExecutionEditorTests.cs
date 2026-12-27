@@ -289,6 +289,39 @@ public sealed class RoomExecutionEditorTests : IDisposable
     }
 
     [Fact]
+    public async Task BulkRouteEditsAreAtomicAndDoNotTouchOtherSlotsOrPreferences()
+    {
+        var folder = _root.CreateSubdirectory("AutoHoeingLocalRoutes/湖畔短线/A变体");
+        var changes = new JObject();
+        for (var i = 0; i < 300; i++)
+        {
+            var file = $"线路{i:D3}_a.json";
+            File.WriteAllText(Path.Combine(folder.FullName, file), "{}");
+            changes["线路角色 1 · local/湖畔短线/A变体/" + file] = "枫原万叶";
+        }
+        var before = await OpenAsync("""
+            {"name":"G","projects":[{"name":"锄地一条龙（联机）","type":"SoloTask","status":"Enabled","runNum":1,
+              "soloTaskSettingsObject":{"multiplayerEnabled":true,"multiplayerRole":"member","medicineFoodPeriod1":90,
+              "perRouteSwitchRoles":[{"routeId":"local/湖畔短线/A变体/线路000_a.json","position2":"钟离","future":9}]}}]}
+            """);
+        var id = before.Tasks.Single().TaskId;
+        var bytes = await File.ReadAllBytesAsync(GroupFile);
+        await Assert.ThrowsAsync<InvalidDataException>(() => SaveAsync(before, id, changes, editor: false));
+        changes["线路角色 1 · local/湖畔短线/A变体/不存在.json"] = "钟离";
+        await Assert.ThrowsAsync<InvalidDataException>(() => SaveAsync(before, id, changes));
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(GroupFile));
+        changes.Remove("线路角色 1 · local/湖畔短线/A变体/不存在.json");
+        var saved = await SaveAsync(before, id, changes);
+        var settings = saved.Document["projects"]![0]!["soloTaskSettingsObject"]!;
+        var roles = settings["perRouteSwitchRoles"]!;
+        Assert.Equal(300, roles.Count());
+        Assert.All(roles, row => Assert.Equal("枫原万叶", row["position1"]!.ToString()));
+        Assert.Equal("钟离", roles[0]!["position2"]!.ToString());
+        Assert.Equal(9, roles[0]!["future"]!.Value<int>());
+        Assert.Equal(90, settings["medicineFoodPeriod1"]!.Value<int>());
+    }
+
+    [Fact]
     public async Task HostSelectsAnInstalledRouteAndKeepsTheUneditedRouteEntries()
     {
         var folder = _root.CreateSubdirectory("AutoHoeingLocalRoutes/湖畔短线/山谷/A变体");

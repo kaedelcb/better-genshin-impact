@@ -13,6 +13,14 @@
         <SolidColorBrush x:Key="Panel" Color="#23213D" />
         <SolidColorBrush x:Key="Divider" Color="#393751" />
         <SolidColorBrush x:Key="Hint" Color="#B4AFCD" />
+        <DataTemplate x:Key="RouteRow">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="100"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding First}" TextTrimming="CharacterEllipsis" ToolTip="{Binding First}" Foreground="{StaticResource Accent}" Margin="10,0,4,0" />
+                <TextBlock Grid.Column="2" Text="{Binding Second}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Second}" Foreground="{StaticResource Accent}" Margin="10,0,4,0" />
+            </Grid>
+        </DataTemplate>
         <Style x:Key="RoomSwitch" TargetType="CheckBox">
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="VerticalAlignment" Value="Center" />

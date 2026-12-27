@@ -70,6 +70,8 @@ public sealed class RoomExecutionWindowTests
                     cases.CopyStrategy();
                     cases.HostSyncAndFirstSave();
                     cases.VerifyReceipt();
+                    cases.SyncAndRouteSettings();
+                    cases.NestedRoutesAndMemberTransfer();
                     cases.CaptureWhenRequested();
                     cases.SharedSettings();
                     Assert.Equal(0, saves);
@@ -554,6 +556,121 @@ public sealed class RoomExecutionWindowTests
             Assert.Same(parent, original.Parent);
         }
 
+        private static RoomExecutionSnapshot WithRoutes(RoomExecutionSnapshot source)
+        {
+            var task = source.Values.Tasks.Single();
+            var values = new Dictionary<string, string>(task.Values)
+            {
+                ["快速抢报"] = "关闭", ["抢报距离（米）"] = "10", ["传送抢报延迟（毫秒）"] = "100",
+                ["共享战斗结束"] = "开启", ["结束比例"] = "0.5", ["食物1周期"] = "60", ["食物1槽位"] = "1",
+                ["食物1线路关键词"] = "遗迹", ["线路变体 · 湖畔短线"] = "A变体"
+            };
+            var options = new Dictionary<string, string[]>(source.Values.TaskOptions!)
+            {
+                ["快速抢报"] = ["开启", "关闭"], ["共享战斗结束"] = ["开启", "关闭"],
+                ["执行线路"] = ["local/湖畔短线", "其他线路"], ["线路变体 · 湖畔短线"] = ["跟随默认", "A变体", "B变体"]
+            };
+            for (var i = 0; i < 360; i++)
+            {
+                var route = $"local/湖畔短线/{(i < 180 ? "A变体" : "B变体")}/F{i:D3}纳塔奥奇卡.json";
+                values["线路角色 1 · " + route] = "";
+                values["线路角色 2 · " + route] = "钟离";
+            }
+            return source with { Values = source.Values with { Tasks = [task with { Values = values }], TaskOptions = options } };
+        }
+
+        internal void SyncAndRouteSettings()
+        {
+            var source = WithRoutes(Result("1", "策略甲"));
+            RoomExecutionChange? applied = null;
+            Exercise((_, _) => Task.FromResult(source), window =>
+            {
+                Click(window, "联机同步");
+                Assert.False(Field<TextBox>(window, "抢报距离（米）").IsEnabled);
+                Assert.False(Field<TextBox>(window, "传送抢报延迟（毫秒）").IsEnabled);
+                Assert.Equal("50", Field<TextBox>(window, "结束比例").Text);
+                Check(window, "快速抢报");
+                Assert.True(Field<TextBox>(window, "抢报距离（米）").IsEnabled);
+                Assert.Equal("100", Field<TextBox>(window, "传送抢报延迟（毫秒）").Text);
+                Field<TextBox>(window, "结束比例").Text = "75";
+                Click(window, "战斗设置");
+                Assert.DoesNotContain(Controls<TextBox>(window), t => AutomationProperties.GetName(t) == "技能 CD 调度");
+                Click(window, "拾取与吃药");
+                Assert.DoesNotContain(Controls<TextBlock>(window), t => t.Text.Contains("按周期吃食物"));
+                Click(window, "按项复制");
+                Click(window, "返回编辑");
+                Click(window, "组队与线路");
+                Click(window, "配置线路");
+                var list = Field<ListBox>(window, "线路列表");
+                Assert.Equal(360, list.Items.Count);
+                Field<ComboBox>(window, "线路分组").SelectedItem = "A变体";
+                Assert.Equal(180, list.Items.Count);
+                Field<TextBox>(window, "搜索线路").Text = "F01";
+                Assert.Equal(10, list.Items.Count);
+                Click(window, "全选筛选结果");
+                Field<TextBox>(window, "切换角色名称").Text = "枫原万叶";
+                Click(window, "应用到所选线路");
+                Field<ComboBox>(window, "线路变体 · 湖畔短线").SelectedItem = "B变体";
+                Click(window, "完成");
+                Assert.Null(applied);
+                Click(window, "保存设置");
+                Assert.NotNull(applied);
+                Assert.Equal("0.75", applied!.Changes["结束比例"]);
+                Assert.Equal("B变体", applied.Changes["线路变体 · 湖畔短线"]);
+                Assert.Equal(10, applied.Changes.Keys.Count(k => k.StartsWith("线路角色 1 · local/湖畔短线/A变体/F01")));
+                Assert.DoesNotContain(applied.Changes.Keys, k => k.Contains("食物") || k.StartsWith("线路角色 2") || k.Contains("/B变体/"));
+                Assert.Equal(13, applied.Changes.Count);
+            }, change =>
+            {
+                applied = change;
+                return Task.FromResult(new RoomExecutionResult("ok", "已保存", source with { Values = source.Values with { Revision = "next" } }));
+            });
+        }
+
+        internal void NestedRoutesAndMemberTransfer()
+        {
+            var source = Result("1", "策略甲");
+            var task = source.Values.Tasks.Single();
+            var routes = new[] { "山谷/A变体/东线.json", "山谷/B变体/东线.json", "全部线路/北线.json", "其他/西线.json" };
+            foreach (var route in routes)
+            {
+                task.Values["线路角色 1 · local/湖畔短线/" + route] = "";
+                task.Values["线路角色 2 · local/湖畔短线/" + route] = "钟离";
+            }
+            task.Values["线路变体 · 山谷"] = "跟随默认";
+            source.Values.TaskOptions!["执行线路"] = ["local/湖畔短线"];
+            source.Values.TaskOptions["线路变体 · 山谷"] = ["跟随默认", "A变体", "B变体"];
+            RoomExecutionChange? applied = null;
+            Exercise((_, _) => Task.FromResult(source), window =>
+            {
+                Click(window, "组队与线路");
+                Click(window, "配置线路");
+                var group = Field<ComboBox>(window, "线路分组");
+                var list = Field<ListBox>(window, "线路列表");
+                group.SelectedIndex = group.Items.Cast<string>().ToList().LastIndexOf("全部线路");
+                Assert.Single(list.Items);
+                Click(window, "全选筛选结果");
+                Field<TextBox>(window, "切换角色名称").Text = "枫原万叶";
+                Click(window, "应用到所选线路");
+                Field<ComboBox>(window, "线路变体 · 山谷").SelectedItem = "B变体";
+                Click(window, "完成");
+                Click(window, "保存设置");
+                Assert.NotNull(applied);
+                Assert.Equal(2, applied!.Changes.Count);
+                Assert.Equal("枫原万叶", applied.Changes["线路角色 1 · local/湖畔短线/全部线路/北线.json"]);
+                Assert.Equal("B变体", applied.Changes["线路变体 · 山谷"]);
+            }, change =>
+            {
+                applied = change;
+                return Task.FromResult(new RoomExecutionResult("ok", "已保存", source with { Values = source.Values with { Revision = "next" } }));
+            });
+            var large = applied! with { Changes = Enumerable.Range(0, 500).ToDictionary(i => $"线路角色 1 · local/湖畔短线/A变体/F{i:D3}纳塔奥奇卡_a.json", _ => "枫原万叶") };
+            var json = MainViewModel.SerializeMemberChange(large);
+            Assert.InRange(json.Length, 1, 65536);
+            var readback = System.Text.Json.JsonSerializer.Deserialize<RoomExecutionChange>(json)!;
+            Assert.Equal(large.Changes, readback.Changes);
+        }
+
         internal void CaptureWhenRequested()
         {
             var path = Environment.GetEnvironmentVariable("BGI_ROOM_UI_CAPTURE_DIR");
@@ -562,7 +679,7 @@ public sealed class RoomExecutionWindowTests
             var output = Directory.CreateDirectory(path);
             Assert.False(output.Attributes.HasFlag(FileAttributes.ReparsePoint));
             var captureRoom = room with { Members = [new("1", "听风"), new("2", "小满"), new("3", "青岚"), new("4", "南星")] };
-            var source = Result("1", "策略甲", "每日联机锄地");
+            var source = WithRoutes(Result("1", "策略甲", "每日联机锄地"));
             var task = source.Values.Tasks.Single();
             source = source with { Values = source.Values with { Tasks = [task with { Values = new(task.Values) { ["玩家名称"] = "听风", [Pickup] = "50" } }] } };
             Exercise((query, _) => query.Uid switch
@@ -598,6 +715,16 @@ public sealed class RoomExecutionWindowTests
                 Click(window, "完成");
                 Click(window, "基础设置");
                 Capture("room-basic");
+                Click(window, "联机同步");
+                Capture("room-sync");
+                Click(window, "组队与线路");
+                Click(window, "配置线路");
+                Field<ComboBox>(window, "线路分组").SelectedItem = "A变体";
+                Field<TextBox>(window, "搜索线路").Text = "F01";
+                Click(window, "全选筛选结果");
+                Field<TextBox>(window, "切换角色名称").Text = "枫原万叶";
+                Capture("room-routes");
+                Click(window, "完成");
                 Click(window, "战斗设置");
                 Capture("room-combat");
                 Click(window, "拾取与吃药");

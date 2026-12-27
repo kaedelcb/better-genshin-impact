@@ -22,7 +22,6 @@ internal static class RoomExecutionFields
     private const string Guardian = "战斗盾奶位与自动释放技能";
     private const string Characters = "角色专属设置";
     private const string Medicine = "自动吃药";
-    private const string Food = "按周期吃食物";
 
     // 展开项使用主开关的 BGI 字段名。相同的显示标题也按 Key 区分。
     private const string Detect = "检测战斗结束";
@@ -47,8 +46,8 @@ internal static class RoomExecutionFields
         new("期望人数", "期望人数", "助手已指定参与名单时，以名单人数为准。", Routes, "组队与轮换", Host: true),
         new("组队超时（秒）", "组队超时（秒）", "房主最多等待成员组队的时间。", Routes, "组队与轮换", Host: true),
         new("组队超时动作", "组队超时动作", "等待超时后结束任务，或按现有人数开始。", Routes, "组队与轮换", Host: true),
-        new("轮数", "多世界轮数", "本次最多执行几个世界，未到场的成员会跳过。", Routes, "组队与轮换", Host: true),
         new("多世界", "多世界连续锄地", "按顺序轮流进入其他成员的世界。", Routes, "组队与轮换", Host: true),
+        new("轮数", "多世界轮数", "本次最多执行几个世界，未到场的成员会跳过。", Routes, "组队与轮换", Host: true),
         new("锄地守护", "锄地守护模式", "掉线或未完成时，按冷却记录自动重开一次。", Routes, "组队与轮换", Host: true),
         new("未执行线路阈值", "未执行线路阈值（条）", "未执行线路达到这个数量时触发守护。", Routes, "组队与轮换", Host: true),
         new("白名单顺序", "白名单及轮换顺序", "勾选允许入房的成员，上下调整轮换顺序。全部取消则不限制入房。", Routes, "组队与轮换", Host: true),
@@ -63,11 +62,11 @@ internal static class RoomExecutionFields
         new("集合点距离", "集合点最小距离", "自动生成的集合点与战斗点之间的最小距离。", Sync, "集合点与战斗", Host: true),
         new("联机战斗超时（秒）", "战斗超时（秒）", "单次战斗最多等待多久，全员统一使用。", Sync, "集合点与战斗", Host: true),
         new("快速抢报", "快速同步点抢报", "允许符合条件的同步点提前上报到达。", Sync, "集合点与战斗", Host: true),
-        new("抢报距离（米）", "路径抢报距离（米）", "离目标还有这段距离时，提前上报到达。", Sync, "集合点与战斗", Host: true),
-        new("传送抢报延迟（毫秒）", "传送抢报延迟（毫秒）", "快速拖动传送进入加载画面后，等待多久上报。", Sync, "集合点与战斗", Host: true),
+        new("抢报距离（米）", "路径抢报距离（米）", "距集合点 5～30 米时提前上报。", Sync, "集合点与战斗", "快速抢报", Host: true),
+        new("传送抢报延迟（毫秒）", "传送抢报延迟（毫秒）", "进入加载画面后延迟 0～3000 毫秒上报。", Sync, "集合点与战斗", "快速抢报", Host: true),
         new("共享战斗结束", "共享战斗结束", "达到指定比例的参战者结束战斗后，全员一起结束。", Sync, "集合点与战斗", Host: true),
         // BGI 读写 0～1，界面显示 0～100%。
-        new("结束比例", "战斗结束人数比例（%）", "例如 4 人参战时，50% 表示 2 人即可。", Sync, "集合点与战斗", Host: true),
+        new("结束比例", "战斗结束人数比例（%）", "例如 4 人参战时，50% 表示 2 人即可。", Sync, "集合点与战斗", "共享战斗结束", Host: true),
         new("万叶聚物", "万叶聚物同步", "战后由万叶聚拢掉落物，其他成员靠近后一起出发。", Sync, "万叶聚物", Host: true),
         new("聚物后停留（秒）", "聚物后停留（秒）", "聚物完成后额外留给队伍拾取的时间。", Sync, "万叶聚物", Host: true),
         new("聚物总超时（秒）", "聚物同步总超时（秒）", "整次聚物同步的等待上限，应大于技能等待时间。", Sync, "万叶聚物", Host: true),
@@ -79,8 +78,6 @@ internal static class RoomExecutionFields
 
         new("固定联机策略", "固定使用联机战斗策略", "优先使用联机战斗策略文件。文件缺失时按原策略回退。", Battle, "战斗策略", Copy: CombatCopy),
         new("战斗策略", "选择战斗策略", "从该成员已有策略中选择，固定策略优先。", Battle, "战斗策略", Copy: CombatCopy, Group: true),
-        new("技能 CD 调度", "按技能 CD 优化出招", "按技能冷却跳过出招。可填角色名或角色名加秒数，例如 白术;钟离,12。",
-            Battle, "战斗策略", Copy: SkillCopy, Group: true),
 
         new(Detect, "自动检测战斗结束", "检测敌人是否已清空，结束本人的战斗流程。", Battle, BattleChecks, Copy: CombatCopy, Group: true),
         new("快速检查战斗结束", "更快检查结束战斗", "在一轮出招结束前也能检查战斗是否结束。", Battle, BattleChecks, Detect, Copy: CombatCopy, Group: true),
@@ -149,12 +146,6 @@ internal static class RoomExecutionFields
         new("单次吃药上限", "单次吃药上限", "单次回复最多允许吃几次。", Pickup, Medicine, TakeMedicine, Copy: Pickup, Group: true),
         new("战后检测吃药回血", "战后检测吃药回血", "战斗结束后再次检查是否需要回血。", Pickup, Medicine, TakeMedicine, Copy: Pickup, Group: true),
         new("战后仅通过技能回血", "战后仅通过技能回血", "战后只使用技能恢复血量。", Pickup, Medicine, TakeMedicine, Copy: Pickup, Group: true),
-        .. Enumerable.Range(1, 4).SelectMany(i => new Item[]
-        {
-            new($"食物{i}槽位", $"食物 {i} · 槽位", "对应背包食物页前 4 格，先将目标食物加星置顶。", Pickup, Food, Copy: Pickup),
-            new($"食物{i}周期", $"食物 {i} · 周期（秒）", "填 0 关闭周期使用，线路关键词仍可触发。", Pickup, Food, Copy: Pickup),
-            new($"食物{i}线路关键词", $"食物 {i} · 线路关键词", "多个词用逗号分隔。命中任一词时，到达该线路的传送点就使用。", Pickup, Food, Copy: Pickup)
-        }),
 
         new("传送", "传送模式", "联机锄地建议全员用茶包版快速拖动，允许手动切换。", Teleport, "大地图传送", Global: true),
         new("鼠标移动间隔（毫秒）", "鼠标移动间隔（毫秒）", "数值越小，鼠标拖动越快。范围 2～100 毫秒。", Teleport, "大地图传送", Global: true),

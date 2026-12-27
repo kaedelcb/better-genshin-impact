@@ -10,6 +10,14 @@ namespace MultiplayerHoeingAssistant.ViewModels;
 public partial class MainViewModel
 {
     private readonly HashSet<string> _memberSettingsRequests = [];
+    // 成员请求的内容是网关中的 JSON 字符串，不嵌入 HTML。保留中文线路名，避免每个字扩成六个字符。
+    private static readonly JsonSerializerOptions RouteRequestOptions = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    internal static string SerializeMemberChange(RoomExecutionChange change) => change.Changes.Count > 64
+        ? JsonSerializer.Serialize(change, RouteRequestOptions) : JsonSerializer.Serialize(change);
 
     private void WireRoomExecutionSettings(SignalRClient client)
     {
@@ -63,7 +71,9 @@ public partial class MainViewModel
         if (rules == null || rules.RoomType != query.RoomType) throw new InvalidOperationException("房间设置版本不支持或房型不符");
         var request = new RoomMemberSettingsRequest(change?.OperationId ?? Guid.NewGuid().ToString("N"), RoomCode,
             query.Uid, instance, machine, rules.Registration, change == null ? "read" : "save",
-            change == null ? JsonSerializer.Serialize(query) : JsonSerializer.Serialize(change));
+            change == null ? JsonSerializer.Serialize(query) : SerializeMemberChange(change));
+        if (request.Payload.Length > 65536)
+            return new("rejected", "本次线路修改超过成员转发上限，未发送。请缩小筛选范围后再保存。");
         var result = await client.RequestMemberSettingsAsync(request, token);
         Verify();
         if (result.Status != "ok" || result.Payload == null) return new(result.Status, result.Message ?? "执行端未确认");
