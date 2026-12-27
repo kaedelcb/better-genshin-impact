@@ -4812,6 +4812,13 @@ public partial class PathExecutor
                 continue;
             }
 
+            // 切人后尚未确认摩托图标的本帧只维持前进和定位，不在上车 E 之前起跳。
+            if (!yellowBlood && teapotState.HoldingMavuikaSpace(frameTick) &&
+                (waypoint.MoveMode == MoveModeEnum.Jump.Code || waypoint.MoveMode == MoveModeEnum.Fly.Code))
+            {
+                await Delay(moveLoopDelayMs, ct);
+                continue;
+            }
             // 根据指定方式进行移动
             if (waypoint.MoveMode == MoveModeEnum.Fly.Code)
             {

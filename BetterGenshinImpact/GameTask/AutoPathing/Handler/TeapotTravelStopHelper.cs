@@ -64,7 +64,12 @@ public partial class PathExecutor
         switch (avatar.Name)
         {
             case "玛薇卡":
-                var icon = ReadTeapotMavuikaIcon(frame);
+                var ride = _teapotRelay?.Record(avatar.Name).Mavuika ?? _teapotSoloMavuikaRide;
+                var icon = ride.FilterTravelIcon(ReadTeapotMavuikaIcon(frame), ArrivalFrameTick(frame));
+                if (ride.PendingArrow && icon == TeapotMavuikaIcon.Unknown) return TeapotFooting.Unknown;
+                // 上一跳跃点发过下车 E，下一点的停车确认不能把同一段动画当作又一次下车机会。
+                if (icon == TeapotMavuikaIcon.Riding && ride.DismountSettling(Environment.TickCount64))
+                    return TeapotFooting.Transition;
                 bool cd = await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, token, frame);
                 return state.ClassifyMavuika(icon, cd);
             case "瓦雷莎":

@@ -56,6 +56,35 @@ internal sealed class TeapotMavuikaRideState
     private long _lastCooldownFrame = long.MinValue;
     private int _cooldownFrames;
 
+    // 切人动画和刚下车时可能短暂匹配下车箭头。只有本轮按过 E 或已确认骑行才直接采信。
+    private long? _arrowSince;
+    private long _lastIconTick = long.MinValue;
+    private int _arrowFrames;
+    internal bool PendingArrow => _arrowSince.HasValue && !Active;
+    private long _lastDismount = long.MinValue;
+    internal void MarkDismount(long tick) => _lastDismount = tick;
+    internal bool DismountSettling(long tick) => _lastDismount != long.MinValue && tick - _lastDismount < 1200;
+
+    internal TeapotMavuikaIcon FilterTravelIcon(TeapotMavuikaIcon icon, long tick)
+    {
+        if (tick < _lastIconTick) return TeapotMavuikaIcon.Unknown;
+        if (icon != TeapotMavuikaIcon.Riding || Active || AwaitingBoardConfirmation(tick))
+        {
+            _arrowSince = null;
+            _lastIconTick = tick;
+            return icon;
+        }
+        if (!_arrowSince.HasValue || tick - _lastIconTick > TeapotTravelDistance.MaxAgeMs)
+        {
+            _arrowSince = tick;
+            _arrowFrames = 1;
+        }
+        else if (tick > _lastIconTick) _arrowFrames++;
+        _lastIconTick = tick;
+        return _arrowFrames >= 3 && tick - _arrowSince.Value >= ConfirmationMs
+            ? TeapotMavuikaIcon.Riding : TeapotMavuikaIcon.Unknown;
+    }
+
     internal bool Active { get; private set; }
     internal bool Missing => Active && _missingFrames > 0;
     internal bool CanProbeCooldown => Active && _missingFrames >= 3 && _lastFrame - _missingSince >= ConfirmationMs;
@@ -133,7 +162,8 @@ internal sealed class TeapotMavuikaRideState
     {
         Active = false;
         Volatile.Write(ref _boardProtectionUntil, long.MinValue);
-        _lastFrame = long.MinValue;
+        _lastFrame = _lastIconTick = _lastDismount = long.MinValue;
+        _arrowSince = null;
         _missingFrames = _boardableFrames = 0;
         _cooldownFrames = 0;
         _lastCooldownFrame = long.MinValue;

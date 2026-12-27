@@ -74,6 +74,25 @@ public class TeapotHurryDistanceTests
         Assert.True(Stops(a, b, 60));
     }
 
+    [Theory]
+    [InlineData(49.0, false)] // B020 切回时距离不足，原先 30.6 就要求下车
+    [InlineData(56.2, false)] // A032 已接近，不能重新启动一整组 E
+    [InlineData(65, false)]
+    [InlineData(73.2, true)] // A009 仍可启动
+    [InlineData(134.3, true)]
+    public void JumpStartupReservesBoardTravelButDoesNotEjectCurrentRider(double remaining, bool start)
+    {
+        var distance = new TeapotTravelDistance();
+        var minimum = TeapotTravelDistance.StartupMinimum("连续赶路", "玛薇卡", "jump", 45);
+        distance.Publish(remaining, 1000, true);
+        Assert.Equal(start, distance.TryRead(1000, minimum, out _, out _));
+        Assert.True(distance.TryRead(1000, TeapotRelayDecisions.MavuikaMovementMinimum(true, 45, 40), out _, out _));
+        Assert.False(distance.TryRead(1301, minimum, out _, out _));
+        Assert.Equal(100, TeapotTravelDistance.StartupMinimum("连续赶路", "玛薇卡", "jump", 100));
+        Assert.Equal(45, TeapotTravelDistance.StartupMinimum("连续赶路", "玛薇卡", "fly", 45));
+        Assert.Equal(25, TeapotTravelDistance.StartupMinimum("连续赶路", "安娜丝塔夏", "jump", 25));
+    }
+
     [Fact]
     public void A001JumpBoundaryLetsReadyMavuikaStartAndAllowsRelayWhenSwitchWontFit()
     {
@@ -582,6 +601,90 @@ public class TeapotHurryDistanceTests
                     return Task.CompletedTask;
                 }, () => tick));
         Assert.Equal(1, presses);
+    }
+
+    [Theory]
+    [InlineData(113.8, 101.1)] // A032
+    [InlineData(175.5, 165.6)] // B017
+    public async Task SwitchArrowBeforeFirstEDoesNotTriggerAnUnmountedJump(double initial, double remaining)
+    {
+        var ride = new TeapotMavuikaRideState();
+        var actions = new List<string>();
+        long tick = 1000;
+        var first = ride.FilterTravelIcon(TeapotMavuikaIcon.Riding, tick);
+        Assert.Equal(TeapotMavuikaIcon.Unknown, first);
+        Assert.True(ride.PendingArrow);
+        Assert.False(ride.Observe(first, tick));
+        Assert.True(MwkFlyJumpDecisions.ShouldTriggerMwkFlyJump(true, 60, initial, false));
+        tick += 150;
+        var ready = ride.FilterTravelIcon(TeapotMavuikaIcon.Boardable, tick);
+        Assert.False(ride.PendingArrow);
+        Assert.True(TeapotMavuikaRideState.CanStart(ready));
+        var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(ready, _ =>
+        {
+            ride.MarkBoardPressed(tick);
+            actions.Add("E");
+            return true;
+        }, () => Task.FromResult(TeapotMavuikaIcon.Riding), ms => { tick += ms; return Task.CompletedTask; }, () => tick);
+        Assert.Equal(MavuikaBoardOutcome.Confirmed, result.Outcome);
+        Assert.True(ride.Observe(ride.FilterTravelIcon(TeapotMavuikaIcon.Riding, tick), tick));
+        Assert.True(MwkFlyJumpDecisions.ShouldTriggerMwkFlyJump(true, 60, remaining, false));
+        await MwkFlyJumpDecisions.RunJumpSequenceAsync(_ => { actions.Add("跳"); return true; }, _ => Task.CompletedTask);
+        Assert.Equal(new[] { "E", "E", "E", "E", "E", "E", "跳", "跳", "跳", "跳" }, actions);
+    }
+
+    [Theory]
+    [InlineData(477)] // B016
+    [InlineData(524)] // B015
+    public void StopClearsOldRidingEvidenceAndRejectsTransientArrows(int delay)
+    {
+        var ride = new TeapotMavuikaRideState();
+        ride.Observe(TeapotMavuikaIcon.Riding, 100);
+        ride.Reset();
+        Assert.Equal(TeapotMavuikaIcon.Unknown, ride.FilterTravelIcon(TeapotMavuikaIcon.Riding, delay));
+        Assert.Equal(TeapotMavuikaIcon.Unknown, ride.FilterTravelIcon(TeapotMavuikaIcon.Riding, delay));
+        Assert.Equal(TeapotMavuikaIcon.Boardable, ride.FilterTravelIcon(TeapotMavuikaIcon.Boardable, delay + 130));
+        Assert.False(ride.Active);
+        Assert.False(ride.PendingArrow);
+    }
+
+    [Fact]
+    public void PendingArrowDefersOrdinaryJumpOnlyForTheSameFrame()
+    {
+        var point = new PathExecutor.TeapotHurryOnState();
+        long tick = Environment.TickCount64;
+        point.HoldMavuikaSpace(tick);
+        Assert.True(point.HoldingMavuikaSpace(tick));
+        Assert.False(point.HoldingMavuikaSpace(tick + 1));
+        point.HoldMavuikaSpace(tick - 600);
+        Assert.False(point.HoldingMavuikaSpace(tick - 600));
+    }
+
+    [Fact]
+    public void JumpExitDoesNotImmediatelyPressEAgainAtTheNextPoint()
+    {
+        var ride = new TeapotMavuikaRideState();
+        ride.MarkDismount(1000);
+        Assert.True(ride.DismountSettling(1690)); // A032 跳跃点与下一点停车仅隔 690ms
+        Assert.True(ride.DismountSettling(2199));
+        Assert.False(ride.DismountSettling(2200));
+        ride.MarkDismount(3000);
+        ride.Reset();
+        Assert.False(ride.DismountSettling(3100));
+    }
+
+    [Fact]
+    public void AlreadyMountedCanContinueAfterStableIndependentFramesWithoutAnE()
+    {
+        var ride = new TeapotMavuikaRideState();
+        TeapotMavuikaIcon Frame(long tick) => ride.FilterTravelIcon(TeapotMavuikaIcon.Riding, tick);
+        Assert.Equal(TeapotMavuikaIcon.Unknown, Frame(100));
+        Assert.Equal(TeapotMavuikaIcon.Unknown, Frame(600)); // 旧帧不能拼接
+        Assert.Equal(TeapotMavuikaIcon.Unknown, Frame(850));
+        Assert.Equal(TeapotMavuikaIcon.Unknown, Frame(850));
+        Assert.True(ride.Observe(Frame(1100), 1100));
+        Assert.Equal(TeapotMavuikaIcon.Riding, Frame(1200));
+        Assert.False(ride.PendingArrow);
     }
 
     [Fact]

@@ -49,6 +49,10 @@ public partial class PathExecutor
         private long _jumpSettlesAt;
         public void MarkMavuikaJump(long tick) => Volatile.Write(ref _jumpSettlesAt, tick + 150);
         public bool MavuikaJumpSettling(long frameTick) => frameTick < Volatile.Read(ref _jumpSettlesAt);
+        private long _holdSpaceFrame = long.MinValue;
+        public void HoldMavuikaSpace(long frameTick) => _holdSpaceFrame = frameTick;
+        public bool HoldingMavuikaSpace(long frameTick) => _holdSpaceFrame == frameTick &&
+            ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64);
         private string? _flightStopReason;
 
         // 按本次动作入口的距离锁定原时间档；上车后的实时测距只负责安全检查。
@@ -527,7 +531,6 @@ public partial class PathExecutor
                         ? await ReadMavuikaTravelIconAsync(avatar, screen2,
                             _teapotSoloMavuikaRide.AwaitingBoardConfirmation(Environment.TickCount64), this.ct)
                         : ReadTeapotMavuikaIcon(screen2));
-                bool mavuikaRiding = mavuikaIcon == TeapotMavuikaIcon.Riding;
                 if (!st.RelayManaged && avatar.Name == "玛薇卡")
                 {
                     if (!mavuikaOnField)
@@ -545,13 +548,21 @@ public partial class PathExecutor
                         }
                         if (frameTick is long tick && ContinuousTravelDecisions.FreshArrivalFrame(tick, Environment.TickCount64))
                         {
+                            mavuikaIcon = _teapotSoloMavuikaRide.FilterTravelIcon(mavuikaIcon, tick);
                             _teapotSoloMavuikaRide.Observe(mavuikaIcon, tick);
                             _teapotSoloMavuikaRide.ConfirmCooldown(mavuikaIcon == TeapotMavuikaIcon.Cooldown, tick);
+                            if (_teapotSoloMavuikaRide.PendingArrow)
+                            {
+                                st.HoldMavuikaSpace(tick);
+                                return false;
+                            }
                         }
+                        else mavuikaIcon = TeapotMavuikaIcon.Unknown;
                     }
                     mavuikaRideState = _teapotSoloMavuikaRide;
                     mavuikaRideProtected |= _teapotSoloMavuikaRide.Active;
                 }
+                bool mavuikaRiding = mavuikaIcon == TeapotMavuikaIcon.Riding;
                 if (mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true)
                     mavuikaRideProtected = true;
                 // 兼容连续路段内，维持已启动的摩托动作无需再满足启动距离。
@@ -565,7 +576,8 @@ public partial class PathExecutor
                 bool groundMove = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode);
                 var plan = GroundPlan(st, waypoint, nextWaypoint, nextDistance, avatar.Name);
                 if (groundMove) ridingApproachDistance = plan.ExitDistance;
-                double movementMinimum = groundMove ? plan.StartDistance : startupDistance;
+                double movementMinimum = groundMove ? plan.StartDistance : TeapotTravelDistance.StartupMinimum(
+                    PartyConfig.TravelMode, avatar.Name, waypoint.MoveMode, startupDistance);
                 if (avatar.Name == "玛薇卡" && (mavuikaRiding || mavuikaRideProtected))
                     movementMinimum = Math.Max(10, ridingApproachDistance);
 
@@ -882,8 +894,10 @@ public partial class PathExecutor
                         var isOnMoto = mavuikaRiding;
                         bool routeFlightRequested = waypoint.MoveMode == MoveModeEnum.Fly.Code && _MwkFly;
                         if (routeFlightRequested && !isOnMoto && (!notflying || mavuikaRideProtected)) return false;
-                        if (mavuikaRideProtected && !isOnMoto && TeapotRelayDecisions.GroundTravel(waypoint.MoveMode))
-                            return false; // 失识时普通移动并逐帧复核，不启动新的后台 E/冲刺动作。
+                        bool jumpMove = waypoint.MoveMode == MoveModeEnum.Jump.Code;
+                        if (mavuikaRideState?.DismountSettling(Environment.TickCount64) == true) return false;
+                        if (mavuikaRideProtected && !isOnMoto && (groundMove || jumpMove))
+                            return false; // 失识时普通移动并逐帧复核，不启动新的后台 E/跳飞动作。
 
                         if (avatar.IsActive(screen2))
                         {
@@ -945,8 +959,12 @@ public partial class PathExecutor
                             }
 
                             int flyTime = st.PlanMavuikaRouteFlight(initialDistance, routeFlightRequested, ownedAction);
-                            st.MavuikaJumpOwned = ownedAction && waypoint.MoveMode == MoveModeEnum.Jump.Code &&
+                            st.MavuikaJumpOwned = ownedAction && jumpMove &&
                                 (jumpAuthorized || !isOnMoto && !mavuikaRideProtected && notflying);
+                            // 起手复核可能在主循环发空格前就已返回；这一帧仍是上车前的旧图，不抢发普通跳跃。
+                            if (ownedAction && (jumpMove || routeFlightRequested) && frameTick is long inputFrame &&
+                                !isOnMoto && notflying && TeapotMavuikaRideState.CanStart(mavuikaIcon))
+                                st.HoldMavuikaSpace(inputFrame);
                             var action = Task.Run(async () =>
                             {
                               try
@@ -964,7 +982,8 @@ public partial class PathExecutor
                                         Bv.GetMotionStatus(beginFrame) == MotionStatus.Fly) return;
                                     var beginIcon = await ReadMavuikaTravelIconAsync(avatar, beginFrame,
                                         mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true, ct);
-                                    if (beginIcon == TeapotMavuikaIcon.Cooldown) return;
+                                    // 调度帧可启动，后台起手帧却出现下车箭头：交回主循环连续复核，不能直接跳过 E 去跳飞。
+                                    if (!TeapotMavuikaRideState.CanStart(beginIcon)) return;
                                     long? lastBoardFrame = beginFrame.CaptureFrameIdentity;
                                     var lastBoardIcon = beginIcon;
                                     var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(beginIcon, press =>
@@ -972,7 +991,7 @@ public partial class PathExecutor
                                         ct.ThrowIfCancellationRequested();
                                         if (st.MovementEnded) return false;
                                         if (press == 1 && (mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true ||
-                                            groundMove && !st.TravelDistance.TryRead(Environment.TickCount64, movementMinimum, out _, out _))) return false;
+                                            (groundMove || jumpMove) && !st.TravelDistance.TryRead(Environment.TickCount64, movementMinimum, out _, out _))) return false;
                                         // 首次输入前复核实际剩余距离，已开始的固定按键组仍按原时序执行。
                                         mavuikaRideState?.MarkBoardPressed(Environment.TickCount64);
                                         st.MarkSkillInput();

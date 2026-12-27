@@ -631,7 +631,7 @@ public partial class PathExecutor
         var turnTooSharp = RelayTurnTooSharp(waypoint, next, current.Name);
         bool groundMove = TeapotRelayDecisions.GroundTravel(originalMove) || point.CarryWalk;
         double StartupDistance(string name) => groundMove ? GroundPlan(point, waypoint, next, nextDistance, name).StartDistance
-            : PartyConfig.GetTeapotDistance(name);
+            : TeapotTravelDistance.StartupMinimum(PartyConfig.TravelMode, name, originalMove, PartyConfig.GetTeapotDistance(name));
         bool Approaches(string name) => groundMove
             ? GroundPlan(point, waypoint, next, nextDistance, name).NeedsExit(distance)
             : TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
@@ -675,6 +675,17 @@ public partial class PathExecutor
             ? await ReadMavuikaTravelIconAsync(active, frame,
                 relay.Record(active.Name).Mavuika.AwaitingBoardConfirmation(Environment.TickCount64), ct)
             : TeapotMavuikaIcon.Unknown;
+        if (active?.Name == "玛薇卡" && point.SoloAction.IsCompletedSuccessfully && !point.MavuikaActivationObserved)
+        {
+            var ride = relay.Record(active.Name).Mavuika;
+            mavuikaIcon = freshPosition ? ride.FilterTravelIcon(mavuikaIcon, frameTick) : TeapotMavuikaIcon.Unknown;
+            if (freshPosition && ride.PendingArrow && mavuikaIcon == TeapotMavuikaIcon.Unknown)
+            {
+                // 未按 E 的单帧箭头不能授权跳飞，也不能交给普通跳跃/滑翔抢按空格。
+                point.HoldMavuikaSpace(frameTick);
+                Logger.LogDebug("自动赶路：玛薇卡未按 E，等待下车箭头连续确认，剩余距离 {Distance:F1}", distance);
+            }
+        }
         if (active != null && groundRoute && point.SoloAction.IsCompleted && !point.RelayStartupActionOwned)
         {
             if (active.Name == "瓦雷莎")
@@ -726,7 +737,11 @@ public partial class PathExecutor
             var record = relay.Record(active.Name);
             record.TrialAttempted = result.Presses > 0;
             record.MavuikaSkillPressed = result.SkillPressSent;
-            if (record.TrialAttempted) record.LastCast = point.MavuikaFirstPressAt;
+            if (record.TrialAttempted)
+            {
+                record.LastCast = point.MavuikaFirstPressAt;
+                record.ProbeAfter = record.LastCast.AddSeconds(1);
+            }
             if (result.Outcome != MavuikaBoardOutcome.Confirmed)
             {
                 record.ProbeAfter = now.AddMilliseconds(result.Presses > 0 ? 1000 : 500);
@@ -821,6 +836,7 @@ public partial class PathExecutor
                 return true;
             }
             if ((active.Name == "玛薇卡" && mavuikaIcon == TeapotMavuikaIcon.Riding &&
+                    !activeRecord.Mavuika.DismountSettling(frameTick) &&
                     ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64) ||
                 active.Name == "希诺宁" || active.Name == TeapotRelayDecisions.Anastasya &&
                 (incompatibleActive || next?.MoveMode == MoveModeEnum.Climb.Code) && ReadAnastasyaIcon(frame) == AnastasyaHurryIcon.State.TravelIcon)
@@ -830,6 +846,7 @@ public partial class PathExecutor
                 Logger.LogInformation("自动赶路：{Name} {Reason}，剩余距离 {Distance:F1}，主动按 E 退出赶路",
                     active.Name, incompatibleActive ? "路段不兼容" : turnTooSharp ? "急转弯" : "接近节点", distance);
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+                if (active.Name == "玛薇卡") activeRecord.Mavuika.MarkDismount(Environment.TickCount64);
                 await Delay(200, ct);
                 return true;
             }
@@ -953,15 +970,11 @@ public partial class PathExecutor
         if (chosen == "玛薇卡")
         {
             relay.BoardAccess.Observe(TeapotMavuikaIcon.Unknown, now);
-            targetRecord.TrialAttempted = true;
+            // 调度不是已按 E。后台动作和实际按键保护负责互斥；起手复核失败时下帧即可重新读图。
             targetRecord.MavuikaSkillPressed = false;
-            targetRecord.LastCast = DateTime.UtcNow;
-            targetRecord.ProbeAfter = targetRecord.LastCast.AddSeconds(1);
             point.HurryOnLogo = true;
-            var previousAction = point.SoloAction;
             await ExecuteTeapotHurryOnAsync(waypoint, next, nextDistance, distance, target, frame, num,
-                false, false, true, "", point, observedMavuika: mavuikaIcon, mavuikaRideState: targetRecord.Mavuika);
-            if (ReferenceEquals(previousAction, point.SoloAction)) targetRecord.TrialAttempted = false;
+                false, false, true, "", point, frameTick, observedMavuika: mavuikaIcon, mavuikaRideState: targetRecord.Mavuika);
             return false;
         }
         if (chosen == TeapotRelayDecisions.Anastasya)

@@ -86,6 +86,12 @@ internal sealed class TeapotTravelDistance
         return PlanGround(mode, role, startupDistance, mustExit);
     }
 
+    // jump 路点不走地面规划。切人时会先松 W，只需为上车确认另留一段行程，已有摩托不受此门槛限制。
+    internal static double StartupMinimum(string mode, string role, string? move, int configured) =>
+        role == "玛薇卡" && move == MoveModeEnum.Jump.Code
+            ? Math.Max(configured, TeapotRelayDecisions.ApproachDistance(mode, role) + 25)
+            : configured;
+
     // 在选人前预留切换行程，避免选中不能切出的角色后才返回，漏掉同帧可用的接力角色。
     internal static double RelayStartMinimum(double start, bool ground, bool switching) =>
         ground && switching ? start + 25 : start;

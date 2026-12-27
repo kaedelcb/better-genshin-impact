@@ -210,7 +210,8 @@ public partial class PathExecutor
             }
             return ContinuousTravelDecisions.ConfirmedTravelRole(name, true, bar, state.ConfirmedForFrame(bar, frameTick));
         }
-        // 玛薇卡当前摩托/下车图标、希诺宁当前滑轮标志、安娜丝塔夏当前长 E 赶路图标。
+        // 交接发生在接力调度前，不能用切人后的第一帧箭头扩大到达半径。
+        if (name == "玛薇卡" && !(relay?.Record(name).Mavuika ?? _teapotSoloMavuikaRide).Active) return null;
         return ContinuousTravelDecisions.ConfirmedTravelRole(name, true, IsTeapotTravelActiveByFrame(avatar, frame));
     }
 
@@ -337,12 +338,14 @@ public partial class PathExecutor
                 point.SuppressOrdinarySprint();
                 return true; // 先等上车确认，不在过渡 CD 中按 E 退出。
             }
-            if (ReadTeapotMavuikaIcon(frame) == TeapotMavuikaIcon.Riding)
+            if (_teapotSoloMavuikaRide.FilterTravelIcon(ReadTeapotMavuikaIcon(frame), frameTick) == TeapotMavuikaIcon.Riding)
             {
-                if ((DateTime.UtcNow - point.LastElementalSkillTime).TotalMilliseconds >= 500)
+                if ((DateTime.UtcNow - point.LastElementalSkillTime).TotalMilliseconds >= 500 &&
+                    !_teapotSoloMavuikaRide.DismountSettling(frameTick))
                 {
                     Logger.LogInformation("自动赶路：玛薇卡 后续步行路段，剩余距离 {Distance:F1}，主动按 E 退出赶路", distance);
                     InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+                    _teapotSoloMavuikaRide.MarkDismount(Environment.TickCount64);
                     point.LastElementalSkillTime = DateTime.UtcNow;
                 }
                 point.HurryOnLogo = point.TrackingLogo = false;
