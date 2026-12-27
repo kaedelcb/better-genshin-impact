@@ -54,7 +54,7 @@ public partial class PathExecutor
         }
 
         public string? FlightStopReason => _flightStopReason;
-        public TeapotTravelStopState TravelStop { get; } = new();
+        public TeapotTravelStopState TravelStop { get; private set; } = new();
         public bool TravelStopRequested;
         public bool TravelStopReady;
         public TeapotApproachAction ApproachAction { get; private set; }
@@ -171,6 +171,27 @@ public partial class PathExecutor
             SuppressOrdinarySprint();
             StallSuppressSprint = true;
             StallExit = new TeapotTravelStopState();
+        }
+
+        // 附身打断的是技能赶路。撤销旧动作和停车计时，保留路线本身的前进控制。
+        public async Task SuspendForPossessionAsync(CancellationToken token)
+        {
+            TravelDistance.Invalidate();
+            await StopRelayActionAsync(token);
+            token.ThrowIfCancellationRequested();
+            ConfirmTravelStopped();
+            ResetRelayMotion();
+            PendingGroundSwitch = null;
+            StallPauseUntil = 0;
+            StallSuppressSprint = StallBlockedLastFrame = false;
+            LegacyGroundApproaching = LegacyApproachStopping = SkipSoloHurry = false;
+            RelayApproaching = RelayApproachSwitchAttempted = false;
+            LegacyVaresa.Reset();
+            LegacyVaresaMissingFrames = 0;
+            TravelStop = new TeapotTravelStopState();
+            TravelStopRequested = TravelStopReady = AwaitingApproachTurn = false;
+            ApproachAction = TeapotApproachAction.None;
+            _approachRadius = null;
         }
 
         public void ConfirmTravelStopped()
@@ -664,12 +685,12 @@ public partial class PathExecutor
                                 {
                                     await Delay(1000, ct);
                                     using var region3 = CaptureToRectArea();
-                                    if (avatar.IsActive(region3))
+                                    if (!IsPossessed(region3) && avatar.IsActive(region3))
                                     {
                                         InputHub.Foreground.SimulateAction(GIActions.Jump);
                                         await Delay(100, ct);
                                         using var region4 = CaptureToRectArea();
-                                        var isFlying = Bv.GetMotionStatus(region4) == MotionStatus.Fly;
+                                        var isFlying = !IsPossessed(region4) && Bv.GetMotionStatus(region4) == MotionStatus.Fly;
                                         if (isFlying)
                                         {
                                             InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
@@ -825,7 +846,7 @@ public partial class PathExecutor
                                     st.MavuikaFirstPressAt = default;
                                     // 开始整组动作前，确认新画面中的出战身份、摩托和CD。序列中不插入耗时识别。
                                     using var beginFrame = CaptureToRectArea();
-                                    if (!Bv.IsInMainUi(beginFrame) || !avatar.IsActive(beginFrame) ||
+                                    if (IsPossessed(beginFrame) || !Bv.IsInMainUi(beginFrame) || !avatar.IsActive(beginFrame) ||
                                         Bv.GetMotionStatus(beginFrame) == MotionStatus.Fly) return;
                                     var beginIcon = ReadTeapotMavuikaIcon(beginFrame);
                                     if (beginIcon != TeapotMavuikaIcon.Riding &&
@@ -849,7 +870,7 @@ public partial class PathExecutor
                                     {
                                         ct.ThrowIfCancellationRequested();
                                         using var boardFrame = CaptureToRectArea();
-                                        if (!Bv.IsInMainUi(boardFrame) || !avatar.IsActive(boardFrame) ||
+                                        if (IsPossessed(boardFrame) || !Bv.IsInMainUi(boardFrame) || !avatar.IsActive(boardFrame) ||
                                             lastBoardFrame.HasValue && boardFrame.CaptureFrameIdentity == lastBoardFrame) return TeapotMavuikaIcon.Unknown;
                                         lastBoardFrame = boardFrame.CaptureFrameIdentity;
                                         var icon = ReadTeapotMavuikaIcon(boardFrame);
@@ -905,7 +926,7 @@ public partial class PathExecutor
                                 if (!boardedForFlight) await Delay(480, ct);
 
                                 using var region3 = CaptureToRectArea();
-                                if (ownedAction && (!Bv.IsInMainUi(region3) || !avatar.IsActive(region3))) return;
+                                if (IsPossessed(region3) || ownedAction && (!Bv.IsInMainUi(region3) || !avatar.IsActive(region3))) return;
                                 bool motoAfterAction = ReadTeapotMavuikaIcon(region3) == TeapotMavuikaIcon.Riding;
                                 if (ownedAction && motoAfterAction)
                                 {

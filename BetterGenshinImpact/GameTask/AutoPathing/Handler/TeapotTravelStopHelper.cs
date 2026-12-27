@@ -108,10 +108,12 @@ public partial class PathExecutor
     }
 
     // 一次检查只进行一个动作。接近时主循环逐帧调用，精细操作入口则等待相同状态机完成。
-    private async Task<bool> AdvanceTeapotStopAsync(TeapotTravelStopState state, Avatar? avatar, ImageRegion frame,
+    internal async Task<bool> AdvanceTeapotStopAsync(TeapotTravelStopState state, Avatar? avatar, ImageRegion frame,
         long frameTick, CancellationToken token, bool allowSwitch, TeapotHurryOnState? point = null, TeapotFooting? observed = null)
     {
         token.ThrowIfCancellationRequested();
+        // 精细操作复核期间也可能进入附身，此时直接结束赶路复核，不发送落地、下车或换人输入。
+        if (IsPossessed(frame)) return true;
         var footing = observed ?? await ReadTeapotFootingAsync(avatar, state, frame, token);
         long now = Environment.TickCount64;
         if (!ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now))
@@ -276,6 +278,7 @@ public partial class PathExecutor
         await DrainContinuousForwardCleanupAsync();
         var state = new TeapotTravelStopState();
         using var initial = CaptureToRectArea();
+        if (IsPossessed(initial)) return false;
         long initialTick = ArrivalFrameTick(initial);
         var avatar = ReadStopAvatar(initial);
         var initialState = await ReadTeapotFootingAsync(avatar, state, initial, token);

@@ -6,6 +6,7 @@ using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
+using BetterGenshinImpact.GameTask.Model.Area;
 using Moq;
 using OpenCvSharp;
 
@@ -199,6 +200,61 @@ public class TeapotTravelStopTests
         Assert.True(point.CanResumeForward);
         point.StallPauseUntil = long.MaxValue;
         Assert.False(point.CanResumeForward);
+    }
+
+    [Fact]
+    public void PossessionUsesTheOriginalHealthPixelOrAConnectedBarOnTheCurrentFrame()
+    {
+        using var frame = new ImageRegion(new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Black), 0, 0);
+        frame.SrcMat.Set(1010, 814, new Vec3b(48, 205, 253));
+        Assert.True(PathExecutor.IsPossessed(frame));
+        frame.SrcMat.Set(1010, 814, new Vec3b(40, 190, 65));
+        for (int x = 832; x < 836; x++) frame.SrcMat.Set(1010, x, new Vec3b(50, 204, 254));
+        Assert.False(PathExecutor.IsPossessed(frame));
+        frame.SrcMat.Set(1010, 836, new Vec3b(52, 203, 255));
+        Assert.True(PathExecutor.IsPossessed(frame));
+        frame.SrcMat.Set(1010, 834, new Vec3b(40, 190, 65));
+        Assert.False(PathExecutor.IsPossessed(frame));
+    }
+
+    [Fact]
+    public async Task PossessionPreemptsAirborneRecoveryAndNormalLandingResumesAfterExit()
+    {
+        var executor = new PathExecutor(CancellationToken.None);
+        using var frame = new ImageRegion(new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Black), 0, 0);
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var state = new TeapotTravelStopState();
+        for (int x = 832; x < 841; x++) frame.SrcMat.Set(1010, x, new Vec3b(50, 204, 254));
+        Assert.True(await executor.AdvanceTeapotStopAsync(state, null, frame, Environment.TickCount64,
+            CancellationToken.None, true, observed: TeapotFooting.Airborne));
+        channel.Verify(c => c.SimulateAction(It.IsAny<GIActions>(), It.IsAny<KeyType>()), Times.Never);
+
+        frame.SrcMat.SetTo(Scalar.Black);
+        Assert.False(await executor.AdvanceTeapotStopAsync(state, null, frame, Environment.TickCount64,
+            CancellationToken.None, true, observed: TeapotFooting.Airborne));
+        channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, KeyType.KeyPress), Times.Once);
+    }
+
+    [Fact]
+    public async Task PossessionCancelsPendingTravelAndReleasesRouteMovementBeforeTheNextFrame()
+    {
+        var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true };
+        point.BeginApproachStop(TeapotApproachAction.Brake, 4);
+        bool sent = false;
+        Assert.True(point.TryStartRelayStartupAction(async token =>
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            sent = true;
+        }, CancellationToken.None));
+        await point.SuspendForPossessionAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(sent);
+        Assert.False(point.HurryInputBusy);
+        Assert.False(point.TravelStopRequested);
+        Assert.True(point.CanResumeForward);
+        Assert.True(point.SprintMouseLogo);
+        Assert.True(point.TryStartRelayStartupAction(_ => Task.CompletedTask, CancellationToken.None));
+        await point.StopRelayActionAsync(CancellationToken.None);
     }
 
     [Fact]

@@ -89,7 +89,7 @@ public partial class PathExecutor
         Logger.LogInformation("自动赶路：接力候选 {Names}", candidates.Length == 0 ? "无可用角色，普通移动" : string.Join(" / ", candidates));
     }
 
-    private void InvalidateTeapotRelayAfterCombat()
+    private void InvalidateTeapotTravel()
     {
         _teapotSoloStall.Reset();
         _teapotSoloMavuikaRide.Reset();
@@ -499,6 +499,7 @@ public partial class PathExecutor
         {
             token.ThrowIfCancellationRequested();
             using var frame = CaptureToRectArea();
+            if (IsPossessed(frame)) return false;
             if (!Bv.IsInMainUi(frame) || !avatar.IsActive(frame))
             {
                 await Delay(200, token);
@@ -538,6 +539,7 @@ public partial class PathExecutor
                 if (distance.TryRead(Environment.TickCount64, -1, out _, out var reason))
                 {
                     using var frame = CaptureToRectArea();
+                    if (IsPossessed(frame)) return;
                     if (!Bv.IsInMainUi(frame) || !avatar.IsActive(frame))
                     {
                         await Delay(100, token);

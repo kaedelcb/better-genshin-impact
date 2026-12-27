@@ -327,6 +327,7 @@ public partial class PathExecutor
                     _jumpFlySafetyPending = true;
 
                     using var jumpCheckRegion = CaptureToRectArea();
+                    if (IsPossessed(jumpCheckRegion)) return false;
                     if (Bv.GetMotionStatus(jumpCheckRegion) == MotionStatus.Fly)
                     {
                         InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
@@ -334,7 +335,7 @@ public partial class PathExecutor
                         for (int i = 0; i < 5; i++)
                         {
                             using var retryRegion = CaptureToRectArea();
-                            if (Bv.GetMotionStatus(retryRegion) == MotionStatus.Fly)
+                            if (!IsPossessed(retryRegion) && Bv.GetMotionStatus(retryRegion) == MotionStatus.Fly)
                             {
                                 InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
                                 await Delay(300, ct);
@@ -420,6 +421,8 @@ public partial class PathExecutor
                     {
                         InputHub.Foreground.SimulateAction(GIActions.Drop);
                         await Delay(500, ct);
+                        using var landingFrame = CaptureToRectArea();
+                        if (IsPossessed(landingFrame)) return false;
                         InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
                     }
 
@@ -604,10 +607,7 @@ public partial class PathExecutor
                         {
                             var nextIdx = GetSwitchToWalkIndex();
                             Logger.LogInformation("自动赶路：希诺宁接近节点，切人步行 {t}", nextIdx);
-                            Task.Run(async () =>
-                            {
-                                await SwitchAvatar(nextIdx);
-                            }, ct);
+                            await SwitchAvatar(nextIdx);
                         }
                         else if (SpaceAtSecondPlaceExist(state))
                         {
@@ -1630,10 +1630,13 @@ public partial class PathExecutor
     private async Task SafeLanding(CancellationToken ct)
     {
         await Delay(250, ct);
+        using var beforeLanding = CaptureToRectArea();
+        if (IsPossessed(beforeLanding)) return;
         InputHub.Foreground.SimulateAction(GIActions.Jump);
         await Delay(150, ct);
 
         using var screen = CaptureToRectArea();
+        if (IsPossessed(screen)) return;
         var stamina = DetectStamina(screen);
         if (Bv.GetMotionStatus(screen) == MotionStatus.Fly
             || stamina == 0
@@ -1644,7 +1647,7 @@ public partial class PathExecutor
             for (int i = 0; i < 5; i++)
             {
                 using var retryRegion = CaptureToRectArea();
-                if (Bv.GetMotionStatus(retryRegion) == MotionStatus.Fly)
+                if (!IsPossessed(retryRegion) && Bv.GetMotionStatus(retryRegion) == MotionStatus.Fly)
                 {
                     InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
                     await Delay(300, ct);
@@ -1669,6 +1672,17 @@ public partial class PathExecutor
         }
     }
 
+    // 附身时仍会显示原角色头像和 Space 提示，必须先看血条，再解释角色和动作图标。
+    internal static bool IsPossessed(ImageRegion frame)
+    {
+        if (frame.Width <= 814 || frame.Height <= 1010) return false;
+        var pixel = frame.SrcMat.At<Vec3b>(1010, 814);
+        if (pixel.Item0 is >= 40 and <= 60 && pixel.Item1 is >= 194 and <= 214 && pixel.Item2 >= 245)
+            return true;
+        return frame.Width >= 841 && frame.Height >= 1017 &&
+            HasColoredBlob(frame, 832, 1010, 9, 7, new Scalar(245, 194, 40), new Scalar(255, 214, 60), 5);
+    }
+
     /// <summary>
     /// 检测当前是否处于无法使用赶路的状态。
     /// 枫丹水下：（1500,1031）的图标呈黄色，（1380,1031）无黄色图标（用于和希诺宁区分），据此判定角色当前处于水下；
@@ -1683,8 +1697,7 @@ public partial class PathExecutor
         {
             var underwater = HasColoredBlob(fullRegion, 1500, 1031, 9, 7, new Scalar(242, 223, 39), new Scalar(255, 233, 44), 4)
                 && !HasColoredBlob(fullRegion, 1380, 1031, 9, 7, new Scalar(242, 223, 39), new Scalar(255, 233, 44), 4);
-            var possessed = HasColoredBlob(fullRegion, 832, 1010, 9, 7, new Scalar(245, 194, 40), new Scalar(255, 214, 60), 5);
-            return underwater || possessed;
+            return underwater || IsPossessed(fullRegion);
         }
         finally
         {
