@@ -75,14 +75,16 @@ public static class MwkFlyJumpDecisions
         jump();
     }
 
+    private static readonly int[] JumpIntervals = [150, 100, 10, 150];
+    internal static readonly double JumpDurationSeconds = System.Linq.Enumerable.Sum(JumpIntervals) / 1000d;
+
     // 每次按键前由调用方重新检查最新距离和取消状态；保留原四次输入及等待间隔。
     internal static async Task RunJumpSequenceAsync(Func<int, bool> tryJump, Func<int, Task> delay)
     {
-        int[] intervals = [150, 100, 10, 150];
-        for (int i = 0; i < intervals.Length; i++)
+        for (int i = 0; i < JumpIntervals.Length; i++)
         {
             if (!tryJump(i + 1)) return;
-            await delay(intervals[i]);
+            await delay(JumpIntervals[i]);
         }
     }
 }

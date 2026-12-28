@@ -215,7 +215,9 @@ public partial class PathExecutor
             point.TravelStopRequested = true;
             point.HurryOnLogo = false;
             point.SuppressOrdinarySprint();
-            Logger.LogDebug("自动赶路：{Name} 进入停车确认区，剩余距离 {Distance:F1}", avatar.Name, distance);
+            Logger.LogDebug("自动赶路：{Name} 进入停车确认区，剩余距离 {Distance:F1}，模式 {Mode}，当前 {Current}/{Action}/{Move}，下一点 {Next}/{NextAction}/{NextMove}，间距 {Gap:F1}，急转 {Sharp}",
+                avatar.Name, distance, PartyConfig.TravelMode, waypoint.Type, waypoint.Action, originalMove,
+                next?.Type, next?.Action, next?.MoveMode, nextDistance, RelayTurnTooSharp(waypoint, next, avatar.Name));
         }
         var state = point.TravelStop;
         point.RequestHurryStop();

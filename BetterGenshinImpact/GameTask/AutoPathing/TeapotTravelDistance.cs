@@ -101,6 +101,17 @@ internal sealed class TeapotTravelDistance
         mode == "精准靠近" && distance < (nextHasAction || avatar == "瓦雷莎" ? 30 : 25) ||
         mode == "连续赶路" && distance < 40 && continuousApproach;
 
+    // 上车前的授权不等于起跳时仍有足够行程。只在必须停车的地面段为完整跳飞留出余量，
+    // 不重新套用上车门槛。起步慢速或单帧零位移不能低估骑行速度。
+    internal bool CanStartGroundJump(long now, double exitDistance, out double remaining)
+    {
+        bool fresh = TryRead(now, -1, out var sample, out _);
+        remaining = sample?.Distance ?? double.NaN;
+        if (!fresh) return false;
+        double speed = Math.Max(40, sample!.ClosingSpeed);
+        return remaining > exitDistance + speed * MwkFlyJumpDecisions.JumpDurationSeconds;
+    }
+
     // 已经授权并发出第一跳，后续只检查真实停止/制动，不重新检查启动距离和临时旧帧。
     internal bool CanContinueStartedJump(long now, double approachDistance, bool movementEnded) =>
         !movementEnded && (!TryRead(now, -1, out var sample, out _) || sample!.Distance > Math.Max(6, approachDistance));

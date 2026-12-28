@@ -134,6 +134,33 @@ public class TeapotHurryDistanceTests
         Assert.True(Plan().NeedsExit(88.8));
     }
 
+    [Theory]
+    [InlineData(50.9, 40, false)] // A003：上车后到停车区只有 10.9，跳飞未结束就要下车
+    [InlineData(47.8, 40, false)]
+    [InlineData(56.4, 40, false)] // 刚好用尽余量也不发起跳
+    [InlineData(56.5, 40, true)]
+    [InlineData(60, 60, false)]
+    [InlineData(65, 60, true)]
+    public void GroundJumpRechecksTravelBeforeFirstPressOnly(double remaining, double speed, bool expected)
+    {
+        var distance = new TeapotTravelDistance();
+        distance.Publish(81.4, 1000, true);
+        var previous = new Waypoint { MoveMode = "dash", X = -582.105, Y = 1471.250 };
+        var path = new Waypoint { MoveMode = "dash", X = -618.184, Y = 1495.503 };
+        var next = new Waypoint { MoveMode = "dash", X = -636.209, Y = 1481.853 };
+        bool sharp = ContinuousTravelDecisions.TurnTooSharp(ContinuousTravelDecisions.TurnAngle(previous, path, next), "玛薇卡");
+        var plan = distance.PlanGround("连续赶路", path, next, 90, "玛薇卡", 45, sharp);
+        Assert.Equal(40, plan.ExitDistance);
+        Assert.True(distance.TryRead(1000, plan.JumpDistance, out _, out _));
+        distance.Publish(remaining + speed / 10, 2400, true);
+        distance.Publish(remaining, 2500, true);
+        Assert.Equal(expected, distance.CanStartGroundJump(2500, plan.ExitDistance, out var measured));
+        Assert.Equal(remaining, measured);
+        Assert.False(distance.CanStartGroundJump(2801, plan.ExitDistance, out _));
+        distance.Publish(100, 2900, false);
+        Assert.False(distance.CanStartGroundJump(2900, plan.ExitDistance, out _));
+    }
+
     [Fact]
     public void ExitLeadTracksFreshClosingSpeedAndIgnoresDuplicateOrLostFrames()
     {

@@ -908,7 +908,7 @@ public partial class PathExecutor
                                 return TryTravelDistance(st, avatar.Name, action, initialDistance, minimum, out latest, logAllowed);
                             }
 
-                            // 在本次赶路动作入口决定是否跳飞；上车消耗的移动距离不重新否决这一决定。
+                            // 入口决定是否跳飞；有停车边界时，首跳前另查是否仍有完整跳飞的行程。
                             bool jumpAuthorized = !st.IsFlyingIn && waypoint.MoveMode != MoveModeEnum.Fly.Code &&
                                 MwkFlyJumpDecisions.ShouldTriggerMwkFlyJump(_MwkFly, _mwkFlyJumpDistance, distance, isFlying: !notflying) &&
                                 (DateTime.UtcNow - _lastMwkFlyJumpTime).TotalSeconds > 1.5 &&
@@ -927,11 +927,22 @@ public partial class PathExecutor
                                     await MwkFlyJumpDecisions.RunJumpSequenceAsync(press =>
                                     {
                                         ct.ThrowIfCancellationRequested();
-                                        if (!st.TravelDistance.CanContinueStartedJump(Environment.TickCount64, ridingApproachDistance, st.MovementEnded)) return false;
+                                        long now = Environment.TickCount64;
+                                        if (st.MovementEnded || st.TravelStopRequested) return false;
+                                        if (!jumpStarted && groundMove && ridingApproachDistance > 0)
+                                        {
+                                            if (!st.TravelDistance.CanStartGroundJump(now, ridingApproachDistance, out jumpDistance))
+                                            {
+                                                Logger.LogDebug("[赶路距离] 玛薇卡跳飞跳过，启动 {Start:F1}，最新 {Distance:F1}，停车余量 {Exit:F1}，定位无效或行程不足",
+                                                    initialDistance, jumpDistance, ridingApproachDistance);
+                                                return false;
+                                            }
+                                        }
+                                        else if (!st.TravelDistance.CanContinueStartedJump(now, ridingApproachDistance, st.MovementEnded)) return false;
                                         if (!jumpStarted)
                                         {
                                             jumpStarted = true;
-                                            if (st.TravelDistance.TryRead(Environment.TickCount64, -1, out var current, out _)) jumpDistance = current!.Distance;
+                                            if (st.TravelDistance.TryRead(now, -1, out var current, out _)) jumpDistance = current!.Distance;
                                             _lastMwkFlyJumpTime = DateTime.UtcNow;
                                             st.HurryOnLogo = true;
                                             st.Mwktiao = false;
