@@ -105,7 +105,10 @@ internal static class TeapotRelayDecisions
         if (active != null && candidates.Contains(active))
         {
             var current = availability(active);
-            if (current is TravelAvailability.Active or TravelAvailability.Ready or TravelAvailability.TrySkill) return active;
+            if (current is TravelAvailability.Active or TravelAvailability.Reboard) return active;
+            if (preferMavuikaCheck && active != "玛薇卡" && candidates[0] == "玛薇卡" &&
+                availability("玛薇卡") == TravelAvailability.Reboard) return "玛薇卡";
+            if (current is TravelAvailability.Ready or TravelAvailability.TrySkill) return active;
             if (current is TravelAvailability.CheckingCooldown or TravelAvailability.ShortCooldown)
                 return active == Anastasya && candidates.Contains("玛薇卡") && availability("玛薇卡") == TravelAvailability.Reboard
                     ? "玛薇卡" : null;

@@ -3165,6 +3165,8 @@ public partial class PathExecutor
         if (!CanRecoverAtWaypoint(PartyConfig.RecoverTiming, waypoint.Type)) return;
         using var region = CaptureToRectArea(ReleaseContinuousForwardHandoff);
         bool lowHp = Bv.CurrentAvatarIsLowHp(region);
+        if (_teapotRelay is { } relay && Bv.IsInMainUi(region) && _combatScenes?.SelectAvatar("玛薇卡") is { } mavuika && mavuika.IsActive(region))
+            relay.BoardAccess.ObserveHealth(lowHp, !lowHp && SurvivalAvatarSwitchService.HasHealthyBar(region));
         if (_continuousForwardHandoff.Pending && (lowHp || !Bv.IsInMainUi(region))) ReleaseContinuousForwardHandoff();
         await DrainContinuousForwardCleanupAsync();
         switchOnly &= PartyConfig.AutoEatEnabled;
@@ -4386,6 +4388,8 @@ public partial class PathExecutor
                             return;
                         }
 
+                        if (relay != null && _combatScenes.SelectAvatar("玛薇卡") is { } mavuika && mavuika.IsActive(screen2))
+                            relay.BoardAccess.ObserveHealth(true, false);
                         Logger.LogInformation("当前行走角色血量仍过低，尝试切换人-2");
                         if (teapotState.ControlsHurryInput) await teapotState.StopRelayActionAsync(ct);
                         await SurvivalAvatarSwitchService.SwitchAwayFromLowHpAsync(_combatScenes, PartyConfig,

@@ -444,6 +444,41 @@ public class TeapotRelayTests
     }
 
     [Fact]
+    public void A031ConfirmedRideAllowsOneNewCheckButLowHealthBlocksSwitchUntilHealthy()
+    {
+        var now = DateTime.UnixEpoch.AddSeconds(30);
+        var cast = now.AddSeconds(-13);
+        var access = new TeapotMavuikaBoardAccess();
+        access.ConsumeForSwitch(cast);
+        access.RememberRide(now.AddSeconds(-1.4));
+        TravelAvailability Status() => access.Background(TravelAvailability.Cooling, now, cast);
+        Assert.Equal(TravelAvailability.CheckBoard, Status());
+        access.ObserveHealth(true, false);
+        Assert.Equal(TravelAvailability.Unavailable, Status());
+        access.ObserveHealth(false, false);
+        Assert.Equal(TravelAvailability.Unavailable, Status());
+        access.ObserveHealth(false, true);
+        Assert.Equal(TravelAvailability.CheckBoard, Status());
+        access.ConsumeForSwitch(cast);
+        Assert.Equal(TravelAvailability.Cooling, Status());
+        access.RememberRide(now.AddSeconds(-2.1));
+        Assert.Equal(TravelAvailability.Cooling, Status());
+        access.RememberRide(now);
+        access.Observe(TeapotMavuikaIcon.Unknown, now);
+        Assert.Equal(TravelAvailability.Cooling, Status());
+    }
+
+    [Fact]
+    public void ConfirmedReboardTakesPriorityOverIdleRelayButNotOngoingTravel()
+    {
+        string[] roles = ["玛薇卡", "安娜丝塔夏"];
+        string? Choose(TravelAvailability ice) => TeapotRelayDecisions.Choose(roles[1], roles,
+            name => name == roles[0] ? TravelAvailability.Reboard : ice, true);
+        Assert.Equal(roles[0], Choose(TravelAvailability.Ready));
+        Assert.Equal(roles[1], Choose(TravelAvailability.Active));
+    }
+
+    [Fact]
     public void MavuikaBackgroundProbeIsBoundedPerCastAndDoesNotRenewStaleEvidence()
     {
         var now = new DateTime(2026, 12, 26, 16, 47, 2, DateTimeKind.Utc);

@@ -162,6 +162,34 @@ public class TeapotHurryDistanceTests
     }
 
     [Fact]
+    public void A030ReboardNeedsLessRoomButFreshIconMustAuthorizeFirstPress()
+    {
+        var distance = new TeapotTravelDistance();
+        var fight = new Waypoint { MoveMode = "dash", Action = "fight" };
+        var next = new Waypoint { MoveMode = "dash" };
+        var plan = distance.PlanGround("连续赶路", fight, next, 0, "玛薇卡", 45, false);
+        double SwitchMinimum(bool reboard) => TeapotTravelDistance.RelayStartMinimum(plan.MavuikaMinimum(reboard), true, true);
+        Assert.Equal(105, SwitchMinimum(false));
+        Assert.Equal(95, SwitchMinimum(true));
+        Assert.InRange(97.8, SwitchMinimum(true), SwitchMinimum(false));
+        distance.Publish(74, 1000, true);
+        bool CanPress(TeapotMavuikaIcon icon) => distance.TryRead(1000, plan.MavuikaFirstPressMinimum(icon), out _, out _);
+        Assert.True(CanPress(TeapotMavuikaIcon.Boardable));
+        Assert.False(CanPress(TeapotMavuikaIcon.SkillReady));
+        Assert.False(CanPress(TeapotMavuikaIcon.Unknown));
+        Assert.False(CanPress(TeapotMavuikaIcon.Cooldown));
+        Assert.False(CanPress(TeapotMavuikaIcon.Riding));
+        distance.Publish(70, 1100, true);
+        Assert.False(distance.TryRead(1100, plan.MavuikaFirstPressMinimum(TeapotMavuikaIcon.Boardable), out _, out _));
+        Assert.True(plan.NeedsExit(55));
+        fight.Action = "combat_script";
+        var script = distance.PlanGround("连续赶路", fight, next, 0, "玛薇卡", 45, false);
+        Assert.Equal(script.StartDistance, script.MavuikaMinimum(true));
+        fight.Action = "fight";
+        Assert.Equal(120, distance.PlanGround("连续赶路", fight, next, 0, "玛薇卡", 120, false).MavuikaMinimum(true));
+    }
+
+    [Fact]
     public void ExitLeadTracksFreshClosingSpeedAndIgnoresDuplicateOrLostFrames()
     {
         var distance = new TeapotTravelDistance();

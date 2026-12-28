@@ -1213,8 +1213,7 @@ public class Avatar
                 else
                 {
                     ManualSkillCd = -1;
-                    var cdRounded = Math.Round(DateTime.UtcNow.Subtract(LastSkillTime).TotalSeconds, 2);
-                    Logger.LogInformation("{Name} 元素战技，技能cd:{Cd} 秒", Name, cdRounded > 0 && cdRounded <= 16 ? cdRounded : "未更新");
+                    Logger.LogInformation("{Name} 元素战技，未更新施放时间，按原记录估算剩余 CD {Cd:F2} 秒", Name, Math.Round(GetSkillCdSeconds(), 2));
                 }
                 Sleep(150, Ct);
             }

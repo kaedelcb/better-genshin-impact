@@ -576,7 +576,7 @@ public partial class PathExecutor
                 bool groundMove = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode);
                 var plan = GroundPlan(st, waypoint, nextWaypoint, nextDistance, avatar.Name);
                 if (groundMove) ridingApproachDistance = plan.ExitDistance;
-                double movementMinimum = groundMove ? plan.StartDistance : TeapotTravelDistance.StartupMinimum(
+                double movementMinimum = groundMove ? plan.MavuikaMinimum(avatar.Name == "玛薇卡" && mavuikaIcon == TeapotMavuikaIcon.Boardable) : TeapotTravelDistance.StartupMinimum(
                     PartyConfig.TravelMode, avatar.Name, waypoint.MoveMode, startupDistance);
                 if (avatar.Name == "玛薇卡" && (mavuikaRiding || mavuikaRideProtected))
                     movementMinimum = Math.Max(10, ridingApproachDistance);
@@ -994,7 +994,10 @@ public partial class PathExecutor
                                     var beginIcon = await ReadMavuikaTravelIconAsync(avatar, beginFrame,
                                         mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true, ct);
                                     // 调度帧可启动，后台起手帧却出现下车箭头：交回主循环连续复核，不能直接跳过 E 去跳飞。
-                                    if (!TeapotMavuikaRideState.CanStart(beginIcon)) return;
+                                    if (!TeapotMavuikaRideState.CanStart(beginIcon) || Bv.CurrentAvatarIsLowHp(beginFrame)) return;
+                                    // 切回只授权看图。若最新画面已变成新开战技，恢复完整启动门槛。
+                                    double firstPressMinimum = groundMove
+                                        ? plan.MavuikaFirstPressMinimum(beginIcon) : movementMinimum;
                                     long? lastBoardFrame = beginFrame.CaptureFrameIdentity;
                                     var lastBoardIcon = beginIcon;
                                     var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(beginIcon, press =>
@@ -1002,13 +1005,18 @@ public partial class PathExecutor
                                         ct.ThrowIfCancellationRequested();
                                         if (st.MovementEnded) return false;
                                         if (press == 1 && (mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true ||
-                                            (groundMove || jumpMove) && !st.TravelDistance.TryRead(Environment.TickCount64, movementMinimum, out _, out _))) return false;
+                                            (groundMove || jumpMove) && !st.TravelDistance.TryRead(Environment.TickCount64, firstPressMinimum, out _, out _))) return false;
                                         // 首次输入前复核实际剩余距离，已开始的固定按键组仍按原时序执行。
                                         mavuikaRideState?.MarkBoardPressed(Environment.TickCount64);
                                         st.MarkSkillInput();
                                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                                         st.LastElementalSkillTime = DateTime.UtcNow;
-                                        if (press == 1) st.MavuikaFirstPressAt = st.LastElementalSkillTime;
+                                        if (press == 1)
+                                        {
+                                            st.MavuikaFirstPressAt = st.LastElementalSkillTime;
+                                            Logger.LogDebug("自动赶路：玛薇卡 {Action}，战技剩余估算 {Cd:F2} 秒，启动门槛 {Minimum:F1}",
+                                                beginIcon == TeapotMavuikaIcon.Boardable ? "可重新上车" : "新开战技", avatar.GetSkillCdSeconds(), firstPressMinimum);
+                                        }
                                         Logger.LogDebug("自动赶路：玛薇卡 持续上车 E {Press}", press);
                                         return true;
                                     }, async () =>

@@ -37,6 +37,12 @@ internal sealed class TeapotTravelDistance
     internal readonly record struct GroundPlan(double ExitDistance, double StartDistance, double JumpDistance)
     {
         internal bool NeedsExit(double remaining) => ExitDistance > 0 && remaining <= ExitDistance;
+
+        // 仅普通地面路段可缩短启动余量。其他边界保留完整保护。
+        internal double? ReboardDistance { get; init; }
+        internal double MavuikaMinimum(bool reboard) => reboard ? ReboardDistance ?? StartDistance : StartDistance;
+        internal double MavuikaFirstPressMinimum(TeapotMavuikaIcon icon) =>
+            TeapotMavuikaRideState.CanStart(icon) ? MavuikaMinimum(icon == TeapotMavuikaIcon.Boardable) : double.PositiveInfinity;
     }
 
     internal GroundPlan PlanGround(string mode, string role, int startupDistance, bool mustExit)
@@ -81,7 +87,8 @@ internal sealed class TeapotTravelDistance
             double speed = Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;
             double exit = Math.Max(fight ? 55 : 40, 6 + speed); // 一秒实际接近速度，最高 66
             double start = Math.Max(startupDistance, exit + (fight ? 25 : 20));
-            return new(exit, start, start);
+            // 已有战技只需切换到骑行，仍给上车动画预留行程，不缩短停车区。
+            return new(exit, start, start) { ReboardDistance = Math.Max(startupDistance, exit + 15) };
         }
         return PlanGround(mode, role, startupDistance, mustExit);
     }

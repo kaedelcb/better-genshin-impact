@@ -16,25 +16,42 @@ internal sealed class TeapotMavuikaBoardAccess
 {
     private DateTime _boardableAt;
     private DateTime _checkedCast;
+    private DateTime _ridingAt;
+    internal bool LowHealth { get; private set; }
+
+    // 仅记录真实出战时的血量。后台未见血条不能撤销红血保护。
+    internal void ObserveHealth(bool low, bool healthy)
+    {
+        if (low) LowHealth = true;
+        else if (healthy) LowHealth = false;
+    }
 
     internal void Observe(TeapotMavuikaIcon icon, DateTime now)
     {
         _boardableAt = icon == TeapotMavuikaIcon.Boardable ? now : default;
+        if (icon != TeapotMavuikaIcon.Riding) _ridingAt = default;
     }
+
+    // 实际骑行后切走，允许一次新的核实。不能把骑行箭头当成可上车图标。
+    internal void RememberRide(DateTime observedAt) => _ridingAt = observedAt;
 
     internal void ConsumeForSwitch(DateTime lastSkillTime)
     {
-        _boardableAt = default;
+        _boardableAt = _ridingAt = default;
         _checkedCast = lastSkillTime;
     }
 
     internal TravelAvailability Background(TravelAvailability skill, DateTime now, DateTime lastSkillTime)
     {
+        if (LowHealth) return TravelAvailability.Unavailable;
         // 只保留短时选人线索，不把战技持续时间当作必然可上车的窗口。
         if (_boardableAt != default && _boardableAt >= lastSkillTime && now >= _boardableAt &&
             now - _boardableAt <= TimeSpan.FromMilliseconds(TeapotMavuikaRideState.BoardConfirmationMs))
             return TravelAvailability.Reboard;
-        // 没有图标时，一次施放最多允许一次切回核对；不能因为战技仍在 CD 就彻底排除。
+        if (_ridingAt != default && _ridingAt >= lastSkillTime && now >= _ridingAt &&
+            now - _ridingAt <= TimeSpan.FromMilliseconds(TeapotMavuikaRideState.BoardConfirmationMs))
+            return TravelAvailability.CheckBoard;
+        // 没有新骑行证据时，一次施放最多允许一次切回核对。
         if (skill == TravelAvailability.Cooling && lastSkillTime != default && lastSkillTime <= now && lastSkillTime > _checkedCast)
             return TravelAvailability.CheckBoard;
         return skill;

@@ -10,6 +10,7 @@ using BetterGenshinImpact.GameTask.AutoFight.Assets;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Model.Area;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 
@@ -189,6 +190,14 @@ public static class SurvivalAvatarSwitchService
         return true;
     }
 
+    internal static bool HasHealthyBar(ImageRegion frame)
+    {
+        if (frame.Width <= PixelY || frame.Height <= PixelX) return false;
+        var color = frame.SrcMat.At<Vec3b>(PixelX, PixelY);
+        return (MatchColor(color, RecoveryHealthyColor) || MatchColor(color, NearFightExtraHealthyColor)) &&
+            !Bv.CurrentAvatarIsLowHp(frame);
+    }
+
     private static async Task<bool> ConfirmHealthyAvatarAsync(Avatar? avatar, CancellationToken ct)
     {
         if (avatar == null) return false;
@@ -199,9 +208,7 @@ public static class SurvivalAvatarSwitchService
             using var frame = TaskControl.CaptureToRectArea();
             if (Bv.IsInMainUi(frame) && avatar.IsActive(frame))
             {
-                var color = frame.SrcMat.At<Vec3b>(PixelX, PixelY);
-                bool normal = MatchColor(color, RecoveryHealthyColor) || MatchColor(color, NearFightExtraHealthyColor);
-                healthy = normal && !Bv.CurrentAvatarIsLowHp(frame) ? healthy + 1 : 0;
+                healthy = HasHealthyBar(frame) ? healthy + 1 : 0;
                 if (healthy >= 2) return true;
             }
             else healthy = 0;
