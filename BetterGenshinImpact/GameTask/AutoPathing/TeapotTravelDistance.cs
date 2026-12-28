@@ -108,6 +108,18 @@ internal sealed class TeapotTravelDistance
         mode == "精准靠近" && distance < (nextHasAction || avatar == "瓦雷莎" ? 30 : 25) ||
         mode == "连续赶路" && distance < 40 && continuousApproach;
 
+    // 首按前按实际接近速度预留首组 E 和图标刷新时间。只在必须停车时加这一道检查，
+    // 不把完整的 3 秒重试窗口当成每段都要走满的时间。
+    internal bool CanStartGroundBoard(long now, GroundPlan plan, TeapotMavuikaIcon icon, out double minimum)
+    {
+        minimum = plan.MavuikaFirstPressMinimum(icon);
+        if (!TryRead(now, minimum, out var sample, out _)) return false;
+        if (plan.ExitDistance <= 0) return true;
+        double speed = Math.Max(25, sample!.ClosingSpeed);
+        minimum = Math.Max(minimum, plan.ExitDistance + speed * TeapotMavuikaRideState.FirstBoardReviewMs / 1000d);
+        return sample.Distance > minimum;
+    }
+
     // 上车前的授权不等于起跳时仍有足够行程。只在必须停车的地面段为完整跳飞留出余量，
     // 不重新套用上车门槛。起步慢速或单帧零位移不能低估骑行速度。
     internal bool CanStartGroundJump(long now, double exitDistance, out double remaining)

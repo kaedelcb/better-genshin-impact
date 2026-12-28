@@ -50,18 +50,21 @@ public static class MwkFlyJumpDecisions
 
     internal enum FlightAction { Continue, HandOff, FinishJump }
 
-    // 单帧漏识、重复截图和无效画面均不能证明已脱离。普通滑翔接管时不再按空格。
+    // 双跳后的提示尚在刷新，短距离分档也不能在起飞宽限期内交回普通空格。
+    internal static int FlightControlDuration(int plannedMs, int firstCheckMs) => Math.Max(plannedMs, firstCheckMs);
+
+    // 缺失提示不是普通滑翔证据。只有连续确认滑翔才提前交接，计时到期仍须新鲜摩托提示才能补跳。
     internal sealed class FlightMonitor(long? takeoffFrame)
     {
         private long? _lastFrame = takeoffFrame;
-        private int _missing;
+        private int _gliding;
         internal FlightAction Observe(FlightCue cue, long? frame, bool expired)
         {
             if (frame.HasValue && frame == _lastFrame) return expired ? FlightAction.HandOff : FlightAction.Continue;
             _lastFrame = frame;
             if (expired) return cue == FlightCue.Motorcycle ? FlightAction.FinishJump : FlightAction.HandOff;
-            _missing = cue is FlightCue.Missing or FlightCue.Gliding ? _missing + 1 : 0;
-            return _missing >= 3 ? FlightAction.HandOff : FlightAction.Continue;
+            _gliding = cue == FlightCue.Gliding ? _gliding + 1 : 0;
+            return _gliding >= 3 ? FlightAction.HandOff : FlightAction.Continue;
         }
     }
 

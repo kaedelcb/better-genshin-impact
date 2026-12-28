@@ -128,6 +128,7 @@ internal sealed class TeapotMavuikaRideState
     internal const int BoardBurstMs = 850;
     internal const int BoardPressIntervalMs = 150;
     internal const int BoardStartupMs = 3000;
+    internal const int FirstBoardReviewMs = 1600;
 
     // 固定时间按键组和观察阶段分离。组内不读图，不受瞬时图标变化影响；组后确认或补下一组。
     // 850ms 短于实际观察到的约1秒上/下车过渡CD；整体3秒有界，首次E被吃仍有足够补按机会。
@@ -140,7 +141,7 @@ internal sealed class TeapotMavuikaRideState
         bool skillPressed = false;
         long start = clock();
         long deadline = start + BoardStartupMs;
-        long retryAfter = start + 1600;
+        long retryAfter = start + FirstBoardReviewMs;
         var icon = initialIcon;
         while (true)
         {

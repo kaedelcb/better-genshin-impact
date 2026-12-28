@@ -692,6 +692,8 @@ public partial class PathExecutor
                 // 未按 E 的单帧箭头不能授权跳飞，也不能交给普通跳跃/滑翔抢按空格。
                 point.HoldMavuikaSpace(frameTick);
                 Logger.LogDebug("自动赶路：玛薇卡未按 E，等待下车箭头连续确认，剩余距离 {Distance:F1}", distance);
+                // 未决箭头不能按新开战技筛掉玛薇卡。本帧继续普通移动，下一帧确认或撤销。
+                return false;
             }
         }
         if (active != null && groundRoute && point.SoloAction.IsCompleted && !point.RelayStartupActionOwned)

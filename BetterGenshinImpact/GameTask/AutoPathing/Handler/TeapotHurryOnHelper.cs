@@ -445,14 +445,14 @@ public partial class PathExecutor
                 started - firstJump, plannedMs, initialDistance, distance);
             var monitor = new MwkFlyJumpDecisions.FlightMonitor(takeoffFrame);
             int nextCheck = TakeoffGracePeriod + DetectInterval;
+            int controlMs = MwkFlyJumpDecisions.FlightControlDuration(plannedMs, nextCheck);
             while (true)
             {
-                // 极短分档也须等第二跳后的画面刷新，不能依据起跳前的截图立即反向切换。
-                int due = Math.Max(150, Math.Min(nextCheck, plannedMs));
+                int due = Math.Min(nextCheck, controlMs);
                 long remaining = due - (Environment.TickCount64 - started);
                 if (remaining > 0) await Delay((int)remaining, token);
                 token.ThrowIfCancellationRequested();
-                bool expired = Environment.TickCount64 - started >= plannedMs;
+                bool expired = Environment.TickCount64 - started >= controlMs;
                 long? identity = null;
                 try
                 {
@@ -469,7 +469,7 @@ public partial class PathExecutor
                 var action = monitor.Observe(cue, identity, expired);
                 if (action == MwkFlyJumpDecisions.FlightAction.HandOff)
                 {
-                    reason = expired ? "计时结束，未确认摩托飞行，不补跳" : "连续三帧未见摩托飞行提示，交回普通滑翔";
+                    reason = expired ? "计时结束，未确认摩托飞行，不补跳" : "连续三帧确认普通滑翔，交回路线";
                     break;
                 }
                 if (action == MwkFlyJumpDecisions.FlightAction.FinishJump)
@@ -1003,9 +1003,18 @@ public partial class PathExecutor
                                     var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(beginIcon, press =>
                                     {
                                         ct.ThrowIfCancellationRequested();
-                                        if (st.MovementEnded) return false;
-                                        if (press == 1 && (mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true ||
-                                            (groundMove || jumpMove) && !st.TravelDistance.TryRead(Environment.TickCount64, firstPressMinimum, out _, out _))) return false;
+                                        if (st.MovementEnded || st.TravelStopRequested) return false;
+                                        if (press == 1)
+                                        {
+                                            long now = Environment.TickCount64;
+                                            if (mavuikaRideState?.AwaitingBoardConfirmation(now) == true) return false;
+                                            if (groundMove && !st.TravelDistance.CanStartGroundBoard(now, plan, beginIcon, out firstPressMinimum))
+                                            {
+                                                Logger.LogDebug("[赶路距离] 玛薇卡跳过上车，剩余行程不足或定位失效，确认所需距离 {Minimum:F1}", firstPressMinimum);
+                                                return false;
+                                            }
+                                            if (jumpMove && !st.TravelDistance.TryRead(now, firstPressMinimum, out _, out _)) return false;
+                                        }
                                         // 首次输入前复核实际剩余距离，已开始的固定按键组仍按原时序执行。
                                         mavuikaRideState?.MarkBoardPressed(Environment.TickCount64);
                                         st.MarkSkillInput();

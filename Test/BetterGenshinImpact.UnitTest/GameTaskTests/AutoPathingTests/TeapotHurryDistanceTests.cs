@@ -161,6 +161,26 @@ public class TeapotHurryDistanceTests
         Assert.False(distance.CanStartGroundJump(2900, plan.ExitDistance, out _));
     }
 
+    [Theory]
+    [InlineData(88.1, 22, false)] // B015：刚到停车区就被中断的上车动作
+    [InlineData(95, 25, false)]
+    [InlineData(96, 25, true)]
+    [InlineData(96, 35, false)]
+    [InlineData(120, 35, true)]
+    public void GroundBoardNeedsRoomForFirstConfirmationBeforeStopping(double remaining, double speed, bool expected)
+    {
+        var distance = new TeapotTravelDistance();
+        var fight = new Waypoint { MoveMode = "dash", Action = "fight" };
+        distance.Publish(remaining + speed / 10, 1000, true);
+        distance.Publish(remaining, 1100, true);
+        var plan = distance.PlanGround("连续赶路", fight, null, null, "玛薇卡", 45, false);
+        Assert.Equal(expected, distance.CanStartGroundBoard(1100, plan, TeapotMavuikaIcon.Boardable, out _));
+        Assert.False(distance.CanStartGroundBoard(1401, plan, TeapotMavuikaIcon.Boardable, out _));
+        Assert.False(distance.CanStartGroundBoard(1100, plan, TeapotMavuikaIcon.Unknown, out _));
+        var straight = distance.PlanGround("连续赶路", "玛薇卡", 45, false);
+        Assert.True(distance.CanStartGroundBoard(1100, straight, TeapotMavuikaIcon.Boardable, out _));
+    }
+
     [Fact]
     public void A030ReboardNeedsLessRoomButFreshIconMustAuthorizeFirstPress()
     {
@@ -495,6 +515,23 @@ public class TeapotHurryDistanceTests
         Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, 5, false));
         Assert.Equal(MwkFlyJumpDecisions.FlightAction.FinishJump, monitor.Observe(riding, 6, true));
     }
+
+    [Fact]
+    public void B020MissingPromptDoesNotEndRouteFlightAtOneSecond()
+    {
+        var monitor = new MwkFlyJumpDecisions.FlightMonitor(1);
+        var missing = MwkFlyJumpDecisions.FlightCue.Missing;
+        for (int frame = 2; frame <= 4; frame++)
+            Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, frame, false));
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(MwkFlyJumpDecisions.FlightCue.Motorcycle, 5, false));
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff, monitor.Observe(missing, 6, true));
+    }
+
+    [Theory]
+    [InlineData(65.9, 600)] // B023 原计划 270ms，不应在首次正常检测前释放空格
+    [InlineData(144.3, 3500)]
+    public void RouteFlightKeepsControlUntilTakeoffSettles(double distance, int controlMs) =>
+        Assert.Equal(controlMs, MwkFlyJumpDecisions.FlightControlDuration(MwkFlyJumpDecisions.RouteFlightTime(distance), 600));
 
     [Fact]
     public void GlidingOrLostPromptHandsOffWithoutClosingTheWings()
