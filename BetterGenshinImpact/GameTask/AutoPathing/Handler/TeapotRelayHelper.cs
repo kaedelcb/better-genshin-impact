@@ -630,9 +630,15 @@ public partial class PathExecutor
         bool canSwitch = motion == MotionStatus.Normal && eligible;
         var turnTooSharp = RelayTurnTooSharp(waypoint, next, current.Name);
         bool groundMove = TeapotRelayDecisions.GroundTravel(originalMove) || point.CarryWalk;
-        double StartupDistance(string name, bool reboard = false) => groundMove
-            ? GroundPlan(point, waypoint, next, nextDistance, name).MavuikaMinimum(reboard && name == "玛薇卡")
-            : TeapotTravelDistance.StartupMinimum(PartyConfig.TravelMode, name, originalMove, PartyConfig.GetTeapotDistance(name));
+        double StartupDistance(string name, bool reboard = false)
+        {
+            if (!groundMove) return TeapotTravelDistance.StartupMinimum(PartyConfig.TravelMode, name, originalMove, PartyConfig.GetTeapotDistance(name));
+            var plan = GroundPlan(point, waypoint, next, nextDistance, name);
+            if (name != "玛薇卡" || !point.TravelDistance.TryRead(Environment.TickCount64, -1, out var sample, out _)) return plan.StartDistance;
+            // 待核实的下车箭头可能已经在骑行，不按新上车的耗时排除。实际首按仍以新图标为准。
+            if (reboard && name == current.Name && relay.Record(name).Mavuika.PendingArrow) return plan.MavuikaMinimum(true);
+            return plan.BoardReviewMinimum(sample!.ClosingSpeed, reboard);
+        }
         bool Approaches(string name) => groundMove
             ? GroundPlan(point, waypoint, next, nextDistance, name).NeedsExit(distance)
             : TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
@@ -692,8 +698,7 @@ public partial class PathExecutor
                 // 未按 E 的单帧箭头不能授权跳飞，也不能交给普通跳跃/滑翔抢按空格。
                 point.HoldMavuikaSpace(frameTick);
                 Logger.LogDebug("自动赶路：玛薇卡未按 E，等待下车箭头连续确认，剩余距离 {Distance:F1}", distance);
-                // 未决箭头不能按新开战技筛掉玛薇卡。本帧继续普通移动，下一帧确认或撤销。
-                return false;
+                // 继续脱困采样和低血检查；未决箭头只保留有界复核资格，不授权上车。
             }
         }
         if (active != null && groundRoute && point.SoloAction.IsCompleted && !point.RelayStartupActionOwned)
@@ -928,7 +933,8 @@ public partial class PathExecutor
         if (eligibleMavuika)
         {
             if (mavuika!.Index == activeIndex)
-                reboard = mavuikaIcon == TeapotMavuikaIcon.Boardable;
+                reboard = mavuikaIcon == TeapotMavuikaIcon.Boardable ||
+                    mavuikaIcon == TeapotMavuikaIcon.Unknown && relay.Record(mavuika.Name).Mavuika.PendingArrow;
             else
             {
                 mavuikaStatus = BackgroundAvailability(relay, mavuika, relay.Record(mavuika.Name), now);

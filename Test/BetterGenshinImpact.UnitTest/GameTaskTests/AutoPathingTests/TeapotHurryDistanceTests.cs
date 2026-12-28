@@ -162,7 +162,9 @@ public class TeapotHurryDistanceTests
     }
 
     [Theory]
-    [InlineData(88.1, 22, false)] // B015：刚到停车区就被中断的上车动作
+    [InlineData(88.1, 22, false)] // B015 等箭头距离，模拟接近速度
+    [InlineData(74, 0, true)] // 静止时保留原重新上车门槛
+    [InlineData(155, 60, false)] // 接近速度提高后，停车区已经扩至 66
     [InlineData(95, 25, false)]
     [InlineData(96, 25, true)]
     [InlineData(96, 35, false)]
@@ -173,8 +175,9 @@ public class TeapotHurryDistanceTests
         var fight = new Waypoint { MoveMode = "dash", Action = "fight" };
         distance.Publish(remaining + speed / 10, 1000, true);
         distance.Publish(remaining, 1100, true);
-        var plan = distance.PlanGround("连续赶路", fight, null, null, "玛薇卡", 45, false);
+        var plan = new TeapotTravelDistance().PlanGround("连续赶路", fight, null, null, "玛薇卡", 45, false);
         Assert.Equal(expected, distance.CanStartGroundBoard(1100, plan, TeapotMavuikaIcon.Boardable, out _));
+        Assert.Equal(expected, remaining > plan.BoardReviewMinimum(speed, true));
         Assert.False(distance.CanStartGroundBoard(1401, plan, TeapotMavuikaIcon.Boardable, out _));
         Assert.False(distance.CanStartGroundBoard(1100, plan, TeapotMavuikaIcon.Unknown, out _));
         var straight = distance.PlanGround("连续赶路", "玛薇卡", 45, false);
@@ -517,6 +520,17 @@ public class TeapotHurryDistanceTests
     }
 
     [Fact]
+    public void ConfirmedMountCanTakeOffWithoutWhitePixelButCannotAuthorizeFinishJump()
+    {
+        var mounted = MwkFlyJumpDecisions.ClassifyFlightCue(true, false, 120, 100, 90);
+        Assert.True(MwkFlyJumpDecisions.CanTakeOff(mounted));
+        Assert.False(MwkFlyJumpDecisions.CanTakeOff(MwkFlyJumpDecisions.ClassifyFlightCue(false, false, 255, 255, 255)));
+        Assert.False(MwkFlyJumpDecisions.CanTakeOff(MwkFlyJumpDecisions.ClassifyFlightCue(false, true, 255, 255, 255)));
+        var monitor = new MwkFlyJumpDecisions.FlightMonitor(1);
+        Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff, monitor.Observe(mounted, 2, true));
+    }
+
+    [Fact]
     public void B020MissingPromptDoesNotEndRouteFlightAtOneSecond()
     {
         var monitor = new MwkFlyJumpDecisions.FlightMonitor(1);
@@ -528,6 +542,7 @@ public class TeapotHurryDistanceTests
     }
 
     [Theory]
+    [InlineData(46, 600)] // 原计划 0ms，仍须等第二跳后刷新
     [InlineData(65.9, 600)] // B023 原计划 270ms，不应在首次正常检测前释放空格
     [InlineData(144.3, 3500)]
     public void RouteFlightKeepsControlUntilTakeoffSettles(double distance, int controlMs) =>

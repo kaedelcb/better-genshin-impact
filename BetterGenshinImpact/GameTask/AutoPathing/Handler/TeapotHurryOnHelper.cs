@@ -422,9 +422,9 @@ public partial class PathExecutor
             using var frame = CaptureToRectArea();
             takeoffFrame = frame.CaptureFrameIdentity;
             cue = ReadMavuikaFlightCue(frame, avatar);
-            if (cue == MwkFlyJumpDecisions.FlightCue.Motorcycle) break;
+            if (MwkFlyJumpDecisions.CanTakeOff(cue)) break;
         }
-        if (cue != MwkFlyJumpDecisions.FlightCue.Motorcycle ||
+        if (!MwkFlyJumpDecisions.CanTakeOff(cue) ||
             !TryTravelDistance(point, avatar.Name, "路线飞行起跳", initialDistance, 10, out var distance, true))
         {
             Logger.LogDebug("自动赶路：玛薇卡未启动路线双跳，提示 {Cue}，交回普通滑翔", cue);

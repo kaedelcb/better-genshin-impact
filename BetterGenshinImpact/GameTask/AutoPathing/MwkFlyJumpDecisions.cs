@@ -38,14 +38,17 @@ public static class MwkFlyJumpDecisions
         _ => 0
     };
 
-    internal enum FlightCue { Unknown, Motorcycle, Gliding, Missing }
+    internal enum FlightCue { Unknown, Motorcycle, Gliding, Missing, Mounted }
+
+    // 已确认上车且当前仍有下车箭头时，地面起跳不依赖飞行中的白点。收尾仍须完整飞行证据。
+    internal static bool CanTakeOff(FlightCue cue) => cue is FlightCue.Motorcycle or FlightCue.Mounted;
 
     // 通用飞行模板也会搜索第二个空格键位。只有摩托箭头和该键位同时出现，才允许主动收尾。
     internal static FlightCue ClassifyFlightCue(bool riding, bool spaceKey, byte blue, byte green, byte red)
     {
         if (riding && blue >= 250 && green >= 250 && red >= 250) return FlightCue.Motorcycle;
         if (spaceKey) return riding ? FlightCue.Unknown : FlightCue.Gliding;
-        return FlightCue.Missing;
+        return riding ? FlightCue.Mounted : FlightCue.Missing;
     }
 
     internal enum FlightAction { Continue, HandOff, FinishJump }

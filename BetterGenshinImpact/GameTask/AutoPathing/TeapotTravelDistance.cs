@@ -43,6 +43,14 @@ internal sealed class TeapotTravelDistance
         internal double MavuikaMinimum(bool reboard) => reboard ? ReboardDistance ?? StartDistance : StartDistance;
         internal double MavuikaFirstPressMinimum(TeapotMavuikaIcon icon) =>
             TeapotMavuikaRideState.CanStart(icon) ? MavuikaMinimum(icon == TeapotMavuikaIcon.Boardable) : double.PositiveInfinity;
+
+        internal double BoardReviewMinimum(double speed, bool reboard)
+        {
+            double minimum = MavuikaMinimum(reboard);
+            if (!ReboardDistance.HasValue) return minimum;
+            double exit = Math.Max(ExitDistance, 6 + speed);
+            return Math.Max(minimum, exit + speed * TeapotMavuikaRideState.FirstBoardReviewMs / 1000d);
+        }
     }
 
     internal GroundPlan PlanGround(string mode, string role, int startupDistance, bool mustExit)
@@ -114,9 +122,7 @@ internal sealed class TeapotTravelDistance
     {
         minimum = plan.MavuikaFirstPressMinimum(icon);
         if (!TryRead(now, minimum, out var sample, out _)) return false;
-        if (plan.ExitDistance <= 0) return true;
-        double speed = Math.Max(25, sample!.ClosingSpeed);
-        minimum = Math.Max(minimum, plan.ExitDistance + speed * TeapotMavuikaRideState.FirstBoardReviewMs / 1000d);
+        minimum = plan.BoardReviewMinimum(sample!.ClosingSpeed, icon == TeapotMavuikaIcon.Boardable);
         return sample.Distance > minimum;
     }
 
