@@ -1471,9 +1471,9 @@
                                                                 <StackPanel Orientation="Horizontal">
                                                                     <TextBlock Text="{Binding PlayerName}" FontSize="15" FontWeight="Medium" Foreground="{StaticResource White}" VerticalAlignment="Center"/>
                                                                     <Button Content="⚙" Style="{StaticResource TextAction}" FontSize="12" Padding="2,0" Margin="6,0,0,0"
-                                                                            VerticalAlignment="Center" ToolTip="远程编辑该成员的配置组"
-                                                                            IsEnabled="{Binding CanRemoteEdit}"
-                                                                            Command="{Binding DataContext.RemoteConfigEditCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                            VerticalAlignment="Center" ToolTip="远程编辑配置组或打开房间执行设置"
+                                                                            AutomationProperties.Name="成员与房间设置" IsEnabled="{Binding CanOperateCard}"
+                                                                            Command="{Binding DataContext.MemberSettingsCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                             CommandParameter="{Binding}"/>
                                                                     <Button x:Name="MemberRoomSwitchButton"
                                                                             Padding="4,0" MinHeight="22" Margin="4,0,0,0" VerticalAlignment="Center"

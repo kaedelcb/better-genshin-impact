@@ -286,6 +286,35 @@ public sealed class MultiRoomReadOnlyViewWindowTests
                         Assert.True(otherStopBtn.IsEnabled);
                         Assert.True(otherStartBgiBtn.IsEnabled);
                         Assert.True(otherGearBtn.IsEnabled);
+                        var otherMember = Assert.IsType<MemberViewModel>(otherGearBtn.CommandParameter);
+                        otherMember.ConfigGroups = ["乙房配置"];
+                        Exception? gearFailure = null;
+                        void CheckDialog<T>(Action<T> check) where T : Window
+                        {
+                            app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                            {
+                                var dialog = app.Windows.OfType<Window>().FirstOrDefault(w => w.IsVisible && w != window);
+                                try { check(Assert.IsType<T>(dialog)); }
+                                catch (Exception ex) { gearFailure = ex; }
+                                finally { if (dialog?.IsVisible == true) dialog.Close(); }
+                            }));
+                        }
+                        CheckDialog<MemberSettingsWindow>(chooser =>
+                        {
+                            Assert.Contains(FindVisualChildren<TextBlock>(chooser), t => t.Text == "所属房间：1234");
+                            var buttons = FindVisualChildren<Button>(chooser).ToArray();
+                            Assert.False(Assert.Single(buttons, b => Equals(b.Content, "房间执行设置")).IsEnabled);
+                            Assert.Contains(FindVisualChildren<TextBlock>(chooser), t => t.Text.Contains("连接此房间的执行端"));
+                            CheckDialog<RemoteConfigGroupSelectWindow>(picker =>
+                            {
+                                Assert.Equal("远程编辑 - 一时兴起", picker.Title);
+                                Assert.Equal("乙房配置", picker.SelectedGroup);
+                            });
+                            Assert.Single(buttons, b => Equals(b.Content, "远程编辑配置组")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        });
+                        otherGearBtn.Command.Execute(otherMember);
+                        if (gearFailure != null) throw gearFailure;
+                        Assert.Equal(activeRoom.Id, vm.ActiveRoomProfile?.Id);
 
                         // 4. 点「所有房间」切回全房间视图
                         allRoomsBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

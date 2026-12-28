@@ -233,8 +233,8 @@ public partial class MainViewModel : INotifyPropertyChanged
     public RelayCommand ResetStateCommand => new(OnResetState);
     public RelayCommand ClearOnlineHistoryCommand => new(OnClearOnlineHistory);
     public RelayCommand BindHoeingGroupCommand => new(OnBindHoeingGroup);
-    /// <summary>远程编辑成员配置组（成员卡片昵称右侧 ⚙ 按钮）。</summary>
-    public RelayCommand RemoteConfigEditCommand => new(OnRemoteConfigEdit);
+    /// <summary>成员卡片昵称右侧 ⚙ 按钮。</summary>
+    public RelayCommand MemberSettingsCommand => new(OnMemberSettings);
     /// <summary>打开当前登录房间的 BGI 更新窗口。</summary>
     public RelayCommand OpenUpdateBgiCommand => new(OnOpenUpdateBgi);
     public RelayCommand ClearLogCommand => new(_ => ClearLog());

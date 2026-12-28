@@ -115,7 +115,12 @@ internal sealed partial class RoomExecutionSettingsWindow
 
     private void Save(Action? after = null)
     {
-        if (_saving || !_current() || _drafts.Values.Any(d => d.Unconfirmed)) return;
+        if (_saving || _drafts.Values.Any(d => d.Unconfirmed)) return;
+        if (!_current())
+        {
+            _status.Text = "房间或执行端已变化，未保存。请重新打开设置。";
+            return;
+        }
         if (_page == "传三设置") StageChuan();
         if (_snapshot is { } source && NewTask && !_copying && (_drafts.Count == 0 || _drafts.Keys.Any(k => !k.Global && k.Registration == null))) StageInitial(source);
         if (!HasChanges) return;
@@ -206,7 +211,13 @@ internal sealed partial class RoomExecutionSettingsWindow
 
     private async Task ApplyChangesAsync(Action? after)
     {
-        if (_saving || !_current()) return;
+        if (_saving) return;
+        if (!_current())
+        {
+            _status.Text = "房间或执行端已变化，未保存。请重新打开设置。";
+            Render();
+            return;
+        }
         _saving = true;
         _pending?.Cancel();
         _body.IsEnabled = false;

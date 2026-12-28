@@ -55,7 +55,7 @@ public class AssistConfig : IJsonOnDeserialized
     [JsonIgnore]
     public AssistantRoomProfile? LocalRoomProfile => FindRoomProfile(LocalRoomProfileId);
 
-    private AssistantRoomProfile? FindRoomProfile(string? id)
+    internal AssistantRoomProfile? FindRoomProfile(string? id)
     {
         if (string.IsNullOrWhiteSpace(id)) return null;
         AssistantRoomProfile? selected = null;

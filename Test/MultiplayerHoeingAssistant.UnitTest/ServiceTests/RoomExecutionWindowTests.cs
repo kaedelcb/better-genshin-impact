@@ -77,7 +77,11 @@ public sealed class RoomExecutionWindowTests
                     cases.CaptureWhenRequested();
                     cases.PurchaseSettings();
                     cases.SharedSettings();
-                    if (AssistantDataDirectory.IsExplicit) cases.MonitorPurchase();
+                    if (AssistantDataDirectory.IsExplicit)
+                    {
+                        cases.MemberSettings();
+                        cases.MonitorPurchase();
+                    }
                     Assert.Equal(0, saves);
                 }
                 finally { host.Close(); }
@@ -651,12 +655,126 @@ public sealed class RoomExecutionWindowTests
             }, _ => throw new InvalidOperationException(), legacy, (_, _) => throw new InvalidOperationException());
         }
 
+        private static void CheckDialog<T>(Action open, Action<T> check, Action<RoomExecutionSettingsWindow>? execution = null) where T : Window
+        {
+            Exception? failure = null;
+            void Queue<TWindow>(Action<TWindow> inspect) where TWindow : Window
+            {
+                Application.Current.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+                {
+                    var dialog = Application.Current.Windows.OfType<TWindow>().FirstOrDefault(w => w.IsVisible);
+                    try { inspect(Assert.IsType<TWindow>(dialog)); }
+                    catch (Exception ex) { failure = ex; }
+                    finally { if (dialog?.IsVisible == true) dialog.Close(); }
+                }));
+            }
+            Queue<T>(dialog =>
+            {
+                check(dialog);
+                if (execution != null) Queue(execution);
+            });
+            open();
+            if (failure != null) throw failure;
+        }
+
+        internal void MemberSettings()
+        {
+            var first = new AssistantRoomProfile { Id = "active", Name = "甲房", RoomCode = "ABC123", Password = "test",
+                ServerUrl = "http://127.0.0.1:1", RoomType = "hoeing", TeamUids = ["1", "2"] };
+            var second = new AssistantRoomProfile { Id = "other", Name = "乙房", RoomCode = "DEF456", Password = "test",
+                ServerUrl = first.ServerUrl, RoomType = "hoeing", TeamUids = ["1", "2"] };
+            var config = new AssistConfig { PlayerUid = "1", RoomProfiles = [first, second], ActiveRoomProfileId = first.Id };
+            first.ApplyTo(config);
+            var vm = new MainViewModel { RoomCode = first.RoomCode };
+            typeof(MainViewModel).GetField("_config", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, config);
+            var shell = new MainWindow(vm) { ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
+            var previous = Application.Current.MainWindow;
+            Application.Current.MainWindow = shell;
+            shell.Show();
+            try
+            {
+                var member = new MemberViewModel { PlayerUid = "2", PlayerName = "乙", SourceRoomProfileId = second.Id,
+                    IsActiveRoomMember = false, Online = true };
+                vm.DisplayedMembers.Add(member);
+                var reads = 0;
+                var pending = new TaskCompletionSource<OwnedAssistantRoom>(TaskCreationOptions.RunContinuationsAsynchronously);
+                CancellationToken loading = default;
+                void Open() => vm.ShowMemberSettings(shell, member, (selected, token) =>
+                {
+                    Assert.Same(second, selected);
+                    loading = token;
+                    if (++reads == 1) return pending.Task;
+                    if (reads == 2) throw new InvalidOperationException("房间读取失败");
+                    return Task.FromResult(room with { RoomCode = second.RoomCode });
+                });
+                CheckDialog<MemberSettingsWindow>(() => vm.MemberSettingsCommand.Execute(member), chooser =>
+                {
+                    Assert.Equal("成员与房间设置", chooser.Title);
+                    Assert.Contains(Controls<TextBlock>(chooser), t => t.Text == "所属房间：乙房");
+                    Assert.Equal(chooser.FindResource("MemberDialogPrimaryButton"), ButtonNamed(chooser, "远程编辑配置组").Style);
+                    Assert.True(ButtonNamed(chooser, "取消").IsCancel);
+                    Capture(chooser, "member-settings");
+                    Click(chooser, "取消");
+                });
+                Assert.Equal(0, reads);
+                CheckDialog<MemberSettingsWindow>(Open, chooser =>
+                {
+                    Click(chooser, "房间执行设置");
+                    Assert.False(ButtonNamed(chooser, "远程编辑配置组").IsEnabled);
+                    Click(chooser, "取消");
+                });
+                Assert.True(loading.IsCancellationRequested);
+                pending.SetResult(room with { RoomCode = second.RoomCode });
+                shell.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.DoesNotContain(Application.Current.Windows.OfType<RoomExecutionSettingsWindow>(), w => w.IsVisible);
+                CheckDialog<MemberSettingsWindow>(Open, chooser =>
+                {
+                    Click(chooser, "房间执行设置");
+                    Assert.Contains(Controls<TextBlock>(chooser), t => t.Text == "房间读取失败");
+                    Assert.True(ButtonNamed(chooser, "房间执行设置").IsEnabled);
+                    Click(chooser, "房间执行设置");
+                }, settings =>
+                {
+                    Assert.Same(shell, settings.Owner);
+                    Assert.Equal("房间执行设置 · 乙房", settings.Title);
+                    Assert.Equal("UID 2", ((TextBlock)settings.FindName("_uid")).Text);
+                    Assert.DoesNotContain(Application.Current.Windows.OfType<RemoteConfigGroupSelectWindow>(), w => w.IsVisible);
+                    Assert.DoesNotContain(Application.Current.Windows.OfType<AssistantRoomProfilesWindow>(), w => w.IsVisible && w != host);
+                });
+                Assert.Equal(3, reads);
+                Assert.Equal(first.Id, config.ActiveRoomProfileId);
+                Assert.Equal(first.RoomCode, vm.RoomCode);
+
+                var original = new AssistantRoomProfilesWindow([first], first.Id, () => first.Id, first.ServerUrl, "1",
+                    (_, _, _) => throw new InvalidOperationException(), _ => throw new InvalidOperationException())
+                    { Owner = shell, DataContext = vm, ShowActivated = false, Opacity = 0 };
+                original.LoadMemberExecutionRoom(first, room);
+                original.Show();
+                try
+                {
+                    CheckDialog<RoomExecutionSettingsWindow>(() => Click(original, "房间执行设置"), settings =>
+                    {
+                        Assert.Same(original, settings.Owner);
+                        Assert.Equal("房间执行设置 · 甲房", settings.Title);
+                        Assert.Equal("UID 1", ((TextBlock)settings.FindName("_uid")).Text);
+                    });
+                }
+                finally { original.Close(); }
+            }
+            finally
+            {
+                Application.Current.MainWindow = previous;
+                shell.Mistletoe.PrepareForApplicationExit();
+                shell.Close();
+            }
+        }
+
         // 使用正式监控窗口和同机通道，执行端用两个独立快照代替在线房间和真实用户组。
         internal void MonitorPurchase()
         {
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var secret = Guid.NewGuid().ToString("N");
-            var local = new AssistConfig { ObserverMode = true, PlayerUid = "1", ControlRoomPassword = secret };
+            var local = new AssistConfig { ObserverMode = true, PlayerUid = "1", ControlRoomPassword = secret, ServerUrl = "http://127.0.0.1:1" };
             var active = new AssistantRoomProfile { Id = "monitor", ServerUrl = local.ServerUrl, RoomCode = room.RoomCode,
                 Password = secret, RoomType = "purchase", Name = "隔离监控", TeamUids = ["1", "2"] };
             local.RoomProfiles = [active];
@@ -743,6 +861,28 @@ public sealed class RoomExecutionWindowTests
                     Assert.False(ButtonNamed(window, "保存设置").IsEnabled);
                     Assert.Single(writes);
                 }, change => monitor.SaveRoomExecutionAsync(active, change), room with { RoomType = "purchase" });
+                monitor.RoomCode = active.RoomCode;
+                var member = new MemberViewModel { PlayerUid = "1", PlayerName = "甲", IsSelf = true, IsObserverMode = true,
+                    SourceRoomProfileId = active.Id, Online = true };
+                monitor.Members.Add(member);
+                Assert.Contains(member, monitor.DisplayedMembers);
+                shell.Show();
+                Connect(first);
+                CheckDialog<MemberSettingsWindow>(() => monitor.ShowMemberSettings(shell, member, (profile, _) =>
+                {
+                    Assert.Same(active, profile);
+                    return Task.FromResult(room with { RoomType = "purchase" });
+                }), chooser => Click(chooser, "房间执行设置"), settings =>
+                {
+                    Pump(() => Controls<TextBox>(settings).Any(t => t.Text == "新甲队"));
+                    Field<TextBox>(settings, "联机队伍").Text = "不能写到乙队";
+                    Connect(second);
+                    Click(settings, "保存设置");
+                    Assert.Contains("未保存", ((TextBlock)settings.FindName("_status")).Text);
+                    Assert.Single(writes);
+                    Assert.Equal("乙队", data["second"].Values.Tasks.Single().Values["联机队伍"]);
+                    Click(settings, "取消");
+                });
             }
             finally
             {

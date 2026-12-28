@@ -41,8 +41,9 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         && CurrentValue("角色") == "房主";
     private RoomExecutionTask? TaskOf(RoomExecutionSnapshot? source) => source?.Values.Tasks.Where(t => t.Enabled).Take(2).ToArray() is [var task] ? task : null;
     private string NameOf(string uid) => _room.GameNicknames?.GetValueOrDefault(uid) is { Length: > 0 } nick ? nick : _room.Members!.First(m => m.Uid == uid).Name;
-    private Style StyleFor(string key) => (Style)Owner.FindResource(key);
-    private Brush ColorFor(string key) => (Brush)(TryFindResource(key) ?? Owner.FindResource(key));
+    private readonly Window _styleSource;
+    private Style StyleFor(string key) => (Style)_styleSource.FindResource(key);
+    private Brush ColorFor(string key) => (Brush)(TryFindResource(key) ?? _styleSource.FindResource(key));
     private TextBlock Text(string text, string style) => new() { Text = text, Style = StyleFor(style), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private TextBlock Hint(string message) => new() { Text = message, FontSize = 12, LineHeight = 19, TextWrapping = TextWrapping.Wrap, Foreground = ColorFor("Hint") };
     private Button Button(string text) => new() { Content = text, Style = (Style)FindResource(typeof(Button)), MinHeight = 32, Padding = new Thickness(12, 5, 12, 5), FontSize = 13, Margin = new Thickness(8, 0, 0, 0) };
@@ -64,16 +65,17 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         Func<RoomExecutionChange, Task<RoomExecutionResult>>? save = null,
         Func<CancellationToken, Task<RoomExecutionRules?>>? readRules = null, Func<RoomExecutionRuleEdit, Task<RoomExecutionRuleReply>>? saveRules = null,
         Func<PotRoomSettings?, PurchaseRoomSettings?, Task<OwnedAssistantRoom>>? saveShared = null,
-        Func<CancellationToken, Task<OwnedAssistantRoom>>? readShared = null)
+        Func<CancellationToken, Task<OwnedAssistantRoom>>? readShared = null, Window? styleSource = null)
     {
         InitializeComponent();
         MemberDialogTheme.Apply(this);
         Owner = owner;
-        // 罐子与传三控件从档案窗口移入后，动态资源要在当前窗口也能解析。
+        // 从成员卡片直达时，主窗口负责定位，房间档案仍提供原有样式和共享控件。
+        _styleSource = styleSource ?? owner;
         foreach (var key in new object[] { "RoomCard", "RoomSectionHeading", "RoomFormLabel", "RoomHelperText",
                      "RoomWarning", "RoomLaunchCheck", "GoldComboBox", typeof(TextBox) })
-            Resources[key] = owner.FindResource(key);
-        FontFamily = owner.FontFamily;
+            Resources[key] = _styleSource.FindResource(key);
+        FontFamily = _styleSource.FontFamily;
         _room = room;
         _type = type;
         _read = read;
@@ -263,6 +265,14 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         _pending?.Cancel();
         _snapshot = null;
         var uid = _selected;
+        if (!_current())
+        {
+            _pending = null;
+            _checks[uid] = "未读取";
+            _status.Text = _memberStatus = "房间或执行端已变化，请重新打开设置。";
+            Render();
+            return;
+        }
         _checks[uid] = "正在读取";
         _status.Text = _memberStatus = "正在读取目标执行端…";
         using var query = new CancellationTokenSource();
