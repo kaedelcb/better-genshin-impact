@@ -33,98 +33,50 @@ internal sealed class TeapotTravelDistance
 
     internal void Invalidate() => Volatile.Write(ref _latest, null);
 
-    // 每帧用同一份定位规划启停。兼容直线只看原启动门槛，必须退出的路段预留启动、移动和确认的行程。
-    internal readonly record struct GroundPlan(double ExitDistance, double StartDistance, double JumpDistance)
+    internal readonly record struct GroundPlan(double ExitDistance, int StartDistance, bool Ordinary = false, bool DynamicJumpExit = false)
     {
-        internal bool NeedsExit(double remaining) => ExitDistance > 0 && remaining <= ExitDistance;
-
-        // 仅普通地面路段可缩短启动余量。其他边界保留完整保护。
-        internal double? ReboardDistance { get; init; }
-        internal double MavuikaMinimum(bool reboard) => reboard ? ReboardDistance ?? StartDistance : StartDistance;
-        internal double MavuikaFirstPressMinimum(TeapotMavuikaIcon icon) =>
-            TeapotMavuikaRideState.CanStart(icon) ? MavuikaMinimum(icon == TeapotMavuikaIcon.Boardable) : double.PositiveInfinity;
-
-        internal double BoardReviewMinimum(double speed, bool reboard)
-        {
-            double minimum = MavuikaMinimum(reboard);
-            if (!ReboardDistance.HasValue) return minimum;
-            double exit = Math.Max(ExitDistance, 6 + speed);
-            return Math.Max(minimum, exit + speed * TeapotMavuikaRideState.FirstBoardReviewMs / 1000d);
-        }
+        // 普通路段按配置启动，确认技能后恢复原停车距离。精细节点始终保留完整制动区。
+        internal bool NeedsExit(double remaining, bool starting = false) =>
+            ExitDistance > 0 && remaining <= ExitDistance && (!starting || !Ordinary || remaining <= StartDistance);
     }
 
     internal GroundPlan PlanGround(string mode, string role, int startupDistance, bool mustExit)
     {
-        if (!mustExit) return new(0, startupDistance, startupDistance);
+        if (!mustExit) return new(0, startupDistance);
         double speed = Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;
         double minimum = TeapotRelayDecisions.ApproachDistance(mode, role);
         if (role is not ("玛薇卡" or TeapotRelayDecisions.Anastasya)) minimum = Math.Min(minimum, Math.Max(6, startupDistance));
-        // 玛薇卡的首次退出可能要重试一次，冰神/希诺宁需要技能切换，瓦雷莎只需松键制动。
         double exitSeconds = role switch
         {
             "玛薇卡" => MavuikaExitSeconds,
             "瓦雷莎" => 0.4,
             _ => 0.7
         };
-        double startSeconds = role switch
-        {
-            "玛薇卡" => 1.0,
-            TeapotRelayDecisions.Anastasya => 1.0,
-            "瓦雷莎" => 0.7,
-            _ => 0.4
-        };
-        // 新上车/疾冲的速度可能显著高于步行，按实际赶路速度的下限预留，而不是拿起步时的慢速外推。
         speed = Math.Max(speed, role == "玛薇卡" ? 40 : 25);
         double exit = Math.Max(minimum, 6 + speed * exitSeconds);
-        double start = Math.Max(startupDistance, exit + speed * startSeconds);
-        return new(exit, start, Math.Max(start, exit + speed * 0.5));
+        return new(exit, startupDistance);
     }
 
     internal GroundPlan PlanGround(string mode, Waypoint current, Waypoint? next, double? nextDistance,
         string role, int startupDistance, bool sharpTurn)
     {
         bool mustExit = !TeapotRelayDecisions.CanContinue(mode, current, next, nextDistance) || sharpTurn;
-        // 普通途经点和战斗点可以边走边确认下车。只为首次刹车留距离，重试由停车状态机原地处理。
-        // 精准靠近、脚本、采集和同步点仍需完整的退出余量，不能沿用普通路段的短制动。
-        if (mustExit && role == "玛薇卡" && mode == "连续赶路" && current.Type == WaypointType.Path.Code &&
+
+        bool ordinary = mode == "连续赶路" && current.Type == WaypointType.Path.Code &&
             string.IsNullOrEmpty(current.SyncPointId) && current.PickupTargetCount == null &&
             TeapotRelayDecisions.GroundTravel(current.MoveMode) &&
-            (string.IsNullOrEmpty(current.Action) || current.Action == ActionEnum.Fight.Code))
-        {
-            bool fight = current.Action == ActionEnum.Fight.Code;
-            double speed = Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;
-            double exit = Math.Max(fight ? 55 : 40, 6 + speed); // 一秒实际接近速度，最高 66
-            double start = Math.Max(startupDistance, exit + (fight ? 25 : 20));
-            // 已有战技只需切换到骑行，仍给上车动画预留行程，不缩短停车区。
-            return new(exit, start, start) { ReboardDistance = Math.Max(startupDistance, exit + 15) };
-        }
-        return PlanGround(mode, role, startupDistance, mustExit);
+            (string.IsNullOrEmpty(current.Action) || current.Action == ActionEnum.Fight.Code);
+        if (!mustExit || !ordinary) return PlanGround(mode, role, startupDistance, mustExit);
+        if (role != "玛薇卡") return PlanGround(mode, role, startupDistance, true) with { Ordinary = true };
+        double speed = Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;
+        double exit = Math.Max(current.Action == ActionEnum.Fight.Code ? 55 : 40, 6 + speed);
+        return new(exit, startupDistance, Ordinary: true, DynamicJumpExit: true);
     }
-
-    // jump 路点不走地面规划。切人时会先松 W，只需为上车确认另留一段行程，已有摩托不受此门槛限制。
-    internal static double StartupMinimum(string mode, string role, string? move, int configured) =>
-        role == "玛薇卡" && move == MoveModeEnum.Jump.Code
-            ? Math.Max(configured, TeapotRelayDecisions.ApproachDistance(mode, role) + 25)
-            : configured;
-
-    // 在选人前预留切换行程，避免选中不能切出的角色后才返回，漏掉同帧可用的接力角色。
-    internal static double RelayStartMinimum(double start, bool ground, bool switching) =>
-        ground && switching ? start + 25 : start;
 
     // 退出与启动距离独立；连续兼容路点不因进入固定半径而强制下车。
     internal static bool LegacyApproach(string mode, double distance, bool nextHasAction, string avatar, bool continuousApproach) =>
         mode == "精准靠近" && distance < (nextHasAction || avatar == "瓦雷莎" ? 30 : 25) ||
         mode == "连续赶路" && distance < 40 && continuousApproach;
-
-    // 首按前按实际接近速度预留首组 E 和图标刷新时间。只在必须停车时加这一道检查，
-    // 不把完整的 3 秒重试窗口当成每段都要走满的时间。
-    internal bool CanStartGroundBoard(long now, GroundPlan plan, TeapotMavuikaIcon icon, out double minimum)
-    {
-        minimum = plan.MavuikaFirstPressMinimum(icon);
-        if (!TryRead(now, minimum, out var sample, out _)) return false;
-        minimum = plan.BoardReviewMinimum(sample!.ClosingSpeed, icon == TeapotMavuikaIcon.Boardable);
-        return sample.Distance > minimum;
-    }
 
     // 上车前的授权不等于起跳时仍有足够行程。只在必须停车的地面段为完整跳飞留出余量，
     // 不重新套用上车门槛。起步慢速或单帧零位移不能低估骑行速度。

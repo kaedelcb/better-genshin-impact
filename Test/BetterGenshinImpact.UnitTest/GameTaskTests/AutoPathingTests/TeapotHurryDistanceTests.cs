@@ -8,40 +8,60 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 public class TeapotHurryDistanceTests
 {
     [Theory]
-    [InlineData("fight", 80.0)]
-    [InlineData("combat_script", 112.8)]
-    public void F021ShortApproachDoesNotStartABoardAndImmediateExit(string action, double remaining)
+    [InlineData("玛薇卡", 45)]
+    [InlineData("安娜丝塔夏", 25)]
+    [InlineData("瓦雷莎", 20)]
+    [InlineData("希诺宁", 30)]
+    public void ConfiguredDistanceAppliesToEveryRoleOnStraightTurnAndFight(string role, int configured)
     {
-        var distance = new TeapotTravelDistance();
-        var target = new Waypoint { MoveMode = "dash", Action = action };
-        distance.Publish(remaining, 1000, true);
-        var plan = distance.PlanGround("连续赶路", target, null, null, "玛薇卡", 45, false);
-        Assert.False(distance.TryRead(1000, plan.StartDistance, out _, out _));
-        Assert.True(plan.StartDistance > plan.ExitDistance);
-        Assert.True(plan.NeedsExit(remaining - 25)); // 已在车上时提前退出，不再等到剩余 40 才开始。
-        distance.Publish(180, 1200, true);
-        Assert.True(distance.TryRead(1200, plan.StartDistance, out _, out _));
-    }
-
-    [Theory]
-    [InlineData("玛薇卡")]
-    [InlineData("安娜丝塔夏")]
-    [InlineData("瓦雷莎")]
-    [InlineData("希诺宁")]
-    public void GroundPlanReservesExitOnlyAtBoundariesAndRespectsConfiguredStart(string role)
-    {
+        var settings = new BetterGenshinImpact.Core.Config.PathingPartyConfig
+        {
+            TeapotMavuikaDistance = 45, TeapotAnastasyaDistance = 25,
+            TeapotVaresaDistance = 20, TeapotXilonenDistance = 30
+        };
         var distance = new TeapotTravelDistance();
         var point = new Waypoint { MoveMode = "dash" };
         var next = new Waypoint { MoveMode = "run" };
-        var straight = distance.PlanGround("连续赶路", point, next, 60, role, 45, false);
-        Assert.Equal(45, straight.StartDistance);
+        distance.Publish(configured + 6.1, 1000, true);
+        distance.Publish(configured + 0.1, 1100, true);
+        var straight = distance.PlanGround("连续赶路", point, next, 60, role, configured, false);
+        var turn = distance.PlanGround("连续赶路", point, next, 60, role, configured, true);
+        point.Action = "fight";
+        var fight = distance.PlanGround("连续赶路", point, null, null, role, configured, false);
         Assert.False(straight.NeedsExit(0));
-        var turn = distance.PlanGround("连续赶路", point, next, 60, role, 45, true);
+        foreach (var plan in new[] { straight, turn, fight })
+        {
+            Assert.Equal(configured, plan.StartDistance);
+            Assert.True(distance.TryRead(1100, settings.GetTeapotDistance(role), out _, out _));
+            Assert.False(plan.NeedsExit(configured + 0.1, starting: true));
+            var candidates = TeapotRelayDecisions.StartupCandidates(role, null, [role], configured + 0.1,
+                settings.GetTeapotDistance, name => TeapotRelayDecisions.CanTravel(name, point.MoveMode, true) &&
+                    !plan.NeedsExit(configured + 0.1, starting: true));
+            Assert.Equal(role, TeapotRelayDecisions.Choose("奥黛塔", candidates, _ => TravelAvailability.Ready));
+            Assert.Equal(role, TeapotRelayDecisions.Choose(role, candidates, _ => TravelAvailability.Ready));
+            Assert.Null(TeapotRelayDecisions.Choose("奥黛塔", candidates, _ => TravelAvailability.Cooling));
+        }
         Assert.True(turn.NeedsExit(turn.ExitDistance));
+        Assert.True(fight.NeedsExit(fight.ExitDistance));
         Assert.False(turn.NeedsExit(turn.ExitDistance + 1));
-        Assert.True(turn.StartDistance > turn.ExitDistance);
-        Assert.True(turn.StartDistance >= 45);
+        Assert.Empty(TeapotRelayDecisions.StartupCandidates(role, null, [role], configured, settings.GetTeapotDistance, _ => true));
         Assert.Equal(300, distance.PlanGround("连续赶路", point, next, 60, role, 300, true).StartDistance);
+    }
+
+    [Fact]
+    public void F021FightAndScriptKeepTheirActiveBrakingDistances()
+    {
+        var distance = new TeapotTravelDistance();
+        var target = new Waypoint { MoveMode = "dash", Action = "fight" };
+        var fight = distance.PlanGround("连续赶路", target, null, null, "玛薇卡", 45, false);
+        Assert.Equal(55, fight.ExitDistance);
+        Assert.True(fight.NeedsExit(50));
+        Assert.False(fight.NeedsExit(50, starting: true));
+        Assert.True(fight.NeedsExit(45, starting: true));
+        target.Action = "combat_script";
+        var script = distance.PlanGround("连续赶路", target, null, null, "玛薇卡", 45, false);
+        Assert.True(script.NeedsExit(88.8, starting: true));
+        Assert.False(script.NeedsExit(112.8, starting: true));
     }
 
     [Theory]
@@ -75,45 +95,39 @@ public class TeapotHurryDistanceTests
     }
 
     [Theory]
-    [InlineData(49.0, false)] // B020 切回时距离不足，原先 30.6 就要求下车
-    [InlineData(56.2, false)] // A032 已接近，不能重新启动一整组 E
-    [InlineData(65, false)]
-    [InlineData(73.2, true)] // A009 仍可启动
-    [InlineData(134.3, true)]
-    public void JumpStartupReservesBoardTravelButDoesNotEjectCurrentRider(double remaining, bool start)
+    [InlineData("jump", 45, false)]
+    [InlineData("jump", 45.1, true)]
+    [InlineData("jump", 49.0, true)]
+    [InlineData("fly", 45.1, true)]
+    public void MavuikaJumpAndFlightUseConfiguredStartupDistance(string move, double remaining, bool start)
     {
         var distance = new TeapotTravelDistance();
-        var minimum = TeapotTravelDistance.StartupMinimum("连续赶路", "玛薇卡", "jump", 45);
+        var candidates = TeapotRelayDecisions.StartupCandidates("玛薇卡", "安娜丝塔夏",
+            ["玛薇卡", "安娜丝塔夏"], remaining, name => name == "玛薇卡" ? 45 : 25,
+            name => TeapotRelayDecisions.CanTravel(name, move, true));
+        Assert.Equal(start, candidates.Contains("玛薇卡"));
+        Assert.DoesNotContain("安娜丝塔夏", candidates);
         distance.Publish(remaining, 1000, true);
-        Assert.Equal(start, distance.TryRead(1000, minimum, out _, out _));
+        Assert.Equal(start, distance.TryRead(1000, 45, out _, out _));
         Assert.True(distance.TryRead(1000, TeapotRelayDecisions.MavuikaMovementMinimum(true, 45, 40), out _, out _));
-        Assert.False(distance.TryRead(1301, minimum, out _, out _));
-        Assert.Equal(100, TeapotTravelDistance.StartupMinimum("连续赶路", "玛薇卡", "jump", 100));
-        Assert.Equal(45, TeapotTravelDistance.StartupMinimum("连续赶路", "玛薇卡", "fly", 45));
-        Assert.Equal(25, TeapotTravelDistance.StartupMinimum("连续赶路", "安娜丝塔夏", "jump", 25));
+        Assert.False(distance.TryRead(1301, 45, out _, out _));
     }
 
     [Fact]
-    public void A001JumpBoundaryLetsReadyMavuikaStartAndAllowsRelayWhenSwitchWontFit()
+    public void A001SwitchUsesConfiguredDistanceForBothRoles()
     {
-        var distance = new TeapotTravelDistance();
-        var path = new Waypoint { MoveMode = "dash" };
-        var next = new Waypoint { MoveMode = "jump" };
-        int Config(string name) => name == "玛薇卡" ? 45 : 25;
         string? Choose(double remaining, string active)
         {
             var candidates = TeapotRelayDecisions.StartupCandidates("玛薇卡", "安娜丝塔夏",
-                ["玛薇卡", "安娜丝塔夏"], remaining, Config, name =>
-                {
-                    var plan = distance.PlanGround("连续赶路", path, next, 25.2, name, Config(name), false);
-                    return remaining > TeapotTravelDistance.RelayStartMinimum(plan.StartDistance, true, active != name);
-                });
+                ["玛薇卡", "安娜丝塔夏"], remaining, name => name == "玛薇卡" ? 45 : 25,
+                name => TeapotRelayDecisions.CanTravel(name, "dash", true));
             return TeapotRelayDecisions.Choose(active, candidates, _ => TravelAvailability.Ready);
         }
-        Assert.Equal("玛薇卡", Choose(97.9, "玛薇卡"));
-        Assert.Equal("玛薇卡", Choose(97.9, "奥黛塔"));
-        Assert.Equal("安娜丝塔夏", Choose(80, "奥黛塔"));
-        Assert.Null(Choose(45, "玛薇卡"));
+        Assert.Equal("玛薇卡", Choose(45.1, "玛薇卡"));
+        Assert.Equal("玛薇卡", Choose(45.1, "奥黛塔"));
+        Assert.Equal("安娜丝塔夏", Choose(45, "玛薇卡"));
+        Assert.Equal("安娜丝塔夏", Choose(25.1, "奥黛塔"));
+        Assert.Null(Choose(25, "奥黛塔"));
     }
 
     [Fact]
@@ -151,7 +165,7 @@ public class TeapotHurryDistanceTests
         bool sharp = ContinuousTravelDecisions.TurnTooSharp(ContinuousTravelDecisions.TurnAngle(previous, path, next), "玛薇卡");
         var plan = distance.PlanGround("连续赶路", path, next, 90, "玛薇卡", 45, sharp);
         Assert.Equal(40, plan.ExitDistance);
-        Assert.True(distance.TryRead(1000, plan.JumpDistance, out _, out _));
+        Assert.True(distance.TryRead(1000, plan.StartDistance, out _, out _));
         distance.Publish(remaining + speed / 10, 2400, true);
         distance.Publish(remaining, 2500, true);
         Assert.Equal(expected, distance.CanStartGroundJump(2500, plan.ExitDistance, out var measured));
@@ -162,54 +176,28 @@ public class TeapotHurryDistanceTests
     }
 
     [Theory]
-    [InlineData(88.1, 22, false)] // B015 等箭头距离，模拟接近速度
-    [InlineData(74, 0, true)] // 静止时保留原重新上车门槛
-    [InlineData(155, 60, false)] // 接近速度提高后，停车区已经扩至 66
-    [InlineData(95, 25, false)]
-    [InlineData(96, 25, true)]
-    [InlineData(96, 35, false)]
-    [InlineData(120, 35, true)]
-    public void GroundBoardNeedsRoomForFirstConfirmationBeforeStopping(double remaining, double speed, bool expected)
+    [InlineData(45, 0, false)]
+    [InlineData(45.1, 60, true)]
+    [InlineData(74, 0, true)]
+    [InlineData(88.1, 22, true)]
+    [InlineData(96, 35, true)]
+    public void NewSkillAndReboardUseSameFreshDistance(double remaining, double speed, bool expected)
     {
         var distance = new TeapotTravelDistance();
-        var fight = new Waypoint { MoveMode = "dash", Action = "fight" };
         distance.Publish(remaining + speed / 10, 1000, true);
         distance.Publish(remaining, 1100, true);
-        var plan = new TeapotTravelDistance().PlanGround("连续赶路", fight, null, null, "玛薇卡", 45, false);
-        Assert.Equal(expected, distance.CanStartGroundBoard(1100, plan, TeapotMavuikaIcon.Boardable, out _));
-        Assert.Equal(expected, remaining > plan.BoardReviewMinimum(speed, true));
-        Assert.False(distance.CanStartGroundBoard(1401, plan, TeapotMavuikaIcon.Boardable, out _));
-        Assert.False(distance.CanStartGroundBoard(1100, plan, TeapotMavuikaIcon.Unknown, out _));
-        var straight = distance.PlanGround("连续赶路", "玛薇卡", 45, false);
-        Assert.True(distance.CanStartGroundBoard(1100, straight, TeapotMavuikaIcon.Boardable, out _));
-    }
-
-    [Fact]
-    public void A030ReboardNeedsLessRoomButFreshIconMustAuthorizeFirstPress()
-    {
-        var distance = new TeapotTravelDistance();
         var fight = new Waypoint { MoveMode = "dash", Action = "fight" };
-        var next = new Waypoint { MoveMode = "dash" };
-        var plan = distance.PlanGround("连续赶路", fight, next, 0, "玛薇卡", 45, false);
-        double SwitchMinimum(bool reboard) => TeapotTravelDistance.RelayStartMinimum(plan.MavuikaMinimum(reboard), true, true);
-        Assert.Equal(105, SwitchMinimum(false));
-        Assert.Equal(95, SwitchMinimum(true));
-        Assert.InRange(97.8, SwitchMinimum(true), SwitchMinimum(false));
-        distance.Publish(74, 1000, true);
-        bool CanPress(TeapotMavuikaIcon icon) => distance.TryRead(1000, plan.MavuikaFirstPressMinimum(icon), out _, out _);
-        Assert.True(CanPress(TeapotMavuikaIcon.Boardable));
-        Assert.False(CanPress(TeapotMavuikaIcon.SkillReady));
-        Assert.False(CanPress(TeapotMavuikaIcon.Unknown));
-        Assert.False(CanPress(TeapotMavuikaIcon.Cooldown));
-        Assert.False(CanPress(TeapotMavuikaIcon.Riding));
-        distance.Publish(70, 1100, true);
-        Assert.False(distance.TryRead(1100, plan.MavuikaFirstPressMinimum(TeapotMavuikaIcon.Boardable), out _, out _));
-        Assert.True(plan.NeedsExit(55));
-        fight.Action = "combat_script";
-        var script = distance.PlanGround("连续赶路", fight, next, 0, "玛薇卡", 45, false);
-        Assert.Equal(script.StartDistance, script.MavuikaMinimum(true));
-        fight.Action = "fight";
-        Assert.Equal(120, distance.PlanGround("连续赶路", fight, next, 0, "玛薇卡", 120, false).MavuikaMinimum(true));
+        var plan = distance.PlanGround("连续赶路", fight, null, null, "玛薇卡", 45, false);
+        bool CanPress(TeapotMavuikaIcon icon, long now) => TeapotMavuikaRideState.CanStart(icon) &&
+            distance.TryRead(now, plan.StartDistance, out _, out _);
+        Assert.Equal(expected, CanPress(TeapotMavuikaIcon.Boardable, 1100));
+        Assert.Equal(expected, CanPress(TeapotMavuikaIcon.SkillReady, 1100));
+        Assert.False(CanPress(TeapotMavuikaIcon.Boardable, 1401));
+        Assert.False(CanPress(TeapotMavuikaIcon.Unknown, 1100));
+        Assert.False(CanPress(TeapotMavuikaIcon.Cooldown, 1100));
+        Assert.False(CanPress(TeapotMavuikaIcon.Riding, 1100));
+        distance.Publish(remaining, 1200, false);
+        Assert.False(CanPress(TeapotMavuikaIcon.SkillReady, 1200));
     }
 
     [Fact]

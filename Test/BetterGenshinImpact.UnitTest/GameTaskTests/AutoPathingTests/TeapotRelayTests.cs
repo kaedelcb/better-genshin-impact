@@ -292,7 +292,7 @@ public class TeapotRelayTests
     }
 
     [Theory]
-    [InlineData(104.4, "Ready")]
+    [InlineData(45.1, "Ready")]
     [InlineData(111.6, "Unknown")]
     [InlineData(185.7, "Ready")]
     public void PrimaryMavuikaGetsOneBoardCheckBeforeSwitchingToIce(double distance, string secondary)
@@ -301,7 +301,7 @@ public class TeapotRelayTests
         var now = DateTime.UnixEpoch.AddSeconds(30);
         var cast = now.AddSeconds(-5);
         var candidates = TeapotRelayDecisions.StartupCandidates("玛薇卡", "安娜丝塔夏", ["玛薇卡", "安娜丝塔夏"],
-            distance, role => role == "玛薇卡" ? 45 : 25, role => distance > (role == "玛薇卡" ? 85 : 75));
+            distance, role => role == "玛薇卡" ? 45 : 25, _ => true);
         TravelAvailability Status(string role) => role == "玛薇卡"
             ? access.Background(TravelAvailability.Cooling, now, cast) : Enum.Parse<TravelAvailability>(secondary);
         Assert.Equal("安娜丝塔夏", TeapotRelayDecisions.Choose("奥黛塔", candidates, Status));

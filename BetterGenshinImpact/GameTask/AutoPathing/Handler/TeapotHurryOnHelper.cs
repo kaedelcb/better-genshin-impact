@@ -170,6 +170,7 @@ public partial class PathExecutor
         private long _skillInputUntil;
         public void MarkSkillInput() => Volatile.Write(ref _skillInputUntil, Environment.TickCount64 + 300);
         public bool SkillStarting => RelayStartupActionOwned || Environment.TickCount64 < Volatile.Read(ref _skillInputUntil);
+        public bool StartingTravel => !SoloAction.IsCompleted && !SkillTravelActive && !MavuikaActivationObserved;
         public bool OwnsStallDetection => SkillTravelActive || SkillStarting ||
             StallCancelling || PendingStallAction != TeapotStallAction.None || StallMovementPaused;
 
@@ -599,8 +600,7 @@ public partial class PathExecutor
                 bool groundMove = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode);
                 var plan = GroundPlan(st, waypoint, nextWaypoint, nextDistance, avatar.Name);
                 if (groundMove) ridingApproachDistance = plan.ExitDistance;
-                double movementMinimum = groundMove ? plan.MavuikaMinimum(avatar.Name == "玛薇卡" && mavuikaIcon == TeapotMavuikaIcon.Boardable) : TeapotTravelDistance.StartupMinimum(
-                    PartyConfig.TravelMode, avatar.Name, waypoint.MoveMode, startupDistance);
+                double movementMinimum = startupDistance;
                 if (avatar.Name == "玛薇卡" && (mavuikaRiding || mavuikaRideProtected))
                     movementMinimum = Math.Max(10, ridingApproachDistance);
 
@@ -608,6 +608,7 @@ public partial class PathExecutor
                 if (avatar.Name == "希诺宁" && ContinuousTeapot)
                     approachNow = TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, nextWaypoint, nextDistance, distance,
                         avatar.Name, startupDistance, RelayTurnTooSharp(waypoint, nextWaypoint, avatar.Name));
+                if (groundMove && st.StartingTravel && plan.Ordinary && distance > startupDistance) approachNow = false;
                 if (!st.RelayManaged && st.StallManaged && (avatar.Name is "玛薇卡" or "希诺宁") && fresh && approachNow &&
                     !st.LegacyGroundApproaching && (!st.SoloAction.IsCompleted || !st.HurryOnLogo ||
                         avatar.IsActive(screen2) && IsTeapotTravelActiveByFrame(avatar, screen2)))
@@ -936,7 +937,7 @@ public partial class PathExecutor
                                 MwkFlyJumpDecisions.ShouldTriggerMwkFlyJump(_MwkFly, _mwkFlyJumpDistance, distance, isFlying: !notflying) &&
                                 (DateTime.UtcNow - _lastMwkFlyJumpTime).TotalSeconds > 1.5 &&
                                 st.TravelDistance.TryRead(Environment.TickCount64,
-                                    Math.Max(groundMove ? plan.JumpDistance : ridingApproachDistance, _mwkFlyJumpDistance), out _, out _);
+                                    Math.Max(ridingApproachDistance, _mwkFlyJumpDistance), out _, out _);
                             // 地面已确认骑行且本轮不跳飞，主寻路正常推进；无需再启动一个700ms等待任务。
                             if (isOnMoto && notflying && TeapotRelayDecisions.GroundTravel(waypoint.MoveMode) && !jumpAuthorized) return false;
 
@@ -954,7 +955,7 @@ public partial class PathExecutor
                                         if (st.MovementEnded || st.TravelStopRequested) return false;
                                         if (!jumpStarted && groundMove && ridingApproachDistance > 0)
                                         {
-                                            if (!st.TravelDistance.CanStartGroundJump(now, ridingApproachDistance, out jumpDistance, plan.ReboardDistance.HasValue))
+                                            if (!st.TravelDistance.CanStartGroundJump(now, ridingApproachDistance, out jumpDistance, plan.DynamicJumpExit))
                                             {
                                                 Logger.LogDebug("[赶路距离] 玛薇卡跳飞跳过，启动 {Start:F1}，最新 {Distance:F1}，停车余量 {Exit:F1}，定位无效或行程不足",
                                                     initialDistance, jumpDistance, ridingApproachDistance);
@@ -1018,9 +1019,7 @@ public partial class PathExecutor
                                         mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true, ct);
                                     // 调度帧可启动，后台起手帧却出现下车箭头：交回主循环连续复核，不能直接跳过 E 去跳飞。
                                     if (!TeapotMavuikaRideState.CanStart(beginIcon) || Bv.CurrentAvatarIsLowHp(beginFrame)) return;
-                                    // 切回只授权看图。若最新画面已变成新开战技，恢复完整启动门槛。
-                                    double firstPressMinimum = groundMove
-                                        ? plan.MavuikaFirstPressMinimum(beginIcon) : movementMinimum;
+                                    // 切回只授权看图；新开战技和重新上车均按角色配置复核本帧余程。
                                     long? lastBoardFrame = beginFrame.CaptureFrameIdentity;
                                     var lastBoardIcon = beginIcon;
                                     var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(beginIcon, press =>
@@ -1031,12 +1030,11 @@ public partial class PathExecutor
                                         {
                                             long now = Environment.TickCount64;
                                             if (mavuikaRideState?.AwaitingBoardConfirmation(now) == true) return false;
-                                            if (groundMove && !st.TravelDistance.CanStartGroundBoard(now, plan, beginIcon, out firstPressMinimum))
+                                            if (!st.TravelDistance.TryRead(now, startupDistance, out _, out _))
                                             {
-                                                Logger.LogDebug("[赶路距离] 玛薇卡跳过上车，剩余行程不足或定位失效，确认所需距离 {Minimum:F1}", firstPressMinimum);
+                                                Logger.LogDebug("[赶路距离] 玛薇卡跳过上车，剩余行程不足或定位失效，确认所需距离 {Minimum:F1}", startupDistance);
                                                 return false;
                                             }
-                                            if (jumpMove && !st.TravelDistance.TryRead(now, firstPressMinimum, out _, out _)) return false;
                                         }
                                         // 首次输入前复核实际剩余距离，已开始的固定按键组仍按原时序执行。
                                         mavuikaRideState?.MarkBoardPressed(Environment.TickCount64);
@@ -1047,7 +1045,7 @@ public partial class PathExecutor
                                         {
                                             st.MavuikaFirstPressAt = st.LastElementalSkillTime;
                                             Logger.LogDebug("自动赶路：玛薇卡 {Action}，战技剩余估算 {Cd:F2} 秒，启动门槛 {Minimum:F1}",
-                                                beginIcon == TeapotMavuikaIcon.Boardable ? "可重新上车" : "新开战技", avatar.GetSkillCdSeconds(), firstPressMinimum);
+                                                beginIcon == TeapotMavuikaIcon.Boardable ? "可重新上车" : "新开战技", avatar.GetSkillCdSeconds(), startupDistance);
                                         }
                                         Logger.LogDebug("自动赶路：玛薇卡 持续上车 E {Press}", press);
                                         return true;

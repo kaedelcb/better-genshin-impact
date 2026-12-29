@@ -219,7 +219,7 @@ public partial class PathExecutor
         {
             if (avatar == null || !TeapotRelayDecisions.Supported(avatar.Name)) return false;
             bool needsExit = groundTravel
-                ? GroundPlan(point, waypoint, next, nextDistance, avatar.Name).NeedsExit(distance)
+                ? GroundPlan(point, waypoint, next, nextDistance, avatar.Name).NeedsExit(distance, point.StartingTravel)
                 : TeapotTravelStopDecisions.NeedsStop(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
                     RelayTurnTooSharp(waypoint, next, avatar.Name), TeapotTravelStopDecisions.RequiresFineFooting(waypoint, waypoint.CombatScript),
                     avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name));

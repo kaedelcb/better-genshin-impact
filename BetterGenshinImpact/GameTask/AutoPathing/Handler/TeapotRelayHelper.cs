@@ -631,21 +631,14 @@ public partial class PathExecutor
         bool canSwitch = motion == MotionStatus.Normal && eligible;
         var turnTooSharp = RelayTurnTooSharp(waypoint, next, current.Name);
         bool groundMove = TeapotRelayDecisions.GroundTravel(originalMove) || point.CarryWalk;
-        double StartupDistance(string name, bool reboard = false)
-        {
-            if (!groundMove) return TeapotTravelDistance.StartupMinimum(PartyConfig.TravelMode, name, originalMove, PartyConfig.GetTeapotDistance(name));
-            var plan = GroundPlan(point, waypoint, next, nextDistance, name);
-            if (name != "玛薇卡" || !point.TravelDistance.TryRead(Environment.TickCount64, -1, out var sample, out _)) return plan.StartDistance;
-            // 待核实的下车箭头可能已经在骑行，不按新上车的耗时排除。实际首按仍以新图标为准。
-            if (reboard && name == current.Name && relay.Record(name).Mavuika.PendingArrow) return plan.MavuikaMinimum(true);
-            return plan.BoardReviewMinimum(sample!.ClosingSpeed, reboard);
-        }
-        bool Approaches(string name) => groundMove
-            ? GroundPlan(point, waypoint, next, nextDistance, name).NeedsExit(distance)
-            : TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
-                name, PartyConfig.GetTeapotDistance(name), RelayTurnTooSharp(waypoint, next, name));
+        // 选人、切人、首按共用配置距离。切人和技能复核不额外抬高门槛。
+        int StartupDistance(string name) => PartyConfig.GetTeapotDistance(name);
+        bool Approaches(string name, bool starting = false) => groundMove
+            ? GroundPlan(point, waypoint, next, nextDistance, name).NeedsExit(distance, starting)
+            : (!starting || distance <= StartupDistance(name)) && TeapotRelayDecisions.Approaching(
+                PartyConfig.TravelMode, waypoint, next, nextDistance, distance, name, StartupDistance(name), RelayTurnTooSharp(waypoint, next, name));
         // 普通移动可以直接到点。只有已启动的技能需要收尾，不能因为候选都太近而切回行走位。
-        point.RelayApproaching |= !groundMove && freshPosition && candidates.Length > 0 && candidates.All(Approaches);
+        point.RelayApproaching |= !groundMove && freshPosition && candidates.Length > 0 && candidates.All(name => Approaches(name, starting: true));
         if (relay.LastActive != current.Name)
         {
             bool pending = !point.SoloAction.IsCompleted;
@@ -728,7 +721,7 @@ public partial class PathExecutor
             // 单次位置短暂回退也不抢松 E；实际失去定位/打开地图已有主流程提前收回动作的保护。
             // 路线飞行不是地面停车：余程不足 40 时也不能抢断计时并在空中按 E。真实到点由主循环收尾。
             bool approaching = !point.MavuikaRouteFlightBusy &&
-                (point.RelayApproaching || freshPosition && active != null && Approaches(active.Name));
+                (point.RelayApproaching || freshPosition && active != null && Approaches(active.Name, point.StartingTravel));
             if (!approaching && eligible && (!point.RelayStartupActionOwned ||
                 groundRoute && (canSwitch || active != null && (active.Name == "瓦雷莎"
                     ? VaresaBarVisible(frame) // 只允许短暂确认过程继续；夜魂条本身仍不能晋升 Active。
@@ -929,36 +922,19 @@ public partial class PathExecutor
             (pendingMavuika.Mavuika.AwaitingBoardConfirmation(Environment.TickCount64) ||
              TeapotRelayDecisions.AwaitingMavuikaStart(pendingMavuika.TrialAttempted, pendingMavuika.LastCast, now)))
             return false; // 保留启动确认时间，即使已跑过启动距离；普通移动不等待 OCR。
-        // 先排除不兼容路段，再按实际启动类型筛距离。仅后台有上车线索时允许较短距离的切回复核。
+        // 后台上车线索只决定是否切回复核，不改变启动距离。
         var mavuika = candidates.Contains("玛薇卡") ? _combatScenes.SelectAvatar("玛薇卡") : null;
-        var mavuikaStatus = TravelAvailability.Unknown;
-        bool reboard = false;
-        bool eligibleMavuika = mavuika != null && TeapotRelayDecisions.CanTravel(mavuika.Name, originalMove, _MwkFly) &&
-            !Approaches(mavuika.Name) && !relay.BoardAccess.LowHealth;
-        if (eligibleMavuika)
-        {
-            if (mavuika!.Index == activeIndex)
-                reboard = mavuikaIcon == TeapotMavuikaIcon.Boardable ||
-                    mavuikaIcon == TeapotMavuikaIcon.Unknown && relay.Record(mavuika.Name).Mavuika.PendingArrow;
-            else
-            {
-                mavuikaStatus = BackgroundAvailability(relay, mavuika, relay.Record(mavuika.Name), now);
-                reboard = mavuikaStatus is TravelAvailability.Reboard or TravelAvailability.CheckBoard;
-            }
-        }
-        double Minimum(string name, bool switching) => TeapotTravelDistance.RelayStartMinimum(
-            StartupDistance(name, reboard), groundMove, switching);
+        bool CanStart(string name) => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) &&
+            !Approaches(name, starting: true) && (name != "玛薇卡" || mavuika != null && !relay.BoardAccess.LowHealth);
         var possible = TeapotRelayDecisions.StartupCandidates(relay.Primary, relay.Secondary,
-            candidates, distance, PartyConfig.GetTeapotDistance,
-            name => (name == "玛薇卡" ? eligibleMavuika : TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) && !Approaches(name)) &&
-                distance > Minimum(name, name != current.Name));
+            candidates, distance, StartupDistance, CanStart);
         TravelAvailability Availability(string name)
         {
             var avatar = _combatScenes.SelectAvatar(name);
             if (avatar == null) return TravelAvailability.Unavailable;
             var record = relay.Record(name);
             return avatar.Index == activeIndex ? ReadRelayAvailability(relay, avatar, frame, record, now, varesaCharges, mavuikaIcon)
-                : name == "玛薇卡" ? mavuikaStatus : BackgroundAvailability(relay, avatar, record, now);
+                : BackgroundAvailability(relay, avatar, record, now);
         }
         // 单帧只探测一次，避免 Choose 的多次筛选重复 OCR。
         var statuses = possible.ToDictionary(name => name, Availability);
@@ -967,17 +943,17 @@ public partial class PathExecutor
         if (chosen == null) return false;
         var target = _combatScenes.SelectAvatar(chosen);
         if (target == null || !TryTravelDistance(point, chosen, "接力启动/切人", distance,
-                Minimum(chosen, target.Index != activeIndex), out _)) return false;
+                StartupDistance(chosen), out _)) return false;
         if (target.Index != activeIndex)
         {
             if (now < relay.SwitchAfter) return false;
             if (relay.Primary == "玛薇卡" && chosen != relay.Primary && candidates.Contains(relay.Primary))
             {
-                var minimum = Minimum(relay.Primary, current.Name != relay.Primary);
-                string reason = relay.BoardAccess.LowHealth ? "低血，等待健康确认" : !eligibleMavuika ? "路段不符或已接近停车区" :
+                var minimum = StartupDistance(relay.Primary);
+                string reason = relay.BoardAccess.LowHealth ? "低血，等待健康确认" : !CanStart(relay.Primary) ? "路段不符或已接近停车区" :
                     distance <= minimum ? "距离不足" : statuses.TryGetValue(relay.Primary, out var status) ? status.ToString() : "未入选";
-                Logger.LogDebug("[赶路距离] 改选 {Role}，玛薇卡 {Reason}，剩余 {Distance:F1}，{Action}门槛 {Minimum:F1}，战技剩余估算 {Cd:F2} 秒，{Icon}",
-                    chosen, reason, distance, reboard ? "重新上车" : "新开战技", minimum, mavuika?.GetSkillCdSeconds(),
+                Logger.LogDebug("[赶路距离] 改选 {Role}，玛薇卡 {Reason}，剩余 {Distance:F1}，配置启动距离 {Minimum:F1}，战技剩余估算 {Cd:F2} 秒，{Icon}",
+                    chosen, reason, distance, minimum, mavuika?.GetSkillCdSeconds(),
                     current.Name == "玛薇卡" ? mavuikaIcon.ToString() : "后台未见图标");
             }
             if (chosen == "玛薇卡")
@@ -1006,7 +982,7 @@ public partial class PathExecutor
             StartRelayCdProbe(relay, target, frame, now); // 同一出战位已有未完成的读屏时直接复用，不等待也不排队。
         else
             relay.CdProbe.Invalidate();
-        if (!point.TravelDistance.TryRead(Environment.TickCount64, StartupDistance(chosen, reboard), out _, out _))
+        if (!point.TravelDistance.TryRead(Environment.TickCount64, StartupDistance(chosen), out _, out _))
             return false;
         if (chosen == "玛薇卡")
         {
