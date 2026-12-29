@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-labelledby="title desc">
   <title id="title">BetterGI 茶包版</title>
-  <desc id="desc">茶杯升起的热气化为星空中的路线，连接四个队友。联机锄地、狗粮团购与任务编排。</desc>
+  <desc id="desc">Nexus BGI 联机助手。联机锄地、联机狗粮团购、联机罐子、联机传三。</desc>
   <defs>
     <linearGradient id="sky" x2="1" y2=".32"><stop stop-color="#141534"/><stop offset=".6" stop-color="#272354"/><stop offset="1" stop-color="#19435b"/></linearGradient>
     <radialGradient id="light"><stop stop-color="#6fd8ce" stop-opacity=".27"/><stop offset="1" stop-color="#6fd8ce" stop-opacity="0"/></radialGradient>
@@ -24,9 +24,9 @@
       <path d="M31-7C46-20 15-27 34-43M50-9C64-24 44-28 59-41" fill="none" stroke-width="3"/>
     </g>
     <g font-family="Segoe UI,Microsoft YaHei,PingFang SC,sans-serif" fill="#f4f2fa">
-      <text x="74" y="61" font-size="19" font-weight="600" letter-spacing="5" fill="#6fd8ce">NEXUS BGI</text>
+      <text x="74" y="61" font-size="21" font-weight="600" letter-spacing="3" fill="#6fd8ce">NEXUS BGI 联机助手</text>
       <text x="70" y="144" font-size="72" font-weight="700">BetterGI<tspan dx="26" fill="#f2e3b6" font-size="61">茶包版</tspan></text>
-      <text x="75" y="204" font-size="27" letter-spacing="3">联机锄地　·　狗粮团购　·　任务编排</text>
+      <text x="75" y="208" font-size="29">联机锄地 · 联机狗粮团购 · 联机罐子 · 联机传三</text>
     </g>
   </g>
 </svg>
