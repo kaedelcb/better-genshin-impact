@@ -449,13 +449,15 @@
                             </DockPanel>
                         </Border>
                         <ScrollViewer Grid.Row="2" Style="{DynamicResource GoldScrollViewer}" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Auto" Focusable="False">
-                            <Grid Grid.IsSharedSizeScope="True" MinWidth="590">
+                            <!-- 横向滚动容器会按内容测量宽度。按视口分配列宽，让长名称在本列内省略。 -->
+                            <Grid Grid.IsSharedSizeScope="True" MinWidth="590"
+                                  Width="{Binding ViewportWidth, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
-                            <!-- 与行内固定边距和鎏金滚动条的 6 像素槽位对齐，执行时段按跨日文字和选项共享宽度。 -->
-                            <Grid x:Name="ResourceTableHeader" Grid.Row="0" Margin="4,0,11,6">
+                            <!-- 列表两侧各留 1，行内左右留 4 和 5，右侧再预留滚动条槽位 6。 -->
+                            <Grid x:Name="ResourceTableHeader" Grid.Row="0" Margin="5,0,12,6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="44" />
                                     <ColumnDefinition Width="*" />

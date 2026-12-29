@@ -5,11 +5,9 @@ using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using System.Windows.Markup;
 using System.Text.Json;
 using System.Runtime.CompilerServices;
 using System.Globalization;
-using System.Xml.Linq;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.ViewModels;
@@ -358,6 +356,69 @@ public sealed class NodeTimeWindowViewTests
         }
     });
 
+    [Fact]
+    public Task LongSingleTaskName_KeepsSettingsAndScheduleColumnsAlignedWhenResized() => OnSta(async () =>
+    {
+        var host = CreateHost();
+        var document = Document();
+        document.Nodes.Add(new()
+        {
+            NodeId = "n-single", Kind = "resource.singleTask",
+            Ref = new() { Config = "清体", TaskId = "f1234854-f84f-9596-e2da-38fdde65f7b9" },
+        });
+        host.SaveFlow(document, null);
+        var panel = new TaskCenterPanelViewModel(host, autoRefresh: false);
+        var view = new BasicTaskCenterView { DataContext = panel };
+        var window = TestWindow(view);
+        window.SizeToContent = SizeToContent.Width;
+        try
+        {
+            window.Show();
+            await Layout(window);
+            panel.StopAutoRefresh();
+            var list = (ListBox)view.FindName("ResourceList");
+            var header = (Grid)view.FindName("ResourceTableHeader");
+            var scroll = (ScrollViewer)((Grid)header.Parent).Parent;
+            var single = panel.ResourceNodes.Single(node => node.NodeId == "n-single");
+            single.RunState = NodeRunState.Running;
+            foreach (var width in new[] { 1120, 980, 1380, 760 })
+            {
+                view.Width = width;
+                await Layout(window);
+                Snapshot(window, $"single-task-{width}");
+                var rows = panel.ResourceNodes.Select(node =>
+                {
+                    var item = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(node));
+                    return Descendants<Grid>(item).Single(grid => ReferenceEquals(grid.Tag, node));
+                }).ToArray();
+                var name = Descendants<TextBlock>(rows[1]).Single(text => text.Name == "ResourceNameText");
+                Assert.Contains("清体 · f1234854", name.Text);
+                Assert.Equal(name.Text, name.ToolTip);
+                Assert.Equal(TextTrimming.CharacterEllipsis, name.TextTrimming);
+                Assert.InRange(scroll.ExtentWidth - Math.Max(590, scroll.ViewportWidth), -0.5, 0.5);
+                foreach (var row in rows)
+                {
+                    var table = (Grid)header.Parent;
+                    Assert.InRange(Bounds(row, table).Left - Bounds(header, table).Left, -0.5, 0.5);
+                    for (var column = 0; column < header.ColumnDefinitions.Count; column++)
+                    {
+                        var difference = row.ColumnDefinitions[column].ActualWidth - header.ColumnDefinitions[column].ActualWidth;
+                        Assert.True(Math.Abs(difference) <= 0.5, $"{width} DIP 下第 {column} 列宽度差为 {difference}。");
+                    }
+                }
+                var settings = rows.Select(row => Descendants<Button>(row).Single(button => button.Name == "ResourceSettingsButton")).ToArray();
+                Assert.InRange(Bounds(settings[1], list).Left - Bounds(settings[0], list).Left, -0.5, 0.5);
+                Assert.True(Bounds(name, list).Right <= Bounds(settings[1], list).Left);
+            }
+        }
+        finally
+        {
+            panel.StopAutoRefresh();
+            window.Close();
+            await host.ShutdownAsync();
+        }
+    });
+
     private static Rect Bounds(FrameworkElement element, Visual ancestor)
         => element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
 
@@ -470,37 +531,9 @@ public sealed class NodeTimeWindowViewTests
             return window;
         }
 
-        // The production theme lives in these owners, rather than a separate Themes dictionary.
-        // Extract only their resource markup; constructing the real shell would start unrelated services.
-        var sourceRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourcePath)!, "../../../.."));
-        var application = XDocument.Load(Path.Combine(sourceRoot, "MultiplayerHoeingAssistant", "App.xaml"));
-        var shell = XDocument.Load(Path.Combine(sourceRoot, "MultiplayerHoeingAssistant", "Views", "MainWindow.xaml"));
-        window.Resources.MergedDictionaries.Add(OwnerResources(application, "Application.Resources"));
-        window.Resources.MergedDictionaries.Add(OwnerResources(shell, "Window.Resources"));
-        XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-        var backgroundMarkup = shell.Root!.Element(presentation + "Window.Background")!.Elements().Single();
-        var background = (Brush)XamlReader.Parse(backgroundMarkup.ToString());
-        window.Background = background;
-        window.Content = new Border { Background = background, Child = content };
+        FormalWpfTheme.Apply(window, sourcePath);
+        window.Content = new Border { Background = window.Background, Child = content };
         return window;
-    }
-
-    private static ResourceDictionary OwnerResources(XDocument document, string elementName)
-    {
-        XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-        var resources = document.Root!.Element(presentation + elementName)!;
-        var namespaces = document.Root.Attributes().Where(attribute => attribute.IsNamespaceDeclaration)
-            .Select(attribute =>
-            {
-                var value = attribute.Value;
-                if (value.StartsWith("clr-namespace:", StringComparison.Ordinal)
-                    && !value.Contains(";assembly=", StringComparison.OrdinalIgnoreCase))
-                    value += ";assembly=MultiplayerHoeingAssistant";
-                return new XAttribute(attribute.Name, value);
-            });
-        var dictionary = new XElement(presentation + "ResourceDictionary",
-            namespaces, resources.Elements().Select(element => new XElement(element)));
-        return (ResourceDictionary)XamlReader.Parse(dictionary.ToString());
     }
 
     private static void Snapshot(Window window, string name)
