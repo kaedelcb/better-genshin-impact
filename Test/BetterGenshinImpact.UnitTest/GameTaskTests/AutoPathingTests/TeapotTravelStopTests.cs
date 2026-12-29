@@ -314,6 +314,51 @@ public class TeapotTravelStopTests
         Assert.Equal(TeapotTravelStopStep.Failed, state.Observe(TeapotFooting.Unknown, 12000, 12000, false, "玛薇卡"));
     }
 
+    [Theory]
+    [InlineData("玛薇卡")]
+    [InlineData("伊涅芙")]
+    public void B043LandingTimeoutCanResumeOnFreshGroundAndPosition(string role)
+    {
+        var initial = TeapotTravelStopState.AfterMavuikaPlunge(0);
+        Assert.Equal(TeapotTravelStopStep.Failed, initial.Observe(TeapotFooting.Unknown, 12000, 12000, false));
+        var recovery = new TeapotLandingRecovery(12000);
+        TeapotTravelStopStep Frame(long tick, Point2f position) => recovery.Observe(role, TeapotFooting.Ground, position, tick, tick);
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(12000, new(100, 100)));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(12100, default));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(12200, new(100, 100)));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(12200, new(100, 100)));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(12400, new(150, 100)));
+        Assert.Equal(TeapotTravelStopStep.Ready, Frame(12600, new(152, 100)));
+    }
+
+    [Fact]
+    public void LandingRecoveryOnlyAttacksOnceOnSustainedAirborneEvidence()
+    {
+        var recovery = new TeapotLandingRecovery(12000);
+        TeapotTravelStopStep Frame(long tick, string? role, TeapotFooting footing) =>
+            recovery.Observe(role, footing, new(100, 100), tick, tick);
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(12100, "玛薇卡", TeapotFooting.Airborne));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(12400, null, TeapotFooting.Unknown));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(12500, "玛薇卡", TeapotFooting.Airborne));
+        Assert.Equal(TeapotTravelStopStep.Land, Frame(13000, "玛薇卡", TeapotFooting.Airborne));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(13500, "玛薇卡", TeapotFooting.Airborne));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(14000, "玛薇卡", TeapotFooting.Airborne));
+        Assert.Equal(TeapotTravelStopStep.Wait, Frame(14100, "玛薇卡", TeapotFooting.Ground));
+        Assert.Equal(TeapotTravelStopStep.Ready, Frame(14300, "玛薇卡", TeapotFooting.Ground));
+    }
+
+    [Fact]
+    public void LandingRecoveryRejectsStaleFramesAndMissingPositionUntilBoundedFailure()
+    {
+        var recovery = new TeapotLandingRecovery(12000);
+        Assert.Equal(TeapotTravelStopStep.Wait, recovery.Observe("玛薇卡", TeapotFooting.Ground, new(100, 100), 12100, 12800));
+        Assert.Equal(TeapotTravelStopStep.Wait, recovery.Observe("玛薇卡", TeapotFooting.Ground, new(100, 100), 12900, 12900));
+        Assert.Equal(TeapotTravelStopStep.Wait, recovery.Observe("伊涅芙", TeapotFooting.Ground, new(100, 100), 13100, 13100));
+        Assert.Equal(TeapotTravelStopStep.Wait, recovery.Observe("伊涅芙", TeapotFooting.Ground, default, 13300, 13300));
+        Assert.Equal(TeapotTravelStopStep.Wait, recovery.Observe(null, TeapotFooting.Unknown, default, 14900, 14900));
+        Assert.Equal(TeapotTravelStopStep.Failed, recovery.Observe(null, TeapotFooting.Unknown, default, 14900, 15000));
+    }
+
     [Fact]
     public void AirborneAtArrivalLandsBeforeDismountAndRequiresTwoGroundFrames()
     {

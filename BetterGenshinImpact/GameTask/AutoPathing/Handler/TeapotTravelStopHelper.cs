@@ -345,7 +345,55 @@ public partial class PathExecutor
                     Logger.LogInformation("动作：下落攻击 结束，玛薇卡落地已确认");
                     return true;
                 case TeapotTravelStopStep.Failed:
-                    throw new RetryException("玛薇卡下落攻击后未确认落地，恢复后重试路线");
+                    return await RecoverRouteLandingAsync(waypoint, token);
+            }
+        }
+    }
+
+    private async Task<bool> RecoverRouteLandingAsync(WaypointForTrack waypoint, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Logger.LogWarning("动作：下落攻击后未确认落地，原地复核出战角色、地面状态和位置");
+        BrakeTeapotTravel();
+        // 路点仅作搜索锚点，不作为已到达的证据。联机沿用当前路线定位，禁止用缓存或传送坐标兜底。
+        var scope = GetRoutePositionScope(waypoint) ?? new TrustedMiniMapPosition(waypoint, new Point2f((float)waypoint.X, (float)waypoint.Y));
+        var recovery = new TeapotLandingRecovery(Environment.TickCount64);
+        while (true)
+        {
+            await Delay(100, token);
+            await CheckMovementInterruptionAsync(isPoint: true);
+            token.ThrowIfCancellationRequested();
+            using var frame = CaptureToRectArea();
+            long tick = ArrivalFrameTick(frame);
+            var role = ReadStopAvatar(frame)?.Name;
+            var footing = TeapotFooting.Unknown;
+            Point2f position = default;
+            if (role != null && !IsPossessed(frame) && !SwimmingConfirm(frame))
+            {
+                footing = Bv.GetMotionStatus(frame) switch
+                {
+                    MotionStatus.Fly => TeapotFooting.Airborne,
+                    MotionStatus.Normal => TeapotFooting.Ground,
+                    _ => TeapotFooting.Unknown
+                };
+                if (footing == TeapotFooting.Ground)
+                    position = scope.Read(frame, allowGlobal: false, token: token);
+            }
+            token.ThrowIfCancellationRequested();
+            switch (recovery.Observe(role, footing, position, tick, Environment.TickCount64))
+            {
+                case TeapotTravelStopStep.Land:
+                    Logger.LogInformation("动作：原地复核确认 {Role} 仍在空中，尝试下落攻击", role);
+                    InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+                    break;
+                case TeapotTravelStopStep.Ready:
+                    prePosition = position;
+                    _prePositionUpdateTime = DateTime.UtcNow;
+                    _prePositionMapKey = $"{waypoint.MapName}|{waypoint.MapMatchMethod}";
+                    Logger.LogInformation("动作：原地复核确认 {Role} 已落地，位置 ({X:F1},{Y:F1})，继续当前路线", role, position.X, position.Y);
+                    return true;
+                case TeapotTravelStopStep.Failed:
+                    throw new RetryException($"原地恢复后仍无法确认安全续行，出战 {role ?? "未知"}，状态 {footing}，定位有效 {TrustedMiniMapPosition.IsValid(position)}，重试路线");
             }
         }
     }

@@ -80,6 +80,51 @@ internal sealed class TeapotApproachGuard
     }
 }
 
+// 路线下落确认超时后，只在原地复核，不重放路线的收翼/开翼动作。
+internal sealed class TeapotLandingRecovery(long startedAt)
+{
+    private const int ReviewMs = 3000;
+    private long _lastFrame = startedAt;
+    private long? _since;
+    private string? _role;
+    private TeapotFooting _footing;
+    private Point2f _position;
+    private bool _attackSent;
+
+    internal TeapotTravelStopStep Observe(string? role, TeapotFooting footing, Point2f position, long frameTick, long now)
+    {
+        if (now - startedAt >= ReviewMs) return TeapotTravelStopStep.Failed;
+        if (frameTick <= _lastFrame) return TeapotTravelStopStep.Wait;
+        long gap = frameTick - _lastFrame;
+        _lastFrame = frameTick;
+        if (string.IsNullOrEmpty(role) || !ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now) ||
+            footing is not (TeapotFooting.Ground or TeapotFooting.Airborne) ||
+            footing == TeapotFooting.Ground && !TrustedMiniMapPosition.IsValid(position))
+        {
+            _since = null;
+            return TeapotTravelStopStep.Wait;
+        }
+        if (!_since.HasValue || gap > 500 || _role != role || _footing != footing ||
+            footing == TeapotFooting.Ground && _position.DistanceTo(position) > 10)
+        {
+            _since = frameTick;
+            _role = role;
+            _footing = footing;
+            _position = position;
+            return TeapotTravelStopStep.Wait;
+        }
+        if (footing == TeapotFooting.Ground && frameTick - _since.Value >= 200)
+            return TeapotTravelStopStep.Ready;
+        if (footing == TeapotFooting.Airborne && !_attackSent && frameTick - _since.Value >= 500)
+        {
+            _attackSent = true;
+            _since = null;
+            return TeapotTravelStopStep.Land;
+        }
+        return TeapotTravelStopStep.Wait;
+    }
+}
+
 // 单一停止动作的有界确认，不以失识或已发送按键代替落地/下车结果。
 internal sealed class TeapotTravelStopState
 {
