@@ -17,6 +17,9 @@ public partial class UuShortcutWindow : Window
     internal UuShortcutWindow(ScreenshotViewModel monitor, UuRoom room, List<UuMember> members, UuMember? selected)
     {
         InitializeComponent();
+        MemberDialogTheme.Apply(this);
+        CompositionUiTheme.ApplyEditor(this);
+        QuickHoeingConfirmationWindow.FitToOwnerWorkArea(this);
         _monitor = monitor;
         _room = room;
         Permission.Visibility = room.Observer ? Visibility.Collapsed : Visibility.Visible;

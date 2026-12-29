@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Markup;
 using MultiplayerHoeingAssistant.Models;
@@ -64,10 +65,10 @@ public sealed class TaskFlowEditorWindow : Window
         _resources = resources.Where(n => n.Kind.StartsWith("resource.", StringComparison.Ordinal)).ToArray();
         Title = requireExit ? "添加车道 · 配置出口流程" : "编辑流程";
         Width = 880; Height = 700; MinWidth = 700; MinHeight = 510;
-        MaxHeight = SystemParameters.WorkArea.Height;
+        Helpers.DpiAwarenessController.Initialize(this);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = Brush("#24203B"); Foreground = Brush("#F4F2FA");
-        FontFamily = new FontFamily("Microsoft YaHei UI"); FontSize = 13;
+        FontFamily = new FontFamily("pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei"); FontSize = 13;
         CompositionUiTheme.ApplyEditor(this);
         _tree.ItemContainerStyle = (Style)XamlReader.Parse("""
             <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="TreeViewItem">
@@ -76,7 +77,7 @@ public sealed class TaskFlowEditorWindow : Window
                 <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                   <ToggleButton x:Name="Arrow" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" Background="Transparent" BorderThickness="0" Foreground="#D9C78E" Focusable="False"><ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"><TextBlock x:Name="Chevron" Text="›" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"/></Border><ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Chevron" Property="RenderTransform"><Setter.Value><RotateTransform Angle="90"/></Setter.Value></Setter></Trigger></ControlTemplate.Triggers></ControlTemplate></ToggleButton.Template></ToggleButton>
-                  <Border x:Name="Selection" Grid.Column="1" Padding="5,4" Margin="0,1" BorderThickness="1" BorderBrush="Transparent" CornerRadius="3">
+                  <Border x:Name="Selection" Grid.Column="1" Background="Transparent" Padding="5,4" Margin="0,1" BorderThickness="1" BorderBrush="Transparent" CornerRadius="3">
                     <ContentPresenter ContentSource="Header" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
                   </Border>
                   <ItemsPresenter x:Name="Children" Grid.Row="1" Grid.Column="1"/>
@@ -84,7 +85,9 @@ public sealed class TaskFlowEditorWindow : Window
                 <ControlTemplate.Triggers>
                   <Trigger Property="IsExpanded" Value="False"><Setter TargetName="Children" Property="Visibility" Value="Collapsed"/></Trigger>
                   <Trigger Property="HasItems" Value="False"><Setter TargetName="Arrow" Property="Visibility" Value="Hidden"/></Trigger>
+                  <Trigger SourceName="Selection" Property="IsMouseOver" Value="True"><Setter TargetName="Selection" Property="Background" Value="#383148"/></Trigger>
                   <Trigger Property="IsSelected" Value="True"><Setter TargetName="Selection" Property="Background" Value="#4A3F59"/><Setter TargetName="Selection" Property="BorderBrush" Value="#C9AC64"/></Trigger>
+                  <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Selection" Property="BorderBrush" Value="#F1D787"/></Trigger>
                 </ControlTemplate.Triggers>
               </ControlTemplate></Setter.Value></Setter>
             </Style>
@@ -133,11 +136,15 @@ public sealed class TaskFlowEditorWindow : Window
         left.Children.Add(sequenceHeading);
         DockPanel.SetDock(left.Children[^1], Dock.Top);
         _tree.Background = Brush("#211D35"); _tree.Foreground = Foreground; _tree.BorderBrush = Brushes.Transparent;
-        ScrollViewer.SetHorizontalScrollBarVisibility(_tree, ScrollBarVisibility.Disabled);
+        ScrollViewer.SetHorizontalScrollBarVisibility(_tree, ScrollBarVisibility.Auto);
         _tree.Loaded += (_, _) =>
         {
             _tree.ApplyTemplate();
-            if (FindTreeScroll(_tree) is { } scroll) CompositionUiTheme.StyleScroll(scroll);
+            if (FindTreeScroll(_tree) is { } scroll)
+            {
+                CompositionUiTheme.StyleScroll(scroll);
+                scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+            }
         };
         _tree.SelectedItemChanged += (_, _) =>
         {
@@ -156,7 +163,9 @@ public sealed class TaskFlowEditorWindow : Window
         var right = _picker;
         var title = new StackPanel();
         title.Children.Add(new TextBlock { Text = "选择要做的事情", Foreground = Brush("#E8C96D"), FontWeight = FontWeights.SemiBold, FontSize = 14 });
-        _addContext.Foreground = Brush("#D4C5DC"); _addContext.Margin = new Thickness(0, 8, 0, 5); title.Children.Add(_addContext);
+        _addContext.Foreground = Brush("#D4C5DC"); _addContext.Margin = new Thickness(0, 8, 0, 5);
+        var contextScroll = new ScrollViewer { Content = _addContext, MaxHeight = 68 };
+        CompositionUiTheme.StyleScroll(contextScroll); title.Children.Add(contextScroll);
         var navigation = new WrapPanel();
         navigation.Children.Add(Button("返回流程步骤", () => OpenCatalog(new("流程步骤", _draft.Steps, false))));
         navigation.Children.Add(Button("关闭节点库", CloseCatalog));
@@ -174,7 +183,10 @@ public sealed class TaskFlowEditorWindow : Window
         var apply = Button("应用到计划", Apply); apply.MinWidth = 105; CompositionUiTheme.StyleButton(apply, primary: true);
         var cancel = Button("取消", () => DialogResult = false); cancel.IsCancel = true;
         DockPanel.SetDock(apply, Dock.Right); DockPanel.SetDock(cancel, Dock.Right); footer.Children.Add(apply); footer.Children.Add(cancel);
-        footer.Children.Add(_error); Grid.SetRow(footer, 2); root.Children.Add(footer);
+        apply.VerticalAlignment = cancel.VerticalAlignment = VerticalAlignment.Center;
+        var errors = new ScrollViewer { Content = _error, MaxHeight = 72, VerticalAlignment = VerticalAlignment.Center };
+        CompositionUiTheme.StyleScroll(errors);
+        footer.Children.Add(errors); Grid.SetRow(footer, 2); root.Children.Add(footer);
         if (requireExit) _error.Text = "选择决定车道的条件；上方车道在条件满足时执行，下方车道在不满足时执行。";
         PreviewKeyDown += (_, e) =>
         {
@@ -191,7 +203,8 @@ public sealed class TaskFlowEditorWindow : Window
         var row = new DockPanel { Margin = new Thickness(0, -8, 0, 14) };
         row.Children.Add(new TextBlock { Text = "执行完后", Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("#C6BAD5") });
         DockPanel.SetDock(row.Children[0], Dock.Left);
-        var combo = new ComboBox { ItemsSource = choices, MinWidth = 260, HorizontalAlignment = HorizontalAlignment.Left };
+        var combo = new ComboBox { ItemsSource = choices, MinWidth = 260, MaxWidth = 320, HorizontalAlignment = HorizontalAlignment.Left };
+        combo.SetBinding(ToolTipProperty, new Binding("SelectedItem.Label") { Source = combo });
         AutomationProperties.SetName(combo, "执行完后");
         ThemeCombo(combo);
         combo.SelectedItem = choices.FirstOrDefault(c => c.NodeId == _draft.JumpTo) ?? choices[0];
@@ -320,11 +333,12 @@ public sealed class TaskFlowEditorWindow : Window
     private FrameworkElement StepHeader(StartupStep s, int index)
     {
         var panel = new StackPanel { Margin = new Thickness(0, 1, 0, 2) };
+        var title = $"{index + 1:00}　" + (s.Enabled ? "" : "已停用 · ") + Label(s)
+            + (_draft.ExitStepId == s.Id ? "　[用于选择车道]" : "");
         panel.Children.Add(new TextBlock
         {
-            Text = $"{index + 1:00}　" + (s.Enabled ? "" : "已停用 · ") + Label(s)
-                + (_draft.ExitStepId == s.Id ? "　[用于选择车道]" : ""),
-            FontWeight = FontWeights.SemiBold, Foreground = Foreground, TextTrimming = TextTrimming.CharacterEllipsis
+            Text = title, ToolTip = title, FontWeight = FontWeights.SemiBold,
+            Foreground = Foreground, TextTrimming = TextTrimming.CharacterEllipsis
         });
         panel.Children.Add(new TextBlock
         {
@@ -388,12 +402,12 @@ public sealed class TaskFlowEditorWindow : Window
             AutomationProperties.SetName(add, title + "添加动作");
             add.Click += (_, e) => e.Handled = true;
             DockPanel.SetDock(add, Dock.Right); header.Children.Add(add);
-            header.Children.Add(new TextBlock { Text = title + $" · {steps.Count} 个动作", Foreground = Brush("#DDCFAC"), VerticalAlignment = VerticalAlignment.Center });
+            header.Children.Add(new TextBlock { Text = title + $" · {steps.Count} 个动作", Foreground = Brush("#DDCFAC"), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
             var group = new TreeViewItem { Header = header, Tag = choice, IsExpanded = true };
             owner.Items.Add(group); Add(group, steps);
             if (steps.Count == 0) group.Items.Add(new TreeViewItem
             {
-                Header = new TextBlock { Text = "暂无动作，点击上方“添加动作”", Foreground = Brush("#ADA1BE"), FontSize = 11 },
+                Header = new TextBlock { Text = "暂无动作，点击上方“添加动作”", Foreground = Brush("#ADA1BE"), FontSize = 11, TextWrapping = TextWrapping.Wrap },
                 Focusable = false, IsHitTestVisible = false
             });
         }
@@ -431,7 +445,8 @@ public sealed class TaskFlowEditorWindow : Window
         }
         SetAddTarget(ContextFor(slot.Chain), slot.Step);
         var s = slot.Step;
-        _parameters.Children.Add(new TextBlock { Text = Label(s), FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = Foreground, Margin = new Thickness(0, 0, 0, 9) });
+        _parameters.Children.Add(new TextBlock { Text = Label(s), FontSize = 17, FontWeight = FontWeights.SemiBold,
+            Foreground = Foreground, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 9) });
         Text("步骤名称（可选）", s.Name, v => s.Name = v);
         Check("启用这一步", s.Enabled, v => s.Enabled = v);
         if (IsTrigger(s)) TriggerParameters(s);
@@ -540,7 +555,8 @@ public sealed class TaskFlowEditorWindow : Window
     private void Number(string label, int value, int min, int max, Action<int> change)
     {
         var key = (_selected?.Step.Id ?? "") + ":" + label;
-        var line = Row(label); var box = new TextBox { Text = _numberTexts.GetValueOrDefault(key, value.ToString()), Width = 85, Margin = new Thickness(4, 2, 0, 2) };
+        var line = Row(label); var box = new TextBox { Text = _numberTexts.GetValueOrDefault(key, value.ToString()), Width = 108,
+            HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(4, 2, 0, 2) };
         AutomationProperties.SetName(box, label);
         box.TextChanged += (_, _) =>
         {
@@ -560,6 +576,7 @@ public sealed class TaskFlowEditorWindow : Window
     private void Choose(string label, string[] names, int selected, Action<int> change)
     {
         var combo = new ComboBox { ItemsSource = names, SelectedIndex = Math.Clamp(selected, 0, names.Length - 1), MinWidth = 165 };
+        combo.SetBinding(ToolTipProperty, new Binding(nameof(ComboBox.SelectedItem)) { Source = combo });
         AutomationProperties.SetName(combo, label);
         combo.SelectionChanged += (_, _) => { if (combo.SelectedIndex >= 0) { change(combo.SelectedIndex); RefreshStepHeaders(); } };
         ThemeCombo(combo);
@@ -688,6 +705,7 @@ public sealed class TaskFlowEditorWindow : Window
         var row = Row(step.Kind == StartupStepKinds.NotifyOnline ? "目标房间（可选）" : "目标房间（必选）");
         var combo = new ComboBox { MinWidth = 180, IsEnabled = false, SelectedValuePath = nameof(RoomSwitchChoice.Id) };
         AutomationProperties.SetName(combo, "目标房间");
+        combo.SetBinding(ToolTipProperty, new Binding("SelectedItem.Display") { Source = combo });
         ThemeCombo(combo);
         row.Children.Add(combo);
         var hint = new TextBlock { Text = "正在读取执行端房间…", Foreground = Brush("#C9BED5"),
@@ -721,6 +739,7 @@ public sealed class TaskFlowEditorWindow : Window
             combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is WorkflowNode n) s.TargetNodeId = n.NodeId; };
             ThemeCombo(combo);
             AutomationProperties.SetName(combo, "监听哪个任务");
+            combo.SetBinding(ToolTipProperty, new Binding("SelectedItem.Ref.Config") { Source = combo });
             Row("监听哪个任务").Children.Add(combo);
         }
         switch (s.Kind)

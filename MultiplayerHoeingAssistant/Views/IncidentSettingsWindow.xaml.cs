@@ -5,7 +5,6 @@ namespace MultiplayerHoeingAssistant.Views;
 
 /// <summary>
 /// 事发录像设置弹窗（异常监控 Tab「📂」旁的 ⚙ 打开）：缓存时长 / 截图间隔 / 保存事发前后秒数 / 保留次数。
-/// 仿 ConfirmStepWindow / PasswordSetupWindow 风格（本工程无 ThemedMessageBox）。
 /// 保存时做数值域校验，非法输入红字提示且不关窗。
 /// </summary>
 public partial class IncidentSettingsWindow : Window
@@ -16,6 +15,11 @@ public partial class IncidentSettingsWindow : Window
     private IncidentSettingsWindow(DodocoSettings current, Window? owner)
     {
         InitializeComponent();
+        MemberDialogTheme.Apply(this);
+        CompositionUiTheme.ApplyEditor(this);
+        // 自动高度的弹窗需在内容完成测量前限制最大高度。
+        MaxHeight = Math.Max(240, SystemParameters.WorkArea.Height - 24);
+        QuickHoeingConfirmationWindow.FitToOwnerWorkArea(this);
         // 屏幕工作区适配：尺寸压到所在屏 95% 内并居中钳位，防止高缩放/小屏下窗口被截（与 MainWindow/SettingsWindow 同款）
         MultiplayerHoeingAssistant.Helpers.DpiAwarenessController.Initialize(this);
         Owner = owner;

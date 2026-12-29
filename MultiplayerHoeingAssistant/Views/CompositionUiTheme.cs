@@ -24,14 +24,24 @@ public static class CompositionUiTheme
     {
         Apply(window);
         window.Resources[typeof(TextBox)] = (Style)window.FindResource("CompositionInput");
-        window.SourceInitialized += (_, _) =>
-        {
-            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) || SystemParameters.HighContrast) return;
-            var hwnd = new WindowInteropHelper(window).Handle;
-            uint caption = 0x00321C21, text = 0x00F7EEF4;
-            if (DwmSetWindowAttribute(hwnd, 35, in caption, sizeof(uint)) == 0)
-                _ = DwmSetWindowAttribute(hwnd, 36, in text, sizeof(uint));
-        };
+        ApplyCaption(window);
+    }
+
+    internal static void ApplyCaption(Window window)
+    {
+        // 部分编辑器同时使用成员弹窗资源，标题栏只应用一次。
+        window.SourceInitialized -= OnCaptionInitialized;
+        window.SourceInitialized += OnCaptionInitialized;
+    }
+
+    private static void OnCaptionInitialized(object? sender, EventArgs args)
+    {
+        if (sender is not Window window || window.WindowStyle == WindowStyle.None ||
+            !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) || SystemParameters.HighContrast) return;
+        var hwnd = new WindowInteropHelper(window).Handle;
+        uint caption = 0x00321C21, text = 0x00F7EEF4;
+        if (DwmSetWindowAttribute(hwnd, 35, in caption, sizeof(uint)) == 0)
+            _ = DwmSetWindowAttribute(hwnd, 36, in text, sizeof(uint));
     }
 
     internal static Border Panel(UIElement child, bool inset = false) => new()
@@ -62,9 +72,10 @@ public static class CompositionUiTheme
         <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="CaretBrush" Value="#E8C96D"/>
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
           <Border x:Name="Input" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5">
-            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
+            <ScrollViewer x:Name="PART_ContentHost"/>
           </Border>
           <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="#B8A364"/></Trigger>
             <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="#D7BB78"/></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Input" Property="Opacity" Value="0.65"/></Trigger>
           </ControlTemplate.Triggers>
@@ -102,12 +113,15 @@ public static class CompositionUiTheme
         <Setter Property="Padding" Value="10,5"/><Setter Property="MinHeight" Value="30"/><Setter Property="Cursor" Value="Hand"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-          <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5" Padding="{TemplateBinding Padding}">
-            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="True"/>
-          </Border>
+          <Grid>
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <Border x:Name="FocusRing" IsHitTestVisible="False" CornerRadius="5" BorderThickness="2"/>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#E8C96D"/><Setter TargetName="Chrome" Property="Opacity" Value="0.9"/></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#F1D787"/><Setter TargetName="Chrome" Property="BorderThickness" Value="2"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="BorderBrush" Value="#FFF2C8"/></Trigger>
             <Trigger Property="IsPressed" Value="True"><Setter TargetName="Chrome" Property="Opacity" Value="0.72"/></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Chrome" Property="Background" Value="#29253A"/><Setter TargetName="Chrome" Property="BorderBrush" Value="#51495E"/><Setter Property="Foreground" Value="#8D849F"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
           </ControlTemplate.Triggers>
@@ -138,7 +152,8 @@ public static class CompositionUiTheme
               <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
                 <Border x:Name="Box" Background="{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}" BorderBrush="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}" BorderThickness="1" CornerRadius="5">
                   <Grid Margin="9,5"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/></Grid.ColumnDefinitions>
-                    <ContentPresenter Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}" ContentTemplate="{Binding SelectionBoxItemTemplate, RelativeSource={RelativeSource AncestorType=ComboBox}}" TextElement.Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ComboBox}}" VerticalAlignment="Center"/>
+                    <ContentPresenter Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}" ContentTemplate="{Binding SelectionBoxItemTemplate, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                      ContentTemplateSelector="{Binding ItemTemplateSelector, RelativeSource={RelativeSource AncestorType=ComboBox}}" TextElement.Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ComboBox}}" VerticalAlignment="Center"/>
                     <Path Grid.Column="1" Data="M0,0 L4,4 L8,0" Stroke="#E8C96D" StrokeThickness="1.6" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                   </Grid>
                 </Border>
@@ -167,21 +182,30 @@ public static class CompositionUiTheme
         <Setter Property="Foreground" Value="#F1EBF7"/><Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="25"/>
         <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Grid VerticalAlignment="Center" Background="Transparent">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <Border x:Name="Box" Width="16" Height="16" Background="#211D35" BorderBrush="#93829E" BorderThickness="1" CornerRadius="3">
               <Path x:Name="Tick" Data="M2,7 L6,11 L13,3" Stroke="#E8C96D" StrokeThickness="2" Visibility="Collapsed"/>
             </Border>
-            <ContentPresenter Margin="7,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
-          </StackPanel>
+            <ContentPresenter Grid.Column="1" Margin="7,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsChecked" Value="True"><Setter TargetName="Tick" Property="Visibility" Value="Visible"/><Setter TargetName="Box" Property="BorderBrush" Value="#D5B970"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#E8C96D"/><Setter TargetName="Box" Property="Background" Value="#383148"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.72"/></Trigger>
             <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#F1D787"/><Setter TargetName="Box" Property="BorderThickness" Value="2"/></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>
       </Style>
       <Style x:Key="CompositionScrollThumb" TargetType="Thumb">
-        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb"><Border Background="#776586" CornerRadius="4" Margin="2,0"/></ControlTemplate></Setter.Value></Setter>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
+          <Border x:Name="Grip" Background="#807299" CornerRadius="4" Margin="2,0"/>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#B8A364"/></Trigger>
+            <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="#E8C96D"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
       </Style>
       <Style x:Key="CompositionScrollPage" TargetType="RepeatButton">
         <Setter Property="Focusable" Value="False"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value></Setter>
@@ -200,7 +224,11 @@ public static class CompositionUiTheme
         <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollViewer">
           <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" CanContentScroll="{TemplateBinding CanContentScroll}" Margin="{TemplateBinding Padding}"/>
+            <ScrollBar x:Name="PART_HorizontalScrollBar" Grid.Row="1" Style="{DynamicResource GoldHScrollBar}" Orientation="Horizontal"
+                       Minimum="0" Maximum="{TemplateBinding ScrollableWidth}" ViewportSize="{TemplateBinding ViewportWidth}"
+                       Value="{TemplateBinding HorizontalOffset}" Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}"/>
             <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Column="1" Style="{StaticResource CompositionScrollBar}" Orientation="Vertical" Minimum="0" Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}" Value="{TemplateBinding VerticalOffset}" Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
           </Grid>
         </ControlTemplate></Setter.Value></Setter>

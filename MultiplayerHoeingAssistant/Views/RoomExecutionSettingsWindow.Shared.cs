@@ -63,7 +63,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         _content.Children.Add(scope);
         if (_sharedReading || _sharedError != null)
         {
-            _content.Children.Add(Text(_sharedError ?? "正在读取共享设置…", "RoomHelperText"));
+            _content.Children.Add(_sharedError == null ? Text("正在读取共享设置…", "RoomHelperText") : Warning(_sharedError));
             return;
         }
         if (_type == ControlRoomType.Pot && _room.PotSettings is { } pot)
@@ -132,8 +132,7 @@ internal sealed partial class RoomExecutionSettingsWindow
             row.Children.Add(value);
             times.Children.Add(row);
         }
-        var warning = Hint("");
-        warning.Foreground = ColorFor("RoomWarning");
+        var warning = Warning("");
         waitCard.Children.Add(warning);
         var debug = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
         var shortRoute = Named(new CheckBox { Style = (Style)Resources["RoomSwitch"], IsChecked = current.ShortRouteMode == true,
@@ -186,7 +185,7 @@ internal sealed partial class RoomExecutionSettingsWindow
         if (_chuanDraft != null)
         {
             PreviewChuanSan();
-            if ((SharedIssue() ?? _sharedError) is { } error) _content.Children.Add(Hint(error));
+            if ((SharedIssue() ?? _sharedError) is { } error) _content.Children.Add(Warning(error));
             return;
         }
         _content.Children.Add(Text($"全房共享 · {_room.RoomCode}", "RoomSectionHeading"));
@@ -210,7 +209,7 @@ internal sealed partial class RoomExecutionSettingsWindow
             for (var i = 0; i < before.Length; i++) Diff(WaitLabels[i] + "（秒）", before[i], _waitDraft![i]);
             Diff("短线调试", old.ShortRouteMode == true ? "开启" : "关闭", purchase.ShortRouteMode == true ? "开启" : "关闭");
         }
-        if ((SharedIssue() ?? _sharedError) is { } issue) _content.Children.Add(Text(issue, "RoomHelperText"));
+        if ((SharedIssue() ?? _sharedError) is { } issue) _content.Children.Add(Warning(issue));
     }
 
     private async Task<bool> ApplySharedAsync()

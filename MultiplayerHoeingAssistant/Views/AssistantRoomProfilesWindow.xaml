@@ -142,11 +142,13 @@
             <Setter Property="MinHeight" Value="33"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{StaticResource GoldText}"/></Trigger>
                 <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{StaticResource Gold}"/></Trigger>
                 <Trigger Property="IsReadOnly" Value="True">
                     <Setter Property="Foreground" Value="{StaticResource RoomMuted}"/>
                     <Setter Property="Background" Value="{StaticResource RoomReadOnlySurface}"/>
                 </Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.75"/></Trigger>
             </Style.Triggers>
         </Style>
         <Style TargetType="PasswordBox">
@@ -160,6 +162,7 @@
             <Setter Property="Padding" Value="9,5"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{StaticResource GoldText}"/></Trigger>
                 <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{StaticResource Gold}"/></Trigger>
                 <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.75"/></Trigger>
             </Style.Triggers>
@@ -209,6 +212,7 @@
                                 <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource GoldLine}"/>
                             </Trigger>
                             <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Gold}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.6"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -231,6 +235,8 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Underline" Property="Background" Value="{StaticResource RoomSurface}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Underline" Property="Background" Value="{StaticResource RoomSurface}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Underline" Property="Opacity" Value="0.6"/></Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="SectionHeader" Property="TextElement.Foreground" Value="{StaticResource GoldText}"/>
                                 <Setter TargetName="SectionHeader" Property="TextElement.FontWeight" Value="SemiBold"/>
@@ -260,6 +266,15 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+        <Style x:Key="RoomMessageScroll" TargetType="ScrollViewer" BasedOn="{StaticResource GoldScrollViewer}">
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource RoomFocusVisual}"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Style.Triggers>
+                <Trigger Property="ComputedVerticalScrollBarVisibility" Value="Visible"><Setter Property="Focusable" Value="True"/></Trigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="RoomEditorSectionScroll" TargetType="ScrollViewer" BasedOn="{StaticResource GoldScrollViewer}">
             <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
@@ -332,7 +347,8 @@
                                     <Path DockPanel.Dock="Right" Data="M0,0 L4,4 8,0" Stroke="{StaticResource RoomMuted}" StrokeThickness="1.3"
                                           VerticalAlignment="Center" Margin="4,0,0,0"/>
                                     <ContentPresenter x:Name="ContentSite" Content="{TemplateBinding SelectionBoxItem}"
-                                                      ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" VerticalAlignment="Center"/>
+                                                      ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                                      ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" VerticalAlignment="Center"/>
                                 </DockPanel>
                             </Border>
                             <ToggleButton Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
@@ -401,6 +417,9 @@
             <Setter Property="Foreground" Value="{StaticResource RoomInk}"/>
             <Setter Property="Margin" Value="0,13"/>
         </Style>
+        <DataTemplate x:Key="RoomWrappingText">
+            <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+        </DataTemplate>
         <Style x:Key="RoomLaunchCheck" TargetType="CheckBox">
             <Setter Property="Foreground" Value="{StaticResource RoomInk}"/>
             <Setter Property="FocusVisualStyle" Value="{StaticResource RoomFocusVisual}"/>
@@ -420,7 +439,13 @@
                                 <Setter TargetName="Box" Property="Background" Value="{StaticResource GoldText}"/>
                                 <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
                             </Trigger>
+                            <Trigger Property="IsChecked" Value="{x:Null}">
+                                <Setter TargetName="Box" Property="Background" Value="{StaticResource GoldText}"/>
+                                <Setter TargetName="Tick" Property="Data" Value="M0,0 H10"/>
+                                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Gold}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource GoldText}"/></Trigger>
                             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.6"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -574,6 +599,7 @@
                                             <Setter TargetName="CurrentRoomMarker" Property="ToolTip" Value="已连接房间 · 不可删除"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding RoomType}" Value="hoeing"><Setter TargetName="RoomKind" Property="Text" Value="锄地"/></DataTrigger>
+                                        <DataTrigger Binding="{Binding RoomType}" Value="pot"><Setter TargetName="RoomKind" Property="Text" Value="罐子"/></DataTrigger>
                                         <DataTrigger Binding="{Binding RoomType}" Value="chuansan"><Setter TargetName="RoomKind" Property="Text" Value="传三"/></DataTrigger>
                                         <DataTrigger Binding="{Binding IsPurchaseRoom}" Value="True"><Setter TargetName="RoomKind" Property="Text" Value="团购"/></DataTrigger>
                                         <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True">
@@ -600,11 +626,14 @@
                             <Button x:Name="ExecutionSettingsButton" DockPanel.Dock="Right" Content="房间执行设置" Click="OpenExecutionSettingsClick"
                                     Style="{StaticResource RoomAction}" Margin="8,0,0,0" Padding="8,3" MinHeight="26" Visibility="Collapsed"/>
                             <TextBlock x:Name="EditorTitle" DockPanel.Dock="Right" Style="{StaticResource RoomHelperText}" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                            <TextBlock Text="{Binding SelectedItem.Name, ElementName=ProfilesList, TargetNullValue=添加房间, FallbackValue=添加房间}"
-                                       Style="{StaticResource RoomPaneHeading}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                                       MaxWidth="210" ToolTip="{Binding SelectedItem.Name, ElementName=ProfilesList}"/>
-                            <TextBlock Text="{Binding SelectedItem.RoomCode, ElementName=ProfilesList}" FontFamily="Consolas" Foreground="{StaticResource RoomMuted}"
-                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="10,2,0,0"/>
+                            <Grid HorizontalAlignment="Left">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" MaxWidth="210"/><ColumnDefinition Width="Auto" MaxWidth="94"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding SelectedItem.Name, ElementName=ProfilesList, TargetNullValue=添加房间, FallbackValue=添加房间}"
+                                           Style="{StaticResource RoomPaneHeading}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                           ToolTip="{Binding SelectedItem.Name, ElementName=ProfilesList}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding SelectedItem.RoomCode, ElementName=ProfilesList}" FontFamily="Consolas" Foreground="{StaticResource RoomMuted}"
+                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="10,2,0,0"/>
+                            </Grid>
                         </DockPanel>
                         <TabControl x:Name="EditorTabs" Grid.Row="1" Style="{StaticResource RoomEditorTabs}" AutomationProperties.Name="房间档案分区">
                             <TabItem x:Name="ConnectionTab" Header="档案与连接" Style="{StaticResource RoomSectionTab}">
@@ -747,11 +776,15 @@
                                                     <TextBlock Text="选择主号（1～3 人）" Style="{StaticResource RoomSectionHeading}"/>
                                                     <TextBlock Text="所有主号一起执行锄地一条龙 · 传奇（4人）。" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap" Margin="0,4,0,6"/>
                                                     <WrapPanel x:Name="ChuanSanMains"/>
-                                                    <WrapPanel Margin="0,10,0,6">
-                                                        <Label Content="每组小号" Target="{Binding ElementName=ChuanSanSize}" Style="{StaticResource RoomFormLabel}" VerticalAlignment="Center"/>
-                                                        <ComboBox x:Name="ChuanSanSize" Width="68" Height="33" Margin="8,0,16,0" Style="{StaticResource GoldComboBox}"/>
-                                                        <Label Content="本次小号世界数" Target="{Binding ElementName=ChuanSanWorlds}" Style="{StaticResource RoomFormLabel}" VerticalAlignment="Center"/>
-                                                        <TextBox x:Name="ChuanSanWorlds" Width="80" Height="33" Margin="8,0,0,0" MaxLength="10"/>
+                                                    <WrapPanel Margin="0,10,0,2">
+                                                        <StackPanel Orientation="Horizontal" Margin="0,0,16,4">
+                                                            <Label Content="每组小号" Target="{Binding ElementName=ChuanSanSize}" Style="{StaticResource RoomFormLabel}" Margin="0" VerticalAlignment="Center"/>
+                                                            <ComboBox x:Name="ChuanSanSize" Width="68" Height="33" Margin="8,0,0,0" Style="{StaticResource GoldComboBox}"/>
+                                                        </StackPanel>
+                                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                            <Label Content="本次小号世界数" Target="{Binding ElementName=ChuanSanWorlds}" Style="{StaticResource RoomFormLabel}" Margin="0" VerticalAlignment="Center"/>
+                                                            <TextBox x:Name="ChuanSanWorlds" Width="80" Height="33" Margin="8,0,0,0" MaxLength="10"/>
+                                                        </StackPanel>
                                                     </WrapPanel>
                                                     <TextBlock x:Name="ChuanSanSummary" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                                                 </StackPanel>
@@ -769,20 +802,28 @@
                                                 <StackPanel>
                                                     <TextBlock Text="小号账号池" Style="{StaticResource RoomSectionHeading}"/>
                                                     <TextBlock Text="先保存传三房间。创建者可批量导入，每行 账号----密码。未指定环境时自动分配。" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap" Margin="0,5,0,8"/>
-                                                    <TextBox x:Name="ChuanSanImport" AcceptsReturn="True" Height="72" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="小号账号和密码"/>
+                                                    <TextBox x:Name="ChuanSanImport" AcceptsReturn="True" Height="72" VerticalScrollBarVisibility="Auto"
+                                                             VerticalContentAlignment="Top" AutomationProperties.Name="小号账号和密码">
+                                                        <TextBox.Resources>
+                                                            <Style TargetType="ScrollBar" BasedOn="{StaticResource GoldVScrollBar}"/>
+                                                        </TextBox.Resources>
+                                                    </TextBox>
                                                     <WrapPanel Margin="0,8,0,6">
                                                         <Button Content="批量导入" Click="ImportChuanSanClick" Style="{StaticResource RoomAction}" Margin="0,0,8,4"/>
                                                         <Button Content="刷新账号" Click="RefreshChuanSanClick" Style="{StaticResource RoomAction}" Margin="0,0,8,4"/>
-                                                        <Button Content="移除选中" Click="RemoveChuanSanClick" Style="{StaticResource RoomAction}" Margin="0,0,0,4"/>
+                                                        <Button Content="移除选中" Click="RemoveChuanSanClick" Style="{StaticResource RoomAction}" Foreground="{StaticResource RoomWarning}" Margin="0,0,0,4"/>
                                                     </WrapPanel>
                                                     <TextBlock x:Name="ChuanSanPoolStatus" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap"/>
-                                                    <ListBox x:Name="ChuanSanAccounts" SelectionMode="Extended" MaxHeight="180" Margin="0,6" Background="{StaticResource RoomInputSurface}" Foreground="{StaticResource RoomInk}">
+                                                    <ListBox x:Name="ChuanSanAccounts" SelectionMode="Extended" MaxHeight="180" Margin="0,6"
+                                                             Style="{StaticResource RoomList}" ItemContainerStyle="{StaticResource RoomProfileRow}"
+                                                             Background="{StaticResource RoomInputSurface}" Foreground="{StaticResource RoomInk}">
                                                         <ListBox.ItemTemplate><DataTemplate>
                                                             <TextBlock TextWrapping="Wrap"><Run Text="{Binding Login, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Uid, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Environment, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Status, Mode=OneWay}"/></TextBlock>
                                                         </DataTemplate></ListBox.ItemTemplate>
                                                     </ListBox>
                                                     <WrapPanel>
-                                                        <ComboBox x:Name="ChuanSanEnvironment" Width="185" Height="33" Style="{StaticResource GoldComboBox}" DisplayMemberPath="Name" SelectedValuePath="Uid" AutomationProperties.Name="分配小号运行环境"/>
+                                                        <ComboBox x:Name="ChuanSanEnvironment" Width="185" Height="33" Style="{StaticResource GoldComboBox}" DisplayMemberPath="Name" SelectedValuePath="Uid"
+                                                                  ToolTip="{Binding SelectedItem.Name, RelativeSource={RelativeSource Self}}" AutomationProperties.Name="分配小号运行环境"/>
                                                         <Button Content="批量绑定所选账号" Click="BindChuanSanClick" Style="{StaticResource RoomAction}" Margin="8,0,0,0"/>
                                                     </WrapPanel>
                                                     <TextBlock Text="小号运行环境是房内非主号的助手。请在「小号管理」配对启动器并绑定动作。" Style="{StaticResource RoomHelperText}" TextWrapping="Wrap" Margin="0,8,0,0"/>
@@ -1078,10 +1119,12 @@
                         <Border x:Name="ManagedQueryState" Grid.Row="1" VerticalAlignment="Top" Background="{StaticResource RoomSurface}"
                                 BorderBrush="{StaticResource RoomEdge}" BorderThickness="1" CornerRadius="8" Padding="16"
                                 AutomationProperties.LiveSetting="Polite">
-                            <StackPanel>
-                                <TextBlock x:Name="ManagedQueryTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                <TextBlock x:Name="ManagedQueryDetail" Style="{StaticResource RoomHelperText}" Margin="0,6,0,0"/>
-                            </StackPanel>
+                            <ScrollViewer Style="{StaticResource RoomMessageScroll}">
+                                <StackPanel>
+                                    <TextBlock x:Name="ManagedQueryTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="ManagedQueryDetail" Style="{StaticResource RoomHelperText}" Margin="0,6,0,0"/>
+                                </StackPanel>
+                            </ScrollViewer>
                         </Border>
                     </Grid>
                 </Grid>
@@ -1089,8 +1132,11 @@
             <Border Grid.Row="2" Background="{StaticResource RoomSurface}" BorderBrush="{StaticResource RoomEdge}" BorderThickness="0,1,0,0" Padding="16,10">
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                    <TextBlock x:Name="ResultText" TextWrapping="Wrap" Foreground="{StaticResource RoomWarning}" Margin="0,0,0,8"
-                               Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                    <ScrollViewer x:Name="ResultScroll" MaxHeight="60" Margin="0,0,0,8" Style="{StaticResource RoomMessageScroll}"
+                                  Visibility="{Binding Visibility, ElementName=ResultText}">
+                        <TextBlock x:Name="ResultText" TextWrapping="Wrap" Foreground="{StaticResource RoomWarning}"
+                                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                    </ScrollViewer>
                     <DockPanel x:Name="ProfileActions" Grid.Row="1" LastChildFill="False">
                         <Button x:Name="RemoveProfileButton" DockPanel.Dock="Left" Content="移除本机档案" Style="{StaticResource RoomAction}" Background="Transparent" BorderBrush="Transparent" Padding="2,4"
                                 Foreground="{StaticResource RoomWarning}" Click="RemoveProfileClick"/>

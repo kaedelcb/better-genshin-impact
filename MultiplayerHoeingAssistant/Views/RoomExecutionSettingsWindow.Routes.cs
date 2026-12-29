@@ -188,6 +188,5 @@ internal sealed partial class RoomExecutionSettingsWindow
         LoadFolder();
         Prompt("线路角色与变体 · " + NameOf(source.Uid), panel, ActionButton("完成", Dismiss));
         _prompt.Width = 780;
-        _promptTitle.Foreground = ColorFor("Accent");
     }
 }

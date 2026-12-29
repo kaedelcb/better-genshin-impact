@@ -14,8 +14,10 @@ public partial class RegisterSettingsWindow : Window
         _bank = bank;
         InitializeComponent();
         MaxHeight = SystemParameters.WorkArea.Height;
+        QuickHoeingConfirmationWindow.FitToOwnerWorkArea(this);
+        CompositionUiTheme.ApplyEditor(this);
         if (Window.GetWindow(styleSource) is { } host) Resources.MergedDictionaries.Add(host.Resources);
-        foreach (var key in new[] { "GoldComboBox", "GoldComboItem", "GoldInput", "BtnGold", "BtnGhost", "Gold", "GoldLine", "White", "Dim", "CardShadow", "GoldScrollViewer" })
+        foreach (var key in new[] { "GoldComboBox", "GoldComboItem", "Gold", "GoldLine", "White", "Dim", "CardShadow", "GoldScrollViewer" })
             if (styleSource.TryFindResource(key) is { } resource) Resources[key] = resource;
         DataContext = new RegisterSettingsViewModel(entry);
         _bank.PropertyChanged += BankChanged;

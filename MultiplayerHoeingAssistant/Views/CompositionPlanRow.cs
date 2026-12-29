@@ -55,14 +55,16 @@ public sealed class CompositionPlanRow : UserControl
                   <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
                     <Border x:Name="HeaderBorder" Background="Transparent" CornerRadius="4">
                       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <Border x:Name="FocusOutline" Grid.ColumnSpan="2" BorderThickness="1" CornerRadius="4" IsHitTestVisible="False"/>
                         <Path x:Name="Arrow" Data="M 2,1 L 7,6 L 2,11" Stroke="#E8C96D" StrokeThickness="1.5" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5"/>
                         <ContentPresenter Grid.Column="1" VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
                       </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                       <Trigger Property="IsChecked" Value="True"><Setter TargetName="Arrow" Property="RenderTransform"><Setter.Value><RotateTransform Angle="90"/></Setter.Value></Setter></Trigger>
-                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="HeaderBorder" Property="Background" Value="#29473B59"/></Trigger>
-                      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="HeaderBorder" Property="Background" Value="#3A473B59"/></Trigger>
+                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="HeaderBorder" Property="Background" Value="#383148"/></Trigger>
+                      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusOutline" Property="BorderBrush" Value="#F1D787"/></Trigger>
+                      <Trigger Property="IsPressed" Value="True"><Setter TargetName="HeaderBorder" Property="Background" Value="#4A3F59"/></Trigger>
                     </ControlTemplate.Triggers>
                   </ControlTemplate></ToggleButton.Template>
                   <ContentPresenter ContentSource="Header"/>
@@ -112,12 +114,12 @@ public sealed class CompositionPlanRow : UserControl
     }
     internal void ExpandContents() => _expander.IsExpanded = true;
     private static SolidColorBrush B(string c) => new((Color)ColorConverter.ConvertFromString(c));
-    private static TextBlock Text(string text, bool gold = false) => new() { Text = text, Foreground = B(gold ? "#EAD391" : "#EEE8F5"),
-        VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(3, 2, 6, 2) };
+    private static TextBlock Text(string text, bool gold = false, bool wrap = false) => new() { Text = text, Foreground = B(gold ? "#EAD391" : "#EEE8F5"),
+        TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap, TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis,
+        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 2, 6, 2) };
     private static Button ActionButton(string text, Action action)
     {
-        var b = new Button { Content = text, Background = B("#3B3350"), Foreground = B("#E8DFF2"), BorderBrush = B("#6D607B"),
-            Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(3, 2, 0, 2), FontSize = 11 };
+        var b = new Button { Content = text, Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(3, 2, 0, 2), FontSize = 11 };
         CompositionUiTheme.StyleButton(b);
         b.Click += (_, e) => { e.Handled = true; action(); }; return b;
     }
@@ -128,7 +130,7 @@ public sealed class CompositionPlanRow : UserControl
             _expander.Header = null; _expander.Content = null; return;
         }
         var header = new Grid { Height = 27, ToolTip = node.CompositionSummary };
-        header.ColumnDefinitions.Add(new() { Width = new GridLength(25) });
+        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto, MinWidth = 25 });
         header.ColumnDefinitions.Add(new() { Width = new GridLength(34) });
         header.ColumnDefinitions.Add(new() { Width = new GridLength(1.15, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
@@ -178,7 +180,7 @@ public sealed class CompositionPlanRow : UserControl
         {
             var wrap = new StackPanel();
             wrap.Children.Add(header);
-            var notice = Text(node.RowNotice); notice.FontSize = 11; notice.TextWrapping = TextWrapping.Wrap; notice.TextTrimming = TextTrimming.None;
+            var notice = Text(node.RowNotice, wrap: true); notice.FontSize = 11;
             notice.Foreground = B(node.HasJumpProblem ? "#F0A08C" : node.IsUnreachable ? "#9C97C0" : "#C9B4F0"); notice.Margin = new Thickness(59, 0, 6, 3);
             wrap.Children.Add(notice);
             _expander.Header = wrap;
@@ -192,15 +194,21 @@ public sealed class CompositionPlanRow : UserControl
             {
                 var text = $"{i + 1:00}　{TaskFlowEditorWindow.DescribeStep(s)}";
                 if (s.Id == flow.ExitStepId) text += "　[路线选择条件]";
-                var walked = StepTraceText(View?.CompositionHost?.RunTrace.Step(node.NodeId, s.Id));
-                var line = Text(text + walked);
-                if (walked.Length > 0) line.Foreground = B("#6FD8CE");
+                var state = View?.CompositionHost?.RunTrace.Step(node.NodeId, s.Id);
+                var walked = StepTraceText(state);
+                var line = Text(text + walked, wrap: true);
+                if (walked.Length > 0) line.Foreground = B(state switch
+                {
+                    NodeRunState.Failed => "#F0B3A3",
+                    NodeRunState.CondFalse => "#F3B48B",
+                    NodeRunState.Running => "#E8C96D",
+                    _ => "#6FD8CE"
+                });
                 content.Children.Add(line);
                 void Explain(string when, List<StartupStep> children)
                 {
                     if (children.Count == 0) return;
-                    var detail = Text(when + "：" + string.Join("；", children.Select(TaskFlowEditorWindow.DescribeStep)));
-                    detail.TextWrapping = TextWrapping.Wrap; detail.TextTrimming = TextTrimming.None;
+                    var detail = Text(when + "：" + string.Join("；", children.Select(TaskFlowEditorWindow.DescribeStep)), wrap: true);
                     detail.FontSize = 11; detail.Foreground = B("#C7BCD8"); detail.Margin = new Thickness(20, 2, 4, 5);
                     content.Children.Add(detail);
                 }
@@ -212,7 +220,7 @@ public sealed class CompositionPlanRow : UserControl
         }
         if (node.Model.Lanes is { } lanes)
         {
-            content.Children.Add(Text(final is null ? "设置选择条件后，只执行下面的一条路线" : "先判断：" + LanesEditorWindow.Describe(final), true));
+            content.Children.Add(Text(final is null ? "设置选择条件后，只执行下面的一条路线" : "先判断：" + LanesEditorWindow.Describe(final), gold: true, wrap: true));
             var routes = new Grid();
             routes.ColumnDefinitions.Add(new()); routes.ColumnDefinitions.Add(new());
             routes.RowDefinitions.Add(new() { Height = GridLength.Auto }); routes.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -227,7 +235,7 @@ public sealed class CompositionPlanRow : UserControl
             }
             Arrange(ActualWidth - 35); routes.SizeChanged += (_, e) => { if (e.WidthChanged) Arrange(e.NewSize.Width); };
             content.Children.Add(routes);
-            content.Children.Add(Text(node.HasJump ? "路线走完后：" + node.JumpText : "车道中的任务执行完，继续下一项任务", true));
+            content.Children.Add(Text(node.HasJump ? "路线走完后：" + node.JumpText : "车道中的任务执行完，继续下一项任务", gold: true, wrap: true));
         }
         _expander.Content = content;
     }
@@ -256,13 +264,13 @@ public sealed class CompositionPlanRow : UserControl
             ? MultiplayerHoeingAssistant.Services.WorkflowComposition.GetDecisionOwnerId(doc.Draft, owner.Model) : owner.NodeId;
         var status = View?.CompositionHost?.LaneRunStatus(decisionOwner, yes);
         var display = title is "是" or "否" ? (yes ? "路线 1" : "路线 2") : title;
-        header.Children.Add(Text((yes ? "满足条件 → " : "其他情况 → ") + display + (string.IsNullOrEmpty(status) ? "" : "　·　" + status), true)); body.Children.Add(header);
+        header.Children.Add(Text((yes ? "满足条件 → " : "其他情况 → ") + display + (string.IsNullOrEmpty(status) ? "" : "　·　" + status), gold: true, wrap: true)); body.Children.Add(header);
         // 走过的路线描边点亮，本轮没走的路线灰显（与启动中心分支灰显同口径）。
         if (status == "已选中此车道") frame.BorderBrush = B(yes ? "#6FD8CE" : "#E88A6F");
         else if (status == "本轮未选择") frame.Opacity = 0.45;
         var boundHost = View?.CompositionHost;
         var editing = boundHost?.Editing;
-        if (ids.Count == 0) body.Children.Add(Text("还没有任务，点击右侧“＋任务”添加；留空则直接继续。"));
+        if (ids.Count == 0) body.Children.Add(Text("还没有任务，点击右侧“＋任务”添加；留空则直接继续。", wrap: true));
         for (var i = 0; i < ids.Count; i++)
         {
             var id = ids[i]; var vm = editing?.Nodes.FirstOrDefault(n => n.NodeId == id);
@@ -278,7 +286,8 @@ public sealed class CompositionPlanRow : UserControl
                 if (member is not null) action(live, current, member);
             }
             void Move(int d) => WithMember((live, current, member) => { live.MoveLaneTask(current, yes, member.NodeId, d); Draw(); });
-            var more = new Button { Content = "⋯", ToolTip = "任务操作", MinHeight = 22, Height = 22, Padding = new Thickness(6, 0, 6, 0) };
+            var more = new Button { Content = "⋯", ToolTip = "任务操作", MinHeight = 24, Height = 24, Padding = new Thickness(6, 0, 6, 0) };
+            System.Windows.Automation.AutomationProperties.SetName(more, vm.DisplayName + " · 任务操作");
             CompositionUiTheme.StyleButton(more);
             var menu = new ContextMenu { PlacementTarget = more, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
             void Item(string title, Action run, bool enabled = true)
@@ -301,10 +310,10 @@ public sealed class CompositionPlanRow : UserControl
             // 车道里的任务用 #N.M 编号，与跳转目标、流程图同口径。
             var label = (vm.RowNumber.Length > 0 ? vm.RowNumber : $"{i + 1:00}") + "　" + vm.DisplayName;
             var name = ActionButton(label, () => View?.OpenLaneResourceTasks(vm, this));
-            name.Content = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = B("#EEE8F5") };
+            name.Content = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis };
             name.MinHeight = 24; name.Padding = new Thickness(3, 0, 3, 0); name.Margin = new Thickness(0);
             name.ToolTip = vm.DisplayName;
-            name.HorizontalContentAlignment = HorizontalAlignment.Stretch; name.BorderThickness = new Thickness(0); name.Background = Brushes.Transparent;
+            name.HorizontalContentAlignment = HorizontalAlignment.Stretch; name.BorderBrush = Brushes.Transparent; name.Background = Brushes.Transparent;
             row.Children.Add(name); body.Children.Add(row);
         }
     }

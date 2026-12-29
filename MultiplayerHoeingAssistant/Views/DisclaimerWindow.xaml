@@ -5,9 +5,10 @@
         Width="620" Height="560"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize"
-        Background="#1a1a2e"
-        Foreground="#e0e0e0">
-    <Grid Margin="24">
+        FontFamily="pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei"
+        FontSize="13" Background="#1B1943" Foreground="#F4F2FA"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Grid Margin="20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -15,34 +16,31 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Text="Nexus BGI（联机助手）--- 使用风险与开源许可"
-                   FontSize="20" FontWeight="Bold" Foreground="#4fc3f7" Margin="0,0,0,16"
+        <TextBlock Grid.Row="0" Text="Nexus BGI（联机助手） · 使用风险与开源许可"
+                   FontSize="17" FontWeight="SemiBold" Foreground="#E8C96D" Margin="0,0,0,16"
                    TextWrapping="Wrap" TextAlignment="Center"/>
 
         <!-- 可滚动声明文本 -->
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                      Background="#16213e" Padding="16" Margin="0,0,0,16">
-            <TextBlock x:Name="DisclaimerText"
-                       TextWrapping="Wrap" LineHeight="24" FontSize="13"
-                       Foreground="#d0d0d0" MinHeight="260"/>
-        </ScrollViewer>
+        <Border Grid.Row="1" Style="{DynamicResource MemberDialogCard}" Padding="14,10,6,10" Margin="0,0,0,14">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <TextBlock x:Name="DisclaimerText" TextWrapping="Wrap" LineHeight="23" Margin="0,0,8,0"/>
+            </ScrollViewer>
+        </Border>
 
         <!-- 仅确认风险知悉，不要求接受 GPL -->
         <CheckBox x:Name="AgreeCheckBox" Grid.Row="2"
-                  Foreground="#90caf9" FontSize="12" Margin="0,0,0,4" VerticalAlignment="Top"
+                  MinHeight="26" VerticalAlignment="Top"
                   Checked="AgreeCheckBox_Changed" Unchecked="AgreeCheckBox_Changed">
             <TextBlock Text="我已阅读并了解上述使用风险；本勾选不改变开源许可证授予的权利。"
-                       TextWrapping="Wrap" Foreground="#90caf9" FontSize="12"/>
+                       TextWrapping="Wrap" Foreground="#F2E3B6" FontSize="12"/>
         </CheckBox>
 
         <!-- 底部按钮 -->
-        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="开源许可" Width="110" Height="36" Margin="0,0,12,0"
-                    Background="#546e7a" Foreground="White" BorderThickness="0" Click="OpenLicenses_Click"/>
-            <Button Content="继续使用" x:Name="AcceptButton" Width="120" Height="36" Margin="0,0,12,0"
-                    Background="#42a5f5" Foreground="White" BorderThickness="0" Click="AcceptButton_Click"/>
-            <Button Content="退出" x:Name="RejectButton" Width="120" Height="36"
-                    Background="#546e7a" Foreground="White" BorderThickness="0" Click="RejectButton_Click"/>
-        </StackPanel>
+        <WrapPanel Grid.Row="3" HorizontalAlignment="Right" Margin="0,6,0,0">
+            <Button Content="开源许可" Width="110" Height="36" Margin="0,6,0,0" Click="OpenLicenses_Click"/>
+            <Button Content="继续使用" x:Name="AcceptButton" Width="120" Height="36" Margin="12,6,0,0"
+                    Style="{DynamicResource MemberDialogPrimaryButton}" Click="AcceptButton_Click"/>
+            <Button Content="退出" x:Name="RejectButton" Width="120" Height="36" Margin="12,6,0,0" Click="RejectButton_Click"/>
+        </WrapPanel>
     </Grid>
 </Window>

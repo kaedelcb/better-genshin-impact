@@ -3,40 +3,186 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="打包成员完整日志" Width="560" Height="520" MinWidth="430" MinHeight="380"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
-        Background="#211D40" Foreground="#F4F2FA" FontFamily="Microsoft YaHei">
-    <DockPanel Margin="16">
-        <TextBlock DockPanel.Dock="Top" Text="选择成员与日期 · 完整日志打包" FontWeight="SemiBold" FontSize="16"
-                   Foreground="{DynamicResource Gold}" Margin="0,0,0,10"/>
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
-            <TextBlock Text="日期" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource Dim}"
-                       Margin="0,0,8,0"/>
-            <DatePicker x:Name="PackDatePicker" Width="150" FontSize="12" Background="#2E2950"
-                        Foreground="#F4F2FA" BorderBrush="#746342" VerticalAlignment="Center"
-                        ToolTip="默认今天；可选择其他日期，不能选择未来日期"/>
-        </StackPanel>
-        <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Dim}"
+        Background="#1B1943" Foreground="#F4F2FA" FontFamily="pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei" FontSize="13">
+    <Window.Resources>
+        <!-- 保留 DatePicker 的原生输入、日期范围及年月导航，只替换浅色外观。 -->
+        <Style x:Key="CalendarCell" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#F4F2FA"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="MinWidth" Value="32"/>
+            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Cell" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                CornerRadius="4" BorderThickness="1" Margin="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Cell" Property="BorderBrush" Value="#E8C96D"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Cell" Property="BorderBrush" Value="#FFF2C8"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Cell" Property="Opacity" Value="0.7"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Cell" Property="Opacity" Value="0.4"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="LogCalendar" TargetType="Calendar">
+            <Setter Property="CalendarDayButtonStyle">
+                <Setter.Value>
+                    <Style TargetType="CalendarDayButton" BasedOn="{StaticResource CalendarCell}">
+                        <Style.Triggers>
+                            <Trigger Property="IsInactive" Value="True"><Setter Property="Foreground" Value="#B8B1D4"/></Trigger>
+                            <Trigger Property="IsToday" Value="True"><Setter Property="BorderBrush" Value="#E8C96D"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter Property="Background" Value="#E8C96D"/><Setter Property="Foreground" Value="#211B32"/>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="CalendarButtonStyle">
+                <Setter.Value>
+                    <Style TargetType="CalendarButton" BasedOn="{StaticResource CalendarCell}">
+                        <Setter Property="MinWidth" Value="56"/><Setter Property="MinHeight" Value="46"/>
+                        <Style.Triggers>
+                            <Trigger Property="IsInactive" Value="True"><Setter Property="Foreground" Value="#B8B1D4"/></Trigger>
+                            <Trigger Property="HasSelectedDays" Value="True"><Setter Property="Background" Value="#4A447E"/></Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="CalendarItemStyle">
+                <Setter.Value>
+                    <Style TargetType="CalendarItem">
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="CalendarItem">
+                                    <ControlTemplate.Resources>
+                                        <DataTemplate x:Key="{x:Static CalendarItem.DayTitleTemplateResourceKey}">
+                                            <TextBlock Text="{Binding}" Foreground="#B8B1D4" HorizontalAlignment="Center" Margin="0,6"/>
+                                        </DataTemplate>
+                                    </ControlTemplate.Resources>
+                                    <Border Background="#232048" BorderBrush="#A78B51" BorderThickness="1" CornerRadius="7" Padding="8">
+                                        <Grid x:Name="PART_Root">
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                            <DockPanel>
+                                                <Button x:Name="PART_PreviousButton" Style="{StaticResource CalendarCell}" Focusable="False" Content="‹" FontSize="18" AutomationProperties.Name="上一页"/>
+                                                <Button x:Name="PART_NextButton" DockPanel.Dock="Right" Style="{StaticResource CalendarCell}" Focusable="False" Content="›" FontSize="18" AutomationProperties.Name="下一页"/>
+                                                <Button x:Name="PART_HeaderButton" Style="{StaticResource CalendarCell}" Focusable="False" Foreground="#E8C96D" FontWeight="SemiBold"/>
+                                            </DockPanel>
+                                            <Grid x:Name="PART_MonthView" Grid.Row="1">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/>
+                                                </Grid.RowDefinitions>
+                                            </Grid>
+                                            <Grid x:Name="PART_YearView" Grid.Row="1" Visibility="Collapsed">
+                                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                                            </Grid>
+                                        </Grid>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding DisplayMode, RelativeSource={RelativeSource AncestorType=Calendar}}" Value="Year">
+                                            <Setter TargetName="PART_MonthView" Property="Visibility" Value="Collapsed"/>
+                                            <Setter TargetName="PART_YearView" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding DisplayMode, RelativeSource={RelativeSource AncestorType=Calendar}}" Value="Decade">
+                                            <Setter TargetName="PART_MonthView" Property="Visibility" Value="Collapsed"/>
+                                            <Setter TargetName="PART_YearView" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <DockPanel Margin="20,16">
+        <TextBlock DockPanel.Dock="Top" Text="选择成员与日期 · 完整日志打包" FontWeight="SemiBold" FontSize="15"
+                   Foreground="#E8C96D" TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,14"/>
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="PackDateLabel" Text="日期" FontSize="12" VerticalAlignment="Center"
+                           Foreground="#B8B1D4" Margin="0,0,8,0"/>
+                <DatePicker x:Name="PackDatePicker" Width="150" MinHeight="30" Background="#201D35"
+                            Foreground="#F4F2FA" VerticalContentAlignment="Center" AutomationProperties.LabeledBy="{Binding ElementName=PackDateLabel}"
+                            ToolTip="默认今天；可选择其他日期，不能选择未来日期">
+                    <DatePicker.Style>
+                        <Style TargetType="DatePicker">
+                            <Setter Property="CalendarStyle" Value="{StaticResource LogCalendar}"/>
+                            <Setter Property="BorderBrush" Value="#655B82"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="DatePicker">
+                                        <Border BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}"
+                                                CornerRadius="5" BorderThickness="1" Padding="7,0,0,0">
+                                            <Grid x:Name="PART_Root">
+                                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+                                                <DatePickerTextBox x:Name="PART_TextBox" Background="Transparent" Foreground="{TemplateBinding Foreground}"
+                                                                   VerticalContentAlignment="Center" CaretBrush="#E8C96D" BorderThickness="0">
+                                                    <DatePickerTextBox.Template>
+                                                        <ControlTemplate TargetType="DatePickerTextBox">
+                                                            <Grid Background="Transparent">
+                                                                <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+                                                                <ContentControl x:Name="PART_Watermark" Foreground="#B8B1D4" VerticalAlignment="Center"
+                                                                                IsHitTestVisible="False" Focusable="False" Visibility="Collapsed"/>
+                                                            </Grid>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="Text" Value=""><Setter TargetName="PART_Watermark" Property="Visibility" Value="Visible"/></Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </DatePickerTextBox.Template>
+                                                </DatePickerTextBox>
+                                                <Button x:Name="PART_Button" Grid.Column="1" Style="{StaticResource CalendarCell}" Focusable="False"
+                                                        Foreground="#E8C96D" AutomationProperties.Name="打开日历">
+                                                    <Path Data="M1,3 H15 V15 H1 Z M1,7 H15 M5,1 V5 M11,1 V5" Stroke="{DynamicResource Gold}" StrokeThickness="1.4"/>
+                                                </Button>
+                                                <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" StaysOpen="False" Focusable="False"/>
+                                            </Grid>
+                                        </Border>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                            <Style.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="#B8A364"/></Trigger>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#E8C96D"/></Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DatePicker.Style>
+                </DatePicker>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="SelectAllMembersButton" Content="全选" Click="SelectAll_Click" Padding="10,4" Height="30"/>
+                <Button x:Name="UnselectAllMembersButton" Content="取消全选" Click="UnselectAll_Click"
+                        Margin="8,0,0,0" Padding="10,4" Height="30"/>
+            </StackPanel>
+        </Grid>
+        <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" FontSize="12" Foreground="#B8B1D4" LineHeight="18"
                    Text="将向在线成员执行端获取所选日期的完整 BGI 和助手日志，包含入房前、离房后、其他房间和未连接期间的内容。仅已开启“共享日志文件”的成员会响应；离线成员只能取得当日本房间分房备份，结果会明确标明不完整，不会把分段备份当作全天完整日志。"
-                   Margin="0,0,0,8"/>
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,4">
-            <Button x:Name="SelectAllMembersButton" Content="全选" Click="SelectAll_Click"
-                    Style="{DynamicResource BtnGhost}" Padding="10,4" FontSize="11"/>
-            <Button x:Name="UnselectAllMembersButton" Content="取消全选" Click="UnselectAll_Click"
-                    Margin="6,0,0,0" Style="{DynamicResource BtnGhost}" Padding="10,4" FontSize="11"/>
-        </StackPanel>
+                   Margin="0,0,0,10"/>
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="取消" IsCancel="True" Style="{DynamicResource BtnGhost}" Padding="12,5"/>
+            <Button Content="取消" IsCancel="True" Width="80" Height="30"/>
             <Button x:Name="PackMembersAcceptButton" Content="打包下载" IsDefault="True" Click="Accept_Click"
-                    Margin="8,0,0,0" Style="{DynamicResource BtnGhost}" Padding="12,5"/>
+                    Margin="10,0,0,0" Style="{DynamicResource MemberDialogPrimaryButton}" Width="96" Height="30"/>
         </StackPanel>
-        <Border BorderBrush="#4A4264" BorderThickness="1" CornerRadius="4" Padding="4" Background="#1B1833">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <Border Style="{DynamicResource MemberDialogCard}" Margin="0">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <ItemsControl x:Name="MembersList">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <CheckBox Margin="3,6" IsChecked="{Binding Selected, Mode=TwoWay}" Foreground="#F4F2FA"
-                                      VerticalContentAlignment="Top">
-                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" Foreground="#F4F2FA"
-                                           ToolTip="{Binding Label}"/>
+                            <CheckBox Margin="0,3" MinHeight="24" IsChecked="{Binding Selected, Mode=TwoWay}"
+                                      AutomationProperties.Name="{Binding Label}">
+                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" ToolTip="{Binding Label}"/>
                             </CheckBox>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>

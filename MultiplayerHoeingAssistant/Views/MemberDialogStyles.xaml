@@ -24,6 +24,45 @@
         <Setter Property="FontSize" Value="12"/>
     </Style>
 
+    <Style x:Key="MemberDialogDangerButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Foreground" Value="#FFC6B9"/>
+        <Setter Property="Background" Value="#492D42"/>
+        <Setter Property="BorderBrush" Value="#AE6267"/>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#613645"/></Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <DataTemplate x:Key="MemberDialogWrappedText">
+        <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+    </DataTemplate>
+
+    <Style TargetType="PasswordBox">
+        <Setter Property="Background" Value="#221D31"/>
+        <Setter Property="Foreground" Value="#F4EFF8"/>
+        <Setter Property="BorderBrush" Value="#655B82"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="8,4"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="CaretBrush" Value="#E8C96D"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="PasswordBox">
+                    <Border x:Name="Input" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5">
+                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False" HorizontalScrollBarVisibility="Hidden"
+                                      VerticalScrollBarVisibility="Hidden" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="#B8A364"/></Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="#E8C96D"/></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Input" Property="Opacity" Value="0.6"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style TargetType="CheckBox">
         <Setter Property="Foreground" Value="#F4F2FA"/>
         <Setter Property="Cursor" Value="Hand"/>

@@ -40,6 +40,7 @@ public partial class DodocoPage : UserControl
     public DodocoPage()
     {
         InitializeComponent();
+        CompositionUiTheme.Apply(this);
         RealtimeLog.Document = new FlowDocument { PagePadding = new Thickness(0) };
         // 时间选择框弹窗里点「现在/完成」= 点「按时间搜索」
         StartTimePicker.Submitted += (_, _) =>

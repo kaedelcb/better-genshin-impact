@@ -696,6 +696,7 @@ public partial class AssistantRoomProfilesWindow : Window
                 IsChecked = saved?.MainUids.Contains(member.Uid) ?? member.Uid == _selfUid
             };
             row.SetResourceReference(StyleProperty, "RoomLaunchCheck");
+            row.SetResourceReference(ContentControl.ContentTemplateProperty, "RoomWrappingText");
             row.Checked += (_, _) => RefreshChuanSanCount();
             row.Unchecked += (_, _) => RefreshChuanSanCount();
             ChuanSanMains.Children.Add(row);
@@ -722,6 +723,7 @@ public partial class AssistantRoomProfilesWindow : Window
             return;
         }
         var error = settings.Validate(ChuanSanMains.Children.OfType<CheckBox>().Select(c => (string)c.Tag).ToArray());
+        ChuanSanSummary.SetResourceReference(TextBlock.ForegroundProperty, error != null ? "RoomWarning" : "RoomMuted");
         if (error != null) { ChuanSanSummary.Text = error; return; }
         var groups = settings.HolderWorlds / settings.HoldersPerGroup;
         var remainder = settings.HolderWorlds % settings.HoldersPerGroup;
@@ -1233,6 +1235,7 @@ public partial class AssistantRoomProfilesWindow : Window
     {
         ResultText.Foreground = (System.Windows.Media.Brush)FindResource(brush);
         ResultText.Text = text;
+        ResultScroll.ScrollToTop();
         ResultText.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 

@@ -5,7 +5,6 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
-using System.Windows.Input;
 using System.Windows.Media;
 using MultiplayerHoeingAssistant.Helpers;
 using MultiplayerHoeingAssistant.Models;
@@ -103,8 +102,9 @@ internal sealed class RoomOrchestrationEditorWindow : Window
         Foreground = White;
         UseLayoutRounding = true;
         Resources.MergedDictionaries.Add(owner.Resources);
-        if (owner.TryFindResource("GoldScrollViewer") is Style scrollStyle)
-            Resources[typeof(ScrollViewer)] = scrollStyle;
+        MemberDialogTheme.Apply(this);
+        // 输入框单独指定样式，保留下拉框内部可编辑文本的原生布局。
+        CompositionUiTheme.Apply(this);
 
         var root = new Grid { Margin = new Thickness(16) };
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -171,9 +171,7 @@ internal sealed class RoomOrchestrationEditorWindow : Window
 
         _bindingList = new ListBox { ItemsSource = _selected, MinHeight = 56, MaxHeight = 180, Background = Well, Foreground = White,
             BorderBrush = Edge, BorderThickness = new Thickness(1), Margin = new Thickness(0, 7, 0, 4), ItemTemplate = WrappedLabelTemplate() };
-        _bindingList.ItemContainerStyle = new Style(typeof(ListBoxItem));
-        _bindingList.ItemContainerStyle.Setters.Add(new Setter(HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
-        _bindingList.ItemContainerStyle.Setters.Add(new Setter(PaddingProperty, new Thickness(8, 5, 8, 5)));
+        _bindingList.ItemContainerStyle = (Style)FindResource(typeof(ListBoxItem));
         ScrollViewer.SetHorizontalScrollBarVisibility(_bindingList, ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(_bindingList, ScrollBarVisibility.Auto);
         AutomationProperties.SetName(_bindingList, "已选联机任务，按列表顺序执行");
@@ -186,7 +184,8 @@ internal sealed class RoomOrchestrationEditorWindow : Window
         reorder.Children.Add(_up); reorder.Children.Add(_down); reorder.Children.Add(_remove); bindingPanel.Children.Add(reorder);
         bindingPanel.Children.Add(Text($"添加{DirectoryOwner}任务", Gold, 12));
         _available = createCombo(0); _available.ItemTemplate = WrappedLabelTemplate(380); _available.MinHeight = 32;
-        AutomationProperties.SetName(_available, "可添加的本机配置组和一条龙");
+        _available.SetBinding(ToolTipProperty, new Binding("SelectedItem.Label") { Source = _available });
+        AutomationProperties.SetName(_available, $"可添加的{DirectoryOwner}配置组和一条龙");
         _add = MakeButton("添加", AddBinding);
         var addRow = new Grid(); addRow.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); addRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         addRow.Children.Add(_available); _add.Margin = new(6, 0, 0, 0); Grid.SetColumn(_add, 1); addRow.Children.Add(_add);
@@ -217,7 +216,9 @@ internal sealed class RoomOrchestrationEditorWindow : Window
         _quickKey = createCombo(0); _quickKey.ItemsSource = _quickCommands.Keys.Concat(AssistConfig.DefaultQuickCommands().Keys)
             .Distinct(StringComparer.Ordinal).ToArray(); _quickKey.MinHeight = 32;
         _quickTarget = createCombo(0); _quickTarget.MinHeight = 32; _quickTarget.ItemTemplate = WrappedLabelTemplate(380);
-        AutomationProperties.SetName(_quickKey, "快捷指令"); AutomationProperties.SetName(_quickTarget, "快捷指令的本机任务目标");
+        _quickKey.SetBinding(ToolTipProperty, new Binding(nameof(ComboBox.SelectedItem)) { Source = _quickKey });
+        _quickTarget.SetBinding(ToolTipProperty, new Binding("SelectedItem.Label") { Source = _quickTarget });
+        AutomationProperties.SetName(_quickKey, "快捷指令"); AutomationProperties.SetName(_quickTarget, $"快捷指令的{DirectoryOwner}任务目标");
         quickPanel.Children.Add(Text($"选择要编辑的指令及{DirectoryOwner}配置组或一条龙：", Dim, 11.5));
         quickPanel.Children.Add(_quickKey);
         _quickTarget.Margin = new Thickness(0, 5, 0, 0); quickPanel.Children.Add(_quickTarget);
@@ -235,7 +236,7 @@ internal sealed class RoomOrchestrationEditorWindow : Window
         _quickKey.SelectedIndex = 0;
         UpdateQuickSummary(); quickPanel.Children.Add(quickButtons);
 
-        _error = Text("", Gold, 12);
+        _error = Text("", FrozenBrush(0xF0, 0xB3, 0xA3), 12);
         _error.Margin = new Thickness(0, 2, 0, 4);
         AutomationProperties.SetLiveSetting(_error, AutomationLiveSetting.Polite);
         // Even long validation messages cannot extend above the fixed save/cancel row.
@@ -245,9 +246,8 @@ internal sealed class RoomOrchestrationEditorWindow : Window
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
         var cancel = MakeButton("取消", () => EndEdit(false)); cancel.IsCancel = true; cancel.MinWidth = 80;
         _save = MakeButton("保存"); _save.MinWidth = 86; _save.IsDefault = true;
-        if (owner.TryFindResource("BtnGold") is Style goldStyle) _save.Style = goldStyle;
-        _save.Background = new LinearGradientBrush(Color.FromRgb(0xEF, 0xD6, 0x8A), Color.FromRgb(0xD4, 0xAF, 0x37), new Point(0, 0), new Point(1, 1));
-        _save.Foreground = new SolidColorBrush(Color.FromRgb(0x3A, 0x2F, 0x16));
+        _save.Style = (Style)FindResource("MemberDialogPrimaryButton");
+        _save.Margin = new Thickness(0, 0, 0, 3);
         _save.Click += async (_, _) => await SaveAsync();
         footer.Children.Add(cancel); footer.Children.Add(_save); Grid.SetRow(footer, 3); root.Children.Add(footer);
         Content = root;
@@ -496,17 +496,14 @@ internal sealed class RoomOrchestrationEditorWindow : Window
     private Button MakeButton(string label, Action? action = null)
     {
         var button = new Button { Content = label, MinHeight = 32, Padding = new Thickness(12, 5, 12, 5),
-            Margin = new Thickness(0, 0, 6, 3), Foreground = White, Background = new SolidColorBrush(Color.FromRgb(0x30, 0x2B, 0x54)),
-            BorderBrush = Edge, BorderThickness = new Thickness(1), Cursor = Cursors.Hand, FontSize = 12 };
-        if (Owner.TryFindResource("BtnGhost") is Style style) button.Style = style;
+            Margin = new Thickness(0, 0, 6, 3), Style = (Style)FindResource(typeof(Button)) };
         if (action is not null) button.Click += (_, _) => action();
         return button;
     }
 
-    private static TextBox MakeTextBox(string value, string label)
+    private TextBox MakeTextBox(string value, string label)
     {
-        var box = new TextBox { Text = value, Foreground = White, Background = Well, BorderBrush = Edge,
-            BorderThickness = new Thickness(1), Padding = new Thickness(8, 5, 8, 5), MinHeight = 32 };
+        var box = new TextBox { Text = value, Style = (Style)FindResource("CompositionInput"), MinHeight = 32 };
         AutomationProperties.SetName(box, label);
         return box;
     }
@@ -517,10 +514,10 @@ internal sealed class RoomOrchestrationEditorWindow : Window
         TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 4)
     };
 
-    private static Border Section(Panel child) => new()
+    private Border Section(Panel child) => new()
     {
-        Child = child, CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), BorderBrush = Edge,
-        Background = new SolidColorBrush(Color.FromRgb(0x26, 0x23, 0x4E)), Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(10)
+        Child = child, Style = (Style)FindResource("MemberDialogCard"),
+        Margin = new Thickness(0, 10, 0, 0), Padding = new Thickness(10)
     };
 
     private static DataTemplate WrappedLabelTemplate(double maxWidth = double.NaN)

@@ -17,6 +17,7 @@
                 <TextBlock Text="小号管理使用帮助" Style="{DynamicResource RoomPaneHeading}" Foreground="{DynamicResource GoldText}"/>
             </Border>
             <ScrollViewer Grid.Row="1" Style="{DynamicResource GoldScrollViewer}" Focusable="True" IsTabStop="True"
+                          FocusVisualStyle="{DynamicResource RoomFocusVisual}" AutomationProperties.Name="小号管理帮助正文"
                           VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="16,12,16,16">
                     <TextBlock Text="1. 确认正在编辑的房间" Style="{DynamicResource RoomSectionHeading}" Foreground="{DynamicResource GoldText}"/>

@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="画面放大查看" Width="1100" Height="720"
         WindowStartupLocation="CenterOwner"
-        Background="#FF14161F" Foreground="#FFE8E2D0"
+        Background="#1B1943" Foreground="#F4F2FA"
         FontFamily="pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei">
     <Grid>
         <Grid.RowDefinitions>
@@ -12,40 +12,38 @@
         </Grid.RowDefinitions>
 
         <!-- 顶栏：帧信息 + 缩放提示 + 操作按钮 -->
-        <Border Grid.Row="0" Background="#FF1E2230" Padding="10,6"
-                BorderBrush="#40D4AF37" BorderThickness="0,0,0,1">
-            <Grid>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock x:Name="InfoText" FontSize="12" VerticalAlignment="Center"/>
-                    <TextBlock Text="滚轮缩放 · 双击切换 适应窗口/100%" FontSize="10" Foreground="#FF9A937F"
-                               Margin="16,0,0,0" VerticalAlignment="Center"/>
+        <Border Grid.Row="0" Background="#26234E" Padding="12,8"
+                BorderBrush="#423C64" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <TextBlock x:Name="ZoomText" FontSize="12" FontWeight="SemiBold" Foreground="#F2E3B6"
+                               VerticalAlignment="Center" Margin="12,0"/>
+                    <Button Content="适应窗口" Height="30" Padding="10,3" Margin="0,0,6,0" Click="Fit_Click"/>
+                    <Button Content="100%" Height="30" Padding="10,3" Margin="0,0,6,0" Click="ActualSize_Click"/>
+                    <Button x:Name="SaveButton" Content="⬇ 保存图片" Height="30" Padding="10,3"
+                            Style="{DynamicResource MemberDialogPrimaryButton}" Click="Save_Click"/>
+                </WrapPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="InfoText" FontSize="12" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                    <TextBlock Text="滚轮缩放 · 双击切换 适应窗口/100%" FontSize="11" Foreground="#B8B1D4"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                               Margin="0,2,0,0"/>
                 </StackPanel>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <TextBlock x:Name="ZoomText" FontSize="11" Foreground="#FF9A937F"
-                               VerticalAlignment="Center" Margin="0,0,12,0"/>
-                    <Button Content="适应窗口" Padding="10,3" FontSize="11" Margin="0,0,6,0"
-                            Background="#FF2A2E3D" Foreground="#FFE8E2D0" BorderBrush="#40D4AF37"
-                            Click="Fit_Click"/>
-                    <Button Content="100%" Padding="10,3" FontSize="11" Margin="0,0,6,0"
-                            Background="#FF2A2E3D" Foreground="#FFE8E2D0" BorderBrush="#40D4AF37"
-                            Click="ActualSize_Click"/>
-                    <Button x:Name="SaveButton" Content="⬇ 保存图片" Padding="10,3" FontSize="11"
-                            Background="#FF2A2E3D" Foreground="#FFE8E2D0" BorderBrush="#40D4AF37"
-                            Click="Save_Click"/>
-                </StackPanel>
-            </Grid>
+            </DockPanel>
         </Border>
 
         <!-- 图像区：ScrollViewer + LayoutTransform 缩放 -->
-        <ScrollViewer Grid.Row="1" x:Name="Scroller"
-                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
-                      Background="#FF0E1018">
-            <Border x:Name="ImageHost" HorizontalAlignment="Left" VerticalAlignment="Top">
-                <Border.LayoutTransform>
-                    <ScaleTransform x:Name="ZoomScale"/>
-                </Border.LayoutTransform>
-                <Image x:Name="FullImage" Stretch="None" RenderOptions.BitmapScalingMode="HighQuality"/>
-            </Border>
-        </ScrollViewer>
+        <Border Grid.Row="1" Background="#FF0E1018">
+            <ScrollViewer x:Name="Scroller" Style="{DynamicResource GoldScrollViewer}"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                <Border x:Name="ImageHost" HorizontalAlignment="Left" VerticalAlignment="Top">
+                    <Border.LayoutTransform>
+                        <ScaleTransform x:Name="ZoomScale"/>
+                    </Border.LayoutTransform>
+                    <Image x:Name="FullImage" Stretch="None" RenderOptions.BitmapScalingMode="HighQuality"/>
+                </Border>
+            </ScrollViewer>
+        </Border>
     </Grid>
 </Window>

@@ -92,8 +92,33 @@
         </Style>
 
         <!-- ========== 按钮体系 ========== -->
+        <!-- 独立焦点框不占用模板空间，键盘切换时不挤动相邻控件。 -->
+        <Style x:Key="AssistantFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-2" BorderThickness="1.5" BorderBrush="{StaticResource GoldText}" CornerRadius="6"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="AssistantActionButton" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AssistantFocusVisual}"/>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.55"/>
+                    <Setter Property="Cursor" Value="Arrow"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="ModeBadgeAction" TargetType="Button" BasedOn="{StaticResource AssistantActionButton}">
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value="0.85"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.7"/></Trigger>
+            </Style.Triggers>
+        </Style>
         <!-- 鎏金主按钮 -->
-        <Style x:Key="BtnGold" TargetType="Button">
+        <Style x:Key="BtnGold" TargetType="Button" BasedOn="{StaticResource AssistantActionButton}">
             <Setter Property="Background" Value="{StaticResource GoldBtnGrad}"/>
             <Setter Property="Foreground" Value="#3A2F16"/>
             <Setter Property="FontSize" Value="11"/>
@@ -124,7 +149,7 @@
         </Style>
 
         <!-- 深紫幽灵按钮 -->
-        <Style x:Key="BtnGhost" TargetType="Button">
+        <Style x:Key="BtnGhost" TargetType="Button" BasedOn="{StaticResource AssistantActionButton}">
             <Setter Property="Background" Value="#2E6E6EB4"/>
             <Setter Property="Foreground" Value="#C9C4E6"/>
             <Setter Property="FontSize" Value="11"/>
@@ -143,6 +168,9 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="#428278C2"/>
                             </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.72"/>
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -150,7 +178,7 @@
         </Style>
 
         <!-- 火红描边危险按钮 -->
-        <Style x:Key="BtnDanger" TargetType="Button">
+        <Style x:Key="BtnDanger" TargetType="Button" BasedOn="{StaticResource AssistantActionButton}">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{StaticResource Pyro}"/>
             <Setter Property="FontSize" Value="11"/>
@@ -169,6 +197,9 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="#1FE88A6F"/>
                             </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.72"/>
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -176,7 +207,7 @@
         </Style>
 
         <!-- 文字操作按钮（像卡片上的文字，可点击） -->
-        <Style x:Key="TextAction" TargetType="Button">
+        <Style x:Key="TextAction" TargetType="Button" BasedOn="{StaticResource AssistantActionButton}">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{StaticResource Dim}"/>
             <Setter Property="FontSize" Value="13"/>
@@ -187,7 +218,9 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <ContentPresenter x:Name="Cp" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                        <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="4">
+                            <ContentPresenter x:Name="Cp" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                        </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Cp" Property="TextElement.Foreground" Value="{StaticResource White}"/>
@@ -211,6 +244,8 @@
             </Style.Triggers>
         </Style>
         <Style x:Key="GuildCheckBox" TargetType="CheckBox">
+            <Setter Property="FocusVisualStyle" Value="{StaticResource AssistantFocusVisual}"/>
+            <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,0,8,0"/>
             <Setter Property="Foreground" Value="{StaticResource White}"/>
@@ -218,7 +253,11 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
-                        <StackPanel Orientation="Horizontal">
+                        <Grid Background="Transparent">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
                             <Grid Width="20" Height="20">
                                 <Border x:Name="Outer" CornerRadius="10" BorderThickness="1.5" BorderBrush="{StaticResource Dim}" Background="#332E2660" SnapsToDevicePixels="True"/>
                                 <Border x:Name="Inner" CornerRadius="10" Background="{StaticResource GoldBtnGrad}" Opacity="0" SnapsToDevicePixels="True">
@@ -226,12 +265,22 @@
                                           StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                                 </Border>
                             </Grid>
-                            <ContentPresenter Margin="6,0,0,0" VerticalAlignment="Center"/>
-                        </StackPanel>
+                            <ContentPresenter x:Name="Label" Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                        </Grid>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="Content" Value="{x:Null}"><Setter TargetName="Label" Property="Margin" Value="0"/></Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Outer" Property="BorderBrush" Value="{StaticResource Gold}"/>
                                 <Setter TargetName="Inner" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Outer" Property="BorderBrush" Value="{StaticResource GoldText}"/>
+                                <Setter TargetName="Inner" Property="Background" Value="{StaticResource GoldBtnGradHover}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.75"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.55"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -239,8 +288,39 @@
             </Setter>
         </Style>
 
+        <!-- 文件、异常记录、历史画面等列表保留各自的选择模式与内容模板。 -->
+        <Style x:Key="AssistantListItem" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="{StaticResource White}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="3,1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Row" Padding="{TemplateBinding Padding}" Background="Transparent"
+                                BorderBrush="Transparent" BorderThickness="1" CornerRadius="5">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#35315E"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="#4A447E"/>
+                                <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Gold}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource GoldText}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.55"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- ========== 元素胶囊 ========== -->
-        <Style x:Key="TagPillBase" TargetType="Button">
+        <Style x:Key="TagPillBase" TargetType="Button" BasedOn="{StaticResource AssistantActionButton}">
+            <Setter Property="ContentTemplate">
+                <Setter.Value>
+                    <DataTemplate><TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis"/></DataTemplate>
+                </Setter.Value>
+            </Setter>
             <Setter Property="FontSize" Value="11"/>
             <Setter Property="FontWeight" Value="Regular"/>
             <Setter Property="Padding" Value="10,3"/>
@@ -322,6 +402,15 @@
         <!-- GoldScrollViewer 样式移到下方（保证 GoldVScrollBar/GoldHScrollBar 先定义，StaticResource 才能前向解析） -->
 
         <!-- 竖直滚动条 -->
+        <Style x:Key="GoldScrollPage" TargetType="RepeatButton">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="GoldVScrollBar" TargetType="ScrollBar">
             <Setter Property="MinWidth" Value="0"/>
             <Setter Property="Width" Value="4"/>
@@ -331,6 +420,9 @@
                     <ControlTemplate TargetType="ScrollBar">
                         <Grid>
                             <Track x:Name="PART_Track" IsDirectionReversed="True" Width="{TemplateBinding Width}">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Focusable="False" Command="ScrollBar.PageUpCommand" Style="{StaticResource GoldScrollPage}"/>
+                                </Track.DecreaseRepeatButton>
                                 <Track.Thumb>
                                     <Thumb HorizontalAlignment="Stretch">
                                         <Thumb.Template>
@@ -357,6 +449,9 @@
                                         </Thumb.Template>
                                     </Thumb>
                                 </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Focusable="False" Command="ScrollBar.PageDownCommand" Style="{StaticResource GoldScrollPage}"/>
+                                </Track.IncreaseRepeatButton>
                             </Track>
                         </Grid>
                     </ControlTemplate>
@@ -373,6 +468,9 @@
                     <ControlTemplate TargetType="ScrollBar">
                         <Grid>
                             <Track x:Name="PART_Track" Orientation="Horizontal" Height="{TemplateBinding Height}">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Focusable="False" Command="ScrollBar.PageLeftCommand" Style="{StaticResource GoldScrollPage}"/>
+                                </Track.DecreaseRepeatButton>
                                 <Track.Thumb>
                                     <Thumb VerticalAlignment="Stretch">
                                         <Thumb.Template>
@@ -399,6 +497,9 @@
                                         </Thumb.Template>
                                     </Thumb>
                                 </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Focusable="False" Command="ScrollBar.PageRightCommand" Style="{StaticResource GoldScrollPage}"/>
+                                </Track.IncreaseRepeatButton>
                             </Track>
                         </Grid>
                     </ControlTemplate>
@@ -446,6 +547,18 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <ControlTemplate x:Key="AssistantListTemplate" TargetType="ListBox">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5">
+                <ScrollViewer Style="{StaticResource GoldScrollViewer}" Focusable="False" Padding="{TemplateBinding Padding}"
+                              CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}"
+                              HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                              VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}">
+                    <ItemsPresenter/>
+                </ScrollViewer>
+            </Border>
+        </ControlTemplate>
     </Window.Resources>
 
     <!-- ========== 根布局 ========== -->
@@ -588,13 +701,13 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
-                        <Grid Margin="0,0,0,7">
-                            <TextBlock Text="诊断日志（高级）" FontSize="12" FontWeight="Medium" Foreground="{StaticResource GoldText}" ToolTip="普通操作请看任务中心的运行卡片；这里保留技术诊断记录。"/>
+                        <DockPanel Margin="0,0,0,7" VerticalAlignment="Center">
+                            <TextBlock Text="诊断日志（高级）" VerticalAlignment="Center" FontSize="12" FontWeight="Medium" Foreground="{StaticResource GoldText}" ToolTip="普通操作请看任务中心的运行卡片；这里保留技术诊断记录。"/>
                             <Button Content="⊖" Style="{StaticResource TextAction}" FontSize="13"
                                     VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,0,0"
-                                    ToolTip="清空高级诊断日志" Command="{Binding ClearLogCommand}"/>
-                            <Border Height="1" Background="#40D4AF37" VerticalAlignment="Center" Margin="56,0,15,0"/>
-                        </Grid>
+                                    DockPanel.Dock="Right" ToolTip="清空高级诊断日志" AutomationProperties.Name="清空高级诊断日志" Command="{Binding ClearLogCommand}"/>
+                            <Border Height="1" Background="#40D4AF37" VerticalAlignment="Center" Margin="8,0"/>
+                        </DockPanel>
                         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Style="{StaticResource GoldScrollViewer}">
                             <TextBox Text="{Binding CommandLogsText, Mode=OneWay}" FontSize="10.5" Foreground="{StaticResource Dim}"
                                      TextWrapping="Wrap" Margin="-2,1"
@@ -641,7 +754,7 @@
                             <!-- 连接状态与角色徽章（点击切换执行/监控模式） -->
                             <Button VerticalAlignment="Center" Cursor="Hand" Margin="8,0,0,0"
                                     ToolTip="点击切换执行端/监控端；角色与单机/在线状态独立"
-                                    Command="{Binding SwitchModeCommand}">
+                                    Style="{StaticResource ModeBadgeAction}" Command="{Binding SwitchModeCommand}">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
                                         <ContentPresenter Content="{TemplateBinding Content}"
@@ -719,7 +832,7 @@
                                                         <Condition Binding="{Binding IsObserverMode}" Value="True"/>
                                                     </MultiDataTrigger.Conditions>
                                                     <Setter Property="Text" Value="在线 · 监控端"/>
-                                                    <Setter Property="Foreground" Value="#5B8DEF"/>
+                                                    <Setter Property="Foreground" Value="{StaticResource Water}"/>
                                                 </MultiDataTrigger>
                                                 <!-- 单机仍显示当前角色，并与异常断连的离线状态区分 -->
                                                 <DataTrigger Binding="{Binding IsStandaloneMode}" Value="True">
@@ -743,7 +856,7 @@
                             <!-- 总开关·单机/在线手动切换（离线优先：服务器是可选增强；弹窗确认；选择持久化，重启保持） -->
                             <Button VerticalAlignment="Center" Cursor="Hand" Margin="6,0,0,0"
                                     ToolTip="手动切换单机/在线（弹窗确认）。单机模式断开服务器，联机功能全部不可用，槲寄生/本机日志等本地功能照常；选择会被记住"
-                                    Command="{Binding ToggleStandaloneModeCommand}">
+                                    Style="{StaticResource ModeBadgeAction}" Command="{Binding ToggleStandaloneModeCommand}">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
                                         <ContentPresenter Content="{TemplateBinding Content}"
@@ -836,7 +949,7 @@
                                         HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <Button x:Name="HeaderViewingRoomButton" Width="96" Height="24" Margin="0,0,6,0"
                                         VerticalAlignment="Center" Cursor="Hand" Click="HeaderRoomClick"
-                                        ToolTip="{Binding HeaderViewingRoomToolTip}">
+                                        FocusVisualStyle="{StaticResource AssistantFocusVisual}" ToolTip="{Binding HeaderViewingRoomToolTip}">
                                     <AutomationProperties.Name>
                                         <Binding Path="HeaderViewingRoomFullName" StringFormat="正在查看：{0}，点击切换查看房间"/>
                                     </AutomationProperties.Name>
@@ -905,8 +1018,8 @@
                                         Command="{Binding OpenSettingsCommand}"/>
                             </StackPanel>
                             <Button x:Name="HeaderExitButton" Grid.Column="1" Content="✕" Style="{StaticResource TextAction}"
-                                    FontSize="16" Margin="6,0,0,0" VerticalAlignment="Center"
-                                    ToolTip="完全退出 Nexus-BGI 联机助手" Command="{Binding ExitCommand}"/>
+                                    FontSize="16" Width="24" Height="24" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                    AutomationProperties.Name="完全退出 Nexus-BGI 联机助手" ToolTip="完全退出 Nexus-BGI 联机助手" Command="{Binding ExitCommand}"/>
                         </Grid>
                         <!-- Row 1 Col 0：副标题 + 导航按钮（同行，与Row 0的标题+信息结构一致） -->
                         <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,3,0,0">
@@ -1025,6 +1138,7 @@
                                             <GradientStop Color="#1B1943" Offset="1"/>
                                         </LinearGradientBrush>
                                     </Border.Background>
+                                    <ScrollViewer x:Name="RoomPopupScroll" MaxHeight="460" Style="{StaticResource GoldScrollViewer}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                                     <StackPanel>
                                         <Grid Margin="0,0,0,12">
                                             <Grid.ColumnDefinitions>
@@ -1068,7 +1182,7 @@
                                         <Button x:Name="AllRoomsViewButton" Click="AllRoomsViewClick" Cursor="Hand"
                                                 Margin="0,0,0,6" MinHeight="34" HorizontalContentAlignment="Stretch"
                                                 ToolTip="在耕地机页面汇总查看全部房间成员（其他房间只读）"
-                                                AutomationProperties.Name="所有房间">
+                                                FocusVisualStyle="{StaticResource AssistantFocusVisual}" AutomationProperties.Name="所有房间">
                                             <Button.Style>
                                                 <Style TargetType="Button">
                                                     <Setter Property="Background" Value="#2E6E6EB4"/>
@@ -1089,6 +1203,7 @@
                                                                     <Trigger Property="IsMouseOver" Value="True">
                                                                         <Setter TargetName="AllRoomsRow" Property="Background" Value="#428278C2"/>
                                                                     </Trigger>
+                                                                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="AllRoomsRow" Property="Opacity" Value="0.72"/></Trigger>
                                                                 </ControlTemplate.Triggers>
                                                             </ControlTemplate>
                                                         </Setter.Value>
@@ -1124,6 +1239,7 @@
                                             </Grid>
                                         </Button>
                                         <ListBox x:Name="AssistantRoomSelector" ItemsSource="{Binding RoomSwitchChoices}"
+                                                 Template="{StaticResource AssistantListTemplate}"
                                                  SelectedValuePath="Id" SelectedValue="{Binding ActiveRoomProfile.Id, Mode=OneWay}"
                                                  Background="Transparent" BorderThickness="0" Padding="0" Foreground="{StaticResource White}"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -1196,7 +1312,7 @@
                                                                         <Setter Property="Foreground" Value="{StaticResource GoldText}"/>
                                                                     </DataTrigger>
                                                                     <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                                                        <Setter TargetName="RoomRow" Property="BorderThickness" Value="1.5"/>
+                                                                        <Setter TargetName="RoomRow" Property="BorderBrush" Value="{StaticResource GoldText}"/>
                                                                     </Trigger>
                                                                     <Trigger Property="IsEnabled" Value="False">
                                                                         <Setter TargetName="RoomRow" Property="Opacity" Value="0.55"/>
@@ -1337,11 +1453,12 @@
                                         <TextBlock x:Name="RoomCodeCopyHintText" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap"
                                                    Margin="0,6,0,0" Foreground="{StaticResource GoldText}" AutomationProperties.LiveSetting="Polite"/>
                                     </StackPanel>
+                                    </ScrollViewer>
                                 </Border>
                             </Popup>
                             <Button x:Name="HeaderRefreshButton" Grid.Column="1" Width="{Binding ActualWidth, ElementName=HeaderExitButton}"
                                     Content="⟳" Style="{StaticResource TextAction}" FontSize="14" Margin="6,0,0,3" VerticalAlignment="Center"
-                                    ToolTip="刷新助手所有状态" Command="{Binding RefreshCommand}"/>
+                                    Padding="0" Height="22" AutomationProperties.Name="刷新助手所有状态" ToolTip="刷新助手所有状态" Command="{Binding RefreshCommand}"/>
                         </Grid>
                     </Grid>
                 </Grid>
@@ -1430,23 +1547,21 @@
                                         <ContentControl Style="{StaticResource MemberQuestCard}">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="3"/>
+                                                    <ColumnDefinition Width="15"/>
                                                     <ColumnDefinition Width="*"/>
                                                 </Grid.ColumnDefinitions>
                                                 <!-- 金色左竖条 -->
                                                 <Border Grid.Column="0" Background="{StaticResource GoldDeep}" CornerRadius="2" Margin="0,2,12,2"/>
                                                 <StackPanel Grid.Column="1">
-                                                    <!-- 首行：勾选 + 头像 + 名字/UID + 状态徽章。
-                                                         两列 * / Auto：任务胶囊在 Auto 列向左收缩（最长 400 已有省略号），
-                                                         左侧独占剩余空间——原先无分栏、胶囊后绘制会盖住 UID/版本号
-                                                         （脚本任务三段全上时必现，垂钓长任务名即例） -->
+                                                    <!-- 名称和房间标签有宽度上限；任务徽章在剩余宽度内省略，不挤掉成员操作。 -->
                                                     <Grid Margin="0,0,0,8">
                                                         <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*"/>
                                                             <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
                                                         </Grid.ColumnDefinitions>
                                                         <StackPanel Grid.Column="0" Orientation="Horizontal">
-                                                            <CheckBox IsChecked="{Binding IsSelected}" IsEnabled="{Binding IsActiveRoomMember}">
+                                                            <CheckBox IsChecked="{Binding IsSelected}" IsEnabled="{Binding IsActiveRoomMember}"
+                                                                      AutomationProperties.Name="{Binding PlayerName}" ToolTipService.ShowOnDisabled="True">
                                                                 <CheckBox.Style>
                                                                     <Style TargetType="CheckBox" BasedOn="{StaticResource GuildCheckBox}">
                                                                         <Style.Triggers>
@@ -1469,7 +1584,8 @@
                                                             </Button>
                                                             <StackPanel VerticalAlignment="Center">
                                                                 <StackPanel Orientation="Horizontal">
-                                                                    <TextBlock Text="{Binding PlayerName}" FontSize="15" FontWeight="Medium" Foreground="{StaticResource White}" VerticalAlignment="Center"/>
+                                                                    <TextBlock Text="{Binding PlayerName}" FontSize="15" FontWeight="Medium" Foreground="{StaticResource White}" VerticalAlignment="Center"
+                                                                               MaxWidth="160" TextTrimming="CharacterEllipsis" ToolTip="{Binding PlayerName}"/>
                                                                     <Button Content="⚙" Style="{StaticResource TextAction}" FontSize="12" Padding="2,0" Margin="6,0,0,0"
                                                                             VerticalAlignment="Center" ToolTip="远程编辑配置组或打开房间执行设置"
                                                                             AutomationProperties.Name="成员与房间设置" IsEnabled="{Binding CanOperateCard}"
@@ -1598,8 +1714,8 @@
                                                             </StackPanel>
                                                         </StackPanel>
                                                         <!-- 右侧：状态徽章 -->
-                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                                            <Border CornerRadius="7" Padding="8,2" Margin="0,0,8,0" BorderThickness="1">
+                                                        <Border Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                                CornerRadius="7" Padding="8,2" Margin="8,0,0,0" BorderThickness="1">
                                                             <Border.Style>
                                                                 <Style TargetType="Border">
                                                                     <Setter Property="Background" Value="#1FE88A6F"/>
@@ -1629,6 +1745,7 @@
                                                                 <TextBlock.Style>
                                                                     <Style TargetType="TextBlock">
                                                                         <Setter Property="Text" Value="离线"/>
+                                                                        <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                                                                         <Setter Property="Foreground" Value="{StaticResource Pyro}"/>
                                                                         <Style.Triggers>
                                                                             <DataTrigger Binding="{Binding Online}" Value="True">
@@ -1641,7 +1758,7 @@
                                                                             </DataTrigger>
                                                                             <DataTrigger Binding="{Binding BgiStatus}" Value="observer">
                                                                                 <Setter Property="Text" Value="遥控器"/>
-                                                                                <Setter Property="Foreground" Value="#5B8DEF"/>
+                                                                                <Setter Property="Foreground" Value="{StaticResource Water}"/>
                                                                             </DataTrigger>
                                                                             <DataTrigger Binding="{Binding TaskRunning}" Value="True">
                                                                                 <Setter Property="Text" Value="{Binding TaskDisplayText}"/>
@@ -1677,9 +1794,8 @@
                                                                     </Style>
                                                                 </TextBlock.Style>
                                                             </TextBlock>
-                                                            </Border>
-                                                            </StackPanel>
-                                                        </Grid>
+                                                        </Border>
+                                                    </Grid>
 
                                                         <DockPanel Margin="0,4,0,0" Visibility="{Binding IsArtifactsPurchaseMember, Converter={StaticResource BoolToVis}}">
                                                             <Border x:Name="PurchaseRoleBadge" CornerRadius="5" Padding="7,1" Margin="0,0,8,0" VerticalAlignment="Top">
@@ -1706,13 +1822,9 @@
                                                         </DockPanel>
                                                         <TextBlock Text="{Binding PotStatus}" Foreground="{StaticResource GoldText}" TextWrapping="Wrap"
                                                                    FontSize="12" Margin="0,4,0,0" Visibility="{Binding IsPotMember, Converter={StaticResource BoolToVis}}"/>
-                                                        <!-- 操作栏（文字按钮，融入卡片） -->
-                                                        <Grid Margin="0,4,0,0">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="*"/>
-                                                                <ColumnDefinition Width="Auto"/>
-                                                            </Grid.ColumnDefinitions>
-                                                            <StackPanel Orientation="Horizontal" Grid.Column="0">
+                                                        <!-- 按组折行，窄窗或显示冷却提示时不裁切启动、停止等命令。 -->
+                                                        <views:AdaptiveBranchPanel Margin="0,4,0,0" Gap="8">
+                                                            <WrapPanel VerticalAlignment="Center">
                                                                 <Button Command="{Binding DataContext.BindHoeingGroupCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                         CommandParameter="{Binding}" Margin="0,0,2,0" FontSize="11">
                                                                     <Button.Style>
@@ -1737,32 +1849,32 @@
                                                                         </ToolTip>
                                                                     </Button.ToolTip>
                                                                 </Button>
-                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0"/>
+                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="2,0" VerticalAlignment="Center"/>
                                                                 <Button Content="配置组" Style="{StaticResource CardTaskStartAction}" Command="{Binding DataContext.StartGroupCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
-                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0"/>
+                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="2,0" VerticalAlignment="Center"/>
                                                                 <Button Content="一条龙" Style="{StaticResource CardTaskStartAction}" Command="{Binding DataContext.StartOneClickCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
-                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0"/>
+                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="2,0" VerticalAlignment="Center"/>
                                                                 <Button Content="快捷键" Style="{StaticResource TextAction}" Command="{Binding DataContext.ExecuteHotkeyCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
-                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0"/>
+                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="2,0" VerticalAlignment="Center"/>
                                                                 <Button Content="关闭游戏" Style="{StaticResource TextAction}" Command="{Binding DataContext.CloseGameCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
-                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0"/>
+                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="2,0" VerticalAlignment="Center"/>
                                                                 <Button Content="停止" Style="{StaticResource TextAction}" Command="{Binding DataContext.StopCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
-                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0"/>
+                                                                <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="2,0" VerticalAlignment="Center"/>
                                                                 <Button Content="启动BGI" Style="{StaticResource TextAction}" Foreground="{StaticResource Gold}" FontSize="12" ToolTip="点自己=启动本机 BGI；点别人或其他房间成员=远程下发启动 BGI" Command="{Binding DataContext.StartBgiCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
-                                                            </StackPanel>
-                                                            <!-- 右列：记录按钮 + 定时上线 + 上线状态（与五个按键同一行，放右侧） -->
-                                                            <StackPanel Orientation="Horizontal" Grid.Column="1" VerticalAlignment="Center">
-                                                                <Border CornerRadius="7" Padding="8,2" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,4,0"
+                                                            </WrapPanel>
+                                                            <!-- 记录、定时上线和上线状态 -->
+                                                            <WrapPanel VerticalAlignment="Center">
+                                                                <Border CornerRadius="7" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,4,0"
                                                                         Background="#1F9C97C0" BorderBrush="#4D9C97C0">
                                                                     <Button Content="记录" Style="{StaticResource TextAction}"
                                                                             Command="{Binding DataContext.ShowOnlineHistoryCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                            CommandParameter="{Binding}" Padding="0" FontSize="10" FontWeight="Medium"/>
+                                                                            CommandParameter="{Binding}" Padding="8,2" FontSize="10" FontWeight="Medium"/>
                                                                 </Border>
-                                                                <Border CornerRadius="7" Padding="8,2" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,4,0"
+                                                                <Border CornerRadius="7" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,4,0"
                                                                         Background="#1F9C97C0" BorderBrush="#4D9C97C0">
                                                                     <Button Style="{StaticResource TextAction}"
                                                                             Command="{Binding DataContext.ScheduledOnlineCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                            CommandParameter="{Binding}" Padding="0" FontSize="10" FontWeight="Medium">
+                                                                            CommandParameter="{Binding}" Padding="8,2" FontSize="10" FontWeight="Medium">
                                                                         <Button.Content>
                                                                             <!-- 显示该成员自己的定时上线时间（per-member），空/未设置时显示"定时上线" -->
                                                                             <TextBlock FontSize="10" FontWeight="Medium">
@@ -1784,20 +1896,20 @@
                                                                     </Button>
                                                                 </Border>
                                                                 <!-- 清除上线：复位因定时/命令触发的已上线状态（不清除定时闹钟） -->
-                                                                <Border CornerRadius="7" Padding="8,2" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,4,0"
+                                                                <Border CornerRadius="7" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,4,0"
                                                                         Background="#1F8E6E6E" BorderBrush="#4DD46E6E">
                                                                     <Button Content="清除上线"
                                                                             Style="{StaticResource TextAction}"
                                                                             Command="{Binding DataContext.ClearOnlineCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                            CommandParameter="{Binding}" Padding="0" FontSize="10" FontWeight="Medium"/>
+                                                                            CommandParameter="{Binding}" Padding="8,2" FontSize="10" FontWeight="Medium"/>
                                                                 </Border>
                                                                 <!-- 重置状态：终止当前联机批次并清理本地接管票据/执行纪元 -->
-                                                                <Border CornerRadius="7" Padding="8,2" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,4,0"
+                                                                <Border CornerRadius="7" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,4,0"
                                                                         Background="#1F9C7A3C" BorderBrush="#4DD9A84E">
                                                                     <Button Content="重置状态"
                                                                             Style="{StaticResource TextAction}"
                                                                             Command="{Binding DataContext.ResetStateCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                            CommandParameter="{Binding}" Padding="0" FontSize="10" FontWeight="Medium"/>
+                                                                            CommandParameter="{Binding}" Padding="8,2" FontSize="10" FontWeight="Medium"/>
                                                                 </Border>
                                                                 <Border CornerRadius="7" Padding="8,2" BorderThickness="1" VerticalAlignment="Center"
                                                                         Margin="0,0,8,0" Background="#1F9C97C0" BorderBrush="#4D9C97C0">
@@ -1842,8 +1954,8 @@
                                                                         </Style>
                                                                     </TextBlock.Style>
                                                                 </TextBlock>
-                                                            </StackPanel>
-                                                        </Grid>
+                                                            </WrapPanel>
+                                                        </views:AdaptiveBranchPanel>
 
                                                         <!-- 复用原状态行；说明浮层不占布局高度，窄屏优先保留信息图标。 -->
                                                         <DockPanel x:Name="HoeingStatusLine" Margin="0,4,0,0" HorizontalAlignment="Left">
@@ -1908,7 +2020,7 @@
                                                             </TextBlock>
                                                         </DockPanel>
                                                         <TextBlock FontSize="10" Margin="0,3,0,0" MaxWidth="520" TextTrimming="CharacterEllipsis"
-                                                                   Text="{Binding RemoteStartResult}">
+                                                                   Text="{Binding RemoteStartResult}" ToolTip="{Binding RemoteStartResult}">
                                                             <TextBlock.Style>
                                                                 <Style TargetType="TextBlock">
                                                                     <Setter Property="Visibility" Value="Visible"/>
@@ -2030,7 +2142,7 @@
                                         <Button Content="一键传三" Style="{StaticResource BtnGhost}" Command="{Binding QuickChuanSanCommand}"
                                                 HorizontalAlignment="Left" Padding="12,5" ToolTip="按房间设置召集所有主号，自动轮换小号世界"/>
                                     </StackPanel>
-                                    <Grid x:Name="QuickCommandsGrid" IsEnabled="{Binding CanOperateDisplayedRoom}">
+                                    <Grid x:Name="QuickCommandsGrid" IsEnabled="{Binding CanOperateDisplayedRoom}" ToolTipService.ShowOnDisabled="True">
                                         <Grid.Style>
                                             <Style TargetType="Grid">
                                                 <Style.Triggers>
@@ -2066,7 +2178,7 @@
                                         <Button Grid.Column="4" Content="小怪" Style="{StaticResource BtnGhost}" Command="{Binding QuickMultiCommand}" Padding="8,5" Margin="4,0"/>
                                         <Button Grid.Column="5" Content="自定义" Style="{StaticResource BtnGhost}" Command="{Binding QuickCustomCommand}" Padding="8,5" Margin="4,0,0,0"/>
                                     </Grid>
-                                    <Grid Visibility="{Binding IsArtifactsPurchaseRoom, Converter={StaticResource BoolToVis}}" IsEnabled="{Binding CanOperateDisplayedRoom}">
+                                    <Grid Visibility="{Binding IsArtifactsPurchaseRoom, Converter={StaticResource BoolToVis}}" IsEnabled="{Binding CanOperateDisplayedRoom}" ToolTipService.ShowOnDisabled="True">
                                         <Grid.Style>
                                             <Style TargetType="Grid">
                                                 <Style.Triggers>
@@ -2095,6 +2207,10 @@
                                                             <Button.Style>
                                                                 <Style TargetType="Button" BasedOn="{StaticResource BtnGhost}">
                                                                     <Style.Triggers>
+                                                                        <!-- 在线状态与命令能否立即执行是两个不同的反馈。 -->
+                                                                        <DataTrigger Binding="{Binding Online}" Value="True">
+                                                                            <Setter Property="Opacity" Value="1"/>
+                                                                        </DataTrigger>
                                                                         <DataTrigger Binding="{Binding Online}" Value="False">
                                                                             <Setter Property="Opacity" Value="0.45"/>
                                                                             <Setter Property="Cursor" Value="Arrow"/>

@@ -102,8 +102,9 @@ internal sealed class MemberAvatarPickerWindow : Window
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         });
         Slider Slider(string name, double max, double value) {
-            var row = new DockPanel(); var label = Label(name); label.Width = 82; DockPanel.SetDock(label, Dock.Left); row.Children.Add(label);
-            var slider = new Slider { Minimum = max == 1 ? 0 : 1, Maximum = max, Value = value, TickFrequency = .05, Margin = new Thickness(0, 3, 0, 3) };
+            var row = new DockPanel(); var label = Label(name); label.Width = 82; label.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(label, Dock.Left); row.Children.Add(label);
+            var slider = new Slider { Minimum = max == 1 ? 0 : 1, Maximum = max, Value = value, TickFrequency = .05, Height = 22, Margin = new Thickness(0, 1, 0, 1) };
             AutomationProperties.SetName(slider, name); row.Children.Add(slider); crop.Children.Add(row); return slider;
         }
         var zoom = Slider("裁剪缩放", 4, 1); var horizontal = Slider("水平位置", 1, .5); var vertical = Slider("垂直位置", 1, .5);

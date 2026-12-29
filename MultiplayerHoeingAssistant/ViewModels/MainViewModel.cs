@@ -2503,38 +2503,14 @@ public partial class MainViewModel : INotifyPropertyChanged
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right
         };
-        btnPanel.Children.Add(new Button
-        {
-            Content = "取消",
-            Width = 80, Height = 30,
-            Margin = new Thickness(0, 0, 10, 0),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-            Cursor = System.Windows.Input.Cursors.Hand
-        });
+        btnPanel.Children.Add(new Button { Content = "取消", Width = 80, Height = 30, Margin = new Thickness(0, 0, 10, 0) });
         ((Button)btnPanel.Children[^1]).Click += (_, _) => window.Close();
 
         var okBtn = new Button
         {
-            Content = "确定",
-            Width = 80, Height = 30,
-            FontWeight = FontWeights.SemiBold,
-            BorderThickness = new Thickness(0),
-            Cursor = System.Windows.Input.Cursors.Hand
+            Content = "确定", Width = 80, Height = 30,
+            Style = (Style)window.FindResource("MemberDialogPrimaryButton")
         };
-        okBtn.Background = new System.Windows.Media.LinearGradientBrush
-        {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
-        };
-        okBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
         okBtn.Click += (_, _) =>
         {
             confirmed = true;
@@ -3529,38 +3505,14 @@ public partial class MainViewModel : INotifyPropertyChanged
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right
         };
-        btnPanel.Children.Add(new Button
-        {
-            Content = "取消",
-            Width = 80, Height = 30,
-            Margin = new Thickness(0, 0, 10, 0),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-            Cursor = System.Windows.Input.Cursors.Hand
-        });
+        btnPanel.Children.Add(new Button { Content = "取消", Width = 80, Height = 30, Margin = new Thickness(0, 0, 10, 0) });
         ((Button)btnPanel.Children[^1]).Click += (_, _) => window.Close();
 
         var okBtn = new Button
         {
-            Content = "确定",
-            Width = 80, Height = 30,
-            FontWeight = FontWeights.SemiBold,
-            BorderThickness = new Thickness(0),
-            Cursor = System.Windows.Input.Cursors.Hand
+            Content = "确定", Width = 80, Height = 30,
+            Style = (Style)window.FindResource("MemberDialogPrimaryButton")
         };
-        okBtn.Background = new System.Windows.Media.LinearGradientBrush
-        {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
-        };
-        okBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
         okBtn.Click += (_, _) =>
         {
             confirmed = true;
@@ -4088,53 +4040,23 @@ public partial class MainViewModel : INotifyPropertyChanged
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 16, 0, 0)
         };
-        btnPanel.Children.Add(new Button
-        {
-            Content = "取消",
-            Width = 80, Height = 30,
-            Margin = new Thickness(0, 0, 10, 0),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-            Cursor = System.Windows.Input.Cursors.Hand
-        });
+        btnPanel.Children.Add(new Button { Content = "取消", Width = 80, Height = 30, Margin = new Thickness(0, 0, 10, 0) });
         // 取消
         ((Button)btnPanel.Children[^1]).Click += (_, _) => window.Close();
 
         // 清除定时上线按钮（深色，危险操作）。点击后 result="" 表示清除。
         btnPanel.Children.Add(new Button
         {
-            Content = "清除定时",
-            Width = 88, Height = 30,
-            Margin = new Thickness(0, 0, 10, 0),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x8E, 0x6E, 0x6E)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF0, 0xB0, 0x9A)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x66, 0xD4, 0x6E, 0x6E)),
-            Cursor = System.Windows.Input.Cursors.Hand
+            Content = "清除定时", Width = 88, Height = 30, Margin = new Thickness(0, 0, 10, 0),
+            Style = (Style)window.FindResource("MemberDialogDangerButton")
         });
         ((Button)btnPanel.Children[^1]).Click += (_, _) => { result = ""; window.Close(); };
 
         var okBtn = new Button
         {
-            Content = "确定",
-            Width = 80, Height = 30,
-            FontWeight = FontWeights.SemiBold,
-            BorderThickness = new Thickness(0),
-            Cursor = System.Windows.Input.Cursors.Hand
+            Content = "确定", Width = 80, Height = 30,
+            Style = (Style)window.FindResource("MemberDialogPrimaryButton")
         };
-        okBtn.Background = new System.Windows.Media.LinearGradientBrush
-        {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
-        };
-        okBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
         okBtn.Click += (_, _) =>
         {
             var hh = hourBox.SelectedIndex is >= 0 and < 24 ? hourBox.SelectedIndex : DateTime.Now.Hour;
@@ -4232,7 +4154,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             FontSize = 15,
             FontWeight = FontWeights.SemiBold,
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE8, 0xC9, 0x6D)),
-            HorizontalAlignment = HorizontalAlignment.Center
+            HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap
         };
         Grid.SetRow(titleLabel, 0);
         Grid.SetColumnSpan(titleLabel, 2);
@@ -4245,10 +4167,8 @@ public partial class MainViewModel : INotifyPropertyChanged
             TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0xD4, 0xAF, 0x37)),
-            BorderThickness = new Thickness(1),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xCC, 0x26, 0x23, 0x4E)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA)),
+            Style = (Style)window.FindResource("BasicInput"), Height = double.NaN,
+            VerticalContentAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 0, 0, 14),
             FontSize = 13,
             Padding = new Thickness(10, 8, 10, 8)
         };
@@ -4264,20 +4184,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 Content = "清除记录",
                 Width = 80, Height = 30,
                 HorizontalAlignment = HorizontalAlignment.Left,
-                FontWeight = FontWeights.SemiBold,
-                BorderThickness = new Thickness(0),
-                Cursor = System.Windows.Input.Cursors.Hand,
-                Background = new System.Windows.Media.LinearGradientBrush
-                {
-                    StartPoint = new System.Windows.Point(0, 0),
-                    EndPoint = new System.Windows.Point(1, 1),
-                    GradientStops =
-                    {
-                        new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xE8, 0x6D, 0x6D), 0),
-                        new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0x37, 0x37), 1)
-                    }
-                },
-                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xFF, 0xF0, 0xF0))
+                Style = (Style)window.FindResource("MemberDialogDangerButton")
             };
             clearBtn.Click += (_, _) =>
             {
@@ -4291,24 +4198,9 @@ public partial class MainViewModel : INotifyPropertyChanged
 
         var okBtn = new Button
         {
-            Content = "确定",
-            Width = 80, Height = 30,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            FontWeight = FontWeights.SemiBold,
-            BorderThickness = new Thickness(0),
-            Cursor = System.Windows.Input.Cursors.Hand
+            Content = "确定", Width = 80, Height = 30, HorizontalAlignment = HorizontalAlignment.Right,
+            Style = (Style)window.FindResource("MemberDialogPrimaryButton")
         };
-        okBtn.Background = new System.Windows.Media.LinearGradientBrush
-        {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
-        };
-        okBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
         okBtn.Click += (_, _) => window.Close();
         Grid.SetRow(okBtn, 3);
         Grid.SetColumn(okBtn, 1);
@@ -4679,6 +4571,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 var item = new System.Windows.Controls.ListBoxItem
                 {
                     Content = "[配置]" + g,
+                    ContentTemplate = (DataTemplate)window.FindResource("MemberDialogWrappedText"),
                     Background = System.Windows.Media.Brushes.Transparent,
                     BorderThickness = new System.Windows.Thickness(0),
                     Foreground = new System.Windows.Media.SolidColorBrush(dim),
@@ -4694,6 +4587,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 var item = new System.Windows.Controls.ListBoxItem
                 {
                     Content = "[一条龙]" + o,
+                    ContentTemplate = (DataTemplate)window.FindResource("MemberDialogWrappedText"),
                     Background = System.Windows.Media.Brushes.Transparent,
                     BorderThickness = new System.Windows.Thickness(0),
                     Foreground = new System.Windows.Media.SolidColorBrush(dim),
@@ -4780,6 +4674,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                     IsEnabled = idx > 0,
                     Margin = new System.Windows.Thickness(0, 0, 2, 0)
                 };
+                System.Windows.Automation.AutomationProperties.SetName(upBtn, $"上移 {gName}");
                 var capturedIdx = idx;
                 var capturedName = gName;
                 upBtn.Click += (_, _) =>
@@ -4813,6 +4708,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                     IsEnabled = idx < currentSelected.Count - 1,
                     Margin = new System.Windows.Thickness(0, 0, 2, 0)
                 };
+                System.Windows.Automation.AutomationProperties.SetName(downBtn, $"下移 {gName}");
                 downBtn.Click += (_, _) =>
                 {
                     var ci = currentSelected.IndexOf(capturedName);
@@ -4840,6 +4736,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                     Cursor = System.Windows.Input.Cursors.Hand,
                     ToolTip = "移除"
                 };
+                System.Windows.Automation.AutomationProperties.SetName(delBtn, $"移除 {gName}");
                 delBtn.Click += (_, _) =>
                 {
                     currentSelected.Remove(capturedName);
@@ -5072,42 +4969,15 @@ public partial class MainViewModel : INotifyPropertyChanged
         };
         System.Windows.Controls.Grid.SetRow(btnPanel, 4);
 
-        var cancelBtn = new System.Windows.Controls.Button
-        {
-            Content = "取消",
-            Width = 80,
-            Height = 30,
-            Margin = new System.Windows.Thickness(0, 0, 8, 0),
-            Cursor = System.Windows.Input.Cursors.Hand,
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new System.Windows.Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0))
-        };
+        var cancelBtn = new Button { Content = "取消", Width = 80, Height = 30, Margin = new Thickness(0, 0, 8, 0) };
         cancelBtn.Click += (_, _) => window.Close();
 
         // 鎏金保存按钮
-        var saveBtn = new System.Windows.Controls.Button
+        var saveBtn = new Button
         {
-            Content = "保存",
-            Width = 80,
-            Height = 30,
-            Cursor = System.Windows.Input.Cursors.Hand,
-            FontWeight = System.Windows.FontWeights.SemiBold,
-            BorderThickness = new System.Windows.Thickness(0)
+            Content = "保存", Width = 80, Height = 30,
+            Style = (Style)window.FindResource("MemberDialogPrimaryButton")
         };
-        // 鎏金渐变背景
-        saveBtn.Background = new System.Windows.Media.LinearGradientBrush
-        {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
-        };
-        saveBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
         // 远程保存依赖本窗口持有的原房间会话；不要在等待执行端回执时释放它。
         window.Closing += (_, e) => { if (!saveBtn.IsEnabled) e.Cancel = true; };
         saveBtn.Click += async (_, _) =>
@@ -6994,31 +6864,12 @@ public partial class MainViewModel : INotifyPropertyChanged
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right
         };
-        var cancelBtn = new Button
-        {
-            Content = "取消", Width = 80, Height = 30, Margin = new Thickness(0, 0, 10, 0),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-            Cursor = System.Windows.Input.Cursors.Hand
-        };
+        var cancelBtn = new Button { Content = "取消", Width = 80, Height = 30, Margin = new Thickness(0, 0, 10, 0) };
         var okBtn = new Button
         {
             Content = "确定切换", Width = 80, Height = 30,
-            FontWeight = FontWeights.SemiBold, BorderThickness = new Thickness(0), Cursor = System.Windows.Input.Cursors.Hand
+            Style = (Style)window.FindResource("MemberDialogPrimaryButton")
         };
-        okBtn.Background = new System.Windows.Media.LinearGradientBrush
-        {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
-        };
-        okBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
         btnPanel.Children.Add(cancelBtn);
         btnPanel.Children.Add(okBtn);
         Grid.SetRow(btnPanel, 4);
@@ -7609,7 +7460,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             }
         };
         MemberDialogTheme.Apply(dialog);
-        var panel = new StackPanel { Margin = new Thickness(16) };
+        var panel = new StackPanel();
         panel.Children.Add(new TextBlock
         {
             Text = bindingOther
@@ -7623,30 +7474,24 @@ public partial class MainViewModel : INotifyPropertyChanged
         });
         var list = new ListBox
         {
-            ItemsSource = names, Height = 260, FontSize = 13,
+        ItemsSource = names, MaxHeight = 260, FontSize = 13,
+            ItemTemplate = (DataTemplate)dialog.FindResource("MemberDialogWrappedText"),
             BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0xD4, 0xAF, 0x37)),
             BorderThickness = new Thickness(1),
             Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xCC, 0x26, 0x23, 0x4E)),
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA))
         };
-        panel.Children.Add(list);
-        var bindBtnBg = new System.Windows.Media.LinearGradientBrush
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+        var okBtn = new Button
         {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
+            Content = "绑定", Width = 120, Height = 30, Margin = new Thickness(0, 12, 8, 0),
+            Style = (Style)dialog.FindResource("MemberDialogPrimaryButton")
         };
-        var okBtn = new Button { Content = "绑定", Width = 120, Margin = new Thickness(0, 12, 8, 0), FontWeight = FontWeights.SemiBold, Background = bindBtnBg, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16)), BorderThickness = new Thickness(0), Cursor = System.Windows.Input.Cursors.Hand };
-        var cancelBtn = new Button { Content = "取消", Width = 120, Margin = new Thickness(8, 12, 0, 0), Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)), Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)), BorderThickness = new Thickness(1), BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)), Cursor = System.Windows.Input.Cursors.Hand };
+        var cancelBtn = new Button { Content = "取消", Width = 120, Height = 30, Margin = new Thickness(8, 12, 0, 0) };
         var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         btnRow.Children.Add(okBtn);
         btnRow.Children.Add(cancelBtn);
-        panel.Children.Add(btnRow);
-        dialog.Content = panel;
+        MemberDialogTheme.SetContentWithFooter(dialog, list, btnRow, panel);
 
         string? selected = null;
         okBtn.Click += (_, _) => { selected = list.SelectedItem?.ToString(); dialog.DialogResult = true; };
@@ -7741,7 +7586,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         {
             Title = $"确认下发",
             Width = 440,
-            Height = 190,
+            SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Application.Current.MainWindow,
             WindowStyle = WindowStyle.SingleBorderWindow,
@@ -7759,7 +7604,8 @@ public partial class MainViewModel : INotifyPropertyChanged
                 }
             }
         };
-        var panel = new StackPanel { Margin = new Thickness(20) };
+        MemberDialogTheme.Apply(dialog);
+        var panel = new StackPanel();
         panel.Children.Add(new TextBlock
         {
             Text = $"确认对 {onlineCount} 个在线成员下发「{key}」→ 本机{(isOneClick ? "一条龙" : "配置组")}「{value}」？",
@@ -7769,24 +7615,17 @@ public partial class MainViewModel : INotifyPropertyChanged
             TextWrapping = TextWrapping.Wrap
         });
         var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 24, 0, 0) };
-        var confirmBtnBg = new System.Windows.Media.LinearGradientBrush
+        var cancelBtn = new Button { Content = "取消", Width = 90, Height = 30, Margin = new Thickness(0, 0, 8, 0) };
+        var modifyBtn = new Button { Content = "修改", Width = 90, Height = 30, Margin = new Thickness(0, 0, 8, 0) };
+        var confirmBtn = new Button
         {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
+            Content = "确认", Width = 90, Height = 30,
+            Style = (Style)dialog.FindResource("MemberDialogPrimaryButton")
         };
-        var cancelBtn = new Button { Content = "取消", Width = 90, Margin = new Thickness(0, 0, 8, 0), Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)), Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)), BorderThickness = new Thickness(1), BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)), Cursor = System.Windows.Input.Cursors.Hand };
-        var modifyBtn = new Button { Content = "修改", Width = 90, Margin = new Thickness(0, 0, 8, 0), Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)), Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)), BorderThickness = new Thickness(1), BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)), Cursor = System.Windows.Input.Cursors.Hand };
-        var confirmBtn = new Button { Content = "确认", Width = 90, FontWeight = FontWeights.SemiBold, Background = confirmBtnBg, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16)), BorderThickness = new Thickness(0), Cursor = System.Windows.Input.Cursors.Hand };
         btnRow.Children.Add(cancelBtn);
         btnRow.Children.Add(modifyBtn);
         btnRow.Children.Add(confirmBtn);
-        panel.Children.Add(btnRow);
-        dialog.Content = panel;
+        MemberDialogTheme.SetContentWithFooter(dialog, panel, btnRow);
 
         string result = "cancel";
         confirmBtn.Click += (_, _) => { result = "confirm"; dialog.DialogResult = true; };
@@ -7940,13 +7779,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                 Content = "选择绑定",
                 Width = 100,
                 Height = 28,
-                VerticalAlignment = VerticalAlignment.Center,
-                FontSize = 12,
-                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-                BorderThickness = new Thickness(1),
-                BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-                Cursor = System.Windows.Input.Cursors.Hand
+                VerticalAlignment = VerticalAlignment.Center
             };
             var capturedMember = member;
             selectBtn.Click += async (_, _) =>
@@ -7985,31 +7818,12 @@ public partial class MainViewModel : INotifyPropertyChanged
         // 按钮
         var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
         Grid.SetRow(btnRow, 3);
-        var cancelBtn = new Button
-        {
-            Content = "取消", Width = 90, Height = 32, Margin = new Thickness(0, 0, 8, 0),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-            Cursor = System.Windows.Input.Cursors.Hand
-        };
+        var cancelBtn = new Button { Content = "取消", Width = 90, Height = 32, Margin = new Thickness(0, 0, 8, 0) };
         var executeBtn = new Button
         {
-            Content = "确认执行", Width = 110, Height = 32, FontWeight = FontWeights.SemiBold,
-            Cursor = System.Windows.Input.Cursors.Hand, BorderThickness = new Thickness(0)
+            Content = "确认执行", Width = 110, Height = 32,
+            Style = (Style)dialog.FindResource("MemberDialogPrimaryButton")
         };
-        executeBtn.Background = new System.Windows.Media.LinearGradientBrush
-        {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
-        };
-        executeBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
         btnRow.Children.Add(cancelBtn);
         btnRow.Children.Add(executeBtn);
         panel.Children.Add(btnRow);
@@ -8346,12 +8160,13 @@ public partial class MainViewModel : INotifyPropertyChanged
         };
         MemberDialogTheme.Apply(dialog);
 
-        var stack = new StackPanel { Margin = new Thickness(20) };
+        var stack = new StackPanel();
 
         // 标题
         stack.Children.Add(new TextBlock
         {
             Text = $"「{configName}」共 {taskList.Count} 个任务",
+            MaxHeight = 44, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = configName,
             FontSize = 15, FontWeight = FontWeights.SemiBold,
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE8, 0xC9, 0x6D)),
             Margin = new Thickness(0, 0, 0, 4), TextWrapping = TextWrapping.Wrap
@@ -8370,7 +8185,8 @@ public partial class MainViewModel : INotifyPropertyChanged
             stack.Children.Add(new TextBlock
             {
                 Text = $"⚠ {sourceMember.PlayerName} 当前离线，清单来自其上次上报，执行前请确认",
-                FontSize = 11,
+                TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 36, ToolTip = sourceMember.PlayerName,
+                FontSize = 12,
                 Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD9, 0xA8, 0x4E)),
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 10)
@@ -8380,7 +8196,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         // 任务列表（ListBox 单选，每行含 CheckBox）
         var listBox = new ListBox
         {
-            Height = 300,
+            MaxHeight = 300,
             BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0xD4, 0xAF, 0x37)),
             BorderThickness = new Thickness(1),
             Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xCC, 0x26, 0x23, 0x4E)),
@@ -8429,8 +8245,8 @@ public partial class MainViewModel : INotifyPropertyChanged
         listBox.SelectedIndex = 0;
         // 自定义 ItemTemplate 显示 CheckBox + 文本（双向绑定 IsEnabled）
         var itemTemplate = new DataTemplate();
-        var factory = new FrameworkElementFactory(typeof(System.Windows.Controls.StackPanel));
-        factory.SetValue(System.Windows.Controls.StackPanel.OrientationProperty, System.Windows.Controls.Orientation.Horizontal);
+        ScrollViewer.SetHorizontalScrollBarVisibility(listBox, ScrollBarVisibility.Disabled);
+        var factory = new FrameworkElementFactory(typeof(DockPanel));
         var checkBox = new FrameworkElementFactory(typeof(System.Windows.Controls.CheckBox));
         checkBox.SetValue(FrameworkElement.VerticalAlignmentProperty, System.Windows.VerticalAlignment.Center);
         checkBox.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 6, 0));
@@ -8443,38 +8259,24 @@ public partial class MainViewModel : INotifyPropertyChanged
         factory.AppendChild(checkBox);
         var textBlock = new FrameworkElementFactory(typeof(System.Windows.Controls.TextBlock));
         textBlock.SetValue(FrameworkElement.VerticalAlignmentProperty, System.Windows.VerticalAlignment.Center);
+        textBlock.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap);
         textBlock.SetBinding(System.Windows.Controls.TextBlock.TextProperty, new System.Windows.Data.Binding("Text"));
         factory.AppendChild(textBlock);
         itemTemplate.VisualTree = factory;
         listBox.ItemTemplate = itemTemplate;
-        stack.Children.Add(listBox);
 
         // 按钮区
         var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-        var cancelBtn = new Button { Content = "取消", Width = 90, Height = 32, Margin = new Thickness(0, 0, 10, 0),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-            Cursor = System.Windows.Input.Cursors.Hand };
-        var okBtn = new Button { Content = "确定", Width = 90, Height = 32,
-            FontWeight = FontWeights.SemiBold, BorderThickness = new Thickness(0), Cursor = System.Windows.Input.Cursors.Hand };
-        okBtn.Background = new System.Windows.Media.LinearGradientBrush
+        var cancelBtn = new Button { Content = "取消", Width = 90, Height = 32, Margin = new Thickness(0, 0, 10, 0) };
+        var okBtn = new Button
         {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
+            Content = "确定", Width = 90, Height = 32,
+            Style = (Style)dialog.FindResource("MemberDialogPrimaryButton")
         };
-        okBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
         btnPanel.Children.Add(cancelBtn);
         btnPanel.Children.Add(okBtn);
-        stack.Children.Add(btnPanel);
 
-        dialog.Content = stack;
+        MemberDialogTheme.SetContentWithFooter(dialog, listBox, btnPanel, stack);
 
         var result = "0";
         bool confirmed = false;
@@ -8588,7 +8390,7 @@ public partial class MainViewModel : INotifyPropertyChanged
             }
         };
         MemberDialogTheme.Apply(dialog);
-        var stack = new StackPanel { Margin = new Thickness(16) };
+        var stack = new StackPanel();
         stack.Children.Add(new TextBlock
         {
             Text = $"请选择从第几个任务开始执行（{configName}）:",
@@ -8604,47 +8406,29 @@ public partial class MainViewModel : INotifyPropertyChanged
             stack.Children.Add(new TextBlock
             {
                 Text = $"⚠ {fallbackReason}",
-                FontSize = 11,
+                FontSize = 12,
                 Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xD9, 0xA8, 0x4E)),
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 10)
             });
         }
 
-        var numBox = new TextBox { Text = "0", Height = 36,
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xCC, 0x26, 0x23, 0x4E)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA)),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0xD4, 0xAF, 0x37)),
-            BorderThickness = new Thickness(1),
+        var numBox = new TextBox { Text = "0", Height = 36, Style = (Style)dialog.FindResource("BasicInput"),
             Margin = new Thickness(0, 0, 0, 12) };
-        stack.Children.Add(new TextBlock { Text = "0 = 从头开始，1 = 从第2个任务开始", FontSize = 11,
+        stack.Children.Add(new TextBlock { Text = "0 = 从头开始，1 = 从第2个任务开始", FontSize = 12,
             Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x9C, 0x97, 0xC0)), Margin = new Thickness(0, 0, 0, 4) });
         stack.Children.Add(numBox);
 
         var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var okBtn = new Button { Content = "确定", Width = 80, Height = 30, Margin = new Thickness(0, 0, 8, 0),
-            FontWeight = FontWeights.SemiBold, BorderThickness = new Thickness(0), Cursor = System.Windows.Input.Cursors.Hand };
-        okBtn.Background = new System.Windows.Media.LinearGradientBrush
+        var okBtn = new Button
         {
-            StartPoint = new System.Windows.Point(0, 0),
-            EndPoint = new System.Windows.Point(1, 1),
-            GradientStops =
-            {
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xEF, 0xD6, 0x8A), 0),
-                new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0xD4, 0xAF, 0x37), 1)
-            }
+            Content = "确定", Width = 80, Height = 30, Margin = new Thickness(0, 0, 8, 0),
+            Style = (Style)dialog.FindResource("MemberDialogPrimaryButton")
         };
-        okBtn.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x3A, 0x2F, 0x16));
-        var cancelBtn = new Button { Content = "取消", Width = 80, Height = 30,
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-            Cursor = System.Windows.Input.Cursors.Hand };
+        var cancelBtn = new Button { Content = "取消", Width = 80, Height = 30 };
         btnPanel.Children.Add(okBtn);
         btnPanel.Children.Add(cancelBtn);
-        stack.Children.Add(btnPanel);
-        dialog.Content = stack;
+        MemberDialogTheme.SetContentWithFooter(dialog, stack, btnPanel);
 
         int result = 0;
         bool confirmed = false;

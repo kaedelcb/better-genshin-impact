@@ -288,6 +288,8 @@ public partial class PetStatusPanelWindow : Window
                 Text = row.Key,
                 FontSize = 12,
                 Foreground = new SolidColorBrush(Color.FromRgb(0xE8, 0xC9, 0x6D)),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 6, 0),
                 VerticalAlignment = VerticalAlignment.Top
             };
             Grid.SetColumn(label, 0);
@@ -296,7 +298,7 @@ public partial class PetStatusPanelWindow : Window
             {
                 Text = row.Value,
                 FontSize = 12,
-                Foreground = new SolidColorBrush(Color.FromRgb(0xEE, 0xEA, 0xDD)),
+                Foreground = new SolidColorBrush(Color.FromRgb(0xF4, 0xF2, 0xFA)),
                 TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = VerticalAlignment.Top
             };

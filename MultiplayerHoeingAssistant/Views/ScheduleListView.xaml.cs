@@ -42,11 +42,22 @@ public partial class ScheduleListView : UserControl
     private bool _savingEditContext;
     public ScheduleListView()
     {
-        InitializeComponent(); DataContextChanged += (_, _) => Observe();
+        InitializeComponent();
+        CompositionUiTheme.Apply(this);
+        Resources[typeof(Expander)] = (Style)FindResource("CompositionExpander");
+        DataContextChanged += (_, _) => Observe();
         Catalog.PreviewMouseLeftButtonDown+=RememberDragStart;Tray.PreviewMouseLeftButtonDown+=RememberDragStart;
         PreviewMouseLeftButtonUp+=(_,_)=>FinishGesture();
     }
-    private void ViewLoaded(object sender, RoutedEventArgs e) => Observe();
+    private void ViewLoaded(object sender, RoutedEventArgs e)
+    {
+        if (TryFindResource("GoldScrollViewer") is Style viewer)
+        {
+            Catalog.Resources[typeof(ScrollViewer)] = viewer;
+            Tray.Resources[typeof(ScrollViewer)] = viewer;
+        }
+        Observe();
+    }
     private void ViewUnloaded(object sender, RoutedEventArgs e) => Detach();
     private void Detach()
     {
@@ -131,7 +142,7 @@ public partial class ScheduleListView : UserControl
         return 1439;
     }
     private static Brush Brush(string color) => (Brush)new BrushConverter().ConvertFromString(color)!;
-    private TextBlock Text(string text, double x, double y, string color = "#9AA7BB")
+    private TextBlock Text(string text, double x, double y, string color = "#B8B1D4")
     {
         var label = new TextBlock { Text=text, Foreground=Brush(color), FontSize=11 };
         Canvas.SetLeft(label,x); Canvas.SetTop(label,y); Timeline.Children.Add(label); return label;
@@ -178,7 +189,7 @@ public partial class ScheduleListView : UserControl
                     {
                         var pixelsPerMinute=(_hourY[hour+1]-_hourY[hour])/60;
                         var step=new[]{1,2,5,10,15,30,60}.First(n=>n*pixelsPerMinute>=16);
-                        for(var tickMinute=step;tickMinute<60;tickMinute+=step){var display=hour*60+tickMinute;Text($"{((display+Offset)%1440)/60:00}:{tickMinute:00}",4,Y(display)-6,"#817A89");Line(Left,Y(display),Timeline.Width,Y(display),"#292735");}
+                        for(var tickMinute=step;tickMinute<60;tickMinute+=step){var display=hour*60+tickMinute;Text($"{((display+Offset)%1440)/60:00}:{tickMinute:00}",4,Y(display)-6,"#9C97C0");Line(Left,Y(display),Timeline.Width,Y(display),"#292735");}
                     }
             for(var lane=0;lane<lanes;lane++)
             {
@@ -191,7 +202,7 @@ public partial class ScheduleListView : UserControl
             var pending=draft.Nodes.Where(n=>n.ScheduleMinute is null).ToArray();
             Tray.ItemsSource=pending;TrayPane.Visibility=pending.Length==0?Visibility.Collapsed:Visibility.Visible;
             TrayTitle.Text=$"待安排 · {pending.Length} 项（拖到时间轴定时，或点击设置）";
-            if(draft.Nodes.Count==0)Text("点击「添加任务」，安排你的第一个任务。",Left+8,Header+35,"#AAB6C5");
+            if(draft.Nodes.Count==0)Text("点击「添加任务」，安排你的第一个任务。",Left+8,Header+35,"#B8B1D4");
             foreach(var laneGroup in CollisionLaneGroups(draft.Nodes,lanes))
             {
                 var ordered=laneGroup.OrderBy(DisplayMinute).ToArray();
@@ -217,7 +228,7 @@ public partial class ScheduleListView : UserControl
                     if(group.Count>1 && !_expanded.Contains(key))
                     {
                         var content=string.Join("\n",group.Take(5).Select(n=>$"{n.ScheduleTimeText}  {n.DisplayName}"));
-                        var card=new Button { Content=$"▸ {group.Count} 项 · 就地展开\n"+content, Width=LaneWidth*(groupEnd-groupLane)-12,HorizontalContentAlignment=HorizontalAlignment.Left,Background=Brush("#242634"),Foreground=Brush("#E0C479"),Padding=new Thickness(8),ToolTip="跨列相交任务合为同一集合；每项仍保留真实时刻，点击展开分钟刻度" };
+                        var card=new Button { Content=$"▸ {group.Count} 项 · 就地展开\n"+content, Width=LaneWidth*(groupEnd-groupLane)-12,HorizontalContentAlignment=HorizontalAlignment.Left,Background=Brush("#29243F"),Foreground=Brush("#E8C96D"),Padding=new Thickness(8),ToolTip="跨列相交任务合为同一集合；每项仍保留真实时刻，点击展开分钟刻度" };
                         card.Click+=(_,_)=>{foreach(var hour in group.Select(n=>DisplayMinute(n)/60).Distinct())_expanded.Add(hour+":"+groupLane+":"+group[0].Model.NodeId);Draw();}; Place(card,Left+groupLane*LaneWidth+6,Y(DisplayMinute(group[0]))); 
                     }
                     else
@@ -228,7 +239,7 @@ public partial class ScheduleListView : UserControl
                             if(same.Length>1)
                             {
                                 var start=same.Min(n=>Math.Clamp(n.LaneIndex,0,lanes-1));var end=same.Max(n=>Math.Clamp(n.LaneIndex+n.LaneSpan,start+1,lanes));
-                                var card=new Button {Content=$"{same[0].ScheduleTimeText} · 同刻 {same.Length} 项 ▾",Width=LaneWidth*(end-start)-12,Background=Brush("#242634"),Foreground=Brush("#E0C479")};
+                                var card=new Button {Content=$"{same[0].ScheduleTimeText} · 同刻 {same.Length} 项 ▾",Width=LaneWidth*(end-start)-12,Background=Brush("#29243F"),Foreground=Brush("#E8C96D")};
                                 var menu=new ContextMenu();foreach(var node in same){var item=new MenuItem {Header=node.DisplayName};item.Click+=(_,_)=>draft.SelectedNode=node;menu.Items.Add(item);} card.Click+=(_,_)=>{menu.PlacementTarget=card;menu.IsOpen=true;};Place(card,Left+start*LaneWidth+6,Y(instant.Key));
                             }
                             else NodeCard(same[0],Math.Clamp(same[0].LaneIndex,0,lanes-1));
@@ -268,7 +279,7 @@ public partial class ScheduleListView : UserControl
         var runs=Host?.ActiveRuns.Where(r=>r.WorkflowId==Draft?.Draft.WorkflowId).ToArray() ?? [];
         var marker=runs.Any(r=>r.CurrentNodeId==node.NodeIdentity)?" ▶ 当前":runs.Any(r=>r.NextNodeIds.Contains(node.NodeIdentity))?" → 下一候选":"";
         var observer=string.IsNullOrWhiteSpace(node.ObservationKeyword)?"":" 📡";
-        var card=new Button {Content=$"{node.ScheduleTimeText}  {(node.ScheduleModeIndex==1?"🔒":node.ScheduleModeIndex==2?"🕊":"●")}  {node.DisplayName}{observer}{marker}",Width=LaneWidth*Math.Clamp(node.LaneSpan,1,(Draft?.Lanes.Count ?? 1)-lane)-12,Height=32,Padding=new Thickness(6),HorizontalContentAlignment=HorizontalAlignment.Left,Background=Brush(marker.Length>0?"#343D3B":"#242B3D"),Foreground=Brush(marker.Length>0?"#E0C479":"#D7DBE5"),Tag=node,ToolTip=node.KindName+" · "+node.StrategySummary};
+        var card=new Button {Content=$"{node.ScheduleTimeText}  {(node.ScheduleModeIndex==1?"🔒":node.ScheduleModeIndex==2?"🕊":"●")}  {node.DisplayName}{observer}{marker}",Width=LaneWidth*Math.Clamp(node.LaneSpan,1,(Draft?.Lanes.Count ?? 1)-lane)-12,Height=32,Padding=new Thickness(6),HorizontalContentAlignment=HorizontalAlignment.Left,Background=Brush(marker.Length>0?"#514326":"#353052"),Foreground=Brush(marker.Length>0?"#E8C96D":"#F4F2FA"),Tag=node,ToolTip=node.KindName+" · "+node.StrategySummary};
         card.Click+=(_,_)=>{if(Draft is {} draft)draft.SelectedNode=node;SetPanel("node");FocusTimeline();};card.PreviewMouseLeftButtonDown+=RememberDragStart;card.PreviewMouseMove+=NodeDrag;Place(card,Left+lane*LaneWidth+6,Y(DisplayMinute(node)));
         if(node.IsCondition)
             foreach(var side in new[]{"yes","no"})
@@ -343,7 +354,16 @@ public partial class ScheduleListView : UserControl
         for(var lane=0;lane<draft.Lanes.Count;lane++)Choice("车道："+draft.Lanes[lane],"lane:"+lane);
         var at=new MenuItem{Header="指定车道的时刻…"};at.Click+=(_,_)=>{
             var panel=new StackPanel{Margin=new Thickness(16)};var lanes=new ComboBox{ItemsSource=draft.Lanes,SelectedIndex=0};var time=new TextBox{Text="12:00",Margin=new Thickness(0,8,0,8)};var ok=new Button{Content="连接"};
-            panel.Children.Add(lanes);panel.Children.Add(time);panel.Children.Add(ok);var dialog=new Window{Title="选择去向时刻",Content=panel,Width=280,Height=190,Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner};
+            panel.Children.Add(lanes);panel.Children.Add(time);panel.Children.Add(ok);
+            var dialog = new Window
+            {
+                Title = "选择去向时刻", Content = panel, Width = 280, Height = 190,
+                Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Background = Brush("#1B1943"), Foreground = Brush("#F4F2FA"), FontFamily = FontFamily
+            };
+            CompositionUiTheme.ApplyEditor(dialog);
+            CompositionUiTheme.StyleCombo(lanes);
+            CompositionUiTheme.StyleButton(ok, primary: true);
             ok.Click+=(_,_)=>{if(!TimeOnly.TryParseExact(time.Text,"HH:mm",out _)){time.ToolTip="请输入HH:mm";return;}var target="time:"+lanes.SelectedIndex+":"+time.Text;draft.SetTarget(source,target,side);dialog.Close();Draw();};dialog.ShowDialog();
         };menu.Items.Add(at);menu.PlacementTarget=anchor;menu.IsOpen=true;
     }
@@ -402,7 +422,7 @@ public partial class ScheduleListView : UserControl
     private void MoreFlow(object sender,RoutedEventArgs e)
     {
         if(Host is not {} host)return;
-        var menu=new ContextMenu {Background=Brush("#222535"),Foreground=Brush("#D7DBE5")};
+        var menu=new ContextMenu {Background=Brush("#232048"),Foreground=Brush("#F4F2FA")};
         menu.Items.Add(new MenuItem {Header="新建计划",Command=host.NewFlowCommand});
         menu.Items.Add(new MenuItem {Header="预览 / 选择运行起点",Command=host.PreviewFlowCommand,CommandParameter=FlowChoice.SelectedItem,IsEnabled=FlowChoice.SelectedItem is WorkflowListItemVm {CanPreview:true}});
         menu.Items.Add(new MenuItem {Header="刷新计划和资源",Command=host.RefreshCommand});
@@ -521,24 +541,24 @@ public partial class ScheduleListView : UserControl
         var categoryButtons=new Button[categoryNames.Length];
         var categoryBar=new Grid {Margin=new Thickness(0,0,0,12)};
         for(var i=0;i<categoryNames.Length;i++)categoryBar.ColumnDefinitions.Add(new ColumnDefinition());
-        var searchLabel=new TextBlock {Text="搜索当前类别",Foreground=Brush("#AAB6C5"),Margin=new Thickness(0,0,0,5)};
+        var searchLabel=new TextBlock {Text="搜索当前类别",Foreground=Brush("#B8B1D4"),Margin=new Thickness(0,0,0,5)};
         var search=new TextBox {Name="TaskPickerSearch",Margin=new Thickness(0,0,0,8),ToolTip="按名称或所属配置搜索",Style=(Style)FindResource(typeof(TextBox))};
         var pick=new ListBox {Name="TaskPickerChoices",Height=230,DisplayMemberPath=nameof(TaskPickerChoice.Label),Style=(Style)FindResource(typeof(ListBox)),ItemContainerStyle=(Style)FindResource("TaskPickerListItem")};
         ScrollViewer.SetHorizontalScrollBarVisibility(pick,ScrollBarVisibility.Disabled);
         ScrollViewer.SetVerticalScrollBarVisibility(pick,ScrollBarVisibility.Auto);
-        var empty=new TextBlock {Foreground=Brush("#AAB6C5"),Margin=new Thickness(0,8,0,0),Visibility=Visibility.Collapsed};
-        var timeLabel=new TextBlock {Text="开始时间（HH:mm，留空为待安排）",Foreground=Brush("#AAB6C5"),Margin=new Thickness(0,4,0,5)};
+        var empty=new TextBlock {Foreground=Brush("#B8B1D4"),Margin=new Thickness(0,8,0,0),Visibility=Visibility.Collapsed};
+        var timeLabel=new TextBlock {Text="开始时间（HH:mm，留空为待安排）",Foreground=Brush("#B8B1D4"),Margin=new Thickness(0,4,0,5)};
         var time=new TextBox {Name="TaskPickerTime",Text="",Margin=new Thickness(0,0,0,12),ToolTip="HH:mm，留空暂不排程",Style=(Style)FindResource(typeof(TextBox))};
-        var laneLabel=new TextBlock {Text="车道",Foreground=Brush("#AAB6C5"),Margin=new Thickness(0,0,0,5)};
+        var laneLabel=new TextBlock {Text="车道",Foreground=Brush("#B8B1D4"),Margin=new Thickness(0,0,0,5)};
         var lane=new ComboBox {ItemsSource=draft.Lanes,SelectedIndex=0,Style=(Style)FindResource(typeof(ComboBox)),ItemContainerStyle=(Style)FindResource(typeof(ComboBoxItem))};
         var back=new Button {Name="TaskPickerBack",Content="上一步",Visibility=Visibility.Collapsed,Margin=new Thickness(0,0,8,0),Style=(Style)FindResource(typeof(Button))};
-        var next=new Button {Name="TaskPickerNext",Content="下一步",IsEnabled=false,Style=(Style)FindResource(typeof(Button))};
+        var next=new Button {Name="TaskPickerNext",Content="下一步",IsEnabled=false,Style=(Style)FindResource("BasicPrimaryButton")};
         var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,16,0,0)};
         actions.Children.Add(back);actions.Children.Add(next);
-        var summary=new TextBlock {Text="第一步：按类别选择要添加的内容",Margin=new Thickness(0,0,0,12),Foreground=Brush("#E5D9BB"),TextWrapping=TextWrapping.Wrap};
+        var summary=new TextBlock {Text="第一步：按类别选择要添加的内容",Margin=new Thickness(0,0,0,12),Foreground=Brush("#F2E3B6"),TextWrapping=TextWrapping.Wrap};
         var panel=new StackPanel {Margin=new Thickness(18)};
         foreach(var control in new UIElement[]{summary,categoryBar,searchLabel,search,pick,empty,timeLabel,time,laneLabel,lane,actions})panel.Children.Add(control);
-        var window=new Window {Title="添加任务",Content=panel,Width=600,MaxWidth=SystemParameters.WorkArea.Width-40,SizeToContent=SizeToContent.Height,Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Brush("#1C1E2A")};
+        var window=new Window {Title="添加任务",FontFamily=FontFamily,Content=panel,Width=600,MaxWidth=SystemParameters.WorkArea.Width-40,SizeToContent=SizeToContent.Height,Owner=Window.GetWindow(this),WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=Brush("#1B1943")};
         // A modal window does not inherit its owner's resources. Style the ListBox's internal ScrollViewer too.
         if(TryFindResource("GoldScrollViewer") is Style goldScrollViewer)
             window.Resources[typeof(ScrollViewer)]=goldScrollViewer;
@@ -562,8 +582,8 @@ public partial class ScheduleListView : UserControl
             for(var i=0;i<categoryButtons.Length;i++)
             {
                 categoryButtons[i].Content=$"{categoryNames[i]} ({ChoicesFor(i).Length})";
-                categoryButtons[i].Background=Brush(i==category?"#6B5831":"#292D3E");
-                categoryButtons[i].Foreground=Brush("#F1E7D0");
+                categoryButtons[i].Background=Brush(i==category?"#E8C96D":"#353052");
+                categoryButtons[i].Foreground=Brush(i==category?"#211B32":"#F4F2FA");
             }
             var filter=search.Text.Trim();
             var matches=ChoicesFor(category).Where(choice=>choice.Label.Contains(filter,StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -681,7 +701,7 @@ public partial class ScheduleListView : UserControl
         if(_popup is not null){_popup.Activate();return;}
         var view=new ScheduleListView {_popupView=true,DataContext=DataContext};
         view.MinHeight=0;
-        _popup=new Window {Title="槲寄生 · 调度列表",Content=view,Width=1100,Height=720,MinWidth=480,MinHeight=360,Background=Brush("#151722")};
+        _popup=new Window {Title="槲寄生 · 调度列表",Content=view,Width=1100,Height=720,MinWidth=480,MinHeight=360,Background=Brush("#1B1943")};
         if(_popupBounds is {} bounds){_popup.Left=bounds.Left;_popup.Top=bounds.Top;_popup.Width=bounds.Width;_popup.Height=bounds.Height;}
         var topmost=new MenuItem {Header="窗口置顶",IsCheckable=true};topmost.Checked+=(_,_)=>{if(_popup is not null)_popup.Topmost=true;};topmost.Unchecked+=(_,_)=>{if(_popup is not null)_popup.Topmost=false;};_popup.ContextMenu=new ContextMenu();_popup.ContextMenu.Items.Add(topmost);
         MinHeight=0;Height=110;TimelineContent.Visibility=Footnote.Visibility=Visibility.Collapsed;

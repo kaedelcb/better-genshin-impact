@@ -33,7 +33,8 @@ internal sealed partial class RoomExecutionSettingsWindow
         var targets = new WrapPanel { Margin = new Thickness(0, 10, 0, 18) };
         foreach (var member in _room.Members!.Where(m => m.Uid != source.Uid && !IsHolder(m.Uid)))
         {
-            var target = Named(new CheckBox { Content = NameOf(member.Uid), Style = StyleFor("RoomLaunchCheck"), IsChecked = _batchTargets.Contains(member.Uid), Margin = new Thickness(0, 4, 16, 4) }, member.Uid);
+            var target = Named(new CheckBox { Content = NameOf(member.Uid), ContentTemplate = WrappingText,
+                Style = StyleFor("RoomLaunchCheck"), IsChecked = _batchTargets.Contains(member.Uid), Margin = new Thickness(0, 4, 16, 4) }, member.Uid);
             target.Click += (_, _) => { if (target.IsChecked == true) _batchTargets.Add(member.Uid); else _batchTargets.Remove(member.Uid); };
             targets.Children.Add(target);
         }
@@ -83,11 +84,11 @@ internal sealed partial class RoomExecutionSettingsWindow
             Sync();
             panel.Children.Add(Card(group));
         }
-        var notice = Hint("");
+        var notice = Warning("");
         panel.Children.Add(notice);
         Prompt("按项复制", panel, ActionButton("取消", Dismiss), ActionButton("预览修改", () =>
         {
-            if (_batchFields.Count == 0 || _batchTargets.Count == 0) { notice.Text = "请先选择成员和需要复制的参数。"; return; }
+            if (_batchFields.Count == 0 || _batchTargets.Count == 0) { notice.Text = "请先选择成员和需要复制的参数。"; notice.BringIntoView(); return; }
             _ = PrepareCopyAsync(source, fields);
         }, true));
     }
@@ -158,7 +159,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                     if (changed == 0) panel.Children.Add(Hint("其余参数无变化"));
                 }
                 catch (Exception ex) { _batchResults[uid] = NameOf(uid) + " · " + (ex is InvalidOperationException ? ex.Message : "读取失败") + "，跳过"; }
-                if (_batchResults.TryGetValue(uid, out var reason)) panel.Children.Add(Hint(reason));
+                if (_batchResults.TryGetValue(uid, out var reason)) panel.Children.Add(Warning(reason));
             }
             var confirm = ActionButton("确认保存", () => { Dismiss(keepCopy: true); _ = ApplyChangesAsync(null); }, true);
             confirm.IsEnabled = _drafts.Count > 0;

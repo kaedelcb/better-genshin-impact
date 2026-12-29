@@ -18,6 +18,7 @@ public partial class FlowPreviewWindow : Window
     private FlowPreviewWindow(string title, IReadOnlyList<StartupStep> steps, Window? owner)
     {
         InitializeComponent();
+        CompositionUiTheme.ApplyEditor(this);
         // 屏幕工作区适配：尺寸压到所在屏 95% 内并居中钳位，防止高缩放/小屏下窗口被截（与 MainWindow/SettingsWindow 同款）
         MultiplayerHoeingAssistant.Helpers.DpiAwarenessController.Initialize(this);
         Owner = owner;
@@ -28,6 +29,17 @@ public partial class FlowPreviewWindow : Window
 
         var lines = new List<FlowLine>();
         AddChain(steps, 0, lines);
+        // 深层分支按相同比例收紧缩进，窄窗内仍能区分相邻层级。
+        var maxIndent = lines.Max(line => line.IndentMargin.Left);
+        if (maxIndent > 144)
+        {
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var margin = lines[i].IndentMargin;
+                margin.Left *= 144 / maxIndent;
+                lines[i] = lines[i] with { IndentMargin = margin };
+            }
+        }
         Lines.ItemsSource = lines;
     }
 
@@ -63,7 +75,7 @@ public partial class FlowPreviewWindow : Window
     }
 
     private static FlowLine Line(int depth, string icon, string name, string suffix) =>
-        new(new Thickness(depth * 18, 2, 0, 2), icon, name, suffix);
+        new(new Thickness(depth * 18, 3, 4, 3), icon, name, suffix);
 
     /// <summary>弹窗展示一条子链的流程（模态）。托盘/静默场景主窗口不可见时无 Owner 居中屏幕显示。</summary>
     public static void Show(string title, IReadOnlyList<StartupStep> steps, Window? owner = null)

@@ -9,7 +9,43 @@
          全程不需要键盘输入。 -->
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="PickerBoolToVis"/>
+        <Style x:Key="PickerTimeItem" TargetType="ListBoxItem">
+            <Setter Property="Padding" Value="4,3"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="#F4F2FA"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                CornerRadius="4" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Stretch"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3DD4AF37"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E8C96D"/>
+                                <Setter Property="Foreground" Value="#211B32"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FFF2C8"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="PickerTimeList" TargetType="ListBox">
+            <Setter Property="ItemContainerStyle" Value="{StaticResource PickerTimeItem}"/>
+            <Setter Property="ItemTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding}" HorizontalAlignment="Center" FontFamily="Consolas"/>
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ListBox">
@@ -34,9 +70,13 @@
                 <ControlTemplate TargetType="ToggleButton">
                     <Border x:Name="Bd" Background="#2A1C1640" BorderBrush="#80D4AF37"
                             BorderThickness="1" CornerRadius="7" Padding="5,2" SnapsToDevicePixels="True">
-                        <StackPanel Orientation="Horizontal">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
                             <TextBlock x:Name="ValueText" FontSize="{Binding FontSize, RelativeSource={RelativeSource AncestorType=UserControl}}" FontWeight="Medium"
-                                       Foreground="#FFFFFF" VerticalAlignment="Center" FontFamily="Consolas">
+                                       Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontFamily="Consolas">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
                                         <Setter Property="Text" Value="{Binding Value, RelativeSource={RelativeSource AncestorType=UserControl}}"/>
@@ -51,9 +91,9 @@
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
-                            <TextBlock Text="▾" FontSize="8" Foreground="#D4AF37"
+                            <TextBlock Grid.Column="1" Text="▾" FontSize="10" Foreground="#E8C96D"
                                        VerticalAlignment="Center" Margin="4,1,0,0"/>
-                        </StackPanel>
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
@@ -62,6 +102,12 @@
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="#3B2E1A40"/>
                             <Setter TargetName="Bd" Property="BorderBrush" Value="#F0E8C96D"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="#FFF2C8"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Bd" Property="Opacity" Value="0.75"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Bd" Property="Opacity" Value="0.5"/>
@@ -76,125 +122,38 @@
                Opened="PickerPopup_Opened">
             <Border Background="#232048" BorderBrush="#80D4AF37" BorderThickness="1"
                     CornerRadius="8" Padding="8" Margin="0,4,0,0">
-                <StackPanel>
+                <StackPanel MinWidth="150">
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <!-- 三列滚选：时(00-23) / 分(00-59) / 秒(00-59) -->
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="时" FontSize="10" Foreground="#9C97C0" HorizontalAlignment="Center" Margin="0,0,0,2"/>
-                            <ListBox x:Name="HourList" Style="{StaticResource PickerTimeList}" Width="46" MaxHeight="150" Background="Transparent"
+                            <TextBlock Text="时" FontSize="12" Foreground="#B8B1D4" HorizontalAlignment="Center" Margin="0,0,0,4"/>
+                            <ListBox x:Name="HourList" AutomationProperties.Name="时" Style="{StaticResource PickerTimeList}" MinWidth="48" MaxHeight="150" Background="Transparent"
                                      BorderThickness="1" BorderBrush="#40D4AF37"
-                                     FontSize="12" Foreground="#F4F2FA" SelectionChanged="List_SelectionChanged">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding}" HorizontalAlignment="Center" FontFamily="Consolas"/>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                                <ListBox.ItemContainerStyle>
-                                    <Style TargetType="ListBoxItem">
-                                        <Setter Property="Padding" Value="4,2"/>
-                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                                        <Setter Property="Template">
-                                            <Setter.Value>
-                                                <ControlTemplate TargetType="ListBoxItem">
-                                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
-                                                        <ContentPresenter HorizontalAlignment="Stretch"/>
-                                                    </Border>
-                                                    <ControlTemplate.Triggers>
-                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                            <Setter TargetName="Bd" Property="Background" Value="#3DD4AF37"/>
-                                                        </Trigger>
-                                                        <Trigger Property="IsSelected" Value="True">
-                                                            <Setter TargetName="Bd" Property="Background" Value="#D4AF37"/>
-                                                            <Setter Property="Foreground" Value="#1E2230"/>
-                                                        </Trigger>
-                                                    </ControlTemplate.Triggers>
-                                                </ControlTemplate>
-                                            </Setter.Value>
-                                        </Setter>
-                                    </Style>
-                                </ListBox.ItemContainerStyle>
-                            </ListBox>
+                                     FontSize="12" Foreground="#F4F2FA" SelectionChanged="List_SelectionChanged"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Margin="6,0,0,0">
-                            <TextBlock Text="分" FontSize="10" Foreground="#9C97C0" HorizontalAlignment="Center" Margin="0,0,0,2"/>
-                            <ListBox x:Name="MinuteList" Style="{StaticResource PickerTimeList}" Width="46" MaxHeight="150" Background="Transparent"
+                            <TextBlock Text="分" FontSize="12" Foreground="#B8B1D4" HorizontalAlignment="Center" Margin="0,0,0,4"/>
+                            <ListBox x:Name="MinuteList" AutomationProperties.Name="分" Style="{StaticResource PickerTimeList}" MinWidth="48" MaxHeight="150" Background="Transparent"
                                      BorderThickness="1" BorderBrush="#40D4AF37"
-                                     FontSize="12" Foreground="#F4F2FA" SelectionChanged="List_SelectionChanged">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding}" HorizontalAlignment="Center" FontFamily="Consolas"/>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                                <ListBox.ItemContainerStyle>
-                                    <Style TargetType="ListBoxItem">
-                                        <Setter Property="Padding" Value="4,2"/>
-                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                                        <Setter Property="Template">
-                                            <Setter.Value>
-                                                <ControlTemplate TargetType="ListBoxItem">
-                                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
-                                                        <ContentPresenter HorizontalAlignment="Stretch"/>
-                                                    </Border>
-                                                    <ControlTemplate.Triggers>
-                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                            <Setter TargetName="Bd" Property="Background" Value="#3DD4AF37"/>
-                                                        </Trigger>
-                                                        <Trigger Property="IsSelected" Value="True">
-                                                            <Setter TargetName="Bd" Property="Background" Value="#D4AF37"/>
-                                                            <Setter Property="Foreground" Value="#1E2230"/>
-                                                        </Trigger>
-                                                    </ControlTemplate.Triggers>
-                                                </ControlTemplate>
-                                            </Setter.Value>
-                                        </Setter>
-                                    </Style>
-                                </ListBox.ItemContainerStyle>
-                            </ListBox>
+                                     FontSize="12" Foreground="#F4F2FA" SelectionChanged="List_SelectionChanged"/>
                         </StackPanel>
                         <StackPanel x:Name="SecondsColumn" Grid.Column="2" Margin="6,0,0,0"
                                     Visibility="{Binding ShowSeconds, ElementName=PickerRoot, Converter={StaticResource PickerBoolToVis}}">
-                            <TextBlock Text="秒" FontSize="10" Foreground="#9C97C0" HorizontalAlignment="Center" Margin="0,0,0,2"/>
-                            <ListBox x:Name="SecondList" Style="{StaticResource PickerTimeList}" Width="46" MaxHeight="150" Background="Transparent"
+                            <TextBlock Text="秒" FontSize="12" Foreground="#B8B1D4" HorizontalAlignment="Center" Margin="0,0,0,4"/>
+                            <ListBox x:Name="SecondList" AutomationProperties.Name="秒" Style="{StaticResource PickerTimeList}" MinWidth="48" MaxHeight="150" Background="Transparent"
                                      BorderThickness="1" BorderBrush="#40D4AF37"
-                                     FontSize="12" Foreground="#F4F2FA" SelectionChanged="List_SelectionChanged">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding}" HorizontalAlignment="Center" FontFamily="Consolas"/>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                                <ListBox.ItemContainerStyle>
-                                    <Style TargetType="ListBoxItem">
-                                        <Setter Property="Padding" Value="4,2"/>
-                                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                                        <Setter Property="Template">
-                                            <Setter.Value>
-                                                <ControlTemplate TargetType="ListBoxItem">
-                                                    <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
-                                                        <ContentPresenter HorizontalAlignment="Stretch"/>
-                                                    </Border>
-                                                    <ControlTemplate.Triggers>
-                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                            <Setter TargetName="Bd" Property="Background" Value="#3DD4AF37"/>
-                                                        </Trigger>
-                                                        <Trigger Property="IsSelected" Value="True">
-                                                            <Setter TargetName="Bd" Property="Background" Value="#D4AF37"/>
-                                                            <Setter Property="Foreground" Value="#1E2230"/>
-                                                        </Trigger>
-                                                    </ControlTemplate.Triggers>
-                                                </ControlTemplate>
-                                            </Setter.Value>
-                                        </Setter>
-                                    </Style>
-                                </ListBox.ItemContainerStyle>
-                            </ListBox>
+                                     FontSize="12" Foreground="#F4F2FA" SelectionChanged="List_SelectionChanged"/>
                         </StackPanel>
                     </Grid>
                     <Grid Margin="0,8,0,0">
+                        <Grid.Resources>
+                            <ResourceDictionary Source="BasicTaskCenterStyles.xaml"/>
+                        </Grid.Resources>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
@@ -202,58 +161,11 @@
                         </Grid.ColumnDefinitions>
                         <Button x:Name="ClearButton" Grid.Column="0" Content="清空" Click="ClearButton_Click" Margin="0,0,6,0"
                                 Visibility="{Binding AllowEmpty, ElementName=PickerRoot, Converter={StaticResource PickerBoolToVis}}"
-                                Background="#2A1C1640" Foreground="#F4F2FA" BorderBrush="#80D4AF37" BorderThickness="1"
-                                Padding="6,4" FontSize="11" Cursor="Hand" ToolTip="清空时间，恢复未设置">
-                            <Button.Template>
-                                <ControlTemplate TargetType="Button">
-                                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6"
-                                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                                            Padding="{TemplateBinding Padding}">
-                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Bd" Property="Background" Value="#38251040"/>
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Button.Template>
-                        </Button>
+                                Style="{StaticResource BasicButton}" MinWidth="44" Height="28" Padding="5,0" FontSize="12" ToolTip="清空时间，恢复未设置"/>
                         <Button Grid.Column="1" Content="现在" Click="NowButton_Click" Margin="0,0,3,0"
-                                Background="#2A1C1640" Foreground="#F4F2FA" BorderBrush="#80D4AF37" BorderThickness="1"
-                                Padding="0,4" FontSize="11" Cursor="Hand" ToolTip="填入当前时间并确认">
-                            <Button.Template>
-                                <ControlTemplate TargetType="Button">
-                                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6"
-                                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                                            Padding="{TemplateBinding Padding}">
-                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Bd" Property="Background" Value="#38251040"/>
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Button.Template>
-                        </Button>
+                                Style="{StaticResource BasicButton}" MinWidth="44" Height="28" Padding="5,0" FontSize="12" ToolTip="填入当前时间并确认"/>
                         <Button Grid.Column="2" Content="完成" Click="ConfirmButton_Click" Margin="3,0,0,0"
-                                Background="#D4AF37" Foreground="#1E2230" BorderThickness="0" FontWeight="SemiBold"
-                                Padding="0,4" FontSize="11" Cursor="Hand" ToolTip="确认所选时间">
-                            <Button.Template>
-                                <ControlTemplate TargetType="Button">
-                                    <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6"
-                                            Padding="{TemplateBinding Padding}">
-                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                    </Border>
-                                    <ControlTemplate.Triggers>
-                                        <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Bd" Property="Background" Value="#E0BC45"/>
-                                        </Trigger>
-                                    </ControlTemplate.Triggers>
-                                </ControlTemplate>
-                            </Button.Template>
-                        </Button>
+                                Style="{StaticResource BasicPrimaryButton}" MinWidth="44" Height="28" Padding="5,0" FontSize="12" ToolTip="确认所选时间"/>
                     </Grid>
                 </StackPanel>
             </Border>

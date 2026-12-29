@@ -39,6 +39,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <ContentPresenter Grid.Column="0" TextElement.Foreground="#FFFFFF"
                                                                   Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                                  ContentTemplateSelector="{Binding ItemTemplateSelector, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                                                   VerticalAlignment="Center" HorizontalAlignment="Left" IsHitTestVisible="False"/>
                                                 <Path Grid.Column="1" Data="M 0,0 L 4,4 L 8,0" Stroke="{DynamicResource Gold}"
                                                       StrokeThickness="1.6" StrokeLineJoin="Round" VerticalAlignment="Center" Margin="8,0,0,0"/>
@@ -51,6 +52,13 @@
                                             </Trigger>
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="Bd" Property="Background" Value="#38251040"/>
+                                            </Trigger>
+                                            <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True">
+                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#F7DB8A"/>
+                                            </DataTrigger>
+                                            <Trigger Property="IsEnabled" Value="False">
+                                                <Setter TargetName="Bd" Property="Opacity" Value="0.55"/>
+                                                <Setter Property="Cursor" Value="Arrow"/>
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -79,13 +87,23 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ComboBoxItem">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="5" Padding="10,7" SnapsToDevicePixels="True">
-                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="5" Padding="9,6" BorderThickness="1" BorderBrush="Transparent" SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"
+                                ContentTemplate="{Binding ItemTemplate, RelativeSource={RelativeSource AncestorType=ComboBox}}"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Gold}"/>
                                 <Setter TargetName="Bd" Property="Background" Value="#3DD4AF37"/>
                                 <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3B2E1A"/>
+                                <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.55"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -102,13 +120,20 @@
             <Setter Property="Padding" Value="8,4"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="CaretBrush" Value="{DynamicResource Gold}"/>
+            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
-                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}">
-                            <ScrollViewer x:Name="PART_ContentHost"/>
+                        <Border x:Name="Input" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7">
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
                         </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="#B8A364"/></Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Input" Property="Opacity" Value="0.55"/></Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -119,20 +144,24 @@
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource Dim}"/>
             <Setter Property="FontSize" Value="13"/>
-            <Setter Property="Padding" Value="12,6"/>
-            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="9,6"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource AssistantFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd" Background="Transparent" BorderThickness="0,0,0,2"
-                                BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
+                                BorderBrush="{TemplateBinding BorderBrush}" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter Property="Foreground" Value="{DynamicResource White}"/>
+                                <Setter TargetName="Bd" Property="Background" Value="#126E6EB4"/>
                             </Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.72"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.55"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -145,6 +174,7 @@
             <Setter Property="Foreground" Value="{DynamicResource Dim}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Width" Value="72"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
         </Style>
 
         <!-- 行内副标签：同一行里后续字段的小标签，不占固定宽度，避免大空隙 -->
@@ -177,16 +207,27 @@
             <Setter Property="Foreground" Value="{DynamicResource Dim}"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="Padding" Value="4,1"/>
+            <Setter Property="MinWidth" Value="22"/>
+            <Setter Property="MinHeight" Value="22"/>
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource AssistantFocusVisual}"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        <Border x:Name="HitArea" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="4">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter Property="Foreground" Value="{DynamicResource White}"/>
+                                <Setter TargetName="HitArea" Property="Background" Value="#426E6EB4"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="HitArea" Property="Opacity" Value="0.72"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Cursor" Value="Arrow"/>
+                                <Setter Property="Opacity" Value="0.55"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -254,7 +295,7 @@
         <!-- 一条链的「＋ 添加节点」按钮 + 弹层（DataContext=StepChainViewModel） -->
         <DataTemplate x:Key="ChainAddButton">
             <Grid HorizontalAlignment="Center" Margin="0,2,0,0">
-                <Button x:Name="AddNodeBtn" Content="＋" Style="{DynamicResource BtnGhost}" Padding="12,2" FontSize="13"
+                <Button AutomationProperties.Name="添加节点" x:Name="AddNodeBtn" Content="＋" Style="{DynamicResource BtnGhost}" Padding="12,2" FontSize="13"
                         ToolTip="在此链末尾添加节点（链以「结束流程」或「跳转」收尾时不可再添加）" Command="{Binding OpenAddPopupCommand}"
                         IsEnabled="{Binding HasNoEndFlow}"/>
                 <Popup IsOpen="{Binding IsAddPopupOpen, Mode=TwoWay}" StaysOpen="False"
@@ -316,7 +357,7 @@
 
                             <!-- 拖拽手柄 -->
                             <Border Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0"
-                                    Cursor="SizeAll" ToolTip="按住拖动调整顺序（可跨分支拖动）"
+                                    Cursor="SizeAll" Background="Transparent" Padding="3" ToolTip="按住拖动调整顺序（可跨分支拖动）"
                                     PreviewMouseLeftButtonDown="DragHandle_MouseLeftButtonDown"
                                     PreviewMouseMove="DragHandle_MouseMove">
                                 <TextBlock Text="⠿" FontSize="14" Foreground="{DynamicResource Dim}"/>
@@ -351,16 +392,17 @@
                             </Border>
 
                             <!-- 名称 + 摘要 -->
-                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal">
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,6,0">
+                                <WrapPanel>
                                     <TextBlock Text="{Binding NumberText}" FontSize="11" Foreground="{DynamicResource Dim}"
                                                VerticalAlignment="Center" Margin="0,0,6,0"
                                                ToolTip="节点编号（跳转节点按编号选择目标；增删节点后编号会重排，已设置的跳转不受影响）"/>
-                                    <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="Medium"
+                                    <TextBlock Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}" TextTrimming="CharacterEllipsis"
+                                               FontSize="13" FontWeight="Medium"
                                                Foreground="{DynamicResource White}" VerticalAlignment="Center"/>
                                     <Border CornerRadius="5" Padding="6,1" Margin="8,0,0,0"
                                             Background="#299C97C0" VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding TypeName}" FontSize="9" Foreground="{DynamicResource Dim}"/>
+                                        <TextBlock Text="{Binding TypeName}" FontSize="10" TextWrapping="Wrap" Foreground="{DynamicResource Dim}"/>
                                     </Border>
                                     <!-- 条件节点分支提示 -->
                                     <Border CornerRadius="5" Padding="6,1" Margin="6,0,0,0"
@@ -375,7 +417,7 @@
                                                 </Style.Triggers>
                                             </Style>
                                         </Border.Style>
-                                        <TextBlock Text="是·否 分支（宽时左右 / 窄时上下）" FontSize="9" Foreground="{DynamicResource GoldText}"/>
+                                        <TextBlock Text="是·否 分支（宽时左右 / 窄时上下）" TextWrapping="Wrap" FontSize="10" Foreground="{DynamicResource GoldText}"/>
                                     </Border>
                                     <!-- 运行状态徽标（执行路径可视化）：颜色随状态变，执行中带呼吸闪烁 -->
                                     <Border CornerRadius="5" Padding="6,1" Margin="6,0,0,0" VerticalAlignment="Center">
@@ -413,7 +455,7 @@
                                                 </Style.Triggers>
                                             </Style>
                                         </Border.Style>
-                                        <TextBlock Text="{Binding RunStateBadgeText}" FontSize="9">
+                                        <TextBlock Text="{Binding RunStateBadgeText}" FontSize="10" TextWrapping="Wrap">
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock">
                                                     <Setter Property="Foreground" Value="{DynamicResource Anemo}"/>
@@ -422,7 +464,7 @@
                                                             <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
                                                         </DataTrigger>
                                                         <DataTrigger Binding="{Binding RunState}" Value="{x:Static models:NodeRunState.Failed}">
-                                                            <Setter Property="Foreground" Value="#EF5350"/>
+                                                            <Setter Property="Foreground" Value="#FFC6B9"/>
                                                         </DataTrigger>
                                                         <DataTrigger Binding="{Binding RunState}" Value="{x:Static models:NodeRunState.CondFalse}">
                                                             <Setter Property="Foreground" Value="{DynamicResource Pyro}"/>
@@ -435,7 +477,7 @@
                                             </TextBlock.Style>
                                         </TextBlock>
                                     </Border>
-                                </StackPanel>
+                                </WrapPanel>
                                 <TextBlock Text="{Binding Summary}" FontSize="10.5" Foreground="{DynamicResource Dim}"
                                            Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Summary}"/>
                                 <!-- 运行态附注行（条件判断依据等，有内容才显示） -->
@@ -469,15 +511,15 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <CheckBox IsChecked="{Binding Enabled, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"
+                                <CheckBox IsChecked="{Binding Enabled, Mode=TwoWay}" AutomationProperties.Name="启用节点" Style="{DynamicResource GuildCheckBox}"
                                           ToolTip="启用/禁用该节点" Margin="0,0,2,0"/>
-                                <Button Content="↑" Style="{StaticResource NodeAction}"
+                                <Button AutomationProperties.Name="上移节点" Content="↑" Style="{StaticResource NodeAction}"
                                         Command="{Binding DataContext.MoveUpCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                         CommandParameter="{Binding}" ToolTip="上移"/>
-                                <Button Content="↓" Style="{StaticResource NodeAction}"
+                                <Button AutomationProperties.Name="下移节点" Content="↓" Style="{StaticResource NodeAction}"
                                         Command="{Binding DataContext.MoveDownCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                         CommandParameter="{Binding}" ToolTip="下移"/>
-                                <Button Content="✕" Style="{StaticResource NodeAction}"
+                                <Button AutomationProperties.Name="删除节点" Content="✕" Style="{StaticResource NodeAction}"
                                         Command="{Binding DataContext.RemoveStepCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                         CommandParameter="{Binding}" ToolTip="删除该节点（条件节点会连同分支一起删除）"/>
                             </StackPanel>
@@ -498,12 +540,12 @@
                             </Border.Style>
                             <StackPanel>
                                 <!-- 通用：自定义名称 -->
-                                <StackPanel Orientation="Horizontal">
+                                <DockPanel MaxWidth="420" HorizontalAlignment="Left">
                                     <TextBlock Text="节点名称" Style="{StaticResource FieldLabel}"/>
                                     <TextBox Text="{Binding Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource GoldInput}" MinWidth="220"
+                                             Style="{StaticResource GoldInput}" MinWidth="160" AutomationProperties.Name="节点名称"
                                              ToolTip="留空则显示类型默认名"/>
-                                </StackPanel>
+                                </DockPanel>
 
                                 <!-- 共享寄存器节点：设置只写入，判断只读取；参数合同不依赖启动中心。 -->
                                 <StackPanel Margin="0,12,0,0">
@@ -573,31 +615,31 @@
                                     </WrapPanel.Style>
                                     <TextBlock Text="星期" Style="{StaticResource FieldLabel}"/>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                                        <CheckBox IsChecked="{Binding W1, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"/>
+                                        <CheckBox IsChecked="{Binding W1, Mode=TwoWay}" AutomationProperties.Name="星期一" Style="{DynamicResource GuildCheckBox}"/>
                                         <TextBlock Text="一" FontSize="11" Foreground="{DynamicResource White}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                                        <CheckBox IsChecked="{Binding W2, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"/>
+                                        <CheckBox IsChecked="{Binding W2, Mode=TwoWay}" AutomationProperties.Name="星期二" Style="{DynamicResource GuildCheckBox}"/>
                                         <TextBlock Text="二" FontSize="11" Foreground="{DynamicResource White}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                                        <CheckBox IsChecked="{Binding W3, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"/>
+                                        <CheckBox IsChecked="{Binding W3, Mode=TwoWay}" AutomationProperties.Name="星期三" Style="{DynamicResource GuildCheckBox}"/>
                                         <TextBlock Text="三" FontSize="11" Foreground="{DynamicResource White}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                                        <CheckBox IsChecked="{Binding W4, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"/>
+                                        <CheckBox IsChecked="{Binding W4, Mode=TwoWay}" AutomationProperties.Name="星期四" Style="{DynamicResource GuildCheckBox}"/>
                                         <TextBlock Text="四" FontSize="11" Foreground="{DynamicResource White}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                                        <CheckBox IsChecked="{Binding W5, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"/>
+                                        <CheckBox IsChecked="{Binding W5, Mode=TwoWay}" AutomationProperties.Name="星期五" Style="{DynamicResource GuildCheckBox}"/>
                                         <TextBlock Text="五" FontSize="11" Foreground="{DynamicResource White}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                                        <CheckBox IsChecked="{Binding W6, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"/>
+                                        <CheckBox IsChecked="{Binding W6, Mode=TwoWay}" AutomationProperties.Name="星期六" Style="{DynamicResource GuildCheckBox}"/>
                                         <TextBlock Text="六" FontSize="11" Foreground="{DynamicResource White}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <CheckBox IsChecked="{Binding W7, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"/>
+                                        <CheckBox IsChecked="{Binding W7, Mode=TwoWay}" AutomationProperties.Name="星期日" Style="{DynamicResource GuildCheckBox}"/>
                                         <TextBlock Text="日" FontSize="11" Foreground="{DynamicResource White}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </WrapPanel>
@@ -799,25 +841,24 @@
                                             </Style.Triggers>
                                         </Style>
                                     </WrapPanel.Style>
-                                    <StackPanel Orientation="Horizontal">
+                                    <WrapPanel Orientation="Horizontal">
                                         <TextBlock Text="程序路径" Style="{StaticResource FieldLabel}"/>
                                         <TextBox Text="{Binding Path, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                  Style="{StaticResource GoldInput}" Width="260"/>
                                         <Button Content="浏览…" Style="{DynamicResource BtnGhost}" Padding="10,3" Margin="8,0,0,0"
                                                 Click="BrowsePath_Click" Tag="{Binding}"/>
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                    </WrapPanel>
+                                    <WrapPanel Orientation="Horizontal" Margin="0,6,0,0">
                                         <TextBlock Text="启动参数" Style="{StaticResource FieldLabel}"/>
                                         <TextBox Text="{Binding Arguments, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                  Style="{StaticResource GoldInput}" Width="260"
                                                  ToolTip="可留空。参数由目标程序解析，展开下方“参数说明与常用示例”查看填写方法。"/>
-                                    </StackPanel>
+                                    </WrapPanel>
                                 </WrapPanel>
 
-                                <Expander Header="参数说明与常用示例" Margin="72,6,0,0" FontSize="11"
-                                          Foreground="{DynamicResource Dim}" HorizontalContentAlignment="Stretch">
-                                    <Expander.Style>
-                                        <Style TargetType="Expander">
+                                <Border Margin="72,6,0,0">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
                                             <Setter Property="Visibility" Value="Collapsed"/>
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding Kind}" Value="startGame">
@@ -828,7 +869,9 @@
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
-                                    </Expander.Style>
+                                    </Border.Style>
+                                    <Expander Header="参数说明与常用示例" FontSize="11" Style="{DynamicResource CompositionExpander}"
+                                              Foreground="{DynamicResource Dim}" HorizontalContentAlignment="Stretch">
                                     <Border Background="{DynamicResource Card}" CornerRadius="6" Padding="12,9" Margin="0,5,0,0">
                                         <StackPanel>
                                             <TextBlock Text="参数由目标软件决定，不同软件的参数不能混用。留空按软件默认方式启动。"
@@ -866,7 +909,8 @@
                                                        TextWrapping="Wrap" Margin="0,8,0,0"/>
                                         </StackPanel>
                                     </Border>
-                                </Expander>
+                                    </Expander>
+                                </Border>
 
                                 <!-- startProgram：填写账号后自动进入该账号既有的 Windows 桌面。 -->
                                 <WrapPanel>
@@ -899,13 +943,13 @@
                                             </Style.Triggers>
                                         </Style>
                                     </WrapPanel.Style>
-                                    <StackPanel Orientation="Horizontal">
+                                    <WrapPanel Orientation="Horizontal">
                                         <TextBlock Text="提示内容" Style="{StaticResource FieldLabel}"/>
                                         <TextBox Text="{Binding ConfirmMessage, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                  Style="{StaticResource GoldInput}" Width="300"
                                                  ToolTip="弹窗里显示的确认问题，留空则显示节点名"/>
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                    </WrapPanel>
+                                    <WrapPanel Orientation="Horizontal" Margin="0,6,0,0">
                                         <TextBlock Text="超时" Style="{StaticResource FieldLabel}"/>
                                         <TextBox Text="{Binding ConfirmTimeoutSecondsText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                  Style="{StaticResource GoldInput}" Width="56" Padding="6,2" HorizontalContentAlignment="Center"
@@ -916,7 +960,7 @@
                                             <ComboBoxItem Content="自动走「是」" Style="{StaticResource GoldComboItem}"/>
                                             <ComboBoxItem Content="自动走「否」" Style="{StaticResource GoldComboItem}"/>
                                         </ComboBox>
-                                    </StackPanel>
+                                    </WrapPanel>
                                     <TextBlock Text="弹窗会同时列出「是 / 否」两条分支的后续动作供判断；超时或直接关窗未选都按上面设置的默认走向。"
                                                FontSize="10" Foreground="{DynamicResource Dim}" TextWrapping="Wrap" MaxWidth="420" Margin="0,6,0,0"/>
                                 </WrapPanel>
@@ -948,12 +992,12 @@
                                             </Style.Triggers>
                                         </Style>
                                     </WrapPanel.Style>
-                                    <StackPanel Orientation="Horizontal">
+                                    <WrapPanel Orientation="Horizontal">
                                         <TextBlock Text="CMD 命令" Style="{StaticResource FieldLabel}"/>
                                         <TextBox Text="{Binding Arguments, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                  Style="{StaticResource GoldInput}" Width="330"
                                                  ToolTip="以 cmd /c 隐藏窗口执行，不等待结果"/>
-                                    </StackPanel>
+                                    </WrapPanel>
                                 </WrapPanel>
 
                                 <!-- wait -->
@@ -989,7 +1033,7 @@
                                     <TextBlock Text="目标房间" Style="{StaticResource FieldLabel}"/>
                                     <ComboBox Style="{StaticResource GoldComboBox}" Width="240"
                                               AutomationProperties.Name="目标房间" IsEnabled="{Binding CanSelectRoom}"
-                                              ItemsSource="{Binding RoomSwitchChoices}" DisplayMemberPath="Display" SelectedValuePath="Id"
+                                              ItemsSource="{Binding RoomSwitchChoices}" DisplayMemberPath="Display" SelectedValuePath="Id" ItemContainerStyle="{StaticResource GoldComboItem}"
                                               SelectedValue="{Binding RoomProfileId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
                                     <TextBlock Text="{Binding RoomHint}" TextWrapping="Wrap" MaxWidth="290" FontSize="10" Foreground="{DynamicResource Dim}"
                                                VerticalAlignment="Center" Margin="10,0,0,0"/>
@@ -1031,7 +1075,7 @@
                                     <TextBox Text="{Binding TriggerTime, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                              Style="{StaticResource GoldInput}" Width="64" Padding="6,2" HorizontalContentAlignment="Center"
                                              ToolTip="HH:mm，24 小时制；今天的该时刻已过则顺延到明天"/>
-                                    <CheckBox IsChecked="{Binding RepeatDaily, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}" Margin="14,0,4,0" VerticalAlignment="Center"/>
+                                    <CheckBox IsChecked="{Binding RepeatDaily, Mode=TwoWay}" AutomationProperties.Name="每天重复" Style="{DynamicResource GuildCheckBox}" Margin="14,0,4,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="每天重复" FontSize="11" Foreground="{DynamicResource White}" VerticalAlignment="Center"/>
                                     <TextBlock Text="（流程跑到此节点时挂载定时器，到点执行下方「到点执行」链）" FontSize="10" Foreground="{DynamicResource Dim}"
                                                VerticalAlignment="Center" Margin="10,0,0,0" MaxWidth="280" TextWrapping="Wrap"/>
@@ -1222,7 +1266,7 @@
                                     <TextBlock Text="跳转到" Style="{StaticResource FieldLabel}"/>
                                     <ComboBox Width="300" Style="{StaticResource GoldComboBox}"
                                               ItemsSource="{Binding DataContext.JumpTargetChoices, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                              DisplayMemberPath="Display" SelectedValuePath="StepId"
+                                              DisplayMemberPath="Display" SelectedValuePath="StepId" ItemContainerStyle="{StaticResource GoldComboItem}"
                                               SelectedValue="{Binding JumpTargetId, Mode=TwoWay}"
                                               ToolTip="按节点编号选择目标；保存的是节点身份，增删其他节点后编号变化也不影响跳转"/>
                                     <TextBlock Text="（执行目标节点及它后面的节点，本分支到此结束，外层流程照常继续；跳转必须是链的最后一个节点；同一次执行里已挂载的触发器不会重复挂载；会再次走到本跳转的目标不会执行）"
@@ -1243,10 +1287,10 @@
                                     <TextBlock Text="目标流程" Style="{StaticResource FieldLabel}"/>
                                     <ComboBox Width="220" Style="{StaticResource GoldComboBox}"
                                               ItemsSource="{Binding DataContext.TaskCenterFlowChoices, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                              DisplayMemberPath="Display" SelectedValuePath="WorkflowId"
+                                              DisplayMemberPath="Display" SelectedValuePath="WorkflowId" ItemContainerStyle="{StaticResource GoldComboItem}"
                                               SelectedValue="{Binding TaskCenterFlowId, Mode=TwoWay}"
                                               ToolTip="移交的目标任务中心流程（候选来自任务中心可用流程，仅选择体验，执行时由任务中心权威校验；目标缺失/隔离保留原身份显示「不可用」，不自动改选）"/>
-                                    <TextBlock Text="（默认受理后结束启动流程；需要执行后面的程序或电子狗时，勾选下方继续选项）"
+                                    <TextBlock Text="（默认受理后结束启动流程；需要执行后面的程序或电子狗时，勾选下方继续选项）" TextWrapping="Wrap"
                                                FontSize="10" Foreground="{DynamicResource Dim}" VerticalAlignment="Center" Margin="10,0,0,0"/>
                                 </WrapPanel>
                                 <!-- enterTaskCenter 第二行：移交语义（R4.9 §5 两行布局，三轮 S2） -->
@@ -1460,22 +1504,22 @@
                 </views:QuickStartControl>
             </StackPanel>
             <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="12,0,0,0">
-                <StackPanel x:Name="RemoteCenterToolbar" Orientation="Horizontal" Margin="0,0,12,0" VerticalAlignment="Center"
+                <WrapPanel x:Name="RemoteCenterToolbar" Orientation="Horizontal" Margin="0,2,6,2" VerticalAlignment="Center"
                             Visibility="{Binding DataContext.IsObserverMode, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}}">
-                    <ComboBox x:Name="RemoteCenterTargetChoice" Width="Auto" MaxWidth="360" Height="24" VerticalAlignment="Center" Margin="0,0,5,0"
+                    <ComboBox x:Name="RemoteCenterTargetChoice" AutomationProperties.Name="选择执行端实例" Width="Auto" MinWidth="96" MaxWidth="360" Height="28" VerticalAlignment="Center" Margin="0,0,5,0"
                               ItemsSource="{Binding DataContext.RemoteCenterTargets, RelativeSource={RelativeSource AncestorType=Window}}"
                               DisplayMemberPath="Label" Style="{StaticResource GoldComboBox}"
                               ItemContainerStyle="{StaticResource GoldComboItem}"
                               ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}, TargetNullValue=选择要操作的执行端实例, FallbackValue=选择要操作的执行端实例}" />
-                    <Button Content="扫描同机" Click="ScanLocalCenterClick" Height="24" VerticalAlignment="Center" Margin="0,0,5,0"
+                    <Button Content="扫描同机" Click="ScanLocalCenterClick" Height="28" VerticalAlignment="Center" Margin="0,0,5,0"
                             Style="{DynamicResource BtnGhost}" Padding="8,3" />
-                    <Button Content="重新读取" Click="ReloadRemoteCenterClick" Height="24" VerticalAlignment="Center" Margin="0,0,5,0"
+                    <Button Content="重新读取" Click="ReloadRemoteCenterClick" Height="28" VerticalAlignment="Center" Margin="0,0,5,0"
                             Style="{DynamicResource BtnGhost}" Padding="8,3"
                             Visibility="{Binding IsRemoteMode, Converter={StaticResource BoolToVis}}" />
-                    <Button x:Name="RemoteCenterSwitchButton" Content="连接执行端" Click="SwitchRemoteCenterClick" Height="24" VerticalAlignment="Center"
+                    <Button x:Name="RemoteCenterSwitchButton" Content="连接执行端" Click="SwitchRemoteCenterClick" Height="28" VerticalAlignment="Center"
                             Style="{DynamicResource BtnGold}" Padding="9,3" />
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                </WrapPanel>
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Content="启动中心" Command="{Binding SelectTabCommand}" CommandParameter="0">
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource MistletoeTabButton}">
@@ -1483,6 +1527,7 @@
                                     <DataTrigger Binding="{Binding SelectedTabIndex}" Value="0">
                                         <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
                                         <Setter Property="FontWeight" Value="SemiBold"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Gold}"/>
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -1500,6 +1545,7 @@
                                     <DataTrigger Binding="{Binding SelectedTabIndex}" Value="1">
                                         <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
                                         <Setter Property="FontWeight" Value="SemiBold"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Gold}"/>
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -1513,6 +1559,7 @@
                                     <DataTrigger Binding="{Binding SelectedTabIndex}" Value="2">
                                         <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
                                         <Setter Property="FontWeight" Value="SemiBold"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Gold}"/>
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -1526,12 +1573,13 @@
                                     <DataTrigger Binding="{Binding SelectedTabIndex}" Value="3">
                                         <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
                                         <Setter Property="FontWeight" Value="SemiBold"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Gold}"/>
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </Button.Style>
                     </Button>
-                </StackPanel>
+                </WrapPanel>
             </WrapPanel>
         </Grid>
 
@@ -1588,7 +1636,7 @@
                                 <!-- 行 1：自动执行开关 + 延迟 + 执行按钮（WrapPanel 分组：窄窗口按组折行，「延迟 N 秒」组内不截断） -->
                                 <WrapPanel Margin="0,0,0,8">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
-                                        <CheckBox IsChecked="{Binding FlowEnabled, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"/>
+                                        <CheckBox IsChecked="{Binding FlowEnabled, Mode=TwoWay}" AutomationProperties.Name="启动后自动执行流程" Style="{DynamicResource GuildCheckBox}"/>
                                         <TextBlock Text="启动后自动执行流程" FontSize="13" Foreground="{DynamicResource White}" VerticalAlignment="Center"
                                                    ToolTip="助手启动后延迟 N 秒自动执行下方启动流程"/>
                                         <TextBlock Text="延迟" FontSize="11" Foreground="{DynamicResource Dim}" VerticalAlignment="Center" Margin="14,0,6,0"/>
@@ -1603,7 +1651,7 @@
                                         <Button Content="✕ 取消" Style="{DynamicResource BtnGhost}" Padding="10,4" Margin="6,0,0,0"
                                                 Command="{Binding CancelRunCommand}" IsEnabled="{Binding IsRunning}"/>
                                     </StackPanel>
-                                    <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="{DynamicResource Dim}"
+                                    <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Dim}"
                                                VerticalAlignment="Center"/>
                                 </WrapPanel>
 
@@ -1613,7 +1661,7 @@
                                      导出发给其他机器、导入兼容单方案与整库两种文件，导入只入方案库不改动当前配置） -->
                                 <WrapPanel>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
-                                        <CheckBox IsChecked="{Binding AutoLaunchOnBoot, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"
+                                        <CheckBox IsChecked="{Binding AutoLaunchOnBoot, Mode=TwoWay}" AutomationProperties.Name="开机启动" Style="{DynamicResource GuildCheckBox}"
                                                   ToolTip="登录后以当前账户的最高可用权限启动；首次设置可能需要管理员授权"/>
                                         <TextBlock Text="开机启动" FontSize="12" Foreground="{DynamicResource White}" VerticalAlignment="Center"
                                                    ToolTip="助手随系统开机自启动；与「设置 → 启动策略」是同一个开关，两边实时同步"
@@ -1661,19 +1709,19 @@
                                         </ComboBox>
                                         <!-- 恢复/删除/导出/导入只留图标（悬停即时看 ToolTip）；导出=↑ 传出、导入=↓ 传入，
                                              与 ↩/✕ 同为箭头字形族，导入导出方向相反一眼可辨 -->
-                                        <Button Content="↩" Style="{DynamicResource BtnGhost}" Padding="6,3" FontSize="11" Margin="4,0,0,0"
+                                        <Button AutomationProperties.Name="恢复方案" Content="↩" Style="{DynamicResource BtnGhost}" Padding="6,3" FontSize="11" Margin="4,0,0,0"
                                                 Command="{Binding RestoreSchemeCommand}" IsEnabled="{Binding HasSelectedScheme}"
                                                 ToolTip="恢复：应用选中的方案（恢复前会把当前配置自动备份为「恢复前自动备份」）"
                                                 ToolTipService.InitialShowDelay="0"/>
-                                        <Button Content="✕" Style="{DynamicResource BtnGhost}" Padding="6,3" FontSize="11" Margin="4,0,0,0"
+                                        <Button AutomationProperties.Name="删除方案" Content="✕" Style="{DynamicResource BtnGhost}" Padding="6,3" FontSize="11" Margin="4,0,0,0"
                                                 Command="{Binding DeleteSchemeCommand}" IsEnabled="{Binding HasSelectedScheme}"
                                                 ToolTip="删除：移除选中的方案（不影响当前正在使用的配置）"
                                                 ToolTipService.InitialShowDelay="0"/>
-                                        <Button Content="↑" Style="{DynamicResource BtnGhost}" Padding="6,3" FontSize="11" Margin="4,0,0,0"
+                                        <Button AutomationProperties.Name="导出方案" Content="↑" Style="{DynamicResource BtnGhost}" Padding="6,3" FontSize="11" Margin="4,0,0,0"
                                                 Command="{Binding ExportSchemeCommand}" IsEnabled="{Binding HasSelectedScheme}"
                                                 ToolTip="导出：把选中的方案存为 JSON 文件，可发给其他机器的助手导入"
                                                 ToolTipService.InitialShowDelay="0"/>
-                                        <Button Content="↓" Style="{DynamicResource BtnGhost}" Padding="6,3" FontSize="11" Margin="4,0,0,0"
+                                        <Button AutomationProperties.Name="导入方案" Content="↓" Style="{DynamicResource BtnGhost}" Padding="6,3" FontSize="11" Margin="4,0,0,0"
                                                 Command="{Binding ImportSchemeCommand}"
                                                 ToolTip="导入：从 JSON 文件加入方案（兼容单方案与整库两种文件），只入方案库、不改当前配置；与现有方案重名时自动改名"
                                                 ToolTipService.InitialShowDelay="0"/>
@@ -1691,7 +1739,7 @@
                                     <WrapPanel VerticalAlignment="Center">
                                         <TextBlock Text="运行中触发器" Style="{DynamicResource SectionTitle}" Margin="0,0,8,0"/>
                                         <TextBlock Text="{Binding UnifiedTriggerCount}" Foreground="{DynamicResource GoldText}" FontSize="13" Margin="0,0,18,0"/>
-                                        <TextBlock Text="{Binding UnifiedTriggerSummary}" Foreground="{DynamicResource Dim}" FontSize="11" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding UnifiedTriggerSummary}" TextWrapping="Wrap" Foreground="{DynamicResource Dim}" FontSize="11" VerticalAlignment="Center"/>
                                     </WrapPanel>
                                 </Expander.Header>
                                 <StackPanel Margin="0,8,0,0">
@@ -1746,6 +1794,9 @@
                             <StackPanel>
                                 <TextBlock Text="执行端等待人工确认" Style="{DynamicResource SectionTitle}" Margin="0,0,0,6"/>
                                 <ListBox ItemsSource="{Binding RemotePrompts}" SelectedItem="{Binding SelectedRemotePrompt}"
+                                         Template="{DynamicResource AssistantListTemplate}" ItemContainerStyle="{DynamicResource AssistantListItem}"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                         BorderBrush="{DynamicResource GoldLine}" Padding="3"
                                          Background="#201D35" Foreground="{DynamicResource White}" MaxHeight="150" DisplayMemberPath="Message"/>
                                 <TextBlock Text="{Binding SelectedRemotePrompt.YesPreview, StringFormat=是：{0}}" TextWrapping="Wrap" Foreground="{DynamicResource Dim}"/>
                                 <TextBlock Text="{Binding SelectedRemotePrompt.NoPreview, StringFormat=否：{0}}" TextWrapping="Wrap" Foreground="{DynamicResource Dim}"/>
@@ -1770,7 +1821,7 @@
                                         <views:RegisterStripView DataContext="{Binding Registers}" IsCompact="True" Margin="10,0,6,0" />
                                     </WrapPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <CheckBox IsChecked="{Binding AutoExpandTakenBranch, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"
+                                        <CheckBox IsChecked="{Binding AutoExpandTakenBranch, Mode=TwoWay}" AutomationProperties.Name="执行时展开走过的分支" Style="{DynamicResource GuildCheckBox}"
                                                   ToolTip="执行时自动展开实际走到的分支，没走的分支灰显"/>
                                         <TextBlock Text="执行时展开走过的分支" FontSize="11" Foreground="{DynamicResource Dim}"
                                                    VerticalAlignment="Center" Margin="0,0,10,0"/>
@@ -1858,7 +1909,7 @@
                                                                     Converter={StaticResource BoolToVis}}" />
                     <!-- 高级模式先保留明确入口和状态，不把未完成时间轴伪装成可用产品。 -->
                     <Border Grid.Row="0" Visibility="{Binding IsAdvancedTaskCenterMode, Converter={StaticResource BoolToVis}}"
-                            Background="#202637" BorderBrush="#4A5168" BorderThickness="1" CornerRadius="6"
+                            Style="{DynamicResource QuestCard}"
                             Padding="24" Margin="0,12,0,0">
                         <StackPanel>
                             <Grid>

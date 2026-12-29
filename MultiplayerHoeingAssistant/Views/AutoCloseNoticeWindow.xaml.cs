@@ -27,6 +27,7 @@ public partial class AutoCloseNoticeWindow : Window
     {
         InitializeComponent();
         DpiAwarenessController.EnsureDpiAware();
+        QuickHoeingConfirmationWindow.FitToOwnerWorkArea(this);
 
         Title = title;
         MessageText.Text = message;
@@ -38,6 +39,7 @@ public partial class AutoCloseNoticeWindow : Window
         else
         {
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            MaxHeight = SystemParameters.WorkArea.Height * 0.95;
             ShowInTaskbar = true;
         }
 

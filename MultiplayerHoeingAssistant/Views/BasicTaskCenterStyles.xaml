@@ -21,7 +21,7 @@
                 </Border>
                 <ControlTemplate.Triggers>
                     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#E8C96D" /></Trigger>
-                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#E8C96D" /></Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#FFF2C8" /></Trigger>
                     <Trigger Property="IsPressed" Value="True"><Setter TargetName="Chrome" Property="Opacity" Value="0.7" /></Trigger>
                     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Chrome" Property="Opacity" Value="0.4" /></Trigger>
                 </ControlTemplate.Triggers>
@@ -31,6 +31,10 @@
     <Style x:Key="BasicPrimaryButton" TargetType="Button" BasedOn="{StaticResource BasicButton}">
         <Setter Property="Background" Value="#E8C96D" /><Setter Property="Foreground" Value="#211B32" />
         <Setter Property="BorderBrush" Value="#E8C96D" /><Setter Property="FontWeight" Value="SemiBold" />
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#F5DA8C" /></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Background" Value="#F5DA8C" /></Trigger>
+        </Style.Triggers>
     </Style>
     <Style x:Key="BasicCellButton" TargetType="Button" BasedOn="{StaticResource BasicButton}">
         <Setter Property="Height" Value="34" /><Setter Property="Background" Value="#25223D" />
@@ -42,22 +46,36 @@
         <Setter Property="Background" Value="#201D35" /><Setter Property="CaretBrush" Value="#E8C96D" />
         <Setter Property="BorderBrush" Value="#655B82" /><Setter Property="BorderThickness" Value="1" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+            <Border x:Name="Input" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5">
+                <ScrollViewer x:Name="PART_ContentHost" />
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="#B8A364" /></Trigger>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="#E8C96D" /></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Input" Property="Opacity" Value="0.6" /></Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="BasicCheckBox" TargetType="CheckBox">
         <Setter Property="Foreground" Value="#F4F2FA" /><Setter Property="FontSize" Value="13" />
         <Setter Property="Cursor" Value="Hand" /><Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Grid VerticalAlignment="Center" Background="Transparent">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <Border x:Name="Box" Width="22" Height="22" CornerRadius="5" BorderThickness="1.4" BorderBrush="#9C97B5" Background="#25223D">
                     <Path x:Name="Tick" Data="M 0,5 L 4,9 L 12,0" Stroke="#211B32" StrokeThickness="2"
                           StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
                 </Border>
-                <ContentPresenter x:Name="Label" Margin="8,0,0,0" VerticalAlignment="Center" />
-            </StackPanel>
+                <ContentPresenter x:Name="Label" Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center" />
+            </Grid>
             <ControlTemplate.Triggers>
                 <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="#E8C96D" /><Setter TargetName="Box" Property="BorderBrush" Value="#E8C96D" /><Setter TargetName="Tick" Property="Visibility" Value="Visible" /></Trigger>
                 <Trigger Property="Content" Value="{x:Null}"><Setter TargetName="Label" Property="Margin" Value="0" /></Trigger>
                 <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#E8C96D" /></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#FFF2C8" /><Setter TargetName="Box" Property="BorderThickness" Value="2" /></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.72" /></Trigger>
                 <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4" /></Trigger>
             </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>
@@ -73,6 +91,9 @@
             <ControlTemplate.Triggers>
                 <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="#E8C96D" /><Setter Property="Foreground" Value="#211B32" /></Trigger>
                 <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#E8C96D" /></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#FFF2C8" /></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.72" /></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.45" /></Trigger>
             </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -94,7 +115,8 @@
             <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#353052" /></Trigger>
                 <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#514326" /><Setter TargetName="Row" Property="BorderBrush" Value="#E8C96D" /></Trigger>
-                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="#E8C96D" /></Trigger>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="#FFF2C8" /></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.5" /></Trigger>
             </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>
     </Style>

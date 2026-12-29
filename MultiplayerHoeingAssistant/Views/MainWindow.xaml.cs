@@ -113,17 +113,21 @@ public partial class MainWindow : Window
             ShowInTaskbar = false, Background = Background, FontFamily = FontFamily, FontSize = FontSize
         };
         dialog.Resources.MergedDictionaries.Add(Resources);
-        var panel = new StackPanel { Margin = new Thickness(20) };
+        MemberDialogTheme.Apply(dialog);
+        var heading = new StackPanel();
+        var footer = new StackPanel();
         var hint = new TextBlock { Text = "本机有多个匹配执行端，请选择要打开的 Windows 会话：", Margin = new Thickness(0, 0, 0, 12), TextWrapping = TextWrapping.Wrap };
         hint.SetResourceReference(TextBlock.ForegroundProperty, "GoldText");
-        var choices = new ListBox { ItemsSource = targets, DisplayMemberPath = "Label", Height = 130 };
+        var choices = new ListBox { ItemsSource = targets, DisplayMemberPath = "Label", BorderThickness = new Thickness(0) };
         choices.SetResourceReference(BackgroundProperty, "Card");
         choices.SetResourceReference(ForegroundProperty, "White");
         var open = new Button { Content = "打开所选执行端网页", Margin = new Thickness(0, 12, 0, 0), IsEnabled = false };
-        open.SetResourceReference(StyleProperty, "BtnGold");
+        open.SetResourceReference(StyleProperty, "MemberDialogPrimaryButton");
         choices.SelectionChanged += (_, _) => open.IsEnabled = choices.SelectedItem is not null;
         open.Click += (_, _) => dialog.DialogResult = true;
-        panel.Children.Add(hint); panel.Children.Add(choices); panel.Children.Add(open); dialog.Content = panel;
+        heading.Children.Add(hint);
+        footer.Children.Add(open);
+        MemberDialogTheme.SetContentWithFooter(dialog, choices, footer, heading);
         return dialog.ShowDialog() == true ? choices.SelectedItem as LocalBrowserHandoff.Target : null;
     }
 
@@ -229,6 +233,9 @@ public partial class MainWindow : Window
 
     private void AssistantRoomPopupOpened(object? sender, EventArgs e)
     {
+        if (DpiAwarenessController.GetLogicalWorkAreaRect(this) is { } work)
+            RoomPopupScroll.MaxHeight = Math.Max(160, work.Height - 64);
+        RoomPopupScroll.ScrollToTop();
         // Reopening always shows the confirmed room as the switch candidate, without altering the currently viewed room.
         _syncingAssistantRoomSelector = true;
         try
@@ -500,6 +507,7 @@ public partial class MainWindow : Window
         Pet = new PetViewModel(viewModel, Dodoco, new PetSettingsService(), ShowToForeground, Dodoco.LogTail);
         DataContext = ViewModel;
         InitializeComponent();
+        CompositionUiTheme.ApplyCaption(this);
         SetValue(UiScalePropertyKey, new AssistantUiScale(this, (FrameworkElement)Content,
             new AssistantUiScaleStore(AssistantDataDirectory.Root)));
         AssistantRoomSelector.AddHandler(Keyboard.KeyDownEvent, new KeyEventHandler(AssistantRoomSelectorKeyDown), handledEventsToo: true);
@@ -685,7 +693,7 @@ public partial class MainWindow : Window
                     Style = tagStyle,
                     Tag = member,
                     Margin = new System.Windows.Thickness(0, 0, 5, 5),
-                    ToolTip = member.IsActiveRoomMember ? null : $"远程启动「{member.RoomLabel}」中 {member.PlayerName} 的{(isOneClick ? "一条龙" : "配置组")}：{name}"
+                    ToolTip = member.IsActiveRoomMember ? name : $"远程启动「{member.RoomLabel}」中 {member.PlayerName} 的{(isOneClick ? "一条龙" : "配置组")}：{name}"
                 };
                 b.Click += (_, _) =>
                 {
@@ -790,22 +798,19 @@ public partial class MainWindow : Window
             Owner = this,
             WindowStyle = System.Windows.WindowStyle.SingleBorderWindow,
             ResizeMode = System.Windows.ResizeMode.NoResize,
-            FontFamily = new System.Windows.Media.FontFamily("HarmonyOS Sans SC, Microsoft YaHei"),
-            Background = new System.Windows.Media.LinearGradientBrush
-            {
-                StartPoint = new System.Windows.Point(0.5, 0),
-                EndPoint = new System.Windows.Point(0.5, 1),
-                GradientStops =
-                {
-                    new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0x14, 0x15, 0x34), 0),
-                    new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0x22, 0x1F, 0x4E), 0.6),
-                    new System.Windows.Media.GradientStop(System.Windows.Media.Color.FromRgb(0x1B, 0x19, 0x43), 1)
-                }
-            }
+            FontFamily = FontFamily,
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1B, 0x19, 0x43))
         };
-        var panel = new System.Windows.Controls.StackPanel { Margin = new System.Windows.Thickness(18) };
-        panel.Children.Add(new System.Windows.Controls.TextBlock { Text = $"「{member.PlayerName}」共 {items.Count} 个{label}", FontSize = 14, FontWeight = System.Windows.FontWeights.SemiBold, Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE8, 0xC9, 0x6D)), Margin = new System.Windows.Thickness(0, 0, 0, 10) });
-        var wrap2 = new System.Windows.Controls.WrapPanel();
+        MemberDialogTheme.Apply(dlg);
+        var heading = new StackPanel();
+        var footer = new StackPanel();
+        heading.Children.Add(new TextBlock
+        {
+            Text = $"「{member.PlayerName}」共 {items.Count} 个{label}", FontSize = 15, FontWeight = FontWeights.SemiBold,
+            Foreground = (System.Windows.Media.Brush)FindResource("Gold"), Margin = new Thickness(0, 0, 0, 16),
+            HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = member.PlayerName
+        });
+        var wrap2 = new WrapPanel();
         var pillStyle = (System.Windows.Style)FindResource(isOneClick ? "TagOneClickPill" : "TagGroupPill");
         foreach (var item in items)
         {
@@ -815,24 +820,20 @@ public partial class MainWindow : Window
                 Style = pillStyle,
                 FontSize = 13,
                 Margin = new System.Windows.Thickness(0, 0, 6, 6),
-                ToolTip = member.IsActiveRoomMember ? null : $"远程启动「{member.RoomLabel}」中 {member.PlayerName} 的{label}：{item}",
-                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF2, 0xFA)),
-                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-                BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0))
+                ToolTip = member.IsActiveRoomMember ? item : $"远程启动「{member.RoomLabel}」中 {member.PlayerName} 的{label}：{item}"
             };
             btn2.Click += (_, _) => { dlg.Close(); if (isOneClick) _ = ViewModel.StartOneClickFromConfigAsync(member, item); else _ = ViewModel.StartGroupFromConfigAsync(member, item); };
             wrap2.Children.Add(btn2);
         }
-        panel.Children.Add(new System.Windows.Controls.ScrollViewer { Content = wrap2, VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto, MaxHeight = 300 });
-        var closeBtn = new System.Windows.Controls.Button { Content = "关闭", Width = 80, Height = 30, Margin = new System.Windows.Thickness(0, 12, 0, 0), HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x2E, 0x6E, 0x6E, 0xB4)),
-            Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC9, 0xC4, 0xE6)),
-            BorderThickness = new System.Windows.Thickness(1),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x47, 0x9C, 0x97, 0xC0)),
-            Cursor = System.Windows.Input.Cursors.Hand };
+        var card = new Border
+        {
+            Style = (Style)dlg.FindResource("MemberDialogCard"), Margin = new Thickness(0), Padding = new Thickness(10),
+            Child = wrap2
+        };
+        var closeBtn = new Button { Content = "关闭", Width = 80, Height = 30, Margin = new Thickness(0, 12, 0, 0), HorizontalAlignment = HorizontalAlignment.Right };
         closeBtn.Click += (_, _) => dlg.Close();
-        panel.Children.Add(closeBtn);
-        dlg.Content = panel;
+        footer.Children.Add(closeBtn);
+        MemberDialogTheme.SetContentWithFooter(dlg, card, footer, heading);
         dlg.ShowDialog();
     }
 

@@ -16,6 +16,8 @@ public partial class RemoteLogRoomWindow : Window
     public RemoteLogRoomWindow(LogBrowserViewModel browser)
     {
         InitializeComponent();
+        MemberDialogTheme.Apply(this);
+        QuickHoeingConfirmationWindow.FitToOwnerWorkArea(this);
         _browser = browser;
         _serverUrl = browser.AssistedLogRoomServerUrl;
         RoomCodeBox.TextChanged += (_, _) =>

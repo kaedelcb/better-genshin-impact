@@ -11,6 +11,8 @@ public partial class MemberLogPackPickerWindow : Window
     internal MemberLogPackPickerWindow(IEnumerable<MemberLogPackChoice> members)
     {
         InitializeComponent();
+        MemberDialogTheme.Apply(this);
+        Helpers.DpiAwarenessController.Initialize(this);
         _members = members.ToArray();
         MembersList.ItemsSource = _members;
         PackDatePicker.SelectedDate = DateTime.Today;

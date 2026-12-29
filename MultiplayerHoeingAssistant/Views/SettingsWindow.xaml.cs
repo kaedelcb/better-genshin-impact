@@ -36,6 +36,8 @@ public partial class SettingsWindow : Window
         _editedRoomCode = room?.RoomCode;
         DpiAwarenessController.Initialize(this);
         InitializeComponent();
+        MemberDialogTheme.Apply(this);
+        CompositionUiTheme.ApplyEditor(this);
         Title = GetVersionedTitle("设置");
 
         _originalServerUrl = config.GetRoomServerUrl(room);
@@ -44,7 +46,7 @@ public partial class SettingsWindow : Window
         var unifiedServer = UnifiedRoomServer.Current();
         UnifiedServerHint.Text = UnifiedRoomServer.Hint(unifiedServer);
         if (unifiedServer is not null)
-            UnifiedServerHint.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC2, 0x7C, 0x0E));
+            UnifiedServerHint.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE8, 0xC9, 0x6D));
         if (room is not null)
         {
             ServerUrlLabel.Text = "本机房间的服务器地址";

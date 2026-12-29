@@ -10,6 +10,8 @@ public partial class RemoteMemberLogsWindow : Window
     public RemoteMemberLogsWindow(LogBrowserViewModel browser)
     {
         InitializeComponent();
+        MemberDialogTheme.Apply(this);
+        Helpers.DpiAwarenessController.Initialize(this);
         _browser = browser;
         // 复用页面状态；关闭窗口不取消列表、下载或当前协助房间。
         DataContext = browser;

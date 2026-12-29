@@ -18,6 +18,26 @@
          单独关闭（✕，写回设置）/ ◐ 循环调透明度（写回 PanelOpacity，与设置页滑条互通）。
          右键菜单与托盘/桌宠同款三选项（穿透模式下桌宠点不到，面板是另一个可见操作面）。 -->
 
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="BasicTaskCenterStyles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <Style x:Key="PanelHeaderButton" TargetType="Button" BasedOn="{StaticResource BasicButton}">
+                <Setter Property="MinWidth" Value="0"/>
+                <Setter Property="Width" Value="28"/>
+                <Setter Property="Height" Value="26"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderBrush" Value="Transparent"/>
+                <Setter Property="Foreground" Value="#F2E3B6"/>
+                <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#353052"/></Trigger>
+                </Style.Triggers>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+
     <Window.ContextMenu>
         <!-- ContextMenu 不在可视树内，经 PlacementTarget 接回窗口 DataContext（PetViewModel）；
              外观由 App.xaml 的应用级 ContextMenu/MenuItem 样式统一提供，此处不再内联配色 -->
@@ -30,7 +50,7 @@
     </Window.ContextMenu>
 
     <Grid>
-        <Border Background="#E0141C28" BorderBrush="#99D4AF37" BorderThickness="1" CornerRadius="10" Padding="2">
+        <Border Background="#E01B1943" BorderBrush="#99D4AF37" BorderThickness="1" CornerRadius="10" Padding="2">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -47,14 +67,13 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="奥黛塔 · 任务状态" FontSize="13" FontWeight="Medium"
-                                   Foreground="#F2E3B6" VerticalAlignment="Center" Margin="10,6,0,6"/>
-                        <Button Grid.Column="1" Content="◐" Click="OnOpacityCycleClick" Cursor="Hand"
-                                FontSize="13" Foreground="#C0F2E8D5" Background="Transparent" BorderThickness="0"
-                                Margin="0,0,4,0" Padding="6,2"
+                                   Foreground="#F2E3B6" VerticalAlignment="Center" Margin="10,6,4,6" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                        <Button Grid.Column="1" Content="◐" Click="OnOpacityCycleClick" Style="{StaticResource PanelHeaderButton}"
+                                Margin="0,0,4,0" AutomationProperties.Name="循环调节面板透明度"
                                 ToolTip="循环调节面板透明度（也可在设置页精调）"/>
-                        <Button Grid.Column="2" Content="✕" Click="OnCloseClick" Cursor="Hand"
-                                FontSize="13" Foreground="#C0F2E8D5" Background="Transparent" BorderThickness="0"
-                                Margin="0,0,6,0" Padding="6,2"
+                        <Button Grid.Column="2" Content="✕" Click="OnCloseClick" Style="{StaticResource PanelHeaderButton}"
+                                Margin="0,0,6,0" AutomationProperties.Name="关闭任务状态面板"
                                 ToolTip="关闭面板（可从设置页或托盘重新打开）"/>
                     </Grid>
                 </Border>

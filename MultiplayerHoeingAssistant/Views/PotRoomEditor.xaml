@@ -10,7 +10,7 @@
                     <CheckBox x:Name="HolderWorlds" Content="小号的世界" IsChecked="True" Style="{DynamicResource RoomLaunchCheck}" Margin="0,4,0,4"/>
                 </WrapPanel>
                 <DockPanel Margin="0,6,0,8" LastChildFill="False">
-                    <Label Content="每位主号本次采集上限" Target="{Binding ElementName=Limit}" Style="{DynamicResource RoomFormLabel}" VerticalAlignment="Center"/>
+                    <Label Content="每位主号本次采集上限" Target="{Binding ElementName=Limit}" Style="{DynamicResource RoomFormLabel}" Margin="0" VerticalAlignment="Center"/>
                     <ComboBox x:Name="Limit" Width="68" Height="33" Margin="12,0,0,0" Style="{DynamicResource GoldComboBox}"/>
                     <TextBlock Text="个世界" Margin="6,0,0,0" VerticalAlignment="Center" Style="{DynamicResource RoomHelperText}"/>
                 </DockPanel>
@@ -21,6 +21,8 @@
             <StackPanel>
                 <TextBlock Text="选择提供世界的小号" Style="{DynamicResource RoomSectionHeading}"/>
                 <TextBlock Margin="0,4,0,6" Text="未勾选的是主号。小号自动开启「仅组队，不跟跑」，无需绑定配置组。" Style="{DynamicResource RoomHelperText}" TextWrapping="Wrap"/>
+                <Label Target="{Binding ElementName=Search}" Content="{Binding ToolTip, ElementName=Search}" Style="{DynamicResource RoomFormLabel}"
+                       Visibility="{Binding Visibility, ElementName=Search}" Margin="0,4,0,0"/>
                 <TextBox x:Name="Search" Margin="0,4,0,6" Visibility="Collapsed" AutomationProperties.Name="搜索小号昵称或 UID" ToolTip="按昵称或 UID 搜索" TextChanged="SearchChanged"/>
                 <WrapPanel x:Name="Pool"/>
                 <TextBlock x:Name="Count" Style="{DynamicResource RoomHelperText}" TextWrapping="Wrap" Margin="0,8,0,0"/>

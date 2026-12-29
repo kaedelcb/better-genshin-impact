@@ -14,6 +14,7 @@
         <BooleanToVisibilityConverter x:Key="Visible" />
 
         <Style x:Key="BasicPlanExpander" TargetType="Expander">
+            <Setter Property="IsTabStop" Value="False"/>
             <Setter Property="Foreground" Value="{DynamicResource GoldText}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Template">
@@ -22,17 +23,20 @@
                         <DockPanel>
                             <ToggleButton x:Name="HeaderSite" DockPanel.Dock="Top"
                                           IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"
-                                          Focusable="False" Background="Transparent" BorderThickness="0" Foreground="{TemplateBinding Foreground}"
+                                          Focusable="True" Cursor="Hand" Background="Transparent" BorderThickness="0" Foreground="{TemplateBinding Foreground}"
                                           HorizontalContentAlignment="Left" Padding="0">
                                 <ToggleButton.Template>
                                     <ControlTemplate TargetType="ToggleButton">
-                                        <Border x:Name="HeaderChrome" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                                        <Border x:Name="HeaderChrome" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                                                CornerRadius="4" BorderThickness="1" BorderBrush="Transparent">
                                             <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" />
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="HeaderChrome" Property="Background" Value="#18D4AF37" />
                                             </Trigger>
+                                            <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=Expander}}" Value="True"><Setter TargetName="HeaderChrome" Property="BorderBrush" Value="#FFF2C8" /></DataTrigger>
+                                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="HeaderChrome" Property="Opacity" Value="0.7" /></Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </ToggleButton.Template>
@@ -63,12 +67,13 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="4,3" />
+            <Setter Property="Cursor" Value="Hand" />
             <Setter Property="HorizontalContentAlignment" Value="Left" />
             <Setter Property="Foreground" Value="{DynamicResource Dim}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="SummaryBorder" Background="Transparent" CornerRadius="4"
+                        <Border x:Name="SummaryBorder" Background="Transparent" CornerRadius="4" BorderThickness="1" BorderBrush="Transparent"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter />
                         </Border>
@@ -77,18 +82,37 @@
                                 <Setter TargetName="SummaryBorder" Property="Background" Value="#2E6E6EB4" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="SummaryBorder" Property="Background" Value="#2E6E6EB4" />
+                                <Setter TargetName="SummaryBorder" Property="BorderBrush" Value="#FFF2C8" />
                             </Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="SummaryBorder" Property="Opacity" Value="0.7" /></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="SummaryBorder" Property="Opacity" Value="0.45" /></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
 
+        <Style x:Key="TaskCellSurface" TargetType="Border">
+            <Setter Property="Background" Value="#29233A" />
+            <Setter Property="BorderBrush" Value="#53475F" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="Padding" Value="6,2" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+                    <Setter Property="BorderBrush" Value="#E8C96D" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource AncestorType=Button}}" Value="True">
+                    <Setter Property="BorderBrush" Value="#FFF2C8" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <Style x:Key="PlanListItem" TargetType="ListBoxItem">
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="Padding" Value="0" />
-             <Setter Property="Margin" Value="0,6,0,0" />
+            <Setter Property="Margin" Value="0,6,0,0" />
+            <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Template">
@@ -107,6 +131,10 @@
                                 <Setter TargetName="ItemBorder" Property="Background" Value="#383047" />
                                 <Setter TargetName="ItemBorder" Property="BorderBrush" Value="#80D4AF37" />
                             </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="ItemBorder" Property="BorderBrush" Value="#FFF2C8" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ItemBorder" Property="Opacity" Value="0.5" /></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -153,14 +181,15 @@
                                 </WrapPanel>
                                 <StackPanel>
                                     <TextBlock Text="{Binding WorkflowName}" Foreground="{DynamicResource White}"
-                                               FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                    <StackPanel Orientation="Horizontal">
+                                               FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding WorkflowName}" />
+                                    <DockPanel>
                                         <TextBlock Text="●" Foreground="{Binding StateColor}" Margin="0,0,5,0" FontSize="10" />
                                         <TextBlock Text="{Binding StateText}" Foreground="{DynamicResource GoldText}" FontWeight="SemiBold" />
-                                        <TextBlock Text="{Binding CurrentNodeText}" Foreground="{DynamicResource Dim}" Margin="8,0,0,0" TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
+                                        <TextBlock Text="{Binding CurrentNodeText}" Foreground="{DynamicResource Dim}" Margin="8,0,0,0"
+                                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentNodeText}" />
+                                    </DockPanel>
                                     <TextBlock Text="{Binding ActionHintText}" Foreground="{DynamicResource GoldText}" TextWrapping="Wrap" Margin="0,2,0,0" />
-                                    <TextBlock Text="{Binding NoteText}" Foreground="{DynamicResource Pyro}" TextWrapping="Wrap"
+                                    <TextBlock Text="{Binding NoteText}" Foreground="{DynamicResource Pyro}" TextWrapping="Wrap" ToolTip="{Binding NoteText}"
                                                FontSize="10.5" Margin="0,2,0,0" MaxHeight="30" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                             </DockPanel>
@@ -199,10 +228,10 @@
                     <DockPanel LastChildFill="True">
                         <StackPanel x:Name="PlanListHeader" DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,12">
                             <Button Content="＋" Style="{DynamicResource BtnGold}" Width="28" Height="28"
-                                    Padding="0" ToolTip="新建计划表" Command="{Binding NewFlowCommand}" />
+                                    Padding="0" ToolTip="新建计划表" AutomationProperties.Name="新建计划表" Command="{Binding NewFlowCommand}" />
                             <Button Content="⋯" Style="{DynamicResource BtnGhost}" Width="28" Height="28"
                                     Padding="0" Margin="4,0,8,0" ToolTip="计划管理：导入、导出、恢复已删除计划"
-                                    Click="ManageClick" />
+                                    Click="ManageClick" AutomationProperties.Name="计划管理" />
                             <TextBlock Text="计划表" FontSize="16" FontWeight="SemiBold" Margin="0,0,10,0"
                                        Foreground="{DynamicResource GoldText}" VerticalAlignment="Center" />
 
@@ -292,7 +321,7 @@
                 </Border>
 
                 <!-- 右侧基础版：按 BGI 计划表的“一行一个配置单”工作区。 -->
-                <Grid Grid.Column="1" Margin="20,16,20,14">
+                <Grid Grid.Column="1" Margin="14,16,14,14">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -311,13 +340,13 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <!-- 标题、计划设置图标和摘要同排，节省纵向空间。 -->
-                                <Grid Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center">
+                                <Grid Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center" HorizontalAlignment="Left">
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" MaxWidth="280" />
                                         <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="0.6*" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="CurrentPlanTitleText" Grid.Column="0" MaxWidth="320" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentPlanTitle}" Text="{Binding CurrentPlanTitle}" FontSize="19" FontWeight="SemiBold"
+                                    <TextBlock x:Name="CurrentPlanTitleText" Grid.Column="0" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentPlanTitle}" Text="{Binding CurrentPlanTitle}" FontSize="19" FontWeight="SemiBold"
                                                Foreground="{DynamicResource GoldText}" VerticalAlignment="Center" />
                                     <Button x:Name="PlanSettingsButton" Grid.Column="1" Style="{StaticResource SummaryLinkButton}" Click="OpenPlanSettingsClick"
                                             AutomationProperties.Name="计划设置" IsEnabled="{Binding IsEditing}"
@@ -331,7 +360,7 @@
                                         <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" FontSize="14"
                                                    Foreground="{DynamicResource GoldText}" />
                                     </Button>
-                                    <TextBlock Grid.Column="2" Text="{Binding CurrentPlanSummary}" Foreground="{DynamicResource Dim}" FontSize="11"
+                                    <TextBlock Grid.Column="2" Text="{Binding CurrentPlanSummary}" ToolTip="{Binding CurrentPlanSummary}" Foreground="{DynamicResource Dim}" FontSize="11"
                                                Margin="8,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                 </Grid>
                             <views:RegisterStripView IsCompact="True" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
@@ -360,18 +389,18 @@
                                     <Button x:Name="ResetExecutionStateButton" Content="重置状态" Style="{DynamicResource BtnGhost}" Padding="8,3" FontSize="11" Margin="0,0,5,0"
                                             Command="{Binding ResetExecutionStateCommand}" IsEnabled="{Binding CanResetExecutionState}"
                                             ToolTip="停止或放弃当前计划的旧执行，保留计划内容和原失败历史；不会自动启动" />
-                                    <CheckBox IsChecked="{Binding AutoExpandTakenBranch, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}" Margin="6,0,0,0"
-                                              VerticalAlignment="Center" ToolTip="执行时自动展开实际走到的车道，没走的路线灰显" />
+                                    <CheckBox IsChecked="{Binding AutoExpandTakenBranch, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}" Margin="4,0,4,0"
+                                              VerticalAlignment="Center" AutomationProperties.Name="执行时展开走过的分支" ToolTip="执行时自动展开实际走到的车道，没走的路线灰显" />
                                     <TextBlock Text="执行时展开走过的分支" FontSize="11" Foreground="{DynamicResource Dim}"
                                                VerticalAlignment="Center" Margin="0,0,8,0" />
                                     <Button Content="🗺 流程图" Style="{DynamicResource BtnGhost}" Padding="8,3" FontSize="11" Margin="0,0,5,0"
                                             Command="{Binding ShowFlowChartCommand}" IsEnabled="{Binding IsEditing}"
                                             ToolTip="把当前计划表画成一张流程图（只读；点亮本轮走过的路径，点击图上的节点可回到这里定位）" />
                                 </StackPanel>
-                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="12,0,0,0">
-                                    <Button Content="启动单任务" Style="{DynamicResource BtnGhost}" Padding="8,3" Margin="0,0,5,0" Click="StartSingleClick"
+                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="6,0,0,0">
+                                    <Button Content="启动单任务" Style="{DynamicResource BtnGhost}" Padding="6,3" Margin="0,0,5,0" Click="StartSingleClick"
                                             IsEnabled="{Binding Editing.HasSelectedNode}" ToolTip="启动当前选中的任务" />
-                                    <Button Content="⏵⏵ 连续一条龙" Style="{DynamicResource BtnGold}" Padding="9,3" Margin="0" Click="StartContinuousClick"
+                                    <Button Content="⏵⏵ 连续一条龙" Style="{DynamicResource BtnGold}" Padding="7,3" Margin="0" Click="StartContinuousClick"
                                             IsEnabled="{Binding IsEditing}" ToolTip="按当前计划顺序运行已启用的配置单；不可启动时点击后显示原因" />
                                 </StackPanel>
                                 </DockPanel>
@@ -399,14 +428,17 @@
                                         Visibility="{Binding HasPendingRemoteOperation, Converter={StaticResource Visible}}" />
                                 <Button DockPanel.Dock="Right" Content="配置 BGI" Style="{DynamicResource BtnGhost}" Padding="7,3" FontSize="10"
                                         Command="{Binding OpenSettingsCommand}" Margin="10,0,0,0" Visibility="{Binding ShowBgiConfigButton, Converter={StaticResource Visible}}" />
-                                <TextBlock x:Name="PlanStatusText" Foreground="{DynamicResource Pyro}" FontSize="10.5"
-                                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis">
+                                <TextBlock x:Name="PlanStatusText" FontSize="11.5" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Text" Value="{Binding StatusMessage}" />
+                                            <Setter Property="Foreground" Value="{DynamicResource White}" />
                                             <Setter Property="MaxHeight" Value="36" />
                                             <Style.Triggers>
+                                                <DataTrigger Binding="{Binding StatusIsError}" Value="True"><Setter Property="Foreground" Value="{DynamicResource Pyro}" /></DataTrigger>
                                                 <DataTrigger Binding="{Binding HasPlanSyncConflict}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource Pyro}" />
                                                     <Setter Property="Text" Value="{Binding PlanSyncMessage}" />
                                                     <Setter Property="MaxHeight" Value="Infinity" />
                                                 </DataTrigger>
@@ -416,16 +448,23 @@
                                 </TextBlock>
                             </DockPanel>
                         </Border>
-                        <Grid Grid.Row="2" Grid.IsSharedSizeScope="True">
+                        <ScrollViewer Grid.Row="2" Style="{DynamicResource GoldScrollViewer}" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Auto" Focusable="False">
+                            <Grid Grid.IsSharedSizeScope="True" MinWidth="590">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
-                            <!-- 列表右侧保留滚动条槽位；表头必须使用与行内容相同的可视宽度，
-                                 否则“启用”表头会比行内勾选框向右偏移。
-                                 时段列按完整内容共享宽度，容纳跨日文字、时段外标记和等待/结束图标。 -->
-                            <Grid x:Name="ResourceTableHeader" Grid.Row="0" Margin="0,0,20,6">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="44" /><ColumnDefinition Width="*" /><ColumnDefinition Width="100" /><ColumnDefinition Width="Auto" MinWidth="148" SharedSizeGroup="NodeTimeWindowColumn" /><ColumnDefinition Width="96" /><ColumnDefinition Width="100" /><ColumnDefinition Width="44" /></Grid.ColumnDefinitions>
+                            <!-- 与行内固定边距和鎏金滚动条的 6 像素槽位对齐，执行时段按跨日文字和选项共享宽度。 -->
+                            <Grid x:Name="ResourceTableHeader" Grid.Row="0" Margin="4,0,11,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="44" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="0.42*" MinWidth="76" MaxWidth="100" />
+                                    <ColumnDefinition Width="Auto" MinWidth="148" SharedSizeGroup="NodeTimeWindowColumn" />
+                                    <ColumnDefinition Width="0.42*" MinWidth="84" MaxWidth="96" />
+                                    <ColumnDefinition Width="0.42*" MinWidth="72" MaxWidth="100" />
+                                    <ColumnDefinition Width="44" />
+                                </Grid.ColumnDefinitions>
                                 <TextBlock Text="顺序" Grid.Column="0" Foreground="{DynamicResource Dim}" FontSize="10"
                                            HorizontalAlignment="Center" TextAlignment="Center" />
                                 <TextBlock Text="配置单" Grid.Column="1" Foreground="{DynamicResource Dim}" FontSize="10" />
@@ -475,9 +514,16 @@
                                             <Setter Property="BorderThickness" Value="0" /><Setter Property="AllowDrop" Value="True" /><Setter Property="FocusVisualStyle" Value="{x:Null}" />
                                             <Setter Property="Template"><Setter.Value>
                                                 <ControlTemplate TargetType="ListBoxItem">
-                                                    <Border x:Name="Row" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                                            BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5" Padding="0,0,4,0"><ContentPresenter /></Border>
+                                                    <Grid>
+                                                        <Border x:Name="Row" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5" />
+                                                        <!-- 起点、选中和运行描边独立绘制，切换状态时各列不位移。 -->
+                                                        <ContentPresenter Margin="4,1,5,1" />
+                                                        <Border x:Name="KeyboardFocus" BorderBrush="#FFF2C8" BorderThickness="1" CornerRadius="4"
+                                                                Margin="2" IsHitTestVisible="False" Visibility="Collapsed" />
+                                                    </Grid>
                                                     <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="KeyboardFocus" Property="Visibility" Value="Visible" /></Trigger>
                                                         <DataTrigger Binding="{Binding IsOutsideTimeWindow}" Value="True">
                                                             <Setter TargetName="Row" Property="BorderBrush" Value="#555662" />
                                                             <Setter TargetName="Row" Property="BorderThickness" Value="1" />
@@ -520,7 +566,15 @@
                                                             </Style.Triggers>
                                                         </Style>
                                                     </Grid.Style>
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="44" /><ColumnDefinition Width="*" /><ColumnDefinition Width="100" /><ColumnDefinition Width="Auto" MinWidth="148" SharedSizeGroup="NodeTimeWindowColumn" /><ColumnDefinition Width="96" /><ColumnDefinition Width="100" /><ColumnDefinition Width="44" /></Grid.ColumnDefinitions>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="44" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="0.42*" MinWidth="76" MaxWidth="100" />
+                                                        <ColumnDefinition Width="Auto" MinWidth="148" SharedSizeGroup="NodeTimeWindowColumn" />
+                                                        <ColumnDefinition Width="0.42*" MinWidth="84" MaxWidth="96" />
+                                                        <ColumnDefinition Width="0.42*" MinWidth="72" MaxWidth="100" />
+                                                        <ColumnDefinition Width="44" />
+                                                    </Grid.ColumnDefinitions>
                                                      <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center" Style="{StaticResource TimeWindowMutedContent}">
                                                         <TextBlock Text="⋮⋮" Foreground="{DynamicResource Dim}" FontSize="12" Margin="0,0,5,0" />
                                                         <!-- 编号与跳转目标同口径（#N）；没有编号时退回原顺序号。 -->
@@ -543,22 +597,30 @@
                                                                     Visibility="{Binding IsStartNode, Converter={StaticResource Visible}}">
                                                                 <TextBlock Text="起点" Foreground="#241D3D" FontSize="10" FontWeight="Bold" />
                                                             </Border>
-                                                            <TextBlock x:Name="ResourceNameText" Grid.Column="1" Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}" FontSize="14"
+                                                            <TextBlock x:Name="ResourceNameText" Grid.Column="1" Text="{Binding DisplayName}" FontSize="14"
                                                                        TextTrimming="CharacterEllipsis" VerticalAlignment="Center">
                                                                 <TextBlock.Style>
                                                                     <Style TargetType="TextBlock">
                                                                         <Setter Property="Foreground" Value="{DynamicResource White}" />
+                                                                        <Setter Property="ToolTip" Value="{Binding DisplayName}" />
                                                                         <Style.Triggers>
                                                                             <!-- 没有路径会走到：灰显名称，并在提示里说明原因。 -->
                                                                             <DataTrigger Binding="{Binding IsUnreachable}" Value="True">
-                                                                                <Setter Property="Foreground" Value="{DynamicResource Dim}" /><Setter Property="ToolTip" Value="{Binding RowNotice}" />
+                                                                                <Setter Property="Foreground" Value="{DynamicResource Dim}" />
+                                                                                <Setter Property="ToolTip">
+                                                                                    <Setter.Value>
+                                                                                        <MultiBinding StringFormat="{}{0}&#x0a;{1}">
+                                                                                            <Binding Path="DisplayName"/><Binding Path="RowNotice"/>
+                                                                                        </MultiBinding>
+                                                                                    </Setter.Value>
+                                                                                </Setter>
                                                                             </DataTrigger>
                                                                         </Style.Triggers>
                                                                     </Style>
                                                                 </TextBlock.Style>
                                                             </TextBlock>
                                                             <!-- 最近一次运行本轮的状态（与流程图同口径；没有运行记录时不显示）。 -->
-                                                            <Border x:Name="ResourceRunStateBadge" Grid.Column="2" CornerRadius="9" Padding="7,1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                            <Border x:Name="ResourceRunStateBadge" Grid.Column="2" CornerRadius="9" Padding="4,1" Margin="4,0,0,0" VerticalAlignment="Center"
                                                                     BorderThickness="1" Visibility="{Binding HasRunState, Converter={StaticResource Visible}}" ToolTip="最近一次运行本轮的执行状态">
                                                                 <Border.Style>
                                                                     <Style TargetType="Border">
@@ -586,13 +648,14 @@
                                                         </Grid>
                                                         <Button x:Name="ResourceSettingsButton" Grid.Column="1" Content="⚙" Style="{StaticResource BasicCellButton}" MinWidth="0" Width="24" Height="24"
                                                                 Padding="0" Margin="3,0,6,0" Tag="{Binding}" Click="OpenResourceTasksClick"
-                                                                ToolTip="设置此配置单内部任务的启用、顺序和执行起点" />
+                                                                AutomationProperties.Name="配置单内部任务" ToolTip="设置此配置单内部任务的启用、顺序和执行起点" />
                                                     </Grid>
                                                     <Button Grid.Column="2" Style="{StaticResource TimeWindowMutedCellButton}"
                                                             Background="Transparent" BorderBrush="Transparent" BorderThickness="0" Height="26" Margin="2,0,2,0"
                                                             Padding="0" HorizontalContentAlignment="Stretch" Click="OpenNodeSettingsClick" Tag="{Binding}"
-                                                            ToolTip="点击编辑执行日期">
-                                                         <Border Background="#29233A" BorderBrush="#53475F" BorderThickness="1" CornerRadius="7" Padding="6,2" Margin="0">
+                                                            AutomationProperties.Name="执行日期">
+                                                         <Button.ToolTip><TextBlock Text="{Binding WeekdaysDisplay, StringFormat=点击编辑执行日期：{0}}" /></Button.ToolTip>
+                                                         <Border Style="{StaticResource TaskCellSurface}">
                                                              <TextBlock Text="{Binding WeekdaysDisplay}" Foreground="{DynamicResource White}" FontSize="11"
                                                                         FontWeight="SemiBold" TextTrimming="CharacterEllipsis" HorizontalAlignment="Center"
                                                                         TextAlignment="Center" VerticalAlignment="Center" />
@@ -600,7 +663,7 @@
                                                     </Button>
                                                     <Button x:Name="NodeTimeWindowButton" Grid.Column="3" Style="{DynamicResource BasicCellButton}"
                                                             Background="Transparent" BorderBrush="Transparent" BorderThickness="0" Height="26" Margin="3,0,3,0"
-                                                            Padding="0" HorizontalContentAlignment="Stretch" Click="OpenNodeTimeWindowClick" Tag="{Binding}">
+                                                            Padding="0" HorizontalContentAlignment="Stretch" Click="OpenNodeTimeWindowClick" Tag="{Binding}" AutomationProperties.Name="执行时段">
                                                         <Button.ToolTip>
                                                             <StackPanel>
                                                                 <TextBlock Text="{Binding TimeWindowStatusText}" FontWeight="SemiBold" />
@@ -609,14 +672,22 @@
                                                                 <TextBlock Text="点选允许执行的时间段；支持跨午夜，未设置时全天可执行。" Margin="0,4,0,0" />
                                                             </StackPanel>
                                                         </Button.ToolTip>
-                                                        <Border BorderThickness="1" CornerRadius="7" Padding="5,2">
+                                                        <Border Padding="5,2">
                                                             <Border.Style>
-                                                                <Style TargetType="Border">
+                                                                <Style TargetType="Border" BasedOn="{StaticResource TaskCellSurface}">
                                                                     <Setter Property="Background" Value="#241D43" /><Setter Property="BorderBrush" Value="#555A537B" />
                                                                     <Style.Triggers>
                                                                         <DataTrigger Binding="{Binding IsOutsideTimeWindow}" Value="True">
-                                                                            <Setter Property="Background" Value="#3B3D45" /><Setter Property="BorderBrush" Value="#747580" />
+                                                                            <Setter Property="Background" Value="#3B3D45" />
                                                                         </DataTrigger>
+                                                                        <MultiDataTrigger>
+                                                                            <MultiDataTrigger.Conditions>
+                                                                                <Condition Binding="{Binding IsOutsideTimeWindow}" Value="True" />
+                                                                                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Button}}" Value="False" />
+                                                                                <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource AncestorType=Button}}" Value="False" />
+                                                                            </MultiDataTrigger.Conditions>
+                                                                            <Setter Property="BorderBrush" Value="#747580" />
+                                                                        </MultiDataTrigger>
                                                                     </Style.Triggers>
                                                                 </Style>
                                                             </Border.Style>
@@ -657,8 +728,8 @@
                                                     <Button Grid.Column="4" Style="{StaticResource TimeWindowMutedCellButton}"
                                                             Background="Transparent" BorderBrush="Transparent" BorderThickness="0" Height="26" Margin="2,0,2,0"
                                                             Padding="0" HorizontalContentAlignment="Stretch" Click="OpenNodeSettingsClick" Tag="{Binding}"
-                                                            ToolTip="{Binding AccountDisplay}">
-                                                         <Border Background="#29233A" BorderBrush="#53475F" BorderThickness="1" CornerRadius="7" Padding="6,2" Margin="0">
+                                                            ToolTip="{Binding AccountDisplay}" AutomationProperties.Name="UID/账号">
+                                                         <Border Style="{StaticResource TaskCellSurface}">
                                                              <TextBlock Text="{Binding AccountDisplay}" Foreground="{DynamicResource White}" FontSize="11"
                                                                         FontWeight="SemiBold" TextTrimming="CharacterEllipsis" HorizontalAlignment="Center"
                                                                         TextAlignment="Center" VerticalAlignment="Center" />
@@ -668,13 +739,14 @@
                                                             Background="Transparent" BorderBrush="Transparent" BorderThickness="0" Height="26" Margin="2,0"
                                                             Padding="0" HorizontalContentAlignment="Stretch" Click="OpenNodeRoomClick" Tag="{Binding}"
                                                             ToolTip="{Binding RoomDisplay}" AutomationProperties.Name="执行前切换房间">
-                                                        <Border Background="#29233A" BorderBrush="#53475F" BorderThickness="1" CornerRadius="7" Padding="6,2">
+                                                        <Border Style="{StaticResource TaskCellSurface}">
                                                             <TextBlock Text="{Binding RoomDisplay}" Foreground="{DynamicResource White}" FontSize="11"
                                                                        FontWeight="SemiBold" TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" />
                                                         </Border>
                                                     </Button>
                                                     <Grid Grid.Column="6" HorizontalAlignment="Stretch" Style="{StaticResource TimeWindowMutedContent}">
                                                          <CheckBox IsChecked="{Binding IncludedInPlan, Mode=TwoWay}" Style="{DynamicResource GuildCheckBox}"
+                                                                   Margin="0" AutomationProperties.Name="启用此配置单" ToolTip="启用此配置单"
                                                                    VerticalAlignment="Center" HorizontalAlignment="Center" />
                                                      </Grid>
                                             </Grid>
@@ -734,6 +806,7 @@
                                 </Border>
                             </Grid>
                         </Grid>
+                        </ScrollViewer>
 
                     </Grid>
                 </Grid>
@@ -764,7 +837,7 @@
                     </StackPanel>
                     <TextBlock Text="搜索当前类别" Foreground="{DynamicResource Dim}" FontSize="11" Margin="0,0,0,4" />
                     <TextBox x:Name="AddTaskSearch" Style="{StaticResource BasicInput}" Margin="0,0,0,10"
-                             ToolTip="搜索当前类别的名称或所属配置" TextChanged="AddTaskSearchChanged" />
+                             ToolTip="搜索当前类别的名称或所属配置" AutomationProperties.Name="搜索当前类别" TextChanged="AddTaskSearchChanged" />
                     <!--
                         保留滚动列表，但不要让高 DPI/较矮窗口把底部操作栏挤出屏幕。
                         任务很多时仍可在列表内滚动，确认按钮始终留在弹窗底部。
@@ -772,10 +845,15 @@
                     <Grid Height="140" MinHeight="100">
                         <ListBox x:Name="AddTaskChoices" DisplayMemberPath="Label"
                                  Background="#201D35" Foreground="#F4F2FA" BorderBrush="#655B82"
-                                 ItemContainerStyle="{StaticResource TaskPickerItem}"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                 SelectionChanged="AddTaskSelectionChanged" />
+                                 SelectionChanged="AddTaskSelectionChanged">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem" BasedOn="{StaticResource TaskPickerItem}">
+                                    <Setter Property="ToolTip" Value="{Binding Label}" />
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                        </ListBox>
                         <TextBlock x:Name="AddTaskEmpty" Foreground="{DynamicResource Dim}" TextWrapping="Wrap"
                                    Width="400" TextAlignment="Center" HorizontalAlignment="Center" VerticalAlignment="Center"
                                    IsHitTestVisible="False" Visibility="Collapsed" />
@@ -800,17 +878,18 @@
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                     <DockPanel Grid.Row="0">
-                        <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource BasicButton}" Width="28" Height="27"
-                                Padding="0" Click="CloseResourceTasksClick" />
+                        <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource BasicButton}" MinWidth="28" Width="28" Height="28"
+                                Padding="0" Click="CloseResourceTasksClick" ToolTip="关闭" AutomationProperties.Name="关闭配置单内部任务" />
                         <TextBlock x:Name="ResourceTasksTitle" Foreground="{DynamicResource GoldText}" FontSize="17"
-                                   FontWeight="SemiBold" VerticalAlignment="Center" Text="配置单内部任务" />
+                                   FontWeight="SemiBold" VerticalAlignment="Center" Text="配置单内部任务" TextTrimming="CharacterEllipsis"
+                                   Margin="0,0,8,0" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                     </DockPanel>
                     <TextBlock Grid.Row="1" Text="按住任务行任意位置拖动调整顺序；右击任务可选择从此执行。每次修改保存到 BGI 配置。"
                                Foreground="{DynamicResource Dim}" FontSize="11" TextWrapping="Wrap" Margin="0,7,0,10" />
                     <ListBox x:Name="ResourceTaskList" Grid.Row="2" Height="300" AllowDrop="True"
                              Background="#201D35" Foreground="#F4F2FA" BorderBrush="#655B82"
                              ItemContainerStyle="{StaticResource TaskPickerItem}"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              ContextMenuOpening="ResourceTaskContextMenuOpening"
                              PreviewMouseDown="ResourceTaskRowMouseDown"
                              PreviewMouseMove="ResourceTaskRowMouseMove" PreviewMouseUp="ResourceTaskRowMouseUp"
@@ -825,12 +904,12 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="起点" Foreground="{DynamicResource GoldText}" FontSize="10" FontWeight="Bold"
                                                    Margin="0,0,7,0" Visibility="{Binding IsStart, Converter={StaticResource Visible}}" />
-                                        <TextBlock Grid.Column="1" Text="{Binding Name}" Foreground="{DynamicResource White}" FontSize="12.5"
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" ToolTip="{Binding Name}" Foreground="{DynamicResource White}" FontSize="12.5"
                                                    TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                     <CheckBox Grid.Column="2" IsChecked="{Binding Enabled, Mode=OneWay}" Tag="{Binding}"
                                               Click="ResourceTaskEnabledClick" Style="{DynamicResource GuildCheckBox}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="启用此内部任务" />
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0" AutomationProperties.Name="启用此内部任务" ToolTip="启用此内部任务" />
                                 </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -849,8 +928,10 @@
                                     ToolTip="BGI 未运行时会在执行端启动并连接，再读取内部任务"
                                     Padding="8,4" Click="RefreshResourceTasksClick" />
                         </StackPanel>
-                        <TextBlock x:Name="ResourceTasksFeedback" Foreground="{DynamicResource Dim}" FontSize="11"
-                                   TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <ScrollViewer MaxHeight="96" Style="{DynamicResource GoldScrollViewer}" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Center" Margin="0,0,8,0">
+                            <TextBlock x:Name="ResourceTasksFeedback" Foreground="{DynamicResource Dim}" FontSize="11" TextWrapping="Wrap" />
+                        </ScrollViewer>
                     </DockPanel>
                 </Grid>
             </Border>
@@ -860,7 +941,8 @@
                 <StackPanel>
                     <TextBlock Text="执行前切换房间" Foreground="{DynamicResource GoldText}" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10" />
                     <Grid>
-                        <ComboBox x:Name="NodeRoomPicker" Style="{DynamicResource GoldComboBox}" DisplayMemberPath="Display" AutomationProperties.Name="目标房间" />
+                        <ComboBox x:Name="NodeRoomPicker" Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
+                                  DisplayMemberPath="Display" AutomationProperties.Name="目标房间" ToolTip="{Binding SelectedItem.Display, RelativeSource={RelativeSource Self}}" />
                         <TextBlock Text="请选择房间" Foreground="{DynamicResource Dim}" Margin="10,0,28,0" VerticalAlignment="Center" IsHitTestVisible="False">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
@@ -889,20 +971,20 @@
                 <StackPanel>
                     <DockPanel Margin="0,0,0,6">
                         <Button DockPanel.Dock="Right" Content="×" Style="{StaticResource BasicButton}" MinWidth="28" Width="28" Height="28"
-                                Padding="0" Click="CloseNodeTimeWindowClick" ToolTip="取消设置" />
+                                Padding="0" Click="CloseNodeTimeWindowClick" ToolTip="取消设置" AutomationProperties.Name="取消时段设置" />
                         <TextBlock DockPanel.Dock="Left" Text="执行时段" Foreground="{DynamicResource GoldText}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <TextBlock x:Name="NodeTimeWindowTitle" Foreground="{DynamicResource Dim}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="10,0,8,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="NodeTimeWindowTitle" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Foreground="{DynamicResource Dim}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="10,0,8,0" VerticalAlignment="Center" />
                     </DockPanel>
                     <Grid Margin="0,0,0,12">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="28" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="开始" Foreground="{DynamicResource Dim}" FontSize="11" Margin="0,0,7,0" VerticalAlignment="Center" />
-                            <views:TimeOfDayPicker x:Name="NodeTimeWindowStartPicker" ShowSeconds="False" CommitOnSubmit="True" FontSize="15" Height="36" />
+                            <views:TimeOfDayPicker x:Name="NodeTimeWindowStartPicker" AutomationProperties.Name="开始时间" ShowSeconds="False" CommitOnSubmit="True" FontSize="15" Height="36" />
                         </StackPanel>
                         <TextBlock Grid.Column="1" Text="—" Foreground="{DynamicResource Dim}" VerticalAlignment="Center" HorizontalAlignment="Center" />
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="结束" Foreground="{DynamicResource Dim}" FontSize="11" Margin="0,0,7,0" VerticalAlignment="Center" />
-                            <views:TimeOfDayPicker x:Name="NodeTimeWindowEndPicker" ShowSeconds="False" CommitOnSubmit="True" FontSize="15" Height="36" />
+                            <views:TimeOfDayPicker x:Name="NodeTimeWindowEndPicker" AutomationProperties.Name="结束时间" ShowSeconds="False" CommitOnSubmit="True" FontSize="15" Height="36" />
                         </StackPanel>
                     </Grid>
                     <StackPanel Margin="0,0,0,10">
@@ -920,7 +1002,7 @@
                             <TextBlock Text="严格按结束时间结束任务" />
                         </CheckBox>
                     </StackPanel>
-                    <TextBlock x:Name="NodeTimeWindowNotice" Foreground="{DynamicResource Dim}" FontSize="10.5" Margin="0,0,0,12"
+                    <TextBlock x:Name="NodeTimeWindowNotice" Foreground="{DynamicResource Dim}" TextWrapping="Wrap" FontSize="11.5" Margin="0,0,0,12"
                                ToolTip="按执行端本机时间判断，包含开始、不含结束。结束早于开始表示跨午夜；起止相同表示全天。总开关关闭时保留设置，按原计划执行。" />
                     <DockPanel>
                         <Button x:Name="ApplyNodeTimeWindowButton" DockPanel.Dock="Right" Content="保存时段" Style="{StaticResource BasicPrimaryButton}" Click="ApplyNodeTimeWindowClick" />
@@ -953,11 +1035,11 @@
                                     CommandParameter="{Binding Editing.SelectedNode}"
                                     ToolTip="在 BGI 保存配置后重新读取引用；任务中心计划会自动保存" />
                             <Button Content="×" Style="{DynamicResource BtnGhost}" Padding="8,3" FontSize="13"
-                                    Margin="6,0,0,0" Click="CloseNodeSettingsClick" />
+                                    Margin="6,0,0,0" Click="CloseNodeSettingsClick" ToolTip="关闭" AutomationProperties.Name="关闭配置单设置" />
                         </StackPanel>
                         <StackPanel Grid.Row="0" Grid.Column="0">
                             <TextBlock Text="配置单设置" Foreground="{DynamicResource GoldText}" FontSize="16" FontWeight="SemiBold" />
-                            <TextBlock Text="{Binding Editing.SelectedNode.DisplayName}" Foreground="{DynamicResource Dim}" FontSize="11"
+                            <TextBlock Text="{Binding Editing.SelectedNode.DisplayName}" ToolTip="{Binding Editing.SelectedNode.DisplayName}" Foreground="{DynamicResource Dim}" FontSize="11"
                                        Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
                         </StackPanel>
                         <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="点击日期或账号值即可直接修改；失败处理可在此配置单单独覆盖计划设置。"
@@ -971,7 +1053,7 @@
         </Popup>
         <Popup x:Name="PlanSettingsPopup" Placement="Bottom" AllowsTransparency="True" StaysOpen="False"
                PopupAnimation="Fade" VerticalOffset="6">
-            <Border Style="{DynamicResource QuestCard}" Width="420" MaxHeight="520" Padding="12">
+            <Border Style="{StaticResource BasicPopupCard}" Width="420" MaxHeight="520" Padding="16">
                 <ScrollViewer Style="{DynamicResource GoldScrollViewer}" VerticalScrollBarVisibility="Auto">
                     <views:BasicPlanSettingsView DataContext="{Binding Editing}" />
                 </ScrollViewer>

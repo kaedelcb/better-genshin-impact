@@ -69,7 +69,8 @@ internal sealed partial class RoomExecutionSettingsWindow
     {
         if (_sharedReading || _sharedError != null || _chuanEditor == null || _room.ChuanSanSettings == null)
         {
-            _content.Children.Add(Hint(_sharedError ?? (_sharedReading ? "正在读取传三设置…" : "尚未读取传三设置，请重新打开房间档案并核对成员。")));
+            _content.Children.Add(_sharedError != null ? Warning(_sharedError) : _sharedReading ? Hint("正在读取传三设置…")
+                : Warning("尚未读取传三设置，请重新打开房间档案并核对成员。"));
             return;
         }
         var heading = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };

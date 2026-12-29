@@ -5,12 +5,12 @@
              Foreground="{DynamicResource White}"
              FontFamily="pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei">
     <StackPanel>
-        <TextBlock Text="计划设置" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,12" />
+        <TextBlock Text="计划设置" Foreground="{DynamicResource GoldText}" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,12" />
         <TextBlock Text="计划名称" Margin="0,0,0,4" />
-        <TextBox Style="{DynamicResource GoldInput}" Text="{Binding NameText, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBox Style="{DynamicResource GoldInput}" AutomationProperties.Name="计划名称" Text="{Binding NameText, UpdateSourceTrigger=PropertyChanged}" />
 
-        <TextBlock Text="计划开始时间（留空=点击连续一条龙后立即开始）" Margin="0,12,0,4" />
-        <views:TimeOfDayPicker x:Name="PlanStartTimePicker" Value="{Binding TriggerTimeText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+        <TextBlock Text="计划开始时间（留空=点击连续一条龙后立即开始）" TextWrapping="Wrap" Margin="0,12,0,4" />
+        <views:TimeOfDayPicker x:Name="PlanStartTimePicker" AutomationProperties.Name="计划开始时间" Value="{Binding TriggerTimeText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                IsEnabled="{Binding TriggerEditable}" ShowSeconds="False" AllowEmpty="True" CommitOnSubmit="True"
                                EmptyText="立即开始" Height="30" FontSize="12"
                                ToolTip="点击选择计划开始的时、分；清空后点击连续一条龙即开始。" />
@@ -18,14 +18,14 @@
                   IsEnabled="{Binding TriggerEditable}" Margin="3,7,3,0" />
 
         <TextBlock Text="循环" Margin="0,14,0,4" />
-        <ComboBox Style="{DynamicResource GoldComboBox}" SelectedIndex="{Binding LoopModeIndex}">
+        <ComboBox Style="{DynamicResource GoldComboBox}" AutomationProperties.Name="循环" SelectedIndex="{Binding LoopModeIndex}">
             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="执行一轮" />
             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="每天到点开始下一轮" />
             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="完成后立即开始下一轮" />
             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="沿用已有自定义循环" />
         </ComboBox>
         <TextBlock Text="每轮开始时间（仅每天到点循环）" Margin="0,7,0,4" />
-        <views:TimeOfDayPicker x:Name="PlanLoopTimePicker" Value="{Binding LoopTimeText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+        <views:TimeOfDayPicker x:Name="PlanLoopTimePicker" AutomationProperties.Name="每轮开始时间" Value="{Binding LoopTimeText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                IsEnabled="{Binding CanEditLoopTime}" ToolTipService.ShowOnDisabled="True"
                                ShowSeconds="False" AllowEmpty="True" CommitOnSubmit="True"
                                EmptyText="{Binding LoopTimePlaceholder}" Height="30" FontSize="12"
@@ -33,22 +33,22 @@
         <CheckBox Style="{DynamicResource GuildCheckBox}" Content="错过本轮时间后等到次日" IsChecked="{Binding SkipAcrossDays}"
                   IsEnabled="{Binding CanEditLoopTime}" Margin="3,7,3,0" />
         <TextBlock Text="计划截止时间（循环时可选）" Margin="0,7,0,4" />
-        <views:TimeOfDayPicker x:Name="PlanDeadlineTimePicker" Value="{Binding LoopDeadlineText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+        <views:TimeOfDayPicker x:Name="PlanDeadlineTimePicker" AutomationProperties.Name="计划截止时间" Value="{Binding LoopDeadlineText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                IsEnabled="{Binding CanEditLoopDeadline}" ToolTipService.ShowOnDisabled="True"
                                ShowSeconds="False" AllowEmpty="True" CommitOnSubmit="True"
                                EmptyText="{Binding LoopDeadlinePlaceholder}" Height="30" FontSize="12"
                                ToolTip="截止时间用于循环计划；先选择每天到点循环或完成后立即循环。" />
 
         <TextBlock Text="任务失败时" Margin="0,14,0,4" />
-        <ComboBox Style="{DynamicResource GoldComboBox}" SelectedIndex="{Binding FailureModeIndex}">
+        <ComboBox Style="{DynamicResource GoldComboBox}" AutomationProperties.Name="任务失败时" SelectedIndex="{Binding FailureModeIndex}">
             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="停止计划" />
             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="继续下一个任务" />
         </ComboBox>
         <TextBlock Text="失败后最多重试次数（0–3）" Margin="0,7,0,4" />
-        <TextBox Style="{DynamicResource GoldInput}" Text="{Binding MaxRetriesText, UpdateSourceTrigger=LostFocus}" />
+        <TextBox Style="{DynamicResource GoldInput}" AutomationProperties.Name="失败后最多重试次数" Text="{Binding MaxRetriesText, UpdateSourceTrigger=LostFocus}" />
 
         <TextBlock Text="完成后的动作" Margin="0,14,0,4" />
-        <ComboBox Style="{DynamicResource GoldComboBox}" SelectedIndex="{Binding TerminalActionIndex}">
+        <ComboBox Style="{DynamicResource GoldComboBox}" AutomationProperties.Name="完成后的动作" SelectedIndex="{Binding TerminalActionIndex}">
             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="保持软件和游戏打开" />
             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="关闭游戏" />
             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="关闭软件" />
@@ -57,6 +57,6 @@
             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="沿用已有自定义动作" />
         </ComboBox>
         <TextBlock Text="选好时间后点击「完成」；改动会自动保存，运行中的计划保持开始时的设置。"
-                   TextWrapping="Wrap" Foreground="#9099AA" FontSize="11" Margin="0,12,0,4" />
+                   TextWrapping="Wrap" Foreground="{DynamicResource Dim}" FontSize="11" Margin="0,12,0,4" />
     </StackPanel>
 </UserControl>

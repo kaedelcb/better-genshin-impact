@@ -17,7 +17,7 @@ internal partial class HolderLaunchHelpWindow : Window
 
         // An owned window has its own resource scope.
         foreach (var key in new[] { "RoomInputSurface", "RoomSurface", "RoomInk", "RoomEdge", "RoomPaneHeading",
-                     "RoomSectionHeading", "RoomHelperText", "RoomAction" })
+                     "RoomSectionHeading", "RoomHelperText", "RoomAction", "RoomFocusVisual" })
             if (owner.TryFindResource(key) is { } resource) Resources[key] = resource;
 
         if (DpiAwarenessController.GetLogicalWorkAreaRect(this, owner) is { } area)

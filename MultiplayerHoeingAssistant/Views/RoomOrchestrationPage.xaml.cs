@@ -252,7 +252,7 @@ public partial class RoomOrchestrationPage : UserControl
         // to the left title. The flexible action column takes the remaining room, grows only
         // as needed by its content, and still yields to the status on very small work areas.
         grid.ColumnDefinitions[0].Width = veryNarrow ? new GridLength(3.3, GridUnitType.Star)
-            : new GridLength(Math.Clamp(width * .30, 160, 242));
+            : new GridLength(Math.Clamp(width * .30, 196, 242));
         grid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
         Grid.SetColumnSpan(identity, veryNarrow ? 4 : 1);
         Grid.SetRow(progress, veryNarrow ? 1 : 0);
@@ -340,6 +340,8 @@ public partial class RoomOrchestrationPage : UserControl
             Foreground = (Brush)FindResource("OrchWhite"), UseLayoutRounding = true,
             MinWidth = 280, MinHeight = 200
         };
+        MemberDialogTheme.Apply(window);
+        CompositionUiTheme.ApplyEditor(window);
         var work = Helpers.DpiAwarenessController.GetLogicalWorkAreaRect(owner) ?? SystemParameters.WorkArea;
         window.MaxWidth = Math.Max(200, work.Width - 24);
         window.MaxHeight = Math.Max(180, work.Height - 24);
@@ -357,7 +359,8 @@ public partial class RoomOrchestrationPage : UserControl
         {
             Name = "RoomDetailTextBox", Text = text, IsReadOnly = true,
             TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(8),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalContentAlignment = VerticalAlignment.Top,
+            Padding = new Thickness(6),
             Background = new SolidColorBrush(Color.FromRgb(0x21, 0x1E, 0x41)), Foreground = window.Foreground,
             BorderBrush = (Brush)FindResource("OrchLine")
         };

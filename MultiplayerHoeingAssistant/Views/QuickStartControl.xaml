@@ -21,6 +21,9 @@
                                 <Setter TargetName="Box" Property="Background" Value="{DynamicResource CardEdge}"/>
                                 <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
                             </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#F2E3B6"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.75"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.5"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -49,15 +52,20 @@
                     <CheckBox.Template>
                         <ControlTemplate TargetType="CheckBox">
                             <Grid Width="30" Height="18">
-                                <Border x:Name="Track" Background="{DynamicResource Dim}" CornerRadius="9"/>
+                                <Border x:Name="Track" Background="#49435F" BorderBrush="#77708C" BorderThickness="1" CornerRadius="9"/>
                                 <Ellipse x:Name="Thumb" Width="12" Height="12" HorizontalAlignment="Left" Margin="3,0" Fill="{DynamicResource White}"/>
                             </Grid>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsChecked" Value="True">
                                     <Setter TargetName="Track" Property="Background" Value="{DynamicResource GoldBtnGrad}"/>
+                                    <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Gold}"/>
                                     <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
                                     <Setter TargetName="Thumb" Property="Fill" Value="#3A2F16"/>
                                 </Trigger>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="#F2E3B6"/></Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
+                                <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.75"/></Trigger>
+                                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </CheckBox.Template>
@@ -77,7 +85,7 @@
                                   Style="{DynamicResource CompositionComboBox}" ItemContainerStyle="{DynamicResource CompositionComboItem}">
                             <ComboBox.ItemTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding ChoiceLabel}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ChoiceLabel}"/>
+                                    <TextBlock Text="{Binding ChoiceLabel}" MaxWidth="340" TextTrimming="CharacterEllipsis" ToolTip="{Binding ChoiceLabel}"/>
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>
@@ -100,7 +108,10 @@
                         <CheckBox x:Name="Daily" Content="每天重复" Style="{DynamicResource GuildCheckBox}" Margin="16,0,0,0" Click="ModeChanged"/>
                     </StackPanel>
                     <TextBlock x:Name="Explanation" Foreground="{DynamicResource GoldText}" TextWrapping="Wrap" Margin="0,6,0,0"/>
-                    <TextBlock x:Name="Error" TextWrapping="Wrap" Foreground="{DynamicResource Pyro}" Visibility="Collapsed" Margin="0,5,0,0"/>
+                    <ScrollViewer MaxHeight="80" Style="{DynamicResource GoldScrollViewer}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                  Visibility="{Binding Visibility, ElementName=Error}">
+                        <TextBlock x:Name="Error" TextWrapping="Wrap" Foreground="{DynamicResource Pyro}" Visibility="Collapsed" Margin="0,5,0,0"/>
+                    </ScrollViewer>
                     <DockPanel Margin="0,12,0,0">
                         <Button x:Name="Save" DockPanel.Dock="Right" Style="{DynamicResource BtnGold}" Padding="14,6" Click="SaveClick"/>
                         <Button DockPanel.Dock="Right" Content="取消" Style="{DynamicResource BtnGhost}" Margin="0,0,8,0" Padding="12,5" Click="CancelClick"/>

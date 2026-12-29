@@ -18,7 +18,94 @@
         <!-- 卡片阴影（下拉弹出层描边投影用） -->
         <DropShadowEffect x:Key="CardShadow" BlurRadius="20" ShadowDepth="4" Direction="270" Opacity="0.35" Color="#0A081E"/>
 
+        <!-- 桌宠设置与头像裁剪滑块沿用标准轨道、步进和拖动；仅绘制助手配色。 -->
+        <Style x:Key="AssistantTrackButton" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Grid Background="Transparent">
+                            <Border Height="4" CornerRadius="2" Background="{TemplateBinding Background}" VerticalAlignment="Center"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Slider">
+            <Setter Property="Height" Value="22"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Track x:Name="PART_Track">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Background="{DynamicResource Gold}"
+                                              Style="{StaticResource AssistantTrackButton}"/>
+                            </Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb x:Name="GripThumb" Width="16" Height="16" Cursor="Hand">
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Ellipse x:Name="Grip" Fill="{DynamicResource GoldText}" Stroke="{DynamicResource Gold}"/>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Fill" Value="#FFFDF5"/></Trigger>
+                                                <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Fill" Value="{DynamicResource Gold}"/></Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Background="#807299"
+                                              Style="{StaticResource AssistantTrackButton}"/>
+                            </Track.IncreaseRepeatButton>
+                        </Track>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="GripThumb" Property="Effect"><Setter.Value><DropShadowEffect BlurRadius="6" ShadowDepth="0" Color="#E8C96D"/></Setter.Value></Setter></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="PART_Track" Property="Opacity" Value="0.5"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 纯文字提示按可读宽度换行，成员卡等自定义内容仍由原视图呈现。 -->
+        <Style TargetType="ToolTip">
+            <Setter Property="MaxWidth" Value="460"/>
+            <Setter Property="FontFamily" Value="HarmonyOS Sans SC, Microsoft YaHei"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="#F4F2FA"/>
+            <Setter Property="Background" Value="#232048"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource GoldLine}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToolTip">
+                        <Border CornerRadius="5" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                            <ContentPresenter>
+                                <ContentPresenter.Resources>
+                                    <DataTemplate DataType="{x:Type sys:String}" xmlns:sys="clr-namespace:System;assembly=mscorlib">
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+                                    </DataTemplate>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- ========== 自定义滚动条（原神鎏金细窄款，供 GoldScrollViewer 用） ========== -->
+        <Style x:Key="GoldScrollPage" TargetType="RepeatButton">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="GoldVScrollBar" TargetType="ScrollBar">
             <Setter Property="MinWidth" Value="0"/>
             <Setter Property="Width" Value="4"/>
@@ -28,6 +115,9 @@
                     <ControlTemplate TargetType="ScrollBar">
                         <Grid>
                             <Track x:Name="PART_Track" IsDirectionReversed="True" Width="{TemplateBinding Width}">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Focusable="False" Command="ScrollBar.PageUpCommand" Style="{StaticResource GoldScrollPage}"/>
+                                </Track.DecreaseRepeatButton>
                                 <Track.Thumb>
                                     <Thumb HorizontalAlignment="Stretch">
                                         <Thumb.Template>
@@ -54,6 +144,9 @@
                                         </Thumb.Template>
                                     </Thumb>
                                 </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Focusable="False" Command="ScrollBar.PageDownCommand" Style="{StaticResource GoldScrollPage}"/>
+                                </Track.IncreaseRepeatButton>
                             </Track>
                         </Grid>
                     </ControlTemplate>
@@ -69,6 +162,9 @@
                     <ControlTemplate TargetType="ScrollBar">
                         <Grid>
                             <Track x:Name="PART_Track" Orientation="Horizontal" Height="{TemplateBinding Height}">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Focusable="False" Command="ScrollBar.PageLeftCommand" Style="{StaticResource GoldScrollPage}"/>
+                                </Track.DecreaseRepeatButton>
                                 <Track.Thumb>
                                     <Thumb VerticalAlignment="Stretch">
                                         <Thumb.Template>
@@ -95,6 +191,9 @@
                                         </Thumb.Template>
                                     </Thumb>
                                 </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Focusable="False" Command="ScrollBar.PageRightCommand" Style="{StaticResource GoldScrollPage}"/>
+                                </Track.IncreaseRepeatButton>
                             </Track>
                         </Grid>
                     </ControlTemplate>
@@ -148,6 +247,7 @@
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Height" Value="30"/>
+            <Setter Property="ItemContainerStyle" Value="{DynamicResource GoldComboItem}"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -176,6 +276,7 @@
                                                                   Grid.Column="0"
                                                                   TextElement.Foreground="#FFFFFF"
                                                                   Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                                  ContentTemplateSelector="{Binding ItemTemplateSelector, RelativeSource={RelativeSource AncestorType=ComboBox}}"
                                                                   VerticalAlignment="Center"
                                                                   HorizontalAlignment="Left"
                                                                   IsHitTestVisible="False"/>
@@ -196,8 +297,11 @@
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="Bd" Property="Background" Value="#38251040"/>
                                             </Trigger>
+                                            <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True">
+                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#F7DB8A"/>
+                                            </DataTrigger>
                                             <Trigger Property="IsEnabled" Value="False">
-                                                <Setter TargetName="Bd" Property="Opacity" Value="0.3"/>
+                                                <Setter TargetName="Bd" Property="Opacity" Value="0.55"/>
                                             </Trigger>
                                             <!-- 可编辑模式：隐藏选中项展示，改由 PART_EditableTextBox 输入 -->
                                             <DataTrigger Binding="{Binding IsEditable, RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True">
@@ -208,7 +312,7 @@
                                 </ToggleButton.Template>
                             </ToggleButton>
                             <!-- 可编辑下拉的输入框（默认模板契约部件，IsEditable=True 时显示） -->
-                            <TextBox x:Name="PART_EditableTextBox"
+                            <TextBox x:Name="PART_EditableTextBox" Style="{x:Null}"
                                      Margin="9,0,26,0"
                                      VerticalAlignment="Center"
                                      VerticalContentAlignment="Center"
@@ -242,6 +346,10 @@
                             <Trigger Property="IsEditable" Value="True">
                                 <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
                             </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="PART_EditableTextBox" Property="Opacity" Value="0.55"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -257,18 +365,23 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ComboBoxItem">
                         <Border x:Name="Bd" Background="Transparent"
-                                CornerRadius="5" Padding="10,7"
+                                CornerRadius="5" Padding="9,6" BorderThickness="1" BorderBrush="Transparent"
                                 SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Gold}"/>
                                 <Setter TargetName="Bd" Property="Background" Value="#3DD4AF37"/>
                                 <Setter Property="Foreground" Value="#FFFFFF"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="#3B2E1A"/>
                                 <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.5"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

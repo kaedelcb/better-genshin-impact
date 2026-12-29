@@ -26,12 +26,15 @@ public partial class RemoteProgramPickerWindow : Window
         bool pickDirectory = false)
     {
         InitializeComponent();
+        MemberDialogTheme.Apply(this);
+        Helpers.DpiAwarenessController.Initialize(this);
         _main = main;
         _target = target;
         _pickDirectory = pickDirectory;
         if (pickDirectory)
         {
             Title = "选择执行端上的目录";
+            BrowseHint.Text = "浏览的是执行端电脑；请选择旧 BGI 的 User 目录。";
             SelectButton.Content = "选择目录";
         }
         Entries.ItemsSource = _entries;
@@ -69,7 +72,7 @@ public partial class RemoteProgramPickerWindow : Window
                 if (dir.GetString() is { } item) _entries.Add(new Entry(item, true));
             foreach (var program in root.GetProperty("programs").EnumerateArray())
                 if (!_pickDirectory && program.GetString() is { } item) _entries.Add(new Entry(item, false));
-            Feedback.Text = _entries.Count == 0 ? "此目录没有子目录或 exe 程序" : "";
+            Feedback.Text = _entries.Count == 0 ? (_pickDirectory ? "此目录没有子目录" : "此目录没有子目录或 exe 程序") : "";
         }
         catch (Exception ex) { Feedback.Text = "目录响应无效：" + ex.Message; }
     }
@@ -80,7 +83,9 @@ public partial class RemoteProgramPickerWindow : Window
     }
     private async void EntriesDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (Entries.SelectedItem is not Entry entry) return;
+        if (e.ChangedButton != MouseButton.Left || e.OriginalSource is not DependencyObject source ||
+            System.Windows.Controls.ItemsControl.ContainerFromElement(Entries, source) is not System.Windows.Controls.ListBoxItem { IsSelected: true } ||
+            Entries.SelectedItem is not Entry entry) return;
         if (entry.Directory) await LoadAsync(entry.Path);
         else { SelectedPath = entry.Path; DialogResult = true; }
     }

@@ -43,9 +43,16 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
     private string NameOf(string uid) => _room.GameNicknames?.GetValueOrDefault(uid) is { Length: > 0 } nick ? nick : _room.Members!.First(m => m.Uid == uid).Name;
     private readonly Window _styleSource;
     private Style StyleFor(string key) => (Style)_styleSource.FindResource(key);
+    private DataTemplate WrappingText => (DataTemplate)FindResource("RoomWrappingText");
     private Brush ColorFor(string key) => (Brush)(TryFindResource(key) ?? _styleSource.FindResource(key));
     private TextBlock Text(string text, string style) => new() { Text = text, Style = StyleFor(style), TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private TextBlock Hint(string message) => new() { Text = message, FontSize = 12, LineHeight = 19, TextWrapping = TextWrapping.Wrap, Foreground = ColorFor("Hint") };
+    private TextBlock Warning(string message)
+    {
+        var text = Hint(message);
+        text.Foreground = ColorFor("RoomWarning");
+        return text;
+    }
     private Button Button(string text) => new() { Content = text, Style = (Style)FindResource(typeof(Button)), MinHeight = 32, Padding = new Thickness(12, 5, 12, 5), FontSize = 13, Margin = new Thickness(8, 0, 0, 0) };
     private Button ActionButton(string title, Action action, bool primary = false)
     {
@@ -73,7 +80,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
         // 从成员卡片直达时，主窗口负责定位，房间档案仍提供原有样式和共享控件。
         _styleSource = styleSource ?? owner;
         foreach (var key in new object[] { "RoomCard", "RoomSectionHeading", "RoomFormLabel", "RoomHelperText",
-                     "RoomWarning", "RoomLaunchCheck", "GoldComboBox", typeof(TextBox) })
+                     "RoomWarning", "RoomMuted", "RoomLaunchCheck", "RoomWrappingText", "GoldComboBox", typeof(TextBox) })
             Resources[key] = _styleSource.FindResource(key);
         FontFamily = _styleSource.FontFamily;
         _room = room;
@@ -103,8 +110,7 @@ internal sealed partial class RoomExecutionSettingsWindow : Window
             _updating = false;
             ChangeTarget(_selected, selected == "本房个人设置" ? null : selected);
         };
-        _scroll.Style = _memberScroll.Style = StyleFor("RoomEditorSectionScroll");
-        _scroll.Margin = _memberScroll.Margin = new Thickness(0);
+        _scroll.Style = _memberScroll.Style = StyleFor("GoldScrollViewer");
         _titleActions.Children.Add(ActionButton("重新读取", () => Guard(() => Reload(_snapshot?.Values.Group))));
         _titleActions.Children.Add(ActionButton("关闭", Close));
         var scan = ActionButton("全员检查", () => _ = CheckAllAsync());

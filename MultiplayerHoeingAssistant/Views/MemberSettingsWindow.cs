@@ -24,9 +24,8 @@ internal sealed class MemberSettingsWindow : Window
         var muted = new SolidColorBrush(Color.FromRgb(0xB8, 0xB1, 0xD4));
         MemberDialogTheme.Apply(this);
         CompositionUiTheme.ApplyEditor(this);
-        QuickHoeingConfirmationWindow.FitToOwnerWorkArea(this);
 
-        var panel = new StackPanel { Margin = new Thickness(20) };
+        var panel = new StackPanel();
         panel.Children.Add(new TextBlock
         {
             Text = Title, FontSize = 15, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center,
@@ -55,9 +54,7 @@ internal sealed class MemberSettingsWindow : Window
         panel.Children.Add(edit);
         panel.Children.Add(room);
         panel.Children.Add(status);
-        panel.Children.Add(cancel);
-        Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        MemberDialogTheme.SetContentWithFooter(this, panel, cancel);
         Loaded += (_, _) => (edit.IsEnabled ? edit : room.IsEnabled ? room : cancel).Focus();
         edit.Click += (_, _) => DialogResult = true;
         var loading = new CancellationTokenSource();

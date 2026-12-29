@@ -52,6 +52,14 @@ internal sealed partial class RoomExecutionSettingsWindow
         _ruleNotice = null;
     }
 
+    private void AddOldSettingAction(Button button)
+    {
+        button.ContentTemplate = WrappingText;
+        button.HorizontalContentAlignment = HorizontalAlignment.Left;
+        button.Margin = new Thickness(0, 6, 0, 0);
+        _content.Children.Add(button);
+    }
+
     private void RenderOldSettings()
     {
         if (_snapshot is { Values: { Group: not null, Personal: { } personal } } source)
@@ -69,7 +77,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                     Render();
                 });
                 button.IsEnabled = source.CanWrite && _save != null;
-                _content.Children.Add(button);
+                AddOldSettingAction(button);
             }
         }
         if (_type == ControlRoomType.Hoeing && _rules?.Values.Count > 0) RenderRules("");
@@ -77,10 +85,10 @@ internal sealed partial class RoomExecutionSettingsWindow
 
     private void RenderRules(string filter)
     {
-        if (_rules == null) { _content.Children.Add(Text(_ruleNotice ?? "正在读取房间规则…", "RoomHelperText")); return; }
+        if (_rules == null) { _content.Children.Add(_ruleNotice == null ? Text("正在读取房间规则…", "RoomHelperText") : Warning(_ruleNotice)); return; }
         var hostSync = _type == ControlRoomType.Hoeing;
         _content.Children.Add(Text(hostSync ? "旧房间规则 · 仅房管可解除 · 下一批生效" : "房间统一 · 仅房主管理者可保存 · 下一批生效", "RoomSectionHeading"));
-        if (_ruleNotice != null) _content.Children.Add(Text(_ruleNotice, "RoomHelperText"));
+        if (_ruleNotice != null) _content.Children.Add(Warning(_ruleNotice));
         foreach (var field in RoomExecutionRules.For(_type))
         {
             if (filter.Length != 0 && !field.Label.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
@@ -98,7 +106,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                     UpdatePreviewButton();
                     Render();
                 };
-                _content.Children.Add(clearOld);
+                AddOldSettingAction(clearOld);
                 continue;
             }
             var row = new DockPanel { MaxWidth = 620, HorizontalAlignment = HorizontalAlignment.Left };
@@ -188,7 +196,7 @@ internal sealed partial class RoomExecutionSettingsWindow
             var original = _draftRules!.Values.GetValueOrDefault(key);
             _content.Children.Add(Text($"{name}：{original ?? "继承"} → {value ?? "继承"}", "RoomHelperText"));
         }
-        if (_ruleNotice != null) _content.Children.Add(Text(_ruleNotice, "RoomHelperText"));
+        if (_ruleNotice != null) _content.Children.Add(Warning(_ruleNotice));
     }
 
     private async Task<bool> ApplyRulesAsync()

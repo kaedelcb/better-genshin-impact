@@ -25,6 +25,7 @@ public partial class BasicTaskCenterView
         NodeTimeWindowCloseGameCheck.IsChecked = node.TimeWindowCloseGameWhileWaiting;
         NodeTimeWindowStopAtEndCheck.IsChecked = node.TimeWindowStopAtEnd;
         NodeTimeWindowCloseGameCheck.IsEnabled = node.TimeWindowWaitForStart;
+        NodeTimeWindowNotice.SetResourceReference(ForegroundProperty, "Dim");
         NodeTimeWindowNotice.Text = editing.NodeTimeWindowEnabled
             ? "跨午夜可用 · 起止相同为全天 · 限制已开启"
             : "跨午夜可用 · 起止相同为全天 · 总开关关闭";
@@ -54,6 +55,7 @@ public partial class BasicTaskCenterView
         };
         if (!WorkflowTimeWindowPolicy.TryValidate(window, out var error))
         {
+            NodeTimeWindowNotice.SetResourceReference(ForegroundProperty, "Pyro");
             NodeTimeWindowNotice.Text = error;
             return;
         }
@@ -62,6 +64,7 @@ public partial class BasicTaskCenterView
         var stopAtEnd = NodeTimeWindowStopAtEndCheck.IsChecked == true;
         if (window.Start == window.End && (wait || stopAtEnd))
         {
+            NodeTimeWindowNotice.SetResourceReference(ForegroundProperty, "Pyro");
             NodeTimeWindowNotice.Text = "全天时段没有开始和结束时间，等到点或到点结束不会生效；请先设置起止时间。";
             return;
         }

@@ -124,7 +124,12 @@ public partial class HostLauncherWindow : Window
     public HostLauncherWindow()
     {
         InitializeComponent();
-        Height = Math.Min(Height, SystemParameters.WorkArea.Height);
+        MemberDialogTheme.Apply(this);
+        var workArea = SystemParameters.WorkArea;
+        MinWidth = Math.Min(MinWidth, workArea.Width);
+        MinHeight = Math.Min(MinHeight, workArea.Height);
+        Width = Math.Min(Width, workArea.Width);
+        Height = Math.Min(Height, workArea.Height);
         var settings = _agent.Settings;
         ServerBox.Text = settings.Server;
         NameBox.Text = settings.Name;

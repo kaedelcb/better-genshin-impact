@@ -20,34 +20,13 @@
         </LinearGradientBrush>
     </Window.Background>
     <Window.Resources>
-        <SolidColorBrush x:Key="Ink" Color="#F4F2FA"/>
-        <SolidColorBrush x:Key="Dim" Color="#BAB3D4"/>
-        <SolidColorBrush x:Key="Gold" Color="#E8C96D"/>
-        <Style x:Key="PrimaryBtn" TargetType="Button">
-            <Setter Property="Background" Value="#D4AF37"/>
-            <Setter Property="Foreground" Value="#141534"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Padding" Value="16,0"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#E8C96D"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#BFA043"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="MemberDialogStyles.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <SolidColorBrush x:Key="Ink" Color="#F4F2FA"/>
+            <SolidColorBrush x:Key="Gold" Color="#E8C96D"/>
+        </ResourceDictionary>
     </Window.Resources>
 
     <Grid>
@@ -63,9 +42,9 @@
             </Grid.ColumnDefinitions>
 
             <Border Grid.Column="0" Width="34" Height="34" CornerRadius="17"
-                    Background="#284FC3F7" BorderBrush="#804FC3F7" BorderThickness="1.2"
+                    Background="#27D4AF37" BorderBrush="#80D4AF37" BorderThickness="1"
                     VerticalAlignment="Top" Margin="0,2,14,0">
-                <TextBlock Text="i" FontSize="18" FontWeight="Bold" Foreground="#7BD6FF"
+                <TextBlock Text="i" FontSize="18" FontWeight="Bold" Foreground="{StaticResource Gold}"
                            HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/>
             </Border>
 
@@ -86,7 +65,7 @@
                            FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
 
                 <Button x:Name="OkButton" Grid.Column="1" Content="确定" MinWidth="104" Height="34"
-                        Style="{StaticResource PrimaryBtn}" IsDefault="True" IsCancel="True"
+                        Style="{StaticResource MemberDialogPrimaryButton}" IsDefault="True" IsCancel="True"
                         Click="OkButton_Click"/>
             </Grid>
         </Border>

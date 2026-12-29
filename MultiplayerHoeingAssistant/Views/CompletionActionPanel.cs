@@ -96,7 +96,7 @@ internal sealed class CompletionActionPanel
         _revision = settings.SpecifiedConfigRevision;
         _updating = true;
         var gold = new SolidColorBrush(Color.FromRgb(0xE8, 0xC9, 0x6D));
-        var dim = new SolidColorBrush(Color.FromRgb(0x9C, 0x97, 0xC0));
+        var dim = new SolidColorBrush(Color.FromRgb(0xB8, 0xB1, 0xD4));
         var inner = new StackPanel { IsEnabled = supported };
         Root.Children.Add(new Border
         {
@@ -179,6 +179,13 @@ internal sealed class CompletionActionPanel
         NodeCombo = Combo();
         NodeCombo.DisplayMemberPath = nameof(NodeChoice.Label);
         NodeCombo.Margin = new Thickness(0, 6, 0, 0);
+        AutomationProperties.SetName(PolicyCombo, waitingTaskOnly ? "等待期间任务" : "完成后动作");
+        AutomationProperties.SetName(ActionCombo, "执行动作");
+        AutomationProperties.SetName(TypeCombo, "任务类型");
+        AutomationProperties.SetName(NameCombo, "执行目标");
+        AutomationProperties.SetName(StartModeCombo, "开始方式");
+        AutomationProperties.SetName(NodeCombo, "起始任务");
+        NodeCombo.SetBinding(FrameworkElement.ToolTipProperty, new Binding("SelectedItem.Label") { Source = NodeCombo });
         _specifiedPanel.Children.Add(NodeCombo);
         RefreshButton = new Button
         {
@@ -226,6 +233,8 @@ internal sealed class CompletionActionPanel
             Background = new SolidColorBrush(Color.FromRgb(0x1F, 0x1D, 0x3A)), Foreground = Brushes.White,
             BorderBrush = new SolidColorBrush(Color.FromRgb(0x56, 0x50, 0x78))
         };
+        PriorityBox.SetResourceReference(FrameworkElement.StyleProperty, "BasicInput");
+        AutomationProperties.SetName(PriorityBox, "任务优先级");
         _specifiedPanel.Children.Add(PriorityBox);
         _layer2Panel.Children.Add(_specifiedPanel);
         inner.Children.Add(_layer2Panel);
@@ -632,7 +641,7 @@ internal sealed class CompletionActionPanel
         RoomTargetCombo.ToolTip = _roomSelectionStatus.Text;
     }
 
-    private static TextBlock Text(string text, Brush brush, double size = 10) => new()
+    private static TextBlock Text(string text, Brush brush, double size = 12) => new()
     {
         Text = text, FontSize = size, Foreground = brush, TextWrapping = TextWrapping.Wrap,
         Margin = new Thickness(0, 3, 0, 6)

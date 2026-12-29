@@ -102,7 +102,7 @@
 
         <!-- ========== 上线信息条：⏰{9:00|**:**} · 👤3/4 · 三态词（图标用 Segoe MDL2 Assets 单色字形，贴 UI 风格） ========== -->
         <Border x:Name="ChipHost" Grid.Row="1" Margin="0,6,0,2"
-                Background="#D91C2430" BorderBrush="#66E8C96D" BorderThickness="1"
+                Background="#D91B1943" BorderBrush="#66E8C96D" BorderThickness="1"
                 CornerRadius="9" Padding="10,4"
                 HorizontalAlignment="Center"
                 Visibility="{Binding ChipVisible, Converter={StaticResource BoolToVis}}">

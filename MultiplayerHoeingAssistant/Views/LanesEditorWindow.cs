@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
@@ -47,10 +49,10 @@ public sealed class LanesEditorWindow : Window
         _before = local?.Steps.Where(s => s.Id != local.ExitStepId).ToList() ?? [];
         if (_condition is not null) _conditions[_condition.Kind] = _condition;
         Title = "设置车道"; Width = 860; Height = 720; MinWidth = 680; MinHeight = 540;
-        MaxHeight = SystemParameters.WorkArea.Height; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Helpers.DpiAwarenessController.Initialize(this); WindowStartupLocation = WindowStartupLocation.CenterOwner;
         CompositionUiTheme.ApplyEditor(this);
         Background = B("#24203B"); Foreground = B("#F4F2FA"); FontSize = 13;
-        FontFamily = new FontFamily("Microsoft YaHei UI");
+        FontFamily = new FontFamily("pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei");
         var root = new Grid { Margin = new Thickness(20), Background = Background };
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
@@ -87,6 +89,8 @@ public sealed class LanesEditorWindow : Window
             if (JumpChoices is not { Count: > 0 } choices || YesJumpForTest is not null) return;
             YesJumpForTest = JumpCombo(left, choices, _draft.YesJumpTo, v => _draft.YesJumpTo = v);
             NoJumpForTest = JumpCombo(right, choices, _draft.NoJumpTo, v => _draft.NoJumpTo = v);
+            AutomationProperties.SetName(YesJumpForTest, "条件满足时路线走完后");
+            AutomationProperties.SetName(NoJumpForTest, "其他情况路线走完后");
             body.Children.Insert(body.Children.IndexOf(names) + 1,
                 Note("路线走完后可以跳到后面的行，中间的行本轮不执行；路线留空时判断后直接跳。"));
         };
@@ -94,6 +98,7 @@ public sealed class LanesEditorWindow : Window
         var kinds = TaskFlowNodeCatalog.All.Where(k => k.NodeType == "condition").ToArray();
         var choices = new[] { "请选择判断方式" }.Concat(kinds.Select(k => k.DisplayName)).ToArray();
         var choose = Combo(choices, _condition is null ? 0 : Array.FindIndex(kinds, k => k.Key == _condition.Kind) + 1);
+        AutomationProperties.SetName(choose, "选择条件");
         choose.MinWidth = 280; choose.HorizontalAlignment = HorizontalAlignment.Left;
         choose.Margin = new Thickness(0, 7, 0, 8); body.Children.Add(choose);
         body.Children.Add(_parameters);
@@ -155,12 +160,15 @@ public sealed class LanesEditorWindow : Window
         var apply = Action("保存车道", Apply); CompositionUiTheme.StyleButton(apply, true);
         var cancel = Action("取消", () => DialogResult = false); cancel.IsCancel = true;
         DockPanel.SetDock(apply, Dock.Right); DockPanel.SetDock(cancel, Dock.Right);
-        footer.Children.Add(apply); footer.Children.Add(cancel); footer.Children.Add(_error);
+        apply.VerticalAlignment = cancel.VerticalAlignment = VerticalAlignment.Center;
+        var errors = new ScrollViewer { Content = _error, MaxHeight = 72, VerticalAlignment = VerticalAlignment.Center };
+        CompositionUiTheme.StyleScroll(errors);
+        footer.Children.Add(apply); footer.Children.Add(cancel); footer.Children.Add(errors);
         DrawParameters(); UpdatePreview();
     }
     private static T Copy<T>(T value) => JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value))!;
     private static SolidColorBrush B(string color) => new((Color)ColorConverter.ConvertFromString(color));
-    private static TextBlock Heading(string text, double size = 15) => new() { Text = text, FontSize = size, FontWeight = FontWeights.SemiBold, Foreground = B("#F2EAF7"), Margin = new Thickness(0, 7, 0, 4) };
+    private static TextBlock Heading(string text, double size = 15) => new() { Text = text, FontSize = size, FontWeight = FontWeights.SemiBold, Foreground = B("#F2EAF7"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 7, 0, 4) };
     private static TextBlock Note(string text) => new() { Text = text, Foreground = B("#C6BDD7"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 5) };
     private static Button Action(string label, Action run)
     {
@@ -177,6 +185,7 @@ public sealed class LanesEditorWindow : Window
         target.Children.Add(Note("这条路线走完后"));
         var box = new ComboBox { ItemsSource = choices, MinWidth = 100, Margin = new Thickness(0, 2, 8, 5) };
         CompositionUiTheme.StyleCombo(box);
+        box.SetBinding(ToolTipProperty, new Binding("SelectedItem.Label") { Source = box });
         box.SelectedItem = choices.FirstOrDefault(c => c.NodeId == current) ?? choices[0];
         box.SelectionChanged += (_, _) => set((box.SelectedItem as MultiplayerHoeingAssistant.ViewModels.JumpTargetChoice)?.NodeId);
         target.Children.Add(box); return box;
@@ -184,8 +193,8 @@ public sealed class LanesEditorWindow : Window
     private static TextBox TextField(Panel target, string label, string value)
     {
         target.Children.Add(Note(label));
-        var box = new TextBox { Text = value, MinHeight = 29, Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 2, 8, 5),
-            Background = B("#211D35"), Foreground = B("#F4F2FA"), BorderBrush = B("#756781") };
+        var box = new TextBox { Text = value, Margin = new Thickness(0, 2, 8, 5) };
+        AutomationProperties.SetName(box, label);
         target.Children.Add(box); return box;
     }
     private void DrawParameters()
@@ -195,6 +204,7 @@ public sealed class LanesEditorWindow : Window
         void Choose(string label, string[] values, int index, Action<int> set)
         {
             _parameters.Children.Add(Note(label)); var box = Combo(values, index);
+            AutomationProperties.SetName(box, label);
             box.SelectionChanged += (_, _) => { if (box.SelectedIndex >= 0) set(box.SelectedIndex); UpdatePreview(); };
             _parameters.Children.Add(box);
         }
@@ -222,6 +232,7 @@ public sealed class LanesEditorWindow : Window
                     var box = Combo(["不参与", "等于 0", "等于 1"], settings.Values[i] is { } v ? v + 1 : 0);
                     box.SetResourceReference(StyleProperty, "CompositionRegisterChoice");
                     box.MinWidth = 0; box.ToolTip = "不参与判断、等于 0 或等于 1";
+                    AutomationProperties.SetName(box, $"R{i + 1} 判断");
                     box.SelectionChanged += (_, _) => { settings.Values[index] = box.SelectedIndex == 0 ? null : box.SelectedIndex - 1; UpdatePreview(); };
                     slot.Children.Add(box); registers.Children.Add(slot);
                 }
@@ -264,6 +275,7 @@ public sealed class LanesEditorWindow : Window
         var hours = Combo(Enumerable.Range(0, 24).Select(x => x.ToString("00")), parsed.Hour);
         var minutes = Combo(Enumerable.Range(0, 60).Select(x => x.ToString("00")), parsed.Minute);
         hours.MinWidth = minutes.MinWidth = 74;
+        AutomationProperties.SetName(hours, label + "小时"); AutomationProperties.SetName(minutes, label + "分钟");
         void Changed(object? sender, SelectionChangedEventArgs args) { if (hours.SelectedIndex >= 0 && minutes.SelectedIndex >= 0) set($"{hours.SelectedIndex:00}:{minutes.SelectedIndex:00}"); UpdatePreview(); }
         hours.SelectionChanged += Changed; minutes.SelectionChanged += Changed;
         line.Children.Add(hours); line.Children.Add(Note("时")); line.Children.Add(minutes); line.Children.Add(Note("分")); _parameters.Children.Add(line);

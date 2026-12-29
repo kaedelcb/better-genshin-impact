@@ -36,7 +36,7 @@ public partial class FlowChartWindow : Window
     private static readonly Brush Anemo = Frozen("#6FD8CE");
     private static readonly Brush Pyro = Frozen("#E88A6F");
     private static readonly Brush Fail = Frozen("#EF5350");
-    private static readonly Brush DimText = Frozen("#9C97C0");
+    private static readonly Brush DimText = Frozen("#B8B1D4");
     private static readonly Brush WhiteText = Frozen("#F4F2FA");
     private static readonly Brush CardBg = Frozen("#241d3d");
     private static readonly Brush EdgeNormal = Frozen("#809C97C0");
@@ -50,6 +50,19 @@ public partial class FlowChartWindow : Window
     private static readonly Brush ChipBg = Frozen("#299C97C0");
     /// <summary>跳转连线色（紫，区别于是/否/触发链）。</summary>
     private static readonly Brush JumpEdge = Frozen("#CCB39DDB");
+
+    private readonly Style _nodeCardStyle = CreateNodeCardStyle();
+
+    // 悬停只改底色，运行态的描边和透明度继续由各自的绑定控制。
+    internal static Style CreateNodeCardStyle()
+    {
+        var style = new Style(typeof(Border));
+        style.Setters.Add(new Setter(Border.BackgroundProperty, CardBg));
+        var hover = new Trigger { Property = Border.IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, Frozen("#353052")));
+        style.Triggers.Add(hover);
+        return style;
+    }
 
     private readonly Action<StartupStepViewModel> _onActivate;
     private readonly StepChainViewModel _root;
@@ -91,6 +104,7 @@ public partial class FlowChartWindow : Window
         System.Collections.IEnumerable armedLogTriggers)
     {
         InitializeComponent();
+        CompositionUiTheme.ApplyEditor(this);
         // 屏幕工作区适配：尺寸压到所在屏 95% 内并居中钳位，防止高缩放/小屏下窗口被截（与 MainWindow/SettingsWindow 同款）
         MultiplayerHoeingAssistant.Helpers.DpiAwarenessController.Initialize(this);
         _root = root;
@@ -481,7 +495,7 @@ public partial class FlowChartWindow : Window
         if ((vm.IsTimerTrigger || vm.IsWatchdog || vm.IsLogTrigger) && vm.FireChain.Steps.Count > 0)
         {
             var fireB = BuildChain(vm.FireChain);
-            var fireX = NodeW + HGap;
+            var fireX = NodeW + HGap + 40;
             Canvas.SetLeft(fireB.Panel, fireX);
             Canvas.SetTop(fireB.Panel, 0);
             canvas.Children.Add(fireB.Panel);
@@ -558,9 +572,8 @@ public partial class FlowChartWindow : Window
         {
             Text = isTrue ? "是" : "否",
             FontSize = 10.5, FontWeight = FontWeights.SemiBold,
+            Foreground = isTrue ? Anemo : Pyro
         };
-        label.SetBinding(TextBlock.ForegroundProperty,
-            new Binding(nameof(StartupStepViewModel.RunState)) { Source = cond, Converter = CondEdgeBrushConv.Instance, ConverterParameter = isTrue });
         label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         // 标注放在水平段的起点旁（无水平段则放竖线右侧）
         var lx = Math.Abs(from.X - to.X) < 0.5 ? from.X + 5 : Math.Min(from.X, to.X) + Math.Abs(to.X - from.X) / 2 - label.DesiredSize.Width / 2;
@@ -578,8 +591,8 @@ public partial class FlowChartWindow : Window
         var accent = Frozen(accentHex);
         var emphasized = IsEmphasized(vm.Kind);
         var card = new Border
-        {            Width = NodeW, Height = NodeH,
-            Background = CardBg,
+        {
+            Width = NodeW, Height = NodeH, Style = _nodeCardStyle,
             // 重点节点（结束流程/进入任务中心/定时触发器/电子狗）加粗描边突出
             BorderThickness = emphasized ? new Thickness(2) : new Thickness(1),
             CornerRadius = new CornerRadius(10),
@@ -629,13 +642,19 @@ public partial class FlowChartWindow : Window
 
         var right = new StackPanel();
         // 行 1：名称 + 类型徽标 + 运行态徽标
-        var row1 = new StackPanel { Orientation = Orientation.Horizontal };
+        var row1 = new Grid();
+        row1.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row1.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        row1.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row1.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var name = new TextBlock
         {
             FontSize = 12.5, FontWeight = FontWeights.Medium, Foreground = WhiteText, VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 120,
+            TextTrimming = TextTrimming.CharacterEllipsis,
         };
+        Grid.SetColumn(name, 1);
         name.SetBinding(TextBlock.TextProperty, new Binding(nameof(StartupStepViewModel.DisplayName)) { Source = vm });
+        name.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(StartupStepViewModel.DisplayName)) { Source = vm });
         var number = new TextBlock { FontSize = 10, Foreground = DimText, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
         number.SetBinding(TextBlock.TextProperty, new Binding(nameof(StartupStepViewModel.NumberText)) { Source = vm });
         row1.Children.Add(number);
@@ -644,8 +663,10 @@ public partial class FlowChartWindow : Window
         {
             CornerRadius = new CornerRadius(5), Padding = new Thickness(5, 1, 5, 1), Margin = new Thickness(6, 0, 0, 0),
             Background = ChipBg, VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock { FontSize = 9, Foreground = DimText, Text = vm.TypeName },
+            Child = new TextBlock { FontSize = 9, Foreground = DimText, Text = vm.TypeName,
+                MaxWidth = 54, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = vm.TypeName },
         };
+        Grid.SetColumn(chip, 2);
         row1.Children.Add(chip);
         var badge = new Border
         {
@@ -661,6 +682,7 @@ public partial class FlowChartWindow : Window
         badgeText.SetBinding(TextBlock.ForegroundProperty,
             new Binding(nameof(StartupStepViewModel.RunState)) { Source = vm, Converter = BadgeFgConv.Instance });
         badge.Child = badgeText;
+        Grid.SetColumn(badge, 3);
         row1.Children.Add(badge);
         right.Children.Add(row1);
 
@@ -668,7 +690,7 @@ public partial class FlowChartWindow : Window
         var summary = new TextBlock
         {
             FontSize = 10, Foreground = DimText, Margin = new Thickness(0, 3, 0, 0),
-            TextWrapping = TextWrapping.Wrap, MaxHeight = 28,
+            TextWrapping = TextWrapping.Wrap, MaxHeight = 28, TextTrimming = TextTrimming.CharacterEllipsis,
         };
         summary.SetBinding(TextBlock.TextProperty, new Binding(nameof(StartupStepViewModel.Summary)) { Source = vm });
         right.Children.Add(summary);
@@ -680,6 +702,7 @@ public partial class FlowChartWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         note.SetBinding(TextBlock.TextProperty, new Binding(nameof(StartupStepViewModel.RunStateNote)) { Source = vm });
+        note.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(StartupStepViewModel.RunStateNote)) { Source = vm });
         note.SetBinding(UIElement.VisibilityProperty,
             new Binding(nameof(StartupStepViewModel.HasRunStateNote)) { Source = vm, Converter = new BooleanToVisibilityConverter() });
         right.Children.Add(note);
@@ -915,8 +938,8 @@ public partial class FlowChartWindow : Window
         public object Convert(object value, Type t, object p, System.Globalization.CultureInfo c) => value switch
         {
             NodeRunState.Running => GoldText,
-            NodeRunState.Failed => Fail,
-            NodeRunState.CondFalse => Pyro,
+            NodeRunState.Failed => Frozen("#F0B3A3"),
+            NodeRunState.CondFalse => Frozen("#F3B48B"),
             NodeRunState.Skipped => DimText,
             _ => Anemo,
         };

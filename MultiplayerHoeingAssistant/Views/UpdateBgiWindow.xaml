@@ -130,6 +130,10 @@
                     </LinearGradientBrush>
                 </Setter.Value>
             </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{StaticResource GoldText}"/></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Background" Value="{StaticResource GoldText}"/></Trigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="SourceEditorHeader" TargetType="ToggleButton">
             <Setter Property="MinHeight" Value="27"/>
@@ -150,6 +154,11 @@
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Arrow" Property="Data" Value="M 0,4 L 4,0 L 8,4"/>
                             </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="FocusBorder" Property="Background" Value="#353052"/>
+                                <Setter TargetName="Arrow" Property="Stroke" Value="{StaticResource Gold}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="FocusBorder" Property="Opacity" Value="0.75"/></Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{StaticResource Gold}"/>
                             </Trigger>
@@ -180,6 +189,7 @@
         </Style>
         <Style x:Key="BackupToggle" TargetType="CheckBox">
             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
@@ -200,6 +210,10 @@
                                 <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Gold}"/>
                                 <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
                             </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource GoldText}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.75"/></Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{StaticResource Gold}"/>
                             </Trigger>
@@ -256,10 +270,11 @@
                         <Border Background="#353054" BorderBrush="#8C7CA080" BorderThickness="1" CornerRadius="6"
                                 Padding="8,3" Margin="0,0,6,6" ToolTip="{Binding}">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="{Binding}" FontSize="11" Foreground="#EEE7F7" VerticalAlignment="Center"
-                                           MaxWidth="245" TextWrapping="Wrap"/>
-                                <Button Content="✕" FontSize="10" Padding="4,0" Margin="5,0,0,0" Style="{StaticResource Btn}" Background="Transparent"
-                                        BorderThickness="0" Cursor="Hand" Foreground="#DDD3EE" Click="RemoveDirectoryButton_Click"
+                                <TextBlock Text="{Binding}" FontSize="12" Foreground="#EEE7F7" VerticalAlignment="Center"
+                                           MaxWidth="230" TextWrapping="Wrap"/>
+                                <Button Content="✕" FontSize="12" Width="24" Height="24" Padding="0" Margin="5,0,0,0"
+                                        Style="{StaticResource Btn}" Background="Transparent" BorderBrush="Transparent" VerticalAlignment="Center"
+                                        ToolTip="移除此目录" Foreground="#DDD3EE" Click="RemoveDirectoryButton_Click"
                                         AutomationProperties.Name="{Binding StringFormat='移除 {0}'}"
                                         Tag="{Binding ItemsSource, RelativeSource={RelativeSource AncestorType=ItemsControl}}"/>
                             </StackPanel>
@@ -287,6 +302,7 @@
                         <TextBlock Text="更新目标" Style="{StaticResource Lbl}" VerticalAlignment="Center" Margin="0,0,12,0"/>
                         <ComboBox x:Name="TargetBox" DisplayMemberPath="Label" Height="34" FontSize="13"
                                   Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
+                                  ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}}"
                                   AutomationProperties.Name="更新目标" SelectionChanged="TargetBox_SelectionChanged"/>
                     </DockPanel>
                 </DockPanel>
@@ -491,6 +507,10 @@
                                         <Setter Property="Margin" Value="0"/>
                                         <Setter Property="Height" Value="{Binding ActualHeight, ElementName=UpdateSettingsColumn}"/>
                                     </DataTrigger>
+                                    <!-- 展开编辑器后允许整张卡片随内容增高，避免把安装包列表挤出视口。 -->
+                                    <DataTrigger Binding="{Binding IsExpanded, ElementName=SourceEditor}" Value="True">
+                                        <Setter Property="Height" Value="Auto"/>
+                                    </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </Border.Style>
@@ -534,6 +554,7 @@
                                     </Grid.ColumnDefinitions>
                                     <ComboBox x:Name="SourceBox" DisplayMemberPath="Label" Height="34" FontSize="13" VerticalContentAlignment="Center"
                                               Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
+                                              ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}}"
                                               AutomationProperties.Name="下载来源" SelectionChanged="SourceBox_SelectionChanged" Margin="0,0,6,0">
                                         <ComboBox.Resources>
                                             <DataTemplate DataType="{x:Type services:BgiUpdateSource}">
@@ -570,6 +591,10 @@
                                         <Style TargetType="ListBox">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding ActualWidth, ElementName=LayoutRoot, Converter={StaticResource WideLayout}}" Value="False">
+                                                    <Setter Property="MinHeight" Value="132"/>
+                                                    <Setter Property="MaxHeight" Value="360"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsExpanded, ElementName=SourceEditor}" Value="True">
                                                     <Setter Property="MinHeight" Value="132"/>
                                                     <Setter Property="MaxHeight" Value="360"/>
                                                 </DataTrigger>
@@ -672,7 +697,7 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock x:Name="StatusText" Text="" Foreground="{StaticResource Dim}" FontSize="12" VerticalAlignment="Center"
-                           TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
+                           MaxHeight="72" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
                             <Setter Property="Grid.ColumnSpan" Value="2"/>

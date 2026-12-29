@@ -44,6 +44,7 @@ public sealed class QuickHoeingConfirmationWindow : Window
         var heading = Text(isPurchase ? $"确认安排 {members.Count} 个主号执行狗粮团购？每组分配三个占位小号。"
             : $"确认对 {members.Count} 个成员下发「一键锄地」？", 15, Brush(0xE8, 0xC9, 0x6D));
         heading.FontWeight = FontWeights.SemiBold;
+        heading.TextAlignment = TextAlignment.Center;
         grid.Children.Add(heading);
 
         var list = new StackPanel();
@@ -149,6 +150,7 @@ public sealed class QuickHoeingConfirmationWindow : Window
                 || Helpers.DpiAwarenessController.GetLogicalWorkAreaRect(window, window.Owner) is not { } work) return;
             const double margin = 12;
             window.MaxWidth = Math.Min(window.MaxWidth, Math.Max(280, work.Width - margin * 2));
+            window.MinWidth = Math.Min(window.MinWidth, window.MaxWidth);
             window.Width = Math.Min(window.Width, window.MaxWidth);
             var availableHeight = Math.Max(240, work.Height - margin * 2);
             if (window.SizeToContent == SizeToContent.Height)
@@ -168,6 +170,7 @@ public sealed class QuickHoeingConfirmationWindow : Window
             else
             {
                 window.MaxHeight = availableHeight;
+                window.MinHeight = Math.Min(window.MinHeight, window.MaxHeight);
                 window.Height = Math.Min(window.Height, window.MaxHeight);
                 Helpers.DpiAwarenessController.PlaceWithinWorkArea(window, work, window.Height, margin);
             }

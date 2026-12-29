@@ -5,7 +5,12 @@ namespace MultiplayerHoeingAssistant.Views;
 
 public partial class LogRoomPickerWindow : Window
 {
-    public LogRoomPickerWindow() => InitializeComponent();
+    public LogRoomPickerWindow()
+    {
+        InitializeComponent();
+        MemberDialogTheme.Apply(this);
+        Helpers.DpiAwarenessController.Initialize(this);
+    }
 
     private void Accept_Click(object sender, RoutedEventArgs e)
     {

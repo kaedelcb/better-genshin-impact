@@ -77,7 +77,10 @@ internal sealed partial class RoomExecutionSettingsWindow
                 var uid = member.Uid;
                 _status.Text = "正在检查 " + NameOf(uid);
                 var item = new StackPanel();
-                item.Children.Add(ActionButton(NameOf(uid) + " · " + uid, () => { Dismiss(); ChangeTarget(uid, _lastGroup.GetValueOrDefault(uid)); }));
+                var memberButton = ActionButton(NameOf(uid) + " · " + uid, () => { Dismiss(); ChangeTarget(uid, _lastGroup.GetValueOrDefault(uid)); });
+                memberButton.ContentTemplate = WrappingText;
+                memberButton.Margin = new(0, 0, 0, 6);
+                item.Children.Add(memberButton);
                 try
                 {
                     if (IsHolder(uid)) { _checks[uid] = "无需跟跑配置"; item.Children.Add(Hint("无需跟跑配置")); continue; }
@@ -85,28 +88,28 @@ internal sealed partial class RoomExecutionSettingsWindow
                     if (!_current() || result.RoomCode != _room.RoomCode || result.Uid != uid || result.Values.RoomType != _type) return;
                     results.Add(result);
                     _checks[uid] = CheckMember(result);
-                    foreach (var issue in Issues(result)) item.Children.Add(Hint(issue.Message));
+                    foreach (var issue in Issues(result)) item.Children.Add(Warning(issue.Message));
                     if (item.Children.Count == 1) item.Children.Add(Hint("已检查，未发现需核对项"));
                 }
                 catch (Exception ex)
                 {
                     _checks[uid] = ex.Message.Contains("离线") ? "离线" : "未读取";
-                    item.Children.Add(Hint(ex is InvalidOperationException ? ex.Message : "未读取，请检查连接"));
+                    item.Children.Add(Warning(ex is InvalidOperationException ? ex.Message : "未读取，请检查连接"));
                 }
                 finally { list.Children.Add(Card(item)); }
             }
             if (_type == ControlRoomType.Hoeing)
             {
                 if (results.Count != _room.Members.Count || results.Any(s => TaskOf(s)?.Values.GetValueOrDefault("角色") is not ("房主" or "成员")))
-                    list.Children.Add(Hint("有成员尚未确认配置，暂不判断全房角色和人数。"));
+                    list.Children.Add(Warning("有成员尚未确认配置，暂不判断全房角色和人数。"));
                 else
                 {
                     var tasks = results.Select(s => TaskOf(s)!).ToArray();
                     var hosts = tasks.Where(t => t.Values["角色"] == "房主").ToArray();
-                    if (hosts.Length != 1) list.Children.Add(Hint(hosts.Length == 0 ? "未设置房主。" : "有多位成员设置为房主，请核对。"));
+                    if (hosts.Length != 1) list.Children.Add(Warning(hosts.Length == 0 ? "未设置房主。" : "有多位成员设置为房主，请核对。"));
                     else if (int.TryParse(hosts[0].Values.GetValueOrDefault("期望人数"), out var count) && count != tasks.Length)
-                        list.Children.Add(Hint($"房主期望 {count} 人，登记 {tasks.Length} 人。请核对本批参与名单。"));
-                    if (tasks.All(t => t.Values.GetValueOrDefault("仅组队") == "开启")) list.Children.Add(Hint("所有成员均为仅组队，请核对跟跑安排。"));
+                        list.Children.Add(Warning($"房主期望 {count} 人，登记 {tasks.Length} 人。请核对本批参与名单。"));
+                    if (tasks.All(t => t.Values.GetValueOrDefault("仅组队") == "开启")) list.Children.Add(Warning("所有成员均为仅组队，请核对跟跑安排。"));
                 }
             }
             RenderRoster();

@@ -5,31 +5,32 @@
         Width="1080" Height="740" MinWidth="640" MinHeight="480"
         WindowStartupLocation="CenterOwner"
         ResizeMode="CanResizeWithGrip"
-        Background="#1a1a2e"
-        Foreground="#e0e0e0">
+        FontFamily="pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei"
+        Background="#1B1943" Foreground="#F4F2FA">
     <Window.Resources>
-        <!-- 工具条小按钮（同 FlowPreviewWindow 关闭按钮的平色风格） -->
-        <Style x:Key="ToolBtn" TargetType="Button">
-            <Setter Property="Background" Value="#3a3a55"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="FontSize" Value="12"/>
+        <Style x:Key="ArmedList" TargetType="ItemsControl">
+            <Setter Property="Margin" Value="0,4,0,0"/>
+            <Setter Property="MaxHeight" Value="128"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter Property="Background" Value="#4a4a6a"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer Style="{DynamicResource GoldScrollViewer}" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled" IsTabStop="False">
+                            <ItemsPresenter/>
+                        </ScrollViewer>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+        <Style x:Key="ArmedRow" TargetType="Border">
+            <Setter Property="Padding" Value="5,4"/>
+            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#353052"/></Trigger>
+            </Style.Triggers>
         </Style>
     </Window.Resources>
     <Grid Margin="16">
@@ -42,21 +43,25 @@
 
         <!-- 标题 + 缩放工具条 -->
         <Grid Grid.Row="0" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
             <TextBlock Text="🗺  启动流程图（只读）"
-                       FontSize="15" FontWeight="Bold" Foreground="#d4af37" VerticalAlignment="Center"/>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                <Button Content="－" Style="{StaticResource ToolBtn}" Width="30" Height="26" Click="ZoomOut_Click" ToolTip="缩小"/>
-                <TextBlock x:Name="ZoomText" Text="100%" FontSize="11" Foreground="#9C97C0"
+                       FontSize="15" FontWeight="SemiBold" Foreground="#E8C96D" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="－" Style="{DynamicResource CompositionButton}" Width="30" Height="30" Padding="0" Click="ZoomOut_Click" ToolTip="缩小" AutomationProperties.Name="缩小"/>
+                <TextBlock x:Name="ZoomText" Text="100%" FontSize="11" Foreground="#B8B1D4"
                            VerticalAlignment="Center" Margin="8,0" MinWidth="40" TextAlignment="Center"/>
-                <Button Content="＋" Style="{StaticResource ToolBtn}" Width="30" Height="26" Click="ZoomIn_Click" ToolTip="放大"/>
-                <Button Content="1:1" Style="{StaticResource ToolBtn}" Height="26" Padding="8,0" Margin="8,0,0,0" Click="ZoomReset_Click" ToolTip="实际大小"/>
-                <Button Content="⤢ 适应窗口" Style="{StaticResource ToolBtn}" Height="26" Padding="10,0" Margin="6,0,0,0" Click="Fit_Click" ToolTip="缩放到整图可见"/>
+                <Button Content="＋" Style="{DynamicResource CompositionButton}" Width="30" Height="30" Padding="0" Click="ZoomIn_Click" ToolTip="放大" AutomationProperties.Name="放大"/>
+                <Button Content="1:1" Style="{DynamicResource CompositionButton}" Height="30" Padding="8,0" Margin="8,0,0,0" Click="ZoomReset_Click" ToolTip="实际大小"/>
+                <Button Content="⤢ 适应窗口" Style="{DynamicResource CompositionButton}" Height="30" Padding="8,0" Margin="6,0,0,0" Click="Fit_Click" ToolTip="缩放到整图可见"/>
             </StackPanel>
         </Grid>
 
         <!-- 图画布（滚动 + 缩放 + 拖动平移） -->
         <Border Grid.Row="1" Background="#14122a" CornerRadius="10" BorderBrush="#40D4AF37" BorderThickness="1">
-            <ScrollViewer x:Name="Scroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+            <ScrollViewer x:Name="Scroller" Style="{DynamicResource GoldScrollViewer}" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
                           PreviewMouseWheel="Scroller_PreviewMouseWheel">
                 <Grid x:Name="PanSurface" Background="Transparent"
                       PreviewMouseLeftButtonDown="Pan_PreviewMouseLeftButtonDown"
@@ -86,32 +91,35 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
                     <TextBlock Text="⏰ 定时中的触发器" FontSize="12" FontWeight="SemiBold" Foreground="#FFC857"/>
-                    <ItemsControl x:Name="TimerList" Margin="0,4,0,0">
+                    <ItemsControl x:Name="TimerList" Style="{StaticResource ArmedList}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Padding="4,2" CornerRadius="6" Margin="0,1" Cursor="Hand"
+                                <Border Style="{StaticResource ArmedRow}"
                                         MouseLeftButtonUp="ArmedRow_Click"
                                         ToolTip="点击定位到流程图上挂载这个定时器的节点">
                                     <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
                                         <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="{Binding StatusLine}" FontSize="10.5" Foreground="#9C97C0"
+                                        <TextBlock Grid.ColumnSpan="2" Text="{Binding StatusLine}" FontSize="12" Foreground="#F4F2FA"
                                                    TextWrapping="Wrap" VerticalAlignment="Center"/>
-                                        <Button Grid.Column="1" Content="⌖ 定位" Style="{StaticResource ToolBtn}" FontSize="10"
-                                                Height="22" Padding="8,0" Margin="8,0,0,0" VerticalAlignment="Center"
+                                        <Button Grid.Row="1" Content="⌖ 定位" Style="{DynamicResource CompositionButton}" FontSize="11"
+                                                MinHeight="25" Padding="8,2" Margin="0,4,6,0" VerticalAlignment="Center"
                                                 Click="ArmedLocate_Click" ToolTip="滚动到流程图上挂载这个定时器的节点并闪烁提示"/>
-                                        <Button Grid.Column="2" Content="📄 流程" Style="{StaticResource ToolBtn}" FontSize="10"
-                                                Height="22" Padding="8,0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                        <Button Grid.Row="1" Grid.Column="1" Content="📄 流程" Style="{DynamicResource CompositionButton}" FontSize="11"
+                                                MinHeight="25" Padding="8,2" Margin="0,4,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
                                                 Command="{Binding ViewFlowCommand}" ToolTip="弹窗查看这个定时器到点会执行的完整流程"/>
                                     </Grid>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock Text="（当前没有定时中的触发器）" FontSize="10" Foreground="#669C97C0" Margin="0,4,0,0">
+                    <TextBlock Text="（当前没有定时中的触发器）" FontSize="11" Foreground="#B8B1D4" TextWrapping="Wrap" Margin="0,4,0,0">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
                                 <Setter Property="Visibility" Value="Collapsed"/>
@@ -126,34 +134,37 @@
                 </StackPanel>
                 <StackPanel Grid.Column="2">
                     <TextBlock Text="🐕 盯梢中的电子狗" FontSize="12" FontWeight="SemiBold" Foreground="#E88A6F"/>
-                    <ItemsControl x:Name="WatchdogList" Margin="0,4,0,0">
+                    <ItemsControl x:Name="WatchdogList" Style="{StaticResource ArmedList}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Padding="4,2" CornerRadius="6" Margin="0,1" Cursor="Hand"
+                                <Border Style="{StaticResource ArmedRow}"
                                         MouseLeftButtonUp="ArmedRow_Click"
                                         ToolTip="点击定位到流程图上挂载这只电子狗的节点">
                                     <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
                                         <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding StatusLine}" FontSize="10.5" Foreground="#9C97C0" TextWrapping="Wrap"/>
-                                            <TextBlock Text="{Binding LastCheckNote}" FontSize="9.5" Foreground="#669C97C0" TextWrapping="Wrap"/>
+                                        <StackPanel Grid.ColumnSpan="2" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding StatusLine}" FontSize="12" Foreground="#F4F2FA" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding LastCheckNote}" FontSize="11" Foreground="#B8B1D4" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                        <Button Grid.Column="1" Content="⌖ 定位" Style="{StaticResource ToolBtn}" FontSize="10"
-                                                Height="22" Padding="8,0" Margin="8,0,0,0" VerticalAlignment="Center"
+                                        <Button Grid.Row="1" Content="⌖ 定位" Style="{DynamicResource CompositionButton}" FontSize="11"
+                                                MinHeight="25" Padding="8,2" Margin="0,4,6,0" VerticalAlignment="Center"
                                                 Click="ArmedLocate_Click" ToolTip="滚动到流程图上挂载这只电子狗的节点并闪烁提示"/>
-                                        <Button Grid.Column="2" Content="📄 流程" Style="{StaticResource ToolBtn}" FontSize="10"
-                                                Height="22" Padding="8,0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                        <Button Grid.Row="1" Grid.Column="1" Content="📄 流程" Style="{DynamicResource CompositionButton}" FontSize="11"
+                                                MinHeight="25" Padding="8,2" Margin="0,4,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
                                                 Command="{Binding ViewFlowCommand}" ToolTip="弹窗查看这只电子狗盯到时执行的完整流程"/>
                                     </Grid>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock Text="（当前没有盯梢中的电子狗）" FontSize="10" Foreground="#669C97C0" Margin="0,4,0,0">
+                    <TextBlock Text="（当前没有盯梢中的电子狗）" FontSize="11" Foreground="#B8B1D4" TextWrapping="Wrap" Margin="0,4,0,0">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
                                 <Setter Property="Visibility" Value="Collapsed"/>
@@ -168,34 +179,37 @@
                 </StackPanel>
                 <StackPanel Grid.Column="4">
                     <TextBlock Text="📜 监听中的日志触发器" FontSize="12" FontWeight="SemiBold" Foreground="#4FC3F7"/>
-                    <ItemsControl x:Name="LogTriggerList" Margin="0,4,0,0">
+                    <ItemsControl x:Name="LogTriggerList" Style="{StaticResource ArmedList}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Padding="4,2" CornerRadius="6" Margin="0,1" Cursor="Hand"
+                                <Border Style="{StaticResource ArmedRow}"
                                         MouseLeftButtonUp="ArmedRow_Click"
                                         ToolTip="点击定位到流程图上挂载这个日志触发器的节点">
                                     <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
                                         <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding StatusLine}" FontSize="10.5" Foreground="#9C97C0" TextWrapping="Wrap"/>
-                                            <TextBlock Text="{Binding StatusNote}" FontSize="9.5" Foreground="#669C97C0" TextWrapping="Wrap"/>
+                                        <StackPanel Grid.ColumnSpan="2" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding StatusLine}" FontSize="12" Foreground="#F4F2FA" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding StatusNote}" FontSize="11" Foreground="#B8B1D4" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                        <Button Grid.Column="1" Content="⌖ 定位" Style="{StaticResource ToolBtn}" FontSize="10"
-                                                Height="22" Padding="8,0" Margin="8,0,0,0" VerticalAlignment="Center"
+                                        <Button Grid.Row="1" Content="⌖ 定位" Style="{DynamicResource CompositionButton}" FontSize="11"
+                                                MinHeight="25" Padding="8,2" Margin="0,4,6,0" VerticalAlignment="Center"
                                                 Click="ArmedLocate_Click" ToolTip="滚动到流程图上挂载这个日志触发器的节点并闪烁提示"/>
-                                        <Button Grid.Column="2" Content="📄 流程" Style="{StaticResource ToolBtn}" FontSize="10"
-                                                Height="22" Padding="8,0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                        <Button Grid.Row="1" Grid.Column="1" Content="📄 流程" Style="{DynamicResource CompositionButton}" FontSize="11"
+                                                MinHeight="25" Padding="8,2" Margin="0,4,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"
                                                 Command="{Binding ViewFlowCommand}" ToolTip="弹窗查看这个日志触发器命中时执行的完整流程"/>
                                     </Grid>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock Text="（当前没有监听中的日志触发器）" FontSize="10" Foreground="#669C97C0" Margin="0,4,0,0">
+                    <TextBlock Text="（当前没有监听中的日志触发器）" FontSize="11" Foreground="#B8B1D4" TextWrapping="Wrap" Margin="0,4,0,0">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
                                 <Setter Property="Visibility" Value="Collapsed"/>
@@ -217,7 +231,7 @@
                 <TextBlock Text="图例：" FontSize="10.5" Foreground="#9C97C0" VerticalAlignment="Center"/>
                 <TextBlock Text="「是」出线＝青" FontSize="10.5" Foreground="#6FD8CE" VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <TextBlock Text="「否」出线＝橙" FontSize="10.5" Foreground="#E88A6F" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                <TextBlock Text="节点色条＝类型（金=时间 / 青=状态 / 紫=人工·CMD / 绿=启动·任务中心 / 红=结束·关闭 / 琥珀=定时 / 橙=电子狗 / 蓝=日志触发器）" FontSize="10.5" Foreground="#9C97C0" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <TextBlock Text="节点色条＝类型（金=时间·任务中心 / 青=状态 / 紫=人工·CMD·跳转 / 绿=启动 BGI 或游戏 / 红=结束·关闭 / 琥珀=定时 / 橙=电子狗 / 蓝=程序·日志触发器）" FontSize="10.5" Foreground="#9C97C0" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0"/>
                 <TextBlock Text="走过的路径加粗点亮，未走分支半透明" FontSize="10.5" Foreground="#9C97C0" VerticalAlignment="Center" Margin="0,0,10,0"/>
                 <TextBlock Text="虚线＝「到点·触发执行」链（异步触发）" FontSize="10.5" Foreground="#9C97C0" VerticalAlignment="Center"/>
             </WrapPanel>

@@ -35,9 +35,8 @@ internal sealed class MemberRoomSwitchWindow : Window
         var muted = new SolidColorBrush(Color.FromRgb(0xB8, 0xB1, 0xD4));
         var gold = new SolidColorBrush(Color.FromRgb(0xE8, 0xC9, 0x6D));
         MemberDialogTheme.Apply(this);
-        QuickHoeingConfirmationWindow.FitToOwnerWorkArea(this);
 
-        var panel = new StackPanel { Margin = new Thickness(20) };
+        var panel = new StackPanel();
         panel.Children.Add(new TextBlock
         {
             Text = "切换房间", FontSize = 15, FontWeight = FontWeights.SemiBold,
@@ -52,6 +51,7 @@ internal sealed class MemberRoomSwitchWindow : Window
         AutomationProperties.SetLabeledBy(rooms, label);
         panel.Children.Add(label);
         rooms.DisplayMemberPath = nameof(Choice.Label);
+        rooms.SetBinding(ToolTipProperty, new System.Windows.Data.Binding("SelectedItem.Label") { Source = rooms });
         rooms.MinHeight = 30;
         rooms.IsEnabled = false;
         panel.Children.Add(rooms);
@@ -67,11 +67,11 @@ internal sealed class MemberRoomSwitchWindow : Window
         UpdateScope();
         panel.Children.Add(scope);
         var status = new TextBlock { Text = "正在读取执行端的房间列表…", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = muted };
-        var statusScroll = new ScrollViewer { MaxHeight = 180, Margin = new Thickness(0, 10, 0, 12),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = status };
-        panel.Children.Add(statusScroll);
+        status.Margin = new Thickness(0, 10, 0, 0);
+        panel.Children.Add(status);
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 12, 0, 0) };
         var confirm = new Button { Content = "确认", IsDefault = true, IsEnabled = false, Width = 80, Height = 30,
             Style = (Style)FindResource("MemberDialogPrimaryButton") };
         var close = new Button { Content = "取消", Width = 80, Height = 30, Margin = new Thickness(0, 0, 10, 0) };
@@ -84,8 +84,7 @@ internal sealed class MemberRoomSwitchWindow : Window
         };
         buttons.Children.Add(close);
         buttons.Children.Add(confirm);
-        panel.Children.Add(buttons);
-        Content = panel;
+        MemberDialogTheme.SetContentWithFooter(this, panel, buttons);
 
         rooms.SelectionChanged += (_, _) => confirm.IsEnabled = _submission is null && rooms.SelectedItem is Choice;
         confirm.Click += (_, _) =>

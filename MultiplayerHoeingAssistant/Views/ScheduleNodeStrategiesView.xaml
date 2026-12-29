@@ -12,11 +12,12 @@
         </Style>
         <Style x:Key="SettingsLabel" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource Dim}" />
-            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="FontSize" Value="12" />
             <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextWrapping" Value="Wrap" />
         </Style>
         <Style x:Key="SettingsCard" TargetType="Border">
-            <Setter Property="Background" Value="#251C463D" />
+            <Setter Property="Background" Value="#241D43" />
             <Setter Property="BorderBrush" Value="#40D4AF37" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="7" />
@@ -25,7 +26,7 @@
         </Style>
     </UserControl.Resources>
 
-    <ScrollViewer Style="{DynamicResource GoldScrollViewer}" VerticalScrollBarVisibility="Auto" MaxHeight="430">
+    <!-- 弹层和时间轴侧栏各自已有滚动区，展开附加选项时只保留宿主的一条滚动条。 -->
         <StackPanel>
             <Border Style="{StaticResource SettingsCard}">
                 <StackPanel>
@@ -35,7 +36,7 @@
                         <StackPanel>
                             <TextBlock Text="当前安排" Style="{StaticResource SettingsLabel}" />
                             <Border Background="#1F1938" BorderBrush="#35D4AF37" BorderThickness="1" CornerRadius="6" Padding="9,6" Margin="0,4,8,0">
-                                <TextBlock Text="{Binding WeekdaysDisplay}" Foreground="{DynamicResource White}" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding WeekdaysDisplay}" Foreground="{DynamicResource White}" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" />
                             </Border>
                         </StackPanel>
                         <WrapPanel Grid.Column="1" VerticalAlignment="Bottom">
@@ -44,7 +45,7 @@
                                     IsEnabled="{Binding HasWeekdays}" Padding="9,3" Margin="6,0,0,0" />
                         </WrapPanel>
                     </Grid>
-                    <TextBlock Text="{Binding ParticipationNote}" TextWrapping="Wrap" FontSize="10.5"
+                    <TextBlock Text="{Binding ParticipationNote}" TextWrapping="Wrap" FontSize="11.5"
                                Foreground="{DynamicResource Dim}" Margin="0,6,0,0" />
                     <WrapPanel Visibility="{Binding HasWeekdays, Converter={StaticResource Visible}}" Margin="0,8,0,0">
                         <CheckBox Style="{DynamicResource GuildCheckBox}" Content="一" IsChecked="{Binding W1}" Margin="0,0,10,0" />
@@ -66,7 +67,7 @@
                         <StackPanel>
                             <TextBlock Text="当前绑定" Style="{StaticResource SettingsLabel}" />
                             <Border Background="#1F1938" BorderBrush="#35D4AF37" BorderThickness="1" CornerRadius="6" Padding="9,6" Margin="0,4,8,0">
-                                <TextBlock Text="{Binding AccountDisplay}" Foreground="{DynamicResource White}" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding AccountDisplay}" Foreground="{DynamicResource White}" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" />
                             </Border>
                         </StackPanel>
                         <WrapPanel Grid.Column="1" VerticalAlignment="Bottom">
@@ -77,13 +78,13 @@
                     </Grid>
                     <StackPanel Visibility="{Binding HasAccount, Converter={StaticResource Visible}}">
                         <TextBlock Text="{Binding AccountUidMasked, StringFormat=当前账号：{0}}"
-                                   Foreground="{DynamicResource Dim}" FontSize="10.5" />
+                                   Foreground="{DynamicResource Dim}" FontSize="11.5" TextWrapping="Wrap" />
                         <TextBlock Text="新账号 UID（留空保留当前值）" Style="{StaticResource SettingsLabel}" Margin="0,7,0,3" />
-                        <TextBox Style="{DynamicResource GoldInput}" Text="{Binding AccountUidEdit, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBox Style="{DynamicResource GoldInput}" AutomationProperties.Name="新账号 UID" Text="{Binding AccountUidEdit, UpdateSourceTrigger=PropertyChanged}" />
                         <TextBlock Text="{Binding BindingCodeMasked, StringFormat=当前绑定码：{0}}"
-                                   Foreground="{DynamicResource Dim}" FontSize="10.5" Margin="0,7,0,3" />
+                                   Foreground="{DynamicResource Dim}" FontSize="11.5" TextWrapping="Wrap" Margin="0,7,0,3" />
                         <TextBlock Text="新绑定码（留空保留当前值）" Style="{StaticResource SettingsLabel}" Margin="0,5,0,3" />
-                        <TextBox Style="{DynamicResource GoldInput}" Text="{Binding BindingCodeEdit, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBox Style="{DynamicResource GoldInput}" AutomationProperties.Name="新绑定码" Text="{Binding BindingCodeEdit, UpdateSourceTrigger=PropertyChanged}" />
                     </StackPanel>
                 </StackPanel>
             </Border>
@@ -94,15 +95,14 @@
                     <CheckBox Style="{DynamicResource GuildCheckBox}" Content="沿用计划的失败设置"
                               IsChecked="{Binding UsePlanFailurePolicy}" Margin="0,8,0,8" />
                     <StackPanel Visibility="{Binding HasFailureOverride, Converter={StaticResource Visible}}">
-                        <ComboBox Style="{DynamicResource GoldComboBox}" SelectedIndex="{Binding FailureModeIndex}">
+                        <ComboBox Style="{DynamicResource GoldComboBox}" AutomationProperties.Name="此配置单的失败处理" SelectedIndex="{Binding FailureModeIndex}">
                             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="失败后停止计划" />
                             <ComboBoxItem Style="{DynamicResource GoldComboItem}" Content="失败后继续下一个任务" />
                         </ComboBox>
                         <TextBlock Text="最多重试次数（0–3）" Style="{StaticResource SettingsLabel}" Margin="0,8,0,3" />
-                        <TextBox Style="{DynamicResource GoldInput}" Text="{Binding MaxRetriesText, UpdateSourceTrigger=LostFocus}" />
+                        <TextBox Style="{DynamicResource GoldInput}" AutomationProperties.Name="最多重试次数" Text="{Binding MaxRetriesText, UpdateSourceTrigger=LostFocus}" />
                     </StackPanel>
                 </StackPanel>
             </Border>
         </StackPanel>
-    </ScrollViewer>
 </UserControl>

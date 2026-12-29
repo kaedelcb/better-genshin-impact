@@ -72,7 +72,9 @@
                 </Setter.Value>
             </Setter>
             <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{StaticResource LaunchMuted}"/></Trigger>
                 <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger>
             </Style.Triggers>
         </Style>
         <Style x:Key="LaunchButton" TargetType="ButtonBase">
@@ -106,6 +108,9 @@
             <Setter Property="BorderBrush" Value="{DynamicResource Gold}"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="MinWidth" Value="92"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource GoldText}"/></Trigger>
+            </Style.Triggers>
         </Style>
     </Window.Resources>
     <Border BorderBrush="{DynamicResource GoldLine}" BorderThickness="1">
@@ -142,7 +147,8 @@
                                    AutomationProperties.LiveSetting="Polite" Text="尚未配对"/>
                     </StackPanel>
                 </DockPanel>
-                <TextBlock x:Name="LoadStatus" Style="{StaticResource LaunchFeedback}"/>
+                <TextBlock x:Name="LoadStatus" Style="{StaticResource LaunchFeedback}" MaxHeight="54" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             </StackPanel>
             <ScrollViewer x:Name="BodyScroll" Grid.Row="2" Style="{DynamicResource GoldScrollViewer}" Margin="14,8,8,8" Padding="4"
                           VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
@@ -195,6 +201,7 @@
                                             <TextBlock Text="{Binding Status}" Style="{StaticResource LaunchHint}" Foreground="{DynamicResource GoldText}"
                                                        AutomationProperties.LiveSetting="Polite" Margin="0,4,0,0"/>
                                             <CheckBox Content="允许本房间共享启动器日志" IsChecked="{Binding ShareLogs, Mode=OneWay}"
+                                                      MinHeight="26" FocusVisualStyle="{StaticResource LaunchFocus}"
                                                       IsEnabled="{Binding CanManage}" Checked="ShareLogsChanged" Unchecked="ShareLogsChanged" Margin="0,6,0,0"
                                                       ToolTip="本房间可下载近 7 天的启动器日志。启用房间备份后，可响应全员备份通知。"/>
                                             <TextBlock Text="{Binding Error}" Style="{StaticResource LaunchFeedback}"/>
@@ -251,7 +258,8 @@
                     </StackPanel>
                     <Border x:Name="EditorPanel" Visibility="Collapsed" Style="{StaticResource LaunchCard}">
                         <StackPanel>
-                            <TextBlock x:Name="EditorTitle" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="EditorTitle" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                             <Grid Margin="0,14,0,0">
                                 <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
                                 <StackPanel>
@@ -338,11 +346,24 @@
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <CheckBox x:Name="AutoRunBox" Content="随当前 Windows 用户登录启动" Click="AutoRunClick" VerticalAlignment="Center"
-                                  HorizontalAlignment="Left" VerticalContentAlignment="Center" Foreground="#DBD7EB" FocusVisualStyle="{StaticResource LaunchFocus}" Cursor="Hand"/>
-                        <CheckBox Grid.Column="1" x:Name="PauseBox" Style="{StaticResource LaunchButton}" MinWidth="92" Margin="12,0,0,0"
-                                  Content="暂停全部" Checked="PauseChanged" Unchecked="PauseChanged" ToolTip="单独暂停的房间需要单独恢复"/>
+                                  ToolTipService.ShowOnDisabled="True" HorizontalAlignment="Left" VerticalContentAlignment="Center" Foreground="#DBD7EB" FocusVisualStyle="{StaticResource LaunchFocus}" Cursor="Hand"/>
+                        <CheckBox Grid.Column="1" x:Name="PauseBox" MinWidth="92" Margin="12,0,0,0"
+                                  Content="暂停全部" Checked="PauseChanged" Unchecked="PauseChanged" ToolTip="单独暂停的房间需要单独恢复">
+                            <CheckBox.Style>
+                                <Style TargetType="CheckBox" BasedOn="{StaticResource LaunchButton}">
+                                    <Style.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter Property="Background" Value="#514326"/>
+                                            <Setter Property="BorderBrush" Value="{DynamicResource Gold}"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </CheckBox.Style>
+                        </CheckBox>
                     </Grid>
-                    <TextBlock x:Name="AutoRunStatus" Style="{StaticResource LaunchFeedback}"/>
+                    <TextBlock x:Name="AutoRunStatus" Style="{StaticResource LaunchFeedback}" MaxHeight="54" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     <TextBlock x:Name="EditStatus" Style="{StaticResource LaunchFeedback}" MaxHeight="54" TextTrimming="CharacterEllipsis"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     <DockPanel Margin="0,8,0,0">

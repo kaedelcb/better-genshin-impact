@@ -43,9 +43,15 @@ public partial class ConfirmStepWindow : Window
     private ConfirmStepWindow(StartupStep step, Window? owner)
     {
         InitializeComponent();
-        // 屏幕工作区适配：尺寸压到所在屏 95% 内并居中钳位，防止高缩放/小屏下窗口被截（与 MainWindow/SettingsWindow 同款）
+        MemberDialogTheme.Apply(this);
         MultiplayerHoeingAssistant.Helpers.DpiAwarenessController.Initialize(this);
         Owner = owner;
+        // 自适应高度的窗口需要显式上限，确保长消息下仍能看到倒计时和选择按钮。
+        SourceInitialized += (_, _) =>
+        {
+            var work = Helpers.DpiAwarenessController.GetLogicalWorkAreaRect(this, Owner) ?? SystemParameters.WorkArea;
+            MaxHeight = work.Height * 0.95;
+        };
         WindowStartupLocation = owner == null
             ? WindowStartupLocation.CenterScreen
             : WindowStartupLocation.CenterOwner;

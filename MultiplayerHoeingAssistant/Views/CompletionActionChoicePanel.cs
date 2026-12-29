@@ -32,7 +32,6 @@ internal sealed class CompletionActionChoicePanel : StackPanel
         CompletionOption.Unchecked += (_, _) => UpdateExplanation();
         Children.Add(_explanation);
         _unavailable = Text("", Color.FromRgb(0xD9, 0xA8, 0x4E));
-        _unavailable.FontSize = 11;
         Children.Add(_unavailable);
         UpdateAvailability(supported, actions);
     }

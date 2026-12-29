@@ -112,8 +112,21 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <StackPanel Margin="20,18,20,14">
-            <TextBlock x:Name="HeadingText" Text="远程编辑配置组" Foreground="#F2E3B6" FontSize="20" FontWeight="SemiBold"/>
-            <TextBlock x:Name="HintText" Foreground="#C2BCD9" Margin="0,6,0,0" TextWrapping="Wrap"/>
+            <TextBlock x:Name="HeadingText" Text="远程编辑配置组" TextAlignment="Center" TextWrapping="Wrap"
+                       Foreground="#E8C96D" FontSize="15" FontWeight="SemiBold"/>
+            <ScrollViewer MaxHeight="72" Margin="0,8,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer.Style>
+                    <Style TargetType="ScrollViewer" BasedOn="{StaticResource GroupScrollViewer}">
+                        <Setter Property="IsTabStop" Value="False"/>
+                        <Style.Triggers>
+                            <Trigger Property="ComputedVerticalScrollBarVisibility" Value="Visible">
+                                <Setter Property="IsTabStop" Value="True"/>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </ScrollViewer.Style>
+                <TextBlock x:Name="HintText" Foreground="#C2BCD9" TextWrapping="Wrap"/>
+            </ScrollViewer>
         </StackPanel>
 
         <Border Grid.Row="1" Margin="20,0,20,14" Padding="5" Background="#171630"

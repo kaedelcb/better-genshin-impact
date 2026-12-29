@@ -24,12 +24,13 @@ public sealed class TaskCenterFlowChartWindow : Window
     private const double NodeW = 240, NodeH = 74, VGap = 42, HGap = 36, BranchGapY = 40, Pad = 30, FramePad = 14, FrameTitleH = 24;
 
     private static readonly Brush Gold = Frozen("#E8C96D"), GoldText = Frozen("#F2E3B6"), Anemo = Frozen("#6FD8CE"),
-        Pyro = Frozen("#E88A6F"), Fail = Frozen("#EF5350"), DimText = Frozen("#9C97C0"), WhiteText = Frozen("#F4F2FA"),
+        Pyro = Frozen("#E88A6F"), Fail = Frozen("#EF5350"), DimText = Frozen("#B8B1D4"), WhiteText = Frozen("#F4F2FA"),
         CardBg = Frozen("#241d3d"), EdgeNormal = Frozen("#809C97C0"), EdgeDim = Frozen("#339C97C0"),
         TrueEdgeBase = Frozen("#806FD8CE"), FalseEdgeBase = Frozen("#80E88A6F"), CardEdge = Frozen("#40D4AF37"),
         JumpEdge = Frozen("#CCB39DDB"), JumpEdgeLit = Frozen("#FFC9B4F0"),
         ChipBg = Frozen("#299C97C0"), FrameBg = Frozen("#1C1833");
 
+    private readonly Style _nodeCardStyle = FlowChartWindow.CreateNodeCardStyle();
     private readonly TaskCenterPanelViewModel _host;
     private readonly Action<string, string?> _locate;
     private readonly Canvas _chart = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Background = Brushes.Transparent };
@@ -37,7 +38,7 @@ public sealed class TaskCenterFlowChartWindow : Window
     private readonly ScrollViewer _scroller = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly Grid _panSurface = new() { Background = Brushes.Transparent };
     private readonly TextBlock _zoomText = new() { Text = "100%", FontSize = 11, Foreground = DimText, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0), MinWidth = 40, TextAlignment = TextAlignment.Center };
-    private readonly TextBlock _title = new() { FontSize = 15, FontWeight = FontWeights.Bold, Foreground = Frozen("#d4af37"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _title = new() { FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Gold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock _runText = new() { FontSize = 11, Foreground = DimText, Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
     private readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromSeconds(1) };
     private string _builtKey = "";
@@ -50,8 +51,9 @@ public sealed class TaskCenterFlowChartWindow : Window
         Width = 1080; Height = 740; MinWidth = 640; MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ResizeMode = ResizeMode.CanResizeWithGrip;
-        Background = Frozen("#1a1a2e"); Foreground = Frozen("#e0e0e0");
-        FontFamily = new FontFamily("Microsoft YaHei UI");
+        Background = Frozen("#1B1943"); Foreground = WhiteText;
+        FontFamily = new FontFamily("pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei");
+        CompositionUiTheme.ApplyEditor(this);
         Helpers.DpiAwarenessController.Initialize(this);
 
         var root = new Grid { Margin = new Thickness(16) };
@@ -65,7 +67,9 @@ public sealed class TaskCenterFlowChartWindow : Window
         tools.Children.Add(ToolButton("1:1", () => SetScale(1), "实际大小", 0, 8));
         tools.Children.Add(ToolButton("⤢ 适应窗口", FitToWindow, "缩放到整图可见", 0, 6));
         DockPanel.SetDock(tools, Dock.Right); head.Children.Add(tools);
-        var titles = new StackPanel(); titles.Children.Add(_title); titles.Children.Add(_runText);
+        _title.SetBinding(ToolTipProperty, new System.Windows.Data.Binding(nameof(TextBlock.Text)) { Source = _title });
+        var titles = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+        titles.Children.Add(_title); titles.Children.Add(_runText);
         head.Children.Add(titles);
         root.Children.Add(head);
 
@@ -74,6 +78,7 @@ public sealed class TaskCenterFlowChartWindow : Window
         _panSurface.PreviewMouseLeftButtonDown += PanDown;
         _panSurface.PreviewMouseMove += PanMove;
         _panSurface.PreviewMouseLeftButtonUp += PanUp;
+        _scroller.SetResourceReference(StyleProperty, "GoldScrollViewer");
         _scroller.Content = _panSurface;
         _scroller.PreviewMouseWheel += (_, e) =>
         {
@@ -421,7 +426,9 @@ public sealed class TaskCenterFlowChartWindow : Window
         var brush = taken ? (isYes ? Anemo : Pyro) : skipped ? EdgeDim : isYes ? TrueEdgeBase : FalseEdgeBase;
         Edge(canvas, Math.Abs(from.X - to.X) < 0.5 ? [from, to] : [from, new(from.X, splitY), new(to.X, splitY), to],
             brush, taken ? 2.2 : skipped ? 1.0 : 1.4, false, true);
-        var label = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = taken || chosen is null ? (isYes ? Anemo : Pyro) : EdgeDim };
+        var label = new TextBlock { Text = text, ToolTip = text, MaxWidth = Math.Max(32, Math.Abs(to.X - from.X) - 8),
+            TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 10.5, FontWeight = FontWeights.SemiBold,
+            Foreground = taken || chosen is null ? (isYes ? Anemo : Pyro) : DimText };
         label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         Canvas.SetLeft(label, Math.Min(from.X, to.X) + Math.Abs(to.X - from.X) / 2 - label.DesiredSize.Width / 2);
         Canvas.SetTop(label, splitY - label.DesiredSize.Height - 1);
@@ -460,7 +467,7 @@ public sealed class TaskCenterFlowChartWindow : Window
         };
         canvas.Children.Add(border);
         var titleText = new TextBlock { Text = title, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Frozen(accentHex), Cursor = Cursors.Hand,
-            TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = w - FramePad * 2, ToolTip = "点击回到计划表定位" };
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = w - FramePad * 2, ToolTip = title + "\n点击回到计划表定位" };
         Clickable(titleText, onClick);
         Canvas.SetLeft(titleText, FramePad); Canvas.SetTop(titleText, 7); canvas.Children.Add(titleText);
         var ix = (w - inner.Width) / 2;
@@ -483,12 +490,17 @@ public sealed class TaskCenterFlowChartWindow : Window
         var accent = Frozen(accentHex);
         var card = new Border
         {
-            Width = NodeW, Height = NodeH, Background = CardBg, CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 8, 10, 8),
+            Width = NodeW, Height = NodeH, CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 8, 10, 8),
             BorderBrush = state == NodeRunState.None ? CardEdge : StateBrush(state, accentHex),
             BorderThickness = new Thickness(state is NodeRunState.None or NodeRunState.Skipped ? 1 : 2),
             Opacity = opacity, ToolTip = summary, Cursor = onClick is null ? Cursors.Arrow : Cursors.Hand,
         };
-        if (onClick is not null) Clickable(card, onClick);
+        if (onClick is not null)
+        {
+            card.Style = _nodeCardStyle;
+            Clickable(card, onClick);
+        }
+        else card.Background = CardBg;
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -511,10 +523,10 @@ public sealed class TaskCenterFlowChartWindow : Window
         if (type.Length > 0 && !jumpedOver)
         {
             var chip = new Border { CornerRadius = new CornerRadius(5), Padding = new Thickness(5, 1, 5, 1), Margin = new Thickness(6, 0, 0, 0), Background = ChipBg, VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = type, FontSize = 9, Foreground = DimText } };
+                Child = new TextBlock { Text = type, ToolTip = type, MaxWidth = 54, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 9, Foreground = DimText } };
             DockPanel.SetDock(chip, Dock.Right); row1.Children.Add(chip);
         }
-        row1.Children.Add(new TextBlock { Text = name, FontSize = 12.5, FontWeight = FontWeights.Medium, Foreground = WhiteText, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        row1.Children.Add(new TextBlock { Text = name, ToolTip = name, FontSize = 12.5, FontWeight = FontWeights.Medium, Foreground = WhiteText, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
         right.Children.Add(row1);
         right.Children.Add(new TextBlock { Text = summary, FontSize = 10, Foreground = DimText, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap, MaxHeight = 28, TextTrimming = TextTrimming.CharacterEllipsis });
         Grid.SetColumn(right, 2); grid.Children.Add(right);
@@ -591,8 +603,8 @@ public sealed class TaskCenterFlowChartWindow : Window
     private static Brush BadgeFg(NodeRunState state) => state switch
     {
         NodeRunState.Running => GoldText,
-        NodeRunState.Failed => Fail,
-        NodeRunState.CondFalse => Pyro,
+        NodeRunState.Failed => Frozen("#F0B3A3"),
+        NodeRunState.CondFalse => Frozen("#F3B48B"),
         NodeRunState.Skipped => DimText,
         _ => Anemo,
     };
@@ -655,9 +667,13 @@ public sealed class TaskCenterFlowChartWindow : Window
 
     private static Button ToolButton(string text, Action click, string tip, double width, double left = 0)
     {
-        var b = new Button { Content = text, Height = 26, Padding = new Thickness(8, 0, 8, 0), Margin = new Thickness(left, 0, 0, 0), ToolTip = tip,
-            Foreground = Brushes.White, Background = Frozen("#3a3a55"), BorderThickness = new Thickness(0), Cursor = Cursors.Hand, FontSize = 12 };
-        if (width > 0) b.Width = width;
+        var b = new Button { Content = text, Height = 30, Padding = width > 0 ? new Thickness(0) : new Thickness(8, 0, 8, 0),
+            Margin = new Thickness(left, 0, 0, 0), ToolTip = tip, FontSize = 12 };
+        if (width > 0)
+        {
+            b.Width = width;
+            System.Windows.Automation.AutomationProperties.SetName(b, tip);
+        }
         CompositionUiTheme.StyleButton(b);
         b.Click += (_, _) => click();
         return b;

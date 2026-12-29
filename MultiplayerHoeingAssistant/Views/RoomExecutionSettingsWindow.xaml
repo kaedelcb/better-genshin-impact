@@ -62,6 +62,7 @@
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Line" Property="BorderBrush" Value="White" /></Trigger>
                             <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource Accent}" /></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Line" Property="Opacity" Value="0.75" /></Trigger>
                             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5" /></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -133,7 +134,8 @@
             <Grid x:Name="_overlay" Background="#B809081A" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
                 <Border VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24" Background="#222039" BorderBrush="#554F72" BorderThickness="1" CornerRadius="14" Width="540" x:Name="_prompt">
                     <DockPanel Margin="20">
-                        <TextBlock x:Name="_promptTitle" DockPanel.Dock="Top" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,15" />
+                        <TextBlock x:Name="_promptTitle" DockPanel.Dock="Top" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,15"
+                                   Foreground="{StaticResource Accent}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                         <WrapPanel x:Name="_promptActions" DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,15,0,0" />
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="_promptContent" /></ScrollViewer>
                     </DockPanel>

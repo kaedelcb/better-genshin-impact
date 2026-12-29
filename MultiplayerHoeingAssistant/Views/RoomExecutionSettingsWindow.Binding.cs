@@ -142,9 +142,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                 DockPanel.SetDock(jump, Dock.Right);
                 note.Children.Add(jump);
             }
-            var label = Hint(message);
-            label.Foreground = ColorFor("RoomWarning");
-            note.Children.Add(label);
+            note.Children.Add(Warning(message));
             _content.Children.Add(new Border { Style = StyleFor("RoomCard"), Background = new SolidColorBrush(Color.FromRgb(48, 43, 66)), Margin = new Thickness(0, 0, 0, 12), Child = note });
         }
         if (IsEnvironment && values.Group == null && !IsHolder(source.Uid) && _page == "基础设置")
@@ -406,7 +404,8 @@ internal sealed partial class RoomExecutionSettingsWindow
                 DockPanel.SetDock(move, Dock.Right);
                 row.Children.Add(move);
             }
-            var check = new CheckBox { Style = (Style)FindResource(typeof(CheckBox)), Content = (pos < 0 ? "—" : $"第 {pos + 1} 位") + "    " + name + (names.Contains(name) ? "" : " · 原名单"), IsChecked = pos >= 0 };
+            var check = new CheckBox { Style = (Style)FindResource(typeof(CheckBox)), ContentTemplate = WrappingText,
+                Content = (pos < 0 ? "—" : $"第 {pos + 1} 位") + "    " + name + (names.Contains(name) ? "" : " · 原名单"), IsChecked = pos >= 0 };
             check.Click += (_, _) => { if (check.IsChecked == true) selected.Add(name); else selected.Remove(name); SaveOrder(); };
             row.Children.Add(check);
             list.Children.Add(row);

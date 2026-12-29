@@ -5,83 +5,81 @@
         Width="440" SizeToContent="Height"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize"
-        Background="#1a1a2e"
-        Foreground="#e0e0e0">
+        Background="#1B1943" Foreground="#F4F2FA" FontSize="13"
+        FontFamily="pack://application:,,,/Assets/Fonts/#HarmonyOS Sans SC, Segoe UI, Microsoft YaHei">
+    <Window.Resources>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="#B8B1D4"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
     <Grid Margin="20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Text="事发录像设置"
-                   FontSize="16" FontWeight="Bold" Foreground="#d4af37" Margin="0,0,0,12"/>
+        <TextBlock Grid.Row="0" Text="事发录像设置" HorizontalAlignment="Center"
+                   FontSize="15" FontWeight="SemiBold" Foreground="#E8C96D" Margin="0,0,0,16"/>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <Border Style="{DynamicResource MemberDialogCard}" Padding="12" Margin="0,0,0,12">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="96"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
 
-        <Grid Grid.Row="1" Margin="0,0,0,8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="120"/>
-                <ColumnDefinition Width="80"/>
-                <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Text="缓存时长（秒）" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                        <TextBox Grid.Row="0" Grid.Column="1" x:Name="BufferInput" Height="30" Margin="8,0,12,10"
+                                 TextAlignment="Center" AutomationProperties.Name="缓存时长（秒）"/>
+                        <TextBlock Grid.Row="0" Grid.Column="2" Text="5 ~ 60，默认 10" Style="{StaticResource Hint}" Margin="0,0,0,10"/>
 
-            <TextBlock Grid.Row="0" Grid.Column="0" Text="缓存时长（秒）" VerticalAlignment="Center" Margin="0,0,0,10"/>
-            <TextBox Grid.Row="0" Grid.Column="1" x:Name="BufferInput" Height="30" Margin="0,0,8,10"
-                     Background="#263238" Foreground="White" BorderBrush="#37474f"
-                     Padding="6,4" CaretBrush="#d4af37" TextAlignment="Center"/>
-            <TextBlock Grid.Row="0" Grid.Column="2" Text="5 ~ 60，默认 10" VerticalAlignment="Center"
-                       Foreground="#78909c" FontSize="11" Margin="0,0,0,10"/>
+                        <TextBlock Grid.Row="1" Text="截图间隔（秒）" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                        <TextBox Grid.Row="1" Grid.Column="1" x:Name="IntervalInput" Height="30" Margin="8,0,12,10"
+                                 TextAlignment="Center" AutomationProperties.Name="截图间隔（秒）"/>
+                        <TextBlock Grid.Row="1" Grid.Column="2" Text="0.5 ~ 5，默认 1" Style="{StaticResource Hint}" Margin="0,0,0,10"/>
 
-            <TextBlock Grid.Row="1" Grid.Column="0" Text="截图间隔（秒）" VerticalAlignment="Center" Margin="0,0,0,10"/>
-            <TextBox Grid.Row="1" Grid.Column="1" x:Name="IntervalInput" Height="30" Margin="0,0,8,10"
-                     Background="#263238" Foreground="White" BorderBrush="#37474f"
-                     Padding="6,4" CaretBrush="#d4af37" TextAlignment="Center"/>
-            <TextBlock Grid.Row="1" Grid.Column="2" Text="0.5 ~ 5，默认 1" VerticalAlignment="Center"
-                       Foreground="#78909c" FontSize="11" Margin="0,0,0,10"/>
+                        <TextBlock Grid.Row="2" Text="保存事发前（秒）" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                        <TextBox Grid.Row="2" Grid.Column="1" x:Name="PreInput" Height="30" Margin="8,0,12,10"
+                                 TextAlignment="Center" AutomationProperties.Name="保存事发前（秒）"/>
+                        <TextBlock Grid.Row="2" Grid.Column="2" Text="1 ~ 20，默认 3" Style="{StaticResource Hint}" Margin="0,0,0,10"/>
 
-            <TextBlock Grid.Row="2" Grid.Column="0" Text="保存事发前（秒）" VerticalAlignment="Center" Margin="0,0,0,10"/>
-            <TextBox Grid.Row="2" Grid.Column="1" x:Name="PreInput" Height="30" Margin="0,0,8,10"
-                     Background="#263238" Foreground="White" BorderBrush="#37474f"
-                     Padding="6,4" CaretBrush="#d4af37" TextAlignment="Center"/>
-            <TextBlock Grid.Row="2" Grid.Column="2" Text="1 ~ 20，默认 3" VerticalAlignment="Center"
-                       Foreground="#78909c" FontSize="11" Margin="0,0,0,10"/>
+                        <TextBlock Grid.Row="3" Text="保存事发后（秒）" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                        <TextBox Grid.Row="3" Grid.Column="1" x:Name="PostInput" Height="30" Margin="8,0,12,10"
+                                 TextAlignment="Center" AutomationProperties.Name="保存事发后（秒）"/>
+                        <TextBlock Grid.Row="3" Grid.Column="2" Text="1 ~ 20，默认 3" Style="{StaticResource Hint}" Margin="0,0,0,10"/>
 
-            <TextBlock Grid.Row="3" Grid.Column="0" Text="保存事发后（秒）" VerticalAlignment="Center" Margin="0,0,0,10"/>
-            <TextBox Grid.Row="3" Grid.Column="1" x:Name="PostInput" Height="30" Margin="0,0,8,10"
-                     Background="#263238" Foreground="White" BorderBrush="#37474f"
-                     Padding="6,4" CaretBrush="#d4af37" TextAlignment="Center"/>
-            <TextBlock Grid.Row="3" Grid.Column="2" Text="1 ~ 20，默认 3" VerticalAlignment="Center"
-                       Foreground="#78909c" FontSize="11" Margin="0,0,0,10"/>
-
-            <TextBlock Grid.Row="4" Grid.Column="0" Text="保留次数（次）" VerticalAlignment="Center"/>
-            <TextBox Grid.Row="4" Grid.Column="1" x:Name="RetentionInput" Height="30" Margin="0,0,8,0"
-                     Background="#263238" Foreground="White" BorderBrush="#37474f"
-                     Padding="6,4" CaretBrush="#d4af37" TextAlignment="Center"/>
-            <TextBlock Grid.Row="4" Grid.Column="2" Text="0 不限，默认 50" VerticalAlignment="Center"
-                       Foreground="#78909c" FontSize="11"/>
-        </Grid>
-
-        <StackPanel Grid.Row="2">
-            <TextBlock Text="缓存时长决定「保存事发前」最多能回溯多久：想存更久的事发前画面，需同时加大缓存时长。"
-                       Foreground="#78909c" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"/>
-            <TextBlock Text="超出保留次数时，下次录像保存完成后自动删除最旧记录；0 表示不自动清理。"
-                       Foreground="#78909c" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"/>
-            <TextBlock x:Name="ErrorText" Text=""
-                       Foreground="#ef5350" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"/>
-        </StackPanel>
-
+                        <TextBlock Grid.Row="4" Text="保留次数（次）" VerticalAlignment="Center"/>
+                        <TextBox Grid.Row="4" Grid.Column="1" x:Name="RetentionInput" Height="30" Margin="8,0,12,0"
+                                 TextAlignment="Center" AutomationProperties.Name="保留次数（次）"/>
+                        <TextBlock Grid.Row="4" Grid.Column="2" Text="0 不限，默认 50" Style="{StaticResource Hint}"/>
+                    </Grid>
+                </Border>
+                <TextBlock Text="缓存时长决定「保存事发前」最多能回溯多久：想存更久的事发前画面，需同时加大缓存时长。"
+                           Style="{StaticResource Hint}" Margin="0,0,0,8"/>
+                <TextBlock Text="超出保留次数时，下次录像保存完成后自动删除最旧记录；0 表示不自动清理。"
+                           Style="{StaticResource Hint}"/>
+            </StackPanel>
+        </ScrollViewer>
+        <TextBlock Grid.Row="2" x:Name="ErrorText" Text="" Foreground="#E88A6F" FontSize="12" Margin="0,8"
+                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
         <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button Content="保存" x:Name="SaveButton" Width="100" Height="34" Margin="0,0,12,0"
-                    Background="#26a69a" Foreground="White" BorderThickness="0" Click="SaveButton_Click"/>
-            <Button Content="取消" x:Name="CancelButton" Width="100" Height="34"
-                    Background="#546e7a" Foreground="White" BorderThickness="0" Click="CancelButton_Click"/>
+            <Button Content="保存" x:Name="SaveButton" Width="100" Height="34" Margin="0,0,10,0"
+                    Style="{DynamicResource MemberDialogPrimaryButton}" Click="SaveButton_Click"/>
+            <Button Content="取消" x:Name="CancelButton" Width="100" Height="34" Click="CancelButton_Click"/>
         </StackPanel>
     </Grid>
 </Window>

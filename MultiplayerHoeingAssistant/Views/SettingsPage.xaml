@@ -23,7 +23,8 @@
         <!-- 折叠卡片通用 Expander 模板：头部整行可点，布局由 Header 提供。
              需要键盘操作的卡片显式启用 Focusable；焦点落在头部按钮。 -->
         <Style x:Key="CardExpander" TargetType="Expander">
-            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="IsTabStop" Value="False"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Expander">
@@ -34,15 +35,19 @@
                             </Grid.RowDefinitions>
                             <ToggleButton x:Name="HeaderSite" Grid.Row="0"
                                           IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
-                                          Focusable="{TemplateBinding Focusable}" Cursor="Hand"
+                                          Focusable="{TemplateBinding Focusable}" Cursor="Hand" FocusVisualStyle="{DynamicResource AssistantFocusVisual}"
                                           AutomationProperties.Name="{Binding (AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}"
                                           HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                           Background="Transparent" BorderThickness="0" Padding="0">
                                 <ToggleButton.Template>
                                     <ControlTemplate TargetType="ToggleButton">
-                                        <Border Background="Transparent">
+                                        <Border x:Name="Header" Background="Transparent" CornerRadius="5">
                                             <ContentPresenter HorizontalAlignment="Stretch"/>
                                         </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Header" Property="Background" Value="#246E6EB4"/></Trigger>
+                                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Header" Property="Opacity" Value="0.72"/></Trigger>
+                                        </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </ToggleButton.Template>
                                 <ContentPresenter Content="{TemplateBinding Header}"/>
@@ -88,6 +93,7 @@
 
         <!-- 设置页二态开关：用于桌宠设置，避免圆形勾选框与普通任务选择混淆。 -->
         <Style x:Key="SettingsSwitch" TargetType="CheckBox">
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource AssistantFocusVisual}"/>
             <Setter Property="Width" Value="38"/>
             <Setter Property="Height" Value="22"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -96,7 +102,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
                         <Grid Width="38" Height="22">
-                            <Border x:Name="Track" CornerRadius="11" Background="#554F718F"/>
+                            <Border x:Name="Track" CornerRadius="11" Background="#49435F" BorderBrush="#77708C" BorderThickness="1"/>
                             <Ellipse x:Name="Thumb" Width="16" Height="16"
                                      HorizontalAlignment="Left" Margin="3,0,0,0"
                                      Fill="{DynamicResource White}"/>
@@ -104,12 +110,16 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Track" Property="Background" Value="{DynamicResource GoldBtnGrad}"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Gold}"/>
+                                <Setter TargetName="Thumb" Property="Fill" Value="#3A2F16"/>
                                 <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
                                 <Setter TargetName="Thumb" Property="Margin" Value="0,0,3,0"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Track" Property="Opacity" Value="0.85"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource GoldText}"/>
                             </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource White}"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.75"/></Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Track" Property="Opacity" Value="0.35"/>
                                 <Setter TargetName="Thumb" Property="Opacity" Value="0.5"/>
@@ -202,8 +212,12 @@
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="Bd" Property="Background" Value="#38251040"/>
                                             </Trigger>
+                                            <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ComboBox}}" Value="True">
+                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#F7DB8A"/>
+                                            </DataTrigger>
                                             <Trigger Property="IsEnabled" Value="False">
-                                                <Setter TargetName="Bd" Property="Opacity" Value="0.3"/>
+                                                <Setter TargetName="Bd" Property="Opacity" Value="0.55"/>
+                                                <Setter Property="Cursor" Value="Arrow"/>
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -244,18 +258,24 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ComboBoxItem">
                         <Border x:Name="Bd" Background="Transparent"
-                                CornerRadius="5" Padding="10,7"
+                                CornerRadius="5" Padding="9,6" BorderThickness="1" BorderBrush="Transparent"
                                 SnapsToDevicePixels="True">
-                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"
+                                ContentTemplate="{Binding ItemTemplate, RelativeSource={RelativeSource AncestorType=ComboBox}}"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Gold}"/>
                                 <Setter TargetName="Bd" Property="Background" Value="#3DD4AF37"/>
                                 <Setter Property="Foreground" Value="#FFFFFF"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="#3B2E1A"/>
                                 <Setter Property="Foreground" Value="{DynamicResource GoldText}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.55"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -359,7 +379,7 @@
 
             <!-- ========== 卡片：启动策略（折叠式，与桌宠卡片同款交互） ========== -->
             <Border Style="{DynamicResource QuestCard}" Margin="0,0,0,16">
-                <Expander IsExpanded="False" Margin="0,0,0,4" Style="{StaticResource CardExpander}">
+                <Expander IsExpanded="False" Margin="0,0,0,4" Style="{StaticResource CardExpander}" AutomationProperties.Name="助手启动策略">
                     <Expander.Header>
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -384,15 +404,15 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <CheckBox Grid.Column="0" IsChecked="{Binding AutoLaunchWithBgi, Mode=TwoWay}"
+                            <CheckBox AutomationProperties.Name="随 BGI 启动" Grid.Column="0" IsChecked="{Binding AutoLaunchWithBgi, Mode=TwoWay}"
                                       Style="{DynamicResource GuildCheckBox}" VerticalAlignment="Top" Margin="0,2,16,0" HorizontalAlignment="Left"/>
                             <StackPanel Grid.Column="1" Margin="0,0,14,0">
                                 <TextBlock Text="随 BGI 启动" FontSize="13" FontWeight="Medium"
                                            Foreground="{DynamicResource White}"/>
-                                <TextBlock Text="检测到 BGI 进程存在时自动启动助手"
+                                <TextBlock Text="检测到 BGI 进程存在时自动启动助手" TextWrapping="Wrap"
                                            FontSize="11" Foreground="{DynamicResource Dim}" Margin="0,2,0,0"/>
                             </StackPanel>
-                            <ComboBox Grid.Column="2" Width="150"
+                            <ComboBox AutomationProperties.Name="随 BGI 启动方式" Grid.Column="2" Width="150"
                                       IsEnabled="{Binding AutoLaunchWithBgi}"
                                       SelectedIndex="{Binding AutoLaunchWithBgiModeIndex}"
                                       Style="{DynamicResource GoldComboBox}"
@@ -417,7 +437,7 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <CheckBox Grid.Column="0" IsChecked="{Binding AutoLaunchOnBoot, Mode=TwoWay}"
+                            <CheckBox AutomationProperties.Name="开机自启动" Grid.Column="0" IsChecked="{Binding AutoLaunchOnBoot, Mode=TwoWay}"
                                       Style="{DynamicResource GuildCheckBox}" VerticalAlignment="Top" Margin="0,2,16,0" HorizontalAlignment="Left"/>
                             <StackPanel Grid.Column="1" Margin="0,0,14,0">
                                 <TextBlock Text="开机自启动" FontSize="13" FontWeight="Medium"
@@ -425,7 +445,7 @@
                                 <TextBlock Text="登录后以当前账户的最高可用权限启动；首次设置可能需要管理员授权"
                                            FontSize="11" Foreground="{DynamicResource Dim}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
-                            <ComboBox Grid.Column="2" Width="150"
+                            <ComboBox AutomationProperties.Name="开机自启动方式" Grid.Column="2" Width="150"
                                       IsEnabled="{Binding AutoLaunchOnBoot}"
                                       SelectedIndex="{Binding AutoLaunchOnBootModeIndex}"
                                       Style="{DynamicResource GoldComboBox}"
@@ -450,12 +470,12 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <CheckBox Grid.Column="0" IsChecked="{Binding GuardBgi, Mode=TwoWay}"
+                            <CheckBox AutomationProperties.Name="守护 BGI" Grid.Column="0" IsChecked="{Binding GuardBgi, Mode=TwoWay}"
                                       Style="{DynamicResource GuildCheckBox}" VerticalAlignment="Top" Margin="0,2,16,0" HorizontalAlignment="Left"/>
                             <StackPanel Grid.Column="1">
                                 <TextBlock Text="守护 BGI" FontSize="13" FontWeight="Medium"
                                            Foreground="{DynamicResource White}"/>
-                                <TextBlock Text="助手运行时，BGI 异常退出则自动重启 BGI"
+                                <TextBlock Text="助手运行时，BGI 异常退出则自动重启 BGI" TextWrapping="Wrap"
                                            FontSize="11" Foreground="{DynamicResource Dim}" Margin="0,2,0,0"/>
                             </StackPanel>
                         </Grid>
@@ -491,6 +511,7 @@
                         </ListBox.ItemsPanel>
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
+                                <Setter Property="FocusVisualStyle" Value="{DynamicResource AssistantFocusVisual}"/>
                                 <Setter Property="Foreground" Value="{DynamicResource White}"/>
                                 <Setter Property="Cursor" Value="Hand"/>
                                 <Setter Property="Template">
@@ -505,6 +526,7 @@
                                                     <Setter TargetName="Box" Property="Background" Value="{DynamicResource GoldBtnGrad}"/>
                                                     <Setter Property="Foreground" Value="#3A2F16"/>
                                                 </Trigger>
+                                                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.55"/></Trigger>
                                             </ControlTemplate.Triggers>
                                         </ControlTemplate>
                                     </Setter.Value>
@@ -543,7 +565,7 @@
             <Border Style="{DynamicResource QuestCard}" Margin="0,0,0,16">
                 <!-- 默认收起且不记忆展开状态（见代码后置 IsVisibleChanged）。
                      展开后按“总开关 → 外观 → 状态面板 → 声音与交互”阅读。 -->
-                <Expander x:Name="PetSettingsExpander" IsExpanded="False" Margin="0,0,0,4"
+                <Expander x:Name="PetSettingsExpander" AutomationProperties.Name="奥黛塔桌宠" IsExpanded="False" Margin="0,0,0,4"
                           Style="{StaticResource CardExpander}">
                     <Expander.Header>
                         <Grid>
@@ -553,7 +575,7 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
                                 <TextBlock Text="奥黛塔桌宠" FontSize="15" FontWeight="Medium" Foreground="{DynamicResource White}"/>
-                                <TextBlock Text="桌面常驻的 Q 版徽章宠物，表情随任务状态变化；拖拽移动、滚轮缩放、双击唤出主窗口"
+                                <TextBlock Text="桌面常驻的 Q 版徽章宠物，表情随任务状态变化；拖拽移动、滚轮缩放、双击唤出主窗口" TextWrapping="Wrap"
                                            FontSize="11" Foreground="{DynamicResource Dim}" Margin="0,2,0,0"/>
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,4,0,0">
@@ -588,7 +610,7 @@
                                     <TextBlock Text="关闭后桌宠完全隐藏，大小、位置和其他设置保持不变"
                                                Style="{StaticResource PetSettingHelp}"/>
                                 </StackPanel>
-                                <CheckBox Grid.Column="1"
+                                <CheckBox AutomationProperties.Name="显示桌宠" Grid.Column="1"
                                           IsChecked="{Binding Pet.Enabled, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                           Style="{StaticResource SettingsSwitch}"/>
                             </Grid>
@@ -616,7 +638,7 @@
                                         <TextBlock HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource Dim}"
                                                    Text="{Binding Pet.SizePx, RelativeSource={RelativeSource AncestorType=Window}, StringFormat={}{0:0} px}"/>
                                     </Grid>
-                                    <Slider Minimum="50" Maximum="250" TickFrequency="10" IsSnapToTickEnabled="True"
+                                    <Slider AutomationProperties.Name="桌宠大小" Minimum="50" Maximum="250" TickFrequency="10" IsSnapToTickEnabled="True"
                                             Value="{Binding Pet.SizePx, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                             Margin="0,7,0,0"/>
                                 </StackPanel>
@@ -627,7 +649,7 @@
                                         <TextBlock HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource Dim}"
                                                    Text="{Binding Pet.PetOpacity, RelativeSource={RelativeSource AncestorType=Window}, StringFormat={}{0:P0}}"/>
                                     </Grid>
-                                    <Slider Minimum="0.3" Maximum="1"
+                                    <Slider AutomationProperties.Name="桌宠透明度" Minimum="0.3" Maximum="1"
                                             Value="{Binding Pet.PetOpacity, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                             Margin="0,7,0,0"/>
                                 </StackPanel>
@@ -641,7 +663,7 @@
                                         <TextBlock Text="窗口置顶" Style="{StaticResource PetSettingLabel}"/>
                                         <TextBlock Text="始终显示在其他窗口上方" Style="{StaticResource PetSettingHelp}"/>
                                     </StackPanel>
-                                    <CheckBox Grid.Column="1"
+                                    <CheckBox AutomationProperties.Name="窗口置顶" Grid.Column="1"
                                               IsChecked="{Binding Pet.Topmost, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                               Style="{StaticResource SettingsSwitch}"/>
                                 </Grid>
@@ -655,7 +677,7 @@
                                         <TextBlock Text="任务标签" Style="{StaticResource PetSettingLabel}"/>
                                         <TextBlock Text="在桌宠旁显示当前任务" Style="{StaticResource PetSettingHelp}"/>
                                     </StackPanel>
-                                    <CheckBox Grid.Column="1"
+                                    <CheckBox AutomationProperties.Name="任务标签" Grid.Column="1"
                                               IsChecked="{Binding Pet.ShowTaskLabel, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                               Style="{StaticResource SettingsSwitch}"/>
                                 </Grid>
@@ -678,7 +700,7 @@
                                     <TextBlock Text="展示锄地进度、线路和好感轮次，可单独拖动、调整大小或关闭"
                                                Style="{StaticResource PetSettingHelp}"/>
                                 </StackPanel>
-                                <CheckBox Grid.Column="1"
+                                <CheckBox AutomationProperties.Name="显示独立状态面板" Grid.Column="1"
                                           IsChecked="{Binding Pet.PanelEnabled, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                           Style="{StaticResource SettingsSwitch}"/>
                             </Grid>
@@ -689,7 +711,7 @@
                                     <TextBlock HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource Dim}"
                                                Text="{Binding Pet.PanelOpacity, RelativeSource={RelativeSource AncestorType=Window}, StringFormat={}{0:P0}}"/>
                                 </Grid>
-                                <Slider Minimum="0.3" Maximum="1"
+                                <Slider AutomationProperties.Name="面板透明度" Minimum="0.3" Maximum="1"
                                         Value="{Binding Pet.PanelOpacity, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                         Margin="0,7,0,0"/>
                             </StackPanel>
@@ -713,7 +735,7 @@
                                         <TextBlock HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource Dim}"
                                                    Text="{Binding Pet.SoundVolume, RelativeSource={RelativeSource AncestorType=Window}, StringFormat={}{0:P0}}"/>
                                     </Grid>
-                                    <Slider Minimum="0" Maximum="1"
+                                    <Slider AutomationProperties.Name="提示音量" Minimum="0" Maximum="1"
                                             Value="{Binding Pet.SoundVolume, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                             Margin="0,7,0,0"/>
                                 </StackPanel>
@@ -726,7 +748,7 @@
                                         <TextBlock Text="静音" Style="{StaticResource PetSettingLabel}"/>
                                         <TextBlock Text="保留音量设置，暂停播放提示音" Style="{StaticResource PetSettingHelp}"/>
                                     </StackPanel>
-                                    <CheckBox Grid.Column="1"
+                                    <CheckBox AutomationProperties.Name="静音" Grid.Column="1"
                                               IsChecked="{Binding Pet.SoundMuted, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                               Style="{StaticResource SettingsSwitch}"/>
                                 </Grid>
@@ -749,7 +771,7 @@
                                         <TextBlock Text="开启后桌宠和状态面板不再响应拖动、滚轮、双击和右键；可从助手托盘菜单或此处关闭"
                                                    Style="{StaticResource PetSettingHelp}"/>
                                     </StackPanel>
-                                    <CheckBox Grid.Column="1"
+                                    <CheckBox AutomationProperties.Name="鼠标穿透" Grid.Column="1"
                                               IsChecked="{Binding Pet.ClickThrough, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                                               Style="{StaticResource SettingsSwitch}"/>
                                 </Grid>
@@ -761,7 +783,7 @@
 
             <!-- ========== 卡片：本机网页与网页授权（复用启动策略的折叠交互） ========== -->
             <Border Style="{DynamicResource QuestCard}" Margin="0,0,0,16">
-                <Expander x:Name="WebSettingsExpander" IsExpanded="False" Margin="0,0,0,4" Style="{StaticResource CardExpander}">
+                <Expander x:Name="WebSettingsExpander" AutomationProperties.Name="本机网页与网页授权" IsExpanded="False" Margin="0,0,0,4" Style="{StaticResource CardExpander}">
                     <Expander.Header>
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -839,14 +861,14 @@
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
                                                 <TextBlock Text="{Binding Line}" FontSize="12" Foreground="{DynamicResource White}"
-                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                           VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap"/>
                                                 <Button Grid.Column="1" Content="撤销" Style="{DynamicResource BtnGhost}" Padding="10,2"
                                                         Tag="{Binding Id}" Click="RevokeWebBrowserClick"/>
                                             </Grid>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                                <TextBlock x:Name="WebBrowserEmpty" Text="还没有授权任何浏览器" FontSize="12" Foreground="{DynamicResource Dim}"/>
+                                <TextBlock x:Name="WebBrowserEmpty" Text="还没有授权任何浏览器" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource Dim}"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -898,7 +920,7 @@
                         <Button x:Name="LegalSourceButton" Content="对应版本源码" Style="{DynamicResource BtnGhost}" Margin="0,0,8,8" Padding="12,6" Click="OpenSourceClick"/>
                         <Button Content="使用风险说明" Style="{DynamicResource BtnGhost}" Margin="0,0,8,8" Padding="12,6" Click="OpenRiskInformationClick"/>
                     </WrapPanel>
-                    <TextBlock Text="配置保存于 assistant-config.json，修改后自动生效"
+                    <TextBlock Text="配置保存于 assistant-config.json，修改后自动生效" TextWrapping="Wrap"
                                FontSize="11" Foreground="{DynamicResource Dim}" Margin="0,2,0,0"/>
                 </StackPanel>
             </Border>

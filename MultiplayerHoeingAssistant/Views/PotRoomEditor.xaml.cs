@@ -40,6 +40,7 @@ public partial class PotRoomEditor : UserControl
                 IsChecked = settings.HolderUids.Contains(member.Uid, StringComparer.Ordinal)
             };
             row.SetResourceReference(StyleProperty, "RoomLaunchCheck");
+            row.SetResourceReference(ContentControl.ContentTemplateProperty, "RoomWrappingText");
             row.Click += (_, _) => RefreshCount();
             Pool.Children.Add(row);
         }

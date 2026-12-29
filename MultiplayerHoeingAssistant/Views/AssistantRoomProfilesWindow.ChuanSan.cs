@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Services;
 
@@ -11,6 +12,12 @@ public partial class AssistantRoomProfilesWindow
     private bool _poolBusy;
     private string? _poolRevision;
 
+    private void ShowPoolStatus(string message, bool warning = false)
+    {
+        ChuanSanPoolStatus.SetResourceReference(TextBlock.ForegroundProperty, warning ? "RoomWarning" : "RoomMuted");
+        ChuanSanPoolStatus.Text = message;
+    }
+
     private void ClearChuanSanPool()
     {
         _poolRead?.Cancel();
@@ -19,7 +26,7 @@ public partial class AssistantRoomProfilesWindow
         ChuanSanImport.Clear();
         ChuanSanAccounts.ItemsSource = null;
         ChuanSanEnvironment.ItemsSource = null;
-        ChuanSanPoolStatus.Text = "";
+        ShowPoolStatus("");
     }
 
     private void LoadChuanSanPool(OwnedAssistantRoom room)
@@ -30,7 +37,7 @@ public partial class AssistantRoomProfilesWindow
             .Select(m => new OwnedAssistantRoomMember(m.Uid, string.IsNullOrEmpty(m.Name) ? m.Uid : m.Name + " · " + m.Uid)));
         ChuanSanEnvironment.ItemsSource = choices;
         ChuanSanEnvironment.SelectedIndex = 0;
-        ChuanSanPoolStatus.Text = "请点击刷新账号读取本房账号池。";
+        ShowPoolStatus("请点击刷新账号读取本房账号池。");
         if (PoolExchange != null) _ = ExchangeChuanSanPoolAsync();
     }
 
@@ -59,7 +66,7 @@ public partial class AssistantRoomProfilesWindow
     private async void ImportChuanSanClick(object sender, RoutedEventArgs e)
     {
         try { await ExchangeChuanSanPoolAsync(import: ParseChuanSanImport(ChuanSanImport.Text, PoolEnvironment)); }
-        catch (InvalidOperationException ex) { ShowResult(ex.Message); }
+        catch (InvalidOperationException ex) { ShowPoolStatus(ex.Message, warning: true); }
     }
 
     private async void RefreshChuanSanClick(object sender, RoutedEventArgs e) => await ExchangeChuanSanPoolAsync();
@@ -69,7 +76,7 @@ public partial class AssistantRoomProfilesWindow
     private async Task ChangeSelectedAccountsAsync(bool remove)
     {
         var ids = ChuanSanAccounts.SelectedItems.OfType<ChuanSanAccountView>().Select(a => a.Id).ToArray();
-        if (ids.Length == 0) { ShowResult("请先选择要操作的小号。"); return; }
+        if (ids.Length == 0) { ShowPoolStatus("请先选择要操作的小号。", warning: true); return; }
         if (remove && MessageBox.Show(this, $"从本房账号池移除选中的 {ids.Length} 个小号？", "移除小号",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await ExchangeChuanSanPoolAsync(remove: remove ? ids : null, bind: remove ? null : ids);
@@ -80,26 +87,26 @@ public partial class AssistantRoomProfilesWindow
         if (_poolBusy || _saving || _memberRoom is not { ChuanSanSettings: not null } room || PoolExchange == null
             || !_remoteChuanSan && (_monitorOnly || _savedTarget == null || CurrentNicknameTarget() != _savedTarget)) return;
         var write = import != null || remove != null || bind != null;
-        if (write && _poolRevision == null) { ShowResult("请先刷新账号池。"); return; }
+        if (write && _poolRevision == null) { ShowPoolStatus("请先刷新账号池。", warning: true); return; }
         using var query = new CancellationTokenSource();
         _poolRead?.Cancel();
         _poolRead = query;
         _poolBusy = write;
         ChuanSanPoolPanel.IsEnabled = false;
-        ChuanSanPoolStatus.Text = write ? "正在保存账号池…" : "正在读取账号池…";
+        ShowPoolStatus(write ? "正在保存账号池…" : "正在读取账号池…");
         try
         {
             var request = new ChuanSanPoolRequest(room.RoomCode, _selfUid, _remoteChuanSan ? "" : _savedTarget!.Password,
                 import, remove, _poolRevision, bind, PoolEnvironment);
             var reply = await PoolExchange(request, query.Token);
             if (query != _poolRead || _memberRoom != room || SelectedRoomType != ControlRoomType.ChuanSan) return;
-            if (!reply.Accepted || reply.Accounts == null) { ChuanSanPoolStatus.Text = reply.Reason ?? "账号池未确认"; return; }
+            if (!reply.Accepted || reply.Accounts == null) { ShowPoolStatus(reply.Reason ?? "账号池未确认", warning: true); return; }
             _poolRevision = reply.Revision;
             ChuanSanAccounts.ItemsSource = reply.Accounts;
-            ChuanSanPoolStatus.Text = $"已导入 {reply.Accounts.Length} 个小号 · {reply.Accounts.Count(a => a.Uid != null)} 个已核对 UID";
+            ShowPoolStatus($"已导入 {reply.Accounts.Length} 个小号 · {reply.Accounts.Count(a => a.Uid != null)} 个已核对 UID");
             if (import != null) ChuanSanImport.Clear();
         }
-        catch (Exception ex) when (query == _poolRead) { ChuanSanPoolStatus.Text = ex.Message; }
+        catch (Exception ex) when (query == _poolRead) { ShowPoolStatus(ex.Message, warning: true); }
         catch (Exception) when (query != _poolRead) { }
         finally
         {

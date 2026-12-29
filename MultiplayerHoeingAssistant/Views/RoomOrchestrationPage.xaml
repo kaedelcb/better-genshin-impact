@@ -38,7 +38,7 @@
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="Chrome" Property="BorderBrush" Value="#F2E3B6"/>
-                                <Setter TargetName="Chrome" Property="BorderThickness" Value="1.5"/>
+                                <Setter TargetName="Chrome" Property="Background" Value="#403964"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Chrome" Property="Opacity" Value="0.75"/>
@@ -75,6 +75,7 @@
                             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="Background" Value="#403964"/></Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="#F2E3B6"/></Trigger>
                             <Trigger Property="IsPressed" Value="True"><Setter TargetName="Chrome" Property="Opacity" Value="0.75"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Chrome" Property="Opacity" Value="0.45"/></Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -447,6 +448,7 @@
                             <Grid x:Name="MonitorTargetRow" Grid.Column="2" Visibility="Collapsed">
                                 <ComboBox x:Name="MonitorTargetSelector" MinHeight="28" FontSize="12"
                                           Style="{DynamicResource GoldComboBox}" ItemContainerStyle="{DynamicResource GoldComboItem}"
+                                          ToolTip="{Binding SelectedItem.FullLabel, RelativeSource={RelativeSource Self}}"
                                           AutomationProperties.Name="选择任务编排执行端" SelectionChanged="MonitorTargetChanged">
                                     <ComboBox.ItemTemplate><DataTemplate>
                                         <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding FullLabel}"/>
@@ -488,6 +490,17 @@
                       Background="Transparent" Focusable="True" AutomationProperties.Name="房间编排画布"
                       PreviewMouseLeftButtonDown="GraphMouseDown" PreviewMouseMove="GraphMouseMove" PreviewMouseLeftButtonUp="GraphMouseUp"
                       LostMouseCapture="GraphLostMouseCapture" MouseLeave="GraphMouseLeave" PreviewKeyDown="GraphPreviewKeyDown">
+            <ScrollViewer.FocusVisualStyle>
+                <Style>
+                    <Setter Property="Control.Template">
+                        <Setter.Value>
+                            <ControlTemplate>
+                                <Border Margin="-2" BorderBrush="{StaticResource OrchGold}" BorderThickness="1" CornerRadius="6"/>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </ScrollViewer.FocusVisualStyle>
             <StackPanel x:Name="RoomNodesHost" Background="Transparent" Margin="0,0,5,8">
                 <TextBlock x:Name="EmptyGraphText" Text="没有可展示的房间档案。可通过助手房间的「管理房间」添加。" TextWrapping="Wrap"
                            Foreground="{StaticResource OrchDim}" Margin="8,17,0,0"/>

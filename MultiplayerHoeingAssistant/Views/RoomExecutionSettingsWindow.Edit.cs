@@ -153,7 +153,7 @@ internal sealed partial class RoomExecutionSettingsWindow
                 var old = OriginalFor(key, source, field);
                 block.Children.Add(Hint($"{field}：{Display(field, old)} → {Display(field, value)}"));
             }
-            if (draft.Error != null) block.Children.Add(Hint(draft.Error));
+            if (draft.Error != null) block.Children.Add(Warning(draft.Error));
             if (draft.Unconfirmed && (draft.Receipt == null || key.TaskId == draft.Receipt.TaskId))
                 block.Children.Add(ActionButton("核对原目标", () => _ = VerifyPendingAsync(key, draft)));
             _content.Children.Add(Card(block));
