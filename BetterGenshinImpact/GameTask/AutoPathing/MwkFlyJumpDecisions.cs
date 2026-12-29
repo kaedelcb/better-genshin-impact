@@ -40,18 +40,18 @@ public static class MwkFlyJumpDecisions
 
     internal enum FlightCue { Unknown, Motorcycle, Gliding, Missing, Mounted }
 
-    // 已确认上车且当前仍有下车箭头时，地面起跳不依赖飞行中的白点。收尾仍须完整飞行证据。
-    internal static bool CanTakeOff(FlightCue cue) => cue is FlightCue.Motorcycle or FlightCue.Mounted;
-
     // 通用飞行模板也会搜索第二个空格键位。只有摩托箭头和该键位同时出现，才允许主动收尾。
     internal static FlightCue ClassifyFlightCue(bool riding, bool spaceKey, byte blue, byte green, byte red)
     {
-        if (riding && blue >= 250 && green >= 250 && red >= 250) return FlightCue.Motorcycle;
+        if (riding && spaceKey && blue >= 250 && green >= 250 && red >= 250) return FlightCue.Motorcycle;
         if (spaceKey) return riding ? FlightCue.Unknown : FlightCue.Gliding;
         return riding ? FlightCue.Mounted : FlightCue.Missing;
     }
 
     internal enum FlightAction { Continue, HandOff, FinishJump }
+
+    // 计时是摩托赶路的控制上限，不是到点证据。远处交回滑翔时不主动收翼。
+    internal static bool CanFinishAtTimeout(double remaining) => double.IsFinite(remaining) && remaining >= 0 && remaining <= 40;
 
     // 双跳后的提示尚在刷新，短距离分档也不能在起飞宽限期内交回普通空格。
     internal static int FlightControlDuration(int plannedMs, int firstCheckMs) => Math.Max(plannedMs, firstCheckMs);
@@ -73,15 +73,15 @@ public static class MwkFlyJumpDecisions
         }
     }
 
-    // 两次按下间隔仍为 150ms，给游戏留出至少一帧的按下和松开时间。取消时也要释放已按下的键。
+    // 第一跳松开后再等 150ms，避免在起跳动画尚未接受第二次输入时就补按。取消时也要松键。
     internal const int TakeoffHoldMs = 70;
-    internal const int TakeoffIntervalMs = 150;
+    internal const int TakeoffReleaseMs = 150;
     internal static async Task RunRouteTakeoffAsync(Action<int> down, Action up, Func<int, CancellationToken, Task> delay, CancellationToken ct)
     {
         for (int i = 0; i < 2; i++)
         {
             ct.ThrowIfCancellationRequested();
-            if (i != 0) await delay(TakeoffIntervalMs - TakeoffHoldMs, ct);
+            if (i != 0) await delay(TakeoffReleaseMs, ct);
             ct.ThrowIfCancellationRequested();
             try
             {

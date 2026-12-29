@@ -520,15 +520,23 @@ public class TeapotHurryDistanceTests
     }
 
     [Fact]
-    public void ConfirmedMountCanTakeOffWithoutWhitePixelButCannotAuthorizeFinishJump()
+    public void RidingArrowAndWhitePixelWithoutFlightPromptCannotAuthorizeFinishJump()
     {
-        var mounted = MwkFlyJumpDecisions.ClassifyFlightCue(true, false, 120, 100, 90);
-        Assert.True(MwkFlyJumpDecisions.CanTakeOff(mounted));
-        Assert.False(MwkFlyJumpDecisions.CanTakeOff(MwkFlyJumpDecisions.ClassifyFlightCue(false, false, 255, 255, 255)));
-        Assert.False(MwkFlyJumpDecisions.CanTakeOff(MwkFlyJumpDecisions.ClassifyFlightCue(false, true, 255, 255, 255)));
+        var mounted = MwkFlyJumpDecisions.ClassifyFlightCue(true, false, 255, 255, 255);
+        Assert.Equal(MwkFlyJumpDecisions.FlightCue.Mounted, mounted);
         var monitor = new MwkFlyJumpDecisions.FlightMonitor(1);
         Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff, monitor.Observe(mounted, 2, true));
+        Assert.False(monitor.FlightConfirmed);
     }
+
+    [Theory]
+    [InlineData(144.4, false)] // A006 计时结束仍离目标很远
+    [InlineData(40.1, false)]
+    [InlineData(40, true)]
+    [InlineData(0, true)]
+    [InlineData(double.NaN, false)]
+    public void RouteTimerDoesNotCloseWingsFarFromTarget(double remaining, bool expected) =>
+        Assert.Equal(expected, MwkFlyJumpDecisions.CanFinishAtTimeout(remaining));
 
     [Fact]
     public void B020MissingPromptDoesNotEndRouteFlightAtOneSecond()
@@ -578,9 +586,9 @@ public class TeapotHurryDistanceTests
             return Task.CompletedTask;
         }, CancellationToken.None);
 
-        Assert.Equal(new[] { 0, 150 }, jumps);
-        Assert.Equal(new[] { 70, 220 }, releases);
-        Assert.Equal(220, elapsed);
+        Assert.Equal(new[] { 0, 220 }, jumps);
+        Assert.Equal(new[] { 70, 290 }, releases);
+        Assert.Equal(290, elapsed);
     }
 
     [Theory]

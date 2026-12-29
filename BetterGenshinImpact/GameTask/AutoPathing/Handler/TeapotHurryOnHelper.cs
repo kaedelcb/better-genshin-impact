@@ -412,22 +412,12 @@ public partial class PathExecutor
     private async Task RunMavuikaRouteFlightAsync(TeapotHurryOnState point, Avatar avatar, WaypointForTrack waypoint,
         int plannedMs, double initialDistance, CancellationToken token)
     {
-        // 上车已确认后只等提示刷新，最迟 480ms；普通滑翔、提示一直未出现则交还原路线，不反复抢空格。
+        // 调用方已确认骑乘。仅在整组起跳前核对余程，两次空格之间不识图。
         point.MavuikaRouteHandled = true;
         var cue = MwkFlyJumpDecisions.FlightCue.Unknown;
-        long? takeoffFrame = null;
-        for (int attempt = 0; attempt < 6; attempt++)
+        if (!TryTravelDistance(point, avatar.Name, "路线飞行起跳", initialDistance, 10, out var distance, true))
         {
-            await Delay(80, token);
-            using var frame = CaptureToRectArea();
-            takeoffFrame = frame.CaptureFrameIdentity;
-            cue = ReadMavuikaFlightCue(frame, avatar);
-            if (MwkFlyJumpDecisions.CanTakeOff(cue)) break;
-        }
-        if (!MwkFlyJumpDecisions.CanTakeOff(cue) ||
-            !TryTravelDistance(point, avatar.Name, "路线飞行起跳", initialDistance, 10, out var distance, true))
-        {
-            Logger.LogDebug("自动赶路：玛薇卡未启动路线双跳，提示 {Cue}，交回普通滑翔", cue);
+            Logger.LogDebug("自动赶路：玛薇卡未启动路线双跳，余程不足或定位无效，交回普通滑翔");
             return;
         }
 
@@ -435,7 +425,6 @@ public partial class PathExecutor
         await MwkFlyJumpDecisions.RunRouteTakeoffAsync(press =>
         {
             token.ThrowIfCancellationRequested();
-            if (point.MovementEnded || point.TravelStopRequested) throw new OperationCanceledException(token);
             if (press == 1) firstJump = Environment.TickCount64;
             else secondJump = Environment.TickCount64;
             InputHub.Foreground.SimulateAction(GIActions.Jump, KeyType.KeyDown);
@@ -443,17 +432,17 @@ public partial class PathExecutor
         {
             InputHub.Foreground.SimulateAction(GIActions.Jump, KeyType.KeyUp);
             point.MarkMavuikaJump(Environment.TickCount64);
-        }, Delay, token);
+        }, Task.Delay, token);
         long started = Environment.TickCount64;
         point.IsFlyingMwk = point.IsFlyingIn = point.MavuikaFlightNeedsFinish = true;
         string reason = "异常中断";
         try
         {
-            // 保留原飞行期冲刺和距离分档；不改写 stop_flying 的自由落体时间，重试也使用路线原值。
+            // 双跳完成立即允许原有飞行冲刺，不要求识图通过才放行。
             waypoint.MoveMode = MoveModeEnum.Dash.Code;
             Logger.LogInformation("自动赶路：玛薇卡路线双跳已发送，间隔 {Interval} ms，计划 {Planned} ms，初始距离 {Initial:F1}，起飞测距 {Current:F1}",
                 secondJump - firstJump, plannedMs, initialDistance, distance);
-            var monitor = new MwkFlyJumpDecisions.FlightMonitor(takeoffFrame);
+            var monitor = new MwkFlyJumpDecisions.FlightMonitor(null);
             int controlMs = MwkFlyJumpDecisions.FlightControlDuration(plannedMs, TakeoffGracePeriod + DetectInterval);
             int nextCheck = 300; // 起飞复核只读新画面，不发第三跳，也不提前释放控制权。
             while (true)
@@ -489,6 +478,12 @@ public partial class PathExecutor
                 if (action == MwkFlyJumpDecisions.FlightAction.FinishJump)
                 {
                     point.MavuikaFlightNeedsFinish = false;
+                    if (!point.TravelDistance.TryRead(Environment.TickCount64, -1, out var latest, out _) ||
+                        !MwkFlyJumpDecisions.CanFinishAtTimeout(latest!.Distance))
+                    {
+                        reason = $"计时结束，剩余距离 {latest?.Distance:F1} 或定位不可用，保留滑翔不补跳";
+                        break;
+                    }
                     InputHub.Foreground.SimulateAction(GIActions.Jump);
                     point.MarkMavuikaJump(Environment.TickCount64);
                     reason = "计时结束，已发送收尾跳跃";
