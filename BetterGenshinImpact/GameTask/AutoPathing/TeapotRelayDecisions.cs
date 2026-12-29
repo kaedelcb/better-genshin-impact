@@ -139,8 +139,18 @@ internal static class TeapotRelayDecisions
     internal static bool NeedsRunSprintUpdate(bool desired, bool recorded, bool keyDown) =>
         desired != recorded || desired != keyDown;
 
+    internal static bool IsMavuikaRouteFlight(string? name, string? move, bool enabled) =>
+        enabled && name == "玛薇卡" && move == MoveModeEnum.Fly.Code;
+
     internal static bool CanTravel(string name, string? move, bool mavuikaFly) => GroundTravel(move) ||
-        name == "玛薇卡" && (move == MoveModeEnum.Climb.Code || move == MoveModeEnum.Jump.Code || mavuikaFly && move == MoveModeEnum.Fly.Code);
+        name == "玛薇卡" && (move == MoveModeEnum.Climb.Code || move == MoveModeEnum.Jump.Code) ||
+        IsMavuikaRouteFlight(name, move, mavuikaFly);
+
+    // 飞行点的 stop_flying 是到点动作，不是进入本段时的停车指令。
+    internal static bool ApproachingNonGround(string mode, Waypoint current, Waypoint? next, double? nextDistance,
+        double distance, string name, int startupDistance, bool turnTooSharp, bool flyEnabled, bool starting) =>
+        !IsMavuikaRouteFlight(name, current.MoveMode, flyEnabled) && (!starting || distance <= startupDistance) &&
+        Approaching(mode, current, next, nextDistance, distance, name, startupDistance, turnTooSharp);
 
     // 慢走只延续已有状态，启动资格仍由 CanTravel 判断。涉及慢走时保留原来的短段限制。
     internal static bool CanContinue(string mode, Waypoint current, Waypoint? next, double? nextDistance) =>
@@ -166,8 +176,8 @@ internal static class TeapotRelayDecisions
         return distance <= approach && (!CanContinue(mode, current, next, nextDistance) || turnTooSharp);
     }
 
-    internal static double MavuikaMovementMinimum(bool riding, int startupDistance, double approachDistance) =>
-        riding ? Math.Max(10, approachDistance) : startupDistance;
+    internal static double MavuikaMovementMinimum(bool riding, int startupDistance, double approachDistance, bool routeFlight = false) =>
+        !riding ? startupDistance : routeFlight ? 10 : Math.Max(10, approachDistance);
 
     internal static bool SharpTurn(Waypoint? previous, Waypoint current, Waypoint? next, string? avatar)
     {

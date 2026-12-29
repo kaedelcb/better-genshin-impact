@@ -113,6 +113,44 @@ public class TeapotHurryDistanceTests
         Assert.False(distance.TryRead(1301, 45, out _, out _));
     }
 
+    [Theory]
+    [InlineData(38, true)] // F042：从冲刺交接，终点指定收翼
+    [InlineData(34.9, true)]
+    [InlineData(10.1, true)]
+    [InlineData(10, false)]
+    public void F042RidingIntoFlightDoesNotDismountOrRequireNewSkillDistance(double remaining, bool takeoff)
+    {
+        var ground = new Waypoint { MoveMode = "dash" };
+        var flight = new Waypoint { MoveMode = "fly", Action = "stop_flying", ActionParams = "1500" };
+        var next = new Waypoint { MoveMode = "walk", Action = "fight" };
+        Assert.True(ContinuousTravelDecisions.CanBridgeMavuika(ground, flight, true));
+        Assert.False(TeapotRelayDecisions.ApproachingNonGround("连续赶路", flight, next, 0, remaining,
+            "玛薇卡", 45, false, flyEnabled: true, starting: false));
+        Assert.False(TeapotRelayDecisions.ApproachingNonGround("连续赶路", flight, next, 0, remaining,
+            "玛薇卡", 45, false, flyEnabled: true, starting: true));
+        var distance = new TeapotTravelDistance();
+        distance.Publish(remaining, 1000, true);
+        bool route = TeapotRelayDecisions.IsMavuikaRouteFlight("玛薇卡", flight.MoveMode, true);
+        var riding = TeapotRelayDecisions.MavuikaMovementMinimum(true, 45, 40, route);
+        Assert.Equal(takeoff, distance.TryRead(1000, riding, out _, out _));
+        Assert.False(distance.TryRead(1301, riding, out _, out _));
+        Assert.False(distance.TryRead(1000, TeapotRelayDecisions.MavuikaMovementMinimum(false, 45, 40, route), out _, out _));
+        Assert.Equal("1500", flight.ActionParams);
+    }
+
+    [Theory]
+    [InlineData("玛薇卡", "fly", false)]
+    [InlineData("安娜丝塔夏", "fly", true)]
+    [InlineData("玛薇卡", "jump", true)]
+    [InlineData("玛薇卡", "climb", true)]
+    public void FlightHandoffExemptionIsOnlyForEnabledMavuikaRouteFlight(string role, string move, bool enabled)
+    {
+        var point = new Waypoint { MoveMode = move };
+        Assert.False(TeapotRelayDecisions.IsMavuikaRouteFlight(role, move, enabled));
+        Assert.True(TeapotRelayDecisions.ApproachingNonGround("连续赶路", point, null, null, 20,
+            role, 45, false, enabled, starting: false));
+    }
+
     [Fact]
     public void A001SwitchUsesConfiguredDistanceForBothRoles()
     {

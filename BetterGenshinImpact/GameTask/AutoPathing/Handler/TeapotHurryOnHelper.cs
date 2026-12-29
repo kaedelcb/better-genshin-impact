@@ -681,18 +681,19 @@ public partial class PathExecutor
                     : !string.IsNullOrEmpty(nextWaypoint?.Action) ? 30 : 25;
                 bool groundMove = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode);
                 var plan = GroundPlan(st, waypoint, nextWaypoint, nextDistance, avatar.Name);
+                bool routeFlightRequested = TeapotRelayDecisions.IsMavuikaRouteFlight(avatar.Name, waypoint.MoveMode, _MwkFly);
                 if (groundMove) ridingApproachDistance = plan.ExitDistance;
                 else if (st.Bridges(nextWaypoint, avatar.Name)) ridingApproachDistance = 0;
-                double movementMinimum = startupDistance;
-                if (avatar.Name == "玛薇卡" && (mavuikaRiding || mavuikaRideProtected))
-                    movementMinimum = Math.Max(10, ridingApproachDistance);
+                double movementMinimum = avatar.Name == "玛薇卡"
+                    ? TeapotRelayDecisions.MavuikaMovementMinimum(mavuikaRiding || mavuikaRideProtected, startupDistance, ridingApproachDistance, routeFlightRequested)
+                    : startupDistance;
 
                 // 地面玛薇卡与希诺宁的接近/退出不再排在后台动作完成之后，兼容连续路段仍延续技能。
                 if (avatar.Name == "希诺宁" && ContinuousTeapot)
                     approachNow = TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, nextWaypoint, nextDistance, distance,
                         avatar.Name, startupDistance, RelayTurnTooSharp(waypoint, nextWaypoint, avatar.Name));
                 if (groundMove) approachNow = st.NeedsGroundExit(plan, avatar.Name, distance, st.StartingTravel);
-                else if (st.Bridges(nextWaypoint, avatar.Name)) approachNow = false;
+                else if (routeFlightRequested || st.Bridges(nextWaypoint, avatar.Name)) approachNow = false;
                 if (!st.RelayManaged && st.StallManaged && (avatar.Name is "玛薇卡" or "希诺宁") && fresh && approachNow &&
                     !st.LegacyGroundApproaching && (!st.SoloAction.IsCompleted || !st.HurryOnLogo ||
                         avatar.IsActive(screen2) && IsTeapotTravelActiveByFrame(avatar, screen2)))
@@ -942,7 +943,8 @@ public partial class PathExecutor
                 //自动赶路
                 if (groundMove && !st.RelayManaged && !mavuikaRiding && !mavuikaRideProtected && plan.StartConflictsWithExit(distance)) return false;
                 if (!skipOldHurry && st.HurryOnLogo && !st.LegacyGroundApproaching && !yellowBlood && !string.IsNullOrEmpty(_hurryOnAvatar) &&
-                    distance > movementMinimum && (hurryOnBool ?? false) && !(st.StallManaged && PathingGadgetDue) &&
+                    distance > movementMinimum && (hurryOnBool == true || routeFlightRequested && mavuikaRiding) &&
+                    !(st.StallManaged && PathingGadgetDue) &&
                     st.TravelDistance.TryRead(Environment.TickCount64, movementMinimum, out _, out _))
                 {
                     //判断是否在飞行状态
@@ -1003,7 +1005,6 @@ public partial class PathExecutor
                     if (avatar.Name == "玛薇卡") //连续点按E类型
                     {
                         var isOnMoto = mavuikaRiding;
-                        bool routeFlightRequested = waypoint.MoveMode == MoveModeEnum.Fly.Code && _MwkFly;
                         if (routeFlightRequested && !isOnMoto && (!notflying || mavuikaRideProtected)) return false;
                         bool jumpMove = waypoint.MoveMode == MoveModeEnum.Jump.Code;
                         if (mavuikaRideState?.DismountSettling(Environment.TickCount64) == true) return false;

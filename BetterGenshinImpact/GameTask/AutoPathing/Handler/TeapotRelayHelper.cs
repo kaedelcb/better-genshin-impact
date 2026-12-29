@@ -640,8 +640,9 @@ public partial class PathExecutor
         int StartupDistance(string name) => PartyConfig.GetTeapotDistance(name);
         bool Approaches(string name, bool starting = false) => groundMove
             ? point.NeedsGroundExit(GroundPlan(point, waypoint, next, nextDistance, name), name, distance, starting)
-            : !point.Bridges(next, name) && (!starting || distance <= StartupDistance(name)) && TeapotRelayDecisions.Approaching(
-                PartyConfig.TravelMode, waypoint, next, nextDistance, distance, name, StartupDistance(name), RelayTurnTooSharp(waypoint, next, name));
+            : !point.Bridges(next, name) && TeapotRelayDecisions.ApproachingNonGround(
+                PartyConfig.TravelMode, waypoint, next, nextDistance, distance, name, StartupDistance(name),
+                RelayTurnTooSharp(waypoint, next, name), _MwkFly, starting);
         // 普通移动可以直接到点。只有已启动的技能需要收尾，不能因为候选都太近而切回行走位。
         point.RelayApproaching |= !groundMove && freshPosition && candidates.Length > 0 && candidates.All(name => Approaches(name, starting: true));
         if (relay.LastActive != current.Name)
