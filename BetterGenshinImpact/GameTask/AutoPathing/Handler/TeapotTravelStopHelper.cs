@@ -212,8 +212,56 @@ public partial class PathExecutor
             (originalMove != MoveModeEnum.Walk.Code || point.CarryWalk) ||
             TeapotTravelStopDecisions.IsExplicitAirAction(waypoint) || originalMove == MoveModeEnum.Fly.Code || originalMove == MoveModeEnum.Jump.Code)) return false;
         var avatar = ReadStopAvatar(frame);
-        bool entering = !point.TravelStopRequested;
+        // 普通途经点只需继续移动。先收回技能输入，不把游泳或技能失识当成地面或停车成功。
         TeapotFooting? observed = null;
+        if (allowWalking && groundTravel && ContinuousTravelDecisions.PlainPath(waypoint) &&
+            string.IsNullOrEmpty(waypoint.SyncPointId) && !point.StallMovementPaused && !point.StallCancelling)
+        {
+            bool reliable = fresh && Bv.IsInMainUi(frame) && !IsPossessed(frame) &&
+                point.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _);
+            bool swimming = reliable && SwimmingConfirm(frame);
+            bool uncertain = false;
+            if (reliable && !swimming && point.TravelStopRequested && Bv.GetMotionStatus(frame) == MotionStatus.Normal)
+            {
+                observed = await ReadTeapotFootingAsync(avatar, point.TravelStop, frame, ct);
+                uncertain = observed is TeapotFooting.GroundUncertain or TeapotFooting.Unknown;
+            }
+            bool repeated = point.TravelStop.IsRepeatedOrdinaryFrame(frameTick, avatar?.Name);
+            bool confirmed = point.TravelStop.ObserveOrdinaryMovement(waypoint, avatar?.Name,
+                swimming, uncertain, frameTick, point.OrdinaryMoveOnly);
+            if (swimming || confirmed || point.OrdinaryMoveOnly && (!reliable || uncertain))
+            {
+                if (!point.ExitPulsePending) point.RequestHurryStop();
+                if (repeated && point.OrdinaryMoveOnly && reliable && ForwardKeyDown()) return false;
+                if (!confirmed || point.HurryInputBusy)
+                {
+                    BrakeWalkingReview(point.TravelStop);
+                    return true;
+                }
+                await point.StopRelayActionAsync(ct);
+                ct.ThrowIfCancellationRequested();
+                if (!point.OrdinaryMoveOnly)
+                {
+                    point.ResumeOrdinaryMovement();
+                    InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+                    Logger.LogInformation("自动赶路：{Reason}，停止技能复核，继续向普通途经点移动，剩余 {Distance:F1}",
+                        swimming ? "确认游泳" : "技能图标未确认，已核实普通移动", distance);
+                }
+                if (distance < point.StopDistance && ForwardKeyDown()) BrakeTeapotTravel();
+                if (distance >= point.StopDistance && !ForwardKeyDown())
+                {
+                    var angle = CameraRotateService.TryRotateToApproach(_rotateTask,
+                        Navigation.GetTargetOrientation(waypoint, position), frame);
+                    if (angle is not float diff || !float.IsFinite(diff) || Math.Abs(diff) >= 30 ||
+                        !point.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _)) return true;
+                    ct.ThrowIfCancellationRequested();
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                }
+                return false;
+            }
+            if (point.OrdinaryMoveOnly) point.EndOrdinaryMovement();
+        }
+        bool entering = !point.TravelStopRequested;
         if (entering)
         {
             if (avatar == null || !TeapotRelayDecisions.Supported(avatar.Name)) return false;
@@ -223,7 +271,7 @@ public partial class PathExecutor
                     RelayTurnTooSharp(waypoint, next, avatar.Name), TeapotTravelStopDecisions.RequiresFineFooting(waypoint, waypoint.CombatScript),
                     avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name));
             if (!needsExit) return false;
-            observed = await ReadTeapotFootingAsync(avatar, point.TravelStop, frame, ct);
+            observed ??= await ReadTeapotFootingAsync(avatar, point.TravelStop, frame, ct);
             var record = _teapotRelay?.Record(avatar.Name);
             bool hasTravel = record?.Active == true || point.HurryInputBusy ||
                 avatar.Name == "玛薇卡" && (_teapotSoloMavuikaRide.Active || point.MwktiaoIn) ||

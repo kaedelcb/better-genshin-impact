@@ -621,6 +621,20 @@ public class TeapotHurryDistanceTests
         Assert.False(point.MavuikaJumpSettling(1150));
     }
 
+    [Theory]
+    [InlineData(625, 22, 391)] // F007
+    [InlineData(922, 102, 526)] // F002
+    public void OrdinaryGlideCannotRepeatSpaceAfterActualDoubleJump(int duration, int first, int second)
+    {
+        var point = new PathExecutor.TeapotHurryOnState { MavuikaRouteHandled = true };
+        Assert.False(point.BlockOrdinaryGlideJump(1000)); // 已接管但测距未通过，仍可普通滑翔
+        point.MarkMavuikaJump(1000);
+        point.MavuikaTakeoffSent = true;
+        Assert.True(point.BlockOrdinaryGlideJump(1000 + duration + first));
+        Assert.True(point.BlockOrdinaryGlideJump(1000 + duration + second));
+        Assert.False(new PathExecutor.TeapotHurryOnState().BlockOrdinaryGlideJump(3000));
+    }
+
     [Fact]
     public async Task RouteFlightOwnsOrdinarySpaceUntilTheCurrentActionEnds()
     {

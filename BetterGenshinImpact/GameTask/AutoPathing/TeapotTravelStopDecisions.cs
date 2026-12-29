@@ -132,6 +132,25 @@ internal sealed class TeapotTravelStopState
     private long? _startedAt;
     private long _lastFrame = long.MinValue;
     internal long LastFrame => _lastFrame;
+    private long? _ordinaryFrame;
+    private string? _ordinaryRole;
+    internal bool IsRepeatedOrdinaryFrame(long frameTick, string? role) => _ordinaryFrame == frameTick && _ordinaryRole == role;
+    // 仅恢复普通移动，不确认落地。游泳可直接复核；图标失识沿用原换人等待窗口。
+    internal bool ObserveOrdinaryMovement(Waypoint waypoint, string? role, bool swimming, bool uncertain, long frameTick, bool continuing)
+    {
+        bool eligible = ContinuousTravelDecisions.PlainPath(waypoint) && string.IsNullOrEmpty(waypoint.SyncPointId) &&
+            (swimming || uncertain && (continuing || _startedAt is long start && frameTick - start >= 3000));
+        if (!eligible)
+        {
+            _ordinaryFrame = null;
+            return false;
+        }
+        if (_ordinaryFrame is long last && frameTick <= last) return false;
+        bool confirmed = _ordinaryRole == role && _ordinaryFrame is long prior && frameTick - prior <= TeapotTravelDistance.MaxAgeMs;
+        _ordinaryFrame = frameTick;
+        _ordinaryRole = role;
+        return confirmed;
+    }
     private long? _lastLand, _lastDismount, _lastBrake;
     private bool _routeLanding;
     private long? _airborneSince;

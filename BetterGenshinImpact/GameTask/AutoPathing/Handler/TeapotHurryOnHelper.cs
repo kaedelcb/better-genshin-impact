@@ -66,6 +66,22 @@ public partial class PathExecutor
         public TeapotTravelStopState TravelStop { get; private set; } = new();
         public bool TravelStopRequested;
         public bool TravelStopReady;
+        // 水中或技能图标失识时只允许普通导航，不视为已落地或技能已退出。
+        public bool OrdinaryMoveOnly;
+        public void ResumeOrdinaryMovement()
+        {
+            OrdinaryMoveOnly = TravelStopRequested = true;
+            PendingGroundSwitch = null;
+            HurryOnLogo = false;
+            SuppressOrdinarySprint();
+            TravelStop.StopWalking();
+            ConfirmTravelStopped();
+        }
+        public void EndOrdinaryMovement()
+        {
+            OrdinaryMoveOnly = TravelStopRequested = false;
+            TravelStop = new TeapotTravelStopState();
+        }
         public TeapotApproachAction ApproachAction { get; private set; }
         public bool AwaitingApproachTurn { get; private set; }
         // 异常停车后先用新定位原地转向，禁止单机循环提前补 W。
@@ -234,6 +250,7 @@ public partial class PathExecutor
             LegacyVaresaMissingFrames = 0;
             TravelStop = new TeapotTravelStopState();
             TravelStopRequested = TravelStopReady = AwaitingApproachTurn = false;
+            MavuikaTakeoffSent = OrdinaryMoveOnly = false;
             ApproachAction = TeapotApproachAction.None;
             _approachRadius = null;
         }
@@ -371,6 +388,10 @@ public partial class PathExecutor
         public int IsClimbLogo = 0;
         public bool IsFlyingMwk = false;
         public bool MavuikaRouteHandled; // 每个飞行路点只接管一次，避免普通滑翔后再次启动摩托。
+        // 接管不等于发出双跳。起跳前测距失败时仍由普通滑翔接手。
+        public bool MavuikaTakeoffSent;
+        public bool BlockOrdinaryGlideJump(long frameTick) => MavuikaRouteFlightBusy ||
+            MavuikaJumpSettling(frameTick) || MavuikaTakeoffSent;
         public bool Relifed = false;
         public bool Mwktiao = true;
         public bool MwktiaoIn = false;
@@ -468,6 +489,7 @@ public partial class PathExecutor
             InputHub.Foreground.SimulateAction(GIActions.Jump, KeyType.KeyUp);
             point.MarkMavuikaJump(Environment.TickCount64);
         }, Task.Delay, token);
+        point.MavuikaTakeoffSent = true;
         long started = Environment.TickCount64;
         point.IsFlyingMwk = point.IsFlyingIn = point.MavuikaFlightNeedsFinish = true;
         string reason = "异常中断";

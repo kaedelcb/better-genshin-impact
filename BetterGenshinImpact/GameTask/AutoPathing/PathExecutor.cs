@@ -4491,7 +4491,7 @@ public partial class PathExecutor
                 }
                 // 到点最后一道停车确认：即便接近帧失识而未进入停车状态，也不能带着空中/摩托残留结束。
                 if (!yellowBlood && isPoint && ProtectTeapotFooting && !teapotState.TravelStopReady &&
-                    originalMove != MoveModeEnum.Fly.Code && originalMove != MoveModeEnum.Jump.Code &&
+                    !teapotState.OrdinaryMoveOnly && originalMove != MoveModeEnum.Fly.Code && originalMove != MoveModeEnum.Jump.Code &&
                     !TeapotTravelStopDecisions.IsExplicitAirAction(waypoint) &&
                     ((!bridgeAtArrival &&
                       !TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, skillNext, skillNextDistance)) ||
@@ -4858,9 +4858,9 @@ public partial class PathExecutor
             // 根据指定方式进行移动
             if (waypoint.MoveMode == MoveModeEnum.Fly.Code)
             {
-                if (teapotState.MavuikaRouteFlightBusy || !yellowBlood && teapotState.MavuikaJumpSettling(frameTick))
+                if (!yellowBlood && teapotState.BlockOrdinaryGlideJump(frameTick))
                 {
-                    // 起飞动作和收尾跳跃的画面尚未刷新，不用旧截图抢发滑翔空格。
+                    // 双跳后的空格由路线飞行独占，计时交回后也不凭通用飞行提示缺失反复补按。
                     await Delay(moveLoopDelayMs, ct);
                     continue;
                 }

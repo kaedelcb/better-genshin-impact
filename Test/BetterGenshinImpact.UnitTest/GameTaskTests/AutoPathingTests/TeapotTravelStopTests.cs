@@ -419,6 +419,59 @@ public class TeapotTravelStopTests
         Assert.False(state.CanKeepWalking(false, "玛薇卡", _point, "dash", new(x, 100), Math.Abs(100 - x), tick, angle));
     }
 
+    [Theory]
+    [InlineData("安娜丝塔夏")]
+    [InlineData("玛薇卡")]
+    [InlineData("奥黛塔")]
+    [InlineData(null)]
+    public void F002SwimmingContinuesTowardsPlainPointWithoutClaimingGround(string? role)
+    {
+        var point = new PathExecutor.TeapotHurryOnState { TravelStopRequested = true };
+        var state = point.TravelStop;
+        Assert.False(state.ObserveOrdinaryMovement(_point, role, true, false, 1000, false));
+        Assert.False(state.ObserveOrdinaryMovement(_point, role, true, false, 1000, false));
+        Assert.False(state.ObserveOrdinaryMovement(_point, role, true, false, 1400, false));
+        Assert.True(state.ObserveOrdinaryMovement(_point, role, true, false, 1550, false));
+        point.ResumeOrdinaryMovement();
+        Assert.True(point.OrdinaryMoveOnly);
+        Assert.False(point.TravelStopReady);
+        Assert.False(point.CanResumeForward); // 只允许当前复核的新帧发 W
+        Assert.False(point.SprintMouseLogo);
+        Assert.False(state.ObserveOrdinaryMovement(_point, role, false, false, 1700, true));
+        point.EndOrdinaryMovement();
+        Assert.False(point.OrdinaryMoveOnly);
+        Assert.False(point.TravelStopReady);
+        Assert.NotSame(state, point.TravelStop);
+    }
+
+    [Fact]
+    public void UnreadableSkillDoesNotNeedRouteRetryWhenMovementIsVerified()
+    {
+        var state = new TeapotTravelStopState();
+        Assert.Equal(TeapotTravelStopStep.Dismount, state.Observe(TeapotFooting.ActiveSkill, 1000, 1000, true, "安娜丝塔夏"));
+        Assert.False(state.ObserveOrdinaryMovement(_point, "安娜丝塔夏", false, true, 3999, false));
+        Assert.False(state.ObserveOrdinaryMovement(_point, "安娜丝塔夏", false, true, 4000, false));
+        Assert.False(state.ObserveOrdinaryMovement(_point, "玛薇卡", false, true, 4100, false));
+        Assert.True(state.ObserveOrdinaryMovement(_point, "玛薇卡", false, true, 4200, false));
+        Assert.False(state.ObserveOrdinaryMovement(_point, "玛薇卡", false, false, 4300, true));
+    }
+
+    [Theory]
+    [InlineData("path", "fight", null)]
+    [InlineData("path", "combat_script", null)]
+    [InlineData("path", null, "sync")]
+    [InlineData("target", null, null)]
+    public void OrdinaryMovementFallbackNeverAuthorizesActions(string type, string? action, string? sync)
+    {
+        _point.Type = type;
+        _point.Action = action;
+        _point.SyncPointId = sync;
+        var state = new TeapotTravelStopState();
+        Assert.False(state.ObserveOrdinaryMovement(_point, "玛薇卡", true, false, 1000, false));
+        Assert.False(state.ObserveOrdinaryMovement(_point, "玛薇卡", true, false, 1100, false));
+        Assert.False(state.ObserveOrdinaryMovement(_point, "玛薇卡", false, true, 1200, true));
+    }
+
     [Fact]
     public async Task ForwardResumeWaitsForStopConfirmationAndRespectsStallPause()
     {
