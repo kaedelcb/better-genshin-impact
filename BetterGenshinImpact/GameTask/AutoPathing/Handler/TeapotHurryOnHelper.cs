@@ -171,6 +171,8 @@ public partial class PathExecutor
             // 仅连续交接明确授权的启动动作接手测距发布对象，旧路点采样已在 Dispose 中作废。
             next.TravelDistance = TravelDistance;
             next.RelayStartupActionOwned = true;
+            next.IceStartup = IceStartup;
+            IceStartup = null;
             next.SuppressOrdinarySprint();
             _relayStop = null;
             SoloAction = Task.CompletedTask;
@@ -208,10 +210,14 @@ public partial class PathExecutor
         public bool BoardingMavuika => !SoloAction.IsCompleted && !MavuikaActivationObserved &&
             MavuikaFirstPressAt != default && MavuikaStartupResult == null;
         public bool StartingTravel => !SoloAction.IsCompleted && !MavuikaActivationObserved && (!SkillTravelActive || BoardingMavuika);
+        public Task<bool>? IceStartup;
+        public bool IceSkillStarting => IceStartup is { IsCompleted: false };
+        public bool RelayDecisionLogged;
         public bool NeedsGroundExit(TeapotTravelDistance.GroundPlan plan, string role, double remaining, bool starting)
         {
             // 上车 E 已发，启动门槛不再用来取消确认。到点制动、精细操作和主动停止仍优先。
-            if (role == "玛薇卡" && BoardingMavuika && plan.Ordinary && remaining > TeapotTravelStopState.BrakeRadius) return false;
+            if (plan.Ordinary && remaining > TeapotTravelStopState.BrakeRadius &&
+                (role == "玛薇卡" && BoardingMavuika || role == TeapotRelayDecisions.Anastasya && IceSkillStarting)) return false;
             return plan.NeedsExit(remaining, starting);
         }
         public bool OwnsStallDetection => SkillTravelActive || SkillStarting ||
@@ -340,6 +346,7 @@ public partial class PathExecutor
                 ExitPulsePending = false;
                 _stopRequested = false;
                 RelayStartupActionOwned = false;
+                IceStartup = null;
                 MavuikaActivationObserved = false;
                 MavuikaStartupResult = null;
                 MavuikaFirstPressAt = default;
@@ -398,6 +405,7 @@ public partial class PathExecutor
         public bool MavuikaRouteHandled; // 每个飞行路点只接管一次，避免普通滑翔后再次启动摩托。
         // 接管不等于发出双跳。起跳前测距失败时仍由普通滑翔接手。
         public bool MavuikaTakeoffSent;
+        public MwkFlyJumpDecisions.LandingEvidence FlightLanding { get; } = new();
         public bool GroundJumpSent;
         public bool CanSendRouteJump(bool normal, bool fresh) => normal && fresh && !GroundJumpSent;
         private int _glidePresses;
@@ -512,12 +520,9 @@ public partial class PathExecutor
             token.ThrowIfCancellationRequested();
             if (press == 1) firstJump = Environment.TickCount64;
             else secondJump = Environment.TickCount64;
-            InputHub.Foreground.SimulateAction(GIActions.Jump, KeyType.KeyDown);
-        }, () =>
-        {
-            InputHub.Foreground.SimulateAction(GIActions.Jump, KeyType.KeyUp);
+            InputHub.Foreground.SimulateAction(GIActions.Jump);
             point.MarkMavuikaJump(Environment.TickCount64);
-        }, Task.Delay, token);
+        }, Delay, token);
         point.MavuikaTakeoffSent = true;
         long started = Environment.TickCount64;
         point.IsFlyingMwk = point.IsFlyingIn = point.MavuikaFlightNeedsFinish = true;
@@ -551,6 +556,8 @@ public partial class PathExecutor
                     Logger.LogWarning(ex, "自动赶路：玛薇卡飞行画面不可用，不据此发送收尾跳跃");
                 }
                 token.ThrowIfCancellationRequested();
+                if (cue is MwkFlyJumpDecisions.FlightCue.Motorcycle or MwkFlyJumpDecisions.FlightCue.Gliding)
+                    point.FlightLanding.Observe(Environment.TickCount64, airborne: true, grounded: false);
                 bool previouslyConfirmed = monitor.FlightConfirmed;
                 var action = monitor.Observe(cue, identity, expired);
                 Logger.LogDebug("自动赶路：玛薇卡飞行采样，耗时 {Elapsed}ms，画面 {Frame}，提示 {Cue}，处理 {Action}",
@@ -560,7 +567,7 @@ public partial class PathExecutor
                         Environment.TickCount64 - started, cue, monitor.FlightConfirmed);
                 if (action == MwkFlyJumpDecisions.FlightAction.HandOff)
                 {
-                    reason = expired ? "计时结束，未确认摩托飞行，不补跳" : "连续三帧确认普通滑翔，交回路线";
+                    reason = expired ? "计时结束，不补跳" : "连续三帧确认普通滑翔，交回路线";
                     break;
                 }
                 if (action == MwkFlyJumpDecisions.FlightAction.FinishJump)
@@ -1104,7 +1111,7 @@ public partial class PathExecutor
                                     var beginIcon = await ReadMavuikaTravelIconAsync(avatar, beginFrame,
                                         mavuikaRideState?.AwaitingBoardConfirmation(Environment.TickCount64) == true, ct);
                                     // 调度帧可启动，后台起手帧却出现下车箭头：交回主循环连续复核，不能直接跳过 E 去跳飞。
-                                    if (!TeapotMavuikaRideState.CanStart(beginIcon) || Bv.CurrentAvatarIsLowHp(beginFrame)) return;
+                                    if (!TeapotMavuikaRideState.CanStart(beginIcon)) return;
                                     // 切回只授权看图；新开战技和重新上车均按角色配置复核本帧余程。
                                     long? lastBoardFrame = beginFrame.CaptureFrameIdentity;
                                     var lastBoardIcon = beginIcon;

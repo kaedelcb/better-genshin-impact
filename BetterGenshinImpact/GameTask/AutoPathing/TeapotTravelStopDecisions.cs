@@ -201,7 +201,7 @@ internal sealed class TeapotTravelStopState
         role is "玛薇卡" or TeapotRelayDecisions.Anastasya or "希诺宁" &&
         TeapotRelayDecisions.GroundTravel(originalMove) && point.Type == WaypointType.Path.Code &&
         string.IsNullOrEmpty(point.SyncPointId) && point.PickupTargetCount == null &&
-        (string.IsNullOrEmpty(point.Action) || point.Action == ActionEnum.Fight.Code);
+        (string.IsNullOrEmpty(point.Action) || point.Action == ActionEnum.Fight.Code || TeapotTravelStopDecisions.IsWaitOnly(point));
     // 下车动画与定位帧的有效期独立。只有实际按过退出 E，且本帧仍能确认地面和角色时才允许前进。
     internal bool CanWalkThroughExitIconGap { get; private set; }
     internal bool CanResumeWalkingReview => !Walking && _mavuikaWalkingReview && CanConfirmExitCooldown && _lastLand == null && !_switchAttempted;
@@ -410,6 +410,11 @@ internal static class TeapotTravelStopDecisions
                 a.Equals("SPACE", StringComparison.OrdinalIgnoreCase) || a.Equals("VK_SPACE", StringComparison.OrdinalIgnoreCase) ||
                 a.Equals("VK_E", StringComparison.OrdinalIgnoreCase) || a.Equals("VK_Q", StringComparison.OrdinalIgnoreCase)) == true);
     }
+
+    // 只认已经解析、非空且全部是等待的脚本。等待仍在到点后执行，不继承到下一段。
+    internal static bool IsWaitOnly(Waypoint point) => point.Action == ActionEnum.CombatScript.Code &&
+        point is WaypointForTrack { CombatScript.CombatCommands: { Count: > 0 } commands } &&
+        commands.All(command => command.Method == Method.Wait);
 
     internal static bool RequiresFineFooting(Waypoint waypoint, CombatScript? script = null)
     {

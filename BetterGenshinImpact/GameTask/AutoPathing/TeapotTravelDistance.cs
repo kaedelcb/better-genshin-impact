@@ -67,7 +67,7 @@ internal sealed class TeapotTravelDistance
         bool ordinary = mode == "连续赶路" && current.Type == WaypointType.Path.Code &&
             string.IsNullOrEmpty(current.SyncPointId) && current.PickupTargetCount == null &&
             TeapotRelayDecisions.GroundTravel(current.MoveMode) &&
-            (string.IsNullOrEmpty(current.Action) || current.Action == ActionEnum.Fight.Code);
+            (string.IsNullOrEmpty(current.Action) || current.Action == ActionEnum.Fight.Code || TeapotTravelStopDecisions.IsWaitOnly(current));
         if (!mustExit || !ordinary) return PlanGround(mode, role, startupDistance, mustExit);
         if (role != "玛薇卡") return PlanGround(mode, role, startupDistance, true) with { Ordinary = true };
         double speed = Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;

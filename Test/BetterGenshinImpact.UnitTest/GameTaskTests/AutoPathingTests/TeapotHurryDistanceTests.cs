@@ -567,35 +567,48 @@ public class TeapotHurryDistanceTests
     {
         int elapsed = 0;
         var jumps = new List<int>();
-        var releases = new List<int>();
-        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(_ => jumps.Add(elapsed), () => releases.Add(elapsed), (ms, _) =>
+        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(_ => jumps.Add(elapsed), (ms, _) =>
         {
             elapsed += ms;
             return Task.CompletedTask;
         }, CancellationToken.None);
 
-        Assert.Equal(new[] { 0, 220 }, jumps);
-        Assert.Equal(new[] { 70, 290 }, releases);
-        Assert.Equal(290, elapsed);
+        Assert.Equal(new[] { 0, 150 }, jumps);
+        Assert.Equal(150, elapsed);
     }
 
     [Theory]
-    [InlineData(1, 1)]
-    [InlineData(2, 1)]
-    [InlineData(3, 2)]
-    public async Task StoppingRouteDuringTakeoffReleasesEachPressedKey(int cancelAt, int expected)
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    public async Task StoppingRouteBeforeOrBetweenCompleteKeyPressesPreventsFurtherInput(bool before, int expected)
     {
         using var route = new CancellationTokenSource();
-        int jumps = 0, releases = 0, waits = 0;
+        int jumps = 0;
+        if (before) route.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            MwkFlyJumpDecisions.RunRouteTakeoffAsync(_ => jumps++, () => releases++, (ms, token) =>
+            MwkFlyJumpDecisions.RunRouteTakeoffAsync(_ => jumps++, (ms, token) =>
             {
                 Assert.Equal(route.Token, token);
-                if (++waits == cancelAt) route.Cancel();
+                route.Cancel();
                 return Task.CompletedTask;
             }, route.Token));
         Assert.Equal(expected, jumps);
-        Assert.Equal(jumps, releases);
+    }
+
+    [Fact]
+    public void LandingRecoveryRequiresAirThenStableGroundAndOnlyAllowsOneRetry()
+    {
+        var evidence = new MwkFlyJumpDecisions.LandingEvidence();
+        Assert.False(evidence.Observe(1000, false, true));
+        Assert.False(evidence.Observe(1200, false, true));
+        Assert.False(evidence.Observe(1300, true, false));
+        Assert.False(evidence.Observe(1400, false, true));
+        Assert.False(evidence.Observe(1500, false, false)); // Mounted 或失识
+        Assert.False(evidence.Observe(1600, false, true));
+        Assert.False(evidence.Observe(1600, false, true));
+        Assert.False(evidence.Observe(2000, false, true)); // 旧帧间隔过长
+        Assert.True(evidence.Observe(2200, false, true));
+        Assert.False(evidence.Observe(2400, false, true));
     }
 
     [Fact]

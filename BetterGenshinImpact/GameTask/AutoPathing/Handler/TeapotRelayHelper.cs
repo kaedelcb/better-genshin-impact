@@ -679,11 +679,6 @@ public partial class PathExecutor
         VaresaCharges? varesaCharges = null;
         bool varesaBar = false;
         bool? confirmedTravel = null;
-        if (current.Name == "玛薇卡" && freshPosition)
-        {
-            bool low = Bv.CurrentAvatarIsLowHp(frame);
-            relay.BoardAccess.ObserveHealth(low, !low && SurvivalAvatarSwitchService.HasHealthyBar(frame));
-        }
         var mavuikaIcon = active?.Name == "玛薇卡" && point.SoloAction.IsCompleted
             ? await ReadMavuikaTravelIconAsync(active, frame,
                 relay.Record(active.Name).Mavuika.AwaitingBoardConfirmation(Environment.TickCount64), ct)
@@ -727,6 +722,8 @@ public partial class PathExecutor
             // 路线飞行不是地面停车：余程不足 40 时也不能抢断计时并在空中按 E。真实到点由主循环收尾。
             bool approaching = !point.MavuikaRouteFlightBusy &&
                 (point.RelayApproaching || freshPosition && active != null && Approaches(active.Name, point.StartingTravel));
+            if (!approaching && eligible && point.IceSkillStarting && active?.Name == TeapotRelayDecisions.Anastasya &&
+                motion == MotionStatus.Normal) return false;
             if (!approaching && eligible && (!point.RelayStartupActionOwned ||
                 groundRoute && (canSwitch || active != null && (active.Name == "瓦雷莎"
                     ? VaresaBarVisible(frame) // 只允许短暂确认过程继续；夜魂条本身仍不能晋升 Active。
@@ -933,7 +930,7 @@ public partial class PathExecutor
         // 后台上车线索只决定是否切回复核，不改变启动距离。
         var mavuika = candidates.Contains("玛薇卡") ? _combatScenes.SelectAvatar("玛薇卡") : null;
         bool CanStart(string name) => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) &&
-            !Approaches(name, starting: true) && (name != "玛薇卡" || mavuika != null && !relay.BoardAccess.LowHealth) &&
+            !Approaches(name, starting: true) && (name != "玛薇卡" || mavuika != null) &&
             (!groundMove || !GroundPlan(point, waypoint, next, nextDistance, name).StartConflictsWithExit(distance));
         var possible = TeapotRelayDecisions.StartupCandidates(relay.Primary, relay.Secondary,
             candidates, distance, StartupDistance, CanStart);
@@ -949,7 +946,17 @@ public partial class PathExecutor
         var statuses = possible.ToDictionary(name => name, Availability);
         var chosen = TeapotRelayDecisions.Choose(current.Name, possible, name => statuses[name],
             preferMavuikaCheck: relay.Primary == "玛薇卡");
-        if (chosen == null) return false;
+        if (chosen == null)
+        {
+            if (!point.RelayDecisionLogged && candidates.Length > 0 && distance > candidates.Min(StartupDistance))
+            {
+                point.RelayDecisionLogged = true;
+                Logger.LogDebug("自动赶路：本点暂用普通移动，余程 {Distance:F1}，移动 {Move}，动作 {Action}，候选 {Status}",
+                    distance, originalMove, waypoint.Action, string.Join(" / ", candidates.Select(name =>
+                        $"{name}:{(statuses.TryGetValue(name, out var status) ? status.ToString() : "路段或距离不符")}")));
+            }
+            return false;
+        }
         var target = _combatScenes.SelectAvatar(chosen);
         if (target == null || !TryTravelDistance(point, chosen, "接力启动/切人", distance,
                 StartupDistance(chosen), out _)) return false;
@@ -959,7 +966,7 @@ public partial class PathExecutor
             if (relay.Primary == "玛薇卡" && chosen != relay.Primary && candidates.Contains(relay.Primary))
             {
                 var minimum = StartupDistance(relay.Primary);
-                string reason = relay.BoardAccess.LowHealth ? "低血，等待健康确认" : !CanStart(relay.Primary) ? "路段不符或已接近停车区" :
+                string reason = !CanStart(relay.Primary) ? "路段不符或已接近停车区" :
                     distance <= minimum ? "距离不足" : statuses.TryGetValue(relay.Primary, out var status) ? status.ToString() : "未入选";
                 Logger.LogDebug("[赶路距离] 改选 {Role}，玛薇卡 {Reason}，剩余 {Distance:F1}，配置启动距离 {Minimum:F1}，战技剩余估算 {Cd:F2} 秒，{Icon}",
                     chosen, reason, distance, minimum, mavuika?.GetSkillCdSeconds(),
@@ -1005,8 +1012,15 @@ public partial class PathExecutor
         }
         if (chosen == TeapotRelayDecisions.Anastasya)
         {
-            if (point.TryStartRelayStartupAction(token => RunAnastasyaStartupAsync(target, targetRecord, true, point.TravelDistance, token), ct))
+            if (point.TryStartRelayStartupAction(ActivateIceAsync, ct))
                 Logger.LogDebug("自动赶路：冰神启动长 E，余程 {Distance:F1}，状态 {Status}", distance, startup);
+
+            async Task ActivateIceAsync(CancellationToken token)
+            {
+                point.IceStartup = StartRelaySkillAsync(target, targetRecord, token);
+                if (!await point.IceStartup) return;
+                await StartAnastasyaSprintAsync(target, targetRecord, point.TravelDistance, token);
+            }
         }
         else
             point.TryStartRelayStartupAction(token => StartRelaySkillAsync(target, targetRecord, token, varesaCharges), ct);

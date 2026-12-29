@@ -101,7 +101,7 @@ internal static class TeapotRelayDecisions
         return readyObserved || readyAt != default ? TravelAvailability.Ready : TravelAvailability.Unknown;
     }
 
-    // 已在场且有技能时不切人。明确的再次上车证据优先于冰神短 CD；仅待核实的机会不打断短等待。
+    // 已在场且有技能时不切人。当前位等 CD 时允许已明确就绪的接力，未证实的机会不打断短等待。
     internal static string? Choose(string? active, IReadOnlyList<string> candidates, Func<string, TravelAvailability> availability,
         bool preferMavuikaCheck = false)
     {
@@ -113,8 +113,8 @@ internal static class TeapotRelayDecisions
                 availability("玛薇卡") == TravelAvailability.Reboard) return "玛薇卡";
             if (current is TravelAvailability.Ready or TravelAvailability.TrySkill) return active;
             if (current is TravelAvailability.CheckingCooldown or TravelAvailability.ShortCooldown)
-                return active == Anastasya && candidates.Contains("玛薇卡") && availability("玛薇卡") == TravelAvailability.Reboard
-                    ? "玛薇卡" : null;
+                return candidates.FirstOrDefault(name => name != active && availability(name) is
+                    TravelAvailability.Ready or TravelAvailability.Reboard or TravelAvailability.Active);
         }
         // 只在明确指定玛薇卡为主位且距离筛选通过时优先切回看图。每次施放仅有一次机会，不能直接按 E。
         if (preferMavuikaCheck && candidates.Count > 0 && candidates[0] == "玛薇卡" && active != "玛薇卡" &&

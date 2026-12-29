@@ -73,24 +73,37 @@ public static class MwkFlyJumpDecisions
         }
     }
 
-    // 第一跳松开后再等 150ms，避免在起跳动画尚未接受第二次输入时就补按。取消时也要松键。
-    internal const int TakeoffHoldMs = 70;
-    internal const int TakeoffReleaseMs = 150;
-    internal static async Task RunRouteTakeoffAsync(Action<int> down, Action up, Func<int, CancellationToken, Task> delay, CancellationToken ct)
+    // 恢复原点按时序。一次点按独立完成按下和释放，两跳之间不识图。
+    internal static async Task RunRouteTakeoffAsync(Action<int> press, Func<int, CancellationToken, Task> delay, CancellationToken ct)
     {
-        for (int i = 0; i < 2; i++)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (i != 0) await delay(TakeoffReleaseMs, ct);
-            ct.ThrowIfCancellationRequested();
-            try
-            {
-                down(i + 1);
-                await delay(TakeoffHoldMs, ct);
-            }
-            finally { up(); }
-        }
         ct.ThrowIfCancellationRequested();
+        press(1);
+        await delay(150, ct);
+        ct.ThrowIfCancellationRequested();
+        press(2);
+    }
+
+    // 只允许从已经见过的空中状态转为稳定地面后补救一次。骑乘、漏识和重复帧不算落地。
+    internal sealed class LandingEvidence
+    {
+        private bool _airborne;
+        private bool _used;
+        private long _last = long.MinValue;
+        private long? _groundSince;
+        internal bool Observe(long tick, bool airborne, bool grounded)
+        {
+            if (_used || tick <= _last) return false;
+            if (_last != long.MinValue && tick - _last > TeapotTravelDistance.MaxAgeMs) _groundSince = null;
+            _last = tick;
+            if (airborne) _airborne = true;
+            if (!grounded || airborne || !_airborne)
+            {
+                _groundSince = null;
+                return false;
+            }
+            _groundSince ??= tick;
+            return _used = tick - _groundSince.Value >= 200;
+        }
     }
 
     private static readonly int[] JumpIntervals = [150, 100, 10, 150];

@@ -17,15 +17,6 @@ internal sealed class TeapotMavuikaBoardAccess
     private DateTime _boardableAt;
     private DateTime _checkedCast;
     private DateTime _ridingAt;
-    internal bool LowHealth { get; private set; }
-
-    // 仅记录真实出战时的血量。后台未见血条不能撤销红血保护。
-    internal void ObserveHealth(bool low, bool healthy)
-    {
-        if (low) LowHealth = true;
-        else if (healthy) LowHealth = false;
-    }
-
     internal void Observe(TeapotMavuikaIcon icon, DateTime now)
     {
         _boardableAt = icon == TeapotMavuikaIcon.Boardable ? now : default;
@@ -43,7 +34,6 @@ internal sealed class TeapotMavuikaBoardAccess
 
     internal TravelAvailability Background(TravelAvailability skill, DateTime now, DateTime lastSkillTime)
     {
-        if (LowHealth) return TravelAvailability.Unavailable;
         // 只保留短时选人线索，不把战技持续时间当作必然可上车的窗口。
         if (_boardableAt != default && _boardableAt >= lastSkillTime && now >= _boardableAt &&
             now - _boardableAt <= TimeSpan.FromMilliseconds(TeapotMavuikaRideState.BoardConfirmationMs))

@@ -135,7 +135,7 @@ public class TeapotRelayTests
             ["瓦雷莎", "安娜丝塔夏"], distance, name => name == "瓦雷莎" ? 60 : 30, _ => true);
         var chosen = TeapotRelayDecisions.Choose("瓦雷莎", candidates, _ => TravelAvailability.Ready);
         Assert.Equal(expected, chosen);
-        Assert.Equal(distance > 60 ? null : expected, TeapotRelayDecisions.Choose("瓦雷莎", candidates,
+        Assert.Equal(distance > 30 ? "安娜丝塔夏" : null, TeapotRelayDecisions.Choose("瓦雷莎", candidates,
             name => name == "瓦雷莎" ? TravelAvailability.ShortCooldown : TravelAvailability.Ready));
     }
 
@@ -328,9 +328,10 @@ public class TeapotRelayTests
     [InlineData("玛薇卡", "Cooling", "Ready", "安娜丝塔夏")]
     [InlineData("安娜丝塔夏", "Ready", "Ready", "安娜丝塔夏")]
     [InlineData("玛薇卡", "Cooling", "Cooling", null)]
-    [InlineData("玛薇卡", "ShortCooldown", "Ready", null)]
-    [InlineData("安娜丝塔夏", "Ready", "ShortCooldown", null)]
-    [InlineData("安娜丝塔夏", "Ready", "CheckingCooldown", null)]
+    [InlineData("玛薇卡", "ShortCooldown", "Ready", "安娜丝塔夏")]
+    [InlineData("玛薇卡", "CheckingCooldown", "Ready", "安娜丝塔夏")]
+    [InlineData("安娜丝塔夏", "Ready", "ShortCooldown", "玛薇卡")]
+    [InlineData("安娜丝塔夏", "Ready", "CheckingCooldown", "玛薇卡")]
     [InlineData("安娜丝塔夏", "Reboard", "ShortCooldown", "玛薇卡")]
     [InlineData("安娜丝塔夏", "Reboard", "CheckingCooldown", "玛薇卡")]
     [InlineData("安娜丝塔夏", "Reboard", "Active", "安娜丝塔夏")]
@@ -444,7 +445,7 @@ public class TeapotRelayTests
     }
 
     [Fact]
-    public void A031ConfirmedRideAllowsOneNewCheckButLowHealthBlocksSwitchUntilHealthy()
+    public void A031ConfirmedRideAllowsOneNewCheckWithoutPersistingHealthAsCooldown()
     {
         var now = DateTime.UnixEpoch.AddSeconds(30);
         var cast = now.AddSeconds(-13);
@@ -453,12 +454,7 @@ public class TeapotRelayTests
         access.RememberRide(now.AddSeconds(-1.4));
         TravelAvailability Status() => access.Background(TravelAvailability.Cooling, now, cast);
         Assert.Equal(TravelAvailability.CheckBoard, Status());
-        access.ObserveHealth(true, false);
-        Assert.Equal(TravelAvailability.Unavailable, Status());
-        access.ObserveHealth(false, false);
-        Assert.Equal(TravelAvailability.Unavailable, Status());
-        access.ObserveHealth(false, true);
-        Assert.Equal(TravelAvailability.CheckBoard, Status());
+        Assert.Equal(TravelAvailability.CheckBoard, access.Background(TravelAvailability.Cooling, now, cast));
         access.ConsumeForSwitch(cast);
         Assert.Equal(TravelAvailability.Cooling, Status());
         access.RememberRide(now.AddSeconds(-2.1));
@@ -467,6 +463,15 @@ public class TeapotRelayTests
         access.Observe(TeapotMavuikaIcon.Unknown, now);
         Assert.Equal(TravelAvailability.Cooling, Status());
     }
+
+    [Theory]
+    [InlineData(true, "path", true)]
+    [InlineData(true, "target", true)]
+    [InlineData(true, "teleport", false)]
+    [InlineData(true, "orientation", false)]
+    [InlineData(false, "path", false)]
+    public void TeapotHealthRecoveryRunsAtMovementEndpointOnly(bool teapot, string type, bool expected) =>
+        Assert.Equal(expected, PathExecutor.RecoverAtArrival(teapot, type));
 
     [Fact]
     public void ConfirmedReboardTakesPriorityOverIdleRelayButNotOngoingTravel()
@@ -493,8 +498,7 @@ public class TeapotRelayTests
         access.ConsumeForSwitch(cast);
         Assert.Equal("安娜丝塔夏", Choose());
         Assert.False(TeapotMavuikaRideState.CanStart(TeapotMavuikaIcon.Unknown));
-        access.ObserveHealth(true, false);
-        Assert.Equal(TravelAvailability.Unavailable, access.Background(skill, now, now.AddSeconds(-1)));
+        Assert.Equal(TravelAvailability.CheckBoard, access.Background(skill, now, now.AddSeconds(-1)));
     }
 
     [Fact]

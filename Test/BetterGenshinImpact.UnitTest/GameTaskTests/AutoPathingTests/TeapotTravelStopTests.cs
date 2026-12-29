@@ -523,6 +523,42 @@ public class TeapotTravelStopTests
     }
 
     [Fact]
+    public void F027WaitOnlyScriptDoesNotConsumeTheWholeApproach()
+    {
+        var point = (WaypointForTrack)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(WaypointForTrack));
+        point.Type = "path";
+        point.MoveMode = "dash";
+        point.Action = "combat_script";
+        point.CombatScript = new CombatScript([], [new CombatCommand("", "wait(0.2)")]);
+        var next = new Waypoint { MoveMode = "fly", Action = "stop_flying" };
+        var distance = new TeapotTravelDistance();
+        Assert.True(TeapotTravelStopDecisions.IsWaitOnly(point));
+        foreach (var role in new[] { "玛薇卡", "安娜丝塔夏" })
+        {
+            Assert.True(TeapotTravelStopState.CanReviewDuringNavigation(point, "dash", role));
+            Assert.False(distance.PlanGround("连续赶路", point, next, 35, role, 45, false).NeedsExit(100));
+        }
+        point.CombatScript.CombatCommands.Add(new CombatCommand("", "keypress(F)"));
+        Assert.False(TeapotTravelStopDecisions.IsWaitOnly(point));
+        Assert.True(distance.PlanGround("连续赶路", point, next, 35, "玛薇卡", 45, false).NeedsExit(88.8));
+        point.CombatScript = null;
+        Assert.False(TeapotTravelStopDecisions.IsWaitOnly(point));
+    }
+
+    [Fact]
+    public void F027IceLongEIsNotCancelledAt23DuringActivation()
+    {
+        var activation = new TaskCompletionSource<bool>();
+        var point = new PathExecutor.TeapotHurryOnState { IceStartup = activation.Task };
+        _point.Action = "fight";
+        var plan = point.TravelDistance.PlanGround("连续赶路", _point, null, null, "安娜丝塔夏", 25, false);
+        Assert.False(point.NeedsGroundExit(plan, "安娜丝塔夏", 23.6, true));
+        Assert.True(point.NeedsGroundExit(plan, "安娜丝塔夏", 12, true));
+        activation.SetResult(true);
+        Assert.True(point.NeedsGroundExit(plan, "安娜丝塔夏", 23.6, false));
+    }
+
+    [Fact]
     public void ShortFightDoesNotStartAndImmediatelyExitAnExistingStopZone()
     {
         _point.Action = "fight";

@@ -1067,7 +1067,9 @@ public partial class PathExecutor
                         // 移动段」路线，顶部等待会先于任何对该 syncId 的抢报触发，导致抢报晚于集合完成。
                         // 挪动后玩家先走向集合点（MoveTo 内对 fastSyncWaypoint 的抢报先行），到达后再等全员。
 
-                        await RecoverWhenLowHp(waypoint,PartyConfig.RedBloodSwitchOnly); // 低血量恢复
+                        // 茶包移动点在到点后再检查血量，不用上一点的血量限制途中接力。
+                        bool recoverAtArrival = RecoverAtArrival(ProtectTeapotFooting, waypoint.Type);
+                        if (!recoverAtArrival) await RecoverWhenLowHp(waypoint, PartyConfig.RedBloodSwitchOnly);
 
                         if (waypoint.Type == WaypointType.Teleport.Code)
                         {
@@ -1465,6 +1467,17 @@ public partial class PathExecutor
                                 if (!arrivedAtTarget) Collection?.MarkIncomplete(waypointIndex, "未确认抵达调查点");
                             }
 
+                            if (recoverAtArrival)
+                            {
+                                await RecoverWhenLowHp(waypoint, PartyConfig.RedBloodSwitchOnly);
+                                if (waypoint.Action == ActionEnum.Fight.Code && _combatScenes?.GetAvatars().Count > 1 &&
+                                    await SurvivalAvatarSwitchService.IsStillLowHpAsync(ct, SurvivalPixelScene.NearFight, sampleIntervalMs: 50))
+                                {
+                                    ct.ThrowIfCancellationRequested();
+                                    await SurvivalAvatarSwitchService.SwitchAwayFromLowHpAsync(_combatScenes, PartyConfig,
+                                        index => SwitchAvatar(index));
+                                }
+                            }
                             await CheckMultiplayerBoundaryAsync();
                             if (MultiplayerCoordinator != null && CooperativeContext?.IsReplay != true && string.IsNullOrEmpty(RerunSyncIdSuffix)
                                 && IsTargetPoint(waypoint))
@@ -3157,6 +3170,9 @@ public partial class PathExecutor
         return NeedsHealingFallback(Collection != null, attempted, regionAfterHeal != null && Bv.CurrentAvatarIsLowHp(regionAfterHeal));
     }
 
+    internal static bool RecoverAtArrival(bool teapot, string? waypointType) => teapot &&
+        (waypointType == WaypointType.Path.Code || waypointType == WaypointType.Target.Code);
+
     internal static bool CanRecoverAtWaypoint(RecoverTiming timing, string? waypointType)
         => timing != RecoverTiming.Never && (timing != RecoverTiming.OnlyTeleport || waypointType == WaypointType.Teleport.Code);
 
@@ -3165,8 +3181,6 @@ public partial class PathExecutor
         if (!CanRecoverAtWaypoint(PartyConfig.RecoverTiming, waypoint.Type)) return;
         using var region = CaptureToRectArea(ReleaseContinuousForwardHandoff);
         bool lowHp = Bv.CurrentAvatarIsLowHp(region);
-        if (_teapotRelay is { } relay && Bv.IsInMainUi(region) && _combatScenes?.SelectAvatar("玛薇卡") is { } mavuika && mavuika.IsActive(region))
-            relay.BoardAccess.ObserveHealth(lowHp, !lowHp && SurvivalAvatarSwitchService.HasHealthyBar(region));
         if (_continuousForwardHandoff.Pending && (lowHp || !Bv.IsInMainUi(region))) ReleaseContinuousForwardHandoff();
         await DrainContinuousForwardCleanupAsync();
         switchOnly &= PartyConfig.AutoEatEnabled;
@@ -4416,24 +4430,25 @@ public partial class PathExecutor
                 //接近战斗点，确保行走位不是丝血
                 if (waypoint?.Action == ActionEnum.Fight.Code && distance < 30 && _combatScenes?.GetAvatars().Count > 1)
                 {
-                    // 红血生存切人（低血量生存切人域 → SurvivalAvatarSwitchService）。
-                    // 战斗点临近场景：健康色额外容忍蓝色、采样间隔 50ms（原两份拷贝的检测参数本就漂移，参数化保留）。
-                    if (await SurvivalAvatarSwitchService.IsStillLowHpAsync(ct, SurvivalPixelScene.NearFight, sampleIntervalMs: 50))
+                    if (!ProtectTeapotFooting)
                     {
-                        if (distance < 10)
+                        // 红血生存切人（低血量生存切人域 → SurvivalAvatarSwitchService）。
+                        // 战斗点临近场景：健康色额外容忍蓝色、采样间隔 50ms（原两份拷贝的检测参数本就漂移，参数化保留）。
+                        if (await SurvivalAvatarSwitchService.IsStillLowHpAsync(ct, SurvivalPixelScene.NearFight, sampleIntervalMs: 50))
                         {
-                            // 抬起w键
-                            Logger.LogInformation("到达战斗点附近-2");
-                            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                            return;
-                        }
+                            if (distance < 10)
+                            {
+                                // 抬起w键
+                                Logger.LogInformation("到达战斗点附近-2");
+                                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                                return;
+                            }
 
-                        if (relay != null && _combatScenes.SelectAvatar("玛薇卡") is { } mavuika && mavuika.IsActive(screen2))
-                            relay.BoardAccess.ObserveHealth(true, false);
-                        Logger.LogInformation("当前行走角色血量仍过低，尝试切换人-2");
-                        if (teapotState.ControlsHurryInput) await teapotState.StopRelayActionAsync(ct);
-                        await SurvivalAvatarSwitchService.SwitchAwayFromLowHpAsync(_combatScenes, PartyConfig,
-                            index => SwitchAvatar(index));
+                            Logger.LogInformation("当前行走角色血量仍过低，尝试切换人-2");
+                            if (teapotState.ControlsHurryInput) await teapotState.StopRelayActionAsync(ct);
+                            await SurvivalAvatarSwitchService.SwitchAwayFromLowHpAsync(_combatScenes, PartyConfig,
+                                index => SwitchAvatar(index));
+                        }
                     }
                     // 只有持续没有接近才算卡地形，正常接近中不能累计旧帧次数提前结束。
                     if (freshTravelDistance && distance < closestFightDistance - 1)
@@ -4888,7 +4903,21 @@ public partial class PathExecutor
             {
                 if (!yellowBlood && teapotState.BlockOrdinaryGlideJump(frameTick))
                 {
-                    // 双跳后的空格由路线飞行独占，计时交回后也不凭通用飞行提示缺失反复补按。
+                    // 只在原动作结束、实际空中状态转为稳定地面后，允许一次普通滑翔补救。
+                    if (teapotState.MavuikaTakeoffSent && !teapotState.MavuikaRouteFlightBusy &&
+                        !teapotState.MavuikaJumpSettling(frameTick) && freshTravelDistance &&
+                        _combatScenes?.SelectAvatar("玛薇卡") is { } landedRider && landedRider.IsActive(screen2) && !SwimmingConfirm(screen2))
+                    {
+                        var motion = Bv.GetMotionStatus(screen2);
+                        bool grounded = motion == MotionStatus.Normal && TeapotMavuikaRideState.CanStart(ReadTeapotMavuikaIcon(screen2));
+                        if (teapotState.TravelDistance.TryRead(Environment.TickCount64, 10, out _, out _) &&
+                            teapotState.FlightLanding.Observe(frameTick, motion == MotionStatus.Fly, grounded))
+                        {
+                            Logger.LogInformation("自动赶路：玛薇卡确认落地，普通滑翔补救双跳，剩余 {Distance:F1}", distance);
+                            await MwkFlyJumpDecisions.RunRouteTakeoffAsync(_ => InputHub.Foreground.SimulateAction(GIActions.Jump), Delay, ct);
+                            teapotState.MarkMavuikaJump(Environment.TickCount64);
+                        }
+                    }
                     await Delay(moveLoopDelayMs, ct);
                     continue;
                 }
