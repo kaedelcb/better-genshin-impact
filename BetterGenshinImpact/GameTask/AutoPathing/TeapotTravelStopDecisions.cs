@@ -182,7 +182,7 @@ internal sealed class TeapotTravelStopState
     internal bool TryResumeWalkingReview(Waypoint waypoint, string originalMove, Point2f position, double distance, long frameTick, float? angle)
     {
         if (!CanResumeWalkingReview || frameTick <= _walkingTick || frameTick != LastFrame) return false;
-        if (distance <= 12 || !double.IsFinite(distance) || distance > Navigation.GetDistance(waypoint, _walkingPosition) + 0.5 ||
+        if (distance <= BrakeRadius || !double.IsFinite(distance) || distance > Navigation.GetDistance(waypoint, _walkingPosition) + 0.5 ||
             ContinuousTravelDecisions.Reached(waypoint, null, position, _walkingPosition, 6))
         {
             _mavuikaWalkingReview = false;
@@ -201,6 +201,7 @@ internal sealed class TeapotTravelStopState
         step == TeapotTravelStopStep.Wait && footing == TeapotFooting.GroundUncertain && CanWalkThroughExitIconGap ||
         step is TeapotTravelStopStep.Wait or TeapotTravelStopStep.Dismount or TeapotTravelStopStep.Ready &&
         footing is TeapotFooting.ActiveSkill or TeapotFooting.Transition or TeapotFooting.Ground or TeapotFooting.Boardable or TeapotFooting.ExitCooldown;
+    internal const double BrakeRadius = 12;
     internal static float SteeringLimit(double distance) => distance > 25 ? 30 : 15;
     internal void StopWalking() => _walkingRole = null;
 
@@ -219,7 +220,7 @@ internal sealed class TeapotTravelStopState
         else if (!Walking || role != _walkingRole || frameTick <= _walkingTick || frameTick - _walkingTick > TeapotTravelDistance.MaxAgeMs)
             return false;
 
-        if (angle is not float diff || !float.IsFinite(diff) || Math.Abs(diff) >= SteeringLimit(distance) || !double.IsFinite(distance) || distance <= 12)
+        if (angle is not float diff || !float.IsFinite(diff) || Math.Abs(diff) >= SteeringLimit(distance) || !double.IsFinite(distance) || distance <= BrakeRadius)
             return false;
         var prior = entering ? previousPosition : _walkingPosition;
         if (prior is { } from)

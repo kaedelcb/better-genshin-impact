@@ -198,7 +198,7 @@ public partial class PathExecutor
     private TeapotTravelDistance.GroundPlan GroundPlan(TeapotHurryOnState point, Waypoint waypoint,
         Waypoint? next, double? nextDistance, string role) => point.TravelDistance.PlanGround(
             PartyConfig.TravelMode, waypoint, next, nextDistance, role, PartyConfig.GetTeapotDistance(role),
-            RelayTurnTooSharp(waypoint, next, role));
+            RelayTurnTooSharp(waypoint, next, role), point.Bridges(next, role));
 
     // 接近时收回技能任务。只允许已在前进的普通地面路段边走边复核。
     private async Task<bool> HandleTeapotStoppingFrameAsync(TeapotHurryOnState point, WaypointForTrack waypoint,
@@ -218,7 +218,7 @@ public partial class PathExecutor
         {
             if (avatar == null || !TeapotRelayDecisions.Supported(avatar.Name)) return false;
             bool needsExit = groundTravel
-                ? GroundPlan(point, waypoint, next, nextDistance, avatar.Name).NeedsExit(distance, point.StartingTravel)
+                ? point.NeedsGroundExit(GroundPlan(point, waypoint, next, nextDistance, avatar.Name), avatar.Name, distance, point.StartingTravel)
                 : TeapotTravelStopDecisions.NeedsStop(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
                     RelayTurnTooSharp(waypoint, next, avatar.Name), TeapotTravelStopDecisions.RequiresFineFooting(waypoint, waypoint.CombatScript),
                     avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name));

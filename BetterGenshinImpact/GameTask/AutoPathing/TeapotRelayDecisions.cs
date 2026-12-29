@@ -46,6 +46,9 @@ internal static class TeapotRelayDecisions
         return Resolve(primary, secondary, eligible);
     }
 
+    internal static bool WaitForGroundSwitch(long sentFrame, long frame, long now, bool confirmed) =>
+        now - sentFrame < 600 && (frame <= sentFrame || !confirmed);
+
     internal const double ShortCooldownSeconds = 2;
 
     internal static bool AwaitingMavuikaStart(bool attempted, DateTime castAt, DateTime now) =>

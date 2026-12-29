@@ -58,9 +58,9 @@ internal sealed class TeapotTravelDistance
     }
 
     internal GroundPlan PlanGround(string mode, Waypoint current, Waypoint? next, double? nextDistance,
-        string role, int startupDistance, bool sharpTurn)
+        string role, int startupDistance, bool sharpTurn, bool bridge = false)
     {
-        bool mustExit = !TeapotRelayDecisions.CanContinue(mode, current, next, nextDistance) || sharpTurn;
+        bool mustExit = sharpTurn || !bridge && !TeapotRelayDecisions.CanContinue(mode, current, next, nextDistance);
 
         bool ordinary = mode == "连续赶路" && current.Type == WaypointType.Path.Code &&
             string.IsNullOrEmpty(current.SyncPointId) && current.PickupTargetCount == null &&
@@ -69,7 +69,10 @@ internal sealed class TeapotTravelDistance
         if (!mustExit || !ordinary) return PlanGround(mode, role, startupDistance, mustExit);
         if (role != "玛薇卡") return PlanGround(mode, role, startupDistance, true) with { Ordinary = true };
         double speed = Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;
-        double exit = Math.Max(current.Action == ActionEnum.Fight.Code ? 55 : 40, 6 + speed);
+        // 战斗点尽量在到达制动区前完成下车动画。只改变已经在骑行时的退出时机。
+        double exit = current.Action == ActionEnum.Fight.Code
+            ? Math.Max(55, TeapotTravelStopState.BrakeRadius + speed * TeapotMavuikaRideState.DismountAnimationMs / 1000d)
+            : Math.Max(40, 6 + speed);
         return new(exit, startupDistance, Ordinary: true, DynamicJumpExit: true);
     }
 

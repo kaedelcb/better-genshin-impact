@@ -234,6 +234,85 @@ public class TeapotTravelStopTests
         channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp), Times.Once());
     }
 
+    [Theory]
+    [InlineData("dash", "fly", "stop_flying", true, true)]
+    [InlineData("dash", "fly", "stop_flying", false, false)]
+    [InlineData("dash", "jump", "", true, true)]
+    [InlineData("jump", "dash", "", true, true)]
+    [InlineData("jump", "dash", "fight", true, false)]
+    [InlineData("dash", "jump", "combat_script", true, false)]
+    [InlineData("dash", "climb", "", true, false)]
+    public void MavuikaBridgeKeepsOnlyCompatibleRouteActions(string from, string to, string action, bool fly, bool expected)
+    {
+        _point.MoveMode = from;
+        var next = new Waypoint { X = 150, Y = 110, MoveMode = to, Action = action };
+        bool bridge = ContinuousTravelDecisions.CanBridgeMavuika(_point, next, fly);
+        Assert.Equal(expected, bridge);
+        var point = new PathExecutor.TeapotHurryOnState { MavuikaBridgeTarget = bridge ? next : null };
+        Assert.False(point.Bridges(next, "安娜丝塔夏"));
+        Assert.False(point.Bridges(new Waypoint { MoveMode = to }, "玛薇卡"));
+        var plan = point.TravelDistance.PlanGround("连续赶路", _point, next, 41.4, "玛薇卡", 45, false, point.Bridges(next, "玛薇卡"));
+        Assert.Equal(!expected, plan.NeedsExit(37.1));
+        Assert.True(point.TravelDistance.PlanGround("连续赶路", _point, next, 41.4, "玛薇卡", 45, true, bridge).NeedsExit(37.1));
+        next.SyncPointId = "sync";
+        Assert.False(ContinuousTravelDecisions.CanBridgeMavuika(_point, next, fly));
+        next.SyncPointId = null;
+        _point.PickupTargetCount = new(1, 0);
+        Assert.False(ContinuousTravelDecisions.CanBridgeMavuika(_point, next, fly));
+    }
+
+    [Fact]
+    public void ShortWalkBetweenTwoGroundSegmentsCanCarryButCannotStartSkill()
+    {
+        var walk = new Waypoint { X = 108, Y = 100, MoveMode = "walk" };
+        var next = new Waypoint { X = 120, Y = 101, MoveMode = "run" };
+        Assert.True(ContinuousTravelDecisions.WalkBetweenTravelPoints(_point, walk, next, "玛薇卡"));
+        Assert.False(TeapotRelayDecisions.CanTravel("玛薇卡", walk.MoveMode, true));
+        Assert.False(TeapotRelayDecisions.CanContinue("连续赶路", _point, walk, 8));
+        var distance = new TeapotTravelDistance();
+        Assert.False(distance.PlanGround("连续赶路", _point, walk, 8, "玛薇卡", 45, false, true).NeedsExit(4));
+        Assert.False(distance.PlanGround("连续赶路", walk, next, 12, "玛薇卡", 45, false, true).NeedsExit(4));
+        next.X = 100;
+        Assert.False(ContinuousTravelDecisions.WalkBetweenTravelPoints(_point, walk, next, "玛薇卡"));
+        next.X = 120;
+        next.Action = "fight";
+        Assert.False(ContinuousTravelDecisions.WalkBetweenTravelPoints(_point, walk, next, "玛薇卡"));
+        next.Action = null;
+        walk.SyncPointId = "sync";
+        Assert.False(ContinuousTravelDecisions.WalkBetweenTravelPoints(_point, walk, next, "玛薇卡"));
+    }
+
+    [Fact]
+    public void E005SwitchWaitsForFreshIdentityAndAllowsOneRetryWithoutBlockingIce()
+    {
+        Assert.True(TeapotRelayDecisions.WaitForGroundSwitch(1000, 1000, 1100, true));
+        Assert.True(TeapotRelayDecisions.WaitForGroundSwitch(1000, 1150, 1150, false));
+        Assert.False(TeapotRelayDecisions.WaitForGroundSwitch(1000, 1300, 1300, true));
+        Assert.False(TeapotRelayDecisions.WaitForGroundSwitch(1000, 1000, 1600, false));
+        var point = new PathExecutor.TeapotHurryOnState();
+        var now = DateTime.UnixEpoch;
+        Assert.Equal(now, point.GroundSwitchRetryAfter("玛薇卡", now));
+        Assert.Equal(now.AddSeconds(3), point.GroundSwitchRetryAfter("玛薇卡", now));
+        var candidates = TeapotRelayDecisions.StartupCandidates("玛薇卡", "安娜丝塔夏", ["玛薇卡", "安娜丝塔夏"],
+            74.1, name => name == "玛薇卡" ? 45 : 25, _ => true);
+        Assert.Equal("安娜丝塔夏", TeapotRelayDecisions.Choose("伊涅芙", candidates,
+            name => name == "玛薇卡" ? TravelAvailability.Unavailable : TravelAvailability.Ready));
+    }
+
+    [Fact]
+    public void FightExitUsesAnimationTimeWithoutIncreasingStartDistance()
+    {
+        _point.Action = "fight";
+        var distance = new TeapotTravelDistance();
+        distance.Publish(72, 1000, true);
+        distance.Publish(66, 1100, true);
+        var plan = distance.PlanGround("连续赶路", _point, null, null, "玛薇卡", 45, false);
+        Assert.Equal(84, plan.ExitDistance);
+        Assert.True(plan.NeedsExit(66));
+        Assert.False(plan.NeedsExit(66, starting: true));
+        Assert.Equal(45, plan.StartDistance);
+    }
+
     [Fact]
     public async Task B024BoardingRemainsStartupUntilBoardSequenceReportsRiding()
     {
@@ -246,10 +325,15 @@ public class TeapotTravelStopTests
         // 第三次上车 E 后，脱困已经把等待确认算作赶路，实际还没有上车结论。
         point.ObserveSkillTravel(true, 1000, true);
         Assert.True(point.SkillTravelActive);
-        Assert.False(plan.NeedsExit(51.9, point.StartingTravel));
-        Assert.True(plan.NeedsExit(45, point.StartingTravel));
+        Assert.False(point.NeedsGroundExit(plan, "玛薇卡", 51.9, point.StartingTravel));
+        Assert.False(point.NeedsGroundExit(plan, "玛薇卡", 45, point.StartingTravel));
+        Assert.False(point.NeedsGroundExit(plan, "玛薇卡", 43.5, point.StartingTravel)); // B048 已发完 6 次 E
+        Assert.True(point.NeedsGroundExit(plan, "玛薇卡", 12, point.StartingTravel));
+        _point.Action = "combat_script";
+        var script = point.TravelDistance.PlanGround("连续赶路", _point, null, null, "玛薇卡", 45, false);
+        Assert.True(point.NeedsGroundExit(script, "玛薇卡", 43.5, point.StartingTravel));
         point.MavuikaActivationObserved = true;
-        Assert.True(plan.NeedsExit(51.9, point.StartingTravel));
+        Assert.True(point.NeedsGroundExit(plan, "玛薇卡", 51.9, point.StartingTravel));
         ready.SetResult(true);
     }
 

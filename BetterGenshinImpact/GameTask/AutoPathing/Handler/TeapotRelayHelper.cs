@@ -445,7 +445,8 @@ public partial class PathExecutor
             targetConfirmed = await RecoverFailedTravelReviveAsync(target, previousEatCount, targetConfirmed, frame);
         if (!targetConfirmed)
         {
-            relay.Record(target.Name).ProbeAfter = DateTime.UtcNow.AddSeconds(3);
+            relay.Record(target.Name).ProbeAfter = point.ContinuousGroundMovement
+                ? point.GroundSwitchRetryAfter(target.Name, DateTime.UtcNow) : DateTime.UtcNow.AddSeconds(3);
             Logger.LogInformation("自动赶路：接力切换 {Name} 未确认，普通移动后再试", target.Name);
             return false;
         }
@@ -593,19 +594,20 @@ public partial class PathExecutor
         var activeIndex = _combatScenes.GetActiveAvatarIndex(frame, relay.ActiveCheck);
         if (point.PendingGroundSwitch is { } pendingTarget)
         {
-            if (!freshPosition || !ContinuousForwardFrameSafe(frame) || activeIndex < 1 || activeIndex > _combatScenes.AvatarCount)
+            if (!freshPosition || !ContinuousForwardFrameSafe(frame))
             {
                 point.PendingGroundSwitch = null;
                 relay.Record(pendingTarget.Name).ProbeAfter = DateTime.UtcNow.AddSeconds(3);
                 StopUntrustedMovement();
                 return true;
             }
-            if (frameTick <= point.SwitchFrameTick || activeIndex != pendingTarget.Index && frameTick - point.SwitchFrameTick < 600)
-                return false;
+            // 单帧出战位漏检不等于失败；沿用原切换窗口，期间只走路，不按技能。
+            if (TeapotRelayDecisions.WaitForGroundSwitch(point.SwitchFrameTick, frameTick, Environment.TickCount64,
+                    activeIndex == pendingTarget.Index)) return false;
             point.PendingGroundSwitch = null;
-            if (activeIndex != pendingTarget.Index)
+            if (frameTick <= point.SwitchFrameTick || activeIndex != pendingTarget.Index)
             {
-                relay.Record(pendingTarget.Name).ProbeAfter = DateTime.UtcNow.AddSeconds(3);
+                relay.Record(pendingTarget.Name).ProbeAfter = point.GroundSwitchRetryAfter(pendingTarget.Name, DateTime.UtcNow);
                 point.RestoreOrdinarySprint();
                 Logger.LogInformation("自动赶路：接力切换 {Name} 未确认，普通移动后再试", pendingTarget.Name);
                 return false;
@@ -634,8 +636,8 @@ public partial class PathExecutor
         // 选人、切人、首按共用配置距离。切人和技能复核不额外抬高门槛。
         int StartupDistance(string name) => PartyConfig.GetTeapotDistance(name);
         bool Approaches(string name, bool starting = false) => groundMove
-            ? GroundPlan(point, waypoint, next, nextDistance, name).NeedsExit(distance, starting)
-            : (!starting || distance <= StartupDistance(name)) && TeapotRelayDecisions.Approaching(
+            ? point.NeedsGroundExit(GroundPlan(point, waypoint, next, nextDistance, name), name, distance, starting)
+            : !point.Bridges(next, name) && (!starting || distance <= StartupDistance(name)) && TeapotRelayDecisions.Approaching(
                 PartyConfig.TravelMode, waypoint, next, nextDistance, distance, name, StartupDistance(name), RelayTurnTooSharp(waypoint, next, name));
         // 普通移动可以直接到点。只有已启动的技能需要收尾，不能因为候选都太近而切回行走位。
         point.RelayApproaching |= !groundMove && freshPosition && candidates.Length > 0 && candidates.All(name => Approaches(name, starting: true));

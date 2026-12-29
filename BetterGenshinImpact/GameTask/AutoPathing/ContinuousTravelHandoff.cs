@@ -12,6 +12,23 @@ internal static class ContinuousTravelDecisions
     internal static bool GroundMove(string? move) => move == MoveModeEnum.Walk.Code || TeapotRelayDecisions.GroundTravel(move);
     internal static bool PlainPath(Waypoint? point) => point is not null && point.Type == WaypointType.Path.Code &&
         string.IsNullOrEmpty(point.Action) && point.PickupTargetCount == null && GroundMove(point.MoveMode);
+    // 只跨普通移动点。stop_flying 是飞行终点动作，允许接入飞行，但不跨过落地动作。
+    internal static bool CanBridgeMavuika(Waypoint current, Waypoint? next, bool flyEnabled) =>
+        next != null && current.Type == WaypointType.Path.Code && next.Type == WaypointType.Path.Code &&
+        current.PickupTargetCount == null && next.PickupTargetCount == null &&
+        string.IsNullOrEmpty(current.SyncPointId) && string.IsNullOrEmpty(next.SyncPointId) &&
+        string.IsNullOrEmpty(current.Action) &&
+        (TeapotRelayDecisions.GroundTravel(current.MoveMode) &&
+            (next.MoveMode == MoveModeEnum.Jump.Code && string.IsNullOrEmpty(next.Action) ||
+             flyEnabled && next.MoveMode == MoveModeEnum.Fly.Code && (string.IsNullOrEmpty(next.Action) || next.Action == ActionEnum.StopFlying.Code)) ||
+         current.MoveMode == MoveModeEnum.Jump.Code && TeapotRelayDecisions.GroundTravel(next.MoveMode) && string.IsNullOrEmpty(next.Action));
+
+    internal static bool WalkBetweenTravelPoints(Waypoint? previous, Waypoint? walk, Waypoint? next, string? role) =>
+        PlainPath(previous) && PlainPath(walk) && PlainPath(next) && walk!.MoveMode == MoveModeEnum.Walk.Code &&
+        TeapotRelayDecisions.GroundTravel(previous!.MoveMode) && TeapotRelayDecisions.GroundTravel(next!.MoveMode) &&
+        string.IsNullOrEmpty(previous.SyncPointId) && string.IsNullOrEmpty(walk.SyncPointId) && string.IsNullOrEmpty(next.SyncPointId) &&
+        !TurnTooSharp(TurnAngle(previous, walk, next), role);
+
     internal static bool PlainOrientation(Waypoint? point) => point is not null && point.Type == WaypointType.Orientation.Code &&
         string.IsNullOrEmpty(point.Action) && point.PickupTargetCount == null && string.IsNullOrEmpty(point.SyncPointId);
 

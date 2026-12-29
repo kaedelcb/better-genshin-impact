@@ -115,11 +115,23 @@ public partial class PathExecutor
         public int LegacyVaresaMissingFrames;
         public DateTime LegacyHurrySwitchAfter;
         public Avatar? PendingGroundSwitch;
+        private bool _retriedMavuikaSwitch;
+        public DateTime GroundSwitchRetryAfter(string name, DateTime now)
+        {
+            if (name != "玛薇卡" || _retriedMavuikaSwitch) return now.AddSeconds(3);
+            _retriedMavuikaSwitch = true;
+            return now; // 仍受切人间隔、实时距离和候选技能状态约束。
+        }
         public long SwitchFrameTick;
         public bool KeepForwardOnDispose;
         public bool KeepStartupOnDispose;
         public bool ContinuousGroundMovement;
         public bool CarryWalk; // 普通慢走只继承上一段的出战和技能状态，不发起新的赶路动作。
+        public Waypoint? MavuikaBridgeTarget;
+        public Waypoint? WalkBridgeTarget;
+        public bool Bridges(Waypoint? next, string? role) => next != null &&
+            (ReferenceEquals(next, MavuikaBridgeTarget) && role == "玛薇卡" ||
+             ReferenceEquals(next, WalkBridgeTarget) && TeapotRelayDecisions.Supported(role));
         public bool MovementEnded { get; private set; }
         public CancellationToken MovementToken;
         // 只有不捕获路点的接力或旧单角色瓦雷莎启动动作可跨点迁移；玛薇卡跳飞等旧动作不能迁移。
@@ -171,8 +183,15 @@ public partial class PathExecutor
         public void MarkSkillInput() => Volatile.Write(ref _skillInputUntil, Environment.TickCount64 + 300);
         public bool SkillStarting => RelayStartupActionOwned || Environment.TickCount64 < Volatile.Read(ref _skillInputUntil);
         // 脱困把上车等待也视为赶路。停车只认上车序列自己的确认结果，避免按键组中途被收回。
-        public bool StartingTravel => !SoloAction.IsCompleted && !MavuikaActivationObserved &&
-            (!SkillTravelActive || MavuikaFirstPressAt != default && MavuikaStartupResult == null);
+        public bool BoardingMavuika => !SoloAction.IsCompleted && !MavuikaActivationObserved &&
+            MavuikaFirstPressAt != default && MavuikaStartupResult == null;
+        public bool StartingTravel => !SoloAction.IsCompleted && !MavuikaActivationObserved && (!SkillTravelActive || BoardingMavuika);
+        public bool NeedsGroundExit(TeapotTravelDistance.GroundPlan plan, string role, double remaining, bool starting)
+        {
+            // 上车 E 已发，启动门槛不再用来取消确认。到点制动、精细操作和主动停止仍优先。
+            if (role == "玛薇卡" && BoardingMavuika && plan.Ordinary && remaining > TeapotTravelStopState.BrakeRadius) return false;
+            return plan.NeedsExit(remaining, starting);
+        }
         public bool OwnsStallDetection => SkillTravelActive || SkillStarting ||
             StallCancelling || PendingStallAction != TeapotStallAction.None || StallMovementPaused;
 
@@ -483,6 +502,8 @@ public partial class PathExecutor
                 token.ThrowIfCancellationRequested();
                 bool previouslyConfirmed = monitor.FlightConfirmed;
                 var action = monitor.Observe(cue, identity, expired);
+                Logger.LogDebug("自动赶路：玛薇卡飞行采样，耗时 {Elapsed}ms，画面 {Frame}，提示 {Cue}，处理 {Action}",
+                    Environment.TickCount64 - started, identity, cue, action);
                 if (nextCheck == 300 || !previouslyConfirmed && monitor.FlightConfirmed)
                     Logger.LogDebug("自动赶路：玛薇卡双跳后复核，耗时 {Elapsed} ms，提示 {Cue}，已确认摩托飞行 {Confirmed}",
                         Environment.TickCount64 - started, cue, monitor.FlightConfirmed);
@@ -501,6 +522,7 @@ public partial class PathExecutor
                         break;
                     }
                     InputHub.Foreground.SimulateAction(GIActions.Jump);
+                    Logger.LogInformation("自动赶路：玛薇卡飞行计时收尾按空格，提示 {Cue}，剩余 {Distance:F1}", cue, latest.Distance);
                     point.MarkMavuikaJump(Environment.TickCount64);
                     reason = "计时结束，已发送收尾跳跃";
                     break;
@@ -602,6 +624,7 @@ public partial class PathExecutor
                 bool groundMove = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode);
                 var plan = GroundPlan(st, waypoint, nextWaypoint, nextDistance, avatar.Name);
                 if (groundMove) ridingApproachDistance = plan.ExitDistance;
+                else if (st.Bridges(nextWaypoint, avatar.Name)) ridingApproachDistance = 0;
                 double movementMinimum = startupDistance;
                 if (avatar.Name == "玛薇卡" && (mavuikaRiding || mavuikaRideProtected))
                     movementMinimum = Math.Max(10, ridingApproachDistance);
@@ -610,7 +633,8 @@ public partial class PathExecutor
                 if (avatar.Name == "希诺宁" && ContinuousTeapot)
                     approachNow = TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, nextWaypoint, nextDistance, distance,
                         avatar.Name, startupDistance, RelayTurnTooSharp(waypoint, nextWaypoint, avatar.Name));
-                if (groundMove && st.StartingTravel && plan.Ordinary && distance > startupDistance) approachNow = false;
+                if (st.Bridges(nextWaypoint, avatar.Name) || groundMove && st.StartingTravel &&
+                    !st.NeedsGroundExit(plan, avatar.Name, distance, true)) approachNow = false;
                 if (!st.RelayManaged && st.StallManaged && (avatar.Name is "玛薇卡" or "希诺宁") && fresh && approachNow &&
                     !st.LegacyGroundApproaching && (!st.SoloAction.IsCompleted || !st.HurryOnLogo ||
                         avatar.IsActive(screen2) && IsTeapotTravelActiveByFrame(avatar, screen2)))
@@ -936,6 +960,7 @@ public partial class PathExecutor
 
                             // 入口决定是否跳飞；有停车边界时，首跳前另查是否仍有完整跳飞的行程。
                             bool jumpAuthorized = !st.IsFlyingIn && waypoint.MoveMode != MoveModeEnum.Fly.Code &&
+                                !(groundMove && st.MavuikaBridgeTarget != null) &&
                                 MwkFlyJumpDecisions.ShouldTriggerMwkFlyJump(_MwkFly, _mwkFlyJumpDistance, distance, isFlying: !notflying) &&
                                 (DateTime.UtcNow - _lastMwkFlyJumpTime).TotalSeconds > 1.5 &&
                                 st.TravelDistance.TryRead(Environment.TickCount64,
@@ -976,6 +1001,8 @@ public partial class PathExecutor
                                             Logger.LogInformation("自动赶路：玛薇卡跳飞，启动决定距离 {Start:F1}，实际距离 {Distance:F1}", initialDistance, jumpDistance);
                                         }
                                         InputHub.Foreground.SimulateAction(GIActions.Jump);
+                                        st.MarkMavuikaJump(Environment.TickCount64);
+                                        Logger.LogDebug("自动赶路：玛薇卡地面跳飞按空格 {Press}，起跳距离 {Distance:F1}", press, jumpDistance);
                                         return true;
                                     }, ms => Delay(ms, ct));
                                 }
@@ -995,6 +1022,7 @@ public partial class PathExecutor
                                 }
                             }
 
+                            if (isOnMoto && jumpMove && !jumpAuthorized) return false; // 交给路线原有跳跃，不启动额外技能动作。
                             int flyTime = st.PlanMavuikaRouteFlight(initialDistance, routeFlightRequested, ownedAction);
                             st.MavuikaJumpOwned = ownedAction && jumpMove &&
                                 (jumpAuthorized || !isOnMoto && !mavuikaRideProtected && notflying);

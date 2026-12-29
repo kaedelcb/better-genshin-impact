@@ -21,9 +21,11 @@ public class StopFlyingHandler : IActionHandler
         {
             ct.ThrowIfCancellationRequested();
             InputHub.Foreground.SimulateAction(GIActions.Jump);
+            Logger.LogDebug("动作：路线指定收翼按空格，等待 {Delay}ms", stopFlyingWaitTime);
             await Delay(stopFlyingWaitTime, ct);
             ct.ThrowIfCancellationRequested();
             InputHub.Foreground.SimulateAction(GIActions.Jump);
+            Logger.LogDebug("动作：路线指定恢复飞行按空格");
             await Delay(300, ct);
             return true;
         }

@@ -118,6 +118,8 @@ public partial class PathExecutor
     {
         if (!ContinuousForwardFrameSafe(frame)) return false;
         var expected = _continuousForwardHandoff.ActiveAvatar;
+        if (expected == "玛薇卡") return _combatScenes?.SelectAvatar(expected) is { } rider && rider.IsActive(frame) &&
+            ReadTeapotMavuikaIcon(frame) == TeapotMavuikaIcon.Riding;
         if (_continuousForwardHandoff.StartupOwner != null || _continuousForwardHandoff.LegacyVaresa != null)
             return expected != null && _combatScenes?.SelectAvatar(expected) is { } avatar && avatar.IsActive(frame);
         return true;
@@ -193,7 +195,7 @@ public partial class PathExecutor
     // 每次提前到达都复核本帧真实出战和赶路态，不使用接力 Active、冷却记录或启动宽限作为速度证据。
     private string? ReadContinuousActiveSkill(TeapotRelayState? relay, TeapotHurryOnState point, ImageRegion frame, long frameTick)
     {
-        string? name = relay?.LastActive ?? (point.StallManaged ? _hurryOnAvatar : null);
+        string? name = relay?.LastActive ?? (point.StallManaged || point.ManagedMavuika ? _hurryOnAvatar : null);
         if (!TeapotRelayDecisions.Supported(name) || _combatScenes?.SelectAvatar(name!) is not { } avatar || !avatar.IsActive(frame)) return null;
         if (name == "瓦雷莎")
         {
@@ -221,10 +223,11 @@ public partial class PathExecutor
         long frameTick, out double? arrivalRadius)
     {
         arrivalRadius = null;
+        bool airBridge = point.MavuikaBridgeTarget != null && ReferenceEquals(point.MavuikaBridgeTarget, movementTarget);
         if (!allowBoundary || !fresh || yellowBlood || !ContinuousTeapot || movementTarget == null || next is not WaypointForTrack track ||
             point.StallCancelling || point.StallSuppressSprint || point.StallMovementPaused || point.HurryOnIn ||
             point.IsFlyingIn || point.MwktiaoIn || ct.IsCancellationRequested ||
-            !ContinuousTravelDecisions.PlainPath(waypoint) || !SamePositionSpace(waypoint, track) || !SamePositionSpace(waypoint, movementTarget)) return false;
+            (!airBridge && !ContinuousTravelDecisions.PlainPath(waypoint)) || !SamePositionSpace(waypoint, track) || !SamePositionSpace(waypoint, movementTarget)) return false;
         var previous = PreviousMovementWaypoint();
         // 绝大多数帧离节点还远，无须额外检查角色图标、运动状态或按键。
         if (!ContinuousTravelDecisions.Reached(waypoint, previous, position, lastFresh, ContinuousTravelDecisions.MaxArrivalRadius(PartyConfig)) ||
@@ -238,13 +241,15 @@ public partial class PathExecutor
         sprinting |= InputHub.Foreground.IsKeyDown(GIActions.SprintMouse.ToActionKey().ToVK());
         bool compatibleSkill = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode) && TeapotRelayDecisions.GroundTravel(movementTarget.MoveMode);
         // 慢走可继承已确认的技能，不能跨点继续待执行的启动动作或未确认的疾冲。
-        bool carrySkill = compatibleSkill || TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, movementTarget,
+        if (airBridge && (skill != "玛薇卡" || point.HurryInputBusy || point.TravelStopRequested ||
+                ContinuousTravelDecisions.TurnTooSharp(angle, skill))) return false;
+        bool carrySkill = compatibleSkill || point.Bridges(movementTarget, skill) || TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, movementTarget,
             Navigation.GetDistance(waypoint, new Point2f((float)movementTarget.X, (float)movementTarget.Y)));
         bool varesaMayStillTravel = relay?.LastActive == "瓦雷莎" && relay.Record("瓦雷莎").Varesa.DashConfirmed ||
             point.LegacyVaresa.DashConfirmed || point.LegacyVaresa.AwaitingStart(Environment.TickCount64);
         if (!compatibleSkill && (point.RelayStartupActionOwned || varesaMayStillTravel && skill != "瓦雷莎" ||
             observedSkill != null && (!carrySkill || skill == null))) return false;
-        if (!ContinuousTravelDecisions.CanCarry(PartyConfig.TravelMode, waypoint, track, movementTarget, true, true,
+        if (!airBridge && !ContinuousTravelDecisions.CanCarry(PartyConfig.TravelMode, waypoint, track, movementTarget, true, true,
                 ContinuousTravelDecisions.TurnTooSharp(angle, observedSkill))) return false;
         string? ownerName = relay?.LastActive ?? (point.LegacyVaresaStartupOwned ? "瓦雷莎" : null);
         bool transferStartup = point.CanTransferStartup && compatibleSkill && !point.RelayApproaching && ownerName != null &&
@@ -259,6 +264,7 @@ public partial class PathExecutor
         var legacy = relay == null && (compatibleSkill || carrySkill && skill == "瓦雷莎") && point.LegacyVaresa.HasAttemptOrConfirmed &&
             _combatScenes?.SelectAvatar("瓦雷莎") is { } varesa && varesa.IsActive(frame) ? point.LegacyVaresa : null;
         _continuousForwardHandoff.Arm(track, legacy, transferStartup ? point : null,
+            airBridge || skill == "玛薇卡" && point.Bridges(movementTarget, skill) ? "玛薇卡" :
             transferStartup ? ownerName : legacy != null ? "瓦雷莎" : null,
             lastFresh, position, lastFresh.HasValue ? priorSampleTick : frameTick,
             sprinting && observedSkill == null && !point.RelayStartupActionOwned); // 不把旧技能冲刺当作下一点的普通冲刺证据。
@@ -274,7 +280,9 @@ public partial class PathExecutor
     {
         if (!_continuousForwardHandoff.Pending) return false;
         if (isPoint && !moveBeforeMainAvatarConfirmation && !ct.IsCancellationRequested && ContinuousTeapot &&
-            ContinuousTravelDecisions.PlainPath(waypoint) && _continuousForwardHandoff.Matches(waypoint) && ForwardKeyDown()) return true;
+            (ContinuousTravelDecisions.PlainPath(waypoint) || _continuousForwardHandoff.ActiveAvatar == "玛薇卡" &&
+                (waypoint.MoveMode == MoveModeEnum.Jump.Code || waypoint.MoveMode == MoveModeEnum.Fly.Code && _MwkFly)) &&
+            _continuousForwardHandoff.Matches(waypoint) && ForwardKeyDown()) return true;
         ReleaseContinuousForwardHandoff();
         return false;
     }
@@ -323,7 +331,7 @@ public partial class PathExecutor
         WaypointForTrack waypoint, Waypoint? next, double? nextDistance, double distance, string originalMove, long frameTick)
     {
         if (ContinuousTeapot && point.StallManaged && avatar.Name == "玛薇卡" && next?.MoveMode == MoveModeEnum.Walk.Code &&
-            (!TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, next, nextDistance) || RelayTurnTooSharp(waypoint, next, avatar.Name)) &&
+            (!point.Bridges(next, avatar.Name) && !TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, next, nextDistance) || RelayTurnTooSharp(waypoint, next, avatar.Name)) &&
             distance <= TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, avatar.Name) && avatar.IsActive(frame))
         {
             if (point.HurryInputBusy)
