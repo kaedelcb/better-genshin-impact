@@ -157,6 +157,76 @@ public class TeapotTravelStopTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WalkingExitPulseDoesNotBlockNavigationOrLeakEOnStop(bool cancel)
+    {
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        using var route = new CancellationTokenSource();
+        await using var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true, TravelStopRequested = true, MovementToken = route.Token };
+        var state = point.TravelStop;
+        _point.Action = "fight";
+        Assert.True(state.CanKeepWalking(true, "玛薇卡", _point, "dash", new(45, 100), 55, 1000, 0));
+        var step = state.Observe(TeapotFooting.ActiveSkill, 1000, 1000, true, "玛薇卡");
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task Press(CancellationToken token) => PathExecutor.ApplyStopInputAsync(state, TeapotFooting.ActiveSkill, step, token,
+            (ms, ct) => { Assert.Equal(70, ms); return release.Task.WaitAsync(ct); });
+        Assert.True(point.TryStartExitPulse(Press, route.Token));
+        Assert.True(point.HurryInputBusy);
+        Assert.False(point.TryStartExitPulse(Press, route.Token));
+        Assert.True(state.CanKeepWalking(false, "玛薇卡", _point, "dash", new(48, 100), 52, 1100, 0));
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, It.IsAny<KeyType>()), Times.Never());
+        channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp), Times.Never());
+        if (!cancel)
+        {
+            release.SetResult(true);
+            await point.MovementAction;
+        }
+        await point.StopRelayActionAsync(route.Token);
+        Assert.False(point.ExitPulsePending);
+        Assert.False(point.HurryInputBusy);
+        Assert.False(route.IsCancellationRequested);
+        channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown), Times.Once());
+        channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp), Times.Once());
+    }
+
+    [Theory]
+    [InlineData((int)TeapotFooting.GroundUncertain, true)]
+    [InlineData((int)TeapotFooting.Unknown, false)]
+    [InlineData((int)TeapotFooting.Airborne, false)]
+    public async Task ExitReviewKeepsWOnlyForBriefSkillIconLossOnConfirmedGround(int value, bool keepWalking)
+    {
+        var footing = (TeapotFooting)value;
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var state = new TeapotTravelStopState();
+        _point.Action = "fight";
+        Assert.True(state.CanKeepWalking(true, "玛薇卡", _point, "dash", new(45, 100), 55, 1000, 0));
+        var step = state.Observe(TeapotFooting.ActiveSkill, 1000, 1010, true, "玛薇卡");
+        Task Wait(int ms, CancellationToken token) => Task.CompletedTask;
+        await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.ActiveSkill, step, CancellationToken.None, Wait);
+        Assert.True(state.CanKeepWalking(false, "玛薇卡", _point, "dash", new(49, 100), 51, 1100, 0));
+        step = state.Observe(footing, 1100, 1110, true, footing == TeapotFooting.Unknown ? null : "玛薇卡");
+        await PathExecutor.ApplyStopInputAsync(state, footing, step, CancellationToken.None, Wait);
+        Assert.Equal(keepWalking, state.Walking);
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), keepWalking ? Times.Never() : Times.Once());
+        if (keepWalking)
+        {
+            Assert.True(state.CanKeepWalking(false, "玛薇卡", _point, "dash", new(53, 100), 47, 1300, 0));
+            step = state.Observe(footing, 1300, 1310, true, "玛薇卡");
+            await PathExecutor.ApplyStopInputAsync(state, footing, step, CancellationToken.None, Wait);
+            Assert.True(state.Walking);
+            step = state.Observe(footing, 1400, 1410, true, "玛薇卡");
+            await PathExecutor.ApplyStopInputAsync(state, footing, step, CancellationToken.None, Wait);
+            Assert.False(state.Walking);
+            channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), Times.Once());
+        }
+        channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown), Times.Once());
+        channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp), Times.Once());
+    }
+
+    [Theory]
     [InlineData("瓦雷莎", "run", "path", null)]
     [InlineData("希诺宁", "dash", "target", null)]
     [InlineData("玛薇卡", "walk", "path", null)]

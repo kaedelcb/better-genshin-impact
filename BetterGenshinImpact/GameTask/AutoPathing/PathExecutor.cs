@@ -4182,7 +4182,8 @@ public partial class PathExecutor
                     }
                 }
                 fastMode = false;
-                await Delay(moveLoopDelayMs, ct);
+                // 边走边复核时，不把 E 的持键时间再叠加一次寻路等待。只缩短本次采样间隔，不改变退出重试时限。
+                await Delay(teapotState.ExitPulsePending && teapotState.TravelStop.Walking ? 50 : moveLoopDelayMs, ct);
                 continue; // 停车收尾中仍逐帧定位，禁止其余赶路/脱困输入抢占。
             }
 

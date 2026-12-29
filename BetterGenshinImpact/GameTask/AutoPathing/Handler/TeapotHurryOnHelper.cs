@@ -143,7 +143,19 @@ public partial class PathExecutor
             RelayStartupActionOwned = KeepStartupOnDispose = KeepForwardOnDispose = false;
         }
         public Task MovementAction = Task.CompletedTask;
+        public bool ExitPulsePending { get; private set; }
         public bool HurryInputBusy => !SoloAction.IsCompleted || !MovementAction.IsCompleted;
+
+        // 仅在本路点已收回启动动作后接管下车 E。主循环继续测距和转向，取消/离点仍统一回收。
+        internal bool TryStartExitPulse(Func<CancellationToken, Task> press, CancellationToken parent)
+        {
+            parent.ThrowIfCancellationRequested();
+            if (!ControlsHurryInput || !TravelStopRequested || !TravelStop.Walking || ExitPulsePending ||
+                !SoloAction.IsCompletedSuccessfully || !MovementAction.IsCompletedSuccessfully) return false;
+            ExitPulsePending = true;
+            MovementAction = press(RelayToken(parent));
+            return true;
+        }
         public bool StallCancelling;
         public bool StallSuppressSprint;
         public bool StallBlockedLastFrame;
@@ -278,6 +290,7 @@ public partial class PathExecutor
                 _relayStop.Dispose();
                 _relayStop = null;
                 SoloAction = MovementAction = Task.CompletedTask;
+                ExitPulsePending = false;
                 _stopRequested = false;
                 RelayStartupActionOwned = false;
                 MavuikaActivationObserved = false;

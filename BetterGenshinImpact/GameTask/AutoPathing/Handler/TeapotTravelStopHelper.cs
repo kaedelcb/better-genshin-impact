@@ -39,6 +39,8 @@ public partial class PathExecutor
     {
         bool canMove = footing is TeapotFooting.ActiveSkill or TeapotFooting.Transition or TeapotFooting.Ground or TeapotFooting.Boardable or TeapotFooting.ExitCooldown &&
             step is TeapotTravelStopStep.Wait or TeapotTravelStopStep.Dismount or TeapotTravelStopStep.Ready;
+        if (step == TeapotTravelStopStep.Wait && footing == TeapotFooting.GroundUncertain && state.CanWalkThroughExitIconGap)
+            canMove = true;
         if (state.Walking && !canMove) BrakeWalkingReview(state);
         if (step == TeapotTravelStopStep.Dismount)
         {
@@ -148,6 +150,9 @@ public partial class PathExecutor
             Logger.LogInformation("自动赶路：{Name} 仍处于技能赶路，尝试按 E 退出并复核", name);
         if (step == TeapotTravelStopStep.Dismount && name == "玛薇卡")
             (_teapotRelay?.Record(name).Mavuika ?? _teapotSoloMavuikaRide).MarkDismount(now);
+        if (step == TeapotTravelStopStep.Dismount && name == "玛薇卡" && point != null &&
+            point.TryStartExitPulse(keyToken => ApplyStopInputAsync(state, footing, step, keyToken, Task.Delay), token))
+            return false;
         await ApplyStopInputAsync(state, footing, step, token, Delay);
         switch (step)
         {
@@ -235,7 +240,8 @@ public partial class PathExecutor
                 next?.Type, next?.Action, next?.MoveMode, nextDistance, RelayTurnTooSharp(waypoint, next, avatar.Name));
         }
         var state = point.TravelStop;
-        point.RequestHurryStop();
+        // 复核中的 E 属于当前停车动作，不能被下一帧当成旧赶路动作撤销。
+        if (!point.ExitPulsePending) point.RequestHurryStop();
         if (entering || state.Walking)
         {
             bool eligible = allowWalking && fresh && !point.StallMovementPaused && !point.StallCancelling &&

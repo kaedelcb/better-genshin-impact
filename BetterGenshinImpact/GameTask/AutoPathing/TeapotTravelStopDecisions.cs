@@ -174,6 +174,9 @@ internal sealed class TeapotTravelStopState
     private Point2f _walkingPosition;
     private long _walkingTick;
     internal bool Walking => _walkingRole != null;
+    // 已按 E 后，地面身份和前进安全仍成立时，单独的技能图标刷新不应把 W 永久刹停。
+    // 不把这段过渡判为已下车，也不延长定位有效期或恢复已经收回的前进许可。
+    internal bool CanWalkThroughExitIconGap { get; private set; }
     internal static float SteeringLimit(double distance) => distance > 25 ? 30 : 15;
     internal void StopWalking() => _walkingRole = null;
 
@@ -213,6 +216,7 @@ internal sealed class TeapotTravelStopState
     internal TeapotTravelStopStep Observe(TeapotFooting footing, long frameTick, long now, bool allowSwitch, string? role = null)
     {
         _startedAt ??= now;
+        CanWalkThroughExitIconGap = false;
         if (frameTick <= _lastFrame)
             return now - _startedAt.Value >= TimeoutMs ? TeapotTravelStopStep.Failed : TeapotTravelStopStep.Wait;
         long gap = frameTick - _lastFrame;
@@ -290,6 +294,9 @@ internal sealed class TeapotTravelStopState
         if (footing == TeapotFooting.GroundUncertain || footing == TeapotFooting.Transition)
             _uncertainGroundSince ??= now;
         else _uncertainGroundSince = null;
+        CanWalkThroughExitIconGap = footing == TeapotFooting.GroundUncertain && _walkingRole == "玛薇卡" &&
+            role == _walkingRole && CanConfirmExitCooldown && _lastDismount is long sent && now - sent < 1200 &&
+            _uncertainGroundSince is long since && now - since < TeapotTravelDistance.MaxAgeMs;
         // 确认地面身份但技能长期无法识别，不盲按E；允许换人时使用普通行走位补救。
         if (_uncertainGroundSince is long uncertain && now - uncertain >= 3000 && allowSwitch && !_switchAttempted)
         {
