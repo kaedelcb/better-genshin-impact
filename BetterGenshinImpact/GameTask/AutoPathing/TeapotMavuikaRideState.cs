@@ -51,8 +51,8 @@ internal sealed class TeapotMavuikaBoardAccess
         if (_ridingAt != default && _ridingAt >= lastSkillTime && now >= _ridingAt &&
             now - _ridingAt <= TimeSpan.FromMilliseconds(TeapotMavuikaRideState.BoardConfirmationMs))
             return TravelAvailability.CheckBoard;
-        // 没有新骑行证据时，一次施放最多允许一次切回核对。
-        if (skill == TravelAvailability.Cooling && lastSkillTime != default && lastSkillTime <= now && lastSkillTime > _checkedCast)
+        // 估算到期但没有可信读数时仍是 Unknown，只给一次切回看图机会，不把估算归零当成就绪。
+        if (skill is TravelAvailability.Cooling or TravelAvailability.Unknown && lastSkillTime != default && lastSkillTime <= now && lastSkillTime > _checkedCast)
             return TravelAvailability.CheckBoard;
         return skill;
     }
@@ -176,11 +176,12 @@ internal sealed class TeapotMavuikaRideState
         }
     }
 
-    internal void Reset()
+    internal void Reset(bool keepDismount = false)
     {
         Active = false;
         Volatile.Write(ref _boardProtectionUntil, long.MinValue);
-        _lastFrame = _lastIconTick = _lastDismount = long.MinValue;
+        _lastFrame = _lastIconTick = long.MinValue;
+        if (!keepDismount) _lastDismount = long.MinValue;
         _arrowSince = null;
         _missingFrames = _boardableFrames = 0;
         _cooldownFrames = 0;

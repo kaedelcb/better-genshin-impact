@@ -34,7 +34,8 @@ public partial class PathExecutor
         BrakeTeapotTravel();
     }
 
-    internal static void ApplyStopInput(TeapotTravelStopState state, TeapotFooting footing, TeapotTravelStopStep step)
+    internal static async Task ApplyStopInputAsync(TeapotTravelStopState state, TeapotFooting footing, TeapotTravelStopStep step,
+        CancellationToken token, Func<int, CancellationToken, Task> delay)
     {
         bool canMove = footing is TeapotFooting.ActiveSkill or TeapotFooting.Transition or TeapotFooting.Ground or TeapotFooting.Boardable or TeapotFooting.ExitCooldown &&
             step is TeapotTravelStopStep.Wait or TeapotTravelStopStep.Dismount or TeapotTravelStopStep.Ready;
@@ -42,8 +43,20 @@ public partial class PathExecutor
         if (step == TeapotTravelStopStep.Dismount)
         {
             if (!state.Walking) BrakeTeapotTravel();
-            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+            if (state.Role == "玛薇卡") await PressMavuikaExitAsync(token, delay);
+            else InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
         }
+    }
+
+    private static async Task PressMavuikaExitAsync(CancellationToken token, Func<int, CancellationToken, Task> delay)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
+            await delay(70, token);
+        }
+        finally { InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp); }
     }
 
     private Avatar? ReadStopAvatar(ImageRegion frame)
@@ -92,7 +105,7 @@ public partial class PathExecutor
 
     private void ForgetStoppedTeapotTravel(string? name, TeapotHurryOnState? point)
     {
-        if (name == "玛薇卡") _teapotSoloMavuikaRide.Reset();
+        if (name == "玛薇卡") _teapotSoloMavuikaRide.Reset(keepDismount: true);
         if (name == "瓦雷莎" && (point ?? _relayActionPoint) is { } priorPoint)
         {
             priorPoint.LegacyVaresa.Reset();
@@ -102,7 +115,7 @@ public partial class PathExecutor
         var record = relay.Record(name);
         if (name == "玛薇卡")
         {
-            record.Mavuika.Reset();
+            record.Mavuika.Reset(keepDismount: true);
             relay.BoardAccess.Observe(TeapotMavuikaIcon.Unknown, DateTime.UtcNow);
         }
         if (name == "瓦雷莎") record.Varesa.Reset();
@@ -133,7 +146,9 @@ public partial class PathExecutor
         var step = state.Observe(footing, frameTick, now, allowSwitch, name);
         if (step == TeapotTravelStopStep.Dismount)
             Logger.LogInformation("自动赶路：{Name} 仍处于技能赶路，尝试按 E 退出并复核", name);
-        ApplyStopInput(state, footing, step);
+        if (step == TeapotTravelStopStep.Dismount && name == "玛薇卡")
+            (_teapotRelay?.Record(name).Mavuika ?? _teapotSoloMavuikaRide).MarkDismount(now);
+        await ApplyStopInputAsync(state, footing, step, token, Delay);
         switch (step)
         {
             case TeapotTravelStopStep.Ready:

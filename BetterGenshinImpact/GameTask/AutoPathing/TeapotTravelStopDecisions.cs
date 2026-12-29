@@ -110,12 +110,13 @@ internal sealed class TeapotTravelStopState
     internal bool CanConfirmExitCooldown => Role == "玛薇卡" && _lastDismount.HasValue;
     internal TeapotFooting ClassifyMavuika(TeapotMavuikaIcon icon, bool cooldown)
     {
+        // 上车图标是已离车的直接证据，不因战技仍在冷却而丢弃。仍需独立地面帧复核。
+        if (icon == TeapotMavuikaIcon.Boardable) return TeapotFooting.Boardable;
         if (cooldown) return icon != TeapotMavuikaIcon.Riding && CanConfirmExitCooldown
             ? TeapotFooting.ExitCooldown : TeapotFooting.Transition;
         return icon switch
         {
             TeapotMavuikaIcon.Riding => TeapotFooting.ActiveSkill,
-            TeapotMavuikaIcon.Boardable => TeapotFooting.Boardable,
             TeapotMavuikaIcon.SkillReady => TeapotFooting.Ground,
             _ => TeapotFooting.GroundUncertain
         };
@@ -258,6 +259,8 @@ internal sealed class TeapotTravelStopState
                 HasActed = NeedsReposition = true;
                 return TeapotTravelStopStep.Land;
             case TeapotFooting.ActiveSkill when !_lastDismount.HasValue || now - _lastDismount.Value >= 1200:
+                if (Role == "玛薇卡" && _dismountAttempts >= 2 && (!allowSwitch || _switchAttempted))
+                    return TeapotTravelStopStep.Wait;
                 if (_dismountAttempts >= 2 && allowSwitch && !_switchAttempted)
                 {
                     _switchAttempted = true;

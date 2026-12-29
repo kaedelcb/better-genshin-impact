@@ -128,13 +128,15 @@ internal sealed class TeapotTravelDistance
 
     // 上车前的授权不等于起跳时仍有足够行程。只在必须停车的地面段为完整跳飞留出余量，
     // 不重新套用上车门槛。起步慢速或单帧零位移不能低估骑行速度。
-    internal bool CanStartGroundJump(long now, double exitDistance, out double remaining)
+    internal bool CanStartGroundJump(long now, double exitDistance, out double remaining, bool dynamicExit = false)
     {
         bool fresh = TryRead(now, -1, out var sample, out _);
         remaining = sample?.Distance ?? double.NaN;
         if (!fresh) return false;
         double speed = Math.Max(40, sample!.ClosingSpeed);
-        return remaining > exitDistance + speed * MwkFlyJumpDecisions.JumpDurationSeconds;
+        // 上车前的慢速不能代表跳飞后的停车区。普通急转点按骑行速度预留首组跳飞和一帧复核。
+        if (dynamicExit) exitDistance = Math.Max(exitDistance, 6 + speed);
+        return remaining > exitDistance + speed * (MwkFlyJumpDecisions.JumpDurationSeconds + (dynamicExit ? 0.2 : 0));
     }
 
     // 已经授权并发出第一跳，后续只检查真实停止/制动，不重新检查启动距离和临时旧帧。

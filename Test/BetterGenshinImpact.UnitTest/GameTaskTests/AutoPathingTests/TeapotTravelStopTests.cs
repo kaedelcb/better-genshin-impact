@@ -122,7 +122,7 @@ public class TeapotTravelStopTests
     [InlineData("玛薇卡", "dash", "fight")]
     [InlineData("安娜丝塔夏", "run", null)]
     [InlineData("希诺宁", "dash", null)]
-    public void WalkingReviewKeepsForwardThroughDismountAndBrakesBeforeSwitch(string role, string move, string? action)
+    public async Task WalkingReviewKeepsForwardThroughDismountAndBrakesBeforeSwitch(string role, string move, string? action)
     {
         var property = typeof(ConfigService).GetProperty(nameof(ConfigService.Config))!;
         var previous = ConfigService.Config;
@@ -135,12 +135,21 @@ public class TeapotTravelStopTests
             _point.Action = action;
             Assert.True(state.CanKeepWalking(true, role, _point, move, new(75, 100), 25, 1000, 0));
             var step = state.Observe(TeapotFooting.ActiveSkill, 1000, 1000, true, role);
-            PathExecutor.ApplyStopInput(state, TeapotFooting.ActiveSkill, step);
+            int held = 0;
+            Task Wait(int ms, CancellationToken token) { held += ms; return Task.CompletedTask; }
+            await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.ActiveSkill, step, CancellationToken.None, Wait);
+            Assert.Equal(role == "玛薇卡" ? 70 : 0, held);
             Assert.True(state.CanKeepWalking(false, role, _point, move, new(79, 100), 21, 1100, 5));
-            PathExecutor.ApplyStopInput(state, TeapotFooting.Transition, TeapotTravelStopStep.Wait);
-            channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress), Times.Once);
+            await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.Transition, TeapotTravelStopStep.Wait, CancellationToken.None, Wait);
+            if (role == "玛薇卡")
+            {
+                channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown), Times.Once);
+                channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp), Times.Once);
+                channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress), Times.Never);
+            }
+            else channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress), Times.Once);
             channel.Verify(c => c.SimulateAction(GIActions.MoveForward, It.IsAny<KeyType>()), Times.Never);
-            PathExecutor.ApplyStopInput(state, TeapotFooting.ActiveSkill, TeapotTravelStopStep.Switch);
+            await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.ActiveSkill, TeapotTravelStopStep.Switch, CancellationToken.None, Wait);
             channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), Times.Once);
             Assert.False(state.CanKeepWalking(false, role, _point, move, new(80, 100), 20, 1200, 0));
         }
@@ -444,6 +453,35 @@ public class TeapotTravelStopTests
             stop.Cancel();
             return (TeapotFooting.ActiveSkill, 0);
         }, () => 0, () => Task.CompletedTask, () => Assert.Fail("取消后不能按 E"), stop.Token));
+    }
+
+    [Fact]
+    public void ReboardIconDuringCooldownConfirmsExitWithoutSecondE()
+    {
+        var state = new TeapotTravelStopState();
+        TeapotTravelStopStep Observe(TeapotFooting footing, long tick) => state.Observe(footing, tick, tick, true, "玛薇卡");
+        Assert.Equal(TeapotTravelStopStep.Dismount, Observe(TeapotFooting.ActiveSkill, 1000));
+        var boardable = state.ClassifyMavuika(TeapotMavuikaIcon.Boardable, true);
+        Assert.Equal(TeapotFooting.Boardable, boardable);
+        Assert.Equal(TeapotTravelStopStep.Wait, Observe(boardable, 1200));
+        Assert.Equal(TeapotTravelStopStep.Wait, Observe(boardable, 1200));
+        Assert.Equal(TeapotTravelStopStep.Ready, Observe(boardable, 1400));
+        var ride = new TeapotMavuikaRideState();
+        ride.MarkDismount(1000);
+        ride.Reset(keepDismount: true);
+        Assert.True(ride.DismountSettling(1400));
+        Assert.False(ride.DismountSettling(2200));
+    }
+
+    [Fact]
+    public void MavuikaWithoutSwitchPermissionDoesNotRepeatDismountIndefinitely()
+    {
+        var state = new TeapotTravelStopState();
+        TeapotTravelStopStep Observe(long tick) => state.Observe(TeapotFooting.ActiveSkill, tick, tick, false, "玛薇卡");
+        Assert.Equal(TeapotTravelStopStep.Dismount, Observe(1000));
+        Assert.Equal(TeapotTravelStopStep.Dismount, Observe(2200));
+        Assert.Equal(TeapotTravelStopStep.Wait, Observe(3400));
+        Assert.Equal(TeapotTravelStopStep.Failed, Observe(13000));
     }
 
     [Fact]

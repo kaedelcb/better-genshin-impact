@@ -610,6 +610,7 @@ public partial class PathExecutor
                 Logger.LogInformation("自动赶路：接力切换 {Name} 未确认，普通移动后再试", pendingTarget.Name);
                 return false;
             }
+            if (pendingTarget.Name == "玛薇卡") relay.BoardAccess.ConsumeForSwitch(pendingTarget.LastSkillTime);
             Logger.LogInformation("自动赶路：接力 {From} → {To}", relay.LastActive ?? "普通移动", pendingTarget.Name);
         }
         if (activeIndex < 1 || activeIndex > _combatScenes.AvatarCount)
@@ -860,8 +861,12 @@ public partial class PathExecutor
                 activeRecord.ProbeAfter = now.AddSeconds(1);
                 Logger.LogInformation("自动赶路：{Name} {Reason}，剩余距离 {Distance:F1}，主动按 E 退出赶路",
                     active.Name, incompatibleActive ? "路段不兼容" : turnTooSharp ? "急转弯" : "接近节点", distance);
-                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                if (active.Name == "玛薇卡") activeRecord.Mavuika.MarkDismount(Environment.TickCount64);
+                if (active.Name == "玛薇卡")
+                {
+                    activeRecord.Mavuika.MarkDismount(Environment.TickCount64);
+                    await PressMavuikaExitAsync(ct, Delay);
+                }
+                else InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                 await Delay(200, ct);
                 return true;
             }
@@ -977,7 +982,6 @@ public partial class PathExecutor
             }
             if (chosen == "玛薇卡")
             {
-                relay.BoardAccess.ConsumeForSwitch(target.LastSkillTime);
                 if (statuses[chosen] is TravelAvailability.Reboard or TravelAvailability.CheckBoard)
                     Logger.LogDebug("自动赶路：玛薇卡 {Reason}，切回后复核上车图标，剩余距离 {Distance:F1}，战技剩余估算 {Cd:F2} 秒",
                         statuses[chosen] == TravelAvailability.Reboard ? "近期可上车" : "待核实能否上车", distance, target.GetSkillCdSeconds());
@@ -987,7 +991,8 @@ public partial class PathExecutor
                 BeginGroundSwitch(target, relay, point, frameTick);
                 return false;
             }
-            await SwitchRelayAvatarAsync(target, relay, point);
+            if (await SwitchRelayAvatarAsync(target, relay, point) && chosen == "玛薇卡")
+                relay.BoardAccess.ConsumeForSwitch(target.LastSkillTime);
             return true;
         }
         var targetRecord = relay.Record(chosen);

@@ -537,7 +537,9 @@ public class TeapotHurryDistanceTests
         var missing = MwkFlyJumpDecisions.FlightCue.Missing;
         for (int frame = 2; frame <= 4; frame++)
             Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, frame, false));
+        Assert.False(monitor.FlightConfirmed);
         Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(MwkFlyJumpDecisions.FlightCue.Motorcycle, 5, false));
+        Assert.True(monitor.FlightConfirmed);
         Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff, monitor.Observe(missing, 6, true));
     }
 
@@ -569,30 +571,47 @@ public class TeapotHurryDistanceTests
     {
         int elapsed = 0;
         var jumps = new List<int>();
-        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(() => jumps.Add(elapsed), (ms, _) =>
+        var releases = new List<int>();
+        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(_ => jumps.Add(elapsed), () => releases.Add(elapsed), (ms, _) =>
         {
             elapsed += ms;
             return Task.CompletedTask;
         }, CancellationToken.None);
 
         Assert.Equal(new[] { 0, 150 }, jumps);
-        Assert.Equal(150, elapsed);
+        Assert.Equal(new[] { 70, 220 }, releases);
+        Assert.Equal(220, elapsed);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 1)]
+    [InlineData(3, 2)]
+    public async Task StoppingRouteDuringTakeoffReleasesEachPressedKey(int cancelAt, int expected)
+    {
+        using var route = new CancellationTokenSource();
+        int jumps = 0, releases = 0, waits = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            MwkFlyJumpDecisions.RunRouteTakeoffAsync(_ => jumps++, () => releases++, (ms, token) =>
+            {
+                Assert.Equal(route.Token, token);
+                if (++waits == cancelAt) route.Cancel();
+                return Task.CompletedTask;
+            }, route.Token));
+        Assert.Equal(expected, jumps);
+        Assert.Equal(jumps, releases);
     }
 
     [Fact]
-    public async Task StoppingRouteDuringTakeoffSuppressesSecondJump()
+    public void C006GroundJumpReservesTravelForExitAfterBoarding()
     {
-        using var route = new CancellationTokenSource();
-        int jumps = 0;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            MwkFlyJumpDecisions.RunRouteTakeoffAsync(() => jumps++, (ms, token) =>
-            {
-                Assert.Equal(150, ms);
-                Assert.Equal(route.Token, token);
-                route.Cancel();
-                return Task.CompletedTask;
-            }, route.Token));
-        Assert.Equal(1, jumps);
+        var distance = new TeapotTravelDistance();
+        distance.Publish(70, 1000, true);
+        Assert.False(distance.CanStartGroundJump(1000, 40, out _, dynamicExit: true));
+        distance.Publish(90, 1200, true);
+        Assert.True(distance.CanStartGroundJump(1200, 40, out _, dynamicExit: true));
+        distance.Publish(78, 1400, true);
+        Assert.False(distance.CanStartGroundJump(1400, 40, out _, dynamicExit: true));
     }
 
     [Fact]

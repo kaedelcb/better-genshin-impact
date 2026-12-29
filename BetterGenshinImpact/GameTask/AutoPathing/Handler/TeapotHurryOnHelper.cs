@@ -431,10 +431,20 @@ public partial class PathExecutor
             return;
         }
 
-        long firstJump = Environment.TickCount64;
-        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(() => InputHub.Foreground.SimulateAction(GIActions.Jump), Delay, token);
+        long firstJump = 0, secondJump = 0;
+        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(press =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (point.MovementEnded || point.TravelStopRequested) throw new OperationCanceledException(token);
+            if (press == 1) firstJump = Environment.TickCount64;
+            else secondJump = Environment.TickCount64;
+            InputHub.Foreground.SimulateAction(GIActions.Jump, KeyType.KeyDown);
+        }, () =>
+        {
+            InputHub.Foreground.SimulateAction(GIActions.Jump, KeyType.KeyUp);
+            point.MarkMavuikaJump(Environment.TickCount64);
+        }, Delay, token);
         long started = Environment.TickCount64;
-        point.MarkMavuikaJump(started);
         point.IsFlyingMwk = point.IsFlyingIn = point.MavuikaFlightNeedsFinish = true;
         string reason = "异常中断";
         try
@@ -442,10 +452,10 @@ public partial class PathExecutor
             // 保留原飞行期冲刺和距离分档；不改写 stop_flying 的自由落体时间，重试也使用路线原值。
             waypoint.MoveMode = MoveModeEnum.Dash.Code;
             Logger.LogInformation("自动赶路：玛薇卡路线双跳已发送，间隔 {Interval} ms，计划 {Planned} ms，初始距离 {Initial:F1}，起飞测距 {Current:F1}",
-                started - firstJump, plannedMs, initialDistance, distance);
+                secondJump - firstJump, plannedMs, initialDistance, distance);
             var monitor = new MwkFlyJumpDecisions.FlightMonitor(takeoffFrame);
-            int nextCheck = TakeoffGracePeriod + DetectInterval;
-            int controlMs = MwkFlyJumpDecisions.FlightControlDuration(plannedMs, nextCheck);
+            int controlMs = MwkFlyJumpDecisions.FlightControlDuration(plannedMs, TakeoffGracePeriod + DetectInterval);
+            int nextCheck = 300; // 起飞复核只读新画面，不发第三跳，也不提前释放控制权。
             while (true)
             {
                 int due = Math.Min(nextCheck, controlMs);
@@ -466,7 +476,11 @@ public partial class PathExecutor
                     Logger.LogWarning(ex, "自动赶路：玛薇卡飞行画面不可用，不据此发送收尾跳跃");
                 }
                 token.ThrowIfCancellationRequested();
+                bool previouslyConfirmed = monitor.FlightConfirmed;
                 var action = monitor.Observe(cue, identity, expired);
+                if (nextCheck == 300 || !previouslyConfirmed && monitor.FlightConfirmed)
+                    Logger.LogDebug("自动赶路：玛薇卡双跳后复核，耗时 {Elapsed} ms，提示 {Cue}，已确认摩托飞行 {Confirmed}",
+                        Environment.TickCount64 - started, cue, monitor.FlightConfirmed);
                 if (action == MwkFlyJumpDecisions.FlightAction.HandOff)
                 {
                     reason = expired ? "计时结束，未确认摩托飞行，不补跳" : "连续三帧确认普通滑翔，交回路线";
@@ -474,12 +488,13 @@ public partial class PathExecutor
                 }
                 if (action == MwkFlyJumpDecisions.FlightAction.FinishJump)
                 {
+                    point.MavuikaFlightNeedsFinish = false;
                     InputHub.Foreground.SimulateAction(GIActions.Jump);
                     point.MarkMavuikaJump(Environment.TickCount64);
                     reason = "计时结束，已发送收尾跳跃";
                     break;
                 }
-                nextCheck = (int)(Environment.TickCount64 - started) + DetectInterval;
+                nextCheck = nextCheck == 300 ? TakeoffGracePeriod + DetectInterval : (int)(Environment.TickCount64 - started) + DetectInterval;
             }
             point.MavuikaFlightNeedsFinish = false;
         }
@@ -931,7 +946,7 @@ public partial class PathExecutor
                                         if (st.MovementEnded || st.TravelStopRequested) return false;
                                         if (!jumpStarted && groundMove && ridingApproachDistance > 0)
                                         {
-                                            if (!st.TravelDistance.CanStartGroundJump(now, ridingApproachDistance, out jumpDistance))
+                                            if (!st.TravelDistance.CanStartGroundJump(now, ridingApproachDistance, out jumpDistance, plan.ReboardDistance.HasValue))
                                             {
                                                 Logger.LogDebug("[赶路距离] 玛薇卡跳飞跳过，启动 {Start:F1}，最新 {Distance:F1}，停车余量 {Exit:F1}，定位无效或行程不足",
                                                     initialDistance, jumpDistance, ridingApproachDistance);

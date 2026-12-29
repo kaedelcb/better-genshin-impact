@@ -61,24 +61,36 @@ public static class MwkFlyJumpDecisions
     {
         private long? _lastFrame = takeoffFrame;
         private int _gliding;
+        internal bool FlightConfirmed { get; private set; }
         internal FlightAction Observe(FlightCue cue, long? frame, bool expired)
         {
             if (frame.HasValue && frame == _lastFrame) return expired ? FlightAction.HandOff : FlightAction.Continue;
             _lastFrame = frame;
+            if (cue == FlightCue.Motorcycle) FlightConfirmed = true;
             if (expired) return cue == FlightCue.Motorcycle ? FlightAction.FinishJump : FlightAction.HandOff;
             _gliding = cue == FlightCue.Gliding ? _gliding + 1 : 0;
             return _gliding >= 3 ? FlightAction.HandOff : FlightAction.Continue;
         }
     }
 
-    // 路线起飞独占空格，两跳完成后才进入飞行计时。结束飞行的跳跃由调用方单独处理。
-    internal static async Task RunRouteTakeoffAsync(Action jump, Func<int, CancellationToken, Task> delay, CancellationToken ct)
+    // 两次按下间隔仍为 150ms，给游戏留出至少一帧的按下和松开时间。取消时也要释放已按下的键。
+    internal const int TakeoffHoldMs = 70;
+    internal const int TakeoffIntervalMs = 150;
+    internal static async Task RunRouteTakeoffAsync(Action<int> down, Action up, Func<int, CancellationToken, Task> delay, CancellationToken ct)
     {
+        for (int i = 0; i < 2; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (i != 0) await delay(TakeoffIntervalMs - TakeoffHoldMs, ct);
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                down(i + 1);
+                await delay(TakeoffHoldMs, ct);
+            }
+            finally { up(); }
+        }
         ct.ThrowIfCancellationRequested();
-        jump();
-        await delay(150, ct);
-        ct.ThrowIfCancellationRequested();
-        jump();
     }
 
     private static readonly int[] JumpIntervals = [150, 100, 10, 150];

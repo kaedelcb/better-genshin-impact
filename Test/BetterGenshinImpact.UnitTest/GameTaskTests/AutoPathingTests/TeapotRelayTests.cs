@@ -479,6 +479,25 @@ public class TeapotRelayTests
     }
 
     [Fact]
+    public void C006EstimatedCooldownElapsedAllowsOneCheckButNotBlindSkillUse()
+    {
+        var now = DateTime.UnixEpoch.AddSeconds(40);
+        var cast = now.AddSeconds(-18);
+        var access = new TeapotMavuikaBoardAccess();
+        var skill = TeapotRelayDecisions.BackgroundCooldown(false, now, default, false, default, cast, null, 0, default, default);
+        Assert.Equal(TravelAvailability.Unknown, skill);
+        string? Choose() => TeapotRelayDecisions.Choose("伊涅芙", ["玛薇卡", "安娜丝塔夏"],
+            name => name == "玛薇卡" ? access.Background(skill, now, cast) : TravelAvailability.Ready, true);
+        Assert.Equal("玛薇卡", Choose());
+        Assert.Equal("玛薇卡", Choose()); // 切人失败尚未消耗复核机会
+        access.ConsumeForSwitch(cast);
+        Assert.Equal("安娜丝塔夏", Choose());
+        Assert.False(TeapotMavuikaRideState.CanStart(TeapotMavuikaIcon.Unknown));
+        access.ObserveHealth(true, false);
+        Assert.Equal(TravelAvailability.Unavailable, access.Background(skill, now, now.AddSeconds(-1)));
+    }
+
+    [Fact]
     public void MavuikaBackgroundProbeIsBoundedPerCastAndDoesNotRenewStaleEvidence()
     {
         var now = new DateTime(2026, 12, 26, 16, 47, 2, DateTimeKind.Utc);
