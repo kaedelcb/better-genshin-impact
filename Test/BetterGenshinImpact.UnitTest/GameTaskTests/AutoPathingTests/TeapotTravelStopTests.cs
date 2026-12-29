@@ -472,6 +472,73 @@ public class TeapotTravelStopTests
         Assert.False(state.ObserveOrdinaryMovement(_point, "玛薇卡", false, true, 1200, true));
     }
 
+    [Theory]
+    [InlineData("玛薇卡", "fight")]
+    [InlineData("安娜丝塔夏", null)]
+    [InlineData("希诺宁", null)]
+    public async Task OrdinaryNavigationDoesNotWaitForExitEvidenceOrBrakeAtTwelve(string role, string? action)
+    {
+        _point.Action = action;
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        await using var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true, TravelStopRequested = true };
+        var state = point.TravelStop;
+        state.NavigationOwnsForward = TeapotTravelStopState.CanReviewDuringNavigation(_point, "dash", role);
+        Assert.True(point.ReviewingDuringNavigation);
+        Assert.True(point.CanResumeForward);
+        Assert.False(point.NeedsArrivalReview);
+        Assert.False(point.TravelStopReady);
+        var step = state.Observe(TeapotFooting.ActiveSkill, 1000, 1000, false, role);
+        Assert.Equal(TeapotTravelStopStep.Dismount, step);
+        await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.ActiveSkill, step, CancellationToken.None, (_, _) => Task.CompletedTask);
+        step = state.Observe(TeapotFooting.Unknown, 1200, 1200, false);
+        await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.Unknown, step, CancellationToken.None, (_, _) => Task.CompletedTask);
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, It.IsAny<KeyType>()), Times.Never);
+        Assert.True(point.CanResumeForward);
+        Assert.False(point.NeedsArrivalReview);
+        point.BeginApproachStop(TeapotApproachAction.Brake, 2);
+        Assert.False(point.CanResumeForward);
+        Assert.True(point.AwaitingApproachTurn);
+        Assert.True(point.OrdinaryMoveOnly);
+        Assert.False(point.TravelStopReady);
+        Assert.False(point.NeedsArrivalReview);
+    }
+
+    [Theory]
+    [InlineData("target", null, null, "玛薇卡")]
+    [InlineData("path", "combat_script", null, "玛薇卡")]
+    [InlineData("path", null, "sync", "玛薇卡")]
+    [InlineData("path", null, null, "瓦雷莎")]
+    public void NavigationReviewPreservesPreciseAndBrakeBoundaries(string type, string? action, string? sync, string role)
+    {
+        _point.Type = type;
+        _point.Action = action;
+        _point.SyncPointId = sync;
+        Assert.False(TeapotTravelStopState.CanReviewDuringNavigation(_point, "dash", role));
+        _point.Type = "path";
+        _point.Action = null;
+        _point.SyncPointId = null;
+        _point.PickupTargetCount = new(1, 0);
+        Assert.False(TeapotTravelStopState.CanReviewDuringNavigation(_point, "dash", "玛薇卡"));
+    }
+
+    [Fact]
+    public void ShortFightDoesNotStartAndImmediatelyExitAnExistingStopZone()
+    {
+        _point.Action = "fight";
+        var distance = new TeapotTravelDistance();
+        var fight = distance.PlanGround("连续赶路", _point, null, null, "玛薇卡", 45, false);
+        Assert.True(fight.StartConflictsWithExit(49));
+        Assert.False(fight.StartConflictsWithExit(55.1));
+        Assert.Equal(45, fight.StartDistance);
+        var ice = distance.PlanGround("连续赶路", _point, null, null, "安娜丝塔夏", 25, false);
+        Assert.False(ice.StartConflictsWithExit(26.6));
+        Assert.True(ice.StartConflictsWithExit(24));
+        _point.Action = null;
+        var next = new Waypoint { MoveMode = "dash" };
+        Assert.False(distance.PlanGround("连续赶路", _point, next, 20, "玛薇卡", 45, false).StartConflictsWithExit(46));
+    }
+
     [Fact]
     public async Task ForwardResumeWaitsForStopConfirmationAndRespectsStallPause()
     {

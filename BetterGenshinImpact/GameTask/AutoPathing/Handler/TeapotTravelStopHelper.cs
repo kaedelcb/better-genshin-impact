@@ -40,7 +40,7 @@ public partial class PathExecutor
         if (state.Walking && !state.CanMoveDuringReview(footing, step)) BrakeWalkingReview(state);
         if (step == TeapotTravelStopStep.Dismount)
         {
-            if (!state.Walking) BrakeTeapotTravel();
+            if (!state.Walking && !state.NavigationOwnsForward) BrakeTeapotTravel();
             if (state.Role == "玛薇卡") await PressMavuikaExitAsync(token, delay);
             else InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
         }
@@ -161,7 +161,7 @@ public partial class PathExecutor
                     _teapotRelay?.BoardAccess.Observe(TeapotMavuikaIcon.Boardable, DateTime.UtcNow);
                 return true;
             case TeapotTravelStopStep.Land:
-                BrakeTeapotTravel();
+                if (!state.NavigationOwnsForward) BrakeTeapotTravel();
                 Logger.LogInformation("自动赶路：{Name} 残留空中状态，尝试下落攻击", name);
                 InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
                 break;
@@ -189,6 +189,12 @@ public partial class PathExecutor
                 }
                 break;
             case TeapotTravelStopStep.Failed:
+                if (state.NavigationOwnsForward && point != null)
+                {
+                    Logger.LogWarning("自动赶路：{Name} 退出未确认，结束本次技能复核，保留普通导航", previous);
+                    state.ReviewExpired = true;
+                    return false;
+                }
                 BrakeTeapotTravel();
                 throw new RetryException("赶路角色落地/技能退出未确认，恢复后重试路线");
         }
@@ -205,7 +211,8 @@ public partial class PathExecutor
         Waypoint? next, double? nextDistance, string originalMove, double distance, bool fresh, ImageRegion frame, long frameTick,
         Point2f position, Point2f? previousPosition, long previousTick, bool allowWalking)
     {
-        if (!ProtectTeapotFooting || point.TravelStopReady) return false;
+        if (!ProtectTeapotFooting || point.TravelStopReady ||
+            point.OrdinaryMoveOnly && point.ApproachAction != TeapotApproachAction.None) return false;
         // 已交接的慢走按下一段规划退出距离，独立慢行仍立即收回残留技能。
         bool groundTravel = TeapotRelayDecisions.GroundTravel(originalMove) || point.CarryWalk;
         if (!point.TravelStopRequested && (!fresh || distance > TeapotTravelDistance.MaxExitDistance &&
@@ -229,7 +236,7 @@ public partial class PathExecutor
             bool repeated = point.TravelStop.IsRepeatedOrdinaryFrame(frameTick, avatar?.Name);
             bool confirmed = point.TravelStop.ObserveOrdinaryMovement(waypoint, avatar?.Name,
                 swimming, uncertain, frameTick, point.OrdinaryMoveOnly);
-            if (swimming || confirmed || point.OrdinaryMoveOnly && (!reliable || uncertain))
+            if (swimming || !point.ReviewingDuringNavigation && (confirmed || point.OrdinaryMoveOnly && (!reliable || uncertain)))
             {
                 if (!point.ExitPulsePending) point.RequestHurryStop();
                 if (repeated && point.OrdinaryMoveOnly && reliable && ForwardKeyDown()) return false;
@@ -280,6 +287,8 @@ public partial class PathExecutor
             if (observed is not (TeapotFooting.Airborne or TeapotFooting.ActiveSkill) && !hasTravel) return false;
             point.PendingGroundSwitch = null;
             point.TravelStopRequested = true;
+            point.TravelStop.NavigationOwnsForward = allowWalking &&
+                TeapotTravelStopState.CanReviewDuringNavigation(waypoint, originalMove, avatar.Name);
             point.HurryOnLogo = false;
             point.SuppressOrdinarySprint();
             Logger.LogDebug("自动赶路：{Name} 进入停车确认区，剩余距离 {Distance:F1}，模式 {Mode}，当前 {Current}/{Action}/{Move}，下一点 {Next}/{NextAction}/{NextMove}，间距 {Gap:F1}，急转 {Sharp}",
@@ -289,6 +298,27 @@ public partial class PathExecutor
         var state = point.TravelStop;
         // 复核中的 E 属于当前停车动作，不能被下一帧当成旧赶路动作撤销。
         if (!point.ExitPulsePending) point.RequestHurryStop();
+        if (point.ReviewingDuringNavigation)
+        {
+            // 不在这里接管 W、转向或到点。即使技能仍在收尾，也让主循环走完本帧。
+            if (entering)
+            {
+                InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+                Logger.LogDebug("自动赶路：{Name} 退出复核与寻路并行，剩余 {Distance:F1}", avatar!.Name, distance);
+            }
+            if (!fresh || point.HurryInputBusy || state.ReviewExpired) return false;
+            await point.StopRelayActionAsync(ct);
+            if (await AdvanceTeapotStopAsync(state, avatar, frame, frameTick, ct, allowSwitch: false, point: point, observed: observed))
+            {
+                point.TravelStopReady = true;
+                point.ConfirmTravelStopped();
+                point.MwktiaoIn = point.MavuikaFlightNeedsFinish = false;
+                if (TeapotRelayDecisions.CanRestoreApproachSprint(PartyConfig.TravelMode, waypoint, originalMove, true, false))
+                    point.RestoreOrdinarySprint();
+                Logger.LogInformation("自动赶路：{Name} 停车状态已确认，继续定位", state.Role ?? avatar?.Name);
+            }
+            return false;
+        }
         bool CanWalk(out float? angle)
         {
             bool eligible = allowWalking && fresh && !point.StallMovementPaused && !point.StallCancelling &&

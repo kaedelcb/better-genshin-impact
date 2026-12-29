@@ -613,6 +613,9 @@ public partial class PathExecutor
                 return false;
             }
             if (pendingTarget.Name == "玛薇卡") relay.BoardAccess.ConsumeForSwitch(pendingTarget.LastSkillTime);
+            if (pendingTarget.Name == TeapotRelayDecisions.Anastasya)
+                Logger.LogDebug("自动赶路：冰神切换已确认，剩余 {Distance:F1}，配置启动距离 {Minimum}，图标 {Icon}",
+                    distance, PartyConfig.GetTeapotDistance(pendingTarget.Name), ReadAnastasyaIcon(frame));
             Logger.LogInformation("自动赶路：接力 {From} → {To}", relay.LastActive ?? "普通移动", pendingTarget.Name);
         }
         if (activeIndex < 1 || activeIndex > _combatScenes.AvatarCount)
@@ -797,6 +800,9 @@ public partial class PathExecutor
         if (point.CarryWalk) return false;
         bool incompatibleActive = travelActive && active != null && !TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly);
 
+        // 刚确认的地面技能由下一帧停车入口接管，不能在接力调度里另外按 E 并等待 200ms。
+        if (groundMove && freshPosition && travelActive && active != null && Approaches(active.Name) &&
+            TeapotTravelStopState.CanReviewDuringNavigation(waypoint, originalMove, active.Name)) return false;
         point.RelayApproaching |= freshPosition && travelActive && active != null && Approaches(active.Name);
         if (point.RelayApproaching || incompatibleActive)
         {
@@ -927,7 +933,8 @@ public partial class PathExecutor
         // 后台上车线索只决定是否切回复核，不改变启动距离。
         var mavuika = candidates.Contains("玛薇卡") ? _combatScenes.SelectAvatar("玛薇卡") : null;
         bool CanStart(string name) => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) &&
-            !Approaches(name, starting: true) && (name != "玛薇卡" || mavuika != null && !relay.BoardAccess.LowHealth);
+            !Approaches(name, starting: true) && (name != "玛薇卡" || mavuika != null && !relay.BoardAccess.LowHealth) &&
+            (!groundMove || !GroundPlan(point, waypoint, next, nextDistance, name).StartConflictsWithExit(distance));
         var possible = TeapotRelayDecisions.StartupCandidates(relay.Primary, relay.Secondary,
             candidates, distance, StartupDistance, CanStart);
         TravelAvailability Availability(string name)
@@ -997,7 +1004,10 @@ public partial class PathExecutor
             return false;
         }
         if (chosen == TeapotRelayDecisions.Anastasya)
-            point.TryStartRelayStartupAction(token => RunAnastasyaStartupAsync(target, targetRecord, true, point.TravelDistance, token), ct);
+        {
+            if (point.TryStartRelayStartupAction(token => RunAnastasyaStartupAsync(target, targetRecord, true, point.TravelDistance, token), ct))
+                Logger.LogDebug("自动赶路：冰神启动长 E，余程 {Distance:F1}，状态 {Status}", distance, startup);
+        }
         else
             point.TryStartRelayStartupAction(token => StartRelaySkillAsync(target, targetRecord, token, varesaCharges), ct);
         return false; // 长 E、短 E、确认和启动冲刺期间均继续主寻路，不能 await 整段动作。

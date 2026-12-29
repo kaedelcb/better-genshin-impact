@@ -36,6 +36,8 @@ internal sealed class TeapotTravelDistance
     internal readonly record struct GroundPlan(double ExitDistance, int StartDistance, bool Ordinary = false, bool DynamicJumpExit = false)
     {
         // 普通路段按配置启动，确认技能后恢复原停车距离。精细节点始终保留完整制动区。
+        // 已在本帧必须退出的区间，不先切人/上车再撤销。只使用原停车区，不另加切人距离。
+        internal bool StartConflictsWithExit(double remaining) => Ordinary && NeedsExit(remaining);
         internal bool NeedsExit(double remaining, bool starting = false) =>
             ExitDistance > 0 && remaining <= ExitDistance && (!starting || !Ordinary || remaining <= StartDistance);
     }

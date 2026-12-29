@@ -194,6 +194,14 @@ internal sealed class TeapotTravelStopState
     private Point2f _walkingPosition;
     private long _walkingTick;
     internal bool Walking => _walkingRole != null;
+    // 普通导航持有 W，停车复核只持有技能输入。两者不能共用制动和到点条件。
+    internal bool NavigationOwnsForward { get; set; }
+    internal bool ReviewExpired { get; set; }
+    internal static bool CanReviewDuringNavigation(Waypoint point, string originalMove, string? role) =>
+        role is "玛薇卡" or TeapotRelayDecisions.Anastasya or "希诺宁" &&
+        TeapotRelayDecisions.GroundTravel(originalMove) && point.Type == WaypointType.Path.Code &&
+        string.IsNullOrEmpty(point.SyncPointId) && point.PickupTargetCount == null &&
+        (string.IsNullOrEmpty(point.Action) || point.Action == ActionEnum.Fight.Code);
     // 下车动画与定位帧的有效期独立。只有实际按过退出 E，且本帧仍能确认地面和角色时才允许前进。
     internal bool CanWalkThroughExitIconGap { get; private set; }
     internal bool CanResumeWalkingReview => !Walking && _mavuikaWalkingReview && CanConfirmExitCooldown && _lastLand == null && !_switchAttempted;
@@ -355,7 +363,7 @@ internal sealed class TeapotTravelStopState
                 HasActed = NeedsReposition = true;
                 return TeapotTravelStopStep.Land;
             case TeapotFooting.ActiveSkill when !_lastDismount.HasValue || now - _lastDismount.Value >= TeapotMavuikaRideState.DismountAnimationMs:
-                if (Role == "玛薇卡" && _dismountAttempts >= 2 && (!allowSwitch || _switchAttempted))
+                if ((Role == "玛薇卡" || NavigationOwnsForward) && _dismountAttempts >= 2 && (!allowSwitch || _switchAttempted))
                     return TeapotTravelStopStep.Wait;
                 if (_dismountAttempts >= 2 && allowSwitch && !_switchAttempted)
                 {

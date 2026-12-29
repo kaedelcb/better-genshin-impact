@@ -611,6 +611,32 @@ public class TeapotHurryDistanceTests
     }
 
     [Fact]
+    public void F017GroundJumpDoesNotRepeatOnSamePointOrWhileClimbing()
+    {
+        var point = new PathExecutor.TeapotHurryOnState();
+        Assert.False(point.CanSendRouteJump(false, true));
+        Assert.False(point.CanSendRouteJump(true, false));
+        Assert.True(point.CanSendRouteJump(true, true));
+        point.GroundJumpSent = true;
+        Assert.False(point.CanSendRouteJump(true, true));
+        Assert.True(new PathExecutor.TeapotHurryOnState().CanSendRouteJump(true, true));
+    }
+
+    [Fact]
+    public void F020GlideDoesNotRepeatOnStationaryOrStaleFrames()
+    {
+        var point = new PathExecutor.TeapotHurryOnState();
+        Assert.True(point.TryOrdinaryGlide(38, 1000, true));
+        Assert.False(point.TryOrdinaryGlide(38, 1000, true));
+        Assert.True(point.TryOrdinaryGlide(38, 1350, true));
+        Assert.False(point.TryOrdinaryGlide(38, 1700, true));
+        Assert.False(point.TryOrdinaryGlide(36.4, 2050, true));
+        Assert.True(point.TryOrdinaryGlide(32.8, 2400, true));
+        Assert.False(point.TryOrdinaryGlide(30.9, 2750, false));
+        Assert.True(point.TryOrdinaryGlide(30.9, 3100, true));
+    }
+
+    [Fact]
     public void OrdinaryGlideWaitsForANewFrameAfterMotorcycleFinishJump()
     {
         var point = new PathExecutor.TeapotHurryOnState();
