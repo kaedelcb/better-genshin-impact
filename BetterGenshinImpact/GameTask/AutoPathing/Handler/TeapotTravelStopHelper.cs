@@ -37,11 +37,7 @@ public partial class PathExecutor
     internal static async Task ApplyStopInputAsync(TeapotTravelStopState state, TeapotFooting footing, TeapotTravelStopStep step,
         CancellationToken token, Func<int, CancellationToken, Task> delay)
     {
-        bool canMove = footing is TeapotFooting.ActiveSkill or TeapotFooting.Transition or TeapotFooting.Ground or TeapotFooting.Boardable or TeapotFooting.ExitCooldown &&
-            step is TeapotTravelStopStep.Wait or TeapotTravelStopStep.Dismount or TeapotTravelStopStep.Ready;
-        if (step == TeapotTravelStopStep.Wait && footing == TeapotFooting.GroundUncertain && state.CanWalkThroughExitIconGap)
-            canMove = true;
-        if (state.Walking && !canMove) BrakeWalkingReview(state);
+        if (state.Walking && !state.CanMoveDuringReview(footing, step)) BrakeWalkingReview(state);
         if (step == TeapotTravelStopStep.Dismount)
         {
             if (!state.Walking) BrakeTeapotTravel();
@@ -81,10 +77,10 @@ public partial class PathExecutor
             case "玛薇卡":
                 var ride = _teapotRelay?.Record(avatar.Name).Mavuika ?? _teapotSoloMavuikaRide;
                 var icon = ride.FilterTravelIcon(ReadTeapotMavuikaIcon(frame), ArrivalFrameTick(frame));
-                if (ride.PendingArrow && icon == TeapotMavuikaIcon.Unknown) return TeapotFooting.Unknown;
-                // 上一跳跃点发过下车 E，下一点的停车确认不能把同一段动画当作又一次下车机会。
-                if (icon == TeapotMavuikaIcon.Riding && ride.DismountSettling(Environment.TickCount64))
+                // 下车期间的残留箭头可能还在连续帧过滤中，按同一次动画处理，不能再发退出 E。
+                if ((icon == TeapotMavuikaIcon.Riding || ride.PendingArrow) && ride.DismountSettling(Environment.TickCount64))
                     return TeapotFooting.Transition;
+                if (ride.PendingArrow && icon == TeapotMavuikaIcon.Unknown) return TeapotFooting.Unknown;
                 bool cd = await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 1, token, frame);
                 return state.ClassifyMavuika(icon, cd);
             case "瓦雷莎":
@@ -129,7 +125,8 @@ public partial class PathExecutor
 
     // 一次检查只进行一个动作。接近时主循环逐帧调用，精细操作入口则等待相同状态机完成。
     internal async Task<bool> AdvanceTeapotStopAsync(TeapotTravelStopState state, Avatar? avatar, ImageRegion frame,
-        long frameTick, CancellationToken token, bool allowSwitch, TeapotHurryOnState? point = null, TeapotFooting? observed = null)
+        long frameTick, CancellationToken token, bool allowSwitch, TeapotHurryOnState? point = null, TeapotFooting? observed = null,
+        Action? resumeWalking = null)
     {
         token.ThrowIfCancellationRequested();
         // 精细操作复核期间也可能进入附身，此时直接结束赶路复核，不发送落地、下车或换人输入。
@@ -146,6 +143,8 @@ public partial class PathExecutor
         string? previous = state.Role;
         if (name != null && previous != null && previous != name) ForgetStoppedTeapotTravel(previous, point);
         var step = state.Observe(footing, frameTick, now, allowSwitch, name);
+        if (step == TeapotTravelStopStep.Wait && state.CanResumeWalkingReview && state.CanMoveDuringReview(footing, step))
+            resumeWalking?.Invoke();
         if (step == TeapotTravelStopStep.Dismount)
             Logger.LogInformation("自动赶路：{Name} 仍处于技能赶路，尝试按 E 退出并复核", name);
         if (step == TeapotTravelStopStep.Dismount && name == "玛薇卡")
@@ -242,15 +241,29 @@ public partial class PathExecutor
         var state = point.TravelStop;
         // 复核中的 E 属于当前停车动作，不能被下一帧当成旧赶路动作撤销。
         if (!point.ExitPulsePending) point.RequestHurryStop();
-        if (entering || state.Walking)
+        bool CanWalk(out float? angle)
         {
             bool eligible = allowWalking && fresh && !point.StallMovementPaused && !point.StallCancelling &&
-                !point.IsFlyingIn && !point.MavuikaRouteFlightBusy && ForwardKeyDown() &&
+                !point.IsFlyingIn && !point.MavuikaRouteFlightBusy &&
                 avatar?.Name is "玛薇卡" or "希诺宁" or TeapotRelayDecisions.Anastasya && ContinuousForwardFrameSafe(frame);
-            float? angle = eligible ? CameraRotateService.TryRotateToApproach(_rotateTask,
+            angle = eligible ? CameraRotateService.TryRotateToApproach(_rotateTask,
                 Navigation.GetTargetOrientation(waypoint, position), frame, TeapotTravelStopState.SteeringLimit(distance)) : null;
-            if (!eligible || !point.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _) ||
-                !state.CanKeepWalking(entering, avatar?.Name, waypoint, originalMove, position, distance, frameTick, angle, previousPosition, previousTick))
+            if (!eligible || !point.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _)) return false;
+            return !entering && !state.Walking
+                ? state.TryResumeWalkingReview(waypoint, originalMove, position, distance, frameTick, angle)
+                : state.CanKeepWalking(entering, avatar?.Name, waypoint, originalMove, position, distance, frameTick, angle, previousPosition, previousTick);
+        }
+        void ResumeWalking()
+        {
+            if (avatar?.Name != "玛薇卡" || !CanWalk(out _)) return;
+            ct.ThrowIfCancellationRequested();
+            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+            Logger.LogDebug("自动赶路：玛薇卡 下车复核中恢复 W，剩余距离 {Distance:F1}", distance);
+        }
+        if (entering || state.Walking)
+        {
+            float? angle = null;
+            if (!ForwardKeyDown() || !CanWalk(out angle))
             {
                 if (state.Walking)
                     Logger.LogDebug("自动赶路：{Name} 复核中松 W，剩余距离 {Distance:F1}，方向偏差 {Angle:F1}，定位有效 {Fresh}",
@@ -268,7 +281,8 @@ public partial class PathExecutor
         if (point.HurryInputBusy) return true;
         await point.StopRelayActionAsync(ct);
         if (!await AdvanceTeapotStopAsync(state, avatar, frame, frameTick, ct,
-                allowSwitch: waypoint.Action != ActionEnum.CombatScript.Code, point: point, observed: observed)) return true;
+                allowSwitch: waypoint.Action != ActionEnum.CombatScript.Code, point: point, observed: observed,
+                resumeWalking: ResumeWalking)) return true;
         bool walking = state.Walking;
         state.StopWalking();
         point.TravelStopReady = true;

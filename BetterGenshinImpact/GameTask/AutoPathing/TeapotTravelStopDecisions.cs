@@ -169,14 +169,38 @@ internal sealed class TeapotTravelStopState
 
     private TeapotFooting _groundEvidence;
 
-    // 仅继承进入复核时已按住的 W。制动后本轮不能再取得前进许可。
+    // 仅限进入复核时已在前进的玛薇卡，短暂失识后可用新帧重新核对前进条件。
+    private bool _mavuikaWalkingReview;
     private string? _walkingRole;
     private Point2f _walkingPosition;
     private long _walkingTick;
     internal bool Walking => _walkingRole != null;
-    // 已按 E 后，地面身份和前进安全仍成立时，单独的技能图标刷新不应把 W 永久刹停。
-    // 不把这段过渡判为已下车，也不延长定位有效期或恢复已经收回的前进许可。
+    // 下车动画与定位帧的有效期独立。只有实际按过退出 E，且本帧仍能确认地面和角色时才允许前进。
     internal bool CanWalkThroughExitIconGap { get; private set; }
+    internal bool CanResumeWalkingReview => !Walking && _mavuikaWalkingReview && CanConfirmExitCooldown && _lastLand == null && !_switchAttempted;
+
+    internal bool TryResumeWalkingReview(Waypoint waypoint, string originalMove, Point2f position, double distance, long frameTick, float? angle)
+    {
+        if (!CanResumeWalkingReview || frameTick <= _walkingTick || frameTick != LastFrame) return false;
+        if (distance <= 12 || !double.IsFinite(distance) || distance > Navigation.GetDistance(waypoint, _walkingPosition) + 0.5 ||
+            ContinuousTravelDecisions.Reached(waypoint, null, position, _walkingPosition, 6))
+        {
+            _mavuikaWalkingReview = false;
+            return false;
+        }
+        // 复核期间使用自己的坐标采样。失败或旧定位过期时只更新起点，同一帧不能再次授权。
+        if (frameTick - _walkingTick <= TeapotTravelDistance.MaxAgeMs &&
+            CanKeepWalking(true, Role, waypoint, originalMove, position, distance, frameTick, angle, _walkingPosition, _walkingTick))
+            return true;
+        _walkingTick = frameTick;
+        _walkingPosition = position;
+        return false;
+    }
+
+    internal bool CanMoveDuringReview(TeapotFooting footing, TeapotTravelStopStep step) =>
+        step == TeapotTravelStopStep.Wait && footing == TeapotFooting.GroundUncertain && CanWalkThroughExitIconGap ||
+        step is TeapotTravelStopStep.Wait or TeapotTravelStopStep.Dismount or TeapotTravelStopStep.Ready &&
+        footing is TeapotFooting.ActiveSkill or TeapotFooting.Transition or TeapotFooting.Ground or TeapotFooting.Boardable or TeapotFooting.ExitCooldown;
     internal static float SteeringLimit(double distance) => distance > 25 ? 30 : 15;
     internal void StopWalking() => _walkingRole = null;
 
@@ -208,6 +232,7 @@ internal sealed class TeapotTravelStopState
                 ContinuousTravelDecisions.Reached(waypoint, null, position, from, 6)) return false;
         }
         _walkingRole = role;
+        _mavuikaWalkingReview = role == "玛薇卡";
         _walkingPosition = position;
         _walkingTick = frameTick;
         return true;
@@ -294,9 +319,8 @@ internal sealed class TeapotTravelStopState
         if (footing == TeapotFooting.GroundUncertain || footing == TeapotFooting.Transition)
             _uncertainGroundSince ??= now;
         else _uncertainGroundSince = null;
-        CanWalkThroughExitIconGap = footing == TeapotFooting.GroundUncertain && _walkingRole == "玛薇卡" &&
-            role == _walkingRole && CanConfirmExitCooldown && _lastDismount is long sent && now - sent < 1200 &&
-            _uncertainGroundSince is long since && now - since < TeapotTravelDistance.MaxAgeMs;
+        CanWalkThroughExitIconGap = footing == TeapotFooting.GroundUncertain && role == "玛薇卡" &&
+            CanConfirmExitCooldown && _lastDismount is long sent && now - sent < TeapotMavuikaRideState.DismountAnimationMs;
         // 确认地面身份但技能长期无法识别，不盲按E；允许换人时使用普通行走位补救。
         if (_uncertainGroundSince is long uncertain && now - uncertain >= 3000 && allowSwitch && !_switchAttempted)
         {
@@ -310,7 +334,7 @@ internal sealed class TeapotTravelStopState
                 _lastLand = now;
                 HasActed = NeedsReposition = true;
                 return TeapotTravelStopStep.Land;
-            case TeapotFooting.ActiveSkill when !_lastDismount.HasValue || now - _lastDismount.Value >= 1200:
+            case TeapotFooting.ActiveSkill when !_lastDismount.HasValue || now - _lastDismount.Value >= TeapotMavuikaRideState.DismountAnimationMs:
                 if (Role == "玛薇卡" && _dismountAttempts >= 2 && (!allowSwitch || _switchAttempted))
                     return TeapotTravelStopStep.Wait;
                 if (_dismountAttempts >= 2 && allowSwitch && !_switchAttempted)

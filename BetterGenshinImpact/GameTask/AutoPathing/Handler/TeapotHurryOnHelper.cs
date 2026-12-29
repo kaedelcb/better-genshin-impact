@@ -170,7 +170,9 @@ public partial class PathExecutor
         private long _skillInputUntil;
         public void MarkSkillInput() => Volatile.Write(ref _skillInputUntil, Environment.TickCount64 + 300);
         public bool SkillStarting => RelayStartupActionOwned || Environment.TickCount64 < Volatile.Read(ref _skillInputUntil);
-        public bool StartingTravel => !SoloAction.IsCompleted && !SkillTravelActive && !MavuikaActivationObserved;
+        // 脱困把上车等待也视为赶路。停车只认上车序列自己的确认结果，避免按键组中途被收回。
+        public bool StartingTravel => !SoloAction.IsCompleted && !MavuikaActivationObserved &&
+            (!SkillTravelActive || MavuikaFirstPressAt != default && MavuikaStartupResult == null);
         public bool OwnsStallDetection => SkillTravelActive || SkillStarting ||
             StallCancelling || PendingStallAction != TeapotStallAction.None || StallMovementPaused;
 

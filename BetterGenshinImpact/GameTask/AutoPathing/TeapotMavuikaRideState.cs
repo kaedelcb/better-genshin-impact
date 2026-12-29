@@ -80,7 +80,8 @@ internal sealed class TeapotMavuikaRideState
     internal bool PendingArrow => _arrowSince.HasValue && !Active;
     private long _lastDismount = long.MinValue;
     internal void MarkDismount(long tick) => _lastDismount = tick;
-    internal bool DismountSettling(long tick) => _lastDismount != long.MinValue && tick - _lastDismount < 1200;
+    internal const int DismountAnimationMs = 1200;
+    internal bool DismountSettling(long tick) => _lastDismount != long.MinValue && tick - _lastDismount < DismountAnimationMs;
 
     internal TeapotMavuikaIcon FilterTravelIcon(TeapotMavuikaIcon icon, long tick)
     {

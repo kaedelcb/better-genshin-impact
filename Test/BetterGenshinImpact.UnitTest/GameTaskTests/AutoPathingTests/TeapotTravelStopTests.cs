@@ -217,13 +217,82 @@ public class TeapotTravelStopTests
             step = state.Observe(footing, 1300, 1310, true, "玛薇卡");
             await PathExecutor.ApplyStopInputAsync(state, footing, step, CancellationToken.None, Wait);
             Assert.True(state.Walking);
-            step = state.Observe(footing, 1400, 1410, true, "玛薇卡");
+            // 每帧定位都有效，技能图标直到下车动画结束仍可能未恢复。
+            for (long tick = 1500; tick <= 2100; tick += 200)
+            {
+                Assert.True(state.CanKeepWalking(false, "玛薇卡", _point, "dash", new(54, 100), 46, tick, 0));
+                step = state.Observe(footing, tick, tick + 10, true, "玛薇卡");
+                await PathExecutor.ApplyStopInputAsync(state, footing, step, CancellationToken.None, Wait);
+                Assert.True(state.Walking);
+            }
+            step = state.Observe(footing, 2200, 2210, true, "玛薇卡");
             await PathExecutor.ApplyStopInputAsync(state, footing, step, CancellationToken.None, Wait);
             Assert.False(state.Walking);
             channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), Times.Once());
         }
         channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown), Times.Once());
         channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp), Times.Once());
+    }
+
+    [Fact]
+    public async Task B024BoardingRemainsStartupUntilBoardSequenceReportsRiding()
+    {
+        await using var point = new PathExecutor.TeapotHurryOnState { RelayManaged = true };
+        _point.Action = "fight";
+        var plan = point.TravelDistance.PlanGround("连续赶路", _point, null, null, "玛薇卡", 45, false);
+        var ready = new TaskCompletionSource<bool>();
+        point.SoloAction = ready.Task;
+        point.MavuikaFirstPressAt = DateTime.UtcNow;
+        // 第三次上车 E 后，脱困已经把等待确认算作赶路，实际还没有上车结论。
+        point.ObserveSkillTravel(true, 1000, true);
+        Assert.True(point.SkillTravelActive);
+        Assert.False(plan.NeedsExit(51.9, point.StartingTravel));
+        Assert.True(plan.NeedsExit(45, point.StartingTravel));
+        point.MavuikaActivationObserved = true;
+        Assert.True(plan.NeedsExit(51.9, point.StartingTravel));
+        ready.SetResult(true);
+    }
+
+    [Theory]
+    [InlineData(1200, 49, 0, true)]
+    [InlineData(1200, 49, 16, true)]
+    [InlineData(1200, 49, 31, false)]
+    [InlineData(1200, 11, 0, false)]
+    [InlineData(1200, 57, 0, false)]
+    [InlineData(1500, 49, 0, false)]
+    public void MavuikaCanResumeAfterFreshGroundFrameBeforeStopConfirmation(long tick, double remaining, float angle, bool expected)
+    {
+        var state = new TeapotTravelStopState();
+        _point.Action = "fight";
+        Assert.True(state.CanKeepWalking(true, "玛薇卡", _point, "dash", new(45, 100), 55, 1000, 0));
+        Assert.Equal(TeapotTravelStopStep.Dismount, state.Observe(TeapotFooting.ActiveSkill, 1000, 1000, true, "玛薇卡"));
+        var step = state.Observe(TeapotFooting.Unknown, 1100, 1100, true);
+        Assert.False(state.CanMoveDuringReview(TeapotFooting.Unknown, step));
+        state.StopWalking();
+        step = state.Observe(TeapotFooting.Ground, tick, tick, true, "玛薇卡");
+        Assert.Equal(TeapotTravelStopStep.Wait, step);
+        Assert.True(state.CanMoveDuringReview(TeapotFooting.Ground, step));
+        Assert.Equal(expected, state.TryResumeWalkingReview(_point, "dash", new((float)(100 - remaining), 100), remaining, tick, angle));
+        Assert.Equal(expected, state.Walking);
+        Assert.False(state.TryResumeWalkingReview(_point, "dash", new(51, 100), 49, tick, 0));
+        if (tick == 1500)
+        {
+            Assert.Equal(TeapotTravelStopStep.Wait, state.Observe(TeapotFooting.Ground, 1600, 1600, true, "玛薇卡"));
+            Assert.True(state.TryResumeWalkingReview(_point, "dash", new(51, 100), 49, 1600, 0));
+        }
+    }
+
+    [Fact]
+    public void MavuikaCannotResumeAfterBrakeAtNodeOrWithoutPriorForwardMovement()
+    {
+        var state = new TeapotTravelStopState();
+        state.Observe(TeapotFooting.ActiveSkill, 1000, 1000, true, "玛薇卡");
+        Assert.False(state.CanResumeWalkingReview);
+        Assert.True(state.CanKeepWalking(true, "玛薇卡", _point, "dash", new(80, 100), 20, 1100, 0));
+        state.StopWalking();
+        state.Observe(TeapotFooting.Transition, 1200, 1200, true, "玛薇卡");
+        Assert.False(state.TryResumeWalkingReview(_point, "dash", new(90.6f, 100), 9.4, 1200, 2));
+        Assert.False(state.CanResumeWalkingReview);
     }
 
     [Theory]
