@@ -64,24 +64,17 @@ internal sealed class TeapotTravelDistance
     {
         bool mustExit = sharpTurn || !bridge && !TeapotRelayDecisions.CanContinue(mode, current, next, nextDistance);
 
-        bool ordinary = mode == "连续赶路" && current.Type == WaypointType.Path.Code &&
-            string.IsNullOrEmpty(current.SyncPointId) && current.PickupTargetCount == null &&
-            TeapotRelayDecisions.GroundTravel(current.MoveMode) &&
-            (string.IsNullOrEmpty(current.Action) || current.Action == ActionEnum.Fight.Code || TeapotTravelStopDecisions.IsWaitOnly(current));
+        bool ordinary = mode == "连续赶路" && ContinuousTravelDecisions.GroundMove(current.MoveMode) &&
+            TeapotTravelStopDecisions.IsOrdinaryApproach(current);
         if (!mustExit || !ordinary) return PlanGround(mode, role, startupDistance, mustExit);
-        if (role != "玛薇卡") return PlanGround(mode, role, startupDistance, true) with { Ordinary = true };
-        double speed = Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;
-        // 战斗点尽量在到达制动区前完成下车动画。只改变已经在骑行时的退出时机。
-        double exit = current.Action == ActionEnum.Fight.Code
-            ? Math.Max(55, TeapotTravelStopState.BrakeRadius + speed * TeapotMavuikaRideState.DismountAnimationMs / 1000d)
-            : Math.Max(40, 6 + speed);
-        return new(exit, startupDistance, Ordinary: true, DynamicJumpExit: true);
+        // 连续赶路普通段只按本点类型决定退出距离，不叠加角色速度、下车动画或切人余量。
+        return new(TeapotRelayDecisions.OrdinaryExitDistance(current), startupDistance, Ordinary: true, DynamicJumpExit: role == "玛薇卡");
     }
 
     // 退出与启动距离独立；连续兼容路点不因进入固定半径而强制下车。
     internal static bool LegacyApproach(string mode, double distance, bool nextHasAction, string avatar, bool continuousApproach) =>
         mode == "精准靠近" && distance < (nextHasAction || avatar == "瓦雷莎" ? 30 : 25) ||
-        mode == "连续赶路" && distance < 40 && continuousApproach;
+        mode == "连续赶路" && distance <= TeapotRelayDecisions.OrdinaryStopDistance && continuousApproach;
 
     // 上车前的授权不等于起跳时仍有足够行程。只在必须停车的地面段为完整跳飞留出余量，
     // 不重新套用上车门槛。起步慢速或单帧零位移不能低估骑行速度。

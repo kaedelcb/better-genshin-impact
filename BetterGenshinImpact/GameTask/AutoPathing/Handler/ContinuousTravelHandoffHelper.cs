@@ -332,7 +332,7 @@ public partial class PathExecutor
     {
         if (ContinuousTeapot && point.StallManaged && avatar.Name == "玛薇卡" && next?.MoveMode == MoveModeEnum.Walk.Code &&
             (!point.Bridges(next, avatar.Name) && !TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, next, nextDistance) || RelayTurnTooSharp(waypoint, next, avatar.Name)) &&
-            distance <= TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, avatar.Name) && avatar.IsActive(frame))
+            GroundPlan(point, waypoint, next, nextDistance, avatar.Name).NeedsExit(distance, point.StartingTravel) && avatar.IsActive(frame))
         {
             if (point.HurryInputBusy)
             {
@@ -364,8 +364,7 @@ public partial class PathExecutor
         if (ContinuousTeapot && point.StallManaged && avatar.Name == "希诺宁" && point.SoloAction.IsCompletedSuccessfully &&
             point.MovementAction.IsCompletedSuccessfully && avatar.IsActive(frame) && IsTeapotTravelActiveByFrame(avatar, frame))
         {
-            if (TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
-                    avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name), RelayTurnTooSharp(waypoint, next, avatar.Name)))
+            if (GroundPlan(point, waypoint, next, nextDistance, avatar.Name).NeedsExit(distance))
             {
                 // 已确认滑轮态，真实精确靠近或步行需求优先退出，不重复 OCR/长等待。
                 if (point.TrackingLogo) InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
@@ -388,8 +387,7 @@ public partial class PathExecutor
     {
         if (avatar.Name != "瓦雷莎" || PartyConfig.UseNewHurrySystem || !point.StallManaged ||
             !point.SoloAction.IsCompletedSuccessfully || !point.MovementAction.IsCompletedSuccessfully) return false;
-        bool approaching = TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
-            avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name), RelayTurnTooSharp(waypoint, next, avatar.Name));
+        bool approaching = GroundPlan(point, waypoint, next, nextDistance, avatar.Name).NeedsExit(distance);
         void RestoreNormalMovement()
         {
             waypoint.MoveMode = originalMove;

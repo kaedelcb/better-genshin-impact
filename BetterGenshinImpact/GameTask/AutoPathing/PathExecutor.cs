@@ -4989,7 +4989,9 @@ public partial class PathExecutor
                 fastMode = true;
                 fastModeColdTime = DateTime.UtcNow;
             }
-            bool fightPoint = waypoint.Action == ActionEnum.Fight.Code;
+            bool fightPoint = waypoint.Action == ActionEnum.Fight.Code || ProtectTeapotFooting &&
+                TeapotTravelStopDecisions.IsOrdinaryApproach(waypoint) && TeapotTravelStopDecisions.IsCombatApproachScript(waypoint) &&
+                !TeapotTravelStopDecisions.IsWaitOnly(waypoint);
             void LogRestoredSprint()
             {
                 if (PartyConfig.UseNewHurrySystem || !teapotState.OrdinarySprintAfterTravel || teapotState.OrdinarySprintResumeLogged) return;

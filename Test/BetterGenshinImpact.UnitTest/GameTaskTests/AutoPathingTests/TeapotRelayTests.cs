@@ -726,11 +726,11 @@ public class TeapotRelayTests
         var straight = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Dash.Code };
         var fight = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Dash.Code, Action = ActionEnum.Fight.Code };
         Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, straight, 60, 29, "玛薇卡", 45, false));
-        Assert.True(TeapotRelayDecisions.Approaching("连续赶路", point, straight, 60, 38, "玛薇卡", 20, true));
-        Assert.True(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 38, "玛薇卡", 90, false));
+        Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, straight, 60, 38, "玛薇卡", 20, true));
+        Assert.True(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 20, "玛薇卡", 90, false));
         Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 35, "安娜丝塔夏", 30, false));
         Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 35, "瓦雷莎", 30, false));
-        Assert.True(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 29, "希诺宁", 30, false));
+        Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 29, "希诺宁", 30, false));
         var eligible = TeapotRelayDecisions.StartupCandidates("玛薇卡", "安娜丝塔夏",
             ["玛薇卡", "安娜丝塔夏"], 35, role => role == "玛薇卡" ? 45 : 30,
             role => !TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 35, role, role == "玛薇卡" ? 45 : 30, false));

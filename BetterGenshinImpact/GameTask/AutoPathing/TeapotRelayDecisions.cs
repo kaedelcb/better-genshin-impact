@@ -131,7 +131,7 @@ internal static class TeapotRelayDecisions
     internal static bool CanRestoreApproachSprint(string mode, Waypoint point, string? originalMove, bool ground, bool travelActive) =>
         mode == "连续赶路" && ground && !travelActive && ContinuousTravelDecisions.GroundMove(originalMove) &&
         (point.Action == ActionEnum.Fight.Code && (point.Type == WaypointType.Path.Code || point.Type == WaypointType.Target.Code) ||
-         point.Type == WaypointType.Path.Code && string.IsNullOrEmpty(point.Action) && point.PickupTargetCount == null);
+         TeapotTravelStopDecisions.IsOrdinaryApproach(point));
 
     internal static bool ShouldOrdinarySprint(bool permitted, double distance, bool fight, bool slowApproach = false) =>
         permitted && distance > (fight ? 5 : slowApproach ? 35 : 20);
@@ -149,6 +149,9 @@ internal static class TeapotRelayDecisions
         (GroundTravel(current.MoveMode) && GroundTravel(next!.MoveMode) ||
          length >= 25 && string.IsNullOrEmpty(current.SyncPointId) && string.IsNullOrEmpty(next!.SyncPointId));
 
+    internal const int OrdinaryStopDistance = 20;
+    internal static int OrdinaryExitDistance(Waypoint point) => point.Action == ActionEnum.Fight.Code ? 10 : OrdinaryStopDistance;
+
     internal static int ApproachDistance(string mode, string? avatar) =>
         avatar == Anastasya ? 25 : mode == "连续赶路" ? 40 : 30;
 
@@ -156,8 +159,10 @@ internal static class TeapotRelayDecisions
     internal static bool Approaching(string mode, Waypoint current, Waypoint? next, double? nextDistance,
         double distance, string? avatar, double startupDistance, bool turnTooSharp)
     {
-        double approach = ApproachDistance(mode, avatar);
-        if (avatar is not ("玛薇卡" or Anastasya)) approach = Math.Min(Math.Max(6, startupDistance), approach);
+        bool ordinary = mode == "连续赶路" && ContinuousTravelDecisions.GroundMove(current.MoveMode) &&
+            TeapotTravelStopDecisions.IsOrdinaryApproach(current);
+        double approach = ordinary ? OrdinaryExitDistance(current) : ApproachDistance(mode, avatar);
+        if (!ordinary && avatar is not ("玛薇卡" or Anastasya)) approach = Math.Min(Math.Max(6, startupDistance), approach);
         return distance <= approach && (!CanContinue(mode, current, next, nextDistance) || turnTooSharp);
     }
 

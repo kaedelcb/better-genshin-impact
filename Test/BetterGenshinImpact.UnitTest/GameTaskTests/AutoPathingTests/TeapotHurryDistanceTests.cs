@@ -54,10 +54,10 @@ public class TeapotHurryDistanceTests
         var distance = new TeapotTravelDistance();
         var target = new Waypoint { MoveMode = "dash", Action = "fight" };
         var fight = distance.PlanGround("连续赶路", target, null, null, "玛薇卡", 45, false);
-        Assert.Equal(55, fight.ExitDistance);
-        Assert.True(fight.NeedsExit(50));
-        Assert.False(fight.NeedsExit(50, starting: true));
-        Assert.True(fight.NeedsExit(45, starting: true));
+        Assert.Equal(10, fight.ExitDistance);
+        Assert.False(fight.NeedsExit(10.1));
+        Assert.True(fight.NeedsExit(10));
+        Assert.False(fight.NeedsExit(45, starting: true));
         target.Action = "combat_script";
         var script = distance.PlanGround("连续赶路", target, null, null, "玛薇卡", 45, false);
         Assert.True(script.NeedsExit(88.8, starting: true));
@@ -142,19 +142,19 @@ public class TeapotHurryDistanceTests
         distance.Publish(128.3, 2000, true);
         distance.Publish(119.8, 2100, true);
         Assert.False(Plan().NeedsExit(119.8));
-        Assert.True(Plan().NeedsExit(55));
-        Assert.False(Plan().NeedsExit(70));
+        Assert.True(Plan().NeedsExit(20));
+        Assert.False(Plan().NeedsExit(20.1));
         path.PickupTargetCount = new(1, 0);
         Assert.True(Plan().NeedsExit(88.8));
     }
 
     [Theory]
-    [InlineData(50.9, 40, false)] // A003：上车后到停车区只有 10.9，跳飞未结束就要下车
+    [InlineData(50.9, 40, false)] // A003：独立跳飞安全检查仍保留，不把跳飞余量当成下车距离
     [InlineData(47.8, 40, false)]
-    [InlineData(56.4, 40, false)] // 刚好用尽余量也不发起跳
-    [InlineData(56.5, 40, true)]
+    [InlineData(70.4, 40, false)]
+    [InlineData(70.5, 40, true)]
     [InlineData(60, 60, false)]
-    [InlineData(65, 60, true)]
+    [InlineData(103, 60, true)]
     public void GroundJumpRechecksTravelBeforeFirstPressOnly(double remaining, double speed, bool expected)
     {
         var distance = new TeapotTravelDistance();
@@ -164,11 +164,11 @@ public class TeapotHurryDistanceTests
         var next = new Waypoint { MoveMode = "dash", X = -636.209, Y = 1481.853 };
         bool sharp = ContinuousTravelDecisions.TurnTooSharp(ContinuousTravelDecisions.TurnAngle(previous, path, next), "玛薇卡");
         var plan = distance.PlanGround("连续赶路", path, next, 90, "玛薇卡", 45, sharp);
-        Assert.Equal(40, plan.ExitDistance);
+        Assert.Equal(20, plan.ExitDistance);
         Assert.True(distance.TryRead(1000, plan.StartDistance, out _, out _));
         distance.Publish(remaining + speed / 10, 2400, true);
         distance.Publish(remaining, 2500, true);
-        Assert.Equal(expected, distance.CanStartGroundJump(2500, plan.ExitDistance, out var measured));
+        Assert.Equal(expected, distance.CanStartGroundJump(2500, plan.ExitDistance, out var measured, plan.DynamicJumpExit));
         Assert.Equal(remaining, measured);
         Assert.False(distance.CanStartGroundJump(2801, plan.ExitDistance, out _));
         distance.Publish(100, 2900, false);
@@ -310,7 +310,8 @@ public class TeapotHurryDistanceTests
     [InlineData("精准靠近", 24.9, false, false, true)]
     [InlineData("精准靠近", 29, true, false, true)]
     [InlineData("连续赶路", 30, false, false, false)]
-    [InlineData("连续赶路", 30, false, true, true)]
+    [InlineData("连续赶路", 30, false, true, false)]
+    [InlineData("连续赶路", 20, false, true, true)]
     public void StartupDistanceDoesNotChangeExistingApproachRules(string mode, double distance,
         bool nextHasAction, bool continuousApproach, bool expected) =>
         Assert.Equal(expected, TeapotTravelDistance.LegacyApproach(mode, distance, nextHasAction, "玛薇卡", continuousApproach));

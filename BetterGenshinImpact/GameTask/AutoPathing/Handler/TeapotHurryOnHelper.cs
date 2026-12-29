@@ -691,8 +691,8 @@ public partial class PathExecutor
                 if (avatar.Name == "希诺宁" && ContinuousTeapot)
                     approachNow = TeapotRelayDecisions.Approaching(PartyConfig.TravelMode, waypoint, nextWaypoint, nextDistance, distance,
                         avatar.Name, startupDistance, RelayTurnTooSharp(waypoint, nextWaypoint, avatar.Name));
-                if (st.Bridges(nextWaypoint, avatar.Name) || groundMove && st.StartingTravel &&
-                    !st.NeedsGroundExit(plan, avatar.Name, distance, true)) approachNow = false;
+                if (groundMove) approachNow = st.NeedsGroundExit(plan, avatar.Name, distance, st.StartingTravel);
+                else if (st.Bridges(nextWaypoint, avatar.Name)) approachNow = false;
                 if (!st.RelayManaged && st.StallManaged && (avatar.Name is "玛薇卡" or "希诺宁") && fresh && approachNow &&
                     !st.LegacyGroundApproaching && (!st.SoloAction.IsCompleted || !st.HurryOnLogo ||
                         avatar.IsActive(screen2) && IsTeapotTravelActiveByFrame(avatar, screen2)))

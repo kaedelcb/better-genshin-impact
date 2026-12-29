@@ -901,8 +901,7 @@ public partial class PathExecutor
                         r.LastAnastasyaSprintTick, tick, PartyConfig.AnastasyaSprintIntervalSeconds) &&
                     ReadAnastasyaIcon(frame) == AnastasyaHurryIcon.State.TravelIcon &&
                     point.TravelDistance.TryRead(Environment.TickCount64,
-                        TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, next, nextDistance) && !turnTooSharp
-                            ? -1 : TeapotRelayDecisions.ApproachDistance(PartyConfig.TravelMode, active.Name), out _, out _))
+                        GroundPlan(point, waypoint, next, nextDistance, active.Name).ExitDistance, out _, out _))
                 {
                     InputHub.Foreground.SimulateAction(GIActions.SprintMouse);
                     r.LastAnastasyaSprintTick = Environment.TickCount64;
