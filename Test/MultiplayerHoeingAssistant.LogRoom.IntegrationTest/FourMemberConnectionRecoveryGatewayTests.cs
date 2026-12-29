@@ -168,6 +168,119 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
     }
 
     [Fact]
+    public async Task PendingSwitchRechecksOnlyReleasedTargetAndExplainsBlockedSettings()
+    {
+        Assert.True(AssistantDataDirectory.IsExplicit);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
+            app.Dispatcher.InvokeAsync(async () =>
+            {
+                try { await VerifyAsync(false); await VerifyAsync(true); done.SetResult(); }
+                catch (Exception ex) { done.SetException(ex); }
+                finally { app.Shutdown(); }
+            });
+            app.Run();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(90));
+        Assert.True(thread.Join(TimeSpan.FromSeconds(5)));
+
+        async Task VerifyAsync(bool observer)
+        {
+            await using var server = await Server.StartAsync();
+            const string uid = "111111111";
+            const string peer = "222222222";
+            const string password = "isolated";
+            var team = new List<string> { uid, peer };
+            var source = new AssistantRoomProfile { Id = "a", Name = "原房间", RoomCode = "A12345", ServerUrl = server.Url, Password = password, TeamUids = team };
+            var target = new AssistantRoomProfile { Id = "b", Name = "目标房间", RoomCode = "B12345", ServerUrl = server.Url, Password = password, TeamUids = team };
+            var config = new AssistConfig { PlayerUid = uid, PlayerName = "本机", ClientInstanceId = "local", ObserverMode = observer,
+                RoomProfiles = [source, target], ActiveRoomProfileId = source.Id, LocalRoomProfileId = source.Id, ViewedRoomProfileId = source.Id };
+            source.ApplyTo(config);
+            await using var peerClient = new SignalRClient();
+            await peerClient.ConnectAsync(server.Url, source.RoomCode, password, peer, "队友", team);
+            await using var other = new SignalRClient();
+            await other.ConnectAsync(server.Url, target.RoomCode, password, uid, "另一个执行端", team, clientInstanceId: "other");
+            var vm = new MultiplayerHoeingAssistant.ViewModels.MainViewModel();
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = vm.GetType();
+            type.GetField("_config", flags)!.SetValue(vm, config);
+            type.GetField("_configManager", flags)!.SetValue(vm, new AssistConfigManager());
+            vm.RoomCode = source.RoomCode;
+            var record = Path.Combine(AssistantDataDirectory.Root, "room-switch-pending.json");
+            Assert.False(File.Exists(record));
+            File.WriteAllText(record, JsonSerializer.Serialize(new
+            {
+                RequestId = "pending-test", ServerUrl = server.Url, Uid = uid, OriginalProfileId = source.Id,
+                TargetProfileId = target.Id, OriginalRoom = source.RoomCode, TargetRoom = target.RoomCode, ReadyAttempted = true
+            }));
+            type.GetMethod("LoadAssistantRoomSwitchRecord", flags)!.Invoke(vm, null);
+            var window = new MultiplayerHoeingAssistant.Views.MainWindow(vm)
+            {
+                Width = 980, Height = 720, ShowInTaskbar = false, ShowActivated = false, Left = -20000, Top = -20000
+            };
+            try
+            {
+                vm.CurrentPage = MultiplayerHoeingAssistant.ViewModels.AppPage.Settings;
+                window.Show();
+                window.UpdateLayout();
+                var page = Find<MultiplayerHoeingAssistant.Views.SettingsPage>(window).Single();
+                var notice = (FrameworkElement)page.FindName("RoomSettingsNotice");
+                var recheck = (Button)page.FindName("RecheckRoomFromSettingsButton");
+                var buttons = Find<Button>(page).Where(b => b.Content is "本机设置" or "管理房间").ToArray();
+                Assert.Equal(2, buttons.Length);
+                Assert.All(buttons, b => Assert.False(b.IsEnabled));
+                Assert.True(notice.IsVisible);
+                Assert.True(recheck.IsVisible && recheck.IsEnabled);
+                Assert.False(vm.IsConnected);
+                ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(recheck)
+                    .GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)).Invoke();
+                await WaitUntilAsync(() => Task.FromResult(vm.RoomSwitchStatus.StartsWith("切换结果待核对：", StringComparison.Ordinal)
+                    && !vm.RoomSwitchStatus.Contains("A12345 → B12345")));
+                Assert.Contains("仍有同 UID", vm.RoomSwitchStatus);
+                Assert.True(File.Exists(record));
+                Assert.False(vm.IsConnected);
+                Assert.True(other.IsControlRoomReady);
+                Assert.Equal(source.Id, config.ActiveRoomProfileId);
+                await WaitUntilAsync(() => Task.FromResult(recheck.IsEnabled));
+                ((System.Windows.Automation.Provider.IInvokeProvider)new System.Windows.Automation.Peers.ButtonAutomationPeer(recheck)
+                    .GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke)).Invoke();
+                await WaitUntilAsync(() => Task.FromResult(vm.RoomSwitchStatus.Contains("正在重新核对")));
+                await other.DisposeAsync();
+                await WaitUntilAsync(() => Task.FromResult(vm.IsConnected && vm.CanUseAssistantRoomMemberActions));
+                window.UpdateLayout();
+                Assert.False(File.Exists(record));
+                Assert.False(notice.IsVisible);
+                Assert.All(buttons, b => Assert.True(b.IsEnabled));
+                Assert.Equal(source.Id, config.ActiveRoomProfileId);
+                Assert.Equal(source.RoomCode, vm.RoomCode);
+                Assert.DoesNotContain(server.Manager.GetControlRoomPlayers("CTRL_" + target.RoomCode), p => p.PlayerUid == uid && p.Online);
+            }
+            finally
+            {
+                window.Mistletoe.PrepareForApplicationExit();
+                window.Pet.Shutdown();
+                window.Close();
+                vm.Shutdown();
+            }
+        }
+
+        static IEnumerable<T> Find<T>(DependencyObject root)
+        {
+            for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+                if (child is T item) yield return item;
+                foreach (var nested in Find<T>(child)) yield return nested;
+            }
+        }
+    }
+
+    [Fact]
     public async Task AssistantSwitchesServersWithIdenticalRoomCodesAndReturnsToOriginAfterRejection()
     {
         Assert.True(AssistantDataDirectory.IsExplicit, "必须使用隔离助手配置目录");
@@ -236,7 +349,7 @@ public sealed class FourMemberConnectionRecoveryGatewayTests
                 {
                     // A non-preemptive switch waiting for its online round must not consume that intent on cancellation.
                     var returning = (Task<FlowRoomSwitchResult>)type.GetMethod("SwitchAssistantRoomCoreAsync", flags)!
-                        .Invoke(vm, [target.Id, null, null, returnCancellation.Token, true, null, null, null, false])!;
+                        .Invoke(vm, [target.Id, null, null, returnCancellation.Token, true, null, null, null, false, true])!;
                     await WaitUntilAsync(() => Task.FromResult(vm.RoomSwitchStatus.Contains("上线意图仍在等待开批", StringComparison.Ordinal)));
                     Assert.False(returning.IsCompleted);
                     returnCancellation.Cancel();

@@ -265,11 +265,17 @@ public partial class SignalRClient : IAsyncDisposable
     }
 
     internal async Task<bool> HasCurrentPurchaseSessionAsync(CancellationToken ct)
+        => await ReadConfirmedRoomSnapshotAsync(_playerUid, _clientInstanceId, ct) is not null;
+
+    // 仅认可本次连接的全量快照。按 UID 返回的 joined 不能区分另一个执行实例。
+    internal async Task<ControlRoomPlayersUpdate?> ReadConfirmedRoomSnapshotAsync(string uid, string instance, CancellationToken ct)
     {
         var connection = _gateway?.ConnectionId;
+        var context = DesktopControlContext;
         var snapshot = await ReadRoomSnapshotAsync(ct);
-        return IsControlRoomReady && _gateway?.ConnectionId == connection
-            && PurchaseSessionPresent(snapshot, connection, _playerUid, _clientInstanceId) == true;
+        return IsControlRoomReady && _gateway?.ConnectionId == connection && DesktopControlContext == context
+            && _playerUid == uid && _clientInstanceId == instance
+            && PurchaseSessionPresent(snapshot, connection, uid, instance) == true ? snapshot : null;
     }
 
     internal async Task<ControlRoomPlayersUpdate> ConfirmPurchaseRoomSwitchAsync(ControlStatus status, Action verify,

@@ -102,7 +102,7 @@ public partial class MainViewModel
     });
     public RelayCommand CancelAssistantRoomSwitchCommand => new(_ => CancelWaitingAssistantRoomSwitch(),
         _ => RoomSwitchHasPendingRequest && (!RoomSwitchBlocksRoomOperations || IsPreparingPurchaseTarget()));
-    public RelayCommand RecheckAssistantRoomSwitchCommand => new(async _ => await RecheckAssistantRoomSwitchAsync(),
+    public RelayCommand RecheckAssistantRoomSwitchCommand => new(async _ => await RecheckAssistantRoomSwitchAsync(waitForRelease: true),
         _ => !RoomSwitchHasPendingRequest && _unconfirmedRoomSwitch is not null);
     public RelayCommand OpenAssistantRoomsCommand => new(async _ => await EditAssistantRoomsAsync());
     public RelayCommand StopLocalDuringAssistantRoomSwitchCommand => new(async _ =>
@@ -994,14 +994,14 @@ public partial class MainViewModel
     private readonly Dictionary<string, bool> _roomScheduleSuppressed = new(StringComparer.Ordinal);
 
     private async Task<bool> RecheckAssistantRoomSwitchAsync(string? expectedRequestId = null, Func<bool>? stillAuthorized = null,
-        bool keepLocalPurchaseReset = false)
+        bool keepLocalPurchaseReset = false, bool waitForRelease = false)
     {
         if (!await _assistantRoomSwitchGate.WaitAsync(0)) return false;
         var confirmed = false;
         var logRequestId = expectedRequestId;
         try
         {
-            if (_unconfirmedRoomSwitch is not { } record || _config is not { StandaloneMode: false } config
+            if (_disposing || _unconfirmedRoomSwitch is not { } record || _config is not { StandaloneMode: false } config
                 || expectedRequestId is not null && record.RequestId != expectedRequestId
                 || stillAuthorized?.Invoke() == false) return false;
             logRequestId = record.RequestId;
@@ -1017,39 +1017,64 @@ public partial class MainViewModel
             }
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             var retainedSource = _signalRClient;
+            var retainedIdentity = retainedSource?.DesktopControlContext;
             ControlRoomPlayersUpdate? retainedSourceSnapshot = null;
-            foreach (var (id, code, address, isTarget) in new[]
-                { (record.OriginalProfileId, record.OriginalRoom, record.ServerUrl, false),
-                  (record.TargetProfileId, record.TargetRoom, targetServer, true) })
+            void RequireCurrentRequest()
             {
-                if (string.IsNullOrEmpty(code) || isTarget && !record.ReadyAttempted) continue;
-                var profile = config.RoomProfiles.SingleOrDefault(p => p.Id == id && p.RoomCode == code
-                    && RoomServerAddress.Same(config.GetRoomServerUrl(p), address));
-                if (profile is null || !RoomServerAddress.TryNormalize(address, out var server))
-                    throw new InvalidOperationException("待核对的服务器或档案已变化");
-                if (stillAuthorized?.Invoke() == false) throw new OperationCanceledException("原网页授权或执行端已变化");
-                await using var probe = new MhaGatewayClient();
-                await probe.ConnectAsync(server, config.BypassSystemProxy, budget.Token);
-                if (stillAuthorized?.Invoke() == false) throw new OperationCanceledException("原网页授权或执行端已变化");
-                var reply = await probe.InvokeCommandAsync("control.roomAccess", new { roomCode = code, password = profile.Password, playerUid = config.PlayerUid }, ct: budget.Token);
-                if (reply.Payload?["success"]?.GetValue<bool>() != true || reply.Payload?["busy"]?.GetValue<bool>() != false
-                    || reply.Payload?["joined"] is null)
-                    throw new InvalidOperationException("房间 " + profile.Name + "（" + server + "）未确认释放批次责任");
-                if (reply.Payload["joined"]!.GetValue<bool>())
+                if (_disposing || stillAuthorized?.Invoke() == false || !ReferenceEquals(config, _config)
+                    || _unconfirmedRoomSwitch != record || !ReferenceEquals(_signalRClient, retainedSource)
+                    || config.PlayerUid != record.Uid || config.StandaloneMode || AssistantRoomHasBatch())
+                    throw new InvalidOperationException("原切房记录、网页授权或执行端已变化");
+            }
+            if (waitForRelease) SetRoomSwitchStatus($"正在核对切房结果：{record.OriginalRoom} → {record.TargetRoom}");
+            // 手动检查时只重读占用状态。每次重新核对两房，不能沿用上次的原房间释放证据。
+            for (var attempt = 1; ; attempt++)
+            {
+                RequireCurrentRequest();
+                retainedSourceSnapshot = null;
+                var waitingForTarget = false;
+                foreach (var (id, code, address, isTarget) in new[]
+                    { (record.OriginalProfileId, record.OriginalRoom, record.ServerUrl, false),
+                      (record.TargetProfileId, record.TargetRoom, targetServer, true) })
                 {
-                    if (isTarget || retainedSource?.CurrentRoomCode != code || !RoomServerAddress.Same(retainedSource.CurrentServerUrl, server)
-                        || await retainedSource.ReadRoomSnapshotAsync(budget.Token) is not { Full: true } snapshot)
-                        throw new InvalidOperationException("房间 " + profile.Name + "（" + server + "）未确认释放成员资格");
+                    if (string.IsNullOrEmpty(code) || isTarget && !record.ReadyAttempted) continue;
+                    var profile = config.RoomProfiles.SingleOrDefault(p => p.Id == id && p.RoomCode == code
+                        && RoomServerAddress.Same(config.GetRoomServerUrl(p), address));
+                    if (profile is null || !RoomServerAddress.TryNormalize(address, out var server))
+                        throw new InvalidOperationException("待核对的服务器或档案已变化");
+                    RequireCurrentRequest();
+                    await using var probe = new MhaGatewayClient();
+                    await probe.ConnectAsync(server, config.BypassSystemProxy, budget.Token);
+                    RequireCurrentRequest();
+                    var reply = await probe.InvokeCommandAsync("control.roomAccess", new { roomCode = code, password = profile.Password, playerUid = config.PlayerUid }, ct: budget.Token);
+                    RequireCurrentRequest();
+                    if (reply.Payload?["success"]?.GetValue<bool>() != true || reply.Payload?["busy"]?.GetValue<bool>() != false
+                        || reply.Payload?["joined"] is null)
+                        throw new InvalidOperationException("房间 " + profile.Name + "（" + server + "）未确认释放批次责任");
+                    if (!reply.Payload["joined"]!.GetValue<bool>()) continue;
+                    if (isTarget)
+                    {
+                        if (!waitForRelease || attempt == 3)
+                            throw new InvalidOperationException($"目标房间「{profile.Name}」仍有同 UID 的未退出会话。请核对其他执行端是否仍在该房间，确认退出后重新检查");
+                        waitingForTarget = true;
+                        SetRoomSwitchStatus($"目标房间「{profile.Name}」仍有未退出会话，正在重新核对（{attempt}/3）");
+                        break;
+                    }
+                    if (retainedSource?.CurrentRoomCode != code || !RoomServerAddress.Same(retainedSource.CurrentServerUrl, server)
+                        || await retainedSource.ReadConfirmedRoomSnapshotAsync(record.Uid, config.ClientInstanceId, budget.Token) is not { } snapshot)
+                        throw new InvalidOperationException($"原房间「{profile.Name}」仍有未退出会话，无法确认是本机原连接");
                     retainedSourceSnapshot = snapshot;
                 }
+                if (!waitingForTarget) break;
+                await Task.Delay(TimeSpan.FromSeconds(2), budget.Token);
             }
             if (IsBgiRunning && (LatestLocalStatus?.HasFreshTaskStatus(DateTimeOffset.UtcNow) != true
                 || LatestLocalStatus is { TaskRunning: true } or { AutoHoeingRunning: true }))
                 throw new InvalidOperationException("本机 BGI 尚未确认空闲；可使用原有停止入口后重新检查");
-            if (retainedSourceSnapshot is not null && retainedSource is not { IsControlRoomReady: true })
+            RequireCurrentRequest();
+            if (retainedSourceSnapshot is not null && (retainedSource is not { IsControlRoomReady: true }
+                || retainedSource.DesktopControlContext != retainedIdentity))
                 throw new InvalidOperationException("原房间连接在核对中改变");
-            if (stillAuthorized?.Invoke() == false || !ReferenceEquals(config, _config) || _unconfirmedRoomSwitch != record)
-                throw new InvalidOperationException("原切房记录、网页授权或执行端已变化");
             if (retainedSourceSnapshot is null && config.ActiveRoomProfileId == record.OriginalProfileId)
                 ClearDepartedRoomOnlineIntent(GetRoomOrchestrationKey(config.ActiveRoomProfile), keepLocalPurchaseReset);
             ClearAssistantRoomSwitchRecord();
@@ -1072,11 +1097,16 @@ public partial class MainViewModel
         }
         catch (Exception ex)
         {
-            SetRoomSwitchStatus("切换结果待核对：" + ex.Message);
+            SetRoomSwitchStatus((confirmed ? "原请求已终止，恢复连接时中断：" : "切换结果待核对：") + ex.Message);
             var result = confirmed ? "原切房请求已确认终止，随后恢复房间连接或刷新状态时中断" : "原切房请求的结果仍待核对";
             AddLog($"[切房上线] {result}（切房请求ID={logRequestId ?? "未取得"}）。{ex.GetType().Name}：{ex.Message}");
         }
-        finally { _assistantRoomSwitchGate.Release(); }
+        finally
+        {
+            _assistantRoomSwitchGate.Release();
+            if (!_disposing && Application.Current?.Dispatcher is { HasShutdownStarted: false } ui)
+                _ = ui.BeginInvoke(new Action(System.Windows.Input.CommandManager.InvalidateRequerySuggested));
+        }
         return confirmed;
     }
 
