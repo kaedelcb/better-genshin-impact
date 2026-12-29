@@ -103,7 +103,10 @@ public class AdaptiveBranchPanel : Panel
             double w1 = _w1 * scale;
             double h = Math.Max(kids[0].DesiredSize.Height, kids[1].DesiredSize.Height);
             kids[0].Arrange(new Rect(0, 0, w0, h));
-            kids[1].Arrange(new Rect(w0 + Gap, 0, w1, h));
+            // 显式右对齐的第二组使用剩余空间；普通分支仍按自然宽度紧邻第一组。
+            double rightSlot = kids[1] is FrameworkElement { HorizontalAlignment: HorizontalAlignment.Right }
+                ? Math.Max(w1, finalSize.Width - w0 - Gap) : w1;
+            kids[1].Arrange(new Rect(w0 + Gap, 0, rightSlot, h));
             return finalSize;
         }
 

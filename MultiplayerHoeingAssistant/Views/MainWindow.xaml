@@ -1492,25 +1492,61 @@
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
-                        <!-- 多房间只读查看连接提示（正常就绪时自动折叠不占高度） -->
-                        <Border x:Name="RoomViewNoticeBanner" Grid.Row="0" Margin="0,0,0,8" Padding="11,6"
-                                CornerRadius="8" Background="#243E5F8A" BorderBrush="#668FC1E8" BorderThickness="1">
-                            <Border.Style>
-                                <Style TargetType="Border">
-                                    <Setter Property="Visibility" Value="Visible"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding RoomViewNoticeText}" Value="">
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding RoomViewNoticeText}" Value="{x:Null}">
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Border.Style>
-                            <TextBlock Text="{Binding RoomViewNoticeText}" FontSize="11" Foreground="{StaticResource Water}"
-                                       TextWrapping="Wrap" VerticalAlignment="Center"/>
-                        </Border>
+                        <StackPanel Grid.Row="0">
+                            <!-- 连接被切房核对阻断时，在成员列表上方显示原因和原有核对入口。 -->
+                            <Border x:Name="RoomSwitchNoticeBanner" Margin="0,0,0,8" Padding="11,6"
+                                    CornerRadius="8" Background="#243E5F8A" BorderBrush="{StaticResource GoldLine}" BorderThickness="1">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding CanUseAssistantRoomMemberActions}" Value="False"/>
+                                                    <Condition Binding="{Binding IsConnected}" Value="False"/>
+                                                    <Condition Binding="{Binding IsStandaloneMode}" Value="False"/>
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </MultiDataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <DockPanel>
+                                    <Button x:Name="RecheckRoomFromHomeButton" DockPanel.Dock="Right" Content="重新检查"
+                                            Margin="10,0,0,0" Padding="10,4" VerticalAlignment="Center"
+                                            Command="{Binding RecheckAssistantRoomSwitchCommand}" ToolTip="核对原切房结果和本机状态，确认后恢复房间连接">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource BtnGhost}">
+                                                <Style.Triggers>
+                                                    <Trigger Property="IsEnabled" Value="False"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
+                                    <TextBlock Text="{Binding RoomSwitchStatus}" Foreground="{StaticResource GoldText}" FontSize="12"
+                                               TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                                </DockPanel>
+                            </Border>
+                            <!-- 多房间只读查看连接提示（正常就绪时自动折叠不占高度） -->
+                            <Border x:Name="RoomViewNoticeBanner" Margin="0,0,0,8" Padding="11,6"
+                                    CornerRadius="8" Background="#243E5F8A" BorderBrush="#668FC1E8" BorderThickness="1">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding RoomViewNoticeText}" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding RoomViewNoticeText}" Value="{x:Null}">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBlock Text="{Binding RoomViewNoticeText}" FontSize="11" Foreground="{StaticResource Water}"
+                                           TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            </Border>
+                        </StackPanel>
 
                         <!-- 单机或房间尚未返回成员卡时，也能查看已发现的本机更新。 -->
                         <Button x:Name="BgiUpdateWithoutMembersButton" Grid.Row="1" Panel.ZIndex="1" HorizontalAlignment="Left"
@@ -1525,6 +1561,7 @@
                                         <MultiDataTrigger>
                                             <MultiDataTrigger.Conditions>
                                                 <Condition Binding="{Binding Members.Count}" Value="0"/>
+                                                <Condition Binding="{Binding DisplayedMembers.Count}" Value="0"/>
                                                 <Condition Binding="{Binding RemoteUpdateAvailable}" Value="True"/>
                                             </MultiDataTrigger.Conditions>
                                             <Setter Property="Visibility" Value="Visible"/>
@@ -1862,8 +1899,8 @@
                                                                 <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="2,0" VerticalAlignment="Center"/>
                                                                 <Button Content="启动BGI" Style="{StaticResource TextAction}" Foreground="{StaticResource Gold}" FontSize="12" ToolTip="点自己=启动本机 BGI；点别人或其他房间成员=远程下发启动 BGI" Command="{Binding DataContext.StartBgiCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}"/>
                                                             </WrapPanel>
-                                                            <!-- 记录、定时上线和上线状态 -->
-                                                            <WrapPanel VerticalAlignment="Center">
+                                                            <!-- 记录、定时上线和上线状态：并排和换行时都靠卡片右侧 -->
+                                                            <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
                                                                 <Border CornerRadius="7" BorderThickness="1" VerticalAlignment="Center" Margin="0,0,4,0"
                                                                         Background="#1F9C97C0" BorderBrush="#4D9C97C0">
                                                                     <Button Content="记录" Style="{StaticResource TextAction}"
@@ -1912,7 +1949,7 @@
                                                                             CommandParameter="{Binding}" Padding="8,2" FontSize="10" FontWeight="Medium"/>
                                                                 </Border>
                                                                 <Border CornerRadius="7" Padding="8,2" BorderThickness="1" VerticalAlignment="Center"
-                                                                        Margin="0,0,8,0" Background="#1F9C97C0" BorderBrush="#4D9C97C0">
+                                                                        Background="#1F9C97C0" BorderBrush="#4D9C97C0">
                                                                     <TextBlock FontSize="10" FontWeight="Medium" VerticalAlignment="Center" LineHeight="14">
                                                                         <TextBlock.Style>
                                                                             <Style TargetType="TextBlock">
@@ -1935,7 +1972,7 @@
                                                                 <!-- [冷却倒计时] 命令上线 60s 防抖拦截提示：仅本机卡片且文本非空时显示，
                                                                      文本来自主 VM（防抖是本机行为，其他成员恒为空串隐藏） -->
                                                                 <TextBlock FontSize="9" Foreground="{StaticResource Gold}" VerticalAlignment="Center"
-                                                                           Margin="0,0,8,0"
+                                                                           Margin="8,0,0,0"
                                                                            Text="{Binding DataContext.OnlineDebounceCountdownText, RelativeSource={RelativeSource AncestorType=Window}}">
                                                                     <TextBlock.Style>
                                                                         <Style TargetType="TextBlock">
