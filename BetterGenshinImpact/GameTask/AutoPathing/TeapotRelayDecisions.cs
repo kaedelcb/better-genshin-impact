@@ -205,9 +205,21 @@ internal sealed class TeapotStallJump
     private TimeSpan _lastSample;
     private TimeSpan _lastJump;
     private TimeSpan _jumpGraceUntil;
+    private TimeSpan _iceRetryAfter;
     internal (double X, double Y)? Anchor => _anchor;
     internal (double X, double Y)? BlockedAt => _blockedAt;
-    internal void MarkJumpIssued(TimeSpan now) => _jumpGraceUntil = now.Add(TimeSpan.FromSeconds(2.5));
+
+    // 跳跃和退出各计五秒。切人、跨点和离开障碍坐标都不能提前解除冰神保护。
+    internal void MarkRecoveryIssued(TeapotStallAction action, string? role, TimeSpan now)
+    {
+        if (action == TeapotStallAction.Jump) _jumpGraceUntil = now.Add(TimeSpan.FromSeconds(2.5));
+        if (role == TeapotRelayDecisions.Anastasya && action != TeapotStallAction.None)
+            _iceRetryAfter = now.Add(TimeSpan.FromSeconds(5));
+    }
+
+    internal bool CanResumeTravel(string role, TimeSpan now) =>
+        role != TeapotRelayDecisions.Anastasya || now >= _iceRetryAfter;
+
     internal bool InJumpGrace(TimeSpan now) => _anchor != null && now >= _since && now <= _jumpGraceUntil;
 
     internal static bool ValidPosition(double x, double y) => double.IsFinite(x) && double.IsFinite(y) && (x != 0 || y != 0);
@@ -238,6 +250,7 @@ internal sealed class TeapotStallJump
 
     internal void Reset()
     {
+        // 定位恢复仅清空障碍采样。新路线会创建独立的接力状态。
         _anchor = _blockedAt = null;
         _jumpGraceUntil = TimeSpan.MinValue;
     }

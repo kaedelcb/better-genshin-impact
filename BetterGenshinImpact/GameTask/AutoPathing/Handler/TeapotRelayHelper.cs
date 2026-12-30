@@ -895,6 +895,7 @@ public partial class PathExecutor
         {
             if (active.Name == TeapotRelayDecisions.Anastasya)
             {
+                if (!relay.Stall.CanResumeTravel(active.Name, TimeSpan.FromMilliseconds(Environment.TickCount64))) return false;
                 var r = relay.Record(active.Name);
                 if (!r.SprintStarted)
                 {
@@ -943,7 +944,9 @@ public partial class PathExecutor
                 ? point.TravelDistance.TryStart(Environment.TickCount64, plan, name, out _)
                 : point.TravelDistance.TryRead(Environment.TickCount64, StartupDistance(name), out _, out _);
         }
-        bool CanStart(string name) => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) &&
+        var startupTime = TimeSpan.FromMilliseconds(Environment.TickCount64);
+        bool CanStart(string name) => relay.Stall.CanResumeTravel(name, startupTime) &&
+            TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) &&
             !Approaches(name, starting: true) && (name != "玛薇卡" || mavuika != null) &&
             (!groundMove || !GroundPlan(point, waypoint, next, nextDistance, name).StartConflictsWithExit(distance)) &&
             (!groundMove || point.RouteFor(name) == null || StartDistanceValid(name));

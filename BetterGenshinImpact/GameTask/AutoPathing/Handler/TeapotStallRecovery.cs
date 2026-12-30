@@ -269,10 +269,10 @@ public partial class PathExecutor
         point.PendingStallAction = TeapotStallAction.None;
         await point.StopRelayActionAsync(ct); // all input tasks are completed; observe failures before any new input.
         ct.ThrowIfCancellationRequested();
+        stall.MarkRecoveryIssued(action, active?.Name, now);
         if (action == TeapotStallAction.Jump)
         {
             InputHub.Foreground.SimulateAction(GIActions.Jump);
-            stall.MarkJumpIssued(now);
             point.StallSuppressSprint = true;
             Logger.LogInformation("自动赶路：2 秒坐标变化不足 1，尝试跳跃脱困（保留四秒计时）");
             return true;

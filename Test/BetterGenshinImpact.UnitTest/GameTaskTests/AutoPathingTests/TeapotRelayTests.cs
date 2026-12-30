@@ -837,12 +837,53 @@ public class TeapotRelayTests
     }
 
     [Fact]
+    public void IceStallJumpBlocksRestartAndExitRefreshesFiveSecondsEvenAfterMoving()
+    {
+        const string ice = TeapotRelayDecisions.Anastasya;
+        var stall = new TeapotStallJump();
+        Assert.True(stall.CanResumeTravel(ice, TimeSpan.Zero));
+        stall.Observe(100, 100, TimeSpan.Zero, true, true);
+        var jump = stall.Observe(100, 100, TimeSpan.FromSeconds(2), true, true);
+        Assert.Equal(TeapotStallAction.Jump, jump);
+        stall.MarkRecoveryIssued(jump, ice, TimeSpan.FromSeconds(2));
+        Assert.False(stall.CanResumeTravel(ice, TimeSpan.FromSeconds(2)));
+        Assert.False(stall.CanResumeTravel(ice, TimeSpan.FromMilliseconds(6999)));
+        Assert.True(stall.CanResumeTravel(ice, TimeSpan.FromSeconds(7)));
+
+        var exit = stall.Observe(100, 100, TimeSpan.FromSeconds(4), true, true, true);
+        Assert.Equal(TeapotStallAction.ExitHurry, exit);
+        stall.MarkRecoveryIssued(exit, ice, TimeSpan.FromSeconds(4));
+        stall.BlockAt(100, 100);
+        Assert.False(stall.IsBlocked(101, 100, true));
+        stall.Observe(0, 0, TimeSpan.Zero, false); // 切人时清理采样窗口。
+        Assert.False(stall.CanResumeTravel(ice, TimeSpan.FromMilliseconds(8999)));
+        Assert.True(stall.CanResumeTravel(ice, TimeSpan.FromSeconds(9)));
+    }
+
+    [Fact]
+    public void IceStallCooldownAllowsOtherRelayCandidatesAndIgnoresTheirRecovery()
+    {
+        const string ice = TeapotRelayDecisions.Anastasya;
+        var stall = new TeapotStallJump();
+        stall.MarkRecoveryIssued(TeapotStallAction.ExitHurry, "玛薇卡", TimeSpan.FromSeconds(1));
+        Assert.True(stall.CanResumeTravel(ice, TimeSpan.FromSeconds(2)));
+        stall.MarkRecoveryIssued(TeapotStallAction.Jump, ice, TimeSpan.FromSeconds(2));
+        string[] Candidates(int seconds) => TeapotRelayDecisions.StartupCandidates("自动", null,
+            ["玛薇卡", ice], 100, _ => 25, name => stall.CanResumeTravel(name, TimeSpan.FromSeconds(seconds)));
+        stall.Reset();
+        Assert.False(stall.CanResumeTravel(ice, TimeSpan.FromSeconds(3)));
+        Assert.True(new TeapotStallJump().CanResumeTravel(ice, TimeSpan.FromSeconds(3)));
+        Assert.Equal(new[] { "玛薇卡" }, Candidates(6));
+        Assert.Equal(new[] { ice }, Candidates(7));
+    }
+
+    [Fact]
     public void OwnJumpTransientFlightAndMissingCoordinatesDoNotResetFourSecondWindow()
     {
         var stall = new TeapotStallJump();
         Assert.Equal(TeapotStallAction.None, stall.Observe(100, 100, TimeSpan.Zero, true, true));
         Assert.Equal(TeapotStallAction.Jump, stall.Observe(100.2, 100, TimeSpan.FromSeconds(2), true, true));
-        stall.MarkJumpIssued(TimeSpan.FromSeconds(2));
+        stall.MarkRecoveryIssued(TeapotStallAction.Jump, null, TimeSpan.FromSeconds(2));
         // 真实跳跃可能暂时被识别为飞行/攀爬，或小地图丢帧。期间绝不执行退出，但保留原窗口。
         Assert.Equal(TeapotStallAction.None, stall.Observe(100.3, 100, TimeSpan.FromSeconds(2.4), false, false, true));
         Assert.Equal(TeapotStallAction.None, stall.Observe(0, 0, TimeSpan.FromSeconds(3.1), false, false, true));
@@ -866,7 +907,7 @@ public class TeapotRelayTests
         var stall = new TeapotStallJump();
         stall.Observe(100, 100, TimeSpan.Zero, true, true);
         Assert.Equal(TeapotStallAction.Jump, stall.Observe(100, 100, TimeSpan.FromSeconds(2), true, true));
-        stall.MarkJumpIssued(TimeSpan.FromSeconds(2));
+        stall.MarkRecoveryIssued(TeapotStallAction.Jump, null, TimeSpan.FromSeconds(2));
         Assert.Equal(TeapotStallAction.None, stall.Observe(101, 100, TimeSpan.FromSeconds(2.5), false, true, true));
         Assert.Equal(TeapotStallAction.None, stall.Observe(101, 100, TimeSpan.FromSeconds(4), true, true, true));
         stall.BlockAt(100, 100);
@@ -905,7 +946,7 @@ public class TeapotRelayTests
             Assert.True(point.OwnsStallDetection);
             Assert.False(Stuck(tick));
             var action = stall.Observe(100, 100, now, point.SkillTravelActive, true, true);
-            if (action == TeapotStallAction.Jump) stall.MarkJumpIssued(now);
+            if (action == TeapotStallAction.Jump) stall.MarkRecoveryIssued(TeapotStallAction.Jump, null, now);
             Assert.Equal(i == 2 ? TeapotStallAction.Jump : i == 4 ? TeapotStallAction.ExitHurry : TeapotStallAction.None, action);
         }
 
