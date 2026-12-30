@@ -322,7 +322,7 @@ public partial class PathExecutor
             {
                 point.TravelStopReady = true;
                 point.ConfirmTravelStopped();
-                point.MwktiaoIn = point.MavuikaFlightNeedsFinish = false;
+                point.MwktiaoIn = false;
                 if (TeapotRelayDecisions.CanRestoreApproachSprint(PartyConfig.TravelMode, waypoint, originalMove, true, false))
                     point.RestoreOrdinarySprint();
                 Logger.LogInformation("自动赶路：{Name} 停车状态已确认，继续定位", state.Role ?? avatar?.Name);
@@ -374,7 +374,7 @@ public partial class PathExecutor
         bool walking = state.Walking;
         state.StopWalking();
         point.TravelStopReady = true;
-        point.MwktiaoIn = point.MavuikaFlightNeedsFinish = false;
+        point.MwktiaoIn = false;
         if (point.ApproachAction != TeapotApproachAction.None) point.SuppressOrdinarySprint();
         else if (TeapotRelayDecisions.CanRestoreApproachSprint(PartyConfig.TravelMode, waypoint, originalMove, true, false))
             point.RestoreOrdinarySprint();

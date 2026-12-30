@@ -4554,24 +4554,6 @@ public partial class PathExecutor
                         && !RelayTurnTooSharp(waypoint, nextWaypoint, relay.LastActive);
                 }
                 else if (teapotState.ControlsHurryInput) await teapotState.StopRelayActionAsync(ct, flightStopReason: "提前到点");
-                // 提前到达计划飞行的终点时，取消的是后台计时，不是已发生飞行的正常收尾。
-                if (teapotState.MavuikaFlightNeedsFinish)
-                {
-                    teapotState.MavuikaFlightNeedsFinish = false;
-                    ct.ThrowIfCancellationRequested();
-                    if (teapotState.MavuikaJumpSettling(Environment.TickCount64)) await Delay(150, ct);
-                    using var finishFrame = CaptureToRectArea();
-                    var finishCue = _combatScenes?.SelectAvatar("玛薇卡") is { } flyingAvatar
-                        ? ReadMavuikaFlightCue(finishFrame, flyingAvatar) : MwkFlyJumpDecisions.FlightCue.Unknown;
-                    Logger.LogDebug("自动赶路：玛薇卡提前到点复核，提示 {Cue}，剩余 {Distance:F1}", finishCue, distance);
-                    if (finishCue == MwkFlyJumpDecisions.FlightCue.Motorcycle)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        InputHub.Foreground.SimulateAction(GIActions.Jump);
-                        Logger.LogDebug("[赶路距离] 玛薇卡计划飞行提前到点，按实际飞行画面完成收尾");
-                        await Delay(100, ct);
-                    }
-                }
                 // 到点最后一道停车确认：即便接近帧失识而未进入停车状态，也不能带着空中/摩托残留结束。
                 if (teapotState.ReviewingDuringNavigation)
                     Logger.LogDebug("自动赶路：已到点，结束技能复核，交回路线动作，剩余 {Distance:F1}", distance);
@@ -4948,35 +4930,20 @@ public partial class PathExecutor
             {
                 if (!yellowBlood && teapotState.BlockOrdinaryGlideJump(frameTick))
                 {
-                    // 只在原动作结束、实际空中状态转为稳定地面后，允许一次普通滑翔补救。
-                    if (teapotState.MavuikaTakeoffSent && !teapotState.MavuikaRouteFlightBusy &&
-                        !teapotState.MavuikaJumpSettling(frameTick) && freshTravelDistance &&
-                        _combatScenes?.SelectAvatar("玛薇卡") is { } landedRider && landedRider.IsActive(screen2) && !SwimmingConfirm(screen2))
-                    {
-                        var motion = Bv.GetMotionStatus(screen2);
-                        bool grounded = motion == MotionStatus.Normal && TeapotMavuikaRideState.CanStart(ReadTeapotMavuikaIcon(screen2));
-                        if (teapotState.TravelDistance.TryRead(Environment.TickCount64, 10, out _, out _) &&
-                            teapotState.FlightLanding.Observe(frameTick, motion == MotionStatus.Fly, grounded))
-                        {
-                            Logger.LogInformation("自动赶路：玛薇卡确认落地，普通滑翔补救双跳，剩余 {Distance:F1}", distance);
-                            await SendMavuikaTakeoffAsync(teapotState, ct);
-                        }
-                    }
                     await Delay(moveLoopDelayMs, ct);
                     continue;
                 }
                 var glideMotion = Bv.GetMotionStatus(screen2);
                 bool useTeapotGlide = ProtectTeapotFooting && !yellowBlood;
-                if (useTeapotGlide ? freshTravelDistance && teapotState.TryOrdinaryGlide(distance, frameTick, glideMotion == MotionStatus.Normal)
-                    : glideMotion != MotionStatus.Fly)
+                // 玛薇卡沿用原版滑翔判断，其余角色保留原有的静止防重复保护。
+                bool mavuikaGlide = teapotState.MavuikaGlideReady || teapotState.MavuikaRouteHandled;
+                if (useTeapotGlide && !mavuikaGlide
+                    ? freshTravelDistance && teapotState.TryOrdinaryGlide(distance, frameTick, glideMotion == MotionStatus.Normal)
+                    : glideMotion != MotionStatus.Fly && (!mavuikaGlide || freshTravelDistance && !teapotState.BlockOrdinaryGlideJump(frameTick)))
                 {
                     if (useTeapotGlide)
-                    {
-                        var rider = _combatScenes?.SelectAvatar("玛薇卡");
-                        var cue = rider == null ? MwkFlyJumpDecisions.FlightCue.Unknown : ReadMavuikaFlightCue(screen2, rider);
-                        Logger.LogInformation("自动赶路：主循环普通滑翔按空格，路点 {Point}，双跳已接管 {Handled}，动作 {Motion}，提示 {Cue}，剩余 {Distance:F1}，帧龄 {Age}ms",
-                            CurWaypoint.Item1 + 1, teapotState.MavuikaRouteHandled, glideMotion, cue, distance, Environment.TickCount64 - frameTick);
-                    }
+                        Logger.LogInformation("自动赶路：主循环普通滑翔按空格，路点 {Point}，动作 {Motion}，剩余 {Distance:F1}，帧龄 {Age}ms",
+                            CurWaypoint.Item1 + 1, glideMotion, distance, Environment.TickCount64 - frameTick);
                     InputHub.Foreground.SimulateAction(GIActions.Jump);
                     await Delay(200, ct);
                 }

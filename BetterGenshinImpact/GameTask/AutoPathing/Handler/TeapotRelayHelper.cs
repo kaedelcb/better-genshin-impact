@@ -794,7 +794,7 @@ public partial class PathExecutor
             ? ObserveRelayMavuika(relay, active, frame, relay.Record(active.Name), mavuikaIcon, frameTick, distance)
             : IsRelayTravelActive(active, frame, relay.Record(active.Name), groundRoute ? confirmedTravel : null));
         if (travelActive && active?.Name != "玛薇卡") relay.CdProbe.Invalidate(); // 玛薇卡失识期间允许实际 CD 复核。
-        // 路线双跳交回滑翔后不再重启上车或按 E；到点仍执行原路线的落地动作。
+        // 摩托飞行交回滑翔后不再重启上车或按 E；到点仍执行原路线的落地动作。
         if (originalMove == MoveModeEnum.Fly.Code && point.MavuikaRouteHandled) return false;
         // 慢走期间只观察自然结束和脱困，停车由主寻路按下一段的距离、转角和动作决定。
         if (point.CarryWalk && !travelActive) return false;

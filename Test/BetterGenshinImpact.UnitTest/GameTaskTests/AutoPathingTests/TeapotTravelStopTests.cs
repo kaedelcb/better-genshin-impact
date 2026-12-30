@@ -159,30 +159,29 @@ public class TeapotTravelStopTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task MavuikaTakeoffReleasesOnlyTheBoundJumpKeyWhenCancelledDuringSecondHold(bool cancel)
+    public async Task MavuikaFlightSendsSingleTapsAndDoesNotReleaseForwardOnCancellation(bool cancel)
     {
         var channel = new Mock<IInputChannel>();
         var keyboard = new Mock<IKeyboardInput>();
         channel.SetupGet(c => c.Keyboard).Returns(keyboard.Object);
         using var route = new CancellationTokenSource();
         using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
-        await using var point = new PathExecutor.TeapotHurryOnState();
         InputHub.Foreground.Keyboard.KeyDown(Vanara.PInvoke.User32.VK.VK_W);
-        int waits = 0;
+        int elapsed = 0;
         Task Wait(int ms, CancellationToken token)
         {
-            if (++waits == 3 && cancel) route.Cancel();
-            token.ThrowIfCancellationRequested();
+            elapsed += ms;
+            if (elapsed > 480 && cancel) route.Cancel();
             return Task.CompletedTask;
         }
+        void Jump() => InputHub.Foreground.SimulateAction(GIActions.Jump);
+        Task Flight() => MwkFlyJumpDecisions.RunRouteFlightAsync(900, 600, 200, () => true,
+            Jump, Jump, Wait, () => elapsed, route.Token);
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(Flight);
+        else await Flight();
 
-        Task Takeoff() => PathExecutor.SendMavuikaTakeoffAsync(point, route.Token, Wait, Mock.Of<Microsoft.Extensions.Logging.ILogger>());
-        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(Takeoff);
-        else await Takeoff();
-
-        var jump = KeyId.Space.ToVK();
-        keyboard.Verify(k => k.KeyDown(jump), Times.Exactly(2));
-        keyboard.Verify(k => k.KeyUp(jump), Times.Exactly(2));
+        channel.Verify(c => c.SimulateAction(GIActions.Jump, KeyType.KeyPress), Times.Exactly(cancel ? 1 : 2));
+        channel.Verify(c => c.SimulateAction(GIActions.Jump, KeyType.KeyDown), Times.Never);
         keyboard.Verify(k => k.KeyUp(Vanara.PInvoke.User32.VK.VK_W), Times.Never);
     }
 

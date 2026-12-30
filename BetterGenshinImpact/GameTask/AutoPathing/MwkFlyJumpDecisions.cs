@@ -38,82 +38,54 @@ public static class MwkFlyJumpDecisions
         _ => 0
     };
 
-    internal enum FlightCue { Unknown, Motorcycle, Gliding, Missing, Mounted }
+    // 茶包原版（33dcf5b47）：普通滑翔先起跳，摩托飞行只看右下角白点，不依赖通用空格图标。
+    internal static bool IsWhitePoint(byte blue, byte green, byte red) => blue == 255 && green == 255 && red == 255;
 
-    internal static bool IsWhitePoint(byte blue, byte green, byte red) => blue >= 250 && green >= 250 && red >= 250;
-
-    // 通用飞行模板也会搜索第二个空格键位。只有摩托箭头和该键位同时出现，才允许主动收尾。
-    internal static FlightCue ClassifyFlightCue(bool riding, bool spaceKey, byte blue, byte green, byte red)
+    internal static string DescentTime(string? original)
     {
-        if (riding && spaceKey && IsWhitePoint(blue, green, red)) return FlightCue.Motorcycle;
-        if (spaceKey) return riding ? FlightCue.Unknown : FlightCue.Gliding;
-        return riding ? FlightCue.Mounted : FlightCue.Missing;
+        if (!int.TryParse(original, out int ms)) return "1000";
+        double extra = ms switch
+        {
+            > 10000 => 0.07,
+            > 8000 => 0.08,
+            > 7000 => 0.10,
+            > 6000 => 0.11,
+            > 5000 => 0.12,
+            > 4000 => 0.13,
+            > 3000 => 0.14,
+            > 2000 => 0.15,
+            > 1000 => 0.18,
+            _ => 0.2
+        };
+        return (ms + ms * extra).ToString();
     }
 
-    internal enum FlightAction { Continue, HandOff, FinishJump }
-
-    // 计时是摩托赶路的控制上限，不是到点证据。远处交回滑翔时不主动收翼。
-    internal static bool CanFinishAtTimeout(double remaining) => double.IsFinite(remaining) && remaining >= 0 && remaining <= 40;
-
-    // 双跳后的提示尚在刷新，短距离分档也不能在起飞宽限期内交回普通空格。
-    internal static int FlightControlDuration(int plannedMs, int firstCheckMs) => Math.Max(plannedMs, firstCheckMs);
-
-    // 缺失提示不是普通滑翔证据。只有连续确认滑翔才提前交接，计时到期仍须新鲜摩托提示才能补跳。
-    internal sealed class FlightMonitor(long? takeoffFrame)
+    // 检测失败不等于脱离飞行；只在白点消失时提前收尾。取消任何等待都不补发空格。
+    internal static async Task<bool> RunRouteFlightAsync(int plannedMs, int firstCheckMs, int intervalMs,
+        Func<bool?> readWhitePoint, Action takeoff, Action finish, Func<int, CancellationToken, Task> delay,
+        Func<long> clock, CancellationToken ct)
     {
-        private long? _lastFrame = takeoffFrame;
-        private int _gliding;
-        internal bool FlightConfirmed { get; private set; }
-        internal FlightAction Observe(FlightCue cue, long? frame, bool expired)
+        ct.ThrowIfCancellationRequested();
+        await delay(480, ct);
+        ct.ThrowIfCancellationRequested();
+        if (readWhitePoint() != true) return false;
+        ct.ThrowIfCancellationRequested();
+        takeoff();
+        long started = clock();
+        int nextCheck = firstCheckMs;
+        while (true)
         {
-            if (frame.HasValue && frame == _lastFrame) return expired ? FlightAction.HandOff : FlightAction.Continue;
-            _lastFrame = frame;
-            if (cue == FlightCue.Motorcycle) FlightConfirmed = true;
-            if (expired) return cue == FlightCue.Motorcycle ? FlightAction.FinishJump : FlightAction.HandOff;
-            _gliding = cue == FlightCue.Gliding ? _gliding + 1 : 0;
-            return _gliding >= 3 ? FlightAction.HandOff : FlightAction.Continue;
-        }
-    }
-
-    // 按下和松开各留出采样时间，150ms 指两次按下的间隔。两跳之间不识图。
-    private const int TakeoffHoldMs = 70;
-    private const int TakeoffIntervalMs = 150;
-    internal static async Task RunRouteTakeoffAsync(Action<int> down, Action<int> up,
-        Func<int, CancellationToken, Task> delay, CancellationToken ct)
-    {
-        for (int press = 1; press <= 2; press++)
-        {
+            long elapsed = clock() - started;
+            if (elapsed >= plannedMs) break;
+            int due = Math.Min(nextCheck, plannedMs);
+            if (elapsed < due) await delay((int)(due - elapsed), ct);
             ct.ThrowIfCancellationRequested();
-            if (press == 2) await delay(TakeoffIntervalMs - TakeoffHoldMs, ct);
-            ct.ThrowIfCancellationRequested();
-            down(press);
-            try { await delay(TakeoffHoldMs, ct); }
-            finally { up(press); }
+            if (clock() - started >= plannedMs || readWhitePoint() == false) break;
+            nextCheck = (int)(clock() - started) + intervalMs;
         }
         ct.ThrowIfCancellationRequested();
-    }
-
-    // 只允许从已经见过的空中状态转为稳定地面后补救一次。骑乘、漏识和重复帧不算落地。
-    internal sealed class LandingEvidence
-    {
-        private bool _airborne;
-        private bool _used;
-        private long _last = long.MinValue;
-        private long? _groundSince;
-        internal bool Observe(long tick, bool airborne, bool grounded)
-        {
-            if (_used || tick <= _last) return false;
-            if (_last != long.MinValue && tick - _last > TeapotTravelDistance.MaxAgeMs) _groundSince = null;
-            _last = tick;
-            if (airborne) _airborne = true;
-            if (!grounded || airborne || !_airborne)
-            {
-                _groundSince = null;
-                return false;
-            }
-            _groundSince ??= tick;
-            return _used = tick - _groundSince.Value >= 200;
-        }
+        finish();
+        return true;
     }
 
     private static readonly int[] JumpIntervals = [150, 100, 10, 150];

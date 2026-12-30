@@ -533,131 +533,94 @@ public class TeapotHurryDistanceTests
     public void OnlyConfirmedBoardContinuesIntoRequestedRouteFlight(bool requested, int outcome, bool expected) =>
         Assert.Equal(expected, new MavuikaBoardResult(6, (MavuikaBoardOutcome)outcome, true).ContinueIntoRouteFlight(requested));
 
-    [Fact]
-    public void ZC012AndA006FirstFlightSampleCannotEndFlightOrTriggerAnotherJump()
-    {
-        var monitor = new MwkFlyJumpDecisions.FlightMonitor(1);
-        var missing = MwkFlyJumpDecisions.FlightCue.Missing;
-        var riding = MwkFlyJumpDecisions.ClassifyFlightCue(true, true, 250, 252, 251);
-        Assert.Equal(MwkFlyJumpDecisions.FlightCue.Motorcycle, riding);
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, 2, false)); // 625ms
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, 2, false));
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, 3, false));
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(riding, 4, false));
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, 5, false));
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.FinishJump, monitor.Observe(riding, 6, true));
-    }
+    [Theory]
+    [InlineData(255, 255, 255, true)]
+    [InlineData(254, 255, 255, false)]
+    [InlineData(255, 250, 255, false)]
+    [InlineData(255, 255, 0, false)]
+    public void MotorcycleFlightUsesOnlyOriginalWhitePixel(byte blue, byte green, byte red, bool expected) =>
+        Assert.Equal(expected, MwkFlyJumpDecisions.IsWhitePoint(blue, green, red));
 
-    [Fact]
-    public void RidingArrowAndWhitePixelWithoutFlightPromptCannotAuthorizeFinishJump()
+    [Theory]
+    [InlineData("1800", "2124")] // A010
+    [InlineData("1500", "1770")] // A014
+    [InlineData("3000", "3450")]
+    [InlineData("1000", "1200")]
+    [InlineData("", "1000")]
+    [InlineData(null, "1000")]
+    public void OriginalDescentDelayIsAppliedToTheFlightPoint(string? original, string expected) =>
+        Assert.Equal(expected, MwkFlyJumpDecisions.DescentTime(original));
+
+    [Theory]
+    [InlineData(0, 0, 0)]
+    [InlineData(270, 0, 270)]
+    [InlineData(900, 0, 900)]
+    [InlineData(2100, 0, 2100)]
+    [InlineData(2100, 1, 600)]
+    [InlineData(2100, 2, 800)]
+    public async Task RouteFlightWaitsForWhiteThenFinishesOnceAtTimeoutOrWhiteLoss(int planned, int lostAt, int duration)
     {
-        var mounted = MwkFlyJumpDecisions.ClassifyFlightCue(true, false, 255, 255, 255);
-        Assert.Equal(MwkFlyJumpDecisions.FlightCue.Mounted, mounted);
-        var monitor = new MwkFlyJumpDecisions.FlightMonitor(1);
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff, monitor.Observe(mounted, 2, true));
-        Assert.False(monitor.FlightConfirmed);
+        long elapsed = 0;
+        var samples = new List<long>();
+        var jumps = new List<long>();
+        bool? Read()
+        {
+            samples.Add(elapsed);
+            return samples.Count - 1 != lostAt || lostAt == 0;
+        }
+        Task Wait(int ms, CancellationToken token) { elapsed += ms; return Task.CompletedTask; }
+        Assert.True(await MwkFlyJumpDecisions.RunRouteFlightAsync(planned, 600, 200, Read,
+            () => jumps.Add(elapsed), () => jumps.Add(elapsed), Wait, () => elapsed, CancellationToken.None));
+        Assert.Equal(new long[] { 480, 480 + duration }, jumps);
+        Assert.Equal(480, samples[0]);
+        for (int i = 1; i < samples.Count; i++) Assert.Equal(1080 + (i - 1) * 200, samples[i]);
+        Assert.Equal(480 + duration, elapsed);
     }
 
     [Theory]
-    [InlineData(144.4, false)] // A006 计时结束仍离目标很远
-    [InlineData(40.1, false)]
-    [InlineData(40, true)]
-    [InlineData(0, true)]
-    [InlineData(double.NaN, false)]
-    public void RouteTimerDoesNotCloseWingsFarFromTarget(double remaining, bool expected) =>
-        Assert.Equal(expected, MwkFlyJumpDecisions.CanFinishAtTimeout(remaining));
-
-    [Fact]
-    public void B020MissingPromptDoesNotEndRouteFlightAtOneSecond()
-    {
-        var monitor = new MwkFlyJumpDecisions.FlightMonitor(1);
-        var missing = MwkFlyJumpDecisions.FlightCue.Missing;
-        for (int frame = 2; frame <= 4; frame++)
-            Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(missing, frame, false));
-        Assert.False(monitor.FlightConfirmed);
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(MwkFlyJumpDecisions.FlightCue.Motorcycle, 5, false));
-        Assert.True(monitor.FlightConfirmed);
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff, monitor.Observe(missing, 6, true));
-    }
-
-    [Theory]
-    [InlineData(46, 600)] // 原计划 0ms，仍须等第二跳后刷新
-    [InlineData(65.9, 600)] // B023 原计划 270ms，不应在首次正常检测前释放空格
-    [InlineData(144.3, 3500)]
-    public void RouteFlightKeepsControlUntilTakeoffSettles(double distance, int controlMs) =>
-        Assert.Equal(controlMs, MwkFlyJumpDecisions.FlightControlDuration(MwkFlyJumpDecisions.RouteFlightTime(distance), 600));
-
-    [Fact]
-    public void GlidingOrLostPromptHandsOffWithoutClosingTheWings()
-    {
-        var monitor = new MwkFlyJumpDecisions.FlightMonitor(10);
-        var glide = MwkFlyJumpDecisions.ClassifyFlightCue(false, true, 255, 255, 255);
-        Assert.Equal(MwkFlyJumpDecisions.FlightCue.Gliding, glide);
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(glide, 11, false));
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.Continue, monitor.Observe(glide, 12, false));
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff, monitor.Observe(glide, 13, false));
-        foreach (var cue in new[] { glide, MwkFlyJumpDecisions.FlightCue.Missing, MwkFlyJumpDecisions.FlightCue.Unknown })
-            Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff, monitor.Observe(cue, null, true));
-        var shortFlight = new MwkFlyJumpDecisions.FlightMonitor(1);
-        Assert.Equal(MwkFlyJumpDecisions.FlightAction.HandOff,
-            shortFlight.Observe(MwkFlyJumpDecisions.FlightCue.Motorcycle, 1, true));
-    }
-
-    [Fact]
-    public async Task RouteTakeoffJumpsTwiceBeforeFlightTimingStarts()
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task NoWhitePointLeavesOrdinaryGlideInControl(bool? white)
     {
         int elapsed = 0;
-        var events = new List<(int Press, bool Down, int Time)>();
-        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(
-            press => events.Add((press, true, elapsed)),
-            press => events.Add((press, false, elapsed)), (ms, _) =>
-            {
-                elapsed += ms;
-                return Task.CompletedTask;
-            }, CancellationToken.None);
-
-        Assert.Equal(new[] { (1, true, 0), (1, false, 70), (2, true, 150), (2, false, 220) }, events);
-        Assert.Equal(220, elapsed);
-    }
-
-    [Theory]
-    [InlineData(0, 0)] // 起跳前
-    [InlineData(1, 1)] // 第一次按住期间
-    [InlineData(2, 1)] // 两次按下之间
-    [InlineData(3, 2)] // 第二次按住期间
-    public async Task StoppingRouteReleasesEachHeldJumpAndPreventsFurtherInput(int cancelAt, int expected)
-    {
-        using var route = new CancellationTokenSource();
-        var downs = new List<int>();
-        var ups = new List<int>();
-        int waits = 0;
-        if (cancelAt == 0) route.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            MwkFlyJumpDecisions.RunRouteTakeoffAsync(downs.Add, ups.Add, (ms, token) =>
-            {
-                Assert.Equal(route.Token, token);
-                if (++waits == cancelAt) route.Cancel();
-                token.ThrowIfCancellationRequested();
-                return Task.CompletedTask;
-            }, route.Token));
-        Assert.Equal(expected, downs.Count);
-        Assert.Equal(downs, ups);
+        int jumps = 0;
+        Assert.False(await MwkFlyJumpDecisions.RunRouteFlightAsync(900, 600, 200, () => white,
+            () => jumps++, () => jumps++, (ms, _) => { elapsed += ms; return Task.CompletedTask; },
+            () => elapsed, CancellationToken.None));
+        Assert.Equal(480, elapsed);
+        Assert.Equal(0, jumps);
     }
 
     [Fact]
-    public void LandingRecoveryRequiresAirThenStableGroundAndOnlyAllowsOneRetry()
+    public async Task UnavailableFrameDuringFlightDoesNotEndTheTimerEarly()
     {
-        var evidence = new MwkFlyJumpDecisions.LandingEvidence();
-        Assert.False(evidence.Observe(1000, false, true));
-        Assert.False(evidence.Observe(1200, false, true));
-        Assert.False(evidence.Observe(1300, true, false));
-        Assert.False(evidence.Observe(1400, false, true));
-        Assert.False(evidence.Observe(1500, false, false)); // Mounted 或失识
-        Assert.False(evidence.Observe(1600, false, true));
-        Assert.False(evidence.Observe(1600, false, true));
-        Assert.False(evidence.Observe(2000, false, true)); // 旧帧间隔过长
-        Assert.True(evidence.Observe(2200, false, true));
-        Assert.False(evidence.Observe(2400, false, true));
+        int elapsed = 0, samples = 0, finishes = 0;
+        await MwkFlyJumpDecisions.RunRouteFlightAsync(900, 600, 200, () => ++samples == 1 ? true : null,
+            () => { }, () => finishes++, (ms, _) => { elapsed += ms; return Task.CompletedTask; },
+            () => elapsed, CancellationToken.None);
+        Assert.Equal(3, samples);
+        Assert.Equal(1380, elapsed);
+        Assert.Equal(1, finishes);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 0)]
+    [InlineData(2, 1)]
+    [InlineData(3, 1)]
+    public async Task CancellingFlightStopsAllFurtherJumpInput(int cancelAt, int expected)
+    {
+        using var route = new CancellationTokenSource();
+        int elapsed = 0, waits = 0, jumps = 0;
+        if (cancelAt == 0) route.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MwkFlyJumpDecisions.RunRouteFlightAsync(
+            900, 600, 200, () => true, () => jumps++, () => jumps++, (ms, token) =>
+            {
+                elapsed += ms;
+                if (++waits == cancelAt) route.Cancel();
+                return Task.CompletedTask;
+            }, () => elapsed, route.Token));
+        Assert.Equal(expected, jumps);
     }
 
     [Fact]
@@ -729,18 +692,21 @@ public class TeapotHurryDistanceTests
         Assert.False(point.MavuikaJumpSettling(1150));
     }
 
-    [Theory]
-    [InlineData(625, 22, 391)] // F007
-    [InlineData(922, 102, 526)] // F002
-    public void OrdinaryGlideCannotRepeatSpaceAfterActualDoubleJump(int duration, int first, int second)
+    [Fact]
+    public void OrdinaryGlideRunsWhileWaitingForWhiteAndResumesAfterMotorcycleFinish()
     {
-        var point = new PathExecutor.TeapotHurryOnState { MavuikaRouteHandled = true };
-        Assert.False(point.BlockOrdinaryGlideJump(1000)); // 已接管但测距未通过，仍可普通滑翔
-        point.MarkMavuikaJump(1000);
-        point.MavuikaTakeoffSent = true;
-        Assert.True(point.BlockOrdinaryGlideJump(1000 + duration + first));
-        Assert.True(point.BlockOrdinaryGlideJump(1000 + duration + second));
-        Assert.False(new PathExecutor.TeapotHurryOnState().BlockOrdinaryGlideJump(3000));
+        var action = new TaskCompletionSource<bool>();
+        var point = new PathExecutor.TeapotHurryOnState { MavuikaRouteFlightOwned = true, SoloAction = action.Task };
+        Assert.True(point.BlockOrdinaryGlideJump(1000)); // 上车中
+        point.MavuikaGlideReady = true;
+        Assert.False(point.BlockOrdinaryGlideJump(1000)); // 等待白点
+        point.MavuikaGlideReady = false;
+        point.MavuikaRouteHandled = true;
+        Assert.True(point.BlockOrdinaryGlideJump(2000)); // 计时中
+        point.MarkMavuikaJump(2000);
+        action.SetResult(true);
+        Assert.True(point.BlockOrdinaryGlideJump(2149));
+        Assert.False(point.BlockOrdinaryGlideJump(2150));
     }
 
     [Fact]
