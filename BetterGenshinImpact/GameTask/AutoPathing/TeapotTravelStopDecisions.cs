@@ -10,84 +10,46 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 internal enum TeapotFooting { Unknown, OtherRole, Airborne, ActiveSkill, BrakeRequired, Ground, Transition, GroundUncertain, ExitCooldown, Braking, Boardable }
 internal enum TeapotTravelStopStep { Wait, Land, Dismount, Brake, Switch, Ready, Failed }
 
-// 地面赶路跨点保留计时。主动跳飞和普通骑行的启动、兜底条件独立。
+// 地面骑行与主动跳飞共用同一段白点计时。路点交接不重置，灭灯立即结束。
 internal sealed class MavuikaGroundAirGuard
 {
     internal static bool Applies(Waypoint current, Waypoint? next, bool bridge) =>
         TeapotRelayDecisions.GroundTravel(current.MoveMode) && !bridge &&
         !TeapotTravelStopDecisions.IsExplicitAirAction(current) && next?.MoveMode != MoveModeEnum.Fly.Code;
 
-    // 第二键位白点可独立确认空中提示。普通空格模板作为补充，攀爬不参与。
     internal static bool HasAirIndicator(Vec3b pixel) =>
         pixel.Item0 >= 250 && pixel.Item1 >= 250 && pixel.Item2 >= 250;
 
-    // 只有本帧的下车箭头能授权跳飞兜底。缓存的骑乘记录只用于启用检测。
-    internal static TeapotFooting ClassifyWithoutAirHint(TeapotMavuikaIcon icon) => icon switch
-    {
-        TeapotMavuikaIcon.Riding => TeapotFooting.ActiveSkill,
-        TeapotMavuikaIcon.SkillReady or TeapotMavuikaIcon.Boardable => TeapotFooting.Ground,
-        _ => TeapotFooting.GroundUncertain
-    };
-
-    private long? _takeoff, _groundSince, _landingSince;
+    private long? _litSince, _landingSince;
     private long _lastFrame = long.MinValue;
-    private long _lastJump;
-    private bool _jumpPending;
-    internal bool Tracking => _takeoff.HasValue;
+    internal bool Tracking => _litSince.HasValue;
     internal bool Landing => _landingSince.HasValue;
     internal bool LandingExpired(long now) => _landingSince is long started && now - started >= 3000;
 
     internal void Reset()
     {
-        ConfirmGround();
+        _litSince = _landingSince = null;
         _lastFrame = long.MinValue;
-        _lastJump = 0;
     }
 
-    internal void ConfirmGround()
-    {
-        _takeoff = _groundSince = _landingSince = null;
-        _jumpPending = false;
-    }
-
-    internal void MarkLanding(long tick)
-    {
-        if (Tracking) _landingSince ??= tick;
-    }
-
-    internal bool Observe(TeapotFooting footing, bool travelActive, long tick, long now, long jumpTick = 0)
+    internal bool Observe(bool? white, long tick, long now)
     {
         if (tick <= _lastFrame || !ContinuousTravelDecisions.FreshArrivalFrame(tick, now)) return false;
-        if (_groundSince.HasValue && tick - _lastFrame > 500) _groundSince = null;
+        if (!Landing && Tracking && tick - _lastFrame > 500) _litSince = null;
         _lastFrame = tick;
-        if (footing == TeapotFooting.OtherRole)
+        if (white == false)
         {
-            ConfirmGround();
-            _lastJump = Math.Max(_lastJump, jumpTick); // 已切人，旧按键不能在切回后重新授权。
+            _litSince = _landingSince = null;
             return false;
         }
-        if (jumpTick > _lastJump && jumpTick <= tick)
+        // 无法识别出战或画面不完整时，不用未知帧补足连续亮灯时间，也不重复发键。
+        if (white == null || Landing)
         {
-            _lastJump = jumpTick;
-            _jumpPending = true;
-            _takeoff ??= jumpTick;
-            _groundSince = null;
-        }
-        // 只有明确的地面证据才能提前结束。已按普攻后，连续稳定的骑行画面可恢复前进。
-        if (Tracking && (footing == TeapotFooting.Ground || Landing && footing == TeapotFooting.ActiveSkill))
-        {
-            if (!Landing && _jumpPending && tick - _lastJump < 600) return false;
-            _groundSince ??= tick;
-            if (tick - _groundSince.Value >= 300) ConfirmGround();
+            if (!Landing) _litSince = null;
             return false;
         }
-        _groundSince = null;
-        if (Landing) return false;
-        bool airborne = footing == TeapotFooting.Airborne;
-        if (airborne && travelActive) _takeoff ??= tick;
-        // 主动跳飞到时允许当前帧下车箭头兜底。普通骑行只有空中提示才能授权普攻。
-        bool ridingAfterJump = _jumpPending && footing == TeapotFooting.ActiveSkill;
-        if (_takeoff is not long start || now - start < 3000 || (!airborne && !ridingAfterJump)) return false;
+        _litSince ??= tick;
+        if (tick - _litSince.Value < 3000) return false;
         _landingSince = now;
         return true;
     }

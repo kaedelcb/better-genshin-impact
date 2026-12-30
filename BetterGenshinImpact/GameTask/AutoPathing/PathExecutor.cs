@@ -3806,6 +3806,7 @@ public partial class PathExecutor
         bool groundHurry = soloStallManaged || relay != null && (TeapotRelayDecisions.GroundTravel(originalMove) || carryWalk);
         bool guardGroundAir = groundHurry && ProtectTeapotFooting && MavuikaGroundAirGuard.Applies(waypoint, nextWaypoint, mavuikaBridge) &&
             (travelAvatar != null || relay != null && ResolveRelayCandidates(relay).Contains("玛薇卡"));
+        teapotState.UseGroundAirGuard = guardGroundAir;
         if (!guardGroundAir || relocalizeAtEntry) _mavuikaGroundAir.Reset();
         var approach = isPoint && !PartyConfig.UseNewHurrySystem && ContinuousTravelDecisions.GroundMove(originalMove) &&
             !TeapotTravelStopDecisions.IsExplicitAirAction(waypoint)
@@ -4323,7 +4324,7 @@ public partial class PathExecutor
             {
                 bool riding = (relay?.Record("玛薇卡").Mavuika ?? _teapotSoloMavuikaRide).Active || teapotState.MavuikaActivationObserved;
                 if ((riding || teapotState.MwktiaoIn || _mavuikaGroundAir.Tracking) &&
-                    CheckMavuikaGroundAir(teapotState, screen2, frameTick, riding))
+                    CheckMavuikaGroundAir(teapotState, screen2, frameTick))
                 {
                     // 在新的落地证据出现前，不让换人、接力和技能按键打断下落攻击。
                     if (_mavuikaGroundAir.LandingExpired(Environment.TickCount64))

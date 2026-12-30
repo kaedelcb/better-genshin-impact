@@ -848,10 +848,9 @@ public partial class PathExecutor
                 await Delay(300, ct);
                 return true;
             }
-            if (active.Name == "玛薇卡" && motion == MotionStatus.Fly && originalMove != MoveModeEnum.Fly.Code && now >= activeRecord.ProbeAfter)
+            if (!point.UseGroundAirGuard && active.Name == "玛薇卡" && motion == MotionStatus.Fly && originalMove != MoveModeEnum.Fly.Code && now >= activeRecord.ProbeAfter)
             {
                 activeRecord.ProbeAfter = now.AddSeconds(1);
-                _mavuikaGroundAir.MarkLanding(Environment.TickCount64);
                 Logger.LogInformation("自动赶路：玛薇卡 接近或路段不兼容，剩余距离 {Distance:F1}，尝试落地", distance);
                 InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
                 await Delay(300, ct);

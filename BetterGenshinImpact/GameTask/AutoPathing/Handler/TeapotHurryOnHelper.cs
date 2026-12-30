@@ -58,9 +58,7 @@ public partial class PathExecutor
         public bool MavuikaRouteFlightBusy => MavuikaRouteFlightOwned && !SoloAction.IsCompleted;
         public bool MavuikaJumpOwned;
         public bool MavuikaJumpBusy => MavuikaJumpOwned && !SoloAction.IsCompleted;
-        private long _groundJumpTick;
-        public long GroundJumpTick => Volatile.Read(ref _groundJumpTick);
-        public void MarkGroundJump(long tick) => Volatile.Write(ref _groundJumpTick, tick);
+        public bool UseGroundAirGuard;
         private long _jumpSettlesAt;
         public void MarkMavuikaJump(long tick) => Volatile.Write(ref _jumpSettlesAt, tick + MwkFlyJumpDecisions.JumpSettlingMs);
         public bool MavuikaJumpSettling(long frameTick) => frameTick < Volatile.Read(ref _jumpSettlesAt);
@@ -301,7 +299,6 @@ public partial class PathExecutor
             TravelStop = new TeapotTravelStopState();
             TravelStopRequested = TravelStopReady = AwaitingApproachTurn = false;
             MavuikaRouteHandled = MavuikaGlideReady = GroundJumpSent = OrdinaryMoveOnly = false;
-            MarkGroundJump(0);
             _glidePresses = 0;
             _lastGlideFrame = long.MinValue;
             ApproachAction = TeapotApproachAction.None;
@@ -778,19 +775,19 @@ public partial class PathExecutor
                                 if (Bv.GetMotionStatus(screen2) != MotionStatus.Fly || !(screen2.SrcMat.At<Vec3b>(1028, 1584).Item0 == 255 && screen2.SrcMat.At<Vec3b>(1028, 1584).Item1 == 255 && screen2.SrcMat.At<Vec3b>(1028, 1584).Item2 == 255)
                                     || nextWaypoint?.Action != MoveModeEnum.Fly.Code || waypoint.Action != MoveModeEnum.Fly.Code)
                                 {
-                                    var isFlying = Bv.GetMotionStatus(screen2) == MotionStatus.Fly;
+                                    var isFlying = st.UseGroundAirGuard ? ReadMavuikaGroundSpace(screen2) != false :
+                                        Bv.GetMotionStatus(screen2) == MotionStatus.Fly;
                                     // 仍在空中，等待真实落地后再确认切人/退出；不一次性消耗接近机会。
                                     if (isFlying && st.LegacyGroundApproaching)
                                     {
                                         st.TrackingLogo = true;
                                         // 自动跳飞已进入接近区时，按原下落攻击方式尽快落地；路线要求的飞行不抢断。
                                         long now = Environment.TickCount64;
-                                        if (st.MwktiaoIn && nextWaypoint?.MoveMode != MoveModeEnum.Fly.Code &&
+                                        if (!st.UseGroundAirGuard && st.MwktiaoIn && nextWaypoint?.MoveMode != MoveModeEnum.Fly.Code &&
                                             now - st.MavuikaApproachLandingTick >= 1000)
                                         {
                                             ct.ThrowIfCancellationRequested();
                                             st.MavuikaApproachLandingTick = now;
-                                            _mavuikaGroundAir.MarkLanding(now);
                                             InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
                                             Logger.LogDebug("[赶路距离] 玛薇卡接近区自动跳飞收尾，剩余 {Distance:F1}，尝试落地", distance);
                                         }
@@ -1068,7 +1065,6 @@ public partial class PathExecutor
                                             Logger.LogInformation("自动赶路：玛薇卡跳飞，启动决定距离 {Start:F1}，实际距离 {Distance:F1}", initialDistance, jumpDistance);
                                         }
                                         InputHub.Foreground.SimulateAction(GIActions.Jump);
-                                        if (press == 1 && groundMove) st.MarkGroundJump(now);
                                         st.MarkMavuikaJump(Environment.TickCount64);
                                         Logger.LogDebug("自动赶路：玛薇卡地面跳飞按空格 {Press}，起跳距离 {Distance:F1}", press, jumpDistance);
                                         return true;
@@ -1229,7 +1225,7 @@ public partial class PathExecutor
                                     {
                                         Logger.LogInformation("自动赶路：继续...");
                                         var isF = Bv.GetMotionStatus(region3) == MotionStatus.Fly;
-                                        if (isF && (DateTime.UtcNow - st.LastElementalSkillTime).TotalMilliseconds > 1000 )
+                                        if (!st.UseGroundAirGuard && isF && (DateTime.UtcNow - st.LastElementalSkillTime).TotalMilliseconds > 1000 )
                                         {
                                             Logger.LogInformation("自动赶路：普攻...");
                                             st.LastElementalSkillTime = DateTime.UtcNow;
