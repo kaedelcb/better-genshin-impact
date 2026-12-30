@@ -411,6 +411,13 @@ public partial class PathExecutor
         return avatar.Name == "玛薇卡" ? relay.BoardAccess.Background(skill, now, avatar.LastSkillTime) : skill;
     }
 
+    internal static GIActions SwitchMemberAction(int index) => index switch
+    {
+        1 => GIActions.SwitchMember1, 2 => GIActions.SwitchMember2,
+        3 => GIActions.SwitchMember3, 4 => GIActions.SwitchMember4,
+        5 => GIActions.SwitchMember5, _ => throw new InvalidOperationException("无效的队伍角色索引")
+    };
+
     // 普通地面切换只发一次角色键。主循环继续定位和转向，下一张独立画面确认身份后才允许技能输入。
     private void BeginGroundSwitch(Avatar target, TeapotRelayState relay, TeapotHurryOnState point, long frameTick)
     {
@@ -418,12 +425,7 @@ public partial class PathExecutor
         InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
         target.CombatScenes.UpdateTrySwitchTarget(target.Index);
-        InputHub.Foreground.SimulateAction(target.Index switch
-        {
-            1 => GIActions.SwitchMember1, 2 => GIActions.SwitchMember2,
-            3 => GIActions.SwitchMember3, 4 => GIActions.SwitchMember4,
-            5 => GIActions.SwitchMember5, _ => throw new InvalidOperationException("无效的队伍角色索引")
-        });
+        InputHub.Foreground.SimulateAction(SwitchMemberAction(target.Index));
         point.PendingGroundSwitch = target;
         point.SwitchFrameTick = frameTick;
         point.SuppressOrdinarySprint();

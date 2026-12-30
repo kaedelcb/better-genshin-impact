@@ -18,6 +18,18 @@ internal static class PickupCombatScriptExecutor
     private static bool IsPickupPress(CombatCommand command) => command.Method == Method.KeyPress
         && command.Args is { Count: 1 } args && User32Helper.ToVk(args[0]) == User32.VK.VK_F;
 
+    internal static bool StartsWithKazuha(CombatScript? script)
+    {
+        if (script == null) return false;
+        foreach (var command in script.CombatCommands)
+        {
+            // 只有开头不指定角色的拾取 F 能跨过。其它当前角色指令必须保留原出战位。
+            if (command.Name == CombatScriptParser.CurrentAvatarName && IsPickupPress(command)) continue;
+            return AvatarSwitchIndexDecisions.IsKazuha(command.Name) && command.Method != Method.Wait;
+        }
+        return false;
+    }
+
     internal static Task<bool> ExecuteAsync(CombatScript script, CombatScenes scenes, CancellationToken routeToken,
         CancellationToken reachedToken, ILogger logger)
     {

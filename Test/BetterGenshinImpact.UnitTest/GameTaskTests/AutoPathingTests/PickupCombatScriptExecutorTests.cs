@@ -23,6 +23,67 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 public sealed class PickupCombatScriptExecutorTests
 {
     [Theory]
+    [InlineData("万叶 attack(0.08),keydown(E),keyup(E)", true)]
+    [InlineData("keypress(F),keypress(F);枫原万叶 e(hold)", true)]
+    [InlineData("keypress(F)", false)]
+    [InlineData("attack(0.1);万叶 e", false)]
+    [InlineData("夜兰 e;万叶 e", false)]
+    [InlineData("万叶 wait(1)", false)]
+    public void PreSwitchRequiresKazuhaAsFirstActorAfterOptionalPickupKeys(string text, bool expected)
+    {
+        var script = CombatScriptParser.ParseContext(text, false);
+        Assert.Equal(expected, PickupCombatScriptExecutor.StartsWithKazuha(script));
+    }
+
+    [Theory]
+    [InlineData(1, GIActions.SwitchMember1)]
+    [InlineData(2, GIActions.SwitchMember2)]
+    [InlineData(3, GIActions.SwitchMember3)]
+    [InlineData(4, GIActions.SwitchMember4)]
+    public void PreSwitchSendsOnlyOneMappedPressAcrossApproachFrames(int slot, GIActions action)
+    {
+        var input = new Mock<IInputChannel>(MockBehavior.Strict);
+        input.Setup(x => x.SimulateAction(action, KeyType.KeyPress)).Returns(input.Object);
+        using var progress = PickupWaypointProgress.TryBegin(1, counting: false)!;
+        int active = slot == 1 ? 2 : 1;
+        Assert.False(progress.TryPreSwitchKazuha(input.Object, active, slot, 4));
+        Assert.True(progress.ActivateCounting());
+        Assert.False(progress.TryPreSwitchKazuha(input.Object, -1, slot, 4));
+        Assert.False(progress.TryPreSwitchKazuha(input.Object, slot, slot, 4));
+        Assert.False(progress.TryPreSwitchKazuha(input.Object, active, 0, 4));
+        Assert.False(progress.TryPreSwitchKazuha(input.Object, active, 5, 4));
+        Assert.True(progress.TryPreSwitchKazuha(input.Object, active, slot, 4));
+        Assert.False(progress.TryPreSwitchKazuha(input.Object, active, slot, 4));
+        input.Verify(x => x.SimulateAction(action, KeyType.KeyPress), Times.Once);
+        input.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("reached")]
+    [InlineData("cancelled")]
+    [InlineData("departing")]
+    [InlineData("disposed")]
+    public void PreSwitchDoesNotSendAfterPickupWindowEnds(string reason)
+    {
+        using var route = new CancellationTokenSource();
+        using var progress = PickupWaypointProgress.TryBegin(1, route.Token)!;
+        if (reason == "reached")
+        {
+            for (var i = 0; i < 3; i++) progress.Observe(new PickupRowObservation(true, []));
+            var row = new PickupRowObservation(true, [new PickupVisualRow(563, 0x789CE33256DBE2AC)]);
+            progress.Observe(row);
+            progress.Observe(row);
+            Assert.True(progress.ReachedToken.IsCancellationRequested);
+        }
+        if (reason == "cancelled") route.Cancel();
+        if (reason == "departing") Assert.True(progress.BeginDeparture());
+        if (reason == "disposed") progress.Dispose();
+        var input = new Mock<IInputChannel>(MockBehavior.Strict);
+        Assert.False(progress.TryPreSwitchKazuha(input.Object, 1, 2, 4));
+        input.VerifyNoOtherCalls();
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task CancelDuringWait_ReleasesOnlyKeysOwnedByThisNodeAndKeepsCancellationReason(bool stopRoute)

@@ -113,6 +113,23 @@ internal sealed class PickupWaypointProgress : IDisposable
             Volatile.Write(ref _targetCompleted, true);
     }
 
+    internal bool KazuhaSwitchIssued { get; private set; }
+
+    internal bool CanPreSwitch => _counting && !_departing && !IsDisposed && !KazuhaSwitchIssued &&
+        !_routeToken.IsCancellationRequested && !ReachedToken.IsCancellationRequested;
+
+    internal bool TryPreSwitchKazuha(IInputChannel input, int activeIndex, int kazuhaIndex, int partySize)
+    {
+        if (activeIndex < 1 || activeIndex > partySize || kazuhaIndex < 1 || kazuhaIndex > partySize ||
+            kazuhaIndex > 5 || activeIndex == kazuhaIndex || !CanPreSwitch)
+            return false;
+
+        // 仅由移动循环调用。角色键发出后立即返回，后续动作沿用原有出战确认。
+        KazuhaSwitchIssued = true;
+        input.SimulateAction(PathExecutor.SwitchMemberAction(kazuhaIndex));
+        return true;
+    }
+
     internal bool ActivateCounting()
     {
         lock (Gate)

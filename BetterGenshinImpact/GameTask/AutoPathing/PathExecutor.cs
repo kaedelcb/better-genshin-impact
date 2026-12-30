@@ -1452,7 +1452,8 @@ public partial class PathExecutor
                                         fastSyncId: __nextPendingSyncId, fastSyncWaypoint: __nextPendingSyncWaypoint,
                                         moveBeforeMainAvatarConfirmation: moveBeforeMainAvatarConfirmation,
                                         allowContinuousForwardHandoff: __fastSyncId == null && !CanUseWaypointPickup(waypoint) && !moveBeforeMainAvatarConfirmation,
-                                        continuousMovementTarget: continuousTarget);
+                                        continuousMovementTarget: continuousTarget,
+                                        approachPickup: pickupWindow.GetForPoint(waypointIndex, out _));
                                 }
                             }
                             
@@ -3576,7 +3577,8 @@ public partial class PathExecutor
         bool isPoint = true, double? closeDistance = null, string? fastSyncId = null, WaypointForTrack? fastSyncWaypoint = null,
         bool escapeClimbOnReturn = false, double? returnMoveBudgetSeconds = null,
         bool moveBeforeMainAvatarConfirmation = false, TrustedMiniMapPosition? trustedPosition = null,
-        bool allowContinuousForwardHandoff = false, WaypointForTrack? continuousMovementTarget = null)
+        bool allowContinuousForwardHandoff = false, WaypointForTrack? continuousMovementTarget = null,
+        PickupWaypointProgress? approachPickup = null)
     {
         await DrainContinuousForwardCleanupAsync();
         trustedPosition ??= isPoint ? GetRoutePositionScope(waypoint) : ReturnPositionScope;
@@ -4422,7 +4424,15 @@ public partial class PathExecutor
                                                                               || waypoint.MoveMode == MoveModeEnum.Jump.Code || (waypoint.MoveMode == MoveModeEnum.Climb.Code && distance < 20)) && avatar?.Name == "玛薇卡"));
             
 
-            if (!fightReached && !yellowBlood && relay != null && !teapotState.TravelStopRequested)
+            // 只在本点的普通地面移动中让出角色键，保留同一帧的到达、脱困和转向判断。
+            bool pickupSwitch = approachPickup != null && !yellowBlood && freshForHandoff && !skipSoloHurryForStall &&
+                !teapotState.HurryInputBusy && !teapotState.OwnsStallDetection && !teapotState.StallSuppressSprint &&
+                !teapotState.HurryOnIn && teapotState.PendingGroundSwitch == null && !teapotState.AwaitingApproachTurn &&
+                (!teapotState.TravelStopRequested || teapotState.TravelStopReady) &&
+                !(PartyConfig.UseNewHurrySystem && avatar != null && (hurryOnState.FlyingState ||
+                    hurryOnState.VaresaNightsoulSeen || hurryOnState.PendingApproach && avatar.IsActive(screen2))) &&
+                TryPreSwitchKazuha(approachPickup, waypoint, position, screen2, frameTick);
+            if (!pickupSwitch && !fightReached && !yellowBlood && relay != null && !teapotState.TravelStopRequested)
             {
                 var sprintBefore = teapotState.SprintMouseLogo;
                 var suppressedBefore = teapotState.StallSuppressSprint;
@@ -4450,7 +4460,7 @@ public partial class PathExecutor
             {
                 // 新赶路系统启用时跳过旧版赶路逻辑（公版赶路放在下方到达判断与视角旋转之后执行）
                 bool skipOldHurry = PartyConfig.UseNewHurrySystem;
-                if (relay == null && !carryWalk && !teapotState.TravelStopRequested && !skipSoloHurryForStall && !PartyConfig.UseNewHurrySystem && avatar != null &&
+                if (!pickupSwitch && relay == null && !carryWalk && !teapotState.TravelStopRequested && !skipSoloHurryForStall && !PartyConfig.UseNewHurrySystem && avatar != null &&
                     !teapotState.StallMovementPaused &&
                     !(soloGroundTravel && !teapotState.LegacyApproachStopping && freshTravelDistance &&
                         KeepLegacyGroundSkill(teapotState, avatar, screen2, waypoint, skillNext, skillNextDistance, distance, originalMove, frameTick)))
@@ -4897,7 +4907,7 @@ public partial class PathExecutor
             }
 
             // 公版/新版赶路逻辑（放在到达判断、脱困和视角旋转之后，与公版主循环顺序一致，避免 return true 跳过转向与到达检测）
-            if (PartyConfig.UseNewHurrySystem && avatar != null && isPoint && !yellowBlood)
+            if (!pickupSwitch && PartyConfig.UseNewHurrySystem && avatar != null && isPoint && !yellowBlood)
             {
                 var hurryOnResult = await TryHurryOnAsync(diff ?? 0, waypoint, distance, screen2, num, hurryOnState);
                 if (hurryOnResult)
@@ -5260,16 +5270,20 @@ public partial class PathExecutor
                 await Delay(500, ct);
             }
 
+            bool matched = false;
             if (trustedPosition == null)
-                position = await GetPosition(screen, waypoint, observePickupPosition);
+                (position, _) = await GetPositionAndTime(screen, waypoint, observePickupPosition: observePickupPosition,
+                    observeMatch: value => matched = value);
             else
             {
                 // 攀爬脱离后用新截图，不拿动作前的画面计算朝向。
                 using var fresh = escapedClimb ? CaptureToRectArea() : null;
                 (position, _) = await ReadTrustedMovementAsync(trustedPosition, fresh ?? screen, waypoint,
-                    isRouteMovement, observePickupPosition);
+                    isRouteMovement, observePickupPosition, observeMatch: value => matched = value);
                 if (position == default) return false;
             }
+            if (arrivalPickup != null && matched && !escapedClimb)
+                TryPreSwitchKazuha(arrivalPickup, waypoint, position, screen, ArrivalFrameTick(screen));
             var distance = Navigation.GetDistance(waypoint, position);
 
             // 坐标跳变护栏（hoeing-kazuha-return-movecloseto-jump-guard spec，C2）：
@@ -5387,6 +5401,28 @@ public partial class PathExecutor
 
     internal bool CanUseWaypointPickup(Waypoint waypoint)
         => PartyConfig.EnablePickupTargetCount && PickupWaypointApproachWindow.IsPickupTarget(waypoint);
+
+    private bool TryPreSwitchKazuha(PickupWaypointProgress pickup, WaypointForTrack waypoint, Point2f position,
+        ImageRegion frame, long frameTick)
+    {
+        if (!CanUseWaypointPickup(waypoint) || !PickupWaypointApproachWindow.IsWithinStartDistance(waypoint, position, out var distance))
+            return false;
+        if (pickup.KazuhaSwitchIssued) return true;
+        if (!pickup.CanPreSwitch || waypoint.Action != ActionEnum.CombatScript.Code ||
+            !PickupCombatScriptExecutor.StartsWithKazuha(waypoint.CombatScript) ||
+            _combatScenes?.SelectAvatar(AvatarSwitchIndexDecisions.KazuhaName) is not { } kazuha ||
+            SkipRouteRequested || MultiplayerCoordinator?.IsAbortRequested == true ||
+            !ContinuousForwardFrameSafe(frame) || Bv.IsInRevivePrompt(frame) || Bv.CurrentAvatarIsLowHp(frame) ||
+            ReadStopAvatar(frame) is not { } active || IsTeapotTravelActiveByFrame(active, frame) ||
+            !ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64))
+            return false;
+
+        ct.ThrowIfCancellationRequested();
+        if (!pickup.TryPreSwitchKazuha(InputHub.Foreground, active.Index, kazuha.Index, _combatScenes.AvatarCount))
+            return false;
+        Logger.LogInformation("【拾取达标】距目标 {Distance:F2}，已发送万叶切换键（{Index}号位），继续寻路", distance, kazuha.Index);
+        return true;
+    }
 
     private Action<Point2f>? CreatePickupApproachObserver(PickupWaypointApproachWindow window,
         IReadOnlyList<WaypointForTrack> segment, int currentIndex, bool isLastSegment, string routeName, int segmentOffset)
