@@ -5115,10 +5115,15 @@ public partial class PathExecutor
                     ? freshTravelDistance && teapotState.TryOrdinaryGlide(distance, frameTick, glideMotion == MotionStatus.Normal)
                     : glideMotion != MotionStatus.Fly && (!mavuikaGlide || freshTravelDistance && !teapotState.BlockOrdinaryGlideJump(frameTick)))
                 {
+                    if (mavuikaGlide && !yellowBlood)
+                    {
+                        if (!teapotState.TrySendGlideJump(frameTick, () => InputHub.Foreground.SimulateAction(GIActions.Jump)))
+                            continue;
+                    }
+                    else InputHub.Foreground.SimulateAction(GIActions.Jump);
                     if (useTeapotGlide)
                         Logger.LogInformation("自动赶路：主循环普通滑翔按空格，路点 {Point}，动作 {Motion}，剩余 {Distance:F1}，帧龄 {Age}ms",
                             CurWaypoint.Item1 + 1, glideMotion, distance, Environment.TickCount64 - frameTick);
-                    InputHub.Foreground.SimulateAction(GIActions.Jump);
                     await Delay(200, ct);
                 }
 

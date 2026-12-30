@@ -552,13 +552,76 @@ public class TeapotHurryDistanceTests
         Assert.Equal(expected, MwkFlyJumpDecisions.DescentTime(original));
 
     [Theory]
-    [InlineData(0, 0, 0)]
-    [InlineData(270, 0, 270)]
-    [InlineData(900, 0, 900)]
-    [InlineData(2100, 0, 2100)]
-    [InlineData(2100, 1, 600)]
-    [InlineData(2100, 2, 800)]
-    public async Task RouteFlightWaitsForWhiteThenFinishesOnceAtTimeoutOrWhiteLoss(int planned, int lostAt, int duration)
+    [InlineData(49.4, 17.1, false)] // F028：计划 0ms
+    [InlineData(51.8, 23.3, false)] // F026：计划 10ms
+    [InlineData(57.1, 48.8, false)] // F027：计划 80ms
+    [InlineData(70.2, 48.4, false)] // 上车后已进入短段
+    [InlineData(100, 60, false)]
+    [InlineData(100, 60.1, true)]
+    [InlineData(147.8, 130.1, true)]
+    public async Task FlightRechecksRemainingDistanceBeforeSendingAnyMotorcycleJump(double initial, double remaining, bool expected)
+    {
+        var point = new PathExecutor.TeapotHurryOnState { MavuikaGlideReady = true };
+        long now = 1000;
+        int presses = 0;
+        int planned = point.PlanMavuikaRouteFlight(initial, true, true);
+        point.TravelDistance.Publish(initial, now, true);
+        Task Wait(int ms, CancellationToken token)
+        {
+            now += ms;
+            point.TravelDistance.Publish(remaining, now, true);
+            return Task.CompletedTask;
+        }
+        Assert.Equal(expected, await MwkFlyJumpDecisions.RunRouteFlightAsync(planned, 600, 200, () => true,
+            () => point.TryTakeOverFlight(planned, now, () => presses++), () => presses++, Wait, () => now, CancellationToken.None));
+        Assert.Equal(expected ? 2 : 0, presses);
+        Assert.True(point.MavuikaRouteHandled);
+        Assert.False(point.TryTakeOverFlight(planned, now, () => presses++));
+    }
+
+    [Fact]
+    public void OrdinaryGlideAndMotorcycleCannotBothPressOnTheSameFrame()
+    {
+        var pending = new TaskCompletionSource<bool>();
+        var point = new PathExecutor.TeapotHurryOnState { MavuikaGlideReady = true, MavuikaRouteFlightOwned = true, SoloAction = pending.Task };
+        int presses = 0;
+        long now = Environment.TickCount64;
+        point.TravelDistance.Publish(90, now, true);
+        Assert.True(point.TrySendGlideJump(now, () => presses++));
+        Assert.False(point.TryTakeOverFlight(900, now, () => presses++));
+        Assert.Equal(1, presses);
+        now = Environment.TickCount64 + 150;
+        point.TravelDistance.Publish(85, now, true);
+        Assert.True(point.TryTakeOverFlight(900, now, () => presses++));
+        Assert.False(point.TrySendGlideJump(now, () => presses++));
+        Assert.Equal(2, presses);
+        pending.SetResult(true);
+    }
+
+    [Fact]
+    public void TakeoverRejectsStaleDistanceAndRecentOrdinaryJumpWithoutConsumingTheFlight()
+    {
+        var point = new PathExecutor.TeapotHurryOnState { MavuikaGlideReady = true };
+        int presses = 0;
+        point.TravelDistance.Publish(100, 1000, true);
+        Assert.False(point.TryTakeOverFlight(900, 1301, () => presses++));
+        point.TravelDistance.Publish(90, 1301, true);
+        point.MarkMavuikaJump(1301);
+        Assert.False(point.TryTakeOverFlight(900, 1302, () => presses++));
+        Assert.False(point.MavuikaRouteHandled);
+        Assert.Equal(0, presses);
+        Assert.True(point.TryTakeOverFlight(900, 1451, () => presses++));
+        Assert.Equal(1, presses);
+    }
+
+    [Theory]
+    [InlineData(270, 0, 270, true)]
+    [InlineData(900, 0, 900, true)]
+    [InlineData(2100, 0, 2100, true)]
+    [InlineData(2100, 1, 800, false)]
+    [InlineData(2100, 2, 1000, false)]
+    [InlineData(700, 1, 700, false)]
+    public async Task RouteFlightRechecksWhiteAndOnlyFinishesWithFlightEvidence(int planned, int lostAt, int duration, bool finish)
     {
         long elapsed = 0;
         var samples = new List<long>();
@@ -566,15 +629,27 @@ public class TeapotHurryDistanceTests
         bool? Read()
         {
             samples.Add(elapsed);
-            return samples.Count - 1 != lostAt || lostAt == 0;
+            return lostAt == 0 || samples.Count - 1 < lostAt;
         }
         Task Wait(int ms, CancellationToken token) { elapsed += ms; return Task.CompletedTask; }
         Assert.True(await MwkFlyJumpDecisions.RunRouteFlightAsync(planned, 600, 200, Read,
-            () => jumps.Add(elapsed), () => jumps.Add(elapsed), Wait, () => elapsed, CancellationToken.None));
-        Assert.Equal(new long[] { 480, 480 + duration }, jumps);
+            () => { jumps.Add(elapsed); return true; }, () => jumps.Add(elapsed), Wait, () => elapsed, CancellationToken.None));
+        Assert.Equal(finish ? new long[] { 480, 480 + duration } : new long[] { 480 }, jumps);
         Assert.Equal(480, samples[0]);
-        for (int i = 1; i < samples.Count; i++) Assert.Equal(1080 + (i - 1) * 200, samples[i]);
+        if (lostAt > 0) Assert.Equal(lostAt + 2, samples.Count);
         Assert.Equal(480 + duration, elapsed);
+    }
+
+    [Fact]
+    public async Task WhitePointReturningOnNextSampleKeepsTheOriginalFlightTimer()
+    {
+        int elapsed = 0, samples = 0, finishes = 0;
+        await MwkFlyJumpDecisions.RunRouteFlightAsync(900, 600, 200, () => ++samples != 2,
+            () => true, () => finishes++, (ms, _) => { elapsed += ms; return Task.CompletedTask; },
+            () => elapsed, CancellationToken.None);
+        Assert.Equal(3, samples);
+        Assert.Equal(1380, elapsed);
+        Assert.Equal(1, finishes);
     }
 
     [Theory]
@@ -585,7 +660,7 @@ public class TeapotHurryDistanceTests
         int elapsed = 0;
         int jumps = 0;
         Assert.False(await MwkFlyJumpDecisions.RunRouteFlightAsync(900, 600, 200, () => white,
-            () => jumps++, () => jumps++, (ms, _) => { elapsed += ms; return Task.CompletedTask; },
+            () => { jumps++; return true; }, () => jumps++, (ms, _) => { elapsed += ms; return Task.CompletedTask; },
             () => elapsed, CancellationToken.None));
         Assert.Equal(480, elapsed);
         Assert.Equal(0, jumps);
@@ -596,7 +671,7 @@ public class TeapotHurryDistanceTests
     {
         int elapsed = 0, samples = 0, finishes = 0;
         await MwkFlyJumpDecisions.RunRouteFlightAsync(900, 600, 200, () => ++samples == 1 ? true : null,
-            () => { }, () => finishes++, (ms, _) => { elapsed += ms; return Task.CompletedTask; },
+            () => true, () => finishes++, (ms, _) => { elapsed += ms; return Task.CompletedTask; },
             () => elapsed, CancellationToken.None);
         Assert.Equal(3, samples);
         Assert.Equal(1380, elapsed);
@@ -614,7 +689,7 @@ public class TeapotHurryDistanceTests
         int elapsed = 0, waits = 0, jumps = 0;
         if (cancelAt == 0) route.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MwkFlyJumpDecisions.RunRouteFlightAsync(
-            900, 600, 200, () => true, () => jumps++, () => jumps++, (ms, token) =>
+            900, 600, 200, () => true, () => { jumps++; return true; }, () => jumps++, (ms, token) =>
             {
                 elapsed += ms;
                 if (++waits == cancelAt) route.Cancel();

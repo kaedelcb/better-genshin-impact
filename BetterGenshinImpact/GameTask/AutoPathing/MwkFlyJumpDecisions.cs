@@ -60,9 +60,13 @@ public static class MwkFlyJumpDecisions
         return (ms + ms * extra).ToString();
     }
 
-    // 检测失败不等于脱离飞行；只在白点消失时提前收尾。取消任何等待都不补发空格。
+    // 0/10/80ms 档短于一次按键的画面刷新期，不在普通滑翔后追加接管和收尾。
+    internal const int JumpSettlingMs = 150;
+    internal static bool CanTakeOver(int plannedMs, double remaining) =>
+        plannedMs >= JumpSettlingMs && RouteFlightTime(remaining) >= JumpSettlingMs;
+
     internal static async Task<bool> RunRouteFlightAsync(int plannedMs, int firstCheckMs, int intervalMs,
-        Func<bool?> readWhitePoint, Action takeoff, Action finish, Func<int, CancellationToken, Task> delay,
+        Func<bool?> readWhitePoint, Func<bool> tryTakeoff, Action finish, Func<int, CancellationToken, Task> delay,
         Func<long> clock, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -70,9 +74,10 @@ public static class MwkFlyJumpDecisions
         ct.ThrowIfCancellationRequested();
         if (readWhitePoint() != true) return false;
         ct.ThrowIfCancellationRequested();
-        takeoff();
+        if (!tryTakeoff()) return false;
         long started = clock();
         int nextCheck = firstCheckMs;
+        bool missing = false;
         while (true)
         {
             long elapsed = clock() - started;
@@ -80,11 +85,16 @@ public static class MwkFlyJumpDecisions
             int due = Math.Min(nextCheck, plannedMs);
             if (elapsed < due) await delay((int)(due - elapsed), ct);
             ct.ThrowIfCancellationRequested();
-            if (clock() - started >= plannedMs || readWhitePoint() == false) break;
+            if (clock() - started >= plannedMs && !missing) break;
+            // 首次丢失只复核，连续丢失或到期仍未恢复时直接交回滑翔，不再按空格。
+            var white = readWhitePoint();
+            ct.ThrowIfCancellationRequested();
+            if (white == false && missing) return true;
+            if (white.HasValue) missing = !white.Value;
             nextCheck = (int)(clock() - started) + intervalMs;
         }
         ct.ThrowIfCancellationRequested();
-        finish();
+        if (!missing) finish();
         return true;
     }
 

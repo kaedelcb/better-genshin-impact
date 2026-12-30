@@ -62,7 +62,7 @@ public partial class PathExecutor
         public long GroundJumpTick => Volatile.Read(ref _groundJumpTick);
         public void MarkGroundJump(long tick) => Volatile.Write(ref _groundJumpTick, tick);
         private long _jumpSettlesAt;
-        public void MarkMavuikaJump(long tick) => Volatile.Write(ref _jumpSettlesAt, tick + 150);
+        public void MarkMavuikaJump(long tick) => Volatile.Write(ref _jumpSettlesAt, tick + MwkFlyJumpDecisions.JumpSettlingMs);
         public bool MavuikaJumpSettling(long frameTick) => frameTick < Volatile.Read(ref _jumpSettlesAt);
         private long _holdSpaceFrame = long.MinValue;
         public void HoldMavuikaSpace(long frameTick) => _holdSpaceFrame = frameTick;
@@ -442,7 +442,7 @@ public partial class PathExecutor
         public int ContinueHurryOn = 0;
         public int IsClimbLogo = 0;
         public bool IsFlyingMwk = false;
-        public bool MavuikaRouteHandled; // 原版 Aa：同一路点只接管一次，避免重复调整下落时间。
+        public bool MavuikaRouteHandled; // 已接管或已判定为短段，避免同一路点再次启动摩托飞行。
         public bool GroundJumpSent;
         // JUMP 路点贴墙后仍需攀爬跳跃，等赶路交还按键再按空格。
         public bool CanSendRouteJump(MotionStatus motion, bool fresh) => fresh && !GroundJumpSent &&
@@ -469,6 +469,39 @@ public partial class PathExecutor
         }
         public bool BlockOrdinaryGlideJump(long frameTick) => MavuikaJumpSettling(frameTick) ||
             MavuikaRouteFlightBusy && !MavuikaGlideReady;
+
+        // 主循环的普通空格与后台接手共用同一把锁，避免两者同时通过检查。
+        private readonly object _glideInput = new();
+        public bool TrySendGlideJump(long frameTick, Action press)
+        {
+            lock (_glideInput)
+            {
+                if (BlockOrdinaryGlideJump(frameTick)) return false;
+                press();
+                MarkMavuikaJump(Environment.TickCount64);
+                return true;
+            }
+        }
+
+        public bool TryTakeOverFlight(int plannedMs, long now, Action press)
+        {
+            lock (_glideInput)
+            {
+                if (MovementEnded || TravelStopRequested || MavuikaRouteHandled ||
+                    !TravelDistance.TryRead(now, -1, out var latest, out _)) return false;
+                // 短段只交给普通滑翔，避免同一路点再次启动摩托接管。
+                if (!MwkFlyJumpDecisions.CanTakeOver(plannedMs, latest!.Distance))
+                {
+                    MavuikaRouteHandled = true;
+                    return false;
+                }
+                if (MavuikaJumpSettling(now)) return false;
+                MavuikaGlideReady = false;
+                press();
+                MavuikaRouteHandled = IsFlyingMwk = IsFlyingIn = true;
+                return true;
+            }
+        }
         public bool Relifed = false;
         public bool Mwktiao = true;
         public bool MwktiaoIn = false;
@@ -566,20 +599,24 @@ public partial class PathExecutor
             await MwkFlyJumpDecisions.RunRouteFlightAsync(plannedMs, TakeoffGracePeriod + DetectInterval, DetectInterval,
                 ReadWhitePoint, () =>
                 {
-                    point.MavuikaGlideReady = false;
-                    point.MavuikaRouteHandled = point.IsFlyingMwk = point.IsFlyingIn = true;
+                    if (!point.TryTakeOverFlight(plannedMs, Environment.TickCount64, PressJump))
+                    {
+                        Logger.LogDebug("自动赶路：玛薇卡未接管飞行，计划 {Duration} ms，短段 {Short}，继续普通滑翔",
+                            plannedMs, point.MavuikaRouteHandled);
+                        return false;
+                    }
                     if (waypoint.Action == ActionEnum.StopFlying.Code)
                         waypoint.ActionParams = MwkFlyJumpDecisions.DescentTime(waypoint.ActionParams);
-                    PressJump();
-                    if (plannedMs > 0) waypoint.MoveMode = MoveModeEnum.Dash.Code;
+                    waypoint.MoveMode = MoveModeEnum.Dash.Code;
                     Logger.LogInformation("自动赶路：玛薇卡白点确认，按空格接入飞行，计划 {Duration} ms，初始距离 {Distance:F1}，下落参数 {Params}",
                         plannedMs, initialDistance, waypoint.ActionParams);
+                    return true;
                 }, () =>
                 {
                     PressJump();
-                    point.HurryOnLogo = false;
                     Logger.LogInformation("自动赶路：玛薇卡飞行收尾按空格，交回普通滑翔");
                 }, Delay, () => Environment.TickCount64, token);
+            if (point.IsFlyingIn) point.HurryOnLogo = false;
         }
         finally
         {
