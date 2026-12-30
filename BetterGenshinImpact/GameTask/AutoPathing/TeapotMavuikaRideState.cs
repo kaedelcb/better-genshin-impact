@@ -94,6 +94,16 @@ internal sealed class TeapotMavuikaRideState
     }
 
     internal bool Active { get; private set; }
+    private bool _climbDropSent;
+
+    // 跨点共用同一轮骑乘记录，短暂失识或重复确认不恢复 X 额度。
+    internal bool CanDropFromClimb => Active && !_climbDropSent;
+    internal bool TryDropFromClimb()
+    {
+        if (!CanDropFromClimb) return false;
+        _climbDropSent = true;
+        return true;
+    }
     internal bool Missing => Active && _missingFrames > 0;
     internal bool CanProbeCooldown => Active && _missingFrames >= 3 && _lastFrame - _missingSince >= ConfirmationMs;
 
@@ -186,6 +196,7 @@ internal sealed class TeapotMavuikaRideState
         if (icon == TeapotMavuikaIcon.Riding)
         {
             ConfirmBoarded();
+            if (!Active) _climbDropSent = false;
             Active = true;
             _missingFrames = _boardableFrames = 0;
             _cooldownFrames = 0;

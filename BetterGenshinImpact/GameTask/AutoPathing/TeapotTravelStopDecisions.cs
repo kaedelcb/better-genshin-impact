@@ -13,9 +13,8 @@ internal enum TeapotTravelStopStep { Wait, Land, Dismount, Brake, Switch, Ready,
 // 地面骑行与主动跳飞共用同一段白点计时。路点交接不重置，灭灯立即结束。
 internal sealed class MavuikaGroundAirGuard
 {
-    internal static bool Applies(Waypoint current, Waypoint? next, bool bridge) =>
-        TeapotRelayDecisions.GroundTravel(current.MoveMode) && !bridge &&
-        !TeapotTravelStopDecisions.IsExplicitAirAction(current) && next?.MoveMode != MoveModeEnum.Fly.Code;
+    // 只看当前路点，下一点飞行或跨点衔接不能提前关闭保护。
+    internal static bool Applies(Waypoint current) => current.MoveMode != MoveModeEnum.Fly.Code;
 
     internal static bool HasAirIndicator(Vec3b pixel) =>
         pixel.Item0 >= 250 && pixel.Item1 >= 250 && pixel.Item2 >= 250;
@@ -49,7 +48,7 @@ internal sealed class MavuikaGroundAirGuard
             return false;
         }
         _litSince ??= tick;
-        if (tick - _litSince.Value < 3000) return false;
+        if (tick - _litSince.Value < 2000) return false;
         _landingSince = now;
         return true;
     }

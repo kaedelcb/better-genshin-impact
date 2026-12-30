@@ -9,6 +9,7 @@ using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.Model.Area;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
 using Moq;
 using OpenCvSharp;
 
@@ -33,7 +34,7 @@ public class TeapotTravelStopTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task GroundAirOnlyPlungesOnceAfterThreeSecondsOfWhiteAcrossPoints(bool jumped)
+    public async Task GroundAirOnlyPlungesOnceAfterTwoSecondsOfWhiteAcrossPoints(bool jumped)
     {
         var channel = new Mock<IInputChannel>();
         using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
@@ -44,13 +45,13 @@ public class TeapotTravelStopTests : IDisposable
             PathExecutor.ApplyGroundAirFrame(guard, state, white, tick, tick, CancellationToken.None);
         Assert.False(Frame(point, false, 500));
         Assert.False(guard.Tracking);
-        for (long tick = 1000; tick < 4000; tick += 200)
+        for (long tick = 1000; tick < 3000; tick += 200)
             Assert.False(Frame(tick < 2000 ? point : next, true, tick));
-        Assert.False(Frame(next, true, 3999));
+        Assert.False(Frame(next, true, 2999));
         channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, It.IsAny<KeyType>()), Times.Never);
-        Assert.True(Frame(next, true, 4000));
-        Assert.True(Frame(next, true, 4200));
-        Assert.False(Frame(next, false, 4300));
+        Assert.True(Frame(next, true, 3000));
+        Assert.True(Frame(next, true, 3200));
+        Assert.False(Frame(next, false, 3300));
         Assert.False(guard.Tracking);
         Assert.False(guard.Landing);
         channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, KeyType.KeyPress), Times.Once);
@@ -81,9 +82,9 @@ public class TeapotTravelStopTests : IDisposable
         for (long tick = 1000; tick <= 1600; tick += 200) Assert.False(guard.Observe(true, tick, tick));
         Assert.False(guard.Observe(false, 1687, 1687));
         Assert.False(guard.Tracking);
-        for (long tick = 2643; tick < 5643; tick += 200) Assert.False(guard.Observe(true, tick, tick));
-        Assert.False(guard.Observe(true, 5642, 5642));
-        Assert.True(guard.Observe(true, 5643, 5643));
+        for (long tick = 2643; tick < 4643; tick += 200) Assert.False(guard.Observe(true, tick, tick));
+        Assert.False(guard.Observe(true, 4642, 4642));
+        Assert.True(guard.Observe(true, 4643, 4643));
     }
 
     [Theory]
@@ -113,30 +114,61 @@ public class TeapotTravelStopTests : IDisposable
         Assert.False(guard.Tracking);
         Assert.False(guard.Observe(true, 1500, 1500));
         Assert.False(guard.Observe(true, 4500, 4500)); // 采样中断不能证明持续亮灯
-        for (long tick = 4800; tick < 7500; tick += 300) Assert.False(guard.Observe(true, tick, tick));
-        Assert.False(guard.Observe(true, 7500, 8001));
-        Assert.True(guard.Observe(true, 7500, 7500));
-        Assert.False(guard.Observe(null, 7700, 7700));
+        for (long tick = 4800; tick < 6500; tick += 300) Assert.False(guard.Observe(true, tick, tick));
+        Assert.False(guard.Observe(true, 6500, 7001));
+        Assert.True(guard.Observe(true, 6500, 6500));
+        Assert.False(guard.Observe(null, 6700, 6700));
         Assert.True(guard.Landing);
-        Assert.False(guard.LandingExpired(10499));
-        Assert.True(guard.LandingExpired(10500));
+        Assert.False(guard.LandingExpired(9499));
+        Assert.True(guard.LandingExpired(9500));
         guard.Reset();
         Assert.False(guard.Landing);
     }
 
     [Theory]
-    [InlineData("dash", "", "run", false, true)]
-    [InlineData("run", "fight", "dash", false, true)]
-    [InlineData("jump", "", "dash", false, false)]
-    [InlineData("fly", "stop_flying", "dash", false, false)]
-    [InlineData("dash", "stop_flying", "dash", false, false)]
-    [InlineData("dash", "", "fly", false, false)]
-    [InlineData("dash", "", "jump", true, false)]
-    public void GroundAirExcludesRouteAirActions(string move, string action, string next, bool bridge, bool expected)
+    [InlineData("dash", "", true)]
+    [InlineData("run", "fight", true)]
+    [InlineData("walk", "", true)]
+    [InlineData("jump", "", true)]
+    [InlineData("climb", "", true)]
+    [InlineData("swim", "", true)]
+    [InlineData("dash", "stop_flying", true)]
+    [InlineData("fly", "", false)]
+    [InlineData("fly", "stop_flying", false)]
+    public void GroundAirDependsOnlyOnCurrentMoveMode(string move, string action, bool expected)
     {
         _point.MoveMode = move;
         _point.Action = action;
-        Assert.Equal(expected, MavuikaGroundAirGuard.Applies(_point, new Waypoint { MoveMode = next }, bridge));
+        Assert.Equal(expected, MavuikaGroundAirGuard.Applies(_point));
+    }
+
+    [Fact]
+    public void MavuikaClimbDropsOncePerConfirmedRideAcrossPointsAndIconLoss()
+    {
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var ride = new TeapotMavuikaRideState();
+        bool Drop(string move, long tick, MotionStatus motion = MotionStatus.Climb) =>
+            PathExecutor.TryDropMavuikaClimb(ride, move, motion, tick, tick, CancellationToken.None);
+        Assert.False(Drop("dash", 900));
+        ride.Observe(TeapotMavuikaIcon.Riding, 1000);
+        Assert.False(Drop("climb", 1100));
+        Assert.False(Drop("fly", 1200));
+        Assert.False(Drop("dash", 1300, MotionStatus.Normal));
+        Assert.False(PathExecutor.TryDropMavuikaClimb(ride, "dash", MotionStatus.Climb, 1400, 1901, CancellationToken.None));
+        Assert.Throws<OperationCanceledException>(() => PathExecutor.TryDropMavuikaClimb(ride, "dash", MotionStatus.Climb, 1500, 1500, new CancellationToken(true)));
+        Assert.True(Drop("dash", 1600));
+        ride.Observe(TeapotMavuikaIcon.Unknown, 1700);
+        Assert.False(Drop("run", 1800));
+        ride.Observe(TeapotMavuikaIcon.Riding, 1900);
+        Assert.False(Drop("jump", 2000));
+        channel.Verify(c => c.SimulateAction(GIActions.Drop, KeyType.KeyPress), Times.Once);
+        ride.Reset();
+        Assert.False(Drop("dash", 2100));
+        ride.Observe(TeapotMavuikaIcon.Riding, 2200);
+        Assert.True(Drop("walk", 2300));
+        channel.Verify(c => c.SimulateAction(GIActions.Drop, KeyType.KeyPress), Times.Exactly(2));
+        channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, It.IsAny<KeyType>()), Times.Never);
     }
 
     [Fact]
@@ -146,9 +178,9 @@ public class TeapotTravelStopTests : IDisposable
         using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
         var guard = new MavuikaGroundAirGuard();
         await using var point = new PathExecutor.TeapotHurryOnState();
-        for (long tick = 1000; tick < 4000; tick += 300) guard.Observe(true, tick, tick);
+        for (long tick = 1000; tick < 3000; tick += 300) guard.Observe(true, tick, tick);
         Assert.Throws<OperationCanceledException>(() => PathExecutor.ApplyGroundAirFrame(guard, point,
-            true, 4000, 4000, new CancellationToken(true)));
+            true, 3000, 3000, new CancellationToken(true)));
         Assert.False(guard.Landing);
         channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, It.IsAny<KeyType>()), Times.Never);
     }

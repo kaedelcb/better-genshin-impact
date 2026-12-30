@@ -28,13 +28,31 @@ public partial class PathExecutor
         frame.Width > 1584 && frame.Height > 1028
             ? MavuikaGroundAirGuard.HasAirIndicator(frame.SrcMat.At<Vec3b>(1028, 1584)) : null;
 
-    private bool CheckMavuikaGroundAir(TeapotHurryOnState point, ImageRegion frame, long frameTick)
+    private bool CheckMavuikaGroundAir(TeapotHurryOnState point, TeapotMavuikaRideState ride,
+        ImageRegion frame, long frameTick, string originalMove)
     {
         if (!ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64)) return _mavuikaGroundAir.Landing;
         var active = ReadStopAvatar(frame);
         bool? white = active == null ? null : active.Name != "玛薇卡" ? false :
             IsPossessed(frame) || SwimmingConfirm(frame) ? null : ReadMavuikaGroundSpace(frame);
-        return ApplyGroundAirFrame(_mavuikaGroundAir, point, white, frameTick, Environment.TickCount64, ct);
+        // 只有已确认骑乘时才处理意外贴墙。路线要求攀爬时不抢按 X。
+        bool pause = ApplyGroundAirFrame(_mavuikaGroundAir, point, white, frameTick, Environment.TickCount64, ct);
+        if (pause || !white.HasValue || active?.Name != "玛薇卡" || !ride.CanDropFromClimb) return pause;
+        if (!TryDropMavuikaClimb(ride, originalMove, Bv.GetMotionStatus(frame), frameTick, Environment.TickCount64, ct)) return false;
+        point.RequestHurryStop();
+        point.TravelDistance.Invalidate();
+        return true; // 等下一张画面，不再使用本帧发其他动作。
+    }
+
+    internal static bool TryDropMavuikaClimb(TeapotMavuikaRideState ride, string move, MotionStatus motion,
+        long frameTick, long now, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (move == MoveModeEnum.Climb.Code || move == MoveModeEnum.Fly.Code || motion != MotionStatus.Climb ||
+            !ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now) || !ride.TryDropFromClimb()) return false;
+        InputHub.Foreground.SimulateAction(GIActions.Drop);
+        Logger.LogInformation("自动赶路：玛薇卡检测到攀爬，本轮首次按 X 脱离");
+        return true;
     }
 
     internal static bool ApplyGroundAirFrame(MavuikaGroundAirGuard guard, TeapotHurryOnState point,
@@ -50,7 +68,7 @@ public partial class PathExecutor
             point.TravelDistance.Invalidate();
             BrakeTeapotTravel();
             InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-            Logger.LogInformation("自动赶路：玛薇卡地面赶路 3 秒保护，第二键位白点持续亮，已发送下落攻击，等待白点消失");
+            Logger.LogInformation("自动赶路：玛薇卡地面赶路 2 秒保护，第二键位白点持续亮，已发送下落攻击，等待白点消失");
         }
         return guard.Landing;
     }

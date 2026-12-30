@@ -873,7 +873,7 @@ public partial class PathExecutor
                     if (distance > 4)
                     {
                         var isClimb = Bv.GetMotionStatus(screen2) == MotionStatus.Climb;
-                        if (isClimb && !st.HurryOnLogo&& st.IsClimbLogo<2 && waypoint.MoveMode != MoveModeEnum.Climb.Code)
+                        if (isClimb && !(st.UseGroundAirGuard && avatar.Name == "玛薇卡") && !st.HurryOnLogo && st.IsClimbLogo < 2 && waypoint.MoveMode != MoveModeEnum.Climb.Code)
                         {
                             await Delay(1000, ct);
                             InputHub.Foreground.SimulateAction(GIActions.Drop);
@@ -1237,7 +1237,7 @@ public partial class PathExecutor
                                     }
                                     
                                     var isClimb = Bv.GetMotionStatus(region3) == MotionStatus.Climb;
-                                    if (isClimb)
+                                    if (isClimb && !st.UseGroundAirGuard)
                                     {
                                         InputHub.Foreground.SimulateAction(GIActions.Drop);
                                         await Delay(500, ct);
