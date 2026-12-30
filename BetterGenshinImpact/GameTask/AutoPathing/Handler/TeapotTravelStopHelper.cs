@@ -11,6 +11,7 @@ using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
@@ -22,53 +23,81 @@ public partial class PathExecutor
 {
     private bool ProtectTeapotFooting => !PartyConfig.UseNewHurrySystem && !string.IsNullOrEmpty(PartyConfig.TeapotHurryOnAvatar) && _combatScenes != null;
 
-    private readonly MavuikaGroundAirGuard _mavuikaGroundAir = new();
+    private readonly GroundSpaceGuard _groundSpace = new();
 
-    internal static bool? ReadMavuikaGroundSpace(ImageRegion frame) =>
-        frame.Width > 1584 && frame.Height > 1028
-            ? MavuikaGroundAirGuard.HasAirIndicator(frame.SrcMat.At<Vec3b>(1028, 1584)) : null;
-
-    private bool CheckMavuikaGroundAir(TeapotHurryOnState point, TeapotMavuikaRideState ride,
-        ImageRegion frame, long frameTick, string originalMove)
+    // 第二键位的亮点只用于快速筛选。希诺宁等技能图标也可能覆盖同一个像素。
+    internal static bool? ReadGroundSpace(ImageRegion frame, Mat? template = null)
     {
-        if (!ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64)) return _mavuikaGroundAir.Landing;
-        var active = ReadStopAvatar(frame);
-        bool? white = active == null ? null : active.Name != "玛薇卡" ? false :
-            IsPossessed(frame) || SwimmingConfirm(frame) ? null : ReadMavuikaGroundSpace(frame);
-        // 只有已确认骑乘时才处理意外贴墙。路线要求攀爬时不抢按 X。
-        bool pause = ApplyGroundAirFrame(_mavuikaGroundAir, point, white, frameTick, Environment.TickCount64, ct);
-        if (pause || !white.HasValue || active?.Name != "玛薇卡" || !ride.CanDropFromClimb) return pause;
-        if (!TryDropMavuikaClimb(ride, originalMove, Bv.GetMotionStatus(frame), frameTick, Environment.TickCount64, ct)) return false;
-        point.RequestHurryStop();
-        point.TravelDistance.Invalidate();
-        return true; // 等下一张画面，不再使用本帧发其他动作。
+        if (frame.Width < 1638 || frame.Height < 1056) return null;
+        if (!GroundSpaceGuard.HasAirIndicator(frame.SrcMat.At<Vec3b>(1028, 1584))) return false;
+        template ??= ElementRecognition.Get("SpaceKey", frame).TemplateImageGreyMat;
+        if (template == null || template.Width != 60 || template.Height != 23) return null;
+        // 只匹配第二键位的字形，避开远程画面中按键边缘和背景的变化。
+        using var roi = new Mat(frame.SrcMat, new Rect(1562, 1024, 76, 32));
+        using var gray = new Mat();
+        Cv2.CvtColor(roi, gray, ColorConversionCodes.BGR2GRAY);
+        using var text = new Mat(template, new Rect(4, 3, 52, 17));
+        using var result = new Mat();
+        Cv2.MatchTemplate(gray, text, result, TemplateMatchModes.CCoeffNormed);
+        Cv2.MinMaxLoc(result, out _, out double score, out _, out _);
+        return score >= 0.8;
     }
 
-    internal static bool TryDropMavuikaClimb(TeapotMavuikaRideState ride, string move, MotionStatus motion,
-        long frameTick, long now, CancellationToken token)
+    private bool CheckGroundSpace(TeapotHurryOnState? point, ImageRegion frame, long tick)
     {
-        token.ThrowIfCancellationRequested();
-        if (move == MoveModeEnum.Climb.Code || move == MoveModeEnum.Fly.Code || motion != MotionStatus.Climb ||
-            !ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now) || !ride.TryDropFromClimb()) return false;
-        InputHub.Foreground.SimulateAction(GIActions.Drop);
+        if (!ContinuousTravelDecisions.FreshArrivalFrame(tick, Environment.TickCount64)) return _groundSpace.Landing;
+        bool? white = Bv.IsInMainUi(frame) && !IsPossessed(frame) && !SwimmingConfirm(frame) ? ReadGroundSpace(frame) : null;
+        bool wasLanding = _groundSpace.Landing;
+        bool pause = ApplyGroundAirFrame(_groundSpace, point, white, tick, Environment.TickCount64, ct);
+        if (pause && !wasLanding)
+            Logger.LogInformation("寻路：非 FLY 特殊 Space 持续亮 2 秒，已发送下落攻击，等待白点消失");
+        if (pause && _groundSpace.LandingExpired(Environment.TickCount64))
+        {
+            _groundSpace.Reset();
+            if (SoloTravelPoint) throw new TravelPointFailure("下落攻击后特殊空格未消失");
+            throw new RetryException("下落攻击后特殊空格未消失，重新核对路线");
+        }
+        return pause;
+    }
+
+    // X 与白点计时独立。FLY 接管后，即使摩托图标丢失也保留本轮赶路证据。
+    private bool CheckTravelClimb(TeapotHurryOnState point, TeapotMavuikaRideState ride,
+        ImageRegion frame, long tick, string originalMove)
+    {
+        if (originalMove == MoveModeEnum.Climb.Code || ride.ClimbDropSent || (!ride.CanDropFromClimb && !point.MavuikaRouteHandled) ||
+            !ContinuousTravelDecisions.FreshArrivalFrame(tick, Environment.TickCount64) ||
+            ReadStopAvatar(frame)?.Name != "玛薇卡" || SwimmingConfirm(frame)) return false;
+        if (!TryDropMavuikaClimb(ride, originalMove, Bv.GetMotionStatus(frame), tick, Environment.TickCount64, ct,
+                point.MavuikaRouteHandled)) return false;
+        point.RequestHurryStop();
+        point.TravelDistance.Invalidate();
         Logger.LogInformation("自动赶路：玛薇卡检测到攀爬，本轮首次按 X 脱离");
         return true;
     }
 
-    internal static bool ApplyGroundAirFrame(MavuikaGroundAirGuard guard, TeapotHurryOnState point,
+    internal static bool TryDropMavuikaClimb(TeapotMavuikaRideState ride, string move, MotionStatus motion,
+        long frameTick, long now, CancellationToken token, bool flightConfirmed = false)
+    {
+        token.ThrowIfCancellationRequested();
+        if (move == MoveModeEnum.Climb.Code || motion != MotionStatus.Climb ||
+            !ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now) || !ride.TryDropFromClimb(flightConfirmed)) return false;
+        InputHub.Foreground.SimulateAction(GIActions.Drop);
+        return true;
+    }
+
+    internal static bool ApplyGroundAirFrame(GroundSpaceGuard guard, TeapotHurryOnState? point,
         bool? white, long frameTick, long now, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         bool plunge = guard.Observe(white, frameTick, now);
-        if (white == false && !point.HurryInputBusy && !point.MavuikaJumpSettling(frameTick) &&
+        if (point != null && white == false && !point.HurryInputBusy && !point.MavuikaJumpSettling(frameTick) &&
             ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now)) point.MwktiaoIn = false;
         if (plunge)
         {
-            point.RequestHurryStop();
-            point.TravelDistance.Invalidate();
+            point?.RequestHurryStop();
+            point?.TravelDistance.Invalidate();
             BrakeTeapotTravel();
             InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-            Logger.LogInformation("自动赶路：玛薇卡地面赶路 2 秒保护，第二键位白点持续亮，已发送下落攻击，等待白点消失");
         }
         return guard.Landing;
     }
@@ -126,7 +155,7 @@ public partial class PathExecutor
         if (avatar == null) return TeapotFooting.Unknown;
         // 地面保护生效时，停车复核只等待白点消失，不另发普攻或提前下车。
         bool groundSpace = avatar.Name == "玛薇卡" && _relayActionPoint?.UseGroundAirGuard == true;
-        if (groundSpace && ReadMavuikaGroundSpace(frame) != false) return TeapotFooting.Transition;
+        if (groundSpace && ReadGroundSpace(frame) != false) return TeapotFooting.Transition;
         var motion = groundSpace ? MotionStatus.Normal : Bv.GetMotionStatus(frame);
         if (!TeapotRelayDecisions.Supported(avatar.Name))
             return motion == MotionStatus.Normal && !SwimmingConfirm(frame) ? TeapotFooting.OtherRole : TeapotFooting.Unknown;

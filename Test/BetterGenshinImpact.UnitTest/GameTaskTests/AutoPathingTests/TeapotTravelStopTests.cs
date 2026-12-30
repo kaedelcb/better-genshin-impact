@@ -38,7 +38,7 @@ public class TeapotTravelStopTests : IDisposable
     {
         var channel = new Mock<IInputChannel>();
         using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
-        var guard = new MavuikaGroundAirGuard();
+        var guard = new GroundSpaceGuard();
         await using var point = new PathExecutor.TeapotHurryOnState { MwktiaoIn = jumped, GroundJumpSent = jumped };
         await using var next = new PathExecutor.TeapotHurryOnState();
         bool Frame(PathExecutor.TeapotHurryOnState state, bool white, long tick) =>
@@ -65,7 +65,7 @@ public class TeapotTravelStopTests : IDisposable
     {
         var channel = new Mock<IInputChannel>();
         using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
-        var guard = new MavuikaGroundAirGuard();
+        var guard = new GroundSpaceGuard();
         await using var point = new PathExecutor.TeapotHurryOnState { MwktiaoIn = true, GroundJumpSent = true };
         for (long tick = 1000; tick <= 5000; tick += 200)
             Assert.False(PathExecutor.ApplyGroundAirFrame(guard, point, false, tick, tick, CancellationToken.None));
@@ -78,7 +78,7 @@ public class TeapotTravelStopTests : IDisposable
     [Fact]
     public void F073SecondJumpCannotInheritTimeAfterOneDarkFrame()
     {
-        var guard = new MavuikaGroundAirGuard();
+        var guard = new GroundSpaceGuard();
         for (long tick = 1000; tick <= 1600; tick += 200) Assert.False(guard.Observe(true, tick, tick));
         Assert.False(guard.Observe(false, 1687, 1687));
         Assert.False(guard.Tracking);
@@ -97,16 +97,45 @@ public class TeapotTravelStopTests : IDisposable
     [InlineData(34, 31, 30, false)]
     public void GroundAirReadsOnlySecondSlotPixel(byte blue, byte green, byte red, bool expected)
     {
+        Assert.Equal(expected, GroundSpaceGuard.HasAirIndicator(new Vec3b(blue, green, red)));
+    }
+
+    [Fact]
+    public void GroundSpaceRequiresTextInSecondSlotNotJustWhitePixelOrOtherKey()
+    {
         using var frame = new ImageRegion(new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Black), 0, 0);
-        frame.SrcMat.Set(1028, 1692, new Vec3b(255, 255, 255)); // 普通键位不能代替第二键位
-        frame.SrcMat.Set(1028, 1584, new Vec3b(blue, green, red));
-        Assert.Equal(expected, PathExecutor.ReadMavuikaGroundSpace(frame));
+        using var template = new Mat(23, 60, MatType.CV_8UC1, Scalar.White);
+        Cv2.PutText(template, "Space", new Point(4, 17), HersheyFonts.HersheySimplex, 0.5, Scalar.Black);
+        using var color = new Mat();
+        Cv2.CvtColor(template, color, ColorConversionCodes.GRAY2BGR);
+        using var other = new Mat(frame.SrcMat, new Rect(1670, 1027, 60, 23));
+        color.CopyTo(other);
+        frame.SrcMat.Set(1028, 1584, new Vec3b(255, 255, 255));
+        Assert.False(PathExecutor.ReadGroundSpace(frame, template));
+        using var second = new Mat(frame.SrcMat, new Rect(1565, 1028, 60, 23));
+        color.CopyTo(second);
+        Assert.True(PathExecutor.ReadGroundSpace(frame, template));
+        frame.SrcMat.Set(1028, 1584, new Vec3b(34, 31, 30));
+        Assert.False(PathExecutor.ReadGroundSpace(frame, template));
+    }
+
+    [Fact]
+    public void GroundSpaceWorksWithoutAnyTravelStateDuringFineApproach()
+    {
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var guard = new GroundSpaceGuard();
+        for (long tick = 1000; tick < 3000; tick += 200)
+            Assert.False(PathExecutor.ApplyGroundAirFrame(guard, null, true, tick, tick, CancellationToken.None));
+        Assert.True(PathExecutor.ApplyGroundAirFrame(guard, null, true, 3000, 3000, CancellationToken.None));
+        Assert.False(PathExecutor.ApplyGroundAirFrame(guard, null, false, 3100, 3100, CancellationToken.None));
+        channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, KeyType.KeyPress), Times.Once);
     }
 
     [Fact]
     public void GroundAirDoesNotCountMissingStaleOrRepeatedFrames()
     {
-        var guard = new MavuikaGroundAirGuard();
+        var guard = new GroundSpaceGuard();
         Assert.False(guard.Observe(true, 1000, 1000));
         Assert.False(guard.Observe(false, 1000, 1000));
         Assert.True(guard.Tracking);
@@ -139,7 +168,7 @@ public class TeapotTravelStopTests : IDisposable
     {
         _point.MoveMode = move;
         _point.Action = action;
-        Assert.Equal(expected, MavuikaGroundAirGuard.Applies(_point));
+        Assert.Equal(expected, GroundSpaceGuard.Applies(_point));
     }
 
     [Fact]
@@ -153,7 +182,7 @@ public class TeapotTravelStopTests : IDisposable
         Assert.False(Drop("dash", 900));
         ride.Observe(TeapotMavuikaIcon.Riding, 1000);
         Assert.False(Drop("climb", 1100));
-        Assert.False(Drop("fly", 1200));
+        Assert.False(Drop("fly", 1200, MotionStatus.Fly));
         Assert.False(Drop("dash", 1300, MotionStatus.Normal));
         Assert.False(PathExecutor.TryDropMavuikaClimb(ride, "dash", MotionStatus.Climb, 1400, 1901, CancellationToken.None));
         Assert.Throws<OperationCanceledException>(() => PathExecutor.TryDropMavuikaClimb(ride, "dash", MotionStatus.Climb, 1500, 1500, new CancellationToken(true)));
@@ -172,11 +201,39 @@ public class TeapotTravelStopTests : IDisposable
     }
 
     [Fact]
+    public void ZF008FlightClimbDropsOnceWithoutCurrentRideIcon()
+    {
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var ride = new TeapotMavuikaRideState();
+        bool Check(long tick, bool confirmed) => PathExecutor.TryDropMavuikaClimb(ride, "fly", MotionStatus.Climb,
+            tick, tick, CancellationToken.None, confirmed);
+        Assert.False(Check(900, false));
+        Assert.True(Check(1000, true));
+        for (int i = 1; i < 8; i++) Assert.False(Check(1000 + i * 350, true));
+        channel.Verify(c => c.SimulateAction(GIActions.Drop, KeyType.KeyPress), Times.Once);
+        channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, It.IsAny<KeyType>()), Times.Never);
+    }
+
+    [Fact]
+    public void ClimbAfterRideIconDisappearsStillHasOneDropUntilReset()
+    {
+        var ride = new TeapotMavuikaRideState();
+        ride.Observe(TeapotMavuikaIcon.Riding, 1000);
+        for (int i = 1; i <= 3; i++) ride.Observe(TeapotMavuikaIcon.Boardable, 1000 + 300 * i);
+        Assert.False(ride.Active);
+        Assert.True(ride.TryDropFromClimb(false));
+        Assert.False(ride.TryDropFromClimb(false));
+        ride.Reset();
+        Assert.False(ride.TryDropFromClimb(false));
+    }
+
+    [Fact]
     public async Task GroundAirCancellationPreemptsAttack()
     {
         var channel = new Mock<IInputChannel>();
         using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
-        var guard = new MavuikaGroundAirGuard();
+        var guard = new GroundSpaceGuard();
         await using var point = new PathExecutor.TeapotHurryOnState();
         for (long tick = 1000; tick < 3000; tick += 300) guard.Observe(true, tick, tick);
         Assert.Throws<OperationCanceledException>(() => PathExecutor.ApplyGroundAirFrame(guard, point,

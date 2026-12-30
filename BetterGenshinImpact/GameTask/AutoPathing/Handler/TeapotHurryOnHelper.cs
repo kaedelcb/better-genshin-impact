@@ -752,7 +752,7 @@ public partial class PathExecutor
                                 if (Bv.GetMotionStatus(screen2) != MotionStatus.Fly || !(screen2.SrcMat.At<Vec3b>(1028, 1584).Item0 == 255 && screen2.SrcMat.At<Vec3b>(1028, 1584).Item1 == 255 && screen2.SrcMat.At<Vec3b>(1028, 1584).Item2 == 255)
                                     || nextWaypoint?.Action != MoveModeEnum.Fly.Code || waypoint.Action != MoveModeEnum.Fly.Code)
                                 {
-                                    var isFlying = st.UseGroundAirGuard ? ReadMavuikaGroundSpace(screen2) != false :
+                                    var isFlying = st.UseGroundAirGuard ? ReadGroundSpace(screen2) != false :
                                         Bv.GetMotionStatus(screen2) == MotionStatus.Fly;
                                     // 仍在空中，等待真实落地后再确认切人/退出；不一次性消耗接近机会。
                                     if (isFlying && st.LegacyGroundApproaching)
@@ -850,7 +850,7 @@ public partial class PathExecutor
                     if (distance > 4)
                     {
                         var isClimb = Bv.GetMotionStatus(screen2) == MotionStatus.Climb;
-                        if (isClimb && !(st.UseGroundAirGuard && avatar.Name == "玛薇卡") && !st.HurryOnLogo && st.IsClimbLogo < 2 && waypoint.MoveMode != MoveModeEnum.Climb.Code)
+                        if (isClimb && avatar.Name != "玛薇卡" && !st.HurryOnLogo && st.IsClimbLogo < 2 && waypoint.MoveMode != MoveModeEnum.Climb.Code)
                         {
                             await Delay(1000, ct);
                             InputHub.Foreground.SimulateAction(GIActions.Drop);
@@ -1212,7 +1212,7 @@ public partial class PathExecutor
                                     }
                                     
                                     var isClimb = Bv.GetMotionStatus(region3) == MotionStatus.Climb;
-                                    if (isClimb && !st.UseGroundAirGuard)
+                                    if (isClimb && !st.UseGroundAirGuard && !st.UseMavuikaGlide)
                                     {
                                         InputHub.Foreground.SimulateAction(GIActions.Drop);
                                         await Delay(500, ct);

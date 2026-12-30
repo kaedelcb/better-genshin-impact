@@ -10,8 +10,8 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 internal enum TeapotFooting { Unknown, OtherRole, Airborne, ActiveSkill, BrakeRequired, Ground, Transition, GroundUncertain, ExitCooldown, Braking, Boardable }
 internal enum TeapotTravelStopStep { Wait, Land, Dismount, Brake, Switch, Ready, Failed }
 
-// 地面骑行与主动跳飞共用同一段白点计时。路点交接不重置，灭灯立即结束。
-internal sealed class MavuikaGroundAirGuard
+// 非飞行路点共用同一段特殊空格计时。路点交接不重置，灭灯立即结束。
+internal sealed class GroundSpaceGuard
 {
     // 只看当前路点，下一点飞行或跨点衔接不能提前关闭保护。
     internal static bool Applies(Waypoint current) => current.MoveMode != MoveModeEnum.Fly.Code;
@@ -41,7 +41,7 @@ internal sealed class MavuikaGroundAirGuard
             _litSince = _landingSince = null;
             return false;
         }
-        // 无法识别出战或画面不完整时，不用未知帧补足连续亮灯时间，也不重复发键。
+        // 画面不完整或不可操作时，不用未知帧补足连续亮灯时间，也不重复发键。
         if (white == null || Landing)
         {
             if (!Landing) _litSince = null;

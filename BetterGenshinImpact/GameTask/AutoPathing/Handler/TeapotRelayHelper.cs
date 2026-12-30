@@ -72,7 +72,7 @@ public partial class PathExecutor
     private void InitializeTeapotRelay()
     {
         _teapotRelay?.CdProbe.Invalidate();
-        _mavuikaGroundAir.Reset();
+        _groundSpace.Reset();
         _teapotSoloStall.Reset();
         _teapotSoloMavuikaRide.Reset();
         _teapotRelay = null;
@@ -92,7 +92,7 @@ public partial class PathExecutor
 
     private void InvalidateTeapotTravel()
     {
-        _mavuikaGroundAir.Reset();
+        _groundSpace.Reset();
         _teapotSoloStall.Reset();
         _teapotSoloMavuikaRide.Reset();
         if (_teapotRelay is not { } relay) return;

@@ -3804,10 +3804,12 @@ public partial class PathExecutor
         if (afterSwitch != null) entryFrameTick = ArrivalFrameTick(afterSwitch);
         teapotState.RefreshFrame = false;
         bool groundHurry = soloStallManaged || relay != null && (TeapotRelayDecisions.GroundTravel(originalMove) || carryWalk);
-        bool guardGroundAir = isPoint && ProtectTeapotFooting && MavuikaGroundAirGuard.Applies(waypoint) &&
+        // 以进入路点时的原始模式为准，FLY 期间临时改成 dash 也不能启动地面保护。
+        bool guardGroundAir = isPoint && GroundSpaceGuard.Applies(waypoint);
+        bool checkTravelClimb = isPoint && ProtectTeapotFooting &&
             (travelAvatar != null || relay != null && ResolveRelayCandidates(relay).Contains("玛薇卡"));
-        teapotState.UseGroundAirGuard = guardGroundAir;
-        if (!guardGroundAir || relocalizeAtEntry) _mavuikaGroundAir.Reset();
+        teapotState.UseGroundAirGuard = guardGroundAir && checkTravelClimb;
+        if (!guardGroundAir || relocalizeAtEntry) _groundSpace.Reset();
         var approach = isPoint && !PartyConfig.UseNewHurrySystem && ContinuousTravelDecisions.GroundMove(originalMove) &&
             !TeapotTravelStopDecisions.IsExplicitAirAction(waypoint)
             ? new TeapotApproachGuard() : null;
@@ -3996,7 +3998,7 @@ public partial class PathExecutor
         
         while (!ct.IsCancellationRequested)
         {
-            if (!_mavuikaGroundAir.Landing && teapotState.CanResumeForward && !teapotState.OrdinaryFallback && !teapotState.ReviewingDuringNavigation &&
+            if (!_groundSpace.Landing && teapotState.CanResumeForward && !teapotState.OrdinaryFallback && !teapotState.ReviewingDuringNavigation &&
                 trustedPosition == null && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
             {
                 await SettleStoppedContinuousInputAsync(teapotState);
@@ -4065,6 +4067,16 @@ public partial class PathExecutor
                 Logger.LogInformation("自动赶路：检测到附身，交回路线移动");
             }
             yellowBlood = possessed;
+            // 先检查当前画面，再做定位和赶路调度。非 FLY 不依赖角色和赶路配置。
+            if (guardGroundAir && CheckGroundSpace(teapotState, screen2, frameTick) ||
+                checkTravelClimb && !yellowBlood && CheckTravelClimb(teapotState,
+                    relay?.Record("玛薇卡").Mavuika ?? _teapotSoloMavuikaRide, screen2, frameTick, originalMove))
+            {
+                stuckWindow.Suspend();
+                fastMode = false;
+                await Delay(moveLoopDelayMs, ct);
+                continue;
+            }
             if (teapotState.PendingGroundSwitch is { } switching && !Bv.IsInMainUi(screen2))
             {
                 teapotState.PendingGroundSwitch = null;
@@ -4130,7 +4142,7 @@ public partial class PathExecutor
              if (trustedPosition != null)
              {
                  if (position == default) return; // 可选回点失败，不继续使用哨兵坐标。
-                 if (!_mavuikaGroundAir.Landing && teapotState.CanResumeForward && !teapotState.ReviewingDuringNavigation && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+                 if (!_groundSpace.Landing && teapotState.CanResumeForward && !teapotState.ReviewingDuringNavigation && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
                  {
                      fastMode = false;
                      await SettleStoppedContinuousInputAsync(teapotState);
@@ -4168,7 +4180,7 @@ public partial class PathExecutor
              relocalizeNextFrame = false;
              if (trustedPosition == null && additionalTimeInMs>0)
              {
-                 if (!_mavuikaGroundAir.Landing && teapotState.CanResumeForward && !teapotState.ReviewingDuringNavigation && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+                 if (!_groundSpace.Landing && teapotState.CanResumeForward && !teapotState.ReviewingDuringNavigation && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
                  {
                      await SettleStoppedContinuousInputAsync(teapotState);
                      ForgetVaresaDashAfterStop(teapotState, relay);
@@ -4321,24 +4333,6 @@ public partial class PathExecutor
                 ContinuousTravelDecisions.OrientationCompatible(new Point2f((float)waypoint.X, (float)waypoint.Y), nextWaypoint, continuousMovementTarget);
             var skillNext = blendOrientation ? continuousMovementTarget : nextWaypoint;
             var skillNextDistance = blendOrientation ? continuousNextDistance : nextDistance;
-            if (guardGroundAir && !yellowBlood && !teapotState.StallCancelling && !teapotState.StallMovementPaused)
-            {
-                var ride = relay?.Record("玛薇卡").Mavuika ?? _teapotSoloMavuikaRide;
-                if (CheckMavuikaGroundAir(teapotState, ride, screen2, frameTick, originalMove))
-                {
-                    // 在新的落地证据出现前，不让换人、接力和技能按键打断下落攻击。
-                    if (_mavuikaGroundAir.LandingExpired(Environment.TickCount64))
-                    {
-                        _mavuikaGroundAir.Reset();
-                        if (SoloTravelPoint) throw new TravelPointFailure("玛薇卡下落攻击后未确认落地");
-                        throw new RetryException("玛薇卡下落攻击后未确认落地，重新核对路线");
-                    }
-                    stuckWindow.Suspend();
-                    fastMode = false;
-                    await Delay(moveLoopDelayMs, ct);
-                    continue;
-                }
-            }
             if (teapotState.StallExit is { } exit)
             {
                 await ConfirmStallExitAsync(teapotState, exit, screen2, frameTick, position, freshTravelDistance);
@@ -5108,7 +5102,8 @@ public partial class PathExecutor
                 // 仅玛薇卡飞行沿用原版：未进入飞行状态就按空格。其他角色保留静止防重复保护。
                 if (useTeapotGlide && !teapotState.UseMavuikaGlide
                     ? freshTravelDistance && teapotState.TryOrdinaryGlide(distance, frameTick, glideMotion == MotionStatus.Normal)
-                    : glideMotion != MotionStatus.Fly)
+                    : glideMotion != MotionStatus.Fly && !(checkTravelClimb && glideMotion == MotionStatus.Climb &&
+                        (relay?.Record("玛薇卡").Mavuika ?? _teapotSoloMavuikaRide).ClimbDropSent))
                 {
                     InputHub.Foreground.SimulateAction(GIActions.Jump);
                     if (useTeapotGlide)
@@ -5417,6 +5412,12 @@ public partial class PathExecutor
             using var screen = CaptureToRectArea();
 
             EndJudgment(screen);
+            if (isRouteMovement && GroundSpaceGuard.Applies(waypoint) && CheckGroundSpace(null, screen, ArrivalFrameTick(screen)))
+            {
+                stepsTaken--; // 落地等待不占用精确接近的小步次数。
+                await Delay(100, ct);
+                continue;
+            }
 
             // hoeing-return-fightpoint-climb-detect-drop:
             // 仅回点路径（escapeClimbOnReturn==true）启用攀爬脱离；其它所有调用方默认 false 零感知。

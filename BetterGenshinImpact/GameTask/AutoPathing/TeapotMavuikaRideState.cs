@@ -94,10 +94,12 @@ internal sealed class TeapotMavuikaRideState
     private bool _climbDropSent;
 
     // 跨点共用同一轮骑乘记录，短暂失识或重复确认不恢复 X 额度。
-    internal bool CanDropFromClimb => Active && !_climbDropSent;
-    internal bool TryDropFromClimb()
+    internal bool ClimbDropSent => _climbDropSent;
+    internal bool CanDropFromClimb => _rideSeen && !_climbDropSent;
+    private bool _rideSeen;
+    internal bool TryDropFromClimb(bool flightConfirmed)
     {
-        if (!CanDropFromClimb) return false;
+        if (_climbDropSent || !_rideSeen && !flightConfirmed) return false;
         _climbDropSent = true;
         return true;
     }
@@ -176,7 +178,7 @@ internal sealed class TeapotMavuikaRideState
 
     internal void Reset(bool keepDismount = false)
     {
-        Active = false;
+        Active = _rideSeen = _climbDropSent = false;
         Volatile.Write(ref _boardProtectionUntil, long.MinValue);
         _lastFrame = _lastIconTick = long.MinValue;
         if (!keepDismount) _lastDismount = long.MinValue;
@@ -194,7 +196,7 @@ internal sealed class TeapotMavuikaRideState
         {
             ConfirmBoarded();
             if (!Active) _climbDropSent = false;
-            Active = true;
+            Active = _rideSeen = true;
             _missingFrames = _boardableFrames = 0;
             _cooldownFrames = 0;
             _lastCooldownFrame = long.MinValue;
