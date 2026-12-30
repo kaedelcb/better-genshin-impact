@@ -10,31 +10,44 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 internal enum TeapotFooting { Unknown, OtherRole, Airborne, ActiveSkill, BrakeRequired, Ground, Transition, GroundUncertain, ExitCooldown, Braking, Boardable }
 internal enum TeapotTravelStopStep { Wait, Land, Dismount, Brake, Switch, Ready, Failed }
 
-// 跨普通地面途经点保留同一次腾空。只在新画面仍确认空中时授权一次下落攻击。
+// 地面赶路跨点保留计时。主动跳飞和普通骑行的启动、兜底条件独立。
 internal sealed class MavuikaGroundAirGuard
 {
     internal static bool Applies(Waypoint current, Waypoint? next, bool bridge) =>
         TeapotRelayDecisions.GroundTravel(current.MoveMode) && !bridge &&
         !TeapotTravelStopDecisions.IsExplicitAirAction(current) && next?.MoveMode != MoveModeEnum.Fly.Code;
 
-    // 摩托的空中指示可以在通用空格模板消失时仍然可见。只在已确认的赶路中读取。
-    internal static bool HasAirIndicator(Vec3b first, Vec3b second, Vec3b white) =>
-        white.Item0 >= 250 && white.Item1 >= 250 && white.Item2 >= 250 &&
-        Math.Pow(first.Item0 - second.Item0, 2) + Math.Pow(first.Item1 - second.Item1, 2) +
-        Math.Pow(first.Item2 - second.Item2, 2) < 15 * 15;
+    // 第二键位白点可独立确认空中提示。普通空格模板作为补充，攀爬不参与。
+    internal static bool HasAirIndicator(Vec3b pixel) =>
+        pixel.Item0 >= 250 && pixel.Item1 >= 250 && pixel.Item2 >= 250;
+
+    // 只有本帧的下车箭头能授权跳飞兜底。缓存的骑乘记录只用于启用检测。
+    internal static TeapotFooting ClassifyWithoutAirHint(TeapotMavuikaIcon icon) => icon switch
+    {
+        TeapotMavuikaIcon.Riding => TeapotFooting.ActiveSkill,
+        TeapotMavuikaIcon.SkillReady or TeapotMavuikaIcon.Boardable => TeapotFooting.Ground,
+        _ => TeapotFooting.GroundUncertain
+    };
 
     private long? _takeoff, _groundSince, _landingSince;
     private long _lastFrame = long.MinValue;
     private long _lastJump;
+    private bool _jumpPending;
     internal bool Tracking => _takeoff.HasValue;
     internal bool Landing => _landingSince.HasValue;
     internal bool LandingExpired(long now) => _landingSince is long started && now - started >= 3000;
 
     internal void Reset()
     {
-        _takeoff = _groundSince = _landingSince = null;
+        ConfirmGround();
         _lastFrame = long.MinValue;
         _lastJump = 0;
+    }
+
+    internal void ConfirmGround()
+    {
+        _takeoff = _groundSince = _landingSince = null;
+        _jumpPending = false;
     }
 
     internal void MarkLanding(long tick)
@@ -42,35 +55,39 @@ internal sealed class MavuikaGroundAirGuard
         if (Tracking) _landingSince ??= tick;
     }
 
-    internal bool Observe(TeapotFooting footing, bool ridingOrJumped, long tick, long now, long jumpTick = 0)
+    internal bool Observe(TeapotFooting footing, bool travelActive, long tick, long now, long jumpTick = 0)
     {
         if (tick <= _lastFrame || !ContinuousTravelDecisions.FreshArrivalFrame(tick, now)) return false;
         if (_groundSince.HasValue && tick - _lastFrame > 500) _groundSince = null;
         _lastFrame = tick;
         if (footing == TeapotFooting.OtherRole)
         {
-            Reset();
+            ConfirmGround();
+            _lastJump = Math.Max(_lastJump, jumpTick); // 已切人，旧按键不能在切回后重新授权。
             return false;
         }
-        // 以实际发出的首个空格限定主动跳飞时长，后续按键和失识不能延后截止时间。
         if (jumpTick > _lastJump && jumpTick <= tick)
         {
             _lastJump = jumpTick;
+            _jumpPending = true;
             _takeoff ??= jumpTick;
             _groundSince = null;
         }
-        if (footing == TeapotFooting.Ground && Tracking)
+        // 只有明确的地面证据才能提前结束。已按普攻后，连续稳定的骑行画面可恢复前进。
+        if (Tracking && (footing == TeapotFooting.Ground || Landing && footing == TeapotFooting.ActiveSkill))
         {
-            // 跳飞按键组和动画过渡期间的 Normal 不能作落地证据。
-            if (!Landing && _lastJump > 0 && tick - _lastJump < 600) return false;
+            if (!Landing && _jumpPending && tick - _lastJump < 600) return false;
             _groundSince ??= tick;
-            if (tick - _groundSince.Value >= 300) _takeoff = _groundSince = _landingSince = null;
+            if (tick - _groundSince.Value >= 300) ConfirmGround();
             return false;
         }
         _groundSince = null;
-        if (footing != TeapotFooting.Airborne || Landing || !Tracking && !ridingOrJumped) return false;
-        _takeoff ??= tick;
-        if (tick - _takeoff.Value < 3000) return false;
+        if (Landing) return false;
+        bool airborne = footing == TeapotFooting.Airborne;
+        if (airborne && travelActive) _takeoff ??= tick;
+        // 主动跳飞到时允许当前帧下车箭头兜底。普通骑行只有空中提示才能授权普攻。
+        bool ridingAfterJump = _jumpPending && footing == TeapotFooting.ActiveSkill;
+        if (_takeoff is not long start || now - start < 3000 || (!airborne && !ridingAfterJump)) return false;
         _landingSince = now;
         return true;
     }

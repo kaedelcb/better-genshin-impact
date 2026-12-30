@@ -34,11 +34,14 @@ public partial class PathExecutor
         else if (active != null && !IsPossessed(frame) && !SwimmingConfirm(frame))
         {
             var motion = Bv.GetMotionStatus(frame);
-            bool airIndicator = motion == MotionStatus.Normal && frame.Width > 1608 && frame.Height > 1028 &&
-                MavuikaGroundAirGuard.HasAirIndicator(frame.SrcMat.At<Vec3b>(1012, 1574),
-                    frame.SrcMat.At<Vec3b>(1006, 1608), frame.SrcMat.At<Vec3b>(1028, 1584));
-            footing = motion == MotionStatus.Fly || airIndicator ? TeapotFooting.Airborne :
-                motion == MotionStatus.Normal ? TeapotFooting.Ground : TeapotFooting.Unknown;
+            if (motion != MotionStatus.Climb)
+            {
+                bool secondSpace = frame.Width > 1584 && frame.Height > 1028 &&
+                    MavuikaGroundAirGuard.HasAirIndicator(frame.SrcMat.At<Vec3b>(1028, 1584));
+                if (secondSpace || motion == MotionStatus.Fly) footing = TeapotFooting.Airborne;
+                else if (_mavuikaGroundAir.Tracking || point.GroundJumpTick != 0)
+                    footing = MavuikaGroundAirGuard.ClassifyWithoutAirHint(ReadTeapotMavuikaIcon(frame));
+            }
         }
         return ApplyGroundAirFrame(_mavuikaGroundAir, point, footing, riding, frameTick, Environment.TickCount64, ct);
     }
@@ -49,7 +52,7 @@ public partial class PathExecutor
         token.ThrowIfCancellationRequested();
         bool plunge = guard.Observe(footing, riding || point.MwktiaoIn, frameTick, now, point.GroundJumpTick);
         if (!guard.Tracking && !point.HurryInputBusy && !point.MavuikaJumpSettling(frameTick) &&
-            footing == TeapotFooting.Ground && point.GroundJumpTick <= frameTick &&
+            (footing is TeapotFooting.Ground or TeapotFooting.OtherRole) && point.GroundJumpTick <= frameTick &&
             ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now))
             point.MwktiaoIn = false;
         if (plunge)
@@ -58,7 +61,8 @@ public partial class PathExecutor
             point.TravelDistance.Invalidate();
             BrakeTeapotTravel();
             InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-            Logger.LogInformation("自动赶路：玛薇卡地面赶路持续腾空 3 秒，已发送下落攻击，等待落地确认");
+            Logger.LogInformation("自动赶路：玛薇卡地面赶路 3 秒保护，{Reason}，已发送下落攻击，等待落地确认",
+                footing == TeapotFooting.ActiveSkill ? "跳飞后仍在骑乘" : "仍有空中提示");
         }
         return guard.Landing;
     }
@@ -203,6 +207,7 @@ public partial class PathExecutor
         switch (step)
         {
             case TeapotTravelStopStep.Ready:
+                if (name == "玛薇卡" && _mavuikaGroundAir.Tracking) _mavuikaGroundAir.ConfirmGround();
                 ForgetStoppedTeapotTravel(name ?? previous, point);
                 if (name == "玛薇卡" && footing == TeapotFooting.Boardable)
                     _teapotRelay?.BoardAccess.Observe(TeapotMavuikaIcon.Boardable, DateTime.UtcNow);

@@ -95,13 +95,83 @@ public class TeapotTravelStopTests : IDisposable
     }
 
     [Theory]
-    [InlineData(14, 250, true)]
-    [InlineData(15, 255, false)]
-    [InlineData(0, 249, false)]
-    public void GroundAirIndicatorNeedsBothMatchingEndsAndWhitePixel(byte difference, byte white, bool expected)
+    [InlineData(250, 250, 250, true)]
+    [InlineData(255, 255, 255, true)]
+    [InlineData(249, 255, 255, false)]
+    [InlineData(255, 249, 255, false)]
+    [InlineData(255, 255, 249, false)]
+    public void GroundAirSecondSlotWhiteIsIndependentOfOtherPixels(byte blue, byte green, byte red, bool expected)
     {
-        Assert.Equal(expected, MavuikaGroundAirGuard.HasAirIndicator(new Vec3b(0, 0, 0),
-            new Vec3b(difference, 0, 0), new Vec3b(white, 255, 255)));
+        Assert.Equal(expected, MavuikaGroundAirGuard.HasAirIndicator(new Vec3b(blue, green, red)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GroundJumpRidingAloneTriggersOnceEvenAfterProlongedMissingSpace(bool sawAir)
+    {
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var guard = new MavuikaGroundAirGuard();
+        await using var point = new PathExecutor.TeapotHurryOnState { MwktiaoIn = true };
+        point.MarkGroundJump(1000);
+        var onBike = MavuikaGroundAirGuard.ClassifyWithoutAirHint(TeapotMavuikaIcon.Riding);
+        bool Frame(TeapotFooting footing, long tick) =>
+            PathExecutor.ApplyGroundAirFrame(guard, point, footing, true, tick, tick, CancellationToken.None);
+        Assert.False(Frame(sawAir ? TeapotFooting.Airborne : onBike, 1300));
+        Assert.False(Frame(onBike, 1750));
+        Assert.False(Frame(onBike, 2100));
+        Assert.False(Frame(TeapotFooting.GroundUncertain, 2500));
+        Assert.False(Frame(onBike, 3999));
+        Assert.True(guard.Tracking);
+        channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, It.IsAny<KeyType>()), Times.Never);
+        Assert.True(Frame(onBike, 4000));
+        Assert.True(Frame(onBike, 4200));
+        Assert.False(Frame(onBike, 4500));
+        Assert.False(Frame(onBike, 5000));
+        Assert.False(guard.Tracking);
+        channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, KeyType.KeyPress), Times.Once);
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), Times.Once);
+        channel.Verify(c => c.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp), Times.Once);
+    }
+
+    [Fact]
+    public void GroundJumpNeedsFreshRideEvidenceOrAirAndCannotRearmAfterSwitch()
+    {
+        var guard = new MavuikaGroundAirGuard();
+        Assert.False(guard.Observe(TeapotFooting.Unknown, true, 1200, 1200, 1000));
+        Assert.False(guard.Observe(TeapotFooting.GroundUncertain, true, 4000, 4000, 1000));
+        Assert.False(guard.Observe(TeapotFooting.ActiveSkill, true, 4100, 4601, 1000));
+        Assert.False(guard.Observe(TeapotFooting.OtherRole, true, 4700, 4700, 1000));
+        Assert.False(guard.Observe(TeapotFooting.ActiveSkill, true, 4900, 4900, 1000));
+        Assert.False(guard.Tracking);
+    }
+
+    [Fact]
+    public void OrdinaryRideDoesNotAttackOnFlatGroundOrLostHintAndKeepsFirstAirTime()
+    {
+        var guard = new MavuikaGroundAirGuard();
+        Assert.False(guard.Observe(TeapotFooting.ActiveSkill, true, 1000, 1000));
+        Assert.False(guard.Observe(TeapotFooting.ActiveSkill, true, 5000, 5000));
+        Assert.False(guard.Tracking);
+        Assert.False(guard.Observe(TeapotFooting.Airborne, true, 6000, 6000));
+        Assert.False(guard.Observe(TeapotFooting.ActiveSkill, true, 6600, 6600));
+        Assert.False(guard.Observe(TeapotFooting.ActiveSkill, true, 7000, 7000));
+        Assert.False(guard.Observe(TeapotFooting.ActiveSkill, true, 9000, 9000));
+        Assert.True(guard.Observe(TeapotFooting.Airborne, true, 9050, 9050));
+        Assert.False(guard.Observe(TeapotFooting.Airborne, true, 9100, 9100));
+    }
+
+    [Fact]
+    public void GroundJumpConfirmedExitCancelsPendingFallback()
+    {
+        var guard = new MavuikaGroundAirGuard();
+        var ground = MavuikaGroundAirGuard.ClassifyWithoutAirHint(TeapotMavuikaIcon.Boardable);
+        Assert.False(guard.Observe(TeapotFooting.Airborne, true, 1100, 1100, 1000));
+        Assert.False(guard.Observe(ground, true, 1800, 1800, 1000));
+        Assert.False(guard.Observe(ground, true, 2100, 2100, 1000));
+        Assert.False(guard.Observe(TeapotFooting.ActiveSkill, true, 4000, 4000, 1000));
+        Assert.False(guard.Tracking);
     }
 
     [Fact]
