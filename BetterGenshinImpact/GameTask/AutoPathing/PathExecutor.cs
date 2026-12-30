@@ -4922,8 +4922,7 @@ public partial class PathExecutor
                             teapotState.FlightLanding.Observe(frameTick, motion == MotionStatus.Fly, grounded))
                         {
                             Logger.LogInformation("自动赶路：玛薇卡确认落地，普通滑翔补救双跳，剩余 {Distance:F1}", distance);
-                            await MwkFlyJumpDecisions.RunRouteTakeoffAsync(_ => InputHub.Foreground.SimulateAction(GIActions.Jump), Delay, ct);
-                            teapotState.MarkMavuikaJump(Environment.TickCount64);
+                            await SendMavuikaTakeoffAsync(teapotState, ct);
                         }
                     }
                     await Delay(moveLoopDelayMs, ct);

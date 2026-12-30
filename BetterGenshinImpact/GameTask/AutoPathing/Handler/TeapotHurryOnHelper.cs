@@ -491,15 +491,63 @@ public partial class PathExecutor
         return icon;
     }
 
-    private static MwkFlyJumpDecisions.FlightCue ReadMavuikaFlightCue(ImageRegion frame, Avatar avatar)
+    private static MwkFlyJumpDecisions.FlightCue ReadMavuikaFlightCue(ImageRegion frame, Avatar avatar) =>
+        ReadMavuikaFlightCue(frame, avatar, out _);
+
+    private static MwkFlyJumpDecisions.FlightCue ReadMavuikaFlightCue(ImageRegion frame, Avatar avatar,
+        out (bool Riding, bool SpaceKey, bool WhitePoint, Vec3b Pixel)? sample)
     {
+        sample = null;
         if (frame.Width <= 1584 || frame.Height <= 1028 || !Bv.IsInMainUi(frame) || IsPossessed(frame) ||
             !avatar.IsActive(frame) || SwimmingConfirm(frame)) return MwkFlyJumpDecisions.FlightCue.Unknown;
         var motion = Bv.GetMotionStatus(frame);
         if (motion == MotionStatus.Climb) return MwkFlyJumpDecisions.FlightCue.Unknown;
         var pixel = frame.SrcMat.At<Vec3b>(1028, 1584);
-        return MwkFlyJumpDecisions.ClassifyFlightCue(ReadTeapotMavuikaIcon(frame) == TeapotMavuikaIcon.Riding,
-            motion == MotionStatus.Fly, pixel.Item0, pixel.Item1, pixel.Item2);
+        bool riding = ReadTeapotMavuikaIcon(frame) == TeapotMavuikaIcon.Riding;
+        bool spaceKey = motion == MotionStatus.Fly;
+        sample = (riding, spaceKey, MwkFlyJumpDecisions.IsWhitePoint(pixel.Item0, pixel.Item1, pixel.Item2), pixel);
+        return MwkFlyJumpDecisions.ClassifyFlightCue(riding, spaceKey, pixel.Item0, pixel.Item1, pixel.Item2);
+    }
+
+    private static Task<long> SendMavuikaTakeoffAsync(TeapotHurryOnState point, CancellationToken token) =>
+        SendMavuikaTakeoffAsync(point, token, Delay, Logger);
+
+    internal static async Task<long> SendMavuikaTakeoffAsync(TeapotHurryOnState point, CancellationToken token,
+        Func<int, CancellationToken, Task> delay, ILogger logger)
+    {
+        var binding = GIActions.Jump.ToActionKey();
+        if (binding is KeyId.None or KeyId.Unknown) throw new InvalidOperationException("玛薇卡双跳缺少有效的跳跃键绑定");
+        var key = binding.ToVK();
+        var ticks = new (long? Down, long? Up)[2];
+        // 仅接管双跳键。取消时由输入作用域释放已按下的键，保留主循环持有的前进键。
+        using var input = InputHub.BeginOperation(token);
+        var keyboard = InputHub.Foreground.Keyboard;
+        try
+        {
+            await MwkFlyJumpDecisions.RunRouteTakeoffAsync(press =>
+            {
+                keyboard.KeyDown(key);
+                ticks[press - 1].Down = Environment.TickCount64;
+            }, press =>
+            {
+                if (input.EffectiveToken.IsCancellationRequested) return; // 取消回调已接管松键。
+                keyboard.KeyUp(key);
+                long released = Environment.TickCount64;
+                ticks[press - 1].Up = released;
+                point.MarkMavuikaJump(released);
+            }, delay, token);
+        }
+        finally
+        {
+            for (int i = 0; i < ticks.Length; i++)
+            {
+                var (down, up) = ticks[i];
+                if (down.HasValue)
+                    logger.LogInformation("自动赶路：玛薇卡双跳第 {Press} 下，键 {Key}，按下返回 {Down} ms，松开返回 {Up} ms，持续 {Held} ms",
+                        i + 1, key, down, up, up - down);
+            }
+        }
+        return ticks[1].Down!.Value - ticks[0].Down!.Value;
     }
 
     private async Task RunMavuikaRouteFlightAsync(TeapotHurryOnState point, Avatar avatar, WaypointForTrack waypoint,
@@ -514,15 +562,7 @@ public partial class PathExecutor
             return;
         }
 
-        long firstJump = 0, secondJump = 0;
-        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(press =>
-        {
-            token.ThrowIfCancellationRequested();
-            if (press == 1) firstJump = Environment.TickCount64;
-            else secondJump = Environment.TickCount64;
-            InputHub.Foreground.SimulateAction(GIActions.Jump);
-            point.MarkMavuikaJump(Environment.TickCount64);
-        }, Delay, token);
+        long jumpInterval = await SendMavuikaTakeoffAsync(point, token);
         point.MavuikaTakeoffSent = true;
         long started = Environment.TickCount64;
         point.IsFlyingMwk = point.IsFlyingIn = point.MavuikaFlightNeedsFinish = true;
@@ -532,7 +572,7 @@ public partial class PathExecutor
             // 双跳完成立即允许原有飞行冲刺，不要求识图通过才放行。
             waypoint.MoveMode = MoveModeEnum.Dash.Code;
             Logger.LogInformation("自动赶路：玛薇卡路线双跳已发送，间隔 {Interval} ms，计划 {Planned} ms，初始距离 {Initial:F1}，起飞测距 {Current:F1}",
-                secondJump - firstJump, plannedMs, initialDistance, distance);
+                jumpInterval, plannedMs, initialDistance, distance);
             var monitor = new MwkFlyJumpDecisions.FlightMonitor(null);
             int controlMs = MwkFlyJumpDecisions.FlightControlDuration(plannedMs, TakeoffGracePeriod + DetectInterval);
             int nextCheck = 300; // 起飞复核只读新画面，不发第三跳，也不提前释放控制权。
@@ -544,11 +584,12 @@ public partial class PathExecutor
                 token.ThrowIfCancellationRequested();
                 bool expired = Environment.TickCount64 - started >= controlMs;
                 long? identity = null;
+                (bool Riding, bool SpaceKey, bool WhitePoint, Vec3b Pixel)? sample = null;
                 try
                 {
                     using var frame = CaptureToRectArea();
                     identity = frame.CaptureFrameIdentity;
-                    cue = ReadMavuikaFlightCue(frame, avatar);
+                    cue = ReadMavuikaFlightCue(frame, avatar, out sample);
                 }
                 catch (Exception ex) when (ex is not (OperationCanceledException or NormalEndException))
                 {
@@ -560,8 +601,9 @@ public partial class PathExecutor
                     point.FlightLanding.Observe(Environment.TickCount64, airborne: true, grounded: false);
                 bool previouslyConfirmed = monitor.FlightConfirmed;
                 var action = monitor.Observe(cue, identity, expired);
-                Logger.LogDebug("自动赶路：玛薇卡飞行采样，耗时 {Elapsed}ms，画面 {Frame}，提示 {Cue}，处理 {Action}",
-                    Environment.TickCount64 - started, identity, cue, action);
+                Logger.LogDebug("自动赶路：玛薇卡飞行采样，耗时 {Elapsed}ms，画面 {Frame}，提示 {Cue}，处理 {Action}，下车箭头 {Riding}，空格图标 {SpaceKey}，白点 {WhitePoint}，BGR ({Blue},{Green},{Red})",
+                    Environment.TickCount64 - started, identity, cue, action, sample?.Riding, sample?.SpaceKey, sample?.WhitePoint,
+                    sample?.Pixel.Item0, sample?.Pixel.Item1, sample?.Pixel.Item2);
                 if (nextCheck == 300 || !previouslyConfirmed && monitor.FlightConfirmed)
                     Logger.LogDebug("自动赶路：玛薇卡双跳后复核，耗时 {Elapsed} ms，提示 {Cue}，已确认摩托飞行 {Confirmed}",
                         Environment.TickCount64 - started, cue, monitor.FlightConfirmed);

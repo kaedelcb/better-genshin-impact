@@ -13,8 +13,15 @@ using OpenCvSharp;
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 
 [Collection("GlobalConfigService")]
-public class TeapotTravelStopTests
+public class TeapotTravelStopTests : IDisposable
 {
+    private static readonly System.Reflection.PropertyInfo ConfigProperty = typeof(ConfigService).GetProperty(nameof(ConfigService.Config))!;
+    private readonly AllConfig? _previousConfig = ConfigService.Config;
+
+    public TeapotTravelStopTests() => ConfigProperty.SetValue(null, new AllConfig());
+
+    public void Dispose() => ConfigProperty.SetValue(null, _previousConfig);
+
     private readonly Waypoint _previous = new() { X = 50, Y = 100, MoveMode = "run" };
     private readonly Waypoint _point = new() { X = 100, Y = 100, MoveMode = "dash" };
     private readonly TeapotApproachGuard _guard = new();
@@ -124,36 +131,59 @@ public class TeapotTravelStopTests
     [InlineData("希诺宁", "dash", null)]
     public async Task WalkingReviewKeepsForwardThroughDismountAndBrakesBeforeSwitch(string role, string move, string? action)
     {
-        var property = typeof(ConfigService).GetProperty(nameof(ConfigService.Config))!;
-        var previous = ConfigService.Config;
-        property.SetValue(null, new AllConfig());
-        try
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var state = new TeapotTravelStopState();
+        _point.Action = action;
+        Assert.True(state.CanKeepWalking(true, role, _point, move, new(75, 100), 25, 1000, 0));
+        var step = state.Observe(TeapotFooting.ActiveSkill, 1000, 1000, true, role);
+        int held = 0;
+        Task Wait(int ms, CancellationToken token) { held += ms; return Task.CompletedTask; }
+        await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.ActiveSkill, step, CancellationToken.None, Wait);
+        Assert.Equal(role == "玛薇卡" ? 70 : 0, held);
+        Assert.True(state.CanKeepWalking(false, role, _point, move, new(79, 100), 21, 1100, 5));
+        await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.Transition, TeapotTravelStopStep.Wait, CancellationToken.None, Wait);
+        if (role == "玛薇卡")
         {
-            var channel = new Mock<IInputChannel>();
-            using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
-            var state = new TeapotTravelStopState();
-            _point.Action = action;
-            Assert.True(state.CanKeepWalking(true, role, _point, move, new(75, 100), 25, 1000, 0));
-            var step = state.Observe(TeapotFooting.ActiveSkill, 1000, 1000, true, role);
-            int held = 0;
-            Task Wait(int ms, CancellationToken token) { held += ms; return Task.CompletedTask; }
-            await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.ActiveSkill, step, CancellationToken.None, Wait);
-            Assert.Equal(role == "玛薇卡" ? 70 : 0, held);
-            Assert.True(state.CanKeepWalking(false, role, _point, move, new(79, 100), 21, 1100, 5));
-            await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.Transition, TeapotTravelStopStep.Wait, CancellationToken.None, Wait);
-            if (role == "玛薇卡")
-            {
-                channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown), Times.Once);
-                channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp), Times.Once);
-                channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress), Times.Never);
-            }
-            else channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress), Times.Once);
-            channel.Verify(c => c.SimulateAction(GIActions.MoveForward, It.IsAny<KeyType>()), Times.Never);
-            await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.ActiveSkill, TeapotTravelStopStep.Switch, CancellationToken.None, Wait);
-            channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), Times.Once);
-            Assert.False(state.CanKeepWalking(false, role, _point, move, new(80, 100), 20, 1200, 0));
+            channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown), Times.Once);
+            channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp), Times.Once);
+            channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress), Times.Never);
         }
-        finally { property.SetValue(null, previous); }
+        else channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress), Times.Once);
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, It.IsAny<KeyType>()), Times.Never);
+        await PathExecutor.ApplyStopInputAsync(state, TeapotFooting.ActiveSkill, TeapotTravelStopStep.Switch, CancellationToken.None, Wait);
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), Times.Once);
+        Assert.False(state.CanKeepWalking(false, role, _point, move, new(80, 100), 20, 1200, 0));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MavuikaTakeoffReleasesOnlyTheBoundJumpKeyWhenCancelledDuringSecondHold(bool cancel)
+    {
+        var channel = new Mock<IInputChannel>();
+        var keyboard = new Mock<IKeyboardInput>();
+        channel.SetupGet(c => c.Keyboard).Returns(keyboard.Object);
+        using var route = new CancellationTokenSource();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        await using var point = new PathExecutor.TeapotHurryOnState();
+        InputHub.Foreground.Keyboard.KeyDown(Vanara.PInvoke.User32.VK.VK_W);
+        int waits = 0;
+        Task Wait(int ms, CancellationToken token)
+        {
+            if (++waits == 3 && cancel) route.Cancel();
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        }
+
+        Task Takeoff() => PathExecutor.SendMavuikaTakeoffAsync(point, route.Token, Wait, Mock.Of<Microsoft.Extensions.Logging.ILogger>());
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(Takeoff);
+        else await Takeoff();
+
+        var jump = KeyId.Space.ToVK();
+        keyboard.Verify(k => k.KeyDown(jump), Times.Exactly(2));
+        keyboard.Verify(k => k.KeyUp(jump), Times.Exactly(2));
+        keyboard.Verify(k => k.KeyUp(Vanara.PInvoke.User32.VK.VK_W), Times.Never);
     }
 
     [Theory]
@@ -1026,27 +1056,20 @@ public class TeapotTravelStopTests
     [InlineData(16, true)]
     public async Task VaresaResumesOnlyAfterConfirmedBrakeAndOnlyOutsideArrivalRadius(int distance, bool forward)
     {
-        var property = typeof(ConfigService).GetProperty(nameof(ConfigService.Config))!;
-        var previous = ConfigService.Config;
-        property.SetValue(null, new AllConfig());
-        try
-        {
-            var channel = new Mock<IInputChannel>();
-            channel.SetupGet(c => c.Keyboard).Returns(new Mock<IKeyboardInput>().Object);
-            using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
-            await using var point = new PathExecutor.TeapotHurryOnState { TravelStopRequested = true, HurryOnLogo = false };
-            var state = point.TravelStop;
-            state.Observe(TeapotFooting.BrakeRequired, 1000, 1000, true, "瓦雷莎");
-            state.Observe(TeapotFooting.Braking, 1100, 1100, true, "瓦雷莎");
-            Assert.False(PathExecutor.ContinueAfterGroundReview(point, false, distance, true));
-            Assert.Equal(TeapotTravelStopStep.Ready, state.Observe(TeapotFooting.Braking, 1300, 1300, true, "瓦雷莎"));
-            point.TravelStopReady = true;
-            Assert.False(PathExecutor.ContinueAfterGroundReview(point, false, distance, false));
-            Assert.True(PathExecutor.ContinueAfterGroundReview(point, false, distance, true));
-            channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyDown), forward ? Times.Once() : Times.Never());
-            channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, It.IsAny<KeyType>()), Times.Never);
-        }
-        finally { property.SetValue(null, previous); }
+        var channel = new Mock<IInputChannel>();
+        channel.SetupGet(c => c.Keyboard).Returns(new Mock<IKeyboardInput>().Object);
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        await using var point = new PathExecutor.TeapotHurryOnState { TravelStopRequested = true, HurryOnLogo = false };
+        var state = point.TravelStop;
+        state.Observe(TeapotFooting.BrakeRequired, 1000, 1000, true, "瓦雷莎");
+        state.Observe(TeapotFooting.Braking, 1100, 1100, true, "瓦雷莎");
+        Assert.False(PathExecutor.ContinueAfterGroundReview(point, false, distance, true));
+        Assert.Equal(TeapotTravelStopStep.Ready, state.Observe(TeapotFooting.Braking, 1300, 1300, true, "瓦雷莎"));
+        point.TravelStopReady = true;
+        Assert.False(PathExecutor.ContinueAfterGroundReview(point, false, distance, false));
+        Assert.True(PathExecutor.ContinueAfterGroundReview(point, false, distance, true));
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyDown), forward ? Times.Once() : Times.Never());
+        channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, It.IsAny<KeyType>()), Times.Never);
     }
 
     [Fact]

@@ -605,33 +605,41 @@ public class TeapotHurryDistanceTests
     public async Task RouteTakeoffJumpsTwiceBeforeFlightTimingStarts()
     {
         int elapsed = 0;
-        var jumps = new List<int>();
-        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(_ => jumps.Add(elapsed), (ms, _) =>
-        {
-            elapsed += ms;
-            return Task.CompletedTask;
-        }, CancellationToken.None);
+        var events = new List<(int Press, bool Down, int Time)>();
+        await MwkFlyJumpDecisions.RunRouteTakeoffAsync(
+            press => events.Add((press, true, elapsed)),
+            press => events.Add((press, false, elapsed)), (ms, _) =>
+            {
+                elapsed += ms;
+                return Task.CompletedTask;
+            }, CancellationToken.None);
 
-        Assert.Equal(new[] { 0, 150 }, jumps);
-        Assert.Equal(150, elapsed);
+        Assert.Equal(new[] { (1, true, 0), (1, false, 70), (2, true, 150), (2, false, 220) }, events);
+        Assert.Equal(220, elapsed);
     }
 
     [Theory]
-    [InlineData(true, 0)]
-    [InlineData(false, 1)]
-    public async Task StoppingRouteBeforeOrBetweenCompleteKeyPressesPreventsFurtherInput(bool before, int expected)
+    [InlineData(0, 0)] // 起跳前
+    [InlineData(1, 1)] // 第一次按住期间
+    [InlineData(2, 1)] // 两次按下之间
+    [InlineData(3, 2)] // 第二次按住期间
+    public async Task StoppingRouteReleasesEachHeldJumpAndPreventsFurtherInput(int cancelAt, int expected)
     {
         using var route = new CancellationTokenSource();
-        int jumps = 0;
-        if (before) route.Cancel();
+        var downs = new List<int>();
+        var ups = new List<int>();
+        int waits = 0;
+        if (cancelAt == 0) route.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            MwkFlyJumpDecisions.RunRouteTakeoffAsync(_ => jumps++, (ms, token) =>
+            MwkFlyJumpDecisions.RunRouteTakeoffAsync(downs.Add, ups.Add, (ms, token) =>
             {
                 Assert.Equal(route.Token, token);
-                route.Cancel();
+                if (++waits == cancelAt) route.Cancel();
+                token.ThrowIfCancellationRequested();
                 return Task.CompletedTask;
             }, route.Token));
-        Assert.Equal(expected, jumps);
+        Assert.Equal(expected, downs.Count);
+        Assert.Equal(downs, ups);
     }
 
     [Fact]

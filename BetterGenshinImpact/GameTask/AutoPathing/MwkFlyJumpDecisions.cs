@@ -40,10 +40,12 @@ public static class MwkFlyJumpDecisions
 
     internal enum FlightCue { Unknown, Motorcycle, Gliding, Missing, Mounted }
 
+    internal static bool IsWhitePoint(byte blue, byte green, byte red) => blue >= 250 && green >= 250 && red >= 250;
+
     // 通用飞行模板也会搜索第二个空格键位。只有摩托箭头和该键位同时出现，才允许主动收尾。
     internal static FlightCue ClassifyFlightCue(bool riding, bool spaceKey, byte blue, byte green, byte red)
     {
-        if (riding && spaceKey && blue >= 250 && green >= 250 && red >= 250) return FlightCue.Motorcycle;
+        if (riding && spaceKey && IsWhitePoint(blue, green, red)) return FlightCue.Motorcycle;
         if (spaceKey) return riding ? FlightCue.Unknown : FlightCue.Gliding;
         return riding ? FlightCue.Mounted : FlightCue.Missing;
     }
@@ -73,14 +75,22 @@ public static class MwkFlyJumpDecisions
         }
     }
 
-    // 恢复原点按时序。一次点按独立完成按下和释放，两跳之间不识图。
-    internal static async Task RunRouteTakeoffAsync(Action<int> press, Func<int, CancellationToken, Task> delay, CancellationToken ct)
+    // 按下和松开各留出采样时间，150ms 指两次按下的间隔。两跳之间不识图。
+    private const int TakeoffHoldMs = 70;
+    private const int TakeoffIntervalMs = 150;
+    internal static async Task RunRouteTakeoffAsync(Action<int> down, Action<int> up,
+        Func<int, CancellationToken, Task> delay, CancellationToken ct)
     {
+        for (int press = 1; press <= 2; press++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (press == 2) await delay(TakeoffIntervalMs - TakeoffHoldMs, ct);
+            ct.ThrowIfCancellationRequested();
+            down(press);
+            try { await delay(TakeoffHoldMs, ct); }
+            finally { up(press); }
+        }
         ct.ThrowIfCancellationRequested();
-        press(1);
-        await delay(150, ct);
-        ct.ThrowIfCancellationRequested();
-        press(2);
     }
 
     // 只允许从已经见过的空中状态转为稳定地面后补救一次。骑乘、漏识和重复帧不算落地。
