@@ -33,12 +33,12 @@ public partial class PathExecutor
         if (active != null && active.Name != "玛薇卡") footing = TeapotFooting.OtherRole;
         else if (active != null && !IsPossessed(frame) && !SwimmingConfirm(frame))
         {
-            footing = Bv.GetMotionStatus(frame) switch
-            {
-                MotionStatus.Fly => TeapotFooting.Airborne,
-                MotionStatus.Normal => TeapotFooting.Ground,
-                _ => TeapotFooting.Unknown
-            };
+            var motion = Bv.GetMotionStatus(frame);
+            bool airIndicator = motion == MotionStatus.Normal && frame.Width > 1608 && frame.Height > 1028 &&
+                MavuikaGroundAirGuard.HasAirIndicator(frame.SrcMat.At<Vec3b>(1012, 1574),
+                    frame.SrcMat.At<Vec3b>(1006, 1608), frame.SrcMat.At<Vec3b>(1028, 1584));
+            footing = motion == MotionStatus.Fly || airIndicator ? TeapotFooting.Airborne :
+                motion == MotionStatus.Normal ? TeapotFooting.Ground : TeapotFooting.Unknown;
         }
         return ApplyGroundAirFrame(_mavuikaGroundAir, point, footing, riding, frameTick, Environment.TickCount64, ct);
     }
@@ -47,9 +47,10 @@ public partial class PathExecutor
         TeapotFooting footing, bool riding, long frameTick, long now, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        bool plunge = guard.Observe(footing, riding || point.MwktiaoIn, frameTick, now);
+        bool plunge = guard.Observe(footing, riding || point.MwktiaoIn, frameTick, now, point.GroundJumpTick);
         if (!guard.Tracking && !point.HurryInputBusy && !point.MavuikaJumpSettling(frameTick) &&
-            footing == TeapotFooting.Ground && ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now))
+            footing == TeapotFooting.Ground && point.GroundJumpTick <= frameTick &&
+            ContinuousTravelDecisions.FreshArrivalFrame(frameTick, now))
             point.MwktiaoIn = false;
         if (plunge)
         {

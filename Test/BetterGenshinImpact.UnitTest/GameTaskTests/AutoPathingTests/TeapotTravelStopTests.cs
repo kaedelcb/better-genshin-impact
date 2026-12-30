@@ -61,6 +61,50 @@ public class TeapotTravelStopTests : IDisposable
     }
 
     [Fact]
+    public async Task E054GroundJumpUsesFirstPressDespiteLateAirRecognitionAndMissingRideIcon()
+    {
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var guard = new MavuikaGroundAirGuard();
+        await using var point = new PathExecutor.TeapotHurryOnState { MwktiaoIn = true };
+        point.MarkGroundJump(1000);
+        bool Frame(TeapotFooting footing, long tick, bool riding) =>
+            PathExecutor.ApplyGroundAirFrame(guard, point, footing, riding, tick, tick, CancellationToken.None);
+        Assert.False(Frame(TeapotFooting.Ground, 1400, true));
+        Assert.True(point.MwktiaoIn);
+        Assert.False(Frame(TeapotFooting.Airborne, 1577, true));
+        Assert.False(Frame(TeapotFooting.Unknown, 3702, false));
+        Assert.False(Frame(TeapotFooting.Airborne, 3999, false));
+        Assert.True(Frame(TeapotFooting.Airborne, 4000, false));
+        Assert.True(Frame(TeapotFooting.Airborne, 5026, false));
+        channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, KeyType.KeyPress), Times.Once);
+    }
+
+    [Fact]
+    public void GroundJumpLandingClearsOnceAndDoesNotRearmOnOldPress()
+    {
+        var guard = new MavuikaGroundAirGuard();
+        Assert.False(guard.Observe(TeapotFooting.Airborne, true, 1300, 1300, 1000));
+        Assert.False(guard.Observe(TeapotFooting.Ground, true, 1800, 1800, 1000));
+        Assert.False(guard.Observe(TeapotFooting.Ground, true, 2100, 2100, 1000));
+        Assert.False(guard.Tracking);
+        Assert.False(guard.Observe(TeapotFooting.Ground, false, 4100, 4100, 1000));
+        Assert.False(guard.Tracking);
+        Assert.False(guard.Observe(TeapotFooting.Airborne, true, 4200, 4200, 1000));
+        Assert.True(guard.Observe(TeapotFooting.Airborne, true, 7200, 7200, 1000));
+    }
+
+    [Theory]
+    [InlineData(14, 250, true)]
+    [InlineData(15, 255, false)]
+    [InlineData(0, 249, false)]
+    public void GroundAirIndicatorNeedsBothMatchingEndsAndWhitePixel(byte difference, byte white, bool expected)
+    {
+        Assert.Equal(expected, MavuikaGroundAirGuard.HasAirIndicator(new Vec3b(0, 0, 0),
+            new Vec3b(difference, 0, 0), new Vec3b(white, 255, 255)));
+    }
+
+    [Fact]
     public void GroundAirIgnoresStaleFramesAndResetsOnLandingOrRoleChange()
     {
         var guard = new MavuikaGroundAirGuard();

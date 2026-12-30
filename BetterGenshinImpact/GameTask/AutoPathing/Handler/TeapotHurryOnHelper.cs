@@ -58,6 +58,9 @@ public partial class PathExecutor
         public bool MavuikaRouteFlightBusy => MavuikaRouteFlightOwned && !SoloAction.IsCompleted;
         public bool MavuikaJumpOwned;
         public bool MavuikaJumpBusy => MavuikaJumpOwned && !SoloAction.IsCompleted;
+        private long _groundJumpTick;
+        public long GroundJumpTick => Volatile.Read(ref _groundJumpTick);
+        public void MarkGroundJump(long tick) => Volatile.Write(ref _groundJumpTick, tick);
         private long _jumpSettlesAt;
         public void MarkMavuikaJump(long tick) => Volatile.Write(ref _jumpSettlesAt, tick + 150);
         public bool MavuikaJumpSettling(long frameTick) => frameTick < Volatile.Read(ref _jumpSettlesAt);
@@ -298,6 +301,7 @@ public partial class PathExecutor
             TravelStop = new TeapotTravelStopState();
             TravelStopRequested = TravelStopReady = AwaitingApproachTurn = false;
             MavuikaRouteHandled = MavuikaGlideReady = GroundJumpSent = OrdinaryMoveOnly = false;
+            MarkGroundJump(0);
             _glidePresses = 0;
             _lastGlideFrame = long.MinValue;
             ApproachAction = TeapotApproachAction.None;
@@ -1027,6 +1031,7 @@ public partial class PathExecutor
                                             Logger.LogInformation("自动赶路：玛薇卡跳飞，启动决定距离 {Start:F1}，实际距离 {Distance:F1}", initialDistance, jumpDistance);
                                         }
                                         InputHub.Foreground.SimulateAction(GIActions.Jump);
+                                        if (press == 1 && groundMove) st.MarkGroundJump(now);
                                         st.MarkMavuikaJump(Environment.TickCount64);
                                         Logger.LogDebug("自动赶路：玛薇卡地面跳飞按空格 {Press}，起跳距离 {Distance:F1}", press, jumpDistance);
                                         return true;

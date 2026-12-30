@@ -17,8 +17,15 @@ internal sealed class MavuikaGroundAirGuard
         TeapotRelayDecisions.GroundTravel(current.MoveMode) && !bridge &&
         !TeapotTravelStopDecisions.IsExplicitAirAction(current) && next?.MoveMode != MoveModeEnum.Fly.Code;
 
+    // 摩托的空中指示可以在通用空格模板消失时仍然可见。只在已确认的赶路中读取。
+    internal static bool HasAirIndicator(Vec3b first, Vec3b second, Vec3b white) =>
+        white.Item0 >= 250 && white.Item1 >= 250 && white.Item2 >= 250 &&
+        Math.Pow(first.Item0 - second.Item0, 2) + Math.Pow(first.Item1 - second.Item1, 2) +
+        Math.Pow(first.Item2 - second.Item2, 2) < 15 * 15;
+
     private long? _takeoff, _groundSince, _landingSince;
     private long _lastFrame = long.MinValue;
+    private long _lastJump;
     internal bool Tracking => _takeoff.HasValue;
     internal bool Landing => _landingSince.HasValue;
     internal bool LandingExpired(long now) => _landingSince is long started && now - started >= 3000;
@@ -27,6 +34,7 @@ internal sealed class MavuikaGroundAirGuard
     {
         _takeoff = _groundSince = _landingSince = null;
         _lastFrame = long.MinValue;
+        _lastJump = 0;
     }
 
     internal void MarkLanding(long tick)
@@ -34,7 +42,7 @@ internal sealed class MavuikaGroundAirGuard
         if (Tracking) _landingSince ??= tick;
     }
 
-    internal bool Observe(TeapotFooting footing, bool ridingOrJumped, long tick, long now)
+    internal bool Observe(TeapotFooting footing, bool ridingOrJumped, long tick, long now, long jumpTick = 0)
     {
         if (tick <= _lastFrame || !ContinuousTravelDecisions.FreshArrivalFrame(tick, now)) return false;
         if (_groundSince.HasValue && tick - _lastFrame > 500) _groundSince = null;
@@ -44,11 +52,19 @@ internal sealed class MavuikaGroundAirGuard
             Reset();
             return false;
         }
+        // 以实际发出的首个空格限定主动跳飞时长，后续按键和失识不能延后截止时间。
+        if (jumpTick > _lastJump && jumpTick <= tick)
+        {
+            _lastJump = jumpTick;
+            _takeoff ??= jumpTick;
+            _groundSince = null;
+        }
         if (footing == TeapotFooting.Ground && Tracking)
         {
-            // 空格提示短暂消失时也会返回 Normal，连续地面帧才结束本次保护。
+            // 跳飞按键组和动画过渡期间的 Normal 不能作落地证据。
+            if (!Landing && _lastJump > 0 && tick - _lastJump < 600) return false;
             _groundSince ??= tick;
-            if (tick - _groundSince.Value >= 300) Reset();
+            if (tick - _groundSince.Value >= 300) _takeoff = _groundSince = _landingSince = null;
             return false;
         }
         _groundSince = null;
