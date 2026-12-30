@@ -251,6 +251,27 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Fact]
+    public void PurchaseQueueUsesSnapshotOrderAndNeverNumbersLegacyWaitingMembers()
+    {
+        var (vm, _) = Fixture();
+        vm.Members.Add(new() { PlayerUid = "main-a", PlayerName = "同名" });
+        vm.Members.Add(new() { PlayerUid = "main-d", PlayerName = "同名" });
+        var view = new PurchaseRoomView("batch", "main-b", false,
+            [new("main-b", "main", "Collecting"), new("main-a", "main", "Waiting"),
+             new("main-c", "main", "Waiting", Participating: false), new("main-d", "main", "Deferred"),
+             new("holder-1", "holder", "Waiting")]);
+        void Show(PurchaseRoomView snapshot) => Publish(vm, new(true, Settings, snapshot, [], []));
+        Show(view);
+        Assert.Equal("等待名单：同名（main-a）、同名（main-d）", vm.PurchaseQueueText);
+        Show(view with { PendingQueue = ["main-d", "main-a"] });
+        Assert.Equal("排队：1. 同名（main-d） → 2. 同名（main-a）", vm.PurchaseQueueText);
+        Show(view with { PendingQueue = [] });
+        Assert.Empty(vm.PurchaseQueueText);
+        Show(view with { PendingQueue = ["main-a"], Ended = true });
+        Assert.Empty(vm.PurchaseQueueText);
+    }
+
+    [Fact]
     public async Task PurchaseHeaderStaysOnTitleRowAndCardUsesReportedRoute()
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -296,6 +317,15 @@ public sealed class ArtifactsPurchaseQuickTests
                     Assert.Equal(initialHeight, titleRow.ActualHeight);
                     Assert.Equal("采集主号 · 采集", summary.Text);
                     Assert.Equal("采集 1 · 等待 1 · 已占位 1 · 异常 1", counts.Text);
+                    var queue = Assert.IsType<System.Windows.Controls.TextBlock>(window.FindName("PurchaseQueue"));
+                    Assert.True(queue.IsVisible);
+                    Assert.Equal("等待名单：main-a", queue.Text);
+                    view = view with { PendingQueue = ["main-a"] };
+                    Publish(vm, new(true, Settings, view, [], []));
+                    window.UpdateLayout();
+                    Assert.Equal("排队：1. main-a", queue.Text);
+                    var queueHeight = queue.ActualHeight;
+                    Assert.True(queueHeight > 0);
 
                     main.PlayerName = string.Concat(Enumerable.Repeat("成员昵称", 20));
                     Publish(vm, new(true, Settings, view, [], []));
@@ -304,6 +334,14 @@ public sealed class ArtifactsPurchaseQuickTests
                     Assert.Equal(initialHeight, titleRow.ActualHeight);
                     Assert.Equal(System.Windows.TextTrimming.CharacterEllipsis, summary.TextTrimming);
                     Assert.True(counts.ActualWidth > 0);
+                    var longName = string.Concat(Enumerable.Repeat("候场昵称", 30));
+                    vm.Members.Add(new() { PlayerUid = "main-a", PlayerName = longName });
+                    window.UpdateLayout();
+                    Assert.Equal("排队：1. " + longName, queue.Text);
+                    Assert.True(queue.ActualHeight > queueHeight);
+                    var shortcuts = (System.Windows.Controls.ItemsControl)window.FindName("PurchaseMainShortcutsControl");
+                    Assert.True(shortcuts.IsVisible && shortcuts.ActualHeight > 0);
+                    Assert.True(shortcuts.TranslatePoint(new(), window).Y + shortcuts.ActualHeight <= window.ActualHeight);
 
                     var items = Assert.IsType<System.Windows.Controls.ItemsControl>(window.FindName("DisplayedMembersControl"));
                     var card = Assert.IsType<System.Windows.Controls.ContentPresenter>(items.ItemContainerGenerator.ContainerFromItem(main));
@@ -329,6 +367,7 @@ public sealed class ArtifactsPurchaseQuickTests
                     Publish(vm, new(true, Settings, null, [], [], RoomPurposeConfirmed: true, RoomType: ControlRoomType.Purchase));
                     window.UpdateLayout();
                     Assert.Equal("待同步", summary.Text);
+                    Assert.False(queue.IsVisible);
                     Assert.Empty(items.Items);
 
                     // 模拟当前连接接收的真实成员快照，不调用线上服务。
@@ -352,12 +391,20 @@ public sealed class ArtifactsPurchaseQuickTests
                     var remoteCard = Assert.IsType<System.Windows.Controls.ContentPresenter>(items.ItemContainerGenerator.ContainerFromItem(remote));
                     var remoteBadge = Assert.IsType<System.Windows.Controls.TextBlock>(remoteCard.ContentTemplate.FindName("MemberTaskBadge", remoteCard));
                     Assert.Equal("远端南线", remoteBadge.Text);
-                    client.ApplyRoomSnapshot(new() { Full = false, Revision = 2, Changed = [Packet(null)] });
+                    Assert.Equal("排队：1. main-a", queue.Text);
+                    var waiting = new ControlRoomPlayer { PlayerUid = "main-a", PlayerName = "远端候场" };
+                    client.ApplyRoomSnapshot(new() { Full = false, Revision = 2, Changed = [waiting] });
+                    window.UpdateLayout();
+                    Assert.Equal("排队：1. 远端候场", queue.Text);
+                    vm.MarkPurchaseViewDisconnected();
+                    window.UpdateLayout();
+                    Assert.False(queue.IsVisible);
+                    client.ApplyRoomSnapshot(new() { Full = false, Revision = 3, Changed = [Packet(null)] });
                     Assert.Equal("暂无线路", remoteBadge.Text);
                     var previousRoom = vm.RoomCode;
                     config.ActiveRoomProfile.RoomCode = "ROOM-B";
                     vm.RoomCode = "ROOM-B";
-                    client.ApplyRoomSnapshot(new() { Full = false, Revision = 3, Changed = [Packet("旧房间线路")] });
+                    client.ApplyRoomSnapshot(new() { Full = false, Revision = 4, Changed = [Packet("旧房间线路")] });
                     Assert.Equal("暂无线路", remoteBadge.Text);
                     Assert.NotEqual(previousRoom, vm.RoomCode);
                 }

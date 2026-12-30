@@ -117,6 +117,9 @@ public sealed record PurchaseRoomView(string? BatchId, string? CurrentHostUid, b
     DateTime? BatchStartedAtUtc = null, string? CurrentRoundId = null, DateTime? BatchEndedAtUtc = null,
     PurchaseFinalWait? FinalWait = null, IReadOnlyList<PurchaseActiveRound>? ActiveRounds = null)
 {
+    // 仅供展示。null 表示旧服务端未提供顺序，空列表表示当前没有候场主号。
+    public IReadOnlyList<string>? PendingQueue { get; init; }
+
     public string? RoundFor(string uid) => ActiveRounds == null ? CurrentRoundId : ActiveRounds
         .FirstOrDefault(r => r.MainUid == uid || r.HolderUids.Contains(uid))?.RoundId;
 }

@@ -13,6 +13,29 @@ public partial class MainViewModel
 {
     private IReadOnlyList<PurchaseMainShortcut> _purchaseMainShortcuts = [];
     public IReadOnlyList<PurchaseMainShortcut> PurchaseMainShortcuts => _purchaseMainShortcuts;
+    public string PurchaseQueueText { get; private set; } = "";
+
+    private string DescribePurchaseQueue()
+    {
+        // 最终离线等待已有独立的有序名单和截止时间，不重复显示。
+        if (!IsArtifactsPurchaseRoom || IsPurchaseViewHistorical || HasPurchaseFinalWait
+            || _purchaseView is not { Ended: false, BatchId.Length: > 0 } view) return "";
+
+        string Name(string uid)
+        {
+            var name = Members.FirstOrDefault(m => m.PlayerUid == uid)?.PlayerName;
+            if (string.IsNullOrWhiteSpace(name)) return uid;
+            return Members.Any(m => m.PlayerUid != uid && m.PlayerName == name) ? $"{name}（{uid}）" : name;
+        }
+
+        if (view.PendingQueue is { } queue)
+            return queue.Count == 0 ? "" : "排队：" + string.Join(" → ", queue.Select((uid, i) => $"{i + 1}. {Name(uid)}"));
+
+        // 旧版成员列表按房间顺序排列，不能据此推断排位。
+        var waiting = view.Members.Where(m => m.Participating != false && m.Role.Equals("main", StringComparison.OrdinalIgnoreCase)
+            && m.State.ToLowerInvariant() is "waiting" or "deferred").Select(m => Name(m.Uid)).ToArray();
+        return waiting.Length == 0 ? "" : "等待名单：" + string.Join("、", waiting);
+    }
     public bool ShowPurchaseDebugIndicator { get; private set; }
     private bool _sendingQuickPurchase;
     private PurchaseRoomView? _disconnectedPurchaseView;
@@ -95,6 +118,12 @@ public partial class MainViewModel
             return new PurchaseMainShortcut(uid, string.IsNullOrWhiteSpace(name) ? uid : name, !historical && member?.Online == true);
         }).ToArray();
         if (view?.FinalWait != null) OnPropertyChanged(nameof(CanEndPurchaseFinalWait));
+        var queueText = DescribePurchaseQueue();
+        if (PurchaseQueueText != queueText)
+        {
+            PurchaseQueueText = queueText;
+            OnPropertyChanged(nameof(PurchaseQueueText));
+        }
         if (_purchaseMainShortcuts.SequenceEqual(shortcuts)) return;
         _purchaseMainShortcuts = shortcuts;
         OnPropertyChanged(nameof(PurchaseMainShortcuts));

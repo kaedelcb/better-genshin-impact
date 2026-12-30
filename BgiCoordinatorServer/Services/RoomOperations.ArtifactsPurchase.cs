@@ -973,7 +973,10 @@ public sealed partial class RoomOperations
         return new(snapshot.BatchId, snapshot.CurrentRound?.MainUid, snapshot.Ended, members, deadline, reason,
             runtime.BatchStartedAtUtc, snapshot.CurrentRound?.RoundId, runtime.BatchEndedAtUtc, finalWait,
             snapshot.ActiveRounds.Select(r => new PurchaseActiveRound(r.RoundId, r.MainUid,
-                r.Holders.Where(h => h.Phase != HolderPhase.Released).Select(h => h.Uid).ToArray())).ToArray());
+                r.Holders.Where(h => h.Phase != HolderPhase.Released).Select(h => h.Uid).ToArray())).ToArray())
+        {
+            PendingQueue = snapshot.Started && !snapshot.Ended ? snapshot.PendingQueue : []
+        };
     }
 
     // 只为实时监控投影，绝不把下一批的登记结果覆写到已结批的历史成员上。

@@ -2156,6 +2156,22 @@
                                             </Grid>
                                         </DockPanel>
                                     </Grid>
+                                    <ScrollViewer MaxHeight="54" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8">
+                                        <ScrollViewer.Style>
+                                            <Style TargetType="ScrollViewer" BasedOn="{StaticResource GoldScrollViewer}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding PurchaseQueueText}" Value="">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding CanOperateDisplayedRoom}" Value="False">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ScrollViewer.Style>
+                                        <TextBlock x:Name="PurchaseQueue" Text="{Binding PurchaseQueueText}" TextWrapping="Wrap"
+                                                   Foreground="{StaticResource GoldText}" FontSize="12"/>
+                                    </ScrollViewer>
                                     <DockPanel Visibility="{Binding HasPurchaseFinalWait, Converter={StaticResource BoolToVis}}"
                                                IsEnabled="{Binding CanOperateDisplayedRoom}" Margin="0,0,0,8">
                                         <Button DockPanel.Dock="Right" Content="结束本批离线等待" Style="{StaticResource BtnGhost}"

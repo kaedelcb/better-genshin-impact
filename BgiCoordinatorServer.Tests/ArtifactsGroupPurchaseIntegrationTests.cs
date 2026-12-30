@@ -147,7 +147,28 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
             Assert.Equal(uid, start.Context!.HostUid);
             Assert.Equal(new[] { uid }.Concat(holders.Skip(3 * index).Take(3)), start.Context.MemberNames.Keys);
             Assert.Equal(index + 1, result.View!.ActiveRounds!.Count);
+            Assert.Equal((manual ? targets : mains).Skip(index + 1), result.View.PendingQueue);
         }
+    }
+
+    [Fact]
+    public async Task PurchaseQueueFollowsManualPriorityRatherThanMemberOrderOnBothClients()
+    {
+        var (h, code, clients) = await Room(roomType: ControlRoomType.Purchase);
+        var monitor = await JoinMonitor(h, code);
+        var holders = Uids[4..];
+        await Sync(h, monitor, new(code, false, false, 0, Settings: new([.. holders])));
+        foreach (var uid in holders) await Sync(h, clients[uid], new(code, true, true, 1));
+        var first = await Sync(h, clients[Uids[0]], new(code, true, true, 1, "A"));
+        Assert.Equal(Uids[1..4], first.View!.PendingQueue);
+
+        Assert.True((await Manual(h, monitor, new(code, [Uids[3]]))).Accepted);
+        var expected = new[] { Uids[3], Uids[1], Uids[2] };
+        var observed = await Sync(h, monitor, new(code, false, false, 0));
+        Assert.Equal(expected, observed.View!.PendingQueue);
+        Assert.Equal(Uids[..4], observed.View.Members.Where(m => m.Role == "main").Select(m => m.Uid));
+        var executor = await Sync(h, clients[Uids[0]], new(code, true, true, 1, "A"));
+        Assert.Equal(expected, executor.View!.PendingQueue);
     }
 
     [Theory]
