@@ -428,7 +428,10 @@ public partial class PathExecutor
         public bool MavuikaTakeoffSent;
         public MwkFlyJumpDecisions.LandingEvidence FlightLanding { get; } = new();
         public bool GroundJumpSent;
-        public bool CanSendRouteJump(bool normal, bool fresh) => normal && fresh && !GroundJumpSent;
+        // JUMP 路点贴墙后仍需攀爬跳跃，等赶路交还按键再按空格。
+        public bool CanSendRouteJump(MotionStatus motion, bool fresh) => fresh && !GroundJumpSent &&
+            (motion == MotionStatus.Normal || motion == MotionStatus.Climb &&
+                !HurryInputBusy && !TravelStopRequested && !OwnsStallDetection);
         private int _glidePresses;
         private double _glideStartDistance;
         private long _lastGlideFrame = long.MinValue;

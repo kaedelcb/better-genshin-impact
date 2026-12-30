@@ -4996,7 +4996,7 @@ public partial class PathExecutor
                 if (ProtectTeapotFooting && !yellowBlood)
                 {
                     var jumpMotion = Bv.GetMotionStatus(screen2);
-                    if (!teapotState.CanSendRouteJump(jumpMotion == MotionStatus.Normal, freshTravelDistance))
+                    if (!teapotState.CanSendRouteJump(jumpMotion, freshTravelDistance))
                     {
                         await Delay(moveLoopDelayMs, ct);
                         continue;

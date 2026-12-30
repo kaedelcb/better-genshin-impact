@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.Common.BgiVision;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoPathingTests;
 
@@ -672,15 +673,35 @@ public class TeapotHurryDistanceTests
     }
 
     [Fact]
-    public void F017GroundJumpDoesNotRepeatOnSamePointOrWhileClimbing()
+    public void F017RouteJumpAllowsClimbingButNotFlightOrRepeatedSkillJump()
     {
         var point = new PathExecutor.TeapotHurryOnState();
-        Assert.False(point.CanSendRouteJump(false, true));
-        Assert.False(point.CanSendRouteJump(true, false));
-        Assert.True(point.CanSendRouteJump(true, true));
+        Assert.False(point.CanSendRouteJump(MotionStatus.Fly, true));
+        Assert.False(point.CanSendRouteJump(MotionStatus.Normal, false));
+        Assert.False(point.CanSendRouteJump(MotionStatus.Climb, false));
+        Assert.True(point.CanSendRouteJump(MotionStatus.Normal, true));
+        Assert.True(point.CanSendRouteJump(MotionStatus.Climb, true));
         point.GroundJumpSent = true;
-        Assert.False(point.CanSendRouteJump(true, true));
-        Assert.True(new PathExecutor.TeapotHurryOnState().CanSendRouteJump(true, true));
+        Assert.False(point.CanSendRouteJump(MotionStatus.Normal, true));
+        Assert.False(point.CanSendRouteJump(MotionStatus.Climb, true));
+        Assert.True(new PathExecutor.TeapotHurryOnState().CanSendRouteJump(MotionStatus.Normal, true));
+    }
+
+    [Fact]
+    public void ClimbingRouteJumpWaitsForTravelInputAndExitConfirmation()
+    {
+        var action = new TaskCompletionSource<bool>();
+        var point = new PathExecutor.TeapotHurryOnState { SoloAction = action.Task };
+        Assert.False(point.CanSendRouteJump(MotionStatus.Climb, true));
+        action.SetResult(true);
+        point.TravelStopRequested = true;
+        Assert.False(point.CanSendRouteJump(MotionStatus.Climb, true));
+        point.TravelStopRequested = false;
+        point.ObserveSkillTravel(true, 1000, false);
+        Assert.False(point.CanSendRouteJump(MotionStatus.Climb, true));
+        point.ObserveSkillTravel(false, 1100, true);
+        point.ObserveSkillTravel(false, 1300, true);
+        Assert.True(point.CanSendRouteJump(MotionStatus.Climb, true));
     }
 
     [Fact]
