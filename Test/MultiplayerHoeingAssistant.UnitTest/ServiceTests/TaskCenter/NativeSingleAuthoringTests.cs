@@ -30,6 +30,43 @@ public sealed class NativeSingleAuthoringTests : IDisposable
         Assert.Empty(draft.Nodes.Single().Strategies);
         transport.Ready=false;await catalog.RefreshAsync();edit.RefreshCatalog(catalog);
         Assert.DoesNotContain(edit.AppendSources,s=>s.Kind==TaskCenterResourceKind.SingleTask);
+        Assert.Equal("重复领取邮件", Assert.Single(edit.Nodes).DisplayName);
+        var reopened = new WorkflowEditVm(edit.BuildSubmissionCopy(), "rev", catalog);
+        Assert.Equal("重复领取邮件", Assert.Single(reopened.Nodes).DisplayName);
+    }
+
+    [Fact]
+    public void SingleTitleUsesOnlyCurrentTargetAndExactOwnerWithoutExposingId()
+    {
+        const string id = "f1234854-f84f-9596-e2da-38fdde65f7b9";
+        var catalog = new ResourceCatalogService(() => null, Path.Combine(_root, "cache.json"));
+        var edit = new WorkflowEditVm(new WorkflowDocument { Name = "计划", Nodes = [new()
+        {
+            NodeId = "single", Kind = "resource.singleTask", Ref = new() { Config = "清体", TaskId = id }
+        }] }, "rev", catalog);
+        var node = Assert.Single(edit.Nodes);
+        Assert.Equal("清体 · 单项名称不可用", node.DisplayName);
+
+        TaskCenterResourceEntry Entry(string owner, string name) => new()
+        {
+            Kind = TaskCenterResourceKind.SingleTask, OwnerConfig = owner, StableId = $"single:{owner}:{id}",
+            DisplayName = name, Enabled = false, SingleExecutionSupported = true
+        };
+        void ShowTarget(params TaskCenterResourceEntry[] entries)
+        {
+            catalog.SetRemoteSnapshot(new ResourceCatalogSnapshot { Entries = [.. entries] });
+            edit.RefreshCatalog(catalog);
+            Assert.Empty(edit.AppendSources);
+        }
+        ShowTarget(Entry("其他", "领取邮件"), Entry("清体", "合成树脂"));
+        Assert.Equal("合成树脂", node.DisplayName);
+        ShowTarget(Entry("清体", "领取邮件"));
+        Assert.Equal("领取邮件", node.DisplayName);
+        ShowTarget(Entry("其他", "合成树脂"));
+        Assert.Equal("清体 · 单项名称不可用", node.DisplayName);
+        ShowTarget(Entry("清体", id));
+        Assert.DoesNotContain(id, node.DisplayName);
+        Assert.Equal(id, Assert.Single(edit.BuildSubmissionCopy().Nodes).Ref!.TaskId);
     }
     private sealed class LiveTransport:IResourceCatalogTransport
     {

@@ -332,13 +332,14 @@ public sealed partial class WorkflowEditVm : ViewModelBase
         var selectedKey = AppendSourceIndex >= 0 && AppendSourceIndex < AppendSources.Count
             ? AppendSources[AppendSourceIndex].StableId : null;
         AppendSources.Clear();
-        foreach (var e in snap.Entries.Where(e => e.Kind != TaskCenterResourceKind.SingleTask
-            || !snap.IsDegraded && !e.IsFromCache && e.SingleExecutionSupported && e.Enabled == true
-            && new CatalogSourceVm(e).TaskId is { Length: > 0 }))
-            AppendSources.Add(new CatalogSourceVm(e));
+        // 已有节点可用当前目标的缓存或停用项回显名称，但新增仍只允许实时可执行的单项。
+        var sources = snap.Entries.Select(e => new CatalogSourceVm(e)).ToArray();
+        foreach (var source in sources.Where(s => s.CanAppend(snap.IsDegraded)))
+            AppendSources.Add(source);
         foreach (var node in Nodes.Where(n => n.Model.Kind == "resource.singleTask"))
-            node.SetResourceDisplayName(AppendSources.FirstOrDefault(s => s.Kind == TaskCenterResourceKind.SingleTask
-                && s.OwnerConfig == node.Model.Ref?.Config && s.TaskId == node.Model.Ref?.TaskId)?.DisplayName);
+            node.SetResourceDisplayName(sources.FirstOrDefault(s => s.Kind == TaskCenterResourceKind.SingleTask
+                && s.OwnerConfig == node.Model.Ref?.Config && s.TaskId is { Length: > 0 } id
+                && id == node.Model.Ref?.TaskId)?.DisplayName);
         // 二轮（重要3）：已选资源消失 → 置未选择并提示（不得静默改选第一项，防止追加错资源）
         var found = selectedKey is null ? -1
             : AppendSources.Select((v, i) => (v, i)).FirstOrDefault(x => x.v.StableId == selectedKey, (null, -1)).i;
@@ -759,7 +760,12 @@ public sealed class CatalogSourceVm
     internal CatalogSourceVm(TaskCenterResourceEntry entry) => _entry = entry;
     public string StableId => _entry.StableId;
     public TaskCenterResourceKind Kind => _entry.Kind;
-    public string DisplayName => _entry.DisplayName;
+    internal bool CanAppend(bool degraded) => Kind != TaskCenterResourceKind.SingleTask
+        || !degraded && !_entry.IsFromCache && _entry.SingleExecutionSupported && _entry.Enabled == true
+        && TaskId is { Length: > 0 };
+    public string DisplayName => Kind == TaskCenterResourceKind.SingleTask
+        && (string.IsNullOrWhiteSpace(_entry.DisplayName) || _entry.DisplayName == TaskId)
+        ? "单项名称不可用" : _entry.DisplayName;
     public string? ConfigRevision => _entry.ConfigRevision;
     public string? OwnerConfig => _entry.OwnerConfig;
     public string? TaskId

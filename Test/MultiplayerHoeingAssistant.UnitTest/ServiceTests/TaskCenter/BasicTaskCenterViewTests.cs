@@ -430,6 +430,26 @@ public sealed class BasicTaskCenterViewTests : IDisposable
                 var added = Assert.Single(editing.Nodes, node => node.Model.Kind == "resource.singleTask");
                 Assert.Equal("任务组甲", added.Model.Ref?.Config);
                 Assert.Equal("task-7", added.Model.Ref?.TaskId);
+                var list = Assert.IsType<ListBox>(view.FindName("ResourceList"));
+                list.ScrollIntoView(added);
+                window.UpdateLayout();
+                var title = Descendants(list).OfType<TextBlock>().Single(t =>
+                    t.Name == "ResourceNameText" && ReferenceEquals(t.DataContext, added));
+                Assert.Equal("任务07", title.Text);
+                host.Catalog.SetRemoteSnapshot(new ResourceCatalogSnapshot
+                {
+                    IsDegraded = true,
+                    Entries = [new TaskCenterResourceEntry
+                    {
+                        Kind = TaskCenterResourceKind.SingleTask, StableId = "single:任务组甲:task-7",
+                        OwnerConfig = "任务组甲", DisplayName = "合成树脂", IsFromCache = true,
+                    }],
+                });
+                editing.RefreshCatalog(host.Catalog);
+                window.UpdateLayout();
+                Assert.Equal("合成树脂", title.Text);
+                Assert.Equal("合成树脂", title.ToolTip);
+                Assert.Empty(editing.AppendSources);
                 done.SetResult();
             }
             catch (Exception ex) { done.SetException(ex); }
