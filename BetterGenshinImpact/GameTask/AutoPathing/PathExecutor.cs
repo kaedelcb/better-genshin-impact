@@ -1753,12 +1753,13 @@ public partial class PathExecutor
                                                 MultiplayerCoordinator.KazuhaCollectSync.RerunSyncIdSuffix = RerunSyncIdSuffix;
 
                                                 // 万叶玩家在预切人前检查，其他成员在回点前检查。
+                                                bool isKazuha = MultiplayerCoordinator.KazuhaCollectSync.IsCurrentPlayerKazuha;
                                                 if (!KazuhaCollectSyncDecisions.ShouldRunBackgroundPreparation(
                                                         MultiplayerCoordinator.KazuhaCollectSync.IsEnabled,
-                                                        MultiplayerCoordinator.KazuhaCollectSync.IsCurrentPlayerKazuha,
+                                                        isKazuha,
                                                         RunnerContext.Instance.HasCombatScenesCached))
                                                 {
-                                                    await PostFightMavuikaDismount.CheckAsync(_combatScenes, ct);
+                                                    await PostFightMavuikaDismount.CheckAsync(_combatScenes, ct, forNonKazuhaReturn: !isKazuha);
                                                 }
 
                                                 // 战后聚物：战斗点仅作搜索种子，测距、粗接近、两段精接近共享已验证锚点。

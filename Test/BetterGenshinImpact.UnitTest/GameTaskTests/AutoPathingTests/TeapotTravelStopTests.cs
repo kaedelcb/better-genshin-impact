@@ -894,6 +894,39 @@ public class TeapotTravelStopTests
     }
 
     [Fact]
+    public async Task NonKazuhaReturnStopsAfter500MsWithoutDismountEvidence()
+    {
+        long now = 0;
+        var result = await PostFightMavuikaDismount.VerifyAsync(
+            _ => (TeapotFooting.Unknown, now), () => now,
+            () => { now += 100; return Task.CompletedTask; },
+            () => Assert.Fail("没有下车箭头不能按 E"), CancellationToken.None, forNonKazuhaReturn: true);
+
+        Assert.Equal(PostFightMavuikaDismount.Result.Unconfirmed, result);
+        Assert.Equal(500, now);
+    }
+
+    [Theory]
+    [InlineData(false, 1600)]
+    [InlineData(true, 1100)]
+    public async Task NonKazuhaReturnReviewsFromActualPressAndLeavesOnConfirmation(bool confirmed, int expectedMs)
+    {
+        long now = 0;
+        var presses = new List<long>();
+        var result = await PostFightMavuikaDismount.VerifyAsync(state =>
+        {
+            if (now < 400) return (TeapotFooting.Unknown, now);
+            if (confirmed && now >= 600) return (state.ClassifyMavuika(TeapotMavuikaIcon.Unknown, true), now);
+            return (TeapotFooting.ActiveSkill, now);
+        }, () => now, () => { now += 100; return Task.CompletedTask; },
+            () => presses.Add(now), CancellationToken.None, forNonKazuhaReturn: true);
+
+        Assert.Equal(new long[] { 400 }, presses);
+        Assert.Equal(confirmed ? PostFightMavuikaDismount.Result.Dismounted : PostFightMavuikaDismount.Result.Unconfirmed, result);
+        Assert.Equal(expectedMs, now);
+    }
+
+    [Fact]
     public async Task PostFightDismountSwitchAwayDoesNotConfirmExitOrPressAgain()
     {
         long now = 0;

@@ -33,13 +33,13 @@ internal static class PostFightMavuikaDismount
         return trySwitch();
     }
 
-    internal static Task<Result> CheckAsync(CombatScenes? scenes, CancellationToken ct)
+    internal static Task<Result> CheckAsync(CombatScenes? scenes, CancellationToken ct, bool forNonKazuhaReturn = false)
     {
         ct.ThrowIfCancellationRequested();
         var mavuika = scenes?.SelectAvatar("玛薇卡");
         if (mavuika == null) return Task.FromResult(Result.OtherRole);
         var context = new AvatarActiveCheckContext();
-        return CheckAsync(mavuika.Index, scenes!.AvatarCount, frame => scenes.GetActiveAvatarIndex(frame, context), ct);
+        return CheckAsync(mavuika.Index, scenes!.AvatarCount, frame => scenes.GetActiveAvatarIndex(frame, context), ct, forNonKazuhaReturn);
     }
 
     internal static Task<Result> CheckAsync(Official.CombatScenes scenes, CancellationToken ct)
@@ -51,7 +51,8 @@ internal static class PostFightMavuikaDismount
         return CheckAsync(mavuika.Index, scenes.AvatarCount, frame => scenes.GetActiveAvatarIndex(frame, context), ct);
     }
 
-    private static async Task<Result> CheckAsync(int index, int count, Func<ImageRegion, int> readActive, CancellationToken ct)
+    private static async Task<Result> CheckAsync(int index, int count, Func<ImageRegion, int> readActive,
+        CancellationToken ct, bool forNonKazuhaReturn = false)
     {
         var clock = new ContinuousArrivalFrameClock();
         try
@@ -77,7 +78,7 @@ internal static class PostFightMavuikaDismount
                 InputHub.ThrowIfOperationCancelled();
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
                 Logger.LogInformation("战后拾取：确认玛薇卡下车箭头，已按 E，等待复核");
-            }, ct);
+            }, ct, forNonKazuhaReturn);
             if (result == Result.Dismounted) Logger.LogInformation("战后拾取：已确认玛薇卡下车");
             if (result == Result.Unconfirmed) Logger.LogWarning("战后拾取：玛薇卡下车状态未确认，继续拾取");
             return result;
@@ -93,10 +94,12 @@ internal static class PostFightMavuikaDismount
     }
 
     internal static async Task<Result> VerifyAsync(Func<TeapotTravelStopState, (TeapotFooting Footing, long Tick)> observe,
-        Func<long> clock, Func<Task> delay, Action pressE, CancellationToken ct)
+        Func<long> clock, Func<Task> delay, Action pressE, CancellationToken ct, bool forNonKazuhaReturn = false)
     {
         var state = new TeapotTravelStopState();
-        long deadline = clock() + 3000;
+        // 非万叶成员只需回点，给战后图标短暂恢复的时间。切人和扫描拾取保留完整复核。
+        long deadline = clock() + (forNonKazuhaReturn ? 500 : 3000);
+        int maxPresses = forNonKazuhaReturn ? 1 : 2;
         int presses = 0;
         while (clock() < deadline)
         {
@@ -110,10 +113,13 @@ internal static class PostFightMavuikaDismount
             var step = state.Observe(footing, tick, now, allowSwitch: false, role: "玛薇卡");
             if (step == TeapotTravelStopStep.Ready)
                 return presses > 0 ? Result.Dismounted : Result.Ground;
-            if (step == TeapotTravelStopStep.Dismount && presses < 2)
+            if (step == TeapotTravelStopStep.Dismount && presses < maxPresses)
             {
                 pressE();
                 presses++;
+                // 从实际发出 E 起复核一个下车动画窗口，超时交给回点流程。
+                if (forNonKazuhaReturn)
+                    deadline = clock() + TeapotMavuikaRideState.DismountAnimationMs;
             }
             await delay();
         }
