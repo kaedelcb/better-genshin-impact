@@ -1038,9 +1038,11 @@ public sealed class ArtifactsPurchaseQuickTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void CompletedHolderCanRearmNextBatchAfterAutomaticButNotManualOffline(bool automatic)
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void CompletedHolderRearmsOnceAfterSettlementButNotManualOffline(bool automatic, bool sameBatch)
     {
         var (vm, config) = Fixture();
         config.PlayerUid = "holder-1";
@@ -1056,11 +1058,23 @@ public sealed class ArtifactsPurchaseQuickTests
         Assert.Equal(automatic, vm.PurchaseAlreadySettledForHolder(automatic));
         if (!automatic) typeof(MainViewModel).GetMethod("CancelArtifactsPurchaseIntent", flags)!.Invoke(vm, [false]);
         var rearm = typeof(MainViewModel).GetMethod("TryAutoOnlinePurchaseHolder", flags)!;
-        int Poll(string batch) => (int)rearm.Invoke(vm, [state,
-            new PurchaseSyncReply(true, Settings, new(batch, null, false, []), [], [])])!;
-        Assert.Equal(0, Poll("first"));
-        Assert.Equal(automatic, Poll("second") > 0);
-        Assert.Equal(0, Poll("second"));
+        var view = new PurchaseRoomView("first", null, false, [new("holder-1", "holder", "offline")]);
+        int Poll(PurchaseSyncReply reply) => (int)rearm.Invoke(vm, [state, reply])!;
+        var current = new PurchaseSyncReply(true, Settings, view, [], []);
+        Assert.Equal(0, Poll(current));
+        var next = current with { View = view with { BatchId = sameBatch ? "first" : "second", Ended = sameBatch } };
+        Assert.Equal(0, Poll(next with { Persisted = false }));
+        Assert.Equal(0, Poll(next with { Instructions = [new("finish", "CompletionAction", "first")] }));
+        state.CompletionWorkflow = "post";
+        Assert.Equal(0, Poll(next));
+        state.CompletionWorkflow = null;
+        state.Ticket = "old";
+        Assert.Equal(0, Poll(next));
+        state.Ticket = null;
+        Assert.Equal(automatic, Poll(next) > 0);
+        Assert.Equal(0, Poll(next));
+        Assert.Equal(automatic, state.RegistrationPending);
+        Assert.Equal(automatic, state.AutomaticHolderGeneration > 0);
     }
 
     [Fact]

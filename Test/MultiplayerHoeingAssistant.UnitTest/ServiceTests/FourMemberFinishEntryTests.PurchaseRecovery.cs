@@ -214,6 +214,61 @@ public sealed partial class FourMemberFinishEntryTests
         });
 
     [Fact]
+    public Task PurchaseHolderReturnsToStandbyAfterSettlementWithoutBgiOrAnotherMain()
+        => RunInIsolatedApplicationAsync(async () =>
+        {
+            await using var server = await IsolatedCoordinator.StartAsync("purchase-holder-standby");
+            var room = new RecoveryRoom(server.Url);
+            await using var first = new SignalRClient();
+            await using var second = new SignalRClient();
+            await room.JoinAsync(first, room.Main);
+            await room.JoinAsync(second, room.Other);
+            await room.ConfigureAsync(first);
+            var uid = room.Holders[0];
+            var vm = room.CreateAssistant(observer: false, executorUid: uid);
+            try
+            {
+                var local = await ConnectProductionClientAsync(vm);
+                await local.ReportControlStatusAsync(room.Status(uid));
+                Task Poll() => (Task)Call(vm, "PollArtifactsPurchaseRoomAsync", local, null!)!;
+                var state = (ArtifactsPurchaseLocalState)Call(vm, "GetPurchaseState", true)!;
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                async Task<int> Standby(int previous)
+                {
+                    while (true)
+                    {
+                        await Poll();
+                        if (state.OnlineGeneration is { } generation && generation > previous && !state.RegistrationPending
+                            && (await first.ReadRoomSnapshotAsync(deadline.Token))!.Players!.Single(p => p.PlayerUid == uid).OnlineReady)
+                            return generation;
+                        await Task.Delay(50, deadline.Token);
+                    }
+                }
+                var original = await Standby(0);
+                foreach (var main in new[] { first, second })
+                {
+                    Assert.True(await main.ReportOnlineEventAsync(1, true));
+                    await room.SyncAsync(main, new(room.Code, true, true, 1, "B", RecoveryVersion: 1));
+                }
+                var ended = (await room.ReadAsync(first)).View!;
+                Assert.True(ended.Ended);
+                var next = await Standby(original);
+                await Poll();
+                Assert.Equal(next, state.OnlineGeneration);
+                Assert.False(state.Revoked);
+                Assert.Null(state.Round);
+                Assert.Null(state.Completion);
+                Assert.Equal(ended.BatchId, (await room.ReadAsync(first)).View!.BatchId);
+                Call(vm, "CancelArtifactsPurchaseIntent", false);
+                await Poll();
+                await Poll();
+                Assert.True(state.Revoked);
+                Assert.Equal(0, state.OnlineGeneration);
+            }
+            finally { await DisposeRecoveryAssistantAsync(vm); }
+        });
+
+    [Fact]
     public Task RestoredConfirmedHolderRenewsRegistrationThenOnlyStopsItsActualDispatchedRound()
         => RunInIsolatedApplicationAsync(async () =>
         {

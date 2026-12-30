@@ -185,7 +185,12 @@ public sealed partial class RoomOperations
                 if (hasReceipt) _roomManager.DisarmOnlineEvents(group, [uid]);
                 if (endedHolder && (recordedRegistration || withdrawRenewingRegistration))
                 {
-                    room.Recovery.WithdrawnHolders.Add(uid);
+                    // 收尾回执和重传会以旧代次同步离线。它只消费该次报名，不能把正常结批写成禁止自动待命的人工撤回。
+                    // 明确停止会清除 CompletionGenerations；换号撤回及未结清的收尾仍按原撤回处理。
+                    var completed = recordedRegistration && canTakeCompletion
+                        && room.Recovery.CompletionGenerations.GetValueOrDefault(uid) == generation
+                        && !HasPurchaseInstruction(room, uid, "CompletionAction");
+                    if (!completed) room.Recovery.WithdrawnHolders.Add(uid);
                     registered = false;
                 }
             }

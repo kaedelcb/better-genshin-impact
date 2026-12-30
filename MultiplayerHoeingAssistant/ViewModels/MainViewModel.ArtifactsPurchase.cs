@@ -786,10 +786,15 @@ public partial class MainViewModel
         var resetReady = afterReset && state.Revoked && state.Round == null && state.Ticket == null && !state.SendGateClosed;
         // 旧版可能已消费作业终态，却没能上报退队。等服务端确认原轮释放后再重新登记。
         if (afterReset && !resetReady || resetReady && holder && PendingHolderRelease(state, reply.View) != null) return 0;
-        var nextBatch = !state.Revoked && state.CompletedBatchId != null
-            && reply.View is { Ended: false, BatchId: { Length: > 0 } batchId } && state.CompletedBatchId != batchId;
+        // 正常收尾已消费旧代次。结批后即可待命，不要求先有主号开新批，也不能重进未结束的原批。
+        var settled = holder && !state.Revoked && state.OnlineGeneration == 0 && state.CompletedBatchId is { Length: > 0 } completed
+            && reply.View is { BatchId: { Length: > 0 } batchId } view && (view.Ended || completed != batchId);
+        if (!afterReset && holder && (reply.Persisted == false || state.Round != null || state.Ticket != null
+            || state.SendGateClosed || state.ReleaseStoppedTakeover || state.Completion != null || state.CompletionWorkflow != null
+            || state.PendingDirectIntent != null || state.ManualWorkPending || PendingHolderRelease(state, reply.View) != null
+            || reply.Instructions.Any(i => i.Kind is "StartRound" or "EndRound" or "CompletionAction" or "ManualOnline" && !state.IsHandled(i.Id)))) return 0;
         if (HasPendingPurchaseRoomSuccessor()) return 0; // 自动占位不能撤回已确认切房的原后继；人工上线仍走自己的入口。
-        if ((!resetReady && state.OnlineGeneration != null && !nextBatch) || CurrentPurchaseGroup == null
+        if ((!resetReady && state.OnlineGeneration != null && !settled) || CurrentPurchaseGroup == null
             || state.Identity != PurchaseIdentity() || _intentLifecycle.IsOnlineReady
             || RoomSwitchHasPendingRequest || Volatile.Read(ref _ordinaryStopInProgress) != 0) return 0;
 

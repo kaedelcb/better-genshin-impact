@@ -1744,6 +1744,48 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task CompletedHoldersCanRegisterBeforeNextMainUnlessStopped(bool stopped)
+    {
+        var (h, code, clients) = await Room();
+        var holders = Uids.Skip(4).ToArray();
+        Task<ControlRoomResult> Report(string uid, int generation) => Command<ControlRoomResult>(h, clients[uid],
+            "control.reportOnlineEvent", new { roomCode = code, generation, isOnlineReady = true });
+        Task<PurchaseSyncReply> Poll(string uid, int generation, bool online, string[]? ack = null) =>
+            Sync(h, clients[uid], new(code, true, online, generation, Acknowledged: ack, AutomaticHolderOnline: online, RecoveryVersion: 1));
+        await Sync(h, clients[holders[0]], new(code, true, false, 0, Settings: new([.. holders])));
+        foreach (var uid in holders)
+        {
+            Assert.True((await Report(uid, 1)).Success);
+            Assert.True((await Poll(uid, 1, true)).Registration!.Registered);
+        }
+        foreach (var uid in Uids.Take(4))
+        {
+            Assert.True((await Report(uid, 1)).Success);
+            await Sync(h, clients[uid], new(code, true, true, 1, "B", RecoveryVersion: 1));
+        }
+        var ended = (await Poll(holders[0], 1, true)).View!;
+        Assert.True(ended.Ended);
+        foreach (var uid in holders)
+        {
+            var pending = await Poll(uid, 1, true);
+            Assert.Contains(pending.Instructions, i => i.Kind == "CompletionAction");
+            var ack = pending.Instructions.Select(i => i.Id).ToArray();
+            await Poll(uid, 1, false, ack);
+            await Poll(uid, 1, false, ack); // 首次回执丢失，旧代次重传不能变成人工撤回。
+            if (stopped && uid == holders[0]) await StopPurchase(h, clients[Uids[0]], code, uid);
+            Assert.True((await Report(uid, 2)).Success);
+            var next = await Poll(uid, 2, true);
+            Assert.Equal(!stopped || uid != holders[0], next.Registration!.Registered);
+            Assert.Equal(ended.BatchId, next.View!.BatchId);
+            Assert.True(next.View.Ended);
+            Assert.DoesNotContain(next.Instructions, i => i.Kind == "StartRound");
+            Assert.Equal(next.Registration.Registered, (await Poll(uid, 2, true)).Registration!.Registered);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NewAutomaticBatchKeepsUnacknowledgedCompletionsUntilHoldersRejoin(bool holdersStillOnline)
     {
         var (h, code, clients) = await Room();
