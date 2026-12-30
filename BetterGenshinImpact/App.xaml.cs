@@ -372,7 +372,7 @@ public partial class App : Application
             // 启动早期 WPF Dispatcher 可能尚未就绪，HandleException 可能因此不弹窗。
             // 仅在未显示 WPF 弹窗时，用不依赖 WPF 的 WinForms MessageBox 兜底，
             // 避免用户连续看到两个错误对话框。
-            if (!dialogShown)
+            if (!dialogShown && !AssistantPresentation.Hidden)
             {
                 try
                 {
@@ -613,6 +613,12 @@ public partial class App : Application
         {
             const string nonFatalMessage = "发生非致命异常，已记录日志，请查看日志详情。";
             GetLogger<App>().LogWarning(nonFatalMessage);
+            return false;
+        }
+
+        if (AssistantPresentation.Hidden)
+        {
+            AssistantPresentation.Notify("BGI 发生致命异常，请查看运行日志：" + e.GetBaseException().Message);
             return false;
         }
 

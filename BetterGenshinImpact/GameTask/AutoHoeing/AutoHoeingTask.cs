@@ -944,7 +944,8 @@ public partial class AutoHoeingTask : ISoloTask
                 var reason = _stopReason;
                 await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
                 {
-                    Wpf.Ui.Violeta.Controls.Toast.Warning($"联机中断：{reason}");
+                    var message = $"联机中断：{reason}";
+                    Service.AssistantPresentation.Toast(message, () => Wpf.Ui.Violeta.Controls.Toast.Warning(message));
                 });
             }
         }
@@ -1029,7 +1030,10 @@ public partial class AutoHoeingTask : ISoloTask
                 try
                 {
                     await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
-                        Wpf.Ui.Violeta.Controls.Toast.Information("锄地守护模式：本次未跑完，正在自动重开一次"));
+                    {
+                        const string message = "锄地守护模式：本次未跑完，正在自动重开一次";
+                        Service.AssistantPresentation.Toast(message, () => Wpf.Ui.Violeta.Controls.Toast.Information(message));
+                    });
                 }
                 catch { /* toast 失败不影响重开 */ }
 
@@ -4057,7 +4061,12 @@ public partial class AutoHoeingTask : ISoloTask
                 catch (InvalidOperationException ex)   // R8.7：服务端不支持变体功能
                 {
                     _logger.LogError(ex, "[变体校验] 服务端版本不支持变体功能，停止本场联机锄地");
-                    try { Wpf.Ui.Violeta.Controls.Toast.Warning("服务端版本不支持变体功能，请升级 BgiCoordinatorServer"); } catch { }
+                    try
+                    {
+                        const string message = "服务端版本不支持变体功能，请升级 BgiCoordinatorServer";
+                        Service.AssistantPresentation.Toast(message, () => Wpf.Ui.Violeta.Controls.Toast.Warning(message));
+                    }
+                    catch { }
                     throw new HoeingStartupException("路线变体校验", "服务端不支持变体功能", ex);
                 }
                 if (!variantOk)

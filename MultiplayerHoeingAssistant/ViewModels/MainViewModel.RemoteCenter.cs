@@ -139,6 +139,7 @@ public partial class MainViewModel
 
     private static bool UsesImmediateCenterReceipt(string operation) => operation is
         "startup.save" or "startup.schemes.save" or "startup.autoLaunch.save" or "startup.quickStart.save"
+        or "startup.hideBgi.save"
         or "registers.configure" or "registers.reset" or "registers.set"
         or "task.resource.layout.save" or "task.resource.editor.open" or "task.bgiPath.save"
         or "task.flow.save" or "task.flow.delete" or "task.flow.restore" or "room.orchestration.save"
@@ -248,6 +249,7 @@ public partial class MainViewModel
                     autoLaunchOnBoot = mistletoe.AutoLaunchOnBoot,
                     autoLaunchOnBootModeIndex = mistletoe.AutoLaunchOnBootModeIndex,
                     autoLaunchRevision = AutoLaunchRevision(mistletoe),
+                    hideBgi = IsExecutorMode ? (bool?)HideBgi : null,
                     quickStart = IsExecutorMode ? QuickStart : null, mistletoe.HasPendingQuickStart,
                     timers = mistletoe.ArmedTimers.Select(t => t.StatusLine).ToArray(),
                     watchdogs = mistletoe.ArmedWatchdogs.Select(w => w.StatusLine).ToArray(),
@@ -343,6 +345,14 @@ public partial class MainViewModel
                     return RemoteCenterReply.Rejected("执行端保存快速启动失败，请稍后重试。");
                 mistletoe.QuickStartFeedback(settings.Enabled ? "监控端已保存快速启动，下次启动助手时生效。" : "监控端已关闭快速启动。");
                 return RemoteCenterReply.Ok(revision: RemoteCenterProtocol.QuickStartRevision(QuickStart));
+            }
+            case "startup.hideBgi.save":
+            {
+                if (!IsExecutorMode || request.ExpectedRevision != (HideBgi ? "1" : "0"))
+                    return RemoteCenterReply.Rejected("执行端隐藏 BGI 设置已变化，请重新读取。");
+                var enabled = Decode<bool>(request.PayloadJson);
+                if (!SetHideBgi(enabled)) return RemoteCenterReply.Rejected("执行端未能保存隐藏 BGI 设置。");
+                return RemoteCenterReply.Ok(revision: HideBgi ? "1" : "0", message: "执行端已保存隐藏 BGI 设置");
             }
             case "startup.autoLaunch.save":
             {

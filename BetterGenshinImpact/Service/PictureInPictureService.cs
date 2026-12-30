@@ -16,7 +16,7 @@ public static class PictureInPictureService
 
     public static void Update(Mat frame)
     {
-        if (_manualClosed)
+        if (_manualClosed || AssistantPresentation.Hidden)
         {
             return;
         }
@@ -28,6 +28,11 @@ public static class PictureInPictureService
         }
         UIDispatcherHelper.BeginInvoke(() =>
         {
+            if (AssistantPresentation.Hidden)
+            {
+                copy?.Dispose();
+                return;
+            }
             EnsureWindow();
             if (_window == null)
             {

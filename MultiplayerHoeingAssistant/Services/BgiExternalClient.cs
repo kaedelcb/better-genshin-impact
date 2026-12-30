@@ -38,6 +38,7 @@ public static class BgiExternalEventNames
     public const string TaskPauseChanged = "task.pauseChanged";
     public const string TaskStopped = "task.stopped";
     public const string HoeingProgress = "hoeing.progress";
+    public const string AssistantPresentation = "assistant.presentation";
     public const string RoomSettingsChanged = "roomSettings.changed";
     public const string OnlineTriggered = "online.triggered";
     public const string TaskSuspended = "task.suspended";
@@ -67,6 +68,7 @@ public static class BgiExternalEventNames
         TaskPauseChanged,
         TaskStopped,
         HoeingProgress,
+        AssistantPresentation,
         RoomSettingsChanged,
         OnlineTriggered,
         TaskSuspended,

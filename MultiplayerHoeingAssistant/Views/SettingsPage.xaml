@@ -402,7 +402,7 @@
 
             <!-- ========== 卡片：启动策略（折叠式，与桌宠卡片同款交互） ========== -->
             <Border Style="{DynamicResource QuestCard}" Margin="0,0,0,16">
-                <Expander IsExpanded="False" Margin="0,0,0,4" Style="{StaticResource CardExpander}" AutomationProperties.Name="助手启动策略">
+                <Expander x:Name="StartupPolicyCard" IsExpanded="False" Margin="0,0,0,4" Style="{StaticResource CardExpander}" AutomationProperties.Name="助手启动策略">
                     <Expander.Header>
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -483,6 +483,18 @@
                                 <ComboBoxItem Content="静默" Tag="静默缩小到托盘" Style="{DynamicResource GoldComboItem}"/>
                             </ComboBox>
                         </Grid>
+                    </Border>
+
+                    <Border Background="#1E262660" CornerRadius="8" Padding="12,10" Margin="0,0,0,10"
+                            Visibility="{Binding IsExecutorMode, Converter={StaticResource BoolToVis}}">
+                        <CheckBox x:Name="HideBgiBox" AutomationProperties.Name="隐藏 BGI" IsChecked="{Binding HideBgi, Mode=TwoWay}"
+                                  Style="{DynamicResource GuildCheckBox}">
+                            <StackPanel>
+                                <TextBlock Text="隐藏 BGI" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource White}"/>
+                                <TextBlock Text="后台运行，隐藏 BGI 窗口、托盘和遮罩。右键助手托盘可显示 BGI。退出助手时，BGI 一同退出。"
+                                           TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Dim}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </CheckBox>
                     </Border>
 
                     <!-- ③ 守护 BGI（监控模式下隐藏：本机不创建 BGI 进程监控器） -->

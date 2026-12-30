@@ -14,6 +14,20 @@ public class CommandLineOptions
     public const string InstanceNameArgument = "--instance-name";
     public const string RestartFromProcessIdArgument = "--restart-from-pid";
 
+    internal const string AssistantHiddenPrefix = "--assistant-hidden=";
+    internal int? AssistantProcessId { get; private init; }
+
+    // 仅识别首个参数。组名、计划名和自定义参数必须原样传给任务入口。
+    internal static string[] WithoutAssistantOption(string[] args, out int? processId)
+    {
+        processId = null;
+        if (args.Length < 2 || !args[1].StartsWith(AssistantHiddenPrefix, StringComparison.OrdinalIgnoreCase)
+            || !int.TryParse(args[1][AssistantHiddenPrefix.Length..], out var pid) || pid <= 0)
+            return args;
+        processId = pid;
+        return [args[0], .. args.Skip(2)];
+    }
+
     private static CommandLineOptions? _instance;
 
     public static CommandLineOptions Instance => _instance ??= Parse(Environment.GetCommandLineArgs());
@@ -94,7 +108,7 @@ public class CommandLineOptions
 
     internal static CommandLineOptions Parse(string[] args)
     {
-        var launchArgs = args.Skip(1).Select(x => x.Trim()).ToArray();
+        var launchArgs = WithoutAssistantOption(args, out var assistantPid).Skip(1).Select(x => x.Trim()).ToArray();
         var instanceType = BetterGiInstanceType.Primary;
         var hasExplicitInstanceType = false;
         int? restartFromProcessId = null;
@@ -203,7 +217,10 @@ public class CommandLineOptions
                 instanceType,
                 hasExplicitInstanceType,
                 restartFromProcessId,
-                instanceName);
+                instanceName)
+            {
+                AssistantProcessId = assistantPid
+            };
         }
     }
 

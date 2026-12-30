@@ -15,6 +15,7 @@ public class WindowsUwpNotifier : INotifier
 
     public Task SendAsync(BaseNotificationData data)
     {
+        if (AssistantPresentation.Hidden) return Task.CompletedTask;
         var toastBuilder = new ToastContentBuilder();
 
         if (data.Screenshot != null)

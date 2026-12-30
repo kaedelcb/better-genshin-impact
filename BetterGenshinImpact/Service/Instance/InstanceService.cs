@@ -610,15 +610,22 @@ public sealed class InstanceService : IHostedService, IAsyncDisposable
     {
         Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
         {
+            var commandLineOptions = CommandLineOptions.Parse(args);
             var mainWindow = Application.Current.MainWindow;
-            mainWindow?.Show();
-            mainWindow?.Activate();
-            if (mainWindow is not null)
+            if (AssistantPresentation.Managed && mainWindow is View.MainWindow managed)
             {
-                SystemControl.RestoreWindow(new WindowInteropHelper(mainWindow).Handle);
+                // 转发任务保持后台；用户直接双击程序仍能找回主窗口。
+                if (!commandLineOptions.HasTaskArgs && commandLineOptions.AssistantProcessId is null)
+                    AssistantPresentation.ShowForUser(managed);
+            }
+            else if (commandLineOptions.AssistantProcessId is null)
+            {
+                mainWindow?.Show();
+                mainWindow?.Activate();
+                if (mainWindow is not null)
+                    SystemControl.RestoreWindow(new WindowInteropHelper(mainWindow).Handle);
             }
 
-            var commandLineOptions = CommandLineOptions.Parse(args);
             App.GetService<HomePageViewModel>()?.HandleActivation(commandLineOptions);
         }));
     }

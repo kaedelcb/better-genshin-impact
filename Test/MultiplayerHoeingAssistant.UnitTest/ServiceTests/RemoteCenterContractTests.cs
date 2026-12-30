@@ -11,6 +11,16 @@ namespace MultiplayerHoeingAssistant.UnitTest.ServiceTests;
 
 public sealed class RemoteCenterContractTests
 {
+    [Fact]
+    public void HiddenBgiDefaultsOffAndPreservesQuotedLaunchArguments()
+    {
+        Assert.False(JsonSerializer.Deserialize<AssistConfig>("{}")!.HideBgi);
+        Assert.Null(JsonSerializer.Deserialize<RemoteStartupSnapshot>("{}")!.HideBgi);
+        const string args = "--startGroups \"我的配置组\"";
+        Assert.Equal(args, BgiProcessMonitor.LaunchArguments(args, false));
+        Assert.Equal($"--assistant-hidden={Environment.ProcessId} {args}", BgiProcessMonitor.LaunchArguments(args, true));
+    }
+
     [Theory]
     [InlineData("task.list")]
     [InlineData("task.flow.get")]
@@ -22,6 +32,7 @@ public sealed class RemoteCenterContractTests
     }
 
     [Theory]
+    [InlineData("startup.hideBgi.save")]
     [InlineData("task.run.start")]
     [InlineData("task.flow.save")]
     [InlineData("task.run.action")]

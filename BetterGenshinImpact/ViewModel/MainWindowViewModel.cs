@@ -34,6 +34,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using BetterGenshinImpact.Helpers.Http;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.ChildSession;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.ViewModel.Windows;
@@ -333,6 +334,12 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
             return;
         }
 
+        if (AssistantPresentation.Managed && Application.Current.MainWindow is MainWindow window)
+        {
+            e.Cancel = true;
+            AssistantPresentation.Hide(window);
+            return;
+        }
         if (Config.CommonConfig.ExitToTray)
         {
             e.Cancel = true;
@@ -570,7 +577,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
             TryAutoLaunchAssistant();
         }
 
-        if (Environment.GetCommandLineArgs().Length > 1)
+        if (CommandLineOptions.WithoutAssistantOption(Environment.GetCommandLineArgs(), out _).Length > 1)
         {
             return;
         }
@@ -667,6 +674,12 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
             // 低版本才需要迁移
             if (fileVersionInfo.FileVersion != null && !Global.IsNewVersion(fileVersionInfo.FileVersion))
             {
+                if (AssistantPresentation.Hidden)
+                {
+                    _pendingMigration = true;
+                    AssistantPresentation.Notify("检测到旧版配置，请从助手托盘选择「显示 BGI」确认是否迁移。");
+                    return;
+                }
                 var res = await ThemedMessageBox.ShowAsync("检测到旧的 BetterGI 配置，是否迁移配置并清理旧目录？", "BetterGI",
                     System.Windows.MessageBoxButton.YesNo, ThemedMessageBox.MessageBoxIcon.Question);
                 if (res == System.Windows.MessageBoxResult.Yes)
@@ -764,10 +777,28 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
             if (_inferenceRuntime.IsStopping) return;
             ThemedMessageBox.Warning("PaddleOcr预热失败，解决方案：【https://www.bettergi.com/faq.html】   \r\n" + e.Source + "\r\n--" +
                                Environment.NewLine + e.StackTrace + "\r\n---" + Environment.NewLine + e.Message);
+            if (AssistantPresentation.Hidden) return;
             Process.Start(
                 new ProcessStartInfo(
                         "https://www.bettergi.com/faq.html#%E2%9D%93-%E6%8F%90%E7%A4%BA-paddleocr-%E9%A2%84%E7%83%AD%E5%A4%B1%E8%B4%A5-%E5%BA%94%E8%AF%A5%E5%A6%82%E4%BD%95%E8%A7%A3%E5%86%B3")
                 { UseShellExecute = true });
+        }
+    }
+
+    private bool _pendingMigration;
+    private bool _pendingWelcome;
+
+    internal async void ResumePendingPrompts()
+    {
+        if (_pendingMigration)
+        {
+            _pendingMigration = false;
+            await Patch1();
+        }
+        if (_pendingWelcome && !Application.Current.Dispatcher.HasShutdownStarted)
+        {
+            _pendingWelcome = false;
+            OnceRun();
         }
     }
 
@@ -782,6 +813,11 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
         // 每个设备只运行一次 | 在Wine上会崩溃
         if (!Config.CommonConfig.OnceHadRunDeviceIdList.Contains(deviceId) && !WinePlatformAddon.IsRunningOnWine)
         {
+            if (AssistantPresentation.Hidden)
+            {
+                _pendingWelcome = true;
+                return;
+            }
             WelcomeDialog prompt = new WelcomeDialog
             {
                 Owner = Application.Current.MainWindow

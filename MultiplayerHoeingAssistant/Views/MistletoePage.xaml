@@ -1684,6 +1684,13 @@
                                             <ComboBoxItem Content="静默" Tag="静默缩小到托盘" Style="{StaticResource GoldComboItem}"/>
                                         </ComboBox>
                                     </StackPanel>
+                                    <CheckBox x:Name="RemoteHideBgiBox" AutomationProperties.Name="隐藏 BGI" IsChecked="{Binding RemoteHideBgi, Mode=TwoWay}"
+                                              IsEnabled="{Binding CanEditRemoteHideBgi}" Style="{DynamicResource GuildCheckBox}"
+                                              Visibility="{Binding IsRemoteMode, Converter={StaticResource BoolToVis}}"
+                                              ToolTip="控制当前执行端。退出执行端助手时，BGI 一同退出。请从执行端助手托盘显示 BGI。"
+                                              VerticalAlignment="Center" Margin="0,0,8,0">
+                                        <TextBlock Text="隐藏 BGI" FontSize="12" Foreground="{DynamicResource White}"/>
+                                    </CheckBox>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="方案" FontSize="12" Foreground="{DynamicResource White}" VerticalAlignment="Center"
                                                    ToolTip="把当前整个启动设置（开关、延迟、全部节点与分支）存为一份命名方案，改坏了可一键恢复"

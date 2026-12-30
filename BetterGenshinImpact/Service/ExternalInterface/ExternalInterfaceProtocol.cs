@@ -15,6 +15,7 @@ internal static class ExternalInterfaceOperations
     public const string Prefix = "ext.";
 
     public const string Hello = "ext.hello";
+    public const string AssistantPresentation = "ext.assistant.presentation";
 
     // 控制面（写操作，参与幂等窗口）
     public const string TaskStart = "ext.task.start";
@@ -85,6 +86,7 @@ internal static class ExternalInterfaceOperations
 /// <summary>ext.event 事件名清单（订阅过滤与文档化的唯一权威）。</summary>
 internal static class ExternalInterfaceEventNames
 {
+    public const string AssistantPresentation = "assistant.presentation";
     public const string RoomSettingsChanged = "roomSettings.changed";
     public const string TaskStarted = "task.started";
     public const string TaskProgress = "task.progress";
@@ -118,6 +120,7 @@ internal static class ExternalInterfaceEventNames
 
     public static readonly string[] All =
     [
+        AssistantPresentation,
         RoomSettingsChanged,
         TaskStarted,
         TaskProgress,
@@ -173,6 +176,7 @@ internal static class ExternalInterfaceProtocol
             ["processId"] = processId,
             ["capabilities"] = new JObject
             {
+                ["assistant.presentation.v1"] = true,
                 ["task.start"] = true,
                 ["task.start.explicitGroupStart.v1"] = true,
                 ["task.stateContinuation.v1"] = true,

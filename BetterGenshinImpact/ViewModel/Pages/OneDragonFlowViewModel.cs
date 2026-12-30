@@ -625,12 +625,13 @@ public partial class OneDragonFlowViewModel : ViewModel
                 else
                 {
                     _logger.LogWarning("命令行指定的一条龙配置不存在：{Name}，已取消启动，未执行其他配置。", cmdOptions.OneDragonConfigName);
-                    Toast.Error(BetterGenshinImpact.Service.I18n.I18nService.Instance.Translate("指定的一条龙配置不存在") + "：" + cmdOptions.OneDragonConfigName);
+                    var message = BetterGenshinImpact.Service.I18n.I18nService.Instance.Translate("指定的一条龙配置不存在") + "：" + cmdOptions.OneDragonConfigName;
+                    Service.AssistantPresentation.Toast(message, () => Toast.Error(message));
                     return;
                 }
             }
             // 异步执行一条龙
-            Toast.Information($"命令行一条龙「{SelectedConfig.Name}」。");
+            if (!Service.AssistantPresentation.Hidden) Toast.Information($"命令行一条龙「{SelectedConfig.Name}」。");
             OnOneKeyExecute();
         }
     }
@@ -654,7 +655,8 @@ public partial class OneDragonFlowViewModel : ViewModel
         if (IsProtectedConfigFile(Path.Combine(OneDragonFlowConfigFolder, descriptor.Name + ".json")))
         {
             _logger.LogWarning("一条龙配置 {Name} 无法安全读取，本次执行被拒绝", descriptor.Name);
-            Toast.Warning($"一条龙配置「{descriptor.Name}」暂时无法读取，原件已保留");
+            var message = $"一条龙配置「{descriptor.Name}」暂时无法读取，原件已保留";
+            Service.AssistantPresentation.Toast(message, () => Toast.Warning(message));
             return TaskRunResult.Failed;
         }
         BetterGenshinImpact.Service.Execution.ExecutionScope scope;
@@ -979,7 +981,7 @@ public partial class OneDragonFlowViewModel : ViewModel
                     {
                         scope.Observe(TaskRunResult.Failed);
                         _logger.LogDebug(e, "执行配置组任务时失败");
-                        Toast.Error("执行配置组任务时失败");
+                        Service.AssistantPresentation.Toast("执行配置组任务时失败", () => Toast.Error("执行配置组任务时失败"));
                     }
                 }
                 if (!scope.Token.IsCancellationRequested

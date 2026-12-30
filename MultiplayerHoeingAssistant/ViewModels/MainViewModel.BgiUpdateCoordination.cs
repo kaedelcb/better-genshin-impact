@@ -128,7 +128,7 @@ public partial class MainViewModel
     }
 
     /// <summary>重新启动本会话 BGI：执行端经进程监控启动；监控端没有进程监控，直接按配置路径启动。</summary>
-    private bool StartCoordinatedBgi()
+    internal bool StartCoordinatedBgi()
     {
         var exe = _config?.BgiPath;
         if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe)) return false;
@@ -138,7 +138,12 @@ public partial class MainViewModel
             {
                 if (_processMonitor is { } monitor) return monitor.RestartBgi();
                 return BgiPackageUpdateService.TryLaunchWhileNotInstalling(exe, () =>
-                    Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe)! })?.Dispose());
+                    Process.Start(new ProcessStartInfo(exe)
+                    {
+                        UseShellExecute = true,
+                        WorkingDirectory = Path.GetDirectoryName(exe)!,
+                        Arguments = BgiProcessMonitor.LaunchArguments(null, IsExecutorMode && HideBgi)
+                    })?.Dispose());
             }, () => AddLog("[更新BGI] 本会话的目标 BGI 已运行，保留当前进程，不重复启动"));
         }
         catch (Exception ex) { AddLog("[更新BGI] 启动 BGI 失败：" + ex.Message); return false; }

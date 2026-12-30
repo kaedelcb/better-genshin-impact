@@ -384,6 +384,7 @@ public partial class MainViewModel : INotifyPropertyChanged
 
         // [离线优先] 本地状态采集循环先于服务器连接启动：采集是本机 IPC 事实源，不依赖 SignalR
         EnsureStatusTimerStarted();
+        if (IsExecutorMode && HideBgi) _ = ApplyBgiPresentationAsync("sync", explicitRequest: true);
 
         // 自愿开启的单次更新检查，不等待网络结果再连接房间。
         _ = CheckForBgiUpdateOnStartupAsync();
@@ -1937,6 +1938,7 @@ public partial class MainViewModel : INotifyPropertyChanged
                     if (!BgiPackageUpdateService.TryLaunchWhileNotInstalling(bgiPath, () => Process.Start(new ProcessStartInfo
                     {
                         FileName = bgiPath,
+                        Arguments = BgiProcessMonitor.LaunchArguments(null, IsExecutorMode && HideBgi),
                         UseShellExecute = true
                     }))) return false;
                 }
@@ -5283,7 +5285,9 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// <summary>完全退出助手软件（先弹确认框）。</summary>
     private void OnExit()
     {
-        var result = MessageBox.Show("是否完全退出 Nexus-BGI 联机助手？", "退出确认",
+        var result = MessageBox.Show(IsExecutorMode && HideBgi
+            ? "是否完全退出 Nexus-BGI 联机助手？由助手管理的 BGI 也会退出，正在执行的任务将中止。"
+            : "是否完全退出 Nexus-BGI 联机助手？", "退出确认",
             MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (result == MessageBoxResult.Yes)
         {
@@ -6729,7 +6733,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         }
         else if (!string.IsNullOrEmpty(_config?.BgiPath))
         {
-            _processMonitor = new BgiProcessMonitor(_config.BgiPath, AddLog, BgiPackageUpdateService.TryLaunchWhileNotInstalling);
+            _processMonitor = new BgiProcessMonitor(_config.BgiPath, AddLog, BgiPackageUpdateService.TryLaunchWhileNotInstalling) { HideBgiOnLaunch = () => IsExecutorMode && HideBgi };
             // [P1] 原 OnBgiStarted 处理器（`_lastOnlineGeneration = 0`）已整体删除、不再订阅：
             // BGI 重启后的 0 快照由 OnlineIntentLifecycle 的本会话 generation 高水位忽略；
             // 新触发会继续使用持久化的递增 generation。主动清零基线会把旧高 gen 残留
@@ -6792,9 +6796,20 @@ public partial class MainViewModel : INotifyPropertyChanged
 
         if (!ShowModeSwitchConfirm(modeName)) return;
 
+        if (targetObserver && HideBgi && _externalClient?.State == BgiExternalLinkState.Ready)
+        {
+            _releasePending = true;
+            await ApplyBgiPresentationAsync("release", explicitRequest: true);
+            if (_releasePending)
+            {
+                AddLog("未能解除本机 BGI 的退出联动，暂未切换至监控模式。");
+                return;
+            }
+        }
         _config.ObserverMode = targetObserver;
         _configManager?.Save(_config);
         ApplyModeRuntime(targetObserver);
+        if (!targetObserver) SyncBgiPresentation();
         NotifyModeBindings();
         AddLog($"已切换为{modeName}模式，正在重建连接...");
         await RefreshAsync();
@@ -6908,7 +6923,7 @@ public partial class MainViewModel : INotifyPropertyChanged
     private readonly ConfigTransferService _configTransfer = new();
 
     /// <summary>退出本进程并延时拉起新实例：单实例互斥体按进程存在，必须等旧进程退出后新进程才能启动成功。</summary>
-    private static void RestartAssistant()
+    private static void RestartAssistant(bool startHiddenBgi = false)
     {
         var exe = Environment.ProcessPath;
         if (string.IsNullOrEmpty(exe))
@@ -6927,8 +6942,9 @@ public partial class MainViewModel : INotifyPropertyChanged
         try
         {
             // cmd 延时约 1 秒再启动，等旧进程退出释放单实例互斥体
+            var startupOption = startHiddenBgi ? " --restore-hidden-bgi" : "";
             Process.Start(new ProcessStartInfo("cmd.exe",
-                $"/c ping -n 3 -w 500 127.0.0.1 > nul & start \"\" \"{exe}\"")
+                $"/c ping -n 3 -w 500 127.0.0.1 > nul & start \"\" \"{exe}\"{startupOption}")
             { CreateNoWindow = true, UseShellExecute = false });
         }
         catch
@@ -7369,6 +7385,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(AutoLaunchWithBgi));
         OnPropertyChanged(nameof(AutoLaunchOnBoot));
         OnPropertyChanged(nameof(GuardBgi));
+        OnPropertyChanged(nameof(HideBgi));
         OnPropertyChanged(nameof(CheckBgiUpdatesOnStartup));
         NotifyRemoteUpdateStateChanged();
         OnPropertyChanged(nameof(AutoLaunchWithBgiModeIndex));

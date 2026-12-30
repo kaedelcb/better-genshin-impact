@@ -188,6 +188,7 @@ public sealed class InstanceBootstrap : IDisposable
     {
         try
         {
+            if (AssistantPresentation.Hidden) return;
             System.Windows.Forms.MessageBox.Show(message, "BetterGI", System.Windows.Forms.MessageBoxButtons.OK, icon);
         }
         catch (Exception exception)

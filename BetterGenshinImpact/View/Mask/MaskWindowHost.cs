@@ -62,6 +62,8 @@ public sealed class MaskWindowHost : IMaskWindowHost
 
     public event EventHandler<MaskWindowState>? StateChanged;
 
+    internal void RefreshPresentation() => RunOnUiThread(Apply);
+
     public void Attach(nint gameHandle)
     {
         lock (_lock)
@@ -256,7 +258,7 @@ public sealed class MaskWindowHost : IMaskWindowHost
         RECT bounds;
         lock (_lock)
         {
-            visible = _attached && _desiredVisible;
+            visible = _attached && _desiredVisible && !Service.AssistantPresentation.Hidden;
             bringToTop = _bringToTopPending;
             bounds = _desiredBounds;
             _bringToTopPending = false;

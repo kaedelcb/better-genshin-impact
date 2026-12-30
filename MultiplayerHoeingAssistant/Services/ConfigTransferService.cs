@@ -294,6 +294,8 @@ public class ConfigTransferService
         var document = JsonNode.Parse(incoming) as JsonObject ?? throw new InvalidDataException("助手主配置应为对象。");
         Set("clientInstanceId", imported.ClientInstanceId);
         Set("bgiPath", imported.BgiPath);
+        // 退出联动属于本机生命周期设置，不能随其他机器的任务配置导入。
+        Set("hideBgi", local?.HideBgi ?? false);
         Set("bgiPackageDir", imported.BgiPackageDir);
         // 页面偏好属于接收端设备，而非迁入的执行配置或登录房间。
         Set("showRoomOrchestration", local?.ShowRoomOrchestration ?? false);

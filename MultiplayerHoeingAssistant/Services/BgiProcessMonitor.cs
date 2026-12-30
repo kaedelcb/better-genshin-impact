@@ -7,6 +7,14 @@ namespace MultiplayerHoeingAssistant.Services;
 public class BgiProcessMonitor : IDisposable
 {
     private readonly string _bgiPath;
+    internal Func<bool>? HideBgiOnLaunch { get; set; }
+
+    internal static string LaunchArguments(string? args, bool hidden)
+    {
+        if (!hidden) return args ?? "";
+        var option = $"--assistant-hidden={Environment.ProcessId}";
+        return string.IsNullOrEmpty(args) ? option : option + " " + args;
+    }
     private readonly Func<string, Action, bool>? _launchGuard;
     /// <summary>[P2 仲裁] 用户可见日志出口（MainViewModel 注入 AddLog）；null 时静默（仅 Debug.WriteLine）。</summary>
     private readonly Action<string>? _log;
@@ -445,7 +453,7 @@ public class BgiProcessMonitor : IDisposable
             var startInfo = new ProcessStartInfo
             {
                 FileName = _bgiPath,
-                Arguments = args ?? "",
+                Arguments = LaunchArguments(args, HideBgiOnLaunch?.Invoke() == true),
                 UseShellExecute = true,
                 WindowStyle = ProcessWindowStyle.Normal
             };

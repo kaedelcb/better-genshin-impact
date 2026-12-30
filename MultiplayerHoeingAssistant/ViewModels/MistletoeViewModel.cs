@@ -86,6 +86,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         _remoteRevision = remoteSnapshot?.Revision;
         _remoteSchemesRevision = remoteSnapshot?.SchemesRevision;
         _remoteAutoLaunchRevision = remoteSnapshot?.AutoLaunchRevision;
+        _remoteHideBgi = remoteSnapshot?.HideBgi;
         _remoteQuickStart = remoteSnapshot?.QuickStart;
         _remoteQuickStartPending = remoteSnapshot?.HasPendingQuickStart == true;
         _remoteAutoLaunchOnBoot = remoteSnapshot?.AutoLaunchOnBoot ?? false;
@@ -501,6 +502,56 @@ public sealed partial class MistletoeViewModel : ViewModelBase
             OnPropertyChanged();
             RequestSave();
         }
+    }
+
+    private bool? _remoteHideBgi;
+    private Task _hideBgiSave = Task.CompletedTask;
+    public bool CanEditRemoteHideBgi => _remoteHideBgi.HasValue && _remoteTarget is { Online: true }
+        && !_remoteAbandoned && !_remoteRefreshPaused && !_startupSettingsReloading && _hideBgiSave.IsCompleted;
+    public bool RemoteHideBgi
+    {
+        get => _remoteHideBgi == true;
+        set
+        {
+            if (_remoteHideBgi == value) return;
+            if (!CanEditRemoteHideBgi)
+            {
+                OnPropertyChanged();
+                return;
+            }
+            _hideBgiSave = SaveRemoteHideBgiAsync(value);
+            OnPropertyChanged(nameof(CanEditRemoteHideBgi));
+        }
+    }
+
+    private async Task SaveRemoteHideBgiAsync(bool enabled)
+    {
+        try
+        {
+            var reply = await _mainVm.RequestRemoteCenterAsync(_remoteTarget!, "startup.hideBgi.save", enabled,
+                _remoteHideBgi == true ? "1" : "0");
+            if (reply.Status != "ok" || reply.Revision != (enabled ? "1" : "0"))
+                throw new InvalidOperationException(reply.Message);
+            _remoteHideBgi = enabled;
+            StatusText = reply.Message;
+        }
+        catch (Exception ex)
+        {
+            _remoteHideBgi = null;
+            StatusText = "执行端隐藏 BGI 设置未确认，请重新读取。" + ex.Message;
+        }
+        finally
+        {
+            OnPropertyChanged(nameof(RemoteHideBgi));
+            Application.Current?.Dispatcher.BeginInvoke(new Action(() => OnPropertyChanged(nameof(CanEditRemoteHideBgi))));
+        }
+    }
+
+    private void ApplyRemoteHideBgi(bool? enabled)
+    {
+        _remoteHideBgi = enabled;
+        OnPropertyChanged(nameof(RemoteHideBgi));
+        OnPropertyChanged(nameof(CanEditRemoteHideBgi));
     }
 
     /// <summary>开机自启动（直接复用设置页同款参数 AssistConfig.AutoLaunchOnBoot，双向同步）。</summary>
@@ -2633,7 +2684,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         if (!IsRemoteMode) return null;
         CancelStartupBgiCatalog(); // 返回/切换执行端时先撤销目录读取，再等待配置保存。
         if (_saveDebounce.IsEnabled) SaveNow();
-        try { await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail, _quickStartSave); }
+        try { await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail, _quickStartSave, _hideBgiSave); }
         catch (Exception ex) { return "远程保存结果未知：" + ex.Message; }
         if (_remoteSaveFailed || _remoteSchemeSaveFailed || _remoteAutoLaunchSaveFailed || HasStartupSyncIssue)
             return StartupSyncMessage ?? StatusText;
@@ -2648,7 +2699,7 @@ public sealed partial class MistletoeViewModel : ViewModelBase
         CancelStartupBgiCatalog();
         _saveDebounce.Stop();
         await TaskCenter.AbandonRemoteAsync();
-        try { await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail, _quickStartSave); }
+        try { await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail, _quickStartSave, _hideBgiSave); }
         catch { /* 已授权放弃草稿，未知在飞结果由随后执行端快照确认。 */ }
         StopRemoteRefresh();
     }

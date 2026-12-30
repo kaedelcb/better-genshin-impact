@@ -156,7 +156,7 @@ internal static class RuntimeHelper
                 ? "请不要把主程序exe文件剪切到桌面。正确的做法：请右键点击主程序，在弹出的菜单中选择“发送到”选项，然后选择“桌面创建快捷方式”。"
                 : "请重新安装软件");
 
-            ThemedMessageBox.Warning(stringBuilder.ToString());
+            if (!AssistantPresentation.Hidden) ThemedMessageBox.Warning(stringBuilder.ToString());
             Environment.Exit(0xFFFF);
         }
     }
@@ -178,6 +178,7 @@ internal static class RuntimeExtension
 
     public static IHostBuilder CheckIntegration(this IHostBuilder app)
     {
+        AssistantPresentation.Initialize();
         RuntimeHelper.CheckIntegration();
         return app;
     }

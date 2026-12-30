@@ -128,6 +128,7 @@ public sealed class RemoteStartupSnapshot
     public bool AutoLaunchOnBoot { get; set; }
     public int AutoLaunchOnBootModeIndex { get; set; }
     public string? AutoLaunchRevision { get; set; }
+    public bool? HideBgi { get; set; }
     public List<string> Timers { get; set; } = [];
     public List<string> Watchdogs { get; set; } = [];
     public List<string> LogTriggers { get; set; } = [];

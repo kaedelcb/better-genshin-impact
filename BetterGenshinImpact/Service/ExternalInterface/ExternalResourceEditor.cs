@@ -76,6 +76,11 @@ internal static class ExternalResourceEditor
             vm.ReloadScriptGroups();
             vm.SelectedScriptGroup = vm.ScriptGroups.Single(g => g.Name == name);
         }
+        if (AssistantPresentation.Managed && window is View.MainWindow main)
+        {
+            AssistantPresentation.ShowForUser(main);
+            return;
+        }
         window.ShowWindow();
         if (window is Window native)
         {

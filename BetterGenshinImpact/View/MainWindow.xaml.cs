@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Helpers.DpiAwareness;
 using BetterGenshinImpact.View.Controls;
 using BetterGenshinImpact.ViewModel;
@@ -51,7 +52,10 @@ public partial class MainWindow : FluentWindow, INavigationWindow
 
         AddHandler(PreviewMouseWheelEvent, new MouseWheelEventHandler(OnGlobalPreviewMouseWheel), true);
 
-        Loaded += (s, e) => Activate();
+        Loaded += (_, _) =>
+        {
+            if (!AssistantPresentation.Hidden) Activate();
+        };
     }
 
     private void OnGlobalPreviewMouseWheel(object sender, MouseWheelEventArgs e)
@@ -232,7 +236,56 @@ public partial class MainWindow : FluentWindow, INavigationWindow
     {
         base.OnSourceInitialized(e);
         WindowHelper.TryApplySystemBackdrop(this);
-        _trayIcon = new TrayIcon((ContextMenu)FindResource("TrayMenu"), OnNotifyIconLeftDoubleClick);
+        UpdateTray();
+    }
+
+    internal void UpdateTray()
+    {
+        if (AssistantPresentation.Managed)
+        {
+            _trayIcon?.Dispose();
+            _trayIcon = null;
+        }
+        else
+        {
+            _trayIcon ??= new TrayIcon((ContextMenu)FindResource("TrayMenu"), OnNotifyIconLeftDoubleClick);
+        }
+    }
+
+    internal void PrepareHiddenStartup()
+    {
+        // 主页、快捷键及一条龙依赖 Loaded。首次布局期间保持透明且不激活，随后收回窗口。
+        ShowActivated = false;
+        ShowInTaskbar = false;
+        Opacity = 0;
+        IsHitTestVisible = false;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
+        {
+            if (AssistantPresentation.Hidden) HideForAssistant();
+        }));
+    }
+
+    internal void HideForAssistant()
+    {
+        ViewModel.IsVisible = false;
+        Hide();
+        Opacity = 1;
+        IsHitTestVisible = true;
+        ShowActivated = true;
+        ShowInTaskbar = true;
+    }
+
+    internal void ShowForUser()
+    {
+        Opacity = 1;
+        IsHitTestVisible = true;
+        ShowActivated = true;
+        ShowInTaskbar = true;
+        ViewModel.IsVisible = true;
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Show();
+        Activate();
+        ViewModel.ResumePendingPrompts();
     }
 
     protected override void OnClosed(EventArgs e)

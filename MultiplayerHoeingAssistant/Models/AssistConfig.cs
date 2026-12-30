@@ -229,6 +229,9 @@ public class AssistConfig : IJsonOnDeserialized
     [JsonPropertyName("autoLaunchWithBgiMinimized")]
     public bool AutoLaunchWithBgiMinimized { get; set; } = true;
 
+    [JsonPropertyName("hideBgi")]
+    public bool HideBgi { get; set; }
+
     /// <summary>② 开机自启动：系统启动时助手自动启动</summary>
     [JsonPropertyName("autoLaunchOnBoot")]
     public bool AutoLaunchOnBoot { get; set; } = false;

@@ -473,6 +473,7 @@ public partial class MainViewModel
                     client.EpochChanged += OnBgiExternalEpochChanged;
                     _externalClient = client;
                     StartBgiRoomMailbox(client);
+                    SyncBgiPresentation();
                     _ = RefreshTaskCenterCatalogAfterConnectionAsync();
                 }
                 else
@@ -526,6 +527,7 @@ public partial class MainViewModel
             if (state == BgiExternalConnectionState.Ready)
             {
                 if (_externalClient is { } peer) StartBgiRoomMailbox(peer);
+                SyncBgiPresentation();
                 _ = RefreshTaskCenterCatalogAfterConnectionAsync();
                 RetryPendingCoordinatedCleanupAfterConnection();
             }
@@ -668,6 +670,11 @@ public partial class MainViewModel
     {
         try
         {
+            if (evt.Name == BgiExternalEventNames.AssistantPresentation)
+            {
+                ObserveBgiPresentation(evt);
+                return;
+            }
             ObserveHolderBgiEvent(evt);
             if (evt.Name == BgiExternalEventNames.RoomSettingsChanged)
             {

@@ -11,6 +11,25 @@ namespace BetterGenshinImpact.UnitTest.ServiceTests.Instance;
 public class InstanceIpcProtocolTests
 {
     [Fact]
+    public void AssistantVisibilityPreservesNormalStartupAndTaskArguments()
+    {
+        string[] plain = ["BetterGI.exe", "--assistant-hidden=123"];
+        Assert.Single(CommandLineOptions.WithoutAssistantOption(plain, out var pid));
+        Assert.Equal(123, pid);
+        Assert.Equal(CommandLineAction.None, CommandLineOptions.Parse(plain).Action);
+        var groups = CommandLineOptions.Parse([.. plain, "--startGroups", "第一组", "--assistant-hidden=456"]);
+        Assert.Equal(123, groups.AssistantProcessId);
+        Assert.Equal(CommandLineAction.StartGroups, groups.Action);
+        Assert.Equal(new[] { "第一组", "--assistant-hidden=456" }, groups.GroupNames);
+        var restart = CommandLineOptions.Parse([.. plain, "--TaskProgress", "续跑", "--restart-from-pid", "99"]);
+        Assert.Equal(CommandLineAction.TaskProgress, restart.Action);
+        Assert.Equal(99, restart.RestartFromProcessId);
+        Assert.Equal("续跑", Assert.Single(restart.GroupNames));
+        Assert.Equal(CommandLineAction.StartOneDragon, CommandLineOptions.Parse([.. plain, "startOneDragon", "配置"]).Action);
+        Assert.Null(CommandLineOptions.Parse(["BetterGI.exe", "--assistant-hidden=0"]).AssistantProcessId);
+    }
+
+    [Fact]
     public void CommandLineParser_ShouldSeparateInstanceMetadataAndActivation()
     {
         var options = CommandLineOptions.Parse(

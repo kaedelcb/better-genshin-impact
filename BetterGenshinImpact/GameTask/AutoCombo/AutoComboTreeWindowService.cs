@@ -17,6 +17,7 @@ public class AutoComboTreeWindowService : Singleton<AutoComboTreeWindowService>
         // 独立任务在后台线程调用，统一调度到 UI 线程
         UIDispatcherHelper.Invoke(() =>
         {
+            if (Service.AssistantPresentation.Hidden) return;
             if (_window is null)
             {
                 _window = new AutoComboTreeWindow();

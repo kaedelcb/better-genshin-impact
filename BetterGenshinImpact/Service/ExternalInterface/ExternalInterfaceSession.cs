@@ -75,6 +75,8 @@ internal sealed class ExternalInterfaceSession
                     var hello = HandleHello(request);
                     _helloCompleted = true;
                     return hello;
+                case ExternalInterfaceOperations.AssistantPresentation:
+                    return await HandleAssistantPresentationAsync(request, cancellationToken).ConfigureAwait(false);
                 case ExternalInterfaceOperations.RoomActionPeek:
                 case ExternalInterfaceOperations.RoomActionAck:
                     if (!_helloCompleted)
@@ -175,6 +177,22 @@ internal sealed class ExternalInterfaceSession
                 "invalid_request",
                 exception.GetBaseException().Message);
         }
+    }
+
+    private async Task<InstanceIpcEnvelope> HandleAssistantPresentationAsync(InstanceIpcEnvelope request, CancellationToken token)
+    {
+        var epoch = Execution.JobRegistry.CurrentEpoch;
+        if (!_helloCompleted || _connection.ClientProcessId is not int pid
+            || request.Data?["bgiEpoch"]?["processId"]?.Value<int>() != epoch.ProcessId
+            || request.Data?["bgiEpoch"]?["startTicksUtc"]?.Value<long>() != epoch.StartTicksUtc
+            || !InstanceBootstrap.Current.Context.IsRoot)
+            return InstanceIpcEnvelope.Failure(request, "presentation_peer_changed", "请重新连接当前桌面 BGI");
+        var action = request.Data?["action"]?.Value<string>() ?? "";
+        return await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            return InstanceIpcEnvelope.Response(request, AssistantPresentation.Apply(pid, action));
+        }, System.Windows.Threading.DispatcherPriority.Normal, token).Task.ConfigureAwait(false);
     }
 
     private InstanceIpcEnvelope HandleHello(InstanceIpcEnvelope request)

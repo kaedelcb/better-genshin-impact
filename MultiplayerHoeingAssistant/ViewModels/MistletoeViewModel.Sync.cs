@@ -93,6 +93,7 @@ public sealed partial class MistletoeViewModel
         var quickStart = _remoteQuickStart;
         var configRevision = _remoteRevision;
         var schemesRevision = _remoteSchemesRevision;
+        var hideBgiSave = _hideBgiSave;
         var autoLaunchRevision = _remoteAutoLaunchRevision;
         try
         {
@@ -135,6 +136,7 @@ public sealed partial class MistletoeViewModel
                         _schemesSavedState = SchemesState();
                     }
                 }
+                if (hideBgiSave == _hideBgiSave && hideBgiSave.IsCompleted) ApplyRemoteHideBgi(snapshot.HideBgi);
                 if (autoLaunchRevision == _remoteAutoLaunchRevision && snapshot.AutoLaunchRevision != _remoteAutoLaunchRevision
                     && _remoteAutoLaunchSaveTail.IsCompleted)
                 {
@@ -177,7 +179,7 @@ public sealed partial class MistletoeViewModel
         var editState = StartupEditState();
         try
         {
-            await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail, _quickStartSave);
+            await Task.WhenAll(_remoteSaveTail, _remoteSchemeSaveTail, _remoteAutoLaunchSaveTail, _quickStartSave, _hideBgiSave);
             var reply = await _mainVm.RequestRemoteCenterAsync(_remoteTarget, "startup.get");
             if (_remoteAbandoned || _remoteRefreshPaused) return;
             if (reply.Status != "ok" || string.IsNullOrWhiteSpace(reply.PayloadJson))
@@ -197,6 +199,7 @@ public sealed partial class MistletoeViewModel
             _remoteAutoLaunchRevision = snapshot.AutoLaunchRevision;
             _remoteAutoLaunchOnBoot = snapshot.AutoLaunchOnBoot;
             _remoteAutoLaunchOnBootModeIndex = snapshot.AutoLaunchOnBootModeIndex;
+            ApplyRemoteHideBgi(snapshot.HideBgi);
             InitializeStartupSyncState();
             _remoteSaveFailed = _remoteSchemeSaveFailed = _remoteAutoLaunchSaveFailed = false;
             _startupSyncIssues.Clear(); _startupReadNotice = null;
@@ -204,6 +207,6 @@ public sealed partial class MistletoeViewModel
             NotifyStartupSync();
         }
         catch (Exception ex) { MarkStartupSyncIssue("启动流程", "读取最新设置失败：" + ex.Message); }
-        finally { _startupSettingsReloading = false; }
+        finally { _startupSettingsReloading = false; OnPropertyChanged(nameof(CanEditRemoteHideBgi)); }
     });
 }

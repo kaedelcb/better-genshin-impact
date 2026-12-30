@@ -424,6 +424,8 @@ public class SystemControl
             restartArgs.Add(CommandLineOptions.InstanceNameArgument);
             restartArgs.Add(InstanceBootstrap.Current.Context.InstanceName ?? string.Empty);
         }
+        if (Service.AssistantPresentation.OwnerId is int ownerId)
+            restartArgs.Insert(0, CommandLineOptions.AssistantHiddenPrefix + ownerId);
         restartArgs.Add(CommandLineOptions.RestartFromProcessIdArgument);
         restartArgs.Add(Environment.ProcessId.ToString());
 

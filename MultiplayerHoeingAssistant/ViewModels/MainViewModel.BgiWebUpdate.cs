@@ -378,7 +378,9 @@ public partial class MainViewModel
             try
             {
                 await Task.Delay(delay);
-                if (startBgi)
+                // 后台 BGI 跟随助手退出，更新后由新助手持有新进程。
+                var restoreHidden = startBgi && IsExecutorMode && HideBgi;
+                if (startBgi && !restoreHidden)
                 {
                     AddLog("[更新BGI] 更新完成，正在重新启动 BGI");
                     if (!StartCoordinatedBgi())
@@ -387,7 +389,7 @@ public partial class MainViewModel
                 }
                 AddLog("[更新BGI] 正在重启助手以应用新版本");
                 var dispatcher = System.Windows.Application.Current?.Dispatcher;
-                if (dispatcher != null) await dispatcher.InvokeAsync(RestartAssistant);
+                if (dispatcher != null) await dispatcher.InvokeAsync(() => RestartAssistant(restoreHidden));
             }
             catch (Exception ex) { AddLog("[更新BGI] 自动重启失败，请手动重启助手：" + ex.Message); }
         });

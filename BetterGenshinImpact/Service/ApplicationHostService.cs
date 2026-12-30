@@ -36,7 +36,8 @@ public class ApplicationHostService(
     {
         if (!ContinuousCliCommandRelay.Publish(planName, out var error))
         {
-            MessageBox.Show("连续一条龙命令未能交给槲寄生助手：" + error,
+            if (AssistantPresentation.Hidden) AssistantPresentation.Notify("连续一条龙命令未能交给槲寄生助手：" + error);
+            else MessageBox.Show("连续一条龙命令未能交给槲寄生助手：" + error,
                 "任务中心", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
@@ -45,7 +46,8 @@ public class ApplicationHostService(
             @"Tools\MultiplayerHoeingAssistant\MultiplayerHoeingAssistant.exe");
         if (!File.Exists(assistant))
         {
-            MessageBox.Show("未找到槲寄生助手，连续一条龙命令未执行：" + assistant,
+            if (AssistantPresentation.Hidden) AssistantPresentation.Notify("未找到槲寄生助手，连续一条龙命令未执行");
+            else MessageBox.Show("未找到槲寄生助手，连续一条龙命令未执行：" + assistant,
                 "任务中心", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
@@ -69,7 +71,8 @@ public class ApplicationHostService(
         }
         catch (Exception ex)
         {
-            MessageBox.Show("槲寄生助手启动失败，连续一条龙命令未执行：" + ex.Message,
+            if (AssistantPresentation.Hidden) AssistantPresentation.Notify("槲寄生助手启动失败，连续一条龙命令未执行：" + ex.Message);
+            else MessageBox.Show("槲寄生助手启动失败，连续一条龙命令未执行：" + ex.Message,
                 "任务中心", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -156,9 +159,10 @@ public class ApplicationHostService(
         {
             _navigationWindow = (serviceProvider.GetService(typeof(INavigationWindow)) as INavigationWindow)!;
             if (_navigationWindow is Window window) Application.Current.MainWindow = window;
+            if (_navigationWindow is MainWindow main) AssistantPresentation.BindStartupWindow(main);
             _navigationWindow!.ShowWindow();
             //
-            var args = Environment.GetCommandLineArgs();
+            var args = CommandLineOptions.WithoutAssistantOption(Environment.GetCommandLineArgs(), out _);
 
             if (args.Length > 1)
             {

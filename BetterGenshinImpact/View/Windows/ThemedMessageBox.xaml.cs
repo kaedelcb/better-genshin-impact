@@ -129,6 +129,17 @@ public partial class ThemedMessageBox : FluentWindow
         MessageBoxResult defaultResult = MessageBoxResult.None,
         Window? owner = null)
     {
+        if (Service.AssistantPresentation.Hidden)
+        {
+            Service.AssistantPresentation.Notify($"{title}：{content}");
+            // 后台不替用户同意任何操作。需要选择的对话框走原有取消分支。
+            return button switch
+            {
+                MessageBoxButton.YesNo => MessageBoxResult.No,
+                MessageBoxButton.OK => MessageBoxResult.OK,
+                _ => MessageBoxResult.Cancel
+            };
+        }
         var messageBox = new ThemedMessageBox
         {
             Title = title

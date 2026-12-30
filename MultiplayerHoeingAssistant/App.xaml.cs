@@ -188,6 +188,8 @@ public partial class App : Application
         try
         {
             await viewModel.InitializeAsync();
+            if (e.Args.Contains("--restore-hidden-bgi") && viewModel.IsExecutorMode && viewModel.HideBgi)
+                viewModel.StartCoordinatedBgi();
             _initializationReady.TrySetResult(true);
             if (_startContinuousPlanFromArguments)
             {
@@ -451,6 +453,19 @@ public partial class App : Application
         var showItem = new System.Windows.Controls.MenuItem { Header = "显示窗口" };
         showItem.Click += (_, _) => ShowWindow();
         _trayIcon.ContextMenu.Items.Add(showItem);
+        var bgiItem = new System.Windows.Controls.MenuItem { Header = "显示 BGI" };
+        _trayIcon.ContextMenu.Opened += (_, _) =>
+        {
+            var vm = _mainViewModel;
+            bgiItem.Visibility = vm is { IsExecutorMode: true, HideBgi: true } ? Visibility.Visible : Visibility.Collapsed;
+            bgiItem.Header = vm?.BgiTemporarilyVisible == true ? "隐藏 BGI" : "显示 BGI";
+        };
+        bgiItem.Click += async (_, _) =>
+        {
+            if (_mainViewModel is { IsExecutorMode: true, HideBgi: true } vm)
+                await vm.ToggleBgiPresentationAsync();
+        };
+        _trayIcon.ContextMenu.Items.Add(bgiItem);
         var exitItem = new System.Windows.Controls.MenuItem { Header = "退出" };
         exitItem.Click += (_, _) =>
         {

@@ -181,7 +181,8 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
                 if (successCount > 0)
                 {
                     _logger.LogInformation("自动更新订阅脚本完成: 成功 {Success} 个, 失败 {Fail} 个", successCount, failCount);
-                    UIDispatcherHelper.Invoke(() => Toast.Success($"已自动更新 {successCount} 个订阅脚本"));
+                    if (!Service.AssistantPresentation.Hidden)
+                        UIDispatcherHelper.Invoke(() => Toast.Success($"已自动更新 {successCount} 个订阅脚本"));
                 }
             }
             finally
