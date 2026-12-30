@@ -330,16 +330,16 @@ public class TeapotTravelStopTests : IDisposable
     }
 
     [Fact]
-    public void FightExitDoesNotGrowWithSpeedOrChangeStartDistance()
+    public void FightHasNoPreBrakingAtAnySpeedAndKeepsStartDistance()
     {
         _point.Action = "fight";
         var distance = new TeapotTravelDistance();
         distance.Publish(72, 1000, true);
         distance.Publish(66, 1100, true);
         var plan = distance.PlanGround("连续赶路", _point, null, null, "玛薇卡", 45, false);
-        Assert.Equal(10, plan.ExitDistance);
+        Assert.Equal(0, plan.ExitDistance);
         Assert.False(plan.NeedsExit(66));
-        Assert.True(plan.NeedsExit(10));
+        Assert.False(plan.NeedsExit(10));
         Assert.False(plan.NeedsExit(66, starting: true));
         Assert.Equal(45, plan.StartDistance);
     }
@@ -359,13 +359,13 @@ public class TeapotTravelStopTests : IDisposable
         Assert.False(point.NeedsGroundExit(plan, "玛薇卡", 51.9, point.StartingTravel));
         Assert.False(point.NeedsGroundExit(plan, "玛薇卡", 45, point.StartingTravel));
         Assert.False(point.NeedsGroundExit(plan, "玛薇卡", 43.5, point.StartingTravel)); // B048 已发完 6 次 E
-        Assert.True(point.NeedsGroundExit(plan, "玛薇卡", 10, point.StartingTravel));
+        Assert.False(point.NeedsGroundExit(plan, "玛薇卡", 10, point.StartingTravel));
         _point.Action = "combat_script";
         var script = point.TravelDistance.PlanGround("连续赶路", _point, null, null, "玛薇卡", 45, false);
         Assert.True(point.NeedsGroundExit(script, "玛薇卡", 43.5, point.StartingTravel));
         point.MavuikaActivationObserved = true;
         Assert.False(point.NeedsGroundExit(plan, "玛薇卡", 51.9, point.StartingTravel));
-        Assert.True(point.NeedsGroundExit(plan, "玛薇卡", 10, point.StartingTravel));
+        Assert.False(point.NeedsGroundExit(plan, "玛薇卡", 10, point.StartingTravel));
         ready.SetResult(true);
     }
 
@@ -619,25 +619,29 @@ public class TeapotTravelStopTests : IDisposable
         _point.Action = "fight";
         var plan = point.TravelDistance.PlanGround("连续赶路", _point, null, null, "安娜丝塔夏", 25, false);
         Assert.False(point.NeedsGroundExit(plan, "安娜丝塔夏", 23.6, true));
-        Assert.True(point.NeedsGroundExit(plan, "安娜丝塔夏", 10, true));
+        Assert.False(point.NeedsGroundExit(plan, "安娜丝塔夏", 10, true));
         activation.SetResult(true);
         Assert.False(point.NeedsGroundExit(plan, "安娜丝塔夏", 23.6, false));
-        Assert.True(point.NeedsGroundExit(plan, "安娜丝塔夏", 10, false));
+        Assert.False(point.NeedsGroundExit(plan, "安娜丝塔夏", 10, false));
     }
 
     [Fact]
-    public void ShortFightDoesNotStartAndImmediatelyExitAnExistingStopZone()
+    public void ShortFightRejectsWastefulStartupWithoutForcingActiveSkillExit()
     {
         _point.Action = "fight";
         var distance = new TeapotTravelDistance();
         var fight = distance.PlanGround("连续赶路", _point, null, null, "玛薇卡", 45, false);
-        Assert.True(fight.StartConflictsWithExit(10));
+        Assert.False(fight.StartConflictsWithExit(10));
+        distance.Publish(10, 1000, true);
+        Assert.False(distance.TryStart(1000, fight, "玛薇卡", out _));
         Assert.False(fight.StartConflictsWithExit(10.1));
         Assert.Equal(45, fight.StartDistance);
         var ice = distance.PlanGround("连续赶路", _point, null, null, "安娜丝塔夏", 25, false);
         Assert.False(ice.StartConflictsWithExit(26.6));
         Assert.False(ice.StartConflictsWithExit(24));
-        Assert.True(ice.StartConflictsWithExit(10));
+        Assert.False(ice.StartConflictsWithExit(10));
+        distance.Publish(26.6, 1100, true);
+        Assert.False(distance.TryStart(1100, ice, "安娜丝塔夏", out _));
         _point.Action = null;
         var next = new Waypoint { MoveMode = "dash" };
         Assert.False(distance.PlanGround("连续赶路", _point, next, 20, "玛薇卡", 45, false).StartConflictsWithExit(46));

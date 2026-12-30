@@ -202,9 +202,15 @@ public partial class PathExecutor
     }
 
     private TeapotTravelDistance.GroundPlan GroundPlan(TeapotHurryOnState point, Waypoint waypoint,
-        Waypoint? next, double? nextDistance, string role) => point.TravelDistance.PlanGround(
-            PartyConfig.TravelMode, waypoint, next, nextDistance, role, PartyConfig.GetTeapotDistance(role),
+        Waypoint? next, double? nextDistance, string role)
+    {
+        int start = PartyConfig.GetTeapotDistance(role);
+        var span = point.RouteFor(role);
+        if (span.HasValue && !(role == "玛薇卡" && next != null && ReferenceEquals(next, point.MavuikaBridgeTarget)))
+            return point.TravelDistance.PlanGround(span.Value, role, start);
+        return point.TravelDistance.PlanGround(PartyConfig.TravelMode, waypoint, next, nextDistance, role, start,
             RelayTurnTooSharp(waypoint, next, role), point.Bridges(next, role));
+    }
 
     // 接近时收回技能任务。只允许已在前进的普通地面路段边走边复核。
     private async Task<bool> HandleTeapotStoppingFrameAsync(TeapotHurryOnState point, WaypointForTrack waypoint,
@@ -272,8 +278,9 @@ public partial class PathExecutor
         if (entering)
         {
             if (avatar == null || !TeapotRelayDecisions.Supported(avatar.Name)) return false;
+            var plan = groundTravel ? GroundPlan(point, waypoint, next, nextDistance, avatar.Name) : default;
             bool needsExit = groundTravel
-                ? point.NeedsGroundExit(GroundPlan(point, waypoint, next, nextDistance, avatar.Name), avatar.Name, distance, point.StartingTravel)
+                ? point.NeedsGroundExit(plan, avatar.Name, distance, point.StartingTravel)
                 : TeapotTravelStopDecisions.NeedsStop(PartyConfig.TravelMode, waypoint, next, nextDistance, distance,
                     RelayTurnTooSharp(waypoint, next, avatar.Name), TeapotTravelStopDecisions.RequiresFineFooting(waypoint, waypoint.CombatScript),
                     avatar.Name, PartyConfig.GetTeapotDistance(avatar.Name));
@@ -291,6 +298,9 @@ public partial class PathExecutor
                 TeapotTravelStopState.CanReviewDuringNavigation(waypoint, originalMove, avatar.Name);
             point.HurryOnLogo = false;
             point.SuppressOrdinarySprint();
+            if (plan.Span is { } span)
+                Logger.LogDebug("连续赶路：{Name} 准备退出，原因 {Reason}，本点余程 {Distance:F1}，到边界 {Total:F1}，制动距离 {Exit:F1}",
+                    avatar.Name, span.End, distance, plan.Remaining(distance), plan.ExitDistance);
             Logger.LogDebug("自动赶路：{Name} 进入停车确认区，剩余距离 {Distance:F1}，模式 {Mode}，当前 {Current}/{Action}/{Move}，下一点 {Next}/{NextAction}/{NextMove}，间距 {Gap:F1}，急转 {Sharp}",
                 avatar.Name, distance, PartyConfig.TravelMode, waypoint.Type, waypoint.Action, originalMove,
                 next?.Type, next?.Action, next?.MoveMode, nextDistance, RelayTurnTooSharp(waypoint, next, avatar.Name));

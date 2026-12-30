@@ -13,10 +13,12 @@ internal sealed class TeapotTravelDistance
     private const double MaxClosingSpeed = 60;
     private const double MavuikaExitSeconds = 2.1;
     internal const double MaxExitDistance = 6 + MaxClosingSpeed * MavuikaExitSeconds;
-    internal sealed record Sample(double Distance, long FrameTick, bool Matched, double ClosingSpeed);
+    internal sealed record Sample(double Distance, long FrameTick, bool Matched, double ClosingSpeed,
+        ContinuousGroundRoute.Span? GroundRoute = null, ContinuousGroundRoute.Span? MavuikaRoute = null);
     private Sample? _latest;
 
-    internal void Publish(double distance, long frameTick, bool matched)
+    internal void Publish(double distance, long frameTick, bool matched, ContinuousGroundRoute.Span? groundRoute = null,
+        ContinuousGroundRoute.Span? mavuikaRoute = null)
     {
         var prior = Volatile.Read(ref _latest);
         double speed = 0;
@@ -28,24 +30,74 @@ internal sealed class TeapotTravelDistance
             if (elapsed is > 0 and <= MaxAgeMs && progress is >= 0 and <= 32)
                 speed = Math.Min(MaxClosingSpeed, progress * 1000 / elapsed);
         }
-        Volatile.Write(ref _latest, new Sample(distance, frameTick, matched, speed));
+        Volatile.Write(ref _latest, new Sample(distance, frameTick, matched, speed, groundRoute, mavuikaRoute));
+    }
+
+    // 冰神长 E 跨点时只读新路点发布的制动计划，不能用上个点的余程或启动距离决定补按。
+    internal bool TryReadIceSprint(long now, out string reason)
+    {
+        if (!TryRead(now, -1, out var sample, out reason)) return false;
+        if (sample!.GroundRoute is not { } route ||
+            !PlanGround(route, TeapotRelayDecisions.Anastasya, 0, sample.ClosingSpeed).NeedsExit(sample.Distance)) return true;
+        reason = "已进入制动区";
+        return false;
     }
 
     internal void Invalidate() => Volatile.Write(ref _latest, null);
 
     internal readonly record struct GroundPlan(double ExitDistance, int StartDistance, bool Ordinary = false, bool DynamicJumpExit = false)
     {
-        // 普通路段按配置启动，确认技能后恢复原停车距离。精细节点始终保留完整制动区。
-        // 已在本帧必须退出的区间，不先切人/上车再撤销。只使用原停车区，不另加切人距离。
+        internal ContinuousGroundRoute.Span? Span { get; init; }
+        internal double Ahead => Span?.Ahead ?? 0;
+        internal double Remaining(double currentDistance) => currentDistance + Ahead;
+        internal double LocalExitDistance => Math.Max(0, ExitDistance - Ahead);
         internal bool StartConflictsWithExit(double remaining) => Ordinary && NeedsExit(remaining);
         internal bool NeedsExit(double remaining, bool starting = false) =>
-            ExitDistance > 0 && remaining <= ExitDistance && (!starting || !Ordinary || remaining <= StartDistance);
+            ExitDistance > 0 && Remaining(remaining) <= ExitDistance &&
+            (Span.HasValue || !starting || !Ordinary || remaining <= StartDistance);
+
+        // 启动预算只用于新施放、接力及首次上车，不能据此取消已在进行的技能。
+        internal double StartMinimum(string role, double closingSpeed)
+        {
+            if (!Span.HasValue) return StartDistance;
+            double seconds = role switch
+            {
+                TeapotRelayDecisions.Anastasya => 2.25, // 600+400+150+150+800+150 ms
+                "玛薇卡" => 0.85, // 首组上车
+                "瓦雷莎" => 0.6,
+                _ => 0.7
+            };
+            double speed = Math.Max(closingSpeed, role == "玛薇卡" ? 40 : 25);
+            return Math.Max(StartDistance, ExitDistance + speed * (seconds + 0.25));
+        }
     }
 
-    internal GroundPlan PlanGround(string mode, string role, int startupDistance, bool mustExit)
+    internal bool TryStart(long now, GroundPlan plan, string role, out double remaining)
+    {
+        remaining = double.NaN;
+        if (!TryRead(now, -1, out var sample, out _)) return false;
+        if (plan.Span is { } route)
+        {
+            var updated = role == "玛薇卡" ? sample!.MavuikaRoute : sample!.GroundRoute;
+            plan = PlanGround(updated ?? route, role, plan.StartDistance, sample.ClosingSpeed);
+        }
+        remaining = plan.Remaining(sample!.Distance);
+        return remaining > plan.StartMinimum(role, sample.ClosingSpeed);
+    }
+
+    internal GroundPlan PlanGround(ContinuousGroundRoute.Span span, string role, int startupDistance, double? speed = null)
+    {
+        if (span.End == ContinuousGroundRoute.Boundary.Precision || span.End == ContinuousGroundRoute.Boundary.Sync)
+            return PlanGround("连续赶路", role, startupDistance, true, speed) with { Span = span };
+        double exit = span.End is ContinuousGroundRoute.Boundary.Fight or ContinuousGroundRoute.Boundary.Wait
+            ? 0 : TeapotRelayDecisions.OrdinaryStopDistance;
+        return new(exit, startupDistance, Ordinary: true, DynamicJumpExit: role == "玛薇卡" && exit > 0) { Span = span };
+    }
+
+    internal GroundPlan PlanGround(string mode, string role, int startupDistance, bool mustExit, double? closingSpeed = null)
     {
         if (!mustExit) return new(0, startupDistance);
-        double speed = Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;
+        double speed = closingSpeed ?? Volatile.Read(ref _latest)?.ClosingSpeed ?? 0;
         double minimum = TeapotRelayDecisions.ApproachDistance(mode, role);
         if (role is not ("玛薇卡" or TeapotRelayDecisions.Anastasya)) minimum = Math.Min(minimum, Math.Max(6, startupDistance));
         double exitSeconds = role switch
@@ -62,6 +114,9 @@ internal sealed class TeapotTravelDistance
     internal GroundPlan PlanGround(string mode, Waypoint current, Waypoint? next, double? nextDistance,
         string role, int startupDistance, bool sharpTurn, bool bridge = false)
     {
+        if (mode == "连续赶路" && TeapotRelayDecisions.GroundTravel(current.MoveMode) &&
+            ContinuousGroundRoute.StopAt(current) is { } stop)
+            return PlanGround(new(0, 0, stop, 0), role, startupDistance);
         bool mustExit = sharpTurn || !bridge && !TeapotRelayDecisions.CanContinue(mode, current, next, nextDistance);
 
         bool ordinary = mode == "连续赶路" && ContinuousTravelDecisions.GroundMove(current.MoveMode) &&

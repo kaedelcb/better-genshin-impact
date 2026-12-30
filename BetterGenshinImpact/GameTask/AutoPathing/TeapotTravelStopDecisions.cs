@@ -421,6 +421,15 @@ internal static class TeapotTravelStopDecisions
     internal static bool IsWaitOnly(Waypoint point) => IsCombatApproachScript(point) &&
         ((WaypointForTrack)point).CombatScript!.CombatCommands.All(command => command.Method == Method.Wait);
 
+    internal static bool HasPrecisionInput(CombatScript script) => script.CombatCommands.Any(c =>
+        c.Method == Method.Walk || c.Method == Method.W || c.Method == Method.A || c.Method == Method.S ||
+        c.Method == Method.D || c.Method == Method.Click || c.Method == Method.Scroll ||
+        (c.Method == Method.KeyDown || c.Method == Method.KeyUp || c.Method == Method.KeyPress) &&
+        (c.Args == null || c.Args.Any(a => !a.Equals("E", StringComparison.OrdinalIgnoreCase) &&
+            !a.Equals("Q", StringComparison.OrdinalIgnoreCase) && !a.Equals("SPACE", StringComparison.OrdinalIgnoreCase) &&
+            !a.Equals("VK_E", StringComparison.OrdinalIgnoreCase) && !a.Equals("VK_Q", StringComparison.OrdinalIgnoreCase) &&
+            !a.Equals("VK_SPACE", StringComparison.OrdinalIgnoreCase))));
+
     internal static bool RequiresFineFooting(Waypoint waypoint, CombatScript? script = null)
     {
         if (IsExplicitAirAction(waypoint)) return false;

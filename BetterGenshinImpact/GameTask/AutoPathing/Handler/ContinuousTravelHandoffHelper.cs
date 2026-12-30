@@ -118,28 +118,44 @@ public partial class PathExecutor
     {
         if (!ContinuousForwardFrameSafe(frame)) return false;
         var expected = _continuousForwardHandoff.ActiveAvatar;
-        if (expected == "玛薇卡") return _combatScenes?.SelectAvatar(expected) is { } rider && rider.IsActive(frame) &&
-            ReadTeapotMavuikaIcon(frame) == TeapotMavuikaIcon.Riding;
+        if (expected == "玛薇卡" && _continuousForwardHandoff.StartupOwner == null)
+            return _combatScenes?.SelectAvatar(expected) is { } rider && rider.IsActive(frame) &&
+                ReadTeapotMavuikaIcon(frame) == TeapotMavuikaIcon.Riding;
         if (_continuousForwardHandoff.StartupOwner != null || _continuousForwardHandoff.LegacyVaresa != null)
             return expected != null && _combatScenes?.SelectAvatar(expected) is { } avatar && avatar.IsActive(frame);
         return true;
     }
 
-    private static bool SamePositionSpace(WaypointForTrack a, WaypointForTrack b) =>
-        a.MapName == b.MapName && a.MapMatchMethod == b.MapMatchMethod;
+    private static bool SamePositionSpace(WaypointForTrack a, WaypointForTrack b) => ContinuousGroundRoute.SameSpace(a, b);
 
-    // 方位点的坐标不是移动目标。只有无动作方位点后仍有普通地面路段时，才允许预看实际下一移动点。
+    private bool HasTravelSync(int index) => MultiplayerCoordinator != null &&
+        _wpIdxToSyncIdCache?.TryGetValue(index, out var sync) == true && sync != null;
+
+    private void PrepareGroundRoute(TeapotHurryOnState point, WaypointForTrack current, bool allowHandoff)
+    {
+        var points = CurWaypoints.Item2;
+        int index = CurWaypoint.Item1;
+        if (points == null || index < 0 || index >= points.Count || !ReferenceEquals(points[index], current)) return;
+        if (!allowHandoff)
+        {
+            point.GroundRoute = point.MavuikaRoute = new(0, 0, ContinuousGroundRoute.Boundary.Sync, 0);
+            return;
+        }
+        point.GroundRoute = ContinuousGroundRoute.LookAhead(points, index, null, HasTravelSync);
+        point.MavuikaRoute = ContinuousGroundRoute.LookAhead(points, index, "玛薇卡", HasTravelSync);
+    }
+
+    // 方位点的坐标不是移动目标。只预看兼容方位后的实际移动点。
     private WaypointForTrack? ContinuousMovementTarget(IReadOnlyList<WaypointForTrack> points, int index)
     {
         if (!ContinuousTeapot || index + 1 >= points.Count) return null;
         var current = points[index];
         var next = points[index + 1];
-        if (!SamePositionSpace(current, next)) return null;
-        if (ContinuousTravelDecisions.PlainPath(next)) return next;
-        if (!ContinuousTravelDecisions.PlainOrientation(next) || index + 2 >= points.Count ||
-            MultiplayerCoordinator != null && _wpIdxToSyncIdCache?.TryGetValue(index + 1, out var sync) == true && sync != null) return null;
+        if (!SamePositionSpace(current, next) || HasTravelSync(index + 1)) return null;
+        if (ContinuousGroundRoute.CanEnter(next)) return next;
+        if (!ContinuousTravelDecisions.PlainOrientation(next) || index + 2 >= points.Count || HasTravelSync(index + 2)) return null;
         var target = points[index + 2];
-        return ContinuousTravelDecisions.PlainPath(target) && SamePositionSpace(current, target) ? target : null;
+        return ContinuousGroundRoute.CanEnter(target) && SamePositionSpace(current, target) ? target : null;
     }
 
     private Waypoint? PreviousMovementWaypoint()
@@ -239,7 +255,10 @@ public partial class PathExecutor
         var skill = ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64) ? observedSkill : null;
         var angle = ContinuousTravelDecisions.ActualTurnAngle(previous, waypoint, movementTarget, position, lastFresh);
         sprinting |= InputHub.Foreground.IsKeyDown(GIActions.SprintMouse.ToActionKey().ToVK());
+        string? ownerName = point.GroundStartupRole ?? relay?.LastActive ?? (point.LegacyVaresaStartupOwned ? "瓦雷莎" : null);
+        string? travelRole = skill ?? (point.HurryInputBusy || point.SkillTravelActive ? ownerName ?? _hurryOnAvatar : null);
         bool compatibleSkill = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode) && TeapotRelayDecisions.GroundTravel(movementTarget.MoveMode);
+        if (!airBridge && point.RouteFor(travelRole) is { Points: 0 } && !point.Bridges(movementTarget, travelRole)) return false;
         // 慢走可继承已确认的技能，不能跨点继续待执行的启动动作或未确认的疾冲。
         if (airBridge && (skill != "玛薇卡" || point.HurryInputBusy || point.TravelStopRequested ||
                 ContinuousTravelDecisions.TurnTooSharp(angle, skill))) return false;
@@ -247,14 +266,14 @@ public partial class PathExecutor
             Navigation.GetDistance(waypoint, new Point2f((float)movementTarget.X, (float)movementTarget.Y)));
         bool varesaMayStillTravel = relay?.LastActive == "瓦雷莎" && relay.Record("瓦雷莎").Varesa.DashConfirmed ||
             point.LegacyVaresa.DashConfirmed || point.LegacyVaresa.AwaitingStart(Environment.TickCount64);
-        if (!compatibleSkill && (point.RelayStartupActionOwned || varesaMayStillTravel && skill != "瓦雷莎" ||
+        if (!compatibleSkill && (point.RelayStartupActionOwned && !point.Bridges(movementTarget, ownerName) ||
+            varesaMayStillTravel && skill != "瓦雷莎" && !point.RelayStartupActionOwned ||
             observedSkill != null && (!carrySkill || skill == null))) return false;
         if (!airBridge && !ContinuousTravelDecisions.CanCarry(PartyConfig.TravelMode, waypoint, track, movementTarget, true, true,
-                ContinuousTravelDecisions.TurnTooSharp(angle, observedSkill))) return false;
-        string? ownerName = relay?.LastActive ?? (point.LegacyVaresaStartupOwned ? "瓦雷莎" : null);
-        bool transferStartup = point.CanTransferStartup && compatibleSkill && !point.RelayApproaching && ownerName != null &&
+                ContinuousTravelDecisions.TurnTooSharp(angle, travelRole))) return false;
+        bool transferStartup = point.CanTransferStartup && (compatibleSkill || point.Bridges(movementTarget, ownerName)) && !point.RelayApproaching && ownerName != null &&
             _combatScenes?.SelectAvatar(ownerName) is { } ownerAvatar && ownerAvatar.IsActive(frame);
-        if (point.LegacyVaresaStartupOwned && !transferStartup) return false; // 无法继承本次长 E 证据，就真实松 W，不盲目保留疾冲。
+        if ((point.LegacyVaresaStartupOwned || point.GroundStartupRole != null) && !transferStartup) return false; // 无法继承施放证据时收回输入。
         // 只允许可迁移启动动作跨点；旧玛薇卡跳飞/移动脉冲须收回，不把旧路点的决策带入新路点。
         if (point.HurryInputBusy && !transferStartup && (!point.RelayManaged && !point.StallManaged || !compatibleSkill)) return false;
         arrivalRadius = ContinuousTravelDecisions.ArrivalRadius(PartyConfig, skill, sprinting, previous, waypoint, movementTarget, angle);
@@ -272,7 +291,9 @@ public partial class PathExecutor
         point.KeepStartupOnDispose = transferStartup;
         point.TravelDistance.Invalidate(); // 旧路点已到达，允许迁移的动作也必须等待新路点测距。
         if (!transferStartup && point.HurryInputBusy) point.RequestHurryStop();
-        Logger.LogDebug("自动赶路：{Name} 连续途经点交接，保持 W，到达半径 {Radius:F1}", skill ?? "普通移动", arrivalRadius.Value);
+        var route = point.RouteFor(travelRole);
+        Logger.LogDebug("自动赶路：{Name} 连续途经点交接，保持 W，到达半径 {Radius:F1}，路点 {Point}，转角 {Angle:F1}，后续路程 {Ahead:F1}",
+            skill ?? "普通移动", arrivalRadius.Value, CurWaypoint.Item1 + 1, angle, route?.Ahead);
         return true;
     }
 
@@ -280,7 +301,7 @@ public partial class PathExecutor
     {
         if (!_continuousForwardHandoff.Pending) return false;
         if (isPoint && !moveBeforeMainAvatarConfirmation && !ct.IsCancellationRequested && ContinuousTeapot &&
-            (ContinuousTravelDecisions.PlainPath(waypoint) || _continuousForwardHandoff.ActiveAvatar == "玛薇卡" &&
+            (ContinuousGroundRoute.CanEnter(waypoint) || _continuousForwardHandoff.ActiveAvatar == "玛薇卡" &&
                 (waypoint.MoveMode == MoveModeEnum.Jump.Code || waypoint.MoveMode == MoveModeEnum.Fly.Code && _MwkFly)) &&
             _continuousForwardHandoff.Matches(waypoint) && ForwardKeyDown()) return true;
         ReleaseContinuousForwardHandoff();
@@ -297,7 +318,8 @@ public partial class PathExecutor
             ct.ThrowIfCancellationRequested();
         }
         if (safeBoundary && ContinuousTeapot && ContinuousTravelDecisions.PlainOrientation(waypoint) &&
-            next is WaypointForTrack track && ContinuousTravelDecisions.PlainPath(track) && SamePositionSpace(waypoint, track) && ForwardKeyDown())
+            next is WaypointForTrack track && ContinuousGroundRoute.CanEnter(track) && !HasTravelSync(CurWaypoint.Item1 + 1) &&
+            SamePositionSpace(waypoint, track) && ForwardKeyDown())
         {
             var scope = GetRoutePositionScope(waypoint);
             using var frame = scope != null ? await CaptureContinuousForwardFrameAsync(scope, claimed: false) : CaptureToRectArea(ReleaseContinuousForwardHandoff);

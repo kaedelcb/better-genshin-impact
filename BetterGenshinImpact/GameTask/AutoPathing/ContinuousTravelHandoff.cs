@@ -34,7 +34,7 @@ internal static class ContinuousTravelDecisions
 
     internal static bool CanCarry(string mode, Waypoint current, Waypoint? next, Waypoint? movementTarget,
         bool forwardDown, bool safeBoundary, bool turnTooSharp) =>
-        mode == "连续赶路" && PlainPath(current) && PlainPath(movementTarget) &&
+        mode == "连续赶路" && PlainPath(current) && string.IsNullOrEmpty(current.SyncPointId) && ContinuousGroundRoute.CanEnter(movementTarget) &&
         (ReferenceEquals(next, movementTarget) || PlainOrientation(next)) && forwardDown && safeBoundary && !turnTooSharp;
 
     // 候选半径覆盖所有角色的配置以及普通冲刺半径，避免在识别实际赶路角色前漏判。

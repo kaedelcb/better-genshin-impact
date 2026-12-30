@@ -475,9 +475,10 @@ public partial class PathExecutor
     }
 
     private async Task<bool> StartRelaySkillAsync(Avatar avatar, TravelRecord record, CancellationToken token,
-        VaresaCharges? varesaBefore = null)
+        VaresaCharges? varesaBefore = null, Func<bool>? canPress = null)
     {
         token.ThrowIfCancellationRequested();
+        if (canPress != null && !canPress()) return false;
         record.ReadyObserved = false;
         ResetLiveCd(record);
         record.TrialAttempted = true;
@@ -537,7 +538,7 @@ public partial class PathExecutor
             while (true)
             {
                 token.ThrowIfCancellationRequested();
-                if (distance.TryRead(Environment.TickCount64, -1, out _, out var reason))
+                if (distance.TryReadIceSprint(Environment.TickCount64, out var reason))
                 {
                     using var frame = CaptureToRectArea();
                     if (IsPossessed(frame)) return;
@@ -546,8 +547,9 @@ public partial class PathExecutor
                         await Delay(100, token);
                         return;
                     }
-                    if (distance.TryRead(Environment.TickCount64, -1, out _, out reason)) break;
+                    if (distance.TryReadIceSprint(Environment.TickCount64, out reason)) break;
                 }
+                if (reason == "已进入制动区") return;
                 if (Environment.TickCount64 >= deadline)
                 {
                     Logger.LogDebug("[赶路距离] {Avatar} 启动冲刺第 {Press} 次等待新定位超时，{Reason}", avatar.Name, i + 1, reason);
@@ -795,8 +797,8 @@ public partial class PathExecutor
         // 路线双跳交回滑翔后不再重启上车或按 E；到点仍执行原路线的落地动作。
         if (originalMove == MoveModeEnum.Fly.Code && point.MavuikaRouteHandled) return false;
         // 慢走期间只观察自然结束和脱困，停车由主寻路按下一段的距离、转角和动作决定。
-        if (point.CarryWalk) return false;
-        bool incompatibleActive = travelActive && active != null && !TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly);
+        if (point.CarryWalk && !travelActive) return false;
+        bool incompatibleActive = !point.CarryWalk && travelActive && active != null && !TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly);
 
         // 刚确认的地面技能由下一帧停车入口接管，不能在接力调度里另外按 E 并等待 200ms。
         if (groundMove && freshPosition && travelActive && active != null && Approaches(active.Name) &&
@@ -885,7 +887,7 @@ public partial class PathExecutor
         if (!point.SprintMouseLogo) InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
         // 小道具到期时，已完成的动作让出一帧给正常道具入口，避免连续后台启动使其一直饥饿。
         if (groundRoute && PathingGadgetDue) return false;
-        if (travelActive && active != null && TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly))
+        if (travelActive && active != null && (point.CarryWalk || TeapotRelayDecisions.CanTravel(active.Name, originalMove, _MwkFly)))
         {
             if (active.Name == TeapotRelayDecisions.Anastasya)
             {
@@ -902,7 +904,7 @@ public partial class PathExecutor
                         r.LastAnastasyaSprintTick, tick, PartyConfig.AnastasyaSprintIntervalSeconds) &&
                     ReadAnastasyaIcon(frame) == AnastasyaHurryIcon.State.TravelIcon &&
                     point.TravelDistance.TryRead(Environment.TickCount64,
-                        GroundPlan(point, waypoint, next, nextDistance, active.Name).ExitDistance, out _, out _))
+                        GroundPlan(point, waypoint, next, nextDistance, active.Name).LocalExitDistance, out _, out _))
                 {
                     InputHub.Foreground.SimulateAction(GIActions.SprintMouse);
                     r.LastAnastasyaSprintTick = Environment.TickCount64;
@@ -911,7 +913,7 @@ public partial class PathExecutor
                 }
             }
             if (active.Name == "玛薇卡" && freshPosition && (mavuikaIcon == TeapotMavuikaIcon.Riding ||
-                    point.MwktiaoIn || originalMove == MoveModeEnum.Fly.Code && _MwkFly))
+                    point.MwktiaoIn || originalMove == MoveModeEnum.Fly.Code && _MwkFly) && !point.CarryWalk)
             {
                 point.HurryOnLogo = true;
                 // 计划飞行仍由原飞行像素/起落逻辑收尾，暂时失识也不会补按上车 E。
@@ -929,11 +931,20 @@ public partial class PathExecutor
             return false; // 保留启动确认时间，即使已跑过启动距离；普通移动不等待 OCR。
         // 后台上车线索只决定是否切回复核，不改变启动距离。
         var mavuika = candidates.Contains("玛薇卡") ? _combatScenes.SelectAvatar("玛薇卡") : null;
+        double Remaining(string name) => groundMove ? GroundPlan(point, waypoint, next, nextDistance, name).Remaining(distance) : distance;
+        bool StartDistanceValid(string name)
+        {
+            var plan = GroundPlan(point, waypoint, next, nextDistance, name);
+            return groundMove && plan.Span.HasValue
+                ? point.TravelDistance.TryStart(Environment.TickCount64, plan, name, out _)
+                : point.TravelDistance.TryRead(Environment.TickCount64, StartupDistance(name), out _, out _);
+        }
         bool CanStart(string name) => TeapotRelayDecisions.CanTravel(name, originalMove, _MwkFly) &&
             !Approaches(name, starting: true) && (name != "玛薇卡" || mavuika != null) &&
-            (!groundMove || !GroundPlan(point, waypoint, next, nextDistance, name).StartConflictsWithExit(distance));
+            (!groundMove || !GroundPlan(point, waypoint, next, nextDistance, name).StartConflictsWithExit(distance)) &&
+            (!groundMove || point.RouteFor(name) == null || StartDistanceValid(name));
         var possible = TeapotRelayDecisions.StartupCandidates(relay.Primary, relay.Secondary,
-            candidates, distance, StartupDistance, CanStart);
+            candidates, distance, StartupDistance, CanStart, groundMove && point.GroundRoute.HasValue ? Remaining : null);
         TravelAvailability Availability(string name)
         {
             var avatar = _combatScenes.SelectAvatar(name);
@@ -948,6 +959,17 @@ public partial class PathExecutor
             preferMavuikaCheck: relay.Primary == "玛薇卡");
         if (chosen == null)
         {
+            if (!point.RelayDecisionLogged && candidates.Length > 0 && groundMove && point.GroundRoute.HasValue && possible.Length == 0)
+            {
+                var role = candidates[0];
+                var plan = GroundPlan(point, waypoint, next, nextDistance, role);
+                if (plan.Span is { } span && point.TravelDistance.TryRead(Environment.TickCount64, -1, out var sample, out _))
+                {
+                    point.RelayDecisionLogged = true;
+                    Logger.LogDebug("连续赶路：{Role} 本点不启动，当前余程 {Distance:F1}，累计 {Total:F1}，启动需超过 {Minimum:F1}，边界 {Reason}",
+                        role, distance, plan.Remaining(distance), plan.StartMinimum(role, sample!.ClosingSpeed), span.End);
+                }
+            }
             if (!point.RelayDecisionLogged && candidates.Length > 0 && distance > candidates.Min(StartupDistance))
             {
                 point.RelayDecisionLogged = true;
@@ -958,16 +980,25 @@ public partial class PathExecutor
             return false;
         }
         var target = _combatScenes.SelectAvatar(chosen);
-        if (target == null || !TryTravelDistance(point, chosen, "接力启动/切人", distance,
-                StartupDistance(chosen), out _)) return false;
+        if (target == null) return false;
+        bool continuousStart = groundMove && point.RouteFor(chosen).HasValue;
+        if (continuousStart ? !StartDistanceValid(chosen) :
+            !TryTravelDistance(point, chosen, "接力启动/切人", distance, StartupDistance(chosen), out _)) return false;
+        void LogStart(string action)
+        {
+            if (continuousStart && point.RouteFor(chosen) is { } route)
+                Logger.LogDebug("连续赶路：{Role} {Action}，本点余程 {Distance:F1}，前方 {Points} 点，累计 {Total:F1}，边界 {Reason}",
+                    chosen, action, distance, route.Points, Remaining(chosen), route.End);
+        }
         if (target.Index != activeIndex)
         {
             if (now < relay.SwitchAfter) return false;
+            LogStart("切换");
             if (relay.Primary == "玛薇卡" && chosen != relay.Primary && candidates.Contains(relay.Primary))
             {
                 var minimum = StartupDistance(relay.Primary);
                 string reason = !CanStart(relay.Primary) ? "路段不符或已接近停车区" :
-                    distance <= minimum ? "距离不足" : statuses.TryGetValue(relay.Primary, out var status) ? status.ToString() : "未入选";
+                    Remaining(relay.Primary) <= minimum ? "距离不足" : statuses.TryGetValue(relay.Primary, out var status) ? status.ToString() : "未入选";
                 Logger.LogDebug("[赶路距离] 改选 {Role}，玛薇卡 {Reason}，剩余 {Distance:F1}，配置启动距离 {Minimum:F1}，战技剩余估算 {Cd:F2} 秒，{Icon}",
                     chosen, reason, distance, minimum, mavuika?.GetSkillCdSeconds(),
                     current.Name == "玛薇卡" ? mavuikaIcon.ToString() : "后台未见图标");
@@ -998,8 +1029,9 @@ public partial class PathExecutor
             StartRelayCdProbe(relay, target, frame, now); // 同一出战位已有未完成的读屏时直接复用，不等待也不排队。
         else
             relay.CdProbe.Invalidate();
-        if (!point.TravelDistance.TryRead(Environment.TickCount64, StartupDistance(chosen), out _, out _))
-            return false;
+        if (!StartDistanceValid(chosen)) return false;
+        LogStart("启动");
+        bool CanPress() => !point.TravelStopRequested && !point.MovementEnded && StartDistanceValid(chosen);
         if (chosen == "玛薇卡")
         {
             relay.BoardAccess.Observe(TeapotMavuikaIcon.Unknown, now);
@@ -1017,13 +1049,14 @@ public partial class PathExecutor
 
             async Task ActivateIceAsync(CancellationToken token)
             {
-                point.IceStartup = StartRelaySkillAsync(target, targetRecord, token);
+                point.IceStartup = StartRelaySkillAsync(target, targetRecord, token, canPress: continuousStart ? CanPress : null);
                 if (!await point.IceStartup) return;
                 await StartAnastasyaSprintAsync(target, targetRecord, point.TravelDistance, token);
             }
         }
         else
-            point.TryStartRelayStartupAction(token => StartRelaySkillAsync(target, targetRecord, token, varesaCharges), ct);
+            point.TryStartRelayStartupAction(token => StartRelaySkillAsync(target, targetRecord, token, varesaCharges,
+                continuousStart ? CanPress : null), ct);
         return false; // 长 E、短 E、确认和启动冲刺期间均继续主寻路，不能 await 整段动作。
     }
 }

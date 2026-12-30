@@ -38,7 +38,7 @@ public class TeapotVaresaVisionTests
     }
 
     [Fact]
-    public void ForwardHandoffStopsBeforeActionTargetClimbAndEndOfRoute()
+    public void ForwardHandoffEntersTargetAndFightButCannotPassActionClimbOrEndOfRoute()
     {
         var current = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Run.Code };
         var next = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Run.Code };
@@ -47,10 +47,15 @@ public class TeapotVaresaVisionTests
         Assert.True(CanCarry(next));
         Assert.False(CanCarry(null));
         next.Type = WaypointType.Target.Code;
-        Assert.False(CanCarry(next));
+        Assert.True(CanCarry(next));
+        Assert.False(ContinuousTravelDecisions.CanCarry("连续赶路", next, current, current, true, true, false));
         next.Type = WaypointType.Path.Code;
         next.Action = ActionEnum.Fight.Code;
+        Assert.True(CanCarry(next));
+        Assert.False(ContinuousTravelDecisions.CanCarry("连续赶路", next, current, current, true, true, false));
+        next.SyncPointId = "sync";
         Assert.False(CanCarry(next));
+        next.SyncPointId = null;
         next.Action = string.Empty;
         next.MoveMode = MoveModeEnum.Climb.Code;
         Assert.False(CanCarry(next));

@@ -42,22 +42,23 @@ public class TeapotHurryDistanceTests
             Assert.Null(TeapotRelayDecisions.Choose("奥黛塔", candidates, _ => TravelAvailability.Cooling));
         }
         Assert.True(turn.NeedsExit(turn.ExitDistance));
-        Assert.True(fight.NeedsExit(fight.ExitDistance));
+        Assert.False(fight.NeedsExit(fight.ExitDistance));
         Assert.False(turn.NeedsExit(turn.ExitDistance + 1));
         Assert.Empty(TeapotRelayDecisions.StartupCandidates(role, null, [role], configured, settings.GetTeapotDistance, _ => true));
         Assert.Equal(300, distance.PlanGround("连续赶路", point, next, 60, role, 300, true).StartDistance);
     }
 
     [Fact]
-    public void F021FightAndScriptKeepTheirActiveBrakingDistances()
+    public void F021FightAllowsDirectEntryButUnresolvedScriptKeepsBrakingDistance()
     {
         var distance = new TeapotTravelDistance();
         var target = new Waypoint { MoveMode = "dash", Action = "fight" };
         var fight = distance.PlanGround("连续赶路", target, null, null, "玛薇卡", 45, false);
-        Assert.Equal(10, fight.ExitDistance);
+        Assert.Equal(0, fight.ExitDistance);
         Assert.False(fight.NeedsExit(10.1));
-        Assert.True(fight.NeedsExit(10));
+        Assert.False(fight.NeedsExit(10));
         Assert.False(fight.NeedsExit(45, starting: true));
+        Assert.True(distance.PlanGround("精准靠近", target, null, null, "玛薇卡", 45, false).NeedsExit(10));
         target.Action = "combat_script";
         var script = distance.PlanGround("连续赶路", target, null, null, "玛薇卡", 45, false);
         Assert.True(script.NeedsExit(88.8, starting: true));

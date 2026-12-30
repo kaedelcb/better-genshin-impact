@@ -727,7 +727,7 @@ public class TeapotRelayTests
         var fight = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Dash.Code, Action = ActionEnum.Fight.Code };
         Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, straight, 60, 29, "玛薇卡", 45, false));
         Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, straight, 60, 38, "玛薇卡", 20, true));
-        Assert.True(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 20, "玛薇卡", 90, false));
+        Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 20, "玛薇卡", 90, false));
         Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 35, "安娜丝塔夏", 30, false));
         Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 35, "瓦雷莎", 30, false));
         Assert.False(TeapotRelayDecisions.Approaching("连续赶路", point, fight, 60, 29, "希诺宁", 30, false));
@@ -738,7 +738,7 @@ public class TeapotRelayTests
     }
 
     [Fact]
-    public void OnlyPlainContinuousGroundNodesCarryTravelOver()
+    public void OnlyPlainContinuousGroundNodesCarryTravelIntoApproachNotOutOfIt()
     {
         var current = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Run.Code };
         var next = new Waypoint { Type = WaypointType.Path.Code, MoveMode = MoveModeEnum.Dash.Code };
@@ -746,7 +746,9 @@ public class TeapotRelayTests
         Assert.False(TeapotRelayDecisions.CanContinue("精准靠近", current, next, 60));
         Assert.True(TeapotRelayDecisions.Approaching("连续赶路", current, next, 60, 20, "玛薇卡", 45, true));
         next.Type = WaypointType.Target.Code;
-        Assert.True(TeapotRelayDecisions.Approaching("连续赶路", current, next, 60, 20, "玛薇卡", 45, false));
+        Assert.False(TeapotRelayDecisions.Approaching("连续赶路", current, next, 60, 20, "玛薇卡", 45, false));
+        Assert.False(TeapotRelayDecisions.CanContinue("连续赶路", next, current, 60));
+        Assert.True(TeapotRelayDecisions.Approaching("精准靠近", current, next, 60, 20, "玛薇卡", 45, false));
         Assert.False(TeapotRelayDecisions.CanTravel("安娜丝塔夏", MoveModeEnum.Climb.Code, true));
         Assert.True(TeapotRelayDecisions.CanTravel("玛薇卡", MoveModeEnum.Fly.Code, true));
         Assert.False(TeapotRelayDecisions.CanTravel("玛薇卡", MoveModeEnum.Fly.Code, false));

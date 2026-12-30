@@ -39,9 +39,10 @@ internal static class TeapotRelayDecisions
         primary == "自动" ? team.Where(Supported).Distinct().ToArray() : Resolve(primary, secondary, team);
 
     internal static string[] StartupCandidates(string primary, string? secondary,
-        IEnumerable<string> candidates, double distance, Func<string, int> startupDistance, Func<string, bool> canStart)
+        IEnumerable<string> candidates, double distance, Func<string, int> startupDistance, Func<string, bool> canStart,
+        Func<string, double>? routeDistance = null)
     {
-        var eligible = candidates.Where(name => distance > startupDistance(name) && canStart(name)).ToArray();
+        var eligible = candidates.Where(name => (routeDistance?.Invoke(name) ?? distance) > startupDistance(name) && canStart(name)).ToArray();
         // 保持原自动角色顺序：从满足距离及路段条件的候选中选一个主角色，接力仍仅为指定角色。
         return Resolve(primary, secondary, eligible);
     }
@@ -154,13 +155,13 @@ internal static class TeapotRelayDecisions
 
     // 慢走只延续已有状态，启动资格仍由 CanTravel 判断。涉及慢走时保留原来的短段限制。
     internal static bool CanContinue(string mode, Waypoint current, Waypoint? next, double? nextDistance) =>
-        mode == "连续赶路" && ContinuousTravelDecisions.PlainPath(current) && ContinuousTravelDecisions.PlainPath(next) &&
-        nextDistance is double length && double.IsFinite(length) && length >= 0 &&
-        (GroundTravel(current.MoveMode) && GroundTravel(next!.MoveMode) ||
-         length >= 25 && string.IsNullOrEmpty(current.SyncPointId) && string.IsNullOrEmpty(next!.SyncPointId));
+        mode == "连续赶路" && ContinuousTravelDecisions.PlainPath(current) && string.IsNullOrEmpty(current.SyncPointId) &&
+        ContinuousGroundRoute.CanEnter(next) && nextDistance is double length && double.IsFinite(length) && length >= 0 &&
+        (GroundTravel(current.MoveMode) && GroundTravel(next!.MoveMode) || length >= 25 && ContinuousTravelDecisions.PlainPath(next));
 
     internal const int OrdinaryStopDistance = 20;
-    internal static int OrdinaryExitDistance(Waypoint point) => point.Action == ActionEnum.Fight.Code ? 10 : OrdinaryStopDistance;
+    internal static int OrdinaryExitDistance(Waypoint point) =>
+        ContinuousGroundRoute.IsFight(point) || TeapotTravelStopDecisions.IsWaitOnly(point) ? 0 : OrdinaryStopDistance;
 
     internal static int ApproachDistance(string mode, string? avatar) =>
         avatar == Anastasya ? 25 : mode == "连续赶路" ? 40 : 30;

@@ -1439,7 +1439,7 @@ public partial class PathExecutor
                             else if (waypoint.Action != ActionEnum.UpDownGrabLeaf.Code)
                             {
                                 // Logger.LogWarning("测试44：{t}",nextDdistance);
-                                if ((_lastWaypoint?.Action == ActionEnum.Fight.Code || last2Waypoints) && nextDdistance < 20 && nextWaypoint == null&& waypoint.Misidentification.HandlingMode != "mapRecognition")
+                                if (!(ContinuousTeapot && ProtectTeapotFooting) && (_lastWaypoint?.Action == ActionEnum.Fight.Code || last2Waypoints) && nextDdistance < 20 && nextWaypoint == null&& waypoint.Misidentification.HandlingMode != "mapRecognition")
                                 {
                                     last2Waypoints = true;
                                     // Logger.LogWarning("战斗后节点较近111！！-2");
@@ -1464,7 +1464,15 @@ public partial class PathExecutor
                                     fastSyncId: __nextPendingSyncId, fastSyncWaypoint: __nextPendingSyncWaypoint,
                                     arrivalPickup: PartyConfig.EnablePickupTargetCount ? pickupWindow.GetForArrival(waypointIndex) : null);
                                 pickupStop?.Arrive(waypointIndex, arrivedAtTarget);
-                                if (!arrivedAtTarget) Collection?.MarkIncomplete(waypointIndex, "未确认抵达调查点");
+                                if (!arrivedAtTarget)
+                                {
+                                    Collection?.MarkIncomplete(waypointIndex, "未确认抵达调查点");
+                                    if (ContinuousTeapot && ProtectTeapotFooting && ContinuousTravelDecisions.GroundMove(waypoint.MoveMode))
+                                    {
+                                        ct.ThrowIfCancellationRequested();
+                                        throw new RetryException("连续赶路未确认抵达精确目标，停止本点动作");
+                                    }
+                                }
                             }
 
                             if (recoverAtArrival)
@@ -1615,15 +1623,19 @@ public partial class PathExecutor
                                         AutoFightTask.FightWaypoint = waypoint;
                                         PathingConditionConfig.CombatScenesGoBackUp = _combatScenes;//把地图追踪的战斗CD等同步给战斗节点
 
-                                        Task.Run( () =>{
-                                            var screen2 = CaptureToRectArea();
+                                        bool continuousEntry = ContinuousTeapot && ProtectTeapotFooting && ContinuousGroundRoute.IsFight(waypoint);
+                                        var plunge = Task.Run( () =>{
+                                            if (continuousEntry) ct.ThrowIfCancellationRequested();
+                                            using var screen2 = CaptureToRectArea();
                                             if ((_lastWaypoint?.Action != MoveModeEnum.Fly.Code && Bv.GetMotionStatus(screen2) == MotionStatus.Fly) ||
                                                     screen2.SrcMat.At<Vec3b>(1028, 1584).Item0 == 255 && screen2.SrcMat.At<Vec3b>(1028, 1584).Item1 == 255 && screen2.SrcMat.At<Vec3b>(1028, 1584).Item2 == 255)
                                             {
+                                                if (continuousEntry) ct.ThrowIfCancellationRequested();
                                                 Logger.LogWarning("战斗状态下落攻击");
                                                 InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
                                             }
                                         });
+                                        if (continuousEntry) await plunge;
 
                                     }
                                     else
@@ -2551,7 +2563,9 @@ public partial class PathExecutor
         return result;
     }
 
-    private bool IsTargetPoint(WaypointForTrack waypoint)
+    private bool IsTargetPoint(WaypointForTrack waypoint) => IsTargetPoint(waypoint, ContinuousTeapot && ProtectTeapotFooting);
+
+    internal static bool IsTargetPoint(Waypoint waypoint, bool continuous)
     {
         // 方位点不需要接近
         if (waypoint.Type == WaypointType.Orientation.Code || waypoint.Action == ActionEnum.UpDownGrabLeaf.Code)
@@ -2560,6 +2574,13 @@ public partial class PathExecutor
         }
 
 
+        // ActionEnum.Values 未列出战斗与元素采集。仅连续赶路按这些动作声明的站位类型处理。
+        if (continuous && waypoint.Type != WaypointType.ActionOnly.Code)
+        {
+            if (ContinuousGroundRoute.IsFight(waypoint)) return false;
+            if (waypoint.Action == ActionEnum.HydroCollect.Code || waypoint.Action == ActionEnum.ElectroCollect.Code ||
+                waypoint.Action == ActionEnum.AnemoCollect.Code || waypoint.Action == ActionEnum.PyroCollect.Code) return true;
+        }
         var action = ActionEnum.GetEnumByCode(waypoint.Action);
         if (action is not null && action.UseWaypointTypeEnum != ActionUseWaypointTypeEnum.Custom)
         {
@@ -3564,9 +3585,11 @@ public partial class PathExecutor
         var originalMove = waypoint.MoveMode;
         bool keepForward = CanClaimContinuousForwardAtEntry(waypoint, isPoint, moveBeforeMainAvatarConfirmation);
         if (keepForward && (_continuousForwardHandoff.StartupOwner is { } owner &&
-                (!TeapotRelayDecisions.GroundTravel(originalMove) || (owner.RelayManaged
+                (!TeapotRelayDecisions.GroundTravel(originalMove) &&
+                    !(originalMove == MoveModeEnum.Walk.Code && owner.Bridges(waypoint, _continuousForwardHandoff.ActiveAvatar)) || (owner.RelayManaged
                     ? relay == null || relay.LastActive != _continuousForwardHandoff.ActiveAvatar
-                    : relay != null || _hurryOnAvatar != "瓦雷莎" || _continuousForwardHandoff.LegacyVaresa == null)) ||
+                    : relay != null || _hurryOnAvatar != _continuousForwardHandoff.ActiveAvatar ||
+                      owner.GroundStartupRole == null && _continuousForwardHandoff.LegacyVaresa == null)) ||
             _continuousForwardHandoff.LegacyVaresa != null && (relay != null || _hurryOnAvatar != "瓦雷莎")))
         {
             ReleaseContinuousForwardHandoff();
@@ -3615,6 +3638,8 @@ public partial class PathExecutor
             RelayCdProbe = relay?.CdProbe, RelayWaypoint = relay != null ? waypoint : null, RelayOriginalMove = originalMove,
             MovementToken = ct, ContinuousGroundMovement = isPoint && ContinuousTeapot && ContinuousTravelDecisions.GroundMove(originalMove)
         };
+        if (teapotState.ContinuousGroundMovement && teapotState.ControlsHurryInput && (carryWalk || TeapotRelayDecisions.GroundTravel(originalMove)))
+            PrepareGroundRoute(teapotState, waypoint, allowContinuousForwardHandoff);
         _relayActionPoint = teapotState.ControlsHurryInput || teapotState.ContinuousGroundMovement ? teapotState : null;
         bool soloMain = teapotState.SoloMavuika && int.TryParse(PartyConfig.MainAvatarIndex, out var mainSlot)
             && travelAvatar!.Index == mainSlot;
@@ -4186,7 +4211,8 @@ public partial class PathExecutor
             bool teapotTravel = !yellowBlood && isPoint && !PartyConfig.UseNewHurrySystem && (avatar != null || relay != null);
             bool freshTravelPosition = teapotTravel && additionalTimeInMs == 0 && positionMatched &&
                 TrustedMiniMapPosition.IsValid(position) && double.IsFinite(distance) && Bv.IsInMainUi(screen2);
-            if (teapotTravel) teapotState.TravelDistance.Publish(distance, frameTick, freshTravelPosition);
+            if (teapotTravel) teapotState.TravelDistance.Publish(distance, frameTick, freshTravelPosition,
+                teapotState.GroundRoute, teapotState.MavuikaRoute);
             bool freshTravelDistance = teapotState.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _);
 
             // 方位点只代表方向。兼容的无动作方位点按实际下一移动点判断停车/技能接近。
@@ -4204,7 +4230,12 @@ public partial class PathExecutor
                 continue; // 退出确认期间不重按 W、交接路点或启动其他赶路动作。
             }
             // 没有连续交接机会时也要记录停车前的最后一段位移，避免停车后回追已穿过的途经点。
-            if (continuousMovementTarget == null && TryBrakeApproach(screen2, frameTick, freshTravelDistance, null))
+            bool directFight = teapotState.DirectFight && !yellowBlood && !teapotState.TravelStopRequested;
+            var priorSample = frameTick - lastContinuousSampleTick is > 0 and <= 500 ? lastContinuousSample : null;
+            bool fightReached = directFight && !teapotState.StallMovementPaused && !teapotState.StallCancelling &&
+                ForwardKeyDown() && ContinuousGroundRoute.ReachedFight(waypoint, previousMovement, position, priorSample,
+                    freshTravelDistance, ContinuousForwardFrameSafe(screen2));
+            if (!fightReached && continuousMovementTarget == null && TryBrakeApproach(screen2, frameTick, freshTravelDistance, null))
             {
                 await Delay(moveLoopDelayMs, ct);
                 continue;
@@ -4272,7 +4303,7 @@ public partial class PathExecutor
             bool skipSoloHurryForStall = false;
             bool soloGroundTravel = false;
             bool? soloRiding = null;
-            if (!yellowBlood && soloStallManaged && !teapotState.TravelStopRequested)
+            if (!fightReached && !yellowBlood && soloStallManaged && !teapotState.TravelStopRequested)
             {
                 bool groundRoute = Bv.IsInMainUi(screen2) && !CannotUseHurryConfirm(screen2) && !SwimmingConfirm(screen2);
                 soloGroundTravel = groundRoute && Bv.GetMotionStatus(screen2) == MotionStatus.Normal;
@@ -4297,18 +4328,18 @@ public partial class PathExecutor
             long sampleTick = Environment.TickCount64;
             bool freshForHandoff = additionalTimeInMs == 0 && positionMatched &&
                 ContinuousTravelDecisions.FreshArrivalFrame(frameTick, sampleTick);
-            if (!yellowBlood && ObserveVaresaMovement(relay, teapotState, screen2, position, frameTick, freshForHandoff,
+            if (!fightReached && !yellowBlood && ObserveVaresaMovement(relay, teapotState, screen2, position, frameTick, freshForHandoff,
                     (TeapotRelayDecisions.GroundTravel(originalMove) || carryWalk) && (relay != null || soloGroundTravel)))
             {
                 fastMode = false;
                 fastModeColdTime = DateTime.MinValue;
             }
-            Point2f? priorSample = sampleTick - lastContinuousSampleTick <= 500 ? lastContinuousSample : null;
+            if (!directFight) priorSample = sampleTick - lastContinuousSampleTick <= 500 ? lastContinuousSample : null;
             double? continuousArrivalRadius = null;
             // 退出复核完成后仍可交接普通 W；异常停车和未完成的退出不能越过本点。
             bool canHandoff = teapotState.PendingGroundSwitch == null && (!teapotState.TravelStopRequested ||
                 teapotState.TravelStopReady && teapotState.ApproachAction == TeapotApproachAction.None && teapotState.CanResumeForward);
-            if (canHandoff && !skipSoloHurryForStall && TryPrepareContinuousForwardHandoff(relay, teapotState, waypoint, nextWaypoint,
+            if (!fightReached && canHandoff && !skipSoloHurryForStall && TryPrepareContinuousForwardHandoff(relay, teapotState, waypoint, nextWaypoint,
                     continuousMovementTarget, position, priorSample, screen2, allowContinuousForwardHandoff, freshForHandoff, yellowBlood,
                     fastMode && teapotState.SprintMouseLogo || incomingSprint && sampleTick - entrySampleTick <= 300 ||
                     (DateTime.UtcNow - fastModeColdTime).TotalMilliseconds is >= 0 and <= 1200,
@@ -4318,7 +4349,7 @@ public partial class PathExecutor
                         TeapotRelayDecisions.CanContinue(PartyConfig.TravelMode, waypoint, continuousMovementTarget, Navigation.GetDistance(waypoint, new Point2f((float)continuousMovementTarget!.X, (float)continuousMovementTarget.Y)));
                 break;
             }
-            if (continuousMovementTarget != null && TryBrakeApproach(screen2, frameTick, freshTravelDistance && !skipSoloHurryForStall, continuousArrivalRadius))
+            if (!fightReached && continuousMovementTarget != null && TryBrakeApproach(screen2, frameTick, freshTravelDistance && !skipSoloHurryForStall, continuousArrivalRadius))
             {
                 lastContinuousSample = null;
                 stuckWindow.Suspend();
@@ -4326,15 +4357,16 @@ public partial class PathExecutor
                 await Delay(moveLoopDelayMs, ct);
                 continue;
             }
+            fightReached &= !teapotState.StallMovementPaused && !teapotState.StallCancelling && freshForHandoff;
             lastContinuousSample = freshForHandoff ? position : null;
             lastContinuousSampleTick = sampleTick;
             double mavuikaBoostMinimum = PartyConfig.GetTeapotDistance("玛薇卡");
-            if (!yellowBlood && relay == null && !PartyConfig.UseNewHurrySystem && avatar?.Name == "玛薇卡" &&
+            if (!fightReached && !yellowBlood && relay == null && !PartyConfig.UseNewHurrySystem && avatar?.Name == "玛薇卡" &&
                 (soloRiding ?? (avatar.IsActive(screen2) && IsTeapotTravelActiveByFrame(avatar, screen2))))
             {
-                mavuikaBoostMinimum = Math.Max(10, GroundPlan(teapotState, waypoint, skillNext, skillNextDistance, avatar.Name).ExitDistance);
+                mavuikaBoostMinimum = Math.Max(10, GroundPlan(teapotState, waypoint, skillNext, skillNextDistance, avatar.Name).LocalExitDistance);
             }
-            bool mavuikaExtraSprint = !yellowBlood && avatar?.Name == "玛薇卡" && (PartyConfig.UseNewHurrySystem ||
+            bool mavuikaExtraSprint = !fightReached && !yellowBlood && avatar?.Name == "玛薇卡" && (PartyConfig.UseNewHurrySystem ||
                 !teapotState.TravelStopRequested && !teapotState.LegacyGroundApproaching && teapotState.TravelDistance.TryRead(Environment.TickCount64,
                     mavuikaBoostMinimum, out _, out _));
             if (relay == null && !skipSoloHurryForStall && runToDash == false && distance > 40 &&
@@ -4390,7 +4422,7 @@ public partial class PathExecutor
                                                                               || waypoint.MoveMode == MoveModeEnum.Jump.Code || (waypoint.MoveMode == MoveModeEnum.Climb.Code && distance < 20)) && avatar?.Name == "玛薇卡"));
             
 
-            if (!yellowBlood && relay != null && !teapotState.TravelStopRequested)
+            if (!fightReached && !yellowBlood && relay != null && !teapotState.TravelStopRequested)
             {
                 var sprintBefore = teapotState.SprintMouseLogo;
                 var suppressedBefore = teapotState.StallSuppressSprint;
@@ -4414,7 +4446,7 @@ public partial class PathExecutor
             }
 
             bool legacySprintBefore = teapotState.SprintMouseLogo;
-            if ((avatar != null || relay != null) && isPoint && !yellowBlood)
+            if (!fightReached && (avatar != null || relay != null) && isPoint && !yellowBlood)
             {
                 // 新赶路系统启用时跳过旧版赶路逻辑（公版赶路放在下方到达判断与视角旋转之后执行）
                 bool skipOldHurry = PartyConfig.UseNewHurrySystem;
@@ -4480,6 +4512,7 @@ public partial class PathExecutor
                     if (distanceCount > 25)
                     {
                         Logger.LogWarning("战斗节点靠近超时-1 {t}",distanceCount);
+                        if (directFight) throw new RetryException("连续赶路未确认抵达战斗范围，重试路线");
                         distanceCount = 0;
                         break;
                     }
@@ -4497,7 +4530,7 @@ public partial class PathExecutor
             }
             var stopThresholdNonPoint = closeDistance.HasValue ? closeDistance.Value : (retryDis > 6 ? 15 : 4);
             if (!(isPoint && !PartyConfig.UseNewHurrySystem && teapotState.StallMovementPaused) &&
-                distance < (!isPoint ? stopThresholdNonPoint : continuousArrivalRadius ?? teapotState.StopDistance))
+                (fightReached || !directFight && distance < (!isPoint ? stopThresholdNonPoint : continuousArrivalRadius ?? teapotState.StopDistance)))
             {
                 // 没有接住 W 时只保留本帧已确认的技能，不能凭路段类型或旧出战记录跳过停车。
                 var priorRole = relay?.LastActive ?? avatar?.Name;
@@ -4508,7 +4541,8 @@ public partial class PathExecutor
                         previousMovement, waypoint, skillNext!, position, priorSample), priorRole) &&
                     teapotState.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _);
                 // 连续交接已在前面处理。真正到点不应在等待取消后台输入时继续按 W 越过目标。
-                if (teapotState.ControlsHurryInput && teapotState.HurryInputBusy)
+                if (fightReached) BrakeTeapotTravel();
+                else if (teapotState.ControlsHurryInput && teapotState.HurryInputBusy)
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                 teapotState.TravelDistance.Invalidate();
                 if (relay != null)
@@ -4541,7 +4575,9 @@ public partial class PathExecutor
                 // 到点最后一道停车确认：即便接近帧失识而未进入停车状态，也不能带着空中/摩托残留结束。
                 if (teapotState.ReviewingDuringNavigation)
                     Logger.LogDebug("自动赶路：已到点，结束技能复核，交回路线动作，剩余 {Distance:F1}", distance);
-                if (!yellowBlood && isPoint && ProtectTeapotFooting && teapotState.NeedsArrivalReview &&
+                if (fightReached)
+                    Logger.LogDebug("连续赶路：进入战斗范围，路点 {Point}，余程 {Distance:F1}，收回赶路输入交给战斗", CurWaypoint.Item1 + 1, distance);
+                if (!fightReached && !teapotState.WaitAtArrival && !yellowBlood && isPoint && ProtectTeapotFooting && teapotState.NeedsArrivalReview &&
                     originalMove != MoveModeEnum.Fly.Code && originalMove != MoveModeEnum.Jump.Code &&
                     !TeapotTravelStopDecisions.IsExplicitAirAction(waypoint) &&
                     ((!bridgeAtArrival &&
@@ -4561,7 +4597,7 @@ public partial class PathExecutor
                         continue; // 落地/下车可能改变位置，用新定位重新完成本点，而不是直接进入动作。
                     }
                 }
-                if (!yellowBlood && teapotState.HurryOnIn)
+                if (!fightReached && !yellowBlood && teapotState.HurryOnIn)
                 {
                     using (var bitmap2 = CaptureToRectArea())
                     {
@@ -4892,7 +4928,8 @@ public partial class PathExecutor
 
             // 接力启动动作独占 E/右键，主循环已经完成本轮定位、到达判断和转向，W 仍由主循环维持。
             // 跳过普通冲刺/其他按键，尤其避免在冰神最后一次 800ms 右键长按中途发 KeyUp。
-            if (teapotState.RelayStartupActionOwned || teapotState.StallSuppressSprint || teapotState.StallMovementPaused)
+            if (teapotState.RelayStartupActionOwned || teapotState.GroundStartupRole != null && teapotState.HurryInputBusy ||
+                teapotState.StallSuppressSprint || teapotState.StallMovementPaused)
             {
                 // 脱困期间只保留 W（瓦雷莎短暂松 W）和视角更新，不抢发 E/冲刺或其它动作。
                 await Delay(moveLoopDelayMs, ct);
@@ -4973,14 +5010,16 @@ public partial class PathExecutor
             }
 
             // 普通冲刺许可独立于技能启动/接近状态。fastMode 必须与真实已发出的冲刺键相符。
-            bool ordinarySprintAllowed = teapotState.SprintMouseLogo;
+            var sprintRoute = !yellowBlood && !teapotState.TravelStopRequested ? teapotState.RouteFor(relay?.LastActive ?? avatar?.Name) : null;
+            bool ordinarySprintAllowed = teapotState.SprintMouseLogo && !(sprintRoute is { Points: > 0, Turn: >= 45 } && distance <= 20);
+            double sprintDistance = sprintRoute is { } route ? distance + route.Ahead : distance;
             // 摩托/滑轮尚未退出时，普通移动入口的右键也会成为特殊加速。失识禁止补发，
             // 需停靠的路段在接近距离内降速；有效定位下兼容的连续赶路以及退出后的普通冲刺保持原规则。
             var sprintRole = relay?.LastActive ?? avatar?.Name;
             if (ordinarySprintAllowed && teapotTravel && sprintRole is "玛薇卡" or "希诺宁" &&
                 (!teapotState.TravelDistance.TryRead(Environment.TickCount64, -1, out _, out _) ||
                  !teapotState.TravelDistance.TryRead(Environment.TickCount64,
-                    GroundPlan(teapotState, waypoint, skillNext, skillNextDistance, sprintRole).ExitDistance, out _, out _)) &&
+                    GroundPlan(teapotState, waypoint, skillNext, skillNextDistance, sprintRole).LocalExitDistance, out _, out _)) &&
                 _combatScenes?.SelectAvatar(sprintRole) is { } sprintAvatar && sprintAvatar.IsActive(screen2) &&
                 IsTeapotTravelActiveByFrame(sprintAvatar, screen2))
             {
@@ -4990,13 +5029,15 @@ public partial class PathExecutor
             }
             if (Interlocked.Exchange(ref teapotState.LegacyXilonenSprintRequest, 0) != 0 && ordinarySprintAllowed &&
                 !teapotState.LegacyGroundApproaching && avatar?.Name == "希诺宁" && avatar.IsActive(screen2) &&
-                TryTravelDistance(teapotState, avatar.Name, "技能内冲刺", distance, PartyConfig.GetTeapotDistance(avatar.Name), out _, true))
+                TryTravelDistance(teapotState, avatar.Name, "技能内冲刺", distance, teapotState.GroundRoute.HasValue
+                    ? GroundPlan(teapotState, waypoint, skillNext, skillNextDistance, avatar.Name).LocalExitDistance
+                    : PartyConfig.GetTeapotDistance(avatar.Name), out _, true))
             {
                 InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
                 fastMode = true;
                 fastModeColdTime = DateTime.UtcNow;
             }
-            bool fightPoint = waypoint.Action == ActionEnum.Fight.Code || ProtectTeapotFooting &&
+            bool fightPoint = waypoint.Action == ActionEnum.Fight.Code || sprintRoute?.End == ContinuousGroundRoute.Boundary.Fight || ProtectTeapotFooting &&
                 TeapotTravelStopDecisions.IsOrdinaryApproach(waypoint) && TeapotTravelStopDecisions.IsCombatApproachScript(waypoint) &&
                 !TeapotTravelStopDecisions.IsWaitOnly(waypoint);
             void LogRestoredSprint()
@@ -5008,7 +5049,7 @@ public partial class PathExecutor
             }
             if (waypoint.MoveMode == MoveModeEnum.Run.Code)
             {
-                bool desiredSprint = TeapotRelayDecisions.ShouldOrdinarySprint(ordinarySprintAllowed, distance, fightPoint);
+                bool desiredSprint = TeapotRelayDecisions.ShouldOrdinarySprint(ordinarySprintAllowed, sprintDistance, fightPoint);
                 // 旧玛薇卡等受控冲刺脉冲有独立所有权，不在它未结束时抢松右键。
                 bool keyDown = PartyConfig.UseNewHurrySystem || !teapotState.MovementAction.IsCompleted
                     ? fastMode : InputHub.Foreground.IsKeyDown(GIActions.SprintMouse.ToActionKey().ToVK());
@@ -5021,7 +5062,7 @@ public partial class PathExecutor
             }
             else if (waypoint.MoveMode == MoveModeEnum.Dash.Code)
             {
-                if (TeapotRelayDecisions.ShouldOrdinarySprint(ordinarySprintAllowed, distance, fightPoint,
+                if (TeapotRelayDecisions.ShouldOrdinarySprint(ordinarySprintAllowed, sprintDistance, fightPoint,
                         !teapotState.HurryOnLogo && !teapotState.OrdinarySprintAfterTravel))
                 {
                     if (Math.Abs((fastModeColdTime - DateTime.UtcNow).TotalMilliseconds) > 1000) //冷却一会
@@ -5190,7 +5231,8 @@ public partial class PathExecutor
     {
         bool isRouteMovement = trustedPosition == null && ReturnPositionScope == null;
         if (isRouteMovement && (waypoint.Action == ActionEnum.StopFlying.Code ||
-            !TeapotTravelStopDecisions.IsExplicitAirAction(waypoint) && !TeapotTravelStopDecisions.IsSpecialScript(waypoint.CombatScript)))
+            !TeapotTravelStopDecisions.IsExplicitAirAction(waypoint) && (!TeapotTravelStopDecisions.IsSpecialScript(waypoint.CombatScript) ||
+                ContinuousTeapot && ContinuousGroundRoute.PreciseAction(waypoint))))
             await EnsureTeapotFootingAsync(InputHub.CurrentOperationToken ?? ct, allowSwitch: waypoint.Action != ActionEnum.CombatScript.Code);
         trustedPosition ??= ReturnPositionScope ?? GetRoutePositionScope(waypoint);
         Point2f position;
@@ -5444,7 +5486,11 @@ public partial class PathExecutor
             || waypoint.Action == ActionEnum.PickUpCollect.Code)
         {
             // 动作前再检查一次残留摩托；不改变明确要求飞行/跳跃/角色技能的策略，也不补做已达标动作。
-            if (pickup?.ReachedToken.IsCancellationRequested != true && TeapotTravelStopDecisions.RequiresFineFooting(waypoint, waypoint.CombatScript))
+            bool continuousGround = ContinuousTeapot && ProtectTeapotFooting && TeapotRelayDecisions.GroundTravel(waypoint.MoveMode);
+            bool directFight = continuousGround && ContinuousGroundRoute.IsFight(waypoint) && !HasTravelSync(CurWaypoint.Item1);
+            if (pickup?.ReachedToken.IsCancellationRequested != true && !directFight &&
+                (TeapotTravelStopDecisions.RequiresFineFooting(waypoint, waypoint.CombatScript) ||
+                 continuousGround && ContinuousGroundRoute.PreciseAction(waypoint)))
             {
                 using var footingCancellation = pickup != null && InputHub.CurrentOperationToken == null
                     ? CancellationTokenSource.CreateLinkedTokenSource(ct, pickup.ReachedToken) : null;

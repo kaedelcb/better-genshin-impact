@@ -37,10 +37,21 @@ public partial class PathExecutor
         // 单机玛薇卡和受控接力保留异步转向，同一时间只允许一批动作；离开路点前收回输入所有权。
         public Task SoloAction = Task.CompletedTask;
         public bool RelayStartupActionOwned { get; private set; }
-        public bool MavuikaActivationObserved; // 后台完成后交给主调度，实际确认上车，不把施放前读数当成新CD。
-        public long MavuikaActivationTick;
-        public MavuikaBoardResult? MavuikaStartupResult;
-        public DateTime MavuikaFirstPressAt;
+        // 地面上车和短 E 的后台任务只共享实际施放记录，不共享路点、方向或跳飞计时。
+        private sealed class StartupEvidence
+        {
+            internal bool ActivationObserved;
+            internal long ActivationTick;
+            internal MavuikaBoardResult? BoardResult;
+            internal DateTime FirstPressAt;
+            internal int XilonenSprint;
+        }
+        private StartupEvidence _evidence = new();
+        public bool MavuikaActivationObserved { get => _evidence.ActivationObserved; set => _evidence.ActivationObserved = value; }
+        public long MavuikaActivationTick { get => _evidence.ActivationTick; set => _evidence.ActivationTick = value; }
+        public MavuikaBoardResult? MavuikaStartupResult { get => _evidence.BoardResult; set => _evidence.BoardResult = value; }
+        public DateTime MavuikaFirstPressAt { get => _evidence.FirstPressAt; set => _evidence.FirstPressAt = value; }
+        public string? GroundStartupRole;
         // 原路线飞行的上车、起跳及飞行计时属于同一动作，不让普通滑翔抢占空格。
         public bool MavuikaRouteFlightOwned;
         public bool MavuikaRouteFlightBusy => MavuikaRouteFlightOwned && !SoloAction.IsCompleted;
@@ -123,7 +134,7 @@ public partial class PathExecutor
         public bool LegacyGroundApproaching;
         public bool LegacyApproachStopping;
         public long MavuikaApproachLandingTick;
-        public int LegacyXilonenSprintRequest;
+        public ref int LegacyXilonenSprintRequest => ref _evidence.XilonenSprint;
         public bool SoloMavuika;
         public bool ManagedMavuika;
         public bool ControlsHurryInput => RelayManaged || StallManaged || ManagedMavuika;
@@ -148,6 +159,11 @@ public partial class PathExecutor
         public bool KeepForwardOnDispose;
         public bool KeepStartupOnDispose;
         public bool ContinuousGroundMovement;
+        public ContinuousGroundRoute.Span? GroundRoute;
+        public ContinuousGroundRoute.Span? MavuikaRoute;
+        public ContinuousGroundRoute.Span? RouteFor(string? role) => role == "玛薇卡" ? MavuikaRoute : GroundRoute;
+        public bool DirectFight => GroundRoute?.End == ContinuousGroundRoute.Boundary.Fight && GroundRoute.Value.Points == 0;
+        public bool WaitAtArrival => GroundRoute?.End == ContinuousGroundRoute.Boundary.Wait && GroundRoute.Value.Points == 0;
         public bool CarryWalk; // 普通慢走只继承上一段的出战和技能状态，不发起新的赶路动作。
         public Waypoint? MavuikaBridgeTarget;
         public Waypoint? WalkBridgeTarget;
@@ -156,26 +172,29 @@ public partial class PathExecutor
              ReferenceEquals(next, WalkBridgeTarget) && TeapotRelayDecisions.Supported(role));
         public bool MovementEnded { get; private set; }
         public CancellationToken MovementToken;
-        // 只有不捕获路点的接力或旧单角色瓦雷莎启动动作可跨点迁移；玛薇卡跳飞等旧动作不能迁移。
+        // 只允许纯地面启动迁移；跳飞、路线起落和脱困动作始终在原路点结束。
         public bool LegacyVaresaStartupOwned => RelayStartupActionOwned && !RelayManaged && StallManaged;
-        public bool CanTransferStartup => (RelayManaged || LegacyVaresaStartupOwned) && RelayStartupActionOwned && MovementAction.IsCompletedSuccessfully &&
+        public bool CanTransferStartup => (RelayStartupActionOwned || GroundStartupRole != null) && MovementAction.IsCompletedSuccessfully &&
             !SoloAction.IsFaulted && !SoloAction.IsCanceled && !_stopRequested;
 
         public void TransferStartupTo(TeapotHurryOnState next)
         {
-            bool sameOwnerKind = RelayManaged ? next.RelayManaged : LegacyVaresaStartupOwned && next.StallManaged && !next.RelayManaged;
-            if (!RelayStartupActionOwned || !sameOwnerKind || next._relayStop != null)
+            bool sameOwnerKind = RelayManaged ? next.RelayManaged : next.StallManaged && !next.RelayManaged;
+            if (!CanTransferStartup || !sameOwnerKind || next._relayStop != null)
                 throw new InvalidOperationException("连续赶路启动动作所有权不匹配");
             next._relayStop = _relayStop;
             next.SoloAction = SoloAction;
             // 仅连续交接明确授权的启动动作接手测距发布对象，旧路点采样已在 Dispose 中作废。
             next.TravelDistance = TravelDistance;
-            next.RelayStartupActionOwned = true;
+            next.RelayStartupActionOwned = RelayStartupActionOwned;
+            next.GroundStartupRole = GroundStartupRole;
+            next._evidence = _evidence;
             next.IceStartup = IceStartup;
             IceStartup = null;
             next.SuppressOrdinarySprint();
             _relayStop = null;
             SoloAction = Task.CompletedTask;
+            GroundStartupRole = null;
             RelayStartupActionOwned = KeepStartupOnDispose = KeepForwardOnDispose = false;
         }
         public Task MovementAction = Task.CompletedTask;
@@ -205,7 +224,8 @@ public partial class PathExecutor
         // 启动、实际赶路和退出确认独占卡死检测。原地禁用再次加速不妨碍徒步脱困。
         private long _skillInputUntil;
         public void MarkSkillInput() => Volatile.Write(ref _skillInputUntil, Environment.TickCount64 + 300);
-        public bool SkillStarting => RelayStartupActionOwned || Environment.TickCount64 < Volatile.Read(ref _skillInputUntil);
+        public bool SkillStarting => RelayStartupActionOwned || GroundStartupRole != null && !SoloAction.IsCompleted ||
+            Environment.TickCount64 < Volatile.Read(ref _skillInputUntil);
         // 脱困把上车等待也视为赶路。停车只认上车序列自己的确认结果，避免按键组中途被收回。
         public bool BoardingMavuika => !SoloAction.IsCompleted && !MavuikaActivationObserved &&
             MavuikaFirstPressAt != default && MavuikaStartupResult == null;
@@ -346,6 +366,7 @@ public partial class PathExecutor
                 ExitPulsePending = false;
                 _stopRequested = false;
                 RelayStartupActionOwned = false;
+                GroundStartupRole = null;
                 IceStartup = null;
                 MavuikaActivationObserved = false;
                 MavuikaStartupResult = null;
@@ -363,7 +384,7 @@ public partial class PathExecutor
             TravelDistance.Invalidate();
             bool keep = KeepForwardOnDispose && !MovementToken.IsCancellationRequested;
             // 可迁移的启动动作独立于当前路点，下一点接手同一 Task/CTS，不取消长 E 或末次 800ms 冲刺。
-            if (keep && KeepStartupOnDispose && RelayStartupActionOwned)
+            if (keep && KeepStartupOnDispose && CanTransferStartup)
             {
                 if (RelayWaypoint != null && RelayOriginalMove != null) RelayWaypoint.MoveMode = RelayOriginalMove;
                 return;
@@ -724,7 +745,7 @@ public partial class PathExecutor
                 bool groundMove = TeapotRelayDecisions.GroundTravel(waypoint.MoveMode);
                 var plan = GroundPlan(st, waypoint, nextWaypoint, nextDistance, avatar.Name);
                 bool routeFlightRequested = TeapotRelayDecisions.IsMavuikaRouteFlight(avatar.Name, waypoint.MoveMode, _MwkFly);
-                if (groundMove) ridingApproachDistance = plan.ExitDistance;
+                if (groundMove) ridingApproachDistance = plan.LocalExitDistance;
                 else if (st.Bridges(nextWaypoint, avatar.Name)) ridingApproachDistance = 0;
                 double movementMinimum = avatar.Name == "玛薇卡"
                     ? TeapotRelayDecisions.MavuikaMovementMinimum(mavuikaRiding || mavuikaRideProtected, startupDistance, ridingApproachDistance, routeFlightRequested)
@@ -983,11 +1004,22 @@ public partial class PathExecutor
                 }
                 
                 //自动赶路
+                bool startingGround = groundMove && plan.Span.HasValue && !mavuikaRiding && !mavuikaRideProtected;
+                if (startingGround && !st.TravelDistance.TryStart(Environment.TickCount64, plan, avatar.Name, out _))
+                {
+                    if (!st.RelayManaged && !st.RelayDecisionLogged && st.TravelDistance.TryRead(Environment.TickCount64, -1, out var sample, out _))
+                    {
+                        st.RelayDecisionLogged = true;
+                        Logger.LogDebug("连续赶路：{Role} 本点不启动，余程 {Distance:F1}，累计 {Total:F1}，启动需超过 {Minimum:F1}，边界 {Reason}",
+                            avatar.Name, distance, plan.Remaining(distance), plan.StartMinimum(avatar.Name, sample!.ClosingSpeed), plan.Span?.End);
+                    }
+                    return false;
+                }
                 if (groundMove && !st.RelayManaged && !mavuikaRiding && !mavuikaRideProtected && plan.StartConflictsWithExit(distance)) return false;
                 if (!skipOldHurry && st.HurryOnLogo && !st.LegacyGroundApproaching && !yellowBlood && !string.IsNullOrEmpty(_hurryOnAvatar) &&
-                    distance > movementMinimum && (hurryOnBool == true || routeFlightRequested && mavuikaRiding) &&
+                    (startingGround || distance > movementMinimum) && (hurryOnBool == true || routeFlightRequested && mavuikaRiding) &&
                     !(st.StallManaged && PathingGadgetDue) &&
-                    st.TravelDistance.TryRead(Environment.TickCount64, movementMinimum, out _, out _))
+                    st.TravelDistance.TryRead(Environment.TickCount64, startingGround ? -1 : movementMinimum, out _, out _))
                 {
                     //判断是否在飞行状态
                     var motion = Bv.GetMotionStatus(screen2);
@@ -1136,6 +1168,8 @@ public partial class PathExecutor
                             if (ownedAction && (jumpMove || routeFlightRequested) && frameTick is long inputFrame &&
                                 !isOnMoto && notflying && TeapotMavuikaRideState.CanStart(mavuikaIcon))
                                 st.HoldMavuikaSpace(inputFrame);
+                            bool carryBoard = startingGround && ownedAction && !jumpAuthorized && !routeFlightRequested;
+                            st.GroundStartupRole = carryBoard ? avatar.Name : null;
                             var action = Task.Run(async () =>
                             {
                               try
@@ -1161,12 +1195,13 @@ public partial class PathExecutor
                                     var result = await TeapotMavuikaRideState.RunBoardSequenceAsync(beginIcon, press =>
                                     {
                                         ct.ThrowIfCancellationRequested();
-                                        if (st.MovementEnded || st.TravelStopRequested) return false;
+                                        if ((!carryBoard && st.MovementEnded) || st.TravelStopRequested) return false;
                                         if (press == 1)
                                         {
                                             long now = Environment.TickCount64;
                                             if (mavuikaRideState?.AwaitingBoardConfirmation(now) == true) return false;
-                                            if (!st.TravelDistance.TryRead(now, startupDistance, out _, out _))
+                                            if (startingGround ? !st.TravelDistance.TryStart(now, plan, avatar.Name, out _) :
+                                                !st.TravelDistance.TryRead(now, startupDistance, out _, out _))
                                             {
                                                 Logger.LogDebug("[赶路距离] 玛薇卡跳过上车，剩余行程不足或定位失效，确认所需距离 {Minimum:F1}", startupDistance);
                                                 return false;
@@ -1359,7 +1394,8 @@ public partial class PathExecutor
                             async Task ActivateLegacyVaresaAsync(CancellationToken token)
                             {
                                 token.ThrowIfCancellationRequested();
-                                if (!TryTravelDistance(st, avatar.Name, "长 E 启动", distance, movementMinimum, out _, true)) return;
+                                if (startingGround ? !st.TravelDistance.TryStart(Environment.TickCount64, plan, avatar.Name, out _) :
+                                    !TryTravelDistance(st, avatar.Name, "长 E 启动", distance, movementMinimum, out _, true)) return;
                                 InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
                                 varesaState.BeginAttempt(before, Environment.TickCount64);
                                 await SimulateHoldActionAsync(GIActions.ElementalSkill, 300, token);
@@ -1437,6 +1473,7 @@ public partial class PathExecutor
                     else if (avatar.Name == "希诺宁") //短E类型
                     {
                         // 保留技能确认及按键间隔，等待期间由主寻路继续更新距离。
+                        st.GroundStartupRole = startingGround ? avatar.Name : null;
                         st.SoloAction = RunLegacyXilonenAsync();
                         async Task RunLegacyXilonenAsync()
                         {
@@ -1447,14 +1484,15 @@ public partial class PathExecutor
                             if (!await AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, 2, ct))
                             {
                                 ct.ThrowIfCancellationRequested();
-                                if (!TryTravelDistance(st, avatar.Name, "短 E 启动", distance, movementMinimum, out _, true)) return;
+                                if (startingGround ? !st.TravelDistance.TryStart(Environment.TickCount64, plan, avatar.Name, out _) :
+                                    !TryTravelDistance(st, avatar.Name, "短 E 启动", distance, movementMinimum, out _, true)) return;
                                 st.MarkSkillInput();
                                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyPress);
                                 avatar.LastSkillTime = DateTime.UtcNow;
                                 await Delay(300, ct);
                                 ct.ThrowIfCancellationRequested();
                                 // 右键由主寻路在下一张新鲜画面统一发出，不与普通移动的右键争用。
-                                if (TryTravelDistance(st, avatar.Name, "技能内冲刺请求", distance, startupDistance, out _))
+                                if (TryTravelDistance(st, avatar.Name, "技能内冲刺请求", distance, startingGround ? 0 : startupDistance, out _))
                                     Interlocked.Exchange(ref st.LegacyXilonenSprintRequest, 1);
                             }
                             else st.HurryOnLogo = true;
