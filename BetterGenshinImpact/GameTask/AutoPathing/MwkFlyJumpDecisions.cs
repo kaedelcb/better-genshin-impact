@@ -60,13 +60,32 @@ public static class MwkFlyJumpDecisions
         return (ms + ms * extra).ToString();
     }
 
-    // 0/10/80ms 档短于一次按键的画面刷新期，不在普通滑翔后追加接管和收尾。
-    internal const int JumpSettlingMs = 150;
-    internal static bool CanTakeOver(int plannedMs, double remaining) =>
-        plannedMs >= JumpSettlingMs && RouteFlightTime(remaining) >= JumpSettlingMs;
+    // 原版飞行上车独立于地面按 E 的确认序列。主循环在这段时间仍可按普通滑翔空格。
+    internal static async Task PrepareRouteFlightAsync(bool board, bool notFlying, Action pressSkill,
+        Func<Task> readSkill, Func<int, CancellationToken, Task> delay, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!notFlying)
+        {
+            await delay(20, ct);
+            return;
+        }
+        if (board)
+        {
+            foreach (int wait in new[] { 200, 300, 100 })
+            {
+                ct.ThrowIfCancellationRequested();
+                pressSkill();
+                await delay(wait, ct);
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+        await readSkill();
+    }
 
+    // 白点出现即接入，读完战技才开始计时。首次白点消失和正常到期都执行原版收尾。
     internal static async Task<bool> RunRouteFlightAsync(int plannedMs, int firstCheckMs, int intervalMs,
-        Func<bool?> readWhitePoint, Func<bool> tryTakeoff, Action finish, Func<int, CancellationToken, Task> delay,
+        Func<bool?> readWhitePoint, Func<Task> takeoff, Action finish, Func<int, CancellationToken, Task> delay,
         Func<long> clock, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -74,10 +93,9 @@ public static class MwkFlyJumpDecisions
         ct.ThrowIfCancellationRequested();
         if (readWhitePoint() != true) return false;
         ct.ThrowIfCancellationRequested();
-        if (!tryTakeoff()) return false;
+        await takeoff();
         long started = clock();
         int nextCheck = firstCheckMs;
-        bool missing = false;
         while (true)
         {
             long elapsed = clock() - started;
@@ -85,16 +103,11 @@ public static class MwkFlyJumpDecisions
             int due = Math.Min(nextCheck, plannedMs);
             if (elapsed < due) await delay((int)(due - elapsed), ct);
             ct.ThrowIfCancellationRequested();
-            if (clock() - started >= plannedMs && !missing) break;
-            // 首次丢失只复核，连续丢失或到期仍未恢复时直接交回滑翔，不再按空格。
-            var white = readWhitePoint();
-            ct.ThrowIfCancellationRequested();
-            if (white == false && missing) return true;
-            if (white.HasValue) missing = !white.Value;
+            if (clock() - started >= plannedMs || readWhitePoint() == false) break;
             nextCheck = (int)(clock() - started) + intervalMs;
         }
         ct.ThrowIfCancellationRequested();
-        if (!missing) finish();
+        finish();
         return true;
     }
 

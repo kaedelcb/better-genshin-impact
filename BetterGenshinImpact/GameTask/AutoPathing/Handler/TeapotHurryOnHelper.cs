@@ -52,15 +52,14 @@ public partial class PathExecutor
         public MavuikaBoardResult? MavuikaStartupResult { get => _evidence.BoardResult; set => _evidence.BoardResult = value; }
         public DateTime MavuikaFirstPressAt { get => _evidence.FirstPressAt; set => _evidence.FirstPressAt = value; }
         public string? GroundStartupRole;
-        // 上车时保护 E，确认骑乘后由主循环先行普通滑翔，白点出现后再由摩托接管。
+        // 飞行路点上车与普通滑翔并行，白点出现后由摩托接管。
         public bool MavuikaRouteFlightOwned;
-        public volatile bool MavuikaGlideReady;
         public bool MavuikaRouteFlightBusy => MavuikaRouteFlightOwned && !SoloAction.IsCompleted;
         public bool MavuikaJumpOwned;
         public bool MavuikaJumpBusy => MavuikaJumpOwned && !SoloAction.IsCompleted;
         public bool UseGroundAirGuard;
         private long _jumpSettlesAt;
-        public void MarkMavuikaJump(long tick) => Volatile.Write(ref _jumpSettlesAt, tick + MwkFlyJumpDecisions.JumpSettlingMs);
+        public void MarkMavuikaJump(long tick) => Volatile.Write(ref _jumpSettlesAt, tick + 150);
         public bool MavuikaJumpSettling(long frameTick) => frameTick < Volatile.Read(ref _jumpSettlesAt);
         private long _holdSpaceFrame = long.MinValue;
         public void HoldMavuikaSpace(long frameTick) => _holdSpaceFrame = frameTick;
@@ -68,7 +67,7 @@ public partial class PathExecutor
             ContinuousTravelDecisions.FreshArrivalFrame(frameTick, Environment.TickCount64);
         private string? _flightStopReason;
 
-        // 按本次动作入口的距离锁定原时间档；上车后的实时测距只负责安全检查。
+        // 按本次动作入口的距离锁定原时间档。
         public int PlanMavuikaRouteFlight(double initialDistance, bool requested, bool owned)
         {
             if (owned) MavuikaRouteFlightOwned = requested;
@@ -298,7 +297,7 @@ public partial class PathExecutor
             LegacyVaresaMissingFrames = 0;
             TravelStop = new TeapotTravelStopState();
             TravelStopRequested = TravelStopReady = AwaitingApproachTurn = false;
-            MavuikaRouteHandled = MavuikaGlideReady = GroundJumpSent = OrdinaryMoveOnly = false;
+            MavuikaRouteHandled = GroundJumpSent = OrdinaryMoveOnly = false;
             _glidePresses = 0;
             _lastGlideFrame = long.MinValue;
             ApproachAction = TeapotApproachAction.None;
@@ -387,7 +386,7 @@ public partial class PathExecutor
                 MavuikaActivationObserved = false;
                 MavuikaStartupResult = null;
                 MavuikaFirstPressAt = default;
-                MavuikaRouteFlightOwned = MavuikaJumpOwned = MavuikaGlideReady = false;
+                MavuikaRouteFlightOwned = MavuikaJumpOwned = false;
                 _flightStopReason = null;
                 Interlocked.Exchange(ref LegacyXilonenSprintRequest, 0);
                 if (RelayWaypoint != null && RelayOriginalMove != null) RelayWaypoint.MoveMode = RelayOriginalMove;
@@ -439,7 +438,7 @@ public partial class PathExecutor
         public int ContinueHurryOn = 0;
         public int IsClimbLogo = 0;
         public bool IsFlyingMwk = false;
-        public bool MavuikaRouteHandled; // 已接管或已判定为短段，避免同一路点再次启动摩托飞行。
+        public bool MavuikaRouteHandled; // 原版 Aa：同一路点只接管一次，避免重复调整下落时间。
         public bool GroundJumpSent;
         // JUMP 路点贴墙后仍需攀爬跳跃，等赶路交还按键再按空格。
         public bool CanSendRouteJump(MotionStatus motion, bool fresh) => fresh && !GroundJumpSent &&
@@ -464,41 +463,7 @@ public partial class PathExecutor
             _glidePresses++;
             return true;
         }
-        public bool BlockOrdinaryGlideJump(long frameTick) => MavuikaJumpSettling(frameTick) ||
-            MavuikaRouteFlightBusy && !MavuikaGlideReady;
-
-        // 主循环的普通空格与后台接手共用同一把锁，避免两者同时通过检查。
-        private readonly object _glideInput = new();
-        public bool TrySendGlideJump(long frameTick, Action press)
-        {
-            lock (_glideInput)
-            {
-                if (BlockOrdinaryGlideJump(frameTick)) return false;
-                press();
-                MarkMavuikaJump(Environment.TickCount64);
-                return true;
-            }
-        }
-
-        public bool TryTakeOverFlight(int plannedMs, long now, Action press)
-        {
-            lock (_glideInput)
-            {
-                if (MovementEnded || TravelStopRequested || MavuikaRouteHandled ||
-                    !TravelDistance.TryRead(now, -1, out var latest, out _)) return false;
-                // 短段只交给普通滑翔，避免同一路点再次启动摩托接管。
-                if (!MwkFlyJumpDecisions.CanTakeOver(plannedMs, latest!.Distance))
-                {
-                    MavuikaRouteHandled = true;
-                    return false;
-                }
-                if (MavuikaJumpSettling(now)) return false;
-                MavuikaGlideReady = false;
-                press();
-                MavuikaRouteHandled = IsFlyingMwk = IsFlyingIn = true;
-                return true;
-            }
-        }
+        public bool UseMavuikaGlide => MavuikaRouteFlightOwned || MavuikaRouteHandled;
         public bool Relifed = false;
         public bool Mwktiao = true;
         public bool MwktiaoIn = false;
@@ -561,10 +526,27 @@ public partial class PathExecutor
     }
 
     private async Task RunMavuikaRouteFlightAsync(TeapotHurryOnState point, Avatar avatar, WaypointForTrack waypoint,
-        int plannedMs, double initialDistance, CancellationToken token)
+        int plannedMs, double initialDistance, bool board, bool notFlying, TeapotMavuikaIcon icon,
+        TeapotMavuikaRideState? ride, CancellationToken token)
     {
-        // 原版上车后等待 480ms。等待时仍由主循环处理普通滑翔，不能在后台直接发双跳。
-        point.MavuikaGlideReady = true;
+        int presses = 0;
+        Task<bool> ReadSkill(int probes) => AutoFightSkill.ReadActiveAvatarSkillAsync(Logger, avatar, false, probes, token);
+        await MwkFlyJumpDecisions.PrepareRouteFlightAsync(board, notFlying, () =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (++presses == 1) point.MavuikaFirstPressAt = DateTime.UtcNow;
+            ride?.MarkBoardPressed(Environment.TickCount64);
+            point.MarkSkillInput();
+            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+            Logger.LogDebug("自动赶路：玛薇卡飞行上车 E {Press}", presses);
+        }, async () =>
+        {
+            if (await ReadSkill(2)) point.LastElementalSkillTime = DateTime.UtcNow;
+        }, Delay, token);
+        // 记录实际施放供接力使用，不等待下车箭头，也不把按 E 当作已上车。
+        if (presses > 0)
+            point.MavuikaStartupResult = new(presses, MavuikaBoardOutcome.Unconfirmed, icon == TeapotMavuikaIcon.SkillReady);
+
         bool? ReadWhitePoint()
         {
             token.ThrowIfCancellationRequested();
@@ -585,39 +567,29 @@ public partial class PathExecutor
                 return null;
             }
         }
-        void PressJump()
-        {
-            token.ThrowIfCancellationRequested();
-            InputHub.Foreground.SimulateAction(GIActions.Jump);
-            point.MarkMavuikaJump(Environment.TickCount64);
-        }
         try
         {
             await MwkFlyJumpDecisions.RunRouteFlightAsync(plannedMs, TakeoffGracePeriod + DetectInterval, DetectInterval,
-                ReadWhitePoint, () =>
+                ReadWhitePoint, async () =>
                 {
-                    if (!point.TryTakeOverFlight(plannedMs, Environment.TickCount64, PressJump))
-                    {
-                        Logger.LogDebug("自动赶路：玛薇卡未接管飞行，计划 {Duration} ms，短段 {Short}，继续普通滑翔",
-                            plannedMs, point.MavuikaRouteHandled);
-                        return false;
-                    }
+                    point.MavuikaRouteHandled = point.IsFlyingMwk = point.IsFlyingIn = true;
                     if (waypoint.Action == ActionEnum.StopFlying.Code)
                         waypoint.ActionParams = MwkFlyJumpDecisions.DescentTime(waypoint.ActionParams);
-                    waypoint.MoveMode = MoveModeEnum.Dash.Code;
+                    InputHub.Foreground.SimulateAction(GIActions.Jump);
+                    await ReadSkill(1);
+                    token.ThrowIfCancellationRequested();
+                    if (plannedMs > 0) waypoint.MoveMode = MoveModeEnum.Dash.Code;
                     Logger.LogInformation("自动赶路：玛薇卡白点确认，按空格接入飞行，计划 {Duration} ms，初始距离 {Distance:F1}，下落参数 {Params}",
                         plannedMs, initialDistance, waypoint.ActionParams);
-                    return true;
                 }, () =>
                 {
-                    PressJump();
+                    InputHub.Foreground.SimulateAction(GIActions.Jump);
+                    point.HurryOnLogo = false;
                     Logger.LogInformation("自动赶路：玛薇卡飞行收尾按空格，交回普通滑翔");
                 }, Delay, () => Environment.TickCount64, token);
-            if (point.IsFlyingIn) point.HurryOnLogo = false;
         }
         finally
         {
-            point.MavuikaGlideReady = false;
             if (point.IsFlyingIn) waypoint.MoveMode = MoveModeEnum.Fly.Code;
             point.IsFlyingIn = point.IsFlyingMwk = false;
         }
@@ -1005,7 +977,6 @@ public partial class PathExecutor
                     if (avatar.Name == "玛薇卡") //连续点按E类型
                     {
                         var isOnMoto = mavuikaRiding;
-                        if (routeFlightRequested && !isOnMoto && (!notflying || mavuikaRideProtected)) return false;
                         bool jumpMove = waypoint.MoveMode == MoveModeEnum.Jump.Code;
                         if (mavuikaRideState?.DismountSettling(Environment.TickCount64) == true) return false;
                         if (mavuikaRideProtected && !isOnMoto && (groundMove || jumpMove))
@@ -1089,8 +1060,8 @@ public partial class PathExecutor
                             int flyTime = st.PlanMavuikaRouteFlight(initialDistance, routeFlightRequested, ownedAction);
                             st.MavuikaJumpOwned = ownedAction && jumpMove &&
                                 (jumpAuthorized || !isOnMoto && !mavuikaRideProtected && notflying);
-                            // 起手复核可能在主循环发空格前就已返回；这一帧仍是上车前的旧图，不抢发普通跳跃。
-                            if (ownedAction && (jumpMove || routeFlightRequested) && frameTick is long inputFrame &&
+                            // 仅 JUMP 路点在上车前让出空格。FLY 按旧版与上车并行。
+                            if (ownedAction && jumpMove && frameTick is long inputFrame &&
                                 !isOnMoto && notflying && TeapotMavuikaRideState.CanStart(mavuikaIcon))
                                 st.HoldMavuikaSpace(inputFrame);
                             bool carryBoard = startingGround && ownedAction && !jumpAuthorized && !routeFlightRequested;
@@ -1100,7 +1071,14 @@ public partial class PathExecutor
                               try
                               {
                                 ct.ThrowIfCancellationRequested();
-                                bool boardedForFlight = false;
+                                if (routeFlightRequested)
+                                {
+                                    bool board = !isOnMoto && !mavuikaRideProtected &&
+                                        (DateTime.UtcNow - st.LastElementalSkillTime).TotalMilliseconds > 600;
+                                    await RunMavuikaRouteFlightAsync(st, avatar, waypoint, flyTime, initialDistance,
+                                        board, notflying, mavuikaIcon, mavuikaRideState, ct);
+                                    return;
+                                }
                                 if (!mavuikaRideProtected && !isOnMoto && notflying &&
                                     (DateTime.UtcNow - st.LastElementalSkillTime).TotalMilliseconds > 600)
                                 {
@@ -1172,18 +1150,10 @@ public partial class PathExecutor
                                         result.Presses, lastBoardIcon, waypoint.MoveMode);
                                     if (result.Outcome == MavuikaBoardOutcome.Confirmed && jumpAuthorized)
                                         await CompleteAuthorizedJumpAsync();
-                                    // 确认上车后交给原版飞行分支，等待白点期间允许普通滑翔。
-                                    boardedForFlight = result.ContinueIntoRouteFlight(routeFlightRequested);
-                                    if (!boardedForFlight) return;
-                                }
-
-                                if (!isOnMoto && !mavuikaRideProtected && !boardedForFlight) return;
-                                if (routeFlightRequested)
-                                {
-                                    if (isOnMoto || boardedForFlight)
-                                        await RunMavuikaRouteFlightAsync(st, avatar, waypoint, flyTime, initialDistance, ct);
                                     return;
                                 }
+
+                                if (!isOnMoto && !mavuikaRideProtected) return;
                                 if (isOnMoto && jumpAuthorized)
                                 {
                                     await CompleteAuthorizedJumpAsync();

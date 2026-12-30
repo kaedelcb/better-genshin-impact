@@ -357,7 +357,7 @@ public class TeapotTravelStopTests : IDisposable
         }
         void Jump() => InputHub.Foreground.SimulateAction(GIActions.Jump);
         Task Flight() => MwkFlyJumpDecisions.RunRouteFlightAsync(900, 600, 200, () => true,
-            () => { Jump(); return true; }, Jump, Wait, () => elapsed, route.Token);
+            () => { Jump(); return Task.CompletedTask; }, Jump, Wait, () => elapsed, route.Token);
         if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(Flight);
         else await Flight();
 

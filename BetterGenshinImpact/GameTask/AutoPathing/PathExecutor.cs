@@ -5092,9 +5092,9 @@ public partial class PathExecutor
                 continue;
             }
 
-            // 切人后尚未确认摩托图标的本帧只维持前进和定位，不在上车 E 之前起跳。
+            // 玛薇卡飞行允许普通滑翔与上车并行，其他路点仍保留原有的空格保护。
             if (!yellowBlood && teapotState.HoldingMavuikaSpace(frameTick) &&
-                (waypoint.MoveMode == MoveModeEnum.Jump.Code || waypoint.MoveMode == MoveModeEnum.Fly.Code))
+                (waypoint.MoveMode == MoveModeEnum.Jump.Code || waypoint.MoveMode == MoveModeEnum.Fly.Code && !_MwkFly))
             {
                 await Delay(moveLoopDelayMs, ct);
                 continue;
@@ -5102,25 +5102,14 @@ public partial class PathExecutor
             // 根据指定方式进行移动
             if (waypoint.MoveMode == MoveModeEnum.Fly.Code)
             {
-                if (!yellowBlood && teapotState.BlockOrdinaryGlideJump(frameTick))
-                {
-                    await Delay(moveLoopDelayMs, ct);
-                    continue;
-                }
                 var glideMotion = Bv.GetMotionStatus(screen2);
                 bool useTeapotGlide = ProtectTeapotFooting && !yellowBlood;
-                // 玛薇卡沿用原版滑翔判断，其余角色保留原有的静止防重复保护。
-                bool mavuikaGlide = teapotState.MavuikaGlideReady || teapotState.MavuikaRouteHandled;
-                if (useTeapotGlide && !mavuikaGlide
+                // 仅玛薇卡飞行沿用原版：未进入飞行状态就按空格。其他角色保留静止防重复保护。
+                if (useTeapotGlide && !teapotState.UseMavuikaGlide
                     ? freshTravelDistance && teapotState.TryOrdinaryGlide(distance, frameTick, glideMotion == MotionStatus.Normal)
-                    : glideMotion != MotionStatus.Fly && (!mavuikaGlide || freshTravelDistance && !teapotState.BlockOrdinaryGlideJump(frameTick)))
+                    : glideMotion != MotionStatus.Fly)
                 {
-                    if (mavuikaGlide && !yellowBlood)
-                    {
-                        if (!teapotState.TrySendGlideJump(frameTick, () => InputHub.Foreground.SimulateAction(GIActions.Jump)))
-                            continue;
-                    }
-                    else InputHub.Foreground.SimulateAction(GIActions.Jump);
+                    InputHub.Foreground.SimulateAction(GIActions.Jump);
                     if (useTeapotGlide)
                         Logger.LogInformation("自动赶路：主循环普通滑翔按空格，路点 {Point}，动作 {Motion}，剩余 {Distance:F1}，帧龄 {Age}ms",
                             CurWaypoint.Item1 + 1, glideMotion, distance, Environment.TickCount64 - frameTick);
