@@ -99,7 +99,6 @@ internal static class AssistantPresentation
         if (Application.Current?.MainWindow is not MainWindow window) return;
         window.UpdateTray();
         if (wasHidden) window.ShowForUser();
-        RefreshOverlays();
     }
 
     internal static void Hide(MainWindow window)
@@ -107,7 +106,8 @@ internal static class AssistantPresentation
         _hidden = true;
         window.UpdateTray();
         window.HideForAssistant();
-        RefreshOverlays();
+        PictureInPictureService.Hide();
+        GameTask.AutoCombo.AutoComboTreeWindowService.Instance.Hide();
         Publish();
     }
 
@@ -116,17 +116,7 @@ internal static class AssistantPresentation
         _hidden = false;
         _notice = null;
         window.ShowForUser();
-        RefreshOverlays();
         Publish();
-    }
-
-    private static void RefreshOverlays()
-    {
-        (App.GetService<Core.Mask.IMaskWindowHost>() as View.Mask.MaskWindowHost)?.RefreshPresentation();
-        if (!Hidden) return;
-        HtmlMaskWindow.HideAll();
-        PictureInPictureService.Hide();
-        GameTask.AutoCombo.AutoComboTreeWindowService.Instance.Hide();
     }
 
     internal static void Toast(string message, Action show)

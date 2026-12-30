@@ -491,7 +491,7 @@
                                   Style="{DynamicResource GuildCheckBox}">
                             <StackPanel>
                                 <TextBlock Text="隐藏 BGI" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource White}"/>
-                                <TextBlock Text="后台运行，隐藏 BGI 窗口、托盘和遮罩。右键助手托盘可显示 BGI。退出助手时，BGI 一同退出。"
+                                <TextBlock Text="隐藏 BGI 主窗口和托盘，游戏遮罩仍可用快捷键控制。右键助手托盘可显示 BGI。退出助手时，BGI 一同退出。"
                                            TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Dim}" Margin="0,2,0,0"/>
                             </StackPanel>
                         </CheckBox>

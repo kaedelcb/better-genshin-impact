@@ -149,7 +149,7 @@ public partial class HtmlMaskWindow : Window
                 _windows.TryRemove(wid, out _);
                 window.DisposeWebView();
             };
-            if (!Service.AssistantPresentation.Hidden) window.Show();
+            window.Show();
             return wid;
         });
     }
@@ -222,12 +222,10 @@ public partial class HtmlMaskWindow : Window
     /// </summary>
     public static void ShowAll()
     {
-        if (Service.AssistantPresentation.Hidden) return;
         foreach (var kvp in _windows)
         {
             kvp.Value.Dispatcher.Invoke(() =>
             {
-                if (Service.AssistantPresentation.Hidden) return;
                 kvp.Value.Show();
                 kvp.Value.UpdatePosition();
             });

@@ -62,8 +62,6 @@ public sealed class MaskWindowHost : IMaskWindowHost
 
     public event EventHandler<MaskWindowState>? StateChanged;
 
-    internal void RefreshPresentation() => RunOnUiThread(Apply);
-
     public void Attach(nint gameHandle)
     {
         lock (_lock)
@@ -258,7 +256,8 @@ public sealed class MaskWindowHost : IMaskWindowHost
         RECT bounds;
         lock (_lock)
         {
-            visible = _attached && _desiredVisible && !Service.AssistantPresentation.Hidden;
+            // 游戏遮罩独立于助手管理的主窗口，日志和状态栏由各自的显示开关控制。
+            visible = _attached && _desiredVisible;
             bringToTop = _bringToTopPending;
             bounds = _desiredBounds;
             _bringToTopPending = false;
