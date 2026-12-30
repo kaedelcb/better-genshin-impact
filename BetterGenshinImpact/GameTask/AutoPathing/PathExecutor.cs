@@ -3863,11 +3863,11 @@ public partial class PathExecutor
         // 正常交接优先。仅在轨迹异常时复核本帧真实赶路状态，不凭配置或旧图标认定高速移动。
         bool TryBrakeApproach(ImageRegion frame, long tick, bool fresh, double? radius)
         {
-            if (approach == null || teapotState.TravelStopRequested && !teapotState.ReviewingDuringNavigation) return false;
+            if (approach == null || !teapotState.CanTrackApproach(waypoint, allowPass)) return false;
             bool eligible = fresh && ContinuousTravelDecisions.FreshArrivalFrame(tick, Environment.TickCount64) &&
                 !yellowBlood && !teapotState.StallMovementPaused && !teapotState.StallCancelling &&
                 !teapotState.StallSuppressSprint && !teapotState.IsFlyingIn && !teapotState.MwktiaoIn && ForwardKeyDown();
-            double limit = radius ?? fallbackRadius;
+            double limit = teapotState.TrackingAfterBrake ? teapotState.StopDistance : radius ?? fallbackRadius;
             var action = approach.Observe(waypoint, previousMovement, position, tick, eligible, limit, allowPass);
             if (action == TeapotApproachAction.None || !ContinuousForwardFrameSafe(frame)) return false;
             // 轨迹决定制动，只有本帧已确认技能才进入技能退出复核。
@@ -3875,6 +3875,7 @@ public partial class PathExecutor
             if (!ContinuousTravelDecisions.FreshArrivalFrame(tick, Environment.TickCount64)) return false;
             ct.ThrowIfCancellationRequested();
             BrakeApproach(teapotState, action, limit, role != null);
+            approach.Reset(); // 原地转向前后的位移不能拼成一条穿点轨迹。
             Logger.LogInformation("自动赶路：{Role} {Reason}，停车复核，剩余距离 {Distance:F1}", role ?? "普通移动",
                 action == TeapotApproachAction.Passed ? "已穿过途经点" : "过冲或绕点，改为徒步靠近", Navigation.GetDistance(waypoint, position));
             return true;

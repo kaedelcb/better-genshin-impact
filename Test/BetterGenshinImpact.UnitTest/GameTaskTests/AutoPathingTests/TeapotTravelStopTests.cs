@@ -209,6 +209,44 @@ public class TeapotTravelStopTests : IDisposable
         Assert.Equal(!skillConfirmed, point.CanResumeForward);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RepeatedOrbitAfterBrakingAtSamePositionAsFightCanBrakeAgain(bool skillConfirmed)
+    {
+        await using var point = new PathExecutor.TeapotHurryOnState();
+        var fight = new Waypoint { X = _point.X, Y = _point.Y, Action = "fight", MoveMode = "dash" };
+        for (int lap = 0; lap < 2; lap++)
+        {
+            Assert.True(point.CanTrackApproach(_point, true));
+            for (int i = 0; i <= 6; i++)
+            {
+                double angle = (i + lap * 6) * Math.PI / 10;
+                var position = new Point2f(100 + (float)(7.3 * Math.Cos(angle)), 100 + (float)(7.3 * Math.Sin(angle)));
+                var action = _guard.Observe(_point, fight, position, lap * 1000 + i * 100, true, point.StopDistance, true);
+                Assert.Equal(i == 6 ? TeapotApproachAction.Brake : TeapotApproachAction.None, action);
+            }
+            point.BeginApproachStop(TeapotApproachAction.Brake, 4, skillConfirmed && lap == 0);
+            _guard.Reset();
+            Assert.False(point.CanTrackApproach(_point, true));
+            point.TravelStopReady = skillConfirmed;
+            point.ConfirmTravelStopped();
+            Assert.False(point.CanTrackApproach(_point, true));
+            point.FinishApproachTurn();
+            Assert.True(point.CanTrackApproach(_point, true));
+            Assert.True(point.TravelStopRequested);
+            Assert.False(point.SprintMouseLogo);
+        }
+        Assert.False(point.CanTrackApproach(fight, true));
+        Assert.False(point.CanTrackApproach(_point, false));
+        Assert.False(point.CanTrackApproach(new Waypoint { MoveMode = "dash", SyncPointId = "sync" }, true));
+        // 停车后的直线接近保留原到点判定，不能把停车前后的坐标连成一次穿点。
+        for (int x = 108; x >= 103; x--)
+            Assert.Equal(TeapotApproachAction.None, _guard.Observe(_point, fight, new Point2f(x, 100), 2000 + (108 - x) * 100, true, 4, true));
+        point.BeginApproachStop(TeapotApproachAction.Passed, 4, false);
+        Assert.False(point.CanTrackApproach(_point, true));
+    }
+
     [Fact]
     public void CrossingAtSharpActualAngleFinishesOnlyThePlainPoint()
     {

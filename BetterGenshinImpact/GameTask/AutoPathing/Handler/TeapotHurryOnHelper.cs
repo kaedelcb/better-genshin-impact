@@ -116,6 +116,11 @@ public partial class PathExecutor
             (!TravelStopRequested || TravelStopReady || ReviewingDuringNavigation || OrdinaryFallback ||
                 OrdinaryMoveOnly && ApproachAction == TeapotApproachAction.Brake);
 
+        // 停车标记保留到本点结束，用于禁止再次启动技能。转向完成后仍须跟踪徒步轨迹。
+        public bool TrackingAfterBrake => ApproachAction == TeapotApproachAction.Brake && CanResumeForward && !OrdinaryFallback;
+        public bool CanTrackApproach(Waypoint waypoint, bool allowPass) => !TravelStopRequested || ReviewingDuringNavigation ||
+            TrackingAfterBrake && allowPass && ContinuousTravelDecisions.PlainPath(waypoint) && string.IsNullOrEmpty(waypoint.SyncPointId);
+
         private double? _approachRadius;
         public double StopDistance => _approachRadius ?? (HurryOnLogo ? 4 : 6);
         public void BeginApproachStop(TeapotApproachAction action, double radius, bool skillConfirmed = true)
