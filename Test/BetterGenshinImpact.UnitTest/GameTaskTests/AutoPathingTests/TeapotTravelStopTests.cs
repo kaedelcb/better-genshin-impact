@@ -894,36 +894,47 @@ public class TeapotTravelStopTests
     }
 
     [Fact]
-    public async Task NonKazuhaReturnStopsAfter500MsWithoutDismountEvidence()
+    public void NonKazuhaReturnConsumesOnlyCurrentFrameAndIgnoresOtherRoles()
     {
         long now = 0;
-        var result = await PostFightMavuikaDismount.VerifyAsync(
-            _ => (TeapotFooting.Unknown, now), () => now,
-            () => { now += 100; return Task.CompletedTask; },
-            () => Assert.Fail("没有下车箭头不能按 E"), CancellationToken.None, forNonKazuhaReturn: true);
+        var review = new PostFightMavuikaDismount.Review(() => now,
+            () => Assert.Fail("未确认玛薇卡骑行不能按 E"), CancellationToken.None, duringReturn: true);
+        Assert.Null(review.Observe(_ => (TeapotFooting.Unknown, now)));
+        Assert.Equal(0, now);
+        now = 100;
+        Assert.Equal(PostFightMavuikaDismount.Result.OtherRole, review.Observe(_ => (TeapotFooting.OtherRole, now)));
+    }
 
-        Assert.Equal(PostFightMavuikaDismount.Result.Unconfirmed, result);
-        Assert.Equal(500, now);
+    [Fact]
+    public void NonKazuhaReturnIgnoresLateArrowWithoutWaitingForAnotherFrame()
+    {
+        long now = 0;
+        var review = new PostFightMavuikaDismount.Review(() => now,
+            () => Assert.Fail("超时后不能按 E"), CancellationToken.None, duringReturn: true);
+        Assert.Null(review.Observe(_ => (TeapotFooting.Unknown, now)));
+        now = 500;
+        Assert.Equal(PostFightMavuikaDismount.Result.Unconfirmed, review.Observe(_ => (TeapotFooting.ActiveSkill, now)));
     }
 
     [Theory]
     [InlineData(false, 1600)]
     [InlineData(true, 1100)]
-    public async Task NonKazuhaReturnReviewsFromActualPressAndLeavesOnConfirmation(bool confirmed, int expectedMs)
+    public void NonKazuhaReturnReviewsDuringMovementWithoutBlockingAfterE(bool confirmed, int expectedMs)
     {
         long now = 0;
         var presses = new List<long>();
-        var result = await PostFightMavuikaDismount.VerifyAsync(state =>
-        {
-            if (now < 400) return (TeapotFooting.Unknown, now);
-            if (confirmed && now >= 600) return (state.ClassifyMavuika(TeapotMavuikaIcon.Unknown, true), now);
-            return (TeapotFooting.ActiveSkill, now);
-        }, () => now, () => { now += 100; return Task.CompletedTask; },
-            () => presses.Add(now), CancellationToken.None, forNonKazuhaReturn: true);
-
+        var review = new PostFightMavuikaDismount.Review(() => now, () => presses.Add(now),
+            CancellationToken.None, duringReturn: true);
+        Assert.Null(review.Observe(_ => (TeapotFooting.Unknown, now)));
+        now = 400;
+        Assert.Null(review.Observe(_ => (TeapotFooting.ActiveSkill, now)));
         Assert.Equal(new long[] { 400 }, presses);
+        // 回点已能继续，后续复核只消费移动中实际到来的帧。
+        for (now = 600; now < expectedMs; now += 100)
+            Assert.Null(review.Observe(state => (state.ClassifyMavuika(TeapotMavuikaIcon.Unknown, confirmed), now)));
+        var result = review.Observe(state => (state.ClassifyMavuika(TeapotMavuikaIcon.Unknown, confirmed), now));
         Assert.Equal(confirmed ? PostFightMavuikaDismount.Result.Dismounted : PostFightMavuikaDismount.Result.Unconfirmed, result);
-        Assert.Equal(expectedMs, now);
+        Assert.Equal(new long[] { 400 }, presses);
     }
 
     [Fact]

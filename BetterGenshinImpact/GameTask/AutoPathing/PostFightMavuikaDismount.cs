@@ -33,13 +33,13 @@ internal static class PostFightMavuikaDismount
         return trySwitch();
     }
 
-    internal static Task<Result> CheckAsync(CombatScenes? scenes, CancellationToken ct, bool forNonKazuhaReturn = false)
+    internal static Task<Result> CheckAsync(CombatScenes? scenes, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var mavuika = scenes?.SelectAvatar("玛薇卡");
         if (mavuika == null) return Task.FromResult(Result.OtherRole);
         var context = new AvatarActiveCheckContext();
-        return CheckAsync(mavuika.Index, scenes!.AvatarCount, frame => scenes.GetActiveAvatarIndex(frame, context), ct, forNonKazuhaReturn);
+        return CheckAsync(mavuika.Index, scenes!.AvatarCount, frame => scenes.GetActiveAvatarIndex(frame, context), ct);
     }
 
     internal static Task<Result> CheckAsync(Official.CombatScenes scenes, CancellationToken ct)
@@ -51,8 +51,66 @@ internal static class PostFightMavuikaDismount
         return CheckAsync(mavuika.Index, scenes.AvatarCount, frame => scenes.GetActiveAvatarIndex(frame, context), ct);
     }
 
-    private static async Task<Result> CheckAsync(int index, int count, Func<ImageRegion, int> readActive,
-        CancellationToken ct, bool forNonKazuhaReturn = false)
+    internal static Func<ImageRegion, bool>? CreateReturnReview(CombatScenes? scenes, CancellationToken ct)
+    {
+        var mavuika = scenes?.SelectAvatar("玛薇卡");
+        if (mavuika == null) return null;
+        var context = new AvatarActiveCheckContext();
+        var clock = new ContinuousArrivalFrameClock();
+        var review = new Review(() => Environment.TickCount64, PressE, ct, duringReturn: true);
+        return frame =>
+        {
+            try
+            {
+                var result = review.Observe(state => ReadFrame(frame, clock, state, mavuika.Index,
+                    scenes!.AvatarCount, image => scenes.GetActiveAvatarIndex(image, context)));
+                if (result == null) return true;
+                LogResult(result.Value);
+                return false;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (NormalEndException) { throw; }
+            catch (Exception ex)
+            {
+                ct.ThrowIfCancellationRequested();
+                Logger.LogWarning(ex, "战后拾取：玛薇卡状态识别异常，继续回点");
+                return false;
+            }
+        };
+    }
+
+    private static (TeapotFooting, long) ReadFrame(ImageRegion frame, ContinuousArrivalFrameClock clock,
+        TeapotTravelStopState state, int index, int count, Func<ImageRegion, int> readActive)
+    {
+        long tick = clock.Observe(frame.CaptureFrameIdentity, Environment.TickCount64);
+        if (!Bv.IsInMainUi(frame)) return (TeapotFooting.Unknown, tick);
+        // 单角色队伍的编号识别会直接返回 1，需额外看到出战标志。
+        if (count == 1 && !PartyAvatarSideIndexHelper.HasActiveAvatarArrow(frame))
+            return (TeapotFooting.Unknown, tick);
+        int active = readActive(frame);
+        if (active < 1 || active > count) return (TeapotFooting.Unknown, tick);
+        if (active != index) return (TeapotFooting.OtherRole, tick);
+        if (Bv.GetMotionStatus(frame) != MotionStatus.Normal || PathExecutor.SwimmingConfirm(frame))
+            return (TeapotFooting.Unknown, tick);
+        var icon = PathExecutor.ReadTeapotMavuikaIcon(frame);
+        bool cooldown = AutoFightSkill.CountSkillWhiteBlocks(frame, skills: false) > 2;
+        return (state.ClassifyMavuika(icon, cooldown), tick);
+    }
+
+    private static void PressE()
+    {
+        InputHub.ThrowIfOperationCancelled();
+        InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
+        Logger.LogInformation("战后拾取：确认玛薇卡下车箭头，已按 E，等待复核");
+    }
+
+    private static void LogResult(Result result)
+    {
+        if (result == Result.Dismounted) Logger.LogInformation("战后拾取：已确认玛薇卡下车");
+        if (result == Result.Unconfirmed) Logger.LogWarning("战后拾取：玛薇卡下车状态未确认，继续拾取");
+    }
+
+    private static async Task<Result> CheckAsync(int index, int count, Func<ImageRegion, int> readActive, CancellationToken ct)
     {
         var clock = new ContinuousArrivalFrameClock();
         try
@@ -60,27 +118,9 @@ internal static class PostFightMavuikaDismount
             var result = await VerifyAsync(state =>
             {
                 using var frame = CaptureToRectArea();
-                long tick = clock.Observe(frame.CaptureFrameIdentity, Environment.TickCount64);
-                if (!Bv.IsInMainUi(frame)) return (TeapotFooting.Unknown, tick);
-                // 单角色队伍的编号识别会直接返回 1，需额外看到出战标志。
-                if (count == 1 && !PartyAvatarSideIndexHelper.HasActiveAvatarArrow(frame))
-                    return (TeapotFooting.Unknown, tick);
-                int active = readActive(frame);
-                if (active < 1 || active > count) return (TeapotFooting.Unknown, tick);
-                if (active != index) return (TeapotFooting.OtherRole, tick);
-                if (Bv.GetMotionStatus(frame) != MotionStatus.Normal || PathExecutor.SwimmingConfirm(frame))
-                    return (TeapotFooting.Unknown, tick);
-                var icon = PathExecutor.ReadTeapotMavuikaIcon(frame);
-                bool cooldown = AutoFightSkill.CountSkillWhiteBlocks(frame, skills: false) > 2;
-                return (state.ClassifyMavuika(icon, cooldown), tick);
-            }, () => Environment.TickCount64, () => Delay(100, ct), () =>
-            {
-                InputHub.ThrowIfOperationCancelled();
-                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                Logger.LogInformation("战后拾取：确认玛薇卡下车箭头，已按 E，等待复核");
-            }, ct, forNonKazuhaReturn);
-            if (result == Result.Dismounted) Logger.LogInformation("战后拾取：已确认玛薇卡下车");
-            if (result == Result.Unconfirmed) Logger.LogWarning("战后拾取：玛薇卡下车状态未确认，继续拾取");
+                return ReadFrame(frame, clock, state, index, count, readActive);
+            }, () => Environment.TickCount64, () => Delay(100, ct), PressE, ct);
+            LogResult(result);
             return result;
         }
         catch (OperationCanceledException) { throw; }
@@ -94,36 +134,44 @@ internal static class PostFightMavuikaDismount
     }
 
     internal static async Task<Result> VerifyAsync(Func<TeapotTravelStopState, (TeapotFooting Footing, long Tick)> observe,
-        Func<long> clock, Func<Task> delay, Action pressE, CancellationToken ct, bool forNonKazuhaReturn = false)
+        Func<long> clock, Func<Task> delay, Action pressE, CancellationToken ct)
     {
-        var state = new TeapotTravelStopState();
-        // 非万叶成员只需回点，给战后图标短暂恢复的时间。切人和扫描拾取保留完整复核。
-        long deadline = clock() + (forNonKazuhaReturn ? 500 : 3000);
-        int maxPresses = forNonKazuhaReturn ? 1 : 2;
-        int presses = 0;
-        while (clock() < deadline)
+        var review = new Review(clock, pressE, ct, duringReturn: false);
+        while (true)
         {
-            ct.ThrowIfCancellationRequested();
-            var (footing, tick) = observe(state);
-            long now = clock();
-            ct.ThrowIfCancellationRequested();
-            if (now >= deadline) break;
-            if (!ContinuousTravelDecisions.FreshArrivalFrame(tick, now)) footing = TeapotFooting.Unknown;
-            if (footing == TeapotFooting.OtherRole) return Result.OtherRole;
-            var step = state.Observe(footing, tick, now, allowSwitch: false, role: "玛薇卡");
-            if (step == TeapotTravelStopStep.Ready)
-                return presses > 0 ? Result.Dismounted : Result.Ground;
-            if (step == TeapotTravelStopStep.Dismount && presses < maxPresses)
-            {
-                pressE();
-                presses++;
-                // 从实际发出 E 起复核一个下车动画窗口，超时交给回点流程。
-                if (forNonKazuhaReturn)
-                    deadline = clock() + TeapotMavuikaRideState.DismountAnimationMs;
-            }
+            var result = review.Observe(observe);
+            if (result.HasValue) return result.Value;
             await delay();
         }
-        ct.ThrowIfCancellationRequested();
-        return Result.Unconfirmed;
+    }
+
+    // 每次只消费一帧。回点由定位驱动，只有切人和扫描拾取主动等待下一帧。
+    internal sealed class Review(Func<long> clock, Action pressE, CancellationToken ct, bool duringReturn)
+    {
+        private readonly TeapotTravelStopState _state = new();
+        private long _deadline = clock() + (duringReturn ? 500 : 3000);
+        private int _presses;
+
+        internal Result? Observe(Func<TeapotTravelStopState, (TeapotFooting Footing, long Tick)> observe)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (clock() >= _deadline) return Result.Unconfirmed;
+            var (footing, tick) = observe(_state);
+            long now = clock();
+            ct.ThrowIfCancellationRequested();
+            if (now >= _deadline) return Result.Unconfirmed;
+            if (!ContinuousTravelDecisions.FreshArrivalFrame(tick, now)) footing = TeapotFooting.Unknown;
+            if (footing == TeapotFooting.OtherRole) return Result.OtherRole;
+            var step = _state.Observe(footing, tick, now, allowSwitch: false, role: "玛薇卡");
+            if (step == TeapotTravelStopStep.Ready)
+                return _presses > 0 ? Result.Dismounted : Result.Ground;
+            if (step == TeapotTravelStopStep.Dismount && _presses < (duringReturn ? 1 : 2))
+            {
+                pressE();
+                _presses++;
+                if (duringReturn) _deadline = clock() + TeapotMavuikaRideState.DismountAnimationMs;
+            }
+            return null;
+        }
     }
 }

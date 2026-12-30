@@ -1752,20 +1752,27 @@ public partial class PathExecutor
                                                 // 覆盖 __coordTrusted==false 的路径（该路径跳过下方赋值但仍会进 WaitAtFightPointAsync）。
                                                 MultiplayerCoordinator.KazuhaCollectSync.RerunSyncIdSuffix = RerunSyncIdSuffix;
 
-                                                // 万叶玩家在预切人前检查，其他成员在回点前检查。
+                                                // 万叶切人前需等复核。其他成员直接回点，随定位帧检查下车。
                                                 bool isKazuha = MultiplayerCoordinator.KazuhaCollectSync.IsCurrentPlayerKazuha;
-                                                if (!KazuhaCollectSyncDecisions.ShouldRunBackgroundPreparation(
+                                                if (isKazuha && !KazuhaCollectSyncDecisions.ShouldRunBackgroundPreparation(
                                                         MultiplayerCoordinator.KazuhaCollectSync.IsEnabled,
                                                         isKazuha,
                                                         RunnerContext.Instance.HasCombatScenesCached))
                                                 {
-                                                    await PostFightMavuikaDismount.CheckAsync(_combatScenes, ct, forNonKazuhaReturn: !isKazuha);
+                                                    await PostFightMavuikaDismount.CheckAsync(_combatScenes, ct);
                                                 }
 
                                                 // 战后聚物：战斗点仅作搜索种子，测距、粗接近、两段精接近共享已验证锚点。
                                                 var __hoeingCfg = EffectiveHoeingConfig;
                                                 var __returnPosition = TrustedMiniMapPosition.ForReturn(waypoint,
                                                     __hoeingCfg.KazuhaReturnAbnormalCoordThreshold, isPostFightReturn: true);
+                                                if (!isKazuha)
+                                                {
+                                                    var review = PostFightMavuikaDismount.CreateReturnReview(_combatScenes, ct);
+                                                    if (review != null)
+                                                        __returnPosition.ReviewDismount = frame =>
+                                                            !MultiplayerCoordinator.KazuhaCollectSync.IsCurrentPlayerKazuha && review(frame);
+                                                }
                                                 var returnBudgetSeconds = MultiplayerCoordinator.EffectiveConfig?.KazuhaSyncTimeoutSeconds;
                                                 var prepTask = MultiplayerCoordinator.KazuhaCollectSync.BeginPreparationAsync(ct);
                                                 var currentPos = await __returnPosition.ReadWithRetryAsync(() => CaptureToRectArea(),

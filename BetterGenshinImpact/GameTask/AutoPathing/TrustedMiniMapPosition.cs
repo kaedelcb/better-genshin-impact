@@ -48,6 +48,8 @@ internal sealed class TrustedMiniMapPosition
         => new(waypoint, new Point2f((float)waypoint.X, (float)waypoint.Y), radius, isPostFightReturn: isPostFightReturn);
 
     internal bool IsPostFightReturn { get; }
+    // 仅本次战后回点消费定位帧，检查结束后立即解除回调。
+    internal Func<ImageRegion, bool>? ReviewDismount { get; set; }
     // 战后粗接近、两段精接近共享一次失识恢复结果，耗尽后不重复开启同一恢复窗口。
     internal bool RecoveryExhausted { get; set; }
     internal string LastFailureReason { get; private set; } = string.Empty;
@@ -71,6 +73,7 @@ internal sealed class TrustedMiniMapPosition
             frame.CaptureFrameIdentity);
         token.ThrowIfCancellationRequested();
         if (position == default) stopOnLoss?.Invoke();
+        else if (ReviewDismount?.Invoke(frame) == false) ReviewDismount = null;
         return position;
     }
 
