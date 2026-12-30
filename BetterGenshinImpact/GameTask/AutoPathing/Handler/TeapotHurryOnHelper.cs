@@ -80,6 +80,18 @@ public partial class PathExecutor
         public bool TravelStopReady;
         // 水中或技能图标失识时只允许普通导航，不视为已落地或技能已退出。
         public bool OrdinaryMoveOnly;
+        // 退出复核超时后，仅本点保留普通移动，直到重新定位并按原到达条件结束。
+        public bool OrdinaryFallback => OrdinaryMoveOnly && TravelStop.ReviewExpired;
+        public void BeginOrdinaryFallback()
+        {
+            ResumeOrdinaryMovement();
+            TravelStop.ReviewExpired = true;
+            TravelDistance.Invalidate();
+            StallPauseUntil = 0;
+            StallSuppressSprint = false;
+            AwaitingApproachTurn = false;
+        }
+
         public void ResumeOrdinaryMovement()
         {
             OrdinaryMoveOnly = TravelStopRequested = true;
@@ -100,7 +112,8 @@ public partial class PathExecutor
         // 异常停车后先用新定位原地转向，禁止单机循环提前补 W。
         public bool ReviewingDuringNavigation => TravelStopRequested && !TravelStopReady && TravelStop.NavigationOwnsForward;
         public bool NeedsArrivalReview => !TravelStopReady && !ReviewingDuringNavigation && !OrdinaryMoveOnly;
-        public bool CanResumeForward => !StallMovementPaused && !AwaitingApproachTurn && (!TravelStopRequested || TravelStopReady || ReviewingDuringNavigation);
+        public bool CanResumeForward => !StallMovementPaused && !AwaitingApproachTurn &&
+            (!TravelStopRequested || TravelStopReady || ReviewingDuringNavigation || OrdinaryFallback);
 
         private double? _approachRadius;
         public double StopDistance => _approachRadius ?? (HurryOnLogo ? 4 : 6);

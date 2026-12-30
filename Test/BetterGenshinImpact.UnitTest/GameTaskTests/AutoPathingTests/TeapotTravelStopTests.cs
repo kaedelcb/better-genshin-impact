@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Service;
@@ -644,6 +646,81 @@ public class TeapotTravelStopTests : IDisposable
         _point.Action = null;
         var next = new Waypoint { MoveMode = "dash" };
         Assert.False(distance.PlanGround("连续赶路", _point, next, 20, "玛薇卡", 45, false).StartConflictsWithExit(46));
+    }
+
+    [Theory]
+    [InlineData("path", "jump", "", false)]
+    [InlineData("path", "fly", "stop_flying", false)]
+    [InlineData("path", "dash", "fight", true)]
+    [InlineData("target", "dash", "", true)]
+    [InlineData("path", "dash", "combat_script", true)]
+    public async Task SoloTravelFailureReleasesMovementAndDistinguishesMissedActions(string type, string move, string action, bool missed)
+    {
+        var point = RoutePoint(type, move, action);
+        var next = RoutePoint("path", "dash", "");
+        var executor = SoloExecutor(point);
+        Assert.True(executor.SoloTravelPoint);
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        using var pickup = new PickupWaypointApproachWindow();
+        var result = await executor.FinishFailedTravelPointAsync(pickup, [point, next]);
+        Assert.Equal(missed, result.missed);
+        Assert.Null(result.resume);
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), Times.Once);
+        channel.Verify(c => c.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp), Times.Once);
+        point.SyncPointId = "sync";
+        Assert.False(executor.SoloTravelPoint);
+        point.SyncPointId = null;
+        executor.PartyConfig.UseNewHurrySystem = true;
+        Assert.False(executor.SoloTravelPoint);
+    }
+
+    private static WaypointForTrack RoutePoint(string type, string move, string action)
+    {
+        var point = (WaypointForTrack)RuntimeHelpers.GetUninitializedObject(typeof(WaypointForTrack));
+        point.Type = type;
+        point.MoveMode = move;
+        point.Action = action;
+        point.MapName = "A";
+        point.MapMatchMethod = "B";
+        return point;
+    }
+
+    private static PathExecutor SoloExecutor(WaypointForTrack point) => new(CancellationToken.None)
+    {
+        PartyConfig = new() { TeapotHurryOnAvatar = "玛薇卡", TravelMode = "连续赶路" },
+        _combatScenes = (CombatScenes)RuntimeHelpers.GetUninitializedObject(typeof(CombatScenes)),
+        CurWaypoint = (0, point)
+    };
+
+    [Fact]
+    public async Task UnknownFootingTimeoutReturnsToOrdinaryMovementWithoutConfirmingGround()
+    {
+        var executor = SoloExecutor(RoutePoint("path", "dash", ""));
+        var point = new PathExecutor.TeapotHurryOnState { TravelStopRequested = true };
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        using var frame = new ImageRegion(new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Black), 0, 0);
+        var tick = Environment.TickCount64;
+        point.TravelStop.Observe(TeapotFooting.Unknown, tick - 12000, tick - 12000, false);
+        point.TravelDistance.Publish(20, tick, true);
+        Assert.False(await executor.AdvanceTeapotStopAsync(point.TravelStop, null, frame, tick,
+            CancellationToken.None, false, point, TeapotFooting.Unknown));
+        Assert.True(point.OrdinaryFallback);
+        Assert.True(point.CanResumeForward);
+        Assert.False(point.TravelStopReady);
+        Assert.False(point.SprintMouseLogo);
+        Assert.False(point.TravelDistance.TryRead(tick, -1, out _, out _));
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyDown), Times.Never);
+        channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, It.IsAny<KeyType>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ManualStopPreemptsFailedPointContinuation()
+    {
+        var executor = new PathExecutor(new CancellationToken(true));
+        using var pickup = new PickupWaypointApproachWindow();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executor.FinishFailedTravelPointAsync(pickup, []));
     }
 
     [Fact]

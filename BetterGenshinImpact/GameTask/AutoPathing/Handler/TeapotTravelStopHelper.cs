@@ -196,6 +196,15 @@ public partial class PathExecutor
                     return false;
                 }
                 BrakeTeapotTravel();
+                if (SoloTravelPoint)
+                {
+                    if (point != null && (point.DirectFight || ContinuousTravelDecisions.PlainPath(CurWaypoint.Item2)))
+                    {
+                        point.BeginOrdinaryFallback();
+                        return false;
+                    }
+                    throw new TravelPointFailure("赶路角色落地或技能退出未确认");
+                }
                 throw new RetryException("赶路角色落地/技能退出未确认，恢复后重试路线");
         }
         return false;
@@ -217,7 +226,7 @@ public partial class PathExecutor
         Waypoint? next, double? nextDistance, string originalMove, double distance, bool fresh, ImageRegion frame, long frameTick,
         Point2f position, Point2f? previousPosition, long previousTick, bool allowWalking)
     {
-        if (!ProtectTeapotFooting || point.TravelStopReady ||
+        if (!ProtectTeapotFooting || point.TravelStopReady || point.OrdinaryFallback ||
             point.OrdinaryMoveOnly && point.ApproachAction != TeapotApproachAction.None) return false;
         // 已交接的慢走按下一段规划退出距离，独立慢行仍立即收回残留技能。
         bool groundTravel = TeapotRelayDecisions.GroundTravel(originalMove) || point.CarryWalk;
@@ -419,7 +428,11 @@ public partial class PathExecutor
                 using var ready = CaptureToRectArea();
                 if (IsPossessed(ready)) return true;
                 if (ReadStopAvatar(ready)?.Name == "玛薇卡") break;
-                if (attempt >= 4) throw new RetryException("下落攻击前未确认玛薇卡出战，重新核对路线");
+                if (attempt >= 4)
+                {
+                    if (SoloTravelPoint) throw new TravelPointFailure("下落攻击前未确认玛薇卡出战");
+                    throw new RetryException("下落攻击前未确认玛薇卡出战，重新核对路线");
+                }
                 await Delay(100, token);
             }
         }
@@ -501,7 +514,9 @@ public partial class PathExecutor
                     Logger.LogInformation("动作：原地复核确认 {Role} 已落地，位置 ({X:F1},{Y:F1})，继续当前路线", role, position.X, position.Y);
                     return true;
                 case TeapotTravelStopStep.Failed:
-                    throw new RetryException($"原地恢复后仍无法确认安全续行，出战 {role ?? "未知"}，状态 {footing}，定位有效 {TrustedMiniMapPosition.IsValid(position)}，重试路线");
+                    var reason = $"原地复核仍未确认落地，出战 {role ?? "未知"}，状态 {footing}，定位有效 {TrustedMiniMapPosition.IsValid(position)}";
+                    if (SoloTravelPoint) throw new TravelPointFailure(reason);
+                    throw new RetryException($"{reason}，重试路线");
             }
         }
     }
