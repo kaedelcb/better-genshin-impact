@@ -113,16 +113,17 @@ public partial class PathExecutor
         public bool ReviewingDuringNavigation => TravelStopRequested && !TravelStopReady && TravelStop.NavigationOwnsForward;
         public bool NeedsArrivalReview => !TravelStopReady && !ReviewingDuringNavigation && !OrdinaryMoveOnly;
         public bool CanResumeForward => !StallMovementPaused && !AwaitingApproachTurn &&
-            (!TravelStopRequested || TravelStopReady || ReviewingDuringNavigation || OrdinaryFallback);
+            (!TravelStopRequested || TravelStopReady || ReviewingDuringNavigation || OrdinaryFallback ||
+                OrdinaryMoveOnly && ApproachAction == TeapotApproachAction.Brake);
 
         private double? _approachRadius;
         public double StopDistance => _approachRadius ?? (HurryOnLogo ? 4 : 6);
-        public void BeginApproachStop(TeapotApproachAction action, double radius)
+        public void BeginApproachStop(TeapotApproachAction action, double radius, bool skillConfirmed = true)
         {
             bool reviewing = ReviewingDuringNavigation;
             ApproachAction = action;
             TravelStop.NavigationOwnsForward = false;
-            if (reviewing) ResumeOrdinaryMovement();
+            if (reviewing || !skillConfirmed) ResumeOrdinaryMovement();
             _approachRadius = radius;
             AwaitingApproachTurn = true;
             TravelStopRequested = true;
@@ -748,7 +749,7 @@ public partial class PathExecutor
                                         {
                                             ct.ThrowIfCancellationRequested();
                                             st.MavuikaApproachLandingTick = now;
-                                            st.MavikaFlyCount = 0;
+                                            _mavuikaGroundAir.MarkLanding(now);
                                             InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
                                             Logger.LogDebug("[赶路距离] 玛薇卡接近区自动跳飞收尾，剩余 {Distance:F1}，尝试落地", distance);
                                         }
@@ -848,42 +849,7 @@ public partial class PathExecutor
                 if (!st.HurryOnLogo || st.MwktiaoIn)
                 {
                     // if(mwktiaoIn) Logger.LogWarning("444444");
-                    if (avatar.Name == "玛薇卡") //玛薇卡冲坡判断
-                    {
-                        var isOnMoto = mavuikaRiding;
-                        
-                        if ((isOnMoto && !st.IsFlyingMwk) || st.MwktiaoIn)
-                        {
-                        
-                
-                            
-                            if (screen2.SrcMat.At<Vec3b>(1028, 1584).Item0 == 255 && screen2.SrcMat.At<Vec3b>(1028, 1584).Item1 == 255 && screen2.SrcMat.At<Vec3b>(1028, 1584).Item2 == 255 || isOnMoto)
-                            {
-                                st.MavikaFlyCount++;
-                                
-                                if (st.MavikaFlyCount > (st.MwktiaoIn?15:4) && avatar.IsActive(screen2))
-                                {
-                                    if (nextWaypoint?.MoveMode != MoveModeEnum.Fly.Code &&
-                                        Bv.GetMotionStatus(screen2) == MotionStatus.Fly && _lastWaypoint?.MoveMode != MoveModeEnum.Fly.Code && waypoint.ActionParams is null)
-                                    {
-                                        Logger.LogWarning("测试:st.MavikaFlyCount1 {t}",st.MavikaFlyCount);
-                                        InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                                    }
-
-                                    else if (st.MwktiaoIn && isOnMoto && Bv.GetMotionStatus(screen2) == MotionStatus.Fly &&
-                                        nextWaypoint?.MoveMode != MoveModeEnum.Fly.Code)
-                                    {
-                                        Logger.LogWarning("测试:st.MavikaFlyCount2 {t}",st.MavikaFlyCount);
-                                        InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                                    }
-                                    st.MavikaFlyCount = 0;
-                                    st.MwktiaoIn = false;
-                                    Logger.LogInformation("自动赶路：靠近节点切换 {t}...-h {t2}",nextAvatarIndexStop,waypoint.MoveMode);
-                                } 
-                            }
-                        }
-                    }
-                    else if (avatar.Name == "瓦雷莎") //瓦雷莎冲刺判断
+                    if (avatar.Name == "瓦雷莎") //瓦雷莎冲刺判断
                     {
                         var lower = new Scalar(220, 150, 150);
                         var higher = new Scalar(230, 160, 180);
@@ -1071,7 +1037,6 @@ public partial class PathExecutor
                                     if (jumpStarted)
                                     {
                                         st.Mwktiao = true;
-                                        st.MavikaFlyCount = 0;
                                         if (st.TravelDistance.TryRead(Environment.TickCount64, -1, out var latest, out _))
                                         {
                                             st.HurryOnLogo = latest!.Distance > Math.Max(10, ridingApproachDistance);

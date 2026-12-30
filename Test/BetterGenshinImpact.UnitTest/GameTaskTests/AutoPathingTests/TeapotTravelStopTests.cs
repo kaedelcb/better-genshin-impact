@@ -30,6 +30,121 @@ public class TeapotTravelStopTests : IDisposable
     private TeapotApproachAction Sample(float x, float y, long tick, bool eligible = true, bool allowPass = true, double radius = 4) =>
         _guard.Observe(_point, _previous, new Point2f(x, y), tick, eligible, radius, allowPass);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GroundAirLimitOnlyPlungesOnceAcrossPointsAndIconLoss(bool riding)
+    {
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var guard = new MavuikaGroundAirGuard();
+        await using var point = new PathExecutor.TeapotHurryOnState { MwktiaoIn = !riding };
+        await using var next = new PathExecutor.TeapotHurryOnState();
+        bool Frame(PathExecutor.TeapotHurryOnState state, TeapotFooting footing, long tick, bool mounted = false) =>
+            PathExecutor.ApplyGroundAirFrame(guard, state, footing, mounted, tick, tick, CancellationToken.None);
+        Assert.False(Frame(point, TeapotFooting.Ground, 500, riding));
+        point.MwktiaoIn = !riding;
+        Assert.False(Frame(point, TeapotFooting.Airborne, 1000, riding));
+        Assert.False(Frame(point, TeapotFooting.Unknown, 2500));
+        Assert.False(Frame(next, TeapotFooting.Ground, 3900));
+        Assert.False(Frame(next, TeapotFooting.Airborne, 3999));
+        channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, It.IsAny<KeyType>()), Times.Never);
+        Assert.True(Frame(next, TeapotFooting.Airborne, 4000));
+        Assert.True(Frame(next, TeapotFooting.Airborne, 4200));
+        Assert.True(Frame(next, TeapotFooting.Ground, 4300));
+        Assert.False(Frame(next, TeapotFooting.Ground, 4600));
+        Assert.False(guard.Tracking);
+        channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, KeyType.KeyPress), Times.Once);
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), Times.Once);
+        channel.Verify(c => c.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp), Times.Once);
+        channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, It.IsAny<KeyType>()), Times.Never);
+    }
+
+    [Fact]
+    public void GroundAirIgnoresStaleFramesAndResetsOnLandingOrRoleChange()
+    {
+        var guard = new MavuikaGroundAirGuard();
+        Assert.False(guard.Observe(TeapotFooting.Airborne, false, 500, 500));
+        Assert.False(guard.Tracking);
+        Assert.False(guard.Observe(TeapotFooting.Airborne, true, 1000, 1000));
+        Assert.False(guard.Observe(TeapotFooting.Ground, true, 1200, 1200));
+        Assert.False(guard.Observe(TeapotFooting.Ground, true, 1500, 1500));
+        Assert.False(guard.Tracking);
+        Assert.False(guard.Observe(TeapotFooting.Airborne, true, 2000, 2000));
+        Assert.False(guard.Observe(TeapotFooting.Airborne, false, 5000, 5501));
+        Assert.False(guard.Observe(TeapotFooting.Unknown, false, 5502, 5502));
+        Assert.False(guard.Observe(TeapotFooting.Airborne, false, 5502, 5502));
+        Assert.False(guard.Observe(TeapotFooting.OtherRole, false, 5600, 5600));
+        Assert.False(guard.Tracking);
+        Assert.False(guard.Observe(TeapotFooting.Airborne, false, 5700, 5700));
+    }
+
+    [Fact]
+    public void GroundAirEarlyLandingDoesNotRepeatAndHasBoundedReview()
+    {
+        var guard = new MavuikaGroundAirGuard();
+        guard.Observe(TeapotFooting.Airborne, true, 1000, 1000);
+        guard.MarkLanding(3900);
+        Assert.False(guard.Observe(TeapotFooting.Airborne, true, 4000, 4000));
+        Assert.False(guard.LandingExpired(6899));
+        Assert.True(guard.LandingExpired(6900));
+        guard.Reset();
+        Assert.False(guard.Landing);
+    }
+
+    [Theory]
+    [InlineData("dash", "", "run", false, true)]
+    [InlineData("run", "fight", "dash", false, true)]
+    [InlineData("jump", "", "dash", false, false)]
+    [InlineData("fly", "stop_flying", "dash", false, false)]
+    [InlineData("dash", "stop_flying", "dash", false, false)]
+    [InlineData("dash", "", "fly", false, false)]
+    [InlineData("dash", "", "jump", true, false)]
+    public void GroundAirExcludesRouteAirActions(string move, string action, string next, bool bridge, bool expected)
+    {
+        _point.MoveMode = move;
+        _point.Action = action;
+        Assert.Equal(expected, MavuikaGroundAirGuard.Applies(_point, new Waypoint { MoveMode = next }, bridge));
+    }
+
+    [Fact]
+    public async Task GroundAirCancellationPreemptsAttack()
+    {
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        var guard = new MavuikaGroundAirGuard();
+        await using var point = new PathExecutor.TeapotHurryOnState();
+        guard.Observe(TeapotFooting.Airborne, true, 1000, 1000);
+        Assert.Throws<OperationCanceledException>(() => PathExecutor.ApplyGroundAirFrame(guard, point,
+            TeapotFooting.Airborne, true, 4000, 4000, new CancellationToken(true)));
+        Assert.False(guard.Landing);
+        channel.Verify(c => c.SimulateAction(GIActions.NormalAttack, It.IsAny<KeyType>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrbitBrakesWithOrWithoutSkillAndOnlyConfirmedSkillNeedsExit(bool skillConfirmed)
+    {
+        var channel = new Mock<IInputChannel>();
+        using var scope = InputHub.BeginOperation(CancellationToken.None, channel.Object);
+        await using var point = new PathExecutor.TeapotHurryOnState();
+        Sample(110, 100, 100);
+        Sample(107, 107, 400);
+        var action = Sample(100, 110, 700);
+        Assert.Equal(TeapotApproachAction.Brake, action);
+        PathExecutor.BrakeApproach(point, action, 4, skillConfirmed);
+        Assert.Equal(!skillConfirmed, point.OrdinaryMoveOnly);
+        Assert.False(point.CanResumeForward);
+        Assert.False(point.SprintMouseLogo);
+        Assert.Equal(4, point.StopDistance);
+        channel.Verify(c => c.SimulateAction(GIActions.MoveForward, KeyType.KeyUp), Times.Once);
+        channel.Verify(c => c.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp), Times.Once);
+        channel.Verify(c => c.SimulateAction(GIActions.ElementalSkill, It.IsAny<KeyType>()), Times.Never);
+        point.FinishApproachTurn();
+        Assert.Equal(!skillConfirmed, point.CanResumeForward);
+    }
+
     [Fact]
     public void CrossingAtSharpActualAngleFinishesOnlyThePlainPoint()
     {

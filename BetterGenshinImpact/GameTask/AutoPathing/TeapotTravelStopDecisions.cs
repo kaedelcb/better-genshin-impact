@@ -10,9 +10,59 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 internal enum TeapotFooting { Unknown, OtherRole, Airborne, ActiveSkill, BrakeRequired, Ground, Transition, GroundUncertain, ExitCooldown, Braking, Boardable }
 internal enum TeapotTravelStopStep { Wait, Land, Dismount, Brake, Switch, Ready, Failed }
 
+// 跨普通地面途经点保留同一次腾空。只在新画面仍确认空中时授权一次下落攻击。
+internal sealed class MavuikaGroundAirGuard
+{
+    internal static bool Applies(Waypoint current, Waypoint? next, bool bridge) =>
+        TeapotRelayDecisions.GroundTravel(current.MoveMode) && !bridge &&
+        !TeapotTravelStopDecisions.IsExplicitAirAction(current) && next?.MoveMode != MoveModeEnum.Fly.Code;
+
+    private long? _takeoff, _groundSince, _landingSince;
+    private long _lastFrame = long.MinValue;
+    internal bool Tracking => _takeoff.HasValue;
+    internal bool Landing => _landingSince.HasValue;
+    internal bool LandingExpired(long now) => _landingSince is long started && now - started >= 3000;
+
+    internal void Reset()
+    {
+        _takeoff = _groundSince = _landingSince = null;
+        _lastFrame = long.MinValue;
+    }
+
+    internal void MarkLanding(long tick)
+    {
+        if (Tracking) _landingSince ??= tick;
+    }
+
+    internal bool Observe(TeapotFooting footing, bool ridingOrJumped, long tick, long now)
+    {
+        if (tick <= _lastFrame || !ContinuousTravelDecisions.FreshArrivalFrame(tick, now)) return false;
+        if (_groundSince.HasValue && tick - _lastFrame > 500) _groundSince = null;
+        _lastFrame = tick;
+        if (footing == TeapotFooting.OtherRole)
+        {
+            Reset();
+            return false;
+        }
+        if (footing == TeapotFooting.Ground && Tracking)
+        {
+            // 空格提示短暂消失时也会返回 Normal，连续地面帧才结束本次保护。
+            _groundSince ??= tick;
+            if (tick - _groundSince.Value >= 300) Reset();
+            return false;
+        }
+        _groundSince = null;
+        if (footing != TeapotFooting.Airborne || Landing || !Tracking && !ridingOrJumped) return false;
+        _takeoff ??= tick;
+        if (tick - _takeoff.Value < 3000) return false;
+        _landingSince = now;
+        return true;
+    }
+}
+
 internal enum TeapotApproachAction { None, Passed, Brake }
 
-// 每个地面技能路点独立观察。只有真实穿过普通途经点可以结束本点，其余异常只要求制动。
+// 每个地面路点独立观察。只有真实穿过普通途经点可以结束本点，其余异常只要求制动。
 internal sealed class TeapotApproachGuard
 {
     private long _since;

@@ -72,6 +72,7 @@ public partial class PathExecutor
     private void InitializeTeapotRelay()
     {
         _teapotRelay?.CdProbe.Invalidate();
+        _mavuikaGroundAir.Reset();
         _teapotSoloStall.Reset();
         _teapotSoloMavuikaRide.Reset();
         _teapotRelay = null;
@@ -91,6 +92,7 @@ public partial class PathExecutor
 
     private void InvalidateTeapotTravel()
     {
+        _mavuikaGroundAir.Reset();
         _teapotSoloStall.Reset();
         _teapotSoloMavuikaRide.Reset();
         if (_teapotRelay is not { } relay) return;
@@ -849,6 +851,7 @@ public partial class PathExecutor
             if (active.Name == "玛薇卡" && motion == MotionStatus.Fly && originalMove != MoveModeEnum.Fly.Code && now >= activeRecord.ProbeAfter)
             {
                 activeRecord.ProbeAfter = now.AddSeconds(1);
+                _mavuikaGroundAir.MarkLanding(Environment.TickCount64);
                 Logger.LogInformation("自动赶路：玛薇卡 接近或路段不兼容，剩余距离 {Distance:F1}，尝试落地", distance);
                 InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
                 await Delay(300, ct);
