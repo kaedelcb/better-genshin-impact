@@ -473,16 +473,27 @@ class IsolatedSession(Session):
     live reservation protects the entire namespace during child execution and
     the owner's cleanup; unrelated legacy operations remain exclusive.
     """
-    def __init__(self,root,purpose='isolated-validation',*,reserve_bytes=None):
+    def __init__(self,root,purpose='isolated-validation',*,reserve_bytes=None,fit_initial=False):
         super().__init__(root,purpose,reserve_bytes=reserve_bytes)
+        self.fit_initial=fit_initial
         self.namespace=regular_tree(self.root/'Build'/'validation-runs'/self.id)
         self.roots=[str(self.namespace)]
 
-    def _budget(self,ledger,required):
+    def _budget(self,ledger,required,*,initial=False):
         others=[e for e in ledger['entries'] if e['id']!=self.id]
         retained=size([p for e in others if e['state'] not in {'reserved','unknown'} for p in e['roots']])
         reserved=sum(e['reserved_bytes'] for e in active_entries({'entries':others}))
         available = self.policy['retained_bytes'] - retained
+        if initial and self.fit_initial:
+            # Fit the estimate before accounting for peers, so contention can
+            # still use the existing bounded wait instead of starting too small.
+            disk_capacity = shutil.disk_usage(self.root).free - self.policy['min_free_bytes']
+            minimum = min(required, DEFAULT_RESERVATION_BYTES)
+            require(disk_capacity >= minimum, 'storage free-space reserve insufficient')
+            required = max(minimum, min(required, available, disk_capacity))
+            if required + reserved <= available and required + reserved > disk_capacity:
+                raise ReservationBusy('storage free-space reserve insufficient while peers are active',
+                                      disk_capacity - required)
         if required + reserved > available:
             message = ('storage retained+reserved budget exceeded: '
                        f'retained={retained} bytes, active_reserved={reserved} bytes, requested={required} bytes, '
@@ -490,7 +501,7 @@ class IsolatedSession(Session):
             if required <= available:
                 raise ReservationBusy(message, available - required)
             raise Blocked(message)
-        return available - reserved
+        return required if initial else available - reserved
 
     def _disk(self,ledger,required,measured):
         # Charge other writers' complete reservations conservatively: their
@@ -508,7 +519,6 @@ class IsolatedSession(Session):
             requested=ceiling if ceiling!=self._operation_ceiling else min(DEFAULT_RESERVATION_BYTES,ceiling)
         require(type(requested) is int and 0<requested<=ceiling,
                 'storage reservation must be positive integer bytes within operation ceiling')
-        self.limit=requested
         with ledger_lock(self.control,transaction=True):
             ledger=read_ledger(self.control)
             before=encode(ledger)
@@ -524,8 +534,9 @@ class IsolatedSession(Session):
             require(not self.namespace.exists(), 'isolated validation namespace already exists')
             require(not any(self.namespace.is_relative_to(Path(p)) or Path(p).is_relative_to(self.namespace)
                             for e in ledger['entries'] for p in e['roots']), 'isolated validation namespace overlaps tracked output')
-            self._budget(ledger,requested)
+            requested=self._budget(ledger,requested,initial=True)
             self._disk(ledger,requested,0)
+            self.limit=requested
             self.entry=dict(id=self.id,purpose=self.purpose,state='reserved',reserved_bytes=requested,
                             roots=self.roots[:],cleanup_eligible=False,isolated=True,
                             owner_pid=os.getpid(),namespace=str(self.namespace))

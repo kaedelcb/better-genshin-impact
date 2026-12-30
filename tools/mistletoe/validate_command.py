@@ -67,7 +67,8 @@ def run(root, argv, timeout=600, *, reserve_bytes=None, keep_full_logs=False):
     root=Path(root).resolve()
     require(any('{artifacts}' in a for a in argv), 'command must use isolated {artifacts} output')
     with ExitStack() as stack:
-        guard=admit(stack, storage.IsolatedSession(root, reserve_bytes=reserve_bytes), min(60, timeout))
+        session = storage.IsolatedSession(root, reserve_bytes=reserve_bytes, fit_initial=True)
+        guard = admit(stack, session, min(60, timeout))
         artifacts=guard.temporary_output()
         records=artifacts.parent/'records'
         recovery=records/'recovery'

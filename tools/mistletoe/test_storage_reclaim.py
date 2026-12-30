@@ -490,6 +490,63 @@ class ReclamationTests(unittest.TestCase):
             self.assertEqual(load(records/'result.json')['exit_code'],code)
             self.assertIn('real runner',(records/'validation-stdout.log').read_text())
 
+    def test_validation_estimate_fits_capacity_but_actual_bytes_remain_bounded(self):
+        from contextlib import ExitStack
+        import validate_command
+        (self.root/'_workflow/storage-policy.json').write_bytes(encode(
+            dict(operation_bytes=8192, retained_bytes=16384, min_free_bytes=1)))
+        with s.IsolatedSession(self.root) as seed:
+            seed.write(seed.temporary_output()/'proof.log', b'x' * 8192)
+        with s.IsolatedSession(self.root) as seed:
+            seed.write(seed.temporary_output()/'proof.log', b'x' * 5808)
+        with ExitStack() as stack, patch.object(s, 'DEFAULT_RESERVATION_BYTES', 1024):
+            session = s.IsolatedSession(self.root, reserve_bytes=4096, fit_initial=True)
+            guard = validate_command.admit(stack, session, 0)
+            self.assertEqual(guard.limit, 2384)
+            self.assertEqual(guard.entry['reserved_bytes'], 2384)
+            out = guard.temporary_output()
+            guard.write(out/'app.dll', b'x' * 2384)
+            with self.assertRaisesRegex(Blocked, r'retained\+reserved'):
+                guard.write(out/'excess.log', b'x')
+            self.assertFalse((out/'excess.log').exists())
+        self.assertFalse((out/'app.dll').exists())
+        with self.assertRaisesRegex(Blocked, r'retained\+reserved'):
+            with s.IsolatedSession(self.root, reserve_bytes=4096): pass
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Job Object entry')
+    def test_cli_runs_once_when_4gib_estimate_exceeds_shared_balance(self):
+        import validate_command
+        policy = self.root/'_workflow/storage-policy.json'
+        policy.write_bytes(encode(dict(operation_bytes=8*s.GIB, retained_bytes=28*s.GIB, min_free_bytes=1)))
+        retained = 28*s.GIB - 3407834449
+        argv = [sys.executable, '-B', '-c',
+                "from pathlib import Path; import sys; Path(sys.argv[1], 'app.dll').write_bytes(b'build'); print('ran')",
+                '{artifacts}']
+        # Simulate the retained total without creating 25 GiB of test data.
+        actual_size = s.size
+        def account(roots, **kwargs):
+            return actual_size(roots, **kwargs) if roots else retained
+        with patch.object(s, 'size', side_effect=account), patch.object(s.shutil, 'disk_usage') as disk:
+            disk.return_value.free = 18*s.GIB
+            records = validate_command.run(self.root, argv, 15, reserve_bytes=4*s.GIB)
+        entry = s.read_ledger(s.control_dir(self.root))['entries'][-1]
+        self.assertEqual(entry['reserved_bytes'], 3407834449)
+        self.assertEqual(entry['state'], 'retained')
+        self.assertEqual((records/'validation-stdout.log').read_text().strip(), 'ran')
+        self.assertFalse((records.parent/'artifacts/app.dll').exists())
+
+    def test_validation_estimate_respects_disk_floor_and_invalid_requests(self):
+        with patch.object(s.shutil, 'disk_usage') as disk, patch.object(s, 'DEFAULT_RESERVATION_BYTES', 1024):
+            disk.return_value.free = 2001
+            with s.IsolatedSession(self.root, reserve_bytes=4096, fit_initial=True) as guard:
+                self.assertEqual(guard.limit, 2000)
+            disk.return_value.free = 1
+            with self.assertRaisesRegex(Blocked, 'free-space'):
+                with s.IsolatedSession(self.root, reserve_bytes=4096, fit_initial=True): pass
+        for invalid in (0, -1, 4097):
+            with self.assertRaisesRegex(Blocked, 'reservation must be positive'):
+                with s.IsolatedSession(self.root, reserve_bytes=invalid, fit_initial=True): pass
+
     def test_wait_only_for_temporary_contention_before_command(self):
         from contextvars import Context
         from contextlib import ExitStack
@@ -507,7 +564,7 @@ class ReclamationTests(unittest.TestCase):
         with ExitStack() as stack, patch.object(validate_command, 'time') as clock:
             clock.monotonic.return_value=0
             clock.sleep.side_effect=release
-            command=validate_command.admit(stack,s.IsolatedSession(self.root),10)
+            command=validate_command.admit(stack,s.IsolatedSession(self.root,fit_initial=True),10)
             clock.sleep.assert_called_once()
             self.assertEqual(len(s.active_entries(s.read_ledger(peer.control))),1)
             command.write(command.temporary_output()/'keep.log',b'proof')
