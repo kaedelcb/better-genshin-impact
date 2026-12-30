@@ -252,13 +252,11 @@ public partial class MainWindow : FluentWindow, INavigationWindow
         }
     }
 
+    private HiddenWindowStartup? _hiddenStartup;
+
     internal void PrepareHiddenStartup()
     {
-        // 主页、快捷键及一条龙依赖 Loaded。首次布局期间保持透明且不激活，随后收回窗口。
-        ShowActivated = false;
-        ShowInTaskbar = false;
-        Opacity = 0;
-        IsHitTestVisible = false;
+        _hiddenStartup = new HiddenWindowStartup(this);
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
         {
             if (AssistantPresentation.Hidden) HideForAssistant();
@@ -269,18 +267,18 @@ public partial class MainWindow : FluentWindow, INavigationWindow
     {
         ViewModel.IsVisible = false;
         Hide();
-        Opacity = 1;
-        IsHitTestVisible = true;
-        ShowActivated = true;
-        ShowInTaskbar = true;
+        FinishHiddenStartup();
+    }
+
+    private void FinishHiddenStartup()
+    {
+        _hiddenStartup?.Restore();
+        _hiddenStartup = null;
     }
 
     internal void ShowForUser()
     {
-        Opacity = 1;
-        IsHitTestVisible = true;
-        ShowActivated = true;
-        ShowInTaskbar = true;
+        FinishHiddenStartup();
         ViewModel.IsVisible = true;
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Show();
