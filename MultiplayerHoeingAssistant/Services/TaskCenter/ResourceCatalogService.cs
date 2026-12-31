@@ -79,6 +79,31 @@ public sealed class BgiExternalCatalogTransport : IResourceCatalogTransport
 /// <summary>describe 响应的纯解析（无 IPC 依赖，夹具直测）。</summary>
 public static class ResourceCatalogParser
 {
+    internal static IReadOnlyList<TaskCenterResourceEntry> ParseIndependentTasks(string dataJson)
+    {
+        using var doc = JsonDocument.Parse(dataJson);
+        if (!doc.RootElement.TryGetProperty("independentTasks", out var tasks) || tasks.ValueKind != JsonValueKind.Array)
+            return [];
+        var result = new List<TaskCenterResourceEntry>();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var task in tasks.EnumerateArray())
+        {
+            if (task.ValueKind != JsonValueKind.Object || !task.TryGetProperty("taskId", out var id)
+                || id.ValueKind != JsonValueKind.String || id.GetString() is not { } key
+                || !Mistletoe.Shared.IndependentTaskCatalog.Names.TryGetValue(key, out var name)
+                || !task.TryGetProperty("name", out var label) || label.ValueKind != JsonValueKind.String || label.GetString() != name
+                || !task.TryGetProperty("revision", out var version) || version.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(version.GetString())) continue;
+            if (!ids.Add(key)) throw new JsonException("独立任务编号重复");
+            result.Add(new TaskCenterResourceEntry
+            {
+                Kind = TaskCenterResourceKind.IndependentTask, StableId = "independent:" + key,
+                DisplayName = name, ConfigRevision = version.GetString(), SingleExecutionSupported = true
+            });
+        }
+        return result;
+    }
+
     /// <summary>解析 ext.config.list 响应：配置组名 + 一条龙配置名。</summary>
     public static (IReadOnlyList<string> Groups, IReadOnlyList<string> OneDragons) ParseList(string dataJson)
     {
@@ -228,6 +253,11 @@ public sealed class ResourceCatalogService
         }
 
         var entries = new List<TaskCenterResourceEntry>();
+        if (transport.HasCapability(Mistletoe.Shared.IndependentTaskCatalog.Capability))
+        {
+            try { entries.AddRange(ResourceCatalogParser.ParseIndependentTasks(listData)); }
+            catch (JsonException) { return await DegradeAsync("独立任务目录异常", ct); }
+        }
         string? epoch = null;
         var describeFailures = new List<string>();
         foreach (var (kind, name) in oneDragons.Select(n => (TaskCenterResourceKind.OneDragonConfig, n))

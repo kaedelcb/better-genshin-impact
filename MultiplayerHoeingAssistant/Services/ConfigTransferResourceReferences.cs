@@ -18,7 +18,7 @@ public static partial class ConfigTransferResources
             if (node is JsonArray array) { foreach (var child in array) Visit(child); return; }
             if (node is not JsonObject obj) return;
             var kind = Text(Get(obj, "kind"));
-            if (Get(obj, "ref") is JsonObject reference)
+            if (kind != Mistletoe.Shared.IndependentTaskCatalog.NodeKind && Get(obj, "ref") is JsonObject reference)
             {
                 var map = kind is "resource.oneDragonConfig" or "resource.singleTask" ? dragons : groups;
                 var old = Text(Get(reference, "config"));

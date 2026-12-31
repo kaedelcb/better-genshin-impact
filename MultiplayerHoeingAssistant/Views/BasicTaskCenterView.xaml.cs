@@ -500,7 +500,8 @@ public partial class BasicTaskCenterView : UserControl
         _addTaskEditing = editing;
         _addTaskCategory = editing.AppendSources.Any(source => source.Kind == TaskCenterResourceKind.ConfigGroup) ? 0
             : editing.AppendSources.Any(source => source.Kind == TaskCenterResourceKind.OneDragonConfig) ? 1
-            : editing.AppendSources.Any(source => source.Kind == TaskCenterResourceKind.SingleTask) ? 2 : 0;
+            : editing.AppendSources.Any(source => source.Kind == TaskCenterResourceKind.SingleTask) ? 2
+            : editing.AppendSources.Any(source => source.Kind == TaskCenterResourceKind.IndependentTask) ? 3 : 0;
         AddTaskSearch.Clear();
         RefreshAddTaskChoices();
         Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
@@ -529,14 +530,14 @@ public partial class BasicTaskCenterView : UserControl
     }
 
     private static readonly TaskCenterResourceKind[] AddTaskKinds =
-        [TaskCenterResourceKind.ConfigGroup, TaskCenterResourceKind.OneDragonConfig, TaskCenterResourceKind.SingleTask];
-    private static readonly string[] AddTaskKindNames = ["配置组", "整龙", "单项"];
+        [TaskCenterResourceKind.ConfigGroup, TaskCenterResourceKind.OneDragonConfig, TaskCenterResourceKind.SingleTask, TaskCenterResourceKind.IndependentTask];
+    private static readonly string[] AddTaskKindNames = ["配置组", "整龙", "单项", "独立任务"];
 
     private void RefreshAddTaskChoices()
     {
         var editing = _addTaskEditing;
         if (editing is null) return;
-        var buttons = new[] { AddTaskGroupCategory, AddTaskDragonCategory, AddTaskSingleCategory };
+        var buttons = new[] { AddTaskGroupCategory, AddTaskDragonCategory, AddTaskSingleCategory, AddTaskIndependentCategory };
         for (var i = 0; i < buttons.Length; i++)
         {
             var selected = i == _addTaskCategory;
@@ -545,6 +546,9 @@ public partial class BasicTaskCenterView : UserControl
             buttons[i].Foreground = new SolidColorBrush(selected ? Color.FromRgb(33, 27, 50) : Color.FromRgb(244, 242, 250));
         }
         var kind = AddTaskKinds[_addTaskCategory];
+        AddTaskHint.Text = kind == TaskCenterResourceKind.IndependentTask
+            ? "使用执行端 BGI「独立任务」页的设置，不需要一条龙配置。"
+            : "选中任务后添加。流程和车道：点击按钮直接设置。";
         var candidates = editing.AppendSources.Where(source => source.Kind == kind)
             .Select(source => new AddTaskChoice(source, kind == TaskCenterResourceKind.SingleTask
                 ? $"{source.OwnerConfig} / {source.DisplayName}" : source.DisplayName)).ToArray();
@@ -553,7 +557,7 @@ public partial class BasicTaskCenterView : UserControl
         AddTaskChoices.ItemsSource = matches;
         AddTaskEmpty.Text = candidates.Length == 0
             ? kind == TaskCenterResourceKind.SingleTask
-                ? "当前没有可添加的单项。连接 BGI 后，会显示已启用且支持单项执行的任务。"
+                ? "当前没有可添加的单项。连接 BGI 后，会显示支持单项执行的任务。"
                 : $"当前没有可添加的{AddTaskKindNames[_addTaskCategory]}。可连接 BGI 刷新资源目录。"
             : "没有匹配的任务，请修改搜索词。";
         AddTaskEmpty.Visibility = matches.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -573,6 +577,10 @@ public partial class BasicTaskCenterView : UserControl
 
     private void AddTaskSelectionChanged(object sender, SelectionChangedEventArgs e)
         => ConfirmAddTask.IsEnabled = AddTaskChoices.SelectedItem is AddTaskChoice;
+
+    internal static bool ConfirmSalvage() => MessageBox.Show(
+        "此任务会按执行端 BGI 当前的分解设置消耗圣遗物，无法撤销。请先确认星级和筛选规则。确定添加到计划？",
+        "添加自动分解圣遗物", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     private void ConfirmAddTaskClick(object sender, RoutedEventArgs e)
     {
@@ -594,6 +602,8 @@ public partial class BasicTaskCenterView : UserControl
             AddTaskFeedback.Visibility = Visibility.Visible;
             return;
         }
+        if (selected.IsSalvage && (selected.ConfigRevision != choice.Source.ConfigRevision || !ConfirmSalvage())) return;
+        if (!ReferenceEquals(Host, host) || !ReferenceEquals(host.Editing, editing) || !editing.AppendSources.Contains(selected)) return;
         var before = editing.Nodes.Count;
         editing.AppendSourceIndex = editing.AppendSources.IndexOf(selected);
         editing.AppendNodeCommand.Execute(null);

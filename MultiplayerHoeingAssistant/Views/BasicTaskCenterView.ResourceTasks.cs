@@ -84,7 +84,7 @@ public partial class BasicTaskCenterView
     {
         if (Host is not { } host || (sender as FrameworkElement)?.Tag is not NodeEditVm node) return;
         if (node.IsComposition) { if (node.Model.Flow is not null) OpenFlowEditor(node); else EditLanes(node); return; }
-        if (host.IsRemoteCenter) OpenResourceTasksClick(sender, e);
+        if (node.Model.Kind == Mistletoe.Shared.IndependentTaskCatalog.NodeKind || host.IsRemoteCenter) OpenResourceTasksClick(sender, e);
         else host.OpenResourceEditorCommand.Execute(node);
     }
 
@@ -98,6 +98,11 @@ public partial class BasicTaskCenterView
         NodeSettingsPopup.IsOpen = false;
         PlanSettingsPopup.IsOpen = false;
         editing.SelectedNode = node;
+        if (node.Model.Kind == Mistletoe.Shared.IndependentTaskCatalog.NodeKind)
+        {
+            host.ShowInlineActionFeedback("请在执行端 BGI 的「独立任务」页设置此任务。", isError: false);
+            return;
+        }
         _resourceTaskHost = host;
         _resourceTaskEditing = editing;
         _resourceTaskNode = node;

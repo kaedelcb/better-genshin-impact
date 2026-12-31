@@ -268,6 +268,8 @@ svg.mt-edges{position:absolute;left:0;top:0;overflow:visible;pointer-events:none
 .tc-menu .dd-btn{justify-content:flex-start;white-space:normal;text-align:left}
 .tc-restore{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px}
 .tc-add-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
+#mistletoeView .tc-add-bar .dodoco-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));flex:1 0 100%}
+.tc-add-bar .dodoco-tabs button{padding-inline:2px}
 .tc-add-bar input{flex:1 1 160px;min-height:36px;padding:6px 10px}
 .tc-add-list{display:grid;gap:4px;max-height:46vh;overflow:auto}
 .tc-add-item{display:flex;align-items:center;gap:10px;min-height:40px;padding:4px 10px;border:1px solid var(--line);border-radius:9px;background:var(--dd-inset);font-size:13.5px;cursor:pointer}

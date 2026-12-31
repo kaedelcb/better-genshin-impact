@@ -35,6 +35,7 @@
 		<Compile Include="..\Mistletoe.Shared\ContinuousCliCommandRelay.cs" Link="Shared\ContinuousCliCommandRelay.cs" />
 		<Compile Include="..\Mistletoe.Shared\CoordinatedStopSignal.cs" Link="Shared\CoordinatedStopSignal.cs" />
 		<Compile Include="..\Mistletoe.Shared\AssistantRoomPickerPipe.cs" Link="Shared\AssistantRoomPickerPipe.cs" />
+		<Compile Include="..\Mistletoe.Shared\IndependentTaskCatalog.cs" Link="Shared\IndependentTaskCatalog.cs" />
 		<Resource Include="Resources\Images\*.jpg" />
 		<Resource Include="Resources\Images\Anniversary\*" />
 		<Resource Include="Resources\Images\*.png" />

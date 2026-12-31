@@ -4,7 +4,7 @@
 const TC_STATE = ['Planned','Waiting','Running','Paused','Succeeded','Failed','Cancelled','Interrupted','Unknown','Completing','LocalWaitParking','OnlineHoeingParking'];
 const TC_STATE_TEXT = { Succeeded:'已完成', Failed:'失败', Cancelled:'已取消', Interrupted:'已中断', Unknown:'结果未知', Planned:'已计划', Waiting:'等待触发', Running:'运行中', Paused:'已暂停', Completing:'收尾中', LocalWaitParking:'等待空闲', OnlineHoeingParking:'联机锄地中' };
 const TC_WEEK = ['周一','周二','周三','周四','周五','周六','周日'];
-const TC_KIND = { 'resource.oneDragonConfig':'整龙配置', 'resource.configGroup':'配置组', 'resource.singleTask':'单项任务' };
+const TC_KIND = { 'resource.oneDragonConfig':'整龙配置', 'resource.configGroup':'配置组', 'resource.singleTask':'单项任务', 'resource.independentTask':'独立任务' };
 const TC_START_KEY = 'taskCenterStartNodeId';
 const TC_TERMINAL = [['', '保持软件和游戏打开'], ['closeGame', '关闭游戏'], ['closeSoftware', '关闭软件'], ['closeGameAndSoftware', '关闭游戏和软件'], ['shutdown', '关闭计算机']];
 const tc = { list:null, listError:'', loading:false, selected:'', doc:null, base:null, revision:'', dirty:false, saving:false, saveTimer:null,
@@ -391,8 +391,8 @@ function tcNodeMenu(node) {
         ${editable ? `<button class="dd-btn" data-a="mark"${!canEntry && marker !== node.nodeId ? ' disabled' : ''}>${marker === node.nodeId ? '清除「在此执行」起点' : '设为起点（下次点「连续一条龙」从这里开始）'}</button>
         ${resource ? `<button class="dd-btn" data-a="up"${i === 0 ? ' disabled' : ''}>↑ 上移</button><button class="dd-btn" data-a="down"${i === res.length - 1 ? ' disabled' : ''}>↓ 下移</button>
         <button class="dd-btn" data-a="dup">复制此配置单</button><button class="dd-btn" data-a="settings">配置单设置…</button>
-        <button class="dd-btn" data-a="ref">读取刚才的修改（同步 BGI 引用修订）</button>
-        <button class="dd-btn" data-a="editor" title="在执行端桌面打开 BGI 资源编辑器">在执行端打开 BGI 资源编辑器</button>
+        ${node.kind === 'resource.independentTask' ? '<p class="dodoco-hint">使用执行端 BGI「独立任务」页的设置。</p>' : `<button class="dd-btn" data-a="ref">读取刚才的修改（同步 BGI 引用修订）</button>
+        <button class="dd-btn" data-a="editor" title="在执行端桌面打开 BGI 资源编辑器">在执行端打开 BGI 资源编辑器</button>`}
         <button class="dd-btn dd-btn-danger" data-a="del">删除此配置单</button>` : ''}` : ''}</div>`);
     dialog.querySelectorAll('[data-a]').forEach(b => b.onclick = async () => {
         const a = b.dataset.a; dialog.close();
@@ -446,20 +446,23 @@ async function tcOpenEditor(node) {
 // ---------- 新增任务（资源目录：配置组 / 整龙 / 单项） ----------
 function tcSources() {
     const cat = tcCatalog(), entries = cat.entries || [];
-    const ok = e => e.kind !== 2 || !cat.isDegraded && !e.isFromCache && e.singleExecutionSupported && tcTaskId(e);
+    const ok = e => (e.kind === 0 || e.kind === 1) || !cat.isDegraded && !e.isFromCache && e.singleExecutionSupported && tcTaskId(e);
     const list = entries.filter(ok);
-    if (!entries.length) for (const e of mtPick(tc.list, 'storedResourceEntries') || []) if (e.kind !== 2 && !list.some(x => x.stableId === e.stableId)) list.push(e);
+    if (!entries.length) for (const e of mtPick(tc.list, 'storedResourceEntries') || []) if ((e.kind === 0 || e.kind === 1) && !list.some(x => x.stableId === e.stableId)) list.push(e);
     return list;
 }
-function tcTaskId(e) { const prefix = 'single:' + e.ownerConfig + ':'; return e.kind === 2 && e.ownerConfig && e.stableId.startsWith(prefix) ? e.stableId.slice(prefix.length) : null; }
+function tcTaskId(e) {
+    const prefix = e.kind === 3 ? 'independent:' : e.kind === 2 && e.ownerConfig ? `single:${e.ownerConfig}:` : null;
+    return prefix && e.stableId?.startsWith(prefix) ? e.stableId.slice(prefix.length) : null;
+}
 function tcAddDialog(state = { cat:null, q:'', picked:new Set() }) {
     if (!state.workflowId) { state.workflowId = tc.selected; state.target = mt.target; }
-    const all = tcSources(), cat = tcCatalog(), kinds = [[0, '配置组', 1], [1, '整龙', 0], [2, '单项', 2]];
+    const all = tcSources(), cat = tcCatalog(), kinds = [[0, '配置组', 1], [1, '整龙', 0], [2, '单项', 2], [3, '独立任务', 3]];
     // 与 PC BasicTaskCenterView 一致：有配置组先选配置组，否则整龙，否则单项（条目 kind：0 整龙、1 配置组、2 单项）。
-    if (state.cat === null) state.cat = all.some(e => e.kind === 1) ? 0 : all.some(e => e.kind === 0) ? 1 : all.some(e => e.kind === 2) ? 2 : 0;
+    if (state.cat === null) state.cat = kinds.find(([, , kind]) => all.some(e => e.kind === kind))?.[0] ?? 0;
     const kindOf = k => kinds.find(x => x[0] === k)?.[2];
     const shown = all.filter(e => e.kind === kindOf(state.cat) && (!state.q || (e.displayName + ' ' + (e.ownerConfig || '')).toLowerCase().includes(state.q.toLowerCase())));
-    const body = `<p class="dodoco-hint">${cat.isDegraded ? `资源目录降级（${mte(cat.degradedReason || '')}）：列表来自缓存，执行时按实时目录校验；单项任务需连接 BGI 后才能添加。` : !(cat.entries || []).length ? 'BGI 资源目录为空：只显示已保存计划里用过的配置。可点「连接 BGI 刷新」读取实时目录。' : '先选类别和任务，可多选，然后点「添加到计划」。'}</p>
+    const body = `<p class="dodoco-hint">${cat.isDegraded ? `资源目录降级（${mte(cat.degradedReason || '')}）：列表来自缓存，单项和独立任务需连接 BGI 后才能添加。` : !(cat.entries || []).length ? 'BGI 资源目录为空：只显示已保存计划里用过的配置。可点「连接 BGI 刷新」读取实时目录。' : state.cat === 3 ? '使用执行端 BGI「独立任务」页的设置，不需要一条龙配置。' : '先选类别和任务，可多选，然后点「添加到计划」。'}</p>
       <div class="tc-add-bar"><nav class="dodoco-tabs">${kinds.map(([k, n]) => `<button data-cat="${k}" class="${k === state.cat ? 'active' : ''}">${n}</button>`).join('')}</nav><input id="tcAddSearch" type="search" placeholder="搜索当前类别" value="${mte(state.q)}"><button id="tcConnect" class="dd-btn dd-btn-sm"${tc.catalogBusy ? ' disabled' : ''}>${tc.catalogBusy ? '正在连接 BGI…' : '连接 BGI 刷新'}</button></div>
       <div class="tc-add-list">${shown.length ? shown.map(e => `<label class="tc-add-item"><input type="checkbox" value="${mte(e.stableId)}"${state.picked.has(e.stableId) ? ' checked' : ''}><span class="mt-break">${e.kind === 2 ? `<small>${mte(e.ownerConfig)} / </small>` : ''}${mte(e.displayName)}</span>${e.isFromCache ? '<i class="dd-pill">缓存</i>' : ''}</label>`).join('') : '<p class="dd-empty">当前类别没有可添加的任务</p>'}</div>`;
     const dialog = tcDialogShell('添加任务', mte(tc.doc?.name || ''), body, `<span class="tc-picked">已选 ${state.picked.size} 项</span><button class="dd-btn" data-cancel>取消</button><button class="dd-btn dd-btn-primary" data-ok${state.picked.size ? '' : ' disabled'}>添加到计划</button>`);
@@ -473,9 +476,13 @@ function tcAddDialog(state = { cat:null, q:'', picked:new Set() }) {
         const lane = state.laneNodeId ? tc.doc.nodes.find(n => n.nodeId === state.laneNodeId)?.lanes : null;
         if (state.laneNodeId && (!lane || !['yesNodeIds','noNodeIds'].includes(state.laneKey))) return mtToast('车道已经变化，请重新打开添加任务。', true);
         const add = all.filter(e => state.picked.has(e.stableId));
+        const live = tcSources();
+        if (add.length !== state.picked.size || add.some(e => !live.some(x => x.kind === e.kind && x.stableId === e.stableId && x.configRevision === e.configRevision)))
+            return mtToast('资源目录已变化，请重新选择任务。', true);
+        if (add.some(e => e.kind === 3 && tcTaskId(e) === 'artifactSalvage') && !confirm('自动分解圣遗物会按执行端 BGI 的分解设置消耗圣遗物，无法撤销。请先确认星级和筛选规则。确定添加到计划？')) return;
         for (const e of add) {
-            const node = { nodeId:tcNewNodeId(), kind:['resource.oneDragonConfig', 'resource.configGroup', 'resource.singleTask'][e.kind] || 'resource.oneDragonConfig',
-                ref:{ config:e.kind === 2 ? e.ownerConfig : e.displayName, revision:e.configRevision ?? null, ...(e.kind === 2 ? { taskId:tcTaskId(e) } : {}) }, strategies:[] };
+            const node = { nodeId:tcNewNodeId(), kind:['resource.oneDragonConfig', 'resource.configGroup', 'resource.singleTask', 'resource.independentTask'][e.kind],
+                ref:{ config:e.kind === 2 ? e.ownerConfig : e.displayName, revision:e.configRevision ?? null, ...(e.kind >= 2 ? { taskId:tcTaskId(e) } : {}) }, strategies:[] };
             tc.doc.nodes.push(node);
             if (lane) (lane[state.laneKey] ||= []).push(node.nodeId);
         }
@@ -558,6 +565,7 @@ function tcPlanSettings() {
 
 // ---------- 配置单内部任务（PC 的「⚙」弹窗：启用、拖动排序、执行起点；保存写入 BGI 配置并同步计划引用） ----------
 async function tcInnerTasks(node, connect) {
+    if (node.kind === 'resource.independentTask') return mtToast('请在执行端 BGI 的「独立任务」页设置此任务。');
     const dialog = tcDialogShell(`${mte(tcNodeName(node))} · ${node.kind === 'resource.singleTask' ? '所属配置任务' : '内部任务'}`, '按住任务行拖动调整顺序；勾选启用；点「起点」从该任务开始执行。每次修改保存到执行端 BGI 配置。', '<p class="dd-empty">正在读取 BGI 配置…</p>',
         '<span id="tcInnerMsg" class="tc-picked"></span><button class="dd-btn" data-reload>重新读取 BGI</button><button class="dd-btn" data-sync disabled>同步计划引用</button>');
     const state = { node, layout:null, busy:false };

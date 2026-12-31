@@ -127,7 +127,16 @@ internal static class ExecutionRequestContract
             var config = InstanceIpcProtocol.GetStringOrNull(data, "configName");
             if ((group == null) == (config == null))
                 return InstanceIpcEnvelope.Failure(request, "invalid_request", "必须且只能指定一个 groupName/configName");
-            _ = ReadIdentity(data);
+            var identity = ReadIdentity(data);
+            if (config == Mistletoe.Shared.IndependentTaskCatalog.ResourceName)
+            {
+                if (!strict || request.Operation != "ext.task.start" || identity?.TaskId is not { } id
+                    || !Mistletoe.Shared.IndependentTaskCatalog.Names.ContainsKey(id)
+                    || data?["taskId"]?.Type != JTokenType.String || data["expectedConfigRevision"]?.Type != JTokenType.String
+                    || data["startFromIndex"]?.Value<int>() > 0 || InstanceIpcProtocol.GetStringOrNull(data, "startFromTaskId") != null
+                    || data["coordinatedHoeing"] is { Type: not JTokenType.Null } || data["preempt"]?.Value<bool>() == true)
+                    return InstanceIpcEnvelope.Failure(request, "invalid_request", "独立任务要求明确的计划身份和已登记的任务，不接受整龙起点或联机接管");
+            }
             if (data?["taskId"] is { Type: not JTokenType.Null }
                 && string.IsNullOrWhiteSpace(data?["expectedConfigRevision"]?.ToString()))
                 return InstanceIpcEnvelope.Failure(request, "invalid_request", "单项启动要求配置版本");

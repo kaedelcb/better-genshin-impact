@@ -205,6 +205,7 @@ internal static class ExternalInterfaceProtocol
                 ["config.applied"] = true,
                 ["task.single.legacy"] = true,
                 ["task.single.native"] = true,
+                [Mistletoe.Shared.IndependentTaskCatalog.Capability] = true,
                 ["task.resume"] = true,
                 ["task.planContinuation.v1"] = true,
                 ["task.status"] = true,

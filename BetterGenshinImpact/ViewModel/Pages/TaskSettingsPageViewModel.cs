@@ -908,6 +908,71 @@ public partial class TaskSettingsPageViewModel : ViewModel
         _navigationService.Navigate(typeof(HotKeyPage));
     }
 
+    // 任务中心读取执行端独立任务页的参数，不创建或写回一条龙配置。
+    internal ISoloTask? CreateIndependentTask(string taskId, string revision)
+    {
+        if (taskId == Mistletoe.Shared.IndependentTaskCatalog.Salvage)
+        {
+            var settings = ReadSalvageSettings(Config.AutoArtifactSalvageConfig);
+            if (revision != settings.Revision) throw new InvalidOperationException("configuration_changed");
+            return new AutoArtifactSalvageTask(settings.ToParameters());
+        }
+        if (revision != Mistletoe.Shared.IndependentTaskCatalog.Revision) throw new InvalidOperationException("configuration_changed");
+        switch (taskId)
+        {
+            case "geniusInvokation":
+                return GetTcgStrategy(out var content) ? null : new AutoGeniusInvokationTask(new GeniusInvokationTaskParam(content));
+            case "wood":
+                return new AutoWoodTask(new WoodTaskParam(AutoWoodRoundNum, AutoWoodDailyMaxCount));
+            case "fight":
+                return GetFightStrategy(out var fight) ? null : GameTask.AutoFight.Factory.CombatTaskFactoryProvider
+                    .GetFactory(fight).CreateTask(new AutoFightParam(fight, Config.AutoFightConfig));
+            case "domain":
+                return GetFightStrategy(out var domain) ? null : new AutoDomainTask(new AutoDomainParam(AutoDomainRoundNum, domain));
+            case "boss":
+                if (GetFightStrategy(Config.AutoBossConfig.StrategyName, out var boss)) return null;
+                var bossParam = new AutoBossParam(boss);
+                bossParam.SetAutoBossConfig(Config.AutoBossConfig);
+                return new AutoBossTask(bossParam);
+            case "stygianOnslaught":
+                if (GetFightStrategy(Config.AutoStygianOnslaughtConfig.StrategyName, out var strategy)) return null;
+                var stygian = new AutoStygianOnslaughtParam();
+                stygian.SetAutoStygianOnslaughtConfig(Config.AutoStygianOnslaughtConfig);
+                return new AutoStygianOnslaughtTask(stygian, strategy);
+            case "fishing":
+                return new AutoFishingTask(AutoFishingTaskParam.BuildFromConfig(Config.AutoFishingConfig, SaveScreenshotOnKeyTick));
+            case "leyLine":
+                var leyLine = new AutoLeyLineOutcropParam();
+                leyLine.SetAutoLeyLineOutcropConfig(Config.AutoLeyLineOutcropConfig);
+                return new AutoLeyLineOutcropTask(leyLine);
+            case "music": return new AutoMusicGameTask(new AutoMusicGameParam());
+            case "album": return new AutoAlbumTask(new AutoMusicGameParam());
+            case "cook": return new AutoCookTask();
+            default: throw new InvalidOperationException("task_not_found");
+        }
+    }
+
+    private sealed record SalvageSettings(string Star, string JavaScript, string Filter, int Limit, RecognitionFailurePolicy Policy)
+    {
+        internal string Revision => Service.Execution.TaskConfigurationContract.Revision(
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(this));
+        internal AutoArtifactSalvageTaskParam ToParameters() => new(int.Parse(Star), JavaScript, Filter, Limit, Policy);
+    }
+
+    private static SalvageSettings ReadSalvageSettings(AutoArtifactSalvageConfig config)
+        => new(config.MaxArtifactStar, config.JavaScript, config.ArtifactSetFilter, config.MaxNumToCheck, config.RecognitionFailurePolicy);
+
+    internal static object[] IndependentTasks(AutoArtifactSalvageConfig config)
+    {
+        var salvageRevision = ReadSalvageSettings(config).Revision;
+        return Mistletoe.Shared.IndependentTaskCatalog.Names.Select(pair => new
+        {
+            taskId = pair.Key, name = pair.Value,
+            revision = pair.Key == Mistletoe.Shared.IndependentTaskCatalog.Salvage
+                ? salvageRevision : Mistletoe.Shared.IndependentTaskCatalog.Revision
+        }).ToArray();
+    }
+
     [RelayCommand]
     public async Task OnSwitchAutoGeniusInvokation()
     {
@@ -1667,13 +1732,7 @@ public partial class TaskSettingsPageViewModel : ViewModel
     {
         SwitchArtifactSalvageEnabled = true;
         await new TaskRunner()
-            .RunSoloTaskAsync(new AutoArtifactSalvageTask(new AutoArtifactSalvageTaskParam(
-                int.Parse(Config.AutoArtifactSalvageConfig.MaxArtifactStar),
-                Config.AutoArtifactSalvageConfig.JavaScript,
-                Config.AutoArtifactSalvageConfig.ArtifactSetFilter,
-                Config.AutoArtifactSalvageConfig.MaxNumToCheck,
-                Config.AutoArtifactSalvageConfig.RecognitionFailurePolicy
-                )));
+            .RunSoloTaskAsync(new AutoArtifactSalvageTask(ReadSalvageSettings(Config.AutoArtifactSalvageConfig).ToParameters()));
         SwitchArtifactSalvageEnabled = false;
     }
 

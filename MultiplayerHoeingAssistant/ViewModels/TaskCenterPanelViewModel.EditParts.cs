@@ -361,7 +361,7 @@ public sealed partial class WorkflowEditVm : ViewModelBase
             .ToHashSet(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
-            if (entry.Kind == TaskCenterResourceKind.SingleTask || !existing.Add(entry.StableId)) continue;
+            if (entry.Kind is TaskCenterResourceKind.SingleTask or TaskCenterResourceKind.IndependentTask || !existing.Add(entry.StableId)) continue;
             AppendSources.Add(new CatalogSourceVm(entry));
         }
         if (AppendSourceIndex < 0 && AppendSources.Count > 0) AppendSourceIndex = 0;
@@ -379,6 +379,7 @@ public sealed partial class WorkflowEditVm : ViewModelBase
                 TaskCenterResourceKind.OneDragonConfig => "resource.oneDragonConfig",
                 TaskCenterResourceKind.ConfigGroup => "resource.configGroup",
                 TaskCenterResourceKind.SingleTask => "resource.singleTask",
+                TaskCenterResourceKind.IndependentTask => Mistletoe.Shared.IndependentTaskCatalog.NodeKind,
                 _ => "resource.oneDragonConfig",
             },
             Ref = new WorkflowResourceRef
@@ -586,6 +587,7 @@ public sealed partial class NodeEditVm : ViewModelBase
         "resource.oneDragonConfig" => "整龙配置",
         "resource.configGroup" => "配置组",
         "resource.singleTask" => "单项任务",
+        Mistletoe.Shared.IndependentTaskCatalog.NodeKind => "独立任务",
         var k => k,
     };
     public string ConfigName => Model.Ref?.Config ?? "（未绑定资源）";
@@ -760,9 +762,10 @@ public sealed class CatalogSourceVm
     internal CatalogSourceVm(TaskCenterResourceEntry entry) => _entry = entry;
     public string StableId => _entry.StableId;
     public TaskCenterResourceKind Kind => _entry.Kind;
-    internal bool CanAppend(bool degraded) => Kind != TaskCenterResourceKind.SingleTask
+    internal bool CanAppend(bool degraded) => Kind is not (TaskCenterResourceKind.SingleTask or TaskCenterResourceKind.IndependentTask)
         || !degraded && !_entry.IsFromCache && _entry.SingleExecutionSupported
         && TaskId is { Length: > 0 };
+    public bool IsSalvage => Kind == TaskCenterResourceKind.IndependentTask && TaskId == Mistletoe.Shared.IndependentTaskCatalog.Salvage;
     public string DisplayName => Kind == TaskCenterResourceKind.SingleTask
         && (string.IsNullOrWhiteSpace(_entry.DisplayName) || _entry.DisplayName == TaskId)
         ? "单项名称不可用" : _entry.DisplayName;
@@ -772,15 +775,21 @@ public sealed class CatalogSourceVm
     {
         get
         {
+            if (Kind == TaskCenterResourceKind.IndependentTask)
+                return StableId.StartsWith("independent:", StringComparison.Ordinal) ? StableId["independent:".Length..] : null;
             if (_entry.Kind != TaskCenterResourceKind.SingleTask || string.IsNullOrWhiteSpace(_entry.OwnerConfig)) return null;
             var prefix = "single:" + _entry.OwnerConfig + ":";
             return _entry.StableId.StartsWith(prefix, StringComparison.Ordinal)
                 ? _entry.StableId[prefix.Length..] : null;
         }
     }
-    public string Line => _entry.Kind == TaskCenterResourceKind.SingleTask
-        ? $"单项 · {_entry.OwnerConfig} / {_entry.DisplayName}"
-        : $"{(_entry.Kind == TaskCenterResourceKind.OneDragonConfig ? "整龙" : "配置组")} · {_entry.DisplayName}";
+    public string Line => Kind switch
+    {
+        TaskCenterResourceKind.SingleTask => $"单项 · {_entry.OwnerConfig} / {_entry.DisplayName}",
+        TaskCenterResourceKind.IndependentTask => $"独立任务 · {_entry.DisplayName}",
+        TaskCenterResourceKind.OneDragonConfig => $"整龙 · {_entry.DisplayName}",
+        _ => $"配置组 · {_entry.DisplayName}"
+    };
     public override string ToString() => Line;
 }
 

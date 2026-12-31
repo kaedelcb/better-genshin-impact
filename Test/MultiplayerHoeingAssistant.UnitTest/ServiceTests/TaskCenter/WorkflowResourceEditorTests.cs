@@ -37,6 +37,28 @@ public class WorkflowResourceEditorTests
     }
 
     [Fact]
+    public async Task IndependentCatalogAndExecutionUseLiveIdentityAndRejectChangedSalvageRules()
+    {
+        var node = new WorkflowNode { Kind = "resource.independentTask", Ref = new()
+            { Config = "自动分解圣遗物", TaskId = "artifactSalvage", Revision = "rules-a" } };
+        var transport = new Transport { Reply = """{"independentTasks":[{"taskId":"artifactSalvage","name":"自动分解圣遗物","revision":"rules-a"},{"taskId":"friendship","name":"好感任务","revision":"x"}]}""" };
+        var entry = Assert.Single(ResourceCatalogParser.ParseIndependentTasks(transport.Reply));
+        Assert.Equal(TaskCenterResourceKind.IndependentTask, entry.Kind);
+        Assert.Equal("rules-a", await WorkflowResourceEditor.ReadRevisionAsync(node, transport));
+        Assert.Equal("ext.config.list", transport.Operation);
+        Assert.Null(BgiWorkflowExecutionBoundary.TryMapResource(node, out var group, out var config, out var task, out var rev));
+        Assert.Null(group);
+        Assert.Equal("bgi:independent", config);
+        Assert.Equal("artifactSalvage", task);
+        Assert.Equal("rules-a", rev);
+        transport.Reply = transport.Reply.Replace("rules-a", "rules-b");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => WorkflowResourceEditor.ReadRevisionAsync(node, transport));
+        Assert.Equal("rules-a", node.Ref.Revision);
+        node.Ref.TaskId = "cook";
+        Assert.NotNull(BgiWorkflowExecutionBoundary.TryMapResource(node, out _, out _, out _, out _));
+    }
+
+    [Fact]
     public async Task RevisionRefreshDoesNotReplaceSingleTaskIdentityOrAcceptMissingTask()
     {
         var node=new WorkflowNode {Kind="resource.singleTask",Ref=new() {Config="原资源",Revision="original",TaskId="stable-id"}};

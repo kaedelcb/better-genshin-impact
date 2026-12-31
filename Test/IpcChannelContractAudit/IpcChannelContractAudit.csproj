@@ -24,6 +24,7 @@
     <Compile Include="../../MultiplayerHoeingAssistant/Services/WindowsSessionIdentity.cs" Link="Production/WindowsSessionIdentity.cs" />
     <Compile Include="../../MultiplayerHoeingAssistant/Services/TaskCenter/BgiSendEvidence.cs" Link="Production/BgiSendEvidence.cs" />
     <Compile Include="../../BgiCoordinatorServer/Models/RoomExecutionWire.cs" Link="Production/RoomExecutionWire.cs" />
+    <Compile Include="../../Mistletoe.Shared/IndependentTaskCatalog.cs" Link="Production/IndependentTaskCatalog.cs" />
     <Compile Include="../../BgiCoordinatorServer/Models/PotRoomWire.cs" Link="Production/PotRoomWire.cs" />
     <Compile Include="../../BgiCoordinatorServer/Models/ArtifactsGroupPurchaseWire.cs" Link="Production/ArtifactsGroupPurchaseWire.cs" />
     <Compile Include="../OneDragonMigration/Core/MigrationModels.cs" Link="Production/MigrationModels.cs" />

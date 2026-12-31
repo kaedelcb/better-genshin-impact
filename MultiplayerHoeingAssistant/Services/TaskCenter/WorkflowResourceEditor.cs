@@ -46,6 +46,19 @@ internal static class WorkflowResourceEditor
     internal static async Task<string> ReadRevisionAsync(WorkflowNode node, IResourceCatalogTransport transport,
         CancellationToken ct = default)
     {
+        if (node.Kind == Mistletoe.Shared.IndependentTaskCatalog.NodeKind)
+        {
+            if (!transport.IsReady || !transport.HasCapability(Mistletoe.Shared.IndependentTaskCatalog.Capability))
+                throw new InvalidOperationException("执行端不支持独立任务或未连接");
+            var list = await transport.SendAsync(BgiExternalCatalogTransport.OpConfigList, new { }, ct)
+                ?? throw new InvalidOperationException("无法读取执行端独立任务目录");
+            var item = ResourceCatalogParser.ParseIndependentTasks(list).SingleOrDefault(e =>
+                e.StableId == "independent:" + node.Ref?.TaskId && e.DisplayName == node.Ref?.Config);
+            if (item == null) throw new InvalidOperationException("执行端未提供此独立任务");
+            if (item.ConfigRevision != node.Ref!.Revision)
+                throw new InvalidOperationException("独立任务设置已变化，请核对执行端设置后重新添加此任务");
+            return item.ConfigRevision!;
+        }
         var payload = Payload(node);
         if (!transport.IsReady || !transport.HasCapability("config.revision"))
             throw new InvalidOperationException("执行端资源不可达，不能使用缓存更新引用");

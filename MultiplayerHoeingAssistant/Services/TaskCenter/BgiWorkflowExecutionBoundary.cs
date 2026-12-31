@@ -252,6 +252,8 @@ public sealed class BgiWorkflowExecutionBoundary : IWorkflowExecutionBoundary
         // 2) 资源映射 + 账号合同（本地校验失败 = 可证实未发送 → Rejected）
         if (TryMapResource(node, out var groupName, out var configName, out var taskId, out var expectedRevision) is { } mapError)
             return PreparedSubmit.No(BoundarySubmitResult.Rejected(mapError));
+        if (node.Kind == Mistletoe.Shared.IndependentTaskCatalog.NodeKind && !_port.HasCapability(Mistletoe.Shared.IndependentTaskCatalog.Capability))
+            return PreparedSubmit.No(BoundarySubmitResult.Rejected("当前执行端不支持独立任务，未发送"));
         if (TryExtractExpectedUid(node, out var expectedUid) is { } uidError)
             return PreparedSubmit.No(BoundarySubmitResult.Rejected(uidError));
         // R4.10 终审复核（重要5）：纪元单次读取——空检查与冻结使用同一局部值（断连清空属性时二次读取会 NRE 于发送 try 之外）
@@ -1014,6 +1016,12 @@ public sealed class BgiWorkflowExecutionBoundary : IWorkflowExecutionBoundary
                 if (string.IsNullOrWhiteSpace(r?.Config)) return $"节点 {node.NodeId} 缺整龙配置名（未发送）";
                 configName = r!.Config;
                 break;
+            case Mistletoe.Shared.IndependentTaskCatalog.NodeKind:
+                if (r?.TaskId is not { } id || !Mistletoe.Shared.IndependentTaskCatalog.Names.TryGetValue(id, out var label)
+                    || label != r.Config) return $"节点 {node.NodeId} 独立任务身份无效（未发送）";
+                configName = Mistletoe.Shared.IndependentTaskCatalog.ResourceName;
+                taskId = id;
+                break;
             case "resource.singleTask":
                 if (string.IsNullOrWhiteSpace(r?.Config) || string.IsNullOrWhiteSpace(r?.TaskId))
                     return $"节点 {node.NodeId} 单项任务缺所属配置名或 taskId（未发送）";
@@ -1023,6 +1031,8 @@ public sealed class BgiWorkflowExecutionBoundary : IWorkflowExecutionBoundary
             default:
                 return $"节点 {node.NodeId} 类型 {node.Kind} 非资源节点（未发送）";
         }
+        if (node.Kind != Mistletoe.Shared.IndependentTaskCatalog.NodeKind && configName == Mistletoe.Shared.IndependentTaskCatalog.ResourceName)
+            return $"节点 {node.NodeId} 不能使用独立任务保留名称（未发送）";
         expectedRevision = r!.Revision;
         if (string.IsNullOrWhiteSpace(expectedRevision))
             return $"节点 {node.NodeId} 缺配置修订号（严格合同要求 expectedConfigRevision，未发送）";

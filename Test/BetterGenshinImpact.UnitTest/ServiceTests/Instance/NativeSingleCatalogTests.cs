@@ -11,6 +11,45 @@ public sealed class NativeSingleCatalogTests:IDisposable
     private readonly string _root=Path.Combine(Path.GetTempPath(),"single-catalog-"+Guid.NewGuid().ToString("N"));
     public void Dispose(){if(Directory.Exists(_root))Directory.Delete(_root,true);}
     [Fact]
+    public void IndependentCatalogUsesOnlyApprovedTasksAndBindsSalvageRules()
+    {
+        var config = new BetterGenshinImpact.GameTask.AutoArtifactSalvage.AutoArtifactSalvageConfig();
+        var catalog = JArray.FromObject(TaskSettingsPageViewModel.IndependentTasks(config));
+        Assert.Equal(new[] { "自动七圣召唤", "自动伐木", "自动战斗", "自动秘境", "自动首领讨伐", "自动幽境危战",
+            "全自动钓鱼（单个鱼塘）", "自动地脉花", "【乐曲】演奏单个乐曲", "【专辑】全自动完成整个专辑", "自动烹饪", "自动分解圣遗物" },
+            catalog.Select(x => x["name"]!.Value<string>()));
+        Assert.Equal(12, catalog.Select(x => x["taskId"]!.Value<string>()).Distinct().Count());
+        config.MaxArtifactStar = "3";
+        var changed = JArray.FromObject(TaskSettingsPageViewModel.IndependentTasks(config));
+        Assert.True(JToken.DeepEquals(catalog[0], changed[0]));
+        Assert.NotEqual(catalog[11]["revision"]!.Value<string>(), changed[11]["revision"]!.Value<string>());
+        Assert.DoesNotContain(config.JavaScript, changed.ToString());
+    }
+
+    [Fact]
+    public void IndependentRequestRequiresStrictIdentityAndRegistersSoloJob()
+    {
+        var request = InstanceIpcEnvelope.Request("ext.task.start", new
+        {
+            executionContractVersion = 1, expectedStopVersion = ExecutionScope.StopVersionNow,
+            bgiEpoch = new { processId = JobRegistry.CurrentEpoch.ProcessId, startTicksUtc = JobRegistry.CurrentEpoch.StartTicksUtc },
+            idempotencyKey = Guid.NewGuid().ToString("N"), expiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(1),
+            workflowRunId = Guid.NewGuid(), nodeId = "n1", iteration = 0, configName = "bgi:independent",
+            taskId = "domain", expectedConfigRevision = "independent-v1"
+        });
+        Assert.Null(ExecutionRequestContract.Validate(request));
+        var job = ExternalInterfaceCommandPlane.CreateStartSubmission(request, (_, _) => Task.FromResult(false));
+        Assert.Equal(JobKind.Solo, job.RegistryKind);
+        Assert.Equal("自动秘境", job.RegistryName);
+        Assert.Equal("domain", job.Identity!.TaskId);
+        request.Data!["taskId"] = "friendship";
+        Assert.NotNull(ExecutionRequestContract.Validate(request));
+        request.Data["taskId"] = "domain";
+        request.Data.Remove("executionContractVersion");
+        Assert.NotNull(ExecutionRequestContract.Validate(request));
+    }
+
+    [Fact]
     public async Task DescribeNativeTaskExposesActualSingleExecutionCapability()
     {
         Directory.CreateDirectory(Path.Combine(_root,"OneDragon"));

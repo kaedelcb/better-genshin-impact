@@ -436,7 +436,7 @@ public class TaskRunner
             clearCancellationContextOnLockFailure: true,
             soloTaskName: soloTask.Name,
             job: job ?? new JobDescriptor(JobKind.Solo, soloTask.Name, source)));
-        if (job?.RetainUntilAcknowledged == true) ExecutionScope.Current!.Observe(outcome);
+        if (job?.RetainUntilAcknowledged == true || job?.Source == JobSource.Ext) ExecutionScope.Current!.Observe(outcome);
     }
 
     /// <summary>[A2] 注册表状态推进的容错留痕包装：观察性故障绝不影响任务执行（纪律 §3）。</summary>

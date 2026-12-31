@@ -820,14 +820,16 @@
             <Border Style="{StaticResource BasicPopupCard}" Width="540" Padding="16">
                 <StackPanel>
                     <TextBlock Text="添加任务" Foreground="{DynamicResource GoldText}" FontSize="17" FontWeight="SemiBold" />
-                    <TextBlock Text="配置组、一条龙或单项：选中后添加。流程和车道：点击按钮直接设置。" Foreground="{DynamicResource Dim}"
+                    <TextBlock x:Name="AddTaskHint" Text="选中任务后添加。流程和车道：点击按钮直接设置。" Foreground="{DynamicResource Dim}"
                                FontSize="11" Margin="0,5,0,13" />
-                    <UniformGrid Columns="3" Margin="0,0,0,12">
+                    <UniformGrid Columns="4" Margin="0,0,0,12">
                         <Button x:Name="AddTaskGroupCategory" Tag="0" Click="AddTaskCategoryClick"
                                 Style="{StaticResource BasicButton}" Margin="0,0,4,0" />
                         <Button x:Name="AddTaskDragonCategory" Tag="1" Click="AddTaskCategoryClick"
                                 Style="{StaticResource BasicButton}" Margin="4,0,4,0" />
                         <Button x:Name="AddTaskSingleCategory" Tag="2" Click="AddTaskCategoryClick"
+                                Style="{StaticResource BasicButton}" Margin="4,0,4,0" />
+                        <Button x:Name="AddTaskIndependentCategory" Tag="3" Click="AddTaskCategoryClick"
                                 Style="{StaticResource BasicButton}" Margin="4,0,0,0" />
                     </UniformGrid>
                     <StackPanel Margin="0,0,0,10">

@@ -993,8 +993,10 @@ internal sealed class InstanceRequestHandler
                 if (ExecutionScope.HasActive) throw new ExecutionNotStartedException(jobId, "task_busy", JobErrorCodes.TaskBusy);
                 if (executionRequest != null && ExecutionRequestContract.Validate(executionRequest, allowExpiredReplay: acceptedStateContinuation) is { } expired)
                     throw new ExecutionNotStartedException(jobId, expired.ErrorCode + ": " + expired.ErrorMessage, expired.ErrorCode ?? "invalid_request");
-                var descriptor = new JobDescriptor(string.IsNullOrEmpty(groupName) ? JobKind.OneDragon : JobKind.Group,
-                    groupName ?? configName ?? throw new ArgumentException("缺少任务名"),
+                var independent = configName == Mistletoe.Shared.IndependentTaskCatalog.ResourceName;
+                var descriptor = new JobDescriptor(independent ? JobKind.Solo : string.IsNullOrEmpty(groupName) ? JobKind.OneDragon : JobKind.Group,
+                    independent ? Mistletoe.Shared.IndependentTaskCatalog.Names[executionIdentity!.TaskId!]
+                        : groupName ?? configName ?? throw new ArgumentException("缺少任务名"),
                     jobId.HasValue && source != JobSource.Resume ? JobSource.Ext : source,
                     generation > 0 ? generation : null,
                     IdempotencyKey: resumeIdempotencyKey ?? InstanceIpcProtocol.GetStringOrNull(executionRequest?.Data, "idempotencyKey"),
@@ -1022,6 +1024,31 @@ internal sealed class InstanceRequestHandler
                     RequestFingerprint: acceptedRequestFingerprint ?? (executionRequest == null ? null : ExecutionRequestContract.Fingerprint(executionRequest)),
                     RequestOperation: acceptedRequestOperation ?? executionRequest?.Operation,
                     RetainUntilAcknowledged: acceptedStateContinuation);
+                if (independent)
+                {
+                    var page = App.GetService<ViewModel.Pages.TaskSettingsPageViewModel>()
+                        ?? throw new ExecutionNotStartedException(jobId, "独立任务页未就绪", "service_unavailable");
+                    GameTask.ISoloTask task;
+                    try
+                    {
+                        task = page.CreateIndependentTask(descriptor.TaskId!, descriptor.ConfigRevision!)
+                            ?? throw new InvalidOperationException("请先在执行端独立任务页配置策略");
+                    }
+                    catch (InvalidOperationException ex) when (ex.Message == "configuration_changed")
+                    {
+                        throw new ExecutionNotStartedException(jobId, "独立任务设置已改变，请重新核对后添加", ex.Message);
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or FormatException)
+                    {
+                        throw new ExecutionNotStartedException(jobId, ex.Message, "configuration_failed");
+                    }
+                    using var root = ExecutionScope.Start(descriptor);
+                    await OneDragon.ExpectedUidGate.VerifyOrThrowAsync(descriptor.ExpectedUid, root.Token);
+                    root.ThrowIfStopped();
+                    await new GameTask.TaskRunner().RunSoloTaskAsync(task, JobSource.Ext, descriptor);
+                    FinishCoordinated(root.Result);
+                    return;
+                }
                 var prepared = executionRequest == null ? (Snapshot: (TaskConfigurationContract.Snapshot?)null, SingleIndex: (int?)null)
                     : await PrepareExecutionBeforeRootAsync(executionRequest, jobId);
                 if (executionRequest != null && ExecutionRequestContract.Validate(executionRequest, allowExpiredReplay: acceptedStateContinuation) is { } staleBeforeExecution)
@@ -1680,6 +1707,7 @@ internal sealed class InstanceRequestHandler
                 oneClickConfigs = oneClickConfigNames,
                 oneClickTasks,
                 oneClickTasksWithStatus,
+                independentTasks = ViewModel.Pages.TaskSettingsPageViewModel.IndependentTasks(GameTask.TaskContext.Instance().Config.AutoArtifactSalvageConfig),
                 hotkeys
             });
         }

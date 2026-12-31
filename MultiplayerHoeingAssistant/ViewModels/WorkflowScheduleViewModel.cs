@@ -105,6 +105,7 @@ public sealed partial class NodeEditVm
         "control.condition" => "◇ 判断",
         "control.end" => "🏁 结束流程",
         "resource.singleTask" => _resourceDisplayName ?? ConfigName + " · 单项名称不可用",
+        Mistletoe.Shared.IndependentTaskCatalog.NodeKind => ConfigName + " · 独立任务",
         _ => _resourceDisplayName ?? ConfigName,
     };
     internal void SetResourceDisplayName(string? value)

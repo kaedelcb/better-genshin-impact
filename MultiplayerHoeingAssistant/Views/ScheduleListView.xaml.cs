@@ -537,7 +537,7 @@ public partial class ScheduleListView : UserControl
     private void AddTask(object sender,RoutedEventArgs e)
     {
         if(Draft is not {} draft)return;
-        var categoryNames=new[]{"配置组","整龙","单项","判断/动作"};
+        var categoryNames=new[]{"配置组","整龙","单项","判断/动作","独立任务"};
         var categoryButtons=new Button[categoryNames.Length];
         var categoryBar=new Grid {Margin=new Thickness(0,0,0,12)};
         for(var i=0;i<categoryNames.Length;i++)categoryBar.ColumnDefinitions.Add(new ColumnDefinition());
@@ -572,7 +572,7 @@ public partial class ScheduleListView : UserControl
         TaskPickerChoice[] ChoicesFor(int index)
         {
             if(index==3)return Presets.Select(preset=>new TaskPickerChoice(preset.Title,preset)).ToArray();
-            var kind=index switch {0=>TaskCenterResourceKind.ConfigGroup,1=>TaskCenterResourceKind.OneDragonConfig,_=>TaskCenterResourceKind.SingleTask};
+            var kind=index switch {0=>TaskCenterResourceKind.ConfigGroup,1=>TaskCenterResourceKind.OneDragonConfig,4=>TaskCenterResourceKind.IndependentTask,_=>TaskCenterResourceKind.SingleTask};
             return draft.AppendSources.Where(source=>source.Kind==kind)
                 .Select(source=>new TaskPickerChoice(kind==TaskCenterResourceKind.SingleTask
                     ? $"{source.OwnerConfig} / {source.DisplayName}" : source.DisplayName,source)).ToArray();
@@ -646,6 +646,8 @@ public partial class ScheduleListView : UserControl
                 {
                     step=1;chosen=null;RefreshChoices();ShowStep();summary.Text="资源目录已变化，请重新选择任务。";return;
                 }
+                if (current.IsSalvage && (current.ConfigRevision != resource.ConfigRevision || !BasicTaskCenterView.ConfirmSalvage())) return;
+                if (!ReferenceEquals(Draft, draft) || !draft.AppendSources.Contains(current)) return;
                 draft.AddScheduledResource(current,minute,lane.SelectedIndex);
             }
             else if(chosen?.Source is ControlPreset preset)AddPreset(preset,minute,lane.SelectedIndex);
@@ -685,7 +687,12 @@ public partial class ScheduleListView : UserControl
             draft.SelectedNode=wire.Source;
         }
         else if(e.Data.GetData(typeof(NodeEditVm)) is NodeEditVm node && draft.Nodes.Contains(node))draft.ScheduleNode(node,minute,lane);
-        else if(e.Data.GetData(typeof(CatalogSourceVm)) is CatalogSourceVm resource)draft.AddScheduledResource(resource,minute,lane);
+        else if(e.Data.GetData(typeof(CatalogSourceVm)) is CatalogSourceVm resource)
+        {
+            if (resource.IsSalvage && !BasicTaskCenterView.ConfirmSalvage()) return;
+            if (!ReferenceEquals(Draft, draft) || !draft.AppendSources.Contains(resource)) return;
+            draft.AddScheduledResource(resource,minute,lane);
+        }
         else if(e.Data.GetData(typeof(ControlPreset)) is ControlPreset preset)AddPreset(preset,minute,lane);
         if(_wirePreview is not null)Timeline.Children.Remove(_wirePreview);_wirePreview=null;
         Draw();e.Handled=true;FocusTimeline();

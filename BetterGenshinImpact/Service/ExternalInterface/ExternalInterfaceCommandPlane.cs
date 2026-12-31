@@ -131,11 +131,16 @@ internal static class ExternalInterfaceCommandPlane
     // 只接受已经通过启动合同校验的请求。团购不冒用联机锄地身份或其执行证据。
     internal static BgiTaskCoordinator.TaskSubmission CreateStartSubmission(InstanceIpcEnvelope request,
         Func<Guid, CancellationToken, Task<bool>> executor)
-        => new(request.Data?["generation"]?.Value<int>() ?? 0,
-            InstanceIpcProtocol.GetStringOrNull(request.Data, "groupName"),
-            InstanceIpcProtocol.GetStringOrNull(request.Data, "configName"),
+    {
+        var config = InstanceIpcProtocol.GetStringOrNull(request.Data, "configName");
+        var identity = Execution.ExecutionRequestContract.ReadIdentity(request.Data);
+        var independent = config == Mistletoe.Shared.IndependentTaskCatalog.ResourceName;
+        return new(request.Data?["generation"]?.Value<int>() ?? 0,
+            InstanceIpcProtocol.GetStringOrNull(request.Data, "groupName"), config,
             request.Data?["startFromIndex"]?.Value<int>() ?? 0, executor)
         {
+            RegistryKind = independent ? Execution.JobKind.Solo : null,
+            RegistryName = independent ? Mistletoe.Shared.IndependentTaskCatalog.Names[identity!.TaskId!] : null,
             Preempt = request.Data?["preempt"]?.Value<bool?>() == true,
             TakeoverTicket = InstanceIpcProtocol.GetStringOrNull(request.Data, "takeoverTicket"),
             CoordinatedHoeing = InstanceIpcProtocol.GetStringOrNull(request.Data, "coordinatedHoeing") == "v1",
@@ -143,10 +148,11 @@ internal static class ExternalInterfaceCommandPlane
             IdempotencyKey = InstanceIpcProtocol.GetStringOrNull(request.Data, "idempotencyKey"),
             PayloadFingerprint = Execution.ExecutionRequestContract.Fingerprint(request),
             RequestOperation = request.Operation,
-            Identity = Execution.ExecutionRequestContract.ReadIdentity(request.Data),
+            Identity = identity,
             RetainUntilAcknowledged = request.Data?["retainUntilAcknowledged"]?.Value<bool>() == true,
             ExpectedStopVersion = Execution.ExecutionRequestContract.ReadExpectedStopVersion(request.Data),
         };
+    }
 
     internal static InstanceIpcEnvelope? ValidateStateContinuationRequest(InstanceIpcEnvelope request)
     {

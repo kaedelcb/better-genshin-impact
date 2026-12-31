@@ -402,8 +402,18 @@ public sealed class BasicTaskCenterViewTests : IDisposable
                         StableId = $"single:任务组甲:task-{i}", DisplayName = $"任务{i:00}", OwnerConfig = "任务组甲",
                         Enabled = i != 7, SingleExecutionSupported = true,
                     }));
+                editing.AppendSources.Add(new CatalogSourceVm(new TaskCenterResourceEntry
+                {
+                    Kind = TaskCenterResourceKind.IndependentTask, StableId = "independent:domain", DisplayName = "自动秘境",
+                    SingleExecutionSupported = true, ConfigRevision = "independent-v1"
+                }));
                 var choices = Assert.IsType<ListBox>(view.FindName("AddTaskChoices"));
                 Assert.Equal(new[] { "任务组甲" }, PickerLabels(choices));
+                var independent = Assert.IsType<Button>(view.FindName("AddTaskIndependentCategory"));
+                independent.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal("独立任务 (1)", independent.Content);
+                Assert.Equal(new[] { "自动秘境" }, PickerLabels(choices));
+                Assert.True(independent.ActualWidth > 0);
                 Assert.False(Assert.IsType<Button>(view.FindName("ConfirmAddTask")).IsEnabled);
                 Assert.IsType<Button>(view.FindName("AddTaskDragonCategory"))
                     .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

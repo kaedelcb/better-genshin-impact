@@ -312,6 +312,7 @@ public static class WorkflowKindCatalog
         "resource.oneDragonConfig",
         "resource.configGroup",
         "resource.singleTask",
+        Mistletoe.Shared.IndependentTaskCatalog.NodeKind,
         "control.flow",
         "control.lanes",
         "control.condition",

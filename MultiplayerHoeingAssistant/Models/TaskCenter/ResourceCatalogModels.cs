@@ -9,6 +9,7 @@ public enum TaskCenterResourceKind
     OneDragonConfig,
     ConfigGroup,
     SingleTask,
+    IndependentTask,
 }
 
 /// <summary>
