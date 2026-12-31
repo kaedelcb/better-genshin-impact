@@ -435,7 +435,7 @@ public partial class MainViewModel
             var identity = GetAssistantRoomIdentity();
             var firstRoom = source is null && old is null && string.IsNullOrEmpty(RoomCode);
             if (departed is null && ((!firstRoom && (old is null || identity is null || source is null))
-                || expectedSourceRoom is not null && expectedSourceRoom != identity))
+                || expectedSourceRoom is not null && !IsAssistantRoomIdentityCurrent(expectedSourceRoom)))
                 return new(false, false, "原房间连接已变化，未切换");
             if (source?.Id != target.Id) verifySource ??= await CaptureManualRoomSwitchStopGuardAsync(token);
             if (stillAuthorized is not null)
@@ -451,7 +451,13 @@ public partial class MainViewModel
             }
             if (departed is null && verifySource is not null) await verifySource(token);
             token.ThrowIfCancellationRequested();
-            if (source?.Id == target.Id) return new(true, false, "已在目标房间", identity);
+            if (source?.Id == target.Id)
+            {
+                // 同房确认沿用团购接续身份，后续节点和重连仍按原计划核验。
+                if (expectedSourceRoom is not null && !IsAssistantRoomIdentityCurrent(expectedSourceRoom))
+                    return new(false, false, "原房间连接已变化，未切换");
+                return new(true, false, "已在目标房间", expectedSourceRoom ?? identity);
+            }
             if (orchestration is null && IsPotRoom && !waitForOnlineRound) CancelLocalPot();
             if (orchestration is null) await CancelPurchaseForNewManualWorkAsync(includeWaiting: true, releaseHolderForSwitch: token);
             if (preemptSourceBatch && old is { SupportsPriorityRoomSwitch: false })

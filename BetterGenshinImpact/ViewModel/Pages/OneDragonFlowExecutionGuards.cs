@@ -21,6 +21,17 @@ internal enum OneDragonRenameDecision
 
 internal static class OneDragonFlowExecutionGuards
 {
+    // 仅修改本次执行的副本。显式单项不继承整龙起点、开关和结束动作。
+    internal static void SelectSingleTask(Core.Config.OneDragonFlowConfig executionConfig, string taskId)
+    {
+        if (!executionConfig.TaskEnabledList.ContainsKey(taskId) || executionConfig.TaskOrder.Count(id => id == taskId) != 1)
+            throw new InvalidOperationException("task_not_found");
+        executionConfig.TaskOrder = [taskId];
+        executionConfig.TaskEnabledList[taskId] = true;
+        executionConfig.NextTaskId = string.Empty;
+        executionConfig.CompletionAction = string.Empty;
+    }
+
     /// <summary>
     /// 重命名前判定。调用方保证：newName 非空、与旧名不Ordinal相等、目标路径受保护检查已另行完成。
     /// </summary>

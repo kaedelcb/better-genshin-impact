@@ -1068,7 +1068,7 @@ internal sealed class InstanceRequestHandler
                     vm.InitConfigList(readOnly: descriptor.ConfigRevision != null);
                     var config = vm.ConfigList.FirstOrDefault(c => c.Name == configName)
                         ?? throw new FileNotFoundException("一条龙配置不存在: " + configName);
-                    if (!config.TaskEnabledList.Any(p => p.Value))
+                    if (descriptor.TaskId is null && !config.TaskEnabledList.Any(p => p.Value))
                         throw new InvalidOperationException("no_work: 一条龙没有启用的任务");
                     if (startFromIndex > 0)
                         throw new InvalidOperationException("legacy_start_index_not_supported: 一条龙任务起点已切换为字符串任务 ID（startFromTaskId），不再接受数字索引");

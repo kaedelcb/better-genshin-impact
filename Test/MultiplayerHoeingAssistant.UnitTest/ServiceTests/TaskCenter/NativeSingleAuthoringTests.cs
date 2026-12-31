@@ -18,7 +18,9 @@ public sealed class NativeSingleAuthoringTests : IDisposable
         await catalog.RefreshAsync();
         var draft=new WorkflowDocument{Name="mixed",Nodes=[]};
         var edit=new WorkflowEditVm(draft,"rev",catalog);
-        var source=Assert.Single(edit.AppendSources.Where(s=>s.Kind==TaskCenterResourceKind.SingleTask));
+        var singles = edit.AppendSources.Where(s => s.Kind == TaskCenterResourceKind.SingleTask).ToArray();
+        Assert.Equal(new[] { "task-duplicate-2", "disabled" }, singles.Select(s => s.TaskId));
+        var source = singles[0];
         Assert.Contains("配置:原生 / 重复领取邮件",source.Line);
         edit.AppendSourceIndex=edit.AppendSources.IndexOf(source);
         edit.AppendNodeCommand.Execute(null);
@@ -56,7 +58,7 @@ public sealed class NativeSingleAuthoringTests : IDisposable
         {
             catalog.SetRemoteSnapshot(new ResourceCatalogSnapshot { Entries = [.. entries] });
             edit.RefreshCatalog(catalog);
-            Assert.Empty(edit.AppendSources);
+            Assert.Equal(entries.Select(e => e.StableId), edit.AppendSources.Select(s => s.StableId));
         }
         ShowTarget(Entry("其他", "领取邮件"), Entry("清体", "合成树脂"));
         Assert.Equal("合成树脂", node.DisplayName);

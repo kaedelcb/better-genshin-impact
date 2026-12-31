@@ -400,7 +400,7 @@ public sealed class BasicTaskCenterViewTests : IDisposable
                     {
                         Kind = TaskCenterResourceKind.SingleTask,
                         StableId = $"single:任务组甲:task-{i}", DisplayName = $"任务{i:00}", OwnerConfig = "任务组甲",
-                        Enabled = true, SingleExecutionSupported = true,
+                        Enabled = i != 7, SingleExecutionSupported = true,
                     }));
                 var choices = Assert.IsType<ListBox>(view.FindName("AddTaskChoices"));
                 Assert.Equal(new[] { "任务组甲" }, PickerLabels(choices));

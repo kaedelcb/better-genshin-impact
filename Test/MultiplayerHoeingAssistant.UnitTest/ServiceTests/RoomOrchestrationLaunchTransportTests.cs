@@ -581,6 +581,40 @@ public sealed class RoomOrchestrationLaunchTransportTests : IAsyncLifetime
     }
 
     [Fact]
+    public Task PurchaseWorkflowConfirmsSameRoomWithoutLosingItsBinding()
+        => FourMemberFinishEntryTests.WithPurchaseWorkflowRoomAsync(async (config, client) =>
+        {
+            var launch = Launch(type: "workflow") with
+            {
+                IntentId = "room-orch-purchase-" + Guid.NewGuid().ToString("N"), RoomIdentity = client.DesktopControlContext
+            };
+            using var file = new CommittedPurchaseFile(launch, false, config);
+            var identity = "purchase-workflow/" + launch.IntentId;
+            var saved = JsonNode.Parse(File.ReadAllText(file.Path))!;
+            saved["Records"]![0]!["PurchaseWorkflowIdentity"] = identity;
+            File.WriteAllText(file.Path, saved.ToJsonString());
+            var vm = file.Reopen(_client);
+            VmType.GetField("_configManager", Instance)!.SetValue(vm, new AssistConfigManager());
+            VmType.GetField("_signalRClient", Instance)!.SetValue(vm, client);
+            VmType.GetField("_disposing", Instance)!.SetValue(vm, false);
+            try
+            {
+                var action = new FlowRoomAction(config.ActiveRoomProfileId, null, false, identity);
+                var verified = 0;
+                Task Verify(CancellationToken _) { verified++; return Task.CompletedTask; }
+                var result = await vm.ExecuteFlowRoomActionAsync(action, Verify, default);
+                Assert.True(result.Success, result.Message);
+                Assert.Equal(identity, result.Identity);
+                Assert.Equal(1, verified);
+                Assert.True(vm.IsAssistantRoomIdentityCurrent(identity));
+                var stale = await vm.ExecuteFlowRoomActionAsync(action with { ExpectedIdentity = identity + "-stale" }, Verify, default);
+                Assert.False(stale.Success);
+                Assert.Equal(1, verified);
+            }
+            finally { VmType.GetField("_disposing", Instance)!.SetValue(vm, true); }
+        });
+
+    [Fact]
     public Task LegacyPurchaseWorkflowResumesOnlyItsRegisteredUnfinishedNodeAfterRestart()
         => FourMemberFinishEntryTests.WithPurchaseWorkflowRoomAsync(async (config, client) =>
         {

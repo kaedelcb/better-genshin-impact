@@ -446,7 +446,7 @@ async function tcOpenEditor(node) {
 // ---------- 新增任务（资源目录：配置组 / 整龙 / 单项） ----------
 function tcSources() {
     const cat = tcCatalog(), entries = cat.entries || [];
-    const ok = e => e.kind !== 2 || !cat.isDegraded && !e.isFromCache && e.singleExecutionSupported && e.enabled === true && tcTaskId(e);
+    const ok = e => e.kind !== 2 || !cat.isDegraded && !e.isFromCache && e.singleExecutionSupported && tcTaskId(e);
     const list = entries.filter(ok);
     if (!entries.length) for (const e of mtPick(tc.list, 'storedResourceEntries') || []) if (e.kind !== 2 && !list.some(x => x.stableId === e.stableId)) list.push(e);
     return list;

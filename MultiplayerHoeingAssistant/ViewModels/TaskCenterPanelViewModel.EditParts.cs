@@ -761,7 +761,7 @@ public sealed class CatalogSourceVm
     public string StableId => _entry.StableId;
     public TaskCenterResourceKind Kind => _entry.Kind;
     internal bool CanAppend(bool degraded) => Kind != TaskCenterResourceKind.SingleTask
-        || !degraded && !_entry.IsFromCache && _entry.SingleExecutionSupported && _entry.Enabled == true
+        || !degraded && !_entry.IsFromCache && _entry.SingleExecutionSupported
         && TaskId is { Length: > 0 };
     public string DisplayName => Kind == TaskCenterResourceKind.SingleTask
         && (string.IsNullOrWhiteSpace(_entry.DisplayName) || _entry.DisplayName == TaskId)

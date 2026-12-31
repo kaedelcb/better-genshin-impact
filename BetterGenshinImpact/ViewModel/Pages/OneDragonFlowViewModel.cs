@@ -778,12 +778,16 @@ public partial class OneDragonFlowViewModel : ViewModel
         }
         if (executionConfig.Name != scope.Descriptor.Name)
             throw new InvalidOperationException("执行配置在起步前已改变");
+        if (scope.Descriptor.TaskId is { } singleId)
+        {
+            if (scope.Descriptor.ConfigRevision is null) throw new InvalidOperationException("configuration_revision_required");
+            OneDragonFlowExecutionGuards.SelectSingleTask(executionConfig, singleId);
+        }
+        else if (scope.Descriptor.ResumeTaskId is { } resumeTaskId) executionConfig.NextTaskId = resumeTaskId;
         _runningConfig = executionConfig;
-        // R3.2 参数快照下发：间接读配置的辅助任务（合成/尘歌壶）经作用域取本次冻结副本
+        // 合成树脂等间接读取配置的任务也使用本轮实际执行的快照。
         scope.SetDragonConfigSnapshot(JsonConvert.SerializeObject(executionConfig));
         scope.TrackConfigurationFile(Path.Combine(OneDragonFlowConfigFolder, executionConfig.Name + ".json"));
-        // R3 原生身份：桥恢复起点为任务项 GUID
-        if (scope.Descriptor.ResumeTaskId is { } resumeTaskId) executionConfig.NextTaskId = resumeTaskId;
         if (string.IsNullOrEmpty(executionConfig.Name) || string.IsNullOrEmpty(Config.SelectedOneDragonFlowConfigName))
         {
             Toast.Warning("请先选择配置");
@@ -802,14 +806,6 @@ public partial class OneDragonFlowViewModel : ViewModel
                     executionConfig.TaskDefinitions.TryGetValue(taskId, out var taskName) ? taskName : taskId, taskId)
                 { IsEnabled = executionConfig.TaskEnabledList[taskId] })
                 .ToList();
-        }
-        if (scope.Descriptor.TaskId is { } singleId)
-        {
-            // R3 单项过滤：原生 GUID 身份（legacy:<index> 过渡身份已退出）
-            taskListCopy = taskListCopy.Where(t => t.Id == singleId).ToList();
-            if (taskListCopy.Count != 1 || !taskListCopy[0].IsEnabled) throw new InvalidOperationException("task_not_found_or_disabled");
-            executionConfig.NextTaskId = string.Empty;
-            executionConfig.CompletionAction = ""; // A leaf must never execute whole-plan shutdown/close actions.
         }
         if (!taskListCopy.Any(t => t.IsEnabled))
             throw new InvalidOperationException("no_work: 一条龙没有启用的任务");

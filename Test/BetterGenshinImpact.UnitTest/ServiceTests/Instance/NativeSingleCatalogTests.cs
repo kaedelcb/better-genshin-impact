@@ -1,3 +1,5 @@
+using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.ViewModel.Pages;
 using BetterGenshinImpact.Service.Execution;
 using BetterGenshinImpact.Service.ExternalInterface;
 using BetterGenshinImpact.Service.Instance;
@@ -20,6 +22,48 @@ public sealed class NativeSingleCatalogTests:IDisposable
         Assert.Equal("task-1",task["taskId"]!.Value<string>());
         Assert.True(task["singleExecutionSupported"]!.Value<bool>());
         Assert.Equal("native",task["schema"]!.Value<string>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExplicitSingleUsesExactIdEvenWhenDisabledAndLeavesWholePlanIntact(bool otherEnabled)
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "OneDragon"));
+        var path = Path.Combine(_root, "OneDragon", "daily.json");
+        var config = new OneDragonFlowConfig
+        {
+            Name = "daily", TaskOrder = ["other", "resin"], NextTaskId = otherEnabled ? "other" : "", CompletionAction = "关闭软件",
+            TaskDefinitions = new() { ["other"] = "合成树脂", ["resin"] = "合成树脂" },
+            TaskEnabledList = new() { ["other"] = otherEnabled, ["resin"] = true }
+        };
+        File.WriteAllText(path, JObject.FromObject(config).ToString());
+        var store = new TaskConfigurationContract(_root);
+        var before = await store.ReadAsync("daily", true);
+        var request = InstanceIpcEnvelope.Request("ext.task.start", new
+            { configName = "daily", taskId = "resin", expectedConfigRevision = before.Revision });
+        await ExternalInterfaceConfigurationPlane.PrepareExecutionAsync(request, store);
+        config.TaskEnabledList["resin"] = false;
+        var disabled = JObject.FromObject(config).ToString();
+        File.WriteAllText(path, disabled);
+        var stale = await Assert.ThrowsAsync<InvalidOperationException>(() => ExternalInterfaceConfigurationPlane.PrepareExecutionAsync(request, store));
+        Assert.Equal("configuration_changed", stale.Message);
+        request.Data!["expectedConfigRevision"] = (await store.ReadAsync("daily", true)).Revision;
+        var prepared = await ExternalInterfaceConfigurationPlane.PrepareExecutionAsync(request, store);
+        var execution = prepared.Snapshot!.Document.ToObject<OneDragonFlowConfig>()!;
+        OneDragonFlowExecutionGuards.SelectSingleTask(execution, "resin");
+        Assert.Equal("resin", Assert.Single(execution.TaskOrder));
+        Assert.True(execution.TaskEnabledList["resin"]);
+        Assert.Empty(execution.NextTaskId);
+        Assert.Empty(execution.CompletionAction);
+        Assert.Equal(disabled, File.ReadAllText(path));
+        var whole = await store.ReadAsync("daily", true);
+        Assert.Equal(new[] { otherEnabled, false }, whole.Tasks.Select(t => t.Enabled));
+        Assert.Equal(otherEnabled ? "other" : "", whole.Document["NextTaskId"]!.Value<string>());
+        Assert.Equal("关闭软件", whole.Document["CompletionAction"]!.Value<string>());
+        request.Data["taskId"] = "deleted";
+        var missing = await Assert.ThrowsAsync<InvalidOperationException>(() => ExternalInterfaceConfigurationPlane.PrepareExecutionAsync(request, store));
+        Assert.Equal("task_not_found", missing.Message);
     }
 
     [Theory]
