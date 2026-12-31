@@ -180,10 +180,12 @@ internal static class ContractRegression
             r.Data!["expectedConfigRevision"] = "stale";
             await Throws(() => ExternalInterfaceConfigurationPlane.PrepareExecutionAsync(r, store), "configuration_changed");
         });
-        await check("T37 disabled or unversioned single-task request rejected", async () => {
+        await check("T37 explicit native task ignores whole-plan toggle but still requires revision", async () => {
             var s = await store.ReadAsync("dragon", true); var disabled = s.Tasks.First(t => !t.Enabled);
             var r = InstanceIpcEnvelope.Request("ext.task.start", new { configName = "dragon", taskId = disabled.TaskId, expectedConfigRevision = s.Revision });
-            await Throws(() => ExternalInterfaceConfigurationPlane.PrepareExecutionAsync(r, store), "task_disabled");
+            var prepared = await ExternalInterfaceConfigurationPlane.PrepareExecutionAsync(r, store);
+            Must(prepared.SingleIndex == null && !prepared.Snapshot!.Tasks.Single(t => t.TaskId == disabled.TaskId).Enabled,
+                "explicit single must retain the disabled source and select by ID");
             r.Data!.Remove("expectedConfigRevision");
             await Throws(() => ExternalInterfaceConfigurationPlane.PrepareExecutionAsync(r, store), "configuration_revision_required");
         });

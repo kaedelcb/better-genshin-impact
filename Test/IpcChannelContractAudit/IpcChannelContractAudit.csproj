@@ -18,6 +18,24 @@
     <Compile Include="R2BridgeRegression.cs" />
     <Compile Include="HoeingCompatibilityRegression.cs" />
     <Compile Include="../../MultiplayerHoeingAssistant/Services/BgiExternalClient.cs" Link="Production/BgiExternalClient.cs" />
+    <Compile Include="../../MultiplayerHoeingAssistant/Services/BgiExternalClient.StateContinuation.cs" Link="Production/BgiExternalClient.StateContinuation.cs" />
+    <Compile Include="../../MultiplayerHoeingAssistant/Services/BgiSessionPipe.cs" Link="Production/BgiSessionPipe.cs" />
+    <Compile Include="../../MultiplayerHoeingAssistant/Services/CoordinatedHoeingEvidence.cs" Link="Production/CoordinatedHoeingEvidence.cs" />
+    <Compile Include="../../MultiplayerHoeingAssistant/Services/WindowsSessionIdentity.cs" Link="Production/WindowsSessionIdentity.cs" />
+    <Compile Include="../../MultiplayerHoeingAssistant/Services/TaskCenter/BgiSendEvidence.cs" Link="Production/BgiSendEvidence.cs" />
+    <Compile Include="../../BgiCoordinatorServer/Models/RoomExecutionWire.cs" Link="Production/RoomExecutionWire.cs" />
+    <Compile Include="../../BgiCoordinatorServer/Models/PotRoomWire.cs" Link="Production/PotRoomWire.cs" />
+    <Compile Include="../../BgiCoordinatorServer/Models/ArtifactsGroupPurchaseWire.cs" Link="Production/ArtifactsGroupPurchaseWire.cs" />
+    <Compile Include="../OneDragonMigration/Core/MigrationModels.cs" Link="Production/MigrationModels.cs" />
+    <Compile Include="../OneDragonMigration/Core/OneDragonMigrationEngine.cs" Link="Production/OneDragonMigrationEngine.cs" />
+    <Compile Include="../../BetterGenshinImpact/Core/Config/OneDragonCompatibility.cs" Link="Production/OneDragonCompatibility.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/TaskRunResult.cs" Link="Production/TaskRunResult.cs" />
+    <Compile Include="../../BetterGenshinImpact/GameTask/AutoOnline/RoomActionMailbox.cs" Link="Production/RoomActionMailbox.cs" />
+    <Compile Include="../../BetterGenshinImpact/Service/ExternalInterface/HolderActionMailbox.cs" Link="Production/HolderActionMailbox.cs" />
+    <Compile Include="../../BetterGenshinImpact/Service/Execution/ExecutionExitLedger.cs" Link="Production/ExecutionExitLedger.cs" />
+    <Compile Include="../../BetterGenshinImpact/Service/Execution/PrerequisiteExceptions.cs" Link="Production/PrerequisiteExceptions.cs" />
+    <Compile Include="../../BetterGenshinImpact/Service/Execution/PurchaseManualStopHistory.cs" Link="Production/PurchaseManualStopHistory.cs" />
+    <Compile Include="../../BetterGenshinImpact/Service/Execution/PurchaseGroupProgress.cs" Link="Production/PurchaseGroupProgress.cs" />
     <Compile Include="../../BetterGenshinImpact/Service/Instance/InstanceIpcProtocol.cs" Link="Production/InstanceIpcProtocol.cs" />
     <Compile Include="../../BetterGenshinImpact/Service/Instance/InstancePipeFactory.cs" Link="Production/InstancePipeFactory.cs" />
     <Compile Include="../../BetterGenshinImpact/Service/ExternalInterface/ExternalInterfaceProtocol.cs" Link="Production/ExternalInterfaceProtocol.cs" />
