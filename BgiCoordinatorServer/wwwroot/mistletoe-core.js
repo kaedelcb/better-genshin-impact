@@ -17,7 +17,7 @@ const MT_READ_OPS = new Set(['web.identity','startup.get','startup.status','star
  * 只有这些操作进入「未确认台账」：结果未知时阻断再次发起，核对后才解除。
  * 人工确认、取消触发器、清除路径显示按运行身份天然幂等，与 PC 一样不登记、不受台账阻挡。
  */
-const MT_DURABLE_OPS = new Set(['registers.configure','registers.reset','registers.set','startup.save','startup.schemes.save','startup.autoLaunch.save','startup.run','startup.bgiCatalog.connect',
+const MT_DURABLE_OPS = new Set(['registers.configure','registers.reset','registers.set','startup.save','startup.schemes.save','startup.autoLaunch.save','startup.quickStart.save','startup.run','startup.bgiCatalog.connect',
     'task.resource.layout.save','task.resource.editor.open','task.bgiPath.save','task.flow.save','task.flow.delete','task.flow.restore',
     'task.catalog.connect','task.flow.import','task.schedule.import','task.migration.prepare','task.migration.activate',
     'task.migration.rollback','task.migration.rehearsal','task.run.start','task.run.resume','task.flow.resetExecutionState']);
@@ -27,15 +27,16 @@ function mtBgiCatalogReceiptPrefix(identity = mt.identity) {
     const prefix = mtPick(mtPick(identity, 'roomRequestPrefixes'), 'startupBgiCatalog');
     return typeof prefix === 'string' && prefix.startsWith('startup-bgi-catalog-web-') ? prefix : '';
 }
-function mtRoomOperation(operation) { return operation.startsWith('room.profiles.') || operation.startsWith('room.switch.') || operation.startsWith('room.orchestration.'); }
-function mtRoomOperationKind(operation) { return operation.startsWith('room.profiles.') ? 'profiles' : operation.startsWith('room.switch.') ? 'switch' : 'orchestration'; }
+function mtRoomOperation(operation) { return operation.startsWith('room.profiles.') || operation.startsWith('room.switch.') || operation.startsWith('room.orchestration.') || mtRoomAction(operation); }
+function mtRoomAction(operation) { return ['room.special.get','room.special.run','room.execution.web.get','room.execution.web.save','room.logs.get','room.logs.run','room.holders.get','room.holders.run','room.groupConfig.get','room.groupConfig.save','room.avatar.get','room.avatar.save'].includes(operation); }
+function mtRoomOperationKind(operation) { return operation.startsWith('room.profiles.') ? 'profiles' : operation.startsWith('room.switch.') ? 'switch' : mtRoomAction(operation) ? 'actions' : 'orchestration'; }
 function mtRoomRead(operation, payload) {
-    return ['room.profiles.get','room.profiles.type','room.profiles.legacyCode','room.switch.status','room.orchestration.get','room.orchestration.edit','room.orchestration.layout'].includes(operation)
+    return ['room.profiles.get','room.profiles.type','room.profiles.legacyCode','room.switch.status','room.orchestration.get','room.orchestration.edit','room.orchestration.layout','room.special.get','room.execution.web.get','room.logs.get','room.holders.get','room.groupConfig.get','room.avatar.get'].includes(operation)
         || ['room.orchestration.names','room.orchestration.catalog'].includes(operation) && !(payload?.ExplicitRefresh ?? payload?.explicitRefresh);
 }
 function mtDurable(operation, payload) {
     return MT_DURABLE_OPS.has(operation) || operation === 'task.run.action' && payload?.action !== 'Stop'
-        || ['room.profiles.save','room.profiles.create','room.profiles.remove','room.switch.start','room.switch.recheck','room.orchestration.save'].includes(operation)
+        || ['room.profiles.save','room.profiles.create','room.profiles.remove','room.switch.start','room.switch.recheck','room.orchestration.save','room.special.run','room.execution.web.save','room.logs.run','room.holders.run','room.groupConfig.save','room.avatar.save'].includes(operation)
         || ['room.orchestration.names','room.orchestration.catalog'].includes(operation) && !!(payload?.ExplicitRefresh ?? payload?.explicitRefresh);
 }
 

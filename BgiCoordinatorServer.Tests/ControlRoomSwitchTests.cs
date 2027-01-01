@@ -135,6 +135,107 @@ public sealed class ControlRoomSwitchTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData("reconnect")]
+    [InlineData("instance")]
+    [InlineData("machine")]
+    [InlineData("missing")]
+    [InlineData("partial")]
+    [InlineData("duplicate")]
+    [InlineData("duplicate-online")]
+    public async Task ChuanSanConfirmedStartRequiresEveryOriginalMainExecutor(string change)
+    {
+        var auth = new ControlRoomAuth();
+        var h = new GatewayTestHarness(controlRoomAuth: auth);
+        const string main = "10001", peer = "10002", holder = "20001";
+        var settings = new ChuanSanRoomSettings([main, peer], 1, 1, false, false, false, true);
+        var code = auth.Create(Password, main, [main, peer, holder], roomType: ControlRoomType.ChuanSan,
+            chuanSanSettings: settings).RoomCode;
+
+        async Task<GatewayHandlerContext> Enter(string uid, string suffix = "")
+        {
+            var client = await Connect(h);
+            Assert.True(Payload<ControlRoomPlayersResult>(await Command(h, client, "control.joinRoom", new
+            {
+                roomCode = code, playerUid = uid, playerName = uid, password = Password, requireReady = true,
+                clientInstanceId = "instance-" + uid + suffix, machineId = "machine-" + uid + suffix,
+            })).Success);
+            var status = Status(code, uid, expected: settings.PartySize);
+            status.TaskStatusAvailable = true;
+            status.ConfigGroupTasks = new() { ["该房间的绑定"] = ["锄地一条龙（联机）"] };
+            Assert.True((await Ready(h, client, status)).Success);
+            return client;
+        }
+
+        var owner = await Enter(main);
+        var original = await Enter(peer);
+        var pool = h.Ops.ManageChuanSanPool(new(code, main, Password));
+        Assert.True(h.Ops.ManageChuanSanPool(new(code, main, Password,
+            [new("账号", "fixture", holder, "小号")], Revision: pool.Revision)).Accepted);
+
+        async Task<ConfirmedRoomExecutor[]> ReadTargets()
+        {
+            var snapshot = await h.Ops.GetControlRoomSnapshotAsync(owner, code);
+            Assert.True(snapshot.Success);
+            return settings.MainUids.Select(uid =>
+            {
+                var player = Assert.Single(snapshot.PlayersUpdate!.Players!.Where(p => p.Online && p.PlayerUid == uid));
+                return new ConfirmedRoomExecutor(uid, player.ClientInstanceId, player.MachineId, player.ConnectionId);
+            }).ToArray();
+        }
+
+        async Task<ChuanSanReply> Send(ChuanSanRequest request) =>
+            Payload<ChuanSanReply>(await Command(h, owner, "control.chuansan.sync", new { request }));
+
+        var confirmed = await ReadTargets();
+        GatewayHandlerContext? duplicate = null;
+        if (change == "reconnect")
+        {
+            await h.Ops.HandleDisconnectAsync(original, null);
+            var reconnected = await Enter(peer);
+            Assert.Equal(confirmed[1] with { ConnectionId = reconnected.ConnectionId }, (await ReadTargets())[1]);
+        }
+        else if (change == "duplicate-online") duplicate = await Enter(peer, "-other");
+
+        var settingsRevision = auth.ReadChuanSanRegistration(code)!.Value.Revision;
+        var start = new ChuanSanRequest(code, ChuanSanRequest.ConfirmedStartOperation, "original-confirmation", Revision: settingsRevision)
+        {
+            ConfirmedExecutors = change switch
+            {
+                "instance" => [confirmed[0], confirmed[1] with { InstanceId = "old-instance" }],
+                "machine" => [confirmed[0], confirmed[1] with { MachineId = "old-machine" }],
+                "missing" => null,
+                "partial" => [confirmed[0]],
+                "duplicate" => [confirmed[0], confirmed[0]],
+                _ => confirmed,
+            },
+        };
+        var rejected = await Send(start);
+        Assert.False(rejected.Accepted);
+        Assert.Contains("未创建批次", rejected.Reason);
+        var idle = await Send(new(code));
+        Assert.False(idle.Active);
+        Assert.Null(idle.BatchId);
+        Assert.Null(idle.Prepare);
+
+        if (duplicate != null) await h.Ops.HandleDisconnectAsync(duplicate, null);
+        var refreshed = start with { RequestId = "new-confirmation", ConfirmedExecutors = await ReadTargets() };
+        var started = await Send(refreshed);
+        Assert.True(started.Accepted);
+        Assert.True(started.Active);
+        Assert.NotNull(started.BatchId);
+        Assert.False(Assert.IsType<ChuanSanPreparation>(started.Prepare).Cancel);
+        Assert.Equal(started.BatchId, (await Send(refreshed)).BatchId);
+    }
+
+    [Fact]
+    public void ChuanSanDesktopStartKeepsOriginalWireShape()
+    {
+        var payload = GatewayEnvelope.ToPayload(new ChuanSanRequest("room", "start", "request", Revision: "revision"))!;
+        Assert.Equal("start", payload["operation"]!.GetValue<string>());
+        Assert.False(payload.ContainsKey("confirmedExecutors"));
+    }
+
     [Fact]
     public async Task ChuanSanFreezesRulesPerGroupAndBindsOnlyTheAssignedEnvironment()
     {

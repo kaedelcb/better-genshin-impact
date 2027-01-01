@@ -22,7 +22,8 @@
         'room.profiles.type', 'room.profiles.legacyCode', 'room.profiles.save', 'room.profiles.create', 'room.profiles.remove',
         'room.switch.start', 'room.switch.status', 'room.switch.cancel', 'room.switch.recheck',
         'room.orchestration.get', 'room.orchestration.edit', 'room.orchestration.layout',
-        'room.orchestration.names', 'room.orchestration.catalog', 'room.orchestration.save', 'room.orchestration.cancel']);
+        'room.orchestration.names', 'room.orchestration.catalog', 'room.orchestration.save', 'room.orchestration.cancel',
+        'room.special.get', 'room.special.run', 'room.execution.web.get', 'room.execution.web.save', 'room.logs.get', 'room.logs.run', 'room.holders.get', 'room.holders.run', 'room.groupConfig.get', 'room.groupConfig.save', 'room.avatar.get', 'room.avatar.save']);
     const profiles = new Map(), sessions = new Map();
     // 本人档案名称仅作已认证房间的显示别名，不改变浏览器档案、凭证或房间身份。
     let ownerRoomNames = new Map();
@@ -699,13 +700,14 @@
         if (env.name === 'control.playersUpdated' && a.joining) { applySnapshot(record, a, env.payload); return; }
         if (record.status !== 'ready' || !a.valid) return;
         pruneSent(a);
-        const payload = env.payload, cmd = payload?.command, key = env.name === 'mistletoe.result' ? payload?.requestId : cmd?.commandId || payload?.commandId;
+        const payload = env.payload, cmd = payload?.command, key = ['mistletoe.result','control.memberSwitch.result'].includes(env.name)
+            ? payload?.requestId : cmd?.commandId || payload?.commandId;
         const sent = a.sent.get(key);
         if (!sent) return;
         const member = getMember(sent.source);
         // 本人请求的回投由服务器绑定发起连接、目标连接和请求号；合法切房后原房成员可能已离开，
         // 仍应接收这一代已发送请求的应答。普通 UID 命令没有这个额外身份合同，须重核快照。
-        if (sent.kind !== 'owner' && (!member || member.online !== true || getContext(record.roomKey).players.filter(p => p.playerUid === sent.source.uid && p.online === true).length !== 1)) return;
+        if (!['owner','memberSwitch'].includes(sent.kind) && (!member || member.online !== true || getContext(record.roomKey).players.filter(p => p.playerUid === sent.source.uid && p.online === true).length !== 1)) return;
         if (env.name === 'control.remoteCommand') {
             if (sent.kind !== 'command' || cmd?.roomCode !== record.roomCode || cmd.senderUid !== sent.source.uid
                 || !Array.isArray(cmd.target) || cmd.target.length !== 1 || cmd.target[0] !== a.senderUid
@@ -717,6 +719,12 @@
             if (sent.kind !== 'command') return;
         } else if (env.name === 'mistletoe.result') {
             if (sent.kind !== 'owner' || !payload.reply || payload.reply.targetInstanceId && payload.reply.targetInstanceId !== sent.source.instanceId) return;
+            a.sent.delete(key);
+        } else if (env.name === 'control.memberSwitch.result') {
+            const s = sent.source;
+            if (sent.kind !== 'memberSwitch' || payload.roomCode !== record.roomCode || payload.targetUid !== s.uid
+                || payload.targetInstanceId !== s.instanceId || payload.targetMachineId !== s.machineId
+                || payload.targetConnectionId !== s.connectionId) return;
             a.sent.delete(key);
         } else return; // 入站执行命令、批次事件、屏幕、日志等均不执行、不转交给主上下文。
         try { options.onEvent?.(record.roomKey, env, getContext(record.roomKey)); } catch { /* UI 错误不伤及旁观连接 */ }
@@ -750,7 +758,9 @@
     async function invoke(source, channel, name, payload = {}) {
         if (channel !== 'Dispatch') throw new Error('不支持的旁观操作。');
         const owner = name === 'mistletoe.request';
-        const { member, context } = requireSource(source, { exactInstance: owner, allowOffline: name === 'control.clearOnlineHistory' });
+        const switchRequest = name === 'control.memberSwitch.request';
+        const resetOptions = name === 'control.memberReset.options', resetApply = name === 'control.memberReset.apply';
+        const { member, context } = requireSource(source, { exactInstance: owner || switchRequest || resetOptions || resetApply, allowOffline: name === 'control.clearOnlineHistory' });
         if (owner) {
             const request = payload?.request;
             if (!request || !ownerOperations.has(request.operation) || payload.roomCode !== context.roomCode
@@ -758,13 +768,20 @@
                 || request.targetInstanceId !== source.instanceId || !payload.requestId || payload.requestId !== request.requestId
                 || request.operation.startsWith('room.') && request.expectedMachineId !== source.machineId)
                 throw new Error('本人房间操作的目标或请求身份不匹配，未发送。');
+        } else if (switchRequest || resetOptions || resetApply) {
+            const target = switchRequest ? payload.request : resetOptions ? payload.target : payload.request?.target;
+            if (!target || target.roomCode !== context.roomCode || target.targetUid !== source.uid
+                || target.targetInstanceId !== source.instanceId || target.targetMachineId !== source.machineId
+                || target.targetConnectionId !== source.connectionId
+                || !context.isMain && resetApply && payload.request.scope !== 'member')
+                throw new Error('所选成员或房间来源已经变化，未发送原请求。');
         } else if (name === 'control.clearOnlineHistory') {
             if (payload.targetUid !== source.uid) throw new Error('清除记录只能针对所选成员。');
             payload = { targetUid: source.uid };
         } else if (name === 'control.batch.reset') {
             if (!Array.isArray(payload.targetUids) || payload.targetUids.length !== 1 || payload.targetUids[0] !== source.uid || !payload.resetId)
                 throw new Error('其他房间仅支持明确确认的单卡重置。');
-            payload = { resetId: payload.resetId, targetUids: [source.uid], expectedGeneration: payload.expectedGeneration, expectedBatchId: payload.expectedBatchId };
+            payload = { resetId: payload.resetId, targetUids: [source.uid], expectedGeneration: payload.expectedGeneration, expectedBatchId: payload.expectedBatchId, ...(payload.onlineAfterReset === true ? { onlineAfterReset:true } : {}) };
         } else if (name === 'control.batch.current') {
             payload = typeof payload.batchId === 'string' ? { batchId: payload.batchId } : {};
         } else throw new Error('不支持的旁观操作；联机批次开始和其他产品仍使用当前控制房间。');
@@ -772,6 +789,7 @@
         if (context.isMain) return invokeMain(context, channel, name, payload);
         const record = sessions.get(source.roomKey), a = record.attempt;
         if (owner) rememberSent(a, payload.requestId, { kind: 'owner', source: sourceOf(member, context) });
+        if (switchRequest) rememberSent(a, payload.request.requestId, { kind: 'memberSwitch', source: sourceOf(member, context) });
         return attemptInvoke(record, a, channel, name, payload);
     }
     async function requestSwitch(key, credentials = {}) {

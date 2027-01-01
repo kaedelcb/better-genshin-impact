@@ -300,12 +300,15 @@ function reportDraw(){const root=d('reportBody'),x=reportState.result;if(!root)r
     const all=d('reportExpandAll');if(all)all.onclick=()=>{if(allOpen)reportState.open.clear();else allKeys.forEach(k=>reportState.open.add(k));reportDraw();};
 }
 
-// ===== 全房间当天日志共用工具（PC「远程日志」窗口的批量下载）=====
-// 沿用 log.requestFiles / log.requestDownload，依次向在线成员收集当天 BGI 与助手日志，打成一个 ZIP（不压缩），
-// 附“下载结果.txt”；离线、空列表、失败如实写入结果。只在服务器中转可用，本机直连无房间。
+// ===== 远程日志打包共用工具 =====
 const roomLogs = { running:false, cancel:false, generation:0 };
 const roomLogBgi = /^better-genshin-impact(\d{8})?(_\d{3})*\.log$/i;
 const roomLogAssistant = /^assistant_runtime\.\d{4}-\d{2}-\d{2}(?:\.(?:s\d+|\d+))*\.log$/i;
+const roomLogFileLimit = 200 * 1024 * 1024;
+function roomLogAllowed(name) {
+    return typeof name === 'string' && name.length <= 124 && name.toLowerCase().endsWith('.log')
+        && (roomLogBgi.test(name) || roomLogAssistant.test(name));
+}
 function roomLogLocalDate(value){const t=new Date(value);if(!Number.isFinite(t.getTime()))return '';return new Date(t.getTime()-t.getTimezoneOffset()*60000).toISOString().slice(0,10);}
 function roomLogSafe(text,max){return String(text||'').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').slice(0,max)||'未命名';}
 const roomLogCrcTable=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0;}return t;})();
@@ -324,19 +327,64 @@ function roomLogZip(entries){
     end.setUint32(0,0x06054b50,true);end.setUint16(8,entries.length,true);end.setUint16(10,entries.length,true);end.setUint32(12,size,true);end.setUint32(16,offset,true);
     return new Blob([...parts,...central,new Uint8Array(end.buffer)],{type:'application/zip'});
 }
-async function roomLogGunzip(chunks, limit = 200*1024*1024){
-    if(typeof DecompressionStream==='undefined')throw new Error('浏览器不支持 gzip 解压');
-    const parts=chunks.map(s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)));
-    const reader=new Blob(parts).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
-    const output=[];
-    let length=0;
-    while(true){
-        const {done,value}=await reader.read();
-        if(done)break;
-        length+=value.length;
-        if(length>limit){await reader.cancel();throw new Error(`文件超过 ${limit/1048576} MB 上限`);}
-        output.push(value);
-    }
+async function roomLogInflate(content, format, limit) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('浏览器不支持解压，请使用新版浏览器。');
+    const reader = content.stream().pipeThrough(new DecompressionStream(format)).getReader(), output = [];
+    let length = 0;
+    try {
+        while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            length += value.length;
+            if (length > limit) { await reader.cancel(); throw new Error('解压数据超过允许大小。'); }
+            output.push(value);
+        }
+    } finally { reader.releaseLock(); }
     return new Uint8Array(await new Blob(output).arrayBuffer());
+}
+function roomLogGunzip(chunks, limit = roomLogFileLimit) {
+    const parts = chunks.map(s => Uint8Array.from(atob(s), c => c.charCodeAt(0)));
+    return roomLogInflate(new Blob(parts), 'gzip', limit);
+}
+
+// PC 上传的普通 ZIP（非 ZIP64）。只接受可下载日志白名单中的平级文件；读取前后均检查大小，校验 CRC。
+async function roomLogBackupEntries(content, limit = roomLogFileLimit, current = () => true) {
+    const bytes = new Uint8Array(await content.arrayBuffer()), view = new DataView(bytes.buffer);
+    const u16 = at => view.getUint16(at, true), u32 = at => view.getUint32(at, true);
+    const invalid = () => new Error('房间备份压缩包无效或不完整。');
+    const end = bytes.length - 22;
+    if (end < 0 || u32(end) !== 0x06054b50 || u32(end + 4) !== 0 || u16(end + 20) !== 0) throw invalid();
+    const count = u16(end + 10), central = u32(end + 16);
+    if (!count || count > 200 || count !== u16(end + 8) || central + u32(end + 12) !== end) throw invalid();
+    let cursor = central, remaining = limit;
+    const names = new Set(), ranges = [], specs = [], decoder = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true});
+    for (let i = 0; i < count; i++) {
+        if (cursor + 46 > end || u32(cursor) !== 0x02014b50 || u16(cursor + 34) !== 0) throw invalid();
+        const flags = u16(cursor + 8), method = u16(cursor + 10), crc = u32(cursor + 16), compressed = u32(cursor + 20), size = u32(cursor + 24);
+        const nameLength = u16(cursor + 28), nameStart = cursor + 46, local = u32(cursor + 42);
+        const next = nameStart + nameLength + u16(cursor + 30) + u16(cursor + 32);
+        if (next > end || flags & ~0x080e || (method !== 0 && method !== 8) || (method === 0 && compressed !== size)
+            || size > remaining || local + 30 > central || u32(local) !== 0x04034b50
+            || u16(local + 6) !== flags || u16(local + 8) !== method || u16(local + 26) !== nameLength) throw invalid();
+        const dataStart = local + 30 + nameLength + u16(local + 28), dataEnd = dataStart + compressed;
+        if (dataEnd > central) throw invalid();
+        const name = decoder.decode(bytes.subarray(nameStart, nameStart + nameLength)), key = name.toLowerCase();
+        if (!roomLogAllowed(name) || names.has(key) || !bytes.subarray(local + 30, local + 30 + nameLength)
+            .every((v, j) => v === bytes[nameStart + j])) throw invalid();
+        names.add(key); remaining -= size; cursor = next;
+        ranges.push({start:local, end:dataEnd});
+        specs.push({name, method, size, crc, dataStart, dataEnd});
+    }
+    ranges.sort((a, b) => a.start - b.start);
+    if (cursor !== end || ranges.some((range, i) => i && range.start < ranges[i - 1].end)) throw invalid();
+    const entries = [];
+    for (const e of specs) {
+        if (!current()) throw new Error('房间备份下载已取消。');
+        const compressed = bytes.subarray(e.dataStart, e.dataEnd);
+        const data = e.method === 0 ? compressed : await roomLogInflate(new Blob([compressed]), 'deflate-raw', e.size);
+        if (data.length !== e.size || roomLogCrc(data) !== e.crc) throw invalid();
+        entries.push({name:e.name, data});
+    }
+    return entries;
 }
 // 单成员列表/下载、批量收集和面板挂载见 dodoco-remote-logs.js（远程日志面板，支持协助房间）。

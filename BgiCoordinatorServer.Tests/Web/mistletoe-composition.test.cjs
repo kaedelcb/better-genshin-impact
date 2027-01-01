@@ -7,12 +7,11 @@ function setup() {
     const host = {innerHTML:'',hidden:true,querySelectorAll:()=>[],querySelector:()=>({})};
     const notices=[],calls=[];let next=0;
     const ctx=vm.createContext({console,clearTimeout,setTimeout,Map,Set,mt:{target:{key:'local',instanceId:'inst'},identity:{}},
-        MT_WATCHABLE:['bgiRunning','gameRunning','processRunning','bgiTaskRunning','bgiTaskName'],
         mtEl:()=>host,mtPick:(o,k)=>o?.[k],mtToast:(...x)=>notices.push(x),mtNewId:()=>String(++next),
         mtClone:structuredClone,mte:s=>String(s).replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])),
         mtOperate:async(...args)=>{calls.push(args);return {status:'ok',revision:'r2'};}
     });
-    for(const file of ['mistletoe-taskcenter.js','mistletoe-composition.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../../BgiCoordinatorServer/wwwroot',file),'utf8'),ctx);
+    for(const file of ['mistletoe-startup.js','mistletoe-taskcenter.js','mistletoe-composition.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../../BgiCoordinatorServer/wwwroot',file),'utf8'),ctx);
     vm.runInContext('tcEdited=()=>{tc.dirty=true};tcRenderPlanHead=()=>{};',ctx);
     return {ctx,host,notices,calls,run:s=>vm.runInContext(s,ctx)};
 }
@@ -28,7 +27,6 @@ function traceSetup() {
     const x=setup(),doc=structuredClone(plan);
     doc.nodes.unshift({nodeId:'lead',kind:'control.flow',flow:{name:'开场',steps:[{id:'wait',kind:'wait',waitSeconds:1}],jumpTo:'lanes'}},resource('skipped','跳过项'));
     load(x,doc);
-    x.run('const MT_COND=TC_FLOW_CONDITIONS,MT_FIRE=TC_FLOW_TRIGGERS,MT_KIND={};');
     for(const file of ['mistletoe-taskcenter-jump.js','mistletoe-taskcenter-flowchart.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../../BgiCoordinatorServer/wwwroot',file),'utf8'),x.ctx);
     const elements={tcFlowChart:{open:true},tcFcWorld:{style:{},innerHTML:''},tcFcTitle:{},tcFcRun:{}};
     x.ctx.mtEl=id=>elements[id]||x.host;
@@ -70,6 +68,27 @@ test('权威清除保留历史且清空节点、内部步骤、车道、跳转�
     assert.equal(reopened.run('tcRunTrace().run'),null);assert.doesNotMatch(reopened.host.innerHTML,/tc-run-badge|is-walked|is-taken/);
     assert.doesNotMatch(reopened.elements.tcFcWorld.innerHTML,/st-success|stroke-width="2.6"/);
 });
+test('小号受理、限时和中断结果分别显示，不把房间检查点或小号受理画成完成',()=>{
+    const x=traceSetup();
+    x.run(`const lead=tc.doc.nodes[0]; const holder=tcNewFlowStep('manageHolders'); holder.id='holder'; lead.flow.steps.push(holder);
+        const rec=tc.list.history.find(r=>r.runId==='latest'); rec.extensionData['taskFlowStep:lead:0:holderMessage']='不属于步骤的同名字段';
+        rec.extensionData['taskFlowStep:lead:0:holder:holderMessage']='原回执 & <状态>';`);
+    for (const [value,state,text] of [['accepted','accepted','已受理（未等待完成）'],['waitEnded','waitEnded','限时等待结束'],
+        ['waitCancelled','waitCancelled','已停止等待（原结果未确认）'],['executing','unknown','结果未确认']]) {
+        x.ctx.value=value;
+        x.run("rec.extensionData['taskFlowStep:lead:0:holder']=value;tcRenderNodes();tcRenderFlowChart()");
+        assert.equal(x.run("tcRunTrace().step('lead','holder')"),state);
+        assert.equal(x.run("tcRunTrace().stepNote('lead','holder')"),'原回执 & <状态>');
+        assert.match(x.elements.tcFcWorld.innerHTML,new RegExp(`st-${state}[^>]*data-fc-node="lead" data-fc-step="holder"`));
+        assert.ok(x.elements.tcFcWorld.innerHTML.includes(text));
+        assert.ok(x.host.innerHTML.includes(text));
+        assert.match(x.host.innerHTML,/原回执 &amp; &lt;状态&gt;/);
+    }
+    x.run("tc.doc.nodes.find(n=>n.nodeId==='weekend').room={name:'<活动房>',profileId:'room',online:true};tcRenderNodes();tcRenderFlowChart()");
+    assert.match(x.host.innerHTML,/房间 上线 · &lt;活动房&gt;/);
+    assert.match(x.elements.tcFcWorld.innerHTML,/房间 上线 · &lt;活动房&gt;/);
+});
+
 test('清除仅影响对应运行，新运行重新显示；旧端缺省清除数组及孤立重置字段兼容',()=>{
     const x=traceSetup();
     x.run("tc.list.history.find(r=>r.runId==='latest').executionResetRelease={};tc.list.clearedRunTraceIds=['other']");

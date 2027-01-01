@@ -14,6 +14,8 @@ public partial class MainViewModel
     private PotRoomSettings? _potSettings;
     private PotRoomView? _potView;
     private string? _potViewIdentity;
+    private sealed record PotObservedView(string Identity, string Connection, PotRoomSettings? Settings, PotRoomView? View);
+    private volatile PotObservedView? _potObserved;
     private string? _potLastIssue;
     private long _nextPotProbe;
     private PotRoundWork? _potWork;
@@ -61,24 +63,29 @@ public partial class MainViewModel
         bool Current() => context == CurrentControlContext() && identity == PotIdentity && client == _signalRClient
             && client.IsControlRoomReady && stopVersion == Volatile.Read(ref _potStopVersion)
             && JsonSerializer.Serialize(settings) == JsonSerializer.Serialize(_potSettings);
+        var (reply, issue) = await SendManualPotAsync(client, request, Current);
+        if (!Current()) return;
+        if (reply != null)
+            AddLog(reply.Accepted ? "[罐子] 请求已受理，等待实际组队" : "[罐子] " + (reply.Reason ?? "原请求未获受理"));
+        else AddLog("[罐子] 原请求结果未确认，正在核对房间状态" + (issue == null ? "" : "：" + issue));
+    }
+
+    private static async Task<(PotSyncReply? Reply, string? Issue)> SendManualPotAsync(SignalRClient client,
+        PotSyncRequest request, Func<bool> stillCurrent)
+    {
         // 同一人工请求的回执丢失时按原编号补投；不能创建一个新的批次覆盖已经结清/正在运行的原任务。
         string? issue = null;
-        for (var attempt = 0; attempt < 2 && Current(); attempt++)
+        for (var attempt = 0; attempt < 2 && stillCurrent(); attempt++)
         {
             try
             {
                 using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
                 var reply = await client.SyncPotAsync(request, budget.Token);
-                if (!Current()) return;
-                if (reply != null)
-                {
-                    AddLog(reply.Accepted ? "[罐子] 请求已受理，等待实际组队" : "[罐子] " + (reply.Reason ?? "原请求未获受理"));
-                    return;
-                }
+                if (reply != null) return (reply, null);
             }
             catch (Exception ex) { issue = ex.Message; }
         }
-        AddLog("[罐子] 原请求结果未确认，正在核对房间状态" + (issue == null ? "" : "：" + issue));
+        return (null, issue);
     }
 
     private void StartPotRoomLoop()
@@ -93,9 +100,10 @@ public partial class MainViewModel
         }, null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
     }
 
-    private void PublishPot(string identity, PotSyncReply reply)
+    private void PublishPot(string identity, string connection, PotSyncReply reply)
     {
         if (identity != PotIdentity) return;
+        _potObserved = new(identity, connection, reply.Settings, reply.View);
         var wasPot = _potSettings != null;
         _potViewIdentity = identity;
         if (reply.ServerTimeUtc is { } server) _potClock = new(identity, server, Stopwatch.GetTimestamp());
@@ -142,9 +150,10 @@ public partial class MainViewModel
         {
             var identity = PotIdentity;
             var code = RoomCode;
+            var connection = client.DesktopControlContext;
             var stop = Volatile.Read(ref _potStopVersion);
             bool Current() => !_disposing && !IsStandaloneMode && client == _signalRClient && client.IsControlRoomReady
-                && client.CurrentRoomCode == code && identity == PotIdentity;
+                && client.CurrentRoomCode == code && connection == client.DesktopControlContext && identity == PotIdentity;
             if (!Current()) return;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_potLifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(12));
@@ -157,7 +166,7 @@ public partial class MainViewModel
             if (!reply.Accepted && (reply.Settings != null || IsPotRoom))
                 throw new IOException(reply.Reason ?? "服务器尚未确认本轮状态");
             _nextPotProbe = Environment.TickCount64 + 15_000;
-            PublishPot(identity, reply);
+            PublishPot(identity, connection, reply);
             if (!IsExecutorMode || _config?.PlayerUid is not { Length: > 0 } uid || !Current()) return;
             if (reply.ConsumedGeneration > 0) NoteOrdinaryPotConsumed(identity, reply.ConsumedGeneration);
             // 控制同步仍使用短预算；冷启动与原游戏退队需要各自有界的本机恢复时间。

@@ -211,7 +211,7 @@ function renderControlRoom() {
             <div class="member-head">${avatarFor(p, context)}<div class="member-identity"><button data-ui="detail" data-uid="${webEscapeHtml(p.playerUid)}">${webEscapeHtml(p.playerName || p.playerUid)}</button><small>${webEscapeHtml(p.playerUid)}</small>${allRooms ? `<span class="wr-member-source" title="${webEscapeHtml(context.serverUrl)}">房间：${webEscapeHtml(memberRoomLabel(context))}</span>` : ''}</div>${selectable ? `<button class="member-select" data-ui="select" data-uid="${webEscapeHtml(p.playerUid)}" aria-label="选择${webEscapeHtml(p.playerName || p.playerUid)}" aria-pressed="${selected}" ${!selected && (!p.online || source && !memberCanOperate(p.playerUid, source)) ? 'disabled' : ''}><span>${selected ? '✓' : ''}</span></button>` : ''}</div>
             <div class="member-version-row"><span class="version-label">BGI</span><span class="member-version">${version}</span><span class="presence ${presenceClass}" title="${presence}" aria-label="${presence}"><span class="presence-dot" aria-hidden="true"></span><span class="presence-visible" aria-hidden="true">${presenceText}</span><span class="sr-only">${presence}</span></span></div>
             <div class="member-body"><div class="status-row"><span>当前任务</span><span class="${taskAvailable ? state.tone : 'muted'}">${webEscapeHtml(taskAvailable ? state.label : '状态待确认')}</span></div><div class="task-name${taskAvailable && p.taskRunning ? ' task-active' : ''}">${webEscapeHtml(taskAvailable ? task : '当前状态待确认')}</div><p class="task-route">${webEscapeHtml(taskAvailable ? p.currentTaskGroupName || '' : ready ? '助手离线后无法获取实时任务' : '网页连接中断，无法确认实时任务')}</p><p class="task-route">${webEscapeHtml(taskAvailable ? p.currentRouteDisplay || p.currentScriptRouteName || '' : p.bgiVersion ? '上次版本仅供参考' : '')}</p><p class="task-route">${webEscapeHtml(taskAvailable ? p.hoeingStartMessage || p.scriptTaskProgress || p.friendshipProgress || '' : '')}</p></div>
-            <div class="member-foot"><span>${webEscapeHtml(hoeingCompletionDescription(p.hoeingCompletionAction))}</span><button data-ui="detail" data-uid="${webEscapeHtml(p.playerUid)}">管理 ›</button></div><div class="member-result" ${memberResultAttributes(p.playerUid, source)} hidden></div></article>`;
+            <div class="member-foot"><span>${webEscapeHtml(hoeingCompletionDescription(p.hoeingCompletionAction))}</span><div>${context.capabilities?.includes(memberCardSwitchCapability) ? `<button type="button" data-ui="switch-room" data-uid="${webEscapeHtml(p.playerUid)}" aria-label="切换${webEscapeHtml(p.playerName || p.playerUid)}的房间" ${taskAvailable && source?.instanceId && source.machineId && source.connectionId ? '' : 'disabled'}>切换房间</button>` : ''}<button data-ui="detail" data-uid="${webEscapeHtml(p.playerUid)}">管理 ›</button></div></div><div class="member-result" ${memberResultAttributes(p.playerUid, source)} hidden></div></article>`;
     }).join('') || (view.mode === 'current' ? '<div class="section-empty">暂无成员连接。请使用 PC 助手加入相同控制房间。</div>'
         : '<div class="section-empty">暂无已确认成员，请检查所查看房间的连接状态。</div>');
     renderMemberResults(); renderSelectionBar();
@@ -286,6 +286,7 @@ document.getElementById('memberList').addEventListener('click', event => {
     }
     const source = scoped ? rendered.source : null;
     if (button.dataset.ui === 'detail') openMemberDetail(uid, source);
+    if (button.dataset.ui === 'switch-room') void showMemberCardSwitch(uid, source);
     if (button.dataset.ui === 'bgi-update') {
         const entry = readMemberEntry(uid, source);
         if (entry?.context.isMain && entry.member.clientInstanceId === button.dataset.instance) window.bgiWebUpdate?.open(entry.member);
@@ -382,6 +383,144 @@ function createModal(title, body, buttons = '') {
     overlay.querySelector('button, input, select')?.focus();
     return overlay;
 }
+function createMemberActionDialog(title, body, buttons) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'wr-dialog member-action-dialog';
+    dialog.setAttribute('aria-label', title);
+    dialog.innerHTML = `<div class="wr-dialog-head"><h3>${webEscapeHtml(title)}</h3></div><div class="wr-menu-content">${body}</div><div class="wr-dialog-actions">${buttons}</div>`;
+    const cancel = dialog.querySelector('[data-member-dialog-close]');
+    cancel.onclick = () => dialog.close();
+    dialog.addEventListener('cancel', event => { if (cancel.disabled) event.preventDefault(); });
+    dialog.onclose = () => dialog.remove();
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    cancel.focus();
+    return dialog;
+}
+function memberCardSwitchOutcome(result, online) {
+    const fallback = online ? '执行端已确认切房；请核对实际登记状态' : '已确认切换房间';
+    return result.status === 'ok' ? result.message || fallback
+        : `${result.status === 'partial' ? '部分完成' : result.status === 'unknown' ? '结果未确认' : '未切房'}：${result.message || '执行端未提供说明'}`;
+}
+function memberCardSwitchRoomLabel(room, showServer = false) {
+    return `${room.targetName.trim() || '房间'}（${room.targetRoomCode}）${showServer ? ' · ' + room.targetServerUrl : ''}`;
+}
+async function showMemberCardSwitch(uid, source) {
+    let entry;
+    try { entry = requireMemberCardSwitchTarget(uid, source); }
+    catch (err) { createModal('无法切换房间', `<p>${webEscapeHtml(err.message)}</p>`); return; }
+    const frozen = entry.source, clicked = memberSourceKey(uid, frozen);
+    const current = () => requireMemberCardSwitchTarget(uid, frozen);
+    const dialog = createMemberActionDialog('切换房间', `
+        <p><strong>${webEscapeHtml(memberTargetLabel(entry, uid, true))}</strong></p>
+        <label class="field">目标房间<select id="memberSwitchRoom" disabled><option value="">请选择目标房间</option></select></label>
+        <label class="check-row"><input type="checkbox" id="memberSwitchOnline" disabled>切换后上线</label>
+        <label class="check-row"><input type="checkbox" id="memberSwitchAll" disabled>同步给此房间所有成员</label>
+        <p class="note" id="memberSwitchScope">默认只切换所选成员，不会更改网页当前控制房间。</p>
+        <div id="memberSwitchTargets" hidden></div>
+        <div class="form-result" id="memberSwitchResult" role="status">正在读取原执行端的房间目录…</div>`,
+        `<button type="button" class="btn btn-secondary" data-member-dialog-close>取消</button><button type="button" class="btn btn-secondary" id="memberSwitchEdit" hidden>返回调整</button><button type="button" class="btn btn-primary" id="memberSwitchConfirm" disabled>确认切房</button>`);
+    const field = id => dialog.querySelector('#' + id);
+    const select = field('memberSwitchRoom'), online = field('memberSwitchOnline'), all = field('memberSwitchAll');
+    const confirm = field('memberSwitchConfirm'), close = dialog.querySelector('[data-member-dialog-close]'), edit = field('memberSwitchEdit');
+    const status = field('memberSwitchResult'), roster = field('memberSwitchTargets'), scope = field('memberSwitchScope');
+    const live = () => dialog.open && dialog.isConnected;
+    let catalog = [], prepared = null;
+    const freezeInputs = value => { select.disabled = online.disabled = all.disabled = value; };
+    const selection = () => select.value === '' ? null : catalog[Number(select.value)];
+    const update = () => {
+        const target = selection();
+        roster.hidden = true; edit.hidden = true; confirm.disabled = !target;
+        confirm.textContent = all.checked ? '核对成员名单' : online.checked ? '确认切房并上线' : '确认切房';
+        scope.textContent = all.checked ? '仅使用这张卡片的来源房间。继续前将列出各执行端和可用档案。'
+            : target ? `仅对所选成员切换到「${memberCardSwitchRoomLabel(target, true)}」${online.checked ? '并上线' : '，不安排自动上线'}。`
+                : '默认只切换所选成员，不会更改网页当前控制房间。';
+    };
+    const drawRoster = rows => {
+        roster.hidden = false;
+        roster.innerHTML = rows.map(({ name, message }) => `<div class="confirmation-member"><div><strong>${webEscapeHtml(name)}</strong><p>${webEscapeHtml(message)}</p></div></div>`).join('');
+    };
+    const labelPeer = (peer, peers) => `${peer.name}（${peer.source.uid}${peers.some(p => p !== peer && p.source.uid === peer.source.uid)
+        ? ' · 实例 ' + (peer.source.instanceId || '未确认') : ''}）`;
+    const rosterKey = peers => JSON.stringify(peers.map(p => [p.key, p.online]).sort((a, b) => a[0].localeCompare(b[0])));
+    select.onchange = online.onchange = all.onchange = update;
+    edit.onclick = () => { prepared = null; freezeInputs(false); update(); status.textContent = ''; select.focus(); };
+    confirm.onclick = async () => {
+        if (confirm.disabled) return;
+        const target = prepared?.target || selection();
+        const after = prepared?.after ?? online.checked;
+        confirm.disabled = true;
+        edit.disabled = true;
+        freezeInputs(true);
+        try {
+            const peers = memberCardSwitchPeers(current());
+            if (all.checked && !prepared) {
+                const destination = switchCatalogRoomKey(target.targetServerUrl, target.targetRoomCode);
+                status.textContent = `正在核对 ${peers.length} 个成员执行端的目标档案，尚未提交切房…`;
+                const work = await Promise.all(peers.map(async peer => {
+                    const name = labelPeer(peer, peers);
+                    if (!peer.online) return { peer, name, message: '助手离线，不会发送' };
+                    try {
+                        const choices = peer.key === clicked ? [target] : await readMemberCardSwitchCatalog(peer.source.uid, peer.source);
+                        const matches = choices.filter(room => switchCatalogRoomKey(room.targetServerUrl, room.targetRoomCode) === destination);
+                        return matches.length === 1 ? { peer, name, room: matches[0], message: memberCardSwitchRoomLabel(matches[0], true) }
+                            : { peer, name, message: '未找到唯一可用的目标档案，不会发送' };
+                    } catch (err) { return { peer, name, message: `未核对目标档案，不会发送：${err.message}` }; }
+                }));
+                if (!live()) return;
+                if (rosterKey(memberCardSwitchPeers(current())) !== rosterKey(peers)) throw new Error('原房间成员或连接已变化，请重新核对名单');
+                prepared = { target, after, work, rosterKey: rosterKey(peers) };
+                scope.textContent = `切换到「${memberCardSwitchRoomLabel(target, true)}」${after ? '后上线' : '，不安排自动上线'}。${work.filter(item => item.room).length} 个执行端将收到切房请求：`;
+                drawRoster(work);
+                edit.hidden = false;
+                confirm.textContent = after ? '确认切房并上线' : '确认切房';
+                confirm.disabled = !work.some(item => item.room);
+                status.textContent = '请核对下方执行端名单与目标档案。';
+                edit.focus();
+                return;
+            }
+            if (prepared && prepared.rosterKey !== rosterKey(peers)) throw new Error('成员、原房间或连接已变化，本次未发送；请重新核对名单');
+            const peer = peers.find(p => p.key === clicked);
+            if (!peer) throw new Error('原成员已不在这间房，本次未发送');
+            const work = prepared?.work || [{ peer, name: labelPeer(peer, peers), room: target }];
+            close.textContent = '关闭（继续处理）';
+            edit.hidden = true;
+            status.textContent = '正在提交切房请求，等待执行端终态…';
+            const results = await Promise.all(work.map(async item => {
+                if (!item.room) return { ...item, message: item.message.replace('不会发送', '未发送') };
+                let result;
+                try { result = await requestMemberCardSwitch(item.peer.source.uid, item.peer.source, item.room, after); }
+                catch (err) { result = { status: 'rejected', message: err.message }; }
+                const message = memberCardSwitchOutcome(result, after);
+                return { name: item.name, message };
+            }));
+            for (const { name, message } of results) log(`[成员切房][${memberRoomLabel(entry.context)}] ${name}：${message}`);
+            if (!live()) return;
+            drawRoster(results);
+            status.textContent = '请查看各执行端的切房结果。未确认的请求不会自动重发。';
+            confirm.hidden = true;
+            close.textContent = '关闭'; close.disabled = false; close.focus();
+        } catch (err) {
+            if (!live()) return;
+            prepared = null; freezeInputs(false); update();
+            close.disabled = false;
+            status.textContent = '未发送切房：' + err.message;
+        } finally { edit.disabled = false; }
+    };
+    try {
+        catalog = await readMemberCardSwitchCatalog(uid, frozen);
+        if (!live()) return;
+        if (!catalog.length) { status.textContent = '原执行端没有其他可切换的房间档案。'; return; }
+        const counts = new Map();
+        for (const room of catalog) {
+            const label = memberCardSwitchRoomLabel(room); counts.set(label, (counts.get(label) || 0) + 1);
+        }
+        select.innerHTML = '<option value="">请选择目标房间</option>' + catalog.map((room, index) =>
+            `<option value="${index}">${webEscapeHtml(memberCardSwitchRoomLabel(room, counts.get(memberCardSwitchRoomLabel(room)) > 1))}</option>`).join('');
+        freezeInputs(false);
+        status.textContent = '请选择目标房间。';
+    } catch (err) { if (live()) status.textContent = '未读取到房间目录：' + err.message; }
+}
 function formatResult(result) { return `${result.status === 'success' ? '已确认' : result.status === 'unknown' ? '未确认' : '未完成'}：${result.message || ''}`; }
 async function runFormButton(button, status, action) {
     if (button.disabled) return;
@@ -473,11 +612,22 @@ function renderMemberSettings(p, host, source = undefined) {
     if (!entry) { host.innerHTML = '<p class="note">原成员来源已失效，请重新选择。</p>'; return; }
     source = entry.source;
     const originalBinding = JSON.stringify(draft);
-    host.innerHTML = `<div class="detail-grid"><div>
+    host.innerHTML = `<div class="detail-grid"><div id="memberSettingsMain">
         <section class="panel"><h2>联机任务顺序</h2><p class="note">同轮成员的任务数量、每个位置的类型必须一致，任务名称可以不同。</p><div id="bindingRows"></div><label class="field">添加配置组或一条龙<select id="bindingChoice">${taskOptions(p)}</select></label><button class="btn btn-secondary" id="addBinding">添加到末尾</button><button class="btn btn-primary" id="saveBindings">保存绑定</button><div class="form-result" id="bindingResult" role="status"></div></section>
         <section class="panel"><h2>定时上线</h2><label class="field">执行端本地时间<input type="time" id="scheduledTime" value="${webEscapeHtml(p.scheduledOnlineTime || '')}"></label><p class="note">按该执行端的本地时间触发；留空保存即可取消定时。</p><button class="btn btn-primary" id="saveSchedule">保存时间</button><div class="form-result" id="scheduleResult" role="status"></div></section>
         <section class="panel"><h2>成员快捷绑定</h2><p class="note">保存到该成员的助手。与“网页任务”中的浏览器本地绑定相互独立。</p><div id="quickBindingRows"></div></section>
         </div><section class="panel" id="completionSettings"></section></div>`;
+    if (typeof webOpenMemberOwnerTool === 'function' && p.online && source.instanceId && source.machineId) {
+        const tools = document.createElement('section'); tools.className = 'panel';
+        const heading = document.createElement('h2'); heading.textContent = '执行端设置'; tools.append(heading);
+        const note = document.createElement('p'); note.className = 'note'; note.textContent = '更改只作用于这张成员卡的执行端，需要该执行端授权。'; tools.append(note);
+        const menu = document.createElement('div'); menu.className = 'room-owner-actions'; tools.append(menu);
+        for (const [mode, label] of [['execution','房间执行设置'], ['groupConfig','编辑配置组'], ['avatar','成员头像']]) {
+            const button = document.createElement('button'); button.type = 'button'; button.className = 'btn btn-secondary'; button.textContent = label;
+            button.onclick = () => webOpenMemberOwnerTool(source, mode); menu.append(button);
+        }
+        host.querySelector('#memberSettingsMain').appendChild(tools);
+    }
     let savedBinding = originalBinding;
     const drawBindings = () => {
         const rows = host.querySelector('#bindingRows');

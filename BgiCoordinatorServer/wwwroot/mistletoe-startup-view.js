@@ -228,7 +228,7 @@ function mtBindOutline(host) {
 function mtOpenAdd(chain, label) {
     if (mtChainHasEnd(chain)) return mtToast(`「${label}」已有「结束流程」节点，它是终点，之后不能再添加节点`, true);
     const dialog = mtDialog('mtAddDialog');
-    const group = (title, type) => `<h4>${title}</h4><div class="mt-kind-grid">${MT_KINDS.filter(k => k[1] === type).map(([key, , name, icon, color]) => `<button class="mt-kind" data-kind="${key}" style="--c:${color}"${['setRegister','judgeRegister'].includes(key) && !mtRegistersSupported() ? ' disabled title="执行端未提供寄存器能力"' : key === 'switchAssistantRoom' && (!mtRoomSwitchSupported() || mtIsBackgroundChain(chain)) ? ' disabled title="仅本人执行端的主链和普通条件分支支持"' : ''}><span class="mt-ic">${icon}</span><span>${name}</span></button>`).join('')}</div>`;
+    const group = (title, type) => `<h4>${title}</h4><div class="mt-kind-grid">${MT_KINDS.filter(k => k[1] === type).map(([key, , name, icon, color]) => `<button class="mt-kind" data-kind="${key}" style="--c:${color}"${['setRegister','judgeRegister'].includes(key) && !mtRegistersSupported() ? ' disabled title="执行端未提供寄存器能力"' : mtIsRoomAction(key) && (!mtRoomActionSupported(key) || mtIsBackgroundChain(chain)) ? ' disabled title="仅具备相应能力的本人执行端的主链和普通条件分支支持"' : ''}><span class="mt-ic">${icon}</span><span>${name}</span></button>`).join('')}</div>`;
     dialog.innerHTML = `<header class="mt-dialog-head"><div><h3>添加节点</h3><p class="dodoco-hint">添加到${label.startsWith('「') ? mte(label) : '「' + mte(label) + '」'}末尾</p></div><button class="dd-btn dd-btn-sm" data-close>取消</button></header>${group('条件判断', 'condition')}${group('动作', 'action')}${group('触发器', 'trigger')}`;
     dialog.querySelector('[data-close]').onclick = () => dialog.close();
     dialog.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => { dialog.close(); mtAddStep(b.dataset.kind, chain, label); });
@@ -438,6 +438,55 @@ function mtField(label, control, cls = '') { return `<label class="dd-field ${cl
 function mtInput(f, value, attrs = '') { return `<input data-f="${f}" value="${mte(value ?? '')}" ${attrs}>`; }
 function mtSel(f, value, options, attrs = '') { return `<select data-f="${f}"${attrs ? ' ' + attrs : ''}>${options.map(([v, t]) => `<option value="${mte(v)}"${String(v) === String(value) ? ' selected' : ''}>${mte(t)}</option>`).join('')}</select>`; }
 function mtBool(v) { return v ? '1' : '0'; }
+/** 三处房间控件共用本人执行端的只读目录；无效的原值明确显示，不会自动改绑。 */
+function mtBindRoomPicker(host, { label, emptyLabel = '请选择目标房间', allowEmpty = false,
+    saved, resolve, change, current, checked = () => {}, choices = mtRoomChoices }) {
+    if (!host) return;
+    const alive = () => host.isConnected && current();
+    function draw() {
+        if (!alive()) return;
+        const state = mtRoomCatalog(), list = choices(), room = resolve(list), original = saved();
+        const options = `<option value=""${allowEmpty ? '' : ' disabled'}${!room && !original ? ' selected' : ''}>${mte(emptyLabel)}</option>`
+            + list.map(r => `<option value="room:${mte(r.id)}"${r === room ? ' selected' : ''}>${mte(r.label)}</option>`).join('')
+            + (original && !room ? `<option value="saved" selected disabled>原选择：${mte(original)}（${state?.choices ? '不可用' : '尚未核对'}）</option>` : '');
+        const status = state?.pending ? '正在读取执行端房间档案…' : state?.error || (state?.choices?.length
+            ? '房间列表来自当前执行端。' : state?.choices ? '执行端没有可用的房间档案，请先在「管理房间」保存。' : '尚未取得执行端房间档案。');
+        const focused = host.querySelector(':focus')?.dataset;
+        host.innerHTML = mtField(label, `<select data-room-choice${state?.pending || !allowEmpty && !list.length ? ' disabled' : ''}>${options}</select>`)
+            + `<div class="dd-actions"><button type="button" class="dd-btn dd-btn-sm" data-room-refresh${state?.pending ? ' disabled' : ''}>刷新房间列表</button></div><p class="dodoco-hint" role="status">${mte(status)}</p>`;
+        const select = host.querySelector('[data-room-choice]'), button = host.querySelector('[data-room-refresh]');
+        select.onchange = () => {
+            if (!alive() || select.disabled || select !== host.querySelector('[data-room-choice]') || mtRoomCatalog() !== state || state?.pending) return;
+            const picked = choices().find(r => 'room:' + r.id === select.value);
+            if (picked || allowEmpty && select.value === '') { change(picked || null); draw(); }
+        };
+        button.onclick = () => { if (alive()) load(true); };
+        if (focused && 'roomChoice' in focused && !select.disabled) select.focus();
+        else if (focused && 'roomRefresh' in focused && !button.disabled) button.focus();
+    }
+    function load(force) {
+        if (!alive()) return;
+        const pending = mtLoadRoomSwitchChoices(force);
+        draw();
+        if (mtRoomCatalog()?.pending) void pending.then(() => { if (alive()) { draw(); checked(); } });
+        else checked();
+    }
+    load(false);
+}
+function mtFlowRoomControls(s, canEdit, reason) {
+    if (!canEdit) return `<p class="dodoco-hint">${mte(reason)} 原目标保留：${mte(s.roomProfileId || s.targetRoomName || (s.kind === 'notifyOnline' ? '当前房间' : '未选择'))}。</p>`;
+    const online = s.kind === 'notifyOnline';
+    return `<div data-flow-room-picker></div><p class="dodoco-hint">${online ? '默认在当前房间上线；选择其他房间时先切换。收到上线登记确认后继续。' : '目标房间就绪后才继续；切房本身不触发上线。'}</p>`;
+}
+function mtBindFlowRoomPicker(host, s, current, changed, checked) {
+    const online = s.kind === 'notifyOnline';
+    mtBindRoomPicker(host.querySelector('[data-flow-room-picker]'), {
+        label:online ? '上线房间' : '目标助手房间', emptyLabel:online ? '当前房间' : '请选择目标房间', allowEmpty:online,
+        saved:() => [s.targetRoomName, s.roomProfileId].filter(mtRoomHasValue).join(' · '),
+        resolve:list => mtRoomActionError(s) ? undefined : mtResolveRoom(s.roomProfileId, s.targetRoomName, list),
+        change:room => { mtSetFlowRoom(s, room); changed(); }, current, checked,
+    });
+}
 function mtStatusSourceFields(s, kind) {
     if (!['bgiRunning', 'gameRunning', 'bgiTaskRunning', 'bgiTaskName'].includes(kind)) return '';
     const note = s.statusSource === 'startupOrder' ? `首次按 BGI 实际启动时间给会话编号，选择第 ${Math.max(1, s.statusTargetOrder)} 个（包含本会话）。助手运行期间序号不前移；重启助手重新编号，请先按固定顺序启动全部 BGI。`
@@ -504,7 +553,7 @@ function mtRefreshBgiCatalogView() {
     // 只更新目录控件和状态，不替换用户正在输入的节点名称或自定义参数。
     host.innerHTML = mtBgiCatalogFields(s); mtBindBgiCatalogFields(host, s);
 }
-function mtKindFields(s) {
+function mtKindFields(s, chain) {
     const exp = (a, b) => mtSel('expectRunning', mtBool(s.expectRunning), [['1', a], ['0', b]]);
     const repeat = () => mtField('触发后', mtSel('watchRepeat', mtBool(s.watchRepeat), [['1', '继续循环'], ['0', '停止']]));
     switch (s.kind) {
@@ -525,7 +574,12 @@ function mtKindFields(s) {
         case 'killProgram': return mtField('进程名', mtInput('processName', s.processName, 'maxlength="260" placeholder="可带或不带 .exe；仅结束当前会话的同名进程"'));
         case 'runCmd': return mtField('CMD 命令', `<textarea data-f="arguments" rows="3" maxlength="4000" placeholder="以 cmd /c 隐藏窗口执行，不等待结果">${mte(s.arguments)}</textarea>`);
         case 'wait': return mtField('等待秒数', mtInput('waitSeconds', s.waitSeconds, 'type="number" min="0" max="3600" data-int="0,3600"'));
-        case 'switchAssistantRoom': return mtField('目标助手房间', mtSel('roomProfileId', s.roomProfileId || '', mtRoomSwitchOptions(s.roomProfileId))) + '<p class="dodoco-hint">目标房间就绪后才继续；切房本身不触发上线。</p>';
+        case 'switchAssistantRoom': case 'notifyOnline': {
+            const background = chain && mtIsBackgroundChain(chain);
+            return mtFlowRoomControls(s, mtRoomActionSupported(s.kind) && !background, background
+                ? '后台触发链不支持房间动作，请移到主链或普通条件分支。' : '当前助手未提供此房间动作的网页编辑能力。');
+        }
+        case 'manageHolders': return '<p class="dodoco-hint">启动中心不执行小号管理。此节点的参数保留原样；请在任务中心配置可执行的小号管理步骤。</p>';
         case 'startGroup': case 'startOneClick': return mtField('任务名', mtInput('taskName', s.taskName, 'maxlength="200"')) + '<p class="dodoco-hint">旧版节点，建议改用「进入任务中心执行」。</p>';
         case 'timerTrigger': return `<div class="mt-form-row">${mtField('触发时间', mtInput('triggerTime', s.triggerTime, 'type="time"'))}<label class="dd-check dd-align-end"><input type="checkbox" data-f="repeatDaily"${s.repeatDaily ? ' checked' : ''}>每天重复</label></div><p class="dodoco-hint">流程跑到此节点时挂载定时器；今天该时刻已过则顺延到明天，到点执行「到点执行」链。</p>`;
         case 'watchdog': {
@@ -572,11 +626,12 @@ function mtRenderInspector() {
         return;
     }
     const s = hit.step, info = MT_KIND[s.kind] || { name:s.kind, icon:'?', color:'#90A4AE', type:'' };
-    const typeText = { condition:'条件节点 · 分「是 / 否」两条支路', action:'动作节点', trigger:'触发器 · 挂载后在后台等待', legacy:'旧版节点' }[info.type] || '';
+    const parameterReadOnly = !info.type || info.type === 'taskOnly' || mtIsRoomAction(s.kind) && !mtRoomActionSupported(s.kind);
+    const typeText = { condition:'条件节点 · 分「是 / 否」两条支路', action:'动作节点', trigger:'触发器 · 挂载后在后台等待', legacy:'旧版节点' }[info.type] || '只读节点';
     host.innerHTML = `<header class="mt-insp-head"><span class="mt-ic" style="--c:${info.color}">${info.icon}</span><div><h3>${mte(info.name)}</h3><p class="dodoco-hint">${typeText} · 位于${mte(mtChainLabel(hit.parent, hit.key))}第 ${hit.index + 1} 位</p></div><button class="dd-btn dd-btn-sm dd-btn-quiet" data-close title="收起节点设置">›</button></header>
-      <div class="mt-insp-body">${mtField('节点名称', mtInput('name', s.name, `maxlength="80" placeholder="${mte(info.name)}"`))}
-      ${mtKindFields(s)}
-      <label class="dd-check"><input type="checkbox" data-f="enabled"${s.enabled !== false ? ' checked' : ''}>启用此节点（停用后执行时跳过）</label>
+      <div class="mt-insp-body">${parameterReadOnly ? `<p class="dodoco-hint mt-break">${mte(mtDisplayName(s))} · ${s.enabled === false ? '已停用' : '原节点已启用'}</p>` : mtField('节点名称', mtInput('name', s.name, `maxlength="80" placeholder="${mte(info.name)}"`))}
+      ${mtKindFields(s, hit.chain)}
+      ${parameterReadOnly ? '' : `<label class="dd-check"><input type="checkbox" data-f="enabled"${s.enabled !== false ? ' checked' : ''}>启用此节点（停用后执行时跳过）</label>`}
       ${mtNodeState(s) ? `<p class="mt-insp-state st-${mtNodeState(s)}">本次执行：${MT_RUN_TEXT[mtNodeState(s)]}${su.states.get(s.id)?.note ? ' · ' + mte(su.states.get(s.id).note) : ''}</p>` : ''}</div>
       <footer class="mt-insp-foot"><button class="dd-btn dd-btn-sm" data-move="-1"${hit.index === 0 || mtIsTerminal(s.kind) ? ' disabled' : ''}>↑ 上移</button><button class="dd-btn dd-btn-sm" data-move="1"${hit.index >= hit.chain.length - 1 || mtIsTerminal(s.kind) ? ' disabled' : ''}>↓ 下移</button><button class="dd-btn dd-btn-sm" data-locate>在图中定位</button><button class="dd-btn dd-btn-sm dd-btn-danger" data-remove>删除</button></footer>`;
     host.querySelector('[data-close]').onclick = () => { su.inspectorOpen = false; mtRenderInspector(); };
@@ -610,6 +665,14 @@ function mtRenderInspector() {
     if (s.kind === 'startBgi' && mtBgiNamedMode(mtBgiLaunchMode(s))) {
         mtBindBgiCatalogFields(host.querySelector('#mtBgiCatalogFields'), s);
         mtEnsureBgiCatalog(s);
+    }
+    if (mtIsRoomAction(s.kind)) {
+        const target = mt.target, identity = mt.identity, generation = mt.generation;
+        const current = () => mt.active && mt.tab === 'startup' && mt.target === target && mt.identity === identity && mt.generation === generation
+            && su.inspectorOpen && su.selected === s.id && mtFind(s.id)?.step === s && mtRoomActionSupported(s.kind) && !mtIsBackgroundChain(hit.chain);
+        mtBindFlowRoomPicker(host, s, current, () => mtEdited(null, true), () => {
+            if (!su.dragging) mtRenderOutline(); mtRenderCanvas();
+        });
     }
     mtBindRegisterFields(host, s, () => mtEdited(null, true));
     host.querySelectorAll('[data-week]').forEach(el => el.onchange = () => {

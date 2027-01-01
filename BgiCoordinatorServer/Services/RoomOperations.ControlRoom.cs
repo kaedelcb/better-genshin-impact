@@ -110,6 +110,8 @@ public sealed partial class RoomOperations
                 return;
             }
 
+            if (await TryForwardMemberCardSwitchReplyAsync(ctx, command)) return;
+
             // 旧控制页面仍可能发送快捷键包；不得再把它投递到各端独立foreach执行。
             if (command.Cmd == "start_group" && command.Params?.GetValueOrDefault("key")?.ToString() == "一键锄地")
             {
@@ -142,9 +144,10 @@ public sealed partial class RoomOperations
                     throw new InvalidOperationException("center_requires_target_instance");
             }
 
+            MemberCardResetGrant? memberCardReset = null;
             if (command.Cmd == "reset_state")
             {
-                var authorized = FreezeResetCommand(group, command);
+                var authorized = FreezeResetCommand(ctx, group, command, out memberCardReset);
                 if (authorized is null)
                 {
                     _logger.LogWarning("重置未转发：group={Group}, resetId={ResetId}, targets={Targets}，授权已失效或不匹配",
@@ -179,7 +182,9 @@ public sealed partial class RoomOperations
                     if (requiresInstanceTarget) throw new InvalidOperationException("request_expired");
                     return;
                 }
-                targets = _roomManager.ResolveTargets(command);
+                targets = memberCardReset is null ? _roomManager.ResolveTargets(command) : command.Target
+                    .Distinct(StringComparer.Ordinal).Select(uid => memberCardReset.Executors.GetValueOrDefault(uid)?.ConnectionId)
+                    .OfType<string>().ToList();
                 if (isRemoteConfigReply)
                     targets = targets.Union(_roomManager.GetRemoteConnectionIdsByUids(group, command.Target)).ToList();
                 if (requiresInstanceTarget && targets.Count != 1)
@@ -300,6 +305,15 @@ public sealed partial class RoomOperations
                 var outgoing = addressed;
                 if (resetDeliveredUids != null)
                 {
+                    if (memberCardReset is not null)
+                    {
+                        if (await SendMemberCardResetAsync(ctx, group, connectionId, command, memberCardReset) is { } deliveredUid)
+                        {
+                            resetDeliveredUids.Add(deliveredUid);
+                            deliveredTo++;
+                        }
+                        continue;
+                    }
                     if (!MatchesResetCommandExecutor(group, connectionId, command, out var uid, out var independent)) continue;
                     // 非参批者只复位本机，不得为别人的批次补报清理。
                     if (independent)
@@ -416,8 +430,10 @@ public sealed partial class RoomOperations
         finally { gate.Release(); }
     }
 
-    private RemoteCommand? FreezeResetCommand(string group, RemoteCommand source)
+    private RemoteCommand? FreezeResetCommand(GatewayHandlerContext ctx, string group, RemoteCommand source,
+        out MemberCardResetGrant? memberCardReset)
     {
+        memberCardReset = null;
         var resetId = source.Params?.GetValueOrDefault("resetId")?.ToString() ?? source.CommandId;
         var hasGeneration = source.Params?.ContainsKey("generation") == true;
         var generation = 0;
@@ -428,7 +444,14 @@ public sealed partial class RoomOperations
         {
             _controlBatches.TryGetValue(group, out var current);
             var purchaseRoom = IsPurchaseRoom(group);
-            if (!_processedResetResults.TryGetValue(group + "\0" + resetId, out var reset))
+            var resetKey = group + "\0" + resetId;
+            memberCardReset = _memberCardResetGrants.GetValueOrDefault(resetKey);
+            if (source.CommandId != resetId && (memberCardReset is not null
+                || _memberCardResetGrants.ContainsKey(group + "\0" + source.CommandId))) return null;
+            if (memberCardReset is { } card && (!MemberCardResetRequesterMatches(group, ctx, card)
+                || !string.IsNullOrEmpty(source.TargetInstanceId) && (source.Target is not [var target]
+                    || card.Executors.GetValueOrDefault(target)?.InstanceId != source.TargetInstanceId))) return null;
+            if (!_processedResetResults.TryGetValue(resetKey, out var reset))
             {
                 // 团购从同步补发持久化重置；过期或未知的实时授权不能退回旧命令路径。
                 return !purchaseRoom && !IsPotRoom(group) && !hasGeneration && batchId.Length == 0 && source.Params?.ContainsKey("purchaseResetRequestedAtUtc") != true
@@ -462,8 +485,9 @@ public sealed partial class RoomOperations
                 parameters["purchaseResetRequestedAtUtc"] = requestedAt;
             return new RemoteCommand
             {
-                RoomCode = source.RoomCode, Cmd = source.Cmd, Sender = source.Sender,
-                SenderUid = source.SenderUid, Target = targetUids.ToList(), TargetInstanceId = source.TargetInstanceId,
+                RoomCode = source.RoomCode, Cmd = source.Cmd, Sender = memberCardReset?.Requester.PlayerName ?? source.Sender,
+                SenderUid = memberCardReset?.Requester.PlayerUid ?? source.SenderUid,
+                Target = targetUids.ToList(), TargetInstanceId = source.TargetInstanceId,
                 CommandId = source.CommandId, Timestamp = source.Timestamp, ExpiresAtUtc = source.ExpiresAtUtc,
                 Params = parameters
             };

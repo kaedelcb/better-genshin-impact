@@ -68,6 +68,9 @@ public sealed partial class RoomOperations
         var mine = PurchaseOwnerMatches(room, snapshot, player);
         var pinned = room.Recovery.Owners.GetValueOrDefault(uid);
         var modern = request.RecoveryVersion >= 1;
+        bool CanRecoverReset(PurchaseInstruction instruction) => unique
+            && (instruction.ConfirmedResetInstanceId == null && instruction.ConfirmedResetMachineId == null
+                || instruction.ConfirmedResetInstanceId == player.ClientInstanceId && instruction.ConfirmedResetMachineId == player.MachineId);
         var downgrade = !modern && (room.Recovery.VersionedExecutors.Contains(source)
             || snapshot.Holders.Count > 3 && snapshot.ActiveRounds.Count > 1 && HasPurchaseWork(snapshot, uid)
                 && pinned?.ConnectionId != player.ConnectionId);
@@ -76,7 +79,7 @@ public sealed partial class RoomOperations
             var reason = downgrade ? "当前助手无法核对派工身份，请使用支持本轮的版本"
                 : !mine ? "正在等待原执行端核对作业" : "当前账号有多个执行端，等待确认唯一执行端";
             var cleanup = mine && unique ? room.Instructions.GetValueOrDefault(uid)?
-                .Where(i => i.Kind is "StopPurchase" or "ResetLocal" or "EndRound").ToArray() : null;
+                .Where(i => i.Kind is "StopPurchase" or "EndRound" || i.Kind == "ResetLocal" && CanRecoverReset(i)).ToArray() : null;
             return new(true, settings, null, cleanup ?? [], [], true, roomType, new(false, BlockedReason: reason), false, 1);
         }
         if (modern)
@@ -140,14 +143,15 @@ public sealed partial class RoomOperations
             if (pending?.Any(i => i.Kind == "WaitingTask" && acknowledged.Contains(i.Id)) == true)
                 room.State.ConfirmWaitingTask(uid);
             pending?.RemoveAll(i => i.Kind != "ManualOnline" && acknowledged.Contains(i.Id)
-                && !IsPurchaseReleaseInstruction(i) && (i.Kind != "ResetLocal" || unique)
+                && !IsPurchaseReleaseInstruction(i) && (i.Kind != "ResetLocal" || CanRecoverReset(i))
                 && (i.Kind != "CompletionAction" || canTakeCompletion || !modern && unique && room.State.IsTerminal));
         }
         string? blocked = null;
         if (request.OnlineReady && !registered)
         {
             if (generation <= 0) blocked = "等待有效上线编号";
-            else if (pending?.Any(i => i.Kind == "ResetLocal") == true) blocked = "等待执行端确认重置";
+            else if (pending?.FirstOrDefault(i => i.Kind == "ResetLocal") is { } pendingReset)
+                blocked = CanRecoverReset(pendingReset) ? "等待执行端确认重置" : "原执行端尚未确认重置；换机请重新确认重置";
             else if (room.State.IsEndingCancelledRound(uid) || awaitingReset && room.State.ResetReleasePending(uid))
                 blocked = "等待原轮作业退出或占位释放";
             else if (renewalStopped) blocked = "原上线续号已被人工停止，等待新的明确上线";
@@ -281,7 +285,7 @@ public sealed partial class RoomOperations
             }
         }
         var persisted = PersistPurchaseRoom(group, room);
-        var instructions = room.Instructions.GetValueOrDefault(uid)?.Where(i => (i.Kind != "ResetLocal" || unique)
+        var instructions = room.Instructions.GetValueOrDefault(uid)?.Where(i => (i.Kind != "ResetLocal" || CanRecoverReset(i))
             && (i.Kind != "WaitingTask" || !request.DeferForManualWork)
             && (i.Kind != "CompletionAction" || canTakeCompletion)
             && (!request.RegistrationProbe || i.Kind is "ManualOnline" or "ResetLocal" or "StopPurchase" or "EndRound")).ToArray() ?? [];

@@ -10,7 +10,7 @@ const TC_TERMINAL = [['', '保持软件和游戏打开'], ['closeGame', '关闭�
 const tc = { list:null, listError:'', loading:false, selected:'', doc:null, base:null, revision:'', dirty:false, saving:false, saveTimer:null,
     conflict:'', loadingDoc:false, selectedNode:'', starting:false, catalogBusy:false, consumed:new Map(), dragging:null };
 
-function tcReset() { clearTimeout(tc.saveTimer); Object.assign(tc, { list:null, listError:'', loading:false, selected:'', doc:null, base:null, revision:'', dirty:false, saving:false, conflict:'', selectedNode:'', starting:false }); }
+function tcReset() { clearTimeout(tc.saveTimer); Object.assign(tc, { list:null, listError:'', loading:false, loadingDoc:false, openRequest:null, selected:'', doc:null, base:null, revision:'', dirty:false, saving:false, conflict:'', selectedNode:'', starting:false }); }
 function tcState(run) { const s = mtPick(run, 'state'); return typeof s === 'number' ? TC_STATE[s] || String(s) : String(s || ''); }
 function tcFlows() { return (mtPick(tc.list, 'flows') || []).map(f => ({ id:mtPick(f, 'workflowId'), name:mtPick(f, 'name'), revision:mtPick(f, 'revision'),
     quarantined:mtPick(f, 'status') === 1 || mtPick(f, 'status') === 'Quarantined', reason:mtPick(f, 'quarantineReason'), unsupported:mtPick(f, 'unsupportedKinds') || [],
@@ -46,6 +46,9 @@ function tcNodeName(n) {
 }
 function tcEnabled(n) { return !(n.planDisabled === true || n.legacyFiltered === true); }
 function tcWeekText(n) { const w = tcStrat(n, 'condition.weekdays'); if (!w) return '每天'; const d = Array.isArray(w.days) ? w.days : []; return d.length ? d.map(x => String(x).slice(1)).join('/') : '未选择日期'; }
+function tcNodeRoomText(n) {
+    return n.room ? (n.room.online === true ? '上线 · ' : '') + (n.room.name || n.room.profileId || '原目标未核对') : '不切换';
+}
 function tcWindowText(n) {
     const w = n.timeWindow; if (!w) return '全天';
     const ok = /^\d\d:\d\d$/; if (!ok.test(w.start) || !ok.test(w.end)) return '时段无效';
@@ -99,14 +102,18 @@ function tcBlocking(id) { return tcActive().map(tcRunView).find(v => v.id === id
 
 // ---------- 读取与轮询 ----------
 async function tcLoad(silent) {
+    const target = mt.target, generation = mt.generation;
+    const current = () => target === mt.target && generation === mt.generation;
     // 操作后的刷新若碰上正在进行的轮询，等它结束再读一次，避免显示操作前的旧列表。
-    if (tc.loading) { const prev = tc.loadPromise; await prev?.catch(() => {}); if (tc.loading) return tc.loadPromise; }
+    if (tc.loading) { const prev = tc.loadPromise; await prev?.catch(() => {}); if (!current()) return; if (tc.loading) return tc.loadPromise; }
     tc.loading = true;
-    let done; tc.loadPromise = new Promise(r => done = r);
+    let done; const loading = tc.loadPromise = new Promise(r => done = r);
     try {
-        const reply = await mtRead('task.list', undefined, { timeout:20000 });
+        const reply = await mtRead('task.list', undefined, { target, timeout:20000 });
+        if (!current()) return;
         tc.list = reply.data || {}; tc.listAt = performance.now(); tc.listError = '';
         if (mt.unconfirmed) await mtReconcile(true);
+        if (!current()) return;
         const flows = tcFlows();
         if (tc.selected && !flows.some(f => f.id === tc.selected)) { tc.selected = ''; tc.doc = null; }
         if (!tc.selected) { const f = flows.find(x => tcCanStart(x) && !tcBlocking(x.id)) || flows.find(tcCanStart) || flows.find(tcCanEdit) || flows.find(f => !f.quarantined); if (f) await tcOpen(f.id, true); }
@@ -117,14 +124,16 @@ async function tcLoad(silent) {
                 else await tcOpen(tc.selected, true);
             }
         }
-        if (!silent) mtToast('已读取执行端任务中心。');
-    } catch (error) { tc.listError = error.message; mtToast('执行端任务中心不可用：' + error.message, true); }
-    finally { tc.loading = false; done(); }
+        if (!silent && current()) mtToast('已读取执行端任务中心。');
+    } catch (error) { if (current()) { tc.listError = error.message; mtToast('执行端任务中心不可用：' + error.message, true); } }
+    finally { if (tc.loadPromise === loading) tc.loading = false; done(); }
 }
 async function tcPoll() {
     if (mt.tab !== 'history' && (mt.tab !== 'taskcenter' || tc.saving || tc.starting)) return;
+    const target = mt.target, generation = mt.generation;
     const before = tc.listSig, docBefore = tc.revision + tc.selected;
     await tcLoad(true);
+    if (target !== mt.target || generation !== mt.generation) return;
     // serverTime 每次都变，比较时去掉；数据和打开的计划都没变就不重绘（保留展开的明细、拖动和点击）。
     const { serverTime, ServerTime, ...rest } = tc.list || {};
     tc.listSig = JSON.stringify(rest);
@@ -141,17 +150,23 @@ function tcRenderNodesClock() {
     if (tc.doc?.nodeTimeWindowEnabled && !tc.dragging && !mtDialog('tcDialog').open) tcRenderNodes();
 }
 async function tcOpen(id, quiet) {
+    if (quiet && tc.loadingDoc) return;
+    const target = mt.target, generation = mt.generation, request = Symbol(id);
+    tc.openRequest = request;
+    const current = () => target === mt.target && generation === mt.generation && tc.openRequest === request;
     if (tc.dirty && !quiet && !(await tcFlush())) return;
+    if (!current()) return;
     tc.loadingDoc = true;
     try {
-        const reply = await mtRead('task.flow.get', id);
+        const reply = await mtRead('task.flow.get', id, {target});
+        if (!current()) return;
         const doc = reply.data;
         if (!doc || typeof doc !== 'object' || !reply.revision) throw new Error('执行端计划为空');
         if (doc.workflowId && doc.workflowId !== id) throw new Error('执行端计划身份不匹配');
         tc.selected = id; tc.doc = doc; tc.base = mtClone(doc); tc.revision = reply.revision; tc.dirty = false; tc.conflict = '';
         if (!tc.doc.nodes?.some(n => n.nodeId === tc.selectedNode)) tc.selectedNode = '';
-    } catch (error) { mtToast('打开执行端计划失败：' + error.message, true); }
-    finally { tc.loadingDoc = false; }
+    } catch (error) { if (current()) mtToast('打开执行端计划失败：' + error.message, true); }
+    finally { if (tc.openRequest === request) tc.loadingDoc = false; }
 }
 
 // ---------- 保存（防抖；带修订；冲突保留草稿） ----------
@@ -166,8 +181,9 @@ async function tcSave() {
     if (!tc.dirty || tc.saving || !tc.doc) return !tc.dirty;
     if (tc.conflict) { mtToast(tc.conflict, true); return false; }
     tc.saving = true; tcRenderPlanHead();
-    const snapshot = JSON.stringify(tc.doc), id = tc.selected, target = mt.target;
-    const reply = await mtOperate('task.flow.save', mtClone(tc.doc), { expectedRevision:() => tc.revision, flowEditVersion:1, label:'保存任务计划', scope:id, proceedAfterCheck:true });
+    const doc = tc.doc, snapshot = JSON.stringify(doc), id = tc.selected, target = mt.target;
+    const reply = await mtOperate('task.flow.save', mtClone(doc), { target, stillCurrent:() => target === mt.target && id === tc.selected,
+        expectedRevision:() => tc.revision, flowEditVersion:1, label:'保存任务计划', scope:id, proceedAfterCheck:true });
     if (id !== tc.selected || target !== mt.target) return false;
     tc.saving = false;
     if (reply.status === 'ok' && reply.revision && id === tc.selected && target === mt.target) {
@@ -267,7 +283,7 @@ function tcRenderNodes() {
             const acc = tcStrat(n, 'prerequisite.account'), out = doc.nodeTimeWindowEnabled && !tcInWindow(n, now) && tcEnabled(n);
             return `<div class="tc-tr${n.nodeId === tc.selectedNode ? ' selected' : ''}${tcEnabled(n) ? '' : ' off'}${trace.node(n.nodeId) === 'running' ? ' is-running' : ''}" role="row" data-node="${mte(n.nodeId)}"${editable ? ' draggable="true"' : ''}>
               <span class="mt-grip" aria-hidden="true">${editable ? '⠿' : ''}</span><span class="tc-idx">${i + 1}${n.nodeId === marker ? '<i class="tc-start" title="点击启动计划时从这里开始">起点</i>' : ''}</span>
-              <span class="tc-name"><b class="mt-break">${mte(tcNodeName(n))}${tcRunBadge(n, trace)}</b><small>${TC_KIND[n.kind]}${tcStrat(n, 'execution.failure') ? ' · ' + (tcStrat(n, 'execution.failure').onFailure === 'continue' ? '失败继续' : '失败停止') : ''}${n.legacyFiltered ? ' · 沿用旧版计划设置' : ''}</small></span>
+              <span class="tc-name"><b class="mt-break">${mte(tcNodeName(n))}${tcRunBadge(n, trace)}</b><small>${TC_KIND[n.kind]}${tcStrat(n, 'execution.failure') ? ' · ' + (tcStrat(n, 'execution.failure').onFailure === 'continue' ? '失败继续' : '失败停止') : ''}${n.legacyFiltered ? ' · 沿用旧版计划设置' : ''}${n.room ? ' · 房间 ' + mte(tcNodeRoomText(n)) : ''}</small></span>
               <button class="tc-cell" data-edit="week"${editable ? '' : ' disabled'}><span class="tc-label">执行日期</span>${mte(tcWeekText(n))}</button>
               <button class="tc-cell${out ? ' is-out' : ''}" data-edit="window"${editable ? '' : ' disabled'}><span class="tc-label">执行时段</span>${mte(tcWindowText(n))}${tcWindowOpts(n) ? `<small class="tc-win-opts">${mte(tcWindowOpts(n))}</small>` : ''}${out ? ` <i class="tc-out">${tcWaitStart(n, now) ? '等到 ' + tcWaitStart(n, now) : '时段外'}</i>` : ''}</button>
               <button class="tc-cell" data-edit="account"${editable ? '' : ' disabled'}><span class="tc-label">账号</span>${acc ? mte(tcMask(acc.uid)) : '未绑定账号'}</button>
@@ -313,7 +329,8 @@ function tcNewNodeId() { let id; do id = 'n-' + mtNewId().slice(0, 8); while (tc
 // ---------- 弹窗：节点设置（执行日期 / 时段 / 账号 / 失败处理 / 优先级） ----------
 function tcDialogShell(title, sub, body, foot) {
     const dialog = mtDialog('tcDialog');
-    dialog.innerHTML = `<header class="mt-dialog-head"><div><h3 class="mt-break">${title}</h3>${sub ? `<p class="dodoco-hint mt-break">${sub}</p>` : ''}</div><button class="dd-btn dd-btn-sm" data-close>关闭</button></header><div class="tc-dialog-body">${body}</div>${foot ? `<footer class="tc-dialog-foot">${foot}</footer>` : ''}`;
+    dialog.innerHTML = `<header class="mt-dialog-head"><div><h3 class="mt-break" id="tcDialogTitle">${title}</h3>${sub ? `<p class="dodoco-hint mt-break">${sub}</p>` : ''}</div><button class="dd-btn dd-btn-sm" data-close>关闭</button></header><div class="tc-dialog-body">${body}</div>${foot ? `<footer class="tc-dialog-foot">${foot}</footer>` : ''}`;
+    dialog.setAttribute('aria-labelledby', 'tcDialogTitle');
     dialog.querySelector('[data-close]').onclick = () => dialog.close();
     if (!dialog.open) dialog.showModal();
     return dialog;
@@ -380,10 +397,50 @@ function tcNodeDialog(node, focus) {
         } catch (error) { mtToast(error.message, true); }
     };
 }
+function tcNodeRoomDialog(node) {
+    if (!String(node.kind).startsWith('resource.') || !tcCanEdit(tcFlow()) || !mtFlowRoomAndHoldersSupported()) return;
+    const context = tcFlowContext(), nodeId = node.nodeId, original = node.room, originalRoom = JSON.stringify(original), ref = JSON.stringify(node.ref);
+    const dialog = tcDialogShell('执行房间', mte(tcNodeName(node)), `<section class="tc-sec" data-room-editor><div data-task-room-picker></div>
+        <label class="dd-check"><input type="checkbox" data-online${original?.online === true ? ' checked' : ''}>到达房间后上线</label>
+        <p class="dodoco-hint">只影响这一项任务。房间就绪后才执行；勾选上线时，还会等待上线登记确认。</p>
+        <p class="tc-flow-error" data-error role="alert"></p></section>`,
+    `${original ? '<button class="dd-btn dd-btn-sm" data-room-clear>不切换</button>' : ''}<button class="dd-btn" data-cancel>取消</button><button class="dd-btn dd-btn-primary" data-ok disabled>保存</button>`);
+    const panel = dialog.querySelector('[data-room-editor]'), online = panel.querySelector('[data-online]'), save = dialog.querySelector('[data-ok]');
+    let selected;
+    const current = () => dialog.open && dialog.querySelector('[data-room-editor]') === panel && tcFlowContextCurrent(context) && mtFlowRoomAndHoldersSupported();
+    const resolve = list => mtResolveRoom(selected?.id ?? original?.profileId, selected ? null : original?.name, list);
+    const sync = () => { save.disabled = !current() || !resolve() || (!selected && online.checked === (original?.online === true)); };
+    const commit = clear => {
+        try {
+            if (!current()) throw new Error('执行端或计划已改变，房间未修改。请重新打开设置。');
+            const matches = (tc.doc?.nodes || []).filter(n => n.nodeId === nodeId);
+            const n = matches[0];
+            if (matches.length !== 1 || n.kind !== node.kind || JSON.stringify(n.ref) !== ref || JSON.stringify(n.room) !== originalRoom)
+                throw new Error('原任务或房间设置已被修改，未覆盖新内容；请重新打开设置。');
+            if (clear) delete n.room;
+            else {
+                const room = resolve();
+                if (!room) throw new Error('原房间不可用，请刷新列表后选择执行端房间。');
+                n.room = { ...n.room, name:room.name, online:online.checked, profileId:room.id };
+            }
+            dialog.close(); tcEdited(clear ? '已取消此任务的切房设置，正在自动保存。' : '已修改此任务的执行房间，正在自动保存。');
+        } catch (error) { panel.querySelector('[data-error]').textContent = error.message; }
+    };
+    save.onclick = () => { if (!save.disabled) commit(false); };
+    const clear = dialog.querySelector('[data-room-clear]'); if (clear) clear.onclick = () => commit(true);
+    dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+    online.onchange = sync;
+    mtBindRoomPicker(panel.querySelector('[data-task-room-picker]'), {
+        label:'目标助手房间', saved:() => selected?.label || original?.name || original?.profileId || '', resolve,
+        change:room => { selected = room; sync(); }, current, checked:sync,
+    });
+    sync();
+}
 function tcNodeMenu(node) {
     const f = tcFlow(), editable = tcCanEdit(f), res = typeof tcCompositionSiblings === 'function' ? tcCompositionSiblings(node) : tcResourceNodes(), i = res.indexOf(node), marker = tcStartMarker();
     const block = tcBlocking(f.id), canEntry = typeof tcCanUseEntry !== 'function' || tcCanUseEntry(node.nodeId);
     const resource = String(node.kind).startsWith('resource.'), owner = typeof tcLaneOwner === 'function' ? tcLaneOwner(node.nodeId) : null;
+    const roomEditable = resource && editable && typeof mtFlowRoomAndHoldersSupported === 'function' && mtFlowRoomAndHoldersSupported();
     const dialog = tcDialogShell(mte(tcNodeName(node)), resource ? `第 ${i + 1} 项 · ${TC_KIND[node.kind]}` : node.lanes ? '车道操作' : '流程操作', `<div class="tc-menu">
         ${resource ? `<button class="dd-btn" data-a="single"${!tcCanStart(f) || block || tc.starting || !canEntry ? ' disabled' : ''}>▶ 启动单任务（只执行这一项）</button>` : ''}
         <button class="dd-btn" data-a="from"${!tcCanStart(f) || block || tc.starting || !canEntry ? ' disabled' : ''}>⏵⏵ 从这里开始执行到最后</button>
@@ -391,6 +448,7 @@ function tcNodeMenu(node) {
         ${editable ? `<button class="dd-btn" data-a="mark"${!canEntry && marker !== node.nodeId ? ' disabled' : ''}>${marker === node.nodeId ? '清除「在此执行」起点' : '设为起点（下次点「连续一条龙」从这里开始）'}</button>
         ${resource ? `<button class="dd-btn" data-a="up"${i === 0 ? ' disabled' : ''}>↑ 上移</button><button class="dd-btn" data-a="down"${i === res.length - 1 ? ' disabled' : ''}>↓ 下移</button>
         <button class="dd-btn" data-a="dup">复制此配置单</button><button class="dd-btn" data-a="settings">配置单设置…</button>
+        ${roomEditable || node.room ? `<button class="dd-btn" data-a="room"${roomEditable ? '' : ' disabled title="当前助手未提供执行房间编辑能力"'}>执行房间：${mte(tcNodeRoomText(node))}</button>` : ''}
         ${node.kind === 'resource.independentTask' ? '<p class="dodoco-hint">使用执行端 BGI「独立任务」页的设置。</p>' : `<button class="dd-btn" data-a="ref">读取刚才的修改（同步 BGI 引用修订）</button>
         <button class="dd-btn" data-a="editor" title="在执行端桌面打开 BGI 资源编辑器">在执行端打开 BGI 资源编辑器</button>`}
         <button class="dd-btn dd-btn-danger" data-a="del">删除此配置单</button>` : ''}` : ''}</div>`);
@@ -406,6 +464,7 @@ function tcNodeMenu(node) {
             tc.selectedNode = copy.nodeId; return tcEdited(`已复制「${tcNodeName(node)}」`);
         }
         if (a === 'settings') return tcNodeDialog(node);
+        if (a === 'room') return tcNodeRoomDialog(node);
         if (a === 'ref') return tcRefreshRef(node);
         if (a === 'editor') return tcOpenEditor(node);
         if (a === 'del') {
@@ -649,7 +708,7 @@ async function tcStart(entryNodeId, stopAfterNodeId, fromHere) {
         if (entry && typeof tcCanUseEntry === 'function' && !tcCanUseEntry(entry)) return mtToast('当前起点已失效或节点身份重复。本次没有启动，请重新选择起点或清除旧起点。', true);
         const label = stopAfterNodeId ? '启动单任务' : fromHere ? '从此处开始执行' : '连续一条龙';
         const reply = await mtOperate('task.run.start', { workflowId:f.id, entryNodeId:entry, expectedRevision:tc.revision, stopAfterNodeId:stopAfterNodeId || null }, { label, onStage:mtStageBar, waitBudget:12000 });
-        if (reply.status === 'ok') mtStageBar('done', (reply.message || `「${label}」已受理`) + '；运行进度以上方运行卡片为准。');
+        if (reply.status === 'ok') mtStageBar('accepted', (reply.message || `「${label}」已受理`) + '；运行进度和最终结果以运行记录为准。');
         await tcLoad(true);
         if (mt.tab === 'taskcenter') { tcRenderNodes(); tcRenderFlowChart(); }
     } finally { tc.starting = false; if (mt.tab === 'taskcenter') { tcRenderRuns(); tcRenderPlans(); tcRenderPlanHead(); } }

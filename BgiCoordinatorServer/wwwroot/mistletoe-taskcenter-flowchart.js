@@ -3,7 +3,8 @@
 // 按该计划最近一次运行的本轮记录点亮走过的节点与路线，没走的路线灰显。只读运行记录，不写计划。
 const TC_FC_GEO = { nw:232, nh:70, vg:40, hg:32, bg:40, pad:30, fp:14, ft:26 };
 const TC_FC_EDGE = { n:'#7f7aa2', yes:'#6fd8ce', no:'#e88a6f', fire:'#ffc857', jump:'#b39ddb' };
-const TC_FC_RUN = { running:'执行中…', success:'✓ 完成', failed:'✗ 未完成', skipped:'已跳过', jumped:'本轮跳过（跳转）', condTrue:'→ 是', condFalse:'→ 否' };
+const TC_FC_RUN = { running:'执行中…', success:'✓ 完成', failed:'✗ 未完成', skipped:'已跳过', jumped:'本轮跳过（跳转）', condTrue:'→ 是', condFalse:'→ 否',
+    accepted:'已受理（未等待完成）', waitEnded:'限时等待结束', waitCancelled:'已停止等待（原结果未确认）', unknown:'结果未确认' };
 const TC_FC_EXPAND_KEY = 'mistletoe.taskcenter.autoExpandBranch';
 const tcfc = { view:{ zoom:1, x:0, y:0, w:0, h:0, mode:'fit' }, key:'', laneSeen:new Map() };
 
@@ -13,12 +14,12 @@ function tcSetAutoExpand(on) { try { localStorage.setItem(TC_FC_EXPAND_KEY, on ?
 
 /** 最近一次运行在本轮走过的路径（同 PC TaskCenterRunTrace）。 */
 function tcRunTrace(doc = tc.doc) {
-    const empty = { run:null, round:0, active:false, node:() => '', step:() => '', lane:() => null, key:'' };
+    const empty = { run:null, round:0, active:false, node:() => '', step:() => '', stepNote:() => '', lane:() => null, key:'' };
     if (!doc || !tc.selected) return empty;
     const run = tcLatestTraceRun(); if (!run) return empty;
     const outs = run.nodeOutcomes || [], round = run.cursor?.loopIteration ?? Math.max(0, ...outs.map(o => o.loopIteration || 0));
     const st = tcState(run), active = ['Planned','Running','Waiting','Paused','Completing','LocalWaitParking','OnlineHoeingParking'].includes(st);
-    const nodes = new Map(), steps = new Map();
+    const nodes = new Map(), steps = new Map(), notes = new Map();
     for (const o of outs.filter(o => (o.loopIteration || 0) === round))
         nodes.set(o.nodeId, { succeeded:'success', branchYes:'condTrue', branchNo:'condFalse', skippedUser:'skipped', skippedFilter:'skipped' }[o.result] || (o.result ? 'failed' : ''));
     if (active && run.cursor && (run.cursor.loopIteration || 0) === round && !nodes.has(run.cursor.nodeId)) nodes.set(run.cursor.nodeId, 'running');
@@ -28,8 +29,12 @@ function tcRunTrace(doc = tc.doc) {
         const prefix = `taskFlowStep:${n.nodeId}:${round}:`;
         for (const [k, v] of Object.entries(bag)) {
             if (!k.startsWith(prefix) || typeof v !== 'string') continue;
-            const id = k.slice(prefix.length); if (id.includes(':')) continue;
-            const s = { done:'success', yes:'condTrue', conditionYes:'condTrue', no:'condFalse', conditionNo:'condFalse', waiting:active ? 'running' : 'failed', executing:active ? 'running' : 'failed' }[v];
+            const id = k.slice(prefix.length);
+            if (id.endsWith(':holderMessage')) { notes.set(n.nodeId + '/' + id.slice(0, -':holderMessage'.length), v); continue; }
+            if (id.includes(':')) continue;
+            const s = { done:'success', yes:'condTrue', conditionYes:'condTrue', no:'condFalse', conditionNo:'condFalse',
+                accepted:'accepted', waitEnded:'waitEnded', waitCancelled:'waitCancelled', failed:'failed', skipped:'skipped',
+                waiting:active ? 'running' : 'unknown', executing:active ? 'running' : 'unknown' }[v];
             if (s) steps.set(n.nodeId + '/' + id, s);
         }
         // 内部判断执行完后检查点改写为 done：按哪一支子链留下检查点推出所走分支。
@@ -68,9 +73,9 @@ function tcRunTrace(doc = tc.doc) {
     }
     return { run, round, active, state:st,
         node:id => jumped.has(id) ? 'jumped' : nodes.get(id) || '', step:(owner, id) => steps.get(owner + '/' + id) || '',
-        jumped:id => jumped.has(id),
+        stepNote:(owner, id) => notes.get(owner + '/' + id) || '', jumped:id => jumped.has(id),
         lane:lane => ({ condTrue:true, condFalse:false })[nodes.get(ownerOf(lane))] ?? null,
-        key:`${run.runId}|${run.recordRevision}|${st}|${round}|${[...nodes].join(',')}|${[...steps].join(',')}|${[...jumped].join(',')}` };
+        key:`${run.runId}|${run.recordRevision}|${st}|${round}|${[...nodes].join(',')}|${[...steps].join(',')}|${[...jumped].join(',')}|${[...notes].join(',')}` };
 }
 
 /** 任务卡摘要：日期 · 账号/UID · 失败处理 · 执行时段（与 PC 同口径）。 */
@@ -78,6 +83,7 @@ function tcFcTaskSummary(doc, n) {
     if (!tcEnabled(n)) return '已停用，执行时跳过';
     const acc = tcStrat(n, 'prerequisite.account'), fail = tcStrat(n, 'execution.failure');
     const parts = [tcStrat(n, 'condition.weekdays') ? '星期 ' + tcWeekText(n).replace(/\//g, '') : '每天', acc ? '账号 ' + tcMask(acc.uid) : '未绑定账号'];
+    if (n.room) parts.push('房间 ' + tcNodeRoomText(n));
     if (fail) parts.push(fail.onFailure === 'continue' ? '失败继续' : '失败停止');
     if (n.timeWindow) parts.push('时段 ' + tcWindowText(n) + (tcWindowOpts(n) ? '（' + tcWindowOpts(n) + '）' : '') + (doc.nodeTimeWindowEnabled ? '' : '（总开关关闭，不生效）'));
     return parts.join(' · ');
@@ -143,7 +149,8 @@ function tcFcLayout(doc, trace) {
             const info = MT_KIND[s.kind] || { icon:'▶', color:'#90A4AE', name:s.kind }, state = trace.step(owner, s.id);
             const type = s.id === exitId ? '路线选择条件' : MT_COND.has(s.kind) ? '判断' : MT_FIRE.has(s.kind) ? '触发器' : '动作';
             let sum = tcFlowSummary(s); if ((s.beforeAttemptSteps || []).length) sum += `；任务每次开始前执行 ${s.beforeAttemptSteps.length} 个动作`;
-            const c = card({ icon:info.icon, color:info.color, name:tcFlowLabel(s), type, sum, state, off:s.enabled === false, nodeId:owner, stepId:s.id });
+            const note = trace.stepNote(owner, s.id);
+            const c = card({ icon:info.icon, color:info.color, name:tcFlowLabel(s), type, sum, note, state, off:s.enabled === false, nodeId:owner, stepId:s.id });
             if (MT_COND.has(s.kind) && s.id !== exitId) {
                 const y = (s.trueSteps || []).length ? steps(owner, s.trueSteps) : pill('（空）'), n = (s.falseSteps || []).length ? steps(owner, s.falseSteps) : pill('（空）');
                 return split(c, y, n, '是', '否', state === 'condTrue' ? true : state === 'condFalse' ? false : null);
@@ -251,7 +258,7 @@ function tcRenderFlowChart() {
         + g.edges.map(e => `<path d="${path(e)}" stroke="${TC_FC_EDGE[e.c]}" stroke-opacity="${e.dim ? .22 : e.lit ? 1 : .72}" stroke-width="${e.lit ? 2.6 : 1.6}" fill="none"${e.dash ? ' stroke-dasharray="6 5"' : ''}${e.arrow ? ` marker-end="url(#tc-ar-${e.c})"` : ''}/>`).join('') + '</svg>'
         + g.labels.map(l => `<span class="mt-elabel${l.dim ? ' dim' : ''}${l.lit ? ' lit' : ''}" style="left:${l.x + pad}px;top:${l.y + pad}px;color:${TC_FC_EDGE[l.c]}">${mte(l.t)}</span>`).join('')
         + g.pills.map(p => `<span class="${p.cls === 'gold' ? 'mt-start tc-fc-pill' : 'mt-ph'}${p.dim ? ' dim' : ''}" style="left:${p.x + pad}px;top:${p.y + pad}px;width:${p.w}px;height:${p.h}px">${mte(p.t)}</span>`).join('')
-        + g.cards.map(c => `<button type="button" class="mt-node${c.state ? ' st-' + c.state : ''}${c.dim ? ' dim' : ''}${c.off ? ' off' : ''}"${data(c)} style="left:${c.x + pad}px;top:${c.y + pad}px;width:${TC_FC_GEO.nw}px;height:${TC_FC_GEO.nh}px;--c:${c.color}" title="${mte(c.name + '\n' + c.sum)}">`
+        + g.cards.map(c => `<button type="button" class="mt-node${c.state ? ' st-' + c.state : ''}${c.dim ? ' dim' : ''}${c.off ? ' off' : ''}"${data(c)} style="left:${c.x + pad}px;top:${c.y + pad}px;width:${TC_FC_GEO.nw}px;height:${TC_FC_GEO.nh}px;--c:${c.color}" title="${mte([c.name, c.sum, c.note].filter(Boolean).join('\n'))}">`
             + `${c.state && (!c.dim || c.state === 'jumped') ? `<span class="mt-node-st">${TC_FC_RUN[c.state]}</span>` : c.off ? '<span class="mt-node-st">已停用</span>' : ''}`
             + `<span class="mt-ic">${c.icon}</span><span class="mt-node-tx"><b>${mte(c.name)}</b><small>${mte(c.type)} · ${mte(c.sum)}</small></span></button>`).join('');
     tcfc.view.w = W; tcfc.view.h = H;

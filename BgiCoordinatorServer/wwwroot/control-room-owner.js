@@ -81,17 +81,20 @@
     function mount(host, options) {
         let chosen = null, identity = null, adapter = null, inner = null, disposed = false, generation = 0;
         let mode = options.mode || 'profiles';
+        const modes = [['profiles','房间档案'],['orchestration','任务编排'],['special','联机房间操作'],['execution','房间执行设置'],['holders','小号管理'],['groupConfig','编辑配置组'],['logs','日志备份'],['avatar','成员头像']];
         let content;
         const message = text => { const status=host.querySelector('[data-owner-status]'); if(status)status.textContent=text || ''; options.onMessage?.(text); };
         const current = () => !!chosen && options.ready(chosen) && !disposed;
         const getTargets = () => options.targets().filter(t => t?.instanceId && t?.machineId && !t.isObserver);
         const shell = () => {
             const targets = getTargets();
-            host.innerHTML = `<div class="room-owner-head"><label>本人执行端<select data-owner-target><option value="">选择执行端</option>${targets.map(t=>`<option value="${e(targetKey(t))}" ${chosen&&targetKey(t)===targetKey(chosen)?'selected':''}>${e(t.name || t.uid)} · ${e(t.uid)} · ${e(t.local?'本机':t.roomLabel || t.instanceId.slice(0,8))}${t.online?'':'（待确认）'}</option>`).join('')}</select></label><button class="btn btn-secondary" data-owner-refresh>刷新</button><button class="btn btn-secondary" data-owner-mode>${mode==='profiles'?'任务编排':'房间档案'}</button></div><p class="room-owner-status note" data-owner-status role="status"></p><div data-owner-content></div>`;
+            host.innerHTML = `<div class="room-owner-head"><label>本人执行端<select data-owner-target><option value="">选择执行端</option>${targets.map(t=>`<option value="${e(targetKey(t))}" ${chosen&&targetKey(t)===targetKey(chosen)?'selected':''}>${e(t.name || t.uid)} · ${e(t.uid)} · ${e(t.local?'本机':t.roomLabel || t.instanceId.slice(0,8))}${t.online?'':'（待确认）'}</option>`).join('')}</select></label><button class="btn btn-secondary" data-owner-refresh>刷新</button>${modes.map(([id,label])=>`<button type="button" class="btn btn-secondary" data-owner-mode="${id}" aria-pressed="${mode===id}">${label}</button>`).join('')}</div><p class="room-owner-status note" data-owner-status role="status"></p><div data-owner-content></div>`;
             content = host.querySelector('[data-owner-content]');
             host.querySelector('[data-owner-target]').onchange = async ev => { chosen = targets.find(t=>targetKey(t)===ev.target.value)||null; options.onSelect?.(chosen?targetKey(chosen):''); await load(); };
             host.querySelector('[data-owner-refresh]').onclick = () => { if(chosen)chosen=getTargets().find(t=>targetKey(t)===targetKey(chosen))||chosen;load(); };
-            host.querySelector('[data-owner-mode]').onclick = () => {mode=mode==='profiles'?'orchestration':'profiles';load();};
+            host.querySelectorAll('[data-owner-mode]').forEach(button=>button.onclick=()=>{
+                if(mode!==button.dataset.ownerMode){mode=button.dataset.ownerMode;load();}
+            });
         };
         async function load() {
             const epoch=++generation;
@@ -119,28 +122,84 @@
                 if(adapter.pending()) {
                     message('上次房间操作尚未核对。请使用「核对上次操作」，不会重发。');
                 }
+                const target = chosen;
+                const baseAdapter = adapter;
+                const scoped = {...adapter, memberUid:options.memberUid, reconcile:async ()=>{
+                    try {return await baseAdapter.reconcile();} finally {if(!disposed&&epoch===generation)renderPendingAction();}
+                }, acknowledgeUnknown:()=>{baseAdapter.acknowledgeUnknown();if(!disposed&&epoch===generation)renderPendingAction();},
+                    members:()=>options.members?.(target)||[], selectedUids:()=>options.selectedUids?.(target)||[],
+                    roomCode:()=>options.roomCode?.(target)||'', operate:async (...args)=>{
+                        try { return await baseAdapter.operate(...args); }
+                        finally { if(!disposed&&epoch===generation)renderPendingAction(); }
+                    }};
                 let mounted;
-                if (mode==='orchestration') {
+                if (mode==='special') {
+                    if(!pick(identity,'capabilities')?.includes('roomSpecialWebV1') || !window.webRoomSpecial)
+                        throw new Error('此执行端未提供网页联机房间操作。');
+                    const expectedRoom = scoped.roomCode();
+                    if(!expectedRoom)throw new Error('请先确认目标执行端在网页已连接的房间中。');
+                    const ready = () => baseAdapter.ready() && scoped.roomCode() === expectedRoom;
+                    mounted=window.webRoomSpecial.mount(content,{...scoped, ready, read:async (...args)=>{
+                        const r=await baseAdapter.read(...args);
+                        const room=pick(r.data,'roomCode');
+                        if(!ready()||expectedRoom&&room&&room!==expectedRoom)throw new Error('执行端所在房间已变化，请重新打开。');
+                        return r;
+                    }});
+                } else if (mode==='execution') {
+                    if(!pick(identity,'capabilities')?.includes('roomExecutionWebV1') || !window.webRoomExecution)
+                        throw new Error('此执行端未提供网页房间执行设置。');
+                    mounted=window.webRoomExecution.mount(content,scoped);
+                } else if (mode==='groupConfig') {
+                    if(!pick(identity,'capabilities')?.includes('roomGroupConfigWebV1') || !window.webRoomGroupConfig)
+                        throw new Error('此执行端未提供网页配置组编辑。');
+                    mounted=window.webRoomGroupConfig.mount(content,scoped);
+                } else if (mode==='avatar') {
+                    if(!pick(identity,'capabilities')?.includes('roomAvatarWebV1') || !window.webRoomAvatar)
+                        throw new Error('此执行端未提供网页头像编辑。');
+                    mounted=window.webRoomAvatar.mount(content,scoped);
+                } else if (mode==='holders') {
+                    if(!pick(identity,'capabilities')?.includes('roomHoldersWebV1') || !window.webRoomHolderTools)
+                        throw new Error('此执行端未提供网页小号管理。');
+                    mounted=window.webRoomHolderTools.mount(content,scoped);
+                } else if (mode==='logs') {
+                    if(!pick(identity,'capabilities')?.includes('roomLogsWebV1') || !window.webRoomLogTools)
+                        throw new Error('此执行端未提供网页登录备份。');
+                    mounted=window.webRoomLogTools.mount(content,scoped);
+                } else if (mode==='orchestration') {
                     if(!pick(identity,'capabilities')?.includes('roomOrchestrationV1'))throw new Error('此执行端未提供网页编排。');
                     mounted=window.roomOrchestration.mount(content,adapter);
                 } else if(pick(identity,'capabilities')?.includes('roomProfilesV1')) mounted=await mountProfiles(content,adapter);
                 else throw new Error('此执行端未提供网页房间档案。');
                 if(epoch!==generation||disposed){mounted?.dispose?.();return;}
                 inner=mounted;
-                if(adapter.pending()) {
+                function renderPendingAction() {
+                    const existing=host.querySelector('[data-owner-pending]');
+                    if(!baseAdapter.pending()){existing?.remove();return;}
+                    if(existing)return;
+                    const controls=document.createElement('div');controls.dataset.ownerPending='';controls.className='room-owner-actions';
                     const b=document.createElement('button');b.type='button';b.className='btn btn-secondary';b.textContent='核对上次操作';
-                    host.querySelector('.room-owner-head').append(b);
-                    b.onclick=async()=>{const r=await adapter.reconcile();message(r?.message||'尚未确认');if(r&&['ok','rejected'].includes(r.status)){await load();return;}
-                        if(r?.status==='unknown'&&r.operationId===adapter.pending()?.id){
-                            const release=document.createElement('button');release.type='button';release.className='btn btn-secondary';release.textContent='已人工核对';
-                            release.onclick=()=>{if(confirm('请先核对执行端实际状态。解除待核对不会认定原操作成功或失败，也不会重发。确认继续？')){adapter.acknowledgeUnknown();load();}};
-                            b.replaceWith(release);
-                        }};
+                    controls.append(b);host.querySelector('.room-owner-head').after(controls);
+                    b.onclick=async()=>{
+                        b.disabled=true;
+                        try {
+                            const r=await baseAdapter.reconcile();
+                            if(disposed||epoch!==generation)return;
+                            message(r?.message||'尚未确认');
+                            if(!baseAdapter.pending()){controls.remove();inner?.refresh?.();return;}
+                            if(r?.status==='unknown'&&r.operationId===baseAdapter.pending()?.id&&!controls.querySelector('[data-release]')){
+                                const release=document.createElement('button');release.type='button';release.className='btn btn-secondary';release.textContent='已人工核对';release.dataset.release='';
+                                release.onclick=()=>{if(confirm('请先核对执行端实际状态。解除待核对不会认定原操作成功或失败，也不会重发。确认继续？')){baseAdapter.acknowledgeUnknown();renderPendingAction();}};
+                                controls.append(release);
+                            }
+                        } finally { b.disabled=false; }
+                    };
                 }
+                renderPendingAction();
             } catch(error) { if(epoch===generation&&!disposed) message(error.message); }
         }
         const initial = getTargets();
-        chosen = initial.find(t=>targetKey(t)===options.initialTargetKey) || (!options.initialTargetKey?initial.find(t=>t.local&&t.online):null) || null;
+        chosen = initial.find(t=>targetKey(t)===options.initialTargetKey) || (!options.initialTargetKey
+            ? initial.find(t=>t.local&&t.online) || (initial.filter(t=>t.mine&&t.online).length===1 ? initial.find(t=>t.mine&&t.online) : null) : null) || null;
         void load();
         let renewing=false;
         return {refresh:()=>{
@@ -150,12 +209,116 @@
             if((!chosen||!current())&&candidate){renewing=true;chosen=candidate;void load().finally(()=>{renewing=false;});return;}
             if(!current()&&inner){
                 inner.refresh?.();
-                message(host.querySelector('[name=purchaseMainSeconds]')?'执行端已断开，以下团购信息仅供查看历史，等待重新连接。':'原执行端状态待核对。');
+                message(host.querySelector('[name=mainOnlineWaitSeconds]')?'执行端已断开，以下团购信息仅供查看历史，等待重新连接。':'原执行端状态待核对。');
             }else if(!chosen){const select=host.querySelector('[data-owner-target]');if(select&&select.options.length!==getTargets().length+1)shell();}else inner?.refresh?.();
         },dispose:()=>{disposed=true;generation++;inner?.dispose?.();}};
     }
+    const roomTypes = [['auto','自动（默认）'],['hoeing','锄地'],['purchase','团购'],['pot','罐子'],['chuansan','传三']];
+    const roomTypeName = type => roomTypes.find(([key])=>key===type)?.[1] || '类型待确认';
+    const validRoomType = type => roomTypes.some(([key])=>key===type);
+    const memberUids = value => [...new Set(value.split(/[,，\s]+/).filter(Boolean))];
+    const waitLabels = [
+        ['mainOnlineWaitSeconds','主号未上线顺延'], ['finalOnlineWaitSeconds','主号最终上线'],
+        ['holderPreparationWaitSeconds','小号准备上线'], ['gatheringRecoveryWaitSeconds','集合阶段小号恢复']
+    ];
+    const settingsField = {pot:'potSettings',chuansan:'chuanSanSettings',purchase:'purchaseSettings'};
+
+    function createSettingsFields(type, initial, selfUid, onEdit) {
+        const fieldset=document.createElement('fieldset');
+        fieldset.className='room-owner-settings-fields';
+        const chuan=type==='chuansan', pot=type==='pot';
+        const role=chuan?'mainUids':'holderUids';
+        const roleLabel=chuan?'传三主号':pot?'采集小号':'占位小号';
+        const check=(name,label,defaultValue=false)=>`<label class="room-owner-check"><input type="checkbox" name="${name}" ${((pick(initial,name)??defaultValue)===true)?'checked':''}>${label}</label>`;
+        const integer=(name,label,min,defaultValue='')=>`<label>${label}<input type="number" inputmode="numeric" name="${name}" min="${min}" max="2147483647" step="1" value="${e(pick(initial,name)??defaultValue)}"></label>`;
+        const limit=`<label>每位主号本次采集上限<select name="limit">${[1,2,3,4,5,6].map(n=>`<option value="${n}">${n} 个世界</option>`).join('')}</select></label>`;
+        const shortRoute=typeof pick(initial,'shortRouteMode')==='boolean';
+        fieldset.innerHTML=`<legend>${roleLabel}与运行选项</legend><div class="room-owner-pool" role="group" aria-label="${roleLabel}"></div>
+            <p class="note" data-settings-roles role="status"></p>
+            ${chuan?`<div class="room-owner-settings-counts"><label>每组小号<select name="holdersPerGroup"></select></label>${integer('holderWorlds','本次小号世界数',1,30)}</div>
+                ${check('mainWorlds','优先打主号世界')}${check('holdersFollow','小号参与跟跑')}
+                <p class="note">关闭跟跑时小号只参与组队并待机。</p>
+                ${check('prepareNext','提前准备下一组小号')}${check('stopOnAllExp','基于所有经验判断停止锄地')}`
+            :pot?`${check('mainWorlds','采集主号世界',true)}${check('holderWorlds','采集小号世界',true)}${limit}`
+            :`<div class="room-owner-settings-counts">${waitLabels.map(([k,label])=>integer(k,label+'（秒）',0)).join('')}</div>
+                ${shortRoute?`${check('shortRouteMode','短线调试模式（全房）')}<p class="note">从各主号下一轮起只跑 1 条采集线，保留占位和交接。</p>`
+                    :'<p class="note">当前协调服务器未确认支持短线调试，保存其他选项不会更改该开关。</p>'}`}`;
+        const input=name=>fieldset.querySelector(`[name="${name}"]`);
+        const pool=fieldset.querySelector('.room-owner-pool');
+        const feedback=fieldset.querySelector('[data-settings-roles]');
+        let roster=[], selected=pick(initial,role) || (initial==null&&chuan?[selfUid]:[]);
+        let groupSize=pick(initial,'holdersPerGroup')??1;
+        if(pot)input('limit').value=String(pick(initial,'limit')??6);
+        const picks=()=>[...pool.querySelectorAll('input')].filter(row=>row.checked).map(row=>row.value);
+        const integerValue=(name,min)=>{
+            const value=input(name).value;
+            const n=Number(value);
+            if(!/^\d+$/.test(value)||!Number.isInteger(n)||n<min||n>2147483647)return null;
+            return n;
+        };
+        function validation() {
+            const checked=picks();
+            if(chuan){
+                if(checked.length<1||checked.length>3)return '请从本房成员中选择 1～3 个主号。';
+                if(integerValue('holderWorlds',1)==null)return '本次小号世界数须为正整数。';
+            }else if(roster.length<=checked.length)return '请至少保留 1 个主号。';
+            else if(pot){
+                if(!input('mainWorlds').checked&&!input('holderWorlds').checked)return '请至少选择一种采集世界。';
+                if(!input('mainWorlds').checked&&!checked.length)return '只采小号世界时，请至少勾选一个小号。';
+            }else {
+                if(checked.length<3)return '请选择至少 3 个不同的占位小号。';
+                if(waitLabels.some(([key])=>integerValue(key,0)==null))return '四项等待时间均须为非负整数秒。';
+            }
+            return '';
+        }
+        function showRoles() {
+            const count=picks().length;
+            if(chuan){
+                const select=input('holdersPerGroup'), allowed=Math.min(3,Math.max(1,4-count));
+                groupSize=Math.min(allowed,Math.max(1,Number(select.value)||groupSize));
+                if(select.options.length!==allowed)select.replaceChildren(...Array.from({length:allowed},(_,i)=>new Option(String(i+1),String(i+1))));
+                select.value=String(groupSize);
+            }
+            const issue=validation();
+            const worlds=chuan?integerValue('holderWorlds',1):null;
+            const summary=chuan?`${count} 主 + ${groupSize} 小${worlds==null?'':` · 计划 ${Math.floor(worlds/groupSize)} 整组${worlds%groupSize?`，剩余 ${worlds%groupSize} 不足一组` : ''}`}`
+                :`${roster.length-count} 个主号 · ${count} 个小号`;
+            feedback.textContent=issue?`${summary} · ${issue}`:summary;
+            feedback.classList.toggle('error',!!issue);
+        }
+        fieldset.oninput=()=>{showRoles();onEdit();};
+        return {fieldset,
+            setMembers(members) {
+                if(pool.childElementCount)selected=picks();
+                roster=members;
+                pool.replaceChildren(...members.map(({uid,name})=>{
+                    const label=document.createElement('label'), box=document.createElement('input');
+                    box.type='checkbox';box.name=role;box.value=uid;box.checked=selected.includes(uid);
+                    label.append(box, name&&name!==uid?`${name} · ${uid}`:uid);
+                    return label;
+                }));
+                showRoles();
+            },
+            read() {
+                const issue=validation();
+                if(issue)throw new Error(issue);
+                const checked=picks();
+                if(chuan){
+                    // Preserve the existing main order when only running options are changed.
+                    const mains=(pick(initial,'mainUids')||[]).filter(uid=>checked.includes(uid));
+                    mains.push(...checked.filter(uid=>!mains.includes(uid)));
+                    return {mainUids:mains,holdersPerGroup:groupSize,holderWorlds:integerValue('holderWorlds',1),mainWorlds:input('mainWorlds').checked,
+                        holdersFollow:input('holdersFollow').checked,prepareNext:input('prepareNext').checked,stopOnAllExp:input('stopOnAllExp').checked};
+                }
+                if(pot)return {holderUids:checked,mainWorlds:input('mainWorlds').checked,holderWorlds:input('holderWorlds').checked,limit:Number(input('limit').value)};
+                return {holderUids:checked,...Object.fromEntries(waitLabels.map(([key])=>[key,integerValue(key,0)])),
+                    ...(shortRoute?{shortRouteMode:input('shortRouteMode').checked}:{})};
+            }
+        };
+    }
     async function mountProfiles(host, adapter) {
         let closed=false, data=null, revision='', selected=null, mobileEditing=false, saving=false, dirty=false, codeTimer=null, codeGeneration=0;
+        let refreshAvailability=()=>{};
         const message=text=>adapter.onMessage?.(text);
         const refresh=async()=>{
             if(closed||saving||dirty||!adapter.ready())return;
@@ -164,132 +327,273 @@
         };
         function draw(){
             if(closed||!data)return;
+            clearTimeout(codeTimer);
             const rooms=pick(data,'profiles')||[], active=pick(data,'activeProfileId');
             const room=rooms.find(r=>pick(r,'id')===selected)||null;
-            const p=k=>pick(room,k);const locked=!!(p('isLocalRoom')||p('isActiveRoom'));
-            const ready=adapter.ready()&&!!pick(data,'canEdit')&&!adapter.pending();
+            const p=k=>pick(room,k), locked=!!(p('isLocalRoom')||p('isActiveRoom'));
+            const standalone=!!pick(data,'standaloneMode'), supportsSettings=pick(data,'roomSettingsVersion')===1;
             const suppliedMax=pick(data,'maxProfiles'), maxProfiles=Number.isInteger(suppliedMax)&&suppliedMax>0?suppliedMax:5;
-            host.innerHTML=`<div class="room-owner-profiles ${mobileEditing?'room-owner-editing':''}"><section class="panel room-owner-list"><h3>房间档案</h3><p class="note">执行端独立保存 · ${rooms.length}/${maxProfiles}</p>${rooms.map(r=>`<button type="button" class="room-owner-item ${pick(r,'id')===selected?'selected':''}" data-profile="${e(pick(r,'id'))}"><b>${e(pick(r,'name'))}</b><small>${e(pick(r,'roomCode'))} · ${e(pick(r,'serverUrl'))}</small><small>${pick(r,'isActiveRoom')?(pick(data,'activeRoomConfirmed')?'当前登录 · ':'活动档案（连接待核对） · '):''}${pick(r,'isLocalRoom')?'本机房间':''}</small></button>`).join('')}<button type="button" class="btn btn-secondary" data-add ${!ready||rooms.length>=maxProfiles?'disabled':''}>＋ 添加房间</button></section><form class="panel room-owner-form"><button type="button" class="btn btn-secondary room-owner-back" data-profile-back>‹ 房间列表</button><h3>${room?'编辑房间':'添加房间'}</h3><label>档案名称<input name="name" required maxlength="64" value="${e(p('name')||'')}"></label><label>备注<input name="note" value="${e(p('note')||'')}"></label><label>服务器地址<input name="serverUrl" required type="url" ${locked?'readonly':''} value="${e(p('serverUrl')||pick(data,'defaultServerUrl')||'')}"></label><label>房间号<input name="roomCode" maxlength="${p('preserveRoomCode')?128:6}" ${locked?'readonly':''} value="${e(p('roomCode')||'')}"></label><label>房间密码<input name="password" type="password" autocomplete="new-password" maxlength="128" ${locked?'disabled':''} placeholder="${room?'留空保留原密码':'请输入房间密码'}"></label><label>成员 UID（逗号分隔）<input name="memberUids" ${locked?'readonly':''} value="${e((p('memberUids')||[pick(data,'playerUid')]).filter(Boolean).join(', '))}"></label><label>预期开锄人数<select name="expectedPlayers">${[1,2,3,4].map(n=>`<option ${n===(p('expectedPlayers')||4)?'selected':''}>${n}</option>`).join('')}</select></label><p class="note">${locked?'本机/当前房间的服务器与凭据在本机设置中维护。':'已有房间填写房号；新建房间由服务器发号。'}</p><div class="room-owner-actions"><button type="submit" class="btn btn-primary" ${!ready?'disabled':''}>${room?'保存档案':'保存已有房间'}</button>${!room?`<button type="button" class="btn btn-secondary" data-create ${!ready||!pick(data,'canCreate')?'disabled':''}>建房并保存</button>`:''}${room&&p('canRemove')?'<button class="btn btn-secondary danger" type="button" data-remove>移除本机档案</button>':''}${room&&p('id')!==active?'<button type="button" class="btn btn-secondary" data-switch>切换执行端房间</button>':''}</div></form></div>`;
-            const form=host.querySelector('form');
-            let purchaseSettingsTouched=false,waitingEditor=null, roomTypeTouched=false, purchaseBox=null;
-            const purchase=!!p('isArtifactsPurchase');
-            const typeLabel=document.createElement('label');typeLabel.textContent='房间类型';
-            const roomType=document.createElement('select');roomType.name='roomType';
-            for(const [value,label] of [['auto','自动（默认）'],['hoeing','锄地'],['purchase','团购'],['pot','罐子']])roomType.add(new Option(label,value));
-            roomType.value=['auto','hoeing','purchase','pot'].includes(p('roomType'))?p('roomType'):'auto';
-            typeLabel.append(roomType);form.elements.expectedPlayers.closest('label').before(typeLabel);
-            const potHint=document.createElement('p');potHint.className='note';potHint.textContent='罐子房间自动使用至冬盗罐者线路。请到联机助手「管理房间 → 罐子设置」选择小号、世界来源和采集数量。';typeLabel.after(potHint);
-            const typeHint=document.createElement('p');typeHint.className='note';typeHint.textContent='手动类型优先于自动识别，由服务器统一保存。';typeLabel.after(typeHint);
-            function updateType(){
-                const selectedPurchase=roomType.value==='purchase'||roomType.value==='auto'&&purchase;
-                form.elements.expectedPlayers.closest('label').hidden=selectedPurchase||roomType.value==='pot';
-                potHint.hidden=roomType.value!=='pot';
-                if(purchaseBox)purchaseBox.hidden=!selectedPurchase;
+            const canEdit=()=>!closed&&adapter.ready()&&!!pick(data,'canEdit')&&!adapter.pending()&&!saving;
+            const selfUid=pick(data,'playerUid');
+            const storedType=validRoomType(p('roomType'))?p('roomType'):'auto';
+            const expectedPlayers=[1,2,3,4].includes(p('expectedPlayers'))?p('expectedPlayers'):4;
+            host.innerHTML=`<div class="room-owner-profiles ${mobileEditing?'room-owner-editing':''}">
+                <section class="panel room-owner-list"><h3>房间档案</h3><p class="note">执行端独立保存 · ${rooms.length}/${maxProfiles}</p>
+                    ${rooms.map(r=>`<button type="button" class="room-owner-item ${pick(r,'id')===selected?'selected':''}" data-profile="${e(pick(r,'id'))}">
+                        <b>${e(pick(r,'name'))}</b><small>${e(pick(r,'roomCode'))} · ${e(pick(r,'serverUrl'))}</small>
+                        <small>${pick(r,'isActiveRoom')?(pick(data,'activeRoomConfirmed')?'当前登录 · ':'活动档案（连接待核对） · '):''}${pick(r,'isLocalRoom')?'本机房间 · ':''}${roomTypeName(pick(r,'isArtifactsPurchase')?'purchase':pick(r,'roomType'))}</small></button>`).join('')}
+                    <button type="button" class="btn btn-secondary" data-add>＋ 添加房间</button></section>
+                <form class="panel room-owner-form">
+                    <button type="button" class="btn btn-secondary room-owner-back" data-profile-back>‹ 房间列表</button>
+                    <h3>${room?'编辑房间':'添加房间'}</h3>
+                    <label>档案名称<input name="name" required maxlength="64" value="${e(p('name')||'')}"></label>
+                    <label>备注<input name="note" maxlength="256" value="${e(p('note')||'')}"></label>
+                    <label>服务器地址<input name="serverUrl" required type="url" ${locked?'readonly':''} value="${e(p('serverUrl')||pick(data,'defaultServerUrl')||'')}"></label>
+                    <label>房间号<input name="roomCode" maxlength="${p('preserveRoomCode')?128:6}" ${locked?'readonly':''} value="${e(p('roomCode')||'')}"></label>
+                    <label>房间密码<input name="password" type="password" autocomplete="new-password" maxlength="128" placeholder="${room?'留空保留原密码':'请输入房间密码'}"></label>
+                    <label>成员 UID（逗号分隔）<input name="memberUids" ${locked?'readonly':''} value="${e((p('memberUids')||[selfUid]).filter(Boolean).join(', '))}"></label>
+                    <label>房间类型<select name="roomType">${roomTypes.map(([value,label])=>`<option value="${value}" ${!room&&!supportsSettings&&value==='chuansan'?'disabled':''}>${label}</option>`).join('')}</select></label>
+                    <p class="note" data-room-type-status role="status"></p>
+                    <label>预期开锄人数<select name="expectedPlayers">${[1,2,3,4].map(n=>`<option value="${n}" ${n===expectedPlayers?'selected':''}>${n}</option>`).join('')}</select></label>
+                    <p class="note">${locked?'本机／当前房间的连接信息在执行端设置中维护。':'已有房间填写房号；新建房间由服务器确认房号。'}</p>
+                    <div data-room-settings></div><fieldset class="room-owner-settings-fields" data-room-waiting hidden></fieldset>
+                    <p class="note" data-room-purchase-view hidden></p>
+                    <div class="room-owner-actions"><button type="submit" class="btn btn-primary" data-save-profile>${room?'保存档案':'保存已有房间'}</button>
+                        ${!room?'<button type="button" class="btn btn-secondary" data-create>建房并保存</button>':''}
+                        ${room&&p('canRemove')?'<button class="btn btn-secondary danger" type="button" data-remove>移除本机档案</button>':''}
+                        ${room&&p('id')!==active?'<button type="button" class="btn btn-secondary" data-switch>切换执行端房间</button>':''}</div>
+                </form></div>`;
+            const form=host.querySelector('form'), field=name=>form.elements[name];
+            const roomType=field('roomType'), members=field('memberUids'), code=field('roomCode');
+            const typeStatus=form.querySelector('[data-room-type-status]'), box=form.querySelector('[data-room-settings]');
+            const waitingBox=form.querySelector('[data-room-waiting]'), viewSummary=form.querySelector('[data-room-purchase-view]');
+            const saveProfile=form.querySelector('[data-save-profile]'), create=form.querySelector('[data-create]');
+            const remove=form.querySelector('[data-remove]'), sw=form.querySelector('[data-switch]');
+            const add=host.querySelector('[data-add]'), back=form.querySelector('[data-profile-back]');
+            const originalMembers=JSON.stringify(memberUids(members.value));
+            let snapshot=null, settingsRevision='', confirmedType=null, editor=null, editorKey='', editorMembers='', nicknameChanges=new Map(), roleDirty=false;
+            let waitingEditor=null, sharedDirty=false, profileDirty=false, reading=false, calculated='';
+            const mark=()=>{dirty=sharedDirty||profileDirty;};
+            roomType.value=storedType;
+            const originalType=()=>confirmedType||storedType;
+            const typeChanged=()=>roomType.value!==originalType();
+            const connectionChanged=()=>room&&(
+                field('serverUrl').value.trim()!==p('serverUrl')||code.value.trim()!==p('roomCode')||field('password').value!==''
+                ||JSON.stringify(memberUids(members.value))!==originalMembers);
+            const liveType=()=>roomType.value==='auto'&&!typeChanged()
+                ? pick(snapshot,'effectiveRoomType')||(p('isArtifactsPurchase')?'purchase':'auto') : roomType.value;
+            const matching=()=>!!snapshot&&!typeChanged()&&!connectionChanged();
+            const savedEditor=()=>matching()&&Object.hasOwn(settingsField,liveType())&&!!pick(snapshot,settingsField[liveType()]);
+            const canSaveShared=()=>canEdit()&&savedEditor()&&pick(snapshot,'canEdit')===true&&!profileDirty&&!reading;
+            const canEditWaiting=()=>!typeChanged()&&!connectionChanged()&&(standalone||!supportsSettings
+                ? p('canEditPurchaseWaitingTask')===true : matching()&&pick(snapshot,'canEditPurchaseWaitingTask')===true);
+            const connectedForm=()=>!closed&&form.isConnected&&adapter.ready();
+
+            function updateControls() {
+                const enabled=canEdit();
+                for(const name of ['name','note','serverUrl','roomCode','memberUids','expectedPlayers'])field(name).disabled=!enabled||sharedDirty;
+                field('password').disabled=!enabled||locked||sharedDirty;
+                roomType.disabled=!enabled||sharedDirty||standalone||!!room&&(!snapshot||connectionChanged());
+                field('expectedPlayers').closest('label').hidden=Object.hasOwn(settingsField,liveType());
+                saveProfile.disabled=!enabled||sharedDirty;
+                if(create)create.disabled=!enabled||!pick(data,'canCreate');
+                if(remove)remove.disabled=!enabled||dirty;
+                if(sw)sw.disabled=!enabled||!pick(data,'canSwitch')||dirty;
+                add.disabled=!enabled||rooms.length>=maxProfiles;
+                back.disabled=saving;
+                waitingBox.disabled=!enabled||sharedDirty||!canEditWaiting();
+                const refreshShared=box.querySelector('[data-settings-read]');
+                if(refreshShared)refreshShared.disabled=!adapter.ready()||saving||reading||!!connectionChanged();
+                const saveShared=box.querySelector('[data-settings-save]');
+                if(saveShared)saveShared.disabled=!canSaveShared()||!sharedDirty;
+                if(editor)editor.fieldset.disabled=editorKey.startsWith('existing:')?!canSaveShared():!enabled;
             }
-            roomType.addEventListener('change',()=>{roomTypeTouched=true;dirty=true;updateType();});
-            if(purchase){
-                const ps=p('purchaseSettings')||{}, waiting=p('purchaseWaitingTask')||{};
-                const writable=ready&&!!p('isActiveRoom')&&!!pick(data,'activeRoomConfirmed')&&!pick(data,'purchaseViewHistorical');
-                const box=purchaseBox=document.createElement('section');box.className='panel';
-                box.innerHTML=`<h3>狗粮团购房间设置</h3><p class="note">勾选至少 3 个占位小号，未勾选的为主号（至少 1 个）。每轮 1 主 3 小。</p><div class="room-owner-pool" role="group" aria-label="占位小号"></div><p class="note" data-role-count aria-live="polite"></p><label>主号未上线顺延（秒）<input type="number" min="0" name="purchaseMainSeconds" value="${e(pick(ps,'mainOnlineWaitSeconds')??180)}"></label><label>主号最终等待（分钟）<input type="number" min="0" step="any" name="purchaseFinalMinutes" value="${e((pick(ps,'finalOnlineWaitSeconds')??3600)/60)}"></label><label>小号准备等待（分钟）<input type="number" min="0" step="any" name="purchasePrepareMinutes" value="${e((pick(ps,'holderPreparationWaitSeconds')??3600)/60)}"></label><label>集合恢复等待（分钟）<input type="number" min="0" step="any" name="purchaseGatherMinutes" value="${e((pick(ps,'gatheringRecoveryWaitSeconds')??1200)/60)}"></label>`;
-                const pool=box.querySelector('.room-owner-pool'), holders=pick(ps,'holderUids')||[];
-                for(const uid of new Set(p('memberUids')||[])){
-                    const label=document.createElement('label'), check=document.createElement('input');
-                    check.type='checkbox';check.name='purchaseHolders';check.value=uid;check.checked=holders.includes(uid);
-                    label.append(check,uid);pool.append(label);
+            refreshAvailability=updateControls;
+            function drawSettings(){
+                const type=liveType(), createFields=!room&&supportsSettings&&(type==='pot'||type==='chuansan');
+                const converting=!!snapshot&&typeChanged()&&type==='chuansan';
+                const initial=!typeChanged()&&Object.hasOwn(settingsField,type)?pick(snapshot,settingsField[type]):null;
+                const key=initial?'existing:'+type+':'+settingsRevision:converting?'conversion:chuansan':createFields?'create:'+type:'';
+                // A locally remembered display type alone never makes shared settings writable.
+                if(editorKey!==key){
+                    editor=null;editorMembers='';editorKey=key;nicknameChanges.clear();roleDirty=false;
+                    box.replaceChildren();
+                    if(key){
+                        box.className='panel room-owner-settings';
+                        box.innerHTML=`<h3>${roomTypeName(type)}设置</h3><p class="note">${type==='pot'?'罐子使用至冬「盗罐者」线路。':type==='chuansan'?'主号共同执行「传奇（4人）」；账号池和启动器在 PC 端管理。':'每轮 1 主 3 小，未勾选的成员为主号。'} 本设置影响全房，保存不会发起新的任务请求。</p>
+                            ${initial?'<p class="note" data-settings-edit-note></p><div class="room-owner-actions"><button type="button" class="btn btn-primary" data-settings-save>保存共享设置</button><button type="button" class="btn btn-secondary" data-settings-read>重新读取</button></div>':'<p class="note">设置随指定房型保存。</p>'}`;
+                        editor=createSettingsFields(type,initial,selfUid,()=>{
+                            if(initial){sharedDirty=true;roleDirty=true;}else profileDirty=true;
+                            mark();updateControls();
+                        });
+                        box.querySelector('p').after(editor.fieldset);
+                        if(initial){
+                            const nicknames=pick(snapshot,'gameNicknames');
+                            if(nicknames && typeof nicknames==='object'){
+                                const names=document.createElement('details'), summary=document.createElement('summary');
+                                summary.textContent='游戏昵称白名单';names.append(summary);
+                                for(const m of pick(snapshot,'members')||[]){
+                                    const uid=pick(m,'uid'), label=document.createElement('label'), input=document.createElement('input');
+                                    if(!uid)continue;
+                                    const current=Object.hasOwn(nicknames,uid)?String(nicknames[uid]||''):'';
+                                    label.textContent=`${pick(m,'name')||uid}（${uid}）`;
+                                    input.maxLength=128;input.value=current;input.placeholder='留空取消白名单昵称';input.dataset.gameNickname=uid;
+                                    input.oninput=event=>{
+                                        event.stopPropagation();
+                                        if(input.value.trim()===current)nicknameChanges.delete(uid);else nicknameChanges.set(uid,input.value);
+                                        sharedDirty=roleDirty||nicknameChanges.size>0;mark();updateControls();
+                                    };
+                                    label.append(input); names.append(label);
+                                }
+                                editor.fieldset.append(names);
+                            }
+                            box.querySelector('[data-settings-read]').onclick=()=>void readSettings();
+                            box.querySelector('[data-settings-save]').onclick=()=>{
+                                if(!canSaveShared()||!sharedDirty)return;
+                                try {
+                                    if(roleDirty&&nicknameChanges.size)throw new Error('请分别保存共享参数和游戏昵称。重新读取后，每次修改其中一项。');
+                                    const sharedSettings=nicknameChanges.size?{roomType:type,revision:settingsRevision,gameNicknames:Object.fromEntries(nicknameChanges)}
+                                        :{roomType:type,revision:settingsRevision,[settingsField[type]]:editor.read()};
+                                    void submit('room.profiles.save',{profileId:p('id'),sharedSettings},`保存 ${p('name')} 的${roomTypeName(type)}共享设置？修改影响该房全部成员。`,'保存共享设置');
+                                }catch(error){message(error.message);editor.fieldset.querySelector('input')?.focus();}
+                            };
+                        }
+                    }else box.className='';
                 }
-                function showRoles(){
-                    const count=pool.querySelectorAll(':checked').length;
-                    const mains=pool.childElementCount-count, summary=box.querySelector('[data-role-count]');
-                    const error=count<3?'请至少勾选 3 个占位小号':mains<1?'请至少保留 1 个主号':'';
-                    summary.textContent=`主号 ${mains} 个 · 占位小号 ${count} 个`+(error?' · '+error:'');
-                    summary.classList.toggle('error',!!error);
+                if(editor){
+                    const roster=key.startsWith('create:')?memberUids(members.value).filter(uid=>/^\d{1,16}$/.test(uid)).map(uid=>({uid}))
+                        :pick(snapshot,'members').map(m=>({uid:pick(m,'uid'),name:pick(m,'name')}));
+                    const rosterKey=JSON.stringify(roster);
+                    if(editorMembers!==rosterKey){editorMembers=rosterKey;editor.setMembers(roster);}
+                    const note=box.querySelector('[data-settings-edit-note]');
+                    if(note)note.textContent=connectionChanged()?'连接资料已编辑，请先保存档案后重新读取共享设置。'
+                        :profileDirty?'请先保存或取消尚未保存的档案修改。'
+                        :pick(snapshot,'canEdit')!==true?'共享设置只读；执行端确认可编辑后请重新读取。':'';
                 }
-                pool.addEventListener('change',showRoles);showRoles();
-                form.insertBefore(box,form.querySelector('.room-owner-actions'));
-                for(const input of box.querySelectorAll('input')){
-                    input.disabled=!writable;
-                    input.oninput=()=>{purchaseSettingsTouched=true;};
+                const waitingVisible=type==='purchase'&&canEditWaiting()&&!!window.roomOrchestration?.purchaseWaitingEditor;
+                waitingBox.hidden=!waitingVisible;
+                if(waitingVisible&&!waitingEditor){
+                    waitingBox.innerHTML='<legend>主号个人等待任务</legend>';
+                    waitingEditor=window.roomOrchestration.purchaseWaitingEditor({host:waitingBox,profileId:p('id'),initial:p('purchaseWaitingTask')||{},
+                        read:adapter.read,current:()=>connectedForm()&&!waitingBox.hidden,writable:canEdit(),changed:()=>{profileDirty=true;mark();drawSettings();}});
                 }
-                const canWait=p('canEditPurchaseWaitingTask') ?? (p('isActiveRoom') && !holders.includes(pick(data,'playerUid')));
-                if(canWait && window.roomOrchestration?.purchaseWaitingEditor){
-                    const id=selected;
-                    waitingEditor=window.roomOrchestration.purchaseWaitingEditor({host:box,profileId:id,initial:waiting,
-                        read:adapter.read,current:()=>!closed&&adapter.ready()&&form.isConnected&&selected===id,
-                        writable:ready,changed:()=>{dirty=true;}});
-                }else if(canWait){
-                    const hint=document.createElement('p');hint.className='note';
-                    hint.textContent='等待任务编辑器尚未加载，请刷新网页后再试。';box.append(hint);
-                }
-                if(pick(data,'purchaseView')&&p('isActiveRoom')){
-                    const view=pick(data,'purchaseView'),summary=document.createElement('p');summary.className='note';
+                const view=type==='purchase'&&p('isActiveRoom')?pick(data,'purchaseView'):null;
+                viewSummary.hidden=!view;
+                if(view){
                     const prefix=pick(data,'purchaseViewHistorical')||!pick(data,'activeRoomConfirmed')?'团购历史（当前状态待确认）':'团购批次';
-                    const state=pick(view,'ended')?'已结清':pick(view,'currentHostUid')?'当前占位组服务 '+((pick(view,'activeRounds')||[]).map(r=>pick(r,'mainUid')).join('、')||pick(view,'currentHostUid')):'等待轮次';
+                    const owner=pick(view,'currentHostUid');
+                    const state=pick(view,'ended')?'已结清':owner?'当前占位组服务 '+((pick(view,'activeRounds')||[]).map(r=>pick(r,'mainUid')).join('、')||owner):'等待轮次';
                     const until=pick(view,'waitUntilUtc');
-                    summary.textContent=[prefix,state,pick(view,'waitReason'),until?'截止 '+new Date(until).toLocaleString('zh-CN'):''].filter(Boolean).join(' · ');
-                    box.append(summary);
+                    viewSummary.textContent=[prefix,state,pick(view,'waitReason'),until?'截止 '+new Date(until).toLocaleString('zh-CN'):''].filter(Boolean).join(' · ');
                 }
+                updateControls();
             }
-            updateType();
-            if(pick(data,'standaloneMode'))roomType.disabled=true;
-            else if(room&&ready&&p('hasPassword'))void adapter.read('room.profiles.type',p('id')).then(reply=>{
-                if(!form.isConnected||roomTypeTouched||saving)return;
-                const mode=pick(reply.data,'roomType');
-                if(['auto','hoeing','purchase','pot'].includes(mode)){roomType.value=mode;updateType();}
-                else typeHint.textContent='暂未确认服务器类型，手动更改需要服务器支持。';
-            }).catch(()=>{if(form.isConnected)typeHint.textContent='暂未确认服务器类型，手动更改需要服务器支持。';});
+            async function readSettings(){
+                if(!room||standalone||!p('hasPassword')||!connectedForm()||reading||saving||connectionChanged()
+                    ||sharedDirty&&!confirm('放弃尚未保存的共享设置并重新读取？'))return;
+                if(sharedDirty){sharedDirty=false;editorKey='refresh';mark();}
+                reading=true;typeStatus.textContent='正在读取服务器房型和登记成员…';updateControls();
+                try {
+                    const r=await adapter.read('room.profiles.type',p('id'));
+                    if(!connectedForm())return;
+                    const serverType=pick(r.data,'roomType');
+                    if(!validRoomType(serverType))throw new Error('服务端未确认房型，档案和共享设置未改动。');
+                    const roster=pick(r.data,'members');
+                    if(supportsSettings&&!(pick(r.data,'profileId')===p('id')&&pick(r.data,'roomCode')===p('roomCode')
+                        &&Array.isArray(roster)&&roster.some(m=>pick(m,'uid')===selfUid)&&r.revision))
+                        throw new Error('返回的房间、成员或修订未确认，未采用该设置。');
+                    const previouslyChanged=typeChanged();
+                    confirmedType=serverType;
+                    if(!previouslyChanged)roomType.value=serverType;
+                    snapshot=supportsSettings?r.data:null;
+                    settingsRevision=supportsSettings?r.revision:'';
+                    typeStatus.textContent=snapshot?(serverType==='auto'&&pick(snapshot,'effectiveRoomType')==='purchase'?'服务器已确认自动识别为团购。':'服务器房型：'+roomTypeName(serverType))
+                        :'旧执行端仅提供房型查询，请更新后编辑共享设置。';
+                }catch(error){if(connectedForm()){
+                    snapshot=null;settingsRevision='';typeStatus.textContent=(error.message||'房间读取失败')+' ';
+                    const retry=document.createElement('button');retry.className='btn btn-secondary';retry.type='button';retry.textContent='重试读取';
+                    retry.onclick=()=>void readSettings();typeStatus.append(retry);
+                }}finally{reading=false;if(connectedForm())drawSettings();}
+            }
             const changeSelection=id=>{if(saving||dirty&&!confirm('放弃尚未保存的修改？'))return;selected=id;dirty=false;mobileEditing=true;draw();};
-            form.querySelector('[data-profile-back]').onclick=()=>{if(saving||dirty&&!confirm('放弃尚未保存的修改？'))return;mobileEditing=false;dirty=false;draw();};
+            back.onclick=()=>{if(saving||dirty&&!confirm('放弃尚未保存的修改？'))return;mobileEditing=false;dirty=false;draw();};
             host.querySelectorAll('[data-profile]').forEach(b=>b.onclick=()=>changeSelection(b.dataset.profile));
-            host.querySelector('[data-add]').onclick=()=>changeSelection(null);
-            form.oninput=()=>{dirty=true;};
-            const members=form.elements.memberUids, code=form.elements.roomCode;
-            let calculated='';
+            add.onclick=()=>changeSelection(null);
+            form.oninput=ev=>{
+                if(ev.target.closest('[data-room-settings]')||ev.target.closest('[data-room-waiting]'))return;
+                profileDirty=true;mark();drawSettings();
+            };
+            roomType.onchange=()=>{profileDirty=true;mark();drawSettings();};
             function deriveCode(){
                 const before=code.value, epoch=++codeGeneration;
-                if(before && before!==calculated)return;
+                if(before&&before!==calculated||p('preserveRoomCode'))return;
                 clearTimeout(codeTimer);
                 codeTimer=setTimeout(async()=>{
-                    const uids=members.value.split(/[,，\s]+/).filter(Boolean);
-                    try { const r=await adapter.read('room.profiles.legacyCode',uids);
-                        if(!closed&&epoch===codeGeneration&&form.isConnected&&code.value===before){calculated=pick(r.data,'roomCode')||'';code.value=calculated; }
-                    }catch{/* 输入无效或目录断线时保留原房号，不替换已有身份。 */}
+                    try {const r=await adapter.read('room.profiles.legacyCode',memberUids(members.value));
+                        if(connectedForm()&&epoch===codeGeneration&&code.value===before){calculated=pick(r.data,'roomCode')||'';code.value=calculated;}
+                    }catch{/* 不替换已有房间身份。 */}
                 },300);
             }
-            if(!locked&&ready){members.addEventListener('input',deriveCode);if(!room&&!code.value)deriveCode();}
-            if(!ready)for(const input of form.querySelectorAll('input,select,button'))input.disabled=true;
-            async function submit(op,payload,ask){
-                if(saving||!adapter.ready()||!revision||ask&&!confirm(ask))return;saving=true;
-                const buttons=[...host.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);
-                try {const r=await adapter.operate(op,payload,{expectedRevision:revision,label:'房间档案操作'});message(r.message||r.status);if(r.status==='ok'){dirty=false;selected=op==='room.profiles.remove'?null:pick(r.data,'id')||selected;await reload();}else if(op==='room.switch.start'&&r.operationId)showSwitch(r.operationId);
-                    else if(adapter.pending())showPending();}
-                catch(error){message(error.message);}finally{saving=false;buttons.forEach(b=>{if(b.isConnected)b.disabled=!adapter.ready()||!!adapter.pending();});}
+            if(!locked&&canEdit()){members.addEventListener('input',deriveCode);if(!room&&!code.value)deriveCode();}
+            async function submit(op,payload,ask,label='房间档案操作'){
+                if(!canEdit()||!revision||ask&&!confirm(ask))return;
+                saving=true;updateControls();
+                try {
+                    const r=await adapter.operate(op,payload,{expectedRevision:revision,label,onStage:(_,text)=>{if(!closed)message(text);}});
+                    if(closed)return;
+                    message(r.message||r.status);
+                    if(r.status==='ok'){
+                        dirty=false;selected=op==='room.profiles.remove'?null:pick(r.data,'id')||selected;
+                        await reload(true);
+                    }else if(op==='room.switch.start'&&r.operationId)showSwitch(r.operationId);
+                    else if(adapter.pending())showPending();
+                }catch(error){if(!closed)message(error.message);}finally{saving=false;if(!closed)refreshAvailability();}
             }
-            function payload(create){const f=new FormData(form);const result={profileId:selected||undefined,name:String(f.get('name')||''),note:String(f.get('note')||''),serverUrl:String(f.get('serverUrl')||''),roomCode:create?'':String(f.get('roomCode')||''),password:String(f.get('password')||''),memberUids:String(f.get('memberUids')||'').split(/[,，\s]+/).filter(Boolean),expectedPlayers:Number(f.get('expectedPlayers'))};
-                if(create||roomTypeTouched)result.roomType=roomType.value;
-                if(purchase&&roomType.value!=='hoeing'&&roomType.value!=='pot'&&purchaseSettingsTouched){result.purchaseSettings={holderUids:f.getAll('purchaseHolders'),mainOnlineWaitSeconds:Number(f.get('purchaseMainSeconds')),finalOnlineWaitSeconds:Math.round(Number(f.get('purchaseFinalMinutes'))*60),holderPreparationWaitSeconds:Math.round(Number(f.get('purchasePrepareMinutes'))*60),gatheringRecoveryWaitSeconds:Math.round(Number(f.get('purchaseGatherMinutes'))*60)};}
-                if(purchase&&roomType.value!=='hoeing'&&roomType.value!=='pot'){
-                    const waiting=waitingEditor?.changes(true);
-                    if(waiting)result.purchaseWaitingTask=waiting;
+            function payload(createRoom){
+                const roomCode=code.value.trim();
+                if(createRoom&&roomCode&&roomCode!==calculated)throw new Error('已填写现有房间号，请选择保存已有房间。');
+                if(!createRoom&&!room&&roomType.value!=='auto')throw new Error('已有房间由服务器识别房型。先用「自动」保存档案，再读取和修改设置。');
+                if(!createRoom&&typeChanged()&&room&&(!snapshot||connectionChanged()))throw new Error('请先保存连接资料并重新读取服务器房型。');
+                const result={profileId:p('id'),name:field('name').value,note:field('note').value,serverUrl:field('serverUrl').value,
+                    roomCode:createRoom?'':roomCode,password:locked?'':field('password').value,memberUids:memberUids(members.value),expectedPlayers:Number(field('expectedPlayers').value)};
+                if(createRoom||typeChanged())result.roomType=roomType.value;
+                if(!createRoom&&typeChanged())result.settingsRevision=settingsRevision;
+                if(result.roomType==='chuansan'||createRoom&&supportsSettings&&result.roomType==='pot'){
+                    if(!editor)throw new Error('请核对房间成员和运行设置。');
+                    result[settingsField[result.roomType]]=editor.read();
                 }
-                return result;}
-            form.onsubmit=ev=>{
-                ev.preventDefault();
-                let edit;
-                try { edit=payload(false); } catch(error) { message(error.message); return; }
-                const holders=edit.purchaseSettings?.holderUids;
-                if(holders && (holders.length<3 || holders.length>=new Set(edit.memberUids).size)){
-                    message('请勾选至少三个不同的占位小号，并保留至少一个主号。');
-                    purchaseBox.querySelector('input')?.focus();return;
+                const waiting=waitingEditor?.changes(true);
+                if(waiting){
+                    if(!canEditWaiting())throw new Error('等待任务未保存。请恢复原连接和房型后处理这个草稿。');
+                    result.purchaseWaitingTask=waiting;
+                    if(settingsRevision)result.settingsRevision=settingsRevision;
                 }
-                submit('room.profiles.save',edit);
-            };
-            const create=host.querySelector('[data-create]');if(create)create.onclick=()=>{if(code.value.trim()&&code.value.trim()!==calculated){message('已填写现有房间号，请选择保存已有房间。');return;}if(form.reportValidity())submit('room.profiles.create',payload(true),'由执行端创建新房间并保存档案？');};
-            const remove=host.querySelector('[data-remove]');if(remove)remove.onclick=()=>submit('room.profiles.remove',selected,'仅移除本机档案，不删除服务器房间或历史。继续？');
-            const sw=host.querySelector('[data-switch]');if(sw){sw.disabled=!adapter.ready()||!pick(data,'canSwitch');sw.onclick=()=>{if(dirty){message('请先保存或取消修改。');return;}submit('room.switch.start',selected,'将此执行端实际切换到所选房间？切房不等于上线。');};}
+                return result;
+            }
+            function save(createRoom){
+                if(!canEdit()||sharedDirty||!form.reportValidity())return;
+                try {
+                    const edit=payload(createRoom);
+                    const warning=originalType()==='chuansan'&&typeChanged()?' 此操作会清除现有传三共享分组设置。':'';
+                    const ask=createRoom?'由执行端创建新房间并保存档案？':room&&typeChanged()?`修改全房房间类型为「${roomTypeName(roomType.value)}」？${warning}`:null;
+                    void submit(createRoom?'room.profiles.create':'room.profiles.save',edit,ask);
+                }catch(error){message(error.message);}
+            }
+            form.onsubmit=ev=>{ev.preventDefault();save(false);};
+            if(create)create.onclick=()=>save(true);
+            if(remove)remove.onclick=()=>void submit('room.profiles.remove',selected,'仅移除本机档案，不删除服务器房间或历史。继续？');
+            if(sw)sw.onclick=()=>void submit('room.switch.start',selected,'将此执行端实际切换到所选房间？切房不等于上线。');
+            typeStatus.textContent=standalone?'单机模式不读取或修改联网房间的共享设置。':room?'请先核对保存的连接信息和服务器房型。':'已有房间自动读取服务器房型；建房可选择房型。';
+            drawSettings();
+            void readSettings();
             const switchState=pick(data,'switchStatus')||{};const previousSwitch=pick(data,'switchOperationId')||pick(switchState,'operationId')||pick(switchState,'currentOperationId');if(previousSwitch&&(pick(data,'switchPending')||pick(data,'switchBlocked')||pick(switchState,'state')&&pick(switchState,'state')!=='idle'||adapter.pending()?.id===previousSwitch))showSwitch(previousSwitch);
         }
-        async function reload(){const r=await adapter.read('room.profiles.get');if(closed)return;data=r.data;revision=r.revision||pick(data,'revision')||'';draw();}
+        async function reload(unlock=false){
+            const r=await adapter.read('room.profiles.get');if(closed)return;
+            data=r.data;revision=r.revision||pick(data,'revision')||'';
+            if(unlock)saving=false;
+            draw();
+        }
         function showPending(){
             if(host.querySelector('[data-room-profile-pending]'))return;
             const box=document.createElement('section');box.className='panel';box.dataset.roomProfilePending='';box.innerHTML='<p>原档案操作结果尚未确认，不会重发。</p><button type="button" class="btn btn-secondary" data-check>核对原操作</button><p role="status"></p>';host.prepend(box);
@@ -309,7 +613,7 @@
                 }}catch(error){status.textContent=error.message;}finally{checking=false;}};
             box.querySelector('[data-check]').onclick=()=>handle('room.switch.status');box.querySelector('[data-cancel]').onclick=()=>handle('room.switch.cancel');box.querySelector('[data-recheck]').onclick=()=>handle('room.switch.recheck');
         }
-        await refresh();return {refresh:()=>{if(!adapter.ready()){message('执行端不在线，保存前请重新核对。');host.querySelectorAll('form input,form select,form button').forEach(el=>el.disabled=true);}},dispose:()=>{closed=true;clearTimeout(codeTimer);}};
+        await refresh();return {refresh:()=>{refreshAvailability();if(!adapter.ready())message('执行端不在线，保存前请重新核对。');},dispose:()=>{closed=true;clearTimeout(codeTimer);}};
     }
     window.webRoomOwner={mount,makeAdapter};
 })();

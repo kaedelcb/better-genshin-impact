@@ -2726,6 +2726,15 @@ internal sealed class InstanceRequestHandler
                 return InstanceIpcEnvelope.Response(request, new { ok = false, message = "groupName 含非法字符（仅允许配置组文件名，禁止路径分隔符）", md5Changed = false, groupRunning = false });
             }
 
+            if (request.Data?["pathingChanges"] is { } pathingChanges)
+            {
+                var revision = InstanceIpcProtocol.GetStringOrNull(request.Data, "expectedConfigRevision");
+                if (pathingChanges is not JObject changes || string.IsNullOrWhiteSpace(revision) || revision == "new"
+                    || !string.IsNullOrEmpty(scriptGroupConfigJson) || !string.IsNullOrEmpty(soloTaskSettingsJson))
+                    return InstanceIpcEnvelope.Failure(request, "invalid_request", "网页配置组修改需要当前配置修订，且不得混合整组写入");
+                return await ApplyPathingGroupPatchAsync(request, groupName, revision, changes);
+            }
+
             if (string.IsNullOrEmpty(scriptGroupConfigJson) && string.IsNullOrEmpty(soloTaskSettingsJson))
             {
                 return InstanceIpcEnvelope.Response(request, new { ok = false, message = "无可应用内容（scriptGroupConfigJson 与 soloTaskSettingsJson 均为空）", md5Changed = false, groupRunning = false });
@@ -2738,6 +2747,46 @@ internal sealed class InstanceRequestHandler
         catch (Exception ex)
         {
             return InstanceIpcEnvelope.Failure(request, "apply_group_failed", $"应用远程配置失败: {ex.Message}");
+        }
+    }
+
+    private async Task<InstanceIpcEnvelope> ApplyPathingGroupPatchAsync(InstanceIpcEnvelope request,
+        string groupName, string revision, JObject changes)
+    {
+        var written = false;
+        try
+        {
+            var next = await TaskConfigurationContract.Default.PatchRoomGroupAsync(groupName, revision,
+                snapshot => TaskConfigurationContract.PatchWebPathingFields(snapshot.Document, changes),
+                action => Application.Current.Dispatcher.InvokeAsync(action).Task,
+                (before, after, publish) =>
+                {
+                    if (ExecutionRequestContract.Validate(request) != null || !PreemptionGate.Authorize(null))
+                        throw new InvalidOperationException("请求已过期或 BGI 的接管状态已变化");
+                    if (RemoteEditSession.State != "idle" || Application.Current.Windows.OfType<Window>()
+                        .Any(w => w.IsVisible && w != Application.Current.MainWindow && w is not (BetterGenshinImpact.View.MaskWindow or BetterGenshinImpact.View.HtmlMaskWindow)))
+                        throw new InvalidOperationException("BGI 正在编辑，请先完成本机操作");
+                    if (IsGroupRunning(groupName)) throw new InvalidOperationException("此组正在运行，请在本轮结束后保存");
+                    var saved = BetterGenshinImpact.Core.Script.Group.ScriptGroup.FromJson(before.Document.ToString());
+                    var updated = BetterGenshinImpact.Core.Script.Group.ScriptGroup.FromJson(after.Document.ToString());
+                    var view = App.GetService<BetterGenshinImpact.ViewModel.Pages.ScriptControlViewModel>();
+                    var found = view?.ScriptGroups?.Where(item => item.Name == groupName).Take(2).ToArray() ?? [];
+                    if (saved.Name != groupName || found.Length > 1 || found.Any(item =>
+                        !JToken.DeepEquals(JObject.Parse(item.ToJson()), JObject.Parse(saved.ToJson()))))
+                        throw new InvalidOperationException("BGI 组内有未保存修改或组名不一致，请重新读取");
+                    publish();
+                    written = true;
+                    if (found.SingleOrDefault() is { } live) live.Config.PathingConfig = updated.Config.PathingConfig;
+                    App.GetService<BetterGenshinImpact.ViewModel.Pages.OneDragonFlowViewModel>()?.ReadScriptGroup();
+                });
+            if (written) RoomExecutionSettings.NotifyChanged();
+            return InstanceIpcEnvelope.Response(request, new { ok = true, message = "配置组行走设置已保存", configRevision = next.Revision });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (written) return InstanceIpcEnvelope.Failure(request, "room_settings_unconfirmed", "配置已写入但刷新未确认，请核对原目标");
+            return InstanceIpcEnvelope.Failure(request, ex.Message == "configuration_changed" ? "configuration_changed" : "configuration_rejected",
+                ex.Message == "configuration_changed" ? "配置已改变，未保存" : ex is InvalidOperationException ? ex.Message : "配置组未保存，请核对执行端状态");
         }
     }
 

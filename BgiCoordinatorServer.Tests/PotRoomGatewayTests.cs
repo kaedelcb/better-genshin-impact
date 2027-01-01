@@ -10,6 +10,27 @@ namespace BgiCoordinatorServer.Tests;
 public sealed class PotRoomGatewayTests
 {
     private const string Password = "test-password";
+
+    [Fact]
+    public async Task ConfirmedPotStartRejectsAReplacedExecutorBeforeCreatingTheBatch()
+    {
+        var clock = new Clock();
+        var server = new Server(clock, new ControlRoomAuth());
+        var room = await server.Room(["10001"], ["10002"]);
+        var old = server.Client(room, "10001");
+        await server.H.Ops.LeaveControlRoomAsync(old, room);
+        var current = await server.Connect(room, "10001", machine: "new-machine");
+        var view = (await server.Poll(room, "10001")).View!;
+        var request = new PotSyncRequest(room, "manualConfirmed", "web-confirmed", ["10001"],
+            ExpectedIntentVersion: view.IntentVersion,
+            ConfirmedExecutors: [new("10001", "app-10001", "old-machine", old.ConnectionId)]);
+        Assert.False((await server.Send<PotSyncReply>(current, "sync", request)).Accepted);
+        Assert.Equal(view.IntentVersion, (await server.Poll(room, "10001")).View!.IntentVersion);
+        Assert.True((await server.Send<PotSyncReply>(current, "sync", request with
+        {
+            ConfirmedExecutors = [new("10001", "app-10001", "new-machine", current.ConnectionId)]
+        })).Accepted);
+    }
     private sealed class Clock : TimeProvider
     {
         public DateTimeOffset Now = new(2026, 12, 15, 19, 58, 0, TimeSpan.Zero);
@@ -21,7 +42,7 @@ public sealed class PotRoomGatewayTests
         public readonly GatewayTestHarness H = new(controlTimeProvider: clock, controlRoomAuth: auth, hostLaunch: broker);
         public readonly Dictionary<(string Code, string Uid), GatewayHandlerContext> Clients = [];
         public GatewayHandlerContext Client(string code, string uid) => Clients[(code, uid)];
-        public async Task<GatewayHandlerContext> Connect(string code, string uid, bool observer = false, string? instance = null)
+        public async Task<GatewayHandlerContext> Connect(string code, string uid, bool observer = false, string? instance = null, string machine = "")
         {
             var client = GatewayHandlerContext.V3(Guid.NewGuid().ToString("N"));
             var hello = await H.Dispatcher.DispatchAsync(client, new GatewayEnvelope
@@ -31,7 +52,7 @@ public sealed class PotRoomGatewayTests
             });
             Assert.Contains("pot.v1", hello.Payload!["capabilities"]!.Deserialize<string[]>()!);
             var joined = await H.Ops.JoinControlRoomAsync(client, code, Password, uid, "备注" + uid,
-                isRemote: observer, clientInstanceId: instance ?? "app-" + uid);
+                isRemote: observer, clientInstanceId: instance ?? "app-" + uid, machineId: machine);
             Assert.True(joined.Success, joined.Reason);
             if (!observer)
             {

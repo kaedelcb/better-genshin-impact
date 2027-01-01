@@ -302,6 +302,111 @@ async function invokeMemberGateway(uid, source, name, payload, online = true) {
     return response;
 }
 
+// 成员手动切房沿用桌面房间权限；与本人档案管理/签名 API 独立。原房间可能先收到离房状态，
+// 因此只用服务端发给原请求连接的精确定向终态，不用普通 UID 回执或新房成员快照推断结果。
+const pendingMemberCardSwitches = new Map();
+const memberCardSwitchCapability = 'control.memberSwitch.v1';
+const memberCardResetCapability = 'control.memberReset.options.v1';
+function memberCardAddress(entry) {
+    const source = entry?.source;
+    if (!source?.instanceId || !source.machineId || !source.connectionId)
+        throw new Error('执行端连接、机器或实例未确认，请核对助手版本后重新选择');
+    return { roomCode: entry.context.roomCode, targetUid: source.uid, targetInstanceId: source.instanceId,
+        targetMachineId: source.machineId, targetConnectionId: source.connectionId };
+}
+function requireMemberCardSwitchTarget(uid, source = undefined) {
+    const frozen = freezeMemberSource(uid, source);
+    if (!frozen) throw new Error('成员切房需要支持实例识别的房间连接');
+    const entry = resolveMemberEntry(uid, frozen, true, false);
+    if (!entry.context.capabilities?.includes(memberCardSwitchCapability)) throw new Error('此房间的服务端尚不支持网页成员切房');
+    memberCardAddress(entry);
+    return entry;
+}
+function memberCardSwitchPeers(entry) {
+    const context = entry.context, peers = new Map();
+    for (const member of context.players) {
+        if (!member.playerUid || /^(web_|log_viewer_)/.test(member.playerUid)) continue;
+        const source = Object.freeze({ roomKey: context.roomKey, uid: member.playerUid, instanceId: member.clientInstanceId || '',
+            machineId: member.machineId || '', connectionId: member.connectionId || '', generation: context.generation });
+        const key = memberSourceKey(source.uid, source);
+        peers.set(key, { source, key, online: member.online === true,
+            name: member.playerName || source.uid });
+    }
+    return [...peers.values()];
+}
+function requestMemberCardSwitch(uid, source, room = null, online = false) {
+    const entry = requireMemberCardSwitchTarget(uid, source), address = memberCardAddress(entry);
+    const requestId = newRequestId(), roomKey = entry.source.roomKey;
+    const key = memberPendingKey(roomKey, requestId);
+    if (pendingMemberCardSwitches.has(key) || [...pendingMemberCardSwitches.values()].some(p =>
+        memberSourceKey(uid, p.source) === memberSourceKey(uid, entry.source)))
+        throw new Error('此执行端还有成员切房请求在等待回执，本次未发送');
+    return new Promise(resolve => {
+        const finish = result => {
+            if (!pendingMemberCardSwitches.delete(key)) return;
+            clearTimeout(timer);
+            resolve(result);
+        };
+        const timer = setTimeout(() => finish({ status: 'unknown', message: room
+            ? '未收到切房终态；请核对执行端的当前房间和上线状态，未自动重发'
+            : '未收到执行端的房间目录' }), room ? 115000 : 15000);
+        pendingMemberCardSwitches.set(key, { ...address, roomKey, source: entry.source, senderUid: entry.context.senderUid, finish });
+        // 先记录等待者，执行端可以先回终态，再收到网关受理响应。
+        Promise.resolve().then(() => {
+            if (!pendingMemberCardSwitches.has(key)) return;
+            requireMemberCardSwitchTarget(uid, entry.source);
+            return webMemberRooms().invoke(entry.source, 'Dispatch', 'control.memberSwitch.request', {
+                request: { ...address, requestId, room, online }
+            });
+        }).then(response => {
+            if (!pendingMemberCardSwitches.has(key)) return;
+            checkGatewayError(response);
+            if (response?.payload?.accepted !== true && response?.payload?.pending !== true)
+                finish({ status: 'unknown', message: '网关受理未确认；未自动重发' });
+        }).catch(err => finish({ status: err.gatewayRejected ? 'rejected' : 'unknown', message: err.message }));
+    });
+}
+function consumeMemberCardSwitchResult(result, roomKey = mainMemberRoomKey()) {
+    const pending = pendingMemberCardSwitches.get(memberPendingKey(roomKey, result?.requestId));
+    if (!pending || ['roomCode', 'targetUid', 'targetInstanceId', 'targetMachineId', 'targetConnectionId']
+        .some(key => result[key] !== pending[key])) return;
+    const context = webMemberRooms()?.getContext(roomKey);
+    if (context?.generation !== pending.source.generation || context.senderUid !== pending.senderUid) return;
+    if (!['ok', 'partial', 'rejected', 'unknown'].includes(result.status) || typeof result.message !== 'string') return;
+    pending.finish(result);
+}
+function interruptMemberCardSwitchWaits(roomKey) {
+    for (const pending of pendingMemberCardSwitches.values())
+        if (pending.roomKey === roomKey) pending.finish({ status: 'unknown', message: '原房间连接已断开，结果未确认；未自动重发' });
+}
+function switchCatalogRoomKey(server, code) {
+    // 执行端用 RoomServerAddress 比对已规范化的地址，与浏览器房间簿的 /gateway 输入兼容规则不同。
+    const address = new URL(server);
+    if (!/^https?:$/.test(address.protocol) || address.username || address.password || address.search || address.hash
+        || typeof code !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(code)) throw new Error('执行端返回的房间地址无效');
+    let path = address.pathname.replace(/\/+$/, '');
+    while (/\/hub$/i.test(path)) path = path.slice(0, -4).replace(/\/+$/, '');
+    return JSON.stringify([address.origin + path, code]);
+}
+async function readMemberCardSwitchCatalog(uid, source) {
+    const entry = requireMemberCardSwitchTarget(uid, source);
+    const result = await requestMemberCardSwitch(uid, entry.source);
+    requireMemberCardSwitchTarget(uid, entry.source);
+    if (result.status !== 'ok') throw new Error(result.message || '执行端房间目录未确认');
+    if (!Array.isArray(result.choices)) throw new Error('执行端返回的房间目录无法核对');
+    const text = value => typeof value === 'string' && !!value.trim();
+    const ids = new Set();
+    return result.choices.map(room => {
+        if (!room || !text(room.sourceProfileId) || !text(room.targetProfileId) || room.sourceProfileId === room.targetProfileId
+            || typeof room.targetName !== 'string' || room.sourceRoomCode !== entry.context.roomCode || ids.has(room.targetProfileId)
+            || room.runAfterSwitch !== false || room.directOnline !== false
+            || switchCatalogRoomKey(room.sourceServerUrl, room.sourceRoomCode) === switchCatalogRoomKey(room.targetServerUrl, room.targetRoomCode))
+            throw new Error('执行端返回的房间档案无法核对');
+        ids.add(room.targetProfileId);
+        return Object.freeze({ ...room });
+    });
+}
+
 const pendingConfigApplied = new Map();
 function resolveConfigTargets(requested, members) {
     // An applied receipt names an actual executor; '*' can never be its target UID.
@@ -463,50 +568,176 @@ async function resetMemberState(uid, resetAll, onProgress, explicitTargets = nul
         renderMembers();
     }
 }
-function showResetStateModal(uid, memberName, source = undefined) {
+async function readMemberCardResetOptions(uid, source) {
+    const entry = requireMemberTarget(uid, source), address = memberCardAddress(entry);
+    const { payload } = await invokeMemberGateway(uid, entry.source, 'control.memberReset.options', { target: address });
+    if (payload?.success !== true || typeof payload.purchase !== 'boolean' || !Array.isArray(payload.choices))
+        throw new Error('服务端未确认可用重置范围');
+    const scopes = new Set();
+    const choices = payload.choices.map(choice => {
+        if (!choice || !['member', 'mains', 'holders', 'all'].includes(choice.scope) || scopes.has(choice.scope)
+            || typeof choice.available !== 'boolean' || typeof choice.revision !== 'string' || !choice.revision
+            || !Array.isArray(choice.targets) || !choice.targets.length
+            || choice.targets.some(t => !t || typeof t.uid !== 'string' || !t.uid || t.uid === '*'
+                || typeof t.name !== 'string' || typeof t.online !== 'boolean'
+                || t.online && choice.available && (!t.instanceId || !t.machineId || !t.connectionId))
+            || new Set(choice.targets.map(t => t.uid)).size !== choice.targets.length)
+            throw new Error('服务端返回的重置名单无法核对');
+        scopes.add(choice.scope);
+        return { ...choice, targets: choice.targets.map(t => Object.freeze({ ...t })) };
+    });
+    const self = choices.find(c => c.scope === 'member');
+    const selected = self?.targets[0];
+    if (self?.targets.length !== 1 || selected.uid !== uid || !selected.online || selected.instanceId !== address.targetInstanceId
+        || selected.machineId !== address.targetMachineId || selected.connectionId !== address.targetConnectionId)
+        throw new Error('服务端返回的原成员身份已变化，请重新打开重置');
+    return { purchase: payload.purchase, choices };
+}
+async function resetConfirmedMemberScope(uid, source, choice, onlineAfterReset, onProgress) {
+    const entry = requireMemberTarget(uid, source), address = memberCardAddress(entry), frozen = entry.source;
+    if (!choice?.available || !entry.context.capabilities?.includes(memberCardResetCapability)) throw new Error('没有已确认的可重置范围');
+    if (choice.scope !== 'member' && (!entry.context.isMain || !mainBulkViewAllowed()))
+        throw new Error('整组重置仅支持当前控制房间，请重新确认');
+    const roomKey = frozen.roomKey, scope = captureMainMemberScope();
+    if (resetStateBusyRooms.has(roomKey)) throw new Error('该房间已有重置正在处理中，请等待结果');
+    const targetSource = t => Object.freeze({ roomKey, uid: t.uid, instanceId: t.instanceId, machineId: t.machineId,
+        connectionId: t.connectionId, generation: frozen.generation });
+    const online = choice.targets.filter(t => t.online);
+    const sources = new Map(online.map(t => [t.uid, targetSource(t)]));
+    const validate = () => {
+        requireMemberTarget(uid, frozen);
+        if (choice.scope !== 'member') requireMainMemberScope(scope);
+        if (online.length) requireFrozenMemberTargets(online.map(t => t.uid), sources);
+    };
+    resetStateBusyRooms.add(roomKey);
+    let authorizationStarted = false;
+    try {
+        renderMembers(); validate();
+        const resetId = 'reset_' + newRequestId();
+        onProgress('正在核对当前批次与已确认的重置范围…');
+        const { payload: current } = await invokeMemberGateway(uid, frozen, 'control.batch.current', {});
+        validate();
+        authorizationStarted = true;
+        const { payload: reset } = await invokeMemberGateway(uid, frozen, 'control.memberReset.apply', { request: {
+            target: address, resetId, scope: choice.scope, revision: choice.revision, onlineAfterReset,
+            expectedGeneration: current?.generation ?? null, expectedBatchId: current?.batchId ?? null
+        } });
+        if (reset?.reason === 'stale_reset') throw Object.assign(new Error('当前批次已改变，本次重置未执行，请重新确认'), { gatewayRejected: true });
+        if (reset?.resetId !== resetId || !Number.isSafeInteger(reset.generation) || reset.generation <= 0
+            || typeof reset.batchId !== 'string' || !Array.isArray(reset.targetUids) || reset.targetUids.length !== choice.targets.length
+            || !choice.targets.every(t => reset.targetUids.includes(t.uid)))
+            throw new Error('服务端授权未确认，未发送本机重置命令');
+
+        const results = new Map();
+        const stillOnline = online.filter(t => {
+            try { requireMemberTarget(t.uid, sources.get(t.uid)); return true; }
+            catch { results.set(t.uid, { status: 'unknown', message: '原执行端连接已变化，本机复位未确认' }); return false; }
+        }).map(t => t.uid);
+        if (stillOnline.length) {
+            if (choice.scope !== 'member') requireMainMemberScope(scope, false);
+            onProgress('原房间已确认重置请求，等待各执行端的本机回执…');
+            const command = makeCmd('reset_state', { resetId, generation: reset.generation, batchId: reset.batchId });
+            command.commandId = resetId; command.target = stillOnline;
+            const receipts = await sendAndWaitStateReset(command, onProgress, sources, () => {
+                if (choice.scope !== 'member') requireMainMemberScope(scope, false);
+                return stillOnline.length === 1 ? sendMemberCommand(command, sources.get(stillOnline[0])) : sendRemoteCommand(command);
+            });
+            for (const result of receipts) results.set(result.uid, result);
+        }
+        const complete = choice.targets.every(t => results.get(t.uid)?.status === 'success');
+        const lines = choice.targets.map(t => {
+            const name = t.name === t.uid ? t.uid : `${t.name}（${t.uid}）`;
+            const result = results.get(t.uid);
+            return `${name}：${result?.status === 'success' ? '重置成功' + (result.message ? ` · ${result.message}` : '')
+                : result ? `${result.status === 'unknown' ? '未确认' : '重置未完成'} · ${result.message || result.status}`
+                    : '本次确认时离线，未收到执行端复位回执'}`;
+        });
+        const status = [complete ? '所选成员均已确认重置成功。' : '部分所选成员尚未确认本机重置。',
+            onlineAfterReset ? reset.onlineAfterReset === true
+                ? '已提交重置后上线选项；上线完成以执行端和房间状态为准。'
+                : '服务端未确认重置后上线选项，不能确认已安排上线。' : '', ...lines].filter(Boolean).join('\n');
+        log('[重置状态] ' + status);
+        return status;
+    } catch (err) {
+        if (authorizationStarted && !err.gatewayRejected)
+            throw new Error('原房间的重置或上线结果未确认，不会自动重发：' + err.message);
+        throw err;
+    } finally {
+        resetStateBusyRooms.delete(roomKey);
+        renderMembers();
+    }
+}
+async function showResetStateModal(uid, memberName, source = undefined) {
     const entry = readMemberEntry(uid, source);
     if (!entry) { log('成员来源已变化，未发送重置'); return; }
     const frozen = entry.source, allowAll = entry.context.isMain && mainBulkViewAllowed();
+    const enhanced = !!(frozen?.instanceId && frozen.machineId && frozen.connectionId
+        && entry.context.capabilities?.includes(memberCardResetCapability));
     if (memberResetBusy(frozen)) return;
-    const overlay = document.createElement('div');
-    overlay.className = 'modal-overlay';
-    overlay.innerHTML = `
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="resetStateTitle">
-            <h3 id="resetStateTitle">确认重置状态</h3>
-            <p class="reset-state-description"></p>
-            <p class="reset-state-description">这也会中止当前房间的共享联机批次，影响参与该轮联机的其他成员。</p>
-            <label class="check-row" ${allowAll ? '' : 'hidden'}><input type="checkbox" class="reset-state-all">同时重置所有在线成员</label>
-            ${allowAll ? '' : '<p class="reset-state-description">旁观房间仅可重置所选成员；整房操作请先切换控制房间。</p>'}
-            <p class="reset-state-result" role="status" aria-live="polite"></p>
-            <div class="btn-row">
-                <button class="btn btn-secondary reset-state-cancel">取消</button>
-                <button class="btn btn-primary reset-state-confirm">确认重置</button>
-            </div>
-        </div>`;
-    overlay.querySelector('.reset-state-description').textContent =
-        `将停止 ${memberTargetLabel(entry, memberName)} 正在运行的单机和联机任务，清空任务中心运行状态，恢复到可以重新组织联机的初始状态。`;
-    const all = overlay.querySelector('.reset-state-all');
-    const status = overlay.querySelector('.reset-state-result');
-    const confirmButton = overlay.querySelector('.reset-state-confirm');
-    const cancelButton = overlay.querySelector('.reset-state-cancel');
-    cancelButton.onclick = () => overlay.remove();
-    confirmButton.onclick = async () => {
-        confirmButton.disabled = true;
-        all.disabled = true;
-        cancelButton.disabled = true;
+    const dialog = createMemberActionDialog('确认重置状态', `
+        <p class="reset-state-description">所选成员：${escapeHtml(memberTargetLabel(entry, memberName, true))}</p>
+        <p class="reset-state-description">停止重置目标正在运行的任务并清理任务中心运行状态。若目标占用共享联机批次，此操作也可能中止该轮。</p>
+        ${enhanced ? `<label class="field" ${allowAll ? '' : 'hidden'}>重置范围<select id="memberResetScope" disabled><option value="member">仅重置当前成员</option></select></label>
+            <p id="memberResetRoster" class="note form-result" hidden></p>
+            <label class="check-row"><input type="checkbox" id="memberResetOnline" disabled>重置后上线</label>`
+            : `<label class="check-row" ${allowAll ? '' : 'hidden'}><input type="checkbox" class="reset-state-all">同时重置所有在线成员</label>`}
+        ${allowAll ? '' : '<p class="note">旁观房间仅可重置所选成员；整房或分组操作请先切换网页控制房间。</p>'}
+        <div class="reset-state-result" role="status">${enhanced ? '正在读取实际重置范围…' : ''}</div>`,
+        `<button type="button" class="btn btn-secondary reset-state-cancel" data-member-dialog-close>取消</button><button type="button" class="btn btn-primary reset-state-confirm" ${enhanced ? 'disabled' : ''}>确认重置</button>`);
+    const all = dialog.querySelector('.reset-state-all'), select = dialog.querySelector('#memberResetScope');
+    const online = dialog.querySelector('#memberResetOnline'), roster = dialog.querySelector('#memberResetRoster');
+    const status = dialog.querySelector('.reset-state-result'), confirm = dialog.querySelector('.reset-state-confirm');
+    const cancel = dialog.querySelector('.reset-state-cancel');
+    const live = () => dialog.open && dialog.isConnected;
+    let options, choices;
+    const labels = { member: '仅重置当前成员', mains: '重置全部主号', holders: '重置全部占位小号', all: '重置全房成员' };
+    const currentChoice = () => choices?.find(c => c.scope === select.value);
+    const updateScope = () => {
+        const option = currentChoice();
+        confirm.disabled = !option?.available;
+        roster.hidden = !option;
+        if (!option) return;
+        const targets = option.targets.map(t => `${t.name === t.uid ? t.uid : `${t.name}（${t.uid}）`}${t.online ? '' : ' · 离线'}`);
+        roster.textContent = `${labels[option.scope]}（${targets.length} 人）：\n${targets.join('\n')}`;
+        status.textContent = !option.available ? '名单或执行端身份未确认，不能提交此范围。'
+            : options.purchase && option.targets.some(t => !t.online) ? '离线成员按团购状态处理；没有本机回执时，不视为已复位。'
+                : online.checked ? '复位并结清后尝试上线；以各执行端的实际登记为准。' : '';
+    };
+    confirm.onclick = async () => {
+        if (confirm.disabled) return;
+        confirm.disabled = true;
+        if (enhanced) cancel.textContent = '关闭（继续处理）';
+        else cancel.disabled = true;
+        const choice = enhanced ? currentChoice() : null;
+        const afterReset = online?.checked === true;
+        if (enhanced) select.disabled = online.disabled = true;
+        else all.disabled = true;
+        const progress = message => { status.textContent = message; };
         try {
-            status.textContent = await resetMemberState(uid, allowAll && all.checked, message => { status.textContent = message; }, null, frozen);
+            status.textContent = enhanced ? await resetConfirmedMemberScope(uid, frozen, choice, afterReset, progress)
+                : await resetMemberState(uid, allowAll && all.checked, progress, null, frozen);
         } catch (err) {
             status.textContent = '重置未完成或未确认：' + err.message;
             log('[重置状态] ' + status.textContent);
         } finally {
-            confirmButton.hidden = true;
-            cancelButton.disabled = false;
-            cancelButton.textContent = '关闭';
+            confirm.hidden = true;
+            cancel.disabled = false;
+            cancel.textContent = '关闭';
+            if (live()) cancel.focus();
         }
     };
-    document.body.appendChild(overlay);
-    cancelButton.focus();
+    if (!enhanced) return;
+    try {
+        options = await readMemberCardResetOptions(uid, frozen);
+        if (!live()) return;
+        choices = options.choices.filter(c => allowAll || c.scope === 'member');
+        select.innerHTML = choices.map(c => `<option value="${c.scope}" ${c.available ? '' : 'disabled'}>${labels[c.scope]}（${c.targets.length} 人）</option>`).join('');
+        select.value = 'member';
+        select.disabled = choices.length <= 1; online.disabled = false;
+        select.onchange = online.onchange = updateScope;
+        updateScope();
+        if (options.purchase && allowAll && choices.length === 1) status.textContent = '团购主号和占位小号范围未确认，目前只能重置所选成员。';
+    } catch (err) { if (live()) status.textContent = '未读取到可重置范围：' + err.message; }
 }
 
 // ---------- 记住登录：页面加载时回填 ----------
@@ -564,6 +795,9 @@ function joinRoom(explicitServerUrl) {
         if (typeof dodocoEvent === 'function') dodocoEvent(env);
         if (typeof mtEvent === 'function') mtEvent(env);
         switch (env.name) {
+            case 'control.memberSwitch.result':
+                consumeMemberCardSwitchResult(payload);
+                break;
             case 'control.remoteCommandResult':
                 consumeConfigApplied(payload);
                 consumeStateResetResult(payload);
@@ -610,6 +844,7 @@ function joinRoom(explicitServerUrl) {
         if(typeof mtCancelRoomPending==='function')mtCancelRoomPending(null,'控制房间连接中断，结果待核对。');
         interruptStateResetWaits();
         interruptMemberWaits();
+        interruptMemberCardSwitchWaits(mainMemberRoomKey());
         setConn(false);
         log('连接断开，重连中...');
     });
@@ -621,7 +856,7 @@ function joinRoom(explicitServerUrl) {
             log('已重新加入房间，未自动重发任何命令');
         }).catch(err => { if (connection === ownConnection) { setConn(false); log('重连后重新入房失败: ' + err.message); } });
     });
-    connection.onclose(() => { if(connection!==ownConnection)return; if(typeof webMainGeneration!=='undefined')webMainGeneration++;setConn(false); interruptStateResetWaits(); interruptMemberWaits();if(typeof mtCancelRoomPending==='function')mtCancelRoomPending(null,'控制房间断开，结果未确认。'); });
+    connection.onclose(() => { if(connection!==ownConnection)return; if(typeof webMainGeneration!=='undefined')webMainGeneration++;setConn(false); interruptStateResetWaits(); interruptMemberWaits();interruptMemberCardSwitchWaits(mainMemberRoomKey());if(typeof mtCancelRoomPending==='function')mtCancelRoomPending(null,'控制房间断开，结果未确认。'); });
 
     return ownConnection.start()
         .then(() => sayHello(ownConnection))

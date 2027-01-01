@@ -52,7 +52,14 @@ public sealed record ChuanSanPreparation(string Id, string? Login, string? Passw
 public sealed record ChuanSanLoginReport(string Id, string? Uid, string? Reason = null, bool ManualStop = false, string? Nickname = null);
 public sealed record ChuanSanRequest(string RoomCode, string Operation = "sync", string? RequestId = null,
     ChuanSanLoginReport? Login = null, PotReport? Report = null, string? ExpectedBatch = null, string? Revision = null,
-    string? CompletedResetId = null);
+    string? CompletedResetId = null)
+{
+    // 旧服务端会拒绝新操作，而不是忽略名单后按原 start 语义改派。PC 仍使用 start。
+    public const string ConfirmedStartOperation = "startConfirmed";
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ConfirmedRoomExecutor>? ConfirmedExecutors { get; init; }
+}
 public sealed record ChuanSanReply(bool Accepted, string? Reason = null, string? BatchId = null, bool Active = false,
     string? Summary = null, ChuanSanPreparation? Prepare = null, PotAssignment? Assignment = null,
     string? GameUid = null, DateTimeOffset? ServerTime = null, string? Revision = null, bool Main = false, string? MainBinding = null,
@@ -89,7 +96,11 @@ public sealed record PurchaseInstruction(string Id, string Kind, string RoundId,
     string? Reason = null, bool? RunCompletionAction = null, bool Manual = false, int? OnlineGeneration = null,
     string? SupersededStartInstructionId = null, DateTimeOffset? RequestedAtUtc = null,
     string? SupersededResetId = null, string? ResetBatchId = null, int? ResetGeneration = null,
-    bool OnlineAfterReset = false);
+    bool OnlineAfterReset = false)
+{
+    public string? ConfirmedResetInstanceId { get; init; }
+    public string? ConfirmedResetMachineId { get; init; }
+}
 
 // 最终等待只允许确认当前整份离线名单。没有确认号时仅展示，不能人工结批。
 public sealed record PurchaseFinalWait(string BatchId, DateTime WaitUntilUtc, IReadOnlyList<string> MainUids,

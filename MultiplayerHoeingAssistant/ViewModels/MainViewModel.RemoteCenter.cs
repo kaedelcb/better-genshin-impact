@@ -143,14 +143,16 @@ public partial class MainViewModel
         or "registers.configure" or "registers.reset" or "registers.set"
         or "task.resource.layout.save" or "task.resource.editor.open" or "task.bgiPath.save"
         or "task.flow.save" or "task.flow.delete" or "task.flow.restore" or "room.orchestration.save"
-        or "room.profiles.save" or "room.profiles.create" or "room.profiles.remove" or "room.chuansan.save" or "room.chuansan.rules.save" or "room.execution.save";
+        or "room.profiles.save" or "room.profiles.create" or "room.profiles.remove" or "room.chuansan.save" or "room.chuansan.rules.save" or "room.execution.save"
+        or "room.special.run" or "room.execution.web.save" or "room.holders.run"
+        or "room.groupConfig.save" or "room.avatar.save";
 
     private static bool UsesDurableCenterReceipt(RemoteCenterRequest request)
         => UsesImmediateCenterReceipt(request.Operation) || request.Operation is
             "startup.run" or "startup.bgiCatalog.connect" or "task.catalog.connect" or "task.flow.import" or "task.schedule.import"
             or "task.migration.prepare" or "task.migration.activate" or "task.migration.rollback"
             or "task.migration.rehearsal" or "task.run.start" or "task.run.resume"
-            or "task.flow.resetExecutionState" or "room.switch.start" or "room.switch.recheck"
+            or "task.flow.resetExecutionState" or "room.switch.start" or "room.switch.recheck" or "room.logs.run"
         || request.Operation == "task.run.action"
             && Decode<RunActionArgs>(request.PayloadJson).Action != nameof(WorkflowRunAction.Stop)
         || request.Operation is ("room.orchestration.names" or "room.orchestration.catalog")
@@ -168,6 +170,26 @@ public partial class MainViewModel
         // 启动中心目录是只读计划和实时名称入口；不能为读取隐式创建任务中心宿主。
         if (IsStartupBgiCatalogOperation(request.Operation))
             return await ExecuteStartupBgiCatalogRemoteOperationAsync(requestId, fingerprint, request, ownerRoomContext);
+        if (IsWebRoomAction(request.Operation))
+        {
+            if (ownerRoomContext?.StillAuthorized() != true)
+                return RemoteCenterReply.Rejected("此操作需要当前执行端的本人网页授权");
+            if (request.Operation.StartsWith("room.special.", StringComparison.Ordinal))
+                return await ExecuteWebRoomSpecialAsync(requestId, request, ownerRoomContext.StillAuthorized);
+            if (request.Operation.StartsWith("room.execution.", StringComparison.Ordinal))
+                return await ExecuteWebRoomExecutionAsync(requestId, request, ownerRoomContext.StillAuthorized);
+            if (request.Operation.StartsWith("room.groupConfig.", StringComparison.Ordinal))
+                return await ExecuteWebGroupConfigAsync(requestId, request, ownerRoomContext.StillAuthorized);
+            if (request.Operation.StartsWith("room.avatar.", StringComparison.Ordinal))
+                return await ExecuteWebMemberAvatarAsync(requestId, request, ownerRoomContext.StillAuthorized);
+            if (request.Operation == "room.logs.run")
+            {
+                var accepted = BeginOperationReceipt(requestId, fingerprint);
+                _ = CompleteCenterOperationAsync(requestId, () => ExecuteWebRoomToolAsync(requestId, request, ownerRoomContext.StillAuthorized));
+                return accepted;
+            }
+            return await ExecuteWebRoomToolAsync(requestId, request, ownerRoomContext.StillAuthorized);
+        }
         if (request.Operation is "room.execution.get" or "room.execution.save")
         {
             if (request.ExpectedMachineId != HostMachineIdentity.Current || !IsExecutorMode || _config?.ActiveRoomProfile is not { } profile)
@@ -250,7 +272,9 @@ public partial class MainViewModel
                     autoLaunchOnBootModeIndex = mistletoe.AutoLaunchOnBootModeIndex,
                     autoLaunchRevision = AutoLaunchRevision(mistletoe),
                     hideBgi = IsExecutorMode ? (bool?)HideBgi : null,
-                    quickStart = IsExecutorMode ? QuickStart : null, mistletoe.HasPendingQuickStart,
+                    quickStart = IsExecutorMode ? QuickStart : null,
+                    quickStartRevision = IsExecutorMode ? RemoteCenterProtocol.QuickStartRevision(QuickStart) : null,
+                    mistletoe.HasPendingQuickStart,
                     timers = mistletoe.ArmedTimers.Select(t => t.StatusLine).ToArray(),
                     watchdogs = mistletoe.ArmedWatchdogs.Select(w => w.StatusLine).ToArray(),
                     logTriggers = mistletoe.ArmedLogTriggers.Select(l => l.StatusLine).ToArray(),

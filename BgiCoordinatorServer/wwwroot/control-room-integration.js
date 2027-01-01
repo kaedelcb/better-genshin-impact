@@ -24,6 +24,12 @@ function webOwnerTargets() {
     return [...keys.values()];
 }
 function webOwnerReady(t) { return !t.ambiguous && mtTargetReady(t); }
+function webOwnerRoomContext(target) {
+    if (target.source) return window.webRooms?.getContext(target.source.roomKey);
+    const context = webMainContext();
+    return context.ready && context.players.some(p=>p.playerUid===target.uid && p.clientInstanceId===target.instanceId
+        && p.machineId===target.machineId && p.online===true) ? context : null;
+}
 function webOwnerPreferenceKey() { return 'bgi.room.owner.target.v1:'+(webDefaultRoomServer()||'local'); }
 function webOwnerPreference() { try{return localStorage.getItem(webOwnerPreferenceKey())||'';}catch{return '';} }
 let webNamesTarget='', webNamesReadAt=0, webNamesRequest=null;
@@ -47,19 +53,35 @@ function webCloseOwnerView() {
     webMainOwnerView?.dispose?.();webMainOwnerView=null;
     const host=document.getElementById('roomOwnerView');if(host)host.hidden=true;
 }
-function webOpenOwnerView(mode) {
+function webOpenMemberOwnerTool(source, mode) {
+    const frozen = source && window.webRooms?.getContext(source.roomKey);
+    if (!frozen?.ready || !source.instanceId || !source.machineId) { log('原成员执行端未确认，请重新选择。'); return; }
+    let current;
+    try { current=window.webRooms.requireSource(source,{exactInstance:true}); }
+    catch (error) { log(error.message); return; }
+    const targets=()=>webOwnerTargets().filter(t=>t.uid===source.uid&&t.instanceId===source.instanceId&&t.machineId===source.machineId
+        && (t.local ? webOwnerRoomContext(t)?.roomCode===current.context.roomCode && current.context.isMain : t.source?.roomKey===source.roomKey));
+    const target=targets().find(webOwnerReady);
+    if(!target){log('原成员执行端已变化，请重新选择。');return;}
+    webOpenOwnerView(mode,{targets,initialTargetKey:JSON.stringify([target.uid,target.instanceId,target.machineId]),memberUid:source.uid});
+}
+function webOpenOwnerView(mode, pinned = null) {
     webCloseOwnerView();
     const host=document.getElementById('roomOwnerView');if(!host)return;
     document.getElementById('homeView').hidden=true;document.getElementById('detailView').hidden=true;
     document.getElementById('selectionBar').hidden=true;host.hidden=false;
-    webMainOwnerView=window.webRoomOwner.mount(host,{mode,targets:webOwnerTargets,ready:webOwnerReady,
+    webMainOwnerView=window.webRoomOwner.mount(host,{mode,targets:pinned?.targets||webOwnerTargets,ready:webOwnerReady,memberUid:pinned?.memberUid,
         send:async(target,op,payload,options)=>{
             const reply=await mtSend(op,payload,{...options,target});
             if(op==='room.profiles.get'&&reply.status==='ok'&&webOwnerReady(target)&&JSON.stringify([target.uid,target.instanceId,target.machineId])===webOwnerPreference())
                 window.webRooms.setOwnerRoomNames(reply.data?.profiles??reply.data?.Profiles);
             return reply;
-        },initialTargetKey:webOwnerPreference(),
-        onSelect:key=>{try{localStorage.setItem(webOwnerPreferenceKey(),key);}catch{}},onMessage:text=>{if(text)log(text);}});
+        },initialTargetKey:pinned?.initialTargetKey||webOwnerPreference(),
+        members:target=>{const context=webOwnerRoomContext(target);return context?.ready?context.players:[];},
+        roomCode:target=>webOwnerRoomContext(target)?.roomCode||'',
+        selectedUids:target=>webOwnerRoomContext(target)?.roomCode===roomCode&&(!target.source||target.source.roomKey===mainMemberRoomKey())
+            ? [...selectedMemberUids] : [],
+        onSelect:key=>{if(pinned)return;try{localStorage.setItem(webOwnerPreferenceKey(),key);}catch{}},onMessage:text=>{if(text)log(text);}});
 }
 function webRoomViewChanged(view) {
     if(view.mode==='orchestration'){
@@ -71,6 +93,7 @@ function webRoomViewChanged(view) {
 }
 function webRoomSecondaryEvent(key,env,context) {
     if(env.name==='mistletoe.result')mtEvent(env,key);
+    if(env.name==='control.memberSwitch.result'&&typeof consumeMemberCardSwitchResult==='function')consumeMemberCardSwitchResult(env.payload,key);
     if(env.name==='control.remoteCommandResult') { consumeMemberResult(env.payload,key); consumeConfigApplied(env.payload,key); consumeStateResetResult(env.payload,key); }
     if(env.name==='control.remoteCommandAck')consumeStopDeliveryAck(env.payload,key);
     if(env.name==='control.remoteCommand'&&env.payload?.command){consumeMemberReply(env.payload.command,key);consumeStateResetAck(env.payload.command,key);}
@@ -78,6 +101,7 @@ function webRoomSecondaryEvent(key,env,context) {
 function webRoomSecondaryDisconnected(key) {
     mtCancelRoomPending(key,'房间连接中断，结果待核对。');
     if(typeof interruptMemberRoomWaits==='function')interruptMemberRoomWaits(key);
+    if(typeof interruptMemberCardSwitchWaits==='function')interruptMemberCardSwitchWaits(key);
     webMainOwnerView?.refresh?.();
 }
 function webRoomUpdateMain(update) {
@@ -142,7 +166,9 @@ async function webSwitchControlRoom(creds) {
     const old=connection;
     ++webMainGeneration;
     setConn(false);
-    interruptStateResetWaits();interruptMemberWaits();mtCancelRoomPending(null,'原控制房间已切换，原操作结果待核对。');
+    interruptStateResetWaits();interruptMemberWaits();
+    if(typeof interruptMemberCardSwitchWaits==='function')interruptMemberCardSwitchWaits(mainMemberRoomKey());
+    mtCancelRoomPending(null,'原控制房间已切换，原操作结果待核对。');
     if(old)await old.stop();
     connection=null;roomReady=false;players=[];webMainAllInstancePlayers=[];latestControlBatch=null;selectedMemberUids.clear();selectionInitialized=false;
     webCloseOwnerView();

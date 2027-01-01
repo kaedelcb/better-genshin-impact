@@ -300,6 +300,17 @@ body.dd-remote-open{overflow:hidden;overscroll-behavior:none}
 .dd-rl-assist-status{margin:0;min-height:1em;color:var(--gold);font-size:12px;overflow-wrap:anywhere}
 .dd-rl-assist-actions{justify-content:flex-end}
 .dd-rl-batch{gap:8px}
+.dd-rl-backup{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-block:1px solid var(--line);padding:8px 0}
+.dd-rl-pack{display:grid;gap:12px;min-width:0}
+.dd-rl-backup .dodoco-hint,.dd-rl-pack>p{margin:0;overflow-wrap:anywhere}
+.dd-rl-picks{min-width:0;margin:0;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--dd-inset)}
+.dd-rl-picks legend{padding:0 5px;color:var(--muted);font-size:13px}
+.dd-rl-pick-list{display:grid;gap:4px;max-height:35vh;overflow:auto}
+.dd-rl-pick{display:flex;align-items:center;gap:9px;padding:8px 10px;border:1px solid transparent;border-radius:8px;overflow-wrap:anywhere;cursor:pointer}
+.dd-rl-pick:hover,.dd-rl-pick:focus-within{border-color:var(--line);background:#2a2942}
+.dd-rl-pick>input{flex:none;width:17px;height:17px;min-height:0;margin:0;accent-color:var(--gold)}
+.dd-rl-pick small{display:block;margin-top:2px;color:var(--muted)}
+.dd-rl-backup[hidden]{display:none}
 .dd-rl-bar{width:100%;height:5px;accent-color:var(--gold)}
 .dd-rl-filters{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
 .dd-rl-filters>.dd-grow{flex:1 1 180px}

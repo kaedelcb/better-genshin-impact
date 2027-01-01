@@ -299,7 +299,8 @@ public sealed partial class RoomOperations
 
     internal PotSyncReply SyncPot(GatewayHandlerContext ctx, PotSyncRequest? request)
     {
-        if (request == null || string.IsNullOrWhiteSpace(request.RoomCode) || request.Operation is not ("sync" or "manual"))
+        if (request == null || string.IsNullOrWhiteSpace(request.RoomCode) || request.Operation is not ("sync" or "manual" or "manualConfirmed")
+            || (request.Operation == "manualConfirmed") != (request.ConfirmedExecutors != null))
             return new(false, "缺少房号或罐子操作无效");
         var code = request.RoomCode;
         var group = "CTRL_" + code;
@@ -327,7 +328,7 @@ public sealed partial class RoomOperations
                     return new(request is { Operation: "sync", Report: null }, PotNotConfigured, new([]),
                         new(null, false, PotNotConfigured, registration.Uids.Select(uid => new PotMemberView(uid, false, 0, 0, "未配置", "未配置")).ToList()));
                 var live = players.GroupBy(p => p.PlayerUid).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
-                if (request.Operation == "manual")
+                if (request.Operation is "manual" or "manualConfirmed")
                 {
                     if (string.IsNullOrWhiteSpace(request.RequestId) || request.RequestId.Length > 128
                         || request.MainUids is not { Count: > 0 and <= 64 } mains || mains.Distinct().Count() != mains.Count
@@ -352,6 +353,10 @@ public sealed partial class RoomOperations
                             return new(false, "原罐子请求早于本日或已有更新的停止操作");
                         if (selected.Any(uid => !live.ContainsKey(uid) || _controlRoomAuth.IsBlocked(uid)))
                             return new(false, "所选主号离线或连接不唯一，请重新确认");
+                        if (request.ConfirmedExecutors is { } confirmed && (confirmed.Count != selected.Length
+                            || confirmed.Any(t => t is null || !selected.Contains(t.Uid) || !SameConfirmedRoomExecutor(t, live[t.Uid]))
+                            || confirmed.Select(t => t.Uid).Distinct(StringComparer.Ordinal).Count() != selected.Length))
+                            return new(false, "原主号实例、机器或连接已变化，请重新确认罐子任务");
                         if (selected.Any(uid => !SupportsPot(live[uid].ConnectionId))) return new(false, "请先更新所选主号的助手");
                         var next = NewPotBatch(selected.ToImmutableDictionary(uid => uid, uid => PotInstance(live[uid])), automatic: false, requestedAt: requestedAt);
                         room = room with { Batch = next, IntentVersion = room.IntentVersion + 1, Requests = room.Requests.Add(key, selected),

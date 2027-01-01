@@ -1210,6 +1210,14 @@ public partial class SignalRClient : IAsyncDisposable
         return reply.DeserializePayload<Mistletoe.Shared.PurchaseManualReply>();
     }
 
+    internal async Task<Mistletoe.Shared.PurchaseManualReply?> RequestConfirmedArtifactsPurchaseAsync(
+        Mistletoe.Shared.PurchaseManualRequest request, IReadOnlyList<Mistletoe.Shared.ConfirmedRoomExecutor> targets, CancellationToken ct)
+    {
+        if (_gateway is not { IsConnected: true } gateway || !IsControlRoomReady || request.RoomCode != _roomCode) return null;
+        var reply = await gateway.InvokeCommandAsync("control.artifactsPurchase.manualConfirmed", new { request, targets }, ct: ct);
+        return reply.DeserializePayload<Mistletoe.Shared.PurchaseManualReply>();
+    }
+
     /// <summary>上报上线事件（带 generation 代序号，供服务端状态机边沿检测）。
     /// 返回 false = 事件未送达服务端（网关未就绪/未连接/调用失败），调用方据此挂起待补报——
     /// 此前静默丢弃是"命令上线偶发不上线"的根因之一（失败后客户端已自认已上线，不再重试）。</summary>

@@ -46,7 +46,7 @@ function harness(mode = 'live') {
         globalThis.renderCount = 0;
         render = () => { globalThis.renderCount++; };
         globalThis.api = {
-            load, loadDaily, saveRoomNote, copyRoomCode, liveFilter, entries, purchaseHistoryLogButton,
+            load, loadDaily, saveRoomNote, copyRoomCode, liveFilter, entries, purchaseHistoryLogButton, purposeLabel, liveRoomActive,
             purchaseRoomState, purchaseHostText, purchaseSummaryText, purchaseStateText, purchaseLiveState, purchaseMemberNotes, currentTaskText,
             editRoom(code) { activeNoteCode = code; },
             seedHistory(data) { dailySnapshot = data; selected.history = 'history:OLD001'; },
@@ -81,6 +81,21 @@ function purchaseRoom(ended = false) {
         purchaseSummary: ended ? { mainCount: 4, settledCount: 4, completedCount: 2, skippedCount: 1, abnormalCount: 1, cancelledCount: 0, pendingCount: 0 }
             : { mainCount: 4, settledCount: 1, completedCount: 0, skippedCount: 1, abnormalCount: 0, cancelledCount: 0, pendingCount: 3 } };
 }
+
+test('ChuanSan rooms keep their purpose and never borrow hoeing execution status', () => {
+    const { api, element } = harness();
+    const room = { purpose: 'chuansan', onlineCount: 1, autoHoeingRunning: true };
+    const entry = { type: 'control', room };
+    element('filter').value = 'all';
+    element('roomType').value = 'hoeing';
+    assert.equal(api.liveFilter(entry), false);
+    element('roomType').value = 'chuansan';
+    assert.equal(api.purposeLabel(room), '传三');
+    assert.equal(api.liveFilter(entry), true);
+    assert.equal(api.liveRoomActive(entry), false);
+    element('filter').value = 'started';
+    assert.equal(api.liveFilter(entry), false);
+});
 
 test('purchase card keeps the current holder-group host distinct from prior cleanup and skipped members', () => {
     const { api } = harness(), room = purchaseRoom();

@@ -205,13 +205,21 @@ public sealed partial class RoomOperations
         Expected = request.ExpectedAttempts?.OrderBy(item => item.Key, StringComparer.Ordinal)
     }, PurchaseJson);
 
+    private static bool SameConfirmedRoomExecutor(ConfirmedRoomExecutor target, ControlRoomPlayer player) =>
+        target.Uid == player.PlayerUid && target.InstanceId is { Length: > 0 } && target.InstanceId == player.ClientInstanceId
+        && target.MachineId is { Length: > 0 } && target.MachineId == player.MachineId && target.ConnectionId == player.ConnectionId;
+
     private PurchaseManualReply ScheduleManualPurchase(string group, string sender, PurchaseManualRequest request,
-        string[] uids, PurchaseRoomSettings settings, List<ControlRoomPlayer> players, PurchaseRoomRuntime room)
+        string[] uids, PurchaseRoomSettings settings, List<ControlRoomPlayer> players, PurchaseRoomRuntime room,
+        IReadOnlyList<ConfirmedRoomExecutor>? confirmedExecutors = null)
     {
+        var signature = ManualSignature(request);
+        if (confirmedExecutors != null)
+            signature += JsonSerializer.Serialize(confirmedExecutors.OrderBy(t => t.Uid, StringComparer.Ordinal), PurchaseJson);
         var operation = string.IsNullOrWhiteSpace(request.OperationId) ? null : sender + "\0" + request.OperationId;
         if (operation != null && room.Recovery.Decisions.TryGetValue(operation, out var original))
         {
-            if (original.Request != ManualSignature(request)) return new(false, "原操作的目标或选项不一致，未重新安排");
+            if (original.Request != signature) return new(false, "原操作的目标或选项不一致，未重新安排");
             if (room.SavePending) PersistPurchaseRoom(group, room);
             return original.Reply;
         }
@@ -222,7 +230,7 @@ public sealed partial class RoomOperations
         PurchaseManualReply Complete(bool accepted, string reason)
         {
             var reply = new PurchaseManualReply(accepted, reason, results);
-            if (operation != null) room.Recovery.Decisions[operation] = new(ManualSignature(request), reply);
+            if (operation != null) room.Recovery.Decisions[operation] = new(signature, reply);
             return PersistPurchaseRoom(group, room) ? reply : reply with { Reason = reason + "，记录暂未保存，正在重试" };
         }
 
@@ -243,6 +251,8 @@ public sealed partial class RoomOperations
                 results[uid] = "不是当前可操作的主号";
             else if (online.Length == 0) results[uid] = "目标不在线，未安排";
             else if (online.Length != 1) results[uid] = "有多个在线执行端，未安排";
+            else if (confirmedExecutors != null && !SameConfirmedRoomExecutor(confirmedExecutors.Single(t => t.Uid == uid), online[0]))
+                results[uid] = "原主号实例、机器或连接已变化，未安排";
             else if (!PurchaseOwnerMatches(room, snapshot, online[0])) results[uid] = "正在核对原执行端的任务，未改派";
             else if (PotMemberBusy(uid)) results[uid] = "正在执行罐子任务，未安排";
             else if (request.ExpectedAttempts != null && (!request.ExpectedAttempts.TryGetValue(uid, out var expected)

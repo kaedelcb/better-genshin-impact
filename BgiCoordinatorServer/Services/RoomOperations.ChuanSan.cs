@@ -145,10 +145,19 @@ public sealed partial class RoomOperations
 
     private bool SupportsChuanSan(ControlRoomPlayer player) => _capabilityLookup?.Supports(player.ConnectionId, ChuanSanPlan.Capability) == true;
 
+    private static bool MatchesChuanSanStartTargets(IReadOnlyList<ConfirmedRoomExecutor>? confirmed, string[] mains,
+        Dictionary<string, ControlRoomPlayer> live) => confirmed != null && confirmed.Count == mains.Length
+        && confirmed.All(target => target != null && mains.Contains(target.Uid, StringComparer.Ordinal)
+            && live.TryGetValue(target.Uid, out var player) && SameConfirmedRoomExecutor(target, player))
+        && confirmed.DistinctBy(target => target.Uid, StringComparer.Ordinal).Count() == mains.Length;
+
     internal ChuanSanReply SyncChuanSan(GatewayHandlerContext ctx, ChuanSanRequest? request)
     {
-        if (request == null || string.IsNullOrWhiteSpace(request.RoomCode) || request.Operation is not ("sync" or "start" or "stop"))
+        if (request == null || string.IsNullOrWhiteSpace(request.RoomCode)
+            || request.Operation is not ("sync" or "start" or "stop" or ChuanSanRequest.ConfirmedStartOperation))
             return new(false, "传三请求无效");
+        var confirmedStart = request.Operation == ChuanSanRequest.ConfirmedStartOperation;
+        if (!confirmedStart && request.ConfirmedExecutors != null) return new(false, "传三请求无效");
         var code = request.RoomCode;
         var group = "CTRL_" + code;
         lock (_batchGate)
@@ -165,13 +174,17 @@ public sealed partial class RoomOperations
             var state = GetChuanSan(code);
             var settings = reg.Settings;
             var now = new DateTimeOffset(_roomManager.ControlUtcNow);
-            if (request.Operation == "start")
+            if (confirmedStart || request.Operation == "start")
             {
                 if (string.IsNullOrWhiteSpace(request.RequestId) || request.Revision != reg.Revision
-                    || !settings.MainUids.Contains(sender) && reg.Owner != sender) return new(false, "请核对主号、请求编号及房间设置");
+                    || !settings.MainUids.Contains(sender) && reg.Owner != sender || confirmedStart && player == null)
+                    return new(false, "请核对主号、请求编号及房间设置");
                 if (state.Request != request.RequestId)
                 {
                     if (state.Active || state.Batch != request.ExpectedBatch) return new(false, "原任务仍在执行或批次已变化，请重新读取");
+                    // 进房、离房及重连共用 _batchGate。新批次必须使用原确认的全部主号连接，不能按 UID 改派。
+                    if (confirmedStart && !MatchesChuanSanStartTargets(request.ConfirmedExecutors, settings.MainUids, live))
+                        return new(false, "原主号执行端或连接已变化，请刷新后重新确认，未创建批次");
                     var occupied = OtherPotOccupants(_controlRoomAuth.GetHostLaunchScope(code)!, group, Pots);
                     if (settings.MainUids.Any(uid => !live.TryGetValue(uid, out var p) || !SupportsChuanSan(p) || !PotTaskAvailable(p)
                         || BindingFor(p) == null || _controlRoomAuth.IsBlocked(uid) || occupied.Contains(uid)

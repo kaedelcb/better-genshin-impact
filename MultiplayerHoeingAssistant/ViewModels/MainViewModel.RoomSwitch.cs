@@ -1178,6 +1178,13 @@ public partial class MainViewModel
         public string RoomCode { get; } = roomCode;
     }
 
+    private sealed class RoomProfileTypeSaveIncompleteException(bool profileSaved, Exception inner)
+        : IOException(profileSaved
+            ? "服务器已确认房型设置，本机档案已写入，但未能核对最新状态；请重新读取，不会自动重发。"
+            : "服务器已确认房型设置，但本机档案未能保存；请重新读取房间和本机档案，不会自动重发。", inner)
+    {
+    }
+
     private static string EffectiveLocalRoomProfileId(AssistConfig config)
         => string.IsNullOrEmpty(config.LocalRoomProfileId) ? config.ActiveRoomProfile?.Id ?? "" : config.LocalRoomProfileId;
 
@@ -1570,7 +1577,7 @@ public partial class MainViewModel
     }
 
     private async Task<(AssistantRoomProfile Profile, string? Notice)> SaveAssistantRoomProfileAsync(AssistConfig config, AssistantRoomProfile? selected,
-        AssistantRoomDraft draft, bool create, string? expectedRevision = null, Func<bool>? stillAuthorized = null)
+        AssistantRoomDraft draft, bool create, string? expectedRevision = null, Func<bool>? stillAuthorized = null, string? expectedRoomType = null)
     {
         AssistantRoomProfile? FindSavedRoom(string code) => config.RoomProfiles.FirstOrDefault(p => p.RoomCode == code
             && RoomServerAddress.Same(config.GetRoomServerUrl(p), draft.ServerUrl));
@@ -1584,7 +1591,8 @@ public partial class MainViewModel
         string? createdRoomCode = null;
         bool memberPurchaseSaved = false;
         bool potSettingsSaved = false;
-        bool chuanSanSaved = false;
+        var roomTypeSaved = false;
+        var profileSaved = false;
         string? notice = null;
         try
         {
@@ -1598,6 +1606,8 @@ public partial class MainViewModel
             var validated = ValidateAssistantRoomDraft(config, existing ?? selected, draft, create);
             if (draft.RoomType != null && (!ControlRoomType.IsValid(draft.RoomType) || config.StandaloneMode))
                 throw new RoomProfileEditRejectedException("房间类型无效，联网模式才能设置共享类型");
+            if (!create && stillAuthorized != null && draft.RoomType != null && !ControlRoomType.IsValid(expectedRoomType))
+                throw new RoomProfileEditRejectedException("未确认原房间类型，请重新读取房间后再保存。");
             if (draft.GameNicknames is { } nicknames && (config.StandaloneMode || nicknames.Any(pair =>
                     !draft.MemberUids.Contains(pair.Key, StringComparer.Ordinal) || pair.Value is not { Length: <= 128 } || pair.Value.Any(char.IsControl))))
                 throw new RoomProfileEditRejectedException("请核对房间成员 UID 和游戏昵称，联网模式才能保存共享昵称。");
@@ -1718,10 +1728,19 @@ public partial class MainViewModel
                     if (uid != config.PlayerUid || selected == null || !MatchesSavedPurchaseRoom(config, selected, server, validated.Code, draft.Password))
                         throw new RoomProfileEditRejectedException("房间已变化，请重新读取档案。");
                 }
-                await AssistantRoomOwnership.SaveRoomTypeAsync(server, uid, validated.Code,
-                    draft.Password, config.BypassSystemProxy, roomType, draft.ChuanSanSettings,
-                    draft.ChuanSanSettings != null ? VerifyRoomTypeTarget : null, draft.ChuanSanRevision);
-                chuanSanSaved = draft.ChuanSanSettings != null;
+                try
+                {
+                    await AssistantRoomOwnership.SaveRoomTypeAsync(server, uid, validated.Code,
+                        draft.Password, config.BypassSystemProxy, roomType, draft.ChuanSanSettings,
+                        draft.ChuanSanSettings != null || stillAuthorized != null ? VerifyRoomTypeTarget : null,
+                        draft.ChuanSanRevision, expectedRoomType);
+                }
+                catch (InvalidOperationException ex) when (stillAuthorized != null && ex is not RoomProfileEditRejectedException)
+                {
+                    throw new RoomProfileEditRejectedException(ex.Message,
+                        "服务器未允许修改房型，请核对原房型、任务状态和协调服务器版本后重新读取。");
+                }
+                roomTypeSaved = true;
                 VerifyEditable();
             }
 
@@ -1792,6 +1811,7 @@ public partial class MainViewModel
                     config.ControlRoomPassword = previousPassword;
                     throw new RoomProfileEditRejectedException("档案未能保存，原设置保留");
                 }
+                profileSaved = true;
             }
             // A UI notification failure after persistence must not be reported as an unsaved
             // server room. The operation receipt is unknown if its final snapshot cannot be read.
@@ -1810,8 +1830,8 @@ public partial class MainViewModel
             }
             return (profile, notice);
         }
-        catch (Exception ex) when (chuanSanSaved)
-        { throw new IOException("传三设置已保存，其他档案修改未完全确认，请重新读取。" + ex.Message, ex); }
+        catch (Exception ex) when (roomTypeSaved)
+        { throw new RoomProfileTypeSaveIncompleteException(profileSaved, ex); }
         catch (Exception ex) when (potSettingsSaved)
         { throw new IOException("罐子设置已保存，其他档案修改未完全确认，请重新读取。" + ex.Message, ex); }
         catch (Exception ex) when (memberPurchaseSaved)

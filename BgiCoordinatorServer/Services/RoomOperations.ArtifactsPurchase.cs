@@ -301,7 +301,8 @@ public sealed partial class RoomOperations
         }
     }
 
-    internal PurchaseManualReply RequestManualArtifactsPurchase(GatewayHandlerContext ctx, PurchaseManualRequest request)
+    internal PurchaseManualReply RequestManualArtifactsPurchase(GatewayHandlerContext ctx, PurchaseManualRequest request,
+        IReadOnlyList<ConfirmedRoomExecutor>? confirmedExecutors = null)
     {
         lock (_batchGate)
         {
@@ -324,10 +325,14 @@ public sealed partial class RoomOperations
                 if (GetPurchaseRuntime(group) is not { } current) return new(false, "原团购批次已变化或记录暂不可读");
                 return ScheduleManualPurchase(group, session.PlayerUid, request, registration.Uids, settings, players, current);
             }
+            if (confirmedExecutors is { } confirmed && (request.MainUids is not { Count: > 0 and <= 64 } mains
+                || string.IsNullOrWhiteSpace(request.OperationId) || request.ExpectedAttempts == null || confirmed.Count != mains.Count
+                || confirmed.Any(t => t is null || !mains.Contains(t.Uid)) || confirmed.Select(t => t.Uid).Distinct().Count() != mains.Count))
+                return new(false, "请重新确认团购主号的原执行端");
             var runtime = CurrentPurchaseRuntime(group, registration.Uids, settings);
             if (runtime == null) return new(false, _purchaseReadErrors.GetValueOrDefault(group)
                 ?? "请先设置至少三个不同的占位小号，并保留至少一个主号");
-            return ScheduleManualPurchase(group, sender!, request, registration.Uids, settings, players, runtime);
+            return ScheduleManualPurchase(group, sender!, request, registration.Uids, settings, players, runtime, confirmedExecutors);
         }
     }
 
@@ -417,7 +422,7 @@ public sealed partial class RoomOperations
     }
 
     // 与普通重置共用 _batchGate；断线目标保留原重置，重连后仅向唯一已认证执行端补发。
-    private void ResetPurchaseTargets(string group, CoordinatedBatchResetResult reset)
+    private void ResetPurchaseTargets(string group, CoordinatedBatchResetResult reset, MemberCardResetGrant? webGrant = null)
     {
         var registration = _controlRoomAuth.GetPurchaseRoom(group[5..]);
         if (registration.Settings is not { } settings || CurrentPurchaseRuntime(group, registration.Uids, settings) is not { } runtime)
@@ -455,8 +460,16 @@ public sealed partial class RoomOperations
             pending.RemoveAll(i => i.Kind is "StopPurchase" or "CompletionAction" or "WaitingTask" or "ManualOnline"
                 or "PrioritizeRound" or "BatchCompleted" or "ResetLocal");
             if (localResetRequired)
+            {
+                var confirmed = webGrant?.Executors.GetValueOrDefault(uid);
                 pending.Add(new(reset.ResetId, "ResetLocal", "", RequestedAtUtc: now,
-                    ResetBatchId: reset.BatchId, ResetGeneration: reset.Generation, OnlineAfterReset: reset.OnlineAfterReset));
+                    ResetBatchId: reset.BatchId, ResetGeneration: reset.Generation, OnlineAfterReset: reset.OnlineAfterReset)
+                {
+                    // 持久清理可随原执行端重连，但不能改派给相同 UID 的其他机器。
+                    ConfirmedResetInstanceId = confirmed?.InstanceId,
+                    ConfirmedResetMachineId = confirmed?.MachineId
+                });
+            }
         }
         _roomManager.DisarmOnlineEvents(group, resetUids);
         ApplyPurchaseActions(group, runtime, runtime.State.ResetMembers(resetUids, now), players);

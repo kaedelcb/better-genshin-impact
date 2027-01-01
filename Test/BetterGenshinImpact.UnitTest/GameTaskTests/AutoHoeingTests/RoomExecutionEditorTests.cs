@@ -48,6 +48,28 @@ public sealed class RoomExecutionEditorTests : IDisposable
         => JObject.FromObject(RoomExecutionSettings.Project("hoeing", "G", snapshot, _config, _root.FullName, editor: true));
 
     [Fact]
+    public async Task WebPathingPatchKeepsUnknownValuesAndNeverWritesAnInvalidChange()
+    {
+        var initial = await OpenAsync("""
+            { "name":"G", "futureGroup":"2027-01-02T08:30:00Z", "config":{
+              "shellConfig":{"futureShell":"value"}, "pathingConfig":{"autoRunEnabled":true,"futurePathing":{"x":2}}
+            }, "projects":[] }
+            """);
+        async Task<TaskConfigurationContract.Snapshot> Save(string revision, JObject fields) =>
+            await _store.PatchRoomGroupAsync("G", revision, snapshot => TaskConfigurationContract.PatchWebPathingFields(snapshot.Document, fields),
+                action => { action(); return Task.CompletedTask; }, (_, _, publish) => publish());
+        var updated = await Save(initial.Revision, new JObject { ["autoRunEnabled"] = false });
+        var saved = await File.ReadAllTextAsync(GroupFile);
+        Assert.False(updated.Document["config"]!["pathingConfig"]!["autoRunEnabled"]!.Value<bool>());
+        Assert.Contains("2027-01-02T08:30:00Z", saved);
+        Assert.Equal("value", (string?)updated.Document["config"]!["shellConfig"]!["futureShell"]);
+        Assert.Equal(2, (int?)updated.Document["config"]!["pathingConfig"]!["futurePathing"]!["x"]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Save(initial.Revision, new JObject { ["autoRunEnabled"] = true }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Save(updated.Revision, new JObject { ["autoRunEnabled"] = true, ["shellConfig"] = true }));
+        Assert.Equal(saved, await File.ReadAllTextAsync(GroupFile));
+    }
+
+    [Fact]
     public async Task CombinedSaveUsesTheNewRoleAndNeverPublishesHalfAGroup()
     {
         var original = await OpenAsync("""

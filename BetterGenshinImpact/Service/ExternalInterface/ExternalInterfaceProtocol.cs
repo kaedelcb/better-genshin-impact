@@ -210,6 +210,7 @@ internal static class ExternalInterfaceProtocol
                 ["task.planContinuation.v1"] = true,
                 ["task.status"] = true,
                 ["config.list"] = true,
+                ["config.pathingPatch.v1"] = true,
                 ["roomSettings.read.v1"] = RoomExecutionSettings.OverridesEnabled,
                 ["roomSettings.editor.v1"] = RoomExecutionSettings.OverridesEnabled,
                 ["roomSettings.receipt.v1"] = RoomExecutionSettings.OverridesEnabled,

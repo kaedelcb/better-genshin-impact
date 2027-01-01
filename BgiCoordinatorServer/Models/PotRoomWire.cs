@@ -61,9 +61,12 @@ public sealed record PotMemberView(string Uid, bool Holder, int Completed, int U
     string WorldState, string Status);
 public sealed record PotRoomView(string? BatchId, bool Active, string Summary, List<PotMemberView> Members, long IntentVersion = 0);
 
+public sealed record ConfirmedRoomExecutor(string Uid, string InstanceId, string MachineId, string ConnectionId);
+
 // sync 不登记上线；自动上线沿用控制房的真实上线回执。manual 只派给已选择的主号。
 public sealed record PotSyncRequest(string RoomCode, string Operation = "sync", string? RequestId = null,
-    List<string>? MainUids = null, PotReport? Report = null, long? ExpectedIntentVersion = null, DateTimeOffset? RequestedAtUtc = null);
+    List<string>? MainUids = null, PotReport? Report = null, long? ExpectedIntentVersion = null, DateTimeOffset? RequestedAtUtc = null,
+    IReadOnlyList<ConfirmedRoomExecutor>? ConfirmedExecutors = null);
 public sealed record PotSyncReply(bool Accepted, string? Reason = null, PotRoomSettings? Settings = null,
     PotRoomView? View = null, PotAssignment? Assignment = null, int ConsumedGeneration = 0,
     DateTimeOffset? ServerTimeUtc = null, DateTimeOffset? LastStopAtUtc = null);

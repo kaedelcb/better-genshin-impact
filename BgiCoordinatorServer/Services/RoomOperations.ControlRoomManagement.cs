@@ -105,18 +105,18 @@ public sealed partial class RoomOperations
     }
 
     internal ControlRoomManagementResult SaveMemberRoomType(string code, string uid, string password, string roomType,
-        ChuanSanRoomSettings? chuanSanSettings = null, string? expectedChuanSanRevision = null)
+        ChuanSanRoomSettings? chuanSanSettings = null, string? expectedChuanSanRevision = null, string? expectedRoomType = null)
     {
         lock (_batchGate)
         {
             if (_controlRoomAuth.ReadMemberRegistration(code, uid, password) is null)
                 return new(false, "未确认登记成员身份，请核对房号和入房密码");
-            return ChangeRegisteredRoomType(code, roomType, uid, chuanSanSettings, expectedChuanSanRevision);
+            return ChangeRegisteredRoomType(code, roomType, uid, chuanSanSettings, expectedChuanSanRevision, expectedRoomType);
         }
     }
 
     internal ControlRoomManagementResult ChangeRegisteredRoomType(string code, string roomType, string? memberUid = null,
-        ChuanSanRoomSettings? chuanSanSettings = null, string? expectedChuanSanRevision = null)
+        ChuanSanRoomSettings? chuanSanSettings = null, string? expectedChuanSanRevision = null, string? expectedRoomType = null)
     {
         lock (_batchGate)
         {
@@ -126,7 +126,8 @@ public sealed partial class RoomOperations
                 (_controlBatches.TryGetValue(group, out var batch) && !batch.IsTerminal)
                 || PotRoomBusy(group) || PurchaseRoomBusy(group) || ChuanSanBusy(group)
                 || _roomManager.GetControlRoomPlayers(group).Any(player => player.Online && player.AutoHoeingRunning
-                    || RoomManager.HasLiveOnlineIntent(player, _roomManager.ControlUtcNow)), memberUid, chuanSanSettings, expectedChuanSanRevision);
+                    || RoomManager.HasLiveOnlineIntent(player, _roomManager.ControlUtcNow)),
+                memberUid, chuanSanSettings, expectedChuanSanRevision, expectedRoomType);
             if (result.Success && previous.RoomType != roomType && previous.Settings == null
                 && _controlRoomAuth.GetPurchaseRoom(code).Settings is { } settings)
                 CurrentPurchaseRuntime(group, previous.Uids, settings, purposeChanged: true);

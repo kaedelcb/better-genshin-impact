@@ -9,6 +9,30 @@ namespace BetterGenshinImpact.Service.Execution;
 
 internal sealed partial class TaskConfigurationContract
 {
+    internal static bool PatchWebPathingFields(JObject document, JObject changes)
+    {
+        if (changes.Count is < 1 or > 9 || document["config"] is not JObject config || config["pathingConfig"] is not JObject pathing)
+            throw new InvalidOperationException("原配置组中没有可编辑的行走设置");
+        bool changed = false;
+        foreach (var property in changes.Properties())
+        {
+            var value = property.Value;
+            var valid = property.Name switch
+            {
+                "enabled" or "autoPickEnabled" or "autoRunEnabled" or "autoSkipEnabled" or "autoEatEnabled"
+                    or "autoFightEnabled" or "enablePickupTargetCount" => value.Type == JTokenType.Boolean,
+                "mainAvatarIndex" => value.Type == JTokenType.String && (string?)value is "" or "1" or "2" or "3" or "4",
+                "useGadgetIntervalMs" => value.Type == JTokenType.Integer && int.TryParse(value.ToString(), out var ms) && ms is >= 0 and <= 600000,
+                _ => false
+            };
+            if (!valid) throw new InvalidOperationException("有不受支持或超出范围的行走设置，未保存");
+            if (JToken.DeepEquals(pathing[property.Name], value)) continue;
+            pathing[property.Name] = value.DeepClone();
+            changed = true;
+        }
+        return changed;
+    }
+
     // 与布局/启用状态共用文件锁。由调用者安排 UI 线程，锁内不等待 Dispatcher。
     internal async Task<Snapshot> PatchRoomGroupAsync(string group, string revision, Func<Snapshot, bool> patch,
         Func<Action, Task> onUi, Action<Snapshot, Snapshot, Action> commit)

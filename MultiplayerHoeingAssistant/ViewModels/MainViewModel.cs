@@ -1590,8 +1590,9 @@ public partial class MainViewModel : INotifyPropertyChanged
     /// <summary>标记已上线并上报服务端。返回 false 表示上线事件未送达服务端（无客户端/未连接），
     /// 定时器路径据此不标记当天已触发、下跳 30 秒自动重试（S2）；非定时路径调用方可忽略返回值。
     /// [P1] 连接就绪判定留在本方法（依赖 SignalRClient）；gen 自增+写盘+清零守卫+置 Armed 收口进状态机。</summary>
-    private async Task<bool> MarkOnlineAsync(string mode)
+    private async Task<bool> MarkOnlineAsync(string mode, Func<bool>? stillCurrent = null, Action<int>? onRaised = null)
     {
+        if (stillCurrent?.Invoke() == false) return false;
         if (IsChuanSanRoom) { AddLog(ChuanSanNotReady); return false; }
         using var roomEffect = TryEnterAssistantRoomEffect();
         if (roomEffect is null) return false;
@@ -1627,6 +1628,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         lock (_batchGate) previous = _activeBatch;
         if (previous is { IsAlive: true, RunTask.IsCompleted: true } && _coordinatedCleanupAckGate.CurrentCount > 0)
             await RetryCoordinatedCleanupAsync(previous);
+        if (stillCurrent?.Invoke() == false) return false;
         bool activeHoeing;
         lock (_batchGate) activeHoeing = _activeBatch is { IsAlive: true } active
             && (!HasPurchaseResetContext || !active.LocalExecutionReleased);
@@ -1640,6 +1642,7 @@ public partial class MainViewModel : INotifyPropertyChanged
         var ordinary = CaptureOrdinaryOnlineOrigin(local: true);
         if (ordinary != null && (Volatile.Read(ref _ordinaryStopInProgress) != 0 || _localResetGate.CurrentCount == 0)) return false;
         var gen = _intentLifecycle.RaiseLocalIntent(mode, null, null, ordinary: ordinary);
+        onRaised?.Invoke(gen);
         AddLog($"[联机上线] 已生成{(mode == "scheduled" ? "定时" : "本机")}上线请求，等待服务端登记（登记号={gen}）");
         // 立即上报服务端，让卡片实时更新（不等下一次 10 秒轮询）
         try

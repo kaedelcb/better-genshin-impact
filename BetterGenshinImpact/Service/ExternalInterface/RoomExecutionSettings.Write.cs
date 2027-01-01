@@ -503,7 +503,7 @@ internal static partial class RoomExecutionSettings
                 {
                     if (!current() || ExecutionRequestContract.Validate(request) != null || !PreemptionGate.Authorize(null))
                         throw new InvalidOperationException("执行端或接管状态已变化");
-                    if (RemoteEditSession.State != "idle" || Application.Current.Windows.OfType<Window>().Any(w => w.IsVisible && w != Application.Current.MainWindow))
+                    if (RemoteEditSession.State != "idle" || Application.Current.Windows.OfType<Window>().Any(w => w.IsVisible && w != Application.Current.MainWindow && w is not (BetterGenshinImpact.View.MaskWindow or BetterGenshinImpact.View.HtmlMaskWindow)))
                         throw new InvalidOperationException("BGI 正在编辑，请先完成本机操作");
                     if (isolatedGroups != null && Application.Current is App)
                         throw new InvalidOperationException("正式应用必须使用原配置组服务");

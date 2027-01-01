@@ -154,15 +154,15 @@ test('保存、上限、重复身份、地址变更和删除只作用本浏览�
     assert.throws(() => x.save(B + '/hub/', 'ROOM01', '重复房'), /已存在/);
     assert.throws(() => x.save(B, 'ROOM02', '乙'), /名称/);
     x.save(B, 'ROOM02', '丙', '', false); x.save(B, 'ROOM03', '丁', '', false); x.save(B, 'ROOM04', '戊', '', false);
-    for (let i = 5; i < 64; i++) x.save(B, 'BOOK_' + i, `房间 ${i}`, '', false);
-    assert.throws(() => x.save(B, 'ROOM05', '超限房'), /64 个/);
-    assert.throws(() => w.validateMainLogin(B, 'ROOM05'), /64 个/);
+    for (let i = 5; i < 15; i++) x.save(B, 'BOOK_' + i, `房间 ${i}`, '', false);
+    assert.throws(() => x.save(B, 'ROOM05', '超限房'), /15 个/);
+    assert.throws(() => w.validateMainLogin(B, 'ROOM05'), /15 个/);
     assert.throws(() => w.removeProfile(w.getMainContext().roomKey), /不可移除/);
     const moved = w.saveProfile({ serverUrl: A, roomCode: 'NEW001', name: '乙新地址', password: '', nickname: '', remember: false }, b.roomKey);
     assert.equal(moved.profileId, b.profileId); assert.equal(moved.hasPassword, false); assert.equal(w.getLogin(moved.roomKey), null);
     assert.equal(w.getContext(b.roomKey), null); assert.ok(!x.store.get(BOOK).includes('fake-b'));
     w.removeProfile(moved.roomKey); await drain();
-    assert.equal(w.listProfiles().length, 63);
+    assert.equal(w.listProfiles().length, 14);
     assert.ok(x.connections.every(c => !c.calls.some(call => call.name === 'control.createRoom')));
 });
 
@@ -471,31 +471,31 @@ test('按 UTF-8 计算 256 KiB 上限，接受边界并拒绝多字节超限', t
     assert.equal(x.store.get(BOOK), before);
 });
 
-test('最多保存 64 个档案，临时主房单独保留；过限整批拒绝，重复档案不占容量', async t => {
+test('最多保存 15 个档案，临时主房单独保留；过限整批拒绝，重复档案不占容量', async t => {
     const x = fixture(t, { main: [A, 'ROOM01', []] }), w = x.api;
     x.setMain(x.mainSnapshot(), { remember: false, password: 'fake-session-secret' });
-    const incoming = Array.from({ length: 63 }, (_, i) => roomMetadata({ roomCode: `r_${i}`, name: `房间 ${i}` }));
-    assert.deepEqual(copy(w.importRoomBook(roomBook(incoming))), { imported: 63, skipped: 0 });
-    assert.equal(w.listProfiles().length, 64); assert.equal(JSON.parse(x.store.get(BOOK)).profiles.length, 63);
+    const incoming = Array.from({ length: 14 }, (_, i) => roomMetadata({ roomCode: `r_${i}`, name: `房间 ${i}` }));
+    assert.deepEqual(copy(w.importRoomBook(roomBook(incoming))), { imported: 14, skipped: 0 });
+    assert.equal(w.listProfiles().length, 15); assert.equal(JSON.parse(x.store.get(BOOK)).profiles.length, 14);
     const before = x.store.get(BOOK), last = roomMetadata({ roomCode: 'LAST' });
-    assert.throws(() => w.importRoomBook(roomBook([last, roomMetadata({ roomCode: 'OVER' })])), /超过 64/);
+    assert.throws(() => w.importRoomBook(roomBook([last, roomMetadata({ roomCode: 'OVER' })])), /超过 15/);
     assert.equal(x.store.get(BOOK), before); assert.equal(w.getContext(w.roomKey(A, 'LAST')), null);
     // The temporary main consumes a slot if explicitly included in the copied room book.
-    assert.throws(() => w.importRoomBook(roomBook([last, roomMetadata({ roomCode: 'ROOM01' })])), /超过 64/);
+    assert.throws(() => w.importRoomBook(roomBook([last, roomMetadata({ roomCode: 'ROOM01' })])), /超过 15/);
     assert.equal(x.store.get(BOOK), before);
     assert.deepEqual(copy(w.importRoomBook(roomBook([last, incoming[0], incoming[0]]))), { imported: 1, skipped: 2 });
-    assert.equal(w.listProfiles().length, 65); assert.equal(JSON.parse(x.store.get(BOOK)).profiles.length, 64);
+    assert.equal(w.listProfiles().length, 16); assert.equal(JSON.parse(x.store.get(BOOK)).profiles.length, 15);
     assert.equal(w.getMainContext().roomCode, 'ROOM01'); assert.equal(w.getLogin(w.roomKey(A, 'ROOM01')).password, 'fake-session-secret');
     const fullBook = x.store.get(BOOK);
-    assert.throws(() => w.importRoomBook(roomBook([roomMetadata({ roomCode: 'OVER' })])), /超过 64/);
+    assert.throws(() => w.importRoomBook(roomBook([roomMetadata({ roomCode: 'OVER' })])), /超过 15/);
     assert.equal(x.store.get(BOOK), fullBook);
     assert.doesNotThrow(() => w.validateMainLogin(A, 'LAST'));
     assert.doesNotThrow(() => w.validateMainLogin(A, 'ROOM01'));
     x.setMain(x.mainSnapshot(), { remember: true, password: 'fake-session-secret' });
-    assert.equal(JSON.parse(x.store.get(BOOK)).profiles.length, 64); assert.equal(w.getLogin(), null);
+    assert.equal(JSON.parse(x.store.get(BOOK)).profiles.length, 15); assert.equal(w.getLogin(), null);
     assert.match(w.getViewNotice(), /本次登录信息仅在当前页面有效/);
     w.dispose(); const y = fixture(t, { store: x.store }); await drain();
-    assert.equal(y.api.listProfiles().length, 64); assert.equal(y.connections.length, 0);
+    assert.equal(y.api.listProfiles().length, 15); assert.equal(y.connections.length, 0);
 });
 
 test('保存失败与其他标签页写入不造成部分合并或伪成功；尚未保存的旧改动不被导入覆盖', t => {
@@ -552,7 +552,7 @@ test('管理房间的粘贴合并在普通 HTTP 无剪贴板 API 下可用；失
     form.onsubmit({ preventDefault() {} });
     assert.equal(document.querySelector('.wr-import'), null); assert.equal(manager.open, true);
     assert.match(manager.querySelector('[data-wr-result]').textContent, /已导入 1 个房间，跳过 1 个.*需认证.*密码/);
-    assert.match(manager.querySelector('[data-wr-count]').textContent, /1 \/ 64/);
+    assert.match(manager.querySelector('[data-wr-count]').textContent, /1 \/ 15/);
     const row = manager.querySelector('.wr-book-row'); assert.ok(row);
     assert.match(row.textContent, /需认证/); assert.equal(document.activeElement, importButton);
     row.click();

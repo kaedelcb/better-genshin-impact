@@ -13,6 +13,8 @@ public partial class MainViewModel
     private PotRoundWork? _chuanSanWork;
     private string? _chuanSanError;
     private ChuanSanRequest? _chuanSanStart;
+    private sealed record ChuanSanObservedView(string Identity, string Connection, string? BatchId, bool Active, string Summary, string? Revision);
+    private volatile ChuanSanObservedView? _chuanSanObserved;
     private string ChuanSanIdentity => "chuansan:" + PotIdentity;
     public string ChuanSanSummary => _chuanSanIdentity == ChuanSanIdentity ? _chuanSanState?.Summary ?? "等待房间同步" : "等待房间同步";
     public bool ChuanSanRunning => _chuanSanIdentity == ChuanSanIdentity && _chuanSanState?.Active == true;
@@ -26,8 +28,7 @@ public partial class MainViewModel
         var context = CurrentControlContext();
         var stopVersion = Volatile.Read(ref _potStopVersion);
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var info = await AssistantRoomOwnership.ReadMemberRoomAsync(UnifiedRoomServer.Apply(config.GetRoomServerUrl(profile)),
-            config.PlayerUid, profile.RoomCode, profile.Password, config.BypassSystemProxy, budget.Token);
+        var info = await ReadChuanSanStartSettingsAsync(config, profile, budget.Token);
         if (context != CurrentControlContext() || client != _signalRClient || info.ChuanSanSettings is not { } settings) return;
         var names = settings.MainUids.Select(id => info.GameNicknames?.GetValueOrDefault(id)
             ?? info.Members?.FirstOrDefault(m => m.Uid == id)?.Name ?? id);
@@ -39,8 +40,28 @@ public partial class MainViewModel
         if (context != CurrentControlContext() || client != _signalRClient || !IsChuanSanRoom || !CanOperateDisplayedRoom
             || stopVersion != Volatile.Read(ref _potStopVersion)) return;
         var previous = _chuanSanIdentity == ChuanSanIdentity ? _chuanSanState?.BatchId : null;
-        _chuanSanStart = new(RoomCode, "start", Guid.NewGuid().ToString("N"), ExpectedBatch: previous, Revision: info.ChuanSanRevision);
+        _chuanSanStart = CreateChuanSanStart(RoomCode, Guid.NewGuid().ToString("N"), previous, info.ChuanSanRevision);
         await PollChuanSanAsync(client);
+    }
+
+    private static Task<OwnedAssistantRoom> ReadChuanSanStartSettingsAsync(Models.AssistConfig config,
+        Models.AssistantRoomProfile profile, CancellationToken ct)
+        => AssistantRoomOwnership.ReadMemberRoomAsync(UnifiedRoomServer.Apply(config.GetRoomServerUrl(profile)),
+            config.PlayerUid, profile.RoomCode, profile.Password, config.BypassSystemProxy, ct);
+
+    private static ChuanSanRequest CreateChuanSanStart(string room, string requestId, string? previousBatch, string? revision)
+        => new(room, "start", requestId, ExpectedBatch: previousBatch, Revision: revision);
+
+    private void PublishChuanSanState(string identity, string connection, ChuanSanReply reply)
+    {
+        _chuanSanState = reply with { Prepare = null };
+        _chuanSanObserved = new(identity, connection, reply.BatchId, reply.Active, reply.Summary ?? "等待房间同步", reply.Revision);
+        _chuanSanLogin = null;
+        InvokeOnUiThread(() =>
+        {
+            OnPropertyChanged(nameof(ChuanSanSummary));
+            OnPropertyChanged(nameof(ChuanSanRunning));
+        });
     }
 
     private void RememberChuanSanReset(string resetId) => PotRoundWork.SaveChuanSanReset(ChuanSanIdentity, resetId);
@@ -68,9 +89,10 @@ public partial class MainViewModel
         {
             var identity = ChuanSanIdentity;
             var context = CurrentControlContext();
+            var connection = client.DesktopControlContext;
             var version = Volatile.Read(ref _potStopVersion);
             bool Current() => !_disposing && IsChuanSanRoom && context == CurrentControlContext() && identity == ChuanSanIdentity
-                && client == _signalRClient && client.IsControlRoomReady;
+                && client == _signalRClient && client.IsControlRoomReady && connection == client.DesktopControlContext;
             if (!Current()) return;
             if (_chuanSanIdentity != identity)
             {
@@ -94,13 +116,7 @@ public partial class MainViewModel
             if (!Current() || reply == null) return;
             if (start != null && _chuanSanStart == start) _chuanSanStart = null;
             if (!reply.Accepted) throw new IOException(reply.Reason ?? "服务端未确认传三任务");
-            _chuanSanState = reply with { Prepare = null };
-            _chuanSanLogin = null;
-            InvokeOnUiThread(() =>
-            {
-                OnPropertyChanged(nameof(ChuanSanSummary));
-                OnPropertyChanged(nameof(ChuanSanRunning));
-            });
+            PublishChuanSanState(identity, connection, reply);
             if (!IsExecutorMode || !Current() || _config is not { } config) return;
             if (start != null) AddLog("[传三] 已受理，等待所有主号和小号就绪");
             budget.CancelAfter(TimeSpan.FromSeconds(55));

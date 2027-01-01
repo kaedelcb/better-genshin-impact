@@ -80,7 +80,7 @@ function body(req){return new Promise((resolve,reject)=>{let v='';req.on('data',
    expired=true;await page.evaluate(()=>bgiLocalBridge.execute('watch.read',{}).catch(()=>{}));
    assert.match(await page.locator('#connectionText').textContent(),/本机连接已断开/);assert.ok(await page.locator('#connDot').evaluate(el=>el.classList.contains('dot-offline')));
    assert.deepEqual(errors,[]);await page.reload();await page.locator('#loginError').getByText(/本机入口/).waitFor();assert.equal(await page.evaluate(()=>sessionStorage.getItem('bgi.dodoco.localSession.v1')),null);
-   expired=false;await page.goto(base+'/#token=valid-pair-token');await page.reload();await page.locator('#dodocoView').waitFor({state:'visible'});
+   expired=false;await page.goto(base+'/?case=rebind#token=valid-pair-token');await page.locator('#dodocoView').waitFor({state:'visible'});
    await page.getByRole('button',{name:'连接远程房间'}).click();await page.locator('#password').fill('room-password');await page.getByRole('button',{name:'进入控制房间'}).click();await page.waitForFunction(()=>roomReady===true);
    expired=true;await page.evaluate(()=>bgiLocalBridge.execute('watch.read',{}).catch(()=>{}));
    assert.match(await page.locator('#connectionText').textContent(),/本机连接已断开.*远程已连接/);assert.ok(await page.locator('#connDot').evaluate(el=>el.classList.contains('dot-offline')));

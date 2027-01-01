@@ -131,8 +131,10 @@ public partial class MainViewModel
         VerifyLocal();
         var info = await AssistantRoomOwnership.ReadMemberRoomAsync(server, config.PlayerUid, room, password, config.BypassSystemProxy, ct);
         VerifyLocal();
-        if (info.RoomCode != room || info.Members?.Any(m => m.Uid == query.Uid) != true || info.RoomType != query.RoomType
-            && !(info.RoomType == ControlRoomType.Auto && info.PurchaseSettings != null && query.RoomType == ControlRoomType.Purchase))
+        var automaticRoomMatches = info.RoomType == ControlRoomType.Auto &&
+            (info.PurchaseSettings != null && query.RoomType == ControlRoomType.Purchase
+            || authorized != null && query.RoomType == ControlRoomType.Hoeing && info.PurchaseSettings == null && !IsArtifactsPurchaseRoom);
+        if (info.RoomCode != room || info.Members?.Any(m => m.Uid == query.Uid) != true || info.RoomType != query.RoomType && !automaticRoomMatches)
             throw new InvalidOperationException("房间类型或成员身份尚未确认，请刷新房间档案");
         var rotating = info.ChuanSanSettings is { } plan && !plan.MainUids.Contains(query.Uid);
         if (query.RoomType == ControlRoomType.ChuanSan && (!client.HasCapability(RoomExecutionRules.ChuanSanCapability) || info.ChuanSanSettings == null))

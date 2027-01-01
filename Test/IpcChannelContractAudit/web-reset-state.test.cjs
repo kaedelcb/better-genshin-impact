@@ -103,8 +103,8 @@ test('duplicate click while pending is blocked and busy state releases after com
 });
 test('offline selected member or no online members does not invalidate the shared batch', async () => {
     const f = fixture();
-    await assert.rejects(f.resetMemberState('off', false, () => {}), /在线成员/);
-    f.setPlayers([]); await assert.rejects(f.run(true), /在线成员/);
+    await assert.rejects(f.resetMemberState('off', false, () => {}), /已离线/);
+    f.setPlayers([]); await assert.rejects(f.run(true), /已离线|没有可重置的在线成员/);
     assert.equal(f.calls.length, 0);
 });
 

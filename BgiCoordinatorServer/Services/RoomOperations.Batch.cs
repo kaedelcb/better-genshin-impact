@@ -465,6 +465,7 @@ public sealed partial class RoomOperations
         {
             var expiredKey = _processedResetResults.Keys.First();
             _processedResetResults.Remove(expiredKey);
+            _memberCardResetGrants.Remove(expiredKey);
             _resetCleanupExecutors.Remove(expiredKey);
             _resetCleanupRepairs.Remove(expiredKey);
         }
@@ -476,9 +477,14 @@ public sealed partial class RoomOperations
     /// 让所有参与者收到同一个失效边界。它不等待客户端回执，也不把 SignalR 在线
     /// 当成执行成功；目标助手随后仍需执行本地 takeover/epoch 清理。
     /// </summary>
-    public async Task<CoordinatedBatchResetResult> ResetCoordinatedBatchAsync(
+    public Task<CoordinatedBatchResetResult> ResetCoordinatedBatchAsync(
         GatewayHandlerContext ctx, string resetId, IReadOnlyList<string> requestedTargets,
-        int? expectedGeneration = null, string? expectedBatchId = null, bool onlineAfterReset = false)
+        int? expectedGeneration = null, string? expectedBatchId = null, bool onlineAfterReset = false) =>
+        ResetCoordinatedBatchCoreAsync(ctx, resetId, requestedTargets, expectedGeneration, expectedBatchId, onlineAfterReset, null);
+
+    private async Task<CoordinatedBatchResetResult> ResetCoordinatedBatchCoreAsync(
+        GatewayHandlerContext ctx, string resetId, IReadOnlyList<string> requestedTargets,
+        int? expectedGeneration, string? expectedBatchId, bool onlineAfterReset, MemberCardResetGrant? memberCardGrant)
     {
         if (string.IsNullOrWhiteSpace(resetId) || resetId.Length > 128)
             throw new InvalidOperationException("reset_id");
@@ -517,10 +523,12 @@ public sealed partial class RoomOperations
                 : requested;
             // Bind the physical barrier to executors that can actually receive this
             // reset. An offline target is not silently considered physically reset.
-            var cleanupExecutors = players.Where(p => p.Online && targetUids.Contains(p.PlayerUid, StringComparer.Ordinal))
-                .GroupBy(p => p.PlayerUid, StringComparer.Ordinal)
-                .Where(players => players.Count() == 1)
-                .ToDictionary(players => players.Key, players => players.First().ClientInstanceId, StringComparer.Ordinal);
+            var cleanupExecutors = memberCardGrant is { } card
+                ? card.Executors.ToDictionary(pair => pair.Key, pair => pair.Value.InstanceId, StringComparer.Ordinal)
+                : players.Where(p => p.Online && targetUids.Contains(p.PlayerUid, StringComparer.Ordinal))
+                    .GroupBy(p => p.PlayerUid, StringComparer.Ordinal)
+                    .Where(players => players.Count() == 1)
+                    .ToDictionary(players => players.Key, players => players.First().ClientInstanceId, StringComparer.Ordinal);
             // Resetting an unrelated executor (or an empty selection) must not abort,
             // disarm or acquire cleanup ownership over the room's current batch.
             // 团购可能仍有历史普通联机批次。只有实际尚未结清的普通占用需要原批次授权，不能在重置时重建已清理的屏障。
@@ -573,6 +581,7 @@ public sealed partial class RoomOperations
                 _resetCleanupExecutors[resetKey] = cleanupExecutors;
             }
             RememberResetResult(resetKey, result);
+            if (memberCardGrant is not null) _memberCardResetGrants[resetKey] = memberCardGrant;
             if (state is null) RevokeRestart(group, requested);
             if (stale) return result;
 
@@ -587,7 +596,7 @@ public sealed partial class RoomOperations
                 _roomManager.DisarmOnlineEvents(group, disarmUids);
             if (wasActive) _roomManager.MarkExhausted(group);
             if (purchaseRoom)
-                ResetPurchaseTargets(group, result);
+                ResetPurchaseTargets(group, result, memberCardGrant);
             if (ChuanSanBusy(group))
                 ResetChuanSan(group, result, cleanupExecutors);
             if (potRoom && targetUids.Count > 0)

@@ -12,7 +12,7 @@ function mtTargetLabel(t) {
 function mtRender() {
     if (!mtRoot || !mt.active) return;
     mtRoot.innerHTML = `<div class="dd-head mt-head"><nav class="dodoco-tabs" aria-label="槲寄生功能"><button data-mt-tab="startup">启动中心</button><button data-mt-tab="taskcenter">任务中心</button><button data-mt-tab="history">运行记录</button></nav>
-        <div class="dd-head-target"><label for="mtTarget">执行端</label><select id="mtTarget"></select></div></div>
+        <div class="dd-head-target"><button class="dd-btn dd-btn-sm" id="mtQuickStart" type="button" hidden>快速启动</button><label for="mtTarget">执行端</label><select id="mtTarget"></select></div></div>
       <p id="mtStatus" class="dodoco-status dd-status" role="status" aria-live="polite"></p>
       <div id="mtOpStage" class="mt-opstage" hidden></div>
       <div id="mtPending"></div>
@@ -26,6 +26,7 @@ function mtRender() {
         mt.tab = b.dataset.mtTab; mtRenderHead(); mtRenderBody();
     });
     mtEl('mtTarget').onchange = e => mtChooseTarget(e.target.value);
+    mtEl('mtQuickStart').onclick = mtOpenQuickStart;
     mtRenderHead(); mtRenderBody();
     clearInterval(mt.pollTimer);
     mt.pollTimer = setInterval(mtPoll, 3000);
@@ -38,6 +39,8 @@ function mtRenderHead() {
     // 所选执行端暂时离线或从成员列表消失时保留选择（草稿和未确认台账都跟着它），显示为离线。
     if (mt.target && !list.some(t => t.key === mt.target.key)) list.push({ ...mt.target, online:false });
     else if (mt.target) Object.assign(mt.target, list.find(t => t.key === mt.target.key));
+    const quickStart = mtEl('mtQuickStart');
+    if (quickStart) quickStart.hidden = mt.tab !== 'taskcenter' || !mtOwner() || !mtTargetReady() || !mtPick(mt.identity, 'isExecutor');
     const sel = mtEl('mtTarget');
     const option = t => `<option value="${mte(t.key)}"${mt.target?.key === t.key ? ' selected' : ''}>${mte(mtTargetLabel(t))}</option>`;
     // 只有本机直连和已授权（凭据在此浏览器）的实例算「我的执行端」；选中但未授权的仍归在待绑定组。
@@ -58,7 +61,7 @@ function mtChooseTarget(key) {
 }
 function mtResetTarget() {
     mt.identity = null; mt.identityError = ''; mt.lastReady = mt.target ? mtTargetReady() : null;
-    Object.assign(su, { loaded:false, loading:false, statusLoading:false, statusSig:'', config:null, dirty:false, saving:false, saveError:'', selected:null, states:new Map(), flows:[], roomSwitchChoices:[], triggers:[], unifiedTriggers:null, triggerStale:false, triggerSequence:0, triggerEpoch:"", triggerCapturedAt:0 });
+    Object.assign(su, { loaded:false, loading:false, statusLoading:false, statusSig:'', config:null, dirty:false, saving:false, saveError:'', selected:null, states:new Map(), flows:[], roomCatalog:null, triggers:[], unifiedTriggers:null, triggerStale:false, triggerSequence:0, triggerEpoch:"", triggerCapturedAt:0 });
     clearTimeout(su.saveTimer); mtViewReset();
     if (typeof tcReset === 'function') tcReset();
     if (typeof mtRegistersResetState === 'function') mtRegistersResetState();
@@ -115,11 +118,91 @@ async function mtRenderBody() {
         mtRenderHead();
     }
     if (!mtOwner()) return mtRenderAuthorize(host);
+    const quickStart = mtEl('mtQuickStart');
+    if (quickStart) quickStart.hidden = mt.tab !== 'taskcenter' || !mtPick(mt.identity, 'isExecutor');
     mtRenderTaskPrompts(mtEl('mtTaskPrompts'));
     if (mt.tab === 'startup') mtRenderStartup(host);
     else if (mt.tab === 'taskcenter') tcRender(host);
     else tcRenderHistory(host);
     if (mt.tab !== 'startup') mtPollStartup();
+}
+async function mtOpenQuickStart() {
+    const target = mt.target;
+    const dialog = mtDialog('mtQuickStartDialog');
+    dialog.setAttribute('aria-labelledby', 'mtQuickStartTitle');
+    dialog.innerHTML = `<header class="mt-dialog-head"><h3 id="mtQuickStartTitle">快速启动</h3><button class="dd-btn" type="button" data-close>关闭</button></header>
+        <div class="tc-dialog-body" data-body><p role="status">正在读取执行端设置…</p></div>`;
+    const body = dialog.querySelector('[data-body]');
+    dialog.querySelector('[data-close]').onclick = () => dialog.close();
+    if (!dialog.open) dialog.showModal();
+    const current = () => dialog.open && body.isConnected && mt.target === target && mtTargetReady(target) && mtOwner();
+    try {
+        const [startup, tasks] = await Promise.all([mtRead('startup.get', undefined, {target}), mtRead('task.list', undefined, {target})]);
+        if (!current()) return;
+        const settings = mtPick(startup.data, 'quickStart');
+        const revision = mtPick(startup.data, 'quickStartRevision');
+        if (!settings || !revision) throw new Error('执行端未提供网页快速启动设置，请更新目标助手。');
+        const pending = mtPick(startup.data, 'hasPendingQuickStart') === true;
+        const selected = mtPick(settings, 'workflowId');
+        const flows = (mtPick(tasks.data, 'flows') || []).filter(f => {
+            const state = mtPick(f, 'status');
+            return state !== 1 && state !== 'Quarantined' && mtPick(f, 'activationStatus') !== 'candidate-ready'
+                && !(mtPick(f, 'unsupportedKinds') || []).length;
+        });
+        body.innerHTML = `<form class="mt-quick-start-form">
+            <p class="dodoco-hint">保存后在下次启动执行端助手时生效，时间以执行端本机为准。${pending ? '保存会取消本次正在等待的快速启动。' : ''}</p>
+            <label class="dd-field mt-quick-check"><input type="checkbox" name="enabled"> 启用快速启动</label>
+            <fieldset><label class="dd-field"><span>计划表</span><select name="workflowId" required></select></label>
+            <label class="dd-field"><span>执行方式</span><select name="mode"><option value="onOpen">打开助手时</option><option value="scheduled">在指定时间</option></select></label>
+            <div data-scheduled><label class="dd-field"><span>执行时间</span><input name="triggerTime" type="time" required></label>
+            <label class="dd-field mt-quick-check"><input name="repeatDaily" type="checkbox"> 每天执行</label></div>
+            <div data-on-open><label class="dd-field mt-quick-check"><input name="limitWindow" type="checkbox"> 仅限时段</label>
+            <div class="dd-filters" data-window><label class="dd-field"><span>开始</span><input name="start" type="time" required></label>
+            <label class="dd-field"><span>结束</span><input name="end" type="time" required></label></div></div></fieldset>
+            <p class="dodoco-status" role="status" data-status></p><button class="dd-btn dd-btn-primary" type="submit">保存</button></form>`;
+        const form = body.querySelector('form'), fields = form.elements;
+        const status = form.querySelector('[data-status]'), submit = form.querySelector('button');
+        fields.workflowId.add(new Option('请选择计划表', ''));
+        for (const flow of flows) fields.workflowId.add(new Option(mtPick(flow, 'name'), mtPick(flow, 'workflowId')));
+        fields.workflowId.value = flows.some(f => mtPick(f, 'workflowId') === selected) ? selected : '';
+        fields.enabled.checked = mtPick(settings, 'enabled') === true;
+        fields.mode.value = mtPick(settings, 'scheduled') ? 'scheduled' : 'onOpen';
+        for (const name of ['repeatDaily', 'limitWindow']) fields[name].checked = mtPick(settings, name) === true;
+        for (const name of ['triggerTime', 'start', 'end']) fields[name].value = mtPick(settings, name) || '';
+        function refresh() {
+            const scheduled = fields.mode.value === 'scheduled';
+            const limited = !scheduled && fields.limitWindow.checked;
+            form.querySelector('fieldset').disabled = !fields.enabled.checked;
+            form.querySelector('[data-scheduled]').hidden = fields.triggerTime.disabled = fields.repeatDaily.disabled = !scheduled;
+            form.querySelector('[data-on-open]').hidden = fields.limitWindow.disabled = scheduled;
+            form.querySelector('[data-window]').hidden = fields.start.disabled = fields.end.disabled = !limited;
+        }
+        form.addEventListener('change', refresh);
+        refresh();
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            if (!current() || submit.disabled) return;
+            const payload = { enabled: fields.enabled.checked, workflowId: fields.workflowId.value,
+                scheduled: fields.mode.value === 'scheduled', triggerTime: fields.triggerTime.value,
+                repeatDaily: fields.repeatDaily.checked, limitWindow: fields.limitWindow.checked,
+                start: fields.start.value, end: fields.end.value };
+            if (payload.enabled && !payload.scheduled && payload.limitWindow && payload.start === payload.end) {
+                status.textContent = '起止时间不能相同。全天执行请取消「仅限时段」。'; return;
+            }
+            if (pending && !confirm('保存会取消本次正在等待的快速启动。新设置要到下次启动执行端助手才生效，继续？')) return;
+            submit.disabled = true;
+            try {
+                const result = await mtOperate('startup.quickStart.save', payload, {target, stillCurrent:current,
+                    expectedRevision:revision, label:'快速启动设置', onStage:(_, message) => { status.textContent = message; }});
+                if (!current()) return;
+                if (result.status === 'ok') { dialog.close(); mtToast('快速启动设置已保存，下次启动助手时生效。'); }
+                else status.textContent = result.message || '快速启动设置未确认，请重新读取。';
+            } catch (error) { status.textContent = error.message; }
+            finally { submit.disabled = false; }
+        });
+    } catch (error) {
+        if (current()) body.querySelector('[role=status]').textContent = error.message;
+    }
 }
 function mtRenderAuthorize(host) {
     // 替换「请选择执行端」之类的旧提示；首次绑定和授权被撤销都会走到这里。

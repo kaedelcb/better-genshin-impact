@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Mistletoe.Shared;
 using MultiplayerHoeingAssistant.Models;
 using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.Views;
@@ -13,16 +14,19 @@ public partial class MainViewModel
     private const string WebSwitchReceiptPrefix = "room-switch-web-";
     private const string WebOrchestrationReceiptPrefix = "room-orchestration-web-";
 
-    private sealed record WebRoomPrefixes(string Profiles, string Switch, string Orchestration, string StartupBgiCatalog)
+    private const string WebRoomActionsReceiptPrefix = "room-actions-web-";
+
+    private sealed record WebRoomPrefixes(string Profiles, string Switch, string Orchestration, string StartupBgiCatalog, string Actions)
     {
         public string? ForOperation(string operation) => operation.StartsWith("room.profiles.", StringComparison.Ordinal) ? Profiles
             : operation.StartsWith("room.switch.", StringComparison.Ordinal) ? Switch
             : operation.StartsWith("room.orchestration.", StringComparison.Ordinal) ? Orchestration
-            : IsStartupBgiCatalogOperation(operation) ? StartupBgiCatalog : null;
+            : IsStartupBgiCatalogOperation(operation) ? StartupBgiCatalog
+            : IsWebRoomAction(operation) ? Actions : null;
 
         public string? ForReceipt(string? id) => Owns(id, Profiles) ? Profiles
             : Owns(id, Switch) ? Switch : Owns(id, Orchestration) ? Orchestration
-            : Owns(id, StartupBgiCatalog) ? StartupBgiCatalog : null;
+            : Owns(id, StartupBgiCatalog) ? StartupBgiCatalog : Owns(id, Actions) ? Actions : null;
 
         public static bool Owns(string? id, string prefix) => id is not null
             && id.StartsWith(prefix, StringComparison.Ordinal) && ValidWebRoomRequestId(id[prefix.Length..]);
@@ -43,23 +47,29 @@ public partial class MainViewModel
             config.PlayerUid, config.ClientInstanceId, MachineId = HostMachineIdentity.Current, Owner = owner
         })))[..32].ToLowerInvariant() + "-";
         return new(WebProfilesReceiptPrefix + scope, WebSwitchReceiptPrefix + scope, WebOrchestrationReceiptPrefix + scope,
-            WebStartupBgiCatalogReceiptPrefix + scope);
+            WebStartupBgiCatalogReceiptPrefix + scope, WebRoomActionsReceiptPrefix + scope);
     }
 
     private static bool IsWebRoomReceipt(string? id) => id is not null &&
         (id.StartsWith(WebProfilesReceiptPrefix, StringComparison.Ordinal)
             || id.StartsWith(WebSwitchReceiptPrefix, StringComparison.Ordinal)
             || id.StartsWith(WebOrchestrationReceiptPrefix, StringComparison.Ordinal)
-            || id.StartsWith(WebStartupBgiCatalogReceiptPrefix, StringComparison.Ordinal));
+            || id.StartsWith(WebStartupBgiCatalogReceiptPrefix, StringComparison.Ordinal)
+            || id.StartsWith(WebRoomActionsReceiptPrefix, StringComparison.Ordinal));
 
     private static bool IsRoomProfilesOrSwitchOperation(string operation)
         => operation.StartsWith("room.profiles.", StringComparison.Ordinal) || operation.StartsWith("room.switch.", StringComparison.Ordinal);
 
-    private static bool IsOwnerRoomOperation(string operation) => IsRoomProfilesOrSwitchOperation(operation)
+    private static bool IsWebRoomAction(string operation) => operation is
+        "room.special.get" or "room.special.run" or "room.execution.web.get" or "room.execution.web.save"
+        or "room.logs.get" or "room.logs.run" or "room.holders.get" or "room.holders.run"
+        or "room.groupConfig.get" or "room.groupConfig.save" or "room.avatar.get" or "room.avatar.save";
+
+    private static bool IsOwnerRoomOperation(string operation) => IsRoomProfilesOrSwitchOperation(operation) || IsWebRoomAction(operation)
         || operation.StartsWith("room.orchestration.", StringComparison.Ordinal)
         || IsStartupBgiCatalogOperation(operation);
 
-    private static bool IsSupportedOwnerRoomOperation(string operation) => operation is
+    private static bool IsSupportedOwnerRoomOperation(string operation) => IsWebRoomAction(operation) || operation is
         "room.profiles.get" or "room.profiles.type" or "room.profiles.legacyCode" or "room.profiles.save" or "room.profiles.create" or "room.profiles.remove"
         or "room.switch.start" or "room.switch.status" or "room.switch.cancel" or "room.switch.recheck"
         or "room.orchestration.get" or "room.orchestration.edit" or "room.orchestration.names" or "room.orchestration.catalog"
@@ -110,10 +120,7 @@ public partial class MainViewModel
     // The revision covers the editable room fields and hidden credentials (but not unrelated
     // runtime/schedule/task fields). A process-local keyed digest must not be an offline password
     // verifier. It is stable until a relevant setting changes; a restart invalidates old drafts.
-    private static string RoomProfilesWebRevision(AssistConfig config) => RoomProfilesRevisionWithPurchase(config, null, null);
-
-    private static string RoomProfilesRevisionWithPurchase(AssistConfig config, string? editedId,
-        Mistletoe.Shared.PurchaseRoomSettings? editedSettings)
+    private static string RoomProfilesWebRevision(AssistConfig config)
         => Convert.ToHexString(HMACSHA256.HashData(RoomProfilesRevisionKey, JsonSerializer.SerializeToUtf8Bytes(new
         {
             config.ClientInstanceId, config.PlayerUid, config.ObserverMode, config.StandaloneMode,
@@ -123,7 +130,7 @@ public partial class MainViewModel
             {
                 p.Id, p.Name, p.Note, ServerUrl = config.GetRoomServerUrl(p), p.RoomCode, p.PreserveRoomCode, p.Password, p.TeamUids, p.ExpectedHoeingPlayers,
                 p.RoomType, p.ArtifactsPurchaseGroup, p.ArtifactsPurchaseWaitingTask,
-                PurchaseSettings = p.Id == editedId ? editedSettings : p.ArtifactsPurchaseSettings
+                PurchaseSettings = p.ArtifactsPurchaseSettings
             }).ToArray()
         })));
 
@@ -157,7 +164,7 @@ public partial class MainViewModel
             hasPassword = !string.IsNullOrEmpty(active ? config.ControlRoomPassword : profile.Password),
             isLocalRoom = local, isActiveRoom = active, canRemove = localKnown && !local && !active,
             canEditCredentials = !local && !active,
-            roomType = profile.RoomType ?? Mistletoe.Shared.ControlRoomType.Auto,
+            roomType = ControlRoomType.IsValid(profile.RoomType) ? profile.RoomType : ControlRoomType.Auto,
             isArtifactsPurchase = profile.IsPurchaseRoom,
             canEditPurchaseWaitingTask = MayEditPurchaseWaitingTask(config, profile),
             purchaseSettings = profile.ArtifactsPurchaseSettings,
@@ -167,8 +174,9 @@ public partial class MainViewModel
 
     private sealed record WebRoomDraft(string? ProfileId, string? Name, string? Note, string? ServerUrl, string? RoomCode,
         string? Password, List<string>? MemberUids, int ExpectedPlayers,
-        Mistletoe.Shared.PurchaseRoomSettings? PurchaseSettings = null, TaskConflictPolicySettings? PurchaseWaitingTask = null,
-        string? RoomType = null);
+        PurchaseRoomSettings? PurchaseSettings = null, TaskConflictPolicySettings? PurchaseWaitingTask = null,
+        string? RoomType = null, string? SettingsRevision = null, WebPotSettings? PotSettings = null,
+        WebChuanSanSettings? ChuanSanSettings = null, WebRoomSettingsEdit? SharedSettings = null);
 
     private static List<string> NormalizeWebRoomUids(IEnumerable<string>? members)
     {
@@ -206,6 +214,7 @@ public partial class MainViewModel
                         profiles = config.RoomProfiles.Where(p => p is not null).Select(p => ProjectWebRoomProfile(config, p)).ToArray(),
                         activeProfileId = config.ActiveRoomProfileId, localProfileId = EffectiveLocalRoomProfileId(config),
                         defaultServerUrl = SafeRoomServerUrl(config.ServerUrl), playerUid = config.PlayerUid, maxProfiles = RoomBookTransfer.MaxProfiles,
+                        roomSettingsVersion = 1,
                         canEdit = CanEditWebRoomProfiles(config), canCreate = CanEditWebRoomProfiles(config) && !IsStandaloneMode && config.RoomProfiles.Count < RoomBookTransfer.MaxProfiles,
                         canSwitch = CanStartWebRoomSwitch(config), standaloneMode = IsStandaloneMode,
                         activeRoomConfirmed = ActiveRoomProfile is not null && GetAssistantRoomIdentity() is not null,
@@ -215,18 +224,7 @@ public partial class MainViewModel
                         purchaseViewHistorical = IsPurchaseViewHistorical || GetAssistantRoomIdentity() == null
                     }, RoomProfilesWebRevision(config));
                 case "room.profiles.type":
-                {
-                    var profile = ResolveWebRoomProfile(config, Decode<string>(request.PayloadJson));
-                    var active = profile.Id == config.ActiveRoomProfileId;
-                    var server = UnifiedRoomServer.Apply(active ? config.ServerUrl : config.GetRoomServerUrl(profile));
-                    var password = active ? config.ControlRoomPassword : profile.Password;
-                    if (config.StandaloneMode || string.IsNullOrEmpty(password)) return RemoteCenterReply.Rejected("请先确认房间凭据");
-                    var room = await AssistantRoomOwnership.ReadMemberRoomAsync(server, config.PlayerUid, profile.RoomCode,
-                        password, config.BypassSystemProxy, CancellationToken.None);
-                    if (!context.StillAuthorized() || !ReferenceEquals(config, _config) || !config.RoomProfiles.Contains(profile))
-                        return RemoteCenterReply.Rejected("执行端或房间档案已变化，请重新读取");
-                    return RemoteCenterReply.Ok(new { roomType = room.RoomType });
-                }
+                    return await ReadWebRoomSettingsAsync(config, ResolveWebRoomProfile(config, Decode<string>(request.PayloadJson)), context);
                 case "room.profiles.legacyCode":
                 {
                     var uids = NormalizeWebRoomUids(Decode<List<string>>(request.PayloadJson));
@@ -236,54 +234,7 @@ public partial class MainViewModel
                 }
                 case "room.profiles.save":
                 case "room.profiles.create":
-                {
-                    RequireWebRoomProfileRevision(config, request.ExpectedRevision);
-                    if (!CanEditWebRoomProfiles(config)) return RemoteCenterReply.Rejected("房间或本机设置暂不可编辑，请重新读取");
-                    var create = request.Operation == "room.profiles.create";
-                    if (create && IsStandaloneMode) return RemoteCenterReply.Rejected("请在联网模式建房");
-                    var edit = Decode<WebRoomDraft>(request.PayloadJson);
-                    var selected = edit.ProfileId is null or "" ? null : ResolveWebRoomProfile(config, edit.ProfileId);
-                    if (edit.Name is null || edit.ServerUrl is null || edit.RoomCode is null || edit.MemberUids is null)
-                        return RemoteCenterReply.Rejected("缺少房间档案必填字段");
-                    var password = edit.Password;
-                    if (string.IsNullOrEmpty(password) && selected is not null)
-                        password = selected.Id == config.ActiveRoomProfileId ? config.ControlRoomPassword : selected.Password;
-                    var settings = edit.PurchaseSettings;
-                    if (settings != null || edit.PurchaseWaitingTask != null)
-                    {
-                        if (create || selected?.IsPurchaseRoom != true || edit.RoomType is Mistletoe.Shared.ControlRoomType.Hoeing or Mistletoe.Shared.ControlRoomType.Pot or Mistletoe.Shared.ControlRoomType.ChuanSan
-                            || selected.RoomCode != edit.RoomCode || !RoomServerAddress.Same(config.GetRoomServerUrl(selected), edit.ServerUrl))
-                            return RemoteCenterReply.Rejected("原团购房间已变化，请重新读取后设置。");
-                        if (settings is { ShortRouteMode: null })
-                            settings = settings with { ShortRouteMode = selected.ArtifactsPurchaseSettings?.ShortRouteMode };
-                        if (edit.PurchaseWaitingTask is { } waiting)
-                        {
-                            if (!MayEditPurchaseWaitingTask(config, selected) || settings?.HolderUids?.Contains(config.PlayerUid) == true)
-                                return RemoteCenterReply.Rejected("只有团购主号可以设置等待期间任务。");
-                            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-                            if (await ValidatePurchaseWaitingTaskAsync(waiting, budget.Token) is { } error)
-                                return RemoteCenterReply.Rejected("等待期间任务：" + error);
-                            if (!context.StillAuthorized() || !ReferenceEquals(config, _config) || !config.RoomProfiles.Contains(selected))
-                                return RemoteCenterReply.Rejected("原执行端或房间已变化，本次未保存。");
-                            RequireWebRoomProfileRevision(config, request.ExpectedRevision);
-                        }
-                    }
-                    var draft = new AssistantRoomDraft(edit.Name, edit.Note ?? "", edit.ServerUrl, edit.RoomCode, password ?? "",
-                        NormalizeWebRoomUids(edit.MemberUids), edit.ExpectedPlayers, settings, edit.PurchaseWaitingTask,
-                        RoomType: edit.RoomType);
-                    // 保存共享设置会同步更新内存中的房间字段。只放行本次精确写入后的修订，仍拦截其他并发编辑。
-                    var applied = settings == null ? null : RoomProfilesRevisionWithPurchase(config, selected!.Id, settings);
-                    bool StillAuthorized()
-                    {
-                        if (!context.StillAuthorized()) return false;
-                        if (applied == null) return true;
-                        var current = RoomProfilesWebRevision(config);
-                        return current == request.ExpectedRevision || current == applied;
-                    }
-                    var (saved, notice) = await SaveAssistantRoomProfileAsync(config, selected, draft, create,
-                        applied == null ? request.ExpectedRevision : null, StillAuthorized);
-                    return RemoteCenterReply.Ok(ProjectWebRoomProfile(config, saved), RoomProfilesWebRevision(config), "房间档案已保存。" + notice);
-                }
+                    return await SaveWebRoomProfileAsync(config, request, context);
                 case "room.profiles.remove":
                 {
                     RequireWebRoomProfileRevision(config, request.ExpectedRevision);

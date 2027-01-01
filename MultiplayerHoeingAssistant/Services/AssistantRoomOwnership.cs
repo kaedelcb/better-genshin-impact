@@ -170,13 +170,14 @@ internal static partial class AssistantRoomOwnership
     }
 
     internal static async Task SaveGameNicknamesAsync(string server, string uid, string code, string password,
-        bool bypassProxy, IReadOnlyDictionary<string, string> edits)
+        bool bypassProxy, IReadOnlyDictionary<string, string> edits, Action? verifyBeforeWrite = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         await using var gateway = new MhaGatewayClient();
         await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
         try
         {
+            verifyBeforeWrite?.Invoke();
             var reply = await gateway.InvokeCommandAsync("control.roomMemberNicknames",
                 new { playerUid = uid, roomCode = code, password, gameNicknames = edits }, ct: timeout.Token);
             RequireSuccess(reply);
@@ -207,21 +208,42 @@ internal static partial class AssistantRoomOwnership
     }
 
     internal static async Task SaveRoomTypeAsync(string server, string uid, string code, string password, bool bypassProxy, string roomType,
-        ChuanSanRoomSettings? chuanSanSettings = null, Action? verifyTarget = null, string? expectedChuanSanRevision = null)
+        ChuanSanRoomSettings? chuanSanSettings = null, Action? verifyTarget = null, string? expectedChuanSanRevision = null,
+        string? expectedRoomType = null)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-        await using var gateway = new MhaGatewayClient();
-        await gateway.ConnectAsync(server, bypassProxy, timeout.Token);
+        var checkedWrite = expectedRoomType != null;
+        var mayHaveChanged = false;
         try
         {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            await using var gateway = new MhaGatewayClient();
+            // The Web caller has already resolved the server used for its read/revision check.
+            await gateway.ConnectAsync(server, bypassProxy, timeout.Token, useUnifiedRoomServer: !checkedWrite);
             if (roomType == ControlRoomType.ChuanSan) RequireChuanSanCapability(gateway);
             verifyTarget?.Invoke();
-            var reply = await gateway.InvokeCommandAsync("control.roomMemberType",
-                new { playerUid = uid, roomCode = code, password, roomType, chuanSanSettings, expectedChuanSanRevision }, ct: timeout.Token);
+            if (!checkedWrite)
+            {
+                var legacyReply = await gateway.InvokeCommandAsync("control.roomMemberType",
+                    new { playerUid = uid, roomCode = code, password, roomType, chuanSanSettings, expectedChuanSanRevision }, ct: timeout.Token);
+                RequireSuccess(legacyReply);
+                return;
+            }
+
+            // Do not retry via the legacy operation: an old server must reject this checked write.
+            mayHaveChanged = true;
+            var reply = await gateway.InvokeCommandAsync("control.roomMemberTypeChecked",
+                new { playerUid = uid, roomCode = code, password, roomType, chuanSanSettings, expectedChuanSanRevision, expectedRoomType }, ct: timeout.Token);
+            if (reply.Payload?["success"] is JsonValue flag && flag.TryGetValue<bool>(out var success) && !success)
+                mayHaveChanged = false;
             RequireSuccess(reply);
         }
         catch (GatewayErrorException ex) when (ex.Code == "unsupported_operation")
-        { throw new InvalidOperationException("此服务器尚未支持手动房间类型，请先更新服务器。", ex); }
+        {
+            throw new InvalidOperationException(checkedWrite ? "此服务器不支持房型版本校验，未修改房型。"
+                : "此服务器尚未支持手动房间类型，请先更新服务器。", ex);
+        }
+        catch (Exception ex) when (mayHaveChanged)
+        { throw new IOException("服务器房型写入结果待确认，请重新读取；不会自动重发。", ex); }
     }
 
     internal static async Task DeleteAsync(string server, string uid, string code, bool bypassProxy, string? memberPassword)

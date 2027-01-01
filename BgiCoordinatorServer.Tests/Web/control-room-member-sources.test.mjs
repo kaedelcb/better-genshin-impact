@@ -67,15 +67,15 @@ function controlDom() {
         }
         return Promise.all(pending);
     };
-    return { ...ui, put, quick, click, modal: () => document.body.querySelectorAll('.modal-overlay').at(-1),
+    return { ...ui, put, quick, click, modal: () => document.body.querySelectorAll('.modal-overlay, .member-action-dialog').at(-1),
         option: (text, value) => { const el = new Element('option', { value }); el.textContent = text; return el; } };
 }
 
 async function fixture(t, { mainRows = [member('same', 'a'), member('main-only', 'a2')],
-    otherRows = [member('same', 'b'), member('other-only', 'b2')] } = {}) {
+    otherRows = [member('same', 'b'), member('other-only', 'b2')], features = [] } = {}) {
     const ui = controlDom(), logs = [], calls = [], timers = new Map(), connections = [], storage = new Map();
     let serial = 0, mainGeneration = 1, ownersOpened = 0, ownersClosed = 0, updatesOpened = [];
-    const caps = [...capabilities];
+    const caps = [...capabilities, ...features];
     class Hub {
         constructor(url) { this.url = url; this.code = CODE; this.onEvent = null; this.onClosed = null; this.rows = otherRows; }
         on(name, handler) { assert.equal(name, 'evt'); this.onEvent = handler; }
@@ -94,6 +94,9 @@ async function fixture(t, { mainRows = [member('same', 'a'), member('main-only',
             }
             if (envelope.name === 'control.batch.current') return this.holdCurrent ? this.holdCurrent() : Promise.resolve(result({ generation: 3, batchId: 'batch-' + this.url }));
             if (envelope.name === 'control.batch.reset') return Promise.resolve(result({ resetId: call.payload.resetId, generation: 3, batchId: 'batch-' + this.url }));
+            if (envelope.name === 'control.memberSwitch.request') return this.holdSwitch ? this.holdSwitch(call.payload.request) : Promise.resolve(result({ accepted: true }));
+            if (envelope.name === 'control.memberReset.options') return Promise.resolve(result(this.resetOptions));
+            if (envelope.name === 'control.memberReset.apply') return Promise.resolve(result(this.applyReset(call.payload.request)));
             if (envelope.name === 'control.batch.begin') return Promise.resolve(result({ protocol: 'hoeing.start.v2', batchId: 'batch-main', phase: 'preparing' }));
             return Promise.resolve(result({ ack: true }));
         }
@@ -425,6 +428,164 @@ test('main aggregate reset retains the existing one main-room batch and per-memb
     h.reply(cmd, undefined, 'ack', { senderUid: 'main-only' }); await waiting;
     assert.match(modal.querySelector('.reset-state-result').textContent, /所选成员均已确认重置成功/);
     assert.equal(h.commands(h.otherHub).length, 0);
+});
+
+const switchCapability = 'control.memberSwitch.v1', resetCapability = 'control.memberReset.options.v1';
+const switchCalls = h => h.calls.filter(c => c.name === 'control.memberSwitch.request').map(c => ({ hub: c.hub, ...c.payload.request }));
+const emitSwitch = (request, result) => {
+    const { hub, room, online, ...address } = request;
+    hub.emit('control.memberSwitch.result', { ...address, ...result });
+};
+const switchChoice = (prefix, targetServerUrl = 'https://destination.invalid/hub/') => ({
+    sourceProfileId: `${prefix}-original`, sourceServerUrl: B, sourceRoomCode: CODE,
+    targetProfileId: `${prefix}-destination`, targetServerUrl, targetRoomCode: 'DEST01', targetName: `${prefix}-目标房间`,
+    runAfterSwitch: false, directOnline: false
+});
+const chooseSwitchRoom = async h => {
+    const dialog = h.modal(), field = dialog.querySelector('#memberSwitchRoom');
+    field.value = '0'; field.onchange();
+    return dialog;
+};
+
+test('card uses the actual selected PC catalog and retains authenticated switch-and-online terminal after leaving', async t => {
+    const h = await fixture(t, { features: [switchCapability] });
+    await h.setView('room', h.otherKey);
+    await h.click(h.card('same').querySelector('[data-ui="switch-room"]'));
+    await flush(); const list = switchCalls(h)[0];
+    assert.deepEqual([list.hub, list.roomCode, list.targetUid, list.targetInstanceId, list.targetMachineId, list.targetConnectionId, list.room, list.online],
+        [h.otherHub, CODE, 'same', 'b-instance', 'b-machine', 'b-connection', null, false]);
+    const dialog = h.modal(), field = dialog.querySelector('#memberSwitchRoom');
+    assert.equal(dialog.open, true);
+    emitSwitch(list, { status: 'ok', message: '', targetMachineId: 'unrelated', choices: [switchChoice('wrong')] }); await flush();
+    assert.equal(field.disabled, true);
+    emitSwitch(list, { status: 'ok', message: '', choices: [switchChoice('b')] }); await flush();
+    assert.match(field.textContent, /b-目标房间/);
+    await chooseSwitchRoom(h);
+    const online = dialog.querySelector('#memberSwitchOnline'); online.checked = true; online.onchange();
+    const waiting = h.click(dialog.querySelector('#memberSwitchConfirm')); await flush();
+    const send = switchCalls(h).at(-1);
+    assert.equal(send.hub, h.otherHub); assert.equal(send.online, true);
+    assert.deepEqual(send.room, switchChoice('b'));
+    assert.match(dialog.querySelector('#memberSwitchResult').textContent, /等待执行端终态/);
+    h.otherChanged([member('other-only', 'b2')]); await flush();
+    assert.equal(h.card('same'), null);
+    emitSwitch(send, { status: 'partial', message: '已经切房；上线未完成' }); await waiting;
+    assert.match(dialog.querySelector('#memberSwitchTargets').textContent, /b-member.*部分完成：已经切房；上线未完成/);
+    assert.ok(h.logs.some(line => /b-member.*部分完成/.test(line)));
+    assert.equal(h.commands().length, 0, 'does not send a generic remote command');
+    assert.ok(h.calls.every(c => c.name !== 'mistletoe.request'), 'does not use or infer personal owner authorization');
+});
+
+test('switch-all confirms exact original room and matches each PC’s uniquely compatible catalog', async t => {
+    const h = await fixture(t, { features: [switchCapability], otherRows: [member('same', 'b'), member('same', 'bclone'),
+        member('other-only', 'b2'), member('offline', 'b3', false)] });
+    await h.setView('room', h.otherKey);
+    await h.click(h.card('same').querySelector('[data-ui="switch-room"]')); await flush();
+    emitSwitch(switchCalls(h)[0], { status: 'ok', message: '', choices: [switchChoice('b')] }); await flush();
+    const dialog = await chooseSwitchRoom(h);
+    const all = dialog.querySelector('#memberSwitchAll'); all.checked = true; all.onchange();
+    const confirm = dialog.querySelector('#memberSwitchConfirm');
+    const previewing = h.click(confirm); await flush();
+    assert.deepEqual(switchCalls(h).map(c => c.targetInstanceId), ['b-instance', 'bclone-instance', 'b2-instance']);
+    emitSwitch(switchCalls(h)[1], { status: 'ok', message: '', choices: [switchChoice('bclone', 'https://destination.invalid')] });
+    emitSwitch(switchCalls(h)[2], { status: 'ok', message: '', choices: [switchChoice('b2', 'https://different.invalid')] });
+    await previewing;
+    const roster = dialog.querySelector('#memberSwitchTargets');
+    assert.match(roster.textContent, /bclone-member.*bclone-目标房间/);
+    assert.match(roster.textContent, /b2-member.*未找到唯一可用的目标档案/);
+    assert.match(roster.textContent, /b3-member.*助手离线/);
+    assert.ok(switchCalls(h).every(c => !c.room), 'the preview performs only reads');
+    const waiting = h.click(confirm); await flush();
+    const sent = switchCalls(h).filter(c => c.room);
+    assert.deepEqual(sent.map(c => [c.targetInstanceId, c.room.targetProfileId, c.online]),
+        [['b-instance', 'b-destination', false], ['bclone-instance', 'bclone-destination', false]]);
+    assert.ok(sent.every(c => c.hub === h.otherHub));
+    emitSwitch(sent[0], { status: 'ok', message: '已切换' });
+    emitSwitch(sent[1], { status: 'unknown', message: '切房结果待核对' });
+    await waiting; assert.match(roster.textContent, /bclone-member.*结果未确认/);
+    assert.equal(h.evaluate('pendingMemberCardSwitches.size'), 0);
+});
+
+test('switch-all does not submit if its original roster changes after the exact preview', async t => {
+    const h = await fixture(t, { features: [switchCapability] }); await h.setView('room', h.otherKey);
+    await h.click(h.card('same').querySelector('[data-ui="switch-room"]')); await flush();
+    emitSwitch(switchCalls(h)[0], { status: 'ok', message: '', choices: [switchChoice('b')] }); await flush();
+    const dialog = await chooseSwitchRoom(h), confirm = dialog.querySelector('#memberSwitchConfirm');
+    const all = dialog.querySelector('#memberSwitchAll'); all.checked = true; all.onchange();
+    const previewing = h.click(confirm); await flush();
+    emitSwitch(switchCalls(h)[1], { status: 'ok', message: '', choices: [switchChoice('b2')] }); await previewing;
+    h.otherChanged([member('same', 'b'), member('other-only', 'replacement')]); await flush();
+    await h.click(confirm);
+    assert.equal(switchCalls(h).filter(c => c.room).length, 0);
+    assert.match(dialog.querySelector('#memberSwitchResult').textContent, /已变化.*未发送/);
+});
+
+test('disconnect while awaiting a switch never falls back to another room or repeats the write', async t => {
+    const h = await fixture(t, { features: [switchCapability] }); await h.setView('room', h.otherKey);
+    await h.click(h.card('same').querySelector('[data-ui="switch-room"]')); await flush();
+    emitSwitch(switchCalls(h)[0], { status: 'ok', message: '', choices: [switchChoice('b')] }); await flush();
+    const dialog = await chooseSwitchRoom(h);
+    const waiting = h.click(dialog.querySelector('#memberSwitchConfirm')); await flush();
+    const write = switchCalls(h).at(-1), close = dialog.querySelector('[data-member-dialog-close]');
+    assert.match(close.textContent, /继续处理/);
+    await h.click(close);
+    assert.equal(h.modal(), undefined);
+    h.otherHub.drop(); await waiting;
+    emitSwitch(write, { status: 'ok', message: '迟到回执' }); await flush();
+    assert.deepEqual(switchCalls(h).filter(c => c.room).map(c => c.hub), [h.otherHub]);
+    assert.ok(h.logs.some(line => /结果未确认.*未自动重发/.test(line)));
+    assert.equal(h.evaluate('pendingMemberCardSwitches.size'), 0);
+});
+
+const resetTarget = (row, role) => ({ uid: row.playerUid, name: row.playerName, online: row.online, role,
+    instanceId: row.clientInstanceId, machineId: row.machineId, connectionId: row.connectionId });
+const resetScope = (scope, ...targets) => ({ scope, targets, available: true, revision: `${scope}-fixture-revision` });
+
+test('grouped reset uses the confirmed purchase role list and reports reset separately from online', async t => {
+    const h = await fixture(t, { features: [resetCapability] });
+    const clicked = resetTarget(member('same', 'a'), 'holder'), onlineMain = resetTarget(member('main-only', 'a2'), 'main');
+    const offline = { uid: 'offline-main', name: '离线主号', online: false, role: 'main', instanceId: '', machineId: '', connectionId: '' };
+    h.mainHub.resetOptions = { success: true, purchase: true, choices: [resetScope('member', clicked), resetScope('mains', onlineMain, offline),
+        resetScope('holders', clicked), resetScope('all', clicked, onlineMain, offline)] };
+    h.mainHub.applyReset = request => ({ resetId: request.resetId, generation: 4, batchId: 'actual-batch', onlineAfterReset: true,
+        targetUids: ['main-only', 'offline-main'] });
+    await h.open('same'); await h.click(h.element('detailContent').querySelector('#detailReset')); await flush();
+    const dialog = h.modal(), scope = dialog.querySelector('#memberResetScope'), online = dialog.querySelector('#memberResetOnline');
+    assert.match(scope.textContent, /重置全部主号（2 人）.*重置全部占位小号（1 人）/);
+    scope.value = 'mains'; scope.onchange(); online.checked = true; online.onchange();
+    assert.match(dialog.querySelector('#memberResetRoster').textContent, /离线主号/);
+    const waiting = h.click(dialog.querySelector('.reset-state-confirm')); await flush();
+    const grant = h.calls.find(c => c.name === 'control.memberReset.apply');
+    assert.deepEqual(grant.payload.request.target, { roomCode: CODE, targetUid: 'same', targetInstanceId: 'a-instance',
+        targetMachineId: 'a-machine', targetConnectionId: 'a-connection' });
+    assert.equal(grant.payload.request.scope, 'mains'); assert.equal(grant.payload.request.revision, 'mains-fixture-revision');
+    assert.equal(grant.payload.request.onlineAfterReset, true);
+    assert.equal(grant.payload.request.expectedGeneration, 3);
+    const command = h.last(); assert.deepEqual(command.target, ['main-only']); assert.equal(command.targetInstanceId, 'a2-instance');
+    assert.equal(command.params.generation, 4); assert.equal(command.params.batchId, 'actual-batch');
+    h.reply(command, { status: 'success', message: '已完成本机重置' }); await waiting;
+    const result = dialog.querySelector('.reset-state-result').textContent;
+    assert.match(result, /已提交重置后上线选项.*上线完成以执行端和房间状态为准/);
+    assert.match(result, /离线主号.*未收到执行端复位回执/);
+    assert.match(result, /a2-member.*重置成功/);
+    assert.doesNotMatch(result, /均已确认重置成功/);
+});
+
+test('secondary reset keeps single-card scope and does not send when the original grant is rejected', async t => {
+    const h = await fixture(t, { features: [resetCapability] }); await h.setView('room', h.otherKey);
+    const clicked = resetTarget(member('same', 'b'), 'holder');
+    h.otherHub.resetOptions = { success: true, purchase: true, choices: [resetScope('member', clicked), resetScope('holders', clicked)] };
+    h.otherHub.applyReset = () => ({ error: { code: 'member_reset_scope_changed', message: '角色名单已变化' } });
+    await h.open('same'); await h.click(h.element('detailContent').querySelector('#detailReset')); await flush();
+    const dialog = h.modal();
+    assert.doesNotMatch(dialog.querySelector('#memberResetScope').textContent, /占位小号/);
+    dialog.querySelector('#memberResetOnline').checked = true;
+    await h.click(dialog.querySelector('.reset-state-confirm'));
+    const grant = h.calls.find(c => c.name === 'control.memberReset.apply');
+    assert.equal(grant.hub, h.otherHub); assert.equal(grant.payload.request.scope, 'member');
+    assert.equal(grant.payload.request.onlineAfterReset, true);
+    assert.match(dialog.querySelector('.reset-state-result').textContent, /角色名单已变化/);
+    assert.equal(h.commands().length, 0);
 });
 
 test('disconnect cancels just that room pending commands; equal UID and equal command id stay independent', async t => {

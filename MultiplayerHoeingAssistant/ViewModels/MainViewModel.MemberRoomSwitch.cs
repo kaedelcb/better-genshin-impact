@@ -201,7 +201,13 @@ public partial class MainViewModel
         if (request is null || !binding.AcceptsRequest(cmd, requireProfile: request.Room is not null)) return;
         var originalServer = source.CurrentServerUrl;
         var originalPassword = config.ControlRoomPassword;
+        var originalName = config.PlayerName;
         var bypass = config.BypassSystemProxy;
+        bool ExecutorStillOwnsReply() => !_disposing && ReferenceEquals(config, _config)
+            && !config.ObserverMode && !config.StandaloneMode && config.PlayerUid == binding.Uid
+            && config.ClientInstanceId == binding.InstanceId;
+        bool OriginalReplyRouteIsCurrent() => ExecutorStillOwnsReply() && ReferenceEquals(source, _signalRClient)
+            && context == GetAssistantRoomIdentity() && MemberBindingTarget.ForExecutor(config) == binding;
         MemberRoomSwitchReply result;
         if (request.Room is null)
             result = new("ok", "", MemberRoomSwitchChoices(config, binding.ProfileId));
@@ -221,19 +227,19 @@ public partial class MainViewModel
             [TaskPolicySyncService.MemberRoomSwitchField] = JsonSerializer.Serialize(result)
         }, binding);
         reply.SenderUid = binding.Uid;
-        if (ReferenceEquals(source, _signalRClient) && source.IsControlRoomReady && !RoomSwitchBlocksRoomOperations)
+        // 重连可能复用同一个 SignalRClient；目录仅能从原连接回送，不能从新入房代次回复。
+        if (OriginalReplyRouteIsCurrent())
         {
             await source.SendRemoteCommandAsync(reply);
             return;
         }
-        // 切换成功或原连接已退出时，用冻结的原房间凭据临时旁观并回送终态。旁观端不注册执行成员。
-        if (_disposing || request.Room is null || !ReferenceEquals(config, _config) || config.PlayerUid != binding.Uid
-            || config.ClientInstanceId != binding.InstanceId) return;
+        // 切换或重连后，只有已提交的切房请求可用冻结的原房凭据回送终态。旁观端不注册执行成员。
+        if (request.Room is null || !ExecutorStillOwnsReply()) return;
         await using var relay = new SignalRClient();
         using var reconnect = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-        await relay.ConnectAsync(originalServer, binding.RoomCode, originalPassword, binding.Uid, config.PlayerName, [],
+        await relay.ConnectAsync(originalServer, binding.RoomCode, originalPassword, binding.Uid, originalName, [],
             isRemote: true, bypassSystemProxy: bypass, cancellationToken: reconnect.Token);
-        if (relay.IsControlRoomReady) await relay.SendRemoteCommandAsync(reply);
+        if (relay.IsControlRoomReady && ExecutorStillOwnsReply()) await relay.SendRemoteCommandAsync(reply);
     }
 
     private async Task<MemberRoomSwitchReply> ExecuteMemberRoomSwitchAsync(AssistConfig config, string context,

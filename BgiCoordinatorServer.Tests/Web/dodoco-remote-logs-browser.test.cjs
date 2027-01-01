@@ -31,8 +31,13 @@ async function addMember(page, { room, secret, uid, name, files }) {
     conn.on('evt', async e => {
       const x = e.payload || {}; window.sim.events.push(e.name);
       if (e.name === 'control.remoteCommand') window.sim.commands.push(x.command?.cmd);
-      if (e.name === 'log.filesRequested')
-        await send('log.reportFiles', { uid, requestId: x.requestId, files: files.map(f => ({ name: f, size: 64, lastWrite: stamp })) });
+      if (e.name === 'log.filesRequested') {
+        const descriptors = files.map(f => ({ name:f, size:64, lastWrite:stamp }));
+        if (/^full\.20261030\.[a-f0-9]{32}$/.test(x.requestId)) {
+          descriptors.unshift({name:'assistant_runtime.0000-00-00.full-day-scope.log', size:0, lastWrite:'2026-10-30T00:00:00'});
+        }
+        await send('log.reportFiles', { uid, requestId:x.requestId, files:descriptors });
+      }
       if (e.name === 'log.downloadRequested')
         await send('log.reportChunk', { uid, requestId: x.requestId, seq: 0, totalChunks: 1, chunkBase64: bodies[x.fileName], fileName: x.fileName, done: true });
     });
@@ -130,6 +135,28 @@ async function addMember(page, { room, secret, uid, name, files }) {
     assert.match(await zip.file('下载结果.txt').async('string'), /协助房间/);
     assert.equal(names.some(n => n.includes('own_member')), false, '批量不混入本房间成员');
 
+    // 选择成员、日期：协议回执中的完整范围才可生成整日原始日志，不混入启动器或本房间。
+    await page.locator('#rlPackStart').click();
+    await page.locator('#rlPackDialog').waitFor({state:'visible'});
+    await page.waitForFunction(() => !document.querySelector('#rlPackDownload').disabled);
+    assert.match(await page.locator('#rlPackMembers').textContent(), /协助成员/);
+    assert.doesNotMatch(await page.locator('#rlPackMembers').textContent(), /本房成员/);
+    await page.locator('#rlPackNone').click();
+    assert.equal(await page.locator('#rlPackDownload').isDisabled(), true);
+    await page.locator('#rlPackAll').click();
+    await page.locator('#rlPackDay').fill('2026-10-30');
+    await page.setViewportSize({width:375, height:812});
+    const packBox = await page.locator('#rlPackDialog').boundingBox();
+    assert.ok(packBox && packBox.x >= 0 && packBox.x + packBox.width <= 376, 'picker overflows on mobile');
+    const full = page.waitForEvent('download'); await page.locator('#rlPackDownload').click();
+    const fullFile = await full; assert.match(fullFile.suggestedFilename(), /2026-10-30-成员完整日志\.zip$/);
+    const fullPath = path.join(downloads, 'full.zip'); await fullFile.saveAs(fullPath);
+    const fullZip = await JSZip.loadAsync(await readFile(fullPath));
+    assert.ok(Object.keys(fullZip.files).some(n => n.endsWith('assistant_runtime.2026-10-30.log')));
+    assert.ok(Object.keys(fullZip.files).every(n => !n.includes('full-day-scope') && !n.includes('own_member')));
+    assert.match(await fullZip.file('下载结果.txt').async('string'), /协助房间[\s\S]*两类日志均收齐 1\/1 人/);
+    await page.setViewportSize({width:1280, height:900});
+
     // 返回本房间，旁观连接释放；协助端成员未收到任何任务命令。
     await page.locator('#rlReturn').click();
     await page.waitForFunction(r => document.querySelector('#rlRoomLabel').textContent.includes('本房间：' + r), own);
@@ -152,7 +179,7 @@ async function addMember(page, { room, secret, uid, name, files }) {
       if (process.env.DODOCO_SHOTS) await writeFile(path.join(process.env.DODOCO_SHOTS, `remote-logs-${width}.png`), await page.screenshot());
     }
     assert.deepEqual(errors, []);
-    console.log('PASS remote logs panel: own room, assist room reject/accept, single download, room ZIP, return, history');
+    console.log('PASS remote logs panel: own room, assist room reject/accept, single download, room ZIP, dated member ZIP, return, history');
   } finally {
     await browser?.close();
     server.kill();

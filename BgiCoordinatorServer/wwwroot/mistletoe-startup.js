@@ -9,7 +9,8 @@ const MT_KINDS = [
     ['setRegister','action','设置寄存器','▦','#E8C96D'], ['startBgi','action','启动 BGI','▶','#48C87E'], ['stopBgi','action','关闭 BGI','■','#EF5350'],
     ['startGame','action','启动游戏','▶','#48C87E'], ['startProgram','action','启动第三方程序','▶','#64B5F6'],
     ['killProgram','action','关闭程序','■','#EF5350'], ['runCmd','action','执行 CMD 命令','›_','#9575CD'],
-    ['wait','action','等待','⧗','#9C97C0'], ['switchAssistantRoom','action','切换助手房间','▶','#E8C96D'], ['enterTaskCenter','action','进入任务中心执行','➤','#E8C96D'],
+    ['wait','action','等待','⧗','#9C97C0'], ['notifyOnline','action','联机锄地上线','▶','#E8C96D'], ['switchAssistantRoom','action','切换助手房间','▶','#E8C96D'],
+    ['manageHolders','taskOnly','小号管理','▶','#E8C96D'], ['enterTaskCenter','action','进入任务中心执行','➤','#E8C96D'],
     ['timerTrigger','trigger','定时触发器','⏰','#FFC857'], ['watchdog','trigger','电子狗','🐕','#E88A6F'],
     ['logTrigger','trigger','日志触发器','📜','#4FC3F7'], ['jumpTo','action','跳转','↪','#B39DDB'], ['endFlow','action','结束流程','■','#EF5350'],
     ['startGroup','legacy','旧版 · 启动配置组','▶','#90A4AE'], ['startOneClick','legacy','旧版 · 启动一条龙','▶','#90A4AE']
@@ -19,15 +20,16 @@ const MT_COND = new Set(MT_KINDS.filter(k => k[1] === 'condition').map(k => k[0]
 const MT_FIRE = new Set(['timerTrigger','watchdog','logTrigger']);
 const MT_EMPH = new Set(['endFlow','enterTaskCenter','timerTrigger','watchdog','logTrigger']);
 const MT_WATCHABLE = ['bgiRunning','gameRunning','processRunning','bgiTaskRunning','bgiTaskName'];
-const MT_RUN = ['', 'running', 'success', 'failed', 'skipped', 'condTrue', 'condFalse'];
-const MT_RUN_TEXT = { running:'执行中', success:'已执行', failed:'失败', skipped:'已跳过', condTrue:'走「是」', condFalse:'走「否」' };
+const MT_RUN = ['', 'running', 'success', 'failed', 'skipped', 'condTrue', 'condFalse', 'accepted', 'waitEnded', 'waitCancelled'];
+const MT_RUN_TEXT = { running:'执行中', success:'已执行', failed:'失败', skipped:'已跳过', condTrue:'走「是」', condFalse:'走「否」',
+    accepted:'已受理，未等待完成', waitEnded:'限时等待结束', waitCancelled:'已停止等待，原结果未确认' };
 const MT_WEEK = ['一','二','三','四','五','六','日'];
 const MT_BGI_LAUNCH_MODES = [['normal','普通启动'], ['arguments','自定义参数'], ['group','启动配置组'], ['onedragon','启动一条龙'], ['workflow','启动计划表']];
 
 const su = { config:null, revision:'', schemes:[], schemesRevision:'', isRunning:false, statusText:'', autoLaunch:null,
     triggers:[], unifiedTriggers:null, triggerFilter:"all", triggersExpanded:false, triggerStale:false, triggerSequence:0, triggerEpoch:"", triggerCapturedAt:0, prompts:[], states:new Map(), selected:null, dirty:false, saving:false, saveError:'', saveTimer:null,
     loaded:false, loading:false, view:{ zoom:1, x:0, y:0, mode:'fit', follow:true }, inspectorOpen:true, mobilePane:'outline',
-    flows:[], roomSwitchChoices:[], bgiCatalog:null, schemeSaving:false, addTarget:null };
+    flows:[], roomCatalog:null, bgiCatalog:null, schemeSaving:false, addTarget:null };
 
 // ---------- 模型工具 ----------
 function mtNewStep(kind) {
@@ -141,7 +143,8 @@ function mtBaseSummary(s) {
         case 'runCmd': return (s.arguments || '').trim() || '（未填写命令）';
         case 'killProgram': return (s.processName || '').trim() ? `结束进程 ${s.processName}` : '（未填写进程名）';
         case 'wait': return `等待 ${s.waitSeconds} 秒`;
-        case 'switchAssistantRoom': return mtRoomSwitchSummary(s);
+        case 'switchAssistantRoom': case 'notifyOnline': return mtRoomSwitchSummary(s);
+        case 'manageHolders': return '只在任务中心执行；此启动节点的原配置保留';
         case 'timerTrigger': return `${s.triggerTime} 触发「到点执行」链（${(s.fireSteps || []).length} 个节点${s.repeatDaily ? '，每天重复' : ''}）`;
         case 'watchdog': return !(s.fireSteps || []).length ? `每 ${Math.max(1, s.watchIntervalSeconds)}s 盯「${mtWatchDesc(s)}」，仅显示状态（无触发动作，持续盯梢）`
             : `每 ${Math.max(1, s.watchIntervalSeconds)}s 盯「${mtWatchDesc(s)}」，成立执行 ${s.fireSteps.length} 个节点（${s.watchRepeat ? '触发后继续循环' : '触发后停止'}，复核 ${clamp(s.watchConfirmSeconds,1,60)}s×${clamp(s.watchConfirmTimes,1,10)}）`;
@@ -328,17 +331,63 @@ function mtChainHasEnd(chain) { return !!mtChainTerminal(chain); }
 /** 旧配置里位于链尾节点之后的节点（执行时不会走到）。 */
 function mtAfterTerminal(id) { const hit = mtFind(id); return !!hit && hit.chain.slice(0, hit.index).some(s => mtIsTerminal(s.kind)); }
 function mtCountKind(kind) { let n = 0; mtWalk(su.config.steps, s => { if (s.kind === kind) n++; }); return n; }
-// 房间切换只在普通主链/条件分支提供，目标由本人执行端真实档案给出。
-function mtRoomSwitchSupported() { return !!mt.identity?.isExecutor && !!mt.identity?.capabilities?.includes('roomOrchestrationV1'); }
-function mtRoomSwitchSummary(s) {
-    if (!s.roomProfileId) return '（未选择目标房间）';
-    const room = su.roomSwitchChoices.find(r => r.id === s.roomProfileId);
-    return room ? `等待 ${room.label} 就绪` : '原目标房间尚未核对，请重新读取档案';
+function mtIsRoomAction(kind) { return kind === 'switchAssistantRoom' || kind === 'notifyOnline'; }
+function mtRoomCatalogRoute() {
+    const t = mt.target, i = mt.identity;
+    if (!t || !i?.owner || !i.isExecutor || !i.capabilities?.includes('roomOrchestrationV1') || !i.machineId
+        || i.instanceId !== t.instanceId || i.uid !== t.uid || t.machineId && i.machineId !== t.machineId) return null;
+    const route = { ...t, machineId:i.machineId };
+    return mtTargetReady(route) ? route : null;
 }
-function mtRoomSwitchOptions(id) {
-    const options = [['', '请选择目标房间'], ...su.roomSwitchChoices.map(r => [r.id, r.label])];
-    if (id && !su.roomSwitchChoices.some(r => r.id === id)) options.push([id, '原目标（尚未核对）']);
-    return options;
+function mtFlowRoomAndHoldersSupported() {
+    return !!mtRoomCatalogRoute() && !!mt.identity.capabilities.includes('flowRoomAndHoldersV1');
+}
+function mtRoomActionSupported(kind) {
+    return kind === 'switchAssistantRoom' ? !!mtRoomCatalogRoute() : kind === 'notifyOnline' && mtFlowRoomAndHoldersSupported();
+}
+function mtRoomCatalogCurrent(state) {
+    if (!state || state !== su.roomCatalog || state.target !== mt.target || state.identity !== mt.identity || state.generation !== mt.generation) return false;
+    const route = mtRoomCatalogRoute();
+    return !!route && route.local === state.route.local && route.source === state.route.source
+        && route.uid === state.route.uid && route.instanceId === state.route.instanceId && route.machineId === state.route.machineId;
+}
+function mtRoomCatalog() { return mtRoomCatalogCurrent(su.roomCatalog) ? su.roomCatalog : null; }
+function mtRoomChoices() { return mtRoomCatalog()?.choices || []; }
+function mtRoomHasValue(value) { return typeof value === 'string' && !!value.trim(); }
+function mtSameRoomName(left, right) {
+    // 执行端使用 OrdinalIgnoreCase；不把多字符大小写扩展或非 ASCII 字符变成另一个 ASCII 档案。
+    const key = value => Array.from(value, c => {
+        const upper = c.toUpperCase();
+        return upper.length === c.length && (c.charCodeAt(0) < 128 || upper.charCodeAt(0) >= 128) ? upper : c;
+    }).join('');
+    return left === right || left.length === right.length && key(left) === key(right);
+}
+// 旧名称仅在唯一匹配时回显；ID 已失效时绝不按同名档案回退。
+function mtResolveRoom(id, name, choices = mtRoomChoices()) {
+    if (mtRoomHasValue(id)) return choices.find(r => r.id === id);
+    if (!mtRoomHasValue(name)) return undefined;
+    const matches = choices.filter(r => mtSameRoomName(r.name, name.trim()));
+    return matches.length === 1 ? matches[0] : undefined;
+}
+function mtRoomActionError(s) {
+    const id = mtRoomHasValue(s.roomProfileId), name = mtRoomHasValue(s.targetRoomName);
+    if (id && name) return '房间档案 ID 和名称不能同时指定';
+    if (!id && !name && s.kind === 'switchAssistantRoom') return '请选择目标房间';
+    return '';
+}
+function mtRoomSwitchSummary(s) {
+    const error = mtRoomActionError(s); if (error) return error;
+    const { roomProfileId:id, targetRoomName:name } = s;
+    const online = s.kind === 'notifyOnline';
+    if (!mtRoomHasValue(id) && !mtRoomHasValue(name)) return online ? '在当前房间上线，确认登记后继续' : '请选择目标房间';
+    const room = mtResolveRoom(id, name);
+    if (!room) return `${online ? '指定房间上线' : '切换助手房间'} · 原目标 ${id || name}（未核对或已不可用）`;
+    return online ? `切换到 ${room.label} 并上线` : `等待 ${room.label} 就绪`;
+}
+function mtSetFlowRoom(s, room) {
+    if (room) s.roomProfileId = room.id;
+    else delete s.roomProfileId;
+    delete s.targetRoomName;
 }
 function mtIsBackgroundChain(chain) {
     let background = false;
@@ -348,23 +397,42 @@ function mtIsBackgroundChain(chain) {
     }
     visit(su.config?.steps, false); return background;
 }
-function mtHasOrdinaryRoomSwitch(step) {
-    return step.kind === 'switchAssistantRoom' || (step.trueSteps || []).some(mtHasOrdinaryRoomSwitch) || (step.falseSteps || []).some(mtHasOrdinaryRoomSwitch);
+function mtHasOrdinaryRoomAction(step) {
+    return mtIsRoomAction(step.kind) || MT_COND.has(step.kind)
+        && ((step.trueSteps || []).some(mtHasOrdinaryRoomAction) || (step.falseSteps || []).some(mtHasOrdinaryRoomAction));
 }
-async function mtLoadRoomSwitchChoices() {
-    const target = mt.target;
-    su.roomSwitchChoices = [];
-    if (!target || !mtRoomSwitchSupported()) return;
-    try {
-        const reply = await mtRead('room.orchestration.get', undefined, { target, extra:{ expectedMachineId:target.machineId } });
-        if (mt.target !== target) return;
-        const cards = mtPick(mtPick(reply.data, 'presentation') || {}, 'cards') || [];
-        su.roomSwitchChoices = cards.map(c => ({id:mtPick(c,'id'),label:[mtPick(c,'name'),mtPick(c,'identity')].filter(Boolean).join(' · ')})).filter(c => c.id);
-        if (mt.tab === 'startup' && mtEl('mtOutline')) { mtRenderOutline(); mtRenderCanvas(); mtRenderInspector(); }
-    } catch { /* 保留旧引用，目录不可用时不推断替代房间。 */ }
+function mtLoadRoomSwitchChoices(force = false) {
+    let state = mtRoomCatalog();
+    if (!state) {
+        const route = mtRoomCatalogRoute();
+        if (!route) return Promise.resolve();
+        state = su.roomCatalog = { route, target:mt.target, identity:mt.identity, generation:mt.generation, choices:null, error:'', pending:null };
+    }
+    if (state.pending) return state.pending;
+    if (!force && (state.choices !== null || state.error)) return Promise.resolve();
+    state.choices = null; state.error = '';
+    state.pending = Promise.resolve().then(async () => {
+        if (!mtRoomCatalogCurrent(state)) return;
+        try {
+            const { route } = state;
+            const { data } = await mtRead('room.orchestration.get', undefined, { target:route });
+            if (!mtRoomCatalogCurrent(state)) return;
+            if (mtPick(data, 'playerUid') !== route.uid || mtPick(data, 'instanceId') !== route.instanceId || mtPick(data, 'machineId') !== route.machineId)
+                throw new Error('执行端房间目录身份不匹配，请重新选择执行端');
+            const cards = mtPick(mtPick(data, 'presentation'), 'cards');
+            if (!Array.isArray(cards)) throw new Error('执行端未返回可核对的房间列表');
+            const rooms = cards.map(c => ({ id:mtPick(c, 'id'), name:mtPick(c, 'name'), code:mtPick(c, 'identity') }));
+            const seen = new Set(), duplicates = new Set();
+            for (const { id } of rooms) { if (seen.has(id)) duplicates.add(id); seen.add(id); }
+            state.choices = rooms.filter(r => mtRoomHasValue(r.id) && mtRoomHasValue(r.name) && !duplicates.has(r.id))
+                .map(r => ({ ...r, label:[r.name, r.code].filter(mtRoomHasValue).join(' · ') }));
+        } catch (error) { if (mtRoomCatalogCurrent(state)) state.error = '读取执行端房间失败：' + error.message; }
+    }).finally(() => { state.pending = null; });
+    return state.pending;
 }
 function mtAddStep(kind, chain, label) {
-    if (kind === 'switchAssistantRoom' && (!mtRoomSwitchSupported() || mtIsBackgroundChain(chain))) return mtToast('切换助手房间仅支持本人执行端的主链和普通条件分支。', true);
+    if (!MT_KIND[kind] || ['legacy','taskOnly'].includes(MT_KIND[kind].type)) return;
+    if (mtIsRoomAction(kind) && (!mtRoomActionSupported(kind) || mtIsBackgroundChain(chain))) return mtToast('房间动作仅支持具备相应能力的本人执行端，且只能放在主链和普通条件分支。', true);
     if (['setRegister','judgeRegister'].includes(kind) && !mtRegistersSupported()) return mtToast('当前执行端未提供寄存器能力，未添加；请检查连接或版本。', true);
     if (mtChainHasEnd(chain)) return mtToast(`「${label}」已以「${mtDisplayName(mtChainTerminal(chain))}」收尾，它是这条链的终点，之后不能再添加节点`, true);
     if (kind === 'enterTaskCenter' && mtOtherTaskCenterHandoff()) return mtToast('启动流程中只能有一个任务中心交接节点（含「启动计划表」）；请先调整原交接节点。', true);
@@ -378,7 +446,8 @@ function mtRemoveStep(id) {
     const nested = mtChains(hit.step).reduce((n, [k]) => n + mtCountDeep(hit.step[k]), 0);
     const removed = new Set(); mtWalk([hit.step], s => removed.add(s.id));
     let jumps = 0; mtWalk(su.config.steps, s => { if (s.kind === 'jumpTo' && !removed.has(s.id) && removed.has(s.jumpTargetId)) jumps++; });
-    const warn = [nested ? `会同时删除它下面的 ${nested} 个节点` : '', jumps ? `有 ${jumps} 个跳转节点指向它，删除后这些跳转会失效` : ''].filter(Boolean).join('；');
+    const warn = [nested ? `会同时删除它下面的 ${nested} 个节点` : '', jumps ? `有 ${jumps} 个跳转节点指向它，删除后这些跳转会失效` : '',
+        !MT_KIND[hit.step.kind] || MT_KIND[hit.step.kind].type === 'taskOnly' ? '删除会移除保留的原节点及其配置' : ''].filter(Boolean).join('；');
     if (warn && !confirm(`删除「${mtDisplayName(hit.step)}」${warn}，是否继续？`)) return;
     hit.chain.splice(hit.index, 1); su.selected = null;
     mtEdited(`已删除节点「${mtDisplayName(hit.step)}」`);
@@ -396,7 +465,7 @@ function mtMoveStepTo(id, targetChain, insertIndex, targetLabel) {
     const hit = mtFind(id); if (!hit) return;
     const contains = step => mtChains(step).some(([k]) => step[k] === targetChain || (step[k] || []).some(contains));
     if (contains(hit.step)) return mtToast(`不能把「${mtDisplayName(hit.step)}」拖进它自己的分支里`, true);
-    if (mtIsBackgroundChain(targetChain) && mtHasOrdinaryRoomSwitch(hit.step)) return mtToast('切换助手房间不能移到后台触发链。', true);
+    if (mtIsBackgroundChain(targetChain) && mtHasOrdinaryRoomAction(hit.step)) return mtToast('房间动作不能移到后台触发链。', true);
     if (mtIsTerminal(hit.step.kind) && targetChain !== hit.chain && mtChainHasEnd(targetChain))
         return mtToast(`「${targetLabel}」已以「${mtDisplayName(mtChainTerminal(targetChain))}」收尾，不能再放入「${mtDisplayName(hit.step)}」`, true);
     hit.chain.splice(hit.index, 1);
@@ -442,7 +511,7 @@ async function mtLoadStartup(force) {
         mtToast('已读取执行端启动中心。');
     } catch (error) { if (mt.target?.key === targetKey) mtToast('启动中心读取失败：' + error.message, true); }
     finally { if (mt.target?.key === targetKey) { su.loading = false; mtRenderStartupBody(); } }
-    if (mt.target?.key === targetKey && mt.identity?.isExecutor) { mtLoadFlowChoices(); mtLoadRoomSwitchChoices(); }
+    if (mt.target?.key === targetKey && mt.identity?.isExecutor) mtLoadFlowChoices();
 }
 function mtApplyStatus(d, registerVersion = mtRegistersVersion()) {
     const u = mtPick(d, 'unifiedTriggers');
@@ -495,9 +564,12 @@ async function mtSaveConfig() {
     const registerError = mtValidateRegisterSteps(su.config.steps), launchError = mtUnsupportedBgiLaunchError(su.config.steps);
     if (registerError || launchError) { su.saveError = registerError || launchError; mtRenderSaveState(); return; }
     su.saving = true; mtRenderSaveState();
-    const snapshot = JSON.stringify(su.config);
-    const reply = await mtOperate('startup.save', mtClone(su.config), { expectedRevision:() => su.revision, flowEditVersion:1, label:'保存启动流程', proceedAfterCheck:true });
+    const target = mt.target, config = su.config, snapshot = JSON.stringify(config);
+    const reply = await mtOperate('startup.save', mtClone(config), { target, stillCurrent:() => mt.target === target && su.config === config,
+        expectedRevision:() => su.revision, flowEditVersion:1, label:'保存启动流程', proceedAfterCheck:true });
+    if (mt.target !== target) return;
     su.saving = false;
+    if (su.config !== config) return;
     if (reply.status === 'ok') {
         su.revision = reply.revision || su.revision;
         su.dirty = JSON.stringify(su.config) !== snapshot;
@@ -575,15 +647,27 @@ async function mtSchemeImport() {
 
 // ---------- 运行 ----------
 async function mtRunStartup() {
-    if (su.isRunning) return mtToast('启动流程已在运行', true);
-    const registerError = mtValidateRegisterSteps(su.config?.steps), launchError = mtUnsupportedBgiLaunchError(su.config?.steps);
+    if (su.isRunning || mt.busy) return mtToast('启动流程正在提交或已运行', true);
+    const target = mt.target, generation = mt.generation, config = su.config;
+    const current = () => target === mt.target && generation === mt.generation && config === su.config && mtTargetReady(target);
+    if (!target || !config || !current()) return;
+    const registerError = mtValidateRegisterSteps(config.steps), launchError = mtUnsupportedBgiLaunchError(config.steps);
     if (registerError || launchError) return mtToast(registerError || launchError, true);
-    if (su.dirty) { await mtSaveConfig(); if (su.dirty) return mtToast('启动流程尚未确认保存，已取消执行', true); }
     mt.busy = true; mtRenderStartupRun();
-    const reply = await mtOperate('startup.run', undefined, { label:'立即执行启动流程', onStage:mtStageBar, waitBudget:4000 });
-    mt.busy = false;
-    if (reply.status === 'accepted') mtStageBar('running', '启动流程已受理并在执行端运行；节点状态会实时点亮，终态以执行端为准。');
-    await mtPollStartup(); mtRenderStartupRun();
+    let reply;
+    try {
+        if (su.dirty) await mtSaveConfig();
+        if (!current()) return;
+        if (su.dirty) return mtToast('启动流程尚未确认保存，已取消执行', true);
+        reply = await mtOperate('startup.run', undefined, { target, stillCurrent:current, label:'立即执行启动流程',
+            onStage:(...args)=>{if(current())mtStageBar(...args);}, waitBudget:4000 });
+    } finally {
+        mt.busy = false;
+        if (mt.active && mt.tab === 'startup') mtRenderStartupRun();
+    }
+    if (!current()) return;
+    if (reply.status === 'accepted') mtStageBar('accepted', '启动流程已受理；是否已开始或完成，以执行端显示的运行状态为准。');
+    await mtPollStartup(); if (current()) mtRenderStartupRun();
 }
 async function mtCancelStartup() {
     const reply = await mtOperate('startup.cancel', undefined, { label:'停止启动流程', allowWhilePending:true, onStage:mtStageBar });

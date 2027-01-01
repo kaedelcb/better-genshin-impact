@@ -29,6 +29,24 @@ public sealed class ArtifactsGroupPurchaseFinalWaitTests
         _code = created.RoomCode;
     }
 
+    [Fact]
+    public async Task ConfirmedPurchaseStartDoesNotArrangeWorkForAReplacedExecutor()
+    {
+        Assert.True((await _h.Ops.JoinControlRoomAsync(_monitor, _code, Password, Uids[0], Uids[0], [.. Uids], isRemote: true)).Success);
+        _h.Ops.SyncArtifactsPurchase(_monitor, new(_code, false, false, 0, Settings: new(Uids[4..].ToList(), 0, 3600)));
+        var current = GatewayHandlerContext.V3("new-purchase-connection");
+        Assert.True((await _h.Ops.JoinControlRoomAsync(current, _code, Password, Uids[0], Uids[0], [.. Uids],
+            clientInstanceId: "shared-instance", machineId: "new-machine")).Success);
+        var attempt = View().Members.First(m => m.Uid == Uids[0]).AttemptId ?? "";
+        var request = new PurchaseManualRequest(_code, [Uids[0]], OperationId: "web-original",
+            ExpectedAttempts: new Dictionary<string, string> { [Uids[0]] = attempt });
+        var result = _h.Ops.RequestManualArtifactsPurchase(_monitor, request,
+            [new(Uids[0], "shared-instance", "old-machine", "old-purchase-connection")]);
+        Assert.False(result.Accepted);
+        Assert.Contains("已变化", result.Results![Uids[0]]);
+        Assert.False(View().Members.First(m => m.Uid == Uids[0]).Registered == true);
+    }
+
     private static GatewayHandlerContext Client(int i) => GatewayHandlerContext.V3(Uids[i]);
     private async Task Join(int i) => Assert.True((await _h.Ops.JoinControlRoomAsync(Client(i), _code, Password,
         Uids[i], Uids[i], [.. Uids], clientInstanceId: Uids[i])).Success);

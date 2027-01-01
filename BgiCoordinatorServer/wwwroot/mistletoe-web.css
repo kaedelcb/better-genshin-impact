@@ -256,6 +256,11 @@ svg.mt-edges{position:absolute;left:0;top:0;overflow:visible;pointer-events:none
 .tc-row-act .dd-btn-icon{width:36px;min-height:34px;font-size:15px}
 .tc-dialog-body{display:grid;gap:4px;padding:12px 16px}
 .tc-dialog-body>.dd-field{min-width:0}
+.mt-quick-start-form,.mt-quick-start-form fieldset{display:grid;gap:10px;min-width:0}
+.mt-quick-start-form fieldset{border:1px solid var(--line);border-radius:8px;padding:10px}
+.mt-quick-start-form [data-scheduled]:not([hidden]),.mt-quick-start-form [data-on-open]:not([hidden]){display:grid;gap:8px}
+.mt-quick-start-form .mt-quick-check{display:flex;align-items:center;gap:8px}
+.mt-quick-start-form>button{justify-self:start}
 .tc-dialog-foot{position:sticky;bottom:0;display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line);background:var(--dd-card)}
 .tc-picked{flex:1;min-width:0;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
 .tc-picked.is-error{color:#f3b7a6}

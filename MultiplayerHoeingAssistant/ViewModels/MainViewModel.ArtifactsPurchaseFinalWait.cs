@@ -1,5 +1,6 @@
 using System.Windows;
 using Mistletoe.Shared;
+using MultiplayerHoeingAssistant.Services;
 using MultiplayerHoeingAssistant.Views;
 
 namespace MultiplayerHoeingAssistant.ViewModels;
@@ -64,25 +65,38 @@ public partial class MainViewModel
             if (!PurchaseScopeCurrent(client, scope) || !IsCurrentPurchaseFinalWait(wait))
             { AddLog(label + "房间或等待状态已变化，未发送原确认指令"); return; }
 
-            OnPropertyChanged(nameof(CanEndPurchaseFinalWait));
-            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            _unconfirmedPurchaseWait = wait;
-            var reply = await client.RequestManualArtifactsPurchaseAsync(new(room, [], EndFinalWait: wait,
-                OperationId: Guid.NewGuid().ToString("N")), budget.Token);
+            var reply = await RequestEndPurchaseFinalWaitAsync(client, wait, room, Guid.NewGuid().ToString("N"),
+                () => PurchaseScopeCurrent(client, scope));
             if (!PurchaseScopeCurrent(client, scope)) { AddLog(label + "原连接已变化，请以最新房间状态为准"); return; }
-            if (reply != null) _unconfirmedPurchaseWait = null;
-            if (reply?.Accepted == true) _endedPurchaseWaitId = wait.ConfirmationId;
             AddLog(label + (reply == null ? "结束等待结果未确认，请查看房间状态"
                 : reply.Accepted ? reply.Reason ?? "服务端已确认结束本批离线等待" : "未结束等待：" + reply.Reason));
         }
         catch (Exception ex) { AddLog(label + "结束等待结果未确认：" + ex.Message); }
-        finally
+        finally { FinishEndPurchaseFinalWait(wait); }
+    }
+
+    private async Task<PurchaseManualReply?> RequestEndPurchaseFinalWaitAsync(SignalRClient client,
+        PurchaseFinalWait wait, string room, string operationId, Func<bool> stillCurrent)
+    {
+        OnPropertyChanged(nameof(CanEndPurchaseFinalWait));
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        _unconfirmedPurchaseWait = wait;
+        var reply = await client.RequestManualArtifactsPurchaseAsync(new(room, [], EndFinalWait: wait,
+            OperationId: operationId), budget.Token);
+        if (stillCurrent() && reply != null)
         {
-            // 回执未知时先等下一份服务器视图，再允许人工重新确认。没有自动重发。
-            if (ReferenceEquals(_unconfirmedPurchaseWait, wait) && IsCurrentPurchaseFinalWait(wait))
-                _unconfirmedPurchaseWait = CurrentPurchaseFinalWait;
-            _endingPurchaseFinalWait = false;
-            OnPropertyChanged(nameof(CanEndPurchaseFinalWait));
+            _unconfirmedPurchaseWait = null;
+            if (reply.Accepted) _endedPurchaseWaitId = wait.ConfirmationId;
         }
+        return reply;
+    }
+
+    private void FinishEndPurchaseFinalWait(PurchaseFinalWait wait)
+    {
+        // 回执未知时先等下一份服务器视图，再允许人工重新确认。没有自动重发。
+        if (ReferenceEquals(_unconfirmedPurchaseWait, wait) && IsCurrentPurchaseFinalWait(wait))
+            _unconfirmedPurchaseWait = CurrentPurchaseFinalWait;
+        _endingPurchaseFinalWait = false;
+        OnPropertyChanged(nameof(CanEndPurchaseFinalWait));
     }
 }

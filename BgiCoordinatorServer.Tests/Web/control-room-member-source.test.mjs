@@ -63,6 +63,9 @@ class Element {
         this.parent = null;
     }
     focus() {}
+    setAttribute(key, value) { this.attrs[key] = value; }
+    showModal() { this.open = true; }
+    close() { this.open = false; this.onclose?.(); }
     getAttribute(key) { return this.attrs[key] ?? null; }
     matches(selector) {
         if (selector === 'button' || selector === 'input' || selector === 'select' || selector === 'option' || selector === 'h3') return this.tag === selector;
@@ -178,7 +181,7 @@ function harness({ scoped = true, duplicateMain = false, bothOnline = false } = 
     evaluate('globalThis.webCloseOwnerView = __closeOwner');
     const source = (room, uid = 'shared') => adapter.sourceFor(uid, room);
     const element = id => document.getElementById(id);
-    const overlay = () => body.querySelectorAll('.modal-overlay').at(-1);
+    const overlay = () => body.querySelectorAll('.modal-overlay, .member-action-dialog').at(-1);
     const card = uid => element('memberList').querySelector(`[data-member-uid="${uid}"]`);
     const openCard = async (uid = 'shared') => card(uid).querySelector('[data-ui="detail"]').click();
     const section = async name => element('detailTabs').querySelector(`[data-section="${name}"]`).click();

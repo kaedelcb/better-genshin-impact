@@ -19,6 +19,8 @@ function body(req) { return new Promise((resolve, reject) => { let v = ''; req.o
   state.registers = {available:true,entries:Array.from({length:10},(_,i)=>({number:i+1,name:'',value:i<2?1:0,resetMode:'none',resetHour:4,resetMinute:0,delaySeconds:1800,settingsRevision:'settings-1'}))};
   state.flow = {schema:'mistletoe.workflow',schemaVersion:1,workflowId:'wf-local',name:'今日计划',nodes:[],future:{keep:true}};
   state.flowRevision = 'flow-1';
+  state.quickStart = {enabled:false,workflowId:'',scheduled:false,triggerTime:'08:00',repeatDaily:false,limitWindow:false,start:'08:00',end:'10:00'};
+  state.quickStartRevision = 'quick-1';
   const unified = () => ({version:1,taskCenterAvailable:true,sequence:1,epoch:'local',capturedAtUtc:new Date().toISOString(),items:[{runtimeId:'trigger',source:'taskCenter',kind:'log',text:'今日监听',workflowId:'wf-local',flowNodeId:'flow-node',stepId:'log-node',runId:'run',canCancel:true}]});
   const identity = { uid: 'owner-uid', name: '本机助手', clientInstanceId: 'inst-local', machineId: 'm-local', serverUrl: 'http://127.0.0.1:1', roomCode: 'room', isObserver: false };
   function center(req) {
@@ -38,7 +40,7 @@ function body(req) { return new Promise((resolve, reject) => { let v = ''; req.o
         setTimeout(()=>state.ops.set(receipt,reply('ok','目录已读取',launchCatalog(),null,receipt)),150);
         return state.ops.get(receipt);
       }
-      case 'startup.get': return reply('ok', '', { config: state.startup, revision: state.revision, schemes: [], schemesRevision: 's1', IsRunning: false, StatusText: '', autoLaunchOnBoot: false, autoLaunchOnBootModeIndex: 0, autoLaunchRevision: 'a1', registers:state.registers, unifiedTriggers:unified(),triggers: [], prompts: [], nodeStates: [] }, state.revision);
+      case 'startup.get': return reply('ok', '', { config: state.startup, revision: state.revision, schemes: [], schemesRevision: 's1', IsRunning: false, StatusText: '', autoLaunchOnBoot: false, autoLaunchOnBootModeIndex: 0, autoLaunchRevision: 'a1', quickStart:state.quickStart, quickStartRevision:state.quickStartRevision, registers:state.registers, unifiedTriggers:unified(),triggers: [], prompts: [], nodeStates: [] }, state.revision);
       case 'startup.status': return reply('ok', '', { isRunning: false, statusText: '', registers:state.registers,unifiedTriggers:unified(),triggers: [], prompts: [], nodeStates: [],taskPrompts:state.prompts||[] });
       case 'registers.get': return reply('ok','',state.registers);
       case 'registers.configure': {
@@ -68,6 +70,10 @@ function body(req) { return new Promise((resolve, reject) => { let v = ''; req.o
       case 'task.prompt.answer': state.prompts=[];return reply('ok','已回答');
       case 'task.trigger.cancel': return reply('ok','已撤销');
       case 'startup.save': if (req.expectedRevision !== state.revision) return reply('rejected', '修订已变化'); state.startup = req.payload; state.revision = 'r' + Date.now(); state.ops.set(id, reply('ok', '已保存', null, state.revision, id)); return state.ops.get(id);
+      case 'startup.quickStart.save':
+        if(req.expectedRevision!==state.quickStartRevision)return reply('rejected','快速启动版本已变化');
+        state.quickStart={...state.quickStart,...req.payload};state.quickStartRevision='quick-2';
+        state.ops.set(id,reply('ok','已保存',null,state.quickStartRevision,id)); return state.ops.get(id);
       case 'startup.run': state.ops.set(id, reply('accepted', '已受理', null, null, id)); setTimeout(() => state.ops.set(id, reply('ok', '启动流程已执行完成', null, null, id)), 150); return state.ops.get(id);
       case 'operation.get': return state.ops.get(req.payload) || reply('rejected', '执行端找不到这次操作');
       default: return reply('rejected', '不支持 ' + op);
@@ -259,6 +265,22 @@ function body(req) { return new Promise((resolve, reject) => { let v = ''; req.o
     await verifyAllResetConfirmation('#mtStartupRegisters [data-register-reset-all]','启动中心状态条全归零');
     // 独立流程、寄存器设置和日志触发器，全部通过正式编辑控件往返。
     await page.locator('[data-mt-tab="taskcenter"]').click();
+    await page.locator('#mtQuickStart').click();
+    const quick = page.locator('#mtQuickStartDialog');
+    await quick.locator('[name=enabled]').check();
+    await quick.locator('[name=workflowId]').selectOption('wf-local');
+    await quick.locator('[name=mode]').selectOption('scheduled');
+    await quick.locator('[name=triggerTime]').fill('12:34');
+    await quick.locator('[name=repeatDaily]').check();
+    await quick.getByRole('button',{name:'保存',exact:true}).click();
+    await quick.waitFor({state:'hidden'});
+    const quickWrite = calls.find(c=>c.args?.request?.operation==='startup.quickStart.save');
+    assert.equal(quickWrite?.args.request.expectedRevision,'quick-1');
+    assert.deepEqual(state.quickStart,{enabled:true,workflowId:'wf-local',scheduled:true,triggerTime:'12:34',repeatDaily:true,limitWindow:false,start:'08:00',end:'10:00'});
+    await page.locator('#mtQuickStart').click();
+    await quick.locator('[name=triggerTime]').waitFor();
+    assert.equal(await quick.locator('[name=triggerTime]').inputValue(),'12:34');
+    await quick.getByRole('button',{name:'关闭',exact:true}).click();
     await page.locator('#tcRegisters [data-register-number="2"]').click();
     await clickWithoutConfirm('#mtRegisterDialog [data-register-set-one]','任务中心本位归一');
     await page.locator('#mtRegisterDialog [data-register-close]').click();

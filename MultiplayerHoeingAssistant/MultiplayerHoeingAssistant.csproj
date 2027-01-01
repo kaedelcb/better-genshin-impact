@@ -149,6 +149,11 @@
     <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-profiles.js" LogicalName="LocalBrowser/control-room-profiles.js" />
     <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-profiles.css" LogicalName="LocalBrowser/control-room-profiles.css" />
     <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-owner.js" LogicalName="LocalBrowser/control-room-owner.js" />
+    <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-execution.js" LogicalName="LocalBrowser/control-room-execution.js" />
+    <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-tools.js" LogicalName="LocalBrowser/control-room-tools.js" />
+    <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-group-config.js" LogicalName="LocalBrowser/control-room-group-config.js" />
+    <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-avatar.js" LogicalName="LocalBrowser/control-room-avatar.js" />
+    <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-special.js" LogicalName="LocalBrowser/control-room-special.js" />
     <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-owner.css" LogicalName="LocalBrowser/control-room-owner.css" />
     <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-orchestration.js" LogicalName="LocalBrowser/control-room-orchestration.js" />
     <EmbeddedResource Include="..\BgiCoordinatorServer\wwwroot\control-room-orchestration.css" LogicalName="LocalBrowser/control-room-orchestration.css" />

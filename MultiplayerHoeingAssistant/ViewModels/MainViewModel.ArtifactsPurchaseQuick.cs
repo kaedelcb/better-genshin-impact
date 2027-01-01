@@ -181,6 +181,13 @@ public partial class MainViewModel
         MemberBindingTarget target, QuickHoeingConfirmationWindow dialog, CancellationToken ct)
     {
         if (!SamePurchaseTarget(target)) return;
+        var summary = await LoadPurchaseConfirmationMemberAsync(member, initial, target, ct);
+        if (!ct.IsCancellationRequested && !IsPurchaseViewHistorical && SamePurchaseTarget(target)) dialog.UpdatePurchaseMember(summary);
+    }
+
+    private async Task<QuickHoeingConfirmationMember> LoadPurchaseConfirmationMemberAsync(MemberViewModel member,
+        QuickHoeingConfirmationMember initial, MemberBindingTarget target, CancellationToken ct)
+    {
         var summary = initial with { PurchaseBulkRoute = "无法判定" };
         try
         {
@@ -202,13 +209,13 @@ public partial class MainViewModel
                 };
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return summary; }
         catch (Exception ex)
         {
             summary = summary with { PurchaseWaitingTask = "尚未取得" };
             AddLog($"[狗粮团购] {member.PlayerName} 的团购确认信息暂不可读：{ex.Message}");
         }
-        if (!ct.IsCancellationRequested && !IsPurchaseViewHistorical && SamePurchaseTarget(target)) dialog.UpdatePurchaseMember(summary);
+        return summary;
     }
 
     private readonly Dictionary<string, (MemberBindingTarget Target, string? Batch, PurchaseMemberView? View, string Text)>
@@ -257,6 +264,18 @@ public partial class MainViewModel
         reply?.Results?.GetValueOrDefault(uid) is { Length: > 0 } text ? text
         : reply is { Accepted: false } ? reply.Reason ?? "未受理"
         : "受理结果待确认";
+
+    private Task<PurchaseManualReply?> SendConfirmedManualPurchaseAsync(SignalRClient client,
+        PurchaseManualRequest request, Func<bool> stillCurrent, IReadOnlyList<ConfirmedRoomExecutor>? confirmedExecutors = null)
+    {
+        if (!stillCurrent()) return Task.FromResult<PurchaseManualReply?>(null);
+        // 已经能确认原待办变化时，不让旧弹窗撤销该成员更新的重置。服务端仍按首次裁决逐人答复。
+        var latest = _purchaseView;
+        SupersedeRemotePurchaseResets(request.MainUids.Where(uid => request.ExpectedAttempts == null ||
+            latest?.Members.FirstOrDefault(m => m.Uid == uid)?.AttemptId == request.ExpectedAttempts[uid]));
+        return SendManualPurchaseAsync(request, confirmedExecutors == null ? client.RequestManualArtifactsPurchaseAsync
+            : (value, ct) => client.RequestConfirmedArtifactsPurchaseAsync(value, confirmedExecutors, ct), stillCurrent);
+    }
 
     private async Task ExecuteQuickPurchaseAsync(string? mainUid)
     {
@@ -324,11 +343,7 @@ public partial class MainViewModel
                     ? confirmed.ToDictionary(t => t.Uid, t => expected[t.Uid], StringComparer.Ordinal) : null,
                 RunWaitingTask = dialog.UseWaitingTasks, RunCompletionAction = dialog.UseCompletionActions
             };
-            // 已经能确认原待办变化时，不让旧弹窗撤销该成员更新的重置。最终仍由服务端按首次裁决逐人答复。
-            var latest = _purchaseView;
-            SupersedeRemotePurchaseResets(request.MainUids.Where(uid => request.ExpectedAttempts == null ||
-                latest?.Members.FirstOrDefault(m => m.Uid == uid)?.AttemptId == request.ExpectedAttempts[uid]));
-            var reply = await SendManualPurchaseAsync(request, client.RequestManualArtifactsPurchaseAsync,
+            var reply = await SendConfirmedManualPurchaseAsync(client, request,
                 () => PurchaseScopeCurrent(client, scope) && confirmed.All(SamePurchaseTarget));
             if (!PurchaseScopeCurrent(client, scope)) { AddLog($"[狗粮团购] 原房间 {request.RoomCode} 的回执未应用到当前视图"); return; }
             if (!string.IsNullOrWhiteSpace(reply?.Reason)) AddLog("[狗粮团购] " + reply.Reason);

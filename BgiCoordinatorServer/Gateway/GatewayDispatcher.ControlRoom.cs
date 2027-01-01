@@ -8,6 +8,20 @@ public sealed partial class GatewayDispatcher
         || _tracker.TryGet(ctx.ConnectionId, out var hello) && hello?.ClientKind == "assistant"
             && hello.Capabilities?.Contains(Mistletoe.Shared.ChuanSanRoomSettings.Capability) == true;
 
+    private async Task<object?> SaveMemberRoomTypeAsync(GatewayEnvelope env, GatewayHandlerContext ctx, bool requireExpectedType)
+    {
+        string? expectedRoomType = null;
+        if (requireExpectedType && (env.Payload?["expectedRoomType"] is not System.Text.Json.Nodes.JsonValue value
+            || !value.TryGetValue<string>(out expectedRoomType) || !Mistletoe.Shared.ControlRoomType.IsValid(expectedRoomType)))
+            return new Services.ControlRoomManagementResult(false, "缺少有效的原房间类型，请重新读取房间后再保存。");
+        if (!CanWriteChuanSan(env, ctx)) return new Services.ControlRoomManagementResult(false, "当前助手不支持传三设置。");
+        var code = GetString(env, "roomCode");
+        var result = _ops.SaveMemberRoomType(code, GetString(env, "playerUid"), GetString(env, "password"), GetString(env, "roomType"),
+            Get<Mistletoe.Shared.ChuanSanRoomSettings>(env, "chuanSanSettings"), Get<string>(env, "expectedChuanSanRevision"), expectedRoomType);
+        if (result.Success) await _ops.NotifyExecutionChangedAsync(code, null);
+        return result;
+    }
+
     partial void RegisterControlRoom()
     {
         _commands[GatewayProtocol.Names.ControlCreateRoom] = (env, ctx) => Task.FromResult<object?>(
@@ -41,15 +55,9 @@ public sealed partial class GatewayDispatcher
         _commands[GatewayProtocol.Names.ControlRoomMemberNicknames] = (env, _) => Task.FromResult<object?>(
             _ops.SaveMemberGameNicknames(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password"),
                 Get<Dictionary<string, string>>(env, "gameNicknames")));
-        _commands[GatewayProtocol.Names.ControlRoomMemberType] = async (env, ctx) =>
-        {
-            if (!CanWriteChuanSan(env, ctx)) return new Services.ControlRoomManagementResult(false, "当前助手不支持传三设置。");
-            var code = GetString(env, "roomCode");
-            var result = _ops.SaveMemberRoomType(code, GetString(env, "playerUid"), GetString(env, "password"), GetString(env, "roomType"),
-                Get<Mistletoe.Shared.ChuanSanRoomSettings>(env, "chuanSanSettings"), Get<string>(env, "expectedChuanSanRevision"));
-            if (result.Success) await _ops.NotifyExecutionChangedAsync(code, null);
-            return result;
-        };
+        _commands[GatewayProtocol.Names.ControlRoomMemberType] = (env, ctx) => SaveMemberRoomTypeAsync(env, ctx, requireExpectedType: false);
+        // Do not put this precondition on the legacy wire route: an older server would ignore it.
+        _commands["control.roomMemberTypeChecked"] = (env, ctx) => SaveMemberRoomTypeAsync(env, ctx, requireExpectedType: true);
         _commands[GatewayProtocol.Names.ControlRoomMemberDelete] = (env, _) => Task.FromResult<object?>(
             _ops.DeleteMemberControlRoom(GetString(env, "roomCode"), GetString(env, "playerUid"), GetString(env, "password")));
 
@@ -195,6 +203,13 @@ public sealed partial class GatewayDispatcher
             }
         };
 
+        _commands["control.memberSwitch.request"] = async (env, ctx) =>
+            await _ops.RequestMemberCardSwitchAsync(ctx, Get<Services.RoomOperations.MemberCardSwitchRequest>(env, "request"));
+        _commands["control.memberReset.options"] = (env, ctx) => Task.FromResult<object?>(
+            _ops.ReadMemberCardResetOptions(ctx, Get<Services.RoomOperations.MemberCardResetAddress>(env, "target")));
+        _commands["control.memberReset.apply"] = async (env, ctx) =>
+            await _ops.ApplyMemberCardResetAsync(ctx, Get<Services.RoomOperations.MemberCardResetRequest>(env, "request"));
+
         _commands[GatewayProtocol.Names.ControlBatchReset] = async (env, ctx) =>
         {
             try
@@ -268,6 +283,11 @@ public sealed partial class GatewayDispatcher
         _commands["control.artifactsPurchase.manual"] = (env, ctx) => Task.FromResult<object?>(
             Get<Mistletoe.Shared.PurchaseManualRequest>(env, "request") is { } manual
                 ? _ops.RequestManualArtifactsPurchase(ctx, manual) : new Mistletoe.Shared.PurchaseManualReply(false, "缺少团购手工请求"));
+
+        _commands["control.artifactsPurchase.manualConfirmed"] = (env, ctx) => Task.FromResult<object?>(
+            Get<Mistletoe.Shared.PurchaseManualRequest>(env, "request") is { EndFinalWait: null } manual
+            && Get<Mistletoe.Shared.ConfirmedRoomExecutor[]>(env, "targets") is { Length: > 0 and <= 64 } targets
+                ? _ops.RequestManualArtifactsPurchase(ctx, manual, targets) : new Mistletoe.Shared.PurchaseManualReply(false, "缺少团购主号原执行端确认"));
 
         _commands[GatewayProtocol.Names.ControlClearOnlineHistory] = async (env, ctx) =>
         {

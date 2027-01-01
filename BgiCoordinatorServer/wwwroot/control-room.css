@@ -367,3 +367,15 @@ small,.small{font-size:12px}
 .run-state{padding:2px 10px;border:1px solid currentColor;border-radius:99px;font-size:12px;white-space:nowrap}
 .status-stack .panel{padding:16px 20px}
 .status-stack{gap:12px}
+
+/* Owner modules use the current control-room theme and wrap controls horizontally on phones. */
+#roomOwnerView .room-owner-head [aria-pressed="true"]{border-color:var(--gold);color:var(--gold)}
+#roomOwnerView .room-exec-fields form,#roomOwnerView .room-exec-fields fieldset{display:grid;gap:12px;min-width:0}
+#roomOwnerView .room-exec-fields form{margin-top:12px}
+#roomOwnerView .room-exec-fields fieldset,.room-web-holder-choices{border:1px solid var(--line);border-radius:10px;padding:12px;margin:0 0 12px}
+#roomOwnerView .room-exec-fields fieldset label,.room-web-holder-choices label{display:grid;gap:4px;min-width:0}
+#roomOwnerView .room-exec-fields input,#roomOwnerView .room-exec-fields select{width:100%;min-width:0}
+#roomOwnerView .room-exec-fields button{justify-self:start;min-height:44px}
+.room-web-holder-choices label{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0}
+.room-web-holder-choices label small{flex:1 0 100%}
+@media(max-width:700px){#roomOwnerView .room-owner-head button{flex:1 1 106px;min-height:44px;white-space:normal}}

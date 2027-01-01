@@ -309,6 +309,34 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.False((await Change(ControlRoomType.Hoeing)).Success);
     }
 
+    [Fact]
+    public async Task CheckedRoomTypeWriteRejectsMissingMalformedAndStaleOriginalType()
+    {
+        var auth = new ControlRoomAuth();
+        var (h, code, clients) = await Room(auth: auth);
+        Task<ControlRoomManagementResult> Change(string uid, string roomType, string expectedRoomType) =>
+            Command<ControlRoomManagementResult>(h, clients[uid], "control.roomMemberTypeChecked",
+                new { playerUid = uid, roomCode = code, password = Password, roomType, expectedRoomType });
+        var draft = new { playerUid = Uids[0], roomCode = code, password = Password, roomType = ControlRoomType.Hoeing };
+        foreach (var incomplete in new object[] { draft, new { draft.playerUid, draft.roomCode, draft.password, draft.roomType, expectedRoomType = 42 } })
+            Assert.False((await Command<ControlRoomManagementResult>(h, clients[Uids[0]], "control.roomMemberTypeChecked", incomplete)).Success);
+        Assert.False((await Change(Uids[0], ControlRoomType.Hoeing, "invalid")).Success);
+        Assert.Equal(ControlRoomType.Auto, auth.GetPurchaseRoom(code).RoomType);
+
+        var writes = await Task.WhenAll(
+            Task.Run(() => Change(Uids[0], ControlRoomType.Hoeing, ControlRoomType.Auto)),
+            Task.Run(() => Change(Uids[1], ControlRoomType.Pot, ControlRoomType.Auto)));
+        Assert.Single(writes, reply => reply.Success);
+        var persistedType = writes[0].Success ? ControlRoomType.Hoeing : ControlRoomType.Pot;
+        Assert.Equal(persistedType, auth.GetPurchaseRoom(code).RoomType);
+        Assert.False((await Change(Uids[0], persistedType, ControlRoomType.Auto)).Success);
+        Assert.Equal(persistedType, auth.GetPurchaseRoom(code).RoomType);
+
+        Assert.True((await Command<ControlRoomManagementResult>(h, clients[Uids[0]], "control.roomMemberType",
+            draft with { roomType = ControlRoomType.Auto })).Success);
+        Assert.Equal(ControlRoomType.Auto, auth.GetPurchaseRoom(code).RoomType);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
