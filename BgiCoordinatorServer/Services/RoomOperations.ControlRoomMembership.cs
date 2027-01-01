@@ -398,8 +398,9 @@ public sealed partial class RoomOperations
         lock (_batchGate)
         {
             var busy = IsControlRoomUidBusy(group, playerUid, _roomManager.ControlUtcNow);
+            // 房间核对等待的是执行端释放，监控端可用同一 UID 保持连接。
             var joined = _controlRoomSessions.Values.Any(session => session.Group == group
-                && session.PlayerUid == playerUid && session.Stage != ControlRoomStage.Left);
+                && session.PlayerUid == playerUid && !session.Observer && session.Stage != ControlRoomStage.Left);
             return new(true, busy, joined, busy ? "该成员还有未结清的上线意图或批次" : "", instance);
         }
     }

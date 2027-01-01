@@ -40,6 +40,50 @@ public class ControlRoomJoinGateTests
         Assert.True(Joined(h, room, "web3"));
     }
 
+    [Fact]
+    public async Task RoomAccessIgnoresSameUidMonitorAndTracksExecutorUntilDisconnect()
+    {
+        const string uid = "10001", password = "pw";
+        var h = new GatewayTestHarness();
+        var created = h.Ops.CreateControlRoom(Ctx("creator"), password, uid, [uid]);
+        Assert.True(created.Success, created.Reason);
+        var roomCode = created.RoomCode;
+        var monitor = Ctx("monitor");
+        var executor = Ctx("executor");
+        var check = Ctx("recheck");
+        await h.Dispatcher.DispatchAsync(check, GatewayTestHarness.HelloEnvelope());
+
+        async Task<bool> IsExecutorPresent()
+        {
+            var reply = await h.Dispatcher.DispatchAsync(check, new()
+            {
+                Name = GatewayProtocol.Names.ControlRoomAccess,
+                Type = GatewayProtocol.MessageTypes.Command,
+                RequestId = Guid.NewGuid().ToString("N"),
+                Payload = GatewayEnvelope.ToPayload(new { roomCode, password, playerUid = uid }),
+            });
+            Assert.Null(GatewayTestHarness.ErrorCode(reply));
+            Assert.True(reply.Payload!["success"]!.GetValue<bool>());
+            Assert.False(reply.Payload["busy"]!.GetValue<bool>());
+            return reply.Payload["joined"]!.GetValue<bool>();
+        }
+
+        Assert.True((await h.Ops.JoinControlRoomAsync(monitor, roomCode, password, uid, "成员", isRemote: true)).Success);
+        Assert.False(await IsExecutorPresent());
+
+        Assert.True((await h.Ops.JoinControlRoomAsync(executor, roomCode, password, uid, "成员", requireReady: true)).Success);
+        Assert.True(await IsExecutorPresent());
+        Assert.True((await h.Ops.ReadyControlRoomAsync(executor, new()
+        {
+            RoomCode = roomCode, PlayerUid = uid, ExpectedHoeingPlayers = 2, OnlineHoeingGroupNames = [],
+        })).Success);
+        Assert.True(await IsExecutorPresent());
+
+        await h.Ops.HandleDisconnectAsync(executor, null);
+        Assert.False(await IsExecutorPresent());
+        Assert.True(Joined(h, roomCode, monitor.ConnectionId));
+    }
+
     [Theory]
     [InlineData("log_viewer_legacy")]
     [InlineData("web_logviewer_aligned")]
