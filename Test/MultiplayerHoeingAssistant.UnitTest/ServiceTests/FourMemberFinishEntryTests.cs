@@ -735,6 +735,7 @@ public sealed partial class FourMemberFinishEntryTests(FourMemberFinishEntryTest
         private long? _lastManualStopTimestamp;
         private bool _revokedStatusBusyPending;
         public bool SimulateManualStopFence;
+        public bool RoomMailbox;
         public volatile bool RewriteNextGroup;
         public int StaleResumeReplies, RevokedStatusBusyReads;
         public long ManualStopVersion { get { lock (_gate) return _manualStopVersion; } }
@@ -829,6 +830,7 @@ public sealed partial class FourMemberFinishEntryTests(FourMemberFinishEntryTest
                                 ["execution.targetedSuspend.v1"] = true, ["config.applied"] = true,
                                 ["task.coordinatedRecoveryStop.v1"] = true,
                                 ["execution.manualStopFence.v1"] = true,
+                                ["roomAction.mailbox.v1"] = RoomMailbox,
                             }
                         });
                     case "ext.execution.manualStopFence":

@@ -42,8 +42,10 @@ public sealed class OnlineIntentLifecycle
         Func<CancellationToken, Task> Verify, CancellationToken Lifetime)
     {
         internal long? TailStopGeneration { get; init; }
+        internal (DateTime ReceivedAt, long Timestamp)? OrdinarySwitch { get; init; }
         // A confirmed registration outlives transient transport sessions, not explicit cancellation.
         internal volatile ConfirmedRoomRegistration? Registration;
+        internal ConfirmedRoomRegistration? PendingRegistration;
         internal volatile bool RegistrationInFlight;
     }
     private RoomChainOrigin? _roomChainOrigin;
@@ -929,6 +931,9 @@ public sealed class OnlineIntentLifecycle
             if (_ordinaryPending is { Phase: OrdinaryOnlinePhase.DispatchPossible or OrdinaryOnlinePhase.Registered } pending && pending.Generation == gen)
             {
                 _ordinaryRestored = false;
+                // 初次回执丢失时，由原请求的后续核对确认同一份切房登记。
+                if (_roomChainOrigin is { PendingRegistration: { } original } chain)
+                    chain.Registration = original;
                 if (pending.Phase != OrdinaryOnlinePhase.Registered)
                     SetOrdinaryLocked(pending with { Phase = OrdinaryOnlinePhase.Registered });
                 PersistOrdinaryLocked();

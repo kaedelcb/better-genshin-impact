@@ -39,7 +39,11 @@ public partial class MainViewModel
     private WorkflowOnlineOrigin? _workflowOnlineOrigin;
     private sealed record BgiRoomSignal(string Id, string RunId, string Kind, string? Target, long StopVersion,
         string? JobId, string? SubmissionKey, string? WorkflowRunId, BgiEpoch? Epoch, DateTime ReceivedAt, string? OrchestrationId = null,
-        DeferredTailSwitch? Tail = null);
+        DeferredTailSwitch? Tail = null)
+    {
+        // 用收件时刻而非补报时刻比较服务端停止命令。
+        internal long ReceivedTimestamp { get; } = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
     private sealed record DeferredTailSwitch(Task<bool> Release, string BatchId, string Source, string TargetProfile, long StopGeneration);
 
     private static string DescribeRoomSignal(BgiRoomSignal signal)
@@ -314,7 +318,12 @@ public partial class MainViewModel
             long? tailStopGeneration = null)
         {
             var origin = new OnlineIntentLifecycle.RoomChainOrigin(room, process, signal.StopVersion, verify, token)
-                { TailStopGeneration = tailStopGeneration };
+            {
+                TailStopGeneration = tailStopGeneration,
+                // 末步仍由原批次清理放行，单独上线和编排后继也保留各自的授权路径。
+                OrdinarySwitch = signal.Kind == "switchOnline" && tailStopGeneration is null
+                    ? (signal.ReceivedAt, signal.ReceivedTimestamp) : null
+            };
             _roomOnlineLogs.Add(origin, new() { RequestId = signal.Id });
             return origin;
         }
@@ -568,6 +577,7 @@ public partial class MainViewModel
             return false;
         }
         if (!await _assistantRoomSwitchGate.WaitAsync(0, ct)) return NotSubmitted("另一个房间操作正在进行");
+        var holdsSwitchGate = true;
         try
         {
             await fence.Verify(ct);
@@ -578,10 +588,33 @@ public partial class MainViewModel
             using var configTransfer = transfer;
             var registration = _config is { PlayerUid: { Length: > 0 } uid, BgiPath: { Length: > 0 } path }
                 ? new OnlineIntentLifecycle.ConfirmedRoomRegistration(uid, path, CurrentControlContext(), allowBgiRestart) : null;
+            ct.ThrowIfCancellationRequested();
+            OrdinaryOnlineOrigin? ordinary = null;
+            if (fence.OrdinarySwitch is { } original && registration is not null && !IsPotRoom && !IsChuanSanRoom && !HasPurchaseResetContext
+                && CaptureOrdinaryOnlineOrigin(local: false, original.ReceivedAt, original.Timestamp,
+                    fence.Epoch, fence.StopVersion) is { } origin)
+            {
+                ordinary = origin with { RoomSwitchBgiPath = registration.BgiPath };
+                fence.PendingRegistration = registration;
+            }
             fence.RegistrationInFlight = true;
-            var generation = _intentLifecycle.RaiseLocalIntent("command", null, null, roomChain: fence);
+            var generation = _intentLifecycle.RaiseLocalIntent("command", null, null, roomChain: fence, ordinary: ordinary);
             if (!ReferenceEquals(_intentLifecycle.GetRoomChainOrigin(generation), fence)) return NotSubmitted($"本机上线代次 {generation} 未绑定这条切房请求");
             var target = $"房间 {client.CurrentRoomCode}，上线代次={generation}，{source}";
+            if (ordinary != null && _intentLifecycle.ReadOrdinaryPending(generation) is { } pending)
+            {
+                // 切房已完成。普通上报在切房锁内会被拒绝，先交接原编号，再由普通入口核验房间与停止事实。
+                _assistantRoomSwitchGate.Release();
+                holdsSwitchGate = false;
+                if (!await ReportOrdinaryOnlineAsync(pending))
+                {
+                    if (_intentLifecycle.IsOrdinaryPendingCurrent(pending))
+                        AddLog($"[切房上线] 登记待核对，保留原请求自动接续（{target}）");
+                    return false;
+                }
+                AddLog($"[切房上线] 已确认在房间 {client.CurrentRoomCode} 上线（登记回执，上线代次={generation}，{source}），开锄结果见联机批次记录");
+                return true;
+            }
             var stage = "获取目标房间的上线登记回执";
             try
             {
@@ -626,7 +659,7 @@ public partial class MainViewModel
         finally
         {
             fence.RegistrationInFlight = false;
-            _assistantRoomSwitchGate.Release();
+            if (holdsSwitchGate) _assistantRoomSwitchGate.Release();
         }
     }
 }

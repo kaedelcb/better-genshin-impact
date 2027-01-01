@@ -12,6 +12,8 @@ internal sealed record OrdinaryOnlineOrigin(string Target, string BgiDirectory, 
     BgiEpoch? Epoch, long? StopVersion, string? WorkflowRunId)
 {
     public string? RoomInstanceId { get; init; }
+    // A configuration-group switch belongs to the exact BGI executable, not just its directory.
+    public string? RoomSwitchBgiPath { get; init; }
 }
 
 internal enum OrdinaryOnlinePhase { WaitingDispatch, DispatchPossible, Registered, BatchAccepted, Consumed, Withdrawn }
