@@ -726,7 +726,8 @@ public partial class MainViewModel
                                     ? _intentLifecycle.ReadArmedIntentTimestamp(armed) : null);
                         candidate.FreezeCompletionIntentTimestamp(originalIntent ?? (ordinary is null ? firstReceipt : 0),
                             incomingAuthority?.PurchaseClockOriginUtc ?? ordinary?.ClockOriginUtc);
-                        if (ordinary?.Epoch is { } originalEpoch && ordinary.StopVersion is { } originalStop)
+                        // 切房接续由下方统一冻结已核验的进程和停止版本，不能先冻结旧进程的版本。
+                        if (incomingRoomChain is null && ordinary?.Epoch is { } originalEpoch && ordinary.StopVersion is { } originalStop)
                         {
                             candidate.ExecutionEpoch = originalEpoch;
                             candidate.StateContinuationStopVersion = originalStop;

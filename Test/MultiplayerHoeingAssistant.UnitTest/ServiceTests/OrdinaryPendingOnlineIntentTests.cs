@@ -254,6 +254,40 @@ public sealed class OrdinaryPendingOnlineIntentTests : IDisposable
     }
 
     [Fact]
+    public void SwitchFirstDispatchWaitsForBothIdentitiesAndKeepsTheOriginalNumber()
+    {
+        var life = Life();
+        var gen = life.RaiseLocalIntent("command", null, null, ordinary: Origin() with { RoomSwitchBgiPath = "BetterGI.exe" });
+        var pending = life.ReadOrdinaryPending()!;
+        Assert.False(life.TryMarkOrdinaryDispatch(pending, "connection-a", null, "server-a", false, false));
+        Assert.False(life.TryMarkOrdinaryDispatch(pending, "connection-a", "room-registration-1", null, false, false));
+        Assert.Equal(OrdinaryOnlinePhase.WaitingDispatch, Store.Load()!.Phase);
+        Assert.True(life.TryMarkOrdinaryDispatch(pending, "connection-a", "room-registration-1", "server-a", false, false));
+        Assert.Equal(gen, Store.Load()!.Generation);
+        Assert.False(life.TryMarkOrdinaryDispatch(pending, "connection-b", "room-registration-1", "server-b", true, false));
+        Assert.Equal("server-a", Store.Load()!.DispatchServerEpoch);
+    }
+
+    [Fact]
+    public void LateWaitingCheckCannotWithdrawAnAcceptedBatchButManualStopCan()
+    {
+        var life = Life();
+        var gen = life.RaiseLocalIntent("command", null, null, ordinary: Origin() with { RoomSwitchBgiPath = "BetterGI.exe" });
+        var pending = life.ReadOrdinaryPending()!;
+        Assert.True(life.TryMarkOrdinaryDispatch(pending, "connection-a", "room-registration-1", "server-a", false, false));
+        life.NoteReportDelivered(gen);
+        var beforeCheck = life.ReadOrdinaryPending()!;
+        Assert.True(life.TryBeginCoordinatedBatch("batch-a", 1, false, gen));
+        Assert.False(life.WithdrawOrdinaryPending(beforeCheck, onlyWhileWaiting: true));
+        var restored = Life().ReadOrdinaryPending()!;
+        Assert.Equal(OrdinaryOnlinePhase.BatchAccepted, restored.Phase);
+        Assert.Equal("batch-a", restored.BatchId);
+        life.OnManualCleared();
+        Assert.Null(Life().ReadOrdinaryPending());
+        Assert.Equal(OrdinaryOnlinePhase.Withdrawn, Store.Load()!.Phase);
+    }
+
+    [Fact]
     public void StorageFailureCannotCrossFirstDispatchBoundaryAndSameRecordCanBeSavedAfterRecovery()
     {
         var blockedParent = Path.Combine(_root, "not-a-directory-yet");
