@@ -3,4 +3,7 @@ obj/
 data/
 room-logs/
 route-packages/
+team-data/
+*.sqlite3
+*.sqlite3-*
 docker-compose.override.yml

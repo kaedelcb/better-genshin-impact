@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#141527">
+  <meta name="referrer" content="same-origin">
+  <title>组队广场 · 组队管理</title>
+  <link rel="stylesheet" href="/admin-monitor.css?v=20261119-inline-room-note">
+  <link rel="stylesheet" href="/admin-room-management.css?v=20261213-logs">
+  <link rel="stylesheet" href="/admin-sidebar.css?v=20261205">
+  <link rel="stylesheet" href="/team-admin.css?v=20270102">
+  <script defer src="/team-admin.js?v=20270102"></script>
+</head>
+<body>
+<a href="#teamWorkspace" class="team-admin-skip">跳到组队管理内容</a>
+<div class="app admin-shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">◇</span><div><strong>耕地机</strong><small>Nexus BGI · 全服监控</small></div></div>
+    <nav class="navigation" aria-label="管理导航">
+      <a href="/admin/hoeing">实时房间</a>
+      <a href="/admin/hoeing?view=history">历史与日志</a>
+      <a href="/admin/hoeing?view=summary">锄地总结</a>
+      <a href="/admin/routes">线路管理</a>
+      <a href="/admin/room-management">房间管理</a>
+      <a href="/admin/team" aria-current="page">组队管理</a>
+    </nav>
+  </aside>
+  <main id="teamWorkspace" class="workspace management-workspace team-admin-workspace" tabindex="-1">
+    <header class="top">
+      <div><h1>组队管理</h1><p class="subtitle">管理组队广场的账号、召集和举报。页面时间均为北京时间。</p></div>
+      <button id="refreshTeamAdmin" type="button">刷新</button>
+    </header>
+    <noscript><p class="notice">组队管理需要启用 JavaScript。<a href="/admin/hoeing">返回全服监控</a></p></noscript>
+    <div class="management-tabs team-admin-tabs" role="group" aria-label="组队管理分类">
+      <button id="usersTab" type="button" aria-pressed="true" aria-controls="usersPanel">用户</button>
+      <button id="postsTab" type="button" aria-pressed="false" aria-controls="postsPanel">召集</button>
+      <button id="reportsTab" type="button" aria-pressed="false" aria-controls="reportsPanel">举报</button>
+      <button id="settingsTab" type="button" aria-pressed="false" aria-controls="settingsPanel">设置</button>
+    </div>
+    <section class="management-panel team-admin-panel" id="usersPanel" aria-labelledby="usersTitle">
+      <h2 id="usersTitle" tabindex="-1">用户与注册名额</h2>
+      <div class="metrics team-admin-metrics" aria-label="账号概况" role="group">
+        <div class="metric"><span>账号占用 / 上限</span><strong id="metricCapacity">—</strong></div>
+        <div class="metric"><span>剩余注册名额</span><strong id="metricRemaining">—</strong></div>
+        <div class="metric"><span>近 7 天活跃</span><strong id="metricActive">—</strong></div>
+        <div class="metric"><span>超过 30 天未活跃</span><strong id="metricInactive">—</strong></div>
+        <div class="metric"><span>从未参与</span><strong id="metricNever">—</strong></div>
+        <div class="metric"><span>待处理举报</span><strong id="metricReports">—</strong></div>
+      </div>
+      <div class="team-admin-inline"><p id="overviewMessage" role="status" tabindex="-1" class="muted">正在读取账号概况…</p><button id="retryOverview" type="button" hidden>重试概况</button></div>
+      <form id="usersFilters" class="management-toolbar team-admin-filters" autocomplete="off">
+        <label class="management-search">搜索用户<input id="usersQuery" type="search" maxlength="254" placeholder="账号、昵称或完整邮箱" spellcheck="false" aria-describedby="usersFilterHint"></label>
+        <label>活动与状态<select id="usersMode">
+          <option value="all">全部用户</option><option value="today">今日活跃</option><option value="active">近指定天数活跃</option><option value="inactive" selected>超过指定天数未活跃</option><option value="never">从未参与</option><option value="restricted">已限制</option>
+        </select></label>
+        <label>筛选 / 清理天数<select id="usersDaysPreset"><option value="7">7 天</option><option value="15">15 天</option><option value="30" selected>30 天</option><option value="60">60 天</option><option value="90">90 天</option><option value="custom">自定义</option></select></label>
+        <label id="customDaysField" hidden>自定义天数<input id="usersDays" type="number" inputmode="numeric" min="1" max="365" step="1" value="30" required disabled></label>
+        <label>排序<select id="usersSort"><option value="lastActiveAsc">最久未活跃优先</option><option value="lastActiveDesc">最近活跃优先</option></select></label>
+        <button class="button primary" type="submit">查询</button>
+        <button id="resetUsers" type="button">查看全部</button>
+      </form>
+      <p class="history-note" id="usersFilterHint">邮箱用完整地址精确查询，列表仅显示脱敏结果。“从未参与”不等于未活跃；清理资格以服务端预览为准。</p>
+      <div class="team-admin-inline team-admin-selection">
+        <p id="usersSelection" role="status" class="muted">仅可勾选当前页账号。</p>
+        <div class="actions"><button id="clearUsersSelection" type="button" disabled>清空选择</button><button id="previewCleanup" type="button" disabled>预览清理</button></div>
+      </div>
+      <section id="cleanupResult" class="notice team-admin-result" aria-labelledby="cleanupResultTitle" hidden>
+        <h3 id="cleanupResultTitle" tabindex="-1">上次清理结果</h3>
+        <p id="cleanupResultSummary" role="status"></p>
+        <ul id="cleanupResultSkipped" class="team-admin-account-list"></ul>
+      </section>
+      <div class="team-admin-inline"><p id="usersMessage" role="status" tabindex="-1" class="muted">正在读取用户…</p><button id="usersRetry" type="button" hidden>重试用户列表</button></div>
+      <ul id="usersRecords" class="team-admin-records" aria-label="用户列表" hidden></ul>
+      <div id="usersPager" class="pager" aria-label="用户列表分页" role="group" hidden><span id="usersPage"></span><div class="actions"><button id="usersPrevious" type="button">上一页</button><button id="usersNext" type="button">下一页</button></div></div>
+    </section>
+    <section class="management-panel team-admin-panel" id="postsPanel" aria-labelledby="postsTitle" hidden>
+      <h2 id="postsTitle" tabindex="-1">召集管理</h2>
+      <form id="postsFilters" class="management-toolbar team-admin-filters" autocomplete="off">
+        <label class="management-search">搜索召集<input id="postsQuery" type="search" maxlength="128" placeholder="召集标题或发布人昵称" spellcheck="false"></label>
+        <button class="button primary" type="submit">查询</button><button id="resetPosts" type="button">查看全部</button>
+      </form>
+      <div class="team-admin-inline"><p id="postsMessage" role="status" tabindex="-1" class="muted">正在读取召集…</p><button id="postsRetry" type="button" hidden>重试召集列表</button></div>
+      <ul id="postsRecords" class="team-admin-records" aria-label="召集列表" hidden></ul>
+      <div id="postsPager" class="pager" aria-label="召集列表分页" role="group" hidden><span id="postsPage"></span><div class="actions"><button id="postsPrevious" type="button">上一页</button><button id="postsNext" type="button">下一页</button></div></div>
+    </section>
+    <section class="management-panel team-admin-panel" id="reportsPanel" aria-labelledby="reportsTitle" hidden>
+      <h2 id="reportsTitle" tabindex="-1">举报处理</h2>
+      <p class="muted">请先核对举报摘要，可单独结案，也可下架召集或限制相关账号后结案。</p>
+      <div class="team-admin-inline"><p id="reportsMessage" role="status" tabindex="-1" class="muted">正在读取举报…</p><button id="reportsRetry" type="button" hidden>重试举报列表</button></div>
+      <ul id="reportsRecords" class="team-admin-records" aria-label="举报列表" hidden></ul>
+      <div id="reportsPager" class="pager" aria-label="举报列表分页" role="group" hidden><span id="reportsPage"></span><div class="actions"><button id="reportsPrevious" type="button">上一页</button><button id="reportsNext" type="button">下一页</button></div></div>
+    </section>
+    <section class="management-panel team-admin-panel" id="settingsPanel" aria-labelledby="settingsTitle" hidden>
+      <h2 id="settingsTitle" tabindex="-1">广场设置</h2>
+      <div class="team-admin-inline"><p id="settingsMessage" class="muted" role="status" tabindex="-1">正在读取设置…</p><button id="settingsRetry" type="button" hidden>重新读取设置</button></div>
+      <form id="teamSettingsForm" class="team-admin-settings" autocomplete="off" hidden>
+        <fieldset id="settingsFields">
+          <legend class="team-admin-sr-only">注册与召集</legend>
+          <label class="team-admin-check"><input id="registerOpen" type="checkbox">开放新账号注册</label>
+          <p class="history-note">关闭注册或调低上限不会删除已有账号。清理账号也不会自动开启注册。</p>
+          <div class="team-admin-setting-numbers">
+            <div><label class="team-admin-field">注册总上限<input id="limit" type="number" inputmode="numeric" min="1" max="2147483647" step="1" required></label><p id="limitError" class="management-error" role="alert"></p></div>
+            <div><label class="team-admin-field">每账号同时有效的召集上限<input id="activePostsLimit" type="number" inputmode="numeric" min="1" max="2147483647" step="1" required></label><p id="activePostsLimitError" class="management-error" role="alert"></p></div>
+          </div>
+          <div>
+            <label class="team-admin-field">普通公告<textarea id="announcement" rows="4" maxlength="500" aria-describedby="announcementHint"></textarea></label>
+            <p id="announcementError" class="management-error" role="alert"></p>
+            <p class="history-note" id="announcementHint">使用纯文本，最多 500 字；不会替换固定交流群及群规。留空可撤下普通公告。</p>
+          </div>
+        </fieldset>
+        <div class="actions"><button id="saveTeamSettings" class="button primary" type="submit">保存设置</button><button id="discardTeamSettings" type="button" hidden>放弃修改并重新读取</button></div>
+      </form>
+    </section>
+  </main>
+</div>
+<dialog id="teamActionDialog" class="management-dialog team-admin-dialog" aria-labelledby="teamActionTitle" aria-describedby="teamActionDescription">
+  <form id="teamActionForm">
+    <h2 id="teamActionTitle" tabindex="-1"></h2>
+    <p id="teamActionDescription" class="muted"></p>
+    <div id="teamActionDetails" class="team-admin-dialog-details" hidden></div>
+    <label id="teamReasonField" class="team-admin-field" hidden>处理原因（必填）<textarea id="teamReason" rows="3" maxlength="200" aria-describedby="teamActionError" disabled required></textarea></label>
+    <p id="teamActionProgress" class="muted" role="status" tabindex="-1"></p>
+    <p id="teamActionError" class="management-error" role="alert"></p>
+    <div class="management-dialog-actions">
+      <button id="teamCancelAction" type="button" autofocus>取消</button>
+      <button id="teamConfirmAction" type="submit" class="button primary">确认</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

@@ -24,9 +24,15 @@ services:
       # /bgi-update/latest.json 自动生成（扫描目录取版本最新的 BetterGI_v*+lcb.*.7z）。
       # 用法：宿主机建 bgi-update 目录放茶包版 .7z，取消下面 volumes 注释并重启容器。
       - BGI_UPDATE_ROOT=/app/bgi-update
+      # 与房间、更新包及线路分开持久化。未经启用不建库；密钥仅由部署环境注入。
+      - TEAM_ENABLED=${TEAM_ENABLED:-false}
+      - TEAM_REGISTRATION_READY=${TEAM_REGISTRATION_READY:-false}
+      - TEAM_DATA_ROOT=/app/data/team
+      - TEAM_EMAIL_KEY=${TEAM_EMAIL_KEY:-}
     volumes:
       # 日志和助手房间备注位于宿主机，更新或重建容器时保留此目录。
       - ./room-logs:/app/data/room-logs
       - ./route-packages:/app/data/route-packages
+      - ./team-data:/app/data/team
       # - ./bgi-update:/app/bgi-update:ro
     restart: always

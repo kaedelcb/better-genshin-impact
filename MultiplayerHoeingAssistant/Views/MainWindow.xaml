@@ -623,7 +623,7 @@
         <!-- ===== 内容层：左右分栏 ===== -->
         <Grid>
             <Grid.ColumnDefinitions>
-                <!-- 嘟嘟可与槲寄生使用完整内容宽度，隐藏装饰/诊断侧栏。 -->
+                <!-- 嘟嘟可、槲寄生与组队广场使用完整内容宽度，隐藏装饰/诊断侧栏。 -->
                 <ColumnDefinition>
                     <ColumnDefinition.Style>
                         <Style TargetType="ColumnDefinition">
@@ -635,6 +635,9 @@
                                 <DataTrigger Binding="{Binding CurrentPage}" Value="{x:Static vm:AppPage.Dodoco}">
                                     <Setter Property="Width" Value="0" />
                                 </DataTrigger>
+                                <DataTrigger Binding="{Binding CurrentPage}" Value="{x:Static vm:AppPage.TeamSquare}">
+                                    <Setter Property="Width" Value="0" />
+                                </DataTrigger>
                             </Style.Triggers>
                         </Style>
                     </ColumnDefinition.Style>
@@ -643,7 +646,7 @@
             </Grid.ColumnDefinitions>
 
             <!-- ========== 左侧冒险家协会装饰栏 ========== -->
-            <!-- 列宽为 0 时（嘟嘟可/槲寄生）整栏折叠：看不见的诊断日志框不再随每条新日志在 0 宽度下重新排版 -->
+            <!-- 列宽为 0 时整栏折叠：诊断日志不再随每条新日志在 0 宽度下重新排版。 -->
             <Border Grid.Column="0" BorderThickness="0,0,1,0" BorderBrush="{StaticResource GoldLine}">
                 <Border.Style>
                     <Style TargetType="Border">
@@ -652,6 +655,9 @@
                                 <Setter Property="Visibility" Value="Collapsed" />
                             </DataTrigger>
                             <DataTrigger Binding="{Binding CurrentPage}" Value="{x:Static vm:AppPage.Dodoco}">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding CurrentPage}" Value="{x:Static vm:AppPage.TeamSquare}">
                                 <Setter Property="Visibility" Value="Collapsed" />
                             </DataTrigger>
                         </Style.Triggers>
@@ -1072,6 +1078,23 @@
                                     </Style>
                                 </Button.Style>
                             </Button>
+                            <TextBlock Text="|" FontSize="13" Foreground="{StaticResource Dim}" Margin="4,0" VerticalAlignment="Center"/>
+                            <Button Content="组队广场" FontSize="12" VerticalAlignment="Center"
+                                    AutomationProperties.Name="组队广场" ToolTip="找队友、发召集、看教程；不改变当前房间或监控目标"
+                                    Command="{Binding ShowTeamSquareCommand}">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource TextAction}">
+                                        <Setter Property="Foreground" Value="{StaticResource GoldText}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding CurrentPage}" Value="{x:Static vm:AppPage.TeamSquare}">
+                                                <Setter Property="Foreground" Value="{StaticResource White}"/>
+                                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                                <Setter Property="AutomationProperties.ItemStatus" Value="当前页面"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
                         </StackPanel>
                         <!-- Row 1 Col 2：房间号 + 刷新按钮（在查看+齿轮+退出正下方） -->
                         <Grid x:Name="RoomCodeActions" Grid.Row="1" Grid.Column="2"
@@ -1463,7 +1486,7 @@
                     </Grid>
                 </Grid>
 
-                <!-- 内容区（成员列表 / 设置页面 / 嘟嘟可，通过 CurrentPage 三态切换） -->
+                <!-- 内容区通过 CurrentPage 切换。 -->
                 <Grid Grid.Row="1">
                     <!-- Home 的成员/快捷指令与编排是互斥内容模式，其他页面导航不变。 -->
                     <Grid x:Name="MemberHomeContent">
@@ -1481,6 +1504,9 @@
                                         <Setter Property="Visibility" Value="Collapsed"/>
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding CurrentPage}" Value="{x:Static vm:AppPage.Mistletoe}">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding CurrentPage}" Value="{x:Static vm:AppPage.TeamSquare}">
                                         <Setter Property="Visibility" Value="Collapsed"/>
                                     </DataTrigger>
                                 </Style.Triggers>
@@ -2344,6 +2370,20 @@
                                 </Style>
                             </views:MistletoePage.Style>
                         </views:MistletoePage>
+
+                        <!-- 公共广场不继承房间/监控目标的操作权限。 -->
+                        <views:TeamSquarePage>
+                            <views:TeamSquarePage.Style>
+                                <Style TargetType="views:TeamSquarePage">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding CurrentPage}" Value="{x:Static vm:AppPage.TeamSquare}">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </views:TeamSquarePage.Style>
+                        </views:TeamSquarePage>
                     </Grid>
             </Grid>
         </Grid>

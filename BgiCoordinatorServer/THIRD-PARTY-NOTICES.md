@@ -15,6 +15,8 @@
 | Semver | 3.0.0 | MIT；Copyright © 2013-2024 Jeff Walker, Max Hauser | `licenses/Semver-3.0.0-LICENSE.txt` |
 | Microsoft.Extensions.Primitives（Semver 的间接依赖） | 5.0.1 | MIT；Microsoft Corporation、.NET Foundation 及贡献者 | `licenses/Microsoft.Extensions.Primitives-5.0.1-LICENSE.txt`、对应第三方声明 |
 | .NET / ASP.NET Core 共享框架 | 8.0 系列，具体补丁随运行环境或基础镜像 | MIT 及其内含组件各自条款 | 保留实际运行时或基础镜像原有的许可资料 |
+| [Microsoft.Data.Sqlite.Core](https://github.com/dotnet/efcore/tree/e017dc125bef2f604f85befd8ff27544a5a67c38) | 8.0.0 | MIT；Microsoft Corporation、.NET Foundation 及贡献者 | `licenses/dotnet-MIT-LICENSE.txt` |
+| [SQLitePCLRaw](https://github.com/ericsink/SQLitePCL.raw)（bundle、core、provider、native lib） | 2.1.6 | Apache-2.0；Copyright 2014–2023 SourceGear, LLC；[SQLite 核心](https://www.sqlite.org/copyright.html) 为公有领域 | `licenses/SQLitePCLRaw-2.1.6-LICENSE.txt` |
 
 Semver 原文来自 NuGet 包元数据所记录的 [源码提交 801ae3651f0d12580a5e828cfb371b6be9d49069](https://github.com/WalkerCodeRanger/semver/tree/801ae3651f0d12580a5e828cfb371b6be9d49069)。Microsoft.Extensions.Primitives 文本来自 5.0.1 NuGet 包。自包含发布或更换基础镜像时，应保留该实际运行时版本的许可证及第三方声明，不能把本清单当成所有未来镜像的完整组件清单。
 

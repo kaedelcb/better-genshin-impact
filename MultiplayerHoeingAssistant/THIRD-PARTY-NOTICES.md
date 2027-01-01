@@ -16,6 +16,7 @@
 | Hardcodet.NotifyIcon.Wpf | 1.1.0 | CPOL 1.02 | Copyright (c) 2009-2021 Philipp Sumi；作者 Philipp Sumi、Robin Krom、Jan Karger；`licenses/Hardcodet.NotifyIcon.Wpf-1.1.0-LICENSE.txt` |
 | Newtonsoft.Json | 13.0.3 | MIT | James Newton-King；保留包内原始署名，见 `licenses/Newtonsoft.Json-13.0.3-LICENSE.md` |
 | SharpCompress | 0.38.0 | MIT | Copyright (c) 2014 Adam Hathcock；`licenses/SharpCompress-0.38.0-LICENSE.txt`；另保留上游参考实现的 `licenses/SharpCompress-UnRAR-LICENSE.txt` |
+| Microsoft.Web.WebView2 | 1.0.2592.51 | Microsoft 软件许可（不是开源许可证） | Microsoft Corporation；保留 NuGet 原件 `licenses/WebView2-1.0.2592.51-LICENSE.txt` 与 `licenses/WebView2-1.0.2592.51-NOTICE.txt`。不捆绑或自动安装 Evergreen Runtime |
 | ZstdSharp.Port | 0.8.1 | MIT | Oleg Stepanischev；保留上游原始署名，见 `licenses/ZstdSharp.Port-0.8.1-LICENSE.txt` |
 | 下表列出的 Microsoft/.NET 组件 | 8.0.0 | MIT | Microsoft、.NET Foundation 及贡献者；`licenses/dotnet-MIT-LICENSE.txt` 及相应第三方声明 |
 

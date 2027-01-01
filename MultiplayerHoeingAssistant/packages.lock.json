@@ -27,6 +27,12 @@
           "Microsoft.AspNetCore.SignalR.Client.Core": "8.0.0"
         }
       },
+      "Microsoft.Web.WebView2": {
+        "type": "Direct",
+        "requested": "[1.0.2592.51, )",
+        "resolved": "1.0.2592.51",
+        "contentHash": "vXojrLUFBHiEuKUsnD3+g4XSkeT4s5YRJWZCGNg6BHw/ew7aSdhyDykB+RNkW4Uio3+Z1a3/LQw0kVze7H8xeQ=="
+      },
       "Newtonsoft.Json": {
         "type": "Direct",
         "requested": "[13.0.3, )",

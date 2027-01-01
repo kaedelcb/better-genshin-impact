@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141527">
+  <title>组队广场 · NexusBGI</title>
+  <link rel="stylesheet" href="/control-room.css?v=20270102-parity">
+  <link rel="stylesheet" href="/team/team.css">
+  <script type="module" src="/team/team.js"></script>
+</head>
+<body>
+  <div class="container team-shell" id="team-shell">
+    <a class="team-skip" href="#team-main">跳到主要内容</a>
+    <header class="team-header">
+      <a class="brand team-brand" href="/team" aria-label="NexusBGI 组队广场 · 招募大厅">
+        <span class="brand-mark" aria-hidden="true">◇</span>
+        <span><strong>NexusBGI 组队广场</strong><small>向着狗粮与摩拉</small></span>
+      </a>
+      <div class="team-actions team-account" id="team-account"></div>
+    </header>
+    <nav class="page-nav team-nav" aria-label="组队广场导航" id="team-nav">
+      <a href="/team">招募大厅</a>
+      <a href="/team/mine">我的组队<span class="team-unread" id="team-unread" hidden></span></a>
+      <a href="/team/me">我的名片</a>
+      <a href="/team/guide">联机教程</a>
+    </nav>
+    <div class="team-notice" id="team-notice" hidden></div>
+    <div class="sr-only" id="team-live" role="status"></div>
+    <main id="team-main" tabindex="-1" aria-busy="true">
+      <section class="panel section-empty" id="team-loading">正在读取组队广场…</section>
+      <noscript><p class="panel">请启用 JavaScript 后重新打开组队广场。</p></noscript>
+    </main>
+  </div>
+</body>
+</html>

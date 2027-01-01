@@ -4,6 +4,7 @@ using NexusBGI.Legal;
 using BgiCoordinatorServer.Gateway;
 using BgiCoordinatorServer.Hubs;
 using BgiCoordinatorServer.Services;
+using BgiCoordinatorServer.Services.Team;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.SignalR;
@@ -118,6 +119,7 @@ builder.Services.AddCors(options =>
     });
 });
 
+builder.AddTeamSquare();
 var app = builder.Build();
 // 先接上房间生命周期观察，保证首个连接建房前即可保存历史关联。
 _ = app.Services.GetRequiredService<RoomLogContext>();
@@ -145,6 +147,7 @@ if (routeForwarding)
         await next(context);
     });
 }
+app.UseTeamBoundary();
 app.UseRoutePackageBoundary();
 app.UseRouting();
 app.UseCors();
@@ -233,6 +236,7 @@ app.MapHub<GatewayHub>("/gateway");
 app.MapHostLaunch();
 app.MapAdminMonitor(playerTimeoutSeconds);
 app.MapAdminRoomManagement();
+app.MapTeamSquare();
 app.MapRoutePackages();
 
 // 健康检查移到 /health，避免与 UseDefaultFiles()（根路径服务 index.html）冲突
